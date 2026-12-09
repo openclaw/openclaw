@@ -54,6 +54,7 @@ export const detected: SystemAgentSetupDetectResult = {
 
 export function props(overrides: Partial<ViewProps> = {}): ViewProps {
   return {
+    manualSecretNotice: undefined,
     detectionIdentity: () => undefined,
     page: { phase: "ready", result: detected },
     activation: { phase: "idle" },

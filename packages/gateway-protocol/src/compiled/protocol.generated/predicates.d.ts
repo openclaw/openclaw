@@ -1364,6 +1364,11 @@ export function isSecretsStoreListResult(
 ): value is import("typebox").Static<
   typeof import("../../schema-modules.js").SecretsStoreListResultSchema
 >;
+export function isSecretsStoreReferencesResult(
+  value: unknown,
+): value is import("typebox").Static<
+  typeof import("../../schema-modules.js").SecretsStoreReferencesResultSchema
+>;
 export function isSecretsStoreSetParams(
   value: unknown,
 ): value is import("typebox").Static<

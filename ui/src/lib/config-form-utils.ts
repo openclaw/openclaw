@@ -46,6 +46,7 @@ export type JsonSchema = {
   allOf?: JsonSchema[];
   not?: JsonSchema | boolean;
   nullable?: boolean;
+  secretInput?: boolean;
 };
 
 export function schemaType(schema: JsonSchema): string | undefined {

@@ -178,6 +178,10 @@ export const validateSecretsStoreListResult = createProtocolValidator(
   S.SecretsStoreListResultSchema,
   Checks.isSecretsStoreListResult,
 );
+export const validateSecretsStoreReferencesResult = createProtocolValidator(
+  S.SecretsStoreReferencesResultSchema,
+  Checks.isSecretsStoreReferencesResult,
+);
 export const validateSecretsStoreSetParams = createProtocolValidator(
   S.SecretsStoreSetParamsSchema,
   Checks.isSecretsStoreSetParams,

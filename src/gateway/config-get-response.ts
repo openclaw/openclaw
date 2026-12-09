@@ -24,8 +24,17 @@ const configGetResponseCache = new Map<
 
 async function discloseConfigSnapshot(snapshot: ConfigFileSnapshot, tier: ConfigDisclosureTier) {
   if (tier === "admin") {
-    const { loadGatewayConfigRedactionHints } = await import("../config/runtime-schema.js");
-    return redactConfigSnapshot(snapshot, loadGatewayConfigRedactionHints());
+    const [{ loadGatewayConfigRedactionHints }, { listConfiguredSecretStoreReferences }] =
+      await Promise.all([
+        import("../config/runtime-schema.js"),
+        import("../secrets/runtime-source-contract.js"),
+      ]);
+    return {
+      ...redactConfigSnapshot(snapshot, loadGatewayConfigRedactionHints()),
+      secretStoreReferences: snapshot.valid
+        ? listConfiguredSecretStoreReferences(snapshot.sourceConfig)
+        : [],
+    };
   }
   const config = projectPublicConfig(snapshot.runtimeConfig);
   return {

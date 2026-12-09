@@ -66,6 +66,7 @@ export async function completeModelSetupWizard(
     });
     if (state.activationState.phase === "success") {
       state.manualApiKey = "";
+      state.manualSecretNotice = undefined;
     }
     firstRun.finishActivation(result, activationTarget, state.setupRefreshWarning);
     return;

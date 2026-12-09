@@ -103,7 +103,7 @@ const ExecSecretRefSchema = closedObject({
   id: Type.String({ pattern: EXEC_SECRET_REF_ID_JSON_SCHEMA_PATTERN }),
 });
 
-const StoreSecretRefSchema = closedObject({
+export const StoreSecretRefSchema = closedObject({
   source: Type.Literal("store"),
   provider: SecretProviderAliasString,
   id: Type.String({ pattern: ENV_SECRET_REF_ID_RE.source }),

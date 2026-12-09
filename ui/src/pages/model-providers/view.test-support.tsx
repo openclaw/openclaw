@@ -30,6 +30,7 @@ export function card(overrides: Partial<ModelProviderCard> = {}): ModelProviderC
 
 export function props(overrides: Partial<ModelProvidersViewProps> = {}): ModelProvidersViewProps {
   return {
+    credentialNames: {},
     connected: true,
     loading: false,
     refreshing: false,

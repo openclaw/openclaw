@@ -59,14 +59,18 @@ export function registerModelAuthSetApiKeyTests({
     const billingRouteWarnings = [
       "Billing route changed for agents.entries.main.model.primary (agent main): plan/model-a via subscription/OAuth profile plan:account -> plan/model-a via metered API-key profile plan:manual. Review its model and authentication settings.",
     ];
+    const reportBillingRouteChanges = vi.fn(async () => billingRouteWarnings);
     mocks.saveModelProviderApiKey.mockResolvedValueOnce({
       profileId: "plan:manual",
-      billingRouteWarnings,
+      reportBillingRouteChanges,
     });
     const opts = createOptions({ provider: "plan", apiKey: "test-key" });
     await setApiKeyHandler(opts);
     // `warning` stays reserved for settings that may not be applied; clients key on its presence.
     expectSuccess(opts, { provider: "plan", profileId: "plan:manual", billingRouteWarnings });
+    expect(mocks.refreshActiveProviderAuthRuntimeSnapshot.mock.invocationCallOrder[0]).toBeLessThan(
+      reportBillingRouteChanges.mock.invocationCallOrder[0] ?? 0,
+    );
   });
 
   it("models.authSetApiKey finishes an admitted save after the requester loses authority", async () => {

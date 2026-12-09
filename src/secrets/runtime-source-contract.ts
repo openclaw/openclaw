@@ -62,6 +62,12 @@ function listLocatedSecretRefs(
   return refs;
 }
 
+export function listConfiguredSecretStoreReferences(config: OpenClawConfig) {
+  return listLocatedSecretRefs(config, config.secrets?.defaults).filter(
+    ({ ref }) => ref.source === "store",
+  );
+}
+
 /** Canonical store refs across config and auth profiles for one mutated team entry. */
 export function collectSecretStoreRefKeysInSnapshot(
   snapshot: {

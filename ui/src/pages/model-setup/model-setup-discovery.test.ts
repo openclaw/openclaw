@@ -306,7 +306,7 @@ describe("Model Setup explicit discovery", () => {
   );
 
   it("never offers native conversations or selects a manual provider implicitly", async () => {
-    const { context, client, request } = createFirstRunContext();
+    const { context, client, request, secretReferences } = createFirstRunContext();
     request.mockResolvedValue({ done: true, status: "cancelled" });
     // Even when the Gateway would record a fresh catalog preference, connecting AI
     // leaves that choice to Session sources and lets the Gateway keep it off.
@@ -320,6 +320,7 @@ describe("Model Setup explicit discovery", () => {
     page.discoveryOpen = true;
     await page.updateComplete;
     expect(request).not.toHaveBeenCalled();
+    expect(secretReferences).toHaveBeenCalledWith("secrets.store.references", {});
     expect(page.querySelector(".model-setup__native-discovery")).toBeNull();
     expect(page.querySelector("[data-selected]")).toBeNull();
     await enterManualKey(page, "provider-key", "test-only-key");

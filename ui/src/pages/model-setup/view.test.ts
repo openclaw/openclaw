@@ -475,6 +475,33 @@ describe("renderModelSetup", () => {
     },
   );
 
+  it("keeps manual credential validation and help associated through reference selection", () => {
+    const view = props();
+    const container = mount(view);
+    for (const value of [
+      "synthetic-key",
+      { source: "store", provider: "default", id: "API_KEY" },
+    ] as const) {
+      view.manualApiKey = value;
+      for (const error of ["Choose a provider and enter a key", null]) {
+        view.manualError = error;
+        renderSetup(view, container);
+        const control = container.querySelector(
+          ".credential-field input, .credential-field output",
+        )!;
+        expect(control.getAttribute("aria-invalid")).toBe(error ? "true" : null);
+        const descriptions = control.getAttribute("aria-describedby")!.split(" ");
+        expect(descriptions).toEqual([
+          "model-discovery-manual-help",
+          ...(error ? ["model-discovery-manual-error"] : []),
+        ]);
+        for (const id of descriptions) {
+          expect(container.querySelector(`#${id}`)?.textContent).toBeTruthy();
+        }
+      }
+    }
+  });
+
   it.each([{ canAdmin: false }, { gatewayTooOld: true }])(
     "keeps activation feedback behind setup access: %j",
     (access) => {

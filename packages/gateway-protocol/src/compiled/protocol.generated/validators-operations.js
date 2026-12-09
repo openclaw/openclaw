@@ -44,6 +44,7 @@ export {
   isSecretsResolveResult,
   isSecretsStoreListParams,
   isSecretsStoreListResult,
+  isSecretsStoreReferencesResult,
   isSecretsStoreSetParams,
   isSecretsStoreDeleteParams,
   isSecretsStoreImportParams,

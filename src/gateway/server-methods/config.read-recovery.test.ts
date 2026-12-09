@@ -69,6 +69,7 @@ it("config.get keeps recorded publication failure across an older read and recon
     });
   const valid = {
     ...createConfigWriteSnapshot({}).snapshot,
+    secretStoreReferences: [],
     configRevisionHash: "revision",
     appliedConfigHash: null,
   };

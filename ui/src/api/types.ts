@@ -23,6 +23,7 @@ import type {
   GatewaySessionsDefaults as GatewayWireSessionsDefaults,
   SessionsPatchResult as GatewayWireSessionsPatchResult,
 } from "../../../src/gateway/session-utils.types.js";
+import type { listConfiguredSecretStoreReferences } from "../../../src/secrets/runtime-source-contract.js";
 import type {
   GatewayContextWindowOption,
   SessionsListResultBase,
@@ -93,6 +94,7 @@ export type ChannelStatus = Omit<ChannelAccountSnapshot, "accountId" | "probe"> 
 };
 
 export type ConfigSnapshot = {
+  secretStoreReferences?: ReturnType<typeof listConfiguredSecretStoreReferences>;
   writeError?: ErrorShape;
   path?: string | null;
   exists?: boolean | null;

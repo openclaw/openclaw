@@ -3,6 +3,32 @@ import { en } from "./en.ts";
 
 const enSecretsStore = {
   secretsStore: {
+    credential: {
+      choose: "Choose a saved secret",
+      saved: "Saved secrets",
+      search: "Find a saved secret by name",
+      noMatch: "No matching saved secrets. Enter a new token instead.",
+      exactMatch: "Exact match",
+      manual: "Enter a new token",
+      namesOnly: "Only names are shown. Save or connect to use your selection.",
+      save: "Save to shared Secrets and use its reference",
+      name: "Secret name",
+      destination:
+        "Saved as a protected entry in this Gateway’s shared Secrets. Other authorized accounts can reuse it.",
+      exists:
+        "This name already exists. Use that entry or choose a different name; it will not be replaced.",
+      useExisting: "Use existing entry",
+      reference: "Uses the saved reference, not a copy of the token.",
+      unavailable: "Saved secrets unavailable.",
+      targetChanged:
+        "The setup target changed. Review the saved entry on the original Gateway before retrying.",
+      reconnectToSave: "Reconnect before saving configuration.",
+      storedValue: "Stored secret (unchanged)",
+      created:
+        "Saved {name} in this Gateway’s shared Secrets. It remains available even if connection setup does not complete.",
+      savedBeforeFailure:
+        "Saved {name} in this Gateway’s shared Secrets. The connection is not complete; retry with this reference or choose another secret.",
+    },
     name: "Name",
     accessMode: "Access mode",
     value: "Value",

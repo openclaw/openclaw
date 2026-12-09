@@ -510,6 +510,7 @@ export function createGatewayAuxHandlers(
       "secrets.reload": secretsHandler("secrets.reload"),
       "secrets.resolve": secretsHandler("secrets.resolve"),
       "secrets.store.list": secretsHandler("secrets.store.list"),
+      "secrets.store.references": secretsHandler("secrets.store.references"),
       "secrets.store.set": secretsHandler("secrets.store.set"),
       "secrets.store.delete": secretsHandler("secrets.store.delete"),
       "secrets.store.import": secretsHandler("secrets.store.import"),

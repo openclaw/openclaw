@@ -29,6 +29,7 @@ import {
   createRuntimeConfigWriteApplication,
 } from "../../config/runtime-write-application.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
+import type { SecretInput } from "../../config/types.secrets.js";
 import { resolvePathViaExistingAncestorSync } from "../../infra/boundary-path.js";
 import { registerSecretValueForRedaction } from "../../logging/secret-redaction-registry.js";
 import { applyAuthProfileConfig } from "../../plugins/provider-auth-helpers.js";
@@ -48,7 +49,7 @@ import { loadValidConfigSnapshotOrThrow, updateConfig } from "./shared.js";
 export async function saveModelProviderApiKey(params: {
   config?: OpenClawConfig;
   provider: string;
-  apiKey: string;
+  apiKey: SecretInput;
   profileId?: string;
   agentId: string;
   agentDir: string;
@@ -56,11 +57,18 @@ export async function saveModelProviderApiKey(params: {
 }): Promise<{
   profileId: string;
   warning?: string;
-  billingRouteWarnings?: string[];
+  reportBillingRouteChanges?: () => Promise<string[]>;
   modelAccess?: string;
 }> {
   const provider = normalizeManualAuthProvider(params.provider);
-  const key = normalizeSecretInput(params.apiKey);
+  const config = params.config ?? (await loadValidConfigSnapshotOrThrow()).runtimeConfig;
+  const keyRef = typeof params.apiKey === "string" ? undefined : params.apiKey;
+  const key =
+    typeof params.apiKey === "string"
+      ? normalizeSecretInput(params.apiKey)
+      : await (
+          await import("../../secrets/resolve.js")
+        ).resolveSecretRefString(params.apiKey, { config });
   registerSecretValueForRedaction(key);
   const validationError = !key
     ? "API key is required"
@@ -70,9 +78,8 @@ export async function saveModelProviderApiKey(params: {
   if (validationError) {
     throw new Error(validationError);
   }
-  const config = params.config ?? (await loadValidConfigSnapshotOrThrow()).runtimeConfig;
   const validateCurrentCredential = (existing: AuthProfileCredential | undefined) => {
-    if (existing?.type === "api_key" && existing.keyRef) {
+    if (existing?.type === "api_key" && existing.keyRef && !keyRef) {
       throw new Error(
         "This API-key profile uses an external secret reference. Remove that saved sign-in before storing an inline key.",
       );
@@ -186,7 +193,7 @@ export async function saveModelProviderApiKey(params: {
     validateReplacement(store.profiles[profileId]);
     await upsertAuthProfileWithLockOrThrow({
       profileId,
-      credential: { type: "api_key", provider, key },
+      credential: { type: "api_key", provider, ...(keyRef ? { keyRef } : { key }) },
       agentDir,
       preserveApiKeyMetadata: true,
       resetFailureState: true,
@@ -197,16 +204,15 @@ export async function saveModelProviderApiKey(params: {
       assertCurrent: params.assertCurrent,
     });
   });
-  // A key can activate an existing explicit order before any config write.
-  // Routes are compared only from the pre-write map, so an empty map cannot report a change.
-  const billingRouteWarnings =
+  const reportBillingRouteChanges =
     changedEligibility && previousRoutes && previousRoutes.size > 0
-      ? await reportCommittedBillingRouteChanges({
-          before: config,
-          after: config,
-          authStoreChange: { before: previousRoutes, profileId },
-        })
-      : [];
+      ? () =>
+          reportCommittedBillingRouteChanges({
+            before: config,
+            after: config,
+            authStoreChange: { before: previousRoutes, profileId },
+          })
+      : undefined;
   const application = createRuntimeConfigWriteApplication(
     captureGatewayRootWorkAdmissionContinuationScope()?.run,
   );
@@ -254,7 +260,8 @@ export async function saveModelProviderApiKey(params: {
     undefined,
     params.assertCurrent,
     attachRuntimeConfigWriteApplication({ assertCurrent: params.assertCurrent }, application),
-  ).catch((error: unknown) => {
+  ).catch(async (error: unknown) => {
+    await reportBillingRouteChanges?.();
     throw new Error(
       "API key saved, but provider settings could not be applied: " +
         (error instanceof Error ? error.message : String(error)) +
@@ -270,7 +277,7 @@ export async function saveModelProviderApiKey(params: {
   return {
     profileId,
     ...(warning ? { warning } : {}),
-    ...(billingRouteWarnings.length > 0 ? { billingRouteWarnings } : {}),
+    ...(reportBillingRouteChanges ? { reportBillingRouteChanges } : {}),
     ...(modelAccess ? { modelAccess } : {}),
   };
 }

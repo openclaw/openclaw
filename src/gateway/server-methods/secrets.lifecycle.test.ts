@@ -95,6 +95,72 @@ function claimRun(name: string) {
 }
 
 describe("secret store mutation lifecycle", () => {
+  it("lists references without disclosing protected or environment values", async () => {
+    await withState(async () => {
+      await seedSecret("HF_TOKEN", "synthetic-protected-token");
+      await secretStore.writeSecretStoreEntry({
+        scope,
+        name: "CUSTOM_TOKEN",
+        value: "synthetic-environment-token",
+        kind: "env",
+        updatedBy: "test",
+      });
+      const response = await invoke("secrets.store.references", {});
+      expect(response).toMatchObject([
+        true,
+        {
+          provider: "default",
+          entries: expect.arrayContaining([
+            { name: "HF_TOKEN", kind: "secret" },
+            { name: "CUSTOM_TOKEN", kind: "env" },
+          ]),
+        },
+      ]);
+      expect(JSON.stringify(response)).not.toContain("synthetic-");
+      expect(JSON.stringify(response)).not.toContain('"value"');
+    });
+  });
+
+  it("creates setup secrets without replacing an existing entry", async () => {
+    await withState(async () => {
+      const entry = {
+        name: "TWILIO_AUTH_TOKEN",
+        value: "synthetic-original-token",
+        kind: "secret",
+        allowedHosts: ["api.twilio.com"],
+        ifAbsent: true,
+      };
+      expect(await invoke("secrets.store.set", entry)).toMatchObject([true, { ok: true }]);
+      expect(
+        await invoke("secrets.store.set", {
+          ...entry,
+          value: "synthetic-replacement-token",
+          allowedHosts: [],
+        }),
+      ).toMatchObject([
+        false,
+        undefined,
+        { code: "INVALID_REQUEST", message: expect.stringContaining("already exists") },
+      ]);
+      expect(await readSecret(entry.name)).toEqual({ ok: true, value: entry.value });
+      expect(await secretStore.listSecretStoreEntries({ scope })).toMatchObject([
+        { name: entry.name, kind: "secret", allowedHosts: entry.allowedHosts },
+      ]);
+      await invoke("secrets.store.delete", { name: entry.name });
+      expect(
+        await invoke("secrets.store.set", {
+          name: entry.name,
+          value: "synthetic-new-secret",
+          kind: "secret",
+          ifAbsent: true,
+        }),
+      ).toMatchObject([true, { ok: true }]);
+      expect(await secretStore.listSecretStoreEntries({ scope })).toMatchObject([
+        { name: entry.name, allowedHosts: [] },
+      ]);
+    });
+  });
+
   it("rejects sentinel writes without replacing credentials", async () => {
     await withState(async () => {
       const name = "OPENCLAW_GATEWAY_TOKEN";

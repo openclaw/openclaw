@@ -62,6 +62,9 @@ function resolveNode(
   inputType?: "text" | "number";
   shorthandObject?: boolean;
 } {
+  if (schema.secretInput) {
+    return { schema, kind: "text", inputType: "text" };
+  }
   if (schema.anyOf || schema.oneOf) {
     const nonNull = (schema.anyOf ?? schema.oneOf ?? []).filter(
       (variant) =>

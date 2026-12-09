@@ -1,0 +1,40 @@
+import type { SecretsStoreMutationResult } from "../../../../packages/gateway-protocol/src/index.ts";
+import type { SecretRef } from "../../../../src/config/types.secrets.ts";
+import type { GatewayBrowserClient } from "../../api/gateway.ts";
+import { registerSecretsStoreEnglish } from "../../i18n/locales/en-secrets-store.ts";
+
+registerSecretsStoreEnglish();
+
+export type StoreCredentialRef = SecretRef & { source: "store" };
+export type NewStoredCredential = { saveAs: StoreCredentialRef; value: string };
+export type CredentialDraft = string | SecretRef | NewStoredCredential;
+
+export function isNewStoredCredential(value: CredentialDraft): value is NewStoredCredential {
+  return typeof value !== "string" && "saveAs" in value;
+}
+
+export function credentialDraftHasValue(value: CredentialDraft): boolean {
+  return typeof value === "string"
+    ? Boolean(value.trim())
+    : isNewStoredCredential(value)
+      ? Boolean(value.value.trim() && value.saveAs.id.trim())
+      : Boolean(value.id);
+}
+
+export async function prepareCredentialDraft(
+  client: Pick<GatewayBrowserClient, "request">,
+  draft: CredentialDraft,
+  saved: (reference: StoreCredentialRef) => void,
+): Promise<string | SecretRef> {
+  if (!isNewStoredCredential(draft)) {
+    return typeof draft === "string" ? draft.trim() : draft;
+  }
+  await client.request<SecretsStoreMutationResult>("secrets.store.set", {
+    name: draft.saveAs.id,
+    value: draft.value,
+    kind: "secret",
+    ifAbsent: true,
+  });
+  saved(draft.saveAs);
+  return draft.saveAs;
+}

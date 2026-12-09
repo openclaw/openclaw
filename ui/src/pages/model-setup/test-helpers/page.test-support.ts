@@ -32,13 +32,24 @@ export const detection: SystemAgentSetupDetectResult = {
 
 export function createContext() {
   const request = vi.fn<GatewayBrowserClient["request"]>();
+  const secretReferences = vi.fn<GatewayBrowserClient["request"]>().mockResolvedValue({
+    provider: "default",
+    entries: [],
+  });
   // The early option list is best-effort; scenarios opt in by resolving it.
   const setupOptions = vi.fn<GatewayBrowserClient["request"]>(async () => {
     throw new Error("setup options not mocked");
   });
   const client = {
-    request: (...args: Parameters<GatewayBrowserClient["request"]>) =>
-      (args[0] === "openclaw.setup.options" ? setupOptions : request)(...args),
+    request: (...args: Parameters<GatewayBrowserClient["request"]>) => {
+      if (args[0] === "openclaw.setup.options") {
+        return setupOptions(...args);
+      }
+      if (args[0] === "secrets.store.references") {
+        return secretReferences(...args);
+      }
+      return request(...args);
+    },
   } as unknown as GatewayBrowserClient;
   const snapshot = {
     client,
@@ -50,6 +61,7 @@ export function createContext() {
       features: {
         methods: [
           "config.set",
+          "secrets.store.references",
           "openclaw.setup.detect",
           "openclaw.setup.verify",
           "openclaw.setup.activate.start",
@@ -83,7 +95,7 @@ export function createContext() {
     navigate: vi.fn(),
     runtimeConfig,
   } as unknown as ApplicationContext;
-  return { client, request, setupOptions, runtimeConfig, snapshot, context };
+  return { client, request, setupOptions, secretReferences, runtimeConfig, snapshot, context };
 }
 
 export async function mountPage(

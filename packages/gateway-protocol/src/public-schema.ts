@@ -122,6 +122,7 @@ export {
   SecretStoreEntrySchema,
   SecretsStoreListParamsSchema,
   SecretsStoreListResultSchema,
+  SecretsStoreReferencesResultSchema,
   SecretsStoreSetParamsSchema,
   SecretsStoreDeleteParamsSchema,
   SecretsStoreMutationResultSchema,

@@ -2,7 +2,7 @@
 import type { Static } from "typebox";
 import { Type } from "typebox";
 import { closedObject } from "./closed-object.js";
-import { NonEmptyString } from "./primitives.js";
+import { NonEmptyString, StoreSecretRefSchema } from "./primitives.js";
 
 /** Reads model-provider credential health for one configured agent. */
 export const ModelsAuthStatusParamsSchema = closedObject({
@@ -22,7 +22,7 @@ export const ModelsAuthRefreshParamsSchema = closedObject({
 export const ModelsAuthSetApiKeyParamsSchema = Type.Object(
   {
     provider: Type.String({ pattern: "\\S" }),
-    apiKey: Type.String({ pattern: "\\S" }),
+    apiKey: Type.Union([Type.String({ pattern: "\\S" }), StoreSecretRefSchema]),
     agentId: Type.Optional(Type.String()),
   },
   // Existing wire clients may send extra fields; the handler ignores them.

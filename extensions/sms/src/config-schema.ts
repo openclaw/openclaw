@@ -56,7 +56,13 @@ export const SmsChannelConfigSchema = buildChannelConfigSchema(SmsConfigSchema, 
     },
     authToken: {
       label: "Twilio Auth Token",
+      secretNames: ["TWILIO_AUTH_TOKEN"],
       help: "Twilio Auth Token used to sign webhook validation and SMS outbound API calls.",
+    },
+    "accounts.*.authToken": {
+      label: "Twilio Auth Token",
+      help: "Twilio Auth Token used to sign webhook validation and SMS outbound API calls.",
+      secretNames: ["TWILIO_AUTH_TOKEN"],
     },
     fromNumber: {
       label: "SMS From Number",

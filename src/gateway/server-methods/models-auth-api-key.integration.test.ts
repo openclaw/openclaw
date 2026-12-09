@@ -6,6 +6,7 @@ import {
 } from "../../../packages/gateway-protocol/src/index.js";
 import { loadPersistedAuthProfileStore } from "../../agents/auth-profiles/persisted.js";
 import { upsertAuthProfileWithLockOrThrow } from "../../agents/auth-profiles/profiles.js";
+import { getActiveSecretsRuntimeSnapshot } from "../../secrets/runtime.js";
 import { createOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
 import {
   connectGatewayClient,
@@ -72,6 +73,9 @@ it("models.authSetApiKey validates the old wire request, saves the key, and allo
         scopes: ["operator.read"],
       });
       try {
+        await expect(reader.request("secrets.store.references", {})).rejects.toThrow(
+          "operator.admin",
+        );
         await expect(reader.request("models.authSetApiKey", request)).rejects.toThrow(
           "operator.admin",
         );
@@ -79,6 +83,33 @@ it("models.authSetApiKey validates the old wire request, saves the key, and allo
         await disconnectGatewayClient(reader);
       }
       expect(persisted()?.[saved.profileId]).toMatchObject({ key: request.apiKey });
+      const reference = { source: "store", provider: "default", id: "HF_TOKEN" } as const;
+      await client.request("secrets.store.set", {
+        name: reference.id,
+        value: "synthetic-reusable-key",
+        kind: "secret",
+        ifAbsent: true,
+      });
+      expect(await client.request("secrets.store.references", {})).toMatchObject({
+        provider: "default",
+        entries: [{ name: "HF_TOKEN", kind: "secret" }],
+      });
+      await client.request("models.authSetApiKey", { ...request, apiKey: reference });
+      expect(persisted()?.[saved.profileId]).toMatchObject({ type: "api_key", keyRef: reference });
+      expect(persisted()?.[saved.profileId]).not.toHaveProperty("key");
+      expect(
+        getActiveSecretsRuntimeSnapshot()
+          ?.authStores.flatMap((entry) => Object.entries(entry.store.profiles))
+          .find(([id]) => id === saved.profileId)?.[1],
+      ).toMatchObject({ key: "synthetic-reusable-key", keyRef: reference });
+      expect(await fs.readFile(state.configPath, "utf8")).not.toContain("synthetic-reusable-key");
+      await client.request("secrets.store.set", {
+        name: reference.id,
+        value: "synthetic-rotated-key",
+        kind: "secret",
+      });
+      expect(persisted()?.[saved.profileId]).toMatchObject({ keyRef: reference });
+      expect(persisted()?.[saved.profileId]).not.toHaveProperty("key");
     } finally {
       await disconnectGatewayClient(client);
       await server.close({ reason: "API-key contract test complete" });
@@ -88,13 +119,12 @@ it("models.authSetApiKey validates the old wire request, saves the key, and allo
   }
 });
 
-it("models.authSetApiKey reports a key-first billing move apart from the apply warning", async () => {
+it.each(["inline", "reference"] as const)("reports %s key-first billing moves", async (input) => {
   const state = await createOpenClawTestState({
     label: "models-auth-api-key-billing",
     env: { ...MODELS_AUTH_INTEGRATION_ENV },
   });
   const token = "api-key-billing-fixture-token";
-  // The user's order already prefers the key, but only the subscription sign-in is stored.
   const cfg = {
     auth: {
       order: { fixture: ["fixture:manual", "fixture:account"] },
@@ -123,10 +153,21 @@ it("models.authSetApiKey reports a key-first billing move apart from the apply w
     });
     try {
       await server.startupSettled;
+      if (input === "reference") {
+        await client.request("secrets.store.set", {
+          name: "BILLING_API_KEY",
+          value: "synthetic-metered-key",
+          kind: "secret",
+          ifAbsent: true,
+        });
+      }
       const save = () =>
         client.request<ModelsAuthSetApiKeyResult>("models.authSetApiKey", {
           provider: "fixture",
-          apiKey: "synthetic-metered-key",
+          apiKey:
+            input === "inline"
+              ? "synthetic-metered-key"
+              : { source: "store", provider: "default", id: "BILLING_API_KEY" },
         });
       const saved = await save();
       expect(validateModelsAuthSetApiKeyResult(saved)).toBe(true);
@@ -140,7 +181,6 @@ it("models.authSetApiKey reports a key-first billing move apart from the apply w
           expect.stringContaining(`agents.entries.main.subagents.model (agent main): ${route}`),
         ],
       });
-      // A repeated save leaves billing where it is and reports nothing.
       expect(await save()).toEqual({ provider: "fixture", profileId: "fixture:manual" });
     } finally {
       await disconnectGatewayClient(client);

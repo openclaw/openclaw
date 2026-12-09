@@ -6,6 +6,7 @@ import {
   resolveManifestProviderAuthChoices,
 } from "../../plugins/provider-auth-choices.js";
 import { listProviderLoginOptions } from "../../plugins/provider-login-options.js";
+import { getProviderEnvVarsCore } from "../../secrets/provider-env-vars.js";
 import {
   supportsSetupManualSecret,
   supportsSetupTextInference,
@@ -50,6 +51,9 @@ export function resolveModelProviderCapabilities(params: {
     const quickApiKeyLabel =
       current?.quickApiKeyLabel ?? (quickApiKeySetup ? choice.choiceLabel : undefined);
     const groupId = current?.groupId ?? choice.groupId?.trim();
+    const secretNames =
+      current?.secretNames ??
+      (quickApiKeySetup ? [...(getProviderEnvVarsCore(provider, lookup) ?? [])] : []);
     const providerLoginOptions = loginOptions.filter(
       (option) => resolveProvider(option.brandId) === provider,
     );
@@ -57,6 +61,7 @@ export function resolveModelProviderCapabilities(params: {
       provider,
       apiKeySupported: current?.apiKeySupported === true || apiKeySupported,
       quickApiKeySetup: current?.quickApiKeySetup === true || quickApiKeySetup,
+      ...(secretNames.length > 0 ? { secretNames } : {}),
       ...(quickApiKeyGroupLabel ? { quickApiKeyGroupLabel } : {}),
       ...(quickApiKeyLabel ? { quickApiKeyLabel } : {}),
       ...(groupId ? { groupId } : {}),

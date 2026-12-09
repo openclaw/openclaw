@@ -10,7 +10,10 @@ import {
 } from "../../components/solid/settings-ui.tsx";
 import { formatChannelExtraValue, resolveChannelConfigValue } from "../../lib/channels/index.ts";
 import { humanize, localizedHintForPath } from "../../lib/config-form-utils.ts";
-import { storedSecretSource } from "../../lib/config/stored-secret-source.ts";
+import {
+  isStoredSecretReference,
+  storedSecretSource,
+} from "../../lib/config/stored-secret-source.ts";
 import { t } from "../../lib/reactive/i18n.ts";
 import { applyChannelConfigEdits } from "./channel-config-draft.ts";
 import type { ChannelsProps } from "./view.types.ts";
@@ -77,6 +80,9 @@ export function ChannelConfigFeedback(params: { channelId: string; props: Channe
   return (
     <Show when={feedback() || blockedSetup()}>
       <div class="channels-detail__feedback" role="alert">
+        <For each={feedback()?.savedSecrets ?? []}>
+          {(name) => <p>{t("secretsStore.credential.created", { name })}</p>}
+        </For>
         <Show when={conflict()}>
           {(paths) => (
             <div class="settings-save-indicator settings-save-indicator--danger">
@@ -246,7 +252,12 @@ export function ChannelConfig(params: { channelId: string; props: ChannelsProps 
                           disabled: disabled(),
                           showLabel: false,
                           maskSensitive: true,
+                          secretFields: params.props.credentialFields,
                           replaceStoredSecrets: {
+                            credentialClient: () =>
+                              params.props.config.connected ? params.props.config.client : null,
+                            isReference: (path) =>
+                              isStoredSecretReference(params.props.config.configSnapshot, path),
                             source: (path) =>
                               storedSecretSource(params.props.config.configSnapshot, path),
                           },

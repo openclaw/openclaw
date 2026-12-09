@@ -1,5 +1,6 @@
 import type { ChannelsPairingRequest } from "../../api/types.ts";
 import type { ChannelsState } from "../../lib/channels/index.ts";
+import type { ConfigSecretFields } from "../../lib/config/config-secret-fields.ts";
 import type { RuntimeConfigState } from "../../lib/config/config-state-model.ts";
 import type { PluginListResult } from "../../lib/plugins/index.ts";
 import type { createChannelSetup } from "./wizard-setup.ts";
@@ -31,7 +32,7 @@ export type ChannelPairingLinkTargets = {
 };
 
 /** What the last Save of one channel reported; only that channel's dialog shows it. */
-export type ChannelSaveFeedback = { channelId: string } & (
+export type ChannelSaveFeedback = { channelId: string; savedSecrets?: string[] } & (
   | { kind: "error"; message: string }
   | { kind: "conflict"; paths: Array<Array<string | number>> }
   | { kind: "interrupted" }
@@ -39,6 +40,7 @@ export type ChannelSaveFeedback = { channelId: string } & (
 );
 
 export type ChannelsProps = {
+  credentialFields?: ConfigSecretFields;
   /** Unsaved form edits per channel; they reach the config only through Save. */
   configEdits: ChannelsState["configEdits"];
   savingChannel: string | null;

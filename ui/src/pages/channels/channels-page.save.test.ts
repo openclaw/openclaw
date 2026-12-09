@@ -1,8 +1,10 @@
 import { createComponent } from "solid-js";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createDeferred } from "../../../../test/helpers/promise.js";
+import { GatewayRequestError } from "../../api/gateway-connect-errors.ts";
 import type { ApplicationContext, ApplicationGatewaySnapshot } from "../../app/context.ts";
 import type { JsonSchema } from "../../components/config-form.shared.ts";
+import { configSecretFields } from "../../lib/config/config-secret-fields.ts";
 import { ApplicationProvider } from "../../lib/reactive/context.ts";
 import { mountSolid } from "../../test-helpers/mount-solid.ts";
 import { flush, waitForSolid } from "../../test-helpers/solid-settle.ts";
@@ -175,6 +177,34 @@ describe("ChannelsPage save against a file changed elsewhere", () => {
     const notice = page.querySelector(".channels-detail__feedback .settings-save-indicator");
     return notice?.querySelector("span")?.textContent ?? null;
   };
+
+  it("retains a created-secret notice when a stale-hash retry finds a conflicting field", async () => {
+    const { page, source, request, setFile, patches } = await openTelegram({
+      patch: () => {
+        throw new GatewayRequestError({
+          code: "INVALID_REQUEST",
+          message: "config changed since last load",
+        });
+      },
+    });
+    const path = ["channels", "telegram", "botToken"];
+    const reference = { source: "store", provider: "default", id: "TELEGRAM_TOKEN" } as const;
+    configSecretFields(source.context).hold(
+      path,
+      { saveAs: reference, value: "synthetic-token" },
+      "Bot token",
+      true,
+    );
+    edit(source, "botToken", "synthetic-token");
+    await choose(page, "DM policy", "Pairing");
+    await setFile(telegram({ ...before.channels.telegram, dmPolicy: "disabled" }), "h1");
+    findButton(page, ".channels-detail .btn.primary").click();
+    await waitForSolid(() => expect(alertText(page)).toContain("Settings changed elsewhere"));
+    expect(page.textContent).toContain("Saved TELEGRAM_TOKEN");
+    expect(request.mock.calls.filter(([method]) => method === "secrets.store.set")).toHaveLength(1);
+    expect(patches()).toHaveLength(1);
+    expect(source.channels.state.configEdits.telegram).toContainEqual({ path, value: reference });
+  });
 
   it("writes nothing over fields changed elsewhere, then lets the newer values win", async () => {
     const { page, source, patches, changeElsewhere } = await openTelegram();

@@ -292,7 +292,7 @@ export const modelsAuthStatusHandlers: GatewayRequestHandlers = {
       const {
         profileId,
         warning: configWarning,
-        billingRouteWarnings,
+        reportBillingRouteChanges,
         modelAccess,
       } = await saveModelProviderApiKey({
         config,
@@ -306,6 +306,7 @@ export const modelsAuthStatusHandlers: GatewayRequestHandlers = {
         log.info(modelAccess);
       }
       const refreshWarning = await refreshAfterCredentialMutation(context, scope.agentId);
+      const billingRouteWarnings = await reportBillingRouteChanges?.();
       const warning = [configWarning, refreshWarning].filter(Boolean).join(" ");
       const result: ModelsAuthSetApiKeyResult = {
         provider,
