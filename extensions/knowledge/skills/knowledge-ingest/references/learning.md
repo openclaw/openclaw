@@ -119,8 +119,8 @@ completed path with the same hash is already covered. Leave all originals intact
    Pass each returned `nextCursor` as `cursor` to `check` for the next page.
    If the workspace cannot be listed here, use `ls` and supply the selected
    paths in `files` in batches of up to 100. A sandbox can supply observed hashes.
-2. Read each pending workspace file with `read`. For **Saved memories**, also
-   call `knowledge_memory_import_progress` with `operation: "lancedb"`. A
+2. Read each pending workspace file with `read`. When `nextAction` asks for
+   saved database memories, call the tool with `operation: "lancedb"`. A
    pending row contains the current agent’s source text and category. Keep any
    event date stated in the text. Otherwise use the daily note’s date or let
    the importer date the claim from the row’s creation time.
@@ -133,7 +133,8 @@ completed path with the same hash is already covered. Leave all originals intact
    passages, finish them in the order given by `nextAction`. Use the indicated
    `row: {path, passage}` for each. Give each supported decision, preference, fact, commitment or
    lesson a claim `kind` and plain `text`. Include known facts so the tool can recognize duplicates. It saves the claims with a citation to the source, then records completion. For a large source, use `operation: "save"`
-   for earlier batches and `"complete"` for the last. If a hash is unavailable,
+   only while another batch remains. Finish a workspace file with both `file` and
+   the final `result`, even after a successful save. If a hash is unavailable,
    `"save"` retains the facts without a checkpoint. Only for a source that
    contains no durable facts, complete with a reason in `result.noDurableFacts` for a file or `noDurableFacts` for a saved row.
 4. For `DREAMS.md`, save only grounded inferences with `knowledge_create_claim`,

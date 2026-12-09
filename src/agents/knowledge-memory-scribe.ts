@@ -26,15 +26,16 @@ const lanceDbRecovery = {
 };
 
 function reportedStatus(text: string) {
-  return text
-    .split(/\n|(?<=[.!?])\s+(?=[*_`>]*scribe status\b)/i)
-    .map((line) =>
-      line
-        .replace(/[*\x60>]/g, "")
-        .trim()
-        .replace(/^_+|_+$/g, ""),
-    )
-    .findLast((line) => /^Scribe status\s*:\s*(?:on|done|failed|needs[ -]attention)\b/i.test(line));
+  const lines = text.split(/\n|(?<=[.!?])\s+(?=[*_`>]*scribe status\b)/i).map((line) =>
+    line
+      .replace(/[*\x60>]/g, "")
+      .trim()
+      .replace(/^_+|_+$/g, ""),
+  );
+  const index = lines.findLastIndex((line) =>
+    /^Scribe status\s*:\s*(?:on|done|failed|needs[ -]attention)\b/i.test(line),
+  );
+  return index < 0 ? undefined : lines.slice(index).filter(Boolean).join(" ");
 }
 
 export function hasLanceDbImportSource(
@@ -178,14 +179,6 @@ export class MemoryScribeWork {
         });
       }
     }
-    if (
-      this.sources &&
-      progress.saved !== undefined &&
-      !progress.completed.length &&
-      !progress.finishedPassage
-    ) {
-      return 'This batch was saved. For more claims, save the next batch. If this was the final batch for a row or a file with a verified hash, repeat the full save call and change only operation to "complete". Keep file and result together, or row and items together. A file without a verified hash cannot be checkpointed.';
-    }
     const next = this.nextAction();
     if (
       !next &&
@@ -259,12 +252,33 @@ export class MemoryScribeWork {
     if (/^Scribe status\s*:\s*done\b/i.test(status)) {
       return this.report();
     }
-    const recovery = this.lanceDbStatus;
-    if (
-      (recovery === "migration-required" || recovery === "plugin-required") &&
-      /^Scribe status\s*:\s*(?:failed|needs[ -]attention)\b/i.test(status)
-    ) {
-      return this.report(text.trim());
+    const failure =
+      /^(Scribe status\s*:\s*(?:failed|needs[ -]attention))\b\s*[—–:-]?\s*(.*)$/i.exec(status);
+    if (failure) {
+      const recovery = this.lanceDbStatus;
+      if (recovery === "migration-required" || recovery === "plugin-required") {
+        // The reader owns its diagnosis. Keep separately reported failures on the status line.
+        const readerDetail =
+          recovery === "migration-required"
+            ? /^(?:(?:for |these |the )?LanceDB\b|(?:run )?openclaw doctor --fix\b|(?:then )?restart OpenClaw\b)/i
+            : /^(?:(?:for |the )?LanceDB\b|to import saved memories,|(?:the )?Memory \(LanceDB\) plugin\b)/i;
+        const detail = failure[2]!
+          .split(/(?<=[.!?])\s+/)
+          .filter(
+            (sentence) =>
+              sentence &&
+              !readerDetail.test(sentence) &&
+              !/^start the import again[.!]?$/i.test(sentence),
+          )
+          .join(" ");
+        return this.report(detail ? `${failure[1]} — ${detail}` : undefined);
+      }
+      if (
+        recovery ||
+        [...this.files.values()].some((file) => file.hasSavedFacts || file.state === "processed")
+      ) {
+        return this.report(status);
+      }
     }
     return undefined;
   };
@@ -274,7 +288,10 @@ export class MemoryScribeWork {
     const processed = states.filter(({ state }) => state === "processed").length;
     const skipped = states.filter(({ state }) => state === "skipped").length;
     const reviewed = states.filter(({ state }) => state === "reviewed").length;
-    const unverified = states.length - processed - skipped - reviewed;
+    const partial = states.filter(
+      (file) => file.state === "unverified" && file.hasSavedFacts,
+    ).length;
+    const unverified = states.length - processed - skipped - reviewed - partial;
     const noun = [...this.files.keys()].some((path) => path.startsWith("lancedb:"))
       ? "source"
       : "file";
@@ -292,11 +309,6 @@ export class MemoryScribeWork {
     const lanceDbIssue = this.lanceDbStatus
       ? {
           ...lanceDbRecovery,
-          "migration-required": /\bopenclaw doctor --fix\b/i.test(failure ?? "")
-            ? /\brestart OpenClaw\b/i.test(failure ?? "")
-              ? undefined
-              : "Restart OpenClaw."
-            : lanceDbRecovery["migration-required"],
           failed:
             "Could not read LanceDB memories. Check the Memory (LanceDB) plugin and its database.",
           unavailable: "LanceDB memories were skipped in this conversation.",
@@ -325,6 +337,7 @@ export class MemoryScribeWork {
         processed ? `Processed ${files(processed)}.` : undefined,
         reviewed ? `Reviewed ${files(reviewed)} with no durable facts reported.` : undefined,
         skipped ? `Skipped ${files(skipped)} already imported.` : undefined,
+        partial ? `Saved facts from ${files(partial)} without a completed checkpoint.` : undefined,
         unverified ? `Could not confirm the import for ${files(unverified)}.` : undefined,
       ]
         .filter(Boolean)
@@ -338,7 +351,7 @@ export class MemoryScribeWork {
       morePages ||
       (this.lanceDbStatus !== undefined && this.lanceDbStatus !== "unavailable") ||
       states.some(({ state, sha256 }) => state === "unverified" && (this.sources || sha256));
-    if (!needsRetry) {
+    if (!needsRetry && !failure) {
       return `Scribe status: done — ${summary}`;
     }
     return [

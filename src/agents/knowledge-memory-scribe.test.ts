@@ -65,8 +65,13 @@ it("reports a saved workspace fact when the last batch has no further facts", as
   const file = { path: "MEMORY.md", sha256: "a" };
   const listing = { files: [file], completed: [] };
   await work.observe(listing);
-  await work.observe({ completed: [], saved: 1 }, file);
-  expect(work.report()).toContain("Could not confirm the import for 1 file.");
+  const next = await work.observe({ completed: [], saved: 1 }, file);
+  expect(next).toContain(
+    '"operation":"complete","file":{"path":"MEMORY.md","sha256":"a"},"result":',
+  );
+  expect(work.formatReport("Scribe status: failed — Couldn’t finish the file.")).toMatch(
+    /Couldn’t finish the file.*Saved facts from 1 file.*without a completed checkpoint/i,
+  );
   await work.observe(listing);
   await work.observe({ completed: [file.path], noDurableFacts: "No further facts." }, file);
   await work.observe({ ...firstLanceDbPage, lanceDbStatus: "migration-required" });
@@ -76,6 +81,11 @@ it("reports a saved workspace fact when the last batch has no further facts", as
   expect(reply).toContain("Processed 1 file.");
   expect(reply).toContain("The index is busy.");
   expect(reply?.match(/openclaw doctor --fix/g)).toHaveLength(1);
+  expect(
+    work.formatReport(
+      "Scribe status: failed — LanceDB migration required; memories processed.\nRun openclaw doctor --fix, restart OpenClaw, then retry.",
+    ),
+  ).toBe(work.report());
 });
 
 it("advances oversized saved rows one verified passage at a time", async () => {
@@ -85,7 +95,9 @@ it("advances oversized saved rows one verified passage at a time", async () => {
   const row = { path: "lancedb:large", sha256: "a", passages: ["first", "second"] };
   const page = { ...firstLanceDbPage, files: [row] };
   expect(await work.observe(page)).toContain('"passage":1');
-  expect(await work.observe({ completed: [], saved: 1 })).toContain("repeat the full save call");
+  expect(await work.observe({ completed: [], saved: 1 }, row)).toContain(
+    '"row":{"path":"lancedb:large","passage":1},"items"',
+  );
   expect(await work.observe(page)).toContain('"passage":1');
   expect(await work.observe({ hashForListedRow: row.path, passage: 2 })).toBeUndefined();
   expect(await work.observe({ completed: [], saved: 1, finishedPassage: 1 }, row)).toContain(
