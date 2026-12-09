@@ -114,13 +114,14 @@ function DashboardGrid(props: {
   const layout = createMemo(() => dashboardTrackLayout(props.groups, props.view, metrics()));
   // Pin endpoints and neighboring dashboard tracks globally, including across group headings.
   const positioned = () => windowed() && view().measurements.length > 0;
-  const focusedTrack = createMemo(
-    () => layout().indexes.get(props.returnEntry?.key ?? focused() ?? "")?.track,
-  );
   const pinned = createMemo(() => {
-    const { tracks, groups } = layout();
+    const { indexes, tracks, groups } = layout();
     const result = new Set<number>([groups[0]!.bodyStart, tracks.length - 1]);
-    const track = focusedTrack();
+    const returnTrack = indexes.get(props.returnEntry?.key ?? "")?.track;
+    if (returnTrack !== undefined) {
+      result.add(returnTrack);
+    }
+    const track = indexes.get(focused() ?? "")?.track;
     if (track !== undefined) {
       result.add(track);
       for (const step of [-1, 1]) {
