@@ -231,6 +231,8 @@ it(
       await expect(fs.readFile(finishedAfterReply, "utf8")).resolves.toBe("done");
       expect(result.stderr).not.toContain("completion delivery failed");
       expect(result.stderr).not.toContain("CLI cleanup failed");
+      expect(result.stderr).not.toContain("agent cleanup timed out");
+      expect(result.stderr).toContain("agent database clean-close receipt: written");
     } finally {
       await fs.writeFile(release, "ready");
       await server.close();
