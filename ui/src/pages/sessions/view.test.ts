@@ -263,6 +263,30 @@ describe("sessions view", () => {
     expect(titles()).toEqual(["Pinned work", "Today work", "Yesterday work"]);
   });
 
+  it("releases visible places and selects only visible roots when Pinned is collapsed", async () => {
+    const onSelectPage = vi.fn();
+    await renderSettled([createRow("pin"), createRow("recent")], {
+      personalSidebarEntries: ["session:pin"],
+      visibleRows: 1,
+      onSelectPage,
+    });
+    const toggle = expectDefined(getButton("button.session-list__heading"), "Pinned disclosure");
+    expect(titles()).toEqual(["pin"]);
+    toggle.click();
+    flush();
+    expect(toggle.getAttribute("aria-expanded")).toBe("false");
+    expect(titles()).toEqual(["recent"]);
+    expect(query(".sessions-load-more")).toBeNull();
+    getButton(".sessions-select")!.click();
+    flush();
+    getButton(".sessions-selection__all")!.click();
+    expect(onSelectPage).toHaveBeenCalledWith(["recent"]);
+    toggle.click();
+    flush();
+    expect(toggle.getAttribute("aria-expanded")).toBe("true");
+    expect(titles()).toEqual(["pin"]);
+  });
+
   it("names agent groups before identity hydration and distinguishes matches", async () => {
     const rows = ["design-ops", "editor-east", "editor-west", "intake-bot"].map((id) =>
       createRow("agent:" + id + ":main"),

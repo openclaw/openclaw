@@ -228,6 +228,33 @@
   line-height: 16px;
 }
 
+.session-list__disclosure {
+  align-self: flex-start;
+  align-items: center;
+  gap: 4px;
+  margin-block: -4px 4px;
+  padding: 0;
+  border: 0;
+  background: none;
+  font-family: inherit;
+  cursor: pointer;
+}
+
+.session-list__disclosure:hover {
+  color: var(--text-strong);
+}
+
+.session-list__disclosure:focus-visible {
+  border-radius: var(--radius-sm);
+  outline: none;
+  box-shadow: var(--focus-ring);
+}
+
+.session-list__disclosure svg {
+  width: 12px;
+  height: 12px;
+}
+
 .session-list__rows {
   display: flex;
   flex-direction: column;
