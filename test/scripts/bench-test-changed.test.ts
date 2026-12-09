@@ -1,4 +1,3 @@
-// Bench Test Changed tests cover bench test changed script behavior.
 import { spawnSync } from "node:child_process";
 import { describe, expect, it } from "vitest";
 import {
@@ -42,6 +41,15 @@ describe("bench-test-changed script", () => {
       output:
         "child completed\n[bench-test-changed] routed missing maximum resident set size from /usr/bin/time -l output\n",
       status: 1,
+    });
+  });
+
+  it("preserves the child failure when RSS output is missing", () => {
+    const output = "child failed";
+    expect(resolveBenchRssResult({ label: "routed", output, rss: true, status: 23 })).toEqual({
+      maxRssBytes: null,
+      output,
+      status: 23,
     });
   });
 
