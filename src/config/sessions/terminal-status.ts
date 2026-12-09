@@ -19,7 +19,7 @@ export function recoverTerminalSessionEntryForVisibleTurn(entry: SessionEntry): 
     runtimeMs: undefined,
     lastRunError: undefined,
     suppressErrorNotice: undefined,
-    abortedLastRun: undefined,
+    abortedLastRun: false,
   };
 }
 
