@@ -453,6 +453,7 @@ it("toasts once for an unconfirmed reference save and keeps ordinary Save and Ca
   editInput(id, "CHANGED_KEY");
   flush();
   click("Save");
+  await vi.dynamicImportSettled();
   await vi.waitFor(() =>
     expect(dialog.textContent).toContain("OpenClaw couldn’t confirm the save."),
   );
