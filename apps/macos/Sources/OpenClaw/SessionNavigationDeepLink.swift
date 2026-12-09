@@ -1,6 +1,5 @@
 import Foundation
 
-/// A Mac-only navigation intent. This link carries neither credentials nor an agent command.
 struct SessionNavigationDeepLink: Equatable {
     let sessionKey: String
 
@@ -14,8 +13,13 @@ struct SessionNavigationDeepLink: Equatable {
               let items = components.queryItems, items.count == 1,
               items[0].name == "sessionKey", let key = items[0].value,
               key.utf8.count <= 512,
-              key.range(of: #"\Aagent:[a-z0-9][a-z0-9_-]*(?::[a-zA-Z0-9_~-][a-zA-Z0-9_.~-]*)+\z"#,
-                        options: .regularExpression) != nil
+              key == key.trimmingCharacters(in: .whitespacesAndNewlines),
+              key.rangeOfCharacter(from: .controlCharacters) == nil,
+              let owner = key.range(of: #"\Aagent:[a-z0-9][a-z0-9_-]{0,63}:"#,
+                                    options: .regularExpression)
+        else { return nil }
+        let segments = key[owner.upperBound...].split(separator: ":", omittingEmptySubsequences: false)
+        guard !segments.isEmpty, segments.allSatisfy({ !$0.isEmpty && $0 != "." && $0 != ".." })
         else { return nil }
         self.sessionKey = key
     }
