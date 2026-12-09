@@ -181,7 +181,7 @@ export default {
         submit: "Start",
       },
     },
-    sessionNotCreated: "Couldn’t create the scribe’s session.",
+    sessionNotCreated: "Couldn’t confirm that the scribe’s session was created.",
     scheduleRequired: "An ongoing scribe needs a schedule.",
     actionFailed: "Couldn’t complete this action.",
     refusals: {

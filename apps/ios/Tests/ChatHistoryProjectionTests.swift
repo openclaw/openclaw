@@ -72,6 +72,47 @@ final class ChatHistoryProjectionTests: XCTestCase {
         return actual
     }
 
+    func testHistoricalTextRowRebuildsForEditedTextAndNewSession() {
+        let model = self.model()
+        defer { model.detachTransport() }
+        let original = OpenClawChatMessage(
+            role: "assistant", content: [.init(type: "text", text: "Before")], timestamp: 1)
+        func inputs(_ message: OpenClawChatMessage, generation: UInt64 = 0) -> ChatHistoricalTextRowInputs {
+            ChatHistoricalTextRowInputs(
+                scope: .init(
+                    modelID: ObjectIdentifier(model),
+                    sessionTarget: model.currentSessionTarget,
+                    sessionGeneration: generation),
+                message: message,
+                metadata: nil,
+                sources: [],
+                calls: [],
+                reply: nil,
+                tokens: nil,
+                variant: .standard,
+                options: [],
+                showsAvatar: false,
+                footerState: nil,
+                speech: nil,
+                onboarding: false,
+                showsActions: true,
+                showsComposer: true,
+                assistantName: nil)
+        }
+        XCTAssertTrue(ChatHistoricalTextRowInputs.accepts(original))
+        XCTAssertEqual(inputs(original), inputs(original))
+        var edited = original
+        edited.content = [.init(type: "text", text: "After")]
+        XCTAssertEqual(edited.id, original.id)
+        XCTAssertNotEqual(inputs(edited), inputs(original))
+        XCTAssertNotEqual(inputs(original, generation: 1), inputs(original))
+        edited.presentationBlockIndex = 0
+        XCTAssertFalse(ChatHistoricalTextRowInputs.accepts(edited))
+        edited = original
+        edited.content.append(.init(type: "image"))
+        XCTAssertFalse(ChatHistoricalTextRowInputs.accepts(edited))
+    }
+
     func testStreamingWordsStayInTailUntilToolSealsNarration() throws {
         let model = self.model()
         defer { model.detachTransport() }
@@ -228,6 +269,84 @@ final class ChatHistoryProjectionTests: XCTestCase {
         rows.append(message("assistant", "Arrived late", "old", 5))
         model.replaceMessages(rows)
         _ = self.checked(self.inputs(model))
+    }
+
+    private func sharesCellStorage(_ lhs: [ChatAssistantListCell], _ rhs: [ChatAssistantListCell]) -> Bool {
+        lhs.withUnsafeBufferPointer { left in
+            rhs.withUnsafeBufferPointer { right in
+                !left.isEmpty && left.baseAddress == right.baseAddress
+            }
+        }
+    }
+
+    func testConfirmingSessionIDReusesUnchangedListCells() {
+        let model = self.model()
+        defer { model.detachTransport() }
+        let history = ChatAssistantListCell.History()
+        let rows: [ChatTranscriptRow] = (0..<120).map { index in
+            .message(.init(
+                role: index.isMultiple(of: 2) ? "user" : "assistant",
+                content: [.init(type: "text", text: "Message \(index)")],
+                timestamp: Double(index),
+                transcriptRunID: "turn-\(index / 2)"))
+        }
+        func project() -> [ChatAssistantListCell] {
+            history.project(rows: rows, model: model, liveRunID: nil, hasLive: false, search: false)
+        }
+        XCTAssertNil(model.sessionId)
+        let cached = project()
+        XCTAssertEqual(cached.count, rows.count)
+        model.sessionId = "first"
+        let confirmed = project()
+        let reused = self.sharesCellStorage(cached, confirmed)
+        print(
+            "First session ID confirmation: \(reused ? 0 : 1) flat list rebuild(s), \(reused ? 0 : confirmed.count) reprojected cells")
+        XCTAssertTrue(reused, "Confirming the first ID must reuse the cached cells")
+        XCTAssertEqual(confirmed.map(\.id), cached.map(\.id))
+        XCTAssertEqual(confirmed.map(\.joinsAbove), cached.map(\.joinsAbove))
+        XCTAssertEqual(confirmed.map(\.joinsBelow), cached.map(\.joinsBelow))
+        XCTAssertEqual(confirmed.map(\.readingMembers), cached.map(\.readingMembers))
+        XCTAssertTrue(self.sharesCellStorage(confirmed, project()))
+        model.sessionId = "replacement"
+        let replaced = project()
+        XCTAssertFalse(self.sharesCellStorage(confirmed, replaced), "The confirmed ID must be recorded")
+        model.sessionId = nil
+        XCTAssertFalse(self.sharesCellStorage(replaced, project()))
+    }
+
+    func testSessionIDConfirmationDoesNotReuseChangedListInputs() {
+        let model = self.model()
+        let other = self.model()
+        defer {
+            model.detachTransport()
+            other.detachTransport()
+        }
+        let row = ChatTranscriptRow.message(.init(
+            role: "user", content: [.init(type: "text", text: "Old")], timestamp: 1))
+        let newRow = ChatTranscriptRow.message(.init(
+            role: "user", content: [.init(type: "text", text: "New")], timestamp: 2))
+        func check(
+            _ change: () -> Void = {}, owner: OpenClawChatViewModel? = nil,
+            rows: [ChatTranscriptRow]? = nil, live: Bool = false, run: String? = nil, search: Bool = false,
+            file: StaticString = #filePath, line: UInt = #line)
+        {
+            let history = ChatAssistantListCell.History()
+            model.sessionId = nil
+            let cached = history.project(rows: [row], model: model, liveRunID: nil, hasLive: false, search: false)
+            change()
+            let next = owner ?? model
+            next.sessionId = "confirmed"
+            let result = history.project(
+                rows: rows ?? [row], model: next, liveRunID: run, hasLive: live, search: search)
+            XCTAssertFalse(self.sharesCellStorage(cached, result), file: file, line: line)
+        }
+        check(owner: other)
+        check(rows: [newRow])
+        check(live: true)
+        check(run: "other-run")
+        check(search: true)
+        check { model.sessionGeneration &+= 1 }
+        check { model.switchSession(to: "another-session") }
     }
 
     func testTerminalCellProjectionMatchesFullGroupingIncludingLateRunsAndCorrections() {

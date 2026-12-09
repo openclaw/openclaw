@@ -818,7 +818,7 @@ const enSettings = {
       "Configure a provider for OpenClaw web search. External harnesses may also supply their own search tools.",
     configured: "Configured",
     pluginUnavailable: "Enable plugin to use",
-    pluginMissing: "Install plugin to use",
+    pluginMissing: "Plugin required",
     testInChat: "Test in chat",
     testInChatHint: "Open a new session with this agent and model. Nothing is sent automatically.",
     needsSetup: "Needs setup",
@@ -1182,7 +1182,7 @@ const enSettings = {
       setupDescription:
         "Choose how to connect. Setup can also verify and select a model for this agent.",
       done: "Provider credentials saved.",
-      statusRefreshFailed: "Sign-in saved, but refreshing status failed. Retry",
+      statusRefreshFailed: "Couldn’t refresh provider status. Select Retry to check again.",
       startChat: "Start a new chat with {model}",
       modelReady: "{model} is ready for your agent.",
       missingSelection:
@@ -1223,9 +1223,9 @@ const enSettings = {
       ready: "Ready",
       expiring: "Expiring",
       expired: "Expired",
-      missing: "Not signed in",
+      missing: "A credential needs attention",
       apiKey: registerModelProviderAuthEnglish.catalog.modelProviders.status.apiKey,
-      denied: "Credentials rejected",
+      denied: "Can’t access the provider’s model list",
       signInExpired: "Sign-in expired",
       refreshing: "Refreshing",
       managedExternally: "Managed externally",
@@ -1347,12 +1347,12 @@ const enSettings = {
       latency: "Request round-trip: {ms} ms",
       status: {
         ok: "Access verified",
-        auth: "Authentication failed",
-        rate_limit: "Rate limited",
+        auth: "Authentication not verified",
+        rate_limit: "Rate or capacity limit",
         billing: "Billing problem",
         timeout: "Timed out",
-        format: "Invalid response",
-        unknown: "Access failed",
+        format: "Model, request, or response issue",
+        unknown: "Access check failed",
         no_model: "No models available",
         partial: "Access verified with warnings",
       },
@@ -1619,7 +1619,6 @@ const enSettings = {
       keepGatewayRunning: "Keep OpenClaw running when the app is closed",
       keepGatewayRunningHint:
         "Runs the Gateway as a background service so channels and automations keep working after you quit OpenClaw.",
-      keepGatewayRunningFailed: "Couldn’t change whether OpenClaw stays running. Try again.",
       quickChat: "Quick chat enabled",
       quickChatHint:
         "Show a floating composer for quick messages, summoned with a global shortcut.",
@@ -2291,7 +2290,7 @@ const enSettings = {
     autoSaveConflict: registerSettingsSidebarEnglish.catalog.configView.autoSaveConflict,
     retry: registerSettingsSidebarEnglish.catalog.configView.retry,
     applyChanges: registerSettingsSidebarEnglish.catalog.configView.applyChanges,
-    reloadBlocked: en.configView.reloadBlocked,
+    reloadBlocked: registerSettingsSidebarEnglish.catalog.configView.reloadBlocked,
     rawDraftBlocksApply: registerSettingsSidebarEnglish.catalog.configView.rawDraftBlocksApply,
     rawDraftBlocksFormEdit:
       registerSettingsSidebarEnglish.catalog.configView.rawDraftBlocksFormEdit,
