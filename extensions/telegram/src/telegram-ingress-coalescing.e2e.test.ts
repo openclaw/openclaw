@@ -14,7 +14,10 @@ import {
   holdTelegramMediaTimeouts,
   resolveFlushTimerForDelay,
 } from "./bot-media-timers.test-support.js";
-import { telegramBotInfoForTest } from "./bot.create-telegram-bot.test-support.js";
+import {
+  createTelegramPrivateMediaContext,
+  telegramBotInfoForTest,
+} from "./bot.create-telegram-bot.test-support.js";
 import { runTelegramChannelInboundEventWithHarness } from "./bot.test-helpers.js";
 import type {
   TelegramIngressMonitorOptions,
@@ -22,7 +25,7 @@ import type {
 } from "./telegram-ingress-coalescing-fixture.test-support.js";
 import {
   holdForwardWindow,
-  photoUpdate,
+  photoUpdate as albumPhotoUpdate,
   forwardedPhotoUpdate,
   forwardedTextUpdate,
   textUpdate,
@@ -283,7 +286,7 @@ describe("Telegram durable ingress coalescing", () => {
     });
     const queue = openTelegramIngressQueue({ stateDir });
     const album = [911, 912, 913, 914].map((updateId, index) => {
-      const update = photoUpdate({
+      const update = albumPhotoUpdate({
         updateId,
         messageId: index + 1,
         ...(index === 0 ? { caption: "four photos" } : {}),
@@ -555,14 +558,50 @@ describe("Telegram durable ingress coalescing", () => {
     }
   });
 
+  function photoUpdate({
+    messageId,
+    mediaGroupId,
+    caption,
+  }: {
+    messageId: number;
+    mediaGroupId: string | undefined;
+    caption?: string;
+  }) {
+    const { message } = createTelegramPrivateMediaContext({
+      messageId,
+      fileId: `photo-${messageId}`,
+    });
+    return {
+      update_id: 1_500 + messageId,
+      message: { ...message, caption, ...(mediaGroupId ? { media_group_id: mediaGroupId } : {}) },
+    };
+  }
+
+  it("dispatches a standalone photo without advancing the album clock", async () => {
+    const { monitor } = await createMonitor({ productionTimings: true });
+    useIngressTimers();
+    monitor.start();
+    await monitor.admit(
+      photoUpdate({ messageId: 1, mediaGroupId: undefined, caption: "Site photo" }),
+    );
+    await monitor.waitForIdle();
+    expect(downstreamTurns).toHaveBeenCalledOnce();
+    expect(downstreamTurns.mock.calls[0]?.[0]).toMatchObject({
+      RawBody: "Site photo",
+      media: [{ path: "/tmp/photo-1.jpg" }],
+    });
+    await tombstones(1_501);
+  });
+
   it("keeps photos arriving 1,040 ms apart in one captioned turn", async () => {
     const { monitor } = await createMonitor({ productionTimings: true });
     useIngressTimers();
     monitor.start();
-    await monitor.admit(photoUpdate({ updateId: 1_501, messageId: 1, caption: "Site photos" }));
+    const mediaGroupId = "site-album";
+    await monitor.admit(photoUpdate({ messageId: 1, mediaGroupId, caption: "Site photos" }));
     await monitor.waitForIdle();
     await vi.advanceTimersByTimeAsync(1_040);
-    await monitor.admit(photoUpdate({ updateId: 1_502, messageId: 2 }));
+    await monitor.admit(photoUpdate({ messageId: 2, mediaGroupId }));
     await monitor.waitForIdle();
     await vi.advanceTimersByTimeAsync(2_000);
     await monitor.waitForDeferredClaims();
@@ -580,7 +619,7 @@ describe("Telegram durable ingress coalescing", () => {
     monitor.start();
     try {
       for (const [index, name] of ["A", "B", "A"].entries()) {
-        const update = photoUpdate({
+        const update = albumPhotoUpdate({
           updateId: 1_301 + index,
           messageId: 1_301 + index,
           ...(index < 2 ? { caption: `Album ${name}` } : {}),
@@ -611,8 +650,8 @@ describe("Telegram durable ingress coalescing", () => {
     {
       buffer: "album",
       delayMs: 40,
-      first: photoUpdate({ updateId: 1_101, messageId: 1, caption: "Buffered context" }),
-      second: photoUpdate({ updateId: 1_102, messageId: 2 }),
+      first: albumPhotoUpdate({ updateId: 1_101, messageId: 1, caption: "Buffered context" }),
+      second: albumPhotoUpdate({ updateId: 1_102, messageId: 2 }),
       media: [
         { path: "/tmp/photo-1.jpg", kind: "image" },
         { path: "/tmp/photo-2.jpg", kind: "image" },
@@ -684,8 +723,8 @@ describe("Telegram durable ingress coalescing", () => {
         monitor,
         queue,
         stateDir,
-        first: photoUpdate({ updateId: 1_401, messageId: 1, caption: "Deadline photo album" }),
-        second: photoUpdate({ updateId: 1_402, messageId: 2 }),
+        first: albumPhotoUpdate({ updateId: 1_401, messageId: 1, caption: "Deadline photo album" }),
+        second: albumPhotoUpdate({ updateId: 1_402, messageId: 2 }),
       });
       const listUnsettled = queue.listUnsettled?.bind(queue);
       if (!listUnsettled) {
@@ -746,7 +785,7 @@ describe("Telegram durable ingress coalescing", () => {
         monitor,
         queue,
         stateDir,
-        first: photoUpdate({ updateId: 1_301, messageId: 1, caption: "Single photo album" }),
+        first: albumPhotoUpdate({ updateId: 1_301, messageId: 1, caption: "Single photo album" }),
         second: textUpdate({ updateId: 1_302, messageId: 2, text: "Unrelated plain text" }),
       });
 
