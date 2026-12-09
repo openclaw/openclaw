@@ -218,17 +218,21 @@ const defaultHtmlRenderer: HtmlRichTextRenderer = {
 export function htmlNodesToRichText(
   nodes: readonly HtmlNode[],
   renderer: HtmlRichTextRenderer = defaultHtmlRenderer,
+  range?: { start: number; end: number },
 ): RichText {
   const renderNode = (node: HtmlNode): RichText | undefined => {
     if (node.kind === "text") {
       return renderer.text(node) || undefined;
     }
-    const children = () => htmlNodesToRichText(node.children, renderer);
+    const children = () => htmlNodesToRichText(node.children, renderer, range);
     const emit = (build: () => RichText): RichText =>
       node.closed
         ? build()
         : [
-            renderer.atom({ start: node.start, end: node.start + node.raw.length }, node.raw),
+            renderer.literal(
+              { start: node.start, end: node.start + node.raw.length },
+              () => node.raw,
+            ),
             children(),
           ];
     const wrap = (build: (text: RichText) => RichText) =>
@@ -293,7 +297,23 @@ export function htmlNodesToRichText(
     return renderer.literal(node, () => serializeHtmlNodes([node]));
   };
   const parts: RichText[] = [];
-  for (const node of nodes) {
+  let first = 0;
+  if (range && nodes[0] && nodes[0].end <= range.start) {
+    let high = nodes.length;
+    while (first < high) {
+      const mid = (first + high) >>> 1;
+      if (nodes[mid]!.end <= range.start) {
+        first = mid + 1;
+      } else {
+        high = mid;
+      }
+    }
+  }
+  for (let i = first; i < nodes.length; i++) {
+    const node = nodes[i]!;
+    if (range && node.start >= range.end) {
+      break;
+    }
     const value = renderNode(node);
     if (value !== undefined) {
       parts.push(value);

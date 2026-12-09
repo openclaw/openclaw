@@ -1,5 +1,5 @@
 import { assert, describe, expect, it } from "vitest";
-import { measureInputRichBlocks, type InputRichBlock } from "./rich-block-model.js";
+import { measureInputRichBlocks, type InputRichBlock, type RichText } from "./rich-block-model.js";
 import { splitTelegramRichBlocks } from "./rich-block-split.js";
 import { markdownToTelegramRichBlocks } from "./rich-blocks.js";
 
@@ -209,6 +209,37 @@ describe("block HTML islands", () => {
 });
 
 describe("inline HTML islands", () => {
+  it.each([
+    ["code", "code"],
+    ["b", "bold"],
+    ["i", "italic"],
+    ["s", "strikethrough"],
+    ["u", "underline"],
+    ["tg-spoiler", "spoiler"],
+  ] as const)("keeps <%s> formatting across Markdown blocks only when closed", (tag, type) => {
+    const body = "first\n\nsecond\n\n- item\n\n# heading\n\n> quote";
+    const expectedBlocks = (first: RichText, wrap: (text: string) => RichText, last: RichText) => [
+      { type: "paragraph", text: first },
+      { type: "paragraph", text: ["\n", wrap("second")] },
+      { type: "list", items: [{ blocks: [{ type: "paragraph", text: wrap("item") }] }] },
+      { type: "heading", size: 1, text: wrap("heading") },
+      { type: "blockquote", blocks: [{ type: "paragraph", text: last }] },
+    ];
+    const wrap = (text: string): RichText => ({ type, text });
+    const nested = (text: string): RichText => ({ type: "italic", text: wrap(text) });
+    for (const [open, close, style] of [
+      [`<${tag}>`, `</${tag}>`, wrap],
+      [`<i><${tag}>`, `</${tag}></i>`, nested],
+    ] as const) {
+      expect(blocksFor(`before ${open}${body}${close} after`)).toEqual(
+        expectedBlocks(["before ", style("first")], style, [style("quote"), " after"]),
+      );
+    }
+    const unclosed = markdownToTelegramRichBlocks(`before <${tag}>${body} after`);
+    expect(unclosed.plainText).toContain(`before <${tag}>first`);
+    expect(JSON.stringify(unclosed.blocks)).not.toContain(`"type":"${type}"`);
+  });
+
   it.each<[string, string, string[], string[]]>([
     [
       "supported inline tags",

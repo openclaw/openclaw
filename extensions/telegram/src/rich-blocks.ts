@@ -201,7 +201,8 @@ function irRangeToRichText(
   ir: MarkdownIR,
   rangeStart: number,
   rangeEnd: number,
-  skipEntityDetection = false,
+  skipEntityDetection: boolean,
+  nodes: readonly HtmlNode[] = parseHtmlFragment(ir),
 ): RichText {
   const slice = sliceMarkdownIR(ir, rangeStart, rangeEnd);
   const text = slice.text;
@@ -253,30 +254,48 @@ function irRangeToRichText(
     | { kind: "atom"; value: RichText }
   );
   const leaves: Leaf[] = [];
-  const nodes = text.includes("<") ? parseHtmlFragment(slice) : [];
-  const hasElement = (children: readonly HtmlNode[]): boolean =>
-    children.some((node) => node.kind === "element" && (node.closed || hasElement(node.children)));
-  if (hasElement(nodes)) {
-    // Keep HTML wrappers and atomic islands on the same source axis as Markdown.
-    // One sweep can then apply annotation dominance without breaking authored HTML.
-    const recordText = ({ start, end }: { start: number; end: number }) => {
-      leaves.push({ kind: "text", start, end });
+  if (nodes.length) {
+    const local = ({ start, end }: { start: number; end: number }) => ({
+      start: Math.max(start, rangeStart) - rangeStart,
+      end: Math.min(end, rangeEnd) - rangeStart,
+    });
+    const recordText = (range: { start: number; end: number }) => {
+      const { start, end } = local(range);
+      const previous = leaves.at(-1);
+      if (end > start) {
+        if (previous?.kind === "text" && previous.end === start) {
+          previous.end = end;
+        } else {
+          leaves.push({ kind: "text", start, end });
+        }
+      }
       return "";
     };
-    htmlNodesToRichText(nodes, {
-      text: recordText,
-      literal: recordText,
-      wrap: ({ start, end }, wrap, children) => {
-        spans.push({ kind: "html", start, end, wrap });
-        return children();
+    htmlNodesToRichText(
+      nodes,
+      {
+        text: recordText,
+        literal: recordText,
+        wrap: (range, wrap, children) => {
+          spans.push({ kind: "html", ...local(range), wrap });
+          return children();
+        },
+        atom: (range, value) => {
+          const { start, end } = local(range);
+          if (end > start) {
+            const literal =
+              range.start < rangeStart ||
+              range.end > rangeEnd ||
+              slice.annotations?.some((span) => span.start < end && span.end > start);
+            leaves.push(
+              literal ? { kind: "text", start, end } : { kind: "atom", start, end, value },
+            );
+          }
+          return "";
+        },
       },
-      atom: ({ start, end }, value) => {
-        // An indivisible replacement must not hide a protected source annotation.
-        const annotated = slice.annotations?.some((span) => span.start < end && span.end > start);
-        leaves.push(annotated ? { kind: "text", start, end } : { kind: "atom", start, end, value });
-        return "";
-      },
-    });
+      { start: rangeStart, end: rangeEnd },
+    );
   } else {
     leaves.push({ kind: "text", start: 0, end: text.length });
   }
@@ -357,7 +376,7 @@ function splitParagraphs(
   ir: MarkdownIR,
   start: number,
   end: number,
-  skipEntityDetection = false,
+  renderText: (start: number, end: number) => RichText,
 ): InputRichBlockParagraph[] {
   if (end <= start) {
     return [];
@@ -372,7 +391,7 @@ function splitParagraphs(
     if (absEnd <= absStart) {
       return;
     }
-    const text = irRangeToRichText(ir, absStart, absEnd, skipEntityDetection);
+    const text = renderText(absStart, absEnd);
     // Inline island conversion can normalize a leaf to nothing (e.g. an anchor
     // with empty label); an empty paragraph is invalid wire content.
     if (text !== "") {
@@ -484,7 +503,6 @@ function collectStructuralSegments(
 }
 
 function preserveLiteralHtmlOwners(
-  ir: MarkdownIR,
   segments: readonly StructuralSegment[],
   htmlNodes: readonly HtmlNode[],
 ): void {
@@ -505,10 +523,6 @@ function preserveLiteralHtmlOwners(
   if (!owners.length) {
     return;
   }
-  // Markdown block slices must not reactivate tags whose HTML ancestor is literal.
-  ir.htmlTags = ir.htmlTags?.filter(
-    (tag) => !owners.some((owner) => tag.start >= owner.start && tag.end <= owner.end),
-  );
   for (const segment of segments) {
     if (
       segment.kind !== "table" ||
@@ -569,6 +583,7 @@ export function markdownToTelegramRichBlocks(
     rangeEnd = ir.text.length,
     htmlNodes: readonly HtmlNode[] = rootHtmlNodes,
     depth = 0,
+    inlineNodes: readonly HtmlNode[] = htmlNodes,
   ): InputRichBlock[] {
     // Leave room for the existing list-limit fallback before applying the wire
     // depth budget, but never recurse through an unbounded authored document.
@@ -583,13 +598,24 @@ export function markdownToTelegramRichBlocks(
         },
       ];
     }
-    preserveLiteralHtmlOwners(ir, segments, htmlNodes);
+    preserveLiteralHtmlOwners(segments, htmlNodes);
+    const renderText = (start: number, end: number) =>
+      irRangeToRichText(ir, start, end, skipEntityDetection, inlineNodes);
     const renderChildren = (
       children: readonly StructuralSegment[],
       start: number,
       end: number,
-      nodes: readonly HtmlNode[] = [],
-    ) => emitSegments(children, degradationReasons, start, end, nodes, depth + 1);
+      nodes?: readonly HtmlNode[],
+    ) =>
+      emitSegments(
+        children,
+        degradationReasons,
+        start,
+        end,
+        nodes ?? [],
+        depth + 1,
+        nodes ?? inlineNodes,
+      );
     const containerRank = (segment: StructuralSegment) =>
       segment.kind === "blockquote" ? 0 : segment.kind === "list" ? 1 : 2;
     const orderedSegments = [
@@ -615,7 +641,7 @@ export function markdownToTelegramRichBlocks(
         break;
       }
       if (segment.start > cursor) {
-        blocks.push(...splitParagraphs(ir, cursor, segment.start, skipEntityDetection));
+        blocks.push(...splitParagraphs(ir, cursor, segment.start, renderText));
       }
       // Segments nested inside this one (fences/headings/tables in a blockquote)
       // belong to it; consuming them here prevents a second top-level emission.
@@ -627,7 +653,7 @@ export function markdownToTelegramRichBlocks(
         next += 1;
       }
       const children = orderedSegments.slice(index + 1, next);
-      const renderChildRange = (start: number, end: number, nodes: readonly HtmlNode[] = []) =>
+      const renderChildRange = (start: number, end: number, nodes?: readonly HtmlNode[]) =>
         renderChildren(
           children.filter((child) => child.start >= start && child.end <= end),
           start,
@@ -655,13 +681,14 @@ export function markdownToTelegramRichBlocks(
                 }
                 return content;
               },
-              (start, end) => irRangeToRichText(ir, start, end, skipEntityDetection),
+              (start, end) =>
+                irRangeToRichText(ir, start, end, skipEntityDetection, segment.node.children),
             ),
           );
           break;
         }
         case "heading": {
-          const text = irRangeToRichText(ir, segment.start, segment.end, skipEntityDetection);
+          const text = renderText(segment.start, segment.end);
           if (text !== "") {
             blocks.push({ type: "heading", text, size: segment.size });
           }
@@ -696,7 +723,7 @@ export function markdownToTelegramRichBlocks(
       index = next;
     }
     if (cursor < rangeEnd) {
-      blocks.push(...splitParagraphs(ir, cursor, rangeEnd, skipEntityDetection));
+      blocks.push(...splitParagraphs(ir, cursor, rangeEnd, renderText));
     }
     return blocks;
   }
