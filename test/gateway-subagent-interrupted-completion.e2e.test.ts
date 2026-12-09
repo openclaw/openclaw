@@ -81,7 +81,6 @@ it.skipIf(process.platform === "win32")(
               text.includes("INTERRUPTED_CHILD_TASK") &&
               !text.includes("INTERRUPTED_ROOT_TASK")
             ) {
-              // Hold every child attempt; only the restart-loop breaker ends this child.
               childRequests++;
               return;
             }
@@ -162,7 +161,6 @@ it.skipIf(process.platform === "win32")(
         },
       },
     });
-    // A resumed child takes over its record under a new run id.
     const readChildRun = () => {
       assert(childKey);
       const db = openNodeSqliteDatabase(path.join(instance.stateDir, "state", "openclaw.sqlite"), {
@@ -245,8 +243,6 @@ it.skipIf(process.platform === "win32")(
         ).toMatchObject({ status: "ok" });
         await vi.waitFor(() => expect(childRequests).toBe(1), { timeout: 30_000 });
         assert(childKey);
-        // Three unclean boots inside five minutes trip the restart-loop breaker: the first two
-        // crashes resume the running child, and the third settles it as interrupted.
         phase = "restart loop";
         for (const resumed of [2, 3]) {
           await restart(true);
