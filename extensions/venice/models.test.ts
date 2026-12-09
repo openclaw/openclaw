@@ -73,6 +73,10 @@ describe("venice-models", () => {
       ...livePricing(9, 3, 1),
       extended: { context_token_threshold: 17, input: { usd: 12 }, output: { usd: 4 } },
     },
+    {
+      ...livePricing(9, 3, 1, 0),
+      extended: { context_token_threshold: 17, ...livePricing(12, 4, 2) },
+    },
   ])("keeps the whole offline schedule for missing or invalid live pricing %j", async (pricing) => {
     const models = await discoverVeniceModels([
       { id: "grok-4-5", pricing },

@@ -10,7 +10,6 @@ function readVeniceRates(value: unknown): ModelDefinitionConfig["cost"] | undefi
     "cache_input",
     "cache_write",
   ].map((field, index) => {
-    // Venice omits cache prices when caching is unsupported or writes are not charged.
     if (index >= 2 && row?.[field] === undefined) {
       return 0;
     }
@@ -27,7 +26,6 @@ function readVeniceRates(value: unknown): ModelDefinitionConfig["cost"] | undefi
   return { input, output, cacheRead, cacheWrite };
 }
 
-/** Venice's public /models prices are USD per million tokens, for the whole request. */
 export function parseVeniceModelPricing(value: unknown): ModelDefinitionConfig["cost"] | undefined {
   const row = asOptionalRecord(value);
   const base = readVeniceRates(row);
@@ -44,8 +42,6 @@ export function parseVeniceModelPricing(value: unknown): ModelDefinitionConfig["
   if (!rates || threshold === undefined) {
     return undefined;
   }
-  // A missing extended cache price cannot establish the charge for a supported
-  // cache bucket. Reject the schedule instead of borrowing its base rate.
   if (
     ["cache_input", "cache_write"].some(
       (field) => row[field] !== undefined && extended?.[field] === undefined,
@@ -53,7 +49,6 @@ export function parseVeniceModelPricing(value: unknown): ModelDefinitionConfig["
   ) {
     return undefined;
   }
-  // Token counts are integral; Venice switches strictly above the threshold.
   const start = Math.floor(threshold) + 1;
   return {
     ...base,
@@ -64,7 +59,6 @@ export function parseVeniceModelPricing(value: unknown): ModelDefinitionConfig["
   };
 }
 
-/** Public lightweight publisher entrypoint; vendor payload interpretation stays in this plugin. */
 export function parseVenicePricingCatalog(
   payload: unknown,
 ): Map<string, ModelDefinitionConfig["cost"]> | undefined {
