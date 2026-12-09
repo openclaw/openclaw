@@ -1,6 +1,7 @@
 import CoreTransferable
 import Foundation
 import Observation
+import OpenClawKit
 import SwiftUI
 import UniformTypeIdentifiers
 
@@ -1608,7 +1609,7 @@ extension OpenClawChatComposer {
         // session update cannot adopt this camera result under a new owner.
         self.cameraEncodingTask = viewModel.runAttachmentPreparation([preparation]) { @MainActor in
             let data = await Task.detached(priority: .userInitiated) {
-                sendableImage.value.jpegData(compressionQuality: 0.92)
+                try? ChatImageProcessor.processForUpload(image: sendableImage.value)
             }.value
             guard !Task.isCancelled,
                   self.viewModel === viewModel,
@@ -1621,12 +1622,7 @@ extension OpenClawChatComposer {
                     preparation: preparation)
                 return
             }
-            await viewModel.addImageAttachment(
-                data: data,
-                fileName: fileName,
-                mimeType: "image/jpeg",
-                for: session,
-                preparation: preparation)
+            await viewModel.addProcessedCameraImage(data, fileName: fileName, for: session, preparation: preparation)
         }
     }
     #endif

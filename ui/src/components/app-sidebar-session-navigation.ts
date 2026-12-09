@@ -76,6 +76,7 @@ import {
 } from "./app-sidebar-session-snooze-visibility.ts";
 import {
   loadStoredHiddenSessionCatalogIds,
+  loadStoredSidebarProjectGroups,
   loadStoredSidebarSessionSortMode,
   loadStoredSidebarSessionStatusFilter,
   loadStoredSidebarSessionsGrouping,
@@ -83,6 +84,7 @@ import {
   loadStoredSidebarSessionsShowPreview,
   loadStoredSidebarSessionsShowSystem,
   resolveSidebarSessionSortMode,
+  storeSidebarProjectGroups,
   storeSidebarSessionSortMode,
   type SidebarEmptyGroupsMode,
   type SidebarRecentSession,
@@ -269,6 +271,14 @@ export abstract class AppSidebarSessionNavigationElement extends AppSidebarBase 
   }
   readonly clearSessionSelection = this.sessionSelection.clear;
   sessionsGrouping: SidebarSessionsGrouping = loadStoredSidebarSessionsGrouping();
+  sessionsNestProjectGroups = loadStoredSidebarProjectGroups();
+
+  setSessionsNestProjectGroups(enabled: boolean): void {
+    this.sessionsNestProjectGroups = enabled;
+    storeSidebarProjectGroups(enabled);
+    this.invalidate();
+  }
+
   sessionsShowCron: boolean = loadStoredSidebarSessionsShowCron();
   sessionsShowPreview: boolean = loadStoredSidebarSessionsShowPreview();
   sessionsShowSystem: boolean = loadStoredSidebarSessionsShowSystem();
