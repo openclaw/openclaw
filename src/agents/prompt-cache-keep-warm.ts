@@ -562,7 +562,7 @@ async function processCandidate(
     sessionKey: candidate.sessionKey,
     storePath: candidate.storePath,
   });
-  const { entry, databasePath, memoryOwner } = await withSessionEntryReadOnlyInWorker(
+  const { entry, databasePath, memoryIncarnation } = await withSessionEntryReadOnlyInWorker(
     { ...scope, projection: "list" },
     () => signal.throwIfAborted(),
     async (read, owner) => {
@@ -575,7 +575,7 @@ async function processCandidate(
           owner.kind === "file"
             ? (owner.selectedStore?.physicalPath ?? owner.scope?.storePath)
             : undefined,
-        memoryOwner: owner.memoryOwner,
+        memoryIncarnation: owner.kind === "incognito" ? owner.source?.databaseIdentity : undefined,
       };
     },
   );
@@ -586,10 +586,10 @@ async function processCandidate(
   const target = { ...scope, sessionId: entry.sessionId };
   if (databasePath) {
     observeSessionTranscriptDatabase(target, databasePath);
-  } else if (memoryOwner) {
-    Object.defineProperty(target, sessionModelContextMemoryOwner, { value: memoryOwner });
+  } else if (memoryIncarnation) {
+    Object.defineProperty(target, sessionModelContextMemoryOwner, { value: memoryIncarnation });
   }
-  if (databasePath || memoryOwner) {
+  if (databasePath || memoryIncarnation) {
     state.held.retireRotated(key, target, databasePath);
   }
   const held = state.held.get(key, target);
