@@ -38,9 +38,32 @@ it.each(["cancel", "requeue", "rollback"])("settles debounce after %s", async (m
   }
 });
 
+it("waits only for the remaining queue debounce time", async () => {
+  vi.stubEnv("OPENCLAW_TEST_FAST", "0");
+  vi.useFakeTimers();
+  const controller = new AbortController();
+  try {
+    const settled = vi.fn();
+    const wait = waitForQueueDebounce(
+      { debounceMs: 1_000, lastEnqueuedAt: Date.now() - 750 },
+      controller.signal,
+    ).then(settled);
+    await vi.advanceTimersByTimeAsync(249);
+    expect(settled).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(settled).toHaveBeenCalledExactlyOnceWith(undefined);
+    await wait;
+  } finally {
+    controller.abort();
+    vi.useRealTimers();
+    vi.unstubAllEnvs();
+  }
+});
+
 it.each([
   [true, false, false, 2, true],
   [false, true, false, 3, true],
+  [false, false, true, 1, false],
   [true, false, true, 1, false],
   [false, true, true, 1, false],
 ] as const)(

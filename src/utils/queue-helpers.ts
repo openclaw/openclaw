@@ -3,7 +3,6 @@ import type { QueueDropPolicy } from "../config/types.queue.js";
 import { isFastTestRuntimeEnv } from "../infra/env.js";
 import { sleep } from "./sleep.js";
 
-/** Count identities that are still pending in the queue, excluding active deliveries. */
 export function countPendingQueueItems<T>(items: readonly T[], inFlight?: ReadonlySet<T>): number {
   if (!inFlight || inFlight.size === 0) {
     return items.length;
@@ -11,10 +10,6 @@ export function countPendingQueueItems<T>(items: readonly T[], inFlight?: Readon
   return items.reduce((count, item) => count + (inFlight.has(item) ? 0 : 1), 0);
 }
 
-/**
- * Apply overflow policy before enqueueing another item. Removed items go to
- * `onDrop`; the caller decides whether they still reach the model.
- */
 export function applyQueueDropPolicy<T>(params: {
   queue: {
     items: T[];
@@ -34,10 +29,6 @@ export function applyQueueDropPolicy<T>(params: {
     return false;
   }
   const dropCount = pendingCount - cap + 1;
-  // Collect victim indices first. In-flight identities stay until delivery
-  // succeeds; protected priority runs (e.g. stranded-reply retries) also stay.
-  // Only mutate the queue when enough victims exist so a partial drop cannot
-  // admit overflow when the queue is full of in-flight/protected work.
   const victimIndices: number[] = [];
   for (const [index, item] of params.queue.items.entries()) {
     if (params.inFlight?.has(item) || params.isProtected?.(item) === true) {
@@ -69,7 +60,6 @@ export async function waitForQueueDebounce(
   abortSignal?: AbortSignal,
 ): Promise<void> {
   if (isFastTestRuntimeEnv()) {
-    // Tests use this escape hatch so debounce logic does not slow deterministic queue specs.
     return;
   }
   const debounceMs = Math.max(0, queue.debounceMs);
@@ -84,8 +74,6 @@ export async function waitForQueueDebounce(
       observedEnqueuedAt = queue.lastEnqueuedAt;
       observedAtMs = nowMs;
     }
-    // Wall time counts quiet time before this wait; elapsed time keeps a
-    // backward wall-clock step from extending the window until wall time catches up.
     const since = Math.max(Date.now() - queue.lastEnqueuedAt, nowMs - observedAtMs);
     if (abortSignal?.aborted || since >= debounceMs) {
       return;
@@ -94,7 +82,6 @@ export async function waitForQueueDebounce(
   }
 }
 
-/** Render a collect prompt from queued items. */
 export function buildCollectPrompt<T>(params: {
   title: string;
   items: T[];
