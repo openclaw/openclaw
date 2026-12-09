@@ -80,7 +80,7 @@ those tool calls through the same cleanup path. The queued message keeps its
 place and is delivered once when the run can accept it or the next turn starts.
 The action never targets a later run. Unsupported tools keep the wait explanation.
 
-Queued follow-ups show **Queued behind the current turn** in the Control UI,
+Queued follow-ups show **Queued** in the Control UI,
 including messages whose steering attempt fell back to the queue. **Steer** asks
 the active reply to use that message, even if a new turn has started. If the
 reply refuses it or returns it to the queue before using it, the row explains why. **Stop** ends the current turn. **Send now** keeps its original target.
