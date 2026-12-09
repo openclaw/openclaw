@@ -17,13 +17,31 @@ import {
   resetSlackSlashMocks,
 } from "./slash.test-harness.js";
 
+const nativeCommandRegistryMocks = vi.hoisted(() => ({
+  loadCommandArgMenuModelCatalog: vi.fn<() => Promise<unknown[]>>(async () => []),
+}));
+
+const modelsProviderRuntimeMocks = vi.hoisted(() => ({
+  buildPreparedModelsProviderData: vi.fn(),
+}));
+
 vi.mock("openclaw/plugin-sdk/native-command-registry", async () => {
   const actual = await vi.importActual<
     typeof import("openclaw/plugin-sdk/native-command-registry")
   >("openclaw/plugin-sdk/native-command-registry");
   return {
     ...actual,
-    loadCommandArgMenuModelCatalog: vi.fn(async () => []),
+    loadCommandArgMenuModelCatalog: nativeCommandRegistryMocks.loadCommandArgMenuModelCatalog,
+  };
+});
+
+vi.mock("openclaw/plugin-sdk/models-provider-runtime", async () => {
+  const actual = await vi.importActual<
+    typeof import("openclaw/plugin-sdk/models-provider-runtime")
+  >("openclaw/plugin-sdk/models-provider-runtime");
+  return {
+    ...actual,
+    buildPreparedModelsProviderData: modelsProviderRuntimeMocks.buildPreparedModelsProviderData,
   };
 });
 
@@ -138,6 +156,9 @@ export function getSlackCommandFixtures() {
   return { pluginCommandFixtures, skillCommandFixtures };
 }
 
+export const buildPreparedModelsProviderDataMock =
+  modelsProviderRuntimeMocks.buildPreparedModelsProviderData;
+
 vi.mock("openclaw/plugin-sdk/command-auth-native", async () => {
   const actual = await vi.importActual<typeof import("openclaw/plugin-sdk/command-auth-native")>(
     "openclaw/plugin-sdk/command-auth-native",
@@ -184,6 +205,12 @@ beforeEach(() => {
   clearRuntimeConfigSnapshot();
   resetSlackSlashMocks();
   clearPluginCommands();
+  modelsProviderRuntimeMocks.buildPreparedModelsProviderData.mockResolvedValue({
+    providers: [],
+    byProvider: new Map(),
+    modelNames: new Map(),
+    modelCatalog: [],
+  });
 });
 
 afterEach(() => {

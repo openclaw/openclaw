@@ -11,7 +11,12 @@ export async function resolveSlackCommandMenuModelContext(params: {
   cfg: SlackMonitorContext["cfg"];
   agentId: string;
   sessionKey: string;
-}): Promise<{ provider?: string; model?: string; agentRuntime?: string }> {
+}): Promise<{
+  provider?: string;
+  model?: string;
+  agentRuntime?: string;
+  sessionEntry?: Awaited<ReturnType<typeof getSessionEntryAsync>>;
+}> {
   if (!params.sessionKey.trim()) {
     return {};
   }
@@ -50,12 +55,16 @@ export async function resolveSlackCommandMenuModelContext(params: {
     const runtimeProvider = provider ?? defaultModel?.provider;
     const runtimeModel = model ?? defaultModel?.model;
     if (!runtimeProvider || !runtimeModel) {
-      // No model selected or configured: the runtime is unknown until one is chosen.
-      return { ...(provider ? { provider } : {}), ...(model ? { model } : {}) };
+      return {
+        ...(provider ? { provider } : {}),
+        ...(model ? { model } : {}),
+        ...(entry ? { sessionEntry: entry } : {}),
+      };
     }
     return {
       ...(provider ? { provider } : {}),
       ...(model ? { model } : {}),
+      ...(entry ? { sessionEntry: entry } : {}),
       agentRuntime: resolveEffectiveAgentRuntime({
         cfg: params.cfg,
         provider: runtimeProvider,

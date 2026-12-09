@@ -28,4 +28,18 @@ describe("createSlackExternalArgMenuStore", () => {
     expect(store.readToken(token)).toBeUndefined();
     expect(store.readToken(`${SLACK_EXTERNAL_ARG_MENU_PREFIX}not a token`)).toBeUndefined();
   });
+
+  it("resolves bounded choice values until the menu expires", () => {
+    const store = createSlackExternalArgMenuStore();
+    const token = store.create({ choices, userId: "U1" }, 1_700_000_000_000);
+    const value = store.createChoiceValue(token, 0);
+
+    expect(value.length).toBeLessThanOrEqual(150);
+    expect(store.readChoice(value, 1_700_000_001_000)).toMatchObject({
+      choice: choices[0],
+      userId: "U1",
+    });
+    expect(store.readChoice(value, 1_700_000_600_000)).toBeUndefined();
+    expect(store.readChoice(`${value}:extra`)).toBeUndefined();
+  });
 });

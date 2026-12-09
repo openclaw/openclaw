@@ -13,12 +13,15 @@ import {
   prepareSkillCommandsForAgents,
   parseCommandArgs,
   resolveCommandArgMenuAsync,
+  type ChatCommandDefinition,
+  type CommandArgDefinition,
   type CommandArgs,
   resolveNativeCommandSessionTargets,
 } from "openclaw/plugin-sdk/command-auth-native";
 import { formatErrorMessage } from "openclaw/plugin-sdk/error-runtime";
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
 import { createLazyRuntimeModule } from "openclaw/plugin-sdk/lazy-runtime";
+import { buildPreparedModelsProviderData } from "openclaw/plugin-sdk/models-provider-runtime";
 import {
   resolveNativeCommandsEnabled,
   resolveNativeSkillsEnabled,
@@ -111,6 +114,50 @@ const loadPluginCommandRuntime = createLazyRuntimeModule(
 
 const slackExternalArgMenuStore = createSlackExternalArgMenuStore();
 
+async function loadSlackModelMenuCatalog(params: {
+  cfg: SlackMonitorContext["cfg"];
+  agentId?: string;
+  sessionEntry?: Awaited<ReturnType<typeof resolveSlackCommandMenuModelContext>>["sessionEntry"];
+}) {
+  const data = await buildPreparedModelsProviderData(
+    params.cfg,
+    params.agentId,
+    params.sessionEntry ? { sessionEntry: params.sessionEntry } : {},
+  );
+  return data.providers.flatMap((provider) =>
+    [...(data.byProvider.get(provider) ?? [])].map((id) => ({
+      provider,
+      id,
+      name: data.modelNames.get(`${provider}/${id}`) ?? id,
+    })),
+  );
+}
+
+function buildSlackMenuCommand(command: ChatCommandDefinition): ChatCommandDefinition {
+  const modelArg = command.args?.[0];
+  if (command.key !== "model" || !modelArg) {
+    return command;
+  }
+  const menuArg: CommandArgDefinition = {
+    ...modelArg,
+    choices: ({ catalog }) => {
+      const values = (catalog ?? []).flatMap((entry) => {
+        const provider = entry.provider.trim();
+        const model = entry.id.trim();
+        return provider && model ? [`${provider}/${model}`] : [];
+      });
+      return [...new Set(values)]
+        .toSorted((left, right) => left.localeCompare(right))
+        .map((value) => ({ value, label: value }));
+    },
+  };
+  return {
+    ...command,
+    args: [menuArg, ...(command.args?.slice(1) ?? [])],
+    argsMenu: { arg: modelArg.name, title: "Choose a model for /model." },
+  };
+}
+
 function buildSlackArgMenuConfirm(params: { command: string; arg: string }) {
   const command = escapeSlackMrkdwn(params.command);
   const arg = escapeSlackMrkdwn(params.arg);
@@ -200,9 +247,7 @@ function buildSlackCommandArgMenuBlocks(params: {
     encodedChoices.length >= SLACK_COMMAND_ARG_OVERFLOW_MIN &&
     encodedChoices.length <= SLACK_COMMAND_ARG_OVERFLOW_MAX;
   const canUseExternalSelect =
-    params.supportsExternalSelect &&
-    canUseStaticSelect &&
-    encodedChoices.length > SLACK_COMMAND_ARG_SELECT_OPTIONS_MAX;
+    params.supportsExternalSelect && encodedChoices.length > SLACK_COMMAND_ARG_SELECT_OPTIONS_MAX;
   const confirm = buildSlackArgMenuConfirm({ command: params.command, arg: params.arg });
   const selectElement = { action_id: SLACK_COMMAND_ARG_ACTION_ID, confirm };
   const rows = canUseOverflow
@@ -549,13 +594,14 @@ export function createSlackCommandHandler(params: {
       }
 
       if (commandDefinition) {
+        const menuCommandDefinition = buildSlackMenuCommand(commandDefinition);
         const menuNeedsModelContext =
           !(commandArgs?.raw && !commandArgs.values) &&
-          commandDefinition.args?.some(
+          menuCommandDefinition.args?.some(
             (arg) => typeof arg.choices === "function" && commandArgs?.values?.[arg.name] == null,
           );
         const menuRoute =
-          menuNeedsModelContext || commandDefinition.key === "verbose" ? route : undefined;
+          menuNeedsModelContext || menuCommandDefinition.key === "verbose" ? route : undefined;
         const menuModelContext =
           menuNeedsModelContext && menuRoute
             ? await resolveSlackCommandMenuModelContext({
@@ -564,16 +610,24 @@ export function createSlackCommandHandler(params: {
                 sessionKey: menuRoute.sessionKey,
               })
             : {};
-        // Native /think must not wait on provider discovery; persisted rows retain its metadata.
-        const menuModelCatalog =
-          commandDefinition.key === "think" && menuNeedsModelContext
-            ? await loadCommandArgMenuModelCatalog({
+        const menuModelCatalog = menuNeedsModelContext
+          ? menuCommandDefinition.key === "model"
+            ? await loadSlackModelMenuCatalog({
                 cfg,
                 ...(menuRoute ? { agentId: menuRoute.agentId } : {}),
+                ...(menuModelContext.sessionEntry
+                  ? { sessionEntry: menuModelContext.sessionEntry }
+                  : {}),
               })
-            : undefined;
+            : menuCommandDefinition.key === "think"
+              ? await loadCommandArgMenuModelCatalog({
+                  cfg,
+                  ...(menuRoute ? { agentId: menuRoute.agentId } : {}),
+                })
+              : undefined
+          : undefined;
         const menu = await resolveCommandArgMenuAsync({
-          command: commandDefinition,
+          command: menuCommandDefinition,
           args: commandArgs,
           cfg,
           session: menuRoute,
@@ -581,8 +635,8 @@ export function createSlackCommandHandler(params: {
           catalog: menuModelCatalog,
         });
         if (menu) {
-          const commandLabel = commandDefinition.nativeName ?? commandDefinition.key;
-          const title = formatCommandArgMenuTitle({ command: commandDefinition, menu });
+          const commandLabel = menuCommandDefinition.nativeName ?? menuCommandDefinition.key;
+          const title = formatCommandArgMenuTitle({ command: menuCommandDefinition, menu });
           const blocks = buildSlackCommandArgMenuBlocks({
             title,
             command: commandLabel,
@@ -995,13 +1049,17 @@ export async function registerSlackMonitorSlashCommands(params: {
         return;
       }
       const query = normalizeLowercaseStringOrEmpty(typedBody.value);
-      const options = buildSlackArgMenuOptions(
-        entry.choices
-          .filter(
-            (choice) => !query || normalizeLowercaseStringOrEmpty(choice.label).includes(query),
-          )
-          .slice(0, SLACK_COMMAND_ARG_SELECT_OPTIONS_MAX),
-      );
+      const choices = entry.choices
+        .map((choice, index) => ({ choice, index }))
+        .filter(
+          ({ choice }) => !query || normalizeLowercaseStringOrEmpty(choice.label).includes(query),
+        )
+        .slice(0, SLACK_COMMAND_ARG_SELECT_OPTIONS_MAX)
+        .map(({ choice, index }) => ({
+          label: choice.label,
+          value: slackExternalArgMenuStore.createChoiceValue(token, index),
+        }));
+      const options = buildSlackArgMenuOptions(choices);
       await ack({ options });
     });
   } catch (err) {
@@ -1046,7 +1104,8 @@ export async function registerSlackMonitorSlashCommands(params: {
         });
       });
     const actionValue = action?.value ?? action?.selected_option?.value;
-    const parsed = parseSlackCommandArgValue(actionValue);
+    const externalChoice = slackExternalArgMenuStore.readChoice(actionValue);
+    const parsed = parseSlackCommandArgValue(externalChoice?.choice.value ?? actionValue);
     if (!parsed) {
       await respondFn({
         text: "Sorry, that button is no longer valid.",
@@ -1054,7 +1113,11 @@ export async function registerSlackMonitorSlashCommands(params: {
       });
       return;
     }
-    if (body.user?.id && parsed.userId !== body.user.id) {
+    if (
+      body.user?.id &&
+      (parsed.userId !== body.user.id ||
+        (externalChoice !== undefined && externalChoice.userId !== body.user.id))
+    ) {
       await respondFn({
         text: "That menu is for another user.",
         response_type: "ephemeral",
