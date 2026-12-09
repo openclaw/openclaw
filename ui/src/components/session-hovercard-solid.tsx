@@ -17,7 +17,7 @@ import {
   type SessionDisplayPullRequest,
 } from "../lib/session-pull-request-presentation.ts";
 import type { SidebarSessionHovercardRow } from "./app-sidebar-session-types.ts";
-import { formatGitHubItemReference } from "./github-link-target.ts";
+import { formatGitHubItemReference, parseGitHubLinkTarget } from "./github-link-target.ts";
 import { PersonAvatarLink, PersonName } from "./person-activity-link-solid.tsx";
 import { personActivityLink, type PersonActivityRouting } from "./person-activity-link.ts";
 import { createHovercardControlRef, HovercardControlsContext } from "./portaled-hovercard-focus.ts";
@@ -167,6 +167,17 @@ registerEnglishCatalog(registerGitHubEnglish);
 
 const MAX_VISIBLE_ATTRIBUTION_PARTICIPANTS = 4;
 const MAX_VISIBLE_PULL_REQUESTS = 10;
+export type SessionHovercardGitHubPreview = {
+  kind: "pull" | "issue";
+  number: number;
+  url: string;
+  title: string;
+  state: string;
+};
+type SessionHovercardGitHubRow = Pick<
+  SessionDisplayPullRequest,
+  "owner" | "repo" | "url" | "number" | "title" | "state" | "checks" | "additions" | "deletions"
+> & { kind?: "pull" | "issue"; branch?: string; sourceSessionKey?: string };
 type SessionHovercardAvatarAuth = { authTokens: readonly string[]; authReady: boolean };
 export type SessionHovercardInput = {
   row?: SidebarSessionHovercardRow;
@@ -174,6 +185,8 @@ export type SessionHovercardInput = {
   avatarAuth?: SessionHovercardAvatarAuth;
   personActivity?: PersonActivityRouting;
   pullRequests?: ControlUiSessionPullRequestSnapshot;
+  gitHubPreviews?: readonly SessionHovercardGitHubPreview[];
+  onEditGitHubLink?: () => void;
   progressCard?: ProgressCard | null;
   connected?: boolean;
 };
@@ -427,7 +440,7 @@ function Header(props: SessionHovercardInput) {
   );
 }
 
-function PullRequestRow(props: { request: SessionDisplayPullRequest }) {
+function GitHubItemRow(props: { request: SessionHovercardGitHubRow }) {
   const state = () =>
     props.request.state
       ? t(`sessionHovercard.states.${props.request.state}`)
@@ -441,7 +454,7 @@ function PullRequestRow(props: { request: SessionDisplayPullRequest }) {
       props.request.additions === undefined ? null : `+${formatNumber(props.request.additions)}`,
       props.request.deletions === undefined ? null : `−${formatNumber(props.request.deletions)}`,
       props.request.sourceSessionKey
-        ? t("sessionHovercard.taskBranch", { branch: props.request.branch })
+        ? t("sessionHovercard.taskBranch", { branch: props.request.branch ?? "" })
         : null,
     ].filter((detail): detail is string => Boolean(detail));
   const stateLabel = () => (checks() ? `${state()} · ${checks()}` : state());
@@ -453,7 +466,7 @@ function PullRequestRow(props: { request: SessionDisplayPullRequest }) {
       href={props.request.url}
       target="_blank"
       rel="noopener noreferrer"
-      aria-label={`${t("chat.pullRequests.linkLabel", { reference: formatGitHubItemReference(props.request), title: props.request.title })}, ${details().join(", ")}`}
+      aria-label={`${t(props.request.kind === "issue" ? "sessionHovercard.issueLinkLabel" : "chat.pullRequests.linkLabel", { reference: formatGitHubItemReference(props.request), title: props.request.title })}, ${details().join(", ")}`}
     >
       <span
         class="session-hovercard__pr-state-icon"
@@ -464,9 +477,13 @@ function PullRequestRow(props: { request: SessionDisplayPullRequest }) {
       >
         <Icon
           name={
-            props.request.state
-              ? sessionPullRequestStateIcons[props.request.state]
-              : "gitPullRequest"
+            props.request.kind === "issue"
+              ? props.request.state === "closed"
+                ? "circleCheck"
+                : "circleAlert"
+              : props.request.state
+                ? sessionPullRequestStateIcons[props.request.state]
+                : "gitPullRequest"
           }
         />
       </span>
@@ -492,24 +509,26 @@ function PullRequestRow(props: { request: SessionDisplayPullRequest }) {
   );
 }
 
-function PullRequestDetails(props: { snapshot?: ControlUiSessionPullRequestSnapshot }) {
-  const requests = createMemo(() => displaySessionPullRequests(props.snapshot));
-  const visible = createMemo(() => requests().slice(0, MAX_VISIBLE_PULL_REQUESTS));
+function PullRequestDetails(props: {
+  snapshot?: ControlUiSessionPullRequestSnapshot;
+  requests: readonly SessionDisplayPullRequest[];
+}) {
+  const visible = createMemo(() => props.requests.slice(0, MAX_VISIBLE_PULL_REQUESTS));
   const count = createMemo(
     () =>
       props.snapshot?.pullRequestCount ??
-      Math.max(requests().length, props.snapshot?.taskPullRequestCount ?? 0),
+      Math.max(props.requests.length, props.snapshot?.taskPullRequestCount ?? 0),
   );
   const remaining = createMemo(() => Math.max(0, count() - visible().length));
   return (
-    <Show when={requests().length > 0}>
+    <Show when={props.requests.length > 0}>
       <div class="session-hovercard__pr-list">
         <div class="session-hovercard__section-title">
           {t("sessionHovercard.pullRequests")}
           <span class="session-hovercard__pr-count">{count()}</span>
         </div>
         <For each={visible()} keyed={(request) => request.url}>
-          {(request) => <PullRequestRow request={request()} />}
+          {(request) => <GitHubItemRow request={request()} />}
         </For>
         <Show when={remaining() > 0}>
           <div class="session-hovercard__more">
@@ -550,9 +569,42 @@ export function SessionHovercard(props: SessionHovercardInput) {
       (props.row?.placementProviderId && props.row?.placementProfileId),
     );
   const commentary = () => props.progressCard?.markdown?.trim() || undefined;
+  const requests = createMemo(() => displaySessionPullRequests(props.pullRequests));
+  const privatePreviews = createMemo(() => {
+    if (!props.gitHubPreviews?.length) {
+      return [];
+    }
+    const seen = new Set(requests().map((request) => request.url.toLowerCase()));
+    return props.gitHubPreviews.flatMap((item): SessionHovercardGitHubRow[] => {
+      const target = parseGitHubLinkTarget(item.url);
+      const key = item.url.toLowerCase();
+      if (!target || seen.has(key)) {
+        return [];
+      }
+      seen.add(key);
+      const { state } = item;
+      return [
+        {
+          ...item,
+          owner: target.owner,
+          repo: target.repo,
+          state:
+            state === "open" || state === "closed" || state === "merged" || state === "draft"
+              ? state
+              : undefined,
+        },
+      ];
+    });
+  });
   return (
     <Show
-      when={Boolean(props.row || hasContext() || hasPullRequestSection() || props.progressCard)}
+      when={Boolean(
+        props.row ||
+        hasContext() ||
+        hasPullRequestSection() ||
+        props.progressCard ||
+        privatePreviews().length,
+      )}
     >
       <div class="session-hovercard">
         <Show when={props.row || hasContext()}>
@@ -596,7 +648,7 @@ export function SessionHovercard(props: SessionHovercardInput) {
         </Show>
         <Show when={hasPullRequestSection()}>
           <section class="session-hovercard__section session-hovercard__section--prs">
-            <PullRequestDetails snapshot={props.pullRequests} />
+            <PullRequestDetails snapshot={props.pullRequests} requests={requests()} />
             <Show when={props.pullRequests?.status !== "ready"}>
               <div class="session-hovercard__more" role="status">
                 {t(
@@ -606,6 +658,30 @@ export function SessionHovercard(props: SessionHovercardInput) {
                 )}
               </div>
             </Show>
+          </section>
+        </Show>
+        <Show when={privatePreviews().length > 0}>
+          <section class="session-hovercard__section session-hovercard__section--prs">
+            <div class="session-hovercard__pr-list">
+              <div class="session-hovercard__section-title">
+                {t("sessionHovercard.githubPreviews")}
+              </div>
+              <For each={privatePreviews()} keyed={(item) => item.url}>
+                {(item) => <GitHubItemRow request={item()} />}
+              </For>
+            </div>
+          </section>
+        </Show>
+        <Show when={props.onEditGitHubLink}>
+          <section class="session-hovercard__section">
+            <button
+              ref={createHovercardControlRef()}
+              type="button"
+              class="btn btn--sm"
+              onClick={() => props.onEditGitHubLink?.()}
+            >
+              {t("sessionHovercard.editGitHubLink")}
+            </button>
           </section>
         </Show>
         <Show

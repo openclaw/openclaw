@@ -5,7 +5,7 @@ import { GATEWAY_CLIENT_CAPS } from "../../packages/gateway-protocol/src/client-
 import { listSystemPresence } from "../infra/system-presence.js";
 import { SerializedGatewayFrame } from "./serialized-json.js";
 import { createGatewayBroadcaster } from "./server-broadcast.js";
-import { createBroadcastPeer } from "./server-broadcast.test-support.js";
+import { broadcastFor, createBroadcastPeer } from "./server-broadcast.test-support.js";
 import { createSessionMessageSubscriberRegistry } from "./server-chat-state.js";
 import { MAX_BUFFERED_BYTES, WEBSOCKET_CLOSE_GRACE_MS } from "./server-constants.js";
 import { GatewayClientRegistry } from "./server/client-registry.js";
@@ -124,6 +124,25 @@ describe("broadcast transport retirement", () => {
     }
     expect(sessionRead.frames).toEqual([]);
     expect(node.frames).toEqual([]);
+  });
+
+  it("delivers GitHub preview invalidations only to targeted readers and without a payload", () => {
+    const recipient = controlledPeer("recipient");
+    const other = controlledPeer("other");
+    const scoped = controlledPeer("session-reader");
+    scoped.client.connect.scopes = ["operator.sessions.read"];
+    const { broadcast, broadcastToConnIds } = broadcastFor([recipient, other, scoped]);
+    const event = "users.github.previews.changed";
+    const recipients = new Set([recipient.client.connId, scoped.client.connId]);
+
+    broadcast(event, undefined);
+    broadcastToConnIds(event, { account: "example" }, recipients);
+    expect(recipient.frames).toEqual([]);
+    broadcastToConnIds(event, undefined, recipients);
+
+    expect(recipient.frames).toEqual([{ type: "event", event, seq: 1 }]);
+    expect(other.frames).toEqual([]);
+    expect(scoped.frames).toEqual([]);
   });
 
   it("keeps drain events on authorized session subscriptions", () => {

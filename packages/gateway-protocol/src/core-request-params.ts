@@ -113,6 +113,17 @@ export type GatewayCoreRequestParams = {
   "users.unlinkAuthProfile": UsersSchema.UsersUnlinkAuthProfileParams;
   "users.channelIdentity": Static<typeof UsersSchema.UsersChannelIdentityParamsSchema>;
   "users.github.status": Static<typeof UsersSchema.UsersGitHubStatusParamsSchema>;
+  "users.github.previews.status": Static<typeof UsersSchema.UsersGitHubStatusParamsSchema>;
+  "users.github.previews.authorize.start": Static<
+    typeof UsersSchema.UsersGitHubAuthorizeStartParamsSchema
+  >;
+  "users.github.previews.authorize.poll": Static<
+    typeof UsersSchema.UsersGitHubAuthorizePollParamsSchema
+  >;
+  "users.github.previews.authorize.cancel": Static<
+    typeof UsersSchema.UsersGitHubAuthorizeCancelParamsSchema
+  >;
+  "users.github.previews.disconnect": { generation: string };
   "users.github.authorize.start": Static<typeof UsersSchema.UsersGitHubAuthorizeStartParamsSchema>;
   "users.github.authorize.poll": Static<typeof UsersSchema.UsersGitHubAuthorizePollParamsSchema>;
   "users.github.authorize.cancel": Static<

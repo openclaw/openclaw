@@ -6,10 +6,12 @@ import {
   subscribeSecretStoreChanges,
 } from "../secrets/store/secret-store.js";
 import { registerOpenClawStateDatabaseLifecycleListener } from "../state/openclaw-state-db-cache.js";
+import { GATEWAY_EVENT_GITHUB_PREVIEWS_CHANGED } from "./control-ui-contract.js";
 import {
   createGitHubOAuthLifecycle,
   installActiveGitHubOAuthLifecycle,
 } from "./github-oauth-lifecycle.js";
+import { createGitHubPreviewOAuth } from "./github-preview-oauth.js";
 import { startGitHubPublicationDiscovery } from "./github-publication-discovery.js";
 import { createModelAccountConnectService } from "./model-account-connect.js";
 import {
@@ -80,6 +82,19 @@ export async function attachInitialGatewayLifetimeSidecars(params: {
   });
   params.gatewayRequestContext.githubOAuthService = githubOAuth;
   const uninstallGitHubOAuth = installActiveGitHubOAuthLifecycle(githubOAuth);
+  const previewOAuth = createGitHubPreviewOAuth(
+    params.gatewayRequestContext.getRuntimeConfig,
+    (owner) => {
+      const context = params.gatewayRequestContext;
+      const connections = context.getClientConnIds?.(
+        (client) => client.authenticatedUserProfile?.profileId === owner,
+      );
+      if (connections?.size) {
+        context.broadcastToConnIds(GATEWAY_EVENT_GITHUB_PREVIEWS_CHANGED, undefined, connections);
+      }
+    },
+  );
+  params.gatewayRequestContext.githubPreviewOAuth = previewOAuth;
   if (!params.minimalTestGateway) {
     params.publishSidecars(
       startGitHubPublicationDiscovery({
@@ -93,7 +108,10 @@ export async function attachInitialGatewayLifetimeSidecars(params: {
     name: "github-oauth",
     stop: async () => {
       uninstallGitHubOAuth();
-      await githubOAuth.stop();
+      await Promise.all([githubOAuth.stop(), previewOAuth.stop()]);
+      if (params.gatewayRequestContext.githubPreviewOAuth === previewOAuth) {
+        delete params.gatewayRequestContext.githubPreviewOAuth;
+      }
       if (params.gatewayRequestContext.githubOAuthService === githubOAuth) {
         delete params.gatewayRequestContext.githubOAuthService;
       }

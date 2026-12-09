@@ -25,6 +25,10 @@ Personal publication receipts remain for the logical session's lifetime. Archive
 
 See the accepted [personal GitHub ownership and publication design](https://github.com/openclaw/openclaw/issues/133590) and the operator-facing [GitHub connections guide](/concepts/user-model#github-connections).
 
+### Read-only GitHub previews
+
+GitHub link previews use a separate private identity record for the viewing profile, not the personal publishing connection. The record is unavailable to generic secret readers and adds no table or schema change. The state worker compares the selected generation before writing or removing a grant. A token refresh preserves the selection generation for the same app and account, but its commit still invalidates prepared reads: calling a previously prepared read after a settled write or profile retirement fails instead of returning the earlier credentials. Merging a profile deletes the source grant and leaves the target's grant unchanged.
+
 ## Personal model accounts
 
 Personal model accounts use the existing `secret_store_entries` identity scope, keyed by the primary Gateway profile. A versioned `model-accounts` record owns provider selections, while each `model-account:<profile-id>` record owns one inline OAuth or token credential and its usage state. Each record retains the existing 64 KiB secret-store limit; connecting more accounts or merging profiles does not combine credentials under one size limit. This adds no table, column, index, or schema version. Generic secret-list/read methods and profile preferences do not expose these records.

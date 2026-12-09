@@ -140,3 +140,57 @@ it("formats pull request additions and deletions with the UI locale", () => {
     view.container.querySelector(".session-hovercard__pr-row")?.getAttribute("aria-label"),
   ).toContain("−" + new Intl.NumberFormat("de").format(6789));
 });
+
+it("keeps public and Enterprise PRs and adds each authorized GitHub item only once", () => {
+  const publicPr = {
+    owner: "example",
+    repo: "project",
+    number: 7,
+    branch: "feature",
+    title: "Public request",
+    url: "https://github.com/example/project/pull/7",
+    state: "open",
+  } as const;
+  const enterprisePr = {
+    ...publicPr,
+    number: 8,
+    url: "https://git.example.test/example/project/pull/8",
+    title: "Enterprise request",
+  };
+  const view = mountCard(
+    { label: "Example session", hasActiveRun: false, hasAutomation: false },
+    {
+      pullRequests: { status: "ready", rateLimited: false, pullRequests: [publicPr, enterprisePr] },
+      gitHubPreviews: [
+        {
+          kind: "pull",
+          number: 7,
+          url: "https://github.com/Example/Project/pull/7",
+          state: "open",
+          title: "Duplicate request",
+        },
+        {
+          kind: "pull",
+          number: 9,
+          url: "https://github.com/example/private/pull/9",
+          state: "draft",
+          title: "Private draft",
+        },
+        {
+          kind: "issue",
+          number: 10,
+          url: "https://github.com/example/private/issues/10",
+          state: "closed",
+          title: "Private issue",
+        },
+      ],
+    },
+  );
+  onTestFinished(view.unmount);
+  expect(
+    [...view.container.querySelectorAll(".session-hovercard__pr-title")].map(
+      (row) => row.textContent,
+    ),
+  ).toEqual(["Public request", "Enterprise request", "Private draft", "Private issue"]);
+  expect(view.container.querySelector(".session-hovercard__pr-count")?.textContent).toBe("2");
+});

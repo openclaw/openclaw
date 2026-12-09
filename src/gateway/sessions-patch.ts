@@ -318,6 +318,19 @@ function* projectSessionPatchSteps(
     return invalid(displayMetadataError);
   }
 
+  if (patch.githubIssueUrl === null) {
+    delete next.githubIssueUrl;
+  } else if (patch.githubIssueUrl !== undefined) {
+    const match =
+      /^https:\/\/github\.com\/[A-Za-z0-9](?:[A-Za-z0-9-]{0,37}[A-Za-z0-9])?\/(?!\.{1,2}\/)[A-Za-z0-9._-]{1,100}\/issues\/([1-9][0-9]{0,9})$/u.exec(
+        patch.githubIssueUrl,
+      );
+    if (match?.[0] !== patch.githubIssueUrl) {
+      return invalid("githubIssueUrl must be a canonical GitHub issue URL");
+    }
+    next.githubIssueUrl = patch.githubIssueUrl;
+  }
+
   if ("statusNote" in patch || "attention" in patch || "ttlMinutes" in patch) {
     const rawNote = patch.statusNote;
     const rawAttention = patch.attention;

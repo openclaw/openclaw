@@ -94,6 +94,10 @@ const loaders = {
     ),
   userGitHubConnections: () =>
     import("./user-github-connections.worker.js").then((m) => m.userGitHubConnectionOperations),
+  userGitHubPreviewConnections: () =>
+    import("./user-github-preview-connections.worker.js").then(
+      (m) => m.userGitHubPreviewWriteOperations,
+    ),
   "githubPublications.personalRestart": () =>
     import("../gateway/github-personal-publication-store.worker.js").then(
       ({ personalPublicationRestartOperations }) => personalPublicationRestartOperations,

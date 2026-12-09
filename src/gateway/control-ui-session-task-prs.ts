@@ -216,12 +216,13 @@ export async function readTaskPullRequestReceipts(
   input: TaskPublicationRead,
   assertCurrent: () => void,
   signal?: AbortSignal,
+  options?: { foregroundOnly?: boolean },
 ): Promise<ReceiptResult> {
   assertCurrent();
   const source = captureOpenClawStateReadContext();
   source.admission.assertCurrent();
   const key = JSON.stringify([source.admission.identity.key, input]);
-  let pending = cache.get(key, signal);
+  let pending = options?.foregroundOnly ? undefined : cache.get(key, signal);
   if (!pending) {
     pending = (async () => {
       const { readGitHubPublicationInWorker } =
@@ -273,9 +274,11 @@ export async function readTaskPullRequestReceipts(
         pullRequestCount: result.count + (input.branchUrls?.length ?? 0) - result.branchMatchCount,
       };
     })();
-    cache.set(key, pending, signal);
-    const selected = pending;
-    void pending.catch(() => cache.delete(key, selected));
+    if (!options?.foregroundOnly) {
+      cache.set(key, pending, signal);
+      const selected = pending;
+      void pending.catch(() => cache.delete(key, selected));
+    }
   }
   const result = await pending;
   source.admission.assertCurrent();

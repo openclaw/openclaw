@@ -1,6 +1,7 @@
 import { isAbsolute } from "node:path";
 import { z } from "zod";
 import { CONTROL_UI_ENVIRONMENT_COLORS } from "../gateway/control-ui-bootstrap-contract.js";
+import { githubAppClientIdSchema } from "../shared/github-oauth-values.js";
 import { normalizeGitHubLogin } from "../utils/github-login.js";
 import {
   isValidPortalIngressDomain,
@@ -240,6 +241,12 @@ export const GatewayConfigSchema = z
               .regex(/^[a-z0-9](?:[a-z0-9.-]*[a-z0-9])?$/iu)
               .optional(),
             token: SecretInputSchema.optional().register(sensitive),
+            // A separate, read-only github.com App; its public client ID is not a secret.
+            previewApp: z
+              .strictObject({
+                clientId: githubAppClientIdSchema,
+              })
+              .optional(),
           })
           .optional(),
         /** Produce utility-model session status digests for subscribed Control UI clients (default true). */

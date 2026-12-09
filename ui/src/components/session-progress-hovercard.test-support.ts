@@ -1,3 +1,4 @@
+import type { GatewayProtocolRequestOptions } from "@openclaw/gateway-client";
 import type { ProgressCard } from "@openclaw/gateway-protocol";
 import { vi } from "vitest";
 import { SESSION_PULL_REQUESTS_SUBSCRIBE_METHOD } from "../../../src/gateway/control-ui-contract.js";
@@ -41,18 +42,27 @@ export function createHovercard({
   let releaseProgress: (() => void) | undefined;
   const selection = subscriptions<ApplicationContext["agentSelection"]["state"]>();
   const sessions = subscriptions<void>();
+  const gatewayChanges = subscriptions<ApplicationGateway["snapshot"]>();
   const events =
     subscriptions<Parameters<Parameters<ApplicationGateway["subscribeEvents"]>[0]>[0]>();
-  const emit = (event: string, payload: unknown) => events.emit({ type: "event", event, payload });
+  const emit = (event: string, payload?: unknown) => events.emit({ type: "event", event, payload });
   const request = vi.fn(
-    async (method: string, params: { sessionKey?: string; agentId?: string }) => {
+    async (
+      method: string,
+      params: unknown,
+      _options?: GatewayProtocolRequestOptions,
+    ): Promise<unknown> => {
       if (method === SESSION_PULL_REQUESTS_SUBSCRIBE_METHOD) {
         return { sessions: {} };
       }
       if (method !== "progressCard.get") {
         throw new Error(`Unexpected request: ${method}`);
       }
-      const owner = params.agentId ?? params.sessionKey?.split(":")[1];
+      const { sessionKey: requestSessionKey, agentId } = params as {
+        sessionKey?: string;
+        agentId?: string;
+      };
+      const owner = agentId ?? requestSessionKey?.split(":")[1];
       if (holdProgress && owner === "research") {
         await new Promise<void>((resolve) => {
           releaseProgress = resolve;
@@ -61,9 +71,9 @@ export function createHovercard({
       if (card !== undefined) {
         return { card };
       }
-      const key = params.sessionKey?.startsWith("agent:")
-        ? params.sessionKey
-        : `agent:${params.agentId}:${params.sessionKey}`;
+      const key = requestSessionKey?.startsWith("agent:")
+        ? requestSessionKey
+        : `agent:${agentId}:${requestSessionKey}`;
       return {
         card: {
           sessionKey: key,
@@ -87,7 +97,7 @@ export function createHovercard({
       },
     },
     connection: { token: "", password: "" },
-    subscribe: () => () => undefined,
+    subscribe: gatewayChanges.subscribe,
     subscribeEvents: events.subscribe,
   } as unknown as ApplicationGateway;
   const context = {
@@ -151,6 +161,11 @@ export function createHovercard({
     request,
     getReads: () => reads("progressCard.get"),
     getPullRequestReads: () => reads(SESSION_PULL_REQUESTS_SUBSCRIBE_METHOD),
+    emitGatewayEvent: emit,
+    updateGateway(patch: Partial<ApplicationGateway["snapshot"]>) {
+      Object.assign(gateway.snapshot, patch);
+      gatewayChanges.emit(gateway.snapshot);
+    },
     async mount() {
       document.body.append(provider);
       await provider.updateComplete;

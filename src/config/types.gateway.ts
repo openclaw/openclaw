@@ -47,7 +47,7 @@ export type GatewayControlUiConfig = Omit<
    * this break-glass flag can migrate an unpaired browser safely.
    */
   dangerouslyDisableDeviceAuth?: boolean;
-  github?: { host?: string; token?: SecretInput };
+  github?: { host?: string; token?: SecretInput; previewApp?: { clientId: string } };
 };
 
 /** Gateway authentication strategy for WebSocket and HTTP clients. */

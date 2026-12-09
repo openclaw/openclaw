@@ -26,6 +26,12 @@ const enGitHub = {
     machineCpu: en.sessionHovercard.machineCpu,
     machineMemory: en.sessionHovercard.machineMemory,
     pullRequests: "Pull requests",
+    githubPreviews: "GitHub previews",
+    issueLinkLabel: "Open issue {reference}: {title}",
+    editGitHubLink: "Edit GitHub issue link",
+    editGitHubLinkHint:
+      "Paste a GitHub issue URL to set or replace the link. Leave it empty to remove the link.",
+    invalidGitHubIssueUrl: "Enter a GitHub issue URL, or leave it empty to remove the link.",
     taskBranch: "Task branch: {branch}",
     stateUnavailable: "Status unavailable",
     morePullRequests: "{count} more",

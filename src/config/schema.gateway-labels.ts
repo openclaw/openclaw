@@ -40,6 +40,7 @@ export const GATEWAY_FIELD_LABELS: Record<string, string> = {
   "gateway.controlUi.newSessionModelDefaults": "New Session Model Defaults",
   "gateway.controlUi.github.host": "Web App GitHub Service Host",
   "gateway.controlUi.github.token": "Web App GitHub Service Credential",
+  "gateway.controlUi.github.previewApp.clientId": "Read-only GitHub Preview App Client ID",
   "gateway.controlUi.sessionObserver": "Web App Session Observer",
   "gateway.controlUi.root": "Web App Assets Root",
   "gateway.controlUi.embedSandbox": "Web App Embed Sandbox Mode",

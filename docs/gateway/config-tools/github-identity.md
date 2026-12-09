@@ -67,6 +67,12 @@ Factory repository-admission broker. Only an authenticated direct-local system
 administrator connection can redeem it. A request field cannot supply the
 person's identity, and admission never falls back to a human or native token.
 
+## Personal sidebar preview App
+
+To offer private github.com previews in the Control UI sidebar, register a dedicated GitHub App with **Issues: Read-only**, **Pull requests: Read-only**, and **Metadata: Read-only**. Do not grant write access or additional permissions. Enable the App's device flow and install it only on the repositories you want to support. Set `gateway.controlUi.github.previewApp.clientId` to the App's public Client ID (not the App ID). No installation token, private key, or client secret is used by this feature.
+
+Each person consents separately through Profile settings. GitHub grants access only where both the consenting account and the App installation have access. The Gateway stores the App user token with that OpenClaw profile, not in a CLI account or agent environment. It reads private items on demand and does not add their previews to shared session snapshots or chat history. Ordinary public link previews and the configured Enterprise session reader keep their own credentials and behavior. Remove `previewApp` to disable the personal preview read path.
+
 ## `tools.github`
 
 GitHub CLI identity is native by default. When `tools.github` is omitted, local agent tools, the Codex harness, and Agent Settings follow normal `gh` resolution: `GH_TOKEN` or `GITHUB_TOKEN` from the Gateway process takes precedence, followed by the runtime user's `gh` keyring/config. The Git author comes from the selected agent's workspace.

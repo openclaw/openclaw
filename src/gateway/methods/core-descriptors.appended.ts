@@ -3,6 +3,7 @@ import {
   OBSERVATION,
   OWN_SESSION_WRITE,
   PROFILE_DEPENDENT,
+  SIDECAR_CONTROL_PLANE_WRITE,
 } from "./core-descriptor-options.js";
 import type { CoreGatewayMethodSpecRow } from "./core-descriptor-types.js";
 
@@ -45,4 +46,34 @@ export const CORE_GATEWAY_METHOD_SPECS_APPENDED = [
   ["mcp.authStatus", "mcp-auth-status", "operator.read", "2026.11"],
   ["worktrees.sessionOwners", "worktrees", "operator.write", "2026.12"],
   ["chat.videoUpload", "chat", "operator.write", "2026.12", OWN_SESSION_WRITE],
+  ["users.github.previews.status", "users", "operator.read", "2026.12", PROFILE_DEPENDENT],
+  [
+    "users.github.previews.authorize.start",
+    "users",
+    "operator.read",
+    "2026.12",
+    SIDECAR_CONTROL_PLANE_WRITE,
+  ],
+  [
+    "users.github.previews.authorize.poll",
+    "users",
+    "operator.read",
+    "2026.12",
+    SIDECAR_CONTROL_PLANE_WRITE,
+  ],
+  [
+    "users.github.previews.authorize.cancel",
+    "users",
+    "operator.read",
+    "2026.12",
+    SIDECAR_CONTROL_PLANE_WRITE,
+  ],
+  [
+    "users.github.previews.disconnect",
+    "users",
+    "operator.read",
+    "2026.12",
+    SIDECAR_CONTROL_PLANE_WRITE,
+  ],
+  ["controlUi.sessionGitHubPreviews", "control-ui", "operator.read", "2026.12", PROFILE_DEPENDENT],
 ] as const satisfies readonly CoreGatewayMethodSpecRow[];

@@ -1,5 +1,6 @@
 import type { JSX as SolidJSX } from "@solidjs/web";
 import { createMemo, createSignal, For, onSettled, Show } from "solid-js";
+import { GATEWAY_EVENT_GITHUB_PREVIEWS_CHANGED } from "../../../../src/gateway/control-ui-contract.js";
 import type { ApplicationGatewaySnapshot } from "../../app/context.ts";
 import { hasOperatorAdminAccess, hasOperatorReadAccess } from "../../app/operator-access.ts";
 import { SettingsDetailsRow } from "../../components/solid/settings-disclosure.tsx";
@@ -13,6 +14,7 @@ import {
 import { registerGitHubConnectionsEnglish } from "../../i18n/locales/en-github-connections.ts";
 import { listSelectableAgents, resolveAgentConfig } from "../../lib/agents/display.ts";
 import { currentConfigObject } from "../../lib/config/config-state-model.ts";
+import { isGatewayMethodAdvertised } from "../../lib/gateway-methods.ts";
 import { projectGateway } from "../../lib/reactive/application.ts";
 import { useApplication } from "../../lib/reactive/context.ts";
 import { projectAgents, projectRuntimeConfig } from "../../lib/reactive/domain-capabilities.ts";
@@ -64,6 +66,124 @@ const CREDENTIAL_KIND_LABEL = {
   "managed-oauth": "agentTools.githubKindOAuth",
   "app-installation": "agentTools.githubKindAppInstallation",
 } as const;
+
+function GitHubPreviewsRow(props: {
+  identity: GitHubIdentityView;
+  profileId: string | null;
+  advertised: boolean | null;
+  setupOpen: boolean;
+  onSetup: (open: boolean) => void;
+}) {
+  const view = () => props.identity.read();
+  const state = createMemo(() => {
+    const account = view().personal;
+    const unconfigured =
+      props.advertised === false || (account?.state === "unavailable" && !account.generation);
+    const reconnect =
+      account?.state === "unavailable" ||
+      account?.refreshState === "expired" ||
+      account?.refreshState === "failed";
+    const connected = account?.state === "connected" && !reconnect;
+    return {
+      account,
+      unconfigured,
+      reconnect,
+      connected,
+      busy: !view().connectionReady || view().loading || view().busy || view().authorizationActive,
+    };
+  });
+  return (
+    <div data-github-connection="previews">
+      <SettingsRow
+        setting="profile.github.previews"
+        title={t("githubConnections.previewsTitle")}
+        description={meta(
+          !props.profileId ? (
+            <SettingsStatus kind="muted" label={t("githubConnections.signInRequired")} />
+          ) : state().unconfigured ? (
+            <SettingsStatus kind="muted" label={t("githubConnections.previewsNotConfigured")} />
+          ) : !state().account ? (
+            <GitHubUnloadedStatus request={view()} />
+          ) : (
+            <SettingsStatus
+              kind={state().reconnect ? "warn" : state().connected ? "ok" : "muted"}
+              label={t(
+                state().reconnect
+                  ? "githubConnections.reconnectRequired"
+                  : state().connected
+                    ? "githubConnections.connected"
+                    : "githubConnections.disconnected",
+              )}
+            />
+          ),
+          state().account?.account?.login,
+          t("githubConnections.previewsUse"),
+        )}
+        control={
+          <Show when={view().authorizable && !state().unconfigured && state().account}>
+            <button
+              class="btn btn--sm"
+              disabled={state().busy}
+              aria-label={t(
+                state().connected
+                  ? "githubConnections.changePreviews"
+                  : "githubConnections.connectPreviews",
+              )}
+              onClick={() => props.onSetup(true)}
+            >
+              {t(
+                state().connected
+                  ? "githubConnections.changeShort"
+                  : "githubConnections.connectShort",
+              )}
+            </button>
+            <Show when={state().account?.generation}>
+              <button
+                class="btn btn--sm danger"
+                disabled={state().busy}
+                aria-label={t("githubConnections.disconnectPreviews")}
+                onClick={() => {
+                  props.onSetup(false);
+                  void props.identity.disconnect(state().account?.generation ?? undefined);
+                }}
+              >
+                {t("githubConnections.disconnect")}
+              </button>
+            </Show>
+          </Show>
+        }
+      />
+      <Show when={view().authorizable && (props.setupOpen || view().authorizationActive)}>
+        <div class="settings-subrows" data-github-setup>
+          <GitHubConnectionSetup identity={props.identity} />
+          <Show when={!state().busy}>
+            <div class="settings-row" data-settings-info>
+              <span class="settings-row__desc">{t("githubConnections.previewsSetupHint")}</span>
+              <div class="settings-row__control">
+                <button class="btn btn--sm" onClick={() => props.onSetup(false)}>
+                  {t("common.close")}
+                </button>
+              </div>
+            </div>
+          </Show>
+        </div>
+      </Show>
+      <GitHubConnectionError
+        error={view().error}
+        completion={view().completion}
+        control={
+          <button
+            class="btn btn--sm"
+            disabled={state().busy}
+            onClick={() => void props.identity.verify()}
+          >
+            {t("common.retry")}
+          </button>
+        }
+      />
+    </div>
+  );
+}
 
 /**
  * One agent's GitHub account. The row owns an agent-scoped identity, so giving the agent
@@ -187,6 +307,7 @@ export function GitHubConnections() {
   const agents = projectAgents(context.agents);
   const runtimeConfig = projectRuntimeConfig(context.runtimeConfig);
   const [setupKey, setSetupKey] = createSignal<SetupKey | null>(null);
+  const [previewSetupOpen, setPreviewSetupOpen] = createSignal(false);
   let snapshot: ApplicationGatewaySnapshot | null = null;
   let clientRevision = 0;
   let canRead = false;
@@ -196,6 +317,9 @@ export function GitHubConnections() {
   const agentIdentities = new Map<string, GitHubIdentityView>();
   const authorizationSucceeded = () => setSetupKey(null);
   const personal = createGitHubIdentityView({ authorizationSucceeded });
+  const previews = createGitHubIdentityView({
+    authorizationSucceeded: () => setPreviewSetupOpen(false),
+  });
   const system = createGitHubIdentityView({
     authorizationSucceeded,
     runExternalMutation: (task, options) =>
@@ -238,6 +362,17 @@ export function GitHubConnections() {
       authorizable: canRead && observedProfileId !== null,
       configurable: false,
     });
+    const canUsePreviews =
+      canRead &&
+      observedProfileId !== null &&
+      isGatewayMethodAdvertised(snapshot, "users.github.previews.status") === true;
+    previews.sync({
+      ...common(snapshot),
+      target: observedProfileId ? { kind: "previews", profileId: observedProfileId } : null,
+      statusReadable: canUsePreviews,
+      authorizable: canUsePreviews,
+      configurable: false,
+    });
     // The shared account's status is read through an agent; any agent reports the same account.
     const agentId = context.settingsAgentSelection.state.selectedId;
     system.sync({
@@ -256,6 +391,7 @@ export function GitHubConnections() {
       configurable: canAdmin,
     });
     personal.ensureVerified();
+    previews.ensureVerified();
     system.ensureVerified();
     agentIdentities.forEach((identity, id) => syncAgentIdentity(id, identity));
   };
@@ -302,6 +438,9 @@ export function GitHubConnections() {
     if (identityChanged || readAccessLost || adminAccessLost) {
       setSetupKey(null);
     }
+    if (identityChanged || readAccessLost) {
+      setPreviewSetupOpen(false);
+    }
     syncIdentities();
     if (canAdmin) {
       void context.runtimeConfig.ensureLoaded();
@@ -310,6 +449,11 @@ export function GitHubConnections() {
   onSettled(() => {
     const subscriptions = [
       context.gateway.subscribe(applySnapshot),
+      context.gateway.subscribeEvents((event) => {
+        if (event.event === GATEWAY_EVENT_GITHUB_PREVIEWS_CHANGED) {
+          void previews.verify()?.catch(() => {});
+        }
+      }),
       context.agents.subscribe(syncIdentities),
       context.settingsAgentSelection.subscribe(syncIdentities),
       context.runtimeConfig.subscribe(syncIdentities),
@@ -388,6 +532,7 @@ export function GitHubConnections() {
   };
   const verify = () => {
     void personal.verify();
+    void previews.verify();
     void system.verify();
     agentIdentities.forEach((identity) => void identity.verify());
   };
@@ -487,6 +632,10 @@ export function GitHubConnections() {
                   )}
                 </p>
                 <p>
+                  <strong>{t("githubConnections.previewsTitle")}</strong>{" "}
+                  {t("githubConnections.previewsSetupHint")}
+                </p>
+                <p>
                   <strong>{t("githubConnections.system")}</strong>{" "}
                   {t("githubConnections.systemDescription")}
                 </p>
@@ -554,6 +703,16 @@ export function GitHubConnections() {
                 {t("common.retry")}
               </button>
             }
+          />
+          <GitHubPreviewsRow
+            identity={previews}
+            profileId={view().profileId}
+            advertised={isGatewayMethodAdvertised(
+              gateway.read().snapshot,
+              "users.github.previews.status",
+            )}
+            setupOpen={previewSetupOpen()}
+            onSetup={setPreviewSetupOpen}
           />
         </SettingsSection>
         <SettingsSection

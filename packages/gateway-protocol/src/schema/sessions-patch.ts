@@ -138,6 +138,7 @@ export const SessionPermissionNarrowingPatchFields = [
 export const SessionsPatchParamsSchema = closedObject({
   key: NonEmptyString,
   agentId: Type.Optional(NonEmptyString),
+  githubIssueUrl: Type.Optional(Type.Union([Type.String({ maxLength: 183 }), Type.Null()])),
   archiveUndoToken: Type.Optional(Type.String({ minLength: 1, maxLength: 128 })),
   /** Ordinary single Restore may compare the archived occurrence before recreating a checkout. */
   expectedArchivedAt: Type.Optional(Type.Integer({ minimum: 0 })),

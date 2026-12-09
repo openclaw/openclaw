@@ -1,5 +1,7 @@
 import { resolveSafeTimeoutDelayMs } from "@openclaw/gateway-client/browser";
+import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import type { UsersGitHubAuthorizePollResult } from "../../../../packages/gateway-protocol/src/schema/users.ts";
+import { GatewayRequestError } from "../../api/gateway-connect-errors.ts";
 import type {
   ToolsGitHubAuthorizePollResult,
   ToolsGitHubAuthorizeStartResult,
@@ -95,7 +97,7 @@ export function createGitHubDeviceAuthorization(deps: AuthorizationDependencies)
       const target = owner.target;
       const result = await owner.client.request<ToolsGitHubAuthorizeStartResult>(
         githubAuthorizationMethod(owner, "start"),
-        target.kind === "personal" ? {} : { scope: target.scope, agentId: target.agentId },
+        target.kind === "shared" ? { scope: target.scope, agentId: target.agentId } : {},
         { signal: operation.controller.signal },
       );
       operation.start = result;
@@ -200,7 +202,7 @@ export function createGitHubDeviceAuthorization(deps: AuthorizationDependencies)
         { requestId: operation.start?.requestId },
         { signal: operation.controller.signal },
       );
-    if (operation.owner.target.kind === "personal") {
+    if (operation.owner.target.kind !== "shared") {
       return { result: await request(), refreshError: null };
     }
     if (!deps.runExternalMutation) {
@@ -271,6 +273,23 @@ export function createGitHubDeviceAuthorization(deps: AuthorizationDependencies)
       activeOperation = null;
     } catch (error) {
       if (isCurrent(operation)) {
+        const details =
+          error instanceof GatewayRequestError ? asOptionalRecord(error.details) : undefined;
+        // A control-plane throttle refuses before dispatch, so no consent write needs reconciliation.
+        if (
+          operation.owner.target.kind === "previews" &&
+          error instanceof GatewayRequestError &&
+          error.gatewayCode === "UNAVAILABLE" &&
+          error.retryable &&
+          typeof error.retryAfterMs === "number" &&
+          Number.isFinite(error.retryAfterMs) &&
+          error.retryAfterMs > 0 &&
+          typeof details?.limit === "string" &&
+          details.method === githubAuthorizationMethod(operation.owner, "poll")
+        ) {
+          schedule(operation, error.retryAfterMs);
+          return;
+        }
         activeOperation = null;
         state = { phase: "failed", message: formatUiError(error) };
       }

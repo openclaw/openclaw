@@ -1,9 +1,11 @@
 /* @vitest-environment jsdom */
 
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { SESSION_PULL_REQUESTS_SUBSCRIBE_METHOD } from "../../../src/gateway/control-ui-contract.js";
 import { GatewayRequestError } from "../api/gateway-connect-errors.ts";
+import { notifyGitHubPreviewConnectionChanged } from "../lib/github-preview-connection.ts";
 import { sessionProgressCardsForGateway } from "../lib/session-progress-cards.ts";
+import { getRenderedModalDialog, installDialogPolyfill } from "../test-helpers/modal-dialog.ts";
 import { flush, waitForSolid } from "../test-helpers/solid-settle.ts";
 import { sessionProgressHoverTargetFromEvent } from "./session-progress-hovercard-target.ts";
 import { createHovercard } from "./session-progress-hovercard.test-support.ts";
@@ -211,5 +213,210 @@ describe("session progress hovercard ownership", () => {
       sessionKey: "global",
       agentId: "main",
     });
+  });
+});
+
+const privatePreviewMethod = "controlUi.sessionGitHubPreviews";
+const privateIssue = {
+  kind: "issue",
+  url: "https://github.com/example/private-repo/issues/41",
+  title: "Synthetic private issue",
+  state: "open",
+  number: 41,
+};
+
+function mountPrivatePreview(
+  params?: Parameters<typeof createHovercard>[0],
+  scopes = ["operator.read"],
+) {
+  const h = createHovercard({ sessionKey: "agent:research:private-preview", ...params });
+  h.updateGateway({
+    hello: {
+      ...h.gateway.snapshot.hello!,
+      auth: { role: "operator", scopes },
+      features: {
+        methods: [
+          "progressCard.get",
+          SESSION_PULL_REQUESTS_SUBSCRIBE_METHOD,
+          privatePreviewMethod,
+          "sessions.patch",
+        ],
+      },
+    },
+  });
+  const deferredReads: Array<ReturnType<typeof Promise.withResolvers<unknown>>> = [];
+  const originalRequest = h.request.getMockImplementation()!;
+  h.request.mockImplementation((method, payload, options) => {
+    if (method === privatePreviewMethod) {
+      const read = Promise.withResolvers<unknown>();
+      deferredReads.push(read);
+      return read.promise;
+    }
+    if (method === "sessions.patch") {
+      return Promise.resolve({ ok: true });
+    }
+    return originalRequest(method, payload, options);
+  });
+  return {
+    ...h,
+    deferredReads,
+    signal: (index: number) =>
+      h.request.mock.calls.filter(([method]) => method === privatePreviewMethod)[index]?.[2]
+        ?.signal,
+  };
+}
+
+describe("foreground sidebar GitHub previews", () => {
+  it("lets a writer set, replace, or clear an issue without revealing the existing association", async () => {
+    onTestFinished(installDialogPolyfill());
+    const h = mountPrivatePreview(
+      { rowDetails: { sessionId: "preview-session", sharingRole: "owner" } },
+      ["operator.write"],
+    );
+    await h.mount();
+    const inputs = [privateIssue.url, "https://github.com/example/project/issues/42", ""];
+    for (const [index, value] of inputs.entries()) {
+      await h.focus();
+      await waitForSolid(() => expect(h.deferredReads).toHaveLength(index + 1));
+      h.deferredReads[index].resolve({ enabled: true, items: [privateIssue] });
+      await expectPortalText("Edit GitHub issue link");
+      getPortal()!.querySelector("button")!.click();
+      await getRenderedModalDialog(document.body);
+      expect(getPortal()).toBeNull();
+      const input = document.querySelector<HTMLInputElement>(
+        'openclaw-modal-dialog input[name="value"]',
+      )!;
+      expect(input.value).toBe("");
+      input.value = value;
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+      await Promise.resolve();
+      flush();
+      document
+        .querySelector("openclaw-modal-dialog form")!
+        .dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
+      await waitForSolid(() => expect(document.querySelector("openclaw-modal-dialog")).toBeNull());
+      expect(h.request).toHaveBeenCalledWith("sessions.patch", {
+        key: "agent:research:private-preview",
+        agentId: "research",
+        expectedSessionId: "preview-session",
+        githubIssueUrl: value || null,
+      });
+    }
+  });
+
+  it("makes no background or chat link read and hides disabled and empty results", async () => {
+    for (const triggerKind of ["markdown", "sidebar"] as const) {
+      const h = mountPrivatePreview({
+        triggerKind,
+        rowDetails: { sessionId: "read-only-session" },
+      });
+      await h.mount();
+      expect(h.deferredReads).toHaveLength(0);
+      await h.focus();
+      await expectPortalText("research progress");
+      if (triggerKind === "markdown") {
+        expect(h.deferredReads).toHaveLength(0);
+      } else {
+        expect(h.deferredReads).toHaveLength(1);
+        expect(h.request).toHaveBeenCalledWith(
+          privatePreviewMethod,
+          {
+            sessionKey: "agent:research:private-preview",
+            agentId: "research",
+          },
+          { signal: expect.any(AbortSignal) },
+        );
+        h.deferredReads[0].resolve({ enabled: false, items: [privateIssue] });
+        await Promise.resolve();
+        flush();
+        expect(portalText()).not.toMatch(
+          /GitHub previews|Synthetic private issue|Edit GitHub issue link/,
+        );
+        h.trigger.click();
+        await h.focus();
+        await waitForSolid(() => expect(h.deferredReads).toHaveLength(2));
+        h.deferredReads[1].resolve({ enabled: true, items: [] });
+        await Promise.resolve();
+        flush();
+        expect(portalText()).not.toMatch(
+          /GitHub previews|Synthetic private issue|Edit GitHub issue link/,
+        );
+      }
+      h.provider.remove();
+      await Promise.resolve();
+      flush();
+    }
+  });
+
+  it.each(["local", "gateway"])(
+    "removes private items on close and ignores a stale response after %s GitHub invalidation",
+    async (source) => {
+      const h = mountPrivatePreview();
+      await h.mount();
+      await h.focus();
+      await waitForSolid(() => expect(h.deferredReads).toHaveLength(1));
+      h.deferredReads[0].resolve({ enabled: true, items: [privateIssue] });
+      await expectPortalText(privateIssue.title);
+      expect(
+        getPortal()
+          ?.querySelector('a[href="' + privateIssue.url + '"]')
+          ?.getAttribute("aria-label"),
+      ).toBe("Open issue example/private-repo#41: Synthetic private issue, Open");
+      h.trigger.click();
+      expect(document.querySelector('a[href="' + privateIssue.url + '"]')).toBeNull();
+      expect(h.signal(0)?.aborted).toBe(true);
+      await h.focus();
+      await waitForSolid(() => expect(h.deferredReads).toHaveLength(2));
+      if (source === "local") {
+        notifyGitHubPreviewConnectionChanged(h.gateway.snapshot.client!);
+      } else {
+        h.emitGatewayEvent("users.github.previews.changed");
+      }
+      expect(h.signal(1)?.aborted).toBe(true);
+      await h.focus();
+      await waitForSolid(() => expect(h.deferredReads).toHaveLength(3));
+      h.deferredReads[1].resolve({ enabled: true, items: [privateIssue] });
+      h.deferredReads[2].resolve({ enabled: true, items: [] });
+      await Promise.resolve();
+      flush();
+      expect(getPortal()).not.toBeNull();
+      expect(portalText()).not.toContain(privateIssue.title);
+    },
+  );
+
+  it.each([
+    "reconnect",
+    "profile change",
+    "client change",
+    "session read denial",
+    "remote GitHub change",
+  ])("retires already shown private data on %s", async (reason) => {
+    const h = mountPrivatePreview();
+    await h.mount();
+    await h.focus();
+    await waitForSolid(() => expect(h.deferredReads).toHaveLength(1));
+    h.deferredReads[0].resolve({ enabled: true, items: [privateIssue] });
+    await expectPortalText(privateIssue.title);
+    if (reason === "reconnect") {
+      h.updateGateway({ phase: "reconnecting" });
+    } else if (reason === "profile change") {
+      h.updateGateway({ selfUser: { id: "other-profile" } });
+    } else if (reason === "client change") {
+      h.updateGateway({ client: mountPrivatePreview().gateway.snapshot.client });
+    } else if (reason === "remote GitHub change") {
+      h.emitGatewayEvent("users.github.previews.changed");
+      expect(getPortal()).toBeNull();
+    } else {
+      h.request.mockRejectedValueOnce(
+        new GatewayRequestError({
+          code: "INVALID_REQUEST",
+          message: "Participation required",
+          details: { code: "SESSION_PARTICIPATION_REQUIRED" },
+        }),
+      );
+      h.emitProgressChange();
+    }
+    await waitForSolid(() => expect(getPortal()).toBeNull());
+    expect(h.signal(0)?.aborted).toBe(true);
   });
 });

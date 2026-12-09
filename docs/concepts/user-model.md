@@ -496,6 +496,14 @@ My GitHub requires an authenticated, durable Gateway profile, including the loca
 2. Open the displayed `github.com/login/device` link yourself and approve the one-time code. The Gateway verifies the account and keeps the credentials out of browser responses and agent context.
 3. Check the connected account before using it. Personal connections use device authorization. The PAT alternative remains available for admin-managed shared and per-agent connections.
 
+### Read private GitHub items in the sidebar
+
+If your Gateway operator configures a [read-only GitHub App](/gateway/config-tools/github-identity#personal-sidebar-preview-app), open **Settings → Profile → GitHub accounts → GitHub previews · Read-only** and follow the device sign-in instructions. You can do this with an OpenClaw profile created through OIDC or another supported personal sign-in; you do not have to sign in to OpenClaw with GitHub.
+
+When you open a session's sidebar hovercard, GitHub shows only issues and pull requests both your GitHub account and the App can access. Other viewers of the same session use their own connection. If you can edit the session, choose **Edit GitHub issue link** in the hovercard to attach or replace a GitHub issue. Save the empty field to clear it. The field does not reveal the previous URL.
+
+Connecting a different account or disconnecting does not change your sign-in, co-author credit, or **My GitHub** publishing account. To remove the authorization at GitHub as well, revoke the App in your GitHub settings.
+
 ### Inspect publication readiness
 
 When `github_publish` is available under the current tool policy, use

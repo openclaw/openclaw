@@ -35,6 +35,7 @@ export const SESSION_ENTRY_PRIVATE_CLEAR_PATCH = {
 } satisfies Partial<SessionEntryWithForkRequesterInput>;
 
 const PRIVATE_SESSION_ENTRY_KEYS = [
+  "githubIssueUrl",
   "forkRequesterUserEntryId",
   "titleFallbackReady",
   "localWorkspaceHandoff",

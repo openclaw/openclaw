@@ -264,7 +264,7 @@ export type SidebarSessionHovercardRow = Pick<
   | "updatedAt"
   | "workContext"
 > &
-  Partial<Pick<SidebarRecentSession, "attention">>;
+  Partial<Pick<SidebarRecentSession, "attention" | "sessionId" | "sharingRole">>;
 
 /**
  * A child shows its parent as working while its own run is visible, or while it is a

@@ -120,28 +120,31 @@ export function createInternalHookEvent(
     sessionKey,
     context:
       "sessionEntry" in context || "previousSessionEntry" in context
-        ? omitHookContextOperatorSources(context)
+        ? omitHookContextPrivateSessionFields(context)
         : context,
     timestamp: new Date(),
     messages: [],
   };
 }
 
-/** Hook listeners receive session entries, never their recorded authentication sources. */
-export function omitHookSessionOperatorSources<T>(entry: T): T {
-  if (!isRecord(entry) || !Object.hasOwn(entry, "operatorSources")) {
+export function omitHookPrivateSessionFields<T>(entry: T): T {
+  if (
+    !isRecord(entry) ||
+    (!Object.hasOwn(entry, "operatorSources") && !Object.hasOwn(entry, "githubIssueUrl"))
+  ) {
     return entry;
   }
-  const { operatorSources: _private, ...rest } = entry;
-  // SAFETY: removing one private key keeps every other field of the caller's entry shape.
+  const { operatorSources: _operatorSources, githubIssueUrl: _githubIssueUrl, ...rest } = entry;
   return rest as T;
 }
 
-function omitHookContextOperatorSources(context: Record<string, unknown>): Record<string, unknown> {
+function omitHookContextPrivateSessionFields(
+  context: Record<string, unknown>,
+): Record<string, unknown> {
   const next = { ...context };
   for (const key of ["sessionEntry", "previousSessionEntry"]) {
     if (key in next) {
-      next[key] = omitHookSessionOperatorSources(next[key]);
+      next[key] = omitHookPrivateSessionFields(next[key]);
     }
   }
   return next;

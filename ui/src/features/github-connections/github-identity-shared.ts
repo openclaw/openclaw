@@ -7,10 +7,10 @@ type GitHubSharedScope = "system" | "agent";
 export type GitHubIdentityScope = "personal" | GitHubSharedScope;
 export type GitHubIdentityDraft = { token: string; name: string; email: string };
 type GitHubConnectionOwner =
-  | { kind: "personal"; profileId: string }
+  | { kind: "personal" | "previews"; profileId: string }
   | { kind: "shared"; scope: GitHubSharedScope; agentId: string };
 export type GitHubConnectionTarget =
-  | Extract<GitHubConnectionOwner, { kind: "personal" }>
+  | Exclude<GitHubConnectionOwner, { kind: "shared" }>
   | (Extract<GitHubConnectionOwner, { kind: "shared" }> & {
       config: Record<string, unknown> | null;
       profileId: string | null;
@@ -80,7 +80,13 @@ export function githubAuthorizationMethod(
   owner: RequestOwner,
   operation: "start" | "poll" | "cancel",
 ) {
-  return `${owner.target.kind === "personal" ? "users" : "tools"}.github.authorize.${operation}`;
+  const method =
+    owner.target.kind === "shared" ? "tools.github" : profileGitHubMethodPrefix(owner.target.kind);
+  return `${method}.authorize.${operation}`;
+}
+
+export function profileGitHubMethodPrefix(kind: "personal" | "previews") {
+  return kind === "previews" ? "users.github.previews" : "users.github";
 }
 
 export function cancelAuthorizationRequest(operation: AuthorizationOperation): void {

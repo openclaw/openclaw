@@ -1,6 +1,7 @@
 import { isProxy } from "node:util/types";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { operatorScopeSatisfied } from "../shared/operator-scope-compat.js";
+import { GATEWAY_EVENT_GITHUB_PREVIEWS_CHANGED } from "./control-ui-contract.js";
 import {
   GATEWAY_EVENT_DEVICE_PAIR_CHANGED,
   GATEWAY_EVENT_ID_PEOPLE_CHANGED,
@@ -71,6 +72,7 @@ const EVENT_SCOPE_GUARDS: Record<string, string[]> = {
   "config.changed": [READ_SCOPE],
   "agent.identity.changed": [READ_SCOPE],
   "users.prefs.changed": [SESSION_READ_SCOPE],
+  [GATEWAY_EVENT_GITHUB_PREVIEWS_CHANGED]: [READ_SCOPE],
   "mentions.changed": [SESSION_READ_SCOPE],
   "mentions.failed": [SESSION_READ_SCOPE],
   "skills.changed": [READ_SCOPE],
