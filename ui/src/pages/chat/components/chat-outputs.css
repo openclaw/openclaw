@@ -65,6 +65,11 @@
   white-space: nowrap;
 }
 
+.chat-outputs__name--file {
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
 .chat-outputs__name > span {
   display: inline-block;
   white-space: nowrap;
