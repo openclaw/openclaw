@@ -11,5 +11,4 @@ export function resolveRelayAuthRelease(
   raw?: string,
   builtAt?: string,
   releaseBuild?: boolean,
-  privateQa?: boolean,
 ): RelayAuthRelease;

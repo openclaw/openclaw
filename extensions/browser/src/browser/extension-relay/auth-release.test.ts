@@ -11,16 +11,16 @@ describe("browser relay release activation", () => {
   };
   it("keeps unstamped builds in grace and refuses premature enforcement", () => {
     expect(resolveRelayAuthRelease().phase).toBe("grace");
-    expect(
-      resolveRelayAuthRelease('{"phase":"strict-rehearsal"}', undefined, false, true),
-    ).toMatchObject({
-      phase: "strict",
-      rehearsal: true,
-      clientsAvailableAt: null,
-    });
-    expect(() =>
-      resolveRelayAuthRelease('{"phase":"strict-rehearsal"}', undefined, true, true),
-    ).toThrow("not a publishable release");
+    expect(resolveRelayAuthRelease('{"phase":"strict-rehearsal"}', undefined, false)).toMatchObject(
+      {
+        phase: "strict",
+        rehearsal: true,
+        clientsAvailableAt: null,
+      },
+    );
+    expect(() => resolveRelayAuthRelease('{"phase":"strict-rehearsal"}', undefined, true)).toThrow(
+      "not a publishable release",
+    );
     expect(() => resolveRelayAuthRelease(JSON.stringify(release), "2026-02-03T23:59:59Z")).toThrow(
       "cannot be built before",
     );

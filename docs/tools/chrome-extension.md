@@ -554,13 +554,15 @@ Publication dates and client versions must come from real release receipts;
 this source change does not publish or activate that rollout.
 
 For local qualification of the same source before those publications exist,
-build with `OPENCLAW_BUILD_PRIVATE_QA=1` and
-`OPENCLAW_BROWSER_RELAY_AUTH_RELEASE='{"phase":"strict-rehearsal"}'`.
+build with `OPENCLAW_BROWSER_RELAY_AUTH_RELEASE='{"phase":"strict-rehearsal"}'`.
 This exercises the real strict admission path, reports `rehearsal: true` in
-status, and supplies no invented publication dates. The existing private-QA
-package checks reject its publication. Release-marked builds
-(`OPENCLAW_CONTROL_UI_RELEASE_BUILD=1`) reject this stamp. A rehearsal artifact
-is not a release candidate for publication.
+status, and supplies no invented publication dates. Release-marked builds
+(`OPENCLAW_CONTROL_UI_RELEASE_BUILD=1`) reject this stamp. To make an installable
+private rehearsal package without changing the built phase, run
+`scripts/package-openclaw-for-docker.mjs --runtime-only --skip-build` through
+Node. The canonical package lifecycle bundles workspace dependencies and marks
+the package private. A rehearsal artifact is not a release candidate for
+publication.
 
 ## External CDP clients
 

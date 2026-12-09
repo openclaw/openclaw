@@ -100,7 +100,6 @@ const browserRelayAuthRelease = resolveRelayAuthRelease(
   process.env.OPENCLAW_BROWSER_RELAY_AUTH_RELEASE,
   process.env.OPENCLAW_BUILD_TIMESTAMP,
   process.env.OPENCLAW_CONTROL_UI_RELEASE_BUILD === "1",
-  process.env.OPENCLAW_BUILD_PRIVATE_QA === "1",
 );
 const repoRoot = resolveRepoRoot(import.meta.url);
 

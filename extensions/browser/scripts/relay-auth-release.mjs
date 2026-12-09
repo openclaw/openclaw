@@ -2,7 +2,6 @@ export function resolveRelayAuthRelease(
   raw,
   builtAt = new Date().toISOString(),
   releaseBuild = false,
-  privateQa = false,
 ) {
   if (!raw) {
     return {
@@ -14,7 +13,7 @@ export function resolveRelayAuthRelease(
   }
   const value = JSON.parse(raw);
   if (value?.phase === "strict-rehearsal") {
-    if (releaseBuild || !privateQa || Object.keys(value).length !== 1) {
+    if (releaseBuild || Object.keys(value).length !== 1) {
       throw new Error("Browser relay strict rehearsal is not a publishable release");
     }
     return {
