@@ -499,13 +499,14 @@ export function canonicalSessionValidationQuery(
       "session_nodes.current_session_id",
       "session_nodes.entry_valid",
       "session_nodes.entry_json",
-      "session_nodes.authority_source",
       "session_nodes.fork_source_session_key",
       "session_nodes.parent_session_key",
       "session_nodes.spawned_by",
       "retained_window.session_id as retained_window_id",
     ])
-    .$if(Boolean(options.metadata), (query) => query.select("session_nodes.updated_at"))
+    .$if(Boolean(options.metadata), (query) =>
+      query.select(["session_nodes.updated_at", "session_nodes.authority_source"]),
+    )
     .$if(Boolean(options.metadata) && hasSqliteSessionOwnerColumns(database.db), (query) =>
       query.select([
         "session_nodes.owner_actor_type",

@@ -71,10 +71,7 @@ export function prepareSessionPortalToolAccess(input: {
       operatorAuthority,
       tainted,
     ),
-    ...resolveOperatorScopedToolDenylist(
-      operatorAuthority ? input.senderIsOwner : false,
-      operatorAuthority,
-    ),
+    ...resolveOperatorScopedToolDenylist(false, operatorAuthority),
   ].filter((name) => !hasIndependentAuthority(name));
   return {
     sessionPortalTarget,

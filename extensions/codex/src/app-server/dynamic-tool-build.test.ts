@@ -265,7 +265,6 @@ it.each([
   async ({ source, config, conversationToolPolicy, sandboxAgentId, denied }) => {
     await fs.mkdir(workspaceDir, { recursive: true });
     const targetPath = path.join(workspaceDir, "policy-write.txt");
-    params.agentId = "main";
     params.sandboxSessionKey = sandboxAgentId ? "global" : undefined;
     params.sandboxAgentId = sandboxAgentId;
     params.conversationToolPolicy = conversationToolPolicy;
@@ -342,7 +341,7 @@ it("removes account-wide app access when native tools are restricted", () => {
 beforeEach(async () => {
   tempDir = await setupDynamicToolBuildFixture();
   workspaceDir = path.join(tempDir, "workspace");
-  params = createParams(path.join(tempDir, "session.jsonl"), workspaceDir);
+  params = createParams(path.join(tempDir, "session.jsonl"), workspaceDir, { agentId: "main" });
 });
 
 afterEach(async () => {
