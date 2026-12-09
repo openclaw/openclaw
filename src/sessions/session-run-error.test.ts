@@ -39,6 +39,16 @@ it.each([
     return [error, expect.any(String), content] as const;
   }),
   [
+    "Managed worktree binding changed.",
+    "Managed worktree binding changed.",
+    "The managed worktree changed before this run could start. Check the session's worktree before retrying.",
+  ],
+  [
+    "managed worktree was removed: /synthetic/workspace-main",
+    expect.any(String),
+    "The managed worktree was removed before this run could start. Select an available worktree or create a new one.",
+  ],
+  [
     Object.assign(new Error("EACCES: permission denied, scandir '/synthetic/workspace-main'"), {
       code: "EACCES",
     }),
