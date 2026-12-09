@@ -61,6 +61,30 @@ export type NativeToolsMcpLogger = {
 
 const HTTP_MCP_NATIVE_AGENTS: ReadonlySet<string> = new Set(["antigravity"]);
 
+export const ANTIGRAVITY_TOOL_TIMEOUT_SECONDS = 630;
+const NATIVE_TOOL_CALL_DEADLINE_MS = (ANTIGRAVITY_TOOL_TIMEOUT_SECONDS - 10) * 1000;
+const EXEC_MAX_YIELD_MS = 120_000;
+
+export function fitArgsToCallDeadline(toolName: string, args: unknown): unknown {
+  if (toolName !== "exec" || !isRecord(args) || args.awaitResults !== true) {
+    return args;
+  }
+  const timeoutSeconds = args.timeoutSeconds;
+  if (
+    typeof timeoutSeconds === "number" &&
+    timeoutSeconds > 0 &&
+    timeoutSeconds * 1000 < NATIVE_TOOL_CALL_DEADLINE_MS
+  ) {
+    return args;
+  }
+  return { ...args, awaitResults: false, yieldMs: EXEC_MAX_YIELD_MS };
+}
+
+const formatCallDeadlineMessage = (deadlineMs: number) =>
+  `OpenClaw stopped this tool call after ${Math.round(deadlineMs / 1000)} s, its tool time limit. ` +
+  "It may have partly run: check its effects before calling it again. " +
+  "For long commands, use exec without awaitResults; it returns a handle to check with process.";
+
 export function supportsAcpxNativeToolsHttpMcp(agent: string): boolean {
   return HTTP_MCP_NATIVE_AGENTS.has(agent);
 }
@@ -199,10 +223,16 @@ export class AcpxNativeToolsMcpBridge {
   private readonly routesById = new Map<string, SessionRoute>();
   private readonly logger?: NativeToolsMcpLogger;
   private readonly idleRouteTtlMs: number;
+  private readonly toolCallDeadlineMs: number;
 
-  constructor(options?: { logger?: NativeToolsMcpLogger; idleRouteTtlMs?: number }) {
+  constructor(options?: {
+    logger?: NativeToolsMcpLogger;
+    idleRouteTtlMs?: number;
+    toolCallDeadlineMs?: number;
+  }) {
     this.logger = options?.logger;
     this.idleRouteTtlMs = options?.idleRouteTtlMs ?? IDLE_ROUTE_TTL_MS;
+    this.toolCallDeadlineMs = options?.toolCallDeadlineMs ?? NATIVE_TOOL_CALL_DEADLINE_MS;
   }
 
   private pruneIdleRoutes(now: number, keepResourceKey?: string): void {
@@ -397,12 +427,31 @@ export class AcpxNativeToolsMcpBridge {
         );
         throw new Error("No active OpenClaw turn for this ACP session");
       }
+      const deadlineMs = this.toolCallDeadlineMs;
+      const deadline = new AbortController();
+      let timer: NodeJS.Timeout | undefined;
+      const deadlineResult = new Promise<NativeToolsMcpCallResult>((resolve) => {
+        timer = setTimeout(() => {
+          deadline.abort();
+          this.logger?.warn?.(
+            `acpx-native-tools-mcp: tool call deadline tool=${request.params.name} afterMs=${deadlineMs}`,
+          );
+          resolve({
+            content: [{ type: "text", text: formatCallDeadlineMessage(deadlineMs) }],
+            isError: true,
+          });
+        }, deadlineMs);
+        timer.unref?.();
+      });
       try {
-        return await turn.callTool(
-          request.params.name,
-          request.params.arguments ?? {},
-          requestAbort.signal,
-        );
+        return await Promise.race([
+          turn.callTool(
+            request.params.name,
+            fitArgsToCallDeadline(request.params.name, request.params.arguments ?? {}),
+            AbortSignal.any([requestAbort.signal, deadline.signal]),
+          ),
+          deadlineResult,
+        ]);
       } catch (error) {
         return {
           content: [
@@ -410,6 +459,8 @@ export class AcpxNativeToolsMcpBridge {
           ],
           isError: true,
         };
+      } finally {
+        clearTimeout(timer);
       }
     });
     await mcp.connect(transport);

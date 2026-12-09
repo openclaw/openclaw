@@ -34,8 +34,13 @@ import { resolveStorePath } from "openclaw/plugin-sdk/session-store-runtime";
 import { appendSessionTranscriptMessageByIdentityStrict } from "openclaw/plugin-sdk/session-transcript-runtime";
 import { asOptionalRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 import type { AcpRuntimeHandle, AcpRuntimeTurnInput } from "../runtime-api.js";
+import {
+  prepareAntigravityGeminiDir,
+  resolveAntigravitySessionGeminiDir,
+} from "./antigravity-gemini-dir.js";
 import { readAcpSelectOption } from "./harness-config-option.js";
 import {
+  ANTIGRAVITY_TOOL_TIMEOUT_SECONDS,
   prepareAcpxNativeToolsTurn,
   supportsAcpxNativeToolsHttpMcp,
   type AcpxNativeToolsMcpBridge,
@@ -58,6 +63,7 @@ export async function runAcpHarnessAttempt(params: {
   nativeToolsBridge?: AcpxNativeToolsMcpBridge;
   nativeToolsIncludeShell?: boolean;
   retireNativeToolsRoute?: (resourceKey: string) => Promise<boolean>;
+  antigravityHomesDir?: string;
   logger?: NativeToolsMcpLogger;
 }): Promise<EmbeddedRunAttemptResult> {
   const { input, runtime } = params;
@@ -242,6 +248,19 @@ export async function runAcpHarnessAttempt(params: {
       reconnectNativeTools = await params.retireNativeToolsRoute(resourceKey);
       assertActive();
     }
+    let agentCommand = params.command;
+    if (params.antigravityHomesDir && params.agent === "antigravity") {
+      const server = nativeToolsLease?.mcpServer;
+      agentCommand = await prepareAntigravityGeminiDir({
+        command: params.command,
+        dir: resolveAntigravitySessionGeminiDir(params.antigravityHomesDir, resourceKey),
+        ...(server && "url" in server
+          ? { server: { name: server.name, url: server.url, headers: server.headers } }
+          : {}),
+        timeoutSeconds: ANTIGRAVITY_TOOL_TIMEOUT_SECONDS,
+      });
+      assertActive();
+    }
     if (reconnectNativeTools) {
       const existing = await runtime.findSession({
         sessionKey: resourceKey,
@@ -259,7 +278,6 @@ export async function runAcpHarnessAttempt(params: {
             agentId,
             sessionKey,
             native: true,
-            ...(nativeToolsLease ? { nativeToolsMcpServer: nativeToolsLease.mcpServer } : {}),
           },
         };
         await runtime.close({
@@ -274,13 +292,12 @@ export async function runAcpHarnessAttempt(params: {
       agentId,
       sessionKey: resourceKey,
       agent: params.agent,
-      agentCommand: params.command,
+      agentCommand,
       mode: "persistent" as const,
       bridgeSession: {
         agentId,
         sessionKey,
         native: true,
-        ...(nativeToolsLease ? { nativeToolsMcpServer: nativeToolsLease.mcpServer } : {}),
       },
       cwd: input.cwd ?? input.workspaceDir,
     };
@@ -653,7 +670,11 @@ export async function runAcpHarnessAttempt(params: {
     cancelled = outcome.terminalStatus === "cancelled";
     if (!text.trim() && denied) {
       text = `${params.label} could not complete this turn because permission was not granted.`;
-    } else if (!text.trim() && toolMetas.some((tool) => tool.isError)) {
+    } else if (
+      !text.trim() &&
+      toolMetas.some((tool) => tool.isError) &&
+      !preparedNativeTools?.getDeliveryFacts().didSendViaMessagingTool
+    ) {
       text = `${params.label} reported a failed tool operation and did not return an answer.`;
     }
     const usage = (await runtime.getStatus({ handle })).usage?.perRequest?.[requestId];

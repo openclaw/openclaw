@@ -7,6 +7,7 @@ import {
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   AcpxNativeToolsMcpBridge,
+  fitArgsToCallDeadline,
   prepareAcpxNativeToolsTurn,
   supportsAcpxNativeToolsHttpMcp,
 } from "./native-tools-mcp.js";
@@ -608,6 +609,77 @@ describe("AcpxNativeToolsMcpBridge", () => {
     expect(bridge.retireSessionRoute("agent:main:harness:acp-antigravity:sess-1")).toBe(true);
     expect(bridge.retireSessionRoute("agent:main:harness:acp-antigravity:sess-1")).toBe(false);
     expect((await postMcp(url, { jsonrpc: "2.0", id: 6, method: "ping" }, token)).status).toBe(401);
+  });
+
+  it("answers every tool call before Antigravity's tool limit, so no call is repeated", async () => {
+    bridge = new AcpxNativeToolsMcpBridge({ toolCallDeadlineMs: 50 });
+    let waitSignal: AbortSignal | undefined;
+    const waitTool = {
+      name: "agents_wait",
+      description: "Wait for helpers",
+      parameters: { type: "object", properties: {} },
+      execute: vi.fn(
+        (_id: string, _args: unknown, signal?: AbortSignal) =>
+          new Promise(() => {
+            waitSignal = signal;
+          }),
+      ),
+    } as unknown as AnyAgentTool;
+    const input = createAttemptInput([waitTool]);
+    const prepared = await prepareAcpxNativeToolsTurn({
+      input,
+      agentId: "main",
+      sessionKey: "agent:main:main",
+      signal: new AbortController().signal,
+      assertActive: () => input.hostCapabilities.assertActive(),
+    });
+    const lease = await bridge.ensureSessionRoute("agent:main:harness:acp-antigravity:sess-1");
+    if (!("type" in lease.mcpServer) || lease.mcpServer.type !== "http") {
+      throw new Error("expected http MCP server");
+    }
+    const token = lease.mcpServer.headers[0]!.value.replace(/^Bearer\s+/i, "");
+    lease.attachTurn(prepared!.turn);
+    prepared!.activate();
+
+    const called = await postMcp(
+      lease.mcpServer.url,
+      {
+        jsonrpc: "2.0",
+        id: 1,
+        method: "tools/call",
+        params: { name: "agents_wait", arguments: {} },
+      },
+      token,
+    );
+    expect(called.json).toMatchObject({
+      result: {
+        isError: true,
+        content: [
+          {
+            type: "text",
+            text: expect.stringContaining("check its effects before calling it again"),
+          },
+        ],
+      },
+    });
+    expect(waitSignal?.aborted).toBe(true);
+  });
+
+  it("runs a blocking exec as one that returns a running handle when it could outlive the limit", () => {
+    expect(fitArgsToCallDeadline("exec", { command: "make", awaitResults: true })).toEqual({
+      command: "make",
+      awaitResults: false,
+      yieldMs: 120_000,
+    });
+    expect(
+      fitArgsToCallDeadline("exec", { command: "make", awaitResults: true, timeoutSeconds: 900 }),
+    ).toMatchObject({ awaitResults: false, timeoutSeconds: 900 });
+    const killedInTime = { command: "make", awaitResults: true, timeoutSeconds: 600 };
+    expect(fitArgsToCallDeadline("exec", killedInTime)).toBe(killedInTime);
+    const plain = { command: "ls", yieldMs: 5_000 };
+    expect(fitArgsToCallDeadline("exec", plain)).toBe(plain);
+    const other = { awaitResults: true };
+    expect(fitArgsToCallDeadline("agents_wait", other)).toBe(other);
   });
 
   it("evicts idle routes after TTL and logs message delivery metadata without body text", async () => {

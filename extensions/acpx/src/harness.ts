@@ -1,6 +1,8 @@
+import path from "node:path";
 import type { AgentHarnessV2 } from "openclaw/plugin-sdk/agent-harness-runtime";
 import { finiteSecondsToTimerSafeMilliseconds } from "openclaw/plugin-sdk/number-runtime";
 import type { OpenClawPluginApi, OpenClawPluginServiceContext } from "../runtime-api.js";
+import { removeAntigravitySessionGeminiDir } from "./antigravity-gemini-dir.js";
 import { renderAgentCommand } from "./command-line.js";
 import { resolveAcpxPluginConfig } from "./config.js";
 import { createAcpxAgentRegistry } from "./native-agents.js";
@@ -183,6 +185,8 @@ export function createAcpAgentHarness(params: {
           : (finiteSecondsToTimerSafeMilliseconds(config.timeoutSeconds) ?? 1),
     };
   };
+  const antigravityHomesDir = () =>
+    path.join(params.api.runtime.state.resolveStateDir(), "acpx", "antigravity-homes");
   const resource = (agentId: string, sessionId: string) =>
     `agent:${agentId}:harness:${id}:${sessionId}`;
   const retire = async (
@@ -191,6 +195,9 @@ export function createAcpAgentHarness(params: {
   ) => {
     const resourceKey = resource(input.agentId, input.sessionId);
     await params.retireNativeToolsRoute?.(resourceKey).catch(() => false);
+    if (params.agent === "antigravity") {
+      await removeAntigravitySessionGeminiDir(antigravityHomesDir(), resourceKey).catch(() => {});
+    }
     const runtime = await runtimeFor();
     assertCurrent();
     const handle = await runtime.findSession({
@@ -352,6 +359,11 @@ export function createAcpAgentHarness(params: {
         nativeToolsBridge,
         nativeToolsIncludeShell: nativeToolsOptions.includeShell,
         retireNativeToolsRoute: params.retireNativeToolsRoute,
+        ...(nativeToolsBridge
+          ? {
+              antigravityHomesDir: antigravityHomesDir(),
+            }
+          : {}),
         logger: params.api.logger,
       });
     },
