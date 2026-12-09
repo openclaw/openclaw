@@ -6,6 +6,7 @@ import { createOpenClawCodingToolsAsync } from "../../agents/agent-tools.js";
 import { withPreparedEmbeddedGatewayTools } from "../../agents/embedded-agent-runner/run/attempt-gateway-tools.js";
 import { applyEmbeddedAttemptToolsAllow } from "../../agents/embedded-agent-runner/run/attempt-tool-construction-plan.js";
 import type { RunEmbeddedAgentParams } from "../../agents/embedded-agent-runner/run/params.js";
+import { FailoverError } from "../../agents/failover/error.js";
 import { createAgentRunRestartAbortError } from "../../agents/run-termination.js";
 import { AUTOMATIONS_TOOL_NAME } from "../../agents/tools/automations-tool-name.js";
 import {
@@ -155,6 +156,8 @@ it.each([
   "role revoked",
   "role definition edited",
   "role revoked during merge",
+  "retry after source demotion",
+  "retry after tool denial",
   "session edited",
   "session replaced",
   "queued owner payload edit",
@@ -183,7 +186,10 @@ it.each([
     scenario === "role revoked during merge" ||
     scenario === "self removal then role revoked during merge";
   const roleDefinitionEdited = scenario === "role definition edited";
-  const rolePolicySource = roleRevoked || roleRevokedDuringMerge || roleDefinitionEdited;
+  const retryPolicyChange =
+    scenario === "retry after source demotion" || scenario === "retry after tool denial";
+  const rolePolicySource =
+    roleRevoked || roleRevokedDuringMerge || roleDefinitionEdited || retryPolicyChange;
   const scopedOperator =
     scenario === "write-scoped operator" || scenario === "cron-scoped operator";
   const config = await prepareAuthorityConfig({
@@ -671,6 +677,23 @@ it.each([
         }
         const publish = tools.find((tool) => tool.name === "github_publish");
         offered = publish?.parameters;
+        if (retryPolicyChange && entered === 1) {
+          expect(scheduledOperator?.profileId).toBe(profile.id);
+          expect(scheduledOperator?.grant.automations).toBe("manage");
+          expect(publish).toBeDefined();
+          await params.onAgentEvent?.({
+            stream: "lifecycle",
+            data: {
+              phase: "finishing",
+              error: "Synthetic upstream throttling",
+              errorObservation: { provider: "openai", failoverReason: "rate_limit" },
+            },
+          });
+          throw new FailoverError("Synthetic upstream throttling", {
+            reason: "rate_limit",
+            status: 429,
+          });
+        }
         if (publish) {
           expect(JSON.stringify(offered)).toContain('"inspect"');
           expect(JSON.stringify(offered)).toContain("merge");
@@ -816,6 +839,35 @@ it.each([
       expect(writes).toEqual([{ sha: "a".repeat(40), merge_method: "merge" }]);
       const completed = expectDefined(accessor.loadSessionEntry(target), "completed session");
       expect(completed.status).not.toBe("killed");
+      return;
+    }
+    if (retryPolicyChange) {
+      const pending = expectDefined(execution.getJob(job.id), "job waiting for backoff");
+      const retryAt = expectRetryableOriginalOneShot(pending, job.id, clock.clock.now());
+      expect(modelAdmissions).toBe(1);
+      if (scenario === "retry after source demotion") {
+        await setCanonicalUserProfileRole(profile.id, "blocked");
+      } else {
+        config.tools = { ...config.tools, deny: ["github_publish"] };
+        setRuntimeConfigSnapshot(config);
+      }
+      clock.setTime(retryAt);
+      await onTimer(schedulerState);
+      await execution.waitForIdle();
+      expect(execution.getJob(job.id)?.operatorSource).toEqual(job.operatorSource);
+      if (scenario === "retry after source demotion") {
+        expect(modelAdmissions).toBe(1);
+        expect(execution.getJob(job.id)).toMatchObject({
+          enabled: false,
+          state: { lastRunStatus: "error", lastError: expect.stringMatching(/role|allow/i) },
+        });
+      } else {
+        expect(modelAdmissions).toBe(2);
+        expect(offered).toBeUndefined();
+        expect(execution.getJob(job.id)?.state.lastRunStatus).toBe("ok");
+      }
+      expect(reads).toBe(0);
+      expect(writes).toEqual([]);
       return;
     }
     if (unavailableSource) {

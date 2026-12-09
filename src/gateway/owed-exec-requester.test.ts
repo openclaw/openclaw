@@ -14,6 +14,7 @@ import { buildSessionEventContext } from "../auto-reply/reply/session-event-cont
 import { readSessionEventTargetOperatorAuthority } from "../auto-reply/reply/session-event-target.js";
 import { setRuntimeConfigSnapshot } from "../config/runtime-snapshot.js";
 import {
+  assignSessionOwner,
   loadTranscriptEvents,
   patchSessionEntryCore,
   replaceSessionEntry,
@@ -51,6 +52,7 @@ import {
 } from "./operator-run-recovery.test-support.js";
 import { continueSessionQueuedInputs } from "./queued-chat-inputs.js";
 import { createOperatorClient } from "./server-plugin-in-process-dispatch.test-support.js";
+import { prepareSessionSystemTurnAuthority } from "./session-sharing-authorization-async.js";
 
 const owner = { channelId: "discord", accountId: "default", senderId: "111" };
 const ownerConfig = { commands: { ownerAllowFrom: ["discord:111"] } };
@@ -376,6 +378,32 @@ describe("restored process exit after a restart", () => {
         () => ({ createdActor: { type: "human", source: "profile", id: sessionOwner } }),
         { skipMaintenance: true },
       );
+      if (cell.sessionOwner === "gateway") {
+        await ensureCanonicalGatewayOwnerProfile("Synthetic owner");
+        assignSessionOwner(exec.target, {
+          owner: { type: "agent", id: exec.target.agentId },
+          sourceProfileId: sessionOwner,
+          expectedSessionId: exec.target.sessionId,
+        });
+        const intake = await prepareSessionSystemTurnAuthority({
+          ...exec.target,
+          context: exec.context,
+          pluginInput: {
+            ...exec.target,
+            lifecycleRevision: exec.entry.lifecycleRevision,
+            senderId: "supplier",
+            prepare: async () => {},
+          },
+        });
+        try {
+          expect(intake?.authority).toMatchObject({
+            profileId: sessionOwner,
+            grant: { owner: true },
+          });
+        } finally {
+          intake?.release();
+        }
+      }
       const source = captureQueuedOperatorRecoverySource(exec.sourceAuthority);
       expect(await exitAfterRestart(exec, source)).toEqual([
         { profileId: requester.id, owner: cell.owner },

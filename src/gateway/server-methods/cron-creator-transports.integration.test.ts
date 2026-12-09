@@ -60,6 +60,7 @@ import {
   admission,
   inRun,
   createCronFixture,
+  fixtureCronSource,
   admitChatCron,
   type CreatorTransportTools,
   createCreatorTransportTools,
@@ -829,10 +830,11 @@ it.each([
     const client = createSyntheticPluginRuntimeClient({ scopes: ["operator.admin"] });
     client.internal = origin === "local" ? { isLocalClient: true } : { controlUiAdmin: true };
     const runId = `original-${transport}-creator`;
+    const operatorAuthority = fixtureCronSource(client);
     const creatorAdmission = expectDefined(
       origin === "template-setup" || origin === "remote-chat"
-        ? admitChatCron(runId, client, {}, origin === "template-setup")
-        : admission(runId, client),
+        ? admitChatCron(runId, client, { operatorAuthority }, origin === "template-setup")
+        : admission(runId, client, undefined, operatorAuthority),
       "fresh operator admission",
     );
     let transportTools: CreatorTransportTools | undefined;
@@ -932,6 +934,7 @@ it.each([
             expect(deactivateMcpLoopbackClientGrantCapture(tools.mcpCapture)).toBe(true);
           }
         }),
+        operatorAuthority,
       );
     } finally {
       release.resolve();
