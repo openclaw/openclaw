@@ -547,19 +547,24 @@ describe("Code Mode agent-loop error recovery", () => {
     const { agent } = await runCodeModeAgent({
       hiddenTools: [shell, createProcessTool({ scopeKey })],
       programs: [
-        `let result = await exec({command:${JSON.stringify(command)}, background:true});
-         while (result.status === "running") {
-           result = await process({action:"poll", sessionId: result.sessionId, timeout:1000});
-         }
-         text(result);`,
+        `return (await exec({command:${JSON.stringify(command)}, background:true})).sessionId;`,
+        async (context) => {
+          const sessionId = String(readToolResultDetails(context.messages.at(-1))?.value);
+          const session = getSession(sessionId);
+          if (!session) {
+            throw new Error("Expected the background shell session");
+          }
+          await waitForExecSession(session);
+          return `text(await process({action:"poll", sessionId:${JSON.stringify(sessionId)}, timeout:0}));`;
+        },
       ],
     });
     const last = agent.state.messages.findLast((message) => message.role === "toolResult");
-    const [part] = last?.content ?? [];
-    expect(JSON.parse(part?.type === "text" ? part.text : "")).toMatchObject({
-      exitCode: 7,
-      aggregated: "bg-done",
-    });
+    expect(last?.content).toEqual([
+      { type: "text", text: "bg-done\n\nProcess exited with code 7." },
+    ]);
+    const [emitted] = (readToolResultDetails(last)?.output ?? []) as { text?: string }[];
+    expect(JSON.parse(emitted?.text ?? "")).toMatchObject({ exitCode: 7, aggregated: "bg-done" });
   });
 
   it("keeps the retention notice when a polled background command overflowed", async ({
