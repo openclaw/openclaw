@@ -539,7 +539,7 @@ it("publishes a daily fact with its own checkpoint and refuses a bare or mismatc
   await expect(
     f.service.memory_import_progress({ ...complete, result }, f.tool),
   ).resolves.toMatchObject({ completed: [file.path], unchanged: true });
-  const longText = text.repeat(128);
+  const longText = fact.repeat(128);
   await writeFile(path.join(workspace, file.path), longText);
   const largeBatch = await f.service.memory_import_progress(
     {
