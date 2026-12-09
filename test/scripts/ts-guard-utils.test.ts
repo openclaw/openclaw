@@ -1,12 +1,12 @@
+import { randomUUID } from "node:crypto";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { describe, expect, it } from "vitest";
-import { resolveRepoRoot } from "../../scripts/lib/repo-root.mjs";
+import { findRepoRoot, resolveRepoRoot } from "../../scripts/lib/repo-root.mjs";
 
 describe("resolveRepoRoot", () => {
-  // Both depths regressed when the resolver unconditionally traversed two parents.
   it.each([
     "scripts/check-no-raw-channel-fetch.mts",
     "extensions/telegram/src/utils/hypothetical.mjs",
@@ -14,16 +14,50 @@ describe("resolveRepoRoot", () => {
     expect(resolveRepoRoot(pathToFileURL(path.resolve(filePath)).href)).toBe(path.resolve());
   });
 
+  it.each(["file", "directory"] as const)("uses the nearest .git %s", (marker) => {
+    const outer = mkdtempSync(path.join(tmpdir(), "openclaw-nested-root-"));
+    try {
+      const checkout = path.join(outer, "checkout #1");
+      const scripts = path.join(checkout, "packages", "nested", "scripts");
+      mkdirSync(scripts, { recursive: true });
+      mkdirSync(path.join(outer, ".git", "worktrees", "fixture"), { recursive: true });
+      const gitPath = path.join(checkout, ".git");
+      if (marker === "file") {
+        writeFileSync(gitPath, "gitdir: ../.git/worktrees/fixture\n");
+      } else {
+        mkdirSync(gitPath);
+      }
+
+      expect(findRepoRoot(checkout)).toBe(checkout);
+      expect(findRepoRoot(scripts)).toBe(checkout);
+      expect(resolveRepoRoot(pathToFileURL(path.join(scripts, "tool.mjs")))).toBe(checkout);
+    } finally {
+      rmSync(outer, { recursive: true, force: true });
+    }
+  });
+
+  it("falls back two levels from the module directory when no checkout marker exists", () => {
+    const outside = path.join(path.parse(tmpdir()).root, `openclaw-missing-${randomUUID()}`);
+    const directory = path.join(outside, "one", "two", "three");
+    expect(findRepoRoot(directory)).toBeUndefined();
+    expect(resolveRepoRoot(pathToFileURL(path.join(directory, "tool.mjs")))).toBe(
+      path.join(outside, "one"),
+    );
+  });
+
   it("resolves an unpacked workspace without git metadata", () => {
     const root = mkdtempSync(path.join(tmpdir(), "openclaw-repo-root-"));
     try {
-      mkdirSync(path.join(root, "scripts", "nested"), { recursive: true });
+      const pkg = path.join(root, "packages", "leaf");
+      const scripts = path.join(pkg, "scripts");
+      mkdirSync(scripts, { recursive: true });
+      writeFileSync(path.join(pkg, "package.json"), "{}\n");
+      writeFileSync(path.join(root, "packages", "pnpm-workspace.yaml"), "packages: []\n");
       writeFileSync(path.join(root, "package.json"), '{"name":"openclaw"}\n');
       writeFileSync(path.join(root, "pnpm-workspace.yaml"), "packages: []\n");
 
-      expect(
-        resolveRepoRoot(pathToFileURL(path.join(root, "scripts", "nested", "tool.mjs")).href),
-      ).toBe(root);
+      expect(findRepoRoot(scripts)).toBe(root);
+      expect(resolveRepoRoot(pathToFileURL(path.join(scripts, "tool.mjs")).href)).toBe(root);
     } finally {
       rmSync(root, { recursive: true, force: true });
     }
