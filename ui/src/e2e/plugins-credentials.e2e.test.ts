@@ -219,9 +219,9 @@ suite.define(() => {
             await expect.poll(() => cancel.isEnabled()).toBe(true);
             expect(await save.isEnabled()).toBe(true);
             expect(await identifier.inputValue()).toBe("/search/corrected");
-            expect(await toast.allTextContents()).toEqual([
-              expect.stringContaining("OpenClaw couldn’t confirm the save"),
-            ]);
+            await expect
+              .poll(() => toast.allTextContents())
+              .toEqual([expect.stringContaining("OpenClaw couldn’t confirm the save")]);
             expect(await gateway.getRequests("config.set")).toHaveLength(writesBeforeRetry + 1);
           };
           if (scenario === "rejected-then-timeout") {
