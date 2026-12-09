@@ -88,7 +88,6 @@ function exactToolAvailabilityError(params: {
 type ExecutePreparedCliRunOptions = CliNativeReplyCallbacks & {
   /** Exact current-turn image snapshot approved by before_agent_run, reused on recovery. */
   promptImages?: ImageContent[];
-  /** Images the input gate could not load; the turn continues with a notice. */
   promptImageFailedCount?: number;
   forkImages?: ImageContent[];
   freshForkImageContext?: string;

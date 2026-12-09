@@ -379,7 +379,6 @@ async function hydrateCliPromptImages(params: CliPromptImageInput) {
   };
 }
 
-/** Strict loader for callers that inspect or forward images and cannot proceed on a partial set. */
 export async function loadCliPromptImages(params: CliPromptImageInput): Promise<ImageContent[]> {
   const loaded = await hydrateCliPromptImages(params);
   if (loaded.failureDescription) {
@@ -388,7 +387,6 @@ export async function loadCliPromptImages(params: CliPromptImageInput): Promise<
   return loaded.images;
 }
 
-/** Lenient loader for the input gate: an unreadable image degrades the turn instead of aborting it. */
 export async function loadCliPromptImagesOrDegrade(params: CliPromptImageInput) {
   const loaded = await hydrateCliPromptImages(params);
   if (loaded.failureDescription) {
