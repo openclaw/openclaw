@@ -4,6 +4,7 @@ import type { Page } from "playwright";
 import { expect, it } from "vitest";
 import type { SessionPlacementRecovery } from "../lib/sessions/session-placement-recovery.ts";
 import { takeControlUiScreenshotFrame } from "../test-helpers/control-ui-e2e-screenshot.ts";
+import { pauseVirtualClock } from "../test-helpers/control-ui-e2e.ts";
 import { openChatModelPicker } from "../test-helpers/select-picker-e2e.ts";
 import {
   createStandardCloudProfile,
@@ -587,6 +588,8 @@ suite.define(() => {
       expectedLeafEntryId: null,
     });
     await waitForCommittedChatRoute(page);
+    await page.clock.install();
+    await pauseVirtualClock(page);
     await gateway.rejectDeferred("chat.send", unavailableError("send outcome unknown"));
 
     const retainedTurn = page.locator(".chat-group.user", { hasText: message });
@@ -604,6 +607,7 @@ suite.define(() => {
     });
     await gateway.deferNext("chat.send");
     await replaceGatewayClient(page);
+    await page.clock.resume();
     const replay = await gateway.waitForRequest("chat.send", { after: 1 });
     expect(replay.params).toEqual(firstSend.params);
     await expectPastedPngImage(retainedTurn.locator("img.chat-message-image"));
