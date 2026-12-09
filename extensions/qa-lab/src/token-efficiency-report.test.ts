@@ -1,11 +1,30 @@
-import { describe, expect, it } from "vitest";
+import { channel } from "node:diagnostics_channel";
+import { once, on } from "node:events";
+import fs from "node:fs/promises";
+import { createServer } from "node:http";
+import path from "node:path";
+import { afterAll, describe, expect, it } from "vitest";
+import { WebSocket } from "ws";
+import { listenOnLoopback } from "../../test-support/hanging-loopback-server.js";
 import type { QaParitySuiteSummary } from "./agentic-parity-report.js";
-import { buildRuntimeParityCacheDiagnostics } from "./runtime-parity-cache-diagnostics.js";
+import { closeQaHttpServer } from "./bus-server.js";
+import { runQaParityReportCommand } from "./cli-report.runtime.js";
+import { buildAssistantEvents } from "./providers/mock-openai/mock-openai-events.js";
+import { attachQaMockResponsesWebSocketServer } from "./providers/mock-openai/mock-openai-responses-websocket.js";
+import {
+  buildQaCacheContinuity,
+  cacheEvidenceHash,
+  qaCacheObservationSchema,
+  stageQaCacheObserver,
+  buildRuntimeParityCacheDiagnostics,
+  type QaCacheObservation,
+} from "./runtime-parity-cache-diagnostics.js";
 import type {
   RuntimeParityCell,
   RuntimeParityResult,
   RuntimeParityToolCall,
 } from "./runtime-parity.types.js";
+import { createTempDirHarness } from "./temp-dir.test-helper.js";
 import {
   buildTokenEfficiencyReport,
   renderTokenEfficiencyMarkdownReport,
@@ -103,7 +122,7 @@ describe("token efficiency report", () => {
 
     const report = liveReport("first-hour-cache-miss", openclaw, codex);
 
-    expect(report.pass).toBe(false);
+    expect(report.costDiagnosticPass).toBe(false);
     expect(report.rows[0]).toMatchObject({
       classification: "regression",
       flagged: true,
@@ -135,7 +154,7 @@ describe("token efficiency report", () => {
       makeCell(usage(10, 5, 135, 100)),
     );
 
-    expect(report.pass).toBe(false);
+    expect(report.costDiagnosticPass).toBe(false);
     expect(report.rows[0]).toMatchObject({
       classification: "regression",
       flagged: true,
@@ -153,7 +172,7 @@ describe("token efficiency report", () => {
 
     const report = liveReport("incomplete-cache-write-telemetry", makeCell(), codex);
 
-    expect(report.pass).toBe(false);
+    expect(report.costDiagnosticPass).toBe(false);
     expect(report.rows[0]?.codex).toMatchObject({
       cacheReadTokens: 100,
       cacheWriteTokens: 200,
@@ -189,7 +208,7 @@ describe("token efficiency report", () => {
     ({ name, cell, misses, unmeasured, markdown }) => {
       const report = liveReport(name, makeCell(), cell);
       if (name === "partial-warm-telemetry") {
-        expect(report.pass).toBe(true);
+        expect(report.costDiagnosticPass).toBe(true);
       }
       expect(report).toMatchObject({
         rows: [{ codex: { cacheMisses: misses, unmeasuredPostWarmTurns: unmeasured } }],
@@ -219,7 +238,7 @@ describe("token efficiency report", () => {
     ],
   ] as const)("rejects %s live token usage", (name, openclaw, codex, failures) => {
     const report = liveReport(name, makeCell(openclaw), makeCell(codex));
-    expect(report.pass).toBe(false);
+    expect(report.costDiagnosticPass).toBe(false);
     expect(report.rows).toEqual([]);
     expect(report.aggregate).toMatchObject({
       openclaw: { totalTokens: 0 },
@@ -282,12 +301,12 @@ describe("token efficiency report", () => {
   it("keeps completed measurements but fails a live report with an incomplete pair", () => {
     const cell = makeCell(usage(100, 20, 120, 0, 0));
     const summary = makeSummary([makeRuntimeParity("completed", cell, cell)]);
-    expect(buildTokenEfficiencyReport({ summary }).pass).toBe(true);
+    expect(buildTokenEfficiencyReport({ summary }).costDiagnosticPass).toBe(true);
 
     summary.scenarios.push({ name: "incomplete", status: "fail" });
     const report = buildTokenEfficiencyReport({ summary });
     expect(report.rows.map((row) => row.scenarioId)).toEqual(["completed"]);
-    expect(report.pass).toBe(false);
+    expect(report.costDiagnosticPass).toBe(false);
     expect(report.failures).toEqual(["incomplete: runtime parity capture missing"]);
   });
 
@@ -310,7 +329,7 @@ describe("token efficiency report", () => {
           ]),
         });
 
-        expect(report.pass).toBe(false);
+        expect(report.costDiagnosticPass).toBe(false);
         expect(report.rows.map((row) => row.scenarioId)).toEqual(["successful"]);
         expect(report.aggregate).toMatchObject({
           openclaw: { processedTokens: 120, p50PerScenario: 120, p90PerScenario: 120 },
@@ -380,4 +399,480 @@ describe("token efficiency report", () => {
     expect(markdown).toContain("| codex-regression | live-usage |");
     expect(markdown).toContain("| +30.0% | regression | yes |");
   });
+});
+
+const cacheDirs = createTempDirHarness();
+afterAll(() => cacheDirs.cleanup());
+async function captureCache(runtime = "openclaw") {
+  const dir = await cacheDirs.makeTempDir("cache-evidence-");
+  const recorder: { startQaCacheObserver: (file: string) => () => void } = await import(
+    await stageQaCacheObserver(dir)
+  );
+  const file = path.join(dir, "wire.jsonl");
+  const stop = recorder.startQaCacheObserver(file);
+  const publish = (event: object) => channel("openclaw.provider.responses").publish(event);
+  const request = (id: string, input: unknown[], extra = {}, generation?: string) =>
+    publish({
+      kind: "request",
+      id,
+      runtime,
+      ...(generation ? { generation } : { sessionId: "session" }),
+      affinity: "same",
+      body: JSON.stringify({ model: "model", input, ...extra }),
+    });
+  const response = (id: string, output: unknown[] = [], read = 90, extra = {}) =>
+    publish({
+      kind: "response",
+      id,
+      body: JSON.stringify({
+        type: "response.completed",
+        response: {
+          id,
+          output,
+          usage: {
+            input_tokens: 100,
+            output_tokens: 5,
+            total_tokens: 105,
+            input_tokens_details: { cached_tokens: read },
+          },
+          ...extra,
+        },
+      }),
+    });
+  const read = async () =>
+    (await fs.readFile(file, "utf8"))
+      .trim()
+      .split("\n")
+      .map((line) => qaCacheObservationSchema.parse(JSON.parse(line)));
+  const inspect = async () =>
+    buildQaCacheContinuity({
+      observations: await read(),
+      sessionHashes: [cacheEvidenceHash("session")],
+      runtime,
+    });
+  return { dir, publish, request, response, read, inspect, stop };
+}
+
+it("joins native generations without settling uncertain attempts or counting empty history", async () => {
+  for (const fault of [
+    "none",
+    "missing binding",
+    "unknown",
+    "unsettled",
+    "no reference",
+    "output accepted",
+  ] as const) {
+    const c = await captureCache("codex");
+    try {
+      if (fault !== "missing binding") {
+        c.publish({ kind: "binding", id: "native-generation-secret", sessionId: "session" });
+      }
+      c.request("first", [], {}, "native-generation-secret");
+      c.response("first");
+      c.request(
+        "retry",
+        [],
+        fault === "no reference" ? {} : { previous_response_id: "first" },
+        "native-generation-secret",
+      );
+      if (fault === "output accepted") {
+        c.publish({
+          kind: "response-chunk",
+          id: "retry",
+          chunk: 'data: {"type":"response.output_text.delta","delta":"paid output"}\n\n',
+        });
+      }
+      if (fault !== "unsettled") {
+        c.publish({
+          kind: "response-chunk",
+          id: "retry",
+          chunk:
+            "data: " +
+            JSON.stringify({
+              type: "error",
+              status: fault === "unknown" ? 500 : 400,
+              error: { code: fault === "unknown" ? "server_error" : "previous_response_not_found" },
+            }) +
+            "\n\n",
+        });
+      }
+      c.publish({ kind: "end", id: "retry" });
+      c.request("last", [], {}, "native-generation-secret");
+      c.response("last");
+      const proof = await c.inspect();
+      expect(proof.evidenceComplete).toBe(fault === "none");
+      if (fault === "none") {
+        expect(proof).toMatchObject({ comparisons: 0, failures: [] });
+      }
+      expect(JSON.stringify(await c.read())).not.toContain("native-generation-secret");
+    } finally {
+      c.stop();
+    }
+  }
+});
+
+it("retains raw native history, billed incomplete replay and compaction checkpoints", async () => {
+  const c = await captureCache();
+  try {
+    const user = { role: "user", content: "first" },
+      call = { type: "function_call", call_id: "call", name: "probe", arguments: "{}" };
+    c.request("1", [user]);
+    c.publish({
+      kind: "response-chunk",
+      id: "1",
+      chunk:
+        "data: " +
+        JSON.stringify({
+          type: "response.incomplete",
+          response: {
+            id: "1",
+            output: [{ type: "web_search_call" }, call],
+            usage: {
+              input_tokens: 100,
+              output_tokens: 5,
+              total_tokens: 105,
+              input_tokens_details: { cached_tokens: 90 },
+            },
+          },
+        }) +
+        "\n\n",
+    });
+    c.publish({ kind: "replay", id: "1", body: JSON.stringify([call]) });
+    c.request("2", [user, call]);
+    c.response("2");
+    expect(await c.inspect()).toMatchObject({ evidenceComplete: true, failures: [] });
+    const captured = await c.read();
+    for (const observations of [
+      captured.filter((e) => e.kind !== "replay"),
+      captured.map((e) =>
+        e.kind === "request" ? Object.assign({}, e, { runtime: "codex" as const }) : e,
+      ),
+    ]) {
+      expect(
+        buildQaCacheContinuity({
+          observations,
+          sessionHashes: [cacheEvidenceHash("session")],
+          runtime: observations.some((e) => e.kind === "request" && e.runtime === "codex")
+            ? "codex"
+            : "openclaw",
+        }).failures,
+      ).toEqual(["Previous provider history was rewritten."]);
+    }
+    const checkpoint = { type: "compaction", encrypted_content: "checkpoint" };
+    c.request("3", [user, call]);
+    c.response("3", [checkpoint]);
+    c.request("4", [], { previous_response_id: "3" });
+    c.response("4", [], 20);
+    c.request("5", [checkpoint]);
+    c.response("5", [], 20);
+    expect(await c.inspect()).toMatchObject({ evidenceComplete: true, failures: [] });
+    const valid = await c.read();
+    const check = (observations: QaCacheObservation[]) =>
+      buildQaCacheContinuity({
+        observations,
+        sessionHashes: [cacheEvidenceHash("session")],
+        runtime: "openclaw",
+      });
+    expect(check(valid.slice(0, -1)).evidenceComplete).toBe(false);
+    for (const damage of ["history", "usage", "status", "stale checkpoint"] as const) {
+      const altered = structuredClone(valid);
+      const request = altered.at(-2),
+        terminal = altered.at(-1);
+      if (request?.kind !== "request" || terminal?.kind !== "response") {
+        throw new Error("missing pair");
+      }
+      if (damage === "history") {
+        request.input = [];
+        request.compaction = [];
+      }
+      if (damage === "usage") {
+        terminal.usage = undefined;
+      }
+      if (damage === "status") {
+        terminal.status = "failed";
+      }
+      if (damage === "stale checkpoint" && terminal.usage) {
+        terminal.usage.cacheRead = 0;
+        terminal.compaction = request.compaction;
+      }
+      expect(check(altered).failures.length).toBeGreaterThan(0);
+    }
+  } finally {
+    c.stop();
+  }
+});
+
+it.each([
+  "eviction",
+  "instructions",
+  "prompt_cache_key",
+  "prompt_cache_retention",
+  "context_management",
+])("rejects measured loss or changed %s on the real mock socket", async (fault) => {
+  const c = await captureCache();
+  const cache = new Map<string, string>();
+  const server = createServer();
+  const ws = attachQaMockResponsesWebSocketServer({
+    server,
+    dispatch: async ({ body }) => {
+      const prefix = JSON.stringify([body.instructions, body.tools, body.input]);
+      const key = String(body.model);
+      const prior = cache.get(key);
+      cache.set(key, prefix);
+      const events = buildAssistantEvents("OK");
+      for (const event of events) {
+        if (event.type === "response.completed") {
+          const output_tokens = event.response.usage.output_tokens;
+          const measuredUsage = {
+            input_tokens: 100,
+            output_tokens,
+            total_tokens: 100 + output_tokens,
+            input_tokens_details: {
+              cached_tokens: prior && prefix.startsWith(prior.slice(0, -2)) ? 90 : 0,
+            },
+          };
+          event.response.usage = measuredUsage;
+        }
+      }
+      return { model: String(body.model), events };
+    },
+  });
+  const socket = new WebSocket(
+    "ws://127.0.0.1:" + (await listenOnLoopback(server)) + "/v1/responses",
+  );
+  try {
+    await once(socket, "open");
+    let seq = 0;
+    const input: unknown[] = [];
+    const base = {
+      model: "model",
+      instructions: "stable",
+      prompt_cache_key: "key",
+      prompt_cache_retention: "24h",
+      context_management: [{ type: "compaction", compact_threshold: 10000 }],
+    };
+    const send = async (extra = {}) => {
+      const id = String(++seq);
+      c.request(id, input, { ...base, ...extra });
+      const messages = on(socket, "message", { signal: AbortSignal.timeout(5000) });
+      try {
+        socket.send(JSON.stringify({ type: "response.create", ...base, input, ...extra }));
+        for await (const [bytes] of messages) {
+          const event = JSON.parse(String(bytes));
+          if (event.type === "response.completed") {
+            c.publish({ kind: "response", id, body: JSON.stringify(event) });
+            return event.response;
+          }
+        }
+      } finally {
+        await messages.return?.();
+      }
+      throw new Error("Missing terminal provider response");
+    };
+    for (let i = 0; i < 4; i++) {
+      const response = await send();
+      input.push(...response.output);
+    }
+    expect(await c.inspect()).toMatchObject({
+      comparisons: 3,
+      failures: [],
+      evidenceComplete: true,
+    });
+    base.model = "reset";
+    input.splice(0, input.length, { type: "compaction", encrypted_content: "checkpoint" });
+    for (let i = 0; i < 2; i++) {
+      const response = await send();
+      input.push(...response.output);
+    }
+    expect((await c.inspect()).failures).toEqual([]);
+    if (fault === "eviction") {
+      cache.clear();
+    }
+    const response = await send(
+      fault === "eviction"
+        ? {}
+        : {
+            [fault]:
+              fault === "instructions"
+                ? undefined
+                : fault === "context_management"
+                  ? [{ type: "compaction", compact_threshold: 20000 }]
+                  : "changed",
+          },
+    );
+    if (fault === "eviction") {
+      expect(response.usage.input_tokens_details.cached_tokens).toBe(0);
+    }
+    expect((await c.inspect()).failures).toEqual([
+      fault === "eviction" ? "Measured post-warm cache loss." : fault + " changed",
+    ]);
+  } finally {
+    c.stop();
+    socket.terminate();
+    await ws.close();
+    await closeQaHttpServer(server);
+  }
+});
+
+it("keeps cost arithmetic diagnostic while the real CLI blocks continuity loss", async () => {
+  const c = await captureCache();
+  const exitCode = process.exitCode;
+  try {
+    const user = { role: "user", content: "first" };
+    const answer = { role: "assistant", content: "answer" };
+    c.request("1", [user]);
+    c.response("1", [answer]);
+    c.request("2", [user, answer, { role: "user", content: "next" }]);
+    c.response("2", [{ role: "assistant", content: "second answer" }]);
+    const proof = await c.inspect();
+    const result = makeRuntimeParity(
+      "runtime-tool-fs-read",
+      makeCell(usage(10, 5, 105, 90, 0)),
+      makeCell(usage(100, 5, 105, 0, 0)),
+    );
+    for (const cell of Object.values(result.cells)) {
+      cell.cacheDiagnostics = { ...buildRuntimeParityCacheDiagnostics([]), continuity: proof };
+    }
+    for (const loss of [false, true]) {
+      result.cells.codex.cacheDiagnostics!.continuity = {
+        ...proof,
+        failures: loss ? ["Measured post-warm cache loss."] : [],
+      };
+      const summary = makeSummary([result]);
+      const report = buildTokenEfficiencyReport({ summary });
+      expect(report).toMatchObject({ pass: !loss, costDiagnosticPass: false });
+      expect(report.rows[0]).toMatchObject({
+        deltaPercent: 600,
+        flagged: true,
+        openclaw: { processedTokens: 15 },
+        codex: { processedTokens: 105 },
+      });
+      await fs.writeFile(
+        path.join(c.dir, "summary.json"),
+        JSON.stringify({ ...summary, run: { ...summary.run, status: "completed" } }),
+      );
+      process.exitCode = 0;
+      await runQaParityReportCommand({
+        repoRoot: c.dir,
+        runtimeAxis: true,
+        tokenEfficiency: true,
+        summary: "summary.json",
+        outputDir: "report",
+      });
+      expect(process.exitCode).toBe(loss ? 1 : 0);
+    }
+    result.scenarioId = "runtime-long-context-cache-stability";
+    expect(buildTokenEfficiencyReport({ summary: makeSummary([result]) }).pass).toBe(true);
+    result.cells.openclaw.cacheDiagnostics!.continuity = { ...proof, comparisons: 0 };
+    expect(buildTokenEfficiencyReport({ summary: makeSummary([result]) }).pass).toBe(false);
+    result.cells.codex.cacheDiagnostics!.continuity!.evidenceComplete = false;
+    expect(buildTokenEfficiencyReport({ summary: makeSummary([result]) }).cacheExclusions).toEqual(
+      [],
+    );
+  } finally {
+    process.exitCode = exitCode;
+    c.stop();
+  }
+});
+
+it.each([
+  [false, 0, 90, 90, 10, 90, true],
+  [false, 0, 90, 20, 80, 20, false],
+  [true, 90, 0, 90, 10, 90, true],
+  [true, 90, 0, 20, 80, 20, false],
+] as const)(
+  "uses measured read/write warm baselines without billing prewarm (%s/%s/%s/%s)",
+  async (warmup, read, write, nextRead, input, billedRead, pass) => {
+    const c = await captureCache();
+    try {
+      c.request("warm", [], { generate: !warmup });
+      c.response("warm", [], read, {
+        usage: {
+          input_tokens: 100,
+          output_tokens: 0,
+          total_tokens: 100,
+          input_tokens_details: { cached_tokens: read, cache_write_tokens: write },
+        },
+      });
+      c.request("next", [], warmup ? { previous_response_id: "warm" } : {});
+      c.response("next", [], nextRead);
+      const observations = await c.read();
+      const check = (expectedUsage: RuntimeParityCell["usage"]) =>
+        buildQaCacheContinuity({
+          observations,
+          sessionHashes: [cacheEvidenceHash("session")],
+          runtime: "openclaw",
+          expectedUsage,
+        });
+      const expected = usage(
+        input + (warmup ? 0 : 10),
+        5,
+        warmup ? 105 : 205,
+        billedRead,
+        warmup ? 0 : 90,
+      );
+      expect(check(expected)).toMatchObject({
+        evidenceComplete: true,
+        failures: pass ? [] : ["Measured post-warm cache loss."],
+      });
+      expect(check({ ...expected, inputTokens: expected.inputTokens + 1 }).evidenceComplete).toBe(
+        false,
+      );
+      expect(
+        check({ ...expected, cacheWrite: (expected.cacheWrite ?? 0) + 1 }).evidenceComplete,
+      ).toBe(false);
+      expect(check({ ...expected, cacheWrite: undefined }).evidenceComplete).toBe(true);
+    } finally {
+      c.stop();
+    }
+  },
+);
+
+it.each(["contradictory status", "incoherent counters"])(
+  "refuses %s at the raw capture boundary",
+  async (fault) => {
+    const c = await captureCache();
+    try {
+      c.request("first", []);
+      c.response(
+        "first",
+        [],
+        90,
+        fault === "contradictory status"
+          ? { status: "failed" }
+          : {
+              usage: {
+                input_tokens: 100,
+                output_tokens: 5,
+                total_tokens: 1,
+                input_tokens_details: { cached_tokens: 90 },
+              },
+            },
+      );
+      expect((await c.inspect()).evidenceComplete).toBe(false);
+    } finally {
+      c.stop();
+    }
+  },
+);
+
+it("does not reset a lineage when an old compaction checkpoint returns", async () => {
+  const c = await captureCache();
+  try {
+    const checkpoint = (id: string) => ({ type: "compaction", encrypted_content: id });
+    for (const [id, checkpointId, read] of [
+      ["1", "A", 90],
+      ["2", "B", 20],
+      ["3", "A", 0],
+    ] as const) {
+      c.request(id, [checkpoint(checkpointId)]);
+      c.response(id, [], read);
+      if (id === "2") {
+        expect((await c.inspect()).failures).toEqual([]);
+      }
+    }
+    expect((await c.inspect()).failures).toContain("Previous provider history was rewritten.");
+  } finally {
+    c.stop();
+  }
 });

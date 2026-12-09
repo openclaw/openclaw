@@ -1,5 +1,13 @@
-import { randomUUID } from "node:crypto";
-import type { AssistantMessage, Model, ModelRequestHeaders, StreamFn } from "@openclaw/llm-core";
+import { createHash, randomUUID } from "node:crypto";
+import { channel } from "node:diagnostics_channel";
+import { zstdDecompressSync } from "node:zlib";
+import {
+  observeAsyncIterator,
+  type AssistantMessage,
+  type Model,
+  type ModelRequestHeaders,
+  type StreamFn,
+} from "@openclaw/llm-core";
 import type OpenAI from "openai";
 import { getEnvApiKey } from "../env-api-keys.js";
 import { getAiTransportHost } from "../host.js";
@@ -24,6 +32,7 @@ import {
 } from "./openai-responses-continuation.js";
 import {
   AZURE_RESPONSES_FIRST_EVENT_TIMEOUT_MS,
+  isResponsesTerminalEventType,
   OpenAIResponsesWebSocketPostDispatchError,
   responsesServiceTierObserver,
   type OpenAIResponsesOptions,
@@ -41,6 +50,7 @@ import {
   sanitizeOpenAICodexResponsesParams,
 } from "./openai-responses-params-internal.js";
 import {
+  applyOpenAIResponsesPayloadPolicy,
   normalizeOpenAIServiceTier,
   resolveOpenAIResponsesPayloadPolicy,
 } from "./openai-responses-payload-policy.js";
@@ -55,6 +65,7 @@ import {
   createResponsesStreamWithRecovery,
   createResponsesItemConflictRecovery,
 } from "./openai-responses-replay-internal.js";
+import { projectResponsesAssistantOutput } from "./openai-responses-replay-messages-internal.js";
 import { createResponsesRequestFetch } from "./openai-responses-request-fetch.js";
 import {
   responsesRequestLifecycle,
@@ -63,7 +74,10 @@ import {
 import { projectResponsesSteeringInput } from "./openai-responses-steering.js";
 import { hasOnlyResponsesFunctionTools } from "./openai-responses-stream-errors.js";
 import { processResponsesStream } from "./openai-responses-stream-internal.js";
-import { observeResponsesStream } from "./openai-responses-stream-observer-internal.js";
+import {
+  adaptResponsesStreamEvent,
+  observeResponsesStream,
+} from "./openai-responses-stream-observer-internal.js";
 import { RESPONSES_BOOKKEEPING_TIMEOUT_MS } from "./openai-responses-stream-slots-internal.js";
 import {
   combineWebSocketTimeoutSignal,
@@ -103,6 +117,82 @@ type ResponsesStreamParams = Parameters<typeof createResponsesStreamWithRecovery
   requestOptions: ReturnType<typeof buildOpenAISdkRequestOptions>;
 };
 
+const responsesObservationChannel = channel("openclaw.provider.responses");
+
+function observeResponsesRequest(params: {
+  body: string;
+  url: string;
+  headers: HeadersInit;
+  sessionId?: string;
+}): string | undefined {
+  if (!responsesObservationChannel.hasSubscribers) {
+    return undefined;
+  }
+  const id = randomUUID();
+  const url = new URL(params.url);
+  const headers = new Headers(params.headers);
+  const affinity = JSON.stringify({
+    route: createHash("sha256")
+      .update(url.origin.replace(/^wss:/u, "https:").replace(/^ws:/u, "http:") + url.pathname)
+      .digest("hex"),
+    headers: [
+      "session-id",
+      "session_id",
+      "x-session-id",
+      "x-session-affinity",
+      "x-opencode-session",
+      "chatgpt-account-id",
+      "openai-organization",
+      "openai-project",
+    ].map((name) => [name, headers.get(name)]),
+  });
+  responsesObservationChannel.publish(
+    Object.freeze({
+      kind: "request",
+      id,
+      runtime: "openclaw",
+      ...(params.sessionId ? { sessionId: params.sessionId } : {}),
+      body: params.body,
+      affinity,
+    }),
+  );
+  return id;
+}
+
+function observeResponsesRejection(id: string): void {
+  if (responsesObservationChannel.hasSubscribers) {
+    responsesObservationChannel.publish(
+      Object.freeze({ kind: "rejected", id, reason: "previous_response_id" }),
+    );
+  }
+}
+
+function observeResponsesReplay(
+  id: string,
+  project: () => { input?: unknown[]; output: unknown[] },
+): void {
+  if (!responsesObservationChannel.hasSubscribers) {
+    return;
+  }
+  try {
+    const projection = project();
+    responsesObservationChannel.publish(
+      Object.freeze({
+        kind: "replay",
+        id,
+        body: JSON.stringify(projection.output),
+        input: JSON.stringify(projection.input),
+      }),
+    );
+  } catch {
+    responsesObservationChannel.publish(Object.freeze({ kind: "error", id }));
+  }
+}
+
+function hasResponsesObservers(): boolean {
+  return responsesObservationChannel.hasSubscribers;
+}
+
 function createResponsesTransportExecutor(config: {
   outputApi?: AssistantMessage["api"];
   firstEventTimeoutMs?: number;
@@ -133,6 +223,8 @@ function createResponsesTransportExecutor(config: {
       let continuationClaim: ReturnType<typeof claimOpenAIResponsesHttpContinuation>;
       const itemRecovery = createResponsesItemConflictRecovery(output, model, responsesOptions);
       const requestLifecycle = responsesRequestLifecycle.get(options);
+      let observationId: string | undefined;
+      let observationInput: unknown[] | undefined;
       try {
         const apiKey = options?.apiKey || getEnvApiKey(model.provider) || "";
         const websocketMode = resolveNativeOpenAIResponsesWebSocketMode(
@@ -175,7 +267,7 @@ function createResponsesTransportExecutor(config: {
           options?.sessionId,
           options?.cacheRetention,
         );
-        const fetchOverride = withOpenAIErrorResponseHook(
+        const requestFetch = withOpenAIErrorResponseHook(
           createResponsesRequestFetch(model, {
             stream: config.streamRequest,
             lifecycle: requestLifecycle,
@@ -186,6 +278,37 @@ function createResponsesTransportExecutor(config: {
           options?.onResponse,
           model,
         );
+        const fetchOverride: typeof globalThis.fetch = hasResponsesObservers()
+          ? async (input, init) => {
+              const body = init?.body;
+              const headers = init?.headers ?? (input instanceof Request ? input.headers : {});
+              const bytes =
+                typeof body === "string"
+                  ? new TextEncoder().encode(body)
+                  : body instanceof Uint8Array
+                    ? body
+                    : body instanceof Blob
+                      ? new Uint8Array(await body.arrayBuffer())
+                      : undefined;
+              const serialized =
+                bytes &&
+                new TextDecoder().decode(
+                  new Headers(headers).get("content-encoding") === "zstd"
+                    ? zstdDecompressSync(bytes)
+                    : bytes,
+                );
+              observationId =
+                serialized === undefined
+                  ? undefined
+                  : observeResponsesRequest({
+                      body: serialized,
+                      url: input instanceof Request ? input.url : String(input),
+                      headers,
+                      sessionId: options?.sessionId,
+                    });
+              return requestFetch(input, init);
+            }
+          : requestFetch;
         const client = await config.createClient(model, apiKey, httpHeaders, fetchOverride);
         const nativeAstra =
           model.id === "gpt-6-astra" && supportsNativeOpenAIResponsesEndpoint(model);
@@ -337,7 +460,12 @@ function createResponsesTransportExecutor(config: {
             encodeBody,
             observePrompt,
             initialAttemptKind,
-            buildFullHistoryRequest: () => buildRequest(),
+            buildFullHistoryRequest: () => {
+              if (observationId) {
+                observeResponsesRejection(observationId);
+              }
+              return buildRequest();
+            },
             buildItemConflictRequest,
             canRetryStream: () => output.content.length === 0,
             onServiceTierRejected: (tier) => responsesServiceTierObserver.reject(options, tier),
@@ -348,9 +476,34 @@ function createResponsesTransportExecutor(config: {
               continuationBaseline = attempt.request.previous_response_id
                 ? (params as ResponsesContinuationRequest)
                 : (attempt.request as ResponsesContinuationRequest);
+              if (
+                observationId &&
+                continuationClaim?.request.previous_response_id ===
+                  attempt.request.previous_response_id &&
+                attempt.request.previous_response_id &&
+                Array.isArray(continuationBaseline.input)
+              ) {
+                observationInput = continuationBaseline.input;
+              }
               const trackedResponseStream = responseModelTracker.track(response, rawResponseStream);
               const observedResponseStream = observeResponsesStream(
-                trackedResponseStream,
+                observationId
+                  ? observeAsyncIterator({
+                      iterator: () => trackedResponseStream[Symbol.asyncIterator](),
+                      onEvent(event) {
+                        if (
+                          responsesObservationChannel.hasSubscribers &&
+                          isResponsesTerminalEventType(adaptResponsesStreamEvent(event).type)
+                        ) {
+                          responsesObservationChannel.publish({
+                            kind: "response",
+                            id: observationId,
+                            body: JSON.stringify(event),
+                          });
+                        }
+                      },
+                    })
+                  : trackedResponseStream,
                 model,
                 requestStartedAt,
                 attempt.request,
@@ -560,6 +713,17 @@ function createResponsesTransportExecutor(config: {
           }),
         });
       } finally {
+        if (observationId && output.responseId) {
+          observeResponsesReplay(observationId, () => {
+            const replay = {
+              input: projectResponsesAssistantOutput(context, output, (projected) =>
+                buildOpenAIResponsesParams(model, projected, responsesOptions),
+              ),
+            };
+            applyOpenAIResponsesPayloadPolicy(replay, resolveOpenAIResponsesPayloadPolicy(model));
+            return { input: observationInput, output: replay.input };
+          });
+        }
         itemRecovery.finish();
         continuationClaim?.release();
         firstEventAbort?.dispose();

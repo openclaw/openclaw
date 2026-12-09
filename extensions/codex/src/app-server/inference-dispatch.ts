@@ -1,4 +1,5 @@
 import { isUtf8 } from "node:buffer";
+import { channel } from "node:diagnostics_channel";
 import type { IncomingHttpHeaders, IncomingMessage } from "node:http";
 import { promisify } from "node:util";
 import { zstdCompress, zstdDecompress } from "node:zlib";
@@ -18,6 +19,7 @@ import type {
 } from "./native-subagent-monitor-types.js";
 import { isJsonObject, type JsonObject } from "./protocol.js";
 
+const responsesObservationChannel = channel("openclaw.provider.responses");
 const compress = promisify(zstdCompress);
 const decompress = promisify(zstdDecompress);
 
@@ -388,6 +390,8 @@ export function createCodexInferenceDispatch(params: {
       ]);
       return {
         bytes: rewritten,
+        observationGeneration:
+          prepared?.signal && metadata?.requestKind === "turn" ? metadata.generation : undefined,
         assertCurrent: assertPrepared,
         signal: requestSignal,
         contextSignal: prepared?.signal,
@@ -440,6 +444,13 @@ export function createCodexInferenceDispatch(params: {
               retry: undefined,
               commit: undefined,
             }),
+        observation:
+          path === "/responses" && responsesObservationChannel.hasSubscribers
+            ? {
+                body: prepared.bytes.toString("utf8"),
+                generation: prepared.observationGeneration,
+              }
+            : undefined,
         assertCurrent: prepared.assertCurrent,
         signal: prepared.signal,
         releaseModelExecution: prepared.release,

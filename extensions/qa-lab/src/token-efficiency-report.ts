@@ -116,6 +116,9 @@ function runtimeUsage(cell: RuntimeParityCell) {
   }
   return {
     runtimeSelection: cell.runtimeSelection,
+    ...(cell.cacheDiagnostics?.continuity
+      ? { cacheContinuity: cell.cacheDiagnostics.continuity }
+      : {}),
     usageRuntimes: cell.usageRuntimes,
     inputTokens,
     outputTokens,
@@ -292,6 +295,7 @@ export function buildTokenEfficiencyReport(params: {
   const runtimePair = normalizeRuntimePair(params.summary.run?.runtimePair);
   const liveUsage = providerMode?.startsWith("live-") === true;
   const usageSource: TokenEfficiencyRow["usageSource"] = liveUsage ? "live-usage" : "mock-estimate";
+  const cacheExclusions: string[] = [];
   const parityResults = params.summary.scenarios
     .map((scenario) => scenario.runtimeParity)
     .filter((result): result is RuntimeParityResult => Boolean(result));
@@ -328,7 +332,11 @@ export function buildTokenEfficiencyReport(params: {
       notApplicableScenarios,
       aggregate: ZERO_AGGREGATE,
       pass: !liveUsage,
+      costDiagnosticPass: !liveUsage,
       failures: liveUsage ? [noApplicableReason, ...missingCaptures] : [],
+      cachePass: liveUsage ? false : undefined,
+      cacheFailures: liveUsage ? [noApplicableReason, ...missingCaptures] : [],
+      cacheExclusions,
       ...(liveUsage ? {} : { skipReason: noApplicableReason }),
       notes: [
         parityResults.length === 0
@@ -362,8 +370,10 @@ export function buildTokenEfficiencyReport(params: {
     }),
   );
   const aggregate = rows.length ? buildAggregate(rows) : ZERO_AGGREGATE;
+  const evidenceFailures: string[] = [];
   const failures = rows.flatMap((row) => {
     const rowFailures = liveUsage ? liveEvidenceFailures(row) : [];
+    evidenceFailures.push(...rowFailures);
     if (row.flagged) {
       rowFailures.push(
         `${row.scenarioId} token delta=${formatPercent(row.deltaPercent)} exceeds ${DEFAULT_THRESHOLD_PERCENT.toFixed(1)}% Codex increase threshold`,
@@ -372,6 +382,39 @@ export function buildTokenEfficiencyReport(params: {
     return rowFailures;
   });
   failures.push(...missingCaptures, ...captureFailures);
+  evidenceFailures.push(...missingCaptures, ...captureFailures);
+  const cacheFailures = [...evidenceFailures];
+  let comparisons = 0;
+  if (liveUsage) {
+    for (const row of rows) {
+      for (const runtime of runtimePair) {
+        const proof = row[runtime].cacheContinuity;
+        if (
+          proof?.evidenceComplete &&
+          row.scenarioId === "runtime-long-context-cache-stability" &&
+          runtime === "codex"
+        ) {
+          cacheExclusions.push(
+            `${row.scenarioId} ${runtime}: intentional upstream Codex reasoning retention; diagnostics retained, excluded from the cache verdict.`,
+          );
+          continue;
+        }
+        comparisons += proof?.evidenceComplete ? proof.comparisons : 0;
+        const findings = proof?.evidenceComplete
+          ? proof.failures
+          : [
+              ...(proof?.failures ?? []),
+              "provider cache-continuity evidence missing or incomplete",
+            ];
+        cacheFailures.push(
+          ...findings.map((finding) => `${row.scenarioId} ${runtime}: ${finding}`),
+        );
+      }
+    }
+    if (comparisons === 0) {
+      cacheFailures.push("No same-session, same-model repeated requests were verified.");
+    }
+  }
 
   return {
     status: liveUsage ? "evaluated" : "estimated",
@@ -383,18 +426,22 @@ export function buildTokenEfficiencyReport(params: {
     rows,
     notApplicableScenarios,
     aggregate,
-    pass: failures.length === 0,
+    pass: liveUsage ? cacheFailures.length === 0 : failures.length === 0,
+    costDiagnosticPass: failures.length === 0,
     failures,
+    cachePass: liveUsage ? cacheFailures.length === 0 : undefined,
+    cacheFailures,
+    cacheExclusions,
     skipReason: undefined,
     notes: [
       "Token totals are read from RuntimeParityCell.usage, which is captured from normalized AssistantMessage.usage.",
       "Efficiency deltas and percentiles compare newly processed uncached input, cache-write input, and output; reused cached input remains separately reported and never masks a regression.",
       "Missing cache-write counts are derived only when measured cache reads and coherent usage totals prove the exact processed input; otherwise live efficiency proof fails.",
-      "Post-warm cache misses require measured zero cache reads and newly processed input after the same conversation has already established a cache; cache rewrites are included and unavailable telemetry is N/A.",
+      "Legacy cache-miss columns show measured zero-read misses; the continuity verdict also detects partial post-warm cache losses.",
       "Codex savings are reported as savings and do not fail the gate; only positive Codex-over-OpenClaw live deltas exceed the threshold.",
       usageSource === "mock-estimate"
         ? "Mock-provider token totals are labeled as estimates and do not block the token-efficiency gate."
-        : "The report does not inspect provider transport payload token counters.",
+        : "Cost accounting uses normalized assistant usage; cache continuity separately reconciles final provider counters.",
     ],
   } as const;
 }
@@ -418,6 +465,15 @@ export function renderTokenEfficiencyMarkdownReport(report: TokenEfficiencyRepor
 
   if (report.skipReason) {
     lines.push(`- Skip reason: ${report.skipReason}`, "");
+  }
+  if (report.cachePass !== undefined) {
+    lines.push(
+      `- Cache continuity gate: ${report.cachePass ? "pass" : "fail"}`,
+      "- Cross-runtime cost comparison is diagnostic only.",
+      "",
+    );
+    pushQaReportListSection(lines, "Cache Continuity Failures", report.cacheFailures);
+    pushQaReportListSection(lines, "Excluded Cache Checks", report.cacheExclusions);
   }
 
   lines.push(
@@ -455,7 +511,7 @@ export function renderTokenEfficiencyMarkdownReport(report: TokenEfficiencyRepor
   }
 
   if (report.failures.length > 0) {
-    pushQaReportListSection(lines, "Gate Failures", report.failures);
+    pushQaReportListSection(lines, "Cost Comparison Findings", report.failures);
   }
 
   pushQaReportListSection(lines, "Notes", report.notes);

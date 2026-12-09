@@ -1,6 +1,9 @@
 import { AsyncLocalStorage, AsyncResource } from "node:async_hooks";
+import { channel } from "node:diagnostics_channel";
 import { once } from "node:events";
 import { Agent, createServer, request, type IncomingHttpHeaders } from "node:http";
+import { buffer as readBody } from "node:stream/consumers";
+import { zstdCompressSync, zstdDecompressSync } from "node:zlib";
 import { embeddedAgentLog } from "openclaw/plugin-sdk/agent-harness-runtime";
 import {
   type ClientOptions,
@@ -14,6 +17,7 @@ import { CODEX_INFERENCE_GENERATION_KEY } from "./inference-context.js";
 import { isTerminalResponse } from "./inference-dispatch.js";
 import { createCodexInferenceProxy, type CodexInferenceProxy } from "./inference-proxy.js";
 import { createCodexNativeSubagentHistoryOwner } from "./native-subagent-history-owner.js";
+import { isJsonObject } from "./protocol.js";
 import { createCodexTestBindingStore } from "./session-binding.test-helpers.js";
 import { CODEX_APP_SERVER_VERSION } from "./version.js";
 
@@ -147,7 +151,7 @@ async function post(url: string, body: unknown, headers?: Record<string, string>
         );
       });
       req.once("error", reject);
-      req.end(JSON.stringify(body));
+      req.end(Buffer.isBuffer(body) ? body : JSON.stringify(body));
     },
   );
 }
@@ -481,6 +485,11 @@ it("keeps an upstream path that itself starts with a cache-shaped segment", asyn
 
 describe("private inference HTTP relay", () => {
   it("resolves host OAuth only for admitted Responses requests and refreshes once after 401", async () => {
+    const observations: unknown[] = [];
+    const observed = channel("openclaw.provider.responses");
+    const receive = (value: unknown) => observations.push(value);
+    observed.subscribe(receive);
+    cleanups.push(() => observed.unsubscribe(receive));
     const resolve = vi.fn(async (forceRefresh: boolean) => ({
       token: forceRefresh ? "synthetic-refreshed" : "synthetic-access",
       assertCurrent: () => {},
@@ -520,6 +529,21 @@ describe("private inference HTTP relay", () => {
     });
     expect(result.status).toBe(200);
     expect(await result.text()).toBe("data: completed\n\n");
+    expect(observations).toMatchObject([
+      { kind: "request", id: expect.any(String) },
+      { kind: "rejected", id: expect.any(String), status: 401 },
+      { kind: "end" },
+      { kind: "request", id: expect.any(String) },
+      { kind: "response-chunk", chunk: "data: completed\n\n" },
+      { kind: "end" },
+    ]);
+    const [first, rejected, ended, retry] = observations as Array<{ id: string }>;
+    expect(rejected?.id).toBe(first?.id);
+    expect(ended?.id).toBe(first?.id);
+    expect(retry?.id).not.toBe(first?.id);
+    expect(JSON.stringify(observations)).not.toMatch(
+      /synthetic-access|synthetic-refreshed|native-account|native-project|native-org/u,
+    );
     expect(resolve.mock.calls).toEqual([[false], [true]]);
     expect(transport.fetch).toHaveBeenCalledTimes(2);
     expect(
@@ -845,3 +869,82 @@ it("preserves WebSocket connection error headers and body for native auth recove
   });
   expect(text).toBe(body);
 });
+
+it.each(["http", "websocket", "native-401", "previous-response", "unknown-500", "images"])(
+  "captures final native evidence without changing transport settlement: %s",
+  async (kind) => {
+    const observer = channel("openclaw.provider.responses");
+    const events: Array<Record<string, unknown>> = [];
+    const receive = (value: unknown) => {
+      if (isJsonObject(value)) {
+        events.push(value);
+      }
+    };
+    observer.subscribe(receive);
+    cleanups.push(() => observer.unsubscribe(receive));
+    const { proxy, body } = await fixture();
+    const terminal = JSON.stringify({
+      type: "response.completed",
+      response: {
+        id: "result",
+        status: "completed",
+        output: [],
+        usage: {
+          input_tokens: 100,
+          output_tokens: 5,
+          total_tokens: 105,
+          input_tokens_details: { cached_tokens: 90 },
+        },
+      },
+    });
+    const reply =
+      kind === "previous-response"
+        ? JSON.stringify({
+            type: "error",
+            status: 400,
+            error: { code: "previous_response_not_found" },
+          })
+        : terminal;
+    let forwarded: unknown;
+    if (kind === "websocket" || kind === "previous-response") {
+      const sent = await upstreamFixture(reply);
+      const socket = connect(proxy);
+      await once(socket, "open");
+      const received = once(socket, "message");
+      socket.send(JSON.stringify({ ...body, type: "response.create" }));
+      expect(String((await received)[0])).toBe(reply);
+      forwarded = sent[0];
+    } else {
+      transport.fetch.mockImplementation(async (args) => {
+        args.beforeRequest();
+        const bytes = await readBody(args.init.body);
+        forwarded = JSON.parse(zstdDecompressSync(bytes).toString());
+        return {
+          response: new Response(reply, {
+            status: kind === "native-401" ? 401 : kind === "unknown-500" ? 500 : 200,
+          }),
+          release: async () => {},
+        };
+      });
+      const response = await post(
+        proxy.baseUrl + (kind === "images" ? "/images/generations" : "/responses"),
+        zstdCompressSync(JSON.stringify(body)),
+        { "content-encoding": "zstd", authorization: "Bearer native-secret" },
+      );
+      expect(await response.text()).toBe(reply);
+    }
+    if (kind === "images") {
+      expect(events).toEqual([]);
+      return;
+    }
+    const observedRequest = events.find((event) => event.kind === "request");
+    expect(JSON.parse(String(observedRequest?.body))).toEqual(forwarded);
+    expect(observedRequest).toMatchObject({ runtime: "codex", generation: expect.any(String) });
+    expect(JSON.stringify(events)).not.toContain("native-secret");
+    expect(events.some((event) => event.kind === "rejected")).toBe(kind === "native-401");
+    expect(events.some((event) => event.kind === "error")).toBe(kind === "unknown-500");
+    if (kind === "websocket" || kind === "previous-response") {
+      expect(events).toContainEqual({ kind: "response", id: observedRequest?.id, body: reply });
+    }
+  },
+);

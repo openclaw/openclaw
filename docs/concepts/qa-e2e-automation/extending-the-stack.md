@@ -116,12 +116,34 @@ Generate the efficiency report from the second suite summary with
 `qa parity-report --runtime-axis --token-efficiency --summary <path-to-qa-suite-summary.json>`.
 A live pair counts only when both cells pass, record configured selection, and their
 billed assistant turns came from the expected runtimes. Failed or skipped cells
-appear under **Gate Failures**; their pairs receive no efficiency grade and do not
+appear under **Cache Continuity Failures**; their pairs receive no efficiency grade and do not
 enter the aggregate. If either runtime records
 no usage for a required scenario, the report names the scenario and runtime under
-**Gate Failures**. The pair does not count as a saving or enter the aggregate.
+**Cache Continuity Failures**. The pair does not count as a saving or enter the aggregate.
 A resumed Codex turn cannot supply the missing usage for a turn that yielded.
 Mock estimates remain available offline.
+
+The live command uses the report’s `pass` verdict: final Responses prefix,
+affinity, and prior-history continuity, plus measured post-warm cache losses.
+The lane observes embedded SSE and native HTTP/WebSocket requests. New sessions,
+models, and explicit compaction checkpoints start new lineages. Missing or
+unreconciled request/usage evidence always fails, including for excluded checks;
+at least one non-excluded repeated request must be verified. The QA process
+preload writes fingerprints and usage directly to the run output directory,
+including existing native-generation bindings. It does not retain
+prompt text or auth headers. Normal Gateways do not load this recorder.
+
+The Codex `runtime-long-context-cache-stability` check alone is excluded after
+complete evidence and accounting; it never supplies the minimum comparison.
+Its diagnostics remain visible. This is intentional upstream reasoning retention,
+not an OpenClaw defect or a pending native repair.
+
+The report’s `costDiagnosticPass` retains the unchanged processed-token
+calculation and 15% cost comparison.
+For non-live reports, `pass` retains cost semantics. Capture/accounting failures
+still block the live command.
+Controlled-eviction tests reuse the mock Responses transport and clear test-owned
+cache state; they do not force eviction inside OpenAI or replace live proof.
 
 ## Provider mock lanes
 

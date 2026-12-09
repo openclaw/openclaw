@@ -263,6 +263,20 @@ export function cloneResponsesInputForPayloadHook<T>(value: T): T {
   return copy;
 }
 
+const ASSISTANT_REPLAY_PROJECTION = Symbol("assistantReplayProjection");
+type ReplayProjection = { output?: ResponseInput };
+
+export function projectResponsesAssistantOutput(
+  context: Context,
+  output: AssistantHistoryMessage,
+  build: (context: Context) => unknown,
+): ResponseInput {
+  const projection: ReplayProjection = {};
+  const marked = { ...output, [ASSISTANT_REPLAY_PROJECTION]: projection };
+  build({ ...context, messages: [...context.messages, marked] });
+  return projection.output ?? [];
+}
+
 function convertResponsesMessagesWithStyle(
   model: Model,
   context: Context,
@@ -654,6 +668,10 @@ function convertResponsesMessagesWithStyle(
     }
     if (reusable && options?.mutableInput) {
       output = cloneResponsesInputForPayloadHook(output);
+    }
+    const projection: ReplayProjection | undefined = Reflect.get(msg, ASSISTANT_REPLAY_PROJECTION);
+    if (projection) {
+      projection.output = output;
     }
     if (msg.role === "assistant") {
       appendAssistant(messages, output, msg);

@@ -10,6 +10,10 @@ import {
 } from "./progress-format.js";
 import { startQaProviderServer } from "./providers/server-runtime.js";
 import {
+  stageQaCacheObserver,
+  QA_CACHE_OBSERVATIONS_FILE,
+} from "./runtime-parity-cache-diagnostics.js";
+import {
   measureRuntimeParityCellTiming,
   type QaRuntimeParityCellTiming,
 } from "./runtime-parity-timing.js";
@@ -94,7 +98,12 @@ export async function runQaFlowSuiteStandard(
       `provider ready: ${sanitizeQaSuiteProgressValue(activeMock?.baseUrl ?? "live")}`,
     );
     writeQaSuiteProgress(progressEnabled, "gateway start");
-    const runtimePreloads = transport.createRuntimePreloads?.();
+    const captureCache =
+      params?.captureRuntimeParityCell && params.runtimeSelection === "configured";
+    const runtimePreloads = [
+      ...(transport.createRuntimePreloads?.() ?? []),
+      ...(captureCache ? [await stageQaCacheObserver(outputDir)] : []),
+    ];
     const activeGateway = await gateway.start({
       repoRoot,
       command: params?.sutOpenClawCommand,
@@ -129,6 +138,9 @@ export async function runQaFlowSuiteStandard(
         transport.createRuntimeEnvPatch?.(),
         buildQaGatewayHeapCheckpointRuntimeEnvPatch(),
         gatewayRuntimeOptions?.env,
+        captureCache
+          ? { OPENCLAW_QA_CACHE_EVIDENCE: path.join(outputDir, QA_CACHE_OBSERVATIONS_FILE) }
+          : undefined,
       ),
       ...(runtimePreloads ? { runtimePreloads } : {}),
     });
@@ -374,6 +386,7 @@ export async function runQaFlowSuiteStandard(
             scenarioResult: runtimeParityScenario,
             ...runtimeParityCellTiming,
             mockBaseUrl: activeMock?.baseUrl,
+            cacheEvidencePath: path.join(outputDir, "qa-cache-observations.jsonl"),
             pendingToolResultWaitMs: 10_000,
           })
         : undefined;

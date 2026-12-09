@@ -23,7 +23,10 @@ import { readQaJsonResponse } from "./ignored-response-body.js";
 import { safeParseQaJson } from "./json.js";
 import * as parity from "./parity-shared.js";
 import type { QaRuntimeSelection, RuntimeId } from "./runtime-id.js";
-import { buildRuntimeParityCacheDiagnostics } from "./runtime-parity-cache-diagnostics.js";
+import {
+  buildRuntimeParityCacheDiagnostics,
+  captureQaCacheContinuity,
+} from "./runtime-parity-cache-diagnostics.js";
 import type { RuntimeParityUsage } from "./runtime-parity-usage.js";
 import type {
   RuntimeParityCell,
@@ -123,6 +126,7 @@ type RuntimeParityCaptureParams = {
   bootstrapWallClockMs?: number;
   agentId?: string;
   mockBaseUrl?: string;
+  cacheEvidencePath?: string;
   pendingToolResultPoll?: () => Promise<void>;
   pendingToolResultWaitMs?: number;
 };
@@ -153,6 +157,7 @@ type RuntimeParityObservedToolCall = RuntimeParityToolCall & {
 
 type RuntimeParityCaptureSources = {
   sessions: Array<{
+    sessionId: string;
     transcriptBytes: string;
     trajectoryToolCalls: RuntimeParityObservedToolCall[];
   }>;
@@ -1053,7 +1058,7 @@ async function loadRuntimeParityCaptureSources(params: {
       // Transcript evidence remains authoritative when diagnostics are unavailable.
     }
     if (transcriptBytes || trajectoryToolCalls.length > 0) {
-      sessions.push({ transcriptBytes, trajectoryToolCalls });
+      sessions.push({ sessionId, transcriptBytes, trajectoryToolCalls });
     }
   }
   return {
@@ -1174,6 +1179,13 @@ export async function captureRuntimeParityCell(
     (OPENCLAW_FALLBACK_SELECTION_RE.test(gatewayLogs ?? "") ||
       hasForcedCodexOpenClawResponsesRecord(transcriptRecords));
   const terminalImageResultProven = hasProvenTerminalImageResult(params.scenarioResult);
+  const usage = aggregateUsage(transcriptRecords);
+  const cacheContinuity = await captureQaCacheContinuity({
+    sessionIds: sessions.map((session) => session.sessionId),
+    runtime: params.runtime,
+    expectedUsage: usage.usage,
+    evidencePath: params.cacheEvidencePath,
+  });
   return {
     runtime: params.runtime,
     transcriptBytes,
@@ -1184,12 +1196,15 @@ export async function captureRuntimeParityCell(
     ...(mockToolCalls ? { providerPlanToolCalls: mockToolCalls } : {}),
     finalText: extractFinalAssistantText(transcriptRecords),
     runtimeSelection: params.runtimeSelection ?? "forced",
-    ...aggregateUsage(transcriptRecords),
-    cacheDiagnostics: buildRuntimeParityCacheDiagnostics(
-      transcriptRecords
-        .filter((record) => record.role === "assistant")
-        .map((record) => readAssistantUsage(record.message)),
-    ),
+    ...usage,
+    cacheDiagnostics: {
+      continuity: cacheContinuity,
+      ...buildRuntimeParityCacheDiagnostics(
+        transcriptRecords
+          .filter((record) => record.role === "assistant")
+          .map((record) => readAssistantUsage(record.message)),
+      ),
+    },
     wallClockMs: params.wallClockMs,
     ...(params.bootstrapWallClockMs === undefined
       ? {}
