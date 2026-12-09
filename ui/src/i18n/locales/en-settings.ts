@@ -109,9 +109,8 @@ const enSettings = {
       avatarGenerating: "Generating…",
       avatarPreparing: "Preparing avatar…",
       avatarPermission: "Connect with permission to update agent identity to generate an avatar.",
-      updateContextChanged: "Couldn’t save the agent identity. Reconnect and try again.",
-      avatarContextChanged:
-        "Couldn’t generate the avatar because the agent or connection changed. Try again.",
+      updateContextChanged: "The connection changed. The identity update wasn’t sent.",
+      avatarContextChanged: "The agent or connection changed. The generated avatar wasn’t applied.",
       avatarUploadHint:
         "Choose an image up to 2 MB. It will be resized for sessions and the sidebar.",
       chooseImage: "Choose image…",
@@ -200,7 +199,7 @@ const enSettings = {
       missing: "Missing: {items}",
       reason: "Reason: {items}",
       learnedAlwaysOn: "Learned skill — archive in Workshop to hide",
-      updateError: "Could not update the agent skill allowlist.",
+      updateError: "Couldn’t confirm the reset to default skills.",
     },
     channels: {
       title: "Channels",
@@ -355,7 +354,8 @@ const enSettings = {
       subtitle: "Guided channel setup",
       starting: "Starting setup…",
       working: "Working…",
-      sessionExpired: "Couldn’t continue setup. Close this dialog, then start again.",
+      sessionExpired:
+        "This setup session is no longer available. Close this dialog to check your channels.",
       continue: "Continue",
       finish: "Finish",
       copyText: "Copy",
