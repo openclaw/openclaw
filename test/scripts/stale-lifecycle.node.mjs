@@ -23,6 +23,7 @@ import {
 
 const NOW = Date.parse("2026-10-14T12:00:00Z");
 const HEAD = "a".repeat(40);
+const BOUNDARY_LABEL = "merge-risk: 🚨 security-boundary";
 const OLD = "2026-07-01T00:00:00Z";
 const WARNING = "2026-08-01T00:00:00Z";
 const RECENT = "2026-10-14T10:00:00Z";
@@ -934,6 +935,7 @@ describe("Barnacle unified lifecycle", () => {
     "no-stale",
     "P0",
     "P1",
+    BOUNDARY_LABEL,
     "security",
     "impact:security",
     "clawsweeper:needs-security-review",
@@ -1477,23 +1479,38 @@ describe("Barnacle PR inactivity", () => {
     });
   });
 
-  it("records actual head in a new warning and preserves the real seven-day grace", async () => {
-    const seed = snapshot();
-    seed.comments = [];
-    seed.pr.labels = [];
-    const h = harness(seed);
-    await runStaleLifecycle({ ...h.options, dryRun: false });
-    assert.deepEqual(h.writes, ["warning", "label"]);
-    assert.ok(
-      h.state.comments[0].body.includes(
-        `<!-- barnacle-stale:v2 item=10 kind=pull-request lane=unassigned head=${HEAD} -->`,
-      ),
-    );
-    assert.partialDeepStrictEqual(evaluateItem(h.state, NOW + 6 * 86_400_000), {
-      action: "preserve",
-      reason: "warning-grace",
+  for (const boundary of [false, true]) {
+    it(`warns and closes an inactive PR after full grace ${boundary ? "with" : "without"} the security-boundary label`, async () => {
+      const seed = snapshot();
+      seed.comments = [];
+      seed.pr.labels = boundary ? [{ name: BOUNDARY_LABEL }] : [];
+      const h = harness(seed);
+      const scan = (at) =>
+        runStaleLifecycle({ ...h.options, targets: [], now: () => at, dryRun: false });
+
+      await scan(NOW);
+      assert.deepEqual(h.writes, ["warning", "label"]);
+      assert.ok(
+        h.state.comments[0].body.includes(
+          `<!-- barnacle-stale:v2 item=10 kind=pull-request lane=unassigned head=${HEAD} -->`,
+        ),
+      );
+      const graceEnd = NOW + 7 * 86_400_000;
+      const grace = await scan(graceEnd - 1);
+      assert.equal(grace.decisions[0].reason, "warning-grace");
+      assert.deepEqual(h.writes, ["warning", "label"]);
+      assert.equal((await scan(graceEnd)).closed, 1);
+      assert.deepEqual(h.writes, ["warning", "label", "close-comment", "close"]);
     });
-    assert.equal(evaluateItem(h.state, NOW + 7 * 86_400_000).action, "close");
+  }
+
+  it("preserves an issue with the security-boundary merge-risk label", async () => {
+    const seed = issueSnapshot();
+    seed.pr.labels = [{ name: BOUNDARY_LABEL }];
+    const h = harness(seed);
+    const result = await runStaleLifecycle({ ...h.options, dryRun: false });
+    assert.equal(result.decisions[0].reason, "protected-label");
+    assert.deepEqual(h.writes, []);
   });
 
   it("retains a saturated PR's warning, continues the scan, and does not warn twice", async () => {
@@ -1812,6 +1829,7 @@ describe("Barnacle PR inactivity", () => {
 
   it("distinguishes trusted security markers from ordinary blocked verdicts", () => {
     const seed = snapshot();
+    seed.pr.labels.push({ name: BOUNDARY_LABEL });
     const review = {
       ...comment(
         8,
@@ -1832,11 +1850,15 @@ describe("Barnacle PR inactivity", () => {
     assert.equal(evaluateItem(seed, NOW).reason, "unknown-security-head");
     review.body = review.body.replace("security-sensitive item=10", "security-sensitive item=11");
     assert.equal(evaluateItem(seed, NOW).action, "close");
+    review.body = "<!-- clawsweeper-security:security-sensitive -->";
+    assert.equal(evaluateItem(seed, NOW).reason, "unknown-security-marker");
   });
 
   for (const kind of ["human", "head", "assignment"]) {
     it(`revalidates a ${kind} race after posting the close comment`, async () => {
-      const h = harness(snapshot(), (state) => {
+      const seed = snapshot();
+      seed.pr.labels.push({ name: BOUNDARY_LABEL });
+      const h = harness(seed, (state) => {
         if (kind === "human") {
           state.comments.push(comment(999, "working on this", RECENT, human));
         }
@@ -1953,14 +1975,18 @@ describe("Barnacle PR inactivity", () => {
     assert.deepEqual(h.writes, ["close-comment"]);
   });
 
-  it("preserves a security exemption arriving after its close comment", async () => {
-    const h = harness(snapshot(), (state) => state.pr.labels.push({ name: "security" }));
-    await assert.rejects(
-      runStaleLifecycle({ ...h.options, dryRun: false }),
-      /Unfinished PR mutation.*"commentId":200.*changed-before-close/,
-    );
-    assert.deepEqual(h.writes, ["close-comment"]);
-  });
+  for (const hold of ["security", "no-stale"]) {
+    it(`honors ${hold} arriving on a security-boundary PR after the close comment`, async () => {
+      const seed = snapshot();
+      seed.pr.labels.push({ name: BOUNDARY_LABEL });
+      const h = harness(seed, (state) => state.pr.labels.push({ name: hold }));
+      await assert.rejects(
+        runStaleLifecycle({ ...h.options, dryRun: false }),
+        /Unfinished PR mutation.*"commentId":200.*changed-before-close/,
+      );
+      assert.deepEqual(h.writes, ["close-comment"]);
+    });
+  }
 
   it("keeps post-warning receipts and checkpoints before an unfinished target", async () => {
     const dir = await mkdtemp(join(tmpdir(), "stale-pr-test-"));
