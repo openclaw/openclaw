@@ -3558,8 +3558,8 @@ if (!matches) {
     const serving = rpc.server?.buildId;
     console.error("Installed build: %s\nServing build: %s", expected.buildId, serving ?? "unknown");
     if (serving && serving !== expected.buildId) {
-      const next = expected.version ? "To switch, run `openclaw update --tag " + expected.version + "`." :
-        "Check for a pending update with `openclaw update status`.";
+      const next = expected.version ? "Run openclaw update --tag " + expected.version + " to switch." :
+        "Run openclaw update status to check for a pending update.";
       console.error("The Gateway is running a different release. " + next);
     }
   }
