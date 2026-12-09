@@ -272,7 +272,7 @@ function ConfigBody(props: {
               <McpServerEditor
                 config={config()}
                 linkedSetting={props.routeData?.targetBlockId}
-                server={server}
+                server={server()}
                 onRenamed={onRenamed}
               />
             </Loading>
