@@ -1116,7 +1116,7 @@ final class NodeAppModel {
 
     func clearLocalChatCache() async throws -> OpenClawClientDatabases.GatewayCacheUsage {
         let usage = try await self.requireChatCacheDatabases().clearGatewayCache()
-        self.clearShareDestinations()
+        await self.clearShareDestinations()
         self.settingsAccountDiskMemo = nil
         self.liveSettingsAccount = nil
         return usage
@@ -5651,10 +5651,11 @@ extension NodeAppModel {
     }
 
     /// Clearing the local chat cache also clears what the share sheet can read from it.
-    func clearShareDestinations() {
+    func clearShareDestinations() async {
         self.shareDestinationsPublishTask?.cancel()
         self.lastPublishedShareDestinations = nil
         ShareGatewayRelaySettings.saveRecentDestinations(nil, store: self.shareDestinationStore)
+        await self.shareDestinationStore?.waitForPendingWrites()
     }
 
     static func shareRecentSessions(
