@@ -48,7 +48,10 @@ test("charges a large registry inventory without rendering the worker request as
     sizeBytes: index % 2 ? 1_048_576 : null,
   }));
   const paths = new Map(
-    registeredDatabases.map(({ agentId, path }) => [agentId, { configured: path, default: path }]),
+    registeredDatabases.map(({ agentId, path: pathname }) => [
+      agentId,
+      { configured: pathname, default: pathname },
+    ]),
   );
   const request = { config: cfg, agentIds: [...paths.keys()], env, paths, registeredDatabases };
   let charge = 0;
