@@ -5,10 +5,9 @@ import type { StoredChatOutboxScope } from "../../lib/chat/outbox-store-scope.ts
 import { resolveUiConversationIdentity } from "../../lib/sessions/session-key.ts";
 import { releaseChatAttachmentPayloads } from "./attachment-payload-store.ts";
 import { replaceChatOutboxQueue } from "./chat-outbox-queue.ts";
-import {
-  ComposerDictationRecovery,
-  type ComposerDictationRecoveryTarget,
-  type DictationDraftResult,
+import type {
+  ComposerDictationRecoveryTarget,
+  DictationDraftResult,
 } from "./composer-dictation-recovery.ts";
 import {
   loadChatComposerState,
@@ -179,8 +178,6 @@ export class ChatComposerPersistence {
       );
     };
     return {
-      // New Session shares the recorder, but only existing chats own recovery.
-      Controller: ComposerDictationRecovery,
       sessionId,
       scopeIdentity: identity,
       list: async () => {

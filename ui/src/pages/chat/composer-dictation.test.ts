@@ -10,7 +10,6 @@ import { GatewaySpeechPlayback } from "../../lib/speech-playback.ts";
 import { cleanupSolid, mountSolid } from "../../test-helpers/mount-solid.ts";
 import { waitForFast } from "../../test-helpers/wait-for.ts";
 import { renderComposerVoiceButtonSolid } from "./components/chat-composer-controls.tsx";
-import { ComposerDictationRecovery } from "./composer-dictation-recovery.ts";
 import { ComposerDictationSession, placeComposerDictation } from "./composer-dictation-session.ts";
 import { ComposerDictationOwner } from "./composer-dictation.ts";
 import { MockDictationAudioContext, type MockAudioProcessor } from "./talk/input.test-support.ts";
@@ -976,7 +975,6 @@ describe("ComposerDictationOwner", () => {
         sessionKey: "agent:main:dictation",
         recovery: {
           sessionId: "session-id",
-          Controller: ComposerDictationRecovery,
           scopeIdentity: "scope",
           list: async () => [...pending],
           track: async (id) => {
@@ -1018,6 +1016,7 @@ describe("ComposerDictationOwner", () => {
         await expect(pendingSend).resolves.toBe(false);
       }
       expect(onCommit).not.toHaveBeenCalled();
+      await waitForFast(() => expect(reads).toBe(1));
       await vi.advanceTimersByTimeAsync(2000);
       expect(restore).toHaveBeenCalledExactlyOnceWith(
         ready.recordingId,
@@ -1038,6 +1037,30 @@ describe("ComposerDictationOwner", () => {
     },
   );
 
+  it("drops a pending recovery lookup when the composer switches sessions", async () => {
+    const pending = createDeferred<string[]>();
+    const recovery = {
+      sessionId: "original-session",
+      scopeIdentity: "scope",
+      list: vi.fn(() => pending.promise),
+      track: vi.fn(async () => true),
+      discard: vi.fn(async () => true),
+      commit: vi.fn(async () => "saved" as const),
+    };
+    const { controller, options } = controllerFixture({
+      sessionKey: "agent:main:original",
+      recovery,
+    });
+    controller.update(options);
+    expect(recovery.list).toHaveBeenCalledOnce();
+    controller.update({ ...options, sessionKey: "agent:main:other", recovery: undefined });
+    pending.resolve(["original-recording"]);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(request).not.toHaveBeenCalled();
+    expect(recovery.commit).not.toHaveBeenCalled();
+    controller.dispose();
+  });
+
   it.each([true, false])(
     "waits for draft tracking before opening the microphone (available: %s)",
     async (persisted) => {
@@ -1051,7 +1074,6 @@ describe("ComposerDictationOwner", () => {
         sessionKey: "agent:main:dictation",
         recovery: {
           sessionId: "session-id",
-          Controller: ComposerDictationRecovery,
           scopeIdentity: "scope",
           track,
           discard,

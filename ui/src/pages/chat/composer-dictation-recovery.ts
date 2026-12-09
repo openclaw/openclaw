@@ -5,7 +5,6 @@ type ReadyDictation = { recordingId: string; text: string };
 export type DictationDraftResult = "saved" | "handled" | undefined;
 
 export type ComposerDictationRecoveryTarget = {
-  Controller: typeof ComposerDictationRecovery;
   sessionId: string;
   scopeIdentity: string;
   list: () => Promise<readonly string[]>;
@@ -32,9 +31,10 @@ export class ComposerDictationRecovery {
     readonly target: ComposerDictationRecoveryTarget,
     private readonly canApply: () => boolean,
     private readonly onChange: (settled: boolean) => void,
-    readonly generation = client.connectionGeneration,
+    readonly generation: number,
+    pending: readonly string[],
   ) {
-    void this.fetch();
+    void this.fetch(pending);
   }
 
   private readonly isCurrent = () =>
@@ -60,14 +60,14 @@ export class ComposerDictationRecovery {
     globalThis.clearTimeout(this.timer);
   }
 
-  async fetch(): Promise<void> {
+  async fetch(pending?: readonly string[]): Promise<void> {
     if (!this.isCurrent() || this.busy || this.ready) {
       return;
     }
     globalThis.clearTimeout(this.timer);
     this.busy = true;
     try {
-      for (const recordingId of await this.target.list()) {
+      for (const recordingId of pending ?? (await this.target.list())) {
         if (!this.isCurrent()) {
           return;
         }

@@ -15,10 +15,7 @@ import {
 import { getChatComposerState } from "./components/chat-composer-state.ts";
 import { installChatComposerPickerDismissal } from "./components/chat-picker-overlay.ts";
 import type { ChatQuestionCard } from "./components/chat-question-card.ts";
-import {
-  ComposerDictationRecovery,
-  type ComposerDictationRecoveryTarget,
-} from "./composer-dictation-recovery.ts";
+import type { ComposerDictationRecoveryTarget } from "./composer-dictation-recovery.ts";
 import { MockDictationAudioContext } from "./talk/input.test-support.ts";
 import * as realtimeTalkInput from "./talk/input.ts";
 
@@ -466,7 +463,6 @@ it.each(["insert", "dismiss"])(
         } as unknown as GatewayBrowserClient,
         dictationRecovery: {
           sessionId: "session-id",
-          Controller: ComposerDictationRecovery,
           scopeIdentity: "scope",
           list: async () => (pending ? [recording.recordingId] : []),
           track: async () => true,

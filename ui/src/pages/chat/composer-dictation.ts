@@ -22,6 +22,14 @@ type ComposerDictationFailure = {
   preservesText: boolean;
 };
 
+type RecoveryAttempt = {
+  client: GatewayBrowserClient;
+  sessionKey: string;
+  target: ComposerDictationRecoveryTarget;
+  generation: number;
+  controller?: ComposerDictationRecovery;
+};
+
 type ComposerDictationOwnerOptions = {
   client: GatewayBrowserClient | null;
   sessionKey?: string;
@@ -53,7 +61,7 @@ export class ComposerDictationOwner extends EventTarget {
   private session: ComposerDictationSession | null = null;
   // Created with the lazy capture module, before the first transcript exists.
   private commits: ComposerDictationCommits | undefined;
-  private recovery?: ComposerDictationRecovery;
+  private recovery?: RecoveryAttempt;
   private disposed = false;
 
   constructor(private options: ComposerDictationOwnerOptions) {
@@ -101,19 +109,19 @@ export class ComposerDictationOwner extends EventTarget {
   }
 
   get recoveredInsertOffered(): boolean {
-    return this.recovery?.insertOffered === true;
+    return this.recovery?.controller?.insertOffered === true;
   }
 
   get canInsertRecovered(): boolean {
-    return this.recovery?.canInsert === true;
+    return this.recovery?.controller?.canInsert === true;
   }
 
   insertRecovered(): void {
-    this.recovery?.act("insert");
+    this.recovery?.controller?.act("insert");
   }
 
   dismissRecovered(): void {
-    this.recovery?.act("dismiss");
+    this.recovery?.controller?.act("dismiss");
   }
 
   // Returns the stop promise so the confirming control can remain tied to the
@@ -193,7 +201,8 @@ export class ComposerDictationOwner extends EventTarget {
 
   dispose(): void {
     this.disposed = true;
-    this.recovery?.dispose();
+    this.recovery?.controller?.dispose();
+    this.recovery = undefined;
     this.cancel(true);
   }
 
@@ -211,28 +220,64 @@ export class ComposerDictationOwner extends EventTarget {
       existing.target.scopeIdentity !== recovery.scopeIdentity ||
       existing.generation !== client.connectionGeneration
     ) {
-      existing?.dispose();
-      this.recovery =
-        !this.disposed && connected && client?.connected && recovery && sessionKey
-          ? new recovery.Controller(
-              client,
-              sessionKey,
-              recovery,
-              () =>
-                !this.options.realtimeTalkActive &&
-                !this.locksComposer &&
-                !this.transcribing &&
-                this.options.canRestore?.() !== false,
-              (restored) => {
-                if (restored) {
-                  this.options.onRecovered?.();
-                }
-                this.dispatchEvent(new Event("change"));
-              },
-            )
-          : undefined;
+      existing?.controller?.dispose();
+      this.recovery = undefined;
+      if (!this.disposed && connected && client?.connected && recovery && sessionKey) {
+        this.recovery = {
+          client,
+          sessionKey,
+          target: recovery,
+          generation: client.connectionGeneration,
+        };
+        void this.refreshRecovery(this.recovery);
+      }
     }
-    this.recovery?.resume();
+    this.recovery?.controller?.resume();
+  }
+
+  private async refreshRecovery(attempt: RecoveryAttempt): Promise<void> {
+    if (attempt.controller) {
+      return attempt.controller.fetch();
+    }
+    const { client, sessionKey, target, generation } = attempt;
+    try {
+      const pending = await target.list();
+      // Ordinary chat startup should not fetch the recovery chunk.
+      if (!pending.length || this.recovery !== attempt) {
+        return;
+      }
+      const { ComposerDictationRecovery } = await retryControlUiImport(
+        () => import("./composer-dictation-recovery.ts"),
+      );
+      if (
+        this.recovery !== attempt ||
+        attempt.controller ||
+        !client.connected ||
+        client.connectionGeneration !== generation
+      ) {
+        return;
+      }
+      attempt.controller = new ComposerDictationRecovery(
+        client,
+        sessionKey,
+        target,
+        () =>
+          !this.options.realtimeTalkActive &&
+          !this.locksComposer &&
+          !this.transcribing &&
+          this.options.canRestore?.() !== false,
+        (restored) => {
+          if (restored) {
+            this.options.onRecovered?.();
+          }
+          this.dispatchEvent(new Event("change"));
+        },
+        generation,
+        pending,
+      );
+    } catch {
+      // The pending IDs remain durable for the next connection or page open.
+    }
   }
 
   cancel(preserveRecovery = false): void {
@@ -396,7 +441,9 @@ export class ComposerDictationOwner extends EventTarget {
           { id: session.recoveryRecordingId, canSave: () => session.canDeliver },
         );
         if (saved === false) {
-          void this.recovery?.fetch();
+          if (this.recovery) {
+            void this.refreshRecovery(this.recovery);
+          }
           return "deferred";
         }
       } else {
@@ -408,7 +455,7 @@ export class ComposerDictationOwner extends EventTarget {
     }).then((result) => {
       this.releasePlayback();
       this.pendingCommitsChanged();
-      this.recovery?.resume();
+      this.recovery?.controller?.resume();
       return result;
     });
     this.pendingCommitsChanged();
