@@ -636,12 +636,10 @@ describe("bounded transport", () => {
 
   it("abandons a probe that never answers at the deadline", async () => {
     const { env } = fixture();
-    const timeout = AbortSignal.timeout.bind(AbortSignal);
-    vi.spyOn(AbortSignal, "timeout").mockImplementation(() => timeout(20));
+    const deadline = new AbortController();
+    const timeout = vi.spyOn(AbortSignal, "timeout").mockReturnValue(deadline.signal);
     await withReceiver(
-      () => {
-        // Never respond.
-      },
+      () => deadline.abort(),
       async (endpoint, requests) => {
         await expect(
           sendUpdateResultTelemetry(payload(), {
@@ -651,6 +649,7 @@ describe("bounded transport", () => {
         expect(requests.map((request) => request.method)).toEqual(["HEAD"]);
       },
     );
+    expect(timeout).toHaveBeenCalledExactlyOnceWith(3000);
   });
 
   it("bounds a stalled POST by the deadline that started before the probe", async () => {
