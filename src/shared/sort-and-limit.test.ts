@@ -30,19 +30,23 @@ describe("sortAndLimitBy", () => {
       return a.rank - b.rank;
     });
     expect(selected).toEqual(entries.toSorted((a, b) => a.rank - b.rank).slice(0, 100));
-    // Allow binary insertion while filling the page, then linear work along either run.
     expect(comparisons).toBeLessThan(entries.length + 100 * 8);
   });
 
-  it("bounds comparison work when selecting a large result window", () => {
-    const entries = Array.from({ length: 1_000 }, (_, id) => ({ id, rank: (id * 617) % 1_009 }));
-    let comparisons = 0;
-    const selected = sortAndLimitBy(entries, 200, (a, b) => {
-      comparisons += 1;
-      return a.rank - b.rank;
-    });
-    expect(selected).toEqual(entries.toSorted((a, b) => a.rank - b.rank).slice(0, 200));
-    // Two endpoint comparisons plus at most eight comparisons within a 200-row window.
-    expect(comparisons).toBeLessThanOrEqual(entries.length * 10);
-  });
+  it.each([
+    { rows: 1_000, modulus: 1_009, limit: 200, maxComparisonsPerRow: 10 },
+    { rows: 2_300, modulus: 2_303, limit: 5, maxComparisonsPerRow: 2 },
+  ])(
+    "bounds comparison work for $rows unordered rows with limit $limit",
+    ({ rows, modulus, limit, maxComparisonsPerRow }) => {
+      const entries = Array.from({ length: rows }, (_, id) => ({ id, rank: (id * 617) % modulus }));
+      let comparisons = 0;
+      const selected = sortAndLimitBy(entries, limit, (a, b) => {
+        comparisons += 1;
+        return a.rank - b.rank;
+      });
+      expect(selected).toEqual(entries.toSorted((a, b) => a.rank - b.rank).slice(0, limit));
+      expect(comparisons).toBeLessThanOrEqual(rows * maxComparisonsPerRow);
+    },
+  );
 });

@@ -1,6 +1,5 @@
 const TOP_N_LIMIT = 200;
 
-/** Stable bounded ordering; each caller owns its comparator and validated limit. */
 export function sortAndLimitBy<T>(
   entries: T[],
   limit: number | undefined,
@@ -20,13 +19,11 @@ export function sortAndLimitBy<T>(
         preferFirst = false;
         continue;
       }
-      // Follow ascending/descending runs without comparing both endpoints for every row.
       preferFirst = beforeFirst ?? (first !== undefined && compare(entry, first) < 0);
       let insertAt = 0;
       if (!preferFirst) {
         let low = 1;
         let high = selected.length;
-        // Insert after equal entries to preserve the input order for ties.
         while (low < high) {
           const middle = (low + high) >>> 1;
           if (compare(entry, selected[middle]!) < 0) {
