@@ -4,6 +4,18 @@ import { useLazyEnglishTest } from "./lazy-english.test-support.ts";
 
 const loadI18n = useLazyEnglishTest();
 
+it("loads config draft recovery wording with the editor, not at startup", async () => {
+  const { manager } = await loadI18n();
+  const key = "configView.rawDraftUnverified";
+  expect(manager.t(key)).toBe(key);
+
+  await import("../lib/config/config-draft-model.ts");
+
+  expect(manager.t(key)).toBe(
+    "Cannot verify the raw draft against the saved configuration; reload and retry.",
+  );
+});
+
 it("loads inspector-only context copy with the panel while keeping the breakdown readable", async () => {
   const { en, manager } = await loadI18n({
     common: { health: "Gesundheit" },
