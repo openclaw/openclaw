@@ -94,8 +94,8 @@ const FULL_SETUP_REQUEST = {
   },
 };
 const PAIRING_REQUIRED = "⚠️ This command requires operator.pairing.";
-const TALK_SECRETS_REQUIRED =
-  "⚠️ Setup code handoff includes Talk secrets and requires operator.talk.secrets.";
+const SETUP_ADMIN_REQUIRED =
+  "⚠️ Creating a device setup code requires operator.admin. Ask an administrator to create one.";
 const SECURE_URL_REQUIRED = "Tailscale and public mobile pairing require a secure gateway URL";
 
 function registerPairCommand(params: RegisterPairOptions = {}): OpenClawPluginCommandDefinition {
@@ -283,7 +283,7 @@ describe("device-pair /pair qr", () => {
       return { messageId: "1" };
     });
     const result = await runPair(
-      { channel, ...context, gatewayClientScopes: INTERNAL_SETUP_SCOPES },
+      { channel, ...context, gatewayClientScopes: ["operator.admin"] },
       { runtime: createChannelRuntime(channel, sendMessage) },
     );
     const text = requireText(result);
@@ -320,7 +320,7 @@ describe("device-pair /pair qr", () => {
         {
           channel: "discord",
           senderId: "123",
-          gatewayClientScopes: INTERNAL_SETUP_SCOPES,
+          gatewayClientScopes: ["operator.admin"],
         },
         { runtime: createChannelRuntime("discord", sendMessage) },
       ),
@@ -341,7 +341,7 @@ describe("device-pair /pair qr", () => {
         {
           channel: "__proto__",
           senderId: "prototype-channel",
-          gatewayClientScopes: INTERNAL_SETUP_SCOPES,
+          gatewayClientScopes: ["operator.admin"],
         },
         {
           runtime: {
@@ -409,13 +409,13 @@ describe("device-pair /pair setup", () => {
   it.each`
     label                                                  | options                                                                                                          | context                                                                                                   | text                                                                                                 | issued                   | prepare                     | absent                                      | noDiscovery
     ${"trusted admin"}                                     | ${trustedProxy}                                                                                                  | ${{ gatewayClientScopes: ["operator.admin"] }}                                                            | ${["Auth: trusted-proxy"]}                                                                           | ${FULL_SETUP_REQUEST}    | ${undefined}                | ${undefined}                                | ${false}
-    ${"trusted limited"}                                   | ${trustedProxy}                                                                                                  | ${{}}                                                                                                     | ${["Auth: trusted-proxy"]}                                                                           | ${LIMITED_SETUP_REQUEST} | ${undefined}                | ${undefined}                                | ${false}
+    ${"trusted non-admin"}                                 | ${trustedProxy}                                                                                                  | ${{ gatewayClientScopes: INTERNAL_SETUP_SCOPES }}                                                         | ${SETUP_ADMIN_REQUIRED}                                                                              | ${0}                     | ${undefined}                | ${undefined}                                | ${false}
     ${"trusted owner"}                                     | ${trustedProxy}                                                                                                  | ${{ channel: "discord", gatewayClientScopes: undefined, senderIsOwner: true }}                            | ${["Auth: trusted-proxy"]}                                                                           | ${FULL_SETUP_REQUEST}    | ${undefined}                | ${undefined}                                | ${false}
     ${"trusted non-owner"}                                 | ${trustedProxy}                                                                                                  | ${{ channel: "discord", gatewayClientScopes: undefined, senderIsOwner: false }}                           | ${PAIRING_REQUIRED}                                                                                  | ${0}                     | ${undefined}                | ${undefined}                                | ${false}
     ${"trusted read-only"}                                 | ${trustedProxy}                                                                                                  | ${{ gatewayClientScopes: ["operator.read"] }}                                                             | ${PAIRING_REQUIRED}                                                                                  | ${0}                     | ${undefined}                | ${undefined}                                | ${false}
-    ${"trusted no Talk scope"}                             | ${trustedProxy}                                                                                                  | ${{ gatewayClientScopes: INTERNAL_PAIRING_SCOPES }}                                                       | ${TALK_SECRETS_REQUIRED}                                                                             | ${0}                     | ${undefined}                | ${undefined}                                | ${false}
+    ${"trusted no admin scope"}                            | ${trustedProxy}                                                                                                  | ${{ gatewayClientScopes: INTERNAL_PAIRING_SCOPES }}                                                       | ${SETUP_ADMIN_REQUIRED}                                                                              | ${0}                     | ${undefined}                | ${undefined}                                | ${false}
     ${"trusted no scopes"}                                 | ${trustedProxy}                                                                                                  | ${{ gatewayClientScopes: undefined }}                                                                     | ${PAIRING_REQUIRED}                                                                                  | ${0}                     | ${undefined}                | ${undefined}                                | ${false}
-    ${"QR owner with no Talk scope"}                       | ${{}}                                                                                                            | ${{ args: "qr", channel: "telegram", senderIsOwner: true, gatewayClientScopes: INTERNAL_PAIRING_SCOPES }} | ${TALK_SECRETS_REQUIRED}                                                                             | ${0}                     | ${undefined}                | ${undefined}                                | ${false}
+    ${"QR owner with no admin scope"}                      | ${{}}                                                                                                            | ${{ args: "qr", channel: "telegram", senderIsOwner: true, gatewayClientScopes: INTERNAL_PAIRING_SCOPES }} | ${SETUP_ADMIN_REQUIRED}                                                                              | ${0}                     | ${undefined}                | ${undefined}                                | ${false}
     ${"cleanup with no scopes"}                            | ${{}}                                                                                                            | ${{ args: "cleanup", gatewayClientScopes: undefined }}                                                    | ${PAIRING_REQUIRED}                                                                                  | ${0}                     | ${undefined}                | ${undefined}                                | ${false}
     ${"external status with no scopes"}                    | ${{}}                                                                                                            | ${{ args: "status", channel: "telegram", gatewayClientScopes: undefined }}                                | ${PAIRING_REQUIRED}                                                                                  | ${0}                     | ${undefined}                | ${undefined}                                | ${false}
     ${"unknown subcommand"}                                | ${{}}                                                                                                            | ${{ args: "foo", gatewayClientScopes: ["operator.write"] }}                                               | ${PAIRING_REQUIRED}                                                                                  | ${0}                     | ${undefined}                | ${undefined}                                | ${false}
@@ -432,7 +432,7 @@ describe("device-pair /pair setup", () => {
     ${"IPv6 link-local upper"}                             | ${pub("ws://[febf::1]:18789")}                                                                                   | ${{}}                                                                                                     | ${["Gateway: ws://[febf::1]:18789"]}                                                                 | ${1}                     | ${undefined}                | ${undefined}                                | ${false}
     ${"Tailscale Serve"}                                   | ${gatewayOptions({ tailscale: { mode: "serve" } })}                                                              | ${{}}                                                                                                     | ${["Gateway: wss://gateway.tailnet.ts.net"]}                                                         | ${1}                     | ${discoverDns}              | ${undefined}                                | ${false}
     ${"publicOrigin"}                                      | ${gatewayOptions({ bind: "loopback", publicOrigin: "https://gateway.example.test" })}                            | ${{}}                                                                                                     | ${["Gateway: wss://gateway.example.test"]}                                                           | ${1}                     | ${undefined}                | ${undefined}                                | ${false}
-    ${"limited secure caller"}                             | ${{}}                                                                                                            | ${{}}                                                                                                     | ${["Access: limited"]}                                                                               | ${LIMITED_SETUP_REQUEST} | ${undefined}                | ${"Plaintext ws:// was limited for safety"} | ${false}
+    ${"secure admin"}                                      | ${{}}                                                                                                            | ${{}}                                                                                                     | ${["Access: full"]}                                                                                  | ${FULL_SETUP_REQUEST}    | ${undefined}                | ${"Plaintext ws:// was limited for safety"} | ${false}
     ${"private LAN admin"}                                 | ${pub("ws://192.168.1.20:18789")}                                                                                | ${{ gatewayClientScopes: ["operator.admin"] }}                                                            | ${["Gateway: ws://192.168.1.20:18789", "Access: limited", "Plaintext ws:// was limited for safety"]} | ${LIMITED_SETUP_REQUEST} | ${undefined}                | ${undefined}                                | ${false}
     ${"trusted private LAN admin"}                         | ${{ ...trustedProxy, pluginConfig: { publicUrl: "ws://192.168.1.20:18789" } }}                                   | ${{ gatewayClientScopes: ["operator.admin"] }}                                                            | ${["Access: limited"]}                                                                               | ${LIMITED_SETUP_REQUEST} | ${undefined}                | ${undefined}                                | ${false}
     ${"trusted public plaintext"}                          | ${{ ...trustedProxy, pluginConfig: { publicUrl: "ws://gateway.example.test" } }}                                 | ${{}}                                                                                                     | ${[SECURE_URL_REQUIRED]}                                                                             | ${0}                     | ${undefined}                | ${undefined}                                | ${false}
@@ -457,7 +457,7 @@ describe("device-pair /pair setup", () => {
     async ({ options, context, text, issued, prepare, absent, noDiscovery }: SetupRow) => {
       prepare?.();
       const result = await runPair(
-        { args: "", gatewayClientScopes: INTERNAL_SETUP_SCOPES, ...context },
+        { args: "", gatewayClientScopes: ["operator.admin"], ...context },
         options,
       );
       if (typeof text === "string") {
@@ -530,7 +530,7 @@ describe("device-pair /pair setup", () => {
     "keeps /pair setup codes origin-only for a path-qualified %s",
     async (source) => {
       const result = await runPair(
-        { args: "", gatewayClientScopes: INTERNAL_SETUP_SCOPES },
+        { args: "", gatewayClientScopes: ["operator.admin"] },
         {
           ...gatewayOptions(
             source === "remote" ? { remote: { url: "https://pair.example/extra" } } : {},
