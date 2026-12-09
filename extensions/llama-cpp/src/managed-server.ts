@@ -51,6 +51,7 @@ import {
   type ManagedLlamaChatModel,
   type ManagedLlamaModel,
 } from "./llama-server-preset.js";
+import { hasLlamaServerModelLoadFailed } from "./managed-server-inspection.js";
 import { resolveLlamaCppMediaArtifact } from "./media-catalog.js";
 import { findLlamaCppModelRecipe, resolveLlamaCppCatalogArtifact } from "./model-catalog.js";
 
@@ -485,8 +486,14 @@ async function updatePreset(
       return updated;
     }
     let changeDraft: ReturnType<typeof resolveLlamaCppDraftChange>;
-    updated.setDraftEnabled = (enabled) =>
-      runPresetTransition(async () => {
+    updated.setDraftEnabled = async (enabled) => {
+      if (
+        !enabled &&
+        !(await hasLlamaServerModelLoadFailed(reconcileOrigin, chatModel.id, params.signal))
+      ) {
+        return undefined;
+      }
+      return runPresetTransition(async () => {
         const current = await fsp.readFile(presetPath, "utf8");
         if (!enabled) {
           params.signal?.throwIfAborted();
@@ -519,6 +526,7 @@ async function updatePreset(
         }
         return "changed" as const;
       });
+    };
     return updated;
   });
 }

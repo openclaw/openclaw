@@ -11,8 +11,11 @@ import type {
 } from "openclaw/plugin-sdk/plugin-entry";
 import { createCapturedPluginRegistration } from "openclaw/plugin-sdk/plugin-test-runtime";
 import type { ModelProviderConfig } from "openclaw/plugin-sdk/provider-model-shared";
-import { buildOpenAICompletionsParams as buildParams } from "openclaw/plugin-sdk/provider-transport-runtime";
-import { useAutoCleanupTempDirTracker } from "openclaw/plugin-sdk/test-env";
+import {
+  buildOpenAICompletionsParams as buildParams,
+  failTransportStream,
+} from "openclaw/plugin-sdk/provider-transport-runtime";
+import { useAutoCleanupTempDirTracker, withServer } from "openclaw/plugin-sdk/test-env";
 import { makeAgentAssistantMessage } from "openclaw/plugin-sdk/test-fixtures";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -380,9 +383,13 @@ describe("llama.cpp provider plugin", () => {
     expect(order).toEqual(["prepare", "transport", "prepare", "transport"]);
   });
 
-  it.each([true, false])(
-    "retries native loading without the managed draft (target loads: %s)",
-    async (targetLoads) => {
+  it.each(["target loads", "target fails", "other model failed", "cancelled during status lookup"])(
+    "handles a redacted server error with a managed draft: %s",
+    async (scenario) => {
+      const targetLoads = scenario === "target loads";
+      const loadFailed = scenario !== "other model failed";
+      const cancelLookup = scenario === "cancelled during status lookup";
+      const controller = new AbortController();
       const { config, model, providerConfig } = fixture;
       const root = tempDirs.make("llama-draft-load-");
       const target = path.join(root, "target.gguf");
@@ -437,24 +444,53 @@ describe("llama.cpp provider plugin", () => {
             .embeddingWeightsChanged;
         }
         if (drafted || !targetLoads) {
-          stream.push({
-            type: "error",
-            reason: "error",
+          failTransportStream({
+            stream,
+            output: reply,
             error: {
-              ...reply,
-              stopReason: "error",
-              errorType: "server_error",
-              errorMessage: "500 model name=<redacted> failed to load",
+              status: 500,
+              error: {
+                code: 500,
+                type: "server_error",
+                message: `model name=${model.id} failed to load; stderr: {"partial":`,
+              },
             },
           });
+          expect(reply.errorMessage).toBe("500: [Malformed diagnostic JSON redacted]");
         } else {
           stream.push({ type: "done", reason: "stop", message: reply });
         }
         return stream;
       });
-      const reply = await (await wrapped(model, { messages: [] })).result();
-      expect(attempts).toEqual([true, false]);
-      expect(reply.stopReason).toBe(targetLoads ? "stop" : "error");
+      await withServer(
+        (req, res) => {
+          if (cancelLookup && req.url === "/models") {
+            controller.abort();
+          }
+          res.writeHead(req.url === "/models" ? 200 : 404, { "content-type": "application/json" });
+          res.end(
+            JSON.stringify({
+              data: [
+                { id: "unrelated", status: { failed: true } },
+                { id: model.id, status: { failed: loadFailed } },
+              ],
+            }),
+          );
+        },
+        async (origin) => {
+          providerConfig.baseUrl = `${origin}/v1`;
+          embeddingOptions.reconcileBaseUrl = providerConfig.baseUrl;
+          const pending = wrapped(model, { messages: [] }, { signal: controller.signal });
+          if (cancelLookup) {
+            await expect(pending).rejects.toMatchObject({ name: "AbortError" });
+            expect(attempts).toEqual([true]);
+            return;
+          }
+          const reply = await (await pending).result();
+          expect(attempts).toEqual(loadFailed ? [true, false] : [true]);
+          expect(reply.stopReason).toBe(targetLoads ? "stop" : "error");
+        },
+      );
       const finalPreset = await fs.readFile(preset, "utf8");
       expect(finalPreset.includes("spec-draft-model")).toBe(!targetLoads);
       if (targetLoads) {

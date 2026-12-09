@@ -53,8 +53,7 @@ function wrapLlamaCppStream(ctx: ProviderWrapStreamFnContext): StreamFn | undefi
         const fallback =
           first?.type === "error" &&
           first.reason === "error" &&
-          first.error.errorType === "server_error" &&
-          /^500 model name=\S+ failed to load(?:$|;)/u.test(first.error.errorMessage ?? "") &&
+          first.error.errorCode === "500" &&
           !signal?.aborted &&
           (await setDraftEnabled(false));
         if (fallback) {
