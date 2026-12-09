@@ -248,7 +248,11 @@ export function registerImageCapabilityCommands(capabilityCommand: Command): voi
             targetIds: getModelsCommandSecretTargetIds(),
             agent,
           });
-          const resolveModelRequest: ResolveImageModelRequest = async (entry, selection) => {
+          const resolveModelRequest: ResolveImageModelRequest = async (
+            entry,
+            headerNames,
+            useBearer,
+          ) => {
             const request = entry.request;
             const isImageDefault = request === cfg.tools?.media?.image?.request;
             const index = cfg.tools?.media?.models?.indexOf(entry) ?? -1;
@@ -259,11 +263,9 @@ export function registerImageCapabilityCommands(capabilityCommand: Command): voi
               ? "tools.media.image.request"
               : `tools.media.models[${index}].request`;
             const allowedPaths = new Set(
-              Object.keys(request.headers ?? {})
-                .filter((key) => !selection?.overriddenHeaders.has(key.toLowerCase()))
-                .map((key) => appendConfigPathSegment(`${prefix}.headers`, key)),
+              headerNames.map((name) => appendConfigPathSegment(`${prefix}.headers`, name)),
             );
-            if (selection?.inheritAuth !== false && request.auth?.mode === "authorization-bearer") {
+            if (useBearer) {
               allowedPaths.add(`${prefix}.auth.token`);
             }
             if (allowedPaths.size === 0) {

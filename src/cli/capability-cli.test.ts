@@ -1065,9 +1065,16 @@ describe("capability cli", () => {
     },
   );
 
-  it.each([false, true])("resolves the selected vision header (separate: %s)", async (separate) => {
+  it.each(["default", "header", "bearer"])("uses the selected vision %s", async (auth) => {
+    const separate = auth !== "default";
     const ref = { source: "env", provider: "default", id: "TEST_VISION_HEADER" } as const;
-    const request = { headers: { Authorization: ref } };
+    const request =
+      auth === "bearer"
+        ? {
+            headers: { authorization: "$UNUSED_VISION_HEADER" },
+            auth: { mode: "authorization-bearer", token: "fixture-vision-header" },
+          }
+        : { headers: { Authorization: ref } };
     const image = {
       baseUrl: "https://default.example",
       request: {
@@ -1119,7 +1126,9 @@ describe("capability cli", () => {
         baseUrl: model.baseUrl ?? image.baseUrl,
         headers: { Authorization: "Bearer fixture-vision-header" },
       });
-      expect(redactCaptureText("echo: fixture-vision-header")).toBe("echo: [REDACTED]");
+      if (auth !== "bearer") {
+        expect(redactCaptureText("echo: fixture-vision-header")).toBe("echo: [REDACTED]");
+      }
     } finally {
       installSecretRedactionRegistrySnapshot(previous);
       vi.unstubAllEnvs();
