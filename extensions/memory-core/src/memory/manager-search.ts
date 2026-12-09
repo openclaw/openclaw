@@ -4,6 +4,7 @@ import {
   admitStoreSearch,
   type TextQuery,
 } from "openclaw/plugin-sdk/database-engine-worker-runtime";
+import { truncateUtf16Safe } from "openclaw/plugin-sdk/memory-core-host-engine-knn";
 import {
   executeSqliteQuerySync,
   getNodeSqliteKysely,
@@ -12,7 +13,6 @@ import {
   normalizeStringEntriesLower,
   uniqueStrings,
 } from "openclaw/plugin-sdk/string-coerce-runtime";
-import { truncateUtf16Safe } from "openclaw/plugin-sdk/memory-core-host-engine-knn";
 import { escapeRegExp } from "openclaw/plugin-sdk/text-utility-runtime";
 import {
   bm25RankToScore,
