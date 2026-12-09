@@ -2,10 +2,6 @@ import { randomUUID } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 import { coerceErrorMessage } from "openclaw/plugin-sdk/error-runtime";
 import { sleepWithAbort } from "openclaw/plugin-sdk/retry-runtime";
-import {
-  CRABBOX_NONBLOCKING_CAPTURE_VERSION,
-  isCrabboxVersionAtLeast,
-} from "./crabbox-managed-binary.js";
 import { leaseRunArgs } from "./crabbox-worker-command.js";
 import {
   resolveCrabboxWarmImageProfileKey,
@@ -109,7 +105,6 @@ export function createCrabboxWarmImageCapture(dependencies: {
   return async function capture(
     context: LeaseContext & {
       profile: CrabboxProfile;
-      cliVersion?: string;
       teardown?: true;
       forkedCheckpointId?: string;
       projectCaptureRequired?: true;
@@ -247,8 +242,7 @@ export function createCrabboxWarmImageCapture(dependencies: {
           owner.projectKey &&
           owner.purpose !== "reserve" &&
           !existing.image &&
-          !existing.previous &&
-          isCrabboxVersionAtLeast(context.cliVersion ?? "", CRABBOX_NONBLOCKING_CAPTURE_VERSION),
+          !existing.previous,
         );
         const now = Date.now();
         assertCurrent(context);
