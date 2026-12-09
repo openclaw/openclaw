@@ -146,14 +146,26 @@ const PUBLIC_SESSION_ENTRY_SCRIPT = `(()=>{
   const transcript=()=>document.querySelector(".transcript");
   const controls=document.querySelector(".reader-jump");
   let returning;
-  function alignReturnLink(){
-    if(!returning?.align)return false;
+  function scrollReaderTo(top){
+    window.scrollTo({top,behavior:"instant"});
+    if(returning){
+      returning.scrollY=window.scrollY;
+      returning.documentTop=returning.link.getBoundingClientRect().top+returning.scrollY;
+    }
+  }
+  function preserveReturnViewport(){
+    if(!returning)return false;
+    if(!returning.link.isConnected){returning.retire();return false}
+    if(returning.pending)return true;
+    if(!returning.align)return false;
     if(document.activeElement!==returning.link){returning.retire();return false}
     const top=returning.link.getBoundingClientRect().top;
-    returning.documentTop=top+window.scrollY;
     const delta=top-returning.top;
-    if(Math.abs(delta)>1)window.scrollTo({top:window.scrollY+delta,behavior:"instant"});
-    returning.scrollY=window.scrollY;
+    if(Math.abs(delta)>1)scrollReaderTo(window.scrollY+delta);
+    else{
+      returning.scrollY=window.scrollY;
+      returning.documentTop=top+returning.scrollY;
+    }
     return true;
   }
   function forgetReturn(){
@@ -179,7 +191,7 @@ const PUBLIC_SESSION_ENTRY_SCRIPT = `(()=>{
     if(!target||target.href!==saved.href){forgetReturn();return}
     const cancel=new AbortController();
     const stop=()=>{returning=undefined;cancel.abort()};
-    const retire=()=>{forgetReturn();stop()};
+    const retire=()=>{forgetReturn();stop();following=enabled()&&atLatest()};
     returning={link:target,saved,top:saved.top,retire,pending:true,align:false,
       scrollY:window.scrollY,documentTop:target.getBoundingClientRect().top+window.scrollY};
     const opts={capture:true,signal:cancel.signal};
@@ -197,12 +209,12 @@ const PUBLIC_SESSION_ENTRY_SCRIPT = `(()=>{
       observeReturnScroll();
       if(cancel.signal.aborted)return;
       returning.pending=false;
-      if(native)return;
+      if(native){following=enabled()&&atLatest();return}
       const active=document.activeElement;
       if(!target.isConnected||(active!==document.body&&active!==target)){retire();return}
       if(active!==target)target.focus({preventScroll:true});
       returning.align=true;
-      alignReturnLink();
+      preserveReturnViewport();
     });
     if(native)finish();
     else window.addEventListener("pageshow",event=>{if(event.persisted)stop();else finish()},{...opts,once:true});
@@ -228,7 +240,7 @@ const PUBLIC_SESSION_ENTRY_SCRIPT = `(()=>{
   function scrollLatest(){
     const bounds=transcript()?.getBoundingClientRect();
     const inset=controls&&!controls.hidden?Math.max(88,window.innerHeight-controls.getBoundingClientRect().top+12):88;
-    if(bounds)window.scrollTo({top:Math.max(0,window.scrollY+bounds.bottom-window.innerHeight+inset),behavior:"instant"});
+    if(bounds)scrollReaderTo(Math.max(0,window.scrollY+bounds.bottom-window.innerHeight+inset));
   }
   function updateControls(){
     const sc=document.scrollingElement||document.documentElement;
@@ -241,7 +253,7 @@ const PUBLIC_SESSION_ENTRY_SCRIPT = `(()=>{
   window.addEventListener("resize",updateControls);
   // Lazy images and font/layout changes must not leave a live follower behind.
   const observer=typeof ResizeObserver==="undefined"?null:new ResizeObserver(()=>{
-    if(!document.hidden&&!alignReturnLink()&&following)scrollLatest();
+    if(!document.hidden&&!preserveReturnViewport()&&following)scrollLatest();
     updateControls();
   });
   function observeTranscript(){observer?.disconnect();const node=transcript();if(node)observer?.observe(node);updateControls()}
@@ -264,6 +276,7 @@ const PUBLIC_SESSION_ENTRY_SCRIPT = `(()=>{
     }
     const jump=event.target.closest?.("[data-public-latest]");
     if(jump){
+      returning?.retire();
       following=enabled();
       scrollLatest();
       const last=transcript()?.lastElementChild;
@@ -341,11 +354,11 @@ const PUBLIC_SESSION_ENTRY_SCRIPT = `(()=>{
       // A revoked public read is already resolved; its inert script will not run here.
       showUnavailable(main);
       observeTranscript();
-      if(alignReturnLink())updateControls();
+      if(preserveReturnViewport())updateControls();
       else if(following&&enabled())scrollLatest();
       else if(anchor&&transcript()){
         const retained=[...main.querySelectorAll("[data-public-item]")].find(row=>row.dataset.publicItem===anchor.dataset.publicItem);
-        window.scrollTo({top:retained?y+retained.getBoundingClientRect().top-anchorTop:y,behavior:"instant"});
+        scrollReaderTo(retained?y+retained.getBoundingClientRect().top-anchorTop:y);
       }
       etag=response.headers.get("ETag")||"";
       status("upToDate");

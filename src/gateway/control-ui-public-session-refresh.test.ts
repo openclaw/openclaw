@@ -66,8 +66,14 @@ function fixture(
   };
   // DOM behavior is real; only browser layout is deterministic in this Node test.
   let rowHeight = initialRowHeight;
+  let aboveOpener = 0;
+  let belowOpener = 0;
   Object.defineProperty(document.documentElement, "scrollHeight", {
-    get: () => 300 + document.querySelectorAll(".transcript > *").length * rowHeight,
+    get: () =>
+      550 +
+      document.querySelectorAll(".transcript > *").length * rowHeight +
+      aboveOpener +
+      belowOpener,
   });
   dom.window.Element.prototype.getBoundingClientRect = function () {
     if (this.matches(".reader-jump")) {
@@ -75,8 +81,13 @@ function fixture(
     }
     const rows = Array.from(document.querySelectorAll(".transcript > *"));
     const index = rows.indexOf(this.closest("[data-public-item]") ?? this);
-    const top = this.matches(".transcript") ? 300 : 300 + Math.max(0, index) * rowHeight;
-    const bottom = this.matches(".transcript") ? 300 + rows.length * rowHeight : top + rowHeight;
+    const transcript = this.matches(".transcript");
+    const top = transcript
+      ? 300
+      : 300 + Math.max(0, index) * rowHeight + (index === rows.length - 1 ? aboveOpener : 0);
+    const bottom = transcript
+      ? 300 + rows.length * rowHeight + aboveOpener + belowOpener
+      : top + rowHeight;
     return new dom.window.DOMRect(0, top - window.scrollY, 720, bottom - top);
   };
   const replaceWith = vi.spyOn(document.querySelector("main")!, "replaceWith");
@@ -149,20 +160,26 @@ function fixture(
       rowHeight = height;
       resized();
     },
+    expandAroundLastRow: (above: number, below: number) => {
+      aboveOpener = above;
+      belowOpener = below;
+      resized();
+    },
   };
 }
 
-function bookmarkedReader(type = "back_forward") {
+function bookmarkedReader(type = "back_forward", live = false) {
   const params = {
-    isLatest: false,
+    isLatest: live,
     messages: [
       message("intro"),
       message("media"),
+      ...(live ? [message("earlier")] : []),
       {
         ...message("bookmark"),
         content: "[Field note](https://example.test/one) [Field note](https://example.test/two)",
       },
-      message("last"),
+      ...(live ? [] : [message("last")]),
     ],
   };
   const links = (f: ReturnType<typeof fixture>) => {
@@ -174,7 +191,7 @@ function bookmarkedReader(type = "back_forward") {
   };
   const before = fixture(params);
   before.document.addEventListener("click", (event) => event.preventDefault());
-  before.scroll(800);
+  before.scroll(live ? 1370 : 800);
   const { selected } = links(before);
   const top = selected.getBoundingClientRect().top;
   selected.focus();
@@ -185,6 +202,58 @@ function bookmarkedReader(type = "back_forward") {
   };
   return { ...reopen(before, type), before, top, reopen };
 }
+
+it.each([
+  [300, 0],
+  [0, 300],
+] as const)(
+  "lets the pending live return own scroll when layout grows above (%s) or below (%s) the opener",
+  (above, below) => {
+    const { f, selected, top } = bookmarkedReader("back_forward", true);
+    f.scroll(1370);
+    f.expandAroundLastRow(above, below);
+    expect(f.window.scrollTo).not.toHaveBeenCalled();
+    f.scroll(f.window.scrollY);
+    f.pageShow();
+    expect(f.document.activeElement).toBe(selected);
+    expect(selected.getBoundingClientRect().top).toBe(top);
+  },
+);
+
+it("resumes live follow only when independent reader movement chooses the end", () => {
+  const { f, other } = bookmarkedReader("back_forward", true);
+  f.scroll(1370);
+  f.expandAroundLastRow(0, 300);
+  other.focus();
+  f.pageShow();
+  f.expandAroundLastRow(0, 450);
+  expect(f.window.scrollTo).not.toHaveBeenCalled();
+  expect(f.document.activeElement).toBe(other);
+
+  f.scroll(1800);
+  f.expandAroundLastRow(0, 600);
+  expect(f.window.scrollY).toBe(1988);
+  expect(f.document.activeElement).toBe(other);
+});
+
+it("keeps a settled native return receipt through the live follower's own scroll", () => {
+  const { before, reopen, top } = bookmarkedReader("back_forward", true);
+  const nativeFocus = before.document.activeElement;
+  before.pageShow(true);
+  expect(before.window.scrollTo).not.toHaveBeenCalled();
+  expect(before.document.activeElement).toBe(nativeFocus);
+  before.expandAroundLastRow(0, 300);
+  expect(before.window.scrollY).toBe(1688);
+  before.scroll(1688);
+  before.event("pagehide");
+
+  const next = reopen(before);
+  next.f.expandAroundLastRow(0, 300);
+  next.f.scroll(1688);
+  next.f.pageShow();
+  expect(next.f.document.activeElement).toBe(next.selected);
+  expect(next.selected.getBoundingClientRect().top).toBe(top);
+});
 
 it("restores the exact transcript link and keeps its position until later focus", () => {
   const { f, other, selected, top, reopen } = bookmarkedReader();
