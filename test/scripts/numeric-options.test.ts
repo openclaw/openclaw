@@ -32,6 +32,7 @@ describe("numeric CLI options", () => {
 describe("parseStrictNonNegativeDecimal", () => {
   it("parses canonical decimal values", () => {
     expect(parseStrictNonNegativeDecimal(42, "limit")).toBe(42);
+    expect(parseStrictNonNegativeDecimal(" 7 ", "limit")).toBe(7);
   });
 
   it("rejects non-canonical values", () => {
