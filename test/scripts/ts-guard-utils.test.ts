@@ -14,20 +14,26 @@ describe("resolveRepoRoot", () => {
     expect(resolveRepoRoot(pathToFileURL(path.resolve(filePath)).href)).toBe(path.resolve());
   });
 
-  it.each(["file", "directory"] as const)("uses the nearest .git %s", (marker) => {
+  it.each(["file", "directory"] as const)("uses the nearest workspace or .git %s", (marker) => {
     const outer = mkdtempSync(path.join(tmpdir(), "openclaw-nested-root-"));
     try {
-      const checkout = path.join(outer, "checkout #1");
+      const workspace = path.join(outer, "workspace");
+      const tools = path.join(workspace, "tools");
+      const checkout = path.join(tools, "checkout #1");
       const scripts = path.join(checkout, "packages", "nested", "scripts");
       mkdirSync(scripts, { recursive: true });
       mkdirSync(path.join(outer, ".git", "worktrees", "fixture"), { recursive: true });
+      writeFileSync(path.join(workspace, "package.json"), "{}\n");
+      writeFileSync(path.join(workspace, "pnpm-workspace.yaml"), "packages: []\n");
       const gitPath = path.join(checkout, ".git");
       if (marker === "file") {
-        writeFileSync(gitPath, "gitdir: ../.git/worktrees/fixture\n");
+        writeFileSync(gitPath, "gitdir: ../../../.git/worktrees/fixture\n");
       } else {
         mkdirSync(gitPath);
       }
 
+      expect(findRepoRoot(tools)).toBe(workspace);
+      expect(resolveRepoRoot(pathToFileURL(path.join(tools, "tool.mjs")))).toBe(workspace);
       expect(findRepoRoot(checkout)).toBe(checkout);
       expect(findRepoRoot(scripts)).toBe(checkout);
       expect(resolveRepoRoot(pathToFileURL(path.join(scripts, "tool.mjs")))).toBe(checkout);
