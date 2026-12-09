@@ -51,6 +51,12 @@ const enSettings = {
       hiddenSessionSections: "Hidden session sections",
       showSessionSection: "Show",
     },
+    modelControls: {
+      decisionHelp:
+        "Handles structured choices and scores. Select a decision model to enable it; chat models are not used as fallback.",
+      decisionAgentHelp:
+        "Use the global decision model, choose an override, or disable decisions for this agent.",
+    },
   },
   agents: {
     createdBy: registerSettingsSidebarEnglish.catalog.agents.createdBy,
@@ -2570,8 +2576,9 @@ export const registerSettingsEnglish = Object.assign(
     Object.assign(en.configView, enSettings.configView);
     Object.assign(en.updates, enSettings.updates);
     Object.assign(en.languages, enSettings.languages);
-    const { sidebar, ...chat } = enSettings.chat;
+    const { modelControls, sidebar, ...chat } = enSettings.chat;
     Object.assign(en.chat, chat);
+    Object.assign(en.chat.modelControls, modelControls);
     Object.assign(en.chat.sidebar, sidebar);
   },
   { catalog: enSettings },
