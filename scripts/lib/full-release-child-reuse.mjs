@@ -2,14 +2,11 @@ import { createHash } from "node:crypto";
 import process from "node:process";
 import { setTimeout as sleep } from "node:timers/promises";
 import {
-  composeReleaseChildAttemptEvidence,
   resolveReleaseAttemptJobs,
   evidenceReadRetryDelay,
   isReleaseGhServerError,
-  matchesReleaseChildAttemptEvidence,
   readReleaseJobListing,
   releaseChildSpec,
-  releaseCompositeJobsSha256,
   terminalPolicyPass,
   validateReleaseChildRunProvenance,
 } from "../full-release-validation-policy.mjs";
@@ -288,10 +285,6 @@ async function readAttemptJobs(deps, run, runAttempt) {
       if (jobs.length >= total) {
         requireEvidence(jobs.length === total, "job inventory count changed");
         deps.immutableReads?.selectJobPageSize(path, perPage);
-        requireEvidence(
-          resolveReleaseAttemptJobs(jobs, runAttempt).every((job) => job.status === "completed"),
-          "job inventory contains unfinished executions",
-        );
         return jobs;
       }
     }
@@ -300,8 +293,9 @@ async function readAttemptJobs(deps, run, runAttempt) {
 }
 
 function validatePublisher(jobs, receipt) {
-  const publishers = resolveReleaseAttemptJobs(jobs, receipt.effectiveRunAttempt).filter(
-    (job) => job.name === PUBLISHER_JOB,
+  const publishers = resolveReleaseAttemptJobs(
+    jobs.filter((job) => job.name === PUBLISHER_JOB),
+    receipt.effectiveRunAttempt,
   );
   requireEvidence(
     publishers.length === 1 &&
@@ -427,7 +421,10 @@ async function validateEvidence(selection, request, deps) {
   );
   requireEvidence(
     receipt.schema === "openclaw.full-release-child-evidence/v1" &&
+      receipt.repository === request.repository &&
       receipt.role === request.role &&
+      receipt.runId === selection.runId &&
+      receipt.effectiveRunAttempt === selection.runAttempt &&
       receipt.targetSha === request.targetSha &&
       receipt.workflowSha === selection.workflowSha &&
       receipt.workflowRef === selection.workflowRef &&
@@ -441,38 +438,7 @@ async function validateEvidence(selection, request, deps) {
       canonical(normalizedInputs(receipt.inputs)) === canonical(request.inputs),
     "receipt target, origin, or exact dispatch inputs changed",
   );
-  const attempts = [];
-  // Match the shared gh process budget; settle each batch before failing or claiming more work.
-  for (let first = 1; first <= run.run_attempt; first += 4) {
-    const results = await Promise.allSettled(
-      Array.from({ length: Math.min(4, run.run_attempt - first + 1) }, async (_, index) => {
-        const runAttempt = first + index;
-        return { runAttempt, jobs: await readAttemptJobs(deps, run, runAttempt) };
-      }),
-    );
-    const failed = results.find((result) => result.status === "rejected");
-    if (failed) {
-      throw failed.reason;
-    }
-    attempts.push(...results.map((result) => result.value));
-  }
-  const jobs = attempts.at(-1).jobs;
-  validatePublisher(jobs, receipt);
-  const composite = composeReleaseChildAttemptEvidence({
-    attempts,
-    expected: expectedRun(selection, request),
-    run,
-    recordedJobs: receipt.jobs,
-  });
-  composite.jobs = composite.jobs.filter((job) => job.name !== PUBLISHER_JOB);
-  composite.compositeJobsSha256 = releaseCompositeJobsSha256(composite);
-  requireEvidence(
-    composite.jobs.length > 0 &&
-      (request.policyTargetVersion ||
-        composite.jobs.every((job) => ["success", "neutral"].includes(job.conclusion))) &&
-      matchesReleaseChildAttemptEvidence(receipt, composite),
-    "receipt does not match the complete live composite workload",
-  );
+  validatePublisher(await readAttemptJobs(deps, run, run.run_attempt), receipt);
   // P evaluates raw executions against the current admitted candidate and Q grants.
   if (request.policyTargetVersion || request.role === "stableClientCompatibility") {
     const child = {
@@ -481,7 +447,7 @@ async function validateEvidence(selection, request, deps) {
       runAttempt: run.run_attempt,
       status: run.status,
       conclusion: run.conclusion,
-      jobs: composite.jobs,
+      jobs: receipt.jobs,
     };
     requireEvidence(
       await readChildEvidence(() =>
@@ -521,38 +487,44 @@ async function validateEvidence(selection, request, deps) {
     selection: { ...selection, receiptSha256: sha256 },
     receipt,
     run: currentRun,
-    jobs,
-    compositeJobs: composite.jobs,
+    compositeJobs: receipt.jobs,
   };
 }
 
 export async function validateReusableReleaseChild(selection, request, deps = {}) {
-  const normalized = requestValue(request);
-  const resolved = dependencies(request.repository, deps);
-  if (request.policyTargetVersion) {
-    // Receipt recovery may supply the policy from its separately authenticated admission.
-    normalized.waiverPolicy =
-      deps.waiverPolicy ??
-      (await readReleaseValidationWaiversAsync(async (sourcePath) =>
-        decodeReleaseValidationSource(
-          await resolved.github("contents/" + sourcePath + "?ref=" + request.workflowSha),
-          sourcePath,
-        ),
-      ));
+  try {
+    const normalized = requestValue(request);
+    const resolved = dependencies(request.repository, deps);
+    if (request.policyTargetVersion) {
+      // Receipt recovery may supply the policy from its separately authenticated admission.
+      normalized.waiverPolicy =
+        deps.waiverPolicy ??
+        (await readReleaseValidationWaiversAsync(async (sourcePath) =>
+          decodeReleaseValidationSource(
+            await resolved.github("contents/" + sourcePath + "?ref=" + request.workflowSha),
+            sourcePath,
+          ),
+        ));
+    }
+    requireEvidence(
+      !isWaived(
+        {
+          targetVersion: request.policyTargetVersion,
+          targetSha: request.targetSha,
+          childRole: request.role,
+        },
+        normalized.waiverPolicy,
+      ),
+      "waived child does not require a reuse receipt",
+    );
+    requireEvidence(
+      /^[a-f0-9]{64}$/u.test(selection?.receiptSha256),
+      "selection omitted its digest",
+    );
+    return await validateEvidence(selection, normalized, resolved);
+  } catch (error) {
+    throw new Error(`${request.role} reuse: ${error.message}`, { cause: error });
   }
-  requireEvidence(
-    !isWaived(
-      {
-        targetVersion: request.policyTargetVersion,
-        targetSha: request.targetSha,
-        childRole: request.role,
-      },
-      normalized.waiverPolicy,
-    ),
-    "waived child does not require a reuse receipt",
-  );
-  requireEvidence(/^[a-f0-9]{64}$/u.test(selection?.receiptSha256), "selection omitted its digest");
-  return validateEvidence(selection, normalized, resolved);
 }
 
 export async function discoverReusableReleaseChild(request, deps = {}) {
@@ -677,7 +649,7 @@ export async function discoverReusableReleaseChild(request, deps = {}) {
       if (evaluated === previousEvaluated) {
         skip("artifact probe failed");
       }
-      report(`run ${run.id} ${run.display_title}: rejected: ${error.message}`);
+      report(`${request.role} run ${run.id}: rejected: ${error.message}`);
     }
   }
   if (lookupError) {

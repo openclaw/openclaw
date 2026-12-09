@@ -176,9 +176,10 @@ step narrowing uses authenticated attempt evidence, not a rewritten receipt.
 
 Child receipts record execution at their producer Q, not at the current Q. With
 `reuse_evidence=true`, eligible raw successful or failed child receipts may be
-reused across Q after authenticating the producer and reevaluating the raw results
-under current Q grants. Preserve original producer Q, run/attempt, candidate,
-inputs, artifact digests, and raw conclusions. A prior accepted verdict is not a
+reused across Q after authenticating the producer and evaluating the receipt's
+sealed job results under current Q grants. Reuse does not reconstruct the workload
+from GitHub job listings. The decision uses the accepted selection from the
+execution plan without revalidating its receipt. A prior accepted verdict is not a
 substitute for reevaluation: removing or narrowing a grant can make retained
 failures blocking again.
 
