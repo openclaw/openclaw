@@ -6,6 +6,7 @@ import { createPluginRuntime } from "../plugins/runtime/index.js";
 import { createPluginRecord } from "../plugins/status.test-helpers.js";
 import { openOpenClawStateDatabase } from "../state/openclaw-state-db.js";
 import { setDisplayName } from "../state/user-profile-writes.worker.js";
+import { replaceSessionEntrySync } from "../config/sessions/session-accessor.sqlite-entry.js";
 import { injectAssistantMessageWithHumanMentions } from "./assistant-human-mentions.js";
 import { SESSION_ID, SESSION_KEY, withMentionInbox } from "./mention-inbox.test-support.js";
 import { injectGatewayAssistantMessage } from "./server-methods/chat-inject.js";
@@ -247,4 +248,25 @@ it("normalizes the page notification and its mention range together", () =>
       },
     ]);
     expect(await f.items()).toMatchObject([{ excerpt: text }]);
+  }));
+
+it("reports why an injection was refused when the retained session row no longer matches", () =>
+  withMentionInbox(async (f) => {
+    const replaceOnce = () => {
+      replaceSessionEntrySync(scope, { sessionId: "replacement-session", updatedAt: Date.now() });
+    };
+    const result = await injectGatewayAssistantMessage(
+      contextFor(f),
+      { sessionKey: SESSION_KEY, agentId: "main", message: TEXT, idempotencyKey: "replaced:1" },
+      replaceOnce,
+    );
+    expect(result).toMatchObject({
+      ok: false,
+      error: {
+        code: "INVALID_REQUEST",
+        message: expect.stringMatching(/changed while starting work\. Retry\.$/),
+        details: { reason: "session_row_missing" },
+      },
+    });
+    expect(await assistantRows()).toEqual([]);
   }));

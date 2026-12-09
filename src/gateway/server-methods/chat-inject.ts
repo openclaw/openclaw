@@ -175,7 +175,12 @@ export async function injectGatewayAssistantMessage(
       admission.release();
     }
   } catch (error) {
-    return err(errorShape(ErrorCodes.INVALID_REQUEST, formatForLog(error)));
+    const reason = error instanceof Error ? (error as { reason?: unknown }).reason : undefined;
+    return err(
+      errorShape(ErrorCodes.INVALID_REQUEST, formatForLog(error), {
+        ...(typeof reason === "string" ? { details: { reason } } : {}),
+      }),
+    );
   } finally {
     retained?.release();
   }
