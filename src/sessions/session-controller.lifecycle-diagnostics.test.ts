@@ -9,6 +9,7 @@ import {
   setDiagnosticsEnabledForProcess as setDiagnostics,
 } from "../infra/diagnostic-events.js";
 import {
+  getActiveDiagnosticTraceContext,
   runWithDiagnosticTraceContext as withTrace,
   type DiagnosticTraceContext,
 } from "../infra/diagnostic-trace-context.js";
@@ -270,6 +271,31 @@ it("measures prepare and finalize separately while successors wait for real fina
   expect(
     rows.find((row) => row.operationTraceId === traces.waiter.traceId)?.subphaseDurationsMs,
   ).toBeUndefined();
+});
+
+it("creates a trace scope for untraced mutations and propagates it through owned work", async () => {
+  const target = targetFor("untraced-create-store");
+  let nestedTrace: DiagnosticTraceContext | undefined;
+  const mutation = mutate(target, undefined, {
+    diagnosticLabel: "create",
+    run: async () => {
+      nestedTrace = getActiveDiagnosticTraceContext();
+      await advance(1_000);
+    },
+  });
+  await mutation;
+  expect(nestedTrace).toMatchObject({
+    traceId: expect.stringMatching(/^[0-9a-f]{32}$/),
+    spanId: expect.stringMatching(/^[0-9a-f]{16}$/),
+  });
+  await expectRecord("slow", {
+    operationTraceId: nestedTrace?.traceId,
+    operationSpanId: nestedTrace?.spanId,
+    traceId: nestedTrace?.traceId,
+    spanId: nestedTrace?.spanId,
+    mutationKind: "create",
+    elapsedMs: 1_000,
+  });
 });
 
 it("keeps canceled validator custody visible until the real callback returns", async () => {
