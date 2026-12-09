@@ -366,15 +366,15 @@ Set `agents.defaults.promptCacheKeepWarm: false` to turn it off.
 
 ### Idle summary
 
-Idle summaries are off by default. Turn them on in the Control UI under
+Idle summaries are on by default. To turn them off, use the Control UI under
 **Settings → Agents → Advanced settings → Defaults → Compaction → Idle compaction**
-(or search Settings for "idle compaction"), or in config:
+(or search Settings for "idle compaction"), or set in config:
 
 ```json5
 {
   agents: {
     defaults: {
-      compaction: { idle: true },
+      compaction: { idle: false },
     },
   },
 }
@@ -392,11 +392,16 @@ prewarm record. A reply that fails the checkpoint check is asked for once more;
 no separate cold summary request is ever sent. A miss, an error or a second
 failed check holds nothing.
 
+Right after the summary, while the cache is still warm, the session runs its
+[memory flush](/concepts/compaction#memory-flush) as background maintenance on
+the same cached prefix, so durable notes are saved before history is
+compacted. A message that arrives meanwhile takes priority over the flush.
+
 The Gateway keeps the summary in memory and sends no more prewarms. When the
 session's next request starts:
 
-- **The cache has expired** (one cache lifetime after the summary response
-  ended): OpenClaw commits the summary as an automatic compaction, then sends
+- **The cache has expired** (one cache lifetime after the summary request
+  started): OpenClaw commits the summary as an automatic compaction, then sends
   the request on the compacted history. The returning message and anything
   that arrived since stay in the kept tail. The Gateway logs `Idle compaction
   applied` with `precomputed: true`.
@@ -413,7 +418,8 @@ Edges to know:
 - A Gateway restart loses the held summary. If the cache is still warm at the
   next slot, a new summary is generated from the stored prewarm count;
   otherwise the next request runs on the full history.
-- Idle compaction skips the [memory flush](/concepts/compaction#memory-flush).
+- On a warm return the summary is discarded, and the memory flush runs again
+  before the session's next threshold compaction.
 - A provider that evicts the cache early makes the warm-cache case cost a full
   uncached request, the same as without idle summaries.
 

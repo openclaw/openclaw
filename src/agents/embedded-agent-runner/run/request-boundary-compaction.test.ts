@@ -716,7 +716,7 @@ describe("idle summary held by keep-warm", () => {
   });
 
   async function idleSession(
-    options: { endedAt?: number; firstKeptEntryId?: string; config?: OpenClawConfig } = {},
+    options: { touchedAt?: number; firstKeptEntryId?: string; config?: OpenClawConfig } = {},
   ) {
     const manager = SessionManager.inMemory();
     await manager.appendMessageAsync({ role: "user", content: "remember copper", timestamp: 1 });
@@ -735,8 +735,8 @@ describe("idle summary held by keep-warm", () => {
       anchorEntryId: anchorId,
       route: { provider: model.provider, model: model.id },
       ttlMs: 5 * 60_000,
-      // The summary response ended six minutes ago: a 5-minute cache is cold.
-      endedAt: options.endedAt ?? Date.now() - 6 * 60_000,
+      // The summary request started six minutes ago: a 5-minute cache is cold.
+      touchedAt: options.touchedAt ?? Date.now() - 6 * 60_000,
       result: {
         summary: heldSummary,
         firstKeptEntryId: options.firstKeptEntryId ?? anchorId,
@@ -764,7 +764,7 @@ describe("idle summary held by keep-warm", () => {
   });
 
   it("discards a held summary while the cache is still warm", async () => {
-    const f = await idleSession({ endedAt: Date.now() - 60_000 });
+    const f = await idleSession({ touchedAt: Date.now() - 60_000 });
     await f.submit("what is the codeword?");
     expect(requests.map(isSummaryRequest)).toEqual([false]);
     expect(f.manager.getEntries().some((entry) => entry.type === "compaction")).toBe(false);
@@ -788,7 +788,9 @@ describe("idle summary held by keep-warm", () => {
             },
           }
         : {}),
-      ...(change === "idle-off" ? { config: {} } : {}),
+      ...(change === "idle-off"
+        ? { config: { agents: { defaults: { compaction: { idle: false } } } } }
+        : {}),
     });
     if (change === "reply") {
       await f.manager.appendMessageAsync({ role: "user", content: "and now?", timestamp: 20 });
@@ -813,7 +815,7 @@ describe("idle summary held by keep-warm", () => {
       anchorEntryId: anchor.id,
       route: { provider: model.provider, model: model.id },
       ttlMs: 5 * 60_000,
-      endedAt: Date.now() - 6 * 60_000,
+      touchedAt: Date.now() - 6 * 60_000,
       result: { summary: heldSummary, firstKeptEntryId: anchor.id, tokensBefore: 7_000 },
     });
     vi.spyOn(f.session, agentSessionRunWarmCompaction).mockResolvedValueOnce(undefined);

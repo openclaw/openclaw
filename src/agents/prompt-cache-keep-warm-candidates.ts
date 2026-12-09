@@ -23,15 +23,15 @@ export type PromptCacheKeepWarmCandidate = {
 
 /**
  * An idle summary keep-warm generated while the session's cache was warm. The next request
- * boundary takes it and commits it only if the cache has gone cold since `endedAt` and the
+ * boundary takes it and commits it only if the cache has gone cold since `touchedAt` and the
  * branch still ends at `anchorEntryId`. Memory only: a restart loses it.
  */
 export type PromptCacheIdleCompaction = {
   anchorEntryId: string;
   route: { provider: string; model: string };
   ttlMs: number;
-  /** When the summary response ended: the provider's last cache touch. */
-  endedAt: number;
+  /** When the summary request reached the provider: its cache lifetime runs from here. */
+  touchedAt: number;
   result: CompactionResult;
 };
 

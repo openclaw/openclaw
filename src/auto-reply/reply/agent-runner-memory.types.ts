@@ -16,6 +16,8 @@ export type MemoryFlushResult = {
 export type MemoryFlushRunParams = {
   /** Provider-confirmed pressure bypasses only the proactive threshold. */
   recoveryContextTokenBudget?: number;
+  /** A summary is already made: the session compacts at its next cold request, below the threshold. */
+  compactionPending?: true;
   /** Supplied only by required preflight, while this admitted input is unprocessed. */
   preflightAdmission?: UserTurnTranscriptAdmissionReceipt;
   cfg: OpenClawConfig;

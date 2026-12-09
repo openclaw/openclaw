@@ -6,6 +6,7 @@ import {
 } from "@openclaw/ai/transports";
 import type { CompactionSettings } from "../../packages/agent-core/src/harness/compaction/compaction.js";
 import type { AgentMessage } from "../../packages/agent-core/src/types.js";
+import { normalizeThinkLevel } from "../auto-reply/thinking.js";
 import { getRuntimeConfig } from "../config/config.js";
 import { applySessionEntryOperation } from "../config/sessions/session-accessor.sqlite-entry.js";
 import { readSessionEntryReadOnlyInWorker } from "../config/sessions/session-entry-read-runtime.js";
@@ -15,6 +16,7 @@ import { resolveAllAgentSessionStoreTargetsAsync } from "../config/sessions/targ
 import type { TranscriptEntryAnchor } from "../config/sessions/transcript-entry-anchor.js";
 import type { SessionEntry } from "../config/sessions/types.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
+import { getAgentRunLifecycleGeneration } from "../infra/agent-run-registry.js";
 import { formatErrorMessage } from "../infra/errors.js";
 import { isMemoryPressureHigh } from "../infra/host-memory.js";
 import type { AssistantHistoryMessage } from "../llm/types.js";
@@ -49,6 +51,11 @@ import {
   runSessionFork,
 } from "./session-fork-run.js";
 import {
+  createSessionMaintenanceFollowup,
+  prepareSessionMaintenanceRequest,
+  scheduleSessionMaintenance,
+} from "./session-maintenance/run.js";
+import {
   collectCheckpointMessages,
   runCheckpointCompaction,
   type CheckpointReply,
@@ -60,6 +67,7 @@ import {
   SessionManager,
   type SessionEntry as TranscriptEntry,
 } from "./sessions/session-manager.js";
+import { resolveAgentTimeoutMs } from "./timeout.js";
 import type { NormalizedUsage } from "./usage.js";
 
 /**
@@ -136,7 +144,8 @@ export function resolvePromptCacheKeepWarmMaxPings(
     return UNPRICED_PINGS;
   }
   // The 1h write tier costs 2x input, as usage pricing charges it.
-  const write = ttlMs >= MAX_WARM_TTL_MS ? 2 * input : (cost?.cacheWrite ?? input);
+  // A catalog without a write price records 0; a write never costs less than input.
+  const write = ttlMs >= MAX_WARM_TTL_MS ? 2 * input : Math.max(cost?.cacheWrite ?? 0, input);
   // The epsilon keeps decimal prices such as 4.8 / 0.4 from flooring to 11.
   const pings = Math.floor((write - read) / (2 * read) + 1e-9);
   return Math.min(MAX_PINGS, Math.max(1, pings));
@@ -344,7 +353,7 @@ async function readPlan(
   const contextEngine = normalizePluginsConfig(cfg.plugins).slots.contextEngine;
   let compaction: Series["compaction"];
   if (
-    cfg.agents?.defaults?.compaction?.idle === true &&
+    cfg.agents?.defaults?.compaction?.idle !== false &&
     promptTokens >= IDLE_COMPACTION_MIN_PROMPT_TOKENS &&
     (!contextEngine || contextEngine === defaultSlotIdForKey("contextEngine"))
   ) {
@@ -391,8 +400,8 @@ type SlotOutcome =
   | {
       ok: true;
       usage: NormalizedUsage | undefined;
-      /** An idle summary that passed validation, and when its last response ended. */
-      summary?: { result: CompactionResult; endedAt: number };
+      /** An idle summary that passed validation, and when its last request reached the provider. */
+      summary?: { result: CompactionResult; touchedAt: number; personalProfile?: string };
     };
 
 /**
@@ -438,7 +447,7 @@ async function summarizeIdleSession(params: {
   const { preparation } = work;
   let usage: NormalizedUsage | undefined;
   let failure: SlotOutcome | undefined;
-  let endedAt = 0;
+  let touchedAt = 0;
   const result = await runCheckpointCompaction({
     preparation,
     source: {
@@ -460,6 +469,7 @@ async function summarizeIdleSession(params: {
       // write a cache that already expired; a regenerate follows a request that just renewed
       // it. The check stops once the model call starts, so a long generation is never cut off.
       let started = usage !== undefined;
+      touchedAt = Date.now();
       const outcome = await runSessionFork(
         {
           config: cfg,
@@ -480,7 +490,10 @@ async function summarizeIdleSession(params: {
             }
           },
           onExecutionPhase: ({ phase }) => {
-            started ||= phase === "model_call_started";
+            if (phase === "model_call_started") {
+              started = true;
+              touchedAt = Date.now();
+            }
           },
         },
         async (settled) => settled,
@@ -489,7 +502,6 @@ async function summarizeIdleSession(params: {
         failure ??= outcome;
         throw outcome.error;
       }
-      endedAt = Date.now();
       usage ??=
         outcome.result.meta.agentMeta?.lastCallUsage ?? outcome.result.meta.agentMeta?.usage;
       const { meta } = outcome.result;
@@ -513,7 +525,85 @@ async function summarizeIdleSession(params: {
   if (usage === undefined) {
     return { ok: false, error: "no summary request was sent", cancelled: true };
   }
-  return { ok: true, usage, ...(result ? { summary: { result, endedAt } } : {}) };
+  return {
+    ok: true,
+    usage,
+    ...(result
+      ? {
+          summary: {
+            result,
+            touchedAt,
+            ...(pin.personalProfile ? { personalProfile: pin.personalProfile } : {}),
+          },
+        }
+      : {}),
+  };
+}
+
+/**
+ * The pre-compaction memory flush, run right after the idle summary while the cache is still
+ * warm: the session compacts at its next cold request, before any threshold flush would run.
+ * It is ordinary session maintenance, so a returning turn preempts it.
+ */
+async function scheduleIdleMemoryFlush(
+  cfg: OpenClawConfig,
+  candidate: Candidate,
+  entry: SessionEntry,
+  turn: {
+    model: { provider: string; model: string; authProfileId?: string };
+    senderIsOwner: boolean;
+    requester: SessionForkRequester;
+    personalProfile?: string;
+    contextWindow: number;
+  },
+): Promise<void> {
+  const { agentId, sessionKey, storePath } = candidate;
+  const workspaceDir = resolveAgentWorkspaceDir(cfg, agentId);
+  const timeoutMs = resolveAgentTimeoutMs({ cfg });
+  const request = await prepareSessionMaintenanceRequest({
+    prepared: { cfg, sessionKey, storePath, timeoutMs },
+    followupRun: createSessionMaintenanceFollowup({
+      run: {
+        agentId,
+        agentDir: resolveAgentDir(cfg, agentId),
+        workspaceDir,
+        messageProvider: turn.requester.messageProvider,
+        agentAccountId: turn.requester.agentAccountId,
+        chatType: entry.chatType,
+        groupId: turn.requester.groupId ?? undefined,
+        groupChannel: turn.requester.groupChannel ?? undefined,
+        groupSpace: turn.requester.groupSpace ?? undefined,
+        sessionUserProfileId: turn.personalProfile,
+        thinkLevel: normalizeThinkLevel(entry.thinkingLevel),
+        thinkingCatalog: [
+          {
+            provider: turn.model.provider,
+            id: turn.model.model,
+            contextWindow: turn.contextWindow,
+          },
+        ],
+        timeoutMs,
+        senderIsOwner: turn.senderIsOwner,
+      },
+      sessionEntry: entry,
+      cfg,
+      sessionKey,
+      provider: turn.model.provider,
+      model: turn.model.model,
+      auth: {
+        authProfileId: turn.model.authProfileId,
+        authProfileIdSource: turn.model.authProfileId ? "user" : undefined,
+      },
+    }),
+    sessionId: entry.sessionId,
+    lifecycleRevision: entry.lifecycleRevision,
+    lifecycleGeneration: getAgentRunLifecycleGeneration(),
+    startedAt: Date.now(),
+    compactionPending: true,
+  });
+  if (request) {
+    scheduleSessionMaintenance(request);
+  }
 }
 
 /** One candidate at its due time: plan, wait, lapse, ping or summarize. Returns its next wake. */
@@ -668,13 +758,20 @@ async function processCandidate(
     return undefined;
   }
   // A transcript change during generation means the session moved on; the summary is stale.
-  if (outcome.summary && state.candidates.get(key) === candidate) {
+  if (outcome.summary && summarize && state.candidates.get(key) === candidate) {
     state.held.set(key, {
       anchorEntryId: series.anchorEntryId,
       route: series.route,
       ttlMs: series.ttlMs,
-      endedAt: outcome.summary.endedAt,
+      touchedAt: outcome.summary.touchedAt,
       result: outcome.summary.result,
+    });
+    await scheduleIdleMemoryFlush(cfg, candidate, entry, {
+      model,
+      senderIsOwner: turn?.senderIsOwner === true,
+      requester,
+      personalProfile: outcome.summary.personalProfile,
+      contextWindow: summarize.contextWindow,
     });
   }
   const pings = series.pings + 1;

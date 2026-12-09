@@ -235,7 +235,7 @@ export function createRequestBoundaryCompaction(params: {
           sessionKey: params.postCompaction?.sessionKey,
           tokensBefore: compacted.result.tokensBefore,
           tokensAfter: compacted.tokensAfter,
-          summaryAgeMs: Date.now() - idle.endedAt,
+          summaryAgeMs: Date.now() - idle.touchedAt,
         });
       }
       if (params.postCompaction) {
@@ -285,8 +285,8 @@ export function createRequestBoundaryCompaction(params: {
         params.isToolBoundarySafe?.() !== true ||
         // Turning keep-warm or idle compaction off also drops a summary held before the change.
         params.postCompaction?.config?.agents?.defaults?.promptCacheKeepWarm === false ||
-        params.postCompaction?.config?.agents?.defaults?.compaction?.idle !== true;
-      if (stale || Date.now() <= idle.endedAt + idle.ttlMs) {
+        params.postCompaction?.config?.agents?.defaults?.compaction?.idle === false;
+      if (stale || Date.now() <= idle.touchedAt + idle.ttlMs) {
         log.debug(
           `Discarded the idle summary for ${sessionKey}: ${stale ? "the history or route changed" : "the cache is still warm"}`,
         );

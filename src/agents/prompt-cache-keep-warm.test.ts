@@ -14,6 +14,7 @@ import {
   runPromptCacheKeepWarm,
 } from "./prompt-cache-keep-warm.js";
 import * as sessionForkRun from "./session-fork-run.js";
+import * as sessionMaintenance from "./session-maintenance/run.js";
 import { CHECKPOINT_INSTRUCTION_MARKER } from "./sessions/compaction/checkpoint.js";
 import { checkpointText } from "./sessions/compaction/checkpoint.test-support.js";
 import { AuthStorage, ModelRegistry } from "./sessions/index.js";
@@ -110,6 +111,12 @@ describe("resolvePromptCacheKeepWarmMaxPings", () => {
         30 * 60_000,
       ),
     ).toBe(5);
+  });
+
+  it("prices an unknown write as input", () => {
+    expect(
+      resolvePromptCacheKeepWarmMaxPings({ input: 2, cacheRead: 0.2, cacheWrite: 0 }, 5 * 60_000),
+    ).toBe(4);
   });
 
   it("bounds unpriced and nearly free reads", () => {
@@ -389,27 +396,27 @@ describe("keep-warm eligibility", () => {
       slot: "none",
     },
     { name: "compaction off", promptTokens: 160_000, pings: 2, compactionOff: true, slot: "ping" },
-    // Idle compaction is opt-in: unset keeps today's prewarm series and interactive gate.
+    // Turned off, keep-warm sends today's prewarm series and keeps the interactive gate.
     {
-      name: "idle compaction unset",
+      name: "idle compaction off",
       promptTokens: 160_000,
       pings: 2,
-      idleUnset: true,
+      idleOff: true,
       slot: "ping",
     },
     {
-      name: "an automation session with idle compaction unset",
+      name: "an automation session with idle compaction off",
       promptTokens: 160_000,
       pings: 2,
       automation: true,
-      idleUnset: true,
+      idleOff: true,
       slot: "none",
     },
     {
       name: "a summary held before idle compaction was turned off",
       promptTokens: 160_000,
       pings: 2,
-      idleUnset: true,
+      idleOff: true,
       heldBefore: true,
       slot: "ping",
     },
@@ -453,7 +460,7 @@ describe("keep-warm eligibility", () => {
             anchorEntryId,
             route: { provider: "openai", model: "gpt-5.6" },
             ttlMs: 30 * 60_000,
-            endedAt: replyTs,
+            touchedAt: replyTs,
             result: {
               summary: "held",
               firstKeptEntryId: anchorEntryId,
@@ -467,7 +474,7 @@ describe("keep-warm eligibility", () => {
               model: { primary: "openai/gpt-5.6" },
               compaction: {
                 keepRecentTokens: 100,
-                ...("idleUnset" in row ? {} : { idle: true }),
+                ...("idleOff" in row ? { idle: false } : {}),
                 ...("compactionOff" in row ? { enabled: false } : {}),
               },
             },
@@ -485,6 +492,12 @@ describe("keep-warm eligibility", () => {
           prefix: "stable system",
           tools: [],
         });
+        const maintenanceRequest = vi
+          .spyOn(sessionMaintenance, "prepareSessionMaintenanceRequest")
+          .mockImplementation(async (request) => request as never);
+        const scheduled = vi
+          .spyOn(sessionMaintenance, "scheduleSessionMaintenance")
+          .mockImplementation(() => {});
         const forkSpy = vi
           .spyOn(sessionForkRun, "runSessionFork")
           .mockImplementation(async (params, settle) => {
@@ -537,9 +550,17 @@ describe("keep-warm eligibility", () => {
         const held = promptCacheKeepWarmState.held.get(`main\u0000${sessionKey}`);
         if (row.slot === "summary" && !("late" in row && row.late === "queued")) {
           expect(held?.result.summary).toContain("Answer the greeting.");
-          expect(held?.endedAt).toBe("late" in row ? lateAt : replyTs + 28 * 60_000 + 1_000);
+          // The cache lifetime runs from when the summary request reached the provider.
+          expect(held?.touchedAt).toBe(replyTs + 28 * 60_000 + 1_000);
+          // The memory flush follows the summary while the cache is warm.
+          expect(scheduled).toHaveBeenCalledTimes(1);
+          expect(maintenanceRequest.mock.calls[0]?.[0]).toMatchObject({
+            compactionPending: true,
+            followupRun: { run: { provider: "openai", model: "gpt-5.6" } },
+          });
         } else {
           expect(held).toBeUndefined();
+          expect(scheduled).not.toHaveBeenCalled();
         }
       } finally {
         promptCacheKeepWarmState.candidates.clear();

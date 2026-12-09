@@ -122,6 +122,7 @@ type SessionForkTurn = {
   /** Undefined for a turn stored before requester recording; callers use session facts. */
   requester?: SessionForkRequester;
   model?: { provider: string; model: string };
+  senderIsOwner?: boolean;
 };
 
 /**
@@ -167,7 +168,11 @@ export async function readSessionForkTurn(
       continue;
     }
     const requester = readSessionForkRequesterFromTurn(meta);
-    return { ...(requester ? { requester } : {}), ...(model ? { model } : {}) };
+    return {
+      ...(requester ? { requester } : {}),
+      ...(model ? { model } : {}),
+      ...(meta?.senderIsOwner === true ? { senderIsOwner: true } : {}),
+    };
   }
   return undefined;
 }
@@ -339,6 +344,9 @@ export async function readSessionForkPin(
   return {
     prefix: data.prefix,
     tools,
+    ...(typeof route.personalProfile === "string"
+      ? { personalProfile: route.personalProfile }
+      : {}),
     sessionId: scope.sessionId,
     boundaryCount: typeof data.boundaryCount === "number" ? data.boundaryCount : undefined,
   };
