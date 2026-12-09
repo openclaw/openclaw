@@ -9,6 +9,7 @@ import {
 import { PROTOCOL_VERSION, type ConnectParams } from "../../packages/gateway-protocol/src/index.js";
 import { confirmGatewayReachable } from "../cli/daemon-cli/restart-health-probe.js";
 import { loadConfig, writeConfigFile } from "../config/config.js";
+import type { GatewayAuthConfig } from "../config/types.gateway.js";
 import { loadDeviceAuthTokenReadOnly, storeDeviceAuthToken } from "../infra/device-auth-store.js";
 import {
   loadDeviceIdentityIfPresent,
@@ -132,12 +133,14 @@ async function writeGatewayAuthConfig(params: {
   mode: "token" | "trusted-proxy";
   deviceAutoApprove?: { enabled?: boolean; scopes?: string[] };
   narrowToDeviceGrant?: boolean;
+  identityScopes?: GatewayAuthConfig["identityScopes"];
 }): Promise<void> {
   testState.gatewayAuth = undefined;
   await writeConfigFile({
     gateway: {
       auth: {
         mode: params.mode,
+        ...(params.identityScopes ? { identityScopes: params.identityScopes } : {}),
         ...(params.mode === "token" ? { token: "secret" } : {}),
         trustedProxy: {
           userHeader: "x-forwarded-user",
@@ -627,8 +630,16 @@ describe("trusted-proxy narrowToDeviceGrant", () => {
   const TUI_SCOPES = ["operator.admin", "operator.read", "operator.write", "operator.approvals"];
 
   // An administrator approved this device for session scopes only, as for a team guest.
-  async function approveSessionOnlyDevice(client: ConnectParams["client"], narrow: boolean) {
-    await writeGatewayAuthConfig({ mode: "trusted-proxy", narrowToDeviceGrant: narrow });
+  async function approveSessionOnlyDevice(
+    client: ConnectParams["client"],
+    narrow: boolean,
+    identityScopes?: GatewayAuthConfig["identityScopes"],
+  ) {
+    await writeGatewayAuthConfig({
+      mode: "trusted-proxy",
+      narrowToDeviceGrant: narrow,
+      identityScopes,
+    });
     const identityPath = deviceIdentityPath("session-guest");
     const identity = loadOrCreateDeviceIdentity({ path: identityPath });
     const pending = await requestDevicePairing({
@@ -680,5 +691,23 @@ describe("trusted-proxy narrowToDeviceGrant", () => {
     const pending = await pendingFor(identity.deviceId);
     expect(pending).toHaveLength(1);
     expect(pending[0]?.scopes).toEqual(expect.arrayContaining(TUI_SCOPES));
+  });
+
+  test("keeps the legacy TUI token on its approved device grant when identity adds scopes", async () => {
+    const { identityPath, identity } = await approveSessionOnlyDevice(TUI_CLIENT, true, {
+      "operator@example.com": ["operator.read"],
+    });
+    const response = await connectSharedUi(identityPath, {
+      client: TUI_CLIENT,
+      scopes: TUI_SCOPES,
+    });
+    expect(response.ok, JSON.stringify(response)).toBe(true);
+    const auth = (response.payload as { auth?: { scopes?: string[]; deviceToken?: string } }).auth;
+    expect(auth?.scopes).toContain("operator.read");
+    expect(auth?.deviceToken).toEqual(expect.any(String));
+    const paired = await getPairedDevice(identity.deviceId);
+    expect(paired?.tokens?.operator?.scopes).toEqual(SESSION_GRANT);
+    expect(paired?.tokens?.operator?.person).toBeUndefined();
+    expect(await pendingFor(identity.deviceId)).toEqual([]);
   });
 });

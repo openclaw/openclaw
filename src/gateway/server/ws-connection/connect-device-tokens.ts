@@ -206,7 +206,7 @@ export function createGatewayConnectDeviceTokenPreparation(
         ? { deviceToken: null, bootstrapDeviceTokens: [] }
         : await issueGatewayConnectDeviceTokens({
             state: { ...state, scopes, handoffBootstrapProfile },
-            scopes: finalScopes,
+            scopes: personal ? finalScopes : scopes,
             person,
             hasApprovedDeviceBaseline: hasServerApprovedDeviceTokenBaseline,
             issueToTrustedProxyCliUi:

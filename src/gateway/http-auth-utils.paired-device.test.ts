@@ -971,6 +971,49 @@ it.each(["tailscale", "trusted-proxy"] as const)(
         expect(response.res.statusCode).toBe(200);
         expect(JSON.parse(response.getBody()).canAllow === true).toBe(canAllow);
       }
+      for (const declared of ["operator.read", ""]) {
+        const req = request(admin, declared);
+        const response = createResponse(req);
+        const read = await authorizeControlUiReadRequestOrReply({
+          req,
+          res: response.res,
+          auth,
+          trustedProxies,
+          cfg,
+          requiredOperatorMethod: "exec.approvals.get",
+        });
+        expect.soft(read, method + "/admin-cap/" + declared).toBeNull();
+        expect.soft(response.res.statusCode).toBe(403);
+        const checked = await checkGatewayHttpRequestAuth({ req, auth, trustedProxies, cfg }, true);
+        assert(checked.ok);
+        expect.soft(checked.requestAuth.deviceOperatorScopes).toEqual(declared ? [declared] : []);
+        expect
+          .soft(checked.requestAuth.personDeviceAccess?.scopes)
+          .toEqual(declared ? [declared] : []);
+      }
+      for (const [label, token] of [
+        ["limited", limited],
+        ["admin", admin],
+        ["invalid", "person.invalid"],
+      ]) {
+        const req = request(token);
+        const checked = await checkGatewayHttpRequestAuth({ req, auth, trustedProxies, cfg });
+        expect.soft(checked.ok, method + "/legacy-only/" + label).toBe(false);
+      }
+      await deviceTokens.revokeDeviceToken({ deviceId: "limited-browser", role: "operator" });
+      for (const allowDeviceToken of [false, true]) {
+        const req = request(limited);
+        expect
+          .soft(
+            (
+              await checkGatewayHttpRequestAuth(
+                { req, auth, trustedProxies, cfg },
+                allowDeviceToken,
+              )
+            ).ok,
+          )
+          .toBe(false);
+      }
       if (method === "trusted-proxy") {
         const req = request(undefined, "operator.admin");
         const direct = await checkGatewayHttpRequestAuth({ req, auth, trustedProxies, cfg });
