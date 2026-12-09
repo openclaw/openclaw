@@ -4,6 +4,7 @@ import {
   type AgentHarnessAttemptParamsV2,
   type AnyAgentTool,
 } from "openclaw/plugin-sdk/agent-harness-runtime";
+import type { materializeStaticMcpToolsForHarnessRun } from "openclaw/plugin-sdk/codex-mcp-projection";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   AcpxNativeToolsMcpBridge,
@@ -12,9 +13,31 @@ import {
   supportsAcpxNativeToolsHttpMcp,
 } from "./native-tools-mcp.js";
 
+type MaterializeStaticParams = Parameters<typeof materializeStaticMcpToolsForHarnessRun>[0];
 const middlewareState = vi.hoisted(() => ({ fail: false }));
+const configuredMcpState = vi.hoisted(() => ({
+  materializeStatic: vi.fn(
+    async (
+      _params: MaterializeStaticParams,
+    ): Promise<{ tools: unknown[]; dispose: () => Promise<void>; diagnosticNotice?: string }> => ({
+      tools: [],
+      dispose: async () => {},
+    }),
+  ),
+  scopedFails: false,
+}));
+vi.mock("openclaw/plugin-sdk/codex-mcp-projection", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("openclaw/plugin-sdk/codex-mcp-projection")>()),
+  materializeStaticMcpToolsForHarnessRun: configuredMcpState.materializeStatic,
+}));
 vi.mock("openclaw/plugin-sdk/agent-harness-runtime", async (importOriginal) => ({
   ...(await importOriginal<typeof import("openclaw/plugin-sdk/agent-harness-runtime")>()),
+  materializeRequesterScopedMcpToolsForHarnessRun: async () => {
+    if (configuredMcpState.scopedFails) {
+      throw new Error("requester runtime failed");
+    }
+    return undefined;
+  },
   createAgentToolResultMiddlewareRunner: () => ({
     applyToolResultMiddleware: async (event: { result: unknown }) => {
       if (middlewareState.fail) {
@@ -56,6 +79,9 @@ function createAttemptInput(
     hostCapabilities: {
       assertActive: vi.fn(),
       createToolSurfaceAsync,
+      bindToolSurface: vi.fn((bound: AnyAgentTool[]) =>
+        bound.map((tool) => wrapToolWithBeforeToolCallHook(tool)),
+      ),
       runBeforeToolCall: vi.fn(async (req) => ({ blocked: false, params: req.params })),
       requestApproval: vi.fn(async () => undefined),
       waitForApproval: vi.fn(async () => undefined),
@@ -205,9 +231,243 @@ describe("AcpxNativeToolsMcpBridge", () => {
         messagingToolSentTargets: [expect.objectContaining({ sourceReplyFinal: final })],
       });
       expect(prepared!.getDeliveryFacts().sourceReplyDelivered).toBe(final ? true : undefined);
-      prepared!.close();
+      await prepared!.close();
     },
   );
+
+  it("serves configured MCP server tools and releases them when the turn closes", async () => {
+    const calendarCalls: unknown[] = [];
+    const getEvents: AnyAgentTool = {
+      name: "mirrorcalendar__get_events",
+      label: "get_events",
+      description: "Calendar events",
+      parameters: { type: "object", properties: {}, additionalProperties: true },
+      execute: async (_id, args) => {
+        calendarCalls.push(args);
+        return { content: [{ type: "text", text: "EVENTS" }], details: {} };
+      },
+    };
+    const dispose = vi.fn(async () => {});
+    configuredMcpState.materializeStatic.mockResolvedValueOnce({ tools: [getEvents], dispose });
+    const read: AnyAgentTool = {
+      name: "read",
+      label: "Read",
+      description: "Read",
+      parameters: { type: "object", properties: {}, additionalProperties: true },
+      execute: async () => ({ content: [], details: {} }),
+    };
+    const input = createAttemptInput([read]);
+    const prepared = await prepareAcpxNativeToolsTurn({
+      input,
+      agentId: "main",
+      sessionKey: "agent:main:main",
+      signal: new AbortController().signal,
+      assertActive: () => {},
+    });
+    expect(prepared!.toolNames).toEqual(["read", "mirrorcalendar__get_events"]);
+    const staticCall = configuredMcpState.materializeStatic.mock.calls.at(-1)?.[0];
+    expect([...(staticCall?.reservedToolNames ?? [])]).toEqual(["read"]);
+    const approve = staticCall!.requestInteractiveCodexApproval!;
+    const approval = {
+      safeToolName: "mirrorcalendar__get_events",
+      toolCallId: "call-1",
+      serverName: "mirrorcalendar",
+      toolName: "get_events",
+      mode: "prompt" as const,
+      isActive: () => true,
+    };
+    await expect(approve(approval)).rejects.toThrow("approval not granted");
+    vi.mocked(input.hostCapabilities.requestApproval).mockResolvedValueOnce({ id: "a1" });
+    vi.mocked(input.hostCapabilities.waitForApproval).mockResolvedValueOnce({
+      decision: "allow-once",
+      terminalReason: "user",
+    });
+    await expect(approve(approval)).resolves.toBeUndefined();
+    expect(input.hostCapabilities.bindToolSurface).toHaveBeenCalledWith([getEvents], {
+      cwd: "/tmp/ws",
+    });
+    prepared!.activate();
+    const result = await prepared!.turn.callTool(
+      "mirrorcalendar__get_events",
+      { day: "today" },
+      new AbortController().signal,
+    );
+    expect(JSON.stringify(result)).toContain("EVENTS");
+    expect(calendarCalls).toEqual([{ day: "today" }]);
+    await prepared!.close();
+    expect(dispose).toHaveBeenCalledOnce();
+  });
+
+  it("gives unattended scheduled runs no MCP approval prompts and tells the model what is missing even when no tool is left", async () => {
+    const notice = "Configured MCP is incomplete for this run: mirrorcalendar unavailable.";
+    configuredMcpState.materializeStatic.mockResolvedValueOnce({
+      tools: [],
+      dispose: async () => {},
+      diagnosticNotice: notice,
+    });
+    const read: AnyAgentTool = {
+      name: "read",
+      label: "Read",
+      description: "Read",
+      parameters: { type: "object", properties: {}, additionalProperties: true },
+      execute: async () => ({ content: [], details: {} }),
+    };
+    const notices: string[] = [];
+    const prepared = await prepareAcpxNativeToolsTurn({
+      input: createAttemptInput([read], {
+        trigger: "cron",
+        scheduledToolPolicy: { version: 1, mode: "trusted" },
+        toolsAllow: ["mirrorcalendar__get_events"],
+      }),
+      agentId: "main",
+      sessionKey: "agent:main:main",
+      signal: new AbortController().signal,
+      assertActive: () => {},
+      onMcpNotice: (value) => notices.push(value),
+    });
+    const staticCall = configuredMcpState.materializeStatic.mock.calls.at(-1)?.[0];
+    expect(staticCall?.requestInteractiveCodexApproval).toBeUndefined();
+    expect(prepared).toBeUndefined();
+    expect(notices).toEqual([notice]);
+  });
+
+  it("lets a cron job be created in a turn without configured MCP tools", async () => {
+    const read: AnyAgentTool = {
+      name: "read",
+      label: "Read",
+      description: "Read",
+      parameters: { type: "object", properties: {}, additionalProperties: true },
+      execute: async () => ({ content: [], details: {} }),
+    };
+    const input = createAttemptInput([read]);
+    const prepared = await prepareAcpxNativeToolsTurn({
+      input,
+      agentId: "main",
+      sessionKey: "agent:main:main",
+      signal: new AbortController().signal,
+      assertActive: () => {},
+    });
+    const options = vi
+      .mocked(input.hostCapabilities.createToolSurfaceAsync!)
+      .mock.calls.at(-1)?.[0];
+    expect(options?.cronCreatorToolAllowlistCaptureRef?.value).toBeDefined();
+    await prepared!.close();
+  });
+
+  it("lets a cron job created in this turn keep the configured MCP tools the turn sees", async () => {
+    const getEvents: AnyAgentTool = {
+      name: "mirrorcalendar__get_events",
+      label: "get_events",
+      description: "Calendar events",
+      parameters: { type: "object", properties: {}, additionalProperties: true },
+      execute: async () => ({ content: [], details: {} }),
+    };
+    configuredMcpState.materializeStatic.mockResolvedValueOnce({
+      tools: [getEvents],
+      dispose: async () => {},
+    });
+    const read: AnyAgentTool = {
+      name: "read",
+      label: "Read",
+      description: "Read",
+      parameters: { type: "object", properties: {}, additionalProperties: true },
+      execute: async () => ({ content: [], details: {} }),
+    };
+    const input = createAttemptInput([read]);
+    const prepared = await prepareAcpxNativeToolsTurn({
+      input,
+      agentId: "main",
+      sessionKey: "agent:main:main",
+      signal: new AbortController().signal,
+      assertActive: () => {},
+    });
+    const options = vi
+      .mocked(input.hostCapabilities.createToolSurfaceAsync!)
+      .mock.calls.at(-1)?.[0];
+    const names = (options?.cronCreatorToolAllowlistRef ?? []).map((entry) =>
+      typeof entry === "string" ? entry : entry.name,
+    );
+    expect(names).toEqual(expect.arrayContaining(["read", "mirrorcalendar__get_events"]));
+    expect(options?.cronCreatorToolAllowlistCaptureRef?.value).toBeDefined();
+    await prepared!.close();
+  });
+
+  it("keeps served MCP tools and says only requester-scoped ones are missing when that step fails", async () => {
+    configuredMcpState.scopedFails = true;
+    const getEvents: AnyAgentTool = {
+      name: "mirrorcalendar__get_events",
+      label: "get_events",
+      description: "Calendar events",
+      parameters: { type: "object", properties: {}, additionalProperties: true },
+      execute: async () => ({ content: [], details: {} }),
+    };
+    configuredMcpState.materializeStatic.mockResolvedValueOnce({
+      tools: [getEvents],
+      dispose: async () => {},
+    });
+    try {
+      const notices: string[] = [];
+      const prepared = await prepareAcpxNativeToolsTurn({
+        input: createAttemptInput([]),
+        agentId: "main",
+        sessionKey: "agent:main:main",
+        signal: new AbortController().signal,
+        assertActive: () => {},
+        onMcpNotice: (value) => notices.push(value),
+      });
+      expect(prepared!.toolNames).toEqual(["mirrorcalendar__get_events"]);
+      expect(notices).toEqual([
+        expect.stringMatching(/^Requester-scoped configured MCP tools are unavailable/),
+      ]);
+      await prepared!.close();
+    } finally {
+      configuredMcpState.scopedFails = false;
+    }
+  });
+
+  it("leaves configured MCP servers out of workspace-only turns", async () => {
+    const calls = configuredMcpState.materializeStatic.mock.calls.length;
+    const read: AnyAgentTool = {
+      name: "read",
+      label: "Read",
+      description: "Read",
+      parameters: { type: "object", properties: {}, additionalProperties: true },
+      execute: async () => ({ content: [], details: {} }),
+    };
+    const prepared = await prepareAcpxNativeToolsTurn({
+      input: createAttemptInput([read], { requireWorkspaceOnly: true }),
+      agentId: "main",
+      sessionKey: "agent:main:main",
+      signal: new AbortController().signal,
+      assertActive: () => {},
+    });
+    expect(prepared!.toolNames).toEqual(["read"]);
+    expect(configuredMcpState.materializeStatic.mock.calls.length).toBe(calls);
+    await prepared!.close();
+  });
+
+  it("keeps OpenClaw tools when configured MCP servers fail to start", async () => {
+    configuredMcpState.materializeStatic.mockRejectedValueOnce(new Error("spawn failed"));
+    const warn = vi.fn();
+    const read: AnyAgentTool = {
+      name: "read",
+      label: "Read",
+      description: "Read",
+      parameters: { type: "object", properties: {}, additionalProperties: true },
+      execute: async () => ({ content: [], details: {} }),
+    };
+    const prepared = await prepareAcpxNativeToolsTurn({
+      input: createAttemptInput([read]),
+      agentId: "main",
+      sessionKey: "agent:main:main",
+      signal: new AbortController().signal,
+      assertActive: () => {},
+      logger: { warn },
+    });
+    expect(prepared!.toolNames).toEqual(["read"]);
+    expect(String(warn.mock.calls.at(-1)?.[0])).toContain("configured MCP servers unavailable");
+    await prepared!.close();
+  });
 
   it("does not record edit text as a new send", async () => {
     const message: AnyAgentTool = {
@@ -236,7 +496,7 @@ describe("AcpxNativeToolsMcpBridge", () => {
       new AbortController().signal,
     );
     expect(prepared!.getDeliveryFacts().messagingToolSentTexts).toEqual([]);
-    prepared!.close();
+    await prepared!.close();
   });
 
   it("serves only the run's allowed tools, and none to a deny-all run", async () => {
@@ -257,7 +517,7 @@ describe("AcpxNativeToolsMcpBridge", () => {
       });
     const narrowed = await prepare(["web_search"]);
     expect(narrowed!.turn.schemaEntries.map((entry) => entry.name)).toEqual(["web_search"]);
-    narrowed!.close();
+    await narrowed!.close();
     expect(await prepare([])).toBeUndefined();
   });
 
@@ -280,7 +540,7 @@ describe("AcpxNativeToolsMcpBridge", () => {
       assertActive: () => {},
     });
     expect(prepared!.toolNames).toContain("message");
-    prepared!.close();
+    await prepared!.close();
   });
 
   it("records the current chat as the target of a send without one", async () => {
@@ -310,7 +570,7 @@ describe("AcpxNativeToolsMcpBridge", () => {
       new AbortController().signal,
     );
     expect(prepared!.getDeliveryFacts().messagingToolSentTargets).toHaveLength(1);
-    prepared!.close();
+    await prepared!.close();
   });
 
   it("reports each tool outcome to the host and keeps the last tool error", async () => {
@@ -341,7 +601,7 @@ describe("AcpxNativeToolsMcpBridge", () => {
     );
     expect(prepared!.getDeliveryFacts().lastToolError).toEqual(lastToolError);
     expect(prepared!.getDeliveryFacts().successfulCronAdds).toBe(0);
-    prepared!.close();
+    await prepared!.close();
   });
 
   it("reports accepted child sessions and cron additions", async () => {
@@ -377,7 +637,7 @@ describe("AcpxNativeToolsMcpBridge", () => {
       "agent:main:child",
     ]);
     expect(facts.successfulCronAdds).toBe(1);
-    prepared!.close();
+    await prepared!.close();
   });
 
   it("rejects browser Origin headers on the HTTP MCP bridge", async () => {
@@ -580,7 +840,7 @@ describe("AcpxNativeToolsMcpBridge", () => {
     expect(prepared!.getDeliveryFacts().messagingToolSentTexts).toEqual(["progress update"]);
 
     lease.detachTurn(prepared!.turn);
-    prepared!.close();
+    await prepared!.close();
     const afterDetach = await postMcp(
       url,
       {
@@ -745,6 +1005,6 @@ describe("AcpxNativeToolsMcpBridge", () => {
     const deliveryLog = info.mock.calls.map(([line]) => String(line)).join("\n");
     expect(deliveryLog).toContain("acpx-native-tools-mcp: message-delivery");
     expect(deliveryLog).not.toContain("SECRET-BODY-TEXT");
-    prepared!.close();
+    await prepared!.close();
   });
 });

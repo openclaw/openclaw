@@ -137,6 +137,7 @@ export async function runAcpHarnessAttempt(params: {
   const toolMetas: EmbeddedRunAttemptResult["toolMetas"] = [];
   let messages: AgentMessage[] = [];
   let preparedNativeTools: PreparedNativeToolsTurn | undefined;
+  let mcpNotice: string | undefined;
   let nativeToolsLease: NativeToolsSessionLease | undefined;
   const activeRun = {
     kind: "embedded" as const,
@@ -200,6 +201,9 @@ export async function runAcpHarnessAttempt(params: {
         assertActive,
         includeShell: params.nativeToolsIncludeShell,
         logger: params.logger,
+        onMcpNotice: (notice) => {
+          mcpNotice = notice;
+        },
         onToolMeta: (meta) => {
           const existing = meta.toolCallId
             ? toolMetas.find((entry) => entry.toolCallId === meta.toolCallId)
@@ -431,6 +435,7 @@ export async function runAcpHarnessAttempt(params: {
         ...(bootstrap?.contextFiles.map((file) => `${file.path}\n${file.content}`) ?? []),
         visibleReplyGuidance,
         input.extraSystemPrompt,
+        mcpNotice,
       ]
         .filter(Boolean)
         .join("\n\n"),
@@ -727,7 +732,7 @@ export async function runAcpHarnessAttempt(params: {
     settled = true;
     if (preparedNativeTools) {
       nativeToolsLease?.detachTurn(preparedNativeTools.turn);
-      preparedNativeTools.close();
+      await preparedNativeTools.close();
     }
     clearTimeout(timer);
     signal.removeEventListener("abort", stopDelivery);

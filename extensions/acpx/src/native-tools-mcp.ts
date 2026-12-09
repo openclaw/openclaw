@@ -24,6 +24,7 @@ import {
   isMessagingTool,
   isSubagentSessionKey,
   isToolResultError,
+  materializeRequesterScopedMcpToolsForHarnessRun,
   projectRuntimeToolInputSchema,
   readEmbeddedMessageDeliveryFact,
   resolveEmbeddedAttemptToolConstructionPlan,
@@ -45,6 +46,11 @@ import {
   readToolExecutionRefusal,
   runAgentHarnessToolInvocation,
 } from "openclaw/plugin-sdk/agent-harness-tool-runtime";
+import { DEFAULT_PLUGIN_APPROVAL_TIMEOUT_MS } from "openclaw/plugin-sdk/approval-runtime";
+import {
+  captureFinalCodexCronCreatorToolAllowlist,
+  materializeStaticMcpToolsForHarnessRun,
+} from "openclaw/plugin-sdk/codex-mcp-projection";
 import { validateJsonSchemaValue } from "openclaw/plugin-sdk/json-schema-runtime";
 import { asNonArrayRecord, isRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { readJsonWebhookBodyOrReject } from "openclaw/plugin-sdk/webhook-request-guards";
@@ -485,7 +491,7 @@ export type PreparedNativeToolsTurn = {
   getDeliveryFacts: () => NativeToolsTurnDeliveryFacts;
   toolNames: readonly string[];
   activate: () => void;
-  close: () => void;
+  close: () => Promise<void>;
 };
 
 type CreateOpenClawCodingToolsOptions = NonNullable<
@@ -502,6 +508,7 @@ export async function prepareAcpxNativeToolsTurn(params: {
   assertActive: () => void;
   includeShell?: boolean;
   logger?: NativeToolsMcpLogger;
+  onMcpNotice?: (notice: string) => void;
   onToolMeta?: (meta: {
     phase: "start" | "result";
     toolName: string;
@@ -529,6 +536,11 @@ export async function prepareAcpxNativeToolsTurn(params: {
   const workspaceDir = input.workspaceDir;
   const sandboxSessionKey = input.sandboxSessionKey?.trim() || sessionKey || input.sessionId;
   const runSessionKey = sessionKey && sessionKey !== sandboxSessionKey ? sessionKey : undefined;
+  const cronCreatorToolAllowlist: Parameters<typeof captureFinalCodexCronCreatorToolAllowlist>[0] =
+    [];
+  const cronCreatorToolAllowlistCaptureRef: Parameters<
+    typeof captureFinalCodexCronCreatorToolAllowlist
+  >[1] = {};
 
   const toolOptions: CreateOpenClawCodingToolsOptions = {
     agentId,
@@ -581,17 +593,51 @@ export async function prepareAcpxNativeToolsTurn(params: {
     disableMessageTool: input.disableMessageTool,
     forceMessageTool,
     authProfileStore: input.toolAuthProfileStore ?? input.authProfileStore,
+    cronCreatorToolAllowlistRef: cronCreatorToolAllowlist,
+    cronCreatorToolAllowlistCaptureRef,
     onToolOutcome: input.onToolOutcome,
     isTurnTainted: input.isTurnTainted,
   };
 
   const rawTools = await createToolSurfaceAsync(toolOptions, cwd ? { cwd } : undefined);
   assertActive();
-  const allowedTools = applyEmbeddedAttemptToolsAllow(rawTools, toolPlan.runtimeToolAllowlist, {
-    toolMeta: getPluginToolMeta,
-  });
-  const tools = applyGatewayToolPolicy(allowedTools, input.config);
+  const configuredMcp =
+    input.requireWorkspaceOnly === true
+      ? { tools: [], dispose: async () => {}, notice: undefined }
+      : await materializeConfiguredMcpTools({
+          input,
+          agentId,
+          sessionKey,
+          policyContext: { ...toolOptions, agentId: toolOptions.policyAgentId },
+          reservedToolNames: rawTools.map((tool) => tool.name),
+          logger,
+        });
+  if (configuredMcp.notice) {
+    params.onMcpNotice?.(configuredMcp.notice);
+  }
+  let tools: AnyAgentTool[];
+  try {
+    const boundMcp = configuredMcp.tools.length
+      ? input.hostCapabilities.bindToolSurface(configuredMcp.tools, cwd ? { cwd } : undefined)
+      : [];
+    const allowedTools = applyEmbeddedAttemptToolsAllow(
+      [...rawTools, ...boundMcp],
+      toolPlan.runtimeToolAllowlist,
+      { toolMeta: getPluginToolMeta },
+    );
+    tools = applyGatewayToolPolicy(allowedTools, input.config);
+    await captureFinalCodexCronCreatorToolAllowlist(
+      cronCreatorToolAllowlist,
+      cronCreatorToolAllowlistCaptureRef,
+      tools,
+    );
+    assertActive();
+  } catch (err) {
+    await configuredMcp.dispose();
+    throw err;
+  }
   if (tools.length === 0) {
+    await configuredMcp.dispose();
     return undefined;
   }
 
@@ -922,9 +968,128 @@ export async function prepareAcpxNativeToolsTurn(params: {
       assertActive();
       acceptingCalls = true;
     },
-    close: () => {
+    close: async () => {
       acceptingCalls = false;
       turnAbort.abort();
+      await configuredMcp.dispose();
+    },
+  };
+}
+
+async function materializeConfiguredMcpTools(params: {
+  input: AgentHarnessAttemptParamsV2;
+  agentId: string;
+  sessionKey: string;
+  policyContext: NonNullable<
+    Parameters<typeof materializeStaticMcpToolsForHarnessRun>[0]["policyContext"]
+  >;
+  reservedToolNames: string[];
+  logger?: NativeToolsMcpLogger;
+}): Promise<{ tools: AnyAgentTool[]; dispose: () => Promise<void>; notice?: string }> {
+  const { input, logger } = params;
+  const scheduled =
+    input.trigger === "cron" &&
+    input.scheduledToolPolicy !== undefined &&
+    input.toolsAllow !== undefined;
+  const options = {
+    storeAdmission: input.hostCapabilities,
+    sessionId: input.sessionId,
+    sessionKey: params.sessionKey,
+    agentId: params.agentId,
+    workspaceDir: input.workspaceDir,
+    agentDir: input.agentDir,
+    cfg: input.config,
+    toolsAllow: input.toolsAllow,
+    toolOverrides: input.toolOverrides,
+    policyContext: params.policyContext,
+    requestInteractiveCodexApproval: scheduled
+      ? undefined
+      : async (approval: {
+          signal?: AbortSignal;
+          safeToolName: string;
+          toolCallId: string;
+          serverName: string;
+          toolName: string;
+          mode: "auto" | "prompt";
+          isActive: () => boolean;
+        }) => {
+          const timeouts = {
+            timeoutMs: DEFAULT_PLUGIN_APPROVAL_TIMEOUT_MS,
+            transportTimeoutMs: DEFAULT_PLUGIN_APPROVAL_TIMEOUT_MS + 10_000,
+          };
+          const request = await input.hostCapabilities.requestApproval({
+            signal: approval.signal,
+            title: `Run MCP tool ${approval.serverName}/${approval.toolName}`,
+            description: `Approval mode "${approval.mode}" requires an operator decision before this MCP tool runs.`,
+            severity: "warning",
+            toolName: approval.safeToolName,
+            toolCallId: approval.toolCallId,
+            mcpTool: { server: approval.serverName, tool: approval.toolName },
+            isMcpToolApprovalActive: approval.isActive,
+            allowedDecisions: ["allow-once", "deny"],
+            ...timeouts,
+          });
+          const result = request?.id
+            ? await input.hostCapabilities.waitForApproval({
+                approvalId: request.id,
+                signal: approval.signal,
+                ...timeouts,
+              })
+            : undefined;
+          if (result?.decision !== "allow-once") {
+            throw new Error(
+              `${approval.serverName}/${approval.toolName}: MCP tool approval not granted`,
+            );
+          }
+        },
+    warn: (message: string) => logger?.warn?.(`acpx-native-tools-mcp: ${message}`),
+  };
+  const materialized: Array<{ tools: AnyAgentTool[]; dispose: () => Promise<void> }> = [];
+  let notice: string | undefined;
+  try {
+    const shared = await materializeStaticMcpToolsForHarnessRun({
+      ...options,
+      reservedToolNames: params.reservedToolNames,
+    });
+    materialized.push(shared);
+    notice = shared.diagnosticNotice;
+    if (notice) {
+      options.warn(notice);
+    }
+    const scoped = scheduled
+      ? undefined
+      : await materializeRequesterScopedMcpToolsForHarnessRun({
+          ...options,
+          requesterSenderId: input.senderId,
+          agentAccountId: input.agentAccountId,
+          messageChannel: input.messageChannel ?? input.messageProvider,
+          reservedToolNames: [
+            ...params.reservedToolNames,
+            ...shared.tools.map((tool) => tool.name),
+          ],
+        });
+    if (scoped) {
+      materialized.push(scoped);
+    }
+  } catch (err) {
+    options.warn(
+      `configured MCP servers unavailable reason=${formatToolExecutionErrorMessage(err, "materialize failed")}`,
+    );
+    const missing = materialized.length
+      ? "Requester-scoped configured MCP tools are"
+      : "Configured MCP servers are";
+    notice = [
+      notice,
+      `${missing} unavailable for this run. Do not claim MCP-backed work succeeded; report this blocker to the operator.`,
+    ]
+      .filter(Boolean)
+      .join("\n");
+  }
+  return {
+    notice,
+    tools: materialized.flatMap((entry) => entry.tools),
+    dispose: async () => {
+      await Promise.allSettled(materialized.map((entry) => entry.dispose()));
     },
   };
 }
