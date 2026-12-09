@@ -214,33 +214,25 @@ export function renderChatComposerView(
     const text = context().predictionText;
     return text ? t("chat.composer.predictionAvailable", { text }) : "";
   };
-  const primaryComposerStatus = createMemo(
-    () =>
-      props.disabledReason
+  const primaryComposerStatus = createMemo(() =>
+    props.disabledReason
+      ? {
+          text: props.disabledReason,
+          tone: props.disabledReasonTone ?? ("danger" as const),
+          icon: props.disabledReasonBusy
+            ? ("spinner" as const)
+            : (props.disabledReasonTone ?? "danger") === "danger"
+              ? ("alertTriangle" as const)
+              : ("shieldQuestion" as const),
+        }
+      : composerError()
         ? {
-            text: props.disabledReason,
-            tone: props.disabledReasonTone ?? ("danger" as const),
-            icon: props.disabledReasonBusy
-              ? ("spinner" as const)
-              : (props.disabledReasonTone ?? "danger") === "danger"
-                ? ("alertTriangle" as const)
-                : ("shieldQuestion" as const),
+            text: composerError(),
+            tone: "danger" as const,
+            icon: "alertTriangle" as const,
+            dismissible: !context().mentionError,
           }
-        : composerError()
-          ? {
-              text: composerError(),
-              tone: "danger" as const,
-              icon: "alertTriangle" as const,
-              dismissible: !context().mentionError,
-            }
-          : null,
-    {
-      equals: (previous, next) =>
-        previous?.text === next?.text &&
-        previous?.tone === next?.tone &&
-        previous?.icon === next?.icon &&
-        previous?.dismissible === next?.dismissible,
-    },
+        : null,
   );
   const composerStatusEntry = createMemo(() => showComposerInput() && primaryComposerStatus(), {
     equals: (previous, next) => Boolean(previous) === Boolean(next),

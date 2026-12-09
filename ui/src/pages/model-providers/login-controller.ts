@@ -538,6 +538,7 @@ export function createModelProviderLogin(options: {
     verifiedModelRef = modelRef;
     connectionOutcome = completion.modelActivation?.connection;
     if (connectionOutcome) {
+      modelSelection.clear();
       signIn.mode = connectionOutcome.selected ? "activate" : "access";
       const slash = modelRef.indexOf("/");
       completionModel = connectionOutcome.selected

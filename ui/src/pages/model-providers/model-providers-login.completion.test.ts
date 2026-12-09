@@ -93,10 +93,26 @@ it("shows distinct verification and activation phases before offering the named 
   }
 });
 
-it.each([false, true])(
-  "reports native test versus selection and starts only the exact account (selected: %s)",
-  async (selected) => {
-    const { context, answer } = loginHarness({ capabilities: [museCodeCapability()] });
+it.each([{ selected: false }, { selected: true }, { selected: true, afterVerifyOnly: true }])(
+  "reports native test versus selection and starts only the exact account ($selected, $afterVerifyOnly)",
+  async ({ selected, afterVerifyOnly }) => {
+    const { context, answer, request, publishEvent } = loginHarness({
+      capabilities: [museCodeCapability()],
+    });
+    const selectedAnswer = deferred<WizardNextResult>();
+    const loginRequest = request.getMockImplementation()!;
+    let restarting = false;
+    request.mockImplementation(async (method, ...args) =>
+      method === "models.list"
+        ? {
+            models: [
+              { provider: "meta", id: "example-model", name: "Example model", available: true },
+            ],
+          }
+        : method === "wizard.next" && restarting
+          ? selectedAnswer.promise
+          : loginRequest(method, ...args),
+    );
     const create = vi.fn(async () => null);
     Object.assign(context, { sessions: { create, state: {} } });
     const page = appendPage(context);
@@ -105,27 +121,53 @@ it.each([false, true])(
       await selectProvider(page, "meta");
       await startSelectedLogin(page, "Muse Code");
       await submitCredential(page);
-      answer.resolve({
-        done: true,
-        status: "done",
-        modelActivation: {
-          modelRef: "claude-cli/example-model",
-          modelName: "Example model",
-          connection: {
-            label: "chosen@example.test",
-            detail: "Provider reports subscription access.",
-            selected,
-            profileId: "claude-cli:chosen",
-            runtimeId: "claude-cli",
-          },
+      const modelActivation = {
+        modelRef: "claude-cli/example-model",
+        modelName: "Example model",
+        connection: {
+          label: "chosen@example.test",
+          detail: "Provider reports subscription access.",
+          selected: selected && !afterVerifyOnly,
+          profileId: "claude-cli:chosen",
+          runtimeId: "claude-cli",
         },
-      });
+      };
+      answer.resolve({ done: true, status: "done", modelActivation });
       await waitForSolid(() => expect(page.renderRoot.textContent).toContain("Model test passed."));
+      if (afterVerifyOnly) {
+        const action = () => page.querySelector<HTMLButtonElement>("[data-login-start-chat]");
+        await waitForSolid(() => expect(action()?.textContent).toBe("Use Claude for this Claw"));
+        restarting = true;
+        action()!.click();
+        await waitForSolid(() =>
+          expect(
+            request.mock.calls.filter(([method]) => method === "models.authLogin"),
+          ).toHaveLength(2),
+        );
+        const reads = request.mock.calls.filter(([method]) => method === "models.list").length;
+        publishEvent({ type: "event", event: "chat.metadata.changed", payload: {} });
+        await waitForSolid(() =>
+          expect(
+            request.mock.calls.filter(([method]) => method === "models.list").length,
+          ).toBeGreaterThan(reads),
+        );
+        selectedAnswer.resolve({
+          done: true,
+          status: "done",
+          modelActivation: {
+            ...modelActivation,
+            connection: { ...modelActivation.connection, selected: true },
+          },
+        });
+        await waitForSolid(() =>
+          expect(page.renderRoot.textContent).toContain("Selected for new chats"),
+        );
+      }
       expect(page.renderRoot.textContent).toContain("chosen@example.test");
       if (selected) {
         expect(page.renderRoot.textContent).toContain("Selected for new chats");
         const button = page.querySelector<HTMLButtonElement>("[data-login-start-chat]");
-        expect(button).not.toBeNull();
+        expect(button?.textContent).toBe("Start a new chat with Example model");
         button!.click();
         await waitForSolid(() =>
           expect(create).toHaveBeenCalledWith(
