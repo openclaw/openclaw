@@ -74,6 +74,53 @@ describe("diagnostic support export", () => {
     vi.useRealTimers();
   });
 
+  it("redacts environment values regardless of their names without hiding env keys", async () => {
+    const skillEnv = {
+      SKILL_PASS: "redaction-fixture-skill-1",
+      SKILL_USER: "redaction-fixture-skill-2",
+    };
+    const sandboxEnv = { DB_PASS: "redaction-fixture-sandbox-1" };
+    const agentEnv = { DB_PASS: "redaction-fixture-agent-1" };
+    const hookEnv = { HOOK_PASS: "redaction-fixture-hook-1" };
+    const providerEnv = { PROVIDER_PASS: "redaction-fixture-provider-1" };
+    const globalEnv = { SOME_PASS: "redaction-fixture-global-1" };
+    writeJson(path.join(tempDir, "openclaw.json"), {
+      env: { vars: globalEnv },
+      skills: { entries: { "meme-maker": { env: skillEnv } } },
+      agents: {
+        defaults: { sandbox: { docker: { env: sandboxEnv } } },
+        entries: { main: { sandbox: { docker: { env: agentEnv } } } },
+      },
+      hooks: { internal: { entries: { example: { env: hookEnv, passthrough: "keep-me" } } } },
+      secrets: {
+        providers: { example: { source: "exec", command: "/bin/example", env: providerEnv } },
+      },
+    });
+
+    const entries = await exportEntries();
+    const config = readJsonEntry(entries, "config/sanitized.json");
+    const combined = Object.values(entries).join("\n");
+    for (const [configPath, env] of [
+      ["skills.entries.meme-maker.env", skillEnv],
+      ["agents.defaults.sandbox.docker.env", sandboxEnv],
+      ["agents.entries.main.sandbox.docker.env", agentEnv],
+      ["hooks.internal.entries.example.env", hookEnv],
+      ["env.vars", globalEnv],
+    ] as const) {
+      expect
+        .soft(config)
+        .toHaveProperty(
+          configPath,
+          Object.fromEntries(Object.keys(env).map((key) => [key, "<redacted>"])),
+        );
+      for (const value of Object.values(env)) {
+        expect.soft(combined).not.toContain(value);
+      }
+    }
+    expect(combined).not.toContain(providerEnv.PROVIDER_PASS);
+    expect(config).toHaveProperty("hooks.internal.entries.example.passthrough", "keep-me");
+  });
+
   it("includes separate redacted capabilities for the exporter and serving Gateway", async () => {
     vi.stubGlobal("__openclawStandaloneBuildInfo", {
       mode: "aot",
