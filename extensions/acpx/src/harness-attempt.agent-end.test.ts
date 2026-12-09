@@ -198,17 +198,31 @@ describe("runAcpHarnessAttempt agent_end dispatch", () => {
     });
   });
 
-  it("fires agent_end exactly once with the error on failure", async () => {
+  it("reports a transport 404 once without committing an assistant message", async () => {
     const agentEnd = installAgentEndHook();
-    streamMock.consume.mockRejectedValue(new Error("acp runtime exploded"));
+    const { consumeAcpTurnStream } = await vi.importActual<
+      typeof import("openclaw/plugin-sdk/acp-runtime")
+    >("openclaw/plugin-sdk/acp-runtime");
+    streamMock.consume.mockImplementation(consumeAcpTurnStream);
+    const message = "HTTP 404: model not found";
+    const runtime = makeRuntime();
+    runtime.startTurn = ({ requestId }) => ({
+      requestId,
+      promptStarted: Promise.resolve(),
+      events: (async function* () {})(),
+      result: Promise.resolve({ status: "failed", error: { message } }),
+      cancel: async () => {},
+      closeStream: async () => {},
+    });
 
-    const result = await runAttempt(makeInput());
+    const result = await runAttempt(makeInput(), runtime);
 
-    expect(result.terminal).toMatchObject({ kind: "failed", source: "prompt" });
+    expect(result.terminal).toMatchObject({ kind: "failed", source: "prompt", error: { message } });
+    expect(transcriptMock.appendStrict).not.toHaveBeenCalled();
     expect(agentEnd).toHaveBeenCalledTimes(1);
     const [event] = agentEnd.mock.calls[0] as [Record<string, unknown>];
     expect(event).toMatchObject({ runId: "run-1", success: false });
-    expect(String(event.error)).toContain("acp runtime exploded");
+    expect(String(event.error)).toContain(message);
   });
 
   it("fires agent_end exactly once on cancellation", async () => {
