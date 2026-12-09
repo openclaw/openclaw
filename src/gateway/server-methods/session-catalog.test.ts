@@ -9,9 +9,14 @@ import {
 import { createPluginRuntimeMock } from "openclaw/plugin-sdk/plugin-test-runtime";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { ErrorCodes } from "../../../packages/gateway-protocol/src/index.js";
+import {
+  GATEWAY_STARTUP_RETRY_AFTER_MS,
+  gatewayStartupUnavailableDetails,
+} from "../../../packages/gateway-protocol/src/startup-unavailable.js";
 import { createDeferredCore } from "../../shared/deferred.js";
 import { loadBundledPluginFacade } from "../../test-utils/bundled-plugin-public-surface.js";
 import { withMockedPlatform } from "../../test-utils/vitest-spies.js";
+import { STARTUP_UNAVAILABLE_GATEWAY_METHODS } from "../methods/core-method-policy.js";
 import { gatewayConnect } from "../server/client-fixtures.test-support.js";
 import { bindSessionRowProjection } from "../session-row-projection-access.js";
 import {
@@ -241,6 +246,56 @@ describe("session catalog Gateway methods", () => {
     useCatalogs();
     expectInvalidRequest(await listCatalogs(params, config), "unknown session catalog: alpha");
     expect(first.list).not.toHaveBeenCalled();
+  });
+
+  it("retries a catalog missing during startup, then resolves it once the provider publishes", async () => {
+    const config = { agents: { ownership: "explicit", entries: { main: {} } } };
+    const params = {
+      catalogId: "pi",
+      hostId: "gateway:local",
+      threadId: "thread-1",
+      agentId: "main",
+    };
+    const startupContext = {
+      unavailableGatewayMethods: new Set(STARTUP_UNAVAILABLE_GATEWAY_METHODS),
+    };
+
+    useCatalogs();
+    const pending = await call(
+      "sessions.catalog.resolve",
+      params,
+      config,
+      undefined,
+      startupContext,
+    );
+    expect(pending).toHaveBeenCalledWith(
+      false,
+      undefined,
+      expect.objectContaining({
+        code: ErrorCodes.UNAVAILABLE,
+        message: expect.stringContaining("not published yet: pi"),
+        retryable: true,
+        retryAfterMs: GATEWAY_STARTUP_RETRY_AFTER_MS,
+        details: gatewayStartupUnavailableDetails(),
+      }),
+    );
+
+    // Plugin registration lands before startup methods unlock; the same request now succeeds.
+    useCatalogs(provider("pi"));
+    const published = await call(
+      "sessions.catalog.resolve",
+      params,
+      config,
+      undefined,
+      startupContext,
+    );
+    expect(published).toHaveBeenCalledWith(true, null);
+
+    useCatalogs();
+    expectInvalidRequest(
+      await call("sessions.catalog.resolve", params, config),
+      "unknown session catalog: pi",
+    );
   });
 
   it("forwards one explicit multi-agent owner through list, read, continue, and archive", async () => {
