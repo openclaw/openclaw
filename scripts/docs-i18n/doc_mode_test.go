@@ -2811,6 +2811,21 @@ func TestExtractMarkdownLinkDestinationsUsesParsedNodes(t *testing.T) {
 	}
 }
 
+func TestExtractMarkdownLinkDestinationsIncludesOnlyInlineLinksAndImages(t *testing.T) {
+	t.Parallel()
+
+	const source = `[inline link](/guide) ![inline image](/guide.png)
+[reference link][page] ![reference image][photo] https://example.org/bare
+
+[page]: /reference-guide
+[photo]: /reference-image.png
+`
+	want := []string{"link:/guide", "image:/guide.png"}
+	if got := extractMarkdownLinkDestinations(source); !slices.Equal(got, want) {
+		t.Fatalf("link destinations = %q, want %q", got, want)
+	}
+}
+
 func TestValidateDocChunkTranslationChecksLinkInsideMDX(t *testing.T) {
 	t.Parallel()
 

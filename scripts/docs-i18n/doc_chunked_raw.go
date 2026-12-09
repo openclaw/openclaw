@@ -129,7 +129,6 @@ func translateDocBlockGroup(ctx context.Context, translator docsTranslator, chun
 		err = validatePlaceholders(translated, placeholdersInText(normalizedSource, protectedPlaceholders))
 	}
 	if err != nil && os.Getenv("OPENCLAW_DOCS_I18N_LOG_REJECTED_BODY") == "1" {
-		// Capture the rejected translator boundary before normalization or leaf fallback loses it.
 		log.Printf("docs-i18n: rejected raw chunk %s input=%q output=%q err=%v", chunkID, normalizedSource, translated, err)
 	}
 	if err == nil {
@@ -376,9 +375,6 @@ func preserveDocChunkBoundaryWhitespace(source, translated string) string {
 
 func stripBodyOnlyWrapper(source, text string) (string, bool) {
 	sourceLower := strings.ToLower(source)
-	// When the source itself documents <body> tokens, a bare body-only payload is
-	// ambiguous: the trailing </body> can be literal translated content instead of
-	// a real wrapper close. Keep it for validation/retry instead of truncating.
 	if strings.Contains(sourceLower, strings.ToLower(bodyTagStart)) || strings.Contains(sourceLower, strings.ToLower(bodyTagEnd)) {
 		return "", false
 	}
@@ -485,8 +481,6 @@ func summarizeDocChunkStructure(text string) docChunkStructure {
 }
 
 func extractMarkdownLinkDestinations(text string) []string {
-	// Validate inline Markdown destinations only. Reference-style links and GFM bare-autolink
-	// boundaries remain governed by the shared structural and exact-URL prompt rules.
 	source := []byte(normalizeDocComponentsForMarkdownParse(text))
 	doc := parseDocsMarkdown(source)
 	destinations := make([]string, 0)
