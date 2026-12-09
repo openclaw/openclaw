@@ -814,7 +814,7 @@ process.send({type:'openclaw.ready',buildId:'2026.11.21-installed'});`,
 const command = process.argv.includes('check-release') ? 'check-release' : 'plugins';
 fs.appendFileSync(${JSON.stringify(path.join(root, "release-commands"))}, command + ':' + (process.env.FIXTURE_RUNTIME ?? 'node') + '\\n');
 console.log(JSON.stringify(command === 'check-release'
-  ? {ok:true,surfaces:[],warnings:[{code:'configured-plugin-path-unavailable',message:'Fixture plugin path is unavailable'}]}
+  ? {ok:true,surfaces:[],warnings:[{code:'openclaw-id-transport-unavailable',message:'Fixture Iroh binding is unavailable'},{code:'configured-plugin-path-unavailable',message:'Fixture plugin path is unavailable'}]}
   : {status:'ok',changed:false,warnings:[],sync:{changed:false,switchedToBundled:[],switchedToNpm:[],warnings:[],errors:[]},npm:{outcomes:[]}}));`,
       );
       if (build === "installed" && !gitChannel) {
@@ -943,13 +943,21 @@ if (process.argv[2] !== 'install') {
         }
         expect(outcome).toMatchObject({ status: "pending" });
         expect(preparedRun?.steps).toContainEqual(
-          expect.objectContaining({ step: "candidate-release-check", status: "completed" }),
+          expect.objectContaining({
+            step: "candidate-release-check",
+            status: "completed",
+            detail: "OpenClaw ID remote access will be unavailable in the new release.",
+          }),
         );
         expect(preparedRun?.origin.releaseAdmission).toEqual({
           owner: "candidate",
           candidateVersion: "2026.11.21",
           verdict: "admit",
           warnings: [
+            {
+              code: "openclaw-id-transport-unavailable",
+              message: "Fixture Iroh binding is unavailable",
+            },
             {
               code: "configured-plugin-path-unavailable",
               message: "Fixture plugin path is unavailable",

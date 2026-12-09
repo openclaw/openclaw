@@ -487,6 +487,10 @@ export async function prepareUpdate(params: {
       const checkStartedAtMs = Date.now();
       const verdict = await runCheckRelease(prepared.releaseRoot, node, env, deadline - Date.now());
       if (verdict.candidate) {
+        const warnings = (verdict.candidate.warnings ?? []).slice(0, UPDATE_RUN_DIAGNOSTIC_LIMIT);
+        const openClawIdUnavailable = warnings.some(
+          (warning) => warning.code === "openclaw-id-transport-unavailable",
+        );
         await recordPhase("validating", {
           origin: {
             releaseAdmission: {
@@ -494,12 +498,15 @@ export async function prepareUpdate(params: {
               candidateVersion: prepared.version,
               verdict: verdict.ok ? "admit" : "refuse",
               ...(verdict.reason ? { reason: verdict.reason } : {}),
-              warnings: (verdict.candidate.warnings ?? []).slice(0, UPDATE_RUN_DIAGNOSTIC_LIMIT),
+              warnings,
             },
           },
           step: {
             step: "candidate-release-check",
             status: verdict.ok ? "completed" : "failed",
+            ...(verdict.ok && openClawIdUnavailable
+              ? { detail: "OpenClaw ID remote access will be unavailable in the new release." }
+              : {}),
             startedAtMs: checkStartedAtMs,
             endedAtMs: Date.now(),
           },

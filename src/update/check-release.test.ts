@@ -123,7 +123,7 @@ it("admits an unavailable configured plugin path and reports its typed warning",
 });
 
 it.each([false, true])(
-  "only refuses a missing Iroh binding when OpenClaw ID is enabled (%s)",
+  "admits an update with a missing Iroh binding and warns when OpenClaw ID is enabled (%s)",
   async (enabled) => {
     const binding = vi.spyOn(iroh, "loadIrohBinding").mockImplementation(() => {
       throw new Error("Cannot find module '@openclaw/iroh-node'");
@@ -131,14 +131,17 @@ it.each([false, true])(
     try {
       await fs.writeFile(configPath, JSON.stringify({ gateway: { openclawId: { enabled } } }));
       const result = await checkRelease({ env, configPath });
+      expect(result.ok).toBe(true);
       if (enabled) {
-        expect(result).toMatchObject({
-          ok: false,
-          reason: expect.stringContaining("Iroh transport required by your enabled OpenClaw ID"),
+        expect(result.warnings).toContainEqual({
+          code: "openclaw-id-transport-unavailable",
+          message: expect.stringContaining("OpenClaw ID remote access will be unavailable"),
         });
         expect(binding).toHaveBeenCalledOnce();
       } else {
-        expect(result.ok).toBe(true);
+        expect(result.warnings).not.toContainEqual(
+          expect.objectContaining({ code: "openclaw-id-transport-unavailable" }),
+        );
         expect(binding).not.toHaveBeenCalled();
       }
     } finally {

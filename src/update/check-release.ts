@@ -134,9 +134,11 @@ export async function checkRelease(
         const { loadIrohBinding } = await import("../gateway/openclaw-id/tunnel-child/addon.js");
         loadIrohBinding();
       } catch {
-        return refuse(
-          "This release cannot load the Iroh transport required by your enabled OpenClaw ID. Choose a release with Iroh support before updating.",
-        );
+        warnings.push({
+          code: "openclaw-id-transport-unavailable",
+          message:
+            "This release cannot load Iroh. OpenClaw ID remote access will be unavailable after the update. Use a local connection or another configured access route.",
+        });
       }
     }
     return await withPluginCache(createPluginCache(), async () => {
