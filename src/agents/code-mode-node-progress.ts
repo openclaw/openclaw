@@ -48,12 +48,10 @@ export class CodeModeNodeProgress {
     const encoded = Buffer.from(part);
     const written = originalBytes === length ? this.bytes.write(part, length) : 0;
     const ring = this.tail.length;
-    for (
-      let index = Math.max(0, encoded.length - ring);
-      index < encoded.length && ring > 0;
-      index++
-    ) {
-      this.tail[(originalBytes + index) % ring] = encoded[index]!;
+    if (ring > 0) {
+      for (let index = Math.max(0, encoded.length - ring); index < encoded.length; index++) {
+        this.tail[(originalBytes + index) % ring] = encoded[index]!;
+      }
     }
     const next = 8 + (1 - active) * 32;
     this.headers.setFloat64(next, count + 1);
