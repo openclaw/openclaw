@@ -163,7 +163,6 @@ type UsageOverviewSqlReport = {
 /** Why a store keeps the per-session overview path. */
 type UsageOverviewSqlRefusal =
   | "no-fact-columns"
-  | "orphan-windows"
   | "foreign-keys"
   | "shared-session-ids"
   | "split-quarters"
@@ -282,6 +281,7 @@ function readUsageOverviewSqlInDatabase(
     viewer?: UsageOverviewSqlViewer;
     /** Whether a session marker's store is this database, so its window lives here. */
     isCacheStore: (marker: SqliteSessionFileMarker) => boolean;
+    sessionFileOf: (sessionId: string) => string;
   },
 ):
   | { report: UsageOverviewSqlReport; sources: SessionUsageSourceSelection }
@@ -319,9 +319,10 @@ function readUsageOverviewSqlInDatabase(
     }
   }
 
-  const windowIds = run<{ session_id: string }>(sql`SELECT w.session_id FROM ${windows}`).map(
-    (row) => row.session_id,
+  const windowRows = run<{ session_id: string; mtime_ms: number }>(
+    sql`SELECT w.session_id, w.transcript_updated_at AS mtime_ms FROM ${windows}`,
   );
+  const windowIds = windowRows.map((row) => row.session_id);
   // Sources of deleted sessions with usage in the range.
   const keptSources = readKeptUsageSourcesInDatabase(db, params, params.isCacheStore);
   const fileIds = params.files.flatMap((file) => (file.sessionId ? [file.sessionId] : []));
@@ -337,9 +338,8 @@ function readUsageOverviewSqlInDatabase(
   }
   const store = Object.fromEntries(stored);
   const targets = new Map([...stored.keys()].map((key) => [key, { agentId: params.agentId }]));
-  const owners = buildUsageSessionOwners(store, targets)[
-    params.grouping === "family" ? "familyOwners" : "storeByIdentity"
-  ];
+  const { storeByIdentity, familyOwners } = buildUsageSessionOwners(store, targets);
+  const owners = params.grouping === "family" ? familyOwners : storeByIdentity;
   // Rows of every owner decide ownership; the operator's view keeps the rows it may see.
   const visible = params.viewer && new Set(params.viewer.visibleKeys);
   const rowIds = new Map<string, number>();
@@ -353,14 +353,29 @@ function readUsageOverviewSqlInDatabase(
     }
     return id;
   };
-  for (const session_id of windowIds) {
-    const owner = owners.get(usageSessionIdentity(params.agentId, session_id));
-    if (!owner) {
-      // Unowned history is its own instance row with recorded attribution.
-      return "orphan-windows";
-    }
-    if (!visible || visible.has(owner.key)) {
-      memberRows.set(session_id, rowOf(owner.key));
+  // An ownerless window is its own instance row (`agent:<id>:<session id>`) without session
+  // metadata, credited to the creator of the family whose history names it, as the per-session
+  // path selects it; a restricted view does not show it.
+  const ownerless = new Map<
+    number,
+    { sessionId: string; mtimeMs: number; historyOwnerKey?: string; creator?: OverviewEntry }
+  >();
+  for (const { session_id, mtime_ms } of windowRows) {
+    const identity = usageSessionIdentity(params.agentId, session_id);
+    const owner = owners.get(identity);
+    if (owner) {
+      if (!visible || visible.has(owner.key)) {
+        memberRows.set(session_id, rowOf(owner.key));
+      }
+    } else if (!visible) {
+      const rowId = rowOf(`agent:${params.agentId}:${session_id}`);
+      const history = familyOwners.get(identity);
+      ownerless.set(rowId, {
+        sessionId: session_id,
+        mtimeMs: mtime_ms,
+        ...(history ? { historyOwnerKey: history.key, creator: history.entry } : {}),
+      });
+      memberRows.set(session_id, rowId);
     }
   }
   // Discovery drops a file whose session has a SQLite transcript. The kept SQLite rows of a
@@ -389,8 +404,10 @@ function readUsageOverviewSqlInDatabase(
   const keptSourceRows = keptSources.map((source) => ownerRowOf(source.session_id));
   if (params.grouping === "family") {
     // A family row always folds its owner's current session.
-    for (const key of rowKeys) {
-      memberRows.set(store[key]!.sessionId, rowIds.get(key)!);
+    for (const [rowId, key] of rowKeys.entries()) {
+      if (!ownerless.has(rowId)) {
+        memberRows.set(store[key]!.sessionId, rowId);
+      }
     }
   }
   const channelIds = new Map<string, number>();
@@ -409,7 +426,17 @@ function readUsageOverviewSqlInDatabase(
   // `<row>:<session id>`, and per entry filter value `<p|m><row>:<value>`.
   const rowAttributes: string[] = [];
   const filters: string[] = [];
+  const entryCreator = (entry: OverviewEntry | undefined): UsageOverviewSqlCreator => ({
+    actor: entry?.createdActor ? JSON.stringify(entry.createdActor) : null,
+    channel: (entry && sessionDeliveryChannel(entry)) ?? null,
+    accountId: (entry && sessionDeliveryOrigin(entry)?.accountId) ?? null,
+  });
   for (const [rowId, key] of rowKeys.entries()) {
+    const row = ownerless.get(rowId);
+    if (row) {
+      rowAttributes.push(`${rowId}:${row.mtimeMs}::${creatorFor(entryCreator(row.creator))}`);
+      continue;
+    }
     const entry = store[key]!;
     const channel = sessionDeliveryChannel(entry);
     const origin = sessionDeliveryOrigin(entry);
@@ -418,11 +445,7 @@ function readUsageOverviewSqlInDatabase(
       channelId = channelIds.get(channel) ?? channelIds.size;
       channelIds.set(channel, channelId);
     }
-    const creatorId = creatorFor({
-      actor: entry.createdActor ? JSON.stringify(entry.createdActor) : null,
-      channel: channel ?? null,
-      accountId: origin?.accountId ?? null,
-    });
+    const creatorId = creatorFor(entryCreator(entry));
     rowAttributes.push(`${rowId}:${entry.updatedAt}:${channelId ?? ""}:${creatorId}`);
     for (const [kind, value] of [
       ["p", entry.modelProvider],
@@ -836,11 +859,14 @@ UNION ALL SELECT ${columns({ kind: "source", num: sql`pop.source_id` })}
     filters: { provider: filter("provider"), model: filter("model"), tool: filter("tool") },
     page: of("page").map((row) => {
       const file = row.k3 === null ? undefined : files[Number(row.k3)]!;
+      const rowId = Number(row.k2);
+      const unowned = ownerless.get(rowId);
       return {
         sessionId: file ? file.sessionId! : row.k1!,
-        sessionKey: rowKeys[Number(row.k2)]!,
+        sessionKey: rowKeys[rowId]!,
         mtimeMs: Number(row.num),
-        sessionFile: file?.sessionFile,
+        sessionFile: file?.sessionFile ?? (unowned && params.sessionFileOf(unowned.sessionId)),
+        historyOwnerKey: unowned?.historyOwnerKey,
       };
     }),
     pageHistoryElsewhere: [],
@@ -851,7 +877,7 @@ UNION ALL SELECT ${columns({ kind: "source", num: sql`pop.source_id` })}
   };
   if (params.grouping === "family") {
     for (const sessionKey of new Set(report.page.map((row) => row.sessionKey))) {
-      for (const sessionId of store[sessionKey]!.usageFamilySessionIds ?? []) {
+      for (const sessionId of store[sessionKey]?.usageFamilySessionIds ?? []) {
         if (owners.get(usageSessionIdentity(params.agentId, sessionId))?.key !== sessionKey) {
           report.pageHistoryElsewhere.push({ sessionKey, sessionId });
         }
@@ -960,13 +986,15 @@ export type UsageOverviewSqlPageOrder = {
 
 /**
  * A transcript of a page row: the row's owner key and the transcript's last mutation, with
- * the file a retained transcript is read from.
+ * the file a retained or ownerless transcript is read from. An ownerless transcript names the
+ * stored session whose history credits its creator.
  */
 type UsageOverviewSqlPageRow = {
   sessionId: string;
   sessionKey: string;
   mtimeMs: number;
   sessionFile?: string;
+  historyOwnerKey?: string;
 };
 
 /**
@@ -1069,6 +1097,7 @@ export async function readUsageOverviewSqlInWorker(params: {
           files,
           ...(operation.viewer ? { viewer: operation.viewer } : {}),
           isCacheStore: params.isCacheStore,
+          sessionFileOf: params.sessionFileOf,
         });
         if (typeof overview === "string") {
           return overview;
