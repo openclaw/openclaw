@@ -102,8 +102,9 @@ extension SettingsProTab {
 
     func forgetGateway(_ entry: GatewaySettingsStore.GatewayRegistryEntry) async {
         self.pendingForgetGateway = nil
+        self.gatewayActionStatusText = nil
         guard await self.gatewayController.forgetGateway(stableID: entry.stableID) else {
-            self.setupStatusText = String(
+            self.gatewayActionStatusText = String(
                 format: String(localized: "Couldn’t forget %@."),
                 entry.name)
             self.refreshGatewayRegistry()
@@ -112,7 +113,7 @@ extension SettingsProTab {
         if GatewayStableIdentifier.matches(self.gatewayAuthFields.targetStableID, entry.stableID) {
             self.gatewayAuthFields = .init()
         }
-        self.setupStatusText = String(
+        self.gatewayActionStatusText = String(
             format: String(localized: "Forgot %@."),
             entry.name)
         self.refreshGatewayRegistry()

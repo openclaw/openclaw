@@ -7233,7 +7233,6 @@ private final class TimingOutDeviceStatusService: DeviceStatusServicing {
                     .utf8),
             forKey: "watch.message.outbox.metadata.v1")
         let snapshot = try WatchMessageLegacyDefaults.prepare(defaults)
-        try #require(snapshot.hasSource)
         try await withWatchDeliveryFixture(legacy: snapshot.legacyImport) { fixture in
             let entries = try await fixture.journal.entries()
             let entry = try #require(entries.first { $0.commandId == "legacy-command" })
@@ -7252,23 +7251,22 @@ private final class TimingOutDeviceStatusService: DeviceStatusServicing {
                 }
                 let remainingQueue = defaults.data(forKey: "watch.chat.command.queue.v1")
                 let remainingMetadata = defaults.data(forKey: "watch.message.outbox.metadata.v1")
-                #expect(try WatchMessageLegacyDefaults.finish(snapshot, defaults: defaults) == false)
+                #expect(try WatchMessageLegacyDefaults.finish(snapshot, defaults: defaults) == nil)
                 #expect(defaults.data(forKey: "watch.chat.command.queue.v1") == remainingQueue)
                 #expect(defaults.data(forKey: "watch.message.outbox.metadata.v1") == remainingMetadata)
                 let recovered = try WatchMessageLegacyDefaults.prepare(defaults)
                 try await fixture.journal.importLegacy(
                     recovered.legacyImport,
                     nowMs: WatchMessagingPayloadCodec.nowMs())
-                #expect(try WatchMessageLegacyDefaults.finish(recovered, defaults: defaults))
+                #expect(try WatchMessageLegacyDefaults.finish(recovered, defaults: defaults) != nil)
                 #expect(try await fixture.journal.entries().filter { $0.id == entry.id }.count == 1)
             } else {
-                #expect(try WatchMessageLegacyDefaults.finish(snapshot, defaults: defaults))
+                #expect(try WatchMessageLegacyDefaults.finish(snapshot, defaults: defaults) != nil)
             }
             #expect(defaults.object(forKey: "watch.chat.command.queue.v1") == nil)
             #expect(defaults.object(forKey: "watch.message.outbox.metadata.v1") == nil)
             let empty = try WatchMessageLegacyDefaults.prepare(defaults)
-            #expect(!empty.hasSource)
-            #expect(try WatchMessageLegacyDefaults.finish(empty, defaults: defaults))
+            #expect(try WatchMessageLegacyDefaults.finish(empty, defaults: defaults) != nil)
             // The committed import receipt must survive stale defaults after cleanup or discard.
             _ = try await fixture.journal.discard(id: entry.commandId, exactOwner: entry.owner)
             try await fixture.journal.importLegacy(snapshot.legacyImport, nowMs: WatchMessagingPayloadCodec.nowMs())
@@ -7296,7 +7294,7 @@ private final class TimingOutDeviceStatusService: DeviceStatusServicing {
         changed.append(0x20)
         defaults.set(changed, forKey: changedKey)
 
-        #expect(try WatchMessageLegacyDefaults.finish(snapshot, defaults: defaults) == false)
+        #expect(try WatchMessageLegacyDefaults.finish(snapshot, defaults: defaults) == nil)
         #expect(defaults.data(forKey: queueKey) == (queueChanged ? changed : queue))
         #expect(defaults.data(forKey: metadataKey) == (queueChanged ? metadata : changed))
         let fresh = try WatchMessageLegacyDefaults.prepare(defaults)
@@ -7445,13 +7443,59 @@ private final class TimingOutDeviceStatusService: DeviceStatusServicing {
           "event":{"commandId":"unseen","command":"send-chat","transport":"sendMessage"}}]
         """#.utf8)
         defaults.set(queue, forKey: queueKey)
+        let metadataKey = "watch.message.outbox.metadata.v1"
+        let metadata = Data(
+            #"{"recentMessageIDs":["retired"],"promptRoutes":[{"promptID":"p","gatewayStableID":"linked"}]}"#
+                .utf8)
+        defaults.set(metadata, forKey: metadataKey)
         let snapshot = try WatchMessageLegacyDefaults.prepare(defaults)
-        #expect(try WatchMessageLegacyDefaults.finish(snapshot, retaining: IndexSet(integer: 1), defaults: defaults))
+        let retained = try #require(try WatchMessageLegacyDefaults.finish(
+            snapshot, retaining: IndexSet(integer: 1), defaults: defaults))
+        #expect(retained.blocksForget("forgotten"))
+        #expect(retained.blocksForget("linked"))
+        #expect(!retained.blocksForget("other"))
+        #expect(defaults.data(forKey: metadataKey) == metadata)
         let remaining = try #require(defaults.data(forKey: queueKey))
         let rows = try #require(JSONSerialization.jsonObject(with: remaining) as? [[String: Any]])
         #expect(rows.count == 1)
         #expect(rows.first?["extra"] as? Int == 42)
         #expect(try WatchMessageLegacyDefaults.prepare(defaults).legacyImport.messages.map(\.id) == ["unseen"])
+        defaults.set(queue, forKey: queueKey)
+        #expect(try WatchMessageLegacyDefaults.finish(retained, defaults: defaults) == nil)
+        #expect(defaults.data(forKey: metadataKey) == metadata)
+        #expect(defaults.data(forKey: queueKey) == queue)
+    }
+
+    @Test @MainActor func `a disputed Watch copy only blocks Forget for its connection`() async throws {
+        let defaults = UserDefaults.standard
+        let queue = "watch.chat.command.queue.v1"
+        let metadata = "watch.message.outbox.metadata.v1"
+        let oldQueue = defaults.object(forKey: queue)
+        let oldMetadata = defaults.object(forKey: metadata)
+        let owner = "watch-owner-\(UUID())"
+        let other = "watch-other-\(UUID())"
+        let id = UUID().uuidString
+        let (_, model) = makeWatchModel(notificationCenter: MockBootstrapNotificationCenter())
+        let db = try OpenClawClientDatabases(directoryURL: #require(NodeAppModel.chatDatabaseDirectoryURL()))
+        defer {
+            defaults.set(oldQueue, forKey: queue)
+            defaults.set(oldMetadata, forKey: metadata)
+            try? db.removeGatewayData(gatewayID: owner)
+            try? db.close()
+            model.disconnectGateway()
+        }
+        defaults.removeObject(forKey: metadata)
+        try defaults.set(makeLegacyWatchQueue(id, gateway: owner, text: "Saved"), forKey: queue)
+        _ = try await model.refreshWatchMessageJournal()
+        try defaults.set(makeLegacyWatchQueue(id, gateway: owner, text: "Different"), forKey: queue)
+        #expect(await model.stageChatOfflineDataRemoval(gatewayID: owner) == false)
+        let source = model.retainedWatchSource
+        try #require(source.legacyImport.messages.map(\.text) == ["Different"])
+        #expect(await model.stageChatOfflineDataRemoval(gatewayID: other))
+        #expect(model.commitChatOfflineDataRemoval(gatewayID: other))
+        #expect(try model.discardRetainedWatchMessage(in: source, at: 0))
+        #expect(await model.stageChatOfflineDataRemoval(gatewayID: owner))
+        #expect(model.commitChatOfflineDataRemoval(gatewayID: owner))
     }
 
     @Test(arguments: ["before-stage", "before-commit"])

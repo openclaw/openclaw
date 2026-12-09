@@ -554,14 +554,21 @@ from their original submission, not the most recent retry. Expiration stops
 automatic delivery and reply replay; it does not cancel remote work or delete
 the Gateway conversation. Expired app-local copies are removed on the next
 delivery operation or when the delivery list opens, not by a background timer.
-Previously saved messages marked **Needs review** remain on iPhone until you
-discard them or forget their Gateway.
+Messages marked **Needs review** stay on iPhone until you discard them, forget
+their Gateway, or an older app records their ID as retired.
 
 The phone retains hash-only import markers after Discard or Forget so an older
 app's saved queue cannot restore identical deleted text on a later upgrade.
-If an older copy uses an ID the iPhone has already saved or imported, the
-iPhone drops that copy and continues with the next message. An unseen message
-from a forgotten Gateway stays in the old queue without holding up new sends.
+The iPhone clears a matching replay or an ID the older app retired. If the ID
+matches but the contents differ, the iPhone keeps the older copy and processes
+the rest of the queue. In **Settings → Accessories → Apple Watch → Message Delivery**, look under
+**Unsent older copies** to copy the text or discard that copy. You can
+paste it into Chat to send it yourself. An unseen message from a forgotten
+connection stays available there too.
+
+If an older copy needs attention before Forget, **Recover Watch messages**
+appears under the affected saved connection. Other connections can still be
+forgotten when the retained data is unrelated to them.
 **Reset Onboarding** deliberately erases all local
 client state, including the old queue and its import markers; it is not a
 targeted message deletion.

@@ -70,12 +70,23 @@ Old Watch UserDefaults are decoded and reconciled in one SQLite transaction
 whenever the phone prepares its journal. Imported rows and their hash receipts
 commit together before cleanup checks that both source blobs are unchanged.
 This also recovers messages written by an older app after downgrade. Unprovable
-queued text becomes **Needs review**, never an automatic send. An existing
-import receipt or journal row suppresses an older copy with the same ID. An unseen, unretired message from a forgotten Gateway stays in the old
-queue without a receipt. Other entries commit and can be cleared normally.
+queued text becomes **Needs review**, never an automatic send. A matching legacy fingerprint or an explicit ID retirement suppresses replay.
+A different fingerprint, a collision with a modern delivery, or an unseen
+message from a forgotten Gateway leaves the affected entries in the old queue.
+Other entries commit in the same transaction. If a modern row expires and is
+pruned, a later import can save the remaining text as **Needs review** when no
+receipt or Forget marker prevents it. While any entry remains, the
+phone keeps the old metadata, including its recent IDs, for the older reader.
+Message Delivery can copy or discard retained text without dispatching it.
 
-Imported text remains until explicit discard or Gateway Forget. Its hash-only
-receipt has no timed expiry and survives both actions, so an identical old
+Forget checks the exact queue and metadata against the reconciled snapshot.
+A retained message with no identified connection, a message for the connection
+being forgotten, or an old prompt route naming that connection needs recovery
+before removal. Unrelated retained source stays intact. A later legacy write
+must be reconciled before irreversible cleanup.
+
+Discard, Gateway Forget, and an old recent-ID record can retire imported text.
+Its hash-only receipt has no timed expiry and survives retirement, so an identical old
 snapshot cannot resurrect deleted text. This storage grows per legacy ID and is
 removed only by a full onboarding reset, which clears the old UserDefaults
 before deleting client state. New commands and their reply replay instead have

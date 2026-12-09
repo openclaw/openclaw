@@ -3,16 +3,18 @@ import OpenClawKit
 import SwiftUI
 
 struct WatchMessageJournalView: View {
+    var recoveringFor: String?
     @Environment(NodeAppModel.self) private var appModel
     @State private var journal: OpenClawWatchMessageJournal?
     @State private var entries: [OpenClawWatchMessageEntry] = []
-    @State private var pendingDiscard: OpenClawWatchMessageEntry?
+    @State private var pendingDiscard: (() -> Void)?
     @State private var isUpdating = false
     @State private var didLoad = false
     @State private var notice: String?
     @State private var refreshID = 0
 
     var body: some View {
+        let source = self.appModel.retainedWatchSource
         Form {
             if let warning = self.appModel.watchChatDeliveryWarning {
                 Section {
@@ -35,24 +37,52 @@ struct WatchMessageJournalView: View {
             }
             if !self.didLoad {
                 ProgressView()
-            } else if self.entries.isEmpty, self.notice == nil {
-                Text("No saved Watch messages")
-                    .font(OpenClawType.body)
-                    .foregroundStyle(.secondary)
-            }
-            ForEach(self.entries) { entry in
-                Section {
-                    self.message(entry)
+            } else if self.journal != nil {
+                let indices = source.legacyImport.messages.indices.filter { index in
+                    self.recoveringFor.map { source.concerns($0, at: index) } ?? true
+                }
+                if !indices.isEmpty {
+                    Section {
+                        ForEach(indices, id: \.self) { index in
+                            let text = source.legacyImport.messages[index].text
+                            VStack(alignment: .leading, spacing: 10) {
+                                Text(verbatim: text)
+                                    .font(OpenClawType.body)
+                                    .lineLimit(8)
+                                    .textSelection(.enabled)
+                                self.messageActions(text: text, discard: { self.discard(source, at: index) })
+                            }
+                            .padding(.vertical, 4)
+                        }
+                    } header: {
+                        Text("Unsent older copies").font(OpenClawType.subheadSemiBold)
+                    } footer: {
+                        Text("Copy the text into Chat to send it, or save it elsewhere before discarding this copy.")
+                            .font(OpenClawType.footnote)
+                    }
+                } else if self.recoveringFor != nil {
+                    Text("You can forget this connection now.").font(OpenClawType.body)
+                } else if self.entries.isEmpty {
+                    Text("No saved Watch messages")
+                        .font(OpenClawType.body)
+                        .foregroundStyle(.secondary)
                 }
             }
-            Section {
-                Text(
-                    """
-                    Dismiss hides finished messages; receipts expire after 48 hours. \
-                    Messages marked “Needs review” stay until you discard them.
-                    """)
-                    .font(OpenClawType.footnote)
-                    .foregroundStyle(.secondary)
+            if self.recoveringFor == nil {
+                ForEach(self.entries) { entry in
+                    Section {
+                        self.message(entry)
+                    }
+                }
+                Section {
+                    Text(
+                        """
+                        Dismiss hides finished messages; receipts expire after 48 hours. \
+                        Messages marked “Needs review” stay until you discard them.
+                        """)
+                        .font(OpenClawType.footnote)
+                        .foregroundStyle(.secondary)
+                }
             }
         }
         .navigationTitle("Message Delivery")
@@ -63,15 +93,13 @@ struct WatchMessageJournalView: View {
                 get: { self.pendingDiscard != nil },
                 set: { if !$0 { self.pendingDiscard = nil } }),
             presenting: self.pendingDiscard)
-        { entry in
-            Button(role: .destructive) {
-                Task { await self.remove(entry) }
-            } label: {
+        { discard in
+            Button(role: .destructive, action: discard) {
                 Text("Discard")
                     .font(OpenClawType.body)
             }
         } message: { _ in
-            Text("This deletes the saved Needs review message from iPhone.")
+            Text("This deletes the saved copy from this iPhone.")
                 .font(OpenClawType.body)
         }
     }
@@ -112,37 +140,52 @@ struct WatchMessageJournalView: View {
                         .font(OpenClawType.captionSemiBold)
                 }
             }
-            HStack {
-                if let text = entry.displayText, !text.isEmpty {
-                    Button {
-                        UIPasteboard.general.string = text
-                    } label: {
-                        Label("Copy message", systemImage: "doc.on.doc")
-                            .font(OpenClawType.captionSemiBold)
-                    }
-                }
-                Spacer()
-                if entry.phase == .needsReview {
-                    Button(role: .destructive) {
-                        self.pendingDiscard = entry
-                    } label: {
-                        Label("Discard…", systemImage: "trash")
-                            .font(OpenClawType.captionSemiBold)
-                    }
-                    .disabled(self.isUpdating)
-                } else if entry.receipt?.terminal != nil {
-                    Button {
-                        Task { await self.remove(entry) }
-                    } label: {
-                        Label("Dismiss", systemImage: "xmark")
-                            .font(OpenClawType.captionSemiBold)
-                    }
-                    .disabled(self.isUpdating)
-                }
-            }
-            .buttonStyle(.borderless)
+            self.messageActions(
+                text: entry.displayText,
+                discard: entry.phase == .needsReview ? { Task { await self.remove(entry) } } : nil,
+                dismiss: entry.receipt?.terminal == nil ? nil : { Task { await self.remove(entry) } })
         }
         .padding(.vertical, 4)
+    }
+
+    private func messageActions(text: String?, discard: (() -> Void)?, dismiss: (() -> Void)? = nil) -> some View {
+        HStack {
+            if let text, !text.isEmpty {
+                Button {
+                    UIPasteboard.general.string = text
+                } label: {
+                    Label("Copy message", systemImage: "doc.on.doc")
+                        .font(OpenClawType.captionSemiBold)
+                }
+            }
+            Spacer()
+            if let discard {
+                Button(role: .destructive) {
+                    self.pendingDiscard = discard
+                } label: {
+                    Label("Discard…", systemImage: "trash")
+                        .font(OpenClawType.captionSemiBold)
+                }
+                .disabled(self.isUpdating)
+            } else if let dismiss {
+                Button(action: dismiss) {
+                    Label("Dismiss", systemImage: "xmark")
+                        .font(OpenClawType.captionSemiBold)
+                }
+                .disabled(self.isUpdating)
+            }
+        }
+        .buttonStyle(.borderless)
+    }
+
+    private func discard(_ source: WatchMessageLegacyDefaults.Snapshot, at index: Int) {
+        do {
+            if try !self.appModel.discardRetainedWatchMessage(in: source, at: index) {
+                self.notice = String(localized: "The message changed. Refresh its delivery status before trying again.")
+            }
+        } catch {
+            self.notice = String(localized: "Couldn’t update the message. Refresh and try again.")
+        }
     }
 
     static func statusTitle(_ entry: OpenClawWatchMessageEntry) -> String {
@@ -183,7 +226,7 @@ struct WatchMessageJournalView: View {
         self.entries = []
         self.didLoad = false
         do {
-            let journal = try await self.appModel.watchMessageJournal()
+            let journal = try await self.appModel.refreshWatchMessageJournal()
             try Task.checkCancellation()
             self.journal = journal
             let changes = try await journal.changes()

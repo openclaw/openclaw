@@ -22,16 +22,50 @@ enum WatchMessageLegacyDefaults {
     }
 
     private struct Metadata: Decodable {
+        struct PromptRoute: Decodable {
+            let gatewayStableID: String
+        }
+
         let recentMessageIDs: [String]
+        let promptRoutes: [PromptRoute]
+
+        private enum CodingKeys: CodingKey { case recentMessageIDs, promptRoutes }
+
+        init(from decoder: Decoder) throws {
+            let fields = try decoder.container(keyedBy: CodingKeys.self)
+            self.recentMessageIDs = try fields.decode([String].self, forKey: .recentMessageIDs)
+            self.promptRoutes = (try? fields.decode([PromptRoute].self, forKey: .promptRoutes)) ?? []
+        }
     }
 
     struct Snapshot {
         let legacyImport: OpenClawWatchMessageLegacyImport
         fileprivate let queueData: Data?
         fileprivate let metadataData: Data?
+        fileprivate let promptOwners: Set<GatewayStableIdentifier.Key>
 
-        var hasSource: Bool {
-            self.queueData != nil || self.metadataData != nil
+        static let empty = Self(
+            legacyImport: .init(messages: [], recentMessageIDs: []),
+            queueData: nil,
+            metadataData: nil,
+            promptOwners: [])
+
+        func concerns(_ gatewayID: String, at index: Int) -> Bool {
+            if let key = GatewayStableIdentifier.key(gatewayID), self.promptOwners.contains(key) { return true }
+            guard let owner = self.legacyImport.messages[index].gatewayStableID else { return true }
+            return GatewayStableIdentifier.matches(owner, gatewayID)
+        }
+
+        func blocksForget(_ gatewayID: String) -> Bool {
+            self.legacyImport.messages.indices.contains { self.concerns(gatewayID, at: $0) }
+        }
+
+        func matches(_ defaults: UserDefaults) throws -> Bool {
+            let queue = try WatchMessageLegacyDefaults.data(WatchMessageLegacyDefaults.queueKey, defaults: defaults)
+            let metadata = try WatchMessageLegacyDefaults.data(
+                WatchMessageLegacyDefaults.metadataKey,
+                defaults: defaults)
+            return queue == self.queueData && metadata == self.metadataData
         }
     }
 
@@ -55,30 +89,39 @@ enum WatchMessageLegacyDefaults {
                     submittedAtMs: $0.event.sentAtMs)
             },
             recentMessageIDs: metadata?.recentMessageIDs ?? [])
-        return Snapshot(legacyImport: legacyImport, queueData: queueData, metadataData: metadataData)
+        return Snapshot(
+            legacyImport: legacyImport,
+            queueData: queueData,
+            metadataData: metadataData,
+            promptOwners: Set((metadata?.promptRoutes ?? []).compactMap {
+                GatewayStableIdentifier
+                    .key($0.gatewayStableID.trimmingCharacters(in: .whitespacesAndNewlines))
+            }))
     }
 
-    static func finish(_ snapshot: Snapshot, retaining indices: IndexSet = [], defaults: UserDefaults) throws -> Bool {
-        // Check both keys before removing either. A changed source must remain retryable;
-        // a crash between removals is safe because SQLite retained per-ID import receipts.
-        let queueData = try self.data(self.queueKey, defaults: defaults)
-        let metadataData = try self.data(self.metadataKey, defaults: defaults)
-        guard queueData == snapshot.queueData, metadataData == snapshot.metadataData
-        else { return false }
-        if indices.isEmpty {
+    static func finish(
+        _ snapshot: Snapshot,
+        retaining indices: IndexSet = [],
+        defaults: UserDefaults) throws -> Snapshot?
+    {
+        guard try snapshot.matches(defaults) else { return nil }
+        guard !indices.isEmpty, let data = snapshot.queueData else {
             self.removeAll(defaults)
-        } else if let queueData {
-            if indices.count < snapshot.legacyImport.messages.count {
-                guard let rows = try JSONSerialization.jsonObject(with: queueData) as? [[String: Any]] else {
-                    throw WatchMessagingError.admissionUnavailable
-                }
-                try defaults.set(
-                    JSONSerialization.data(withJSONObject: indices.map { rows[$0] }),
-                    forKey: self.queueKey)
-            }
-            defaults.removeObject(forKey: self.metadataKey)
+            return .empty
         }
-        return true
+        guard indices.count != snapshot.legacyImport.messages.count else { return snapshot }
+        guard let rows = try JSONSerialization.jsonObject(with: data) as? [[String: Any]] else {
+            throw WatchMessagingError.admissionUnavailable
+        }
+        let kept = try JSONSerialization.data(withJSONObject: indices.map { rows[$0] })
+        defaults.set(kept, forKey: self.queueKey)
+        return Snapshot(
+            legacyImport: .init(
+                messages: indices.map { snapshot.legacyImport.messages[$0] },
+                recentMessageIDs: snapshot.legacyImport.recentMessageIDs),
+            queueData: kept,
+            metadataData: snapshot.metadataData,
+            promptOwners: snapshot.promptOwners)
     }
 
     static func removeAll(_ defaults: UserDefaults) {
