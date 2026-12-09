@@ -58,4 +58,5 @@ export type GatewayWsBrowserOrigin = {
   remoteControlUiIngress?: RemoteControlUiIngressContext;
   /** The connection was relayed by the OpenClaw ID tunnel (attested by the private ingress listener). */
   openclawIdTunnel?: boolean;
+  managedTailscaleServe?: boolean;
 };

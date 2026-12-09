@@ -41,6 +41,7 @@ export function resolveGatewayWsBrowserOrigin(
     isLocalClient: params.isLocalClient,
     remoteControlUiIngress: params.remoteControlUiIngress,
     ...(params.openclawIdTunnel ? { openclawIdTunnel: true } : {}),
+    ...(params.managedTailscaleServe ? { managedTailscaleServe: true } : {}),
   };
 }
 

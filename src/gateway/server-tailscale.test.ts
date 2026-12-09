@@ -9,6 +9,7 @@ const { mocks, makeClaim } = vi.hoisted(() => {
   });
   const tailscaleMocks = {
     stopRouteClaim,
+    claimTailscaleServePort: vi.fn(),
     claimTailscaleRoute: vi.fn(async (_mode: "serve" | "funnel", _target: number | string) =>
       claimFixture(),
     ),
@@ -21,6 +22,7 @@ const { mocks, makeClaim } = vi.hoisted(() => {
 
 vi.mock("../infra/tailscale.js", () => ({
   claimTailscaleRoute: mocks.claimTailscaleRoute,
+  claimTailscaleServePort: mocks.claimTailscaleServePort,
   getTailnetHostname: mocks.getTailnetHostname,
   getTailnetHostnameAfterServe: mocks.getTailnetHostnameAfterServe,
   hasTailscaleFunnelRouteForPort: mocks.hasTailscaleFunnelRouteForPort,
@@ -30,6 +32,7 @@ import { createDeferred } from "../../test/helpers/promise.js";
 import { TailscaleRouteOwnershipConflictError } from "../infra/tailscale-route-ownership-error.js";
 import { resetSecretRedactionRegistryForTest } from "../logging/secret-redaction-registry.test-support.js";
 import { resolveControlUiIdentity } from "./control-ui-identity.js";
+import { resolveSandboxOrigin } from "./sandbox-view.js";
 import { startGatewayTailscaleExposure as startGatewayTailscaleExposureBase } from "./server-tailscale.js";
 import {
   getTailscalePublishedOrigin,
@@ -85,6 +88,74 @@ afterEach(() => {
 });
 
 describe("startGatewayTailscaleExposure", () => {
+  const sandbox = async () => ({ targetPort: 19001, httpsPort: 18790 });
+
+  it("announces only an active owned sandbox and joins both route stops", async () => {
+    mocks.getTailnetHostnameAfterServe.mockResolvedValue("fixture.tailnet.ts.net");
+    const sandboxStop = vi.fn(async () => {});
+    let sandboxActive = true;
+    const exited = createDeferred<string>();
+    mocks.claimTailscaleServePort.mockResolvedValue({
+      exited: exited.promise,
+      isActive: () => sandboxActive,
+      stop: sandboxStop,
+    });
+    const cleanup = await startGatewayTailscaleExposure({ sandbox });
+    try {
+      expect(mocks.claimTailscaleServePort).toHaveBeenCalledWith(
+        19001,
+        18790,
+        expect.any(Function),
+        undefined,
+      );
+      expect(resolveSandboxOrigin(undefined, true)).toBe("https://fixture.tailnet.ts.net:18790");
+      expect(resolveSandboxOrigin(undefined, false)).toBeUndefined();
+      expect(resolveSandboxOrigin("https://override.example", true)).toBe(
+        "https://override.example",
+      );
+
+      sandboxActive = false;
+      exited.resolve("worker exited");
+      expect(resolveSandboxOrigin(undefined, true)).toBeNull();
+      expect(getTailscalePublishedOrigin()?.origin).toBe("https://fixture.tailnet.ts.net");
+    } finally {
+      await cleanup?.();
+    }
+    expect(sandboxStop).toHaveBeenCalledOnce();
+    expect(mocks.stopRouteClaim).toHaveBeenCalledOnce();
+    expect(getTailscalePublishedOrigin()).toBeUndefined();
+  });
+
+  it("keeps the UI available without returning an unowned sandbox origin after a conflict", async () => {
+    mocks.getTailnetHostnameAfterServe.mockResolvedValue("fixture.tailnet.ts.net");
+    mocks.claimTailscaleServePort.mockRejectedValue(
+      new TailscaleRouteOwnershipConflictError(18790, "{}"),
+    );
+    const cleanup = await startGatewayTailscaleExposure({ sandbox });
+    try {
+      expect(getTailscalePublishedOrigin()?.origin).toBe("https://fixture.tailnet.ts.net");
+      expect(resolveSandboxOrigin(undefined, true)).toBeNull();
+      expect(mocks.stopRouteClaim).not.toHaveBeenCalled();
+      expect(logTailscale.warn).toHaveBeenCalledWith(
+        expect.stringContaining("Tailscale sandbox route unavailable"),
+      );
+    } finally {
+      await cleanup?.();
+    }
+    expect(mocks.stopRouteClaim).toHaveBeenCalledOnce();
+  });
+
+  it("does not claim a sandbox for Funnel", async () => {
+    mocks.getTailnetHostname.mockResolvedValue("fixture.tailnet.ts.net");
+    const cleanup = await startGatewayTailscaleExposure({ tailscaleMode: "funnel", sandbox });
+    try {
+      expect(getTailscalePublishedOrigin()?.mode).toBe("funnel");
+      expect(mocks.claimTailscaleServePort).not.toHaveBeenCalled();
+    } finally {
+      await cleanup?.();
+    }
+  });
+
   it.each(["off", "serve"] as const)(
     "does not mutate %s without a backend",
     async (tailscaleMode) => {

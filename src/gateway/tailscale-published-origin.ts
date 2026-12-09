@@ -3,6 +3,7 @@ import { setMaxListeners } from "node:events";
 type TailscalePublishedOrigin = {
   origin: string;
   mode: "serve" | "funnel";
+  getSandboxOrigin?: () => string | undefined;
 };
 
 let publishedOrigin: (TailscalePublishedOrigin & { owner: AbortController }) | undefined;
@@ -31,7 +32,7 @@ export function prepareTailscalePublishedOrigin(snapshot: TailscalePublishedOrig
   const owner = announcementOwner();
   const previous = publishedOrigin?.owner;
   // Publish the replacement before retiring clients that may immediately reconnect.
-  publishedOrigin = { origin: url.origin, mode: snapshot.mode, owner };
+  publishedOrigin = { ...snapshot, origin: url.origin, owner };
   previous?.abort();
   if (snapshot.mode === "serve") {
     const waiting = nextServe;
@@ -47,7 +48,7 @@ export function prepareTailscalePublishedOrigin(snapshot: TailscalePublishedOrig
 }
 
 export function getTailscalePublishedOrigin():
-  | (TailscalePublishedOrigin & { signal: AbortSignal })
+  | (Pick<TailscalePublishedOrigin, "origin" | "mode"> & { signal: AbortSignal })
   | undefined {
   return publishedOrigin
     ? {
@@ -56,6 +57,10 @@ export function getTailscalePublishedOrigin():
         signal: publishedOrigin.owner.signal,
       }
     : undefined;
+}
+
+export function getTailscaleSandboxOrigin(): string | undefined {
+  return publishedOrigin?.mode === "serve" ? publishedOrigin.getSandboxOrigin?.() : undefined;
 }
 
 /** Aborts when the next Serve origin is published, retiring answers given while none was live. */

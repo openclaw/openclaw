@@ -10,6 +10,7 @@ import type { ControlUiEmbedSandboxMode } from "../control-ui-bootstrap-contract
 import { createCoreGatewayMethodDescriptors } from "../methods/core-method-policy.js";
 import { createGatewayMethodRegistry } from "../methods/registry.js";
 import { setOpenClawIdClawOriginResolver } from "../openclaw-id/claw-origin.js";
+import { prepareTailscalePublishedOrigin } from "../tailscale-published-origin.js";
 import { canvasHandlers } from "./canvas.js";
 import type {
   GatewayClient,
@@ -92,6 +93,37 @@ describe("canvas.document.view", () => {
     });
     expect(policy?.connectDomains).toBeUndefined();
     expect(context.ensureSandboxHostPort).not.toHaveBeenCalled();
+  });
+
+  it("uses the managed sandbox only for Serve connections and never falls back to an unowned port", async () => {
+    const { client, context, invoke } = createHarness();
+    const origin = "https://gateway.tailnet.ts.net";
+    const sandboxOrigin = `${origin}:18790`;
+    const withdraw = prepareTailscalePublishedOrigin({
+      origin,
+      mode: "serve",
+      getSandboxOrigin: () => sandboxOrigin,
+    });
+    try {
+      expect((await invoke()).mock.calls[0]?.[1]).not.toHaveProperty("sandboxOrigin");
+
+      client.browserOrigin = { managedTailscaleServe: true };
+      expect((await invoke()).mock.calls[0]?.[1]).toMatchObject({ sandboxOrigin });
+    } finally {
+      withdraw();
+    }
+    expect((await invoke()).mock.calls[0]).toEqual([
+      false,
+      undefined,
+      expect.objectContaining({ code: "UNAVAILABLE" }),
+    ]);
+
+    context.getRuntimeConfig = () => ({
+      mcp: { apps: { sandboxOrigin: "https://sandbox.example" } },
+    });
+    expect((await invoke()).mock.calls[0]?.[1]).toMatchObject({
+      sandboxOrigin: "https://sandbox.example",
+    });
   });
 
   it("starts sandbox provisioning while the document read is pending", async () => {

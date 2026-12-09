@@ -129,7 +129,10 @@ export async function createGatewayHttpTransport(params: {
   nodeDesktopStreamBroker?: NodeDesktopStreamBroker;
   clients: Set<GatewayWsClient>;
   tailscaleMode?: "off" | GatewayTailscaleIngressMode;
-  prepareManagedTailscaleIngress?: (endpoint: GatewayTailscaleIngressEndpoint) => Promise<void>;
+  prepareManagedTailscaleIngress?: (
+    endpoint: GatewayTailscaleIngressEndpoint,
+    sandbox?: () => Promise<{ targetPort: number; httpsPort: number }>,
+  ) => Promise<void>;
 }): Promise<{
   httpServer: HttpServer;
   httpServers: HttpServer[];
@@ -554,7 +557,38 @@ export async function createGatewayHttpTransport(params: {
         }
         tailscaleIngressEndpoint = { host: "127.0.0.1", port: address.port };
         // Publish the private target before ordinary ingress can accept requests.
-        await params.prepareManagedTailscaleIngress?.(tailscaleIngressEndpoint);
+        let sandboxTargetPort: number | undefined;
+        const sandbox =
+          managedTailscaleMode === "serve" && !params.cfg.mcp?.apps?.sandboxOrigin
+            ? async () => {
+                const httpsPort = resolveSandboxHostPort(
+                  params.port,
+                  params.cfg.mcp?.apps?.sandboxPort,
+                );
+                if (sandboxTargetPort === undefined) {
+                  const server = createSandboxHostHttpServer(undefined, {
+                    clients: params.clients,
+                  });
+                  await listenGatewayHttpServer({
+                    httpServer: server,
+                    bindHost: "127.0.0.1",
+                    port: 0,
+                    retryEaddrinuse: false,
+                    serviceName: "Tailscale sandbox ingress",
+                  });
+                  httpServers.push(server);
+                  const sandboxAddress = server.address();
+                  if (!sandboxAddress || typeof sandboxAddress === "string") {
+                    throw new Error(
+                      "Tailscale sandbox ingress failed to resolve its loopback port",
+                    );
+                  }
+                  sandboxTargetPort = sandboxAddress.port;
+                }
+                return { targetPort: sandboxTargetPort, httpsPort };
+              }
+            : undefined;
+        await params.prepareManagedTailscaleIngress?.(tailscaleIngressEndpoint, sandbox);
       }
       const requiredAlias =
         params.bindHost !== "127.0.0.1" && bindHosts.includes("127.0.0.1")

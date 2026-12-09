@@ -5,6 +5,7 @@ import { isTailscaleRouteOwnershipConflictError } from "../infra/tailscale-route
 import { TailscaleServeDisabledError } from "../infra/tailscale-serve-disabled-error.js";
 import {
   claimTailscaleRoute,
+  claimTailscaleServePort,
   getTailnetHostname,
   getTailnetHostnameAfterServe,
   hasTailscaleFunnelRouteForPort,
@@ -24,6 +25,7 @@ export async function startGatewayTailscaleExposure(params: {
   tailscaleMode: "off" | "serve" | "funnel";
   port: number;
   backend?: GatewayTailscaleIngressEndpoint;
+  sandbox?: () => Promise<{ targetPort: number; httpsPort: number }>;
   preserveFunnel?: boolean;
   controlUiBasePath?: string;
   logTailscale: { info: (msg: string) => void; warn: (msg: string) => void };
@@ -61,6 +63,14 @@ export async function startGatewayTailscaleExposure(params: {
   const claimRoute = async (signal?: AbortSignal) => {
     let claim: Awaited<ReturnType<typeof claimTailscaleRoute>> | undefined;
     let clearPublishedOrigin: (() => void) | undefined;
+    let sandboxClaim: Awaited<ReturnType<typeof claimTailscaleServePort>> | undefined;
+    const stop = async () => {
+      try {
+        await sandboxClaim?.stop();
+      } finally {
+        await claim?.stop();
+      }
+    };
     try {
       claim = await claimTailscaleRoute(
         effectiveMode,
@@ -88,10 +98,46 @@ export async function startGatewayTailscaleExposure(params: {
           tailscaleMode: effectiveMode,
           tailnetHost: host,
         });
+      let getSandboxOrigin: (() => string | undefined) | undefined;
+      if (publicHost && effectiveMode === "serve" && params.sandbox) {
+        try {
+          const { targetPort, httpsPort } = await params.sandbox();
+          const origin = new URL(`https://${publicHost}`);
+          origin.port = String(httpsPort);
+          if (!origin.port) {
+            throw new Error("The sandbox HTTPS port must differ from the Gateway HTTPS port");
+          }
+          sandboxClaim = await claimTailscaleServePort(
+            targetPort,
+            httpsPort,
+            () => {
+              if (!claim?.isActive()) {
+                throw new Error("The managed Gateway Serve claim is no longer active");
+              }
+            },
+            signal,
+          );
+          getSandboxOrigin = () =>
+            claim?.isActive() && sandboxClaim?.isActive() ? origin.origin : undefined;
+        } catch (error) {
+          if (error instanceof AggregateError) {
+            throw error;
+          }
+          signal?.throwIfAborted();
+          params.logTailscale.warn(
+            `Tailscale sandbox route unavailable; the Gateway route is unchanged: ${formatErrorMessage(error)}`,
+          );
+        }
+      }
+      signal?.throwIfAborted();
+      if (!claim.isActive()) {
+        throw new Error(`Managed Tailscale ${params.tailscaleMode} claim exited during startup`);
+      }
       if (publicHost) {
         clearPublishedOrigin = prepareTailscalePublishedOrigin({
           origin: `https://${publicHost}`,
           mode: effectiveMode,
+          getSandboxOrigin,
         });
       }
       const uiPath = params.controlUiBasePath ? `${params.controlUiBasePath}/` : "/";
@@ -100,11 +146,11 @@ export async function startGatewayTailscaleExposure(params: {
           ? `${effectiveMode} enabled: https://${publicHost}${uiPath} (WS via wss://${publicHost})`
           : `${effectiveMode} enabled`,
       );
-      return { claim, clearPublishedOrigin };
+      return { claim, clearPublishedOrigin, sandboxClaim, stop };
     } catch (err) {
       clearPublishedOrigin?.();
       try {
-        await claim?.stop();
+        await stop();
       } catch (cleanupError) {
         throw new AggregateError(
           [err, cleanupError],
@@ -112,7 +158,9 @@ export async function startGatewayTailscaleExposure(params: {
           { cause: cleanupError },
         );
       }
-      signal?.throwIfAborted();
+      if (!(err instanceof AggregateError)) {
+        signal?.throwIfAborted();
+      }
       throw err;
     }
   };
@@ -140,6 +188,13 @@ export async function startGatewayTailscaleExposure(params: {
       const reason = await racePromiseWithAbortSignal(route.claim.exited, recoverySignal);
       recoverySignal.throwIfAborted();
       route.clearPublishedOrigin?.();
+      try {
+        await route.sandboxClaim?.stop();
+      } catch (error) {
+        throw new AggregateError([error], "Tailscale sandbox claim cleanup failed", {
+          cause: error,
+        });
+      }
       params.logTailscale.warn(
         `${effectiveMode} route claim exited (${reason}); recovering managed Tailscale ingress`,
       );
@@ -178,7 +233,7 @@ export async function startGatewayTailscaleExposure(params: {
     route.clearPublishedOrigin?.();
     await recovery;
     route.clearPublishedOrigin?.();
-    await route.claim.stop();
+    await route.stop();
     if (recoveryFailure) {
       throw recoveryFailure;
     }

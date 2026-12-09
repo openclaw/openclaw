@@ -83,9 +83,13 @@ async function respondWithCanvasHtml(
       respondError(respond, ErrorCodes.UNAVAILABLE, unavailableMessage, { retryable: true });
       return;
     }
+    const view = resolveSandboxView(sandboxUrl, client, config.mcp?.apps?.sandboxOrigin);
+    if (!view) {
+      throw new Error(unavailableMessage);
+    }
     const result: CanvasDocumentViewResult = {
       html,
-      ...resolveSandboxView(sandboxUrl, client, config.mcp?.apps?.sandboxOrigin),
+      ...view,
       sandboxPort,
       embedSandbox: resolveControlUiBootstrapPresentation(config).embedSandbox,
     };
