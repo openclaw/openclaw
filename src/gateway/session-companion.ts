@@ -1,4 +1,5 @@
 import type { SessionsCompanionStateResult } from "../../packages/gateway-protocol/src/schema/sessions.js";
+import { supportsSessionCompanionModel } from "../../packages/gateway-protocol/src/session-companion-contract.js";
 import { resolveSessionAgentId } from "../agents/agent-scope.js";
 import { resolveSimpleCompletionSelectionForAgent } from "../agents/simple-completion-selection.js";
 import type { SessionEntry } from "../config/sessions/types.js";
@@ -111,7 +112,9 @@ export function createSessionCompanion(deps: SessionCompanionDeps): SessionCompa
     const selection = modelRef
       ? resolveSimpleCompletionSelectionForAgent({ cfg, agentId, modelRef })
       : null;
-    return selection ? { defaultModel: `${selection.provider}/${selection.modelId}` } : {};
+    return selection && supportsSessionCompanionModel(selection.provider)
+      ? { defaultModel: `${selection.provider}/${selection.modelId}` }
+      : {};
   };
 
   return {

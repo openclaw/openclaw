@@ -51,7 +51,7 @@ import {
   resolvePluginHarnessDenyAllToolPolicyPrompt,
   resolvePluginHarnessToolPolicies,
 } from "./execution-environment.js";
-import { prepareAntigravityFullToolAdmission } from "./host-isolated-tool-placement.js";
+import { prepareAntigravityFullToolAdmission } from "./host-antigravity-tools.js";
 import { bindHarnessSettledTurnCallback } from "./host-source-authority.js";
 import {
   runAgentHarnessLifecycleAttempt,
@@ -565,7 +565,7 @@ function assertHarnessModelPolicySupport(harness: AgentHarness, params: Embedded
     ? resolveAgentHarnessOperatorPolicyError(harness, authority)
     : undefined;
   if (error) {
-    throw new AgentHarnessPreflightError(error);
+    throw new AgentHarnessPreflightError(error, { userMessage: error });
   }
   return authority;
 }

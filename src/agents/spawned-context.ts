@@ -35,6 +35,8 @@ export type SpawnedToolContext = DelegatedToolPolicyContext & {
   /** Prepared by tool-policy resolution so building the spawn schema reads no session store; unset uses session-key shape. */
   requesterIsSubagent?: boolean;
   sessionPermissionPolicy?: PreparedSessionPermissionPolicy;
+  /** The requester owns an exclusive, isolated provider enrollment. Stamped by tool assembly. */
+  isolatedRequester?: true;
 };
 
 type NormalizedSpawnedRunMetadata = {

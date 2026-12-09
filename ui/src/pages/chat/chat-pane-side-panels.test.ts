@@ -66,7 +66,11 @@ it("projects the Side Chat model catalog only when its panel mounts", async () =
   const context = pane.context;
   state.hello!.features!.methods!.push("sessions.companion.state");
   context.gateway.snapshot.hello = state.hello;
-  state.chatModelCatalog = [{ id: "test-model", name: "Test model", provider: "example" }];
+  const compatible = { id: "test-model", name: "Test model", provider: "example" };
+  state.chatModelCatalog = [
+    { id: "native-model", name: "Antigravity model", provider: "antigravity-native" },
+    compatible,
+  ];
   state.updateSidebarLayout(openSlot(openSlot({ columns: [] }, "companion"), "terminal"));
   const mount = document.body.appendChild(document.createElement("div"));
   onTestFinished(() => mount.remove());
@@ -96,9 +100,7 @@ it("projects the Side Chat model catalog only when its panel mounts", async () =
     "Side Chat panel",
   );
   expect(rail.presented).toBe(true);
-  await waitForSolid(() =>
-    expect(rail.modelControls?.modelCatalog?.[0]).toEqual(state.chatModelCatalog[0]),
-  );
+  await waitForSolid(() => expect(rail.modelControls?.modelCatalog).toEqual([compatible]));
   state.chatModelsLoading = true;
   await waitForSolid(() => expect(rail.modelControls?.modelCatalogState.status).toBe("loading"));
   state.chatModelCatalog = [{ id: "loaded-model", name: "Loaded model", provider: "example" }];

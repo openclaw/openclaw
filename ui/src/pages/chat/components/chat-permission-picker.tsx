@@ -28,6 +28,7 @@ type PermissionSelection = SessionPermissionMode | null;
 
 export type ChatPermissionPickerProps = {
   canSelectFull: boolean;
+  fullUnavailableReason?: string;
   participant?: boolean;
   disabled?: boolean;
   disabledReason?: string;

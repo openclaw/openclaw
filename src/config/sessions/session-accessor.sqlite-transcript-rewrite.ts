@@ -157,8 +157,7 @@ export function rewriteSqliteTranscriptEventRowsInTransaction(
         }
       }
       rewriteSessionActorContextStats(database, resolved, rewrites, projectionUnchanged);
-      // Correlation and identical prompt captures preserve admitted input; other
-      // payload rewrites still invalidate admissions and cursors.
+      // Replay-equivalent rewrites still publish the updated transcript projection.
       const generation = admissionUnchanged
         ? undefined
         : rotateTranscriptGenerationInTransaction(database, resolved.sessionId);

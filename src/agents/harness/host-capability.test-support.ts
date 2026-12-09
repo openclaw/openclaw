@@ -24,6 +24,7 @@ export async function createAdmittedHostCapabilityTestFixture(
     nativeModelPolicySupport?: "exact";
     toolCalls?: "deny";
     gatewayContext?: true;
+    antigravityFullAccess?: boolean;
     operatorAuthority?: AdmittedRunOperatorAuthority;
   } = {},
 ) {
@@ -67,6 +68,7 @@ export async function createAdmittedHostCapabilityTestFixture(
     createAgentHarnessHostCapabilities({
       attempt: hostAttempt,
       pluginId: options.pluginId ?? "codex",
+      antigravityFullAccess: options.antigravityFullAccess,
       nativeModelPolicySupport: options.nativeModelPolicySupport,
       toolCalls: options.toolCalls,
     }),

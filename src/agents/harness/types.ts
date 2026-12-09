@@ -808,6 +808,10 @@ type AgentHarnessContract<
   loadModelCatalog?(
     params: AgentHarnessModelCatalogParams,
   ): Promise<AgentHarnessModelCatalogResult>;
+  /** Checks a saved catalog without discovery. Return undefined for refs the harness does not own. */
+  hasSavedCatalogModel?(
+    params: AgentHarnessModelCatalogParams & { provider: string; modelId: string },
+  ): Promise<boolean | undefined>;
   /**
    * Narrows resolved picker tiers for this runtime. Synchronous, no I/O or discovery;
    * return a subset without mutating inputs. This does not grant execution authority.

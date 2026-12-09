@@ -25,6 +25,7 @@ import {
 } from "../../lib/chat/commands.ts";
 import {
   normalizeChatFastModeInput,
+  resolveChatFastModeSelectState,
   resolveChatFastModeStatus,
 } from "../../lib/chat/model-select-state.ts";
 import {
@@ -375,30 +376,47 @@ async function executeFast(
   context: SlashCommandContext,
 ): Promise<SlashCommandResult> {
   const rawMode = normalizeLowercaseStringOrEmpty(args);
-
-  if (!rawMode || rawMode === "status") {
-    try {
-      const { session } = await loadCurrentSessionState(context, sessionKey);
-      return {
-        content: formatDirectiveOptions(
-          resolveChatFastModeStatus(session),
-          t("chat.commandResults.fast.options", {
-            seconds: String(session?.fastAutoOnSeconds ?? 60),
-          }),
-        ),
-      };
-    } catch (err) {
-      return commandFailure("chat.commandResults.fast.getFailed", err);
-    }
-  }
-
+  const status = !rawMode || rawMode === "status";
   const nextMode = isSessionDefaultDirectiveValue(rawMode)
     ? null
     : normalizeChatFastModeInput(rawMode);
-  if (nextMode === undefined) {
+  if (!status && nextMode === undefined) {
     return {
       content: t("chat.commandResults.fast.unrecognized", { mode: args.trim() }),
     };
+  }
+  const catalog = context.chatModelCatalog ?? [];
+  if (status || catalog.length > 0) {
+    try {
+      const { session, defaults } = await loadCurrentSessionState(context, sessionKey);
+      const speed = resolveChatFastModeSelectState({
+        catalog,
+        connected: true,
+        currentModelOverride: "",
+        fastModeTarget: session,
+        gatewayAvailable: true,
+        loading: false,
+        sessionsResult: defaults ? { defaults } : null,
+      });
+      if (speed.declaredSupport === false) {
+        return { content: t("chat.commandResults.fast.unavailable"), failed: true };
+      }
+      if (status) {
+        return {
+          content: formatDirectiveOptions(
+            resolveChatFastModeStatus(session),
+            t("chat.commandResults.fast.options", {
+              seconds: String(session?.fastAutoOnSeconds ?? 60),
+            }),
+          ),
+        };
+      }
+    } catch (err) {
+      if (status) {
+        return commandFailure("chat.commandResults.fast.getFailed", err);
+      }
+      // The Gateway validates the authoritative model when it applies a patch.
+    }
   }
 
   return patchSession(

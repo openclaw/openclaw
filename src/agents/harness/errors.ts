@@ -67,16 +67,24 @@ export class AgentHarnessPreflightError extends Error {
   readonly userMessage?: string;
   /** Optional public detail for desktop chat viewers, never channel replies. */
   readonly desktopMessage?: string;
+  /** The selected provider requires changed input before the user can try again. */
+  readonly inputChangeRequiredForProvider?: string;
 
   constructor(
     message: string,
-    options?: ErrorOptions & { scope?: "harness"; userMessage?: string; desktopMessage?: string },
+    options?: ErrorOptions & {
+      scope?: "harness";
+      userMessage?: string;
+      desktopMessage?: string;
+      inputChangeRequiredForProvider?: string;
+    },
   ) {
     super(message, options);
     this.name = "AgentHarnessPreflightError";
     this.scope = options?.scope;
     this.userMessage = options?.userMessage;
     this.desktopMessage = options?.desktopMessage;
+    this.inputChangeRequiredForProvider = options?.inputChangeRequiredForProvider;
   }
 }
 

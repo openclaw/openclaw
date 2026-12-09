@@ -6,9 +6,11 @@ import { normalizeFastMode } from "../auto-reply/thinking.shared.js";
 import type { SessionEntry } from "../config/sessions.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { normalizeOpenAIServiceTier } from "../llm/providers/openai-fast-mode.js";
+import { resolveProviderModelPolicySurface } from "../plugins/provider-model-routes.js";
 import { type FastModeSource, resolveFastModeModelAutoOnSeconds } from "../shared/fast-mode.js";
 import { readAgentConfigEntry } from "./agent-scope-config.js";
 import { resolveAliasedParamValue, resolveModelExtraParamSources } from "./model-extra-params.js";
+import { resolveProviderFastModeRequestCapabilities } from "./provider-attribution.js";
 
 export {
   DEFAULT_FAST_MODE_AUTO_ON_SECONDS,
@@ -21,6 +23,16 @@ export {
   resolveFastModeForElapsed,
 } from "../shared/fast-mode.js";
 export type { FastModeAutoProgressState } from "../shared/fast-mode.js";
+
+/** Only check provider-wide support here. Per-model speed depends on the selected route. */
+export function resolveFastModeUnavailableMessage(provider: string) {
+  const support = resolveProviderModelPolicySurface(provider)?.resolveFastModeSupport?.({
+    provider,
+    modelId: "",
+    requestCapabilities: resolveProviderFastModeRequestCapabilities({ provider }),
+  });
+  return support === false ? "Fast mode is unavailable for the selected model." : undefined;
+}
 
 // Resolves effective fast-mode state from session, agent, model config, then
 // default. Callers keep the source for diagnostics and prompt explanations.
@@ -87,11 +99,21 @@ export function resolveFastModeState(params: {
     mode = tier === "ultrafast" ? "ultrafast" : tier === "priority";
     source = "config";
   }
+  const enabled = mode === "auto" || mode === true || mode === "ultrafast";
+  if (enabled && params.model && resolveFastModeUnavailableMessage(params.provider)) {
+    return {
+      mode: false,
+      requestMode: false,
+      enabled: false,
+      source: "default",
+      fastAutoOnSeconds,
+    };
+  }
 
   return {
     mode: mode ?? false,
     requestMode,
-    enabled: mode === "auto" || mode === true || mode === "ultrafast",
+    enabled,
     source: mode === undefined ? "default" : source,
     fastAutoOnSeconds,
   };

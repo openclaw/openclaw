@@ -128,6 +128,8 @@ export type OpenClawSharedToolsOptions = {
 
 /** A missing catalog is a prepared result, distinct from a recorded empty catalog. */
 export type OpenClawToolsWithListing = OpenClawToolsOptions & {
+  /** Internal host projection for isolated delegation and collector results. */
+  sessionDelegationOnly?: true;
   listingClientCaps: string[] | undefined;
 };
 

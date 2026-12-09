@@ -13,7 +13,10 @@ import {
   listRpcSourceEntriesForSession,
   listRpcSourceEntriesForTarget,
 } from "../../sessions/session-controller.rpc-sources.js";
-import { getAttachedBackend } from "../../sessions/session-controller.state.js";
+import {
+  getAttachedBackend,
+  getOperationBackendRunIds,
+} from "../../sessions/session-controller.state.js";
 import { inputMatchesStopIncarnation } from "../../sessions/session-controller.stop-capture.js";
 import {
   captureSessionControllerStop,
@@ -252,7 +255,16 @@ export function prepareChatSessionAbort(
     ) {
       continue;
     }
-    const runId = getAttachedBackend(operation)?.runId;
+    // Some harnesses register an admitted backend identity without attaching
+    // native controls. Its current lifecycle writer still names the same run.
+    const lifecycleRunId = session?.entry?.lifecycleRunId;
+    const runId =
+      getAttachedBackend(operation)?.runId ??
+      (operation.sessionId === session?.entry?.sessionId &&
+      lifecycleRunId &&
+      getOperationBackendRunIds(operation)?.has(lifecycleRunId)
+        ? lifecycleRunId
+        : undefined);
     if (runId) {
       controllerRuns.set(target, {
         runId,

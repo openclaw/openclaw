@@ -607,6 +607,20 @@ describe("gateway sessions patch", () => {
     expect(entry.fastMode).toBe(fastMode);
   });
 
+  test("rejects enabling Fast for an Antigravity session and allows clearing a saved value", async () => {
+    const store = mainStoreEntry({
+      providerOverride: "antigravity-native",
+      modelOverride: "fixture-high",
+      fastMode: "auto",
+    });
+    expectPatchError(
+      await runPatch({ store, fastMode: true }),
+      "Fast mode is unavailable for the selected model.",
+    );
+    expect(store[MAIN_SESSION_KEY].fastMode).toBe("auto");
+    expect((await patchOk({ store, fastMode: null })).fastMode).toBeUndefined();
+  });
+
   test("sets, replaces, clears, and normalizes tool overrides", async () => {
     const store = mainStoreEntry({});
     const set = await patchOk({

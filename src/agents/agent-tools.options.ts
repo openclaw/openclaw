@@ -140,6 +140,8 @@ export type OpenClawCodingToolsOptions = {
   AgentRunChannelContext;
 
 export type InternalCodingToolsOptions = OpenClawCodingToolsOptions & {
+  /** Gateway admission limits the Antigravity bridge to coding and delegation. */
+  antigravityHostTools?: true;
   /** Core-only binding for an isolated foreground exec surface. */
   isolatedLocalRunner?: ExecToolDefaults["isolatedLocalRunner"];
   /** Embedded bundle projection binds generation cancellation to the complete surface. */

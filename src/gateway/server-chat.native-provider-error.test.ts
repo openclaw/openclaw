@@ -5,7 +5,10 @@ import { ChatEventSchema } from "../../packages/gateway-protocol/src/schema/logs
 import { buildEmbeddedRunPayloads } from "../agents/embedded-agent-runner/run/payloads.js";
 import { handleAgentEnd } from "../agents/embedded-agent-subscribe.handlers.lifecycle.js";
 import { createContext } from "../agents/embedded-agent-subscribe.handlers.lifecycle.test-helpers.js";
-import { AgentHarnessModelRequestPolicyError } from "../agents/harness/errors.js";
+import {
+  AgentHarnessModelRequestPolicyError,
+  AgentHarnessPreflightError,
+} from "../agents/harness/errors.js";
 import { makeAssistantMessageFixture } from "../agents/test-helpers/assistant-message-fixtures.js";
 import { createAgentLifecycleTerminalBackstop } from "../auto-reply/reply/agent-lifecycle-terminal.js";
 import {
@@ -39,6 +42,40 @@ it("publishes the sender notice instead of a private account diagnostic", async 
   expect(JSON.stringify([h.chat().at(-1)?.[1], h.agent().at(-1)?.[1]])).not.toContain(
     "openai:private",
   );
+});
+
+it("publishes the input correction needed after a harness preflight rejection", async () => {
+  const h = createAgentEventTestHarness({ lifecycleErrorRetryGraceMs: 0 });
+  onTestFinished(() => h.handler.dispose());
+  const runId = "unsupported-image";
+  const sessionKey = "agent:main:main";
+  h.register(runId, sessionKey, runId);
+  const deliveries: Promise<void>[] = [];
+  const terminal = createAgentLifecycleTerminalBackstop({
+    runId,
+    sessionKey,
+    getLifecycleGeneration: () => "test-generation",
+    resolveTerminationFields: () => ({}),
+    onTerminalEvent: (event) => {
+      deliveries.push(Promise.resolve(h.emit(runId, event.stream, event.data)));
+    },
+  });
+  const userMessage = "Antigravity can’t use attached images. Send your message without the image.";
+  terminal.emit(
+    "error",
+    new AgentHarnessPreflightError("Internal image projection diagnostic", {
+      userMessage,
+      inputChangeRequiredForProvider: "antigravity-native",
+    }),
+    { errorNotice: userMessage },
+  );
+  await Promise.all(deliveries);
+  expect(h.chat().at(-1)?.[1]).toMatchObject({
+    state: "error",
+    errorMessage: userMessage,
+    errorDetail: { provider: "antigravity-native", providerErrorCode: "input_change_required" },
+  });
+  expect(h.agent().at(-1)?.[1]).toMatchObject({ data: { summaryAsTitle: true } });
 });
 
 it("keeps sanitized provider details alongside a provider-authored error notice", async () => {

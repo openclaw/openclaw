@@ -182,6 +182,67 @@ describe("config model validation with provider runtime", () => {
 
   afterAll(cleanupPluginLoaderFixturesForTest);
 
+  it("validates a native model against the target agent's saved catalog", async () => {
+    await withProviderFixtures(async ({ config, state }) => {
+      const id = "native-pin";
+      const known = `${id}/enrolled`;
+      const unknown = `${id}/missing`;
+      const discovery = state.path("native-discovery");
+      const plugin = writePlugin({
+        id,
+        dir: state.path("plugins", id),
+        body: `
+const id = ${JSON.stringify(id)};
+module.exports = { id, register(api) {
+  api.registerAgentHarness({
+    id, label: id, supports: () => ({ supported: true }),
+    async runAttempt() { throw new Error("Configuration validation must not start inference"); },
+    async loadModelCatalog() {
+      require("node:fs").writeFileSync(${JSON.stringify(discovery)}, "started");
+      throw new Error("Configuration validation must use the saved catalog");
+    },
+    async hasSavedCatalogModel({ agentId, provider, modelId }) {
+      if (provider !== id) return undefined;
+      return modelId === ({ main: "enrolled", other: "another-enrolled" })[agentId];
+    },
+  });
+}};`,
+      });
+      writeFixtureJsonSync(path.join(plugin.dir, "openclaw.plugin.json"), {
+        id,
+        activation: { onAgentHarnesses: [id] },
+        providers: [id],
+        configSchema: { type: "object", additionalProperties: false },
+      });
+      config.plugins!.allow!.push(id);
+      config.plugins!.load!.paths!.push(plugin.file);
+      config.plugins!.entries![id] = { enabled: true };
+      config.agents!.defaults!.models = Object.fromEntries(
+        [known, unknown].map((ref) => [ref, { agentRuntime: { id } }]),
+      );
+      config.agents!.entries = { main: { model: known }, other: { model: known } };
+
+      const scoped = await checkTouchedTextModelRefs({
+        config,
+        touchedPaths: [["agents", "entries"]],
+      });
+      expect(scoped.errors).toEqual([
+        expect.stringContaining(`at agents.entries.other.model: Unknown model: ${known}`),
+      ]);
+      expect(scoped.refsChecked).toBe(2);
+
+      config.agents!.entries.main.model = unknown;
+      const missing = await checkTouchedTextModelRefs({
+        config,
+        touchedPaths: [["agents", "entries", "main", "model"]],
+      });
+      expect(missing.errors).toEqual([
+        expect.stringContaining(`at agents.entries.main.model: Unknown model: ${unknown}`),
+      ]);
+      expect(fs.existsSync(discovery)).toBe(false);
+    });
+  });
+
   it("materializes a cold fallback alias exactly once", async () => {
     await withProviderFixtures(
       async ({ config, imported, resolved }) => {

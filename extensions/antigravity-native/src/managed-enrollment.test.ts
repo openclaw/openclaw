@@ -1,14 +1,26 @@
-import { Socket } from "node:net";
-import { expect, it, vi } from "vitest";
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { OwnedStdioCleanupError } from "openclaw/plugin-sdk/process-runtime";
+import { expect, it, onTestFinished, vi } from "vitest";
 import { createAgyEnrollmentOwner, type AgyEnrollment } from "./managed-enrollment.js";
-import { openAgyService } from "./service-client.js";
+import { AgyEnrollmentBusyError, managedAgyProfile } from "./native-process.js";
+import { checkAgySetup, loadAgyCatalog, loginAgyProfile } from "./native-setup.js";
 
-vi.mock("./service-client.js", async (original) => ({
-  ...(await original<typeof import("./service-client.js")>()),
-  openAgyService: vi.fn(),
+vi.mock("./native-setup.js", async (original) => ({
+  ...(await original<typeof import("./native-setup.js")>()),
+  checkAgySetup: vi.fn(),
+  loadAgyCatalog: vi.fn(),
+  loginAgyProfile: vi.fn(),
 }));
 
-it("publishes only the verified generation and does not retire the previous one on rollback", async () => {
+it("publishes only the verified generation and preserves credential storage through rollback", async () => {
+  const state = await mkdtemp(join(tmpdir(), "openclaw-agy-enrollment-"));
+  vi.stubEnv("OPENCLAW_STATE_DIR", state);
+  onTestFinished(async () => {
+    vi.unstubAllEnvs();
+    await rm(state, { recursive: true, force: true });
+  });
   const agent = { agentId: "main", agentDir: "/state/agents/main/agent" };
   const separateAgent = { ...agent, agentId: "other" };
   const previous = {
@@ -16,7 +28,6 @@ it("publishes only the verified generation and does not retire the previous one 
     agentDir: agent.agentDir,
     models: [{ id: "old", label: "Old" }],
   };
-  const proposed = "11cc92e6-5ca8-44d5-a711-9d5bc0c1b35a";
   const models = [{ id: "new", label: "New" }];
   const rows = new Map<string, AgyEnrollment>([[agent.agentId, previous]]);
   let revision = 0;
@@ -55,30 +66,85 @@ it("publishes only the verified generation and does not retire the previous one 
     signal: synthetic.signal,
     assertCurrent: () => synthetic.signal.throwIfAborted(),
   };
-  vi.mocked(openAgyService).mockImplementation(async (op) => ({
-    first: {
-      ok: true,
-      models: op.generation === proposed ? models : previous.models,
-      ...(op.generation === proposed ? { verifiedModel: "new" } : {}),
-    },
-    read: async () => ({ ok: true }),
-    close: vi.fn(),
-    socket: new Socket(),
-  }));
+  const fileTokenStorage = process.platform === "darwin" ? true : undefined;
+  vi.mocked(loginAgyProfile).mockResolvedValue(undefined);
+  vi.mocked(loadAgyCatalog).mockResolvedValueOnce(models);
+  const promptCode = async () => "fixture";
+  const { generation: proposed } = await owner.begin({
+    ...admission,
+    promptCode,
+    stage: (_generation, release) => onTestFinished(() => release("discard")),
+  });
+  const profile = managedAgyProfile(agent.agentId, proposed);
+  expect(loginAgyProfile).toHaveBeenLastCalledWith(
+    profile,
+    admission.signal,
+    admission.assertCurrent,
+    promptCode,
+    fileTokenStorage,
+  );
+  expect(loadAgyCatalog).toHaveBeenLastCalledWith(
+    profile,
+    admission.signal,
+    admission.assertCurrent,
+    fileTokenStorage,
+  );
+  vi.mocked(loadAgyCatalog).mockImplementation(async (catalogProfile) =>
+    catalogProfile.endsWith(proposed) ? models : previous.models,
+  );
+  vi.mocked(checkAgySetup).mockResolvedValue({ ready: true });
+  await expect(
+    owner.verify({ ...admission, generation: proposed, modelId: "new" }),
+  ).rejects.toThrow("did not complete a setup test");
+  for (const error of [
+    Object.assign(new Error("The launch directory is still locked"), { code: "EBUSY" }),
+    new OwnedStdioCleanupError("Process extinction could not be confirmed"),
+  ]) {
+    vi.mocked(checkAgySetup).mockRejectedValueOnce(error);
+    await expect(
+      owner.checkSetup({ ...admission, generation: proposed, model: "new" }, "inference"),
+    ).rejects.toBe(error);
+    await expect(
+      owner.verify({ ...admission, generation: proposed, modelId: "new" }),
+    ).rejects.toThrow("did not complete a setup test");
+    await expect(owner.lookup(agent)).resolves.toEqual(previous);
+  }
+  await owner.checkSetup({ ...admission, generation: proposed, model: "new" }, "inference");
+  expect(checkAgySetup).toHaveBeenLastCalledWith(
+    expect.objectContaining({ generation: proposed, fileTokenStorage }),
+    "inference",
+  );
   await expect(owner.lookup(separateAgent)).resolves.toBeUndefined();
   await expect(owner.lookup({ ...agent, agentDir: "/changed" })).resolves.toBeUndefined();
   await expect(owner.lookup(agent)).resolves.toEqual(previous);
   await expect(
     owner.verify({ ...admission, generation: proposed, modelId: "old" }),
+  ).rejects.toThrow("did not complete a setup test");
+  vi.mocked(loadAgyCatalog).mockResolvedValueOnce(previous.models);
+  await expect(
+    owner.verify({ ...admission, generation: proposed, modelId: "new" }),
   ).rejects.toThrow(/selected model/);
   const verified = await owner.verify({ ...admission, generation: proposed, modelId: "new" });
   await expect(owner.lookup(agent)).resolves.toEqual(previous);
-  const receipt = await owner.promote({ ...admission, generation: proposed, models: verified });
+  const receipt = await owner.promote({ ...admission, generation: proposed, ...verified });
   await expect(owner.refresh(agent, admission.signal)).resolves.toEqual(models);
+  expect(loadAgyCatalog).toHaveBeenLastCalledWith(
+    profile,
+    admission.signal,
+    expect.any(Function),
+    fileTokenStorage,
+  );
+  vi.mocked(loadAgyCatalog).mockRejectedValueOnce(new AgyEnrollmentBusyError());
+  await expect(owner.refresh(agent, admission.signal)).resolves.toEqual(models);
+  vi.mocked(loadAgyCatalog).mockRejectedValueOnce(new Error("Antigravity CLI unavailable"));
+  await expect(owner.refresh(agent, admission.signal)).rejects.toThrow(
+    "Antigravity CLI unavailable",
+  );
   await expect(owner.lookup(agent)).resolves.toEqual({
     agentDir: agent.agentDir,
     generation: proposed,
     models,
+    ...(fileTokenStorage && { fileTokenStorage }),
   });
   synthetic.abort();
   await receipt.rollback();
@@ -89,7 +155,7 @@ it("publishes only the verified generation and does not retire the previous one 
     signal: new AbortController().signal,
     assertCurrent: () => {},
     generation: proposed,
-    models: verified,
+    ...verified,
   });
   const refreshed = {
     agentDir: agent.agentDir,
@@ -99,42 +165,4 @@ it("publishes only the verified generation and does not retire the previous one 
   rows.set(agent.agentId, refreshed);
   await expect(next.rollback()).rejects.toThrow(/was not changed/);
   await expect(owner.lookup(agent)).resolves.toEqual(refreshed);
-});
-
-it("keeps the enrollment pending when the native verification display expires", async () => {
-  const owner = createAgyEnrollmentOwner(() => {
-    throw new Error("does not touch the enrollment store");
-  });
-  const generation = "11cc92e6-5ca8-44d5-a711-9d5bc0c1b35a";
-  const socket = new Socket();
-  const close = vi.fn();
-  const closeViewer = vi.fn();
-  vi.mocked(openAgyService).mockResolvedValueOnce({
-    socket,
-    first: { ok: true, opened: true },
-    close,
-    read: async () => {
-      throw new Error("native display expired");
-    },
-  });
-  const signal = new AbortController().signal;
-  const result = owner.verifyInViewer({
-    agentId: "main",
-    agentDir: "/state/agents/main/agent",
-    generation,
-    model: "synthetic",
-    signal,
-    assertCurrent: () => signal.throwIfAborted(),
-    present: () => ({
-      signal,
-      close: closeViewer,
-      confirmed: Promise.resolve().then(() => {
-        socket.destroy();
-        return true;
-      }),
-    }),
-  });
-  await expect(result).resolves.toBe(false);
-  expect(closeViewer).toHaveBeenCalledOnce();
-  expect(close).toHaveBeenCalledOnce();
 });

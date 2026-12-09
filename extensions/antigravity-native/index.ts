@@ -1,7 +1,9 @@
 import { definePluginEntry } from "openclaw/plugin-sdk/plugin-entry";
+import { resolveFastModeSupport } from "./provider-policy-api.js";
 import { createAntigravityAccountHarness } from "./src/account-harness.js";
 import type { AgySessionBinding } from "./src/bound-turn.js";
 import { createAgyEnrollmentOwner, type AgyEnrollment } from "./src/managed-enrollment.js";
+import { reclaimAbandonedAgyLaunches } from "./src/native-process.js";
 
 const id = "antigravity-native";
 
@@ -10,9 +12,22 @@ export default definePluginEntry({
   name: "Google Antigravity",
   description: "Runs explicitly selected turns through the Google Antigravity CLI.",
   register(api) {
+    if (api.registrationMode === "full") {
+      api.registerService({
+        id: "antigravity-native-launch-cleanup",
+        apiVersion: 2,
+        start({ scheduler }) {
+          scheduler.schedule({
+            id: "reclaim",
+            delayMs: 0,
+            run: () => reclaimAbandonedAgyLaunches(scheduler.signal),
+          });
+        },
+      });
+    }
     const enrollment = createAgyEnrollmentOwner((assertCurrent) =>
       api.runtime.state.openKeyedStoreV2<AgyEnrollment>(
-        { namespace: "native-enrollments", maxEntries: 10_000 },
+        { namespace: "gateway-native-enrollments", maxEntries: 10_000 },
         assertCurrent ? { assertCurrent } : undefined,
       ),
     );
@@ -20,166 +35,99 @@ export default definePluginEntry({
       api.registerProvider({
         id,
         label: "Google Antigravity",
-        auth: (["oauth-personal", "oauth-business"] as const).map((method) => ({
-          id: method,
-          label:
-            method === "oauth-personal"
-              ? "Google Antigravity (personal)"
-              : "Google Antigravity (business)",
-          kind: "oauth" as const,
-          run: async (ctx) => {
-            const {
-              agentId,
-              agentDir,
-              signal,
-              assertCurrent,
-              stageNativeEnrollment,
-              openNativeSetupViewer,
-            } = ctx;
-            if (
-              !agentId ||
-              !agentDir ||
-              !signal ||
-              !assertCurrent ||
-              !stageNativeEnrollment ||
-              !openNativeSetupViewer
-            ) {
-              throw new Error(
-                "Start Antigravity sign-in in Models from an authenticated Control UI administrator session.",
-              );
-            }
-            const pending = await enrollment.begin({
-              agentId,
-              agentDir,
-              signal,
-              assertCurrent,
-              ...(method === "oauth-personal"
-                ? {
-                    method: "terminal-login",
-                    promptCode: async (url: string) => {
-                      await ctx.openUrl(url);
-                      return ctx.prompter.text({
-                        message: "Enter the one-time code shown after signing in to Google.",
-                        sensitive: true,
-                        validate: (value) =>
-                          /^[\x21-\x7e]{1,2048}$/u.test(value.trim())
-                            ? undefined
-                            : "Enter the one-time code from Google.",
-                      });
-                    },
-                  }
-                : { method, present: openNativeSetupViewer }),
-              stage: (generation, release) =>
-                stageNativeEnrollment({ runtimeId: id, generation, release }),
-            });
-            const check = async (mode: "startup" | "inference") => {
-              const progress = ctx.prompter.progress(
-                mode === "startup"
-                  ? "Checking whether Antigravity can start…"
-                  : "Testing the selected Antigravity model…",
-              );
-              try {
-                return await enrollment.checkSetup(
-                  { agentId, agentDir, signal, assertCurrent, ...pending },
-                  mode,
+        resolveFastModeSupport,
+        auth: [
+          {
+            id: "oauth-personal",
+            label: "Google Antigravity (personal)",
+            kind: "oauth",
+            run: async (ctx) => {
+              const { agentId, agentDir, signal, assertCurrent, stageNativeEnrollment } = ctx;
+              if (!agentId || !agentDir || !signal || !assertCurrent || !stageNativeEnrollment) {
+                throw new Error(
+                  "Start Antigravity sign-in in Models from an authenticated Control UI administrator session.",
                 );
-              } finally {
-                progress.stop();
               }
-            };
-            let viewerUnavailable = false;
-            for (;;) {
-              let readiness = await check("startup");
-              if (readiness.ready) {
-                const test = await ctx.prompter.select({
-                  message:
-                    "Test the selected model? OpenClaw sends one short test prompt to Google, without tools or chat history. It may count toward this account’s usage.",
-                  options: [{ value: "test", label: "Test model and finish" }],
-                });
-                if (test !== "test") {
-                  ctx.prompter.cancel?.("Antigravity setup canceled before the test.");
-                  throw new Error("Antigravity setup canceled before the test.");
+              const pending = await enrollment.begin({
+                agentId,
+                agentDir,
+                signal,
+                assertCurrent,
+                promptCode: async (url) => {
+                  await ctx.openUrl(url);
+                  return ctx.prompter.text({
+                    message: "Enter the one-time code shown after signing in to Google.",
+                    sensitive: true,
+                    validate: (value) =>
+                      /^[\x21-\x7e]{1,2048}$/u.test(value.trim())
+                        ? undefined
+                        : "Enter the one-time code from Google.",
+                  });
+                },
+                stage: (generation, release) =>
+                  stageNativeEnrollment({ runtimeId: id, generation, release }),
+              });
+              const check = async (mode: "startup" | "inference") => {
+                const progress = ctx.prompter.progress(
+                  mode === "startup"
+                    ? "Checking whether Antigravity can start…"
+                    : "Testing the selected Antigravity model…",
+                );
+                try {
+                  return await enrollment.checkSetup(
+                    { agentId, agentDir, signal, assertCurrent, ...pending },
+                    mode,
+                  );
+                } finally {
+                  progress.stop();
                 }
-                readiness = await check("inference");
+              };
+              for (;;) {
+                let readiness = await check("startup");
                 if (readiness.ready) {
-                  return {
-                    profiles: [],
-                    defaultModel: id + "/" + pending.model,
-                    agentRuntimeId: id,
-                  };
+                  const test = await ctx.prompter.select({
+                    message:
+                      "Test the selected model? OpenClaw sends one short test prompt to Google, without tools or chat history. It may count toward this account’s usage.",
+                    options: [{ value: "test", label: "Test model and finish" }],
+                  });
+                  if (test !== "test") {
+                    ctx.prompter.cancel?.("Antigravity setup canceled before the test.");
+                    throw new Error("Antigravity setup canceled before the test.");
+                  }
+                  readiness = await check("inference");
+                  if (readiness.ready) {
+                    return {
+                      profiles: [],
+                      defaultModel: id + "/" + pending.model,
+                      agentRuntimeId: id,
+                    };
+                  }
                 }
-              }
-              const canVerify = !readiness.ready && readiness.canVerify;
-              if (method === "oauth-personal") {
+                const action = readiness.ready ? undefined : readiness.action;
                 const next = await ctx.prompter.select({
                   message:
-                    "Google Antigravity hasn’t cleared verification yet. Your pending sign-in has not changed.",
-                  options: canVerify
+                    "Google Antigravity hasn’t cleared verification yet. Your pending sign-in is still open.",
+                  options: action
                     ? [
                         { value: "verify", label: "Verify with Google" },
                         { value: "retry", label: "Check again" },
                       ]
                     : [{ value: "retry", label: "Check again" }],
                 });
-                if (next === "verify" && canVerify) {
-                  const url = await enrollment.verificationLink({
-                    agentId,
-                    agentDir,
-                    signal,
-                    assertCurrent,
-                    ...pending,
+                if (next === "verify" && action) {
+                  await ctx.openUrl(action);
+                  await ctx.prompter.select({
+                    message:
+                      "Finish verification in your browser with the same Google account, then return here and choose Check again.",
+                    options: [{ value: "retry", label: "Check again" }],
                   });
-                  if (url) {
-                    await ctx.openUrl(url);
-                    await ctx.prompter.select({
-                      message:
-                        "Finish verification in your browser with the same Google account. When Google says Authentication successful, return here and choose Check again.",
-                      options: [{ value: "retry", label: "Check again" }],
-                    });
-                  }
                 } else if (next !== "retry") {
                   throw new Error("Antigravity setup canceled before verification.");
                 }
-                continue;
               }
-              const next = await ctx.prompter.select({
-                message: canVerify
-                  ? viewerUnavailable
-                    ? "The private verification viewer couldn’t open. Your pending sign-in has not changed."
-                    : "You’re signed in. Google Antigravity requires account verification before this model can start. Your existing connection has not changed."
-                  : "Google Antigravity still requires account verification, but did not provide a link this private viewer can open. Your existing connection has not changed.",
-                options: canVerify
-                  ? [
-                      { value: "verify", label: "Continue with Google" },
-                      { value: "retry", label: "Check again" },
-                    ]
-                  : [{ value: "retry", label: "Check again" }],
-              });
-              if (next === "verify" && canVerify) {
-                const progress = ctx.prompter.progress(
-                  "Opening the private Google verification viewer…",
-                );
-                try {
-                  viewerUnavailable = !(await enrollment.verifyInViewer({
-                    agentId,
-                    agentDir,
-                    signal,
-                    assertCurrent,
-                    ...pending,
-                    present: openNativeSetupViewer,
-                  }));
-                } finally {
-                  progress.stop();
-                }
-                continue;
-              }
-              if (next !== "retry") {
-                ctx.prompter.cancel?.("Antigravity setup canceled before verification.");
-                throw new Error("Antigravity setup canceled before verification.");
-              }
-            }
+            },
           },
-        })),
+        ],
       });
     }
     if (["full", "discovery", "tool-discovery"].includes(api.registrationMode)) {
@@ -191,6 +139,7 @@ export default definePluginEntry({
               assertCurrent ? { assertCurrent } : undefined,
             ),
           enrollment,
+          (params) => api.runtime.modelConfig.resolveAllowedModelRef(params),
         ),
       );
     }

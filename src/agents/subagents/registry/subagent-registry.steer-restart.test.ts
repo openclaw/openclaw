@@ -498,6 +498,67 @@ describe("subagent registry steer restarts", () => {
     }
   });
 
+  it.each(["turn Stop", "explicit child kill"] as const)(
+    "settles a persistent child follow-up after %s",
+    async (action) => {
+      const childSessionKey = "agent:main:subagent:stopped-followup";
+      const settleRootWork = observeRootWork();
+      await registerRun({
+        runId: "stopped-turn",
+        childSessionKey,
+        task: "thread follow-up",
+        spawnMode: "session",
+      });
+
+      if (action === "explicit child kill") {
+        const { claimSubagentRunKill } = await import("./subagent-registry.js");
+        const session = sessionStore[childSessionKey];
+        expect(
+          await claimSubagentRunKill({
+            runId: "stopped-turn",
+            expected: expectDefined(mod.getSubagentRunByRunId("stopped-turn"), "retained child"),
+            sessionId: session.sessionId,
+            sessionLifecycleRevision: session.lifecycleRevision,
+          }),
+        ).toBeDefined();
+      }
+      const committed = observeTerminalPublication("stopped-turn");
+      emitLifecycleEnd("stopped-turn", {
+        aborted: true,
+        stopReason: "rpc",
+        terminalReply: { disposition: "empty" },
+      });
+      await committed;
+      vi.setSystemTime(Date.now() + 5 * 60_000);
+      await mod.testing.sweepOnceForTests();
+      await settleSubagentRegistryPersistenceWork(() => settleRootWork());
+
+      if (action === "explicit child kill") {
+        expect(runSubagentEndedHookMock).toHaveBeenCalledTimes(1);
+        expect(requireSubagentEndedHookCall("stopped-turn").event).toMatchObject({
+          targetSessionKey: childSessionKey,
+          outcome: "killed",
+          sendFarewell: true,
+        });
+        return;
+      }
+      expect(runSubagentEndedHookMock).not.toHaveBeenCalled();
+      expect(mod.getSubagentRunByRunId("stopped-turn")).toMatchObject({
+        childSessionKey,
+        endedReason: "subagent-killed",
+        execution: { status: "terminal" },
+      });
+      expect(
+        await mod.replaceSubagentRunAfterSteerCore({
+          previousRunId: "stopped-turn",
+          nextRunId: "later-turn",
+          sessionEntry: sessionStore[childSessionKey],
+          preserveCompletedRun: true,
+        }),
+      ).toBe(true);
+    },
+  );
+
   it("clears terminal state and preserves cumulative timing after steer restart", async () => {
     await registerRun({
       runId: "run-terminal-state-old",

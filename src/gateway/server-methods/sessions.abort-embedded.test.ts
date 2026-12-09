@@ -25,6 +25,7 @@ import {
   releaseSessionControllerClaim,
 } from "../../sessions/session-controller.mailbox.js";
 import { createReplyOperation } from "../../sessions/session-controller.operation.js";
+import { recordOperationBackendRunId } from "../../sessions/session-controller.state.js";
 import * as stopController from "../../sessions/session-controller.stop.js";
 import { rpcSourceTesting } from "../../sessions/session-lifecycle-admission.test-support.js";
 import { createDeferredCore } from "../../shared/deferred.js";
@@ -807,6 +808,38 @@ it.each([true, false])(
 const insideRun = (runId: string, run: () => Promise<unknown>) =>
   withExecRequestTurn({ identity: { runId, ...parentIdentity } }, run);
 const adminClient = () => sharingPolicyClient({ scopes: ["operator.admin"] });
+
+it("acknowledges the stopped native run when the channel owns the reply operation", async () => {
+  const runId = "matrix-native-run";
+  const scope = await seedEmbeddedSession(runId);
+  await sessions.patchSessionEntryCore(scope, () => ({
+    nativeRestartRecovery: { runId, state: "running" },
+  }));
+  const operation = createReplyOperation({
+    sessionKey: parentKey,
+    sessionId: parentId,
+    resetTriggered: false,
+    target: parentTarget(),
+  });
+  recordOperationBackendRunId(operation, runId);
+  operation.abortSignal.addEventListener("abort", () => queueMicrotask(() => operation.complete()));
+  const respond = vi.fn();
+  try {
+    await requestStop(
+      "sessions.abort",
+      adminClient(),
+      createDirectChatContext({ getRuntimeConfig }),
+      respond,
+    );
+    expect(operation.abortSignal.aborted).toBe(true);
+    expectStopResponse(respond, { ok: true, status: "aborted", abortedRunId: runId });
+    const settled = sessions.loadExactSessionEntry(scope)?.entry;
+    expectCancelledSession(settled, runId);
+    expect(settled?.nativeRestartRecovery).toBeUndefined();
+  } finally {
+    operation.complete();
+  }
+});
 
 it.each([
   ["restart-resumed", "resumed-run"],

@@ -65,23 +65,18 @@ The New Session picker displays this caller-specific mode in its **Default** lab
 leaving Default selected lets the Gateway apply it with current authorization.
 Existing sessions keep their tool-policy-based Default label and clearing behavior.
 
-For an attended creation on the Antigravity native account route, the Gateway
-defaults to **Ask me** (`guarded`) instead of inheriting `workspace` or `full`.
-This also applies when a new chat inherits Antigravity as the agent's model. A
-configured `read-only` default stays in effect. To enable **Full Access**, a direct
-administrator must select a specific Antigravity model and runtime for the chat,
-not follow **Agent default**. The opt-in
-survives a Gateway restart for the same chat and route, but is not copied to a
-fork or reused after a route change. An old `full` mode from another runtime
-is not Antigravity consent. Full tool calls still require the separate,
-operator-provisioned Linux runner and honor stricter Gateway tool and exec
-policies. The standard Full runner is offline.
+New managed Antigravity chats default to **Ask me** (`guarded`). A configured
+`read-only` default stays in effect, including when the chat inherits Antigravity
+as the agent's model. The Gateway applies its standard session permissions to the
+OpenClaw tools available to Antigravity.
 
-Antigravity's **Ask me** and **Read only** file tools run in the isolated tool
-worker for the selected workspace, not with the Gateway's filesystem access.
-**Read only** omits edits and command execution. **Ask me** supports workspace
-edits and requires one-time Gateway approval for foreground commands. Both modes
-require operator provisioning of the isolated worker.
+To select **Full access**, an administrator chooses a specific Antigravity model
+and runtime for the chat. The approval covers that chat and route and survives a
+Gateway restart. A fork or a route change needs its own approval. Earlier
+approvals for the offline Linux worker covered that worker. If a chat still shows
+the earlier mode, select **Ask me** before choosing **Full access**. This mode can
+use the filesystem and network available to the Gateway account, subject to
+the effective tool policy.
 
 Creating a worktree pins the working directory without selecting a permission mode. Explicit modes and modes already saved on existing sessions remain unchanged.
 

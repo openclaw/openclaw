@@ -1,20 +1,22 @@
 import { randomUUID } from "node:crypto";
-import { addAbortListener } from "node:events";
-import type { Duplex } from "node:stream";
+import { mkdir, rm } from "node:fs/promises";
+import { dirname, join } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import type { PluginStateKeyedStore } from "openclaw/plugin-sdk/plugin-state-runtime";
 import type { AgyCatalog } from "./catalog.js";
 import {
+  acquireAgyProfile,
+  AgyEnrollmentBusyError,
   agyGenerationPattern,
-  openAgyService,
-  readAgyServiceCatalog,
-  type AgyLoginMethod,
-} from "./service-client.js";
+  managedAgyProfile,
+} from "./native-process.js";
+import { checkAgySetup, loadAgyCatalog, loginAgyProfile } from "./native-setup.js";
 
 export type AgyEnrollment = Readonly<{
   generation: string;
   agentDir: string;
   models: AgyCatalog;
+  fileTokenStorage?: true;
 }>;
 
 type Store = Pick<
@@ -24,203 +26,77 @@ type Store = Pick<
 export type OpenAgyEnrollmentStore = (assertCurrent?: () => void) => Store;
 type Identity = { agentId: string; agentDir: string };
 type Admission = Identity & { signal: AbortSignal; assertCurrent: () => void };
-type Viewer = (source: {
-  openStream: (signal: AbortSignal) => Promise<Duplex>;
-  confirm?: { message: string; label: string };
-}) => { signal: AbortSignal; close: () => void; confirmed?: Promise<boolean> };
+
+// A test receipt covers one staged profile/model and expires when its wizard settles.
+const setupProofs = new Map<string, { fileTokenStorage?: true; model?: string }>();
 
 export function createAgyEnrollmentOwner(openStore: OpenAgyEnrollmentStore) {
-  async function catalog(agentId: string, generation: string, signal: AbortSignal) {
-    const connection = await openAgyService({ op: "catalog", agentId, generation }, signal);
-    try {
-      return connection.first;
-    } finally {
-      connection.close();
-    }
-  }
-
   return {
     async begin(
       params: Admission & {
+        promptCode: (url: string) => Promise<string>;
         stage: (id: string, release: (disposition: "discard" | "retain") => Promise<void>) => void;
-      } & (
-          | { method: "terminal-login"; promptCode: (url: string) => Promise<string> }
-          | { method: Exclude<AgyLoginMethod, "terminal-login">; present: Viewer }
-        ),
+      },
     ) {
-      const { agentId, signal } = params;
       const generation = randomUUID();
-      let attempt: Awaited<ReturnType<typeof openAgyService>> | undefined;
-      const release = async (disposition: "discard" | "retain") => {
-        attempt?.close();
-        // The original provider registration may have retired during config reload.
-        // The setup transaction, not this callback, knows whether promotion can have written.
-        if (disposition === "retain") {
-          return;
-        }
-        const retired = await openAgyService(
-          { op: "release", agentId, generation },
-          AbortSignal.timeout(5_000),
-        );
-        retired.close();
-      };
-      const lifetime = new AbortController();
-      const loginSignal = AbortSignal.any([signal, lifetime.signal]);
-      let viewer: ReturnType<Viewer> | undefined;
-      using listeners = new DisposableStack();
+      const profile = managedAgyProfile(params.agentId, generation);
+      const fileTokenStorage = process.platform === "darwin" ? true : undefined;
       params.assertCurrent();
+      await mkdir(dirname(profile), { recursive: true, mode: 0o700 });
+      await mkdir(profile, { mode: 0o700 });
       try {
-        attempt = await openAgyService(
-          { op: "login", agentId, generation, method: params.method },
-          loginSignal,
-        );
-        params.stage(generation, release);
-        if (params.method === "terminal-login") {
-          const url = attempt.first.url;
-          if (typeof url !== "string") {
-            throw new Error("Antigravity did not provide a browser sign-in link.");
-          }
-          const code = (await params.promptCode(url)).trim();
-          params.assertCurrent();
-          const socket = attempt.socket;
-          await new Promise<void>((resolve, reject) => {
-            socket.write(JSON.stringify({ code }) + "\n", (error) =>
-              error
-                ? reject(new Error("Could not submit the Antigravity sign-in code."))
-                : resolve(),
-            );
-          });
-        } else {
-          viewer = params.present({
-            openStream: async (viewerSignal) => {
-              params.assertCurrent();
-              const view = await openAgyService(
-                { op: "view", agentId, generation },
-                AbortSignal.any([loginSignal, viewerSignal]),
-              );
-              return view.socket;
-            },
-          });
-          listeners.use(
-            addAbortListener(viewer.signal, () =>
-              lifetime.abort(new Error("Antigravity sign-in viewer closed.")),
-            ),
-          );
-        }
-        const models = readAgyServiceCatalog(await attempt.read());
-        viewer?.signal.throwIfAborted();
+        await mkdir(join(profile, "home"), { mode: 0o700 });
         params.assertCurrent();
-        if (!models.length) {
-          throw new Error("This Antigravity account did not list any available models.");
-        }
-        return { model: models[0]!.id, generation };
-      } finally {
-        viewer?.close();
-        attempt?.close();
+        setupProofs.set(profile, { fileTokenStorage });
+        params.stage(generation, async (disposition) => {
+          setupProofs.delete(profile);
+          if (disposition === "retain") {
+            return;
+          }
+          const release = await acquireAgyProfile(profile, true, AbortSignal.timeout(5000));
+          try {
+            await rm(profile, { recursive: true, force: true });
+          } finally {
+            release();
+          }
+        });
+      } catch (error) {
+        setupProofs.delete(profile);
+        await rm(profile, { recursive: true, force: true });
+        throw error;
       }
+      await loginAgyProfile(
+        profile,
+        params.signal,
+        params.assertCurrent,
+        params.promptCode,
+        fileTokenStorage,
+      );
+      const models = await loadAgyCatalog(
+        profile,
+        params.signal,
+        params.assertCurrent,
+        fileTokenStorage,
+      );
+      if (!models.length) {
+        throw new Error("This Antigravity account did not list any available models.");
+      }
+      return { model: models[0]!.id, generation };
     },
     async checkSetup(
       params: Admission & { generation: string; model: string },
       mode: "startup" | "inference",
     ) {
-      params.assertCurrent();
-      const connection = await openAgyService(
-        {
-          op: "setup-check",
-          agentId: params.agentId,
-          generation: params.generation,
-          model: params.model,
-          mode,
-        },
-        AbortSignal.any([params.signal, AbortSignal.timeout(50_000)]),
+      const profile = managedAgyProfile(params.agentId, params.generation);
+      const proof = setupProofs.get(profile);
+      const outcome = await checkAgySetup(
+        { ...params, fileTokenStorage: proof?.fileTokenStorage },
+        mode,
       );
-      try {
-        params.assertCurrent();
-        const { readiness, canVerify } = connection.first;
-        if (readiness === "verification-required") {
-          return { ready: false, canVerify: canVerify === true } as const;
-        }
-        if (readiness !== (mode === "startup" ? "admitted" : "verified")) {
-          throw new Error("The managed Antigravity service did not verify the selected model.");
-        }
-        return { ready: true } as const;
-      } finally {
-        connection.close();
+      if (proof && outcome.ready && mode === "inference") {
+        proof.model = params.model;
       }
-    },
-    async verificationLink(params: Admission & { generation: string; model: string }) {
-      params.assertCurrent();
-      const { agentId, generation, model, signal } = params;
-      const link = await openAgyService(
-        { op: "setup-verification-link", agentId, generation, model },
-        AbortSignal.any([signal, AbortSignal.timeout(50_000)]),
-      );
-      try {
-        params.assertCurrent();
-        return typeof link.first.url === "string" ? link.first.url : undefined;
-      } finally {
-        link.close();
-      }
-    },
-    async verifyInViewer(
-      params: Admission & { generation: string; model: string; present: Viewer },
-    ) {
-      const { agentId, generation, model, signal } = params;
-      params.assertCurrent();
-      const connection = await openAgyService(
-        { op: "setup-verify", agentId, generation, model },
-        AbortSignal.any([signal, AbortSignal.timeout(300_000)]),
-      );
-      let viewer: ReturnType<Viewer> | undefined;
-      try {
-        if (connection.first.opened !== true) {
-          return false;
-        }
-        params.assertCurrent();
-        viewer = params.present({
-          openStream: async (viewerSignal) => {
-            params.assertCurrent();
-            return (
-              await openAgyService(
-                { op: "view", agentId, generation },
-                AbortSignal.any([signal, viewerSignal]),
-              )
-            ).socket;
-          },
-          confirm: {
-            message:
-              "Complete Google verification in the private viewer, then check the same sign-in. No account changes are submitted by OpenClaw.",
-            label: "Check again",
-          },
-        });
-        if (!(await viewer.confirmed)) {
-          throw new Error("The private verification viewer closed before recheck.");
-        }
-        params.assertCurrent();
-        await new Promise<void>((resolve, reject) => {
-          connection.socket.write("finish\n", (error) =>
-            error
-              ? reject(new Error("Could not close the private verification browser."))
-              : resolve(),
-          );
-        });
-        if ((await connection.read()).finished !== true) {
-          throw new Error("Could not finish the private verification browser.");
-        }
-        return true;
-      } catch (error) {
-        signal.throwIfAborted();
-        params.assertCurrent();
-        // The service’s private display can expire while the wizard still owns
-        // the pending enrollment. Return to the verification choice, not OAuth.
-        if (connection.socket.destroyed || connection.socket.readableEnded) {
-          return false;
-        }
-        throw error;
-      } finally {
-        viewer?.close();
-        connection.close();
-      }
+      return outcome;
     },
     async lookup({ agentId, agentDir }: Identity, assertCurrent?: () => void) {
       const value = await openStore(assertCurrent).lookup(agentId);
@@ -234,7 +110,22 @@ export function createAgyEnrollmentOwner(openStore: OpenAgyEnrollmentStore) {
       if (!before.value || before.value.agentDir !== agentDir) {
         throw new Error("No managed Antigravity enrollment to refresh.");
       }
-      const models = readAgyServiceCatalog(await catalog(agentId, before.value.generation, signal));
+      let models: AgyCatalog;
+      try {
+        models = await loadAgyCatalog(
+          managedAgyProfile(agentId, before.value.generation),
+          signal,
+          () => signal.throwIfAborted(),
+          before.value.fileTokenStorage,
+        );
+      } catch (error) {
+        if (!(error instanceof AgyEnrollmentBusyError)) {
+          throw error;
+        }
+        // Busy prevents a fresh discovery process; it does not invalidate the
+        // verified catalog for this exact enrollment.
+        models = before.value.models;
+      }
       signal.throwIfAborted();
       const update = await store.compareAndApply(
         agentId,
@@ -249,25 +140,38 @@ export function createAgyEnrollmentOwner(openStore: OpenAgyEnrollmentStore) {
       return models;
     },
     async verify(params: Admission & { generation: string; modelId: string }) {
-      const result = await catalog(params.agentId, params.generation, params.signal);
-      const models = readAgyServiceCatalog(result);
-      params.assertCurrent();
-      if (!models.some((item) => item.id === params.modelId)) {
-        throw new Error("This Antigravity enrollment does not offer the selected model.");
-      }
-      if (result.verifiedModel !== params.modelId) {
+      const profile = managedAgyProfile(params.agentId, params.generation);
+      const proof = setupProofs.get(profile);
+      if (proof?.model !== params.modelId) {
         throw new Error(
           "Antigravity did not complete a setup test on this model. Start setup again.",
         );
       }
-      return models;
+      const { fileTokenStorage } = proof;
+      const models = await loadAgyCatalog(
+        profile,
+        params.signal,
+        params.assertCurrent,
+        fileTokenStorage,
+      );
+      if (!models.some((item) => item.id === params.modelId)) {
+        throw new Error("This Antigravity enrollment does not offer the selected model.");
+      }
+      return { models, fileTokenStorage };
     },
-    async promote(params: Admission & { generation: string; models: AgyCatalog }) {
-      const { agentId, agentDir, generation, models, assertCurrent } = params;
+    async promote(
+      params: Admission & { generation: string; models: AgyCatalog; fileTokenStorage?: true },
+    ) {
+      const { agentId, agentDir, generation, models, fileTokenStorage, assertCurrent } = params;
       const store = openStore(assertCurrent);
       const before = await store.observe(agentId);
       assertCurrent();
-      const promoted = structuredClone({ agentDir, generation, models });
+      const promoted = structuredClone({
+        agentDir,
+        generation,
+        models,
+        ...(fileTokenStorage && { fileTokenStorage }),
+      });
       const result = await store.compareAndApply(agentId, before.comparison, {
         operation: "update",
         action: "set",

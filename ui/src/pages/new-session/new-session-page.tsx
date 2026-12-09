@@ -183,6 +183,11 @@ function DraftBlock(props: {
     <Show when={!catalog.isTarget(props.page().data)}>
       <ChatPermissionPicker
         canSelectFull={place().isAdmin()}
+        fullUnavailableReason={
+          place().modelControl.fullAccessRequiresExplicitModel()
+            ? t("chat.permissionControls.fullRequiresAntigravityModel")
+            : undefined
+        }
         defaultMode={
           place().selectedAgent()?.newSessionPermissionMode ??
           place().selectedAgent()?.defaultPermissionMode

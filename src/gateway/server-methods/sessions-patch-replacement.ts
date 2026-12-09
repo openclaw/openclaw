@@ -133,6 +133,18 @@ function sessionPatchFields(targets: readonly PreparedPatchTarget[]) {
   }
   if (patch.fastMode !== undefined) {
     fields.push("fastMode");
+    if (patch.fastMode !== null && patch.fastMode !== false) {
+      guardFields.push(
+        "providerOverride",
+        "modelOverride",
+        "modelOverrideSource",
+        "modelOverrideRouteResolution",
+        "modelOverrideFallbackOriginProvider",
+        "modelOverrideFallbackOriginModel",
+        "modelProvider",
+        "model",
+      );
+    }
   }
   return {
     fields,

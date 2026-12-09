@@ -225,6 +225,11 @@ export function* assembleOpenClawCodingTools(
   const includeBaseCodingTools = includeCoreTools && toolConstructionPlan.includeBaseCodingTools;
   const includeShellTools = includeCoreTools && toolConstructionPlan.includeShellTools;
   const includeOpenClawTools = includeCoreTools && toolConstructionPlan.includeOpenClawTools;
+  const sessionDelegationOnly =
+    includeCoreTools &&
+    !includeOpenClawTools &&
+    (options?.antigravityHostTools === true || options?.isolatedLocalRunner !== undefined) &&
+    options.allowGatewaySubagentBinding === true;
   const includeChannelTools = toolConstructionPlan.includeChannelTools;
   const includePluginTools = toolConstructionPlan.includePluginTools;
   const fsPolicy = {
@@ -478,11 +483,12 @@ export function* assembleOpenClawCodingTools(
     ...(!skipOrdinaryToolConstruction && includeChannelTools
       ? yield { channelTools: { cfg: options?.config } }
       : []),
-    ...(!skipOrdinaryToolConstruction && includeOpenClawTools
+    ...(!skipOrdinaryToolConstruction && (includeOpenClawTools || sessionDelegationOnly)
       ? mergeAgentRingZeroTools(
           ringZeroTools,
           yield {
             ...pluginToolOptions,
+            ...(sessionDelegationOnly ? { sessionDelegationOnly: true as const } : {}),
             // The planning receipt belongs to a user conversation, not to scheduler or SDK calls.
             requireCronCreationPlan:
               options?.trigger === "user" && Boolean(options.sessionKey) && !options.jobId,
@@ -611,8 +617,19 @@ export function* assembleOpenClawCodingTools(
   // goes through the same policy pipeline as a top-level turn.
   // Host-bound ring-zero tools carry their own authority checks. Agent policy
   // must not deadlock setup, but the tools still receive schema/hook wrappers.
-  const completeTurnTools = (filtered: AnyAgentTool[]) =>
-    applyGatewayToolPolicy(
+  const isolatedTools = options?.antigravityHostTools || options?.isolatedLocalRunner
+    ? new Set([
+        "exec",
+        ...(options.antigravityHostTools || options.isolatedFileWorkspace
+          ? ["read", "ls", "write", "edit", "apply_patch"]
+          : []),
+        ...(sessionDelegationOnly
+          ? ["sessions_spawn", "sessions_yield", "subagents", "agents_wait", "structured_output"]
+          : []),
+      ])
+    : undefined;
+  const completeTurnTools = (filtered: AnyAgentTool[]) => {
+    const authorized = applyGatewayToolPolicy(
       applySwarmCollectorToolContract(
         applyDelegationCapability(
           mergeAgentRingZeroTools(ringZeroTools, filtered),
@@ -625,6 +642,9 @@ export function* assembleOpenClawCodingTools(
       ),
       options?.config,
     );
+    // The child policy must inherit the same surface that can execute here.
+    return isolatedTools ? authorized.filter(({ name }) => isolatedTools.has(name)) : authorized;
+  };
   const handoff = capabilityProfile.policy.requesterPolicySource === "completion-handoff";
   const turnTools = completeTurnTools(
     messageInvocationPolicy.filter(capabilityProfile, onPolicyFilter),

@@ -1,6 +1,7 @@
 import { resolve } from "node:path";
 import type { AgentHarnessV2 } from "openclaw/plugin-sdk/agent-harness";
 import type { PluginStateKeyedStore } from "openclaw/plugin-sdk/plugin-state-runtime";
+import { managedNativeAgent } from "./native-policy.js";
 import type { AgyCatalog } from "./catalog.js";
 import { isAgyConversationId, runAgyTurn, type AgyTurnResult } from "./turn.js";
 
@@ -18,6 +19,8 @@ export type AgySessionBinding = {
   route: AgyRoute;
   workspace: string;
   conversationId: string;
+  /** The creation profile of a native conversation ready to resume. */
+  nativeToolProfile?: string;
   /** Existing rows without this value cannot prove they belong to the active branch. */
   transcriptGeneration?: string;
   /** Atomically updated with host checkpoints; absent on bindings written before compaction. */
@@ -26,7 +29,7 @@ export type AgySessionBinding = {
 
 type BindingStore = Pick<
   PluginStateKeyedStore<AgySessionBinding, 2>,
-  "lookup" | "registerIfAbsent" | "delete"
+  "lookup" | "observe" | "compareAndApply" | "delete"
 >;
 
 /** Opens the binding store under the caller's current authority. */
@@ -46,7 +49,8 @@ type BoundAgyTurnOptions = Pick<WireOptions, "prompt" | "signal" | "assertCurren
   workspace: string;
   route: AgyRoute;
   catalog: Readonly<Pick<AgyRoute, "backend" | "agentId" | "profile"> & { models: AgyCatalog }>;
-  store: ReturnType<OpenAgyBindingStore>;
+  nativeModel?: string;
+  store: Pick<BindingStore, "observe" | "compareAndApply">;
   onPromptReady?: () => void;
   /** Context a fresh native conversation must carry; throws when it cannot be restored. */
   restoreContext: () => Promise<string>;
@@ -90,7 +94,7 @@ export async function runBoundAgyTurn(options: BoundAgyTurnOptions): Promise<Agy
   ) {
     throw new Error("The selected Antigravity model is not in this profile's catalog.");
   }
-  let previous = await store.lookup(sessionId);
+  const { value: previous, comparison } = await store.observe(sessionId);
   assertCurrent();
   if (previous && !matchesAgySessionRoute(previous, workspace, route)) {
     throw new Error(
@@ -99,44 +103,48 @@ export async function runBoundAgyTurn(options: BoundAgyTurnOptions): Promise<Agy
   }
   const checkpoint = await options.readTranscriptCheckpoint();
   assertCurrent();
-  if (
-    previous &&
-    !checkpoint.matches({
+  // Stock retains native tools from creation even when resume acknowledges a
+  // different agent. Only a binding minted under this profile can be resumed.
+  const reusable =
+    previous?.nativeToolProfile === managedNativeAgent &&
+    checkpoint.matches({
       generation: previous.transcriptGeneration,
       compactionCount: previous.compactionCount,
-    })
-  ) {
-    // The committed host window changed. Check durable facts, so a restart after
-    // the checkpoint cannot accidentally resume the pre-compact conversation.
-    await store.delete(sessionId);
-    assertCurrent();
-    previous = undefined;
-  }
-  // Only the bound native conversation already holds the retained OpenClaw history.
-  const context = previous ? "" : await options.restoreContext();
+    });
+  const conversationToResume = reusable ? previous.conversationId : undefined;
+  const context = reusable ? "" : await options.restoreContext();
   assertCurrent();
-  await using placement = await options.preparePlacement(previous?.conversationId);
+  await using placement = await options.preparePlacement(conversationToResume);
   assertCurrent();
-  return await runAgyTurn({
+  const result = await runAgyTurn({
     open: placement.open,
-    requestedModel: route.model,
-    expectedConversationId: previous?.conversationId,
+    requestedModel: options.nativeModel ?? route.model,
+    expectedConversationId: conversationToResume,
+    expectedAgent: managedNativeAgent,
     prompt: context ? `${context}\n\n${options.prompt}` : options.prompt,
     signal: options.signal,
     assertCurrent,
     onDelta: options.onDelta,
     bindConversation: async ({ conversationId }) => {
-      if (!previous) {
+      if (!reusable) {
+        if (conversationId === previous?.conversationId) {
+          throw new Error("Antigravity reopened the old native conversation. No prompt was sent.");
+        }
         assertCurrent();
-        const created = await store.registerIfAbsent(sessionId, {
-          version: 2,
-          route,
-          workspace,
-          conversationId,
-          transcriptGeneration: checkpoint.generation,
-          compactionCount: checkpoint.compactionCount,
+        const committed = await store.compareAndApply(sessionId, comparison, {
+          operation: "update",
+          action: "set",
+          value: {
+            version: 2,
+            route,
+            workspace,
+            conversationId,
+            ...(!context && { nativeToolProfile: managedNativeAgent }),
+            transcriptGeneration: checkpoint.generation,
+            compactionCount: checkpoint.compactionCount,
+          },
         });
-        if (!created) {
+        if (committed.status !== "applied") {
           throw new Error(
             "The Antigravity session was bound by another operation. No prompt was sent.",
           );
@@ -146,4 +154,23 @@ export async function runBoundAgyTurn(options: BoundAgyTurnOptions): Promise<Agy
       options.onPromptReady?.();
     },
   });
+  if (context) {
+    // A stop between binding and sending retained history leaves the reserved
+    // conversation ineligible to resume. Certify it only after native settlement.
+    assertCurrent();
+    const { value, comparison: pendingComparison } = await store.observe(sessionId);
+    if (value?.conversationId !== result.conversationId) {
+      throw new Error("The Antigravity session changed before history recovery settled.");
+    }
+    assertCurrent();
+    const committed = await store.compareAndApply(sessionId, pendingComparison, {
+      operation: "update",
+      action: "set",
+      value: { ...value, nativeToolProfile: managedNativeAgent },
+    });
+    if (committed.status !== "applied") {
+      throw new Error("The Antigravity session changed before history recovery settled.");
+    }
+  }
+  return result;
 }

@@ -315,6 +315,7 @@ export function buildExternalRunFailureReply(
       return {
         text: userMessage,
         isGenericRunnerFailure: false,
+        summaryAsTitle: true,
       };
     }
     return buildUnclassifiedReply();

@@ -1,16 +1,27 @@
 import { AgentHarnessPreflightError } from "openclaw/plugin-sdk/agent-harness-runtime";
+import {
+  closeOwnedStdioProcess,
+  OwnedStdioCleanupError,
+} from "openclaw/plugin-sdk/process-runtime";
 import type { ManagedAgyAccount } from "./managed-account.js";
 import type { openManagedMcp } from "./managed-mcp.js";
-import { openAgyService } from "./service-client.js";
+import { installPolicy, prepareManagedNativeAgent, removePolicy } from "./native-policy.js";
+import {
+  acquireAgyProfile,
+  managedAgyProfile,
+  prepareAgyLaunch,
+  startAgyProcess,
+} from "./native-process.js";
 import type { AgyTurnTransport } from "./turn.js";
 
 export function prepareManagedAgyPlacement(params: {
-  account: ManagedAgyAccount;
+  account: Pick<ManagedAgyAccount, "agentId" | "profile" | "fileTokenStorage">;
   conversationId?: string;
+  waitForEnrollment?: boolean;
   model: string;
   developerInstructions: string;
   toolNames: readonly string[];
-  bridge: Pick<Awaited<ReturnType<typeof openManagedMcp>>, "authorization" | "url">;
+  bridge?: Pick<Awaited<ReturnType<typeof openManagedMcp>>, "authorization" | "url">;
   signal: AbortSignal;
   assertCurrent: () => void;
 }) {
@@ -26,51 +37,91 @@ export function prepareManagedAgyPlacement(params: {
       "Antigravity developer instructions exceed its 24,000-byte rule limit. Shorten the instructions or choose another runtime; nothing was sent.",
     );
   }
-  let owned: Awaited<ReturnType<typeof openAgyService>> | undefined;
+  const profile = managedAgyProfile(account.agentId, account.profile);
+  let launch: Awaited<ReturnType<typeof prepareAgyLaunch>> | undefined;
+  let release: (() => void) | undefined;
+  let ownershipLost = false;
   return {
     async open(signal: AbortSignal, assertCurrent: () => void): Promise<AgyTurnTransport> {
       params.assertCurrent();
       assertCurrent();
-      const connection = await openAgyService(
-        {
-          op: "turn",
-          agentId: account.agentId,
-          generation: account.profile,
-          model,
-          conversationId,
-          developerInstructions,
-          toolNames,
-          bridge: { url: bridge.url, authorization: bridge.authorization },
-        },
-        signal,
-      );
-      owned = connection;
+      release = await acquireAgyProfile(profile, params.waitForEnrollment === true, signal);
+      launch = await prepareAgyLaunch(profile, account.fileTokenStorage);
+      await removePolicy(profile);
+      await installPolicy(profile, launch.attempt, {
+        developerInstructions,
+        toolNames,
+        bridge,
+        yieldHook: toolNames.includes("sessions_yield"),
+      });
+      const policy = await prepareManagedNativeAgent(launch.cwd, [...toolNames]);
       assertCurrent();
-      const { socket } = connection;
+      const native = await startAgyProcess(
+        [
+          "-p=",
+          "--model",
+          model,
+          "--disable-slash-commands",
+          ...policy,
+          "--input-format",
+          "stream-json",
+          "--output-format",
+          "stream-json",
+          ...(conversationId ? ["--conversation", conversationId] : []),
+        ],
+        launch,
+        signal,
+        assertCurrent,
+      ).catch((error: unknown) => {
+        ownershipLost = error instanceof OwnedStdioCleanupError;
+        throw error;
+      });
+      native.onStderr(() => {});
       return {
-        async consumeStdout(consume) {
-          for await (const chunk of socket) {
-            await consume(chunk);
+        consumeStdout: (consume) =>
+          native.consumeStdout((chunk) => consume(Buffer.from(chunk, "utf8"))),
+        writePrompt: async (message) => {
+          const stdin = native.stdin;
+          if (!stdin) {
+            throw new Error("Antigravity did not open its input stream.");
           }
-        },
-        writePrompt: (message) =>
-          new Promise((resolve, reject) => {
-            socket.write(message, (error) =>
-              error
-                ? reject(new Error("The managed Antigravity prompt was not accepted."))
-                : resolve(),
+          await new Promise<void>((resolve, reject) => {
+            stdin.write(message, (error) =>
+              error ? reject(new Error("Antigravity did not accept the prompt.")) : resolve(),
             );
-          }),
-        requiresServiceExit: true,
-        waitForSuccess: async () => true, // The parser requires the service-owned exit envelope.
-        cancel: connection.close,
-        close: async () => {
-          connection.close();
+          });
+          stdin.end();
+        },
+        waitForSuccess: async () => {
+          const { code, signal: exitSignal } = await native.wait();
+          return code === 0 && !exitSignal;
+        },
+        cancel: () => native.kill("SIGKILL"),
+        close: async (force) => {
+          try {
+            await closeOwnedStdioProcess(native, { force });
+          } catch (error) {
+            ownershipLost = error instanceof OwnedStdioCleanupError;
+            throw error;
+          }
         },
       };
     },
     async [Symbol.asyncDispose]() {
-      owned?.close();
+      if (ownershipLost) {
+        return;
+      }
+      try {
+        if (launch) {
+          try {
+            await removePolicy(profile);
+          } finally {
+            await launch[Symbol.asyncDispose]();
+          }
+        }
+      } finally {
+        release?.();
+      }
     },
   };
 }

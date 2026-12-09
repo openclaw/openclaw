@@ -648,6 +648,11 @@ export async function createChildAdapter(
   let startGateOpened = false;
   const adapter: WorkerChildAdapter = {
     ...(windowsJob ? { jobKillOnClose: true as const } : {}),
+    get treeScope(): SpawnProcessAdapter["treeScope"] {
+      return windowsJob && child.pid
+        ? { kind: "windows-job", name: windowsJob.name, launcherPid: child.pid }
+        : undefined;
+    },
     get pid() {
       return windowsJob?.commandPid ?? child.pid;
     },

@@ -1,3 +1,4 @@
+import { resolveAllowedModelRef } from "openclaw/plugin-sdk/agent-runtime";
 import { expect, it } from "vitest";
 import { createAntigravityAccountHarness } from "./account-harness.js";
 import type { AgySessionBinding } from "./bound-turn.js";
@@ -28,10 +29,14 @@ it.for(["withSessionContextReset", "withSessionDeletion"] as const)(
     const harness = createAntigravityAccountHarness(
       () => ({
         lookup: async (key) => bindings.get(key),
-        registerIfAbsent: async () => false,
+        observe: async (key) => ({ value: bindings.get(key), comparison: "fixture" }),
+        compareAndApply: async () => {
+          throw new Error("Unexpected turn binding write");
+        },
         delete: async (key) => bindings.delete(key),
       }),
       enrollment,
+      resolveAllowedModelRef,
     );
     const mutate = harness[hook]!;
     const params = {

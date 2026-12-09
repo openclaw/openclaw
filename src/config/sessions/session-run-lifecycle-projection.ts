@@ -443,17 +443,21 @@ export function projectSessionLifecyclePatch(
   if (providerReview && Object.keys(patch).length > 0) {
     patch.providerReview = providerReview.review;
   }
-  // A native result can arrive before logical settlement. Retire its receipt
-  // only in the same write that records the matching successful terminal.
+  const terminal = resolveSettledLifecycleTerminalOutcome(params.event);
+  const stopped =
+    patch.status === "killed" &&
+    (terminal?.reason === "aborted" ||
+      (terminal?.reason === "cancelled" && terminal.stopReason !== "restart"));
+  // Retire the exact native receipt with a successful terminal or a settled
+  // Stop. Restart cancellation keeps the receipt for recovery on the next boot.
   if (
-    patch.status === "done" &&
+    (patch.status === "done" || (stopped && terminal?.stopReason !== "restart")) &&
     entry.nativeRestartRecovery?.state === "running" &&
     entry.nativeRestartRecovery.runId === eventRunId
   ) {
     patch.nativeRestartRecovery = undefined;
   }
   const endedAt = patch.endedAt ?? params.event.ts;
-  const terminal = resolveSettledLifecycleTerminalOutcome(params.event);
   if (terminal && (params.visibleActivityAt ?? 0) > (entry.lastActivityAt ?? 0)) {
     // Unread follows the chat: a run that appended no visible reply leaves activity alone.
     patch.lastActivityAt = params.visibleActivityAt;
@@ -474,10 +478,6 @@ export function projectSessionLifecyclePatch(
     const marker = entry.resumeAfterRestart ?? createRestartResumeMarker({});
     patch.resumeAfterRestart = sourceRunId ? { ...marker, sourceRunId } : marker;
   }
-  const stopped =
-    patch.status === "killed" &&
-    (terminal?.reason === "aborted" ||
-      (terminal?.reason === "cancelled" && terminal.stopReason !== "restart"));
   if (
     (patch.status === "failed" || patch.status === "timeout" || stopped) &&
     entry.goal?.status === "active" &&

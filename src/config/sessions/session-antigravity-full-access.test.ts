@@ -10,13 +10,22 @@ const chat: InternalSessionEntry = {
   providerOverride: "antigravity-native",
   modelOverride: "fixture-model",
   permissionMode: "full",
-  antigravityFullAccessModel: "fixture-model",
+  antigravityFullAccessModel: "gateway-host:fixture-model",
 };
 const attempt = {
   target: { sessionId: chat.sessionId, expectedLifecycleRevision: chat.lifecycleRevision },
   provider: "antigravity-native",
   modelId: "fixture-model",
 };
+
+it("does not grant host Full Access from an offline runner approval", () => {
+  expect(
+    hasAntigravitySessionFullAccess(
+      { ...chat, antigravityFullAccessModel: "fixture-model" },
+      attempt,
+    ),
+  ).toBe(false);
+});
 
 it("accepts only the approved chat and exact Antigravity model route", () => {
   expect(hasAntigravitySessionFullAccess(chat, attempt)).toBe(true);

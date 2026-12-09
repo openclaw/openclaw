@@ -1,7 +1,13 @@
 import type { AgentHarnessV2 } from "openclaw/plugin-sdk/agent-harness";
 import type { AgentHarnessCompactParams } from "openclaw/plugin-sdk/agent-harness-runtime";
 import { createNativeSessionCommitFinalizer } from "openclaw/plugin-sdk/agent-harness-session-runtime";
+import type { ModelCatalogEntry } from "openclaw/plugin-sdk/agent-runtime";
 import type { OpenAgyBindingStore } from "./bound-turn.js";
+import {
+  describeAgyModelEfforts,
+  prepareAgyModelPolicy,
+  type ResolveAllowedAgyModel,
+} from "./catalog.js";
 import type { AgyEnrollmentOwner } from "./managed-enrollment.js";
 
 const runtime = "antigravity-native";
@@ -39,6 +45,7 @@ async function retireBindingAfterCommit<T>(
 export function createAntigravityAccountHarness(
   openStore: OpenAgyBindingStore,
   enrollment: AgyEnrollmentOwner,
+  resolveAllowedModelRef: ResolveAllowedAgyModel,
 ): AgentHarnessV2 {
   const lifetime = new AbortController();
   return {
@@ -76,22 +83,56 @@ export function createAntigravityAccountHarness(
     },
     async activateSetupEnrollment(ctx) {
       const generation = ctx.enrollmentGeneration;
-      const models = await enrollment.verify({ ...ctx, generation });
+      const verified = await enrollment.verify({ ...ctx, generation });
       ctx.assertCurrent();
-      return enrollment.promote({ ...ctx, generation, models });
+      return enrollment.promote({ ...ctx, generation, ...verified });
     },
-    async loadModelCatalog({ agentId, agentDir }) {
+    async hasSavedCatalogModel({ agentId, agentDir, provider, modelId }) {
+      if (provider !== runtime) {
+        return undefined;
+      }
+      const assertActive = () => lifetime.signal.throwIfAborted();
+      assertActive();
+      const account = await enrollment.lookup({ agentId, agentDir }, assertActive);
+      return account?.models.some(({ id }) => id === modelId) ?? false;
+    },
+    async loadModelCatalog({ config, agentId, agentDir }) {
       const signal = AbortSignal.any([lifetime.signal, AbortSignal.timeout(15_000)]);
       try {
         const models = await enrollment.refresh({ agentId, agentDir }, signal);
         signal.throwIfAborted();
+        const effortProfiles = describeAgyModelEfforts(models);
+        const allows = prepareAgyModelPolicy({
+          cfg: config,
+          agentId,
+          models,
+          resolveAllowedModelRef,
+        });
+        const allowed = new Set([...effortProfiles.keys()].filter(allows));
         return {
-          entries: models.map(({ id, label }) => ({
-            provider: runtime,
-            id,
-            name: label,
-            nativeRuntime: runtime,
-          })),
+          entries: models.map(({ id, label }) => {
+            const effort = effortProfiles.get(id);
+            const levels = effort
+              ? [...effort.variants]
+                  .filter(([, variant]) => variant === id || allowed.has(variant))
+                  .map(([level]) => level)
+              : [];
+            const entry: ModelCatalogEntry = {
+              provider: runtime,
+              id,
+              name: label,
+              nativeRuntime: runtime,
+              reasoning: levels.length > 1,
+            };
+            if (effort) {
+              entry.compat = {
+                thinkingLevels: levels,
+                defaultThinkingLevel: effort.defaultLevel,
+                thinkingRequired: true,
+              };
+            }
+            return entry;
+          }),
           outcomes: [{ provider: runtime, status: "ready" }],
         };
       } catch {
@@ -104,7 +145,7 @@ export function createAntigravityAccountHarness(
     },
     async runAttempt(params) {
       const { runAccountAttempt } = await import("./account-turn.js");
-      return runAccountAttempt(params, openStore, enrollment);
+      return runAccountAttempt(params, openStore, enrollment, resolveAllowedModelRef);
     },
     async compact(
       params: AgentHarnessCompactParams &

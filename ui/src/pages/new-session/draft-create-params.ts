@@ -47,7 +47,14 @@ export function buildSelectedSessionCreateParams(
   const catalogId = normalizeOptionalString(draft.catalogId);
   const category = normalizeOptionalString(draft.category);
   const model = normalizeOptionalString(draft.model);
-  const agentRuntime = normalizeOptionalString(draft.agentRuntime);
+  // Full access binds the exact route even when the picker uses the model's default runtime.
+  const agentRuntime =
+    normalizeOptionalString(draft.agentRuntime) ??
+    (draft.permissionMode === "full" &&
+    model &&
+    place.modelControl.resolveAgentRuntime()?.id === "antigravity-native"
+      ? "antigravity-native"
+      : undefined);
   const contextWindow = normalizeOptionalString(draft.contextWindow);
   const thinkingLevel = normalizeOptionalString(draft.thinkingLevel);
   const message = draft.deferInitialTurn ? "" : draft.message;

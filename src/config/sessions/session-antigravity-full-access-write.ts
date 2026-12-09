@@ -1,5 +1,10 @@
 import type { InternalSessionEntry, SessionEntry } from "./types.js";
 
+/** Host tools have a broader boundary than the original offline runner. */
+export function antigravityHostFullAccessReceipt(model: string): string {
+  return `gateway-host:${model}`;
+}
+
 /** Only an exact session pin identifies the route; effective defaults and last-run telemetry do not. */
 export function resolvePinnedAntigravityModel(entry: SessionEntry): string | undefined {
   const model = entry.modelOverride;
@@ -27,12 +32,13 @@ export function resolveAntigravityFullAccessWrite(
   if (!model) {
     return undefined;
   }
+  const receipt = antigravityHostFullAccessReceipt(model);
   return explicitModel === model ||
     (previous?.sessionId === next.sessionId &&
       previous.lifecycleRevision === next.lifecycleRevision &&
       previous.permissionMode === "full" &&
-      previous.antigravityFullAccessModel === model &&
+      previous.antigravityFullAccessModel === receipt &&
       resolvePinnedAntigravityModel(previous) === model)
-    ? model
+    ? receipt
     : undefined;
 }

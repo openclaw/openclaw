@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { existsSync } from "node:fs";
+import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { expect, it, vi } from "vitest";
 import {
   awaitGateBeforeSettlement,
@@ -119,6 +120,52 @@ async function withAdmissionTest(
     await run(admissionFixture(cfg, label));
   });
 }
+
+it("records a refused follow-up after the preceding writer's reply", () =>
+  withAdmissionTest("refused-followup", async (f) => {
+    const previous = f.seed({
+      lifecycleRevision: "shared-conversation",
+      activeWriterRunId: "completed-predecessor",
+      lastRunId: "completed-predecessor",
+      status: "done",
+      endedAt: 2,
+    });
+    const prepared = await f.prepare({ params: { queueMode: "followup" } });
+    const scope = {
+      ...f.scope,
+      sessionId: previous.sessionId,
+      storePath: prepared.session.storePath,
+    };
+    let admitted: Admission | undefined;
+    try {
+      admitted = await admitChatSend({ ...prepared, respond: vi.fn() });
+      assert(admitted.ok, "Expected the original input to be admitted");
+      const error = "Restricted writer's runtime is unavailable for this turn.";
+      await admitted.value.recordFailureNotice({ runId: f.runId, error, notice: error });
+      await admitted.value.recordFailureNotice({ runId: f.runId, error, notice: error });
+      const reports = (await sessionAccessor.loadTranscriptEvents(scope)).filter(
+        (event) => isRecord(event) && event.customType === "run-failed-before-reply",
+      );
+      expect(reports).toEqual([
+        expect.objectContaining({
+          content: error,
+          details: expect.objectContaining({ runId: f.runId }),
+        }),
+      ]);
+      expect(await readSessionEntryReadOnlyInWorker(scope)).toMatchObject({
+        activeWriterRunId: previous.activeWriterRunId,
+        lastRunId: previous.lastRunId,
+        status: previous.status,
+      });
+      f.seed({ ...previous, lifecycleRevision: "replaced-revision" });
+      await expect(
+        admitted.value.recordFailureNotice({ runId: f.runId, error, notice: error }),
+      ).rejects.toThrow(/session-rebound|session changed/);
+    } finally {
+      cleanupAdmission(admitted, f.runId);
+      prepared.session.releaseSessionStorage?.();
+    }
+  }));
 
 async function withServingMetadata(cfg: OpenClawConfig, run: () => Promise<void>) {
   const scheduler = createTestGatewayScheduler();

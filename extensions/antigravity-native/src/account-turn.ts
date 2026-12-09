@@ -1,6 +1,9 @@
 import { realpath } from "node:fs/promises";
 import type { AgentHarnessV2 } from "openclaw/plugin-sdk/agent-harness";
-import { resolveAgentHarnessHistoryLimits } from "openclaw/plugin-sdk/agent-harness-attempt-runtime";
+import {
+  createAgentHarnessAssistantMessage,
+  resolveAgentHarnessHistoryLimits,
+} from "openclaw/plugin-sdk/agent-harness-attempt-runtime";
 import {
   AgentHarnessPreflightError,
   applyEmbeddedAttemptToolsAllow,
@@ -8,6 +11,9 @@ import {
   createStreamingDirectiveAccumulator,
   emitAgentEvent,
   getPluginToolMeta,
+  prepareAgentRunTerminalReply,
+  projectAgentHarnessTranscriptMessageForDisplay,
+  runAgentHarnessBeforeMessageWriteHook,
   resolveAgentHarnessBeforePromptBuildResult,
 } from "openclaw/plugin-sdk/agent-harness-runtime";
 import {
@@ -16,7 +22,17 @@ import {
 } from "openclaw/plugin-sdk/agent-scope-runtime";
 import { SessionManager } from "openclaw/plugin-sdk/agent-sessions";
 import { formatErrorMessage } from "openclaw/plugin-sdk/error-runtime";
+import {
+  appendSessionTranscriptMessageByIdentityStrict,
+  appendSessionYieldContext,
+  publishSessionTranscriptUpdateByIdentity,
+} from "openclaw/plugin-sdk/session-transcript-runtime";
 import { runBoundAgyTurn, type OpenAgyBindingStore } from "./bound-turn.js";
+import {
+  describeAgyModelEfforts,
+  prepareAgyModelPolicy,
+  type ResolveAllowedAgyModel,
+} from "./catalog.js";
 import { resolveManagedAgyAccount } from "./managed-account.js";
 import type { AgyEnrollmentOwner } from "./managed-enrollment.js";
 import { prepareManagedAgyPlacement } from "./managed-placement.js";
@@ -29,6 +45,7 @@ export async function runAccountAttempt(
   params: Attempt,
   openStore: OpenAgyBindingStore,
   enrollment: AgyEnrollmentOwner,
+  resolveAllowedModelRef: ResolveAllowedAgyModel,
 ): ReturnType<AgentHarnessV2["runAttempt"]> {
   if (params.provider !== runtime || params.sandbox || params.requireWorkspaceOnly) {
     throw new AgentHarnessPreflightError(
@@ -43,6 +60,10 @@ export async function runAccountAttempt(
   if (params.images?.length) {
     throw new AgentHarnessPreflightError(
       "Antigravity account execution does not support native attachment projection yet.",
+      {
+        userMessage: "Antigravity can’t use attached images. Send your message without the image.",
+        inputChangeRequiredForProvider: params.provider,
+      },
     );
   }
   const timeout = AbortSignal.timeout(params.timeoutMs);
@@ -76,7 +97,30 @@ export async function runAccountAttempt(
       "Antigravity's managed sign-in is not enrolled for this agent.",
     );
   }
+  // agy rejects an effort flag that conflicts with a pinned variant slug. Select
+  // the catalog sibling directly, provided the agent's model policy allows it.
+  const nativeModel =
+    (params.thinkLevel
+      ? describeAgyModelEfforts(account.models).get(params.modelId)?.variants.get(params.thinkLevel)
+      : undefined) ?? params.modelId;
+  if (
+    nativeModel !== params.modelId &&
+    !prepareAgyModelPolicy({
+      cfg: params.config ?? {},
+      agentId: sessionAgentId,
+      models: account.models,
+      resolveAllowedModelRef,
+    })(nativeModel)
+  ) {
+    throw new AgentHarnessPreflightError(
+      "The selected Antigravity effort is unavailable under this agent's model policy.",
+    );
+  }
   const workspace = await realpath(params.workspaceDir);
+  const delegationRun =
+    Boolean(params.spawnedBy) ||
+    (params.inputProvenance?.kind === "inter_session" &&
+      ["subagent_announce", "subagent_settle"].includes(params.inputProvenance.sourceTool ?? ""));
   const route = {
     backend: "account",
     agentId: sessionAgentId,
@@ -156,7 +200,27 @@ export async function runAccountAttempt(
       text: currentInboundContext?.text ? `${text}\n\n${currentInboundContext.text}` : text,
     };
   }
-  let boundTools = await createBoundTools(params, workspace, signal);
+  let yielded:
+    | {
+        message: string;
+        acknowledgment?: string;
+        messageWaitRegistered?: boolean;
+        execWakeArmed?: boolean;
+      }
+    | undefined;
+  let boundTools = await createBoundTools(
+    params,
+    workspace,
+    signal,
+    (message, acknowledgment, messageWaitRegistered, options) => {
+      yielded = {
+        message,
+        acknowledgment,
+        messageWaitRegistered,
+        execWakeArmed: options?.execWakeArmed,
+      };
+    },
+  );
   assertCurrent();
   const prompt = await resolveAgentHarnessBeforePromptBuildResult({
     prompt: params.prompt,
@@ -206,17 +270,17 @@ export async function runAccountAttempt(
     signal,
     assertCurrent,
     () => {
-      // Do not let the model retry an effect when the transcript could not record it.
+      // Do not retry an effect whose receipt did not reach its owner.
       transcript.abort(
-        new Error(
-          "Antigravity could not record an OpenClaw tool result. The tool may already have run.",
-        ),
+        new Error("Antigravity lost an OpenClaw tool result. The tool may already have run."),
       );
     },
+    () => yielded !== undefined,
   );
   const directives = createStreamingDirectiveAccumulator();
   const redactDelta = tools.createGrantDeltaRedactor();
   let preview = "";
+  const assistantItemId = "assistant";
   const emitAssistant = (data: {
     text?: string;
     delta: string;
@@ -227,13 +291,14 @@ export async function runAccountAttempt(
       runId: params.runId,
       sessionKey: params.sessionKey,
       stream: "assistant",
-      data: { itemId: "assistant", ...data },
+      data: { itemId: assistantItemId, ...data },
     });
   const result = await runBoundAgyTurn({
     sessionId: params.sessionId,
     readTranscriptCheckpoint,
     workspace,
     route,
+    nativeModel,
     catalog: {
       backend: "account",
       agentId: account.agentId,
@@ -254,6 +319,9 @@ export async function runAccountAttempt(
     assertCurrent,
     onPromptReady: tools.allowDispatch,
     onDelta(raw) {
+      if (yielded) {
+        return;
+      }
       // Project assistant text first: removing reply directives may join grant fragments.
       const delta = redactDelta(directives.consume(raw)?.text ?? "");
       if (delta) {
@@ -266,7 +334,8 @@ export async function runAccountAttempt(
       prepareManagedAgyPlacement({
         account,
         conversationId,
-        model: route.model,
+        waitForEnrollment: delegationRun,
+        model: nativeModel,
         developerInstructions: prompt.developerInstructions,
         toolNames: tools.toolNames,
         bridge: tools,
@@ -274,9 +343,26 @@ export async function runAccountAttempt(
         assertCurrent,
       }),
   });
-  const text = tools.redactGrant(result.text);
   await tools[Symbol.asyncDispose]();
   assertCurrent();
+  if (yielded) {
+    if (!tools.didStopForYield()) {
+      throw new Error("Antigravity did not confirm that it ended the yielded turn.");
+    }
+    const target = params.sessionTarget;
+    await appendSessionYieldContext({
+      ...target,
+      agentId: target?.agentId ?? sessionAgentId,
+      sessionId: params.sessionId,
+      sessionKey: target?.sessionKey ?? params.sessionKey ?? params.sessionId,
+      config: params.config,
+      message: tools.redactGrant(yielded.message),
+      nativeInterruptMarker: false,
+      assertCurrent,
+    });
+    assertCurrent();
+  }
+  const text = yielded ? "" : tools.redactGrant(result.text);
   const finalText = tools.redactGrant(
     createStreamingDirectiveAccumulator().consume(text, { final: true })?.text ?? "",
   );
@@ -288,13 +374,95 @@ export async function runAccountAttempt(
         : { text: finalText, delta: finalText },
     );
   }
+  // The producing turn owns its history even when the Gateway delivers a queued reply.
+  const preparedReply = prepareAgentRunTerminalReply({ rawText: text });
+  const assistant =
+    preparedReply.terminalReply.disposition === "visible"
+      ? createAgentHarnessAssistantMessage(
+          { api: params.model.api, provider: params.provider, modelId: params.modelId },
+          preparedReply.text,
+          { aborted: false, tokenUsage: result.turnUsage },
+        )
+      : undefined;
+  let assistantTranscriptIdempotencyKey: string | undefined;
+  if (assistant) {
+    const scope = {
+      ...params.sessionTarget,
+      agentId: params.sessionTarget?.agentId ?? sessionAgentId,
+      sessionId: params.sessionId,
+      sessionKey: params.sessionTarget?.sessionKey ?? params.sessionKey ?? params.sessionId,
+    };
+    const display = {
+      hidden:
+        params.privateCompletion === true ||
+        params.currentInboundEventKind === "room_event" ||
+        params.sourceReplyDeliveryMode === "message_tool_only",
+      inputProvenance: params.inputProvenance,
+    };
+    const prepared = runAgentHarnessBeforeMessageWriteHook({
+      message: projectAgentHarnessTranscriptMessageForDisplay({ ...display, message: assistant }),
+      agentId: scope.agentId,
+      sessionKey: scope.sessionKey,
+      prepareAssistantTranscriptMessage: params.prepareAssistantTranscriptMessage,
+    });
+    if (prepared?.role === "assistant") {
+      assertCurrent();
+      const idempotencyKey = `antigravity-final:${params.runId}`;
+      const committed = await appendSessionTranscriptMessageByIdentityStrict({
+        ...scope,
+        config: params.config,
+        cwd: workspace,
+        runId: params.runId,
+        idempotencyLookup: "scan-assistant",
+        message: {
+          ...projectAgentHarnessTranscriptMessageForDisplay({ ...display, message: prepared }),
+          idempotencyKey,
+        },
+      });
+      if (committed.kind === "rejected") {
+        throw new Error("The session changed before Antigravity could save its reply.");
+      }
+      if (committed.kind === "result") {
+        assistantTranscriptIdempotencyKey = idempotencyKey;
+        const { appended, message, messageId, anchor } = committed.result;
+        if (appended) {
+          await publishSessionTranscriptUpdateByIdentity({
+            ...scope,
+            update: {
+              message,
+              messageId,
+              messageSeq: anchor?.rawSeq,
+              assistantItemIds: [assistantItemId],
+            },
+          }).catch(() => undefined);
+        }
+      }
+    }
+    assertCurrent();
+  }
   return {
     terminal: { kind: "ok" },
     sessionIdUsed: params.sessionId,
     sessionFileUsed: params.sessionFile,
     assistantTexts: text ? [text] : [],
     ...tools.result(),
-    lastAssistant: undefined,
+    ...(yielded
+      ? {
+          yieldDetected: true,
+          yieldAcknowledgment: yielded.acknowledgment && tools.redactGrant(yielded.acknowledgment),
+          yieldMessageWaitRegistered: yielded.messageWaitRegistered,
+          yieldExecWakeArmed: yielded.execWakeArmed,
+        }
+      : {}),
+    lastAssistant: assistant,
+    ...(assistant
+      ? {
+          currentAttemptAssistant: assistant,
+          currentAttemptCompletedAssistant: assistant,
+          assistantTranscriptOwned: true,
+          assistantTranscriptIdempotencyKey,
+        }
+      : {}),
     hasSuccessfulModelResponse: true,
     didSendViaMessagingTool: false,
     messagingToolSentTexts: [],

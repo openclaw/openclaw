@@ -765,6 +765,9 @@ export function loadControlUiSourceCatalog(): TranslationMap {
             registerModelControlsEnglish.catalog.chat.permissionControls.defaultWithMode,
           fullRequiresAdmin:
             registerPermissionPickerEnglish.catalog.chat.permissionControls.fullRequiresAdmin,
+          fullRequiresAntigravityModel:
+            registerModelControlsEnglish.catalog.chat.permissionControls
+              .fullRequiresAntigravityModel,
           requiresAdmin:
             registerPermissionPickerEnglish.catalog.chat.permissionControls.requiresAdmin,
           updateFailed: registerModelControlsEnglish.catalog.chat.permissionControls.updateFailed,

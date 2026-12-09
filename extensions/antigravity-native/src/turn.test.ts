@@ -7,7 +7,8 @@ import {
 } from "openclaw/plugin-sdk/process-runtime";
 import { resolvePreferredOpenClawTmpDir } from "openclaw/plugin-sdk/sandbox";
 import { describe, expect, it, vi } from "vitest";
-import { runBoundAgyTurn, type AgySessionBinding } from "./bound-turn.js";
+import { managedNativeAgent } from "./native-policy.js";
+import { runBoundAgyTurn, type AgySessionBinding, type OpenAgyBindingStore } from "./bound-turn.js";
 import { runAgyTurn } from "./turn.js";
 
 vi.mock("openclaw/plugin-sdk/process-runtime", async (importOriginal) => {
@@ -19,13 +20,14 @@ const expectedId = "8c3857ae-d629-42c3-896c-b1254237101e";
 const replacementId = "6a32b160-a8cd-4dfd-9530-81542943f744";
 const model = "gemini-3.8-flash-low";
 const prompt = "Known private test prompt";
+type CompareBinding = ReturnType<OpenAgyBindingStore>["compareAndApply"];
 
 const fixture = String.raw`
 const fs = require("node:fs");
-const [mode, exact, other, model] = process.argv.slice(1);
+const [mode, exact, other, model, agent] = process.argv.slice(1);
 const id = mode === "replacement" ? other : exact;
 const write = (object) => process.stdout.write(JSON.stringify(object) + "\n");
-write({event: "init", conversation_id: id, init: {model: mode === "wrong-model" ? "wrong" : model}});
+write({event: "init", conversation_id: id, init: {model: mode === "wrong-model" ? "wrong" : model, agent: mode === "wrong-agent" ? "default" : agent}});
 let input = "";
 process.stdin.setEncoding("utf8");
 process.stdin.on("data", (chunk) => {
@@ -70,6 +72,7 @@ async function withFixture(
     },
     cwd: string,
   ) => Promise<void>,
+  conversationId = expectedId,
 ) {
   const cwd = await mkdtemp(join(resolvePreferredOpenClawTmpDir(), "openclaw-agy-test-"));
   try {
@@ -77,7 +80,16 @@ async function withFixture(
       {
         open: async (signal, assertCurrent) => {
           const child = await createOwnedStdioProcess({
-            argv: [process.execPath, "-e", fixture, mode, expectedId, replacementId, model],
+            argv: [
+              process.execPath,
+              "-e",
+              fixture,
+              mode,
+              conversationId,
+              replacementId,
+              model,
+              managedNativeAgent,
+            ],
             cwd,
             env: {},
             exactEnv: true,
@@ -99,7 +111,6 @@ async function withFixture(
               });
               stdin.end();
             },
-            requiresServiceExit: false,
             async waitForSuccess() {
               const exit = await child.wait();
               return exit.code === 0 && !exit.signal;
@@ -112,7 +123,7 @@ async function withFixture(
         },
         requestedModel: model,
         readTranscriptCheckpoint: readFixtureCheckpoint("unchanged-transcript"),
-        expectedConversationId: expectedId,
+        expectedConversationId: conversationId,
         signal: AbortSignal.timeout(10_000),
         assertCurrent() {},
         bindConversation() {},
@@ -153,9 +164,12 @@ describe("Antigravity native turn", () => {
   it.each([
     ["replacement", /exact conversation/],
     ["wrong-model", /requested model/],
+    ["wrong-agent", /managed agent/],
   ])("never sends stdin on %s", async (mode, error) => {
     await withFixture(mode, async (options, cwd) => {
-      await expect(runAgyTurn(options)).rejects.toThrow(error);
+      await expect(runAgyTurn({ ...options, expectedAgent: managedNativeAgent })).rejects.toThrow(
+        error,
+      );
       expect(await readdir(cwd)).toEqual([]);
     });
   });
@@ -241,12 +255,14 @@ it("registers a fresh binding before stdin and resumes without rewriting it", as
     const route = { backend: "account", agentId: "main", profile: "profile-a", model } as const;
     let saved: AgySessionBinding | undefined;
     const store = {
-      delete: vi.fn(async () => false),
-      lookup: async () => saved,
-      registerIfAbsent: vi.fn(async (_id: string, binding: AgySessionBinding) => {
+      observe: async () => ({ value: saved, comparison: "fixture" }),
+      compareAndApply: vi.fn<CompareBinding>(async (_id, _comparison, intent) => {
         expect(await readdir(cwd)).toEqual([]);
-        saved = binding;
-        return true;
+        if (intent.action !== "set") {
+          throw new Error("Expected a new binding");
+        }
+        saved = intent.value;
+        return { status: "applied" as const };
       }),
     };
     const preparePlacement = vi.fn(async () => ({
@@ -267,54 +283,171 @@ it("registers a fresh binding before stdin and resumes without rewriting it", as
     await expect(runBoundAgyTurn(options)).resolves.toMatchObject({ conversationId: expectedId });
     await expect(runBoundAgyTurn(options)).resolves.toMatchObject({ conversationId: expectedId });
     expect(preparePlacement.mock.calls).toEqual([[undefined], [expectedId]]);
-    expect(store.registerIfAbsent).toHaveBeenCalledTimes(1);
+    expect(store.compareAndApply).toHaveBeenCalledTimes(1);
     // The bound conversation already holds the retained history.
     expect(restoreContext).toHaveBeenCalledOnce();
   });
 });
 
 it.for([
-  { cause: "rewind", generation: "after-rewind", compactionCount: 0 },
-  { cause: "compaction", generation: "original", compactionCount: 1 },
-])("seeds a new native cursor after $cause", async ({ generation, compactionCount }) => {
+  { cause: "rewind", generation: "after-rewind", compactionCount: 0, sameBranch: false },
+  { cause: "compaction", generation: "original", compactionCount: 1, sameBranch: false },
+  {
+    cause: "unverified native tool scope",
+    generation: "original",
+    compactionCount: 0,
+    sameBranch: true,
+  },
+])(
+  "seeds a new native cursor after $cause",
+  async ({ generation, compactionCount, sameBranch }) => {
+    await withFixture("context", async (wire, cwd) => {
+      const route = { backend: "account", agentId: "main", profile: "profile-a", model } as const;
+      const saved: AgySessionBinding = {
+        version: 2,
+        route,
+        workspace: cwd,
+        conversationId: replacementId,
+        transcriptGeneration: "original",
+        ...(!sameBranch && { nativeToolProfile: managedNativeAgent }),
+      };
+      let binding = saved;
+      const preparePlacement = vi.fn(async () => ({
+        open: wire.open,
+        [Symbol.asyncDispose]: async () => {},
+      }));
+      const restoreContext = vi.fn(async () => "Retained context");
+      const compareAndApply = vi.fn<CompareBinding>(async (_id, _comparison, intent) => {
+        if (intent.action !== "set") {
+          throw new Error("Expected a new binding");
+        }
+        binding = intent.value;
+        return { status: "applied" };
+      });
+      await expect(
+        runBoundAgyTurn({
+          ...wire,
+          sessionId: "host-session",
+          readTranscriptCheckpoint: readFixtureCheckpoint(generation, compactionCount, sameBranch),
+          workspace: cwd,
+          route,
+          catalog: { ...route, models: [{ id: model, label: "Flash Low" }] },
+          store: {
+            observe: async () => ({ value: binding, comparison: "observed" }),
+            compareAndApply,
+          },
+          restoreContext,
+          preparePlacement,
+        }),
+      ).resolves.toMatchObject({ conversationId: expectedId, text: "Pong!" });
+      expect(preparePlacement).toHaveBeenCalledExactlyOnceWith(undefined);
+      expect(restoreContext).toHaveBeenCalledOnce();
+      expect(compareAndApply).toHaveBeenCalledTimes(2);
+      expect(compareAndApply).toHaveBeenLastCalledWith("host-session", "observed", {
+        operation: "update",
+        action: "set",
+        value: expect.objectContaining({
+          conversationId: expectedId,
+          transcriptGeneration: generation,
+          compactionCount,
+          nativeToolProfile: managedNativeAgent,
+        }),
+      });
+    });
+  },
+);
+
+it("never writes a prompt when a fresh launch acknowledges the retired native conversation", async () => {
   await withFixture("context", async (wire, cwd) => {
     const route = { backend: "account", agentId: "main", profile: "profile-a", model } as const;
-    let saved: (AgySessionBinding & { transcriptGeneration: string }) | undefined = {
+    const saved: AgySessionBinding = {
       version: 2,
       route,
       workspace: cwd,
       conversationId: expectedId,
-      transcriptGeneration: "original",
     };
-    const restoreContext = vi.fn(async () => "Retained context");
-    const preparePlacement = vi.fn(async () => ({
-      open: wire.open,
-      [Symbol.asyncDispose]: async () => {},
-    }));
+    const compareAndApply = vi.fn();
+    await expect(
+      runBoundAgyTurn({
+        ...wire,
+        sessionId: "host-session",
+        workspace: cwd,
+        route,
+        catalog: { ...route, models: [{ id: model, label: "Flash Low" }] },
+        store: { observe: async () => ({ value: saved, comparison: "observed" }), compareAndApply },
+        restoreContext: async () => "Retained context",
+        preparePlacement: async (id) => {
+          expect(id).toBeUndefined();
+          return { open: wire.open, [Symbol.asyncDispose]: async () => {} };
+        },
+      }),
+    ).rejects.toThrow("reopened the old native conversation");
+    expect(compareAndApply).not.toHaveBeenCalled();
+    expect(await readdir(cwd)).toEqual([]);
+  });
+});
+
+it("restores retained history again when a replacement lost stdin before sending it", async () => {
+  await withFixture("context", async (wire, cwd) => {
+    const route = { backend: "account", agentId: "main", profile: "profile-a", model } as const;
+    let binding: AgySessionBinding = {
+      version: 2,
+      route,
+      workspace: cwd,
+      conversationId: "f8331ee6-0af4-4bad-ba39-4aab658c6d2b",
+    };
     const options = {
       ...wire,
       sessionId: "host-session",
-      readTranscriptCheckpoint: readFixtureCheckpoint(generation, compactionCount, false),
       workspace: cwd,
       route,
       catalog: { ...route, models: [{ id: model, label: "Flash Low" }] },
       store: {
-        lookup: async () => saved,
-        delete: async () => {
-          saved = undefined;
-          return true;
-        },
-        registerIfAbsent: vi.fn(async () => !saved),
+        observe: async () => ({ value: binding, comparison: "fixture" }),
+        compareAndApply: (async (_id, _comparison, intent) => {
+          if (intent.action !== "set") {
+            throw new Error("Expected a new binding");
+          }
+          binding = intent.value;
+          return { status: "applied" as const };
+        }) satisfies CompareBinding,
       },
-      restoreContext,
-      preparePlacement,
+      restoreContext: async () => "Retained context",
     };
-    await expect(runBoundAgyTurn(options)).resolves.toMatchObject({ text: "Pong!" });
-    expect(preparePlacement).toHaveBeenCalledExactlyOnceWith(undefined);
-    expect(restoreContext).toHaveBeenCalledOnce();
-    expect(options.store.registerIfAbsent).toHaveBeenCalledWith(
-      "host-session",
-      expect.objectContaining({ transcriptGeneration: generation, compactionCount }),
+    await expect(
+      runBoundAgyTurn({
+        ...options,
+        preparePlacement: async () => ({
+          async open(signal, assertCurrent) {
+            const child = await wire.open(signal, assertCurrent);
+            return {
+              ...child,
+              async writePrompt() {
+                throw new Error("Stdin closed before sending");
+              },
+            };
+          },
+          [Symbol.asyncDispose]: async () => {},
+        }),
+      }),
+    ).rejects.toThrow("Stdin closed before sending");
+    expect(await readdir(cwd)).toEqual([]);
+
+    await withFixture(
+      "context",
+      async (retryWire) => {
+        const preparePlacement = vi.fn(async () => ({
+          open: retryWire.open,
+          [Symbol.asyncDispose]: async () => {},
+        }));
+        await expect(runBoundAgyTurn({ ...options, preparePlacement })).resolves.toMatchObject({
+          conversationId: replacementId,
+          text: "Pong!",
+        });
+        expect(preparePlacement).toHaveBeenCalledExactlyOnceWith(undefined);
+        expect(binding.nativeToolProfile).toBe(managedNativeAgent);
+      },
+      replacementId,
     );
   });
 });
@@ -334,12 +467,14 @@ it("carries retained context into a fresh conversation and launches nothing with
       route,
       catalog: { ...route, models: [{ id: model, label: "Flash Low" }] },
       store: {
-        lookup: async () => saved,
-        delete: async () => false,
-        registerIfAbsent: async (_id: string, binding: AgySessionBinding) => {
-          saved = binding;
-          return true;
-        },
+        observe: async () => ({ value: saved, comparison: "fixture" }),
+        compareAndApply: (async (_id, _comparison, intent) => {
+          if (intent.action !== "set") {
+            throw new Error("Expected a new binding");
+          }
+          saved = intent.value;
+          return { status: "applied" as const };
+        }) satisfies CompareBinding,
       },
       preparePlacement,
     };
@@ -364,9 +499,8 @@ it("refuses a mismatched catalog or cursor before launch", async () => {
   await withFixture("valid", async (wire, cwd) => {
     const route = { backend: "account", agentId: "main", profile: "profile-a", model } as const;
     const store = {
-      lookup: vi.fn<() => Promise<AgySessionBinding | undefined>>(),
-      delete: vi.fn(async () => false),
-      registerIfAbsent: vi.fn(),
+      observe: vi.fn<() => Promise<{ value: AgySessionBinding; comparison: string }>>(),
+      compareAndApply: vi.fn(),
     };
     const preparePlacement = vi.fn(async () => ({
       open: wire.open,
@@ -401,16 +535,19 @@ it("refuses a mismatched catalog or cursor before launch", async () => {
       workspace: cwd,
       conversationId: expectedId,
     };
-    store.lookup.mockResolvedValueOnce({ ...binding, workspace: join(cwd, "elsewhere") });
-    await expect(runBoundAgyTurn(opts)).rejects.toThrow(/agent, workspace, profile, or model/);
-    store.lookup.mockResolvedValueOnce({
-      ...binding,
-      route: { ...route, agentId: "other-agent" },
+    store.observe.mockResolvedValueOnce({
+      value: { ...binding, workspace: join(cwd, "elsewhere") },
+      comparison: "fixture",
     });
     await expect(runBoundAgyTurn(opts)).rejects.toThrow(/agent, workspace, profile, or model/);
-    store.lookup.mockResolvedValueOnce({
-      ...binding,
-      route: { ...route, profile: "new-enrollment" },
+    store.observe.mockResolvedValueOnce({
+      value: { ...binding, route: { ...route, agentId: "other-agent" } },
+      comparison: "fixture",
+    });
+    await expect(runBoundAgyTurn(opts)).rejects.toThrow(/agent, workspace, profile, or model/);
+    store.observe.mockResolvedValueOnce({
+      value: { ...binding, route: { ...route, profile: "new-enrollment" } },
+      comparison: "fixture",
     });
     await expect(runBoundAgyTurn(opts)).rejects.toThrow(/agent, workspace, profile, or model/);
     expect(preparePlacement).not.toHaveBeenCalled();
@@ -428,9 +565,11 @@ it("does not submit input if an existing binding wins the create-once write", as
       route,
       catalog: { ...route, models: [{ id: model, label: "Flash Low" }] },
       store: {
-        lookup: async () => undefined,
-        delete: async () => false,
-        registerIfAbsent: async () => false,
+        observe: async () => ({ value: undefined, comparison: "fixture" }),
+        compareAndApply: async () => ({
+          status: "conflict" as const,
+          current: { value: undefined, comparison: "raced" },
+        }),
       },
       restoreContext: async () => "",
       preparePlacement: async () => ({
@@ -473,9 +612,8 @@ it.each(["stale-before-launch", "settled-child"] as const)(
         route,
         catalog: { ...route, models: [{ id: model, label: "Flash Low" }] },
         store: {
-          lookup: async () => undefined,
-          delete: async () => false,
-          registerIfAbsent: async () => true,
+          observe: async () => ({ value: undefined, comparison: "fixture" }),
+          compareAndApply: async () => ({ status: "applied" as const }),
         },
         restoreContext: async () => "",
         preparePlacement: async () => {

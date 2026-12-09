@@ -1,7 +1,9 @@
 import type { Writable } from "node:stream";
 import { formatErrorMessage } from "@openclaw/normalization-core/error-coercion";
+import { isPidDefinitelyDead } from "../shared/pid-alive.js";
 import { settlesWithin } from "../shared/settle-within.js";
 import { createChildAdapter } from "./supervisor/adapters/child.js";
+import { isOwnedProcessGroupGone } from "./supervisor/service-child-group-ownership.js";
 import type {
   AwaitedStdoutConsumer,
   ProcessCleanupResult,
@@ -76,6 +78,49 @@ export async function createOwnedStdioProcess(
       { cause: new AggregateError([error, cleanup.failure], formatErrorMessage(error)) },
     );
   }
+}
+
+/** Observe a previously recorded scope. Unknown or still-live owners retain their resources. */
+export async function isOwnedStdioTreeRetired(scope: unknown): Promise<boolean> {
+  if (!scope || typeof scope !== "object" || !("kind" in scope)) {
+    return false;
+  }
+  try {
+    if (scope.kind === "posix-group" && process.platform !== "win32") {
+      if (
+        !("groupPid" in scope) ||
+        !("supervisorPid" in scope) ||
+        !isPositivePid(scope.groupPid) ||
+        !isPositivePid(scope.supervisorPid)
+      ) {
+        return false;
+      }
+      return isPidDefinitelyDead(scope.supervisorPid) && isOwnedProcessGroupGone(scope.groupPid);
+    }
+    if (
+      process.platform === "win32" &&
+      scope.kind === "windows-job" &&
+      "launcherPid" in scope &&
+      isPositivePid(scope.launcherPid) &&
+      isPidDefinitelyDead(scope.launcherPid) &&
+      "name" in scope &&
+      typeof scope.name === "string" &&
+      /^Local\\OpenClawTooling-[0-9a-f-]{36}$/u.test(scope.name)
+    ) {
+      const { isSupported, WindowsJob } = await import("@openclaw/proc-safe/windows-job");
+      if (isSupported()) {
+        using job = WindowsJob.open(scope.name);
+        return job === null;
+      }
+    }
+  } catch {
+    // A failed observation never authorizes cleanup.
+  }
+  return false;
+}
+
+function isPositivePid(value: unknown): value is number {
+  return typeof value === "number" && Number.isSafeInteger(value) && value > 0;
 }
 
 /** Protocol EOF requests shutdown; only the spawn owner can certify descendant extinction. */

@@ -9,6 +9,7 @@ import { resolveManagedAgyAccount } from "./managed-account.js";
 import type { AgyEnrollmentOwner } from "./managed-enrollment.js";
 import { openManagedMcp } from "./managed-mcp.js";
 import { prepareManagedAgyPlacement } from "./managed-placement.js";
+import { managedNativeAgent } from "./native-policy.js";
 import { runAgyTurn } from "./turn.js";
 
 export async function summarizeAgyCheckpoint(
@@ -61,8 +62,7 @@ export async function summarizeAgyCheckpoint(
     );
   }
 
-  // Never send a control prompt into the chat's native cursor. This uses the
-  // same service, model and enrollment, with no authorized tools, runner or Full grant.
+  // Run the control prompt on the enrolled model in a separate process without tools.
   await using bridge = await openManagedMcp({
     tools: [],
     signal,
@@ -84,6 +84,7 @@ export async function summarizeAgyCheckpoint(
   const result = await runAgyTurn({
     open: (launchSignal, assertLaunchCurrent) => placement.open(launchSignal, assertLaunchCurrent),
     requestedModel: model,
+    expectedAgent: managedNativeAgent,
     prompt,
     signal,
     assertCurrent,

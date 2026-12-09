@@ -12,6 +12,7 @@ import {
   parseAgentSessionKey,
 } from "../../routing/session-key.js";
 import { createLazyPromise } from "../../shared/lazy-promise.js";
+import { resolveUserPath } from "../../utils.js";
 import {
   mergeAcceptedSessionSpawnsForRun,
   normalizeAcceptedSessionSpawnResult,
@@ -303,6 +304,27 @@ export function createSessionsSpawnTool(
         const thinkingOverrideRaw = readToolStringParam(params, "thinking");
         const cyberAccessProgram = readSessionsSpawnCyberAccessProgram(params, runtime);
         const cwd = readToolStringParam(params, "cwd");
+        if (opts?.isolatedRequester && runtime === "acp") {
+          return jsonResult({
+            status: "forbidden",
+            error: 'Antigravity delegates through OpenClaw subagents. Set runtime="subagent".',
+          });
+        }
+        if (
+          opts?.isolatedRequester &&
+          (params.worktree === true ||
+            params.placement !== undefined ||
+            readToolStringParam(params, "projectId") ||
+            readToolStringParam(params, "projectGitUrl") ||
+            (cwd &&
+              (!opts.workspaceDir || resolveUserPath(cwd) !== resolveUserPath(opts.workspaceDir))))
+        ) {
+          return jsonResult({
+            status: "forbidden",
+            error:
+              "This Antigravity chat can delegate from its approved workspace. Omit workspace and placement overrides.",
+          });
+        }
         const mode = params.mode === "run" || params.mode === "session" ? params.mode : undefined;
         const cleanup = params.cleanup === "delete" ? "delete" : "keep";
         const expectsCompletionMessage = !collect && params.expectsCompletionMessage !== false;
@@ -450,6 +472,7 @@ export function createSessionsSpawnTool(
           inheritedToolPolicySource: opts?.inheritedToolPolicySource,
           workspaceDir: opts?.workspaceDir,
           sessionPermissionPolicy: opts?.sessionPermissionPolicy,
+          isolatedRequester: opts?.isolatedRequester,
         });
 
         if (runtime === "acp") {

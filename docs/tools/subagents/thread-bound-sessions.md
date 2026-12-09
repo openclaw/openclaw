@@ -14,6 +14,9 @@ its own new thread. Follow-up user messages in that thread keep routing to the
 same sub-agent session, while the conversation you spawned it from stays with
 your agent.
 
+After you stop an active reply in a persistent subagent session, you can send
+your next message in the same thread.
+
 Embedded and CLI-backed agents use the current conversation for thread spawning.
 The runtime advertises thread-bound spawning only when it can identify that
 conversation and the channel policy permits spawning. Caller-provided MCP

@@ -67,9 +67,9 @@ import {
 } from "./host-capability-workspace.js";
 import { normalizeNativeOperationCwd, prepareAgentHarnessEnvironment } from "./host-environment.js";
 import {
-  captureIsolatedHostToolPlacement,
-  prepareIsolatedHostToolPlacement,
-} from "./host-isolated-tool-placement.js";
+  captureAntigravityToolPlacement,
+  prepareAntigravityToolPlacement,
+} from "./host-antigravity-tools.js";
 import { bindHarnessMedia } from "./host-media.js";
 import {
   registerAgentHarnessBeforeToolCallRetention,
@@ -182,7 +182,7 @@ export function createAgentHarnessHostCapabilities(params: AgentHarnessHostCapab
   };
   const requester = buildHarnessHostRequester(attempt);
   const config = attempt.config ? cloneSnapshot(attempt.config) : undefined;
-  const isolatedToolPlacement = captureIsolatedHostToolPlacement(params);
+  const antigravityToolPlacement = captureAntigravityToolPlacement(params);
   const hostSandboxEnabled = attempt.sandbox?.enabled === true;
   const requiredWorkspace = captureRequiredWorkspaceToolFloor(attempt, params.pluginId, config);
   const capturedWorkspaceOptions = requiredWorkspace?.apply();
@@ -524,9 +524,9 @@ export function createAgentHarnessHostCapabilities(params: AgentHarnessHostCapab
     bindToolSurface: (tools, options) => bindTools(tools, options, () => {}),
     /** @deprecated Await createToolSurfaceAsync for worker-backed tool construction. Supported through 2026-12-31. Removal in the first January 2027 stable release. */
     createToolSurface: (options, bindingOptions) => {
-      if (isolatedToolPlacement) {
+      if (antigravityToolPlacement) {
         throw new AgentHarnessPreflightError(
-          "Antigravity requires the isolated async tool surface.",
+          "Antigravity requires the asynchronous Gateway tool surface.",
         );
       }
       warnPluginSdkDeprecation({
@@ -548,19 +548,16 @@ export function createAgentHarnessHostCapabilities(params: AgentHarnessHostCapab
       );
     },
     createToolSurfaceAsync: async (requestedOptions, requestedBinding) => {
-      const isolated = isolatedToolPlacement
-        ? await prepareIsolatedHostToolPlacement(
-            isolatedToolPlacement,
+      const placement = antigravityToolPlacement
+        ? prepareAntigravityToolPlacement(
+            antigravityToolPlacement,
             requestedOptions,
             requestedBinding,
             Boolean(boundGatewayContext) && !hostSandboxEnabled && !requiredWorkspace,
-            assertActive,
-            lifetime.bindAbortSignal(attemptSignal),
           )
         : undefined;
-      const options = isolated?.options ?? requestedOptions;
-      const bindingOptions = isolated?.bindingOptions ?? requestedBinding;
-      const isolatedLocalRunner = isolated?.runner;
+      const options = placement?.options ?? requestedOptions;
+      const bindingOptions = placement?.bindingOptions ?? requestedBinding;
       const readDelegationConfig = readToolPolicyConfig(options);
       const librarySelections = skillResourceSnapshot(options)?.librarySelections ?? [];
       const library = librarySelections.length
@@ -577,8 +574,7 @@ export function createAgentHarnessHostCapabilities(params: AgentHarnessHostCapab
         createOpenClawCodingToolsInternalAsync(
           {
             ...inputs.options,
-            isolatedLocalRunner,
-            isolatedFileWorkspace: isolated?.fileWorkspace,
+            ...(placement && { antigravityHostTools: true as const }),
           },
           inputs.skillReadResources,
           undefined,
@@ -589,17 +585,7 @@ export function createAgentHarnessHostCapabilities(params: AgentHarnessHostCapab
           },
         ),
       );
-      return bindCreatedTools(
-        isolatedLocalRunner
-          ? sourceTools.filter(
-              (tool) =>
-                tool.name === "exec" ||
-                (isolated?.fileWorkspace &&
-                  ["read", "ls", "write", "edit", "apply_patch"].includes(tool.name)),
-            )
-          : sourceTools,
-        bindingOptions,
-      );
+      return bindCreatedTools(sourceTools, bindingOptions);
     },
     prepareMutableFileApproval: async (request) => {
       assertActive();

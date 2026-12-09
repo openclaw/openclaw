@@ -1,6 +1,7 @@
 import { addAbortListener } from "node:events";
 import { createBoundedLineFramer } from "openclaw/plugin-sdk/process-runtime";
 import { isRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
+import { AgyVerificationRequired, readAgyVerificationFrame } from "./native-verification.js";
 
 const MAX_FRAME_BYTES = 1024 * 1024;
 const MAX_OUTPUT_BYTES = 8 * MAX_FRAME_BYTES;
@@ -21,7 +22,7 @@ export type AgyTurnResult = AgyInit & {
 };
 
 type AgyFrame =
-  | { kind: "init"; id: string; model: string }
+  | { kind: "init"; id: string; model: string; agent: unknown }
   | { kind: "step"; id: string; delta?: string; usage?: AgyUsage }
   | { kind: "terminal"; id: string; successful: boolean; text: string };
 
@@ -79,7 +80,12 @@ function decodeFrame(line: Buffer): AgyFrame {
       if (typeof init.model !== "string" || !init.model) {
         throw new Error("Antigravity did not acknowledge a model selection.");
       }
-      return { kind: "init", id: conversationId(value.conversation_id), model: init.model };
+      return {
+        kind: "init",
+        id: conversationId(value.conversation_id),
+        model: init.model,
+        agent: init.agent,
+      };
     }
     case "step_update": {
       const step = record(value.step_update);
@@ -97,6 +103,9 @@ function decodeFrame(line: Buffer): AgyFrame {
     }
     case "result": {
       const result = record(value.result);
+      if (readAgyVerificationFrame(value)) {
+        throw new AgyVerificationRequired();
+      }
       if (typeof result.response !== "string" && result.status === "SUCCESS") {
         throw new Error("Antigravity returned a successful result without response text.");
       }
@@ -116,7 +125,6 @@ function decodeFrame(line: Buffer): AgyFrame {
 export type AgyTurnTransport = {
   consumeStdout: (consume: (chunk: Uint8Array) => Promise<void>) => Promise<void>;
   writePrompt: (message: string) => Promise<void>;
-  requiresServiceExit: boolean;
   waitForSuccess: () => Promise<boolean>;
   cancel: () => void;
   close: (force: boolean) => Promise<void>;
@@ -127,6 +135,7 @@ type RunAgyTurnOptions = {
   open: (signal: AbortSignal, assertCurrent: () => void) => Promise<AgyTurnTransport>;
   requestedModel: string;
   expectedConversationId?: string;
+  expectedAgent?: string;
   prompt: string;
   signal: AbortSignal;
   assertCurrent: () => void;
@@ -156,7 +165,6 @@ export async function runAgyTurn(options: RunAgyTurnOptions): Promise<AgyTurnRes
   let init: AgyInit | undefined;
   let terminal: Extract<AgyFrame, { kind: "terminal" }> | undefined;
   let completed = false;
-  let serviceExited = false;
   try {
     options.signal.throwIfAborted();
     await child.consumeStdout(async (chunk) => {
@@ -167,28 +175,6 @@ export async function runAgyTurn(options: RunAgyTurnOptions): Promise<AgyTurnRes
       }
       for (const line of framer.push(buffer)) {
         options.signal.throwIfAborted();
-        if (
-          child.requiresServiceExit &&
-          terminal &&
-          !serviceExited &&
-          line.equals(Buffer.from('{"event":"openclaw_service_exit","ok":true}'))
-        ) {
-          serviceExited = true;
-          continue;
-        }
-        if (
-          child.requiresServiceExit &&
-          !init &&
-          line.equals(
-            Buffer.from(
-              '{"event":"openclaw_service_exit","ok":false,"reason":"account-verification-required"}',
-            ),
-          )
-        ) {
-          throw new Error(
-            "Google Antigravity is signed in but not ready to run. Check the account’s verification in stock Antigravity. No prompt was sent.",
-          );
-        }
         const frame = decodeFrame(line);
         if (terminal) {
           throw new Error("Antigravity emitted output after the terminal result.");
@@ -204,6 +190,11 @@ export async function runAgyTurn(options: RunAgyTurnOptions): Promise<AgyTurnRes
           }
           if (frame.model !== options.requestedModel) {
             throw new Error("Antigravity did not acknowledge the requested model.");
+          }
+          if (options.expectedAgent !== undefined && frame.agent !== options.expectedAgent) {
+            throw new Error(
+              "Antigravity did not acknowledge the managed agent. No prompt was sent.",
+            );
           }
           init = { conversationId: frame.id, acknowledgedModel: frame.model };
           await options.bindConversation(init);
@@ -233,7 +224,7 @@ export async function runAgyTurn(options: RunAgyTurnOptions): Promise<AgyTurnRes
     if (framer.pendingByteLength || !init || !terminal) {
       throw new Error("Antigravity exited before returning a complete native result.");
     }
-    if (!successful || !terminal.successful || (child.requiresServiceExit && !serviceExited)) {
+    if (!successful || !terminal.successful) {
       throw new Error("Antigravity did not complete the native turn successfully.");
     }
     completed = true;

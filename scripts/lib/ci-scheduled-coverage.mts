@@ -324,14 +324,6 @@ export function listScheduledTestFiles(): string[] {
   // These scheduled Vitest wrappers execute standalone Node/Python child tests.
   const delegated: Array<[string, (file: string) => boolean]> = [
     [
-      "test/scripts/antigravity-service-fixtures.test.ts",
-      (file) =>
-        file === "extensions/antigravity-native/assets/full-runner.test.py" ||
-        file === "extensions/antigravity-native/assets/local-service.test.mjs" ||
-        file === "extensions/antigravity-native/assets/local-service-verification.test.mjs" ||
-        file === "extensions/antigravity-native/assets/verification-guard/handoff.test.mjs",
-    ],
-    [
       "test/scripts/telegram-e2e-userbot-skill.test.ts",
       (file) =>
         file.startsWith(".agents/skills/telegram-e2e-userbot/scripts/") &&

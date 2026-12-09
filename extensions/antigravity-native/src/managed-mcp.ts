@@ -23,6 +23,8 @@ export async function openManagedMcp(params: {
   callTool: CallTool;
   signal: AbortSignal;
   assertCurrent: () => void;
+  yieldClaimed?: () => boolean;
+  onDelegationResponseLost?: () => void;
 }) {
   const methods = new Set(params.tools.map(({ name }) => name));
   const listing = JSON.stringify({ tools: params.tools });
@@ -39,6 +41,10 @@ export async function openManagedMcp(params: {
   const callIds = new Set<string | number>();
   let requests = 0;
   let closing: Promise<void> | undefined;
+  let yieldInFlight = false;
+  let yieldResponseWritten = false;
+  let yieldStopRequested = false;
+  let yieldStopConfirmed = false;
 
   function assertCurrent() {
     signal.throwIfAborted();
@@ -51,23 +57,32 @@ export async function openManagedMcp(params: {
       res.writeHead(401).end();
       return;
     }
-    if (req.url !== "/mcp") {
+    const yieldHook = req.url === "/yield" && methods.has("sessions_yield");
+    if (req.url !== "/mcp" && !yieldHook) {
       res.writeHead(404).end();
-      return;
-    }
-    if (req.method !== "POST") {
-      res.writeHead(405, { allow: "POST" }).end();
       return;
     }
     if (++requests > MAX_REQUESTS) {
       res.writeHead(429).end();
       return;
     }
+    if (yieldHook && req.method === "GET") {
+      assertCurrent();
+      yieldStopRequested ||= yieldResponseWritten;
+      res
+        .writeHead(200, { "content-type": "application/json" })
+        .end(yieldStopRequested ? '{"terminationBehavior":"terminate"}' : "{}");
+      return;
+    }
+    if (req.method !== "POST") {
+      res.writeHead(405, { allow: yieldHook ? "GET, POST" : "POST" }).end();
+      return;
+    }
     const chunks: Buffer[] = [];
     let size = 0;
     for await (const chunk of req) {
       const bytes = Buffer.from(chunk);
-      if ((size += bytes.length) > MAX_FRAME_BYTES) {
+      if ((size += bytes.length) > (yieldHook ? 512 : MAX_FRAME_BYTES)) {
         req.destroy();
         return;
       }
@@ -78,6 +93,16 @@ export async function openManagedMcp(params: {
       message = JSON.parse(Buffer.concat(chunks, size).toString("utf8"));
     } catch {
       res.writeHead(400).end();
+      return;
+    }
+    if (yieldHook) {
+      assertCurrent();
+      yieldStopConfirmed ||=
+        yieldStopRequested &&
+        isRecord(message) &&
+        message.terminationReason === "TERMINAL_CUSTOM_HOOK" &&
+        message.fullyIdle === true;
+      res.writeHead(200, { "content-type": "application/json" }).end("{}");
       return;
     }
     if (!isRecord(message) || message.jsonrpc !== "2.0") {
@@ -99,13 +124,16 @@ export async function openManagedMcp(params: {
       res.writeHead(400).end();
       return;
     }
-    const reply = (result: unknown, isError = false) => {
+    const reply = (result: unknown, isError = false, onFinish?: () => void) => {
       assertCurrent();
       const payload = redactGrant(
         JSON.stringify({ jsonrpc: "2.0", id, [isError ? "error" : "result"]: result }),
       );
       if (Buffer.byteLength(payload) > MAX_FRAME_BYTES) {
         throw new Error("Antigravity MCP response exceeds its protocol limit.");
+      }
+      if (onFinish) {
+        res.once("finish", onFinish);
       }
       res.writeHead(200, { "content-type": "application/json" }).end(payload);
     };
@@ -141,11 +169,22 @@ export async function openManagedMcp(params: {
           );
           break;
         }
+        const isYield = input.name === "sessions_yield";
+        if (yieldInFlight || params.yieldClaimed?.() || (isYield && pending.size > 0)) {
+          reply({ code: -32000, message: "A tool is settling. Wait for its result." }, true);
+          break;
+        }
         callIds.add(id);
+        yieldInFlight = isYield;
         const disconnected = new AbortController();
         res.once("close", () => {
           if (!res.writableFinished) {
             disconnected.abort();
+            if (!signal.aborted && (input.name === "sessions_spawn" || params.yieldClaimed?.())) {
+              // An accepted spawn may outlive this HTTP request. Close the native
+              // attempt so loss of its receipt cannot turn into another spawn.
+              params.onDelegationResponseLost?.();
+            }
           }
         });
         const work = params.callTool(
@@ -156,8 +195,23 @@ export async function openManagedMcp(params: {
         );
         pending.add(work);
         try {
-          reply(await work);
+          const result = await work;
+          const confirmsYield =
+            isYield && params.yieldClaimed?.() && isRecord(result) && result.isError !== true;
+          reply(
+            result,
+            false,
+            confirmsYield
+              ? () => {
+                  // Stream completion precedes the stock CLI's next invocation hook.
+                  yieldResponseWritten = true;
+                }
+              : undefined,
+          );
         } finally {
+          if (isYield) {
+            yieldInFlight = false;
+          }
           pending.delete(work);
         }
         break;
@@ -206,6 +260,7 @@ export async function openManagedMcp(params: {
     return {
       url: "http://127.0.0.1:" + address.port + "/mcp",
       authorization,
+      didStopForYield: () => yieldStopConfirmed,
       redactGrant,
       createGrantDeltaRedactor() {
         let heldPrefix = "";

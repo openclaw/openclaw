@@ -147,6 +147,32 @@ describe("chat pane model-setting permissions", () => {
     ).toBe("You don’t have permission to change this session’s permissions.");
   });
 
+  it("explains why an inherited Antigravity model cannot grant Full access", async () => {
+    const { state, selectedSession } = await createControlsFixture("operator.admin");
+    const controls = renderControls(state, {
+      selectedSession: {
+        ...selectedSession,
+        modelProvider: "antigravity-native",
+        modelOverrideSource: null,
+        permissionMode: "guarded",
+      },
+    });
+    const root = document.body.appendChild(document.createElement("div"));
+    const picker = mountSolid(ChatPermissionPicker, controls.permissionPicker, root);
+    try {
+      picker.container.querySelector<HTMLButtonElement>("[data-chat-permission-select]")!.click();
+      await waitForSolid(() => {
+        const full = picker.container.querySelector('[data-chat-permission-option="full"]');
+        expect(full?.matches(":disabled")).toBe(true);
+        expect(full?.textContent).toContain("Choose a specific Antigravity model");
+      });
+      expect(state.request.mock.calls.some(([method]) => method === "sessions.patch")).toBe(false);
+    } finally {
+      picker.dispose();
+      root.remove();
+    }
+  });
+
   it("uses live permission facts while the model catalog is still unavailable", async () => {
     const { state, selectedSession, access } =
       await createControlsFixture("operator.sessions.write");

@@ -12,6 +12,13 @@ The read-only catalogs a harness exposes to OpenClaw control surfaces: native mo
 
 ## Native model inventory
 
+`hasSavedCatalogModel(params)` lets a harness validate a model reference for the
+target agent during a config change. Check the exact provider and model against
+that agent's saved account catalog. Return `undefined` for a reference the
+harness does not own. Leave native processes, credentials, and stored catalog
+state untouched. The result establishes catalog membership for config
+validation. Execution still checks the selected route and account.
+
 `loadModelCatalog(params)` lists models for the supplied agent, workspace, and
 config snapshot. Rows owned by native model selection set `nativeRuntime` to
 the harness ID and omit host `api` and `baseUrl` claims. Core does not enrich

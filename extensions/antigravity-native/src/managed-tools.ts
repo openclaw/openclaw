@@ -52,7 +52,14 @@ type ToolSettlement = {
   error?: string;
 };
 
-export async function createBoundTools(params: Attempt, workspace: string, signal: AbortSignal) {
+export async function createBoundTools(
+  params: Attempt,
+  workspace: string,
+  signal: AbortSignal,
+  onYield: NonNullable<
+    Parameters<NonNullable<Attempt["hostCapabilities"]["createToolSurfaceAsync"]>>[0]
+  >["onYield"],
+) {
   const { createToolSurfaceAsync } = params.hostCapabilities;
   if (!createToolSurfaceAsync || !params.observeToolTerminal) {
     throw new AgentHarnessPreflightError(
@@ -99,6 +106,7 @@ export async function createBoundTools(params: Attempt, workspace: string, signa
         ? { send: params.onToolResult, messageChannel: params.messageChannel }
         : undefined,
       allowGatewaySubagentBinding: params.allowGatewaySubagentBinding,
+      onYield,
       preparedModelRuntime: params.preparedModelRuntime,
       modelProvider: params.provider,
       modelId: params.modelId,
@@ -131,7 +139,8 @@ export async function prepareManagedTools(
   workspace: string,
   signal: AbortSignal,
   assertCurrent: () => void,
-  onTranscriptFailure: () => void,
+  onToolReceiptLost: () => void,
+  yieldClaimed: () => boolean,
 ) {
   assertCurrent();
   const source = params.sessionTarget;
@@ -184,6 +193,8 @@ export async function prepareManagedTools(
     tools: declarations,
     signal,
     assertCurrent,
+    yieldClaimed,
+    onDelegationResponseLost: onToolReceiptLost,
     async callTool(name, args, callSignal, redactGrant) {
       const tool = tools.get(name);
       if (!dispatchReady || !tool || !target) {
@@ -353,7 +364,7 @@ export async function prepareManagedTools(
       });
       journal = write.catch(() => {
         if (!callSignal.aborted) {
-          onTranscriptFailure();
+          onToolReceiptLost();
         }
       });
       await write;

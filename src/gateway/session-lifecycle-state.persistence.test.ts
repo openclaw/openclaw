@@ -8,6 +8,7 @@ import * as termination from "../agents/run-termination.js";
 import { createAgentLifecycleTerminalBackstop } from "../auto-reply/reply/agent-lifecycle-terminal.js";
 import { setRuntimeConfigSnapshot } from "../config/io.js";
 import {
+  loadExactSessionEntry,
   loadSessionEntry,
   loadTranscriptEvents,
   patchSessionEntryCore,
@@ -123,6 +124,42 @@ async function stopSubscriptions(subscriptions: Subscriptions | undefined) {
   subscriptions?.transcriptUnsub();
   subscriptions?.lifecycleUnsub();
 }
+
+it.for(["rpc", "restart"] as const)(
+  "persists a native cancellation from %s with the correct restart receipt",
+  async (stopReason) => {
+    const target = createTarget("agent:main:subagent:native-stop");
+    const sessionId = "native-stop-session";
+    const runId = "native-stop-run";
+    await replaceSessionEntry(target, {
+      sessionId,
+      updatedAt: 1,
+      startedAt: 1,
+      lifecycleRunId: runId,
+    });
+    await patchSessionEntryCore(target, () => ({
+      nativeRestartRecovery: { runId, state: "running" },
+    }));
+    expect(loadExactSessionEntry(target)?.entry.nativeRestartRecovery).toEqual({
+      runId,
+      state: "running",
+    });
+    await lifecycleState.persistGatewaySessionLifecycleEvent({
+      sessionKey: target.sessionKey,
+      event: {
+        runId,
+        sessionId,
+        ts: 2,
+        data: { phase: "end", status: "cancelled", aborted: true, stopReason, endedAt: 2 },
+      },
+    });
+    const session = loadExactSessionEntry(target)?.entry;
+    expect(session).toMatchObject({ status: "killed", lastRunId: runId });
+    expect(session?.nativeRestartRecovery).toEqual(
+      stopReason === "restart" ? { runId, state: "running" } : undefined,
+    );
+  },
+);
 
 it("persists current-run timing after pre-start failure and clears it on the next run", async () => {
   const target = createTarget("agent:main:timing");

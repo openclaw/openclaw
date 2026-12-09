@@ -328,7 +328,10 @@ export function createSubagentRegistryContextCleanup(config: {
     shouldEmitEndedHookForRun: (params: {
       entry: SubagentRunRecord;
       reason: SubagentLifecycleEndedReason;
-    }) => params.reason === SUBAGENT_ENDED_REASON_KILLED || params.entry.spawnMode !== "session",
+    }) =>
+      params.entry.spawnMode !== "session" ||
+      (params.reason === SUBAGENT_ENDED_REASON_KILLED &&
+        params.entry.execution.preserveSessionOnCancellation !== true),
     emitSubagentEndedHookForRun,
   };
 }

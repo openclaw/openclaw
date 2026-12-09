@@ -108,8 +108,12 @@ export function requiresChatModelSetup(state: ChatModelSetupState): boolean {
   ) {
     return false;
   }
+  const session = state.activeSession;
+  const hasSessionModel =
+    (session?.modelOverrideSource === "user" || session?.modelOverrideSource === "inherited") &&
+    Boolean(session.model?.trim());
   return (
-    !state.selectedAgent.model?.primary?.trim() ||
+    (!hasSessionModel && !state.selectedAgent.model?.primary?.trim()) ||
     hasNoConnectedChatModel(state.chatModelCatalog ?? [], state.modelAuthStatusResult)
   );
 }

@@ -17,7 +17,6 @@ it("registers only an explicitly selected native account route", () => {
   expect(registerProvider).toHaveBeenCalledOnce();
   expect(registerProvider.mock.lastCall?.[0].auth.map((method) => method.id)).toEqual([
     "oauth-personal",
-    "oauth-business",
   ]);
   const harness = registerAgentHarness.mock.calls[0]?.[0];
   expect(harness).toMatchObject({

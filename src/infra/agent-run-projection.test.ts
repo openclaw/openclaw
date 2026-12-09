@@ -11,7 +11,10 @@ import type { AgentRunContext } from "./agent-run-registry.types.js";
 
 function projection(contexts: AgentRunContext[]) {
   return buildAgentRunProjectionIndex({
-    contexts: contexts.map((context) => ({ lifecycleGeneration: "current", ...context })),
+    contexts: contexts.map((context, index) => [
+      String(index),
+      { lifecycleGeneration: "current", ...context },
+    ]),
     lifecycleGeneration: "current",
   });
 }

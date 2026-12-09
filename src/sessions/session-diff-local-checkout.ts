@@ -27,6 +27,7 @@ export async function resolveGatewaySessionDiffCwd(cwd: string): Promise<string 
   if (process.platform !== "linux") {
     return cwd;
   }
+  // Older Linux deployments can leave behind exports with worker-written Git metadata.
   // A clean filter can run during a Git read, even with external diffs and
   // textconv disabled. The export can retain worker-written metadata across
   // mode changes; this boundary is about the path, not the session's grant.

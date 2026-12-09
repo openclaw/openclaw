@@ -695,7 +695,7 @@ test.each([
         permissionMode: expected,
       });
       expect(fixture.entry()?.antigravityFullAccessModel).toBe(
-        expected === "full" ? "selected" : undefined,
+        expected === "full" ? "gateway-host:selected" : undefined,
       );
       expect(fixture.respond.mock.calls[0]?.[1]?.entry).not.toHaveProperty(
         "antigravityFullAccessModel",
@@ -754,13 +754,13 @@ test.each([
             expect(fixture.entry()).not.toHaveProperty("antigravityFullAccessModel");
             fixture.client.connect.scopes = ["operator.admin"];
             await patch({ permissionMode: "full" });
-            expect(fixture.entry()?.antigravityFullAccessModel).toBe("selected");
+            expect(fixture.entry()?.antigravityFullAccessModel).toBe("gateway-host:selected");
             // A route writer outside the Gateway settings path also retires the receipt.
             await upsertSessionEntryCore(entryScope, { modelOverride: "elsewhere" });
             await upsertSessionEntryCore(entryScope, {
               modelOverride: "selected",
               permissionMode: "full",
-              antigravityFullAccessModel: "selected",
+              antigravityFullAccessModel: "gateway-host:selected",
             });
             expect(fixture.entry()?.permissionMode).toBe("guarded");
             expect(fixture.entry()).not.toHaveProperty("antigravityFullAccessModel");
@@ -812,7 +812,7 @@ test.each([
             expect(await readSessionEntryReadOnlyInWorker(entryScope)).toMatchObject({
               sessionId: successor.sessionId,
               permissionMode: "full",
-              antigravityFullAccessModel: "selected",
+              antigravityFullAccessModel: "gateway-host:selected",
             });
           },
         );

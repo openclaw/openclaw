@@ -33,7 +33,7 @@ it("delivers public preflight copy without verbose diagnostic disclosure", async
   const terminalErrors: unknown[] = [];
   const unsubscribe = onAgentRuntimeEvent((event) => {
     if (event.stream === "lifecycle" && event.data.phase === "error") {
-      terminalErrors.push(event.data.error);
+      terminalErrors.push(event.data);
     }
   });
   try {
@@ -41,7 +41,10 @@ it("delivers public preflight copy without verbose diagnostic disclosure", async
     expect(state.runWithModelFallbackMock).toHaveBeenCalledOnce();
     expect(state.runEmbeddedAgentMock).toHaveBeenCalledOnce();
     expect(failMock).toHaveBeenCalledWith("run_failed", error);
-    expect(terminalErrors).toEqual([userMessage]);
+    expect(terminalErrors).toEqual([
+      expect.objectContaining({ error: userMessage, errorNotice: userMessage, summaryAsTitle: true }),
+    ]);
+    expect(JSON.stringify(terminalErrors)).not.toContain("private-");
     expect(result).toMatchObject({
       kind: "final",
       payload: { text: userMessage, isError: true },

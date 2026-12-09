@@ -46,12 +46,15 @@ export function applySessionEntryWritePolicy(
   // rotating its transcript must not carry Full across as an inherited mode.
   if (normalizedEntry.permissionMode === "full" && !antigravityFullAccessModel) {
     const nextModel = resolvePinnedAntigravityModel(normalizedEntry);
+    const previousModel =
+      canonicalPreviousEntry && resolvePinnedAntigravityModel(canonicalPreviousEntry);
     if (
-      nextModel &&
-      (!canonicalPreviousEntry ||
-        canonicalPreviousEntry.sessionId !== normalizedEntry.sessionId ||
-        canonicalPreviousEntry.lifecycleRevision !== normalizedEntry.lifecycleRevision ||
-        resolvePinnedAntigravityModel(canonicalPreviousEntry) !== nextModel)
+      (previousModel && canonicalPreviousEntry?.antigravityFullAccessModel === previousModel) ||
+      (nextModel &&
+        (!canonicalPreviousEntry ||
+          canonicalPreviousEntry.sessionId !== normalizedEntry.sessionId ||
+          canonicalPreviousEntry.lifecycleRevision !== normalizedEntry.lifecycleRevision ||
+          previousModel !== nextModel))
     ) {
       normalizedEntry = { ...normalizedEntry, permissionMode: "guarded" };
     }

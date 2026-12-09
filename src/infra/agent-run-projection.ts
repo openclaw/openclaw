@@ -3,7 +3,7 @@ import type {
   AgentRunContext,
   AgentRunModel,
   ProjectedAgentRunIndex,
-  ProjectedAgentRunState,
+  ProjectedAgentRunProgress,
 } from "./agent-run-registry.types.js";
 
 export function projectedRunIdentity(agentId: string, value: string): string {
@@ -29,18 +29,27 @@ export function areAgentRunModelsEqual(
 }
 
 /** Admission waits cannot hide an independently running or queued producer. */
-function mergeProjectedAgentRunStates(
-  previous: ProjectedAgentRunState | undefined,
-  next: ProjectedAgentRunState | undefined,
-): ProjectedAgentRunState | undefined {
-  return previous === "running" ||
-    next === undefined ||
-    (previous === "queued" && next !== "running")
+function mergeProjectedAgentRunProgress(
+  previous: ProjectedAgentRunProgress | undefined,
+  next: ProjectedAgentRunProgress | undefined,
+): ProjectedAgentRunProgress | undefined {
+  if (!next) {
+    return previous;
+  }
+  if (!previous || previous.status === "capacity-wait") {
+    return next;
+  }
+  if (next.status === "capacity-wait" || previous === next) {
+    return previous;
+  }
+  const status = previous.status === "running" ? previous.status : next.status;
+  const soleRunId = previous.soleRunId === next.soleRunId ? previous.soleRunId : undefined;
+  return status === previous.status && soleRunId === previous.soleRunId
     ? previous
-    : next;
+    : { status, soleRunId };
 }
 
-export function resolveAgentRunProjectionProgressState(
+export function resolveAgentRunProjectionProgress(
   params: {
     sessionKeys: readonly string[];
     sessionId?: string;
@@ -48,7 +57,7 @@ export function resolveAgentRunProjectionProgressState(
     defaultAgentId?: string;
   },
   index: ProjectedAgentRunIndex,
-): ProjectedAgentRunState | undefined {
+): ProjectedAgentRunProgress | undefined {
   let agentId = params.agentId;
   if (agentId === undefined) {
     for (const key of params.sessionKeys) {
@@ -66,32 +75,32 @@ export function resolveAgentRunProjectionProgressState(
   const mayAdoptOwnerless =
     params.defaultAgentId !== undefined &&
     agentPrefix === projectedRunIdentity(params.defaultAgentId, "");
-  let status: ProjectedAgentRunState | undefined;
+  let progress: ProjectedAgentRunProgress | undefined;
   for (const sessionKey of params.sessionKeys) {
-    status = mergeProjectedAgentRunStates(status, index.sessionKeys.get(agentPrefix + sessionKey));
-    if (status === "running") {
-      return status;
-    }
+    progress = mergeProjectedAgentRunProgress(
+      progress,
+      index.sessionKeys.get(agentPrefix + sessionKey),
+    );
     if (mayAdoptOwnerless) {
-      status = mergeProjectedAgentRunStates(status, index.ownerlessSessionKeys.get(sessionKey));
-      if (status === "running") {
-        return status;
-      }
+      progress = mergeProjectedAgentRunProgress(
+        progress,
+        index.ownerlessSessionKeys.get(sessionKey),
+      );
     }
   }
   if (params.sessionId !== undefined) {
-    status = mergeProjectedAgentRunStates(
-      status,
+    progress = mergeProjectedAgentRunProgress(
+      progress,
       index.sessionIds.get(agentPrefix + params.sessionId),
     );
     if (mayAdoptOwnerless) {
-      status = mergeProjectedAgentRunStates(
-        status,
+      progress = mergeProjectedAgentRunProgress(
+        progress,
         index.ownerlessSessionIds.get(params.sessionId),
       );
     }
   }
-  return status;
+  return progress;
 }
 
 /** Canonicalizes every run-context field consumed by the session projection. */
@@ -112,26 +121,27 @@ export function projectedAgentRunInputKey(context: Readonly<AgentRunContext>): s
 }
 
 export function buildAgentRunProjectionIndex(params: {
-  contexts: Iterable<Readonly<AgentRunContext>>;
+  contexts: Iterable<readonly [string, Readonly<AgentRunContext>]>;
   lifecycleGeneration: string;
 }): ProjectedAgentRunIndex {
   const modelsBySessionId = new Map<string, AgentRunModel | null>();
   const pendingModelSessionIds = new Set<string>();
-  const sessionKeys = new Map<string, ProjectedAgentRunState>();
-  const sessionIds = new Map<string, ProjectedAgentRunState>();
-  const ownerlessSessionKeys = new Map<string, ProjectedAgentRunState>();
-  const ownerlessSessionIds = new Map<string, ProjectedAgentRunState>();
+  const sessionKeys = new Map<string, ProjectedAgentRunProgress>();
+  const sessionIds = new Map<string, ProjectedAgentRunProgress>();
+  const ownerlessSessionKeys = new Map<string, ProjectedAgentRunProgress>();
+  const ownerlessSessionIds = new Map<string, ProjectedAgentRunProgress>();
   const add = (
-    index: Map<string, ProjectedAgentRunState>,
+    index: Map<string, ProjectedAgentRunProgress>,
     key: string,
-    status: ProjectedAgentRunState,
+    progress: ProjectedAgentRunProgress,
   ) => {
     const previous = index.get(key);
-    if (previous !== status && mergeProjectedAgentRunStates(previous, status) === status) {
-      index.set(key, status);
+    const merged = mergeProjectedAgentRunProgress(previous, progress);
+    if (merged && previous !== merged) {
+      index.set(key, merged);
     }
   };
-  for (const context of params.contexts) {
+  for (const [runId, context] of params.contexts) {
     const queued = (context.capacityWaits?.size ?? 0) > 0;
     const agentId = context.agentId ?? parseAgentSessionKey(context.sessionKey)?.agentId;
     if (
@@ -163,20 +173,20 @@ export function buildAgentRunProjectionIndex(params: {
     ) {
       continue;
     }
-    const status = !queued
-      ? "running"
+    const progress: ProjectedAgentRunProgress = !queued
+      ? { status: "running", soleRunId: runId }
       : context.projectSessionActive === true
-        ? "queued"
-        : "capacity-wait";
+        ? { status: "queued", soleRunId: runId }
+        : { status: "capacity-wait" };
     if (context.sessionKey !== undefined && agentId) {
-      add(sessionKeys, projectedRunIdentity(agentId, context.sessionKey), status);
+      add(sessionKeys, projectedRunIdentity(agentId, context.sessionKey), progress);
     } else if (context.sessionKey !== undefined) {
-      add(ownerlessSessionKeys, context.sessionKey, status);
+      add(ownerlessSessionKeys, context.sessionKey, progress);
     }
     if (context.sessionId !== undefined && agentId) {
-      add(sessionIds, projectedRunIdentity(agentId, context.sessionId), status);
+      add(sessionIds, projectedRunIdentity(agentId, context.sessionId), progress);
     } else if (context.sessionId !== undefined) {
-      add(ownerlessSessionIds, context.sessionId, status);
+      add(ownerlessSessionIds, context.sessionId, progress);
     }
   }
   // Admission and queue waits have no candidate yet; they must not hide an executing sibling.

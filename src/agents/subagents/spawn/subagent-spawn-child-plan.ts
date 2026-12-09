@@ -271,6 +271,17 @@ export async function resolveSubagentChildPlan(params: {
       "Participating helpers require the OpenClaw runtime. Select an OpenClaw model for the child.",
     );
   }
+  if (
+    params.ctx.isolatedRequester &&
+    params.request.collect &&
+    params.requesterAgentId === params.targetAgentId &&
+    billingRoute.resolvedRuntime === "antigravity-native"
+  ) {
+    return rejectSubagentSpawnRequest(
+      "forbidden",
+      "A collector cannot run on this Antigravity enrollment while its parent waits for results. Choose another runtime or agent, or omit collect and yield for the result.",
+    );
+  }
   const launchAuthorization: SubagentLaunchAuthorization | undefined = params.request.model?.trim()
     ? { modelOverride: modelPlan.modelRef }
     : undefined;

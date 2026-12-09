@@ -28,7 +28,7 @@ import {
   replaceSessionEntry,
   replaceSessionEntrySync,
 } from "../config/sessions/session-accessor.js";
-import { clearAgentRunContext } from "../infra/agent-run-registry.js";
+import { clearAgentRunContext, registerAgentRunContext } from "../infra/agent-run-registry.js";
 import { rpcSourceTesting } from "../sessions/session-lifecycle-admission.test-support.js";
 import { onSessionLifecycleEvent } from "../sessions/session-lifecycle-events.js";
 import { captureAsyncWorkTracker } from "../shared/async-work-scope.js";
@@ -265,7 +265,24 @@ describe("queued collector session projection", () => {
       label: "Operator renamed collector",
       status: "running",
       hasActiveRun: true,
+      activeRunIds: [second!.runId],
     });
+    const independentRunId = "independent-run-on-collector-chat";
+    registerAgentRunContext(independentRunId, {
+      sessionKey: queued.key,
+      projectSessionActive: true,
+    });
+    try {
+      const rows = (await listChildren(context)).sessions;
+      const ambiguous = expectDefined(
+        rows.find((row) => row.key === queued.key),
+        "active row",
+      );
+      expect(ambiguous.hasActiveRun).toBe(true);
+      expect(ambiguous).not.toHaveProperty("activeRunIds");
+    } finally {
+      clearAgentRunContext(independentRunId);
+    }
   });
 
   it("keeps native spawn's normalized duplicate-label contract", async () => {

@@ -15,6 +15,7 @@ import {
   resolveDefaultAgentId,
 } from "../agents/agent-scope.js";
 import { prepareAuthProfileProvider } from "../agents/auth-profiles/store-runtime.js";
+import { resolveFastModeUnavailableMessage } from "../agents/fast-mode.js";
 import {
   requiresAgentHarnessPluginSelection,
   resolveAgentHarnessOwnerPluginIds,
@@ -656,6 +657,14 @@ function* projectSessionPatchSteps(
     }
     if (agentModelFallback) {
       next.modelFallback = agentModelFallback;
+    }
+  }
+
+  if (patch.fastMode !== undefined && next.fastMode !== undefined && next.fastMode !== false) {
+    const selected = resolveSessionModelRef(cfg, next, sessionAgentId);
+    const unavailable = selected && resolveFastModeUnavailableMessage(selected.provider);
+    if (unavailable) {
+      return invalid(unavailable);
     }
   }
 

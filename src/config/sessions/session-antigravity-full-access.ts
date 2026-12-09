@@ -1,4 +1,7 @@
-import { resolvePinnedAntigravityModel } from "./session-antigravity-full-access-write.js";
+import {
+  antigravityHostFullAccessReceipt,
+  resolvePinnedAntigravityModel,
+} from "./session-antigravity-full-access-write.js";
 import type { InternalSessionEntry } from "./types.js";
 
 const RUNTIME = "antigravity-native";
@@ -20,6 +23,6 @@ export function hasAntigravitySessionFullAccess(
     !entry.incognito &&
     attempt.provider === RUNTIME &&
     resolvePinnedAntigravityModel(entry) === attempt.modelId &&
-    entry.antigravityFullAccessModel === attempt.modelId
+    entry.antigravityFullAccessModel === antigravityHostFullAccessReceipt(attempt.modelId)
   );
 }

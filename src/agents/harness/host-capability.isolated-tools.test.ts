@@ -1,16 +1,18 @@
+import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { expectDefined } from "@openclaw/normalization-core/expect";
-import { afterEach, describe, expect, it, vi } from "vitest";
-import { projectAgentToolsExecPolicy } from "../agent-tools.execution-policy.js";
-import * as localRunner from "../isolated-local-tool-runner.js";
-import { resolveExecToolConfig } from "../lazy-exec-tool.js";
+import { describe, expect, it } from "vitest";
 import { createAdmittedHostCapabilityTestFixture } from "./host-capability.test-support.js";
 
-describe("Antigravity tool placement", () => {
-  afterEach(() => vi.restoreAllMocks());
-
-  async function prepare(permissionMode: "guarded" | "read-only" | "full" = "guarded") {
-    const workspaceDir = process.cwd();
-    const config = { tools: { profile: "full" as const } };
+describe("Antigravity Gateway tools", () => {
+  async function prepare(
+    permissionMode: "guarded" | "read-only" | "full" = "guarded",
+    deniedTools: string[] = [],
+    workspaceDir = process.cwd(),
+    antigravityFullAccess = false,
+  ) {
+    const config = { tools: { profile: "full" as const, deny: deniedTools } };
     const host = await createAdmittedHostCapabilityTestFixture(
       {
         runId: "local-antigravity-tools-" + permissionMode,
@@ -21,17 +23,21 @@ describe("Antigravity tool placement", () => {
         workspaceDir,
         config,
       },
-      { pluginId: "antigravity-native", gatewayContext: true },
+      { pluginId: "antigravity-native", gatewayContext: true, antigravityFullAccess },
     );
     return {
-      getTools: () =>
+      getTools: (allowDelegation = false) =>
         expectDefined(
           host.hostCapabilities.createToolSurfaceAsync,
           "async tool surface",
         )({
           workspaceDir,
           config,
-          forceMessageTool: true,
+          forceMessageTool: !allowDelegation,
+          ...(allowDelegation && {
+            allowGatewaySubagentBinding: true,
+            onYield: async () => {},
+          }),
         }),
       [Symbol.dispose]() {
         host.closeHost();
@@ -41,17 +47,10 @@ describe("Antigravity tool placement", () => {
     };
   }
 
-  it("exposes workspace tools and only foreground exec when Gateway tools are permitted", async () => {
-    // Inspect the host-built schema without requiring a tool socket or executable on the test host.
-    const installed = vi.spyOn(localRunner, "prepareIsolatedLocalToolRunner").mockResolvedValue({
-      executable: "/usr/bin/false",
-    });
+  it("exposes the Gateway coding tools through the managed bridge", async () => {
     using host = await prepare();
     const tools = await host.getTools();
-    expect(installed).toHaveBeenCalledExactlyOnceWith(
-      "/usr/local/libexec/openclaw-antigravity-tools/tool-runner.py",
-    );
-    expect(tools.map((tool) => tool.name).toSorted()).toEqual([
+    expect(tools.map(({ name }) => name).toSorted()).toEqual([
       "apply_patch",
       "edit",
       "exec",
@@ -59,74 +58,62 @@ describe("Antigravity tool placement", () => {
       "read",
       "write",
     ]);
-    const schema = expectDefined(
-      tools.find((tool) => tool.name === "exec")?.parameters,
-      "isolated exec schema",
-    );
-    expect(schema).toMatchObject({ required: ["command"] });
-    if (!("properties" in schema) || !schema.properties || typeof schema.properties !== "object") {
-      throw new Error("Expected an object schema for isolated exec");
-    }
-    expect(Object.keys(schema.properties).toSorted()).toEqual([
-      "command",
-      "timeoutSeconds",
-      "title",
-    ]);
   });
+
+  it.each([{ deniedTools: [] }, { deniedTools: ["sessions_spawn"] }])(
+    "filters the delegation surface through the Gateway tool policy $deniedTools",
+    async ({ deniedTools }) => {
+      using host = await prepare("guarded", deniedTools);
+      const tools = await host.getTools(true);
+      expect(tools.map(({ name }) => name).toSorted()).toEqual(
+        [
+          "agents_wait",
+          "apply_patch",
+          "edit",
+          "exec",
+          "ls",
+          "read",
+          "sessions_spawn",
+          "sessions_yield",
+          "subagents",
+          "write",
+        ].filter((name) => !deniedTools.includes(name)),
+      );
+    },
+  );
 
   it("binds Read only to workspace reads without exposing shell or mutation tools", async () => {
-    vi.spyOn(localRunner, "prepareIsolatedLocalToolRunner").mockResolvedValue({
-      executable: "/usr/bin/false",
-    });
     using host = await prepare("read-only");
     const tools = await host.getTools();
-    expect(tools.map((tool) => tool.name).toSorted()).toEqual(["ls", "read"]);
+    expect(tools.map(({ name }) => name).toSorted()).toEqual(["ls", "read"]);
   });
 
-  it("refuses an unavailable runner and rejects Full instead of substituting ordinary tools", async () => {
-    vi.spyOn(localRunner, "prepareIsolatedLocalToolRunner").mockResolvedValue(undefined);
-    using guarded = await prepare();
-    await expect(guarded.getTools()).rejects.toThrow("isolated local tool runner");
-    using full = await prepare("full");
-    await expect(full.getTools()).rejects.toThrow("explicit Antigravity Full Access session");
-  });
+  it("blocks Full without the new approval and grants host reads after approval", async () => {
+    const directory = await mkdtemp(join(tmpdir(), "openclaw-antigravity-tools-"));
+    try {
+      const workspace = join(directory, "workspace");
+      await mkdir(workspace);
+      const external = join(directory, "outside.txt");
+      await writeFile(external, "host-read-canary");
+      using unapproved = await prepare("full", [], workspace);
+      await expect(unapproved.getTools()).rejects.toThrow("new administrator approval");
 
-  it.each([
-    [{ mode: "deny" }, "deny", "off"],
-    [{ mode: "allowlist" }, "allowlist", "off"],
-    [{ security: "full", ask: "always" }, "full", "always"],
-    [{ mode: "full" }, "full", "off"],
-  ] as const)("keeps the deployment floor %j in isolated Full", (exec, security, ask) => {
-    const config = { tools: { exec } };
-    expect(
-      projectAgentToolsExecPolicy({
-        execConfig: resolveExecToolConfig({ cfg: config }),
-        model: { provider: "antigravity-native", id: "fixture-model" },
-        options: {
-          config,
-          sessionPermissionPolicy: { mode: "full", root: process.cwd() },
-          isolatedLocalRunner: { executable: "/fixture/full-tool-runner.py", profile: "full" },
-        },
-      }),
-    ).toMatchObject({ security, ask, bypassHostApprovalFloors: false });
-  });
+      using guarded = await prepare("guarded", [], workspace);
+      const guardedRead = expectDefined(
+        (await guarded.getTools()).find(({ name }) => name === "read"),
+        "Guarded read",
+      );
+      await expect(guardedRead.execute("guarded", { path: external })).rejects.toThrow();
 
-  it.each(["deny", "allowlist"] as const)("preserves configured %s under Guarded", (mode) => {
-    const config = { tools: { exec: { mode } } };
-    expect(
-      projectAgentToolsExecPolicy({
-        execConfig: resolveExecToolConfig({ cfg: config }),
-        model: { provider: "antigravity-native", id: "fixture-model" },
-        options: {
-          config,
-          sessionPermissionPolicy: { mode: "guarded", root: process.cwd() },
-          isolatedLocalRunner: { executable: "/fixture/tool-runner.py" },
-        },
-      }),
-    ).toMatchObject({
-      security: mode,
-      ask: "always",
-      participationDenyMisses: mode === "allowlist",
-    });
+      using full = await prepare("full", [], workspace, true);
+      const fullRead = expectDefined(
+        (await full.getTools()).find(({ name }) => name === "read"),
+        "Full read",
+      );
+      const output = await fullRead.execute("full", { path: external });
+      expect(output.content).toContainEqual({ type: "text", text: "host-read-canary" });
+    } finally {
+      await rm(directory, { recursive: true, force: true });
+    }
   });
 });

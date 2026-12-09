@@ -393,7 +393,7 @@ it.each([undefined, false, true])(
     initial.resolve(page([]));
     await vi.advanceTimersByTimeAsync(0);
     const empty = f.panel.querySelector(".empty-state");
-    expect(empty).not.toBeNull();
+    expect(empty?.textContent).toContain("No subagents yet.");
     f.connection.publishEvent("sessions.changed", { sessionKey: parentKey, reason: "sharing" });
     await vi.advanceTimersByTimeAsync(5_000);
     expect(reads).toBe(2);

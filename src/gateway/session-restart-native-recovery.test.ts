@@ -16,33 +16,58 @@ import { createDeferredCore } from "../shared/deferred.js";
 import { waitForAgentInputAdmission } from "../state/agent-database-preparation-context.js";
 import { createAgentDatabaseStartupObservation } from "../state/agent-database-startup-observation.js";
 import { openOpenClawAgentDatabase } from "../state/openclaw-agent-db.js";
-import { ensureGatewayOwnerProfile } from "../state/user-profiles.js";
+import { ensureGatewayOwnerProfile, ensureProfileForEmail } from "../state/user-profiles.js";
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
 import { captureQueuedOperatorRecoverySource } from "./operator-run-recovery-source.js";
-import { pairedOperator, recoveryFixture } from "./operator-run-recovery.test-support.js";
+import {
+  pairedOperator,
+  persistDevices,
+  recoveryFixture,
+} from "./operator-run-recovery.test-support.js";
 import * as gatewayDispatch from "./server-in-process-dispatch.js";
 import { resumeMarkedSessions } from "./session-restart-resume.js";
 
 it.for([false, true])(
-  "releases only the original FIFO (restart after acknowledgment: %s)",
+  "releases the original FIFO under each writer’s authority (restart after acknowledgment: %s)",
   (restart) =>
     withOpenClawTestState({ scenario: "minimal" }, async ({ stateDir }) => {
+      const scopes = ["operator.read", "operator.write"];
       const cfg = { agents: { entries: { main: {} } } };
       const owner = ensureGatewayOwnerProfile("Fixture operator");
+      const writer = ensureProfileForEmail("native-recovery-writer@example.test");
+      const ownerDevice = pairedOperator();
+      const writerDevice = {
+        ...pairedOperator(),
+        deviceId: "recovery-writer-device",
+        approvedScopes: scopes,
+        tokens: {
+          operator: { token: "fixture-writer-token", role: "operator", scopes, createdAtMs: 1 },
+        },
+      };
       const fixture = await recoveryFixture(stateDir, owner.id, {
-        device: pairedOperator(),
+        device: ownerDevice,
         config: cfg,
       });
+      const writerFixture = await recoveryFixture(stateDir, writer.id, {
+        device: writerDevice,
+        config: cfg,
+        scopes,
+        sessionKey: "agent:main:writer-source",
+      });
+      persistDevices(stateDir, [ownerDevice, writerDevice], "both");
       const { target } = fixture;
       setRuntimeConfigSnapshot(cfg);
       const runId = "interrupted-native-run";
       await patchSessionEntryCore(target, () => ({
         nativeRestartRecovery: { runId, state: "held" },
       }));
-      const source = captureQueuedOperatorRecoverySource(fixture.sourceAuthority);
-      expect(source?.kind).toBe("gateway");
       const database = openOpenClawAgentDatabase({ agentId: "main" });
-      for (const id of ["original-a", "original-b"]) {
+      for (const [id, principal, profileId] of [
+        ["original-a", fixture, owner.id],
+        ["original-b", writerFixture, writer.id],
+      ] as const) {
+        const source = captureQueuedOperatorRecoverySource(principal.sourceAuthority);
+        expect(source?.kind).toBe("gateway");
         const receipt = await stageSessionPendingInput(target, {
           runId: id,
           recoverySource: source,
@@ -51,7 +76,9 @@ it.for([false, true])(
             content: id,
             timestamp: 1,
             idempotencyKey: id + ":user",
-            __openclaw: { senderIdentity: { type: "profile", id: owner.id } },
+            __openclaw: {
+              senderIdentity: { type: "profile", id: profileId },
+            },
           },
           assertCurrent() {},
         });
@@ -78,7 +105,8 @@ it.for([false, true])(
         .mockImplementation(async (method, params, options) => {
           expect(method).toBe("chat.send");
           const run = asOptionalRecord(params)?.idempotencyKey;
-          observed.push([run, options.client?.internal?.operatorRunAuthority?.profileId]);
+          const admitted = options.client?.internal?.operatorRunAuthority;
+          observed.push([run, admitted?.profileId, admitted?.grant.owner]);
           if (run === "original-a") {
             options.onExecution?.(continueFirst.promise);
             entered.resolve();
@@ -161,7 +189,7 @@ it.for([false, true])(
             // the startup owner time to attempt the next admission if it only
             // waited for that ACK.
             await sleep(300);
-            expect(observed).toEqual([["original-a", owner.id]]);
+            expect(observed).toEqual([["original-a", owner.id, true]]);
             continueFirst.resolve();
             await expect(acknowledged).resolves.toEqual({ queueReleased: true });
             await fresh;
@@ -171,8 +199,8 @@ it.for([false, true])(
           }
         }
         expect(observed, diagnostics()).toEqual([
-          ["original-a", owner.id],
-          ["original-b", owner.id],
+          ["original-a", owner.id, true],
+          ["original-b", writer.id, false],
           ...(restart ? [] : ["fresh send admitted"]),
         ]);
         expect(root).not.toHaveBeenCalled();
