@@ -3,7 +3,7 @@
 import { expectDefined } from "@openclaw/normalization-core";
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import type { ChatQueueItem } from "../../../lib/chat/chat-types.ts";
-import { flush } from "../../../test-helpers/solid-settle.ts";
+import { flush, waitForSolid } from "../../../test-helpers/solid-settle.ts";
 import { createTestTranscript } from "../chat-view.test-helpers.ts";
 import { rememberLiveTerminalRun } from "../terminal-message-identity.ts";
 import { createChatThreadHarness } from "./chat-message-native.test-support.tsx";
@@ -251,10 +251,13 @@ describe("chat transcript entry lifecycle", () => {
     ] as const) {
       view.props.messages = [...history, message];
       view.update();
-      const matches = bubbles(view.container).filter(
-        (bubble) => bubble.dataset.messageText === completedText,
-      );
-      expect(matches, stage + ": distinct causal occurrences").toHaveLength(2);
+      const matches = await waitForSolid(() => {
+        const visible = bubbles(view.container).filter(
+          (bubble) => bubble.dataset.messageText === completedText,
+        );
+        expect(visible, stage + ": distinct causal occurrences").toHaveLength(2);
+        return visible;
+      });
       expect(matches[0], stage + ": unrelated reply is untouched").toBe(earlierReply);
       const current = expectDefined(matches[1], stage + ": current answer");
       expect.soft(current.closest(".chat-virtual-row"), stage + ": run frame").toBe(row);
