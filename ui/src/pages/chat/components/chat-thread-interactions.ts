@@ -614,7 +614,7 @@ export function handleTranscriptContextMenu(
   }
   const contentCopy = resolveChatContextCopy(target);
   const selection = window.getSelection();
-  const selectedText = selectionIntersectsElement(selection, bubble ?? target)
+  let selectedText = selectionIntersectsElement(selection, bubble ?? target)
     ? (selectedRenderedMathParts(selection)?.join("") ?? selection.toString())
     : "";
   // The menu and footer consume the same target, including attachment-only replies.
@@ -645,7 +645,7 @@ export function handleTranscriptContextMenu(
   event.stopPropagation();
   removeReplyContextMenu();
   const actions: ThreadMenuAction[] = [];
-  const appendCopyAction = (label: string, text: string) => {
+  const appendCopyAction = (label: string, text: string, resolveText?: () => string) => {
     if (!text) {
       return;
     }
@@ -653,7 +653,11 @@ export function handleTranscriptContextMenu(
       label,
       tooltip: label,
       onClick: (copyEvent, labelElement) => {
-        void handleCopyButton(copyEvent, text, label, { label: labelElement }).then((copied) => {
+        // Mobile long-press opens this menu before the selection handles are
+        // dragged, so the text captured above can be a single character.
+        // Prefer the selection as it stands when Copy is tapped.
+        const currentText = resolveText?.() || text;
+        void handleCopyButton(copyEvent, currentText, label, { label: labelElement }).then((copied) => {
           if (copied && activeReplyContextMenu?.element === menu) {
             removeReplyContextMenu(props.paneId);
           }
@@ -662,7 +666,13 @@ export function handleTranscriptContextMenu(
     });
   };
   if (selectedText) {
-    appendCopyAction(t("chat.messages.copySelection"), selectedText);
+    appendCopyAction(t("chat.messages.copySelection"), selectedText, () => {
+      const liveSelection = window.getSelection();
+      if (!liveSelection || !selectionIntersectsElement(liveSelection, bubble ?? target)) {
+        return "";
+      }
+      return selectedRenderedMathParts(liveSelection)?.join("") ?? liveSelection.toString();
+    });
   }
   if (contentCopy) {
     appendCopyAction(contentCopy.label, contentCopy.text);
@@ -753,6 +763,24 @@ export function handleTranscriptContextMenu(
   menu.style.left = `${Math.max(0, left)}px`;
   menu.style.top = `${Math.max(0, top)}px`;
   const { signal } = owner.listeners;
+  // Keep the captured selection in step with handles dragged after the menu
+  // opened (mobile expands the selection only after long-press).
+  listen(
+    document,
+    "selectionchange",
+    () => {
+      const nextSelection = window.getSelection();
+      if (!nextSelection || !selectionIntersectsElement(nextSelection, bubble ?? target)) {
+        return;
+      }
+      const nextText =
+        selectedRenderedMathParts(nextSelection)?.join("") ?? nextSelection.toString();
+      if (nextText.trim()) {
+        selectedText = nextText;
+      }
+    },
+    { signal },
+  );
   // Keyboard dismissal is ready before focus enters the menu, independent of paint.
   listen(
     document,
