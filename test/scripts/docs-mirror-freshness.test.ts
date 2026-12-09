@@ -170,6 +170,19 @@ it.each<[string, string, number, boolean, boolean, number, number, number]>([
   },
 );
 
+it("reports a fresh mirror when its revision already contains the newest watched change", () => {
+  const run = runScenario({
+    mirror: newestSha,
+    history: { "watched-docs": [commit(oldSha, 120)] },
+  });
+
+  expectRecovery(run, false, oldSha);
+  expect(run.result.stdout).toContain("docs mirror fresh:");
+  expect(run.requests.map(({ pathname }) => pathname)).toContain(
+    `/repos/openclaw/openclaw/compare/${oldSha}...${newestSha}`,
+  );
+});
+
 it.each<[string, CommitFile[] | null, boolean]>([
   [
     "excluded files and unrelated code",
