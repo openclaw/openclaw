@@ -3375,12 +3375,63 @@ async fn gateway_action(
     operations.execute(GatewayOperation::Action(action)).await
 }
 
+#[cfg(target_os = "linux")]
+const WEBKIT_DISABLE_DMABUF_RENDERER_ENV: &str = "WEBKIT_DISABLE_DMABUF_RENDERER";
+#[cfg(target_os = "linux")]
+const WEBKIT_FORCE_DMABUF_RENDERER_ENV: &str = "WEBKIT_FORCE_DMABUF_RENDERER";
+#[cfg(target_os = "linux")]
+const NVIDIA_DRIVER_MARKERS: [&str; 3] = [
+    "/sys/module/nvidia_drm",
+    "/dev/nvidiactl",
+    "/proc/driver/nvidia/version",
+];
+
+#[cfg(any(target_os = "linux", test))]
+fn env_enables_flag(value: Option<&std::ffi::OsStr>) -> bool {
+    value.is_some_and(|raw| !raw.is_empty() && raw != "0")
+}
+
+#[cfg(any(target_os = "linux", test))]
+fn should_disable_webkit_dmabuf_renderer(
+    has_nvidia_driver: bool,
+    disable_dmabuf_env: Option<&std::ffi::OsStr>,
+    force_dmabuf_env: Option<&std::ffi::OsStr>,
+) -> bool {
+    has_nvidia_driver && disable_dmabuf_env.is_none() && !env_enables_flag(force_dmabuf_env)
+}
+
+#[cfg(any(target_os = "linux", test))]
+fn nvidia_driver_present_at(markers: &[&std::path::Path]) -> bool {
+    markers.iter().any(|path| path.exists())
+}
+
+#[cfg(target_os = "linux")]
+fn configure_linux_webkit_renderer() {
+    // WebKitGTK's DMA-BUF renderer leaks anon_inode:sync_file FDs on proprietary
+    // NVIDIA drivers until WebKitWebProcess hits RLIMIT_NOFILE (1024 under GNOME)
+    // and aborts with EMFILE. Disable DMA-BUF by default when NVIDIA is loaded
+    // unless the caller explicitly configured WebKit's DMA-BUF flags.
+    let markers: Vec<&std::path::Path> = NVIDIA_DRIVER_MARKERS
+        .iter()
+        .map(std::path::Path::new)
+        .collect();
+    if should_disable_webkit_dmabuf_renderer(
+        nvidia_driver_present_at(&markers),
+        std::env::var_os(WEBKIT_DISABLE_DMABUF_RENDERER_ENV).as_deref(),
+        std::env::var_os(WEBKIT_FORCE_DMABUF_RENDERER_ENV).as_deref(),
+    ) {
+        std::env::set_var(WEBKIT_DISABLE_DMABUF_RENDERER_ENV, "1");
+    }
+}
+
 fn main() {
     let context = tauri::generate_context!();
     if let Err(error) = test_profile::initialize(&context.config().identifier) {
         eprintln!("AOT test app isolation failed: {error}");
         std::process::exit(1);
     }
+    #[cfg(target_os = "linux")]
+    configure_linux_webkit_renderer();
     // Xlib requires thread initialization before GTK opens a display. Older
     // libX11 versions do not initialize it automatically for WebKit's threads.
     #[cfg(target_os = "linux")]
@@ -3725,4 +3776,60 @@ fn main() {
         #[cfg(not(target_os = "linux"))]
         let _ = (app, event);
     });
+}
+
+#[cfg(test)]
+mod linux_webkit_renderer_tests {
+    use super::{nvidia_driver_present_at, should_disable_webkit_dmabuf_renderer};
+    use std::ffi::OsStr;
+    use std::path::Path;
+
+    #[test]
+    fn disables_dmabuf_only_on_nvidia_without_explicit_override() {
+        let zero = OsStr::new("0");
+        let one = OsStr::new("1");
+        let empty = OsStr::new("");
+
+        assert!(should_disable_webkit_dmabuf_renderer(true, None, None));
+        assert!(!should_disable_webkit_dmabuf_renderer(false, None, None));
+        assert!(!should_disable_webkit_dmabuf_renderer(
+            true,
+            Some(zero),
+            None
+        ));
+        assert!(!should_disable_webkit_dmabuf_renderer(
+            true,
+            Some(one),
+            None
+        ));
+        assert!(!should_disable_webkit_dmabuf_renderer(
+            true,
+            Some(empty),
+            None
+        ));
+        assert!(!should_disable_webkit_dmabuf_renderer(
+            true,
+            None,
+            Some(one)
+        ));
+        assert!(should_disable_webkit_dmabuf_renderer(
+            true,
+            None,
+            Some(zero)
+        ));
+        assert!(should_disable_webkit_dmabuf_renderer(
+            true,
+            None,
+            Some(empty)
+        ));
+    }
+
+    #[test]
+    fn detects_nvidia_driver_when_any_marker_path_exists() {
+        let missing = Path::new("/nonexistent-openclaw-nvidia-marker");
+        assert!(!nvidia_driver_present_at(&[missing]));
+
+        let temp_dir = std::env::temp_dir();
+        assert!(nvidia_driver_present_at(&[missing, temp_dir.as_path()]));
+    }
 }
