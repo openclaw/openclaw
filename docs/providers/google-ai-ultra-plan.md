@@ -4,10 +4,12 @@ title: "Google AI Ultra plan"
 sidebarTitle: "Google AI Ultra plan"
 read_when:
   - You want to run Gemini models in OpenClaw with your Google AI Ultra subscription
-  - You need help with remote sign-in, staying signed in, daily model limits, or disconnecting your Google Account
+  - You need help with remote sign-in, staying signed in, the monthly plan allowance, or disconnecting your Google Account
 ---
 
-OpenClaw lets you sign in with your Google Account to run Gemini models from Google on your Google AI Ultra plan at no extra cost, within Google's daily per-model limits. Your Google AI Ultra plan and a Gemini API key are two sign-in methods of the same `google` provider, so model refs stay `google/<model>`.
+OpenClaw lets you sign in with your Google Account to run Gemini models from Google on your Google AI Ultra plan at no extra cost, within Google's monthly token allowance shared across all plan models. Your Google AI Ultra plan and a Gemini API key are two sign-in methods of the same `google` provider, so model refs stay `google/<model>`.
+
+Google's guide to using your plan in other apps: [ai.dev/connect](https://ai.dev/connect).
 
 ## Before you start
 
@@ -45,7 +47,7 @@ Sign in from the Control UI, the CLI, or a private chat. You can connect more th
         Sign in with Google is the default method for `google`. Add `--set-default` to also make `google/gemini-4-hydrogen` your default model. To add a Gemini API key instead, pass `--method api-key`.
       </Step>
       <Step title="Approve access in your browser">
-        OpenClaw opens Google's sign-in page, or prints the link on a remote host. Sign in with your Google AI Ultra account, keep **Use your Google Account to access generative AI capabilities** checked, and approve access.
+        OpenClaw opens Google's sign-in page, or prints the link on a remote host. Sign in with your Google AI Ultra account, keep **Use your Google Account to access generative AI capabilities** checked, and approve access. While it waits for the browser to return, the terminal also asks for the page's address, so a browser on another computer can finish sign-in too (see [Signing in from another computer](#signing-in-from-another-computer)).
       </Step>
       <Step title="Check the result">
         The terminal prints `Google AI Ultra plan connected (<email>)`. Without `--set-default`, it also prints the command that makes `google/gemini-4-hydrogen` your default.
@@ -93,10 +95,10 @@ The plan serves five model IDs:
 | Model                 | Model ref                         | Also on a Gemini API key | When to pick it                                                         |
 | --------------------- | --------------------------------- | ------------------------ | ----------------------------------------------------------------------- |
 | Gemini 4 Hydrogen     | `google/gemini-4-hydrogen`        | Yes                      | Default choice for coding, tool use, and balanced reasoning.            |
-| Gemini 4 Neon         | `google/gemini-4-neon`            | No                       | Harder reasoning, or when Hydrogen reaches its daily limit.             |
-| Gemini 4 Carbon       | `google/gemini-4-carbon`          | No                       | Fast everyday work, or another daily pool when other models are full.   |
-| Gemini 3.5 Flash-Lite | `google/gemini-3.5-flash-lite`    | Yes                      | Short summaries, titles, and light tasks that save your Gemini 4 pools. |
-| Gemini Flash-Lite     | `google/gemini-flash-lite-latest` | Yes                      | Same role as Gemini 3.5 Flash-Lite; shares its daily pool.              |
+| Gemini 4 Neon         | `google/gemini-4-neon`            | No                       | Harder reasoning tasks.             |
+| Gemini 4 Carbon       | `google/gemini-4-carbon`          | No                       | Fast everyday work.   |
+| Gemini 3.5 Flash-Lite | `google/gemini-3.5-flash-lite`    | Yes                      | Short summaries, titles, and light tasks. |
+| Gemini Flash-Lite     | `google/gemini-flash-lite-latest` | Yes                      | Same role as Gemini 3.5 Flash-Lite.              |
 
 Each model has a 1,048,576-token context window and up to 65,536 output tokens.
 
@@ -129,7 +131,7 @@ To make a plan model your default in `openclaw.json`:
 You can keep a plan sign-in and a Gemini API key under the `google` provider at the same time.
 
 - **The plan comes first.** When both are configured, OpenClaw uses your plan.
-- **No surprise billing.** Plan requests cost $0 in OpenClaw usage reports. A turn on your plan never moves to your Gemini API key, or back, after a daily limit, an ended sign-in, or another error. Configured model fallbacks still apply.
+- **No surprise billing.** Without an explicit auth order that includes both routes, a plan turn never moves to your Gemini API key. This applies to plan limits, expired sign-ins, and other errors. Configured model fallbacks still apply.
 - **Opt in to the key as a backup.** List both the plan profile and an API-key profile in the auth order. A plan-only order does not authorize retries on an inline provider key:
 
   ```bash
@@ -158,15 +160,23 @@ Do not copy a plan sign-in to another computer. Google binds each sign-in to a k
 
 ## Limits and errors
 
-### Daily limits
+### Monthly plan allowance
 
-Each model has its own daily pool. `gemini-flash-lite-latest` shares the `gemini-3.5-flash-lite` pool. Pools reset at midnight Pacific time.
+Your Google AI Ultra plan has one monthly token allowance shared across all plan models, with a discount for cache hits. This allowance is separate from your limits in AI Studio and Antigravity.
 
-When a model reaches its limit, OpenClaw shows:
+When you use the allowance, OpenClaw includes Google's refresh countdown when available. For example:
 
-> You've reached today's Google AI Ultra plan limit for `<model>`. It refreshes in `<time>`. Until then, switch to another Gemini model or use a Gemini API key.
+> You've used your Google AI Ultra plan allowance for Gemini in OpenClaw. It refreshes in 12 days, 4 hours. Until then, use a Gemini API key.
 
-Switch to another plan model (its pool is separate), wait for the reset, or use a Gemini API key.
+If Google provides no countdown, OpenClaw omits the refresh sentence:
+
+> You've used your Google AI Ultra plan allowance for Gemini in OpenClaw. Until then, use a Gemini API key.
+
+Wait for the allowance to refresh, or use a Gemini API key. Switching to another plan model does not give you a separate allowance.
+
+### Short burst limits
+
+Per-minute request limits are separate from the monthly allowance. OpenClaw retries these temporary limits with its normal short backoff. A monthly allowance notice does not start a burst retry loop. Gemini API-key rate-limit handling is unchanged.
 
 ### No eligible plan
 
@@ -194,8 +204,8 @@ You can also remove OpenClaw at [Google Account Connections](https://myaccount.g
 ## Troubleshooting
 
 <AccordionGroup>
-  <Accordion title="You've reached today's Google AI Ultra plan limit">
-    Each model has its own daily pool that resets at midnight Pacific time. Switch to another plan model, for example from `google/gemini-4-hydrogen` to `google/gemini-4-neon`, or use a Gemini API key. `google/gemini-flash-lite-latest` and `google/gemini-3.5-flash-lite` share one pool.
+  <Accordion title="You've used your Google AI Ultra plan allowance for Gemini in OpenClaw">
+    All plan models share one monthly token allowance. Wait until it refreshes, or use a Gemini API key. The notice includes a countdown when Google provides one. Your limits in AI Studio and Antigravity are separate.
   </Accordion>
 
   <Accordion title="This Google account has no eligible Google AI Ultra plan">

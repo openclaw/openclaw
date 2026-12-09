@@ -273,3 +273,12 @@ it("preserves local capacity guidance through provider-looking wrappers without 
   expect(knownReply(provider)?.text).not.toContain("local workers");
   expect(knownReply(provider)).toBeDefined();
 });
+
+ it("keeps the Google plan allowance message ahead of a generic reset summary", () => {
+   const copy = "You've used your Google AI Ultra plan allowance for Gemini in OpenClaw.";
+   const error = new FailoverError("429 Request cannot be served", {
+     provider: "google", reason: "rate_limit", status: 429,
+     rateLimitResetAt: Date.now() + 1000, userMessage: copy, providerAuthoredUserMessage: true,
+   });
+   expect(externalReply(error).text).toBe(copy);
+ });

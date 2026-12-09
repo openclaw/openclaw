@@ -373,6 +373,14 @@ export function buildExternalRunFailureReply(
     return { text: cliBackendTimeoutFailure, isGenericRunnerFailure: false };
   }
   if (
+    isFailoverError(error) &&
+    error.providerAuthoredUserMessage &&
+    error.userMessage &&
+    (error.attempts?.length ?? 0) < 2
+  ) {
+    return { text: error.userMessage, isGenericRunnerFailure: false, summaryAsTitle: true };
+  }
+  if (
     (isFailoverError(error) && error.rateLimitRetriesExhausted !== undefined) ||
     failoverFacts.rateLimitResetAt !== undefined
   ) {
