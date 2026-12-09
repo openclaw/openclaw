@@ -55,7 +55,7 @@ export function collectBrowserSecurityAuditFindings(ctx: OpenClawPluginSecurityA
       detail:
         "browser.extensionRelay.allowLegacyAuth defaults to true for one migration window, so old relay Bearer, Basic, and token-subprotocol clients can still authenticate.",
       remediation:
-        "Update paired Chrome extensions and external CDP clients to Browser Relay Authentication v2, then set browser.extensionRelay.allowLegacyAuth=false.",
+        "Update paired Chrome extensions and external CDP clients to Browser Relay Authentication v3, then set browser.extensionRelay.allowLegacyAuth=false.",
     });
   }
 

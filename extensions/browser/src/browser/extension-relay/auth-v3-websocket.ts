@@ -2,13 +2,13 @@ import { createSubsystemLogger } from "openclaw/plugin-sdk/logging-core";
 import { rawDataToString } from "openclaw/plugin-sdk/webhook-ingress";
 import type { RawData, WebSocket } from "openclaw/plugin-sdk/websocket-runtime";
 import { parseStrictJsonObject } from "../../../chrome-extension/modules/strict-json.js";
-import type { BrowserRelayProofFields } from "./auth-v2-crypto.js";
+import type { BrowserRelayProofFields } from "./auth-v3-crypto.js";
 import {
   BROWSER_RELAY_CHALLENGE_TTL_MS,
   parseRelayAuthHello,
   parseRelayAuthResponse,
-  type BrowserRelayAuthV2Authority,
-} from "./auth-v2.js";
+  type BrowserRelayAuthV3Authority,
+} from "./auth-v3.js";
 import {
   boundedRawDataByteLength,
   MAX_WEBSOCKET_AUTH_MESSAGE_BYTES,
@@ -22,7 +22,7 @@ export function closeRotatedRelaySocket(ws: WebSocket): void {
 }
 
 export function trackAuthenticatedRelaySocket(
-  authority: BrowserRelayAuthV2Authority,
+  authority: BrowserRelayAuthV3Authority,
   ws: WebSocket,
 ): boolean {
   if (!authority.registerAuthenticatedConnection(ws, () => closeRotatedRelaySocket(ws))) {
@@ -35,8 +35,9 @@ export function trackAuthenticatedRelaySocket(
 
 export function authenticateExtensionWebSocket(params: {
   ws: WebSocket;
-  authority: BrowserRelayAuthV2Authority;
+  authority: BrowserRelayAuthV3Authority;
   source: string;
+  audience: BrowserRelayProofFields["audience"];
   resource: string;
   binding?: Pick<BrowserRelayProofFields, "role" | "flow">;
   prepareAuthenticated: () => Promise<() => void>;
@@ -106,6 +107,7 @@ export function authenticateExtensionWebSocket(params: {
         return;
       }
       const challenge = authority.issueChallenge(ws, hello, {
+        audience: params.audience,
         role: params.binding?.role ?? "extension",
         transport: "websocket",
         method: "GET",

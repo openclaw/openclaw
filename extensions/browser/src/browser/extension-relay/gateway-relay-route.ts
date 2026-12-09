@@ -1,4 +1,4 @@
-/** Direct Gateway extension relay with in-band Browser Relay Authentication v2. */
+/** Direct Gateway extension relay with in-band Browser Relay Authentication v3. */
 import type { IncomingMessage } from "node:http";
 import type { Duplex } from "node:stream";
 import { createSubsystemLogger } from "openclaw/plugin-sdk/logging-core";
@@ -10,6 +10,7 @@ import {
   WebSocketServer,
   type WebSocket,
 } from "openclaw/plugin-sdk/websocket-runtime";
+import { relayListenerAudience } from "../../../chrome-extension/modules/relay-listener.js";
 import {
   getBrowserControlState,
   startBrowserControlServiceFromConfig,
@@ -17,14 +18,14 @@ import {
 import { describeBrowserControlUnavailable } from "../../plugin-enabled.js";
 import { resolveFirstExtensionProfileName, resolveProfile } from "../config.js";
 import { getProfileLifecycle } from "../server-context.lifecycle.js";
-import { trackAuthenticatedRelaySocket } from "./auth-v2-websocket.js";
+import { trackAuthenticatedRelaySocket } from "./auth-v3-websocket.js";
 import {
   BROWSER_RELAY_EXTENSION_SUBPROTOCOL,
-  getBrowserRelayAuthV2Authority,
-  invalidateBrowserRelayAuthV2Authority,
+  getBrowserRelayAuthV3Authority,
+  invalidateBrowserRelayAuthV3Authority,
   parseExtensionRelayResource,
-  type BrowserRelayAuthV2Authority,
-} from "./auth-v2.js";
+  type BrowserRelayAuthV3Authority,
+} from "./auth-v3.js";
 import { handlePreAuthWebSocketUpgrade } from "./preauth-websocket-guard.js";
 import { readExtensionRelayToken } from "./relay-auth.js";
 import { ensureExtensionRelayForProfile } from "./relay-lifecycle.js";
@@ -99,7 +100,7 @@ async function resolveGatewayRelay(resource: string) {
 async function prepareGatewayIngress(
   access: Awaited<ReturnType<typeof resolveGatewayRelay>>,
   ws: WebSocket,
-  authority: BrowserRelayAuthV2Authority,
+  authority: BrowserRelayAuthV3Authority,
   assertAuthenticated: () => void,
 ): Promise<() => void> {
   assertAuthenticated();
@@ -135,27 +136,36 @@ export async function handleGatewayExtensionUpgrade(
   }
 
   const protocols = requestProtocols(req);
+  if (protocols.includes("openclaw-extension-relay.v2")) {
+    rejectWebSocketUpgrade(socket, { status: 426 });
+    return true;
+  }
   // Gateway records trusted-proxy attribution before plugin dispatch; direct harnesses
   // outside the Gateway fall back to the raw peer.
   const source = resolveRequestClientIp(req) ?? "unknown";
   const token = readExtensionRelayToken();
   if (!token) {
-    invalidateBrowserRelayAuthV2Authority();
+    invalidateBrowserRelayAuthV3Authority();
     rejectWebSocketUpgrade(socket, { status: 401 });
     return true;
   }
-  const isV2 = protocols.length === 1 && protocols[0] === BROWSER_RELAY_EXTENSION_SUBPROTOCOL;
+  const isV3 = protocols.length === 1 && protocols[0] === BROWSER_RELAY_EXTENSION_SUBPROTOCOL;
   const assertAuthenticated = () => {
     if (
       readExtensionRelayToken() !== token ||
-      (!isV2 && getRuntimeConfig().browser?.extensionRelay?.allowLegacyAuth === false)
+      (!isV3 && getRuntimeConfig().browser?.extensionRelay?.allowLegacyAuth === false)
     ) {
       throw new Error("browser relay authentication changed");
     }
   };
 
-  if (isV2) {
-    const authority = getBrowserRelayAuthV2Authority(token);
+  if (isV3) {
+    const port = req.socket.localPort;
+    if (!port) {
+      rejectWebSocketUpgrade(socket, { status: 503 });
+      return true;
+    }
+    const authority = getBrowserRelayAuthV3Authority(token);
     if (
       !handlePreAuthWebSocketUpgrade({
         wss: getWss(),
@@ -167,6 +177,7 @@ export async function handleGatewayExtensionUpgrade(
             ws,
             authority,
             source,
+            audience: relayListenerAudience("gateway", port),
             resource,
             removePreAuthGuard,
             prepareAuthenticated: async () => {
@@ -216,7 +227,7 @@ export async function handleGatewayExtensionUpgrade(
     rejectWebSocketUpgrade(socket, { status: 503 });
     return true;
   }
-  const authority = getBrowserRelayAuthV2Authority(token);
+  const authority = getBrowserRelayAuthV3Authority(token);
   getWss().handleUpgrade(req, socket, head, (ws) => {
     // Pause before the first read tick, including upgrade-head bytes. Pausing
     // after receiver events begin cannot hold already-buffered application frames.

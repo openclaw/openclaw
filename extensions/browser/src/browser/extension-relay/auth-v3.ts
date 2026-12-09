@@ -1,3 +1,7 @@
+import {
+  isRelayListenerAudience,
+  type RelayListenerAudience,
+} from "../../../chrome-extension/modules/relay-listener.js";
 import { hasExactKeys } from "../../../chrome-extension/modules/strict-json.js";
 import {
   BROWSER_RELAY_AUTH_VERSION,
@@ -11,11 +15,11 @@ import {
   type BrowserRelayAuthChallenge,
   type BrowserRelayAuthOk,
   type BrowserRelayProofFields,
-} from "./auth-v2-crypto.js";
+} from "./auth-v3-crypto.js";
 
-export const BROWSER_RELAY_EXTENSION_SUBPROTOCOL = "openclaw-extension-relay.v2";
-export const BROWSER_RELAY_AUTH_CHALLENGE_PATH = "/_openclaw/relay/auth/v2/challenge";
-export const BROWSER_RELAY_AUTH_COMPLETE_PATH = "/_openclaw/relay/auth/v2/complete";
+export const BROWSER_RELAY_EXTENSION_SUBPROTOCOL = "openclaw-extension-relay.v3";
+export const BROWSER_RELAY_AUTH_CHALLENGE_PATH = "/_openclaw/relay/auth/v3/challenge";
+export const BROWSER_RELAY_AUTH_COMPLETE_PATH = "/_openclaw/relay/auth/v3/complete";
 export const BROWSER_RELAY_CHALLENGE_TTL_MS = 10_000;
 
 const MAX_PENDING_AUTH_CONNECTIONS = 128;
@@ -43,22 +47,23 @@ function normalizeAuthSource(source: string): string {
 
 type BrowserRelayAuthHello = {
   type: "auth.hello";
-  v: 2;
+  v: 3;
   keyId: string;
   clientNonce: string;
 };
 
 type BrowserRelayAuthResponse = {
   type: "auth.response";
-  v: 2;
+  v: 3;
   sessionId: string;
   clientProof: string;
 };
 
 type BrowserRelayHttpChallengeRequest = {
-  v: 2;
+  v: 3;
   keyId: string;
   clientNonce: string;
+  audience: RelayListenerAudience;
   role: "cdp";
   transport: "connection";
   method: "SEQUENCE" | "GET";
@@ -70,7 +75,7 @@ type BrowserRelayHttpCompleteRequest = Omit<BrowserRelayAuthResponse, "type">;
 
 type BrowserRelayBinding = Pick<
   BrowserRelayProofFields,
-  "role" | "transport" | "method" | "resource" | "flow"
+  "audience" | "role" | "transport" | "method" | "resource" | "flow"
 >;
 
 type ChallengeState = {
@@ -90,7 +95,12 @@ export function parseRelayAuthHello(record: unknown): BrowserRelayAuthHello | nu
   ) {
     return null;
   }
-  return record as BrowserRelayAuthHello;
+  return {
+    type: "auth.hello",
+    v: BROWSER_RELAY_AUTH_VERSION,
+    keyId: record.keyId,
+    clientNonce: record.clientNonce,
+  };
 }
 
 export function parseRelayAuthResponse(record: unknown): BrowserRelayAuthResponse | null {
@@ -103,7 +113,12 @@ export function parseRelayAuthResponse(record: unknown): BrowserRelayAuthRespons
   ) {
     return null;
   }
-  return record as BrowserRelayAuthResponse;
+  return {
+    type: "auth.response",
+    v: BROWSER_RELAY_AUTH_VERSION,
+    sessionId: record.sessionId,
+    clientProof: record.clientProof,
+  };
 }
 
 export function parseRelayHttpChallengeRequest(
@@ -114,6 +129,7 @@ export function parseRelayHttpChallengeRequest(
       "v",
       "keyId",
       "clientNonce",
+      "audience",
       "role",
       "transport",
       "method",
@@ -125,6 +141,7 @@ export function parseRelayHttpChallengeRequest(
     record.keyId.length !== 22 ||
     !isBase64UrlText(record.keyId) ||
     !isCanonicalBase64UrlBytes(record.clientNonce, 32) ||
+    !isRelayListenerAudience(record.audience, "relay") ||
     record.role !== "cdp" ||
     record.transport !== "connection" ||
     !(
@@ -136,7 +153,17 @@ export function parseRelayHttpChallengeRequest(
   ) {
     return null;
   }
-  return record as BrowserRelayHttpChallengeRequest;
+  return {
+    v: BROWSER_RELAY_AUTH_VERSION,
+    keyId: record.keyId,
+    clientNonce: record.clientNonce,
+    audience: record.audience,
+    role: "cdp",
+    transport: "connection",
+    method: record.flow === "cdp" ? "SEQUENCE" : "GET",
+    resource: record.flow === "cdp" ? "/json/version -> /cdp" : "/json/list",
+    flow: record.flow,
+  };
 }
 
 export function parseRelayHttpCompleteRequest(
@@ -150,7 +177,11 @@ export function parseRelayHttpCompleteRequest(
   ) {
     return null;
   }
-  return record as BrowserRelayHttpCompleteRequest;
+  return {
+    v: BROWSER_RELAY_AUTH_VERSION,
+    sessionId: record.sessionId,
+    clientProof: record.clientProof,
+  };
 }
 
 export function parseExtensionRelayResource(rawUrl: string, expectedPath: string): string | null {
@@ -169,7 +200,7 @@ export function parseExtensionRelayResource(rawUrl: string, expectedPath: string
   return profile === null ? expectedPath : `${expectedPath}?profile=${encodeURIComponent(profile)}`;
 }
 
-export class BrowserRelayAuthV2Authority {
+export class BrowserRelayAuthV3Authority {
   readonly keyId: string;
   readonly instanceId = randomRelayId();
   private readonly challenges = new Map<string, ChallengeState>();
@@ -340,20 +371,20 @@ export class BrowserRelayAuthV2Authority {
   }
 }
 
-let activeAuthority: { keyHex: string; authority: BrowserRelayAuthV2Authority } | null = null;
+let activeAuthority: { keyHex: string; authority: BrowserRelayAuthV3Authority } | null = null;
 
 /** One process-wide replay/session authority for the current host key. */
-export function getBrowserRelayAuthV2Authority(keyHex: string): BrowserRelayAuthV2Authority {
+export function getBrowserRelayAuthV3Authority(keyHex: string): BrowserRelayAuthV3Authority {
   if (activeAuthority?.keyHex === keyHex) {
     return activeAuthority.authority;
   }
   activeAuthority?.authority.dispose();
-  const authority = new BrowserRelayAuthV2Authority(keyHex);
+  const authority = new BrowserRelayAuthV3Authority(keyHex);
   activeAuthority = { keyHex, authority };
   return authority;
 }
 
-export function invalidateBrowserRelayAuthV2Authority(): void {
+export function invalidateBrowserRelayAuthV3Authority(): void {
   activeAuthority?.authority.dispose();
   activeAuthority = null;
 }

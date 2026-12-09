@@ -1,6 +1,8 @@
 import { beforeEach, expect, it, vi } from "vitest";
+import { parsePairingString } from "../../chrome-extension/modules/relay-core.js";
 import { relayTestKey } from "../../chrome-extension/relay-key.test-support.js";
 import { buildBrowserExtensionPairing as buildPairing } from "./extension-pairing.js";
+import { relayKeyIdFromHex } from "./extension-relay/auth-v3-crypto.js";
 import { ensureExtensionRelayToken } from "./extension-relay/relay-auth.js";
 
 vi.mock("./extension-relay/relay-auth.js", async (importOriginal) => {
@@ -48,15 +50,34 @@ it.each(["browser-node", "direct-remote"] as const)(
       : {
           cfg: { browser, gateway: { mode: "remote" as const, remote: { url: gatewayUrl } } },
         };
-    await expect(buildPairing(params)).resolves.toEqual({
-      pairingString: direct
-        ? `wss://gateway.example.com:9443/browser/extension?gateway=wss%3A%2F%2Fgateway.example.com%3A9443#${RELAY_KEY}`
-        : `ws://127.0.0.1:19198/extension?gateway=wss%3A%2F%2Fgateway.example.com%3A9444#${RELAY_KEY}`,
-      relayPort,
-      topology,
+    const result = await buildPairing(params);
+    expect(result).toMatchObject({ relayPort, topology });
+    expect(parsePairingString(result.pairingString)).toEqual({
+      relayUrl: direct
+        ? "wss://gateway.example.com:9443/browser/extension"
+        : "ws://127.0.0.1:19198/extension",
+      token: RELAY_KEY,
+      gatewayUrl,
+      authVersion: 3,
+      listener: direct ? "gateway:18789" : "relay:19198",
+      pairingSchemaVersion: 1,
+      owner: expect.stringMatching(/^[0-9a-f]{64}$/),
+      browserProfile: "chrome",
+      keyId: relayKeyIdFromHex(RELAY_KEY),
+      localRelayPort: relayPort,
     });
   },
 );
+
+it("binds a proxy or different-port Gateway tunnel to the configured listening port", async () => {
+  const result = await buildPairing({
+    cfg: { gateway: { port: 19001 } },
+    gatewayUrl: "ws://127.0.0.1:17777",
+  });
+  const url = new URL(result.pairingString);
+  expect(url.port).toBe("17777");
+  expect(url.searchParams.get("listener")).toBe("gateway:19001");
+});
 
 it("requires an explicit certificate hostname for local Gateway TLS", async () => {
   await expect(buildPairing({ cfg: { gateway: { tls: { enabled: true } } } })).rejects.toThrow(

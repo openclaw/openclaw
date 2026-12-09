@@ -229,8 +229,8 @@ openclaw browser extension cdp --json
   the existing local pairing through the Gateway’s `/browser/extension` wake-up
   route. It requires a local Gateway configuration and cannot be combined with
   `--gateway-url`. The JSON contains a credential: consume it privately, never log it.
-- `extension cdp` prints non-secret Browser Relay Authentication v2 metadata:
-  the loopback browser/CDP endpoints, protocol version, key ID, and fixed
+- `extension cdp` prints non-secret Browser Relay Authentication v3 metadata:
+  the loopback browser/CDP endpoints, protocol version, key ID, intended listener, and fixed
   challenge/complete binding. It never prints the relay key or an authorization
   header by default.
 

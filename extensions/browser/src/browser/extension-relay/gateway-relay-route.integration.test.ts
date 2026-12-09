@@ -22,7 +22,7 @@ import { buildBrowserExtensionPairing } from "../extension-pairing.js";
 import { getGatewayExtensionRelayModule } from "../extension-relay.runtime.js";
 import { runExtensionRelayDaemon } from "../relay-daemon.js";
 import { getFreePort } from "../test-port.js";
-import { BROWSER_RELAY_EXTENSION_SUBPROTOCOL } from "./auth-v2.js";
+import { BROWSER_RELAY_EXTENSION_SUBPROTOCOL } from "./auth-v3.js";
 import {
   authenticateExtension,
   authenticateRelayHttp,

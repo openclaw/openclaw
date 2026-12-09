@@ -57,9 +57,7 @@ export class FakeWebSocket {
     readonly url: string,
     readonly protocols: string[] = [],
   ) {
-    this.protocol = protocols.includes("openclaw-extension-relay.v2")
-      ? (configuredProtocol ?? "openclaw-extension-relay.v2")
-      : (protocols[0] ?? "");
+    this.protocol = configuredProtocol ?? protocols[0] ?? "";
     configuredSockets.push(this);
   }
 

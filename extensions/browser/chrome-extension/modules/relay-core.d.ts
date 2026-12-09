@@ -4,27 +4,45 @@
 export const OPENCLAW_TAB_GROUP_TITLE: string;
 export const ACCESS_MODE_ALL: "all";
 export const ACCESS_MODE_SELECTED: "selected";
-export function parsePairingString(raw: unknown): {
+export type BrowserRelayPairing = {
   relayUrl: string;
   token: string;
   gatewayUrl?: string;
-} | null;
+  authVersion?: 2 | 3;
+  listener?: import("./relay-listener.js").RelayListenerAudience;
+  pairingSchemaVersion?: 1;
+  owner?: string;
+  browserProfile?: string;
+  keyId?: string;
+  localRelayPort?: number;
+};
+export function parsePairingString(
+  raw: unknown,
+): (BrowserRelayPairing & { authVersion: 2 | 3 }) | null;
 export function createPairingConfigStore(): {
   readonly invalidationRevision: number;
   read(): Promise<{
     relayUrl: string;
     token: string;
     gatewayUrl: string;
-    authVersion?: 2;
+    listener?: import("./relay-listener.js").RelayListenerAudience;
+    authVersion?: 2 | 3;
     accessMode: "all" | "selected";
     groupColor: string;
     pairingStatusHint: string;
   }>;
   save(
-    pairing: { relayUrl: string; token: string; gatewayUrl?: string },
+    pairing: BrowserRelayPairing,
     groupColor: string,
     accessMode?: "all" | "selected",
+    migratedFrom?: Pick<BrowserRelayPairing, "relayUrl" | "token">,
   ): Promise<void>;
+  confirmAuthenticated(pairing: {
+    relayUrl: string;
+    token: string;
+    authVersion: 2 | 3;
+    listener?: import("./relay-listener.js").RelayListenerAudience;
+  }): Promise<boolean>;
   setAccessMode(accessMode: unknown): Promise<"all" | "selected">;
   clear(): Promise<void>;
 };

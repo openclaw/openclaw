@@ -48,7 +48,7 @@ export async function runExtensionRelayDaemon(params: {
   port: number;
   /**
    * Accept the legacy one-directional relay auth (Bearer/Basic/token
-   * subprotocol). Defaults to false: the standalone daemon is v2-only, so a
+   * subprotocol). Defaults to false: the standalone daemon is v3-only, so a
    * process that squats the relay port cannot harvest the secret from a legacy
    * client, and an operator's `extensionRelay.allowLegacyAuth=false` is never
    * silently reverted. The extension and mcporter both speak v2.

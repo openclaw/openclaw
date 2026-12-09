@@ -1,21 +1,34 @@
 import {
-  createExtensionRelayAuthClient,
+  createExtensionRelayAuthClient as createV2Client,
   EXTENSION_RELAY_V2_PROTOCOL,
-  parseRelayAuthJson,
 } from "./relay-auth-v2.js";
+import {
+  createExtensionRelayAuthClient,
+  EXTENSION_RELAY_V3_PROTOCOL,
+  parseRelayAuthJson,
+} from "./relay-auth-v3.js";
 
-/** Open one v2-only relay socket and expose application frames only after auth.ok. */
+/** Open one explicitly selected authenticated relay socket and expose application frames only after auth.ok. */
 export function openAuthenticatedRelaySocket({
   relayUrl,
   token,
+  listener,
+  authVersion,
   isCurrent,
   onAuthenticated,
   onApplicationMessage,
   onAuthenticationFailure,
   onClose,
 }) {
-  const authClientPromise = createExtensionRelayAuthClient({ token, relayUrl });
-  const ws = new WebSocket(relayUrl, [EXTENSION_RELAY_V2_PROTOCOL]);
+  if (authVersion !== 2 && authVersion !== 3) {
+    throw new Error("Missing trusted browser relay protocol.");
+  }
+  const protocol = authVersion === 3 ? EXTENSION_RELAY_V3_PROTOCOL : EXTENSION_RELAY_V2_PROTOCOL;
+  const authClientPromise =
+    authVersion === 3
+      ? createExtensionRelayAuthClient({ token, relayUrl, listener })
+      : createV2Client({ token, relayUrl });
+  const ws = new WebSocket(relayUrl, [protocol]);
   let authenticated = false;
 
   ws.addEventListener("open", () => {
@@ -25,8 +38,8 @@ export function openAuthenticatedRelaySocket({
           ws.close();
           return;
         }
-        if (ws.protocol !== EXTENSION_RELAY_V2_PROTOCOL) {
-          throw new Error("relay did not negotiate Browser Relay Authentication v2");
+        if (ws.protocol !== protocol) {
+          throw new Error(`relay did not negotiate Browser Relay Authentication v${authVersion}`);
         }
         const authClient = await authClientPromise;
         if (!isCurrent(ws) || ws.readyState !== WebSocket.OPEN) {
@@ -76,12 +89,12 @@ export function openAuthenticatedRelaySocket({
         if (message.type !== "auth.ok") {
           throw new Error("relay authentication frame is out of sequence");
         }
-        await authClient.acceptOk(message);
+        const audience = await authClient.acceptOk(message);
         if (!isCurrent(ws) || ws.readyState !== WebSocket.OPEN) {
           return;
         }
         authenticated = true;
-        await onAuthenticated(ws);
+        await onAuthenticated(ws, audience);
       } catch (error) {
         onAuthenticationFailure(ws, error);
       }

@@ -48,6 +48,7 @@ export function createPopupMessageHandler({
     pairingString,
     accessMode,
     source = "manual",
+    expectedPairing,
     isCurrent = () => true,
   }) {
     await requireAutomationAllowed();
@@ -58,7 +59,19 @@ export function createPopupMessageHandler({
     if (!parsed) {
       return { ok: false, error: "Invalid pairing string." };
     }
-    if (source === "native" && (await getConfig()).relayUrl) {
+    const canMigrate = (current) =>
+      source === "native-migration" &&
+      current.authVersion === 2 &&
+      current.relayUrl === expectedPairing?.relayUrl &&
+      current.token === expectedPairing?.token &&
+      parsed.authVersion === 3 &&
+      parsed.pairingSchemaVersion === 1 &&
+      parsed.token === current.token;
+    const initialPairing = await getConfig();
+    if (
+      (source === "native" && initialPairing.relayUrl) ||
+      (source === "native-migration" && !canMigrate(initialPairing))
+    ) {
       return { ok: false, existing: true };
     }
     if (source === "manual") {
@@ -87,9 +100,15 @@ export function createPopupMessageHandler({
         return { ok: false };
       }
       assertPairingCurrent(generation);
-      if (source === "native" && (await getConfig()).relayUrl) {
+      const currentPairing = await getConfig();
+      if (
+        (source === "native" && currentPairing.relayUrl) ||
+        (source === "native-migration" && !canMigrate(currentPairing))
+      ) {
         return { ok: false, existing: true };
       }
+      const pairingAccessMode =
+        source === "native-migration" ? currentPairing.accessMode : accessMode;
       if (!isCurrent()) {
         return { ok: false };
       }
@@ -97,14 +116,19 @@ export function createPopupMessageHandler({
       suspendRelayConnections();
       closeRelaySocket();
       const normalizedMode =
-        accessMode === ACCESS_MODE_SELECTED ? ACCESS_MODE_SELECTED : ACCESS_MODE_ALL;
+        pairingAccessMode === ACCESS_MODE_SELECTED ? ACCESS_MODE_SELECTED : ACCESS_MODE_ALL;
       const downgrading =
         policy.mode === ACCESS_MODE_ALL && normalizedMode === ACCESS_MODE_SELECTED;
       if (downgrading) {
         policy.beginTransition();
       }
       try {
-        await pairingConfigStore.save(parsed, "orange", normalizedMode);
+        await pairingConfigStore.save(
+          parsed,
+          source === "native-migration" ? currentPairing.groupColor : "orange",
+          normalizedMode,
+          source === "native-migration" ? currentPairing : undefined,
+        );
         assertCurrent();
         await reconcileAccessMode(normalizedMode, { transitioning: downgrading });
         assertCurrent();
