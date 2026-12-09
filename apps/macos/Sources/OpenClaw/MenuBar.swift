@@ -3,6 +3,7 @@ import Darwin
 import Dispatch
 import Foundation
 import OpenClawKit
+import OpenClawNativeState
 import OSLog
 import SwiftUI
 
@@ -365,7 +366,32 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 try Task.checkCancellation()
                 // Independent native identities retain their native import owner.
                 // The shared execution root is prepared by its matching CLI first.
-                try await ClientCredentialStartup.admitAppRoots(identityRoot: root, executionRoot: executionRoot)
+                while true {
+                    do {
+                        try await ClientCredentialStartup.admitAppRoots(
+                            identityRoot: root, executionRoot: executionRoot)
+                        break
+                    } catch let busy as OpenClawNativeStateError
+                        where busy.code == .busy && AppLaunchRuntimePlan.current.allowsActivation
+                    {
+                        try Task.checkCancellation()
+                        let (title, message) = Self.credentialStartupAlert(
+                            for: busy,
+                            installedService: installedService)
+                        self.credentialLogger.error("\(title, privacy: .public). \(message, privacy: .public)")
+                        let alert = NSAlert()
+                        alert.alertStyle = .warning
+                        alert.messageText = title
+                        alert.informativeText = message
+                        alert.addButton(withTitle: String(localized: "Retry"))
+                        alert.addButton(withTitle: String(localized: "Quit"))
+                        guard await AppActivation.shared.response(to: alert) == .alertFirstButtonReturn else {
+                            Self.requestTermination()
+                            return
+                        }
+                        try Task.checkCancellation()
+                    }
+                }
                 guard await MacControlServer.shared.startAndWait() else {
                     throw GatewayHostingError(message: "The local credential control server could not start.")
                 }
@@ -407,6 +433,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
         if let mismatch = error as? NewerStateSchemaError {
             return (String(localized: "OpenClaw app update required"), mismatch.localizedDescription)
+        }
+        if let state = error as? OpenClawNativeStateError, state.code == .busy {
+            return (
+                String(localized: "OpenClaw is waiting for state maintenance"),
+                String(localized: "OpenClaw state is busy with maintenance. Your credentials were not changed."))
         }
         if error is ClientCredentialStartup.GatewayServiceSchemaRefusal, let installedService,
            !installedService.usesAppManagedCLI
