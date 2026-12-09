@@ -41,6 +41,8 @@ const DEFLATE_PAGE_BYTES = 4096;
 let unwrittenDeflatePage = EMPTY;
 let deflateWorkspace: Buffer<ArrayBuffer> | undefined;
 
+// SAFETY: node:zlib's sync helpers pass ArrayBufferViews to _handle.writeSync
+// and read [availOutAfter, availInAfter] from _writeState.
 type NativeZlibStream = {
   readonly destroyed: boolean;
   _handle?: {
@@ -60,9 +62,14 @@ type NativeZlibStream = {
   on(event: "error", listener: () => void): unknown;
 };
 
+/**
+ * Share a zlib context per thread and codec options to avoid per-socket native
+ * heap fragmentation. No context takeover allows a reset after each message.
+ * Return null when Node's synchronous handle is unavailable.
+ */
 function sharedZlib(open: () => NativeZlibStream, deflating = false) {
   let stream: NativeZlibStream | undefined;
-  return (input: Uint8Array, maxOutputLength: number): Buffer[] | null => {
+  return (input: Uint8Array, maxOutputLength: number, retained?: "segment"): Buffer[] | null => {
     if (!stream) {
       stream = open();
       // Failures surface through `destroyed`; the deferred error event needs a listener.
@@ -77,7 +84,7 @@ function sharedZlib(open: () => NativeZlibStream, deflating = false) {
       MAX_OUTPUT_CHUNK_BYTES,
       Math.max(MIN_OUTPUT_CHUNK_BYTES, input.length * 2),
     );
-    const packed = deflating && chunkBytes <= DEFLATE_PAGE_BYTES;
+    const packed = deflating && !retained && chunkBytes <= DEFLATE_PAGE_BYTES;
     const parts: Buffer[] = [];
     let total = 0;
     let offset = 0;
@@ -100,6 +107,7 @@ function sharedZlib(open: () => NativeZlibStream, deflating = false) {
         if (total > maxOutputLength) {
           throw new RangeError("Max payload size exceeded");
         }
+        // Queued frames share disjoint page ranges. Workspace chunks are transferred whole or copied.
         if (packed) {
           unwrittenDeflatePage = output.subarray(produced);
         } else if (output === deflateWorkspace && produced === output.length) {
@@ -129,12 +137,18 @@ const deflatedFrames = new WeakMap<
   Map<number, Buffer | SerializedGatewayFrame>
 >();
 
+function ownDeflatedSegment(bytes: Buffer): Buffer {
+  return bytes.buffer.byteLength === bytes.byteLength ? bytes : copyOwnedBuffer(bytes);
+}
+
+/** Register immutable worker output with its sync-flush trailer, reusing exact backing. */
 export function registerDeflatedSegment(bytes: Uint8Array, deflated: Uint8Array): void {
   if (bytes.byteLength < GATEWAY_PER_MESSAGE_DEFLATE.threshold) {
     return;
   }
   const windows = getOrCreateWeakOwnerMap(deflatedSegments, bytes);
-  windows.set(15, [Buffer.from(deflated.buffer, deflated.byteOffset, deflated.byteLength)]);
+  const output = Buffer.from(deflated.buffer, deflated.byteOffset, deflated.byteLength);
+  windows.set(15, [ownDeflatedSegment(output)]);
 }
 
 function isPerMessageDeflateCodec(value: unknown): value is PerMessageDeflateCodec {
@@ -242,8 +256,14 @@ export function installGatewayDeflateCodec(socket: WebSocket):
       deflate = sharedZlib(() => createDeflateRaw(options), true);
       deflateShared.set(key, deflate);
     }
-    return (input: Uint8Array): Buffer[] =>
-      deflate(input, kMaxLength) ?? [deflateRawSync(input, options)];
+    return (input: Uint8Array, retained?: "segment"): Buffer[] => {
+      const parts = deflate(input, kMaxLength, retained);
+      if (parts) {
+        return parts;
+      }
+      const output = deflateRawSync(input, options);
+      return [retained ? ownDeflatedSegment(output) : output];
+    };
   };
   // Small envelopes need less hash-table clearing; large payloads retain zlib's default tables.
   const compressSmall = compressorFor(5);
@@ -283,7 +303,7 @@ export function installGatewayDeflateCodec(socket: WebSocket):
         const windows = getOrCreateWeakOwnerMap(deflatedSegments, bytes);
         let piece = windows.get(windowBits);
         if (!piece) {
-          piece = compressLarge(bytes);
+          piece = compressLarge(bytes, "segment");
           windows.set(windowBits, piece);
         }
         pieces.push(...piece);
