@@ -305,6 +305,8 @@ export function projectChatSystemNotice(
   }
   if (
     raw?.role === "custom" &&
+    (!Array.isArray(raw.content) ||
+      raw.content.every((block) => asRecord(block)?.type === "text")) &&
     !isErrorCustomMessage(item.message) &&
     !workspaceResultConflictFromTranscript(item.message)
   ) {

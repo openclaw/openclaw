@@ -295,6 +295,33 @@ suite.define(() => {
     });
   });
 
+  it("keeps a custom preview image alongside its caption", async () => {
+    await suite.withPage(pageOptions, async ({ page }) => {
+      const caption = "Export preview";
+      const imageData =
+        "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAusB9Y9Zl1sAAAAASUVORK5CYII=";
+      await installMockGateway(page, {
+        historyMessages: [
+          {
+            ...serverNotice("example.preview", caption, "preview"),
+            content: [
+              { type: "text", text: caption },
+              { type: "image", data: imageData, mimeType: "image/png" },
+            ],
+          },
+        ],
+      });
+      await page.goto(suite.server.baseUrl + "chat");
+      const thread = page.locator(".chat-thread");
+      await thread.getByText(caption, { exact: true }).waitFor();
+      expect(
+        await thread
+          .locator(`img.chat-message-image[src="data:image/png;base64,${imageData}"]`)
+          .count(),
+      ).toBe(1);
+    });
+  });
+
   it("keeps operational history quiet, readable, keyboard accessible and responsive", async () => {
     await suite.withPage(pageOptions, async ({ page }) => {
       await installMockGateway(page, { historyMessages: history });
