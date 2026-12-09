@@ -40,11 +40,9 @@ import { i18n } from "../../i18n/lib/translate.ts";
 import { registerRouteSubtitlesEnglish } from "../../i18n/locales/en-route-subtitles.ts";
 import { registerSettingsEnglish } from "../../i18n/locales/en-settings.ts";
 import type { ConfigFieldFailureReporter } from "../../lib/config/config-gateway-operations.ts";
+import { isConfigSaveFailureStatus } from "../../lib/config/config-save-failure.ts";
 import { configSecretFields } from "../../lib/config/config-secret-fields.ts";
-import {
-  currentConfigObject,
-  isConfigSaveFailureStatus,
-} from "../../lib/config/config-state-model.ts";
+import { currentConfigObject } from "../../lib/config/config-state-model.ts";
 import { formatUiError, UserFacingError } from "../../lib/format-error.ts";
 import type { GatewayConnectionScope } from "../../lib/gateway-connection-lifecycle.ts";
 import { isComposingKeyboardEvent, recordCompositionEnd } from "../../lib/ime.ts";

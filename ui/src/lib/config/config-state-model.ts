@@ -21,14 +21,6 @@ export type ConfigAutoSaveStatus =
   | "conflict"
   | "paused";
 
-export type ConfigSaveFailureStatus = "error" | "rejected" | "recovery" | "deferred";
-
-export function isConfigSaveFailureStatus(
-  state: string | undefined,
-): state is ConfigSaveFailureStatus {
-  return state === "error" || state === "rejected" || state === "recovery" || state === "deferred";
-}
-
 type RuntimeConfigGatewaySnapshot = {
   client: GatewayBrowserClient | null;
   phase: ApplicationGatewayPhase;
