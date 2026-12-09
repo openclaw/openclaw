@@ -225,6 +225,9 @@ export async function resolveAuthenticatedHttpUserProfile(params: {
   if (params.authResult.deviceTokenPerson) {
     const person = params.authResult.deviceTokenPerson;
     const profile = await prepareHttpProfile(person.profileId, 0, assertCurrent, params.cfg);
+    if (profile.authenticatedUserProfile.profileId !== person.profileId) {
+      throw new Error("Personal device credential identity changed");
+    }
     return {
       ...profile,
       personProfileId: profile.authenticatedUserProfile.profileId,

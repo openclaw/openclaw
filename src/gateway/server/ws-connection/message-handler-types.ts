@@ -191,6 +191,7 @@ export type AuthenticatedGatewayConnect = {
   hasTokenAuth: boolean;
   hasPasswordAuth: boolean;
   bootstrapTokenCandidate?: string;
+  authenticatedDeviceToken?: string;
   deviceTokenSharedGatewaySessionGeneration?: string;
   authResult: GatewayAuthResult;
   authMethod: GatewayAuthResult["method"];

@@ -646,6 +646,8 @@ async function authenticateGatewayConnectCore(
     hasPasswordAuth,
     bootstrapTokenCandidate,
     deviceTokenSharedGatewaySessionGeneration,
+    authenticatedDeviceToken:
+      authMethod === "device-token" ? connectAuthState.deviceTokenCandidate : undefined,
     authResult,
     authMethod,
     pairingLocality,

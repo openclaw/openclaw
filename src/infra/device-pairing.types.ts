@@ -44,15 +44,7 @@ export type DeviceAuthToken = {
   scopes: string[];
   person?: {
     profileId: string;
-    authPolicy: Pick<
-      import("../gateway/auth-policy.types.js").GatewayAuthPolicy,
-      | "generation"
-      | "grantGeneration"
-      | "role"
-      | "authMethod"
-      | "authModeOverride"
-      | "verifiedIdentity"
-    >;
+    authPolicy: import("../gateway/auth-policy.types.js").GatewayCredentialAuthPolicy;
     deviceScopes: string[];
   };
   issuer?: {

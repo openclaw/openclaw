@@ -115,6 +115,12 @@ function resolveAssistantMediaReaderAuth(
           reader.openclawIdPrincipal,
         )
       : undefined;
+    if (
+      reader.personDeviceAccess &&
+      currentProfile?.authenticatedUserProfile.profileId !== reader.profileId
+    ) {
+      return undefined;
+    }
     const operatorScopes = applyHttpOperatorRoleScopeCeiling(reader.operatorScopes, currentProfile);
     if (
       !authorizeOperatorScopesForMethod(

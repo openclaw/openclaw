@@ -58,18 +58,19 @@ export async function ensureDeviceToken(params: {
   deviceId: string;
   role: string;
   scopes: string[];
+  authenticatedToken?: string;
   issuer?: DeviceAuthToken["issuer"];
   person?: DeviceAuthToken["person"];
   approval?: DeviceAuthToken["approval"];
   isIssuanceCurrent?: () => boolean;
 }): Promise<DeviceAuthToken | null> {
-  const { isIssuanceCurrent, ...input } = params;
+  const { isIssuanceCurrent, authenticatedToken, ...input } = params;
   return readCurrentPairedDevice(input.deviceId, (device) => {
     if (isIssuanceCurrent?.() === false || !device) {
       return null;
     }
-    const reusable = reusablePairedDeviceToken(device, input);
-    if (reusable) {
+    const reusable = reusablePairedDeviceToken(device, { ...input, authenticatedToken });
+    if (reusable || authenticatedToken !== undefined) {
       return reusable;
     }
     return executeDevicePairingMutation(

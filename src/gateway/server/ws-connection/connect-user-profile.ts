@@ -219,6 +219,9 @@ export async function resolveGatewayConnectProfileAdmission(params: {
         params.assertCurrent,
         context.recordAttachTiming,
       );
+      if (prepared.profile.profileId !== state.authResult.deviceTokenPerson.profileId) {
+        throw new Error("Personal device credential identity changed");
+      }
       return { ok: true, prepared };
     } catch (error) {
       await rejectUnavailableProfileConnect(context, error);

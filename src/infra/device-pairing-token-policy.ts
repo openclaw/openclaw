@@ -119,6 +119,7 @@ export function reusablePairedDeviceToken(
   params: {
     role: string;
     scopes: string[];
+    authenticatedToken?: string;
     issuer?: DeviceAuthToken["issuer"];
     person?: DeviceAuthToken["person"];
     approval?: DeviceAuthToken["approval"];
@@ -144,8 +145,10 @@ export function reusablePairedDeviceToken(
       approvedScopes,
     }) &&
     isDeepStrictEqual(existing.person, params.person) &&
-    (!params.person ||
-      isDeepStrictEqual(normalizeDeviceAuthScopes(existing.scopes), requestedScopes)) &&
+    (params.authenticatedToken !== undefined
+      ? verifyPairingToken(params.authenticatedToken, deviceAuthTokenForWire(existing))
+      : !params.person ||
+        isDeepStrictEqual(normalizeDeviceAuthScopes(existing.scopes), requestedScopes)) &&
     deviceTokenIssuerMatches(existing, params.issuer) &&
     (!params.approval || isDeepStrictEqual(existing.approval, params.approval)) &&
     roleScopesAllow({

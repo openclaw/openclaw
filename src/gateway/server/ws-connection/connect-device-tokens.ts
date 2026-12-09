@@ -4,6 +4,7 @@ import { ensureDeviceToken, revokeDeviceToken } from "../../../infra/device-pair
 import { getPairedDevice } from "../../../infra/device-pairing.js";
 import type { DeviceAuthToken } from "../../../infra/device-pairing.types.js";
 import { resolveBootstrapProfileScopesForRole } from "../../../shared/device-bootstrap-profile.js";
+import { captureGatewayCredentialAuthPolicy } from "../../auth-policy.js";
 import {
   openclawIdPeerKeyOf,
   recordDeviceTokenPeer,
@@ -34,6 +35,7 @@ type DeviceTokenInputs = Pick<
   | "handoffBootstrapProfile"
   | "authResult"
   | "authMethod"
+  | "authenticatedDeviceToken"
   | "authPolicy"
   | "remoteIngressPrincipal"
   | "scopes"
@@ -86,6 +88,9 @@ async function issueGatewayConnectDeviceTokens(params: {
           deviceId: device.id,
           role,
           scopes,
+          authenticatedToken: state.authResult.deviceTokenPerson
+            ? (state.authenticatedDeviceToken ?? "")
+            : undefined,
           person: params.person,
           issuer: sharedGatewayAuthIssuer,
           approval:
@@ -186,20 +191,13 @@ export function createGatewayConnectDeviceTokenPreparation(
     if (personal && tokenless && state.device) {
       await revokeDeviceToken({ deviceId: state.device.id, role });
     }
-    const { generation, grantGeneration, authMethod, authModeOverride, verifiedIdentity } =
-      state.authPolicy;
     const person =
       personal && !tokenless && subject.profileId
         ? {
             profileId: subject.profileId,
-            authPolicy: authResult.deviceTokenPerson?.authPolicy ?? {
-              generation,
-              grantGeneration,
-              role,
-              authMethod,
-              authModeOverride,
-              verifiedIdentity,
-            },
+            authPolicy:
+              authResult.deviceTokenPerson?.authPolicy ??
+              captureGatewayCredentialAuthPolicy(state.authPolicy),
             deviceScopes: authResult.deviceTokenPerson?.deviceScopes ?? scopes,
           }
         : undefined;

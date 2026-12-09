@@ -135,6 +135,12 @@ export function authorizeControlUiPluginCookieRequest(
     return null;
   }
   const authenticatedProfile = profileAuth.profile;
+  if (
+    grants.some((grant) => grant.personDeviceAccess) &&
+    authenticatedProfile.authenticatedUserProfile?.profileId !== profileId
+  ) {
+    return null;
+  }
   for (const grant of grants) {
     grant.scopes =
       normalizeOperatorScopeList(
