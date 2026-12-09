@@ -102,11 +102,6 @@
       "class": "core-runtime",
       "risk": ["native", "filesystem", "path-safety", "secret-input"]
     },
-    "@openclaw/iroh-node": {
-      "owner": "capability:openclaw-id-tunnel",
-      "class": "default-runtime-initially",
-      "risk": ["native", "network"]
-    },
     "@openclaw/proc-safe": {
       "owner": "core:process-execution",
       "class": "core-runtime",

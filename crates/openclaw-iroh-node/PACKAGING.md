@@ -1,8 +1,8 @@
 # Packaging
 
-`openclaw` pins this loader in `optionalDependencies`. The loader lists one
-`@openclaw/iroh-node-<platform>` package per napi target, all at the loader's version, so a
-package install downloads only the matching binary. On a target without a prebuilt package the
+`openclaw` will pin this loader in `optionalDependencies` once the packages are on npm. The loader
+lists one `@openclaw/iroh-node-<platform>` package per napi target, all at the loader's version, so
+a package install downloads only the matching binary. On a target without a prebuilt package the
 install still succeeds and OpenClaw ID reports its transport as unavailable. Source checkouts load
 an in-place build through the Gateway's existing loader fallback.
 
@@ -11,6 +11,11 @@ with `napi create-npm-dirs` and `napi artifacts`, and checks the version lock. A
 with `publish: true` publishes them with npm provenance through the `npm-publish` environment,
 platform packages first. Bump the crate version, the loader's `optionalDependencies` and the
 `openclaw` pin together.
+
+Land order: this workflow first, then the first publish, then the `openclaw` pin together with its
+`pnpm-lock.yaml` resolution and a `minimumReleaseAgeExclude` entry for `@openclaw/iroh-node` and
+`@openclaw/iroh-node-*`. Release packing needs a lockfile resolution for every root dependency, so
+the pin cannot land before the packages exist on npm.
 
 For local development, run `pnpm build:iroh` from the repository root. It uses this
 crate's pinned Rust toolchain and skips a current native binary. This is not part

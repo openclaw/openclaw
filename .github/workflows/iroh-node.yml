@@ -183,18 +183,20 @@ jobs:
           persist-credentials: false
           submodules: false
 
-      # Builds natively on Alpine so the addon links musl; a static CRT cannot produce a cdylib.
+      # Builds natively on Alpine so the addon links musl; a static CRT cannot produce a cdylib. The
+      # linker override stops napi from picking a cross linker for aarch64 musl.
       - name: Build and test in Alpine
         env:
           TARGET: ${{ matrix.target }}
         run: |
           set -euo pipefail
-          docker run --rm -v "$PWD/crates/openclaw-iroh-node:/crate" -w /crate \
+          docker run --rm -v "$PWD:/repo" -w /repo/crates/openclaw-iroh-node \
             -e TARGET -e NAPI_CLI -e RUSTUP_TOOLCHAIN -e RUSTFLAGS="-C target-feature=-crt-static" \
             rust:1.99.0-alpine3.22@sha256:c3a5ad77ff2e5ec99fffaf62cb518e61a9dcbd9e1d7526d281a380db0be3bb3b \
             sh -euc 'apk add --no-cache nodejs npm musl-dev gcc git >/dev/null
+              export CARGO_TARGET_$(echo "$TARGET" | tr a-z- A-Z_)_LINKER=gcc
               npx --yes --package="$NAPI_CLI" -- napi build --platform --release --strip --target "$TARGET"
-              git config --global --add safe.directory /crate
+              git config --global --add safe.directory /repo
               git diff --exit-code -- index.js index.d.ts
               node --test test/binding.test.cjs'
 

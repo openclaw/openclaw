@@ -15,8 +15,6 @@ reference. See [Session synchronization and attachment](/concepts/session-attach
 
 ## OpenClaw ID from a source checkout
 
-Package installs (npm, pnpm, Bun) get the iroh transport as an optional
-dependency for Linux (glibc and musl, x64 and arm64), macOS and Windows x64.
 Maintainers running from `main` must build the local iroh transport before using
 OpenClaw ID. From the repository root, run:
 
