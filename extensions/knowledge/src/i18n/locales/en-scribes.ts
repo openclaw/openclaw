@@ -189,8 +189,9 @@ export default {
       disabled:
         "Couldn’t start the run because the automation is disabled. Reopen this scribe and choose Enable.",
       ownerless:
-        "Couldn’t start the run because OpenClaw couldn’t determine which agent should run this automation.",
-      "invalid-spec": "OpenClaw couldn’t start the run with this automation’s current settings.",
+        "Couldn’t start the run because OpenClaw couldn’t determine which agent should run this automation. Open Automations and select an agent for it.",
+      "invalid-spec":
+        "OpenClaw couldn’t start the run with this automation’s current settings. Review its settings in Automations.",
       other: "Couldn’t start the run.",
     },
   },

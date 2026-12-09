@@ -842,10 +842,13 @@ it("recovers a conversation whose start never arrived or whose once turn stopped
 it.each([
   [
     "ownerless",
-    "Couldn’t start the run because OpenClaw couldn’t determine which agent should run this automation.",
+    "Couldn’t start the run because OpenClaw couldn’t determine which agent should run this automation. Open Automations and select an agent for it.",
   ],
-  ["invalid-spec", "OpenClaw couldn’t start the run with this automation’s current settings."],
-])("shows a %s Run now refusal instead of reporting it running", async (reason, copy) => {
+  [
+    "invalid-spec",
+    "OpenClaw couldn’t start the run with this automation’s current settings. Review its settings in Automations.",
+  ],
+])("shows recovery guidance for a %s Run now refusal", async (reason, copy) => {
   const { render, ui, request, load } = fixture({
     sessions: reviewSession,
     jobs: [reviewJob],
