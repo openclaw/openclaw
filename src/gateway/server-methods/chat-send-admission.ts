@@ -148,11 +148,13 @@ export async function admitChatSend(
       );
     }
   };
-  try {
-    await assertRetryCurrent();
-  } catch (error) {
-    respondChatSendAdmissionError(error, respond);
-    return { ok: false as const };
+  if (p.retryOf) {
+    try {
+      await assertRetryCurrent();
+    } catch (error) {
+      respondChatSendAdmissionError(error, respond);
+      return { ok: false as const };
+    }
   }
   const cachedMeta = { cached: true, runId: clientRunId };
   const { chatSendTraceAttributes, originatingRoute } = prepareChatSendAdmissionContext(params);
@@ -494,7 +496,9 @@ export async function admitChatSend(
       revalidateAllowed: async () => {
         admissionPhase?.finish();
         using _ = diagnostics?.scope("detail.admission.revalidate");
-        await assertRetryCurrent();
+        if (p.retryOf) {
+          await assertRetryCurrent();
+        }
         return await commitChatWorkAdmission(acp);
       },
       onInterrupt: (reason) => {

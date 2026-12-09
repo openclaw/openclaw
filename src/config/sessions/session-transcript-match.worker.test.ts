@@ -525,20 +525,17 @@ it("keeps an inherited failed-run selection but rejects a newer model or reset",
       agents: { defaults: { model: "fixture/default" } },
       session: { store: target.storePath },
     };
-    await createSessionEntryWithTranscript(
-      { ...target, sessionId: "retry-parent", sessionKey: parentKey },
-      () => ({
-        ok: true,
-        entry: {
-          sessionId: "retry-parent",
-          updatedAt: 1,
-          providerOverride: "fixture",
-          modelOverride: "original",
-          modelOverrideSource: "user",
-        },
-        transcriptEvents: [],
-      }),
-    );
+    await createSessionEntryWithTranscript({ ...target, sessionKey: parentKey }, () => ({
+      ok: true,
+      entry: {
+        sessionId: "retry-parent",
+        updatedAt: 1,
+        providerOverride: "fixture",
+        modelOverride: "original",
+        modelOverrideSource: "user",
+      },
+      transcriptEvents: [],
+    }));
     const resolveModel = (
       entry: Parameters<typeof resolveGatewaySessionTurnModelRef>[0]["entry"],
     ) =>

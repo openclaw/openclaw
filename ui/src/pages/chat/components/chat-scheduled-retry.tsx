@@ -1,6 +1,6 @@
 import { createMemo, createSignal } from "solid-js";
 import { createTimeout } from "../../../lib/reactive/timers.ts";
-import type { ChatProps } from "../chat-view.tsx";
+import type { ChatProps } from "../chat-view-frame.ts";
 import { chatFailureRunId } from "../run-lifecycle.ts";
 
 export function createChatRetryTimer(
