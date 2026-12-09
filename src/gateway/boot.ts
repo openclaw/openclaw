@@ -160,8 +160,6 @@ export async function runBootOnce(params: {
   }
 
   try {
-    // Unlike interactive commands, a one-shot startup hook has no caller to retry
-    // after the normal write-admission wait expires.
     const signal = getAsyncWorkSignal();
     await waitForAgentDatabasePreparation(agentId, { signal });
     signal?.throwIfAborted();
