@@ -15,7 +15,6 @@ enum AssistantTextParser {
     static func segments(from raw: String, includeThinking: Bool = true) -> [AssistantTextSegment] {
         let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return [] }
-        // Preserve Foundation’s nonliteral entry check for delimiters with combining marks.
         guard raw.contains("<") else {
             return [AssistantTextSegment(id: 0, kind: .response, text: trimmed)]
         }
@@ -71,23 +70,14 @@ enum AssistantTextParser {
         let range: Range<String.Index>
     }
 
-    /// Finds the next `<think`, `</think`, `<final` or `</final` tag at or after `start`.
-    ///
-    /// Scan opening-byte candidates instead of repeatedly searching the whole string. ASCII tag names use
-    /// byte comparisons; candidates involving non-ASCII text (`<thínk`, a combining mark, or precomposed `≮`)
-    /// retain the original folding comparison, anchored at that position.
     static func nextTag(in text: String, from start: String.Index) -> TagMatch? {
         let utf8 = text.utf8
         var cursor = start
         while let candidate = utf8[cursor...].firstIndex(where: { $0 == Self.lessThan || $0 == 0xE2 }) {
             cursor = utf8.index(after: candidate)
-            // Reject unrelated scalars before locating boundaries in potentially long graphemes.
             guard utf8[candidate] == Self.lessThan || utf8[candidate...].starts(with: Self.notLessThan) else {
                 continue
             }
-            // A prepending mark (U+0600 and its kind) joins the `<` after it into one character, and the search
-            // never matched inside a character that began within its range. Only a non-ASCII byte before the
-            // candidate can do that.
             if candidate > start, utf8[utf8.index(before: candidate)] >= 0x80,
                String.Index(candidate, within: text) == nil
             {
@@ -96,7 +86,6 @@ enum AssistantTextParser {
             if utf8[candidate] == Self.lessThan {
                 if let match = self.tag(in: text, atLessThan: candidate) { return match }
             } else {
-                // U+226E is `<` with a combining solidus, which the folding comparison treats as `<`.
                 if let match = self.foldedTag(in: text, at: candidate) { return match }
             }
         }
@@ -121,9 +110,7 @@ enum AssistantTextParser {
         for offset in 0..<5 {
             guard index < utf8.endIndex else { return nil }
             let byte = utf8[index]
-            // Accented and combining forms are rare; let the folding comparison decide them.
             guard byte < 0x80 else { return self.foldedTag(in: text, at: open) }
-            // Setting bit 5 lowercases ASCII letters and maps no other byte onto a letter.
             let lowered = byte | 0x20
             isThink = isThink && lowered == Self.thinkName[offset]
             isFinal = isFinal && lowered == Self.finalName[offset]
@@ -171,8 +158,6 @@ enum AssistantTextParser {
     {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return }
-        // Parsing repeats during unrelated view updates. Stable positional IDs keep
-        // SwiftUI from rebuilding unchanged markdown segments and visibly flickering.
         segments.append(AssistantTextSegment(id: segments.count, kind: kind, text: trimmed))
     }
 }
