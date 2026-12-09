@@ -379,14 +379,16 @@ custom models remain subject to the source's checksum and runtime verification.
 
 ### Faster replies with a helper model
 
-Some catalog models have a small matching helper model that lets them finish
+Some catalog models have a small matching speed-up model that lets them finish
 answers faster. When the selected model and this machine qualify, managed setup
-asks once, after you pick the model, whether to make replies faster. The
-question shows the download size and the extra graphics card memory. Answers can
-be worded slightly differently from the model running alone.
+first asks to install the model, then offers the speed-up model as a separate,
+optional step: a checkbox ("Also add the speed-up model") in the Control UI and
+a yes/no question ("Also install the speed-up model?") in the CLI. Both show
+the download size and the extra graphics card memory. Answers can be worded
+slightly differently from the model running alone.
 
-This is the only place to turn it on or off: run managed setup again and answer
-the question. The answer defaults to the current choice. Turning it on downloads
+This is the only place to turn it on or off: run managed setup again and change
+the answer. It starts at the current choice. Turning it on downloads
 the helper model if needed; turning it off starts the model without it. Both
 take effect when setup finishes, without a manual restart, and the previous
 server, with its memory, stops by itself after 10 idle minutes. Turning it off
