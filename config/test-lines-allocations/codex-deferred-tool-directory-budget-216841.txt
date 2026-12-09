@@ -1,0 +1,18 @@
+60
+# Regression for the bounded deferred-tool directory (#216841), folded into the
+# existing "selects discovery" it.each in thread-prompt.test.ts as a new `large`
+# row (no new test file, no new it). The large-catalog case builds real
+# createCodexDynamicToolSpecs output: every MCP tool shares the production
+# `openclaw` namespace and uses `<server>__<tool>` names. The core group carries
+# 52 tools so the case exercises the real core-vs-MCP group sizes: the fix keeps
+# core names visible and the `more groups` summary last, and the pre-fix producer
+# collapses the core group first. It asserts the listing stays within the
+# 4096-byte core Tool Search budget, every server remains named or expanded, core
+# OpenClaw tools stay visible, and discovery guidance remains. It fails on the
+# pre-fix producer and passes post-fix. The net lines are the large-catalog
+# fixture plus byte-bound/visibility assertions.
+# A second it.each row covers the collision reported by @vincentkoc: an MCP
+# server named `openclaw` whose tools (`openclaw__op_N`) previously merged with
+# the unprefixed core group under one Map key. The row asserts core names stay
+# visible, the 200 server tools are summarized, and the line stays within 4096
+# bytes.

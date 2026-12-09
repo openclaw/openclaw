@@ -1,6 +1,7 @@
 import * as runtime from "openclaw/plugin-sdk/agent-harness-runtime";
 import type { ProviderPlugin } from "openclaw/plugin-sdk/plugin-entry";
 import { describe, expect, it, vi } from "vitest";
+import { createCodexDynamicToolSpecs, projectCodexDynamicTools } from "./dynamic-tool-catalog.js";
 import {
   CODEX_OPENCLAW_DIRECT_DYNAMIC_TOOL_NAMESPACE,
   type CodexDynamicToolFunctionSpec,
@@ -220,25 +221,44 @@ describe("buildDeveloperInstructions deferred tool discovery", () => {
   });
 
   it.each([
-    [false, false, false],
-    [true, false, false],
-    [false, false, true],
-    [true, false, true],
-    [true, true, false],
+    [false, false, false, false],
+    [true, false, false, false],
+    [false, false, true, false],
+    [true, false, true, false],
+    [true, true, false, false],
+    [true, false, false, true],
   ] as const)(
-    "selects discovery (JavaScript: %s, code-only: %s, restricted: %s)",
-    (enabled, codeOnly, restricted) => {
+    "selects discovery (JavaScript: %s, code-only: %s, restricted: %s, large: %s)",
+    (enabled, codeOnly, restricted, large) => {
+      const dynamicTools = codeOnly
+        ? []
+        : restricted
+          ? [tool("message")]
+          : large
+            ? createCodexDynamicToolSpecs({
+                entries: projectCodexDynamicTools([
+                  {
+                    name: "message",
+                    description: "message",
+                    parameters: { type: "object", properties: {} },
+                  },
+                  ...Array.from({ length: 51 }, (_, index) => ({
+                    name: `core_${index}`,
+                    description: "core",
+                    parameters: { type: "object", properties: {} },
+                  })),
+                  ...Array.from({ length: 40 * 33 }, (_, index) => ({
+                    name: `svc${Math.floor(index / 33)}__op_${index % 33}`,
+                    description: "op",
+                    parameters: { type: "object", properties: {} },
+                  })),
+                ]).tools,
+                loading: "searchable",
+              })
+            : [namespace([tool("dashboard", {}, true)])];
       const instructions = render(
         restricted ? { toolsAllow: ["message"], sourceReplyDeliveryMode: "message_tool_only" } : {},
-        {
-          nativeCodeModeEnabled: enabled,
-          nativeCodeModeOnlyEnabled: codeOnly,
-          dynamicTools: codeOnly
-            ? []
-            : restricted
-              ? [tool("message")]
-              : [namespace([tool("dashboard", {}, true)])],
-        },
+        { nativeCodeModeEnabled: enabled, nativeCodeModeOnlyEnabled: codeOnly, dynamicTools },
       );
       if (restricted || codeOnly) {
         for (const name of ["ALL_TOOLS", "`tool_search`"]) {
@@ -246,8 +266,48 @@ describe("buildDeveloperInstructions deferred tool discovery", () => {
         }
       } else {
         expect(instructions.includes("ALL_TOOLS")).toBe(enabled);
-        expect(instructions).toContain("openclaw.dashboard");
+        expect(instructions).toContain(large ? "svc0" : "openclaw.dashboard");
       }
+      if (large) {
+        const line =
+          instructions.split("\n").find((entry) => entry.startsWith("Deferred searchable")) ?? "";
+        expect(Buffer.byteLength(line, "utf8")).toBeLessThanOrEqual(4096);
+        for (let server = 0; server < 40; server += 1) {
+          expect(line).toMatch(new RegExp(`svc${server}(?: \\(|__)`));
+        }
+        expect(line).toContain("openclaw.message");
+        expect(instructions).toContain("`tool_search`");
+      }
+    },
+  );
+
+  it.each([
+    [40, 33],
+    [300, 1],
+  ])(
+    "keeps core tool names when an MCP server is named openclaw (%i x %i)",
+    (servers, perServer) => {
+      const params = { type: "object", properties: {} };
+      const core = Array.from({ length: 52 }, (_, index) => `core_tool_${index}`);
+      const dynamicTools = createCodexDynamicToolSpecs({
+        entries: projectCodexDynamicTools([
+          { name: "message", description: "message", parameters: params },
+          ...core.map((name) => ({ name, description: name, parameters: params })),
+          ...Array.from({ length: servers * perServer }, (_, index) => ({
+            name: `openclaw__op_${index}`,
+            description: "op",
+            parameters: params,
+          })),
+        ]).tools,
+        loading: "searchable",
+      });
+      const instructions = render({}, { nativeCodeModeEnabled: true, dynamicTools });
+      const line =
+        instructions.split("\n").find((entry) => entry.startsWith("Deferred searchable")) ?? "";
+      expect(Buffer.byteLength(line, "utf8")).toBeLessThanOrEqual(4096);
+      expect(line).toContain("openclaw.message");
+      expect(line).toContain("openclaw (");
+      expect(line).not.toContain("\x00");
     },
   );
 });
