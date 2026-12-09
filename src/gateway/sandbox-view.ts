@@ -4,6 +4,10 @@ import { resolveOpenClawIdClawOrigin } from "./openclaw-id/claw-origin.js";
 import type { GatewayClient } from "./server-methods/client-types.js";
 import { getTailscaleSandboxOrigin } from "./tailscale-published-origin.js";
 
+export const MANAGED_TAILSCALE_SANDBOX_UNAVAILABLE =
+  "The managed Tailscale Serve sandbox is unavailable. Try opening the view again shortly. " +
+  "If it remains unavailable, ask your Gateway administrator to check for and resolve any sandbox HTTPS port conflict, then restart the Gateway.";
+
 export function resolveSandboxOrigin(
   configuredOrigin: string | undefined,
   managedTailscaleServe: boolean | undefined,
