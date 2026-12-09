@@ -876,16 +876,14 @@ describe("tui session actions", () => {
     expect(rendered).not.toContain("Private prompt from previous session");
   });
 
-  it("discards old live messages and allows a new submit when history replaces the session ID", async () => {
+  it("discards old live users when a same-key history response rotates the session id", async () => {
     const {
       history: deferredHistory,
       state,
       chatLog,
       loadHistory,
-      commands,
     } = createDeferredHistory({
       currentSessionId: "session-before-reset",
-      pendingSubmit: acceptedSubmit("queued-run"),
     });
 
     const loading = loadHistory();
@@ -904,7 +902,6 @@ describe("tui session actions", () => {
     const rendered = renderChat(chatLog);
     expect(rendered).toContain("Fresh session reply");
     expect(rendered).not.toContain("Private prompt from before reset");
-    expect(commands().resolveMessageAdmission("next message")).toEqual({ status: "allowed" });
   });
 
   it("accepts older session snapshots after switching session keys", async () => {

@@ -489,16 +489,12 @@ export function createSessionActions(context: SessionActionContext) {
         sessionInfo && sessionInfo.thinkingLevel === undefined && record.thinkingLevel !== undefined
           ? { ...sessionInfo, thinkingLevel: record.thinkingLevel }
           : sessionInfo;
-      const nextSessionId =
+      state.currentSessionId =
         typeof sessionInfo?.sessionId === "string"
           ? sessionInfo.sessionId
           : typeof record.sessionId === "string"
             ? record.sessionId
             : null;
-      if (state.currentSessionId && nextSessionId && state.currentSessionId !== nextSessionId) {
-        submit.clearPendingSubmit(state);
-      }
-      state.currentSessionId = nextSessionId;
       applySessionInfo({
         entry: historySessionInfo ?? {
           sessionId: record.sessionId,
