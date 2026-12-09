@@ -51,6 +51,12 @@ const enSettings = {
       hiddenSessionSections: "Hidden session sections",
       showSessionSection: "Show",
     },
+    modelControls: {
+      decisionHelp:
+        "Handles structured choices and scores. Select a decision model to enable it; chat models are not used as fallback.",
+      decisionAgentHelp:
+        "Use the global decision model, choose an override, or disable decisions for this agent.",
+    },
   },
   agents: {
     createdBy: registerSettingsSidebarEnglish.catalog.agents.createdBy,
@@ -1409,7 +1415,7 @@ const enSettings = {
       verified: "Added {provider}. Access verified.",
       ready: "Added {provider}. {model} is ready to chat.",
       billingFailed:
-        "API key saved, but the account couldn’t be used. {reason} Check the provider’s billing or quota, then save again.",
+        "API key saved, but setup reported a billing issue. {reason} Check the provider’s billing or quota, then save again.",
     },
     defaults: {
       title: "Defaults for all agents",
@@ -1619,7 +1625,6 @@ const enSettings = {
       keepGatewayRunning: "Keep OpenClaw running when the app is closed",
       keepGatewayRunningHint:
         "Runs the Gateway as a background service so channels and automations keep working after you quit OpenClaw.",
-      keepGatewayRunningFailed: "Couldn’t change whether OpenClaw stays running. Try again.",
       quickChat: "Quick chat enabled",
       quickChatHint:
         "Show a floating composer for quick messages, summoned with a global shortcut.",
@@ -2261,7 +2266,7 @@ const enSettings = {
       gateway: "Gateway",
       status: "Status",
     },
-    readRestricted: "These settings are managed by Gateway operators.",
+    readRestricted: "These settings require Gateway admin access. Ask an admin for help.",
     readDisconnected: "Reconnect to load these Gateway settings.",
     root: "<root>",
     itemCount: "[{count} item]",
@@ -2571,8 +2576,9 @@ export const registerSettingsEnglish = Object.assign(
     Object.assign(en.configView, enSettings.configView);
     Object.assign(en.updates, enSettings.updates);
     Object.assign(en.languages, enSettings.languages);
-    const { sidebar, ...chat } = enSettings.chat;
+    const { modelControls, sidebar, ...chat } = enSettings.chat;
     Object.assign(en.chat, chat);
+    Object.assign(en.chat.modelControls, modelControls);
     Object.assign(en.chat.sidebar, sidebar);
   },
   { catalog: enSettings },

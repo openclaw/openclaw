@@ -626,17 +626,17 @@ const startupEnglish = {
       externalSupervisorUpdateRequired:
         "Ask whoever manages this deployment to update OpenClaw. The Gateway skipped this attempt because it was externally managed.",
       restartUnhealthy:
-        "The replacement process never became healthy. The previous process stayed up so you can recover.",
+        "OpenClaw couldn’t verify that the expected Gateway was running and healthy. To check its current status, run `openclaw gateway status --deep` on the computer running OpenClaw.",
       restartRevisionMismatch:
-        "The restarted Gateway is running a different revision. Check the service install root and retry.",
+        "The Gateway is running a different Git commit. Check the service install root and retry.",
       restartRevisionUnavailable:
-        "The restarted Gateway could not report its revision. Check the service install root and logs before retrying.",
+        "OpenClaw couldn’t identify the Gateway’s Git commit. Check the service install root and logs before retrying.",
       alreadyCurrent: "This checkout is already at its tracked upstream revision.",
       managedServiceHandoffAlreadyRunning:
         "Another managed update is already running. Wait for it to complete, then refresh update status.",
       managedServiceHandoffUnavailable:
         "No safe Gateway restart path was confirmed. Ask whoever manages this installation how to update it.",
-      doctorFailed: "Doctor repair failed. Run `openclaw doctor --non-interactive` and retry.",
+      doctorFailed: "The Doctor step failed. Run `openclaw doctor --non-interactive`, then retry.",
       managedServiceHandoffFailed:
         "Update outcome unconfirmed. Ask whoever manages this Gateway to check its update status before retrying.",
       managedServiceHandoffSpawnFailed:

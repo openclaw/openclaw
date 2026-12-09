@@ -70,15 +70,18 @@ extension OpenClawChatView {
     {
         switch part {
         case let .row(row):
-            self.transcriptRow(
+            let content = self.transcriptRow(
                 row,
                 metadata: metadata,
                 inputs: inputs,
                 isGrouped: isGrouped,
                 answerID: answerID,
                 isHistorical: isHistorical)
-                .id(row.id)
-                .chatBehaviorProbe(.row(row))
+            #if os(iOS)
+            content.chatBehaviorProbe(.row(row))
+            #else
+            content.id(row.id).chatBehaviorProbe(.row(row))
+            #endif
         case let .tool(tool):
             ChatToolActivityList(items: [ChatToolActivityItem(live: tool)])
                 .padding(.vertical, 4)

@@ -780,32 +780,16 @@ extension OpenClawChatView {
         ForEach(cells) { cell in
             let isHistorical = cell.id != lastDurableID && !cell.group.includesLive &&
                 !(cell.part?.runID.map(runs.contains) ?? false)
-            let bottom = spacing.bottom(cell)
-            let working = cell.id == .live && self.showsWorkingIndicator
-            Group {
-                if cell.group.runID != nil {
-                    ChatAssistantRunFrame(
-                        showsAssistantAvatar: self.showsAssistantAvatars,
-                        joinsAbove: cell.joinsAbove,
-                        joinsBelow: cell.joinsBelow)
-                    {
-                        self.listCellContent(cell, transcript: transcript, inputs: inputs, isHistorical: isHistorical)
-                            .background(ChatReadingContentMarker())
-                    }
-                } else {
-                    self.listCellContent(cell, transcript: transcript, inputs: inputs, isHistorical: isHistorical)
-                        .background(ChatReadingContentMarker())
+            ChatDeferredContent {
+                VStack(alignment: .leading, spacing: 0) {
+                    self.transcriptListCell(
+                        cell,
+                        spacing: spacing,
+                        transcript: transcript,
+                        inputs: inputs,
+                        isHistorical: isHistorical)
                 }
             }
-            .padding(.top, spacing.top(cell))
-            // A List clips hit testing at the cell edge. Give the live control the existing bottom margin.
-            .padding(.bottom, bottom - (working ? ChatTypingIndicatorBubble.inspectionPadding : 0))
-            .background(ChatReadingRowMarker(
-                key: ChatReadingRowKey(cell),
-                owner: self.scroll.readingPosition,
-                isLiveAnswer: cell.id == .live,
-                listID: cell.id))
-            .environment(\.openClawReadingAnswerRun, ChatReadingRowKey(cell).answerRun)
         }
         #else
         self.groupRows(shownGroups, transcript: transcript)
@@ -838,6 +822,42 @@ extension OpenClawChatView {
             }
         }
     }
+
+    #if os(iOS)
+    private func transcriptListCell(
+        _ cell: ChatAssistantListCell,
+        spacing: ChatRowSpacing,
+        transcript: TranscriptPresentation,
+        inputs: ChatRowPassInputs,
+        isHistorical: Bool) -> some View
+    {
+        let bottom = spacing.bottom(cell)
+        let working = cell.id == .live && self.showsWorkingIndicator
+        return Group {
+            if cell.group.runID != nil {
+                ChatAssistantRunFrame(
+                    showsAssistantAvatar: self.showsAssistantAvatars,
+                    joinsAbove: cell.joinsAbove,
+                    joinsBelow: cell.joinsBelow)
+                {
+                    self.listCellContent(cell, transcript: transcript, inputs: inputs, isHistorical: isHistorical)
+                        .background(ChatReadingContentMarker())
+                }
+            } else {
+                self.listCellContent(cell, transcript: transcript, inputs: inputs, isHistorical: isHistorical)
+                    .background(ChatReadingContentMarker())
+            }
+        }
+        .padding(.top, spacing.top(cell))
+        .padding(.bottom, bottom - (working ? ChatTypingIndicatorBubble.inspectionPadding : 0))
+        .background(ChatReadingRowMarker(
+            key: ChatReadingRowKey(cell),
+            owner: self.scroll.readingPosition,
+            isLiveAnswer: cell.id == .live,
+            listID: cell.id))
+        .environment(\.openClawReadingAnswerRun, ChatReadingRowKey(cell).answerRun)
+    }
+    #endif
 
     @ViewBuilder
     func transcriptRow(
