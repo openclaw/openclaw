@@ -1,0 +1,443 @@
+import type { Range, Virtualizer } from "@tanstack/virtual-core";
+import {
+  maxTranscriptScrollOffset,
+  transcriptRowLayoutHeight,
+} from "./chat-transcript-geometry.ts";
+import type { TranscriptLayoutOwner } from "./chat-transcript-layout-owner.ts";
+import type { ChatTranscriptRenderer } from "./chat-transcript-layout-solid.tsx";
+import type { TranscriptOffsetState } from "./chat-transcript-offset-observer.ts";
+import { extractTranscriptRange, focusedTranscriptRowKey } from "./chat-transcript-range.ts";
+
+type TranscriptVirtualizer = Virtualizer<HTMLDivElement, HTMLElement>;
+type ReadingPositionHost = {
+  readonly virtualizer: TranscriptVirtualizer;
+  readonly layout: TranscriptLayoutOwner;
+  readonly offsetState: TranscriptOffsetState;
+  readonly renderer: Pick<ChatTranscriptRenderer, "columnElement" | "queueAfterCommit">;
+  readonly initialRange: { readonly pending: boolean };
+  readonly headerHeight: number;
+  readonly scrollElement: HTMLDivElement | null;
+  readonly contentElement: HTMLDivElement | null;
+  readonly canFollowEnd: boolean;
+};
+
+type Anchor = {
+  element: Element | null;
+  messageKey: string | null;
+  rowKey: string | null;
+  messageOffset: number;
+  rowOffset: number;
+  top: number;
+  logical: number;
+  pinned: boolean;
+};
+
+const LATE_CONTENT =
+  "img, picture, video, iframe, canvas, .markdown-mermaid, .chat-tool-card__preview, .chat-html-preview";
+
+const inFlow = (row: Element | null | undefined): row is HTMLElement =>
+  row instanceof HTMLElement && row.isConnected && row.dataset.preparedRow !== "true";
+
+function readingContent(container: Element, edge: number): Element | null {
+  for (const child of container.children) {
+    const rect = child.getBoundingClientRect();
+    const style = getComputedStyle(child);
+    if (!rect.height) {
+      const inner =
+        child.firstElementChild && style.display === "contents"
+          ? readingContent(child, edge)
+          : null;
+      if (inner) {
+        return inner;
+      }
+      continue;
+    }
+    if (
+      rect.bottom <= edge + 0.5 ||
+      (style.position !== "static" && style.position !== "relative") ||
+      child.matches(LATE_CONTENT)
+    ) {
+      continue;
+    }
+    if (rect.top >= edge - 0.5) {
+      return child;
+    }
+    const inner = readingContent(child, edge);
+    if (inner || !child.querySelector(LATE_CONTENT)) {
+      return inner ?? child;
+    }
+  }
+  return null;
+}
+
+export class TranscriptReadingPosition {
+  focusedRowKey: string | null = null;
+  generation = 0;
+  readonly handleFocusIn = (event: FocusEvent): void => {
+    this.focusedRowKey = focusedTranscriptRowKey(this.host.scrollElement, event.target);
+  };
+  readonly handleFocusOut = (event: FocusEvent): void => {
+    this.focusedRowKey = focusedTranscriptRowKey(this.host.scrollElement, event.relatedTarget);
+  };
+  private anchor: Anchor | null = null;
+  private columnShift = 0;
+  private settleFrame: number | null = null;
+  private reconcileQueued = false;
+  private writtenOffset: number | null = null;
+  private observer: ResizeObserver | null = null;
+
+  constructor(private readonly host: ReadingPositionHost) {}
+
+  readonly rowsMeasured = (indexes?: readonly number[]): boolean => {
+    const { virtualizer } = this.host;
+    const rows = virtualizer.getVirtualItems();
+    const required = indexes?.map((index) => rows.find((row) => row.index === index)) ?? rows;
+    return required.every((item) => {
+      if (!item) {
+        return false;
+      }
+      const row = virtualizer.elementsCache.get(item.key);
+      if (row?.dataset.preparedRow === "true") {
+        if (indexes === undefined) {
+          return true;
+        }
+        if (row.dataset.preparingRow !== "true") {
+          return false;
+        }
+      }
+      const height = row && this.host.layout.rowHeights.get(row);
+      return (
+        row?.isConnected === true &&
+        height !== undefined &&
+        Math.abs(height - item.size) < 0.5 &&
+        (indexes !== undefined || Math.abs(transcriptRowLayoutHeight(row) - height) < 0.5)
+      );
+    });
+  };
+
+  extractRange(range: Range, indexes: ReadonlyMap<string, number>): number[] {
+    return extractTranscriptRange(range, indexes, [
+      this.focusedRowKey,
+      this.anchor?.rowKey ?? null,
+    ]);
+  }
+
+  get ownsReader(): boolean {
+    const { offsetState, initialRange } = this.host;
+    return (
+      this.host.scrollElement !== null &&
+      !initialRange.pending &&
+      !offsetState.hasPendingCommand &&
+      !this.host.canFollowEnd
+    );
+  }
+
+  observe(row: HTMLElement): void {
+    this.observer ??= new ResizeObserver(this.resized);
+    this.observer.observe(row, { box: "border-box" });
+  }
+
+  unobserve(row: HTMLElement): void {
+    this.observer?.unobserve(row);
+  }
+
+  private readonly resized = (entries: ResizeObserverEntry[]): void => {
+    const element = this.host.scrollElement;
+    if (!element?.clientHeight) {
+      return;
+    }
+    for (const entry of entries) {
+      const box = entry.borderBoxSize?.[0];
+      if (
+        entry.target instanceof HTMLElement &&
+        (box ? box.inlineSize : entry.target.offsetWidth)
+      ) {
+        this.host.layout.rowHeights.set(entry.target, box?.blockSize ?? entry.target.offsetHeight);
+      }
+    }
+    this.reconcile();
+  };
+
+  private holdsNativeOffset(): boolean {
+    const { nativeInputActive, inputAwaitingScroll, touchActive } = this.host.offsetState;
+    return (
+      (nativeInputActive && (this.host.virtualizer.isScrolling || !inputAwaitingScroll)) ||
+      touchActive
+    );
+  }
+
+  private logicalOffset(element: HTMLDivElement): number {
+    return element.scrollTop + this.columnShift;
+  }
+
+  capture(): void {
+    const element = this.host.scrollElement;
+    if (!element?.clientHeight || (this.anchor?.pinned && this.ownsReader)) {
+      return;
+    }
+    const top = element.getBoundingClientRect().top;
+    const { virtualizer } = this.host;
+    for (const line of [top + element.clientHeight / 3, top]) {
+      for (const item of virtualizer.getVirtualItems()) {
+        const row = virtualizer.elementsCache.get(item.key);
+        if (!inFlow(row) || row.getBoundingClientRect().bottom <= line + 0.5) {
+          continue;
+        }
+        const content = readingContent(row, line) ?? row;
+        this.anchor = this.locate(content, row, top, element);
+        return;
+      }
+    }
+    this.anchor = null;
+  }
+
+  pin(target: Element): void {
+    const element = this.host.scrollElement;
+    const row = target.closest<HTMLElement>(".chat-virtual-row");
+    if (!element || !inFlow(row)) {
+      return;
+    }
+    const viewport = element.getBoundingClientRect();
+    const rect = target.getBoundingClientRect();
+    if (!rect.height || rect.bottom <= viewport.top || rect.top >= viewport.bottom) {
+      return;
+    }
+    this.anchor = { ...this.locate(target, row, viewport.top, element), pinned: true };
+  }
+
+  pinMessage(messageKey: string, rowKey: string | null, top: number): void {
+    const element = this.host.scrollElement;
+    this.anchor = {
+      element: null,
+      messageKey,
+      rowKey,
+      messageOffset: 0,
+      rowOffset: 0,
+      top,
+      logical: element ? this.logicalOffset(element) : 0,
+      pinned: true,
+    };
+    this.queueReconcile();
+  }
+
+  release(): void {
+    if (this.anchor) {
+      this.anchor.pinned = false;
+    }
+  }
+
+  private locate(target: Element, row: HTMLElement, edge: number, element: HTMLDivElement): Anchor {
+    const top = target.getBoundingClientRect().top;
+    const bubble = target.closest<HTMLElement>("[data-message-id]");
+    return {
+      element: target,
+      messageKey: bubble && row.contains(bubble) ? (bubble.dataset.messageId ?? null) : null,
+      rowKey: row.dataset.virtualRowKey ?? null,
+      messageOffset: bubble ? top - bubble.getBoundingClientRect().top : 0,
+      rowOffset: top - row.getBoundingClientRect().top,
+      top: top - edge,
+      logical: this.logicalOffset(element),
+      pinned: false,
+    };
+  }
+
+  private resolve(anchor: Anchor, element: HTMLDivElement): number | null {
+    const live = anchor.element;
+    if (live?.isConnected && element.contains(live) && inFlow(live.closest(".chat-virtual-row"))) {
+      return live.getBoundingClientRect().top;
+    }
+    if (anchor.messageKey) {
+      for (const bubble of element.querySelectorAll<HTMLElement>("[data-message-id]")) {
+        if (
+          bubble.dataset.messageId === anchor.messageKey &&
+          inFlow(bubble.closest(".chat-virtual-row"))
+        ) {
+          return bubble.getBoundingClientRect().top + anchor.messageOffset;
+        }
+      }
+    }
+    const row = anchor.rowKey ? this.host.virtualizer.elementsCache.get(anchor.rowKey) : undefined;
+    return inFlow(row) ? row.getBoundingClientRect().top + anchor.rowOffset : null;
+  }
+
+  queueReconcile(): void {
+    if (this.reconcileQueued) {
+      return;
+    }
+    this.reconcileQueued = true;
+    this.host.renderer.queueAfterCommit(() => {
+      this.reconcileQueued = false;
+      this.reconcile();
+    });
+  }
+
+  reconcile(): void {
+    const element = this.host.scrollElement;
+    if (!element?.clientHeight) {
+      return;
+    }
+    if (!this.ownsReader) {
+      if (!this.anchor?.pinned) {
+        this.anchor = null;
+      }
+      return;
+    }
+    const anchor = this.anchor;
+    if (!anchor) {
+      this.capture();
+      return;
+    }
+    const actual = this.resolve(anchor, element);
+    if (actual === null) {
+      return;
+    }
+    const expected =
+      element.getBoundingClientRect().top +
+      anchor.top -
+      (this.logicalOffset(element) - anchor.logical);
+    const drift = actual - expected;
+    if (anchor.pinned) {
+      anchor.pinned = false;
+    }
+    if (Math.abs(drift) < 0.5) {
+      return;
+    }
+    const logical = this.logicalOffset(element);
+    if (this.holdsNativeOffset() && !(drift < 0 && element.scrollTop + drift <= 0)) {
+      this.columnShift += drift;
+      this.syncColumn();
+      this.syncVirtual();
+    } else {
+      this.syncVirtual();
+      this.scrollBy(drift);
+    }
+    anchor.logical += this.logicalOffset(element) - logical;
+  }
+
+  syncVirtual(): void {
+    const { virtualizer, layout } = this.host;
+    const key = this.anchor?.rowKey;
+    const row = key ? virtualizer.elementsCache.get(key) : undefined;
+    const items = virtualizer.getVirtualItems();
+    const item = items.find((candidate) => candidate.key === key);
+    let first: HTMLElement | undefined;
+    let firstItem: (typeof items)[number] | undefined;
+    for (const candidate of items) {
+      const element = virtualizer.elementsCache.get(candidate.key);
+      if (inFlow(element)) {
+        first = element;
+        firstItem = candidate;
+        break;
+      }
+    }
+    if (!inFlow(row) || !item || !first || !firstItem) {
+      return;
+    }
+    const unlanded =
+      row.getBoundingClientRect().top -
+      first.getBoundingClientRect().top -
+      (item.start - firstItem.start);
+    const shift = this.columnShift - unlanded - layout.rowShift;
+    if (Math.abs(shift) >= 0.5) {
+      this.shiftVirtual(shift);
+    }
+  }
+
+  onScroll(): void {
+    const own = this.host.scrollElement?.scrollTop === this.writtenOffset;
+    this.writtenOffset = null;
+    this.reconcile();
+    this.settle();
+    if (!own) {
+      this.capture();
+    }
+  }
+
+  settle(force = false): void {
+    const shift = this.columnShift;
+    if (!shift) {
+      return;
+    }
+    const element = this.host.scrollElement;
+    const offset = element?.scrollTop ?? 0;
+    const reachesStart = shift < 0 && offset + shift <= 0;
+    if (!force && this.holdsNativeOffset() && !reachesStart) {
+      if (
+        !this.host.virtualizer.isScrolling &&
+        !this.host.offsetState.touchActive &&
+        this.settleFrame === null
+      ) {
+        this.settleFrame = requestAnimationFrame(() => {
+          this.settleFrame = null;
+          this.settle();
+        });
+      }
+      return;
+    }
+    if (!force && element && (offset < 0 || offset > (maxTranscriptScrollOffset(element) ?? 0))) {
+      return;
+    }
+    this.columnShift = 0;
+    this.syncColumn();
+    this.syncVirtual();
+    if (shift < 0 || offset > 0 || !this.host.offsetState.inputTargetsStart) {
+      this.scrollBy(shift);
+    }
+  }
+
+  reset(): void {
+    this.settle(true);
+    if (this.settleFrame !== null) {
+      cancelAnimationFrame(this.settleFrame);
+      this.settleFrame = null;
+    }
+    this.anchor = null;
+  }
+
+  private shiftVirtual(delta: number): void {
+    if (!delta) {
+      return;
+    }
+    const { virtualizer, layout } = this.host;
+    layout.rowShift += delta;
+    virtualizer.setOptions({
+      ...virtualizer.options,
+      scrollMargin: virtualizer.options.scrollMargin - delta,
+    });
+    this.commitRange();
+  }
+
+  private commitRange(minimum = 0): void {
+    const content = this.host.contentElement;
+    if (content) {
+      this.host.layout.commitRange(
+        content,
+        Math.max(this.host.virtualizer.getTotalSize() + this.host.headerHeight, minimum),
+      );
+    }
+  }
+
+  private syncColumn(): void {
+    const column = this.host.renderer.columnElement;
+    const margin = this.columnShift ? `${-this.columnShift}px` : "";
+    if (column && column.style.marginTop !== margin) {
+      column.style.marginTop = margin;
+    }
+  }
+
+  private scrollBy(delta: number): void {
+    const element = this.host.scrollElement;
+    if (!element) {
+      return;
+    }
+    const before = element.scrollTop;
+    const target = before + delta;
+    if (target > (maxTranscriptScrollOffset(element) ?? 0)) {
+      this.commitRange(target + element.clientHeight + this.host.layout.rowShift);
+    }
+    element.scrollTo({ top: target, behavior: "instant" });
+    this.writtenOffset = element.scrollTop;
+    this.host.offsetState.recordProgrammaticScroll?.(before, element.scrollTop, true);
+    this.host.offsetState.syncNativeOffset?.(true);
+  }
+}

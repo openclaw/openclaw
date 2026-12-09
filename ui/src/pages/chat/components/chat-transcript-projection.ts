@@ -222,7 +222,6 @@ export function projectChatTranscript(
       !transcript.canFollowEnd &&
       getExplicitToolExpansion(expandedToolCards, completedWork.key) === undefined
     ) {
-      transcript.preserveReaderPosition();
       state.readerExpandedWork = {
         sessionKey: props.sessionKey,
         keys: new Set([...(state.readerExpandedWork?.keys ?? []), completedWork.key]),

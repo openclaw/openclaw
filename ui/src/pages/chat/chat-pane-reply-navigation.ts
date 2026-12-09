@@ -115,11 +115,13 @@ export abstract class ChatPaneReplyNavigation extends ChatPaneSession {
       return;
     }
     const navigation = Symbol("message-navigation");
+    const generation = this.transcript.positionGeneration;
     this.activeReplyNavigation = navigation;
     this.replyNavigationSessionKey = sessionKey;
     this.replyNavigationId = messageId;
     const current = () =>
       this.activeReplyNavigation === navigation &&
+      this.transcript.positionGeneration === generation &&
       this.state === state &&
       areUiSessionKeysEquivalent(state.sessionKey, sessionKey) &&
       state.currentSessionId === currentSessionId;

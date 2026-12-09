@@ -75,6 +75,9 @@ export function createChatTranscript(
     get observedScrollTop(): number | null {
       return sessionVirtualizer?.observedScrollTop ?? null;
     },
+    get positionGeneration(): number {
+      return sessionVirtualizer?.positionGeneration ?? 0;
+    },
     get isPositionSettled(): boolean {
       return sessionVirtualizer?.isPositionSettled ?? false;
     },
@@ -89,7 +92,7 @@ export function createChatTranscript(
     },
     trackSearchTables(pans: SearchTablePans): void {
       if (sessionVirtualizer) {
-        sessionVirtualizer.prependAnchor.tablePans = pans;
+        sessionVirtualizer.searchReturn.tablePans = pans;
       }
     },
     revealMessage(target: TranscriptMessageTarget): boolean {
