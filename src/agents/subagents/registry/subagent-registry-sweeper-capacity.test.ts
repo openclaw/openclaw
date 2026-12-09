@@ -77,6 +77,7 @@ it("archives consecutive groups of 108 large retained tasks without killing its 
 
 it("keeps accepted-spawn custody armed when the lazy termination module fails to load", async () => {
   vi.resetModules();
+  // mock-isolation: the control needs the module's load itself to fail, so no real export may be spread in.
   vi.doMock("../spawn/subagent-spawn-cleanup.js", () => {
     throw new Error("spawn cleanup module failed to load");
   });
