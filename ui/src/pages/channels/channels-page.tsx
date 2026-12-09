@@ -180,8 +180,6 @@ export function ChannelsPage() {
   async function runMutation(kind: ChannelMutation, pending: Promise<unknown>) {
     const view = presentation();
     const retired = lifetimes[kind].promise;
-    // The wizard's refusal belongs to the binding that started it. The optimistic
-    // view may still hold an epoch sampled before the page's initial bind.
     const failureEpoch = kind === "wizard" ? connection.epoch : view.epoch;
     // Let owner publication and any newly opened modal mount before joining the action.
     await new Promise<void>((resolve) => {

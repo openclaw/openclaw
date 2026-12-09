@@ -479,7 +479,6 @@ export function createModelSetup(
       state.setupRefreshWarning = mutation.refresh.ok ? null : mutation.refresh.error;
       if (admissionRefusal !== undefined) {
         if (mutation.refresh.ok) {
-          // The wizard is closing. Announce from the reopened, non-inert discovery dialog.
           discoveryRefusalToast = admissionRefusal;
           wizard.close();
         } else {

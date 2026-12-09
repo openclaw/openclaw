@@ -149,11 +149,9 @@ describe("agent file requests", () => {
       expect(editor()).toMatchObject({ draft: operatorDraft, version: { hash: loadedHash } });
       expect(request).toHaveBeenCalledTimes(2);
 
-      // The same fields without a correlated response cannot establish that no write ran.
       expect(await actions.onFileSave(name)).toBe(false);
       expect(await state.agentFileOutcome).toEqual({ error: message });
 
-      // Reset during the request leaves no dirty draft and no usable Save to retry.
       const saveBeforeReset = actions.onFileSave(name);
       actions.onFileReset(name);
       rejectOnWire();

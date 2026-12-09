@@ -124,7 +124,6 @@ export function AgentsPageMenu(props: {
         }
       }}
     >
-      {/* The default phone toast covers the first menu row. Keep feedback below the menu. */}
       <div
         aria-hidden="true"
         class="agents-page-menu__toast-anchor"

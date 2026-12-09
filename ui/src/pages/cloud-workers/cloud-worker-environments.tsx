@@ -520,8 +520,6 @@ export function CloudWorkerEnvironments(props: { machines: () => JSX.Element }) 
         await mutate();
       } catch (error) {
         if (gateway.isCurrent(scope)) {
-          // A correlated queue refusal proves Rebuild did not start. Other
-          // failures still need the page's persistent recovery context.
           if (
             kind === "mutating" ||
             (kind === "preparing" &&

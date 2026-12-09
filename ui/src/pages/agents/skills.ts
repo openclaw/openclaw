@@ -98,7 +98,6 @@ async function clearAgentSkillFilter(
   );
 }
 
-/** Still a rejected reset; the shared settings status owns its presentation. */
 export class ReportedAgentSkillsResetError extends Error {}
 
 export function createAgentSkillsReset(options: {

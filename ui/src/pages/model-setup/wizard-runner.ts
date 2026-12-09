@@ -619,7 +619,6 @@ export class ModelSetupWizardRunner {
       this.session = null;
     }
     if (result.status === "not-admitted" && onAdmissionRefusal && next.phase === "error") {
-      // The owning mutation presents this refusal after its settings refresh settles.
       onAdmissionRefusal(next.message);
       return null;
     }

@@ -80,7 +80,6 @@ export type ConfigPatchOptions = {
   replacePaths?: string[];
   /** Caller-owned lifecycle/access guard, rechecked at the final dispatch boundary. */
   canDispatch?: () => boolean;
-  /** Called only for a correlated validation rejection before publication. */
   onValidationRejected?: () => void;
 };
 
@@ -148,7 +147,6 @@ export type ConfigWriteCoordinator = {
   retry: () => Promise<boolean>;
   apply: () => Promise<boolean>;
   stageDefaultAgent: (agentId: string) => boolean;
-  /** Observe this attempt's failure only if it is recorded in the shared save status. */
   patch: (options: ConfigPatchOptions, onFailureReported?: () => void) => Promise<boolean>;
   patchFromSnapshot: (build: ConfigPatchBuilder) => Promise<boolean>;
   runExternalMutation: <T>(

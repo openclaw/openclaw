@@ -221,8 +221,6 @@ export function createChannelWizard(
           err.retryable &&
           asNullableRecord(err.details)?.reason === "request-start-timeout"
         ) {
-          // The handler never ran, so there is no session to recover. Let the
-          // Channels action present the refusal through its shared error toast.
           currentChannel = null;
           abortController = null;
           setState({ phase: "idle" });

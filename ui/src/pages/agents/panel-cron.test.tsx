@@ -275,7 +275,6 @@ describe("Agent Cron native reads and actions", () => {
       });
       expect(runs).toBe(1);
 
-      // Even matching metadata is insufficient without a correlated wire response.
       button(container, "Run now").click();
       await waitForSolid(() => expect(container.textContent).toContain(message));
       expect(host.querySelectorAll(".app-toast--error")).toHaveLength(1);

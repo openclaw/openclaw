@@ -568,7 +568,7 @@ describe("board widget frame", () => {
     await send("repeated-failure");
     await waitForSolid(() => expect(activeAlerts()).toHaveLength(1));
     expect(toastHost.querySelectorAll(".app-toast")).toHaveLength(1);
-    open.mockReturnValue(null); // noopener does not give us a success/failure receipt.
+    open.mockReturnValue(null);
     await send("opened");
     await waitForSolid(() => expect(activeAlerts()).toHaveLength(0));
     expect(open).toHaveBeenCalledTimes(3);

@@ -320,7 +320,6 @@ export function createBoardWidgetFrame(host: {
         }
         const previous = linkFailureToast;
         linkFailureToast = new AbortController();
-        // Present before aborting the old signal so the shared owner replaces matching copy.
         showToast({
           severity: "error",
           message: t("board.widget.linkFailed"),

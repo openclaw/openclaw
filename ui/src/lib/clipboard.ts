@@ -10,7 +10,6 @@ export function beginClipboardCopy(): number {
 export async function copyToClipboard(
   text: string,
   shouldFallback?: () => boolean,
-  /** Runs only on an unsuccessful fallback, not on a skipped copy. */
   onFailure?: () => void,
 ): Promise<boolean> {
   const attempt = beginClipboardCopy();

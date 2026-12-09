@@ -393,7 +393,6 @@ export function ApprovalsPage() {
         return;
       }
       const message = formatUiError(error);
-      // A correlated start-queue refusal certifies the revoke handler never ran.
       if (
         isGatewayProtocolResponseError(error) &&
         error.gatewayCode === ErrorCodes.UNAVAILABLE &&

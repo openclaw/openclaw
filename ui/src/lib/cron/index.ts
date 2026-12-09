@@ -570,7 +570,6 @@ export async function runCronJob(
     try {
       result = await client.request<CronRunResult>("cron.run", { id: jobId, mode: "force" });
     } catch (error) {
-      // Only the Gateway's start queue can certify that this request never entered cron.run.
       if (
         onStartTimeout &&
         isGatewayProtocolResponseError(error) &&

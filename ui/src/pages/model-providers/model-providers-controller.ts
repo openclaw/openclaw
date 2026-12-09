@@ -233,7 +233,6 @@ export function createModelProviders(
     onError: (error, phase) => {
       const text = modelProviderErrorMessage(error);
       if (phase === "loading") {
-        // Setup never started; the launcher remains available for another attempt.
         showToast({ message: text, severity: "error" });
       } else {
         setMessage("connection", { kind: "error", text });

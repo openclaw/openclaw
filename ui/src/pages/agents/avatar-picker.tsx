@@ -115,7 +115,6 @@ export function AvatarPicker(props: AvatarPickerProps) {
     try {
       generated = await props.onGenerate(request.prompt);
     } catch (error) {
-      // Only a correlated Gateway rejection is a confirmed Generate failure.
       if (!isGatewayProtocolResponseError(error)) {
         throw error;
       }

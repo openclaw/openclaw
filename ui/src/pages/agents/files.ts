@@ -195,7 +195,6 @@ async function requestAgentFile(
     if (isCurrent()) {
       state.agentFileOutcome = completion.promise;
       const message = formatUiError(err);
-      // Only a correlated start-queue refusal rules out a dispatched write.
       if (
         operation.kind === "write" &&
         isGatewayProtocolResponseError(err) &&
