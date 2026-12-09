@@ -85,7 +85,7 @@ it.each([
   expect(readSqliteDatabaseIntegrityVerification(requireNativeSqliteDatabase(database.db))).toEqual(
     scans ? { verifiedAt: expect.any(Number) } : undefined,
   );
-  database.db.exec("INSERT INTO config_machine_state VALUES ('peer-borrow', '{}', 1)");
+  database.db.exec("INSERT INTO config_machine_state (state_key, value_json, updated_at_ms) VALUES ('peer-borrow', '{}', 1)");
   closeOpenClawStateDatabaseForTest();
   if (scans === 0) {
     expect(readSqliteDatabaseCleanClose(pathname)).toBe(false);

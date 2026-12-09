@@ -1,8 +1,9 @@
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { ErrorCodes, errorShape } from "../../../packages/gateway-protocol/src/index.js";
 import type { Ed25519PublicKey } from "../../../packages/openclaw-id-protocol/src/index.js";
-import { isEd25519PublicKey } from "../../../packages/openclaw-id-protocol/src/index.js";
+import { isEd25519PublicKey, parseBridge87Statement, parseStatement } from "../../../packages/openclaw-id-protocol/src/index.js";
 import { isOpenClawIdEnabled } from "../../shared/openclaw-id-policy.js";
+import { isBridge87EvaluationEnabled } from "../../infra/ml-dsa-87.js";
 // OpenClaw ID remote access methods. The root ceremony (the link ceremony "Make
 // reachable") runs for the direct-loopback operator or an admin with a verified personal
 // identity (openclaw-id-remote-access.ts); relayed clients never run it. They can read
@@ -25,6 +26,7 @@ import type { OpenClawIdAccount } from "../openclaw-id/claw-store.js";
 import { decodeInviteProfile, decodeInviteProofKey } from "../openclaw-id/invites-view.js";
 import { resolveOpenClawIdOwnerAccount } from "../openclaw-id/owner-account.js";
 import type { OpenClawIdService } from "../openclaw-id/service.js";
+import { holdGatewayPolicyResponse } from "../server/ws-policy-close.js";
 import {
   hasCurrentPersonalGatewaySource,
   resolveAuthenticatedPersonalGatewayProfileId,
@@ -596,6 +598,42 @@ export const openclawIdHandlers: GatewayRequestHandlers = {
       return;
     }
     const channel = resolveOpenClawIdClientChannel(opts.client);
+    if (typeof params.action === "string" && params.action.startsWith("identity_upgrade_")) {
+      if (params.action !== "identity_upgrade_status" && !isBridge87EvaluationEnabled()) {
+        return refuse(opts, { code: "unsupported", detail: "bridge87 evaluation is not enabled" });
+      }
+      if (!opts.client || !channel) { return refuse(opts, { code: "not_direct", detail: "identity upgrade needs a live owner connection" }); }
+      const client = opts.client;
+      const ownerCheck = await service.prepareOwnerClientCheck(channel, resolveOpenClawIdClientPeerKey(client));
+      const admission = { connectionId: client.connId, assertCurrent: () => { if (client.connectionSignal?.aborted || client.invalidated || resolveOpenClawIdClientChannel(client) !== channel || !ownerCheck()) { throw new Error("identity upgrade owner admission changed"); } } };
+      if (!ownerCheck()) { return refuse(opts, { code: "not_owner", detail: "only a current owner prepares an identity upgrade" }); }
+      try {
+        if (params.action === "identity_upgrade_prepare") {
+          if (!isEd25519PublicKey(params.devicePub) || typeof params.mlDsaPublicKey !== "string" || typeof params.operationId !== "string") { return refuse(opts, { code: "malformed", detail: "devicePub, mlDsaPublicKey and operationId are required" }); }
+          const result = await service.prepareIdentityUpgrade({ devicePub: params.devicePub, mlDsaPublicKey: params.mlDsaPublicKey, operationId: params.operationId }, admission);
+          admission.assertCurrent(); opts.respond(true, result); return;
+        }
+        if (params.action === "identity_upgrade_status") {
+          if (!isEd25519PublicKey(params.devicePub)) { return refuse(opts, { code: "malformed", detail: "devicePub is required" }); }
+          const result = await service.identityUpgradeStatus(params.devicePub, admission);
+          admission.assertCurrent(); opts.respond(true, result); return;
+        }
+        if (params.action === "identity_upgrade_commit" || params.action === "identity_upgrade_recover" || params.action === "identity_upgrade_floor") {
+          const bridge = params.action === "identity_upgrade_recover" ? undefined : parseBridge87Statement(params.statement);
+          const recovery = params.action === "identity_upgrade_recover" ? parseStatement(params.statement) : undefined;
+          if (params.action === "identity_upgrade_commit" && (!bridge?.ok || bridge.statement.body.target.op !== "bind_identity_key_set") || params.action === "identity_upgrade_floor" && (!bridge?.ok || bridge.statement.body.target.op !== "set_identity_floor") || params.action === "identity_upgrade_recover" && (!recovery?.ok || recovery.statement.type !== "MembershipChange" || (recovery.statement as import("../../../packages/openclaw-id-protocol/src/index.js").SignedStatement<"MembershipChange">).body.target.op !== "add_owner_device")) {
+            return refuse(opts, { code: "malformed", detail: "statement does not match the selected identity upgrade action" });
+          }
+          if (params.action === "identity_upgrade_floor") { holdGatewayPolicyResponse(opts.respond); }
+          const result = await service.submitStatement(channel, params.statement, admission);
+          if (!result.ok) { return refuse(opts, result); }
+          opts.respond(true, { status: result.status, removal: result.removal ?? null, link: await linkAfterWrite(service, opts) }); return;
+        }
+        return refuse(opts, { code: "malformed", detail: "unknown identity upgrade action" });
+      } catch (error) {
+        return refuse(opts, { code: "identity_upgrade_refused", detail: error instanceof Error ? error.message : String(error) });
+      }
+    }
     const nameRequest = {
       enrollmentCode: optionalCode(params.enrollmentCode),
       name: optionalCode(params.name),

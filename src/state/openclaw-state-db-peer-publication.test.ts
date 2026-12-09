@@ -27,7 +27,7 @@ async function openDeferredState(options: { env: NodeJS.ProcessEnv }) {
   const { db } = openOpenClawStateDatabase(options);
   const run = createUpdateRun({ trigger: "cli", before: { version: "2026.9.2" } }, options);
   db.prepare(
-    "INSERT INTO config_machine_state (state_key, value_json, updated_at_ms) VALUES (?, ?, ?)",
+    "INSERT INTO config_machine_state (state_key, value_json, updated_at_ms, min_reader) VALUES (?, ?, ?, NULL) ON CONFLICT(state_key) DO UPDATE SET value_json=excluded.value_json, min_reader=NULL",
   ).run("state.schema.contentVersion", String(OPENCLAW_STATE_SCHEMA_VERSION), Date.now());
   db.exec(`PRAGMA user_version = 15;
     UPDATE schema_meta SET schema_version = 15 WHERE meta_key = 'primary';`);

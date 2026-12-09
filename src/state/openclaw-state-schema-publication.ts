@@ -1,4 +1,5 @@
 import type { DatabaseSync } from "node:sqlite";
+import { isValidSchemaMinReader } from "../infra/database-engine/schema-floor.js";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { parse as parseSemver } from "semver";
 import {
@@ -13,14 +14,26 @@ import { readSqliteUserVersion, writeSqliteUserVersion } from "../infra/sqlite-u
 import { ABANDONED_UPDATE_RUN_MS } from "../infra/update-run-timeouts.js";
 import { publishStateSchemaVersionAdmission } from "./openclaw-state-db-admission.js";
 import { OPENCLAW_STATE_SCHEMA_VERSION } from "./openclaw-state-db-contract.js";
+import { OPENCLAW_STATE_DEFAULT_READER_FLOOR } from "./openclaw-schema-versions.js";
 import { ensureColumn, tableExists, tableHasColumn } from "./openclaw-state-db-schema-helpers.js";
 import {
   CONTENT_VERSION_KEY,
   readStateSchemaContentVersion,
+  readStateSchemaContentVersionRow,
+  parseStateSchemaContentVersion,
 } from "./openclaw-state-db-schema-version.js";
 import type { DB } from "./openclaw-state-db.generated.js";
 
 const TERMINAL_GRACE_MS = 5 * 60_000;
+
+/** Read the physical marker in this transaction; a cached admission can predate a fence. */
+function physicalStateReaderFloor(db: DatabaseSync): number {
+  const row = tableExists(db, "config_machine_state") ? readStateSchemaContentVersionRow(db) : undefined;
+  const version = Math.max(readSqliteUserVersion(db), parseStateSchemaContentVersion(row?.value_json));
+  const floor = row?.min_reader ?? version;
+  if (typeof floor !== "number" || !isValidSchemaMinReader(version, floor)) { throw new Error("invalid shared state reader floor"); }
+  return floor;
+}
 type PublicationDatabase = Pick<DB, "update_runs"> & {
   config_machine_state: DB["config_machine_state"] & { min_reader?: number | null };
 };
@@ -97,10 +110,12 @@ export function readStateSchemaPublicationBlocker(
 /** Publish header, content and reader floor in the schema owner's transaction. */
 export function resolveStateSchemaVersionToPublish(
   db: DatabaseSync,
-  minReader = OPENCLAW_STATE_SCHEMA_VERSION,
+  minReader = OPENCLAW_STATE_DEFAULT_READER_FLOOR,
 ): number {
+  minReader = Math.max(minReader, physicalStateReaderFloor(db));
   const published = readSqliteUserVersion(db);
-  if (published > OPENCLAW_STATE_SCHEMA_VERSION) {
+  const physicalContent = tableExists(db, "config_machine_state") ? parseStateSchemaContentVersion(readStateSchemaContentVersionRow(db)?.value_json) : 0;
+  if (Math.max(published, physicalContent) > OPENCLAW_STATE_SCHEMA_VERSION) {
     return published;
   }
   const deferred =
@@ -114,7 +129,7 @@ export function resolveStateSchemaVersionToPublish(
   if (deferred || minReader < OPENCLAW_STATE_SCHEMA_VERSION) {
     writeStateSchemaContentVersion(db, minReader);
   } else {
-    advanceStateSchemaContentVersion(db, { toVersion: OPENCLAW_STATE_SCHEMA_VERSION });
+    advanceStateSchemaContentVersion(db, { toVersion: OPENCLAW_STATE_SCHEMA_VERSION, minReader });
   }
   const version = deferred ? published : OPENCLAW_STATE_SCHEMA_VERSION;
   if (version !== published) {
@@ -150,13 +165,21 @@ function stateReaderFloor(
 /** Persist the content marker inside the schema owner's transaction. */
 export function writeStateSchemaContentVersion(
   db: EngineConnection,
-  minReader = OPENCLAW_STATE_SCHEMA_VERSION,
+  minReader = OPENCLAW_STATE_DEFAULT_READER_FLOOR,
 ): void {
   if (
     !isPostgresSqlConnection(db) &&
-    readStateSchemaContentVersion(db) > OPENCLAW_STATE_SCHEMA_VERSION
+    Math.max(
+      readSqliteUserVersion(db),
+      tableExists(db, "config_machine_state")
+        ? parseStateSchemaContentVersion(readStateSchemaContentVersionRow(db)?.value_json)
+        : 0,
+    ) > OPENCLAW_STATE_SCHEMA_VERSION
   ) {
     return;
+  }
+  if (!isPostgresSqlConnection(db)) {
+    minReader = Math.max(minReader, physicalStateReaderFloor(db));
   }
   const floor = stateReaderFloor(db, OPENCLAW_STATE_SCHEMA_VERSION, minReader);
   executeSqliteQuerySync(
@@ -202,7 +225,10 @@ export function advanceStateSchemaContentVersion(
   if (!tableExists(db, "config_machine_state")) {
     return;
   }
-  const floor = stateReaderFloor(db, versions.toVersion, versions.minReader ?? versions.toVersion);
+  if (!isPostgresSqlConnection(db) && Math.max(readSqliteUserVersion(db), parseStateSchemaContentVersion(readStateSchemaContentVersionRow(db)?.value_json)) > versions.toVersion) { return; }
+  const requested = versions.minReader ?? versions.toVersion;
+  const minReader = isPostgresSqlConnection(db) ? requested : Math.max(requested, physicalStateReaderFloor(db));
+  const floor = stateReaderFloor(db, versions.toVersion, minReader);
   executeSqliteQuerySync(
     db,
     getNodeSqliteKysely<PublicationDatabase>(db)
@@ -245,7 +271,7 @@ export function hasCurrentStateSchemaVersionWork(db: DatabaseSync): boolean {
     if (
       row &&
       (row.value_json !== String(OPENCLAW_STATE_SCHEMA_VERSION) ||
-        ("min_reader" in row && row.min_reader !== null))
+        ("min_reader" in row && row.min_reader !== null && row.min_reader !== OPENCLAW_STATE_DEFAULT_READER_FLOOR))
     ) {
       return true;
     }

@@ -4,6 +4,8 @@
 // through the ordinary Stop path (which keeps the transcript up to the cut), its
 // open connections are closed and its device tokens revoked.
 import { revokeDeviceToken } from "../../infra/device-pairing-tokens.js";
+import { bytesToBase64url, rawPublicKey } from "../../../packages/openclaw-id-protocol/src/index.js";
+import { deriveDeviceIdFromPublicKey } from "../../infra/device-identity.js";
 import {
   getRpcSourceIdentity,
   listRpcSourceEntries,
@@ -80,6 +82,19 @@ export function createOpenClawIdRemovalEffects(params: {
     }
   };
   return {
+    retireIdentityConnections(devicePub) {
+      const deviceId = deriveDeviceIdFromPublicKey(bytesToBase64url(rawPublicKey(devicePub)));
+      if (!deviceId) {
+        throw new Error("invalid committed bridge87 identity");
+      }
+      // The existing device lifecycle owns WebSocket and HTTP node transports.
+      // Retire this identity's old admissions once; a bridge client can reconnect.
+      const context = params.context();
+      context.invalidateClientsForDevice?.(deviceId, {
+        reason: "openclaw-id-identity-floor",
+      });
+      context.disconnectClientsForDevice?.(deviceId);
+    },
     async cancelProfileWork(profileId) {
       await stopWorkStartedBy(params.context(), { profileId, stopReason: "access-reduced" });
     },

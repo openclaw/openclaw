@@ -108,7 +108,7 @@ function expectTrackedReadmission(
 it("admits a restarted current schema before repeated version and migration probes", () => {
   const env = { OPENCLAW_STATE_DIR: directories.make("state-checkonce-restart-") };
   const first = openState({ env });
-  first.db.exec(`INSERT INTO config_machine_state VALUES ('restart.fixture', '"retained"', 1)`);
+  first.db.exec(`INSERT INTO config_machine_state (state_key, value_json, updated_at_ms) VALUES ('restart.fixture', '"retained"', 1)`);
   closeState();
   // Exercise cold admission rather than restoring this orderly close's seal.
   revokeSqliteDatabaseAdmissionsForPath(first.path);

@@ -10,6 +10,7 @@ export type GatewayPolicyClient = {
 };
 
 const policyMethods = new Set([
+  "openclawId.authority",
   "config.set",
   "config.patch",
   "config.apply",

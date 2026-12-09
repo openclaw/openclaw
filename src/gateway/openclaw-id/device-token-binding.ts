@@ -1,3 +1,4 @@
+import type { Bridge87IdentityKeySet } from "../../../packages/openclaw-id-protocol/src/index.js";
 // Device tokens bound to the authenticated endpoint key (spec section 5 step 6,
 // G5). A token issued over the tunnel records the device key W that obtained
 // it; presenting it from any other W, or relayed without the W it was issued
@@ -18,6 +19,7 @@ export type DeviceTokenBinding = {
 
 /** The binding owner the OpenClaw ID service publishes while it is on. */
 export type DeviceTokenBindingOwner = {
+  identityKeySet?: (devicePub: string) => { clawId: string; binding: Bridge87IdentityKeySet | undefined; active: boolean } | undefined;
   /** The bound peer key of a device token, if any. Synchronous: served from memory. */
   lookup(deviceId: string, role: string): string | undefined;
   /** Records that a token was issued to `peerKey` (write-through to the claw record). */
@@ -71,6 +73,15 @@ export async function prepareDeviceTokenBindingLookup(): Promise<
       throw new Error("OpenClaw ID device-token bindings are unavailable");
     }
     return owner?.lookup(deviceId, role);
+  };
+}
+
+/** Uses the same startup barrier and current authority as durable token bindings. */
+export async function prepareIdentityKeySetLookup() {
+  await loading;
+  return (devicePub: string) => {
+    if (owner === "unreadable") { throw new Error("OpenClaw ID identity profiles are unavailable"); }
+    return owner?.identityKeySet?.(devicePub);
   };
 }
 

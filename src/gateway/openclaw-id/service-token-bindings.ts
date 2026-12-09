@@ -21,6 +21,7 @@ export function createTokenBindingPublisher(params: {
       return;
     }
     setDeviceTokenBindingOwner({
+      identityKeySet: (devicePub) => owner.identityKeySet(devicePub),
       lookup: (deviceId, role) => owner.tokenBinding(deviceId, role),
       record: (deviceId, role, peerKey) => owner.bindToken(deviceId, role, peerKey),
       forget: (tokens) => owner.unbindTokens(tokens),
@@ -35,7 +36,8 @@ export function createTokenBindingPublisher(params: {
   const load = async () => {
     try {
       const owner = await params.authority();
-      if ((await owner.load())?.token_bindings?.length) {
+      const record = await owner.load();
+      if (record?.token_bindings?.length || Object.keys(record?.authority?.identity_key_sets ?? {}).length) {
         publish(owner);
       }
     } catch (error) {

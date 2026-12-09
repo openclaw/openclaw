@@ -285,6 +285,8 @@ export type PluginStateNamespaceReplacement = Omit<
   "createdAtMs" | "key" | "valueJson" | "ttlMs"
 > & {
   entries: readonly Pick<PluginStateRegisterEntryParams, "key" | "valueJson" | "ttlMs">[];
+  /** Internal OpenClaw ID writer fence, committed with the namespace replacement. */
+  bridge87ReaderFence?: true;
 };
 
 /** The caller owns the write transaction, including expiry cleanup and quota eviction. */

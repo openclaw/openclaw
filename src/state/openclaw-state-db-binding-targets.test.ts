@@ -172,8 +172,9 @@ describe("conversation binding target migration", () => {
       const initial = openOpenClawStateDatabase(options);
       const run = createUpdateRun({ trigger: "cli", before: { version: "2026.9.2" } }, options);
       initial.db
-        .prepare(`INSERT INTO config_machine_state (state_key, value_json, updated_at_ms)
-          VALUES ('state.schema.contentVersion', ?, ?)`)
+        .prepare(`INSERT INTO config_machine_state (state_key, value_json, updated_at_ms, min_reader)
+          VALUES ('state.schema.contentVersion', ?, ?, NULL)
+          ON CONFLICT(state_key) DO UPDATE SET value_json=excluded.value_json, min_reader=NULL`)
         .run(String(OPENCLAW_STATE_SCHEMA_VERSION), Date.now());
       initial.db.exec(`PRAGMA user_version = 15;
           UPDATE schema_meta SET schema_version = 15 WHERE meta_key = 'primary';`);

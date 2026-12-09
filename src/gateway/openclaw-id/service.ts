@@ -14,7 +14,7 @@ import { isOpenClawIdEnabled } from "../../shared/openclaw-id-policy.js";
 // process, opens no sockets and contacts no OpenClaw ID, Discovery or relay
 // service. Everything heavier is imported only after the switch turns on.
 import type { AuthorityAccepted, AuthorityRefusal } from "./authority-result.js";
-import type { LinkCommit, LinkPreparation, OpenClawIdAuthority } from "./authority.js";
+import type { IdentityUpgradeAdmission, IdentityUpgradePreparation, LinkCommit, LinkPreparation, OpenClawIdAuthority } from "./authority.js";
 import type { ClawNameRequest } from "./claw-name-check.js";
 import type { OpenClawIdAccount, StoredClaw } from "./claw-store.js";
 import { createOpenClawIdConnectionAccess } from "./connection-identity.js";
@@ -52,6 +52,8 @@ export type OpenClawIdConnectionCloseCause = "removed" | "signed-out";
 
 /** Side effects of membership changes that other Gateway owners perform. */
 export type OpenClawIdEffects = {
+  /** Retires this identity's admitted sessions; existing grants and tokens retain their owners. */
+  retireIdentityConnections?: (devicePub: Ed25519PublicKey) => void;
   /**
    * Captures the Gateway connections relayed for these device keys. Called before
    * access is withdrawn, so their runs can still be found by connection.
@@ -456,6 +458,9 @@ export function createOpenClawIdService(params: {
     events: AuthorityEvent[],
   ): Promise<OpenClawIdRemovalSummary | undefined> => {
     const effects = await getEffects();
+    for (const event of events) {
+      if (event.type === "identity_floor_changed") { effects?.retireIdentityConnections?.(event.device_pub); }
+    }
     const removed = [
       ...new Set(
         events.flatMap((event) =>
@@ -805,11 +810,22 @@ export function createOpenClawIdService(params: {
     async submitStatement(
       channel: Channel | undefined,
       input: unknown,
+      admission?: IdentityUpgradeAdmission,
     ): Promise<(AuthorityAccepted & { removal?: OpenClawIdRemovalSummary }) | AuthorityRefusal> {
       if (!channel) {
         return refusal("not_direct", "membership changes come from an owner device on this claw");
       }
-      return await applyResult(await (await getAuthority()).submit(input, channel));
+      const owner = await getAuthority();
+      const result = await applyResult(await owner.submit(input, channel, admission));
+      if (result.ok && owner.current()?.authority?.identity_key_sets) { tokenBindings.publish(owner); }
+      return result;
+    },
+
+    async prepareIdentityUpgrade(input: IdentityUpgradePreparation, admission: IdentityUpgradeAdmission) {
+      return (await getAuthority()).prepareIdentityUpgrade(input, admission);
+    },
+    async identityUpgradeStatus(devicePub: Ed25519PublicKey, admission: IdentityUpgradeAdmission) {
+      return (await getAuthority()).identityUpgradeStatus(devicePub, admission);
     },
 
     /**

@@ -443,6 +443,13 @@ function createStatePostgresMigrations(): StoreSchema["postgresMigrations"] {
       sql: `ALTER TABLE worker_session_placements ADD COLUMN confirmed_loss_recovery_json text COLLATE "C";
         ${statePostgresVersionSql(42)}`,
     },
+    {
+      version: 43,
+      minReader: 42,
+      fromSchema: statePostgresSchema,
+      schema: statePostgresSchema,
+      sql: statePostgresVersionSql(43),
+    },
   ];
 }
 
@@ -452,6 +459,7 @@ export const stateEngineSchema: StoreSchema & {
 } = {
   id: "state",
   version: OPENCLAW_STATE_SCHEMA_VERSION,
+  minReader: 42,
   sqlite: "",
   get postgres() {
     const value = runtime.eagerSql;
