@@ -343,7 +343,7 @@ export async function addTemplateAgent(
       if (result.status !== "complete" || !creation.admitted) {
         const message =
           result.error?.code === "agent_runtime_recovery_required"
-            ? `${name} was saved. Restart the Gateway, then retry setup in this chat.`
+            ? t("templatesCatalog.setupRecoveryRequired", { name })
             : (result.error?.message ?? t("templatesCatalog.addFailed"));
         throw new Error(message);
       }
