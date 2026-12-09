@@ -36,7 +36,7 @@ src/gateway/gateway-active-memory.test.ts	1
 src/gateway/gateway-wizard-cancel.e2e.test.ts	1
 src/gateway/gateway-workshop-learning.e2e.test.ts	1
 src/gateway/gateway.sessions-send-hot-reload.e2e.test.ts	4
-src/gateway/mcp-app-standalone-cancellation.test.ts	7
+src/gateway/mcp-app-standalone-cancellation.test.ts	6
 src/gateway/mcp-http.test.ts	4
 src/gateway/server-lifetime-sidecars.test.ts	3
 src/gateway/server-methods/cron-creator-transports.integration.test.ts	1

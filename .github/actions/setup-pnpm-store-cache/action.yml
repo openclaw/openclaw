@@ -65,14 +65,7 @@ runs:
         requested_node="${REQUESTED_NODE_VERSION:-${NODE_VERSION:-}}"
         source "$GITHUB_ACTION_PATH/ensure-node.sh"
         openclaw_ensure_node "$requested_node"
-        package_manager="$(node -e "const fs = require('node:fs'); const path = require('node:path'); const pkg = JSON.parse(fs.readFileSync(path.resolve(process.argv[1]), 'utf8')); process.stdout.write(pkg.packageManager || '')" "$PACKAGE_MANAGER_FILE")"
-        case "$package_manager" in
-          pnpm@*) ;;
-          *)
-            echo "::error::Expected packageManager to pin pnpm, got '${package_manager:-<empty>}'"
-            exit 1
-            ;;
-        esac
+        package_manager="$(node "$GITHUB_ACTION_PATH/check-pnpm-version.mjs" --package-json "$PACKAGE_MANAGER_FILE")"
         echo "package-manager=$package_manager" >> "$GITHUB_OUTPUT"
 
     - name: Resolve pnpm store path
@@ -143,4 +136,5 @@ runs:
       run: |
         set -euo pipefail
         pnpm_version="$(cd "$PROJECT_DIR" && pnpm -v)"
+        node "$GITHUB_ACTION_PATH/check-pnpm-version.mjs" "$pnpm_version"
         echo "pnpm-version=$pnpm_version" >> "$GITHUB_OUTPUT"

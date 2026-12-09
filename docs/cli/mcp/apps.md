@@ -102,6 +102,8 @@ Global and thread entrypoint tools accept `{}`. File entrypoints declare extensi
 
 In Control UI conversations, expanding an App opens it in the existing side panel so the transcript and message composer stay usable. Closing the panel returns the same App inline without reloading its canvas. Narrow layouts use the conversation’s existing mobile panel. Expanded tabs use the owning plugin or MCP server name, with the installed plugin’s portable icon when available. Otherwise, they use advertised App/server artwork or a generic App icon. Ordinary Review panels, board widgets, and standalone App windows keep their own display behavior.
 
+If the browser reloads an App's sandbox, OpenClaw reopens the App automatically. Unsaved state held only in the previous document may be lost.
+
 App resource metadata can declare supported and preferred display modes. Apps must inspect the actual host capabilities before using an extension: a standalone channel window does not have every capability of a connected Control UI conversation. Do not infer file, messaging, or model-context authority from a successful MCP connection alone.
 
 When an App asks to send a message to the assistant, review its preview and choose **Send** or **Cancel** in the App pane's confirmation strip.
@@ -127,6 +129,8 @@ When an App tool call needs approval, choose **Allow once**, **Allow while this 
 The grant lives only in the view's ten-minute in-memory lease. It ends when the lease is released, expires, or is replaced; relaunching or reconstructing a view does not carry it forward. A different tool, view, session, or requester needs its own approval. The grant never updates configuration or a persistent tool allowlist, and it does not approve model-driven calls.
 
 Current server and session policies still apply and are checked again before execution. Calls that the server's approval mode already permits do not prompt. Calls made before a view exists, such as opening an entrypoint, retain **Allow once** and **Deny**.
+
+Standalone App windows opened from a launch link are held to the same current server and session policies. A launch ticket has no signed-in requester to answer a prompt, so a call that needs approval is refused there and does not reach an approval surface; make it from the Control UI instead.
 
 ## Behavior and security boundaries
 

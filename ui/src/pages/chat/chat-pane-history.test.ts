@@ -358,13 +358,27 @@ it("reveals a final catalog page even when its cursor is exhausted", async () =>
   expect(scrollToOffset).not.toHaveBeenCalled();
 });
 
-it("keeps a failed older load blocked across a layout-induced scroll", async () => {
-  const { pane, thread, request } = historyPane(Promise.reject(new Error("history unavailable")));
+it("keeps a failed older load blocked across layout and retry-boundary scrolling", async () => {
+  const { pane, thread, request, scrollToOffset } = historyPane(
+    Promise.reject(new Error("history unavailable")),
+  );
   pane.transcriptScrollTop = 500;
+  const event = new Event("scroll");
+  Object.defineProperty(event, "target", { value: thread });
 
   await pane.loadOlderMessages();
-  pane.handleTranscriptScroll({ currentTarget: thread, target: thread } as unknown as Event);
+  pane.handleTranscriptScroll(event);
+  expect(pane.historyAutoLoadBlocked).toBe(true);
+  expect(request).toHaveBeenCalledOnce();
 
+  thread.scrollTop = 500;
+  pane.handleTranscriptScroll(event);
+  scrollToOffset.mockImplementation((offset, onSettled) => {
+    thread.scrollTop = offset;
+    onSettled?.({ scrollTop: thread.scrollTop, anchorToEnd: false });
+  });
+  pane.revealHistoryRetry();
+  pane.handleTranscriptScroll(event);
   expect(pane.historyAutoLoadBlocked).toBe(true);
   expect(request).toHaveBeenCalledOnce();
 });

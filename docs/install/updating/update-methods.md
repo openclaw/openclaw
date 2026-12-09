@@ -19,13 +19,14 @@ An update request alone does not authorize switching installation methods.
 
 Installer-driven switches verify the replacement before the working owner is retired. Source wrappers are published atomically; same-path npm shim transitions use an identity-checked backup that is restored on failure, so a failed candidate leaves the previous command runnable. Before retiring an old source wrapper, the updater rechecks its identity and contents and confirms that it still owns the update. The `openclaw update` command prints its final success result only after post-core convergence and requested restart health checks succeed.
 
-On Linux and macOS, when `openclaw update --channel stable` or
-`openclaw update --channel beta` switches a Git release installation back to npm,
-the update also moves its managed Gateway to the npm package if the update can
-verify and rewrite the service definition. A switch with `--no-restart` leaves
-the service definition alone. Git-to-Git release updates keep the Git launcher.
+An explicit `openclaw update --channel stable` or `--channel beta` on a Git install
+prepares a package release separately while the old Gateway serves. The existing
+launcher trials the package and keeps the Git release for rollback; the source
+checkout's code is not replaced. A switch with `--no-restart` leaves the release
+pending until the next Gateway start. Switching install type is CLI-only:
+a saved channel or Gateway `update.run` still selects a Git version on a Git install.
 
-Candidate validation failures leave the old Gateway serving. After activation,
+For installer-driven switches and already-running older updaters, candidate validation failures leave the old Gateway serving. After activation,
 package recovery can restore the retained previous package only when the shared
 and affected pre-existing per-agent database schema versions are unchanged and
 configuration has not changed since the candidate’s activation Doctor pass. A database first created by the candidate is neutral only

@@ -26,7 +26,10 @@ vi.mock("../plugins/hardlink-policy.js", () => ({
   shouldRejectHardlinkedPluginFiles: mocks.rejectHardlinks,
 }));
 
-import { loadChannelSecretContractApi } from "./channel-contract-api.js";
+import {
+  inspectChannelSecretContractApi,
+  loadChannelSecretContractApi,
+} from "./channel-contract-api.js";
 
 function loadContract(options: Partial<Parameters<typeof loadChannelSecretContractApi>[0]> = {}) {
   return loadChannelSecretContractApi({
@@ -71,7 +74,7 @@ describe("external channel secret contract api", () => {
 
   afterEach(() => cleanupTrackedTempDirs(tempDirs));
 
-  it("loads a healthy dist contract after another external artifact fails", () => {
+  it("loads a healthy dist contract after another external artifact fails", async () => {
     const broken = writePlugin({ pluginId: "custom", channelId: "custom" });
     const healthy = writePlugin({ pluginId: "custom-alt", channelId: "custom", directory: "dist" });
     fs.writeFileSync(
@@ -80,9 +83,14 @@ describe("external channel secret contract api", () => {
     );
     usePlugins(broken, healthy);
 
-    const api = loadChannelSecretContractApi({ channelId: "custom", config: {}, env: {} });
-
-    expect(contractIds(api)).toEqual(["channels.custom.token"]);
+    const config = {
+      plugins: { entries: { custom: { enabled: true }, "custom-alt": { enabled: true } } },
+    };
+    for (const load of [loadChannelSecretContractApi, inspectChannelSecretContractApi]) {
+      expect(contractIds(await load({ channelId: "custom", config, env: {} }))).toEqual([
+        "channels.custom.token",
+      ]);
+    }
   });
 
   it.runIf(process.platform !== "win32")(

@@ -180,7 +180,11 @@ export function retainSessionHistoryWorkerDatabase(
       receive,
       signal,
       onRequest,
-      { timeoutMs = 60_000, pointRead }: SessionHistoryWorkerRequestOptions = {},
+      {
+        timeoutMs = 60_000,
+        pointRead,
+        diagnosticOperation,
+      }: SessionHistoryWorkerRequestOptions = {},
     ) => {
       let retirement: Promise<void> | undefined;
       const preserveSourceArtifacts = isArtifactPreservingStateRead("agent", database.path);
@@ -354,6 +358,7 @@ export function retainSessionHistoryWorkerDatabase(
                     timeoutMs: remaining,
                     signal: requestSignal,
                     pointRead,
+                    diagnosticOperation,
                     onRequest: onRequest
                       ? (value, context) => {
                           const effect = (async () => {

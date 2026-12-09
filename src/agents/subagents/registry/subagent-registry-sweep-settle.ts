@@ -1,5 +1,9 @@
 import { getRuntimeConfig } from "../../../config/config.js";
-import { hasSessionRestartResume } from "../../../config/sessions/session-restart-recovery.js";
+import { readSessionEntryReadOnlyInWorker } from "../../../config/sessions/session-entry-read-runtime.js";
+import {
+  hasSessionRestartResume,
+  isRestartRecoveryPending,
+} from "../../../config/sessions/session-restart-recovery.js";
 import { resolvePhysicalSessionStorePath } from "../../../config/sessions/session-store-path.js";
 import { isTerminalSessionStatus } from "../../../config/sessions/types.js";
 import { persistGatewaySessionLifecycleEvent } from "../../../gateway/session-lifecycle-state.js";
@@ -100,30 +104,8 @@ export async function settleUnreachableYieldedSubagentRun(params: {
     if (retired && entry.expectsCompletionMessage === true) {
       return false;
     }
-    if (await hasRestartResumeCustody(entry)) {
+    if (await hasStartupRecoveryCustody(entry)) {
       return false;
-    }
-    const childAgentId = resolveSubagentChildAgentId(entry);
-    const childSessionId = entry.childSessionIdentity?.sessionId;
-    if (childAgentId && childSessionId) {
-      const storePath = resolvePhysicalSessionStorePath(
-        { agentId: childAgentId, sessionKey: entry.childSessionKey },
-        getRuntimeConfig(),
-      );
-      if (
-        isSessionControllerWorkActive(
-          storePath,
-          [entry.childSessionKey, childSessionId],
-          childAgentId,
-        ) ||
-        hasSessionControllerQueuedWork(
-          storePath,
-          [entry.childSessionKey, childSessionId],
-          childAgentId,
-        )
-      ) {
-        return false;
-      }
     }
     continuation = {
       state: "unreachable",
@@ -211,6 +193,37 @@ export async function hasRestartResumeCustody(entry: SubagentRunRecord): Promise
 }
 
 /**
+ * Startup restart recovery still owns an earlier process's child until it rules on the child's
+ * orphaned run and the accepted resume input takes over the row.
+ */
+async function hasStartupRecoveryCustody(entry: SubagentRunRecord): Promise<boolean> {
+  if (await hasRestartResumeCustody(entry)) {
+    return true;
+  }
+  const agentId = resolveSubagentChildAgentId(entry);
+  const sessionId = entry.childSessionIdentity?.sessionId;
+  if (!agentId || !sessionId) {
+    return false;
+  }
+  const sessionKey = entry.childSessionKey;
+  const storePath = resolvePhysicalSessionStorePath({ agentId, sessionKey }, getRuntimeConfig());
+  if (
+    isSessionControllerWorkActive(storePath, [sessionKey, sessionId], agentId) ||
+    hasSessionControllerQueuedWork(storePath, [sessionKey, sessionId], agentId)
+  ) {
+    return true;
+  }
+  const session = await readSessionEntryReadOnlyInWorker({
+    agentId,
+    sessionKey,
+    storePath,
+    readConsistency: "latest",
+    hydrateSkillPromptRefs: false,
+  });
+  return isRestartRecoveryPending(session, { runId: entry.runId, sessionId });
+}
+
+/**
  * Settles a running row hydrated from an earlier Gateway process. Restore retires its
  * completion authority and no process reconstructs child execution, so without a
  * terminal outcome its requester would wait for a completion that never arrives.
@@ -237,7 +250,7 @@ export async function settleRestartInterruptedSubagentRun(params: {
     !(entry.createdAt < processStartedAt) ||
     isSubagentRunLive(entry) ||
     isSubagentRunQueued(entry) ||
-    (await hasRestartResumeCustody(entry))
+    (await hasStartupRecoveryCustody(entry))
   ) {
     return false;
   }

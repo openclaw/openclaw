@@ -1,5 +1,6 @@
 /** Completes a canonical job edit before authority rebinding and persistence. */
 import { isDeepStrictEqual } from "node:util";
+import { firstCronActiveTimeInRange } from "../active-hours.js";
 import { isCronJobActive } from "../active-jobs.js";
 import { cronSchedulingInputsEqual } from "../schedule-identity.js";
 import { reconcileCronSourceIdentity } from "../source-schedule.js";
@@ -92,9 +93,7 @@ export function finalizeUpdatedJob(params: {
 
   const previousScript = job.payload.kind === "script" ? job.payload.script : undefined;
   const nextScript = nextJob.payload.kind === "script" ? nextJob.payload.script : undefined;
-  if (!isDeepStrictEqual(job.trigger, nextJob.trigger) || previousScript !== nextScript) {
-    // Trigger and payload scripts share one durable state slot. Exact persisted
-    // definitions own it, matching in-flight ownership; explicit replacements win.
+  if (job.trigger?.script !== nextJob.trigger?.script || previousScript !== nextScript) {
     for (const field of [
       "triggerState",
       "triggerEvalCount",
@@ -125,6 +124,15 @@ export function finalizeUpdatedJob(params: {
     (!isDeepStrictEqual(job.activeHours, nextJob.activeHours) ||
       (job.idleOnly && !nextJob.idleOnly))
   ) {
+    if (!isDeepStrictEqual(job.activeHours, nextJob.activeHours)) {
+      deferred.activeHoursEligibleAtMs =
+        firstCronActiveTimeInRange(
+          job.activeHours,
+          deferred.activeHoursEligibleAtMs ?? job.state.nextRunAtMs ?? now,
+          now,
+          params.userTimezone,
+        ) ?? now;
+    }
     deferred.retryAtMs = now;
   }
 
@@ -210,6 +218,7 @@ export function finalizeUpdatedJob(params: {
     ? undefined
     : resolveFirstTriggerCheckAtMs(nextJob, now, params.userTimezone);
   if (firstCheckAtMs !== undefined) {
+    delete nextJob.state.admissionDeferred;
     nextJob.state.scheduleActivatedAtMs = firstCheckAtMs;
     nextJob.state.nextRunAtMs = firstCheckAtMs;
   }

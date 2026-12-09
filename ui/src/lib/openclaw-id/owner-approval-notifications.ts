@@ -1,6 +1,7 @@
 // Persistent local-owner notifications reuse the sidebar's admitted Gateway lifetime.
 import type { GatewayBrowserClient } from "../../api/gateway.ts";
 import type { ApplicationGateway } from "../../app/gateway.ts";
+import { retryControlUiImport } from "../../app/stale-chunk-reload.ts";
 import { registerOpenClawIdEnglish } from "../../i18n/locales/en-openclaw-id.ts";
 import { registerEnglishCatalog, t } from "../reactive/i18n.ts";
 import { showToast } from "../toast.ts";
@@ -18,7 +19,7 @@ export function bindOwnerApprovalNotifications(gateway: ApplicationGateway) {
     if (disposed) {
       return;
     }
-    void import("../../components/openclaw-id/owner-devices-dialog.tsx")
+    void retryControlUiImport(() => import("../../components/openclaw-id/owner-devices-dialog.tsx"))
       .then(({ showOwnerDevicesDialog }) =>
         disposed ? undefined : showOwnerDevicesDialog({ client }),
       )
@@ -28,7 +29,9 @@ export function bindOwnerApprovalNotifications(gateway: ApplicationGateway) {
     if (disposed) {
       return;
     }
-    void import("../../components/openclaw-id/owner-approval-dialog.tsx")
+    void retryControlUiImport(
+      () => import("../../components/openclaw-id/owner-approval-dialog.tsx"),
+    )
       .then(({ showOwnerApprovalDialog }) => {
         if (!disposed) {
           void showOwnerApprovalDialog({ client, onDevices: () => openDevices(client) });

@@ -205,7 +205,7 @@ export async function wake(
   let receiver: Receiver | undefined;
   let inWindow: Receiver | undefined;
   const waiting = new Map<string, Receiver>();
-  const closedCron: Receiver[] = [];
+  const closedRepeating: Receiver[] = [];
   let uncertainAtMs = Infinity;
   for (const candidate of state.store?.jobs ?? []) {
     const runAtMs = resolveDeferredReceiverRunAt(candidate, nowMs, userTimezone);
@@ -243,18 +243,15 @@ export async function wake(
       if (earlierThan(slot, waiting.get(key))) {
         waiting.set(key, slot);
       }
-    } else if (candidate.schedule.kind === "cron") {
-      closedCron.push(slot);
     } else {
-      // An interval's next run depends on when its pending slot settles.
-      uncertainAtMs = Math.min(uncertainAtMs, runAtMs);
+      closedRepeating.push(slot);
     }
   }
   if (receiver && receiver !== inWindow && (inWindow || waiting.size > 1)) {
     let best = inWindow;
     // Without an in-window slot, allow the next daily opening to cross a skipped DST hour.
     let bestAtMs = inWindow?.runAtMs ?? Math.max(nowMs, receiver.runAtMs) + 48 * 3_600_000;
-    for (const slot of [...waiting.values(), ...closedCron]) {
+    for (const slot of [...waiting.values(), ...closedRepeating]) {
       const { job, runAtMs } = slot;
       const pendingMs = Math.max(nowMs, runAtMs);
       const cron = job.schedule.kind === "cron";
@@ -264,6 +261,10 @@ export async function wake(
       }
       const opening = firstCronActiveTimeInRange(job.activeHours, next, bestAtMs, userTimezone);
       if (opening === undefined) {
+        continue;
+      }
+      if (job.schedule.kind === "every") {
+        uncertainAtMs = Math.min(uncertainAtMs, opening);
         continue;
       }
       // Repeating jobs skip quiet slots; only a one-shot can run just because its window opened.
