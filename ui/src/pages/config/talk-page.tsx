@@ -114,6 +114,10 @@ class VoiceWakeSettingsOwner {
     return this.voiceWakeCompletion;
   }
 
+  get canRetry() {
+    return this.connection?.connected ?? false;
+  }
+
   private beginWrite() {
     if (!this.voiceWakeCompletion?.pending) {
       this.voiceWakeCompletion = { ...Promise.withResolvers<void>(), pending: true };
@@ -165,6 +169,15 @@ class VoiceWakeSettingsOwner {
     }
   }
 
+  retry() {
+    if (!this.canRetry || this.state.kind !== "ready" || this.state.phase !== "failed") {
+      return undefined;
+    }
+    const completion = this.beginWrite();
+    void this.saveVoiceWake();
+    return completion;
+  }
+
   private sync() {
     const connection = catalogConnection(this.gateway);
     const { gatewayUrl, client, connected } = connection;
@@ -177,8 +190,9 @@ class VoiceWakeSettingsOwner {
     }
     clearTimeout(this.voiceWakeTimer);
     this.voiceWakeTimer = undefined;
-    if (this.voiceWakeWrite) {
-      this.voiceWakeWrite.next = null;
+    const interruptedWrite = this.voiceWakeWrite;
+    if (interruptedWrite) {
+      interruptedWrite.next = null;
       this.voiceWakeWrite = null;
     }
     // A reconnect changes request ownership, not draft ownership. A different
@@ -195,7 +209,21 @@ class VoiceWakeSettingsOwner {
     if (!draft) {
       this.voiceWakeCompletion = null;
     }
-    this.update(draft ? { ...draft, phase: "pending" } : { kind: "unavailable" });
+    this.update(
+      draft
+        ? {
+            kind: "ready",
+            text: draft.text,
+            phase: "failed",
+            error:
+              draft.phase === "failed"
+                ? draft.error
+                : interruptedWrite?.text === draft.text
+                  ? t("configPage.deviceTalk.triggerWordsSaveFailed")
+                  : t("configPage.deviceTalk.triggerWordsDisconnected"),
+          }
+        : { kind: "unavailable" },
+    );
     if (client && connected && !draft && this.render) {
       this.loadVoiceWake(connection);
     }
@@ -273,7 +301,12 @@ class VoiceWakeSettingsOwner {
     }
     if (!connection?.client || !connection.connected) {
       this.settleWrite();
-      this.update({ ...currentState, phase: "pending" });
+      this.update({
+        kind: "ready",
+        text: currentState.text,
+        phase: "failed",
+        error: t("configPage.deviceTalk.triggerWordsDisconnected"),
+      });
       return;
     }
     if (this.voiceWakeWrite?.connection === connection) {
@@ -291,7 +324,7 @@ class VoiceWakeSettingsOwner {
       write.next = null;
       const draft = this.state;
       if (this.connection === connection && draft.kind === "ready" && draft.text === write.text) {
-        this.update({ ...draft, phase: "saving" });
+        this.update({ kind: "ready", text: draft.text, phase: "saving" });
       }
       try {
         const result = await connection.client.request<{ triggers: string[] }>("voicewake.set", {
@@ -321,7 +354,7 @@ class VoiceWakeSettingsOwner {
             )
           : t("configPage.deviceTalk.triggerWordsSaveFailed");
         if (this.connection === connection && this.state.kind === "ready") {
-          this.update({ ...this.state, phase: "pending" });
+          this.update({ kind: "ready", text: this.state.text, phase: "pending" });
         }
       }
     }
@@ -333,8 +366,11 @@ class VoiceWakeSettingsOwner {
         (this.state.phase === "saved" || this.state.text === write.text)
       ) {
         this.settleWrite();
-        if (writeError && this.render) {
-          showToast({ severity: "error", message: writeError });
+        if (writeError) {
+          this.update({ kind: "ready", text: this.state.text, phase: "failed", error: writeError });
+          if (this.render) {
+            showToast({ severity: "error", message: writeError });
+          }
         }
       }
     }
@@ -744,6 +780,8 @@ export function TalkSettingsPage(props: TalkSettingsPageProps) {
             return voiceWakeRequest();
           },
           saving: voiceWakeSaving(),
+          canRetry: voiceWakeState.read().canRetry,
+          onRetry: () => presentWrite(() => voiceWake.retry()),
           onInput: (text) => presentWrite(() => voiceWake.edit(text)),
           onRefresh: () => voiceWake.refresh(),
         }}

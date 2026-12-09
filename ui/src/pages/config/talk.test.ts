@@ -348,7 +348,7 @@ describe("Talk device and voice wake settings", () => {
       severity: "error",
       message: "Couldn’t save trigger words. Try again. Access denied. Authorization: [redacted]",
     });
-    expect(triggerAlert(page)).toBeNull();
+    expect(triggerAlert(page)?.textContent).toContain("Access denied. Authorization: [redacted]");
     expect(input.value).toBe("hello");
     await tick(10_000);
     expect(voiceWakeRequest.mock.calls.map(([method]) => method)).toEqual([
@@ -374,7 +374,9 @@ describe("Talk device and voice wake settings", () => {
       message:
         "OpenClaw couldn’t confirm the save, but your trigger word edits are still here. Edit the trigger words to save again.",
     });
-    expect(triggerAlert(page)).toBeNull();
+    expect(triggerAlert(page)?.textContent).toContain(
+      t("configPage.deviceTalk.triggerWordsSaveFailed"),
+    );
     expect(input.value).toBe("hello");
     expect(input.disabled).toBe(false);
     await tick(10_000);
@@ -516,7 +518,14 @@ describe("Talk device and voice wake settings", () => {
       setGatewayConnection(false);
       await tick();
       expect(triggerInput(page)?.value).toBe("hello computer");
-      expect(triggerAlert(page)).toBeNull();
+      expect(triggerAlert(page)?.textContent).toContain(
+        t(
+          timing === "in-flight"
+            ? "configPage.deviceTalk.triggerWordsSaveFailed"
+            : "configPage.deviceTalk.triggerWordsDisconnected",
+        ),
+      );
+      expect(triggerAlert(page)?.querySelector("button")?.disabled).toBe(true);
       await vi.advanceTimersByTimeAsync(400);
       expect(voiceWakeRequest).toHaveBeenCalledTimes(timing === "in-flight" ? 2 : 1);
       setGatewayConnection(true);
@@ -563,10 +572,13 @@ describe("Talk device and voice wake settings", () => {
         expect(triggerAlert(reopened)).toBeNull();
         expect(voiceWakeRequest).toHaveBeenCalledTimes(2);
       } else {
-        expect(triggerAlert(reopened)).toBeNull();
-        editTrigger(triggerInput(reopened), "retained phrase again");
-        await tick(400);
-        expectTriggerWrite(voiceWakeRequest, "retained phrase again");
+        expect(triggerAlert(reopened)?.textContent).toContain(
+          t("configPage.deviceTalk.triggerWordsDisconnected"),
+        );
+        expect(triggerAlert(reopened)?.querySelector("button")?.disabled).toBe(false);
+        retryTrigger(reopened);
+        await tick();
+        expectTriggerWrite(voiceWakeRequest, "retained phrase");
         expect(triggerAlert(reopened)).toBeNull();
       }
     },

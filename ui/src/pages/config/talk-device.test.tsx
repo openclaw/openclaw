@@ -198,7 +198,7 @@ it.each([
   },
 );
 
-it("toasts a rejected native language edit but keeps the staged value through a read", async () => {
+it("keeps recovery for a rejected native language edit through a read", async () => {
   const snapshot = createNativeDeviceSettingsSnapshot();
   const { capability, post } = installBridge(snapshot);
   const notify = vi.spyOn(toasts, "showToast").mockReturnValue(true);
@@ -228,6 +228,9 @@ it("toasts a rejected native language edit but keeps the staged value through a 
   flush();
   expect(post).toHaveBeenLastCalledWith({ type: "status" });
   expect(primary.value).toBe("de-DE");
+  expect(page.querySelector('[role="note"]')?.textContent).toContain(
+    "Native language write unavailable",
+  );
   expect(notify).toHaveBeenCalledTimes(1);
 });
 
