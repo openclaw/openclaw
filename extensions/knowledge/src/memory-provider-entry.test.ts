@@ -62,8 +62,9 @@ it("entry retains native tools, denies untrusted provider callers and prompt hon
   const params = (scope: unknown) =>
     toolsFor(scope).find((tool) => tool.name === memoryTool)!.parameters;
   const selected = params({ kind: "memory", sources: ["memory-md", "dreams"] });
-  expect(Check(selected, bare)).toBe(false);
-  expect(Check(selected, { ...bare, file: { ...bare.file, path: "DREAMS.md" } })).toBe(true);
+  const fileOnly = { operation: "complete", file: "MEMORY.md", sha256: bare.file.sha256 };
+  expect(Check(selected, fileOnly)).toBe(false);
+  expect(Check(selected, { ...fileOnly, file: "DREAMS.md" })).toBe(true);
   expect(Check(params("memory"), bare)).toBe(true);
   expect(names).not.toContain(memoryTool);
   for (const tool of conversationTools) {
@@ -464,8 +465,9 @@ it("publishes a daily fact with its own checkpoint and refuses a bare or mismatc
   expect(
     Check(SelectedMemoryImportProgressInput, {
       operation: "save",
-      file,
-      result: { items: result.items },
+      file: file.path,
+      sha256: file.sha256,
+      items: result.items,
     }),
   ).toBe(false);
   await expect(f.service.memory_import_progress(complete, f.tool)).rejects.toThrow(
@@ -481,7 +483,11 @@ it("publishes a daily fact with its own checkpoint and refuses a bare or mismatc
     { operation: "save", file: { path: file.path }, result },
     f.tool,
   );
-  expect(savedBatch).toMatchObject({ completed: [], saved: 1, nextCall: { ...complete, result } });
+  expect(savedBatch).toMatchObject({
+    completed: [],
+    saved: 1,
+    nextCall: { operation: "complete", file: file.path, sha256: file.sha256, ...result },
+  });
   expect(observe.mock.lastCall?.[1]).toEqual(file);
   await expect(f.service.memory_import_progress(complete, f.tool)).rejects.toThrow(
     /without a source outcome/,
@@ -556,14 +562,15 @@ it("keeps a saved decision’s original date and category alongside its explicit
   };
   const complete = {
     operation: "complete" as const,
-    row: { path: rowRef },
+    file: rowRef,
     items: [{ kind: "fact" as const, text: claim, occurred_at: "2022-03-02" }],
   };
   expect(Check(SelectedMemoryImportProgressInput, complete)).toBe(true);
   expect(
     Check(SelectedMemoryImportProgressInput, {
       ...complete,
-      row: { path: rowRef, sha256: "a".repeat(64) },
+      file: rowRef,
+      sha256: "a".repeat(64),
     }),
   ).toBe(false);
   await expect(f.service.memory_import_progress(complete, f.tool)).rejects.toThrow(
@@ -574,8 +581,9 @@ it("keeps a saved decision’s original date and category alongside its explicit
   expect(
     Check(SelectedMemoryImportProgressInput, {
       operation: "complete",
-      file: { path: rowRef },
-      result: { items: complete.items, excerpt: text },
+      file: rowRef,
+      items: complete.items,
+      excerpt: text,
     }),
   ).toBe(false);
   row.category = "other";
@@ -588,9 +596,10 @@ it("keeps a saved decision’s original date and category alongside its explicit
     completed: [rowRef],
     saved: 1,
   });
-  await expect(
-    f.service.memory_import_progress({ ...complete, row: rowRef }, f.tool),
-  ).resolves.toMatchObject({ completed: [rowRef], unchanged: true });
+  await expect(f.service.memory_import_progress(complete, f.tool)).resolves.toMatchObject({
+    completed: [rowRef],
+    unchanged: true,
+  });
   expect(await checkpoints.lookup(JSON.stringify([f.vaultId, "main", "private", rowRef]))).toBe(
     listedHash,
   );
@@ -623,7 +632,8 @@ it("keeps a saved decision’s original date and category alongside its explicit
     const result = await f.service.memory_import_progress(
       {
         operation: "complete",
-        row: { path: rowRef, passage: index + 1 },
+        file: rowRef,
+        passage: index + 1,
         items: [{ kind: "decision", text: statement }],
       },
       f.tool,

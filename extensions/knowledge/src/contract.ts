@@ -40,6 +40,7 @@ import {
 } from "./inspection-contract.js";
 import { MaintenanceStatus } from "./maintenance-contract.js";
 import {
+  DirectMemoryImportProgressInput,
   MemoryImportProgressInput,
   MemoryImportProgressOutput,
 } from "./memory-import-progress-contract.js";
@@ -386,8 +387,9 @@ export const contract = defineFeatureContract({
     memory_import_progress: {
       kind: "action",
       description:
-        "Start with check. Follow nextAction and nextCursor. Save files with result.excerpt and result.items. Save rows with row and items. Complete a fact-free source with a reason.",
+        "Check the selected sources. Follow nextAction for one source at a time. Quote workspace text verbatim. Knowledge supplies the evidence for a saved row.",
       input: MemoryImportProgressInput,
+      direct: { input: DirectMemoryImportProgressInput, output: MemoryImportProgressOutput },
       output: MemoryImportProgressOutput,
       tool: {
         name: "knowledge_memory_import_progress",

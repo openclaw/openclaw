@@ -1,5 +1,7 @@
 import { randomUUID } from "node:crypto";
+import { normalizeToolParameterSchema } from "@openclaw/ai/internal/tool-schema";
 import { expectDefined } from "@openclaw/normalization-core";
+import { Check } from "typebox/value";
 import { expect, it, onTestFinished, vi } from "vitest";
 import { loadCodexDynamicToolBuildTestFixture } from "../extensions/codex/test-api.js";
 import { createToolResultsFixture } from "../extensions/knowledge/test-api.js";
@@ -63,6 +65,42 @@ function savedCap(name: string) {
     payload: { kind: "agentTurn", message: "Read changes", toolsAllow: [name] },
   });
 }
+
+it("publishes one source selector for a Memory completion across provider schemas", async () => {
+  const f = await register();
+  f.context.toolBindings = { knowledge_scribe: { kind: "memory", sources: ["memory-md"] } };
+  const tool = expectDefined(
+    f.registeredTools().find((t) => t.name === "knowledge_memory_import_progress"),
+    "selected Memory import tool",
+  );
+  const file = "MEMORY.md",
+    row = "lancedb:1756aa6e-723d-475e-9326-8bfd17306fdb";
+  const sha256 = "6bf6edea7d5e7b0f2cfa5d8f80e00345e13c4f0e71fbe83a3a45185e0c6c74de";
+  const excerpt = "The other expedition meets at noon.";
+  const items = [{ kind: "fact", text: excerpt }];
+  const rowItems = [
+    { kind: "fact", text: "The copper garden team records its seed count in the blue cupboard." },
+  ];
+  const mixed = {
+    operation: "complete",
+    file: { path: file, sha256 },
+    result: { excerpt, items },
+    row: { path: row },
+    items: rowItems,
+  };
+  for (const modelProvider of ["openai", "anthropic", "google", "openai-compatible"]) {
+    const schema = normalizeToolParameterSchema(tool.parameters, {
+      modelProvider,
+      ...(modelProvider === "openai-compatible"
+        ? { modelCompat: { toolSchemaProfile: "llamacpp" } }
+        : {}),
+    });
+    expect(Check(schema, mixed)).toBe(false);
+    expect(Check(schema, { operation: "complete", file, sha256, excerpt, items })).toBe(true);
+    expect(Check(schema, { operation: "complete", file: row, items: rowItems })).toBe(true);
+  }
+  await expect(tool.execute("mixed", mixed)).rejects.toThrow(/does not match its schema/);
+});
 
 it("preserves both directions of a saved job's history/revision cap", async () => {
   const { tools, id, sequence } = await fixture();

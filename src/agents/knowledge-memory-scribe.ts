@@ -216,8 +216,8 @@ export class MemoryScribeWork {
       }
       if (file.row) {
         const row = file.row;
-        const reference = row.passage === 1 ? path : { path, passage: row.passage };
-        const action = `Use the accompanying source text. Call knowledge_memory_import_progress with {"operation":"complete","row":${JSON.stringify(reference)},"items":[{"kind":"<claim kind>","text":"<claim from this passage>"}]}. If it contains no durable facts, replace items with noDurableFacts and give the reason.`;
+        const reference = { file: path, ...(row.passage > 1 ? { passage: row.passage } : {}) };
+        const action = `Use the accompanying source text. Call knowledge_memory_import_progress with ${JSON.stringify({ operation: "complete", ...reference, items: [{ kind: "<claim kind>", text: "<claim from this passage>" }] })}. If it contains no durable facts, replace items with noDurableFacts and give the reason.`;
         if (presentRow) {
           const length = presentRow(path, row.passage, row.text.slice(row.start, row.end), action);
           row.end = row.start + length;
@@ -225,11 +225,11 @@ export class MemoryScribeWork {
         return action;
       }
       const read = `Call read with ${JSON.stringify({ path })} and use that file’s contents.`;
-      const fileArg = JSON.stringify({ path, sha256: file.sha256 });
+      const fileArg = { operation: "complete", file: path, sha256: file.sha256 };
       if (path === "DREAMS.md") {
-        return `${read} Save grounded inferences with knowledge_create_claim, then call knowledge_memory_import_progress with operation "complete" and file ${fileArg}.`;
+        return `${read} Save grounded inferences with knowledge_create_claim, then call knowledge_memory_import_progress with ${JSON.stringify(fileArg)}.`;
       }
-      return `${read} Call knowledge_memory_import_progress with {"operation":"complete","file":${fileArg},"result":{"excerpt":"<exact passage>","items":[{"kind":"fact","text":"<fact from that passage>"}]}}. Replace the example with this source’s evidence and items, including facts already known. Only if it contains no durable facts, give result.noDurableFacts explaining why.`;
+      return `${read} Call knowledge_memory_import_progress with ${JSON.stringify({ ...fileArg, excerpt: "<exact passage>", items: [{ kind: "fact", text: "<fact from that passage>" }] })}. Replace the example with this source’s evidence and items, including facts already known. If it contains no durable facts, replace excerpt and items with noDurableFacts explaining why.`;
     }
     const missing = this.missingWorkspace.values().next().value;
     if (!this.workspaceChecked || (missing === "memory/" && !this.dailyInventory)) {

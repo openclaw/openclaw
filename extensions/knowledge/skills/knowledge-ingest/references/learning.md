@@ -115,33 +115,24 @@ Start from the selected sources on every run, including after a restart. A
 completed path with the same hash is already covered. Leave all originals intact.
 
 1. Start with `knowledge_memory_import_progress` and `{"operation":"check"}`.
-   The tool checks private write access and returns the selected workspace files and hashes.
-   Pass each returned `nextCursor` as `cursor` to `check` for the next page.
-   If the workspace cannot be listed here, use `ls` and supply the selected
-   paths in `files` in batches of up to 100. A sandbox can supply observed hashes.
-2. Read each pending workspace file with `read`. When `nextAction` asks for
-   saved database memories, call the tool with `operation: "lancedb"`. The page lists the current agent’s rows. Read the text of the source accompanying
-   the next action. Keep any
-   event date stated in the text. Otherwise use the daily note’s date or let
-   the importer date the claim from the row’s creation time.
-   Never open the database with file or shell tools.
-3. Finish one source at a time. Call `knowledge_memory_import_progress` with
-   `operation: "complete"`. For a workspace file, pass `file: {path, sha256}`
-   and `result: {excerpt, items}` with a verbatim quote from that file. For a
-   saved database row, pass its listed `lancedb:<id>` as `row` with `items`.
-   Knowledge checks the row and copies its evidence. The tool supplies one passage with each next action. For a longer row, finish
-   its numbered passages in order. Use the indicated
-   `row: {path, passage}` for each. Give each supported decision, preference, fact, commitment or
-   lesson a claim `kind` and plain `text`. Include known facts so the tool can recognize duplicates. It saves the claims with a citation to the source, then records completion. For a large source, use `operation: "save"`
-   only while another batch remains. Finish a workspace file with both `file` and
-   the final `result`, even after a successful save. The tool can supply the complete
-   call as `nextCall` for a verified batch. If a hash is unavailable,
-   `"save"` retains the facts without a checkpoint. Only for a source that
-   contains no durable facts, complete with a reason in `result.noDurableFacts` for a file or `noDurableFacts` for a saved row.
+   It checks private write access and returns the selected workspace paths and hashes.
+   Use the returned cursor to continue the same inventory. If a sandbox must list
+   the files, supply their paths and observed hashes in batches of up to 100.
+2. Read each pending workspace file with `read`. When asked for saved memories,
+   use `{"operation":"lancedb"}`. The tool lists this agent’s rows
+   and supplies the exact text of one passage. Never open the database with shell or file tools.
+3. Finish one source per call. Use `operation: "complete"`, the selected path as
+   `file`, and the supported facts in `items`, including facts already known.
+   Give each claim a `kind` and plain `text`. For workspace files, include
+   `sha256` and a verbatim `excerpt`. For a saved row, use its listed
+   `lancedb:<id>` and the indicated `passage`; Knowledge copies the verified evidence.
+   Keep an explicit event date. Otherwise use the daily note’s date or the row’s creation time.
+   Use `save` while another batch remains. Complete the file with its final
+   batch or send the supplied `nextCall` exactly as shown. A workspace save
+   without a hash retains facts without a checkpoint. Only when there are no
+   durable facts, complete with a specific `noDurableFacts` reason.
 4. For `DREAMS.md`, save only grounded inferences with `knowledge_create_claim`,
-   cite the diary entry, then complete its path and hash. A legacy file-only
-   import that exposes `knowledge_remember` uses it for workspace claims and
-   retains its original path-and-hash completion call.
+   cite the diary entry, then complete its path and hash. A legacy file-only import exposing `knowledge_remember` starts with `{"operation":"check"}`, uses that memory writer for claims, and completes with its original `file: {path, sha256}` argument.
 5. Follow each `nextAction`. Finish a LanceDB page before passing `nextCursor`
    as `cursor`, including after a page of completed rows. If a source cannot be
    read, finish any other available sources and identify the gap. End with

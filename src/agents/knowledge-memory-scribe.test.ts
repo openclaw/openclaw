@@ -66,9 +66,7 @@ it("reports a saved workspace fact when the last batch has no further facts", as
   const listing = { files: [file], completed: [] };
   await work.observe(listing);
   const next = await work.observe({ completed: [], saved: 1 }, file);
-  expect(next).toContain(
-    '"operation":"complete","file":{"path":"MEMORY.md","sha256":"a"},"result":',
-  );
+  expect(next).toContain('"operation":"complete","file":"MEMORY.md","sha256":"a","excerpt":');
   expect(work.formatReport("Scribe status: failed — Couldn’t finish the file.")).toMatch(
     /Couldn’t finish the file.*Saved facts from 1 file.*without a completed checkpoint/i,
   );

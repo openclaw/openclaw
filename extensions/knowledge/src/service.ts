@@ -383,32 +383,32 @@ export function createKnowledgeService(
           through: input.through,
         };
       },
-      memory_import_progress: async (request, context) => {
+      memory_import_progress: async (input, context) => {
         if (context.source !== "tool") {
           throw chatOnly();
         }
         const tool = context.tool;
         const selection = tool.toolBindings?.knowledge_scribe;
-        const input =
-          "row" in request
-            ? {
-                operation: request.operation,
-                file: request.row,
-                result:
-                  "items" in request
-                    ? { items: request.items, excerpt: undefined }
-                    : { noDurableFacts: request.noDurableFacts },
-              }
-            : request;
-        const passage =
-          "row" in request && typeof request.row === "object" ? (request.row.passage ?? 1) : 1;
-        let finishedPassage: number | undefined;
         const reference = "file" in input ? input.file : undefined;
-        const sourcePath = typeof reference === "string" ? reference : reference?.path;
+        const file =
+          typeof reference === "string"
+            ? { path: reference, sha256: "sha256" in input ? input.sha256 : undefined }
+            : reference;
+        const sourcePath = file?.path;
+        const passage = ("passage" in input ? input.passage : undefined) ?? 1;
+        let finishedPassage: number | undefined;
         const observe = tool.toolBindings?.knowledge_memory_import_progress;
         let observedFile: CheckedMemorySource | undefined;
-        const decision = "result" in input ? input.result : undefined;
-        const learning = decision && "items" in decision ? decision : undefined;
+        const decision =
+          "result" in input
+            ? input.result
+            : "items" in input || "noDurableFacts" in input
+              ? input
+              : undefined;
+        const learning =
+          decision && "items" in decision && decision.items
+            ? { items: decision.items, excerpt: decision.excerpt }
+            : undefined;
         const reviewReason =
           decision && "noDurableFacts" in decision ? decision.noDurableFacts?.trim() : undefined;
         const check = input.operation === "check" ? input : undefined;
@@ -443,8 +443,7 @@ export function createKnowledgeService(
             const listedRow = sourcePath?.startsWith("lancedb:")
               ? await resolveListedMemoryRow(sourcePath, passage, observe)
               : undefined;
-            const sourceFile: CheckedMemorySource | undefined =
-              listedRow ?? (typeof reference === "object" ? reference : undefined);
+            const sourceFile: CheckedMemorySource | undefined = listedRow ?? file;
             observedFile = sourceFile;
             const checkpointHash = input.operation === "complete" ? sourceFile?.sha256 : undefined;
             let row: LanceDbMemorySource | undefined;
@@ -625,8 +624,8 @@ export function createKnowledgeService(
           );
         }
         if (
-          request.operation === "save" &&
-          "file" in request &&
+          input.operation === "save" &&
+          learning?.excerpt !== undefined &&
           observedFile?.sha256 &&
           "saved" in result &&
           !source
@@ -637,8 +636,10 @@ export function createKnowledgeService(
               "If this was the last batch, call knowledge_memory_import_progress with nextCall exactly as shown. Otherwise save the next batch.",
             nextCall: {
               operation: "complete" as const,
-              file: { path: request.file.path, sha256: observedFile.sha256 },
-              result: request.result,
+              file: observedFile.path,
+              sha256: observedFile.sha256,
+              excerpt: learning.excerpt,
+              items: learning.items,
             },
           };
           if (budget && toolResultFitsBudget(JSON.stringify(next), budget)) {
