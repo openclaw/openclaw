@@ -483,7 +483,7 @@ describe("prepareCliRunContext", () => {
       model: "claude-opus-4-7",
       modelAliases: { "claude-opus-4-7": "deployment-large" },
     },
-  ])("resolves canonical model budgets for $name", async (testCase) => {
+  ])("resolves canonical model budgets and report identity for $name", async (testCase) => {
     const prepareExecution = vi.fn(async () => undefined);
     const baseConfig = createCliBackendConfig();
     setCliBackendForPrepareTest({
@@ -496,10 +496,10 @@ describe("prepareCliRunContext", () => {
     });
     const context = await fixture.prepare({
       provider: testCase.provider,
+      modelProvider: "fixture-anthropic",
       model: testCase.model,
       config: {
         ...baseConfig,
-        agents: baseConfig.agents,
         models: {
           providers: {
             "fixture-anthropic": {
@@ -551,8 +551,8 @@ describe("prepareCliRunContext", () => {
         },
       } satisfies OpenClawConfig,
     });
-
     expect(context.backendResolved.modelProvider).toBe("fixture-anthropic");
+    expect(context.systemPromptReport.provider).toBe("fixture-anthropic");
     expect(context.contextWindowInfo?.tokens).toBe(testCase.expectedContextTokens);
     expect(prepareExecution).toHaveBeenCalledWith(
       expect.objectContaining({ contextTokenBudget: testCase.expectedContextTokens }),
