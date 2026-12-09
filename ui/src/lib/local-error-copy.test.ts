@@ -65,7 +65,7 @@ it.for([
     "default",
     "notificationErrors.permission",
     { permission: "default" },
-    "Notification permission not granted (default).",
+    "Notification permission not granted (default). Try again and allow notifications if prompted.",
   ],
 ] as const)(
   "explains notification permission outcome %s without starting subscription",

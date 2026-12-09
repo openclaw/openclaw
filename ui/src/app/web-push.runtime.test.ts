@@ -86,7 +86,7 @@ it("reports notification setup timeout before contacting the Gateway", async () 
   const { client, request } = gatewayClient();
   const subscription = subscribeToWebPush(client, () => {});
   const rejection = expect(subscription).rejects.toMatchObject({
-    message: "Notification setup timed out.",
+    message: "Notification setup timed out. Try enabling notifications again.",
   });
   await Promise.all([rejection, vi.advanceTimersByTimeAsync(10_000)]);
 

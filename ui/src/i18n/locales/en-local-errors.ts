@@ -13,13 +13,14 @@ const enLocalErrors = {
     readDenied: "Your Gateway access does not allow reading notification preferences.",
     vapidKey:
       "The Gateway didn’t send the key needed for browser notifications. Check the Gateway connection before trying again.",
-    serviceWorkerTimeout: "Notification setup timed out.",
+    serviceWorkerTimeout: "Notification setup timed out. Try enabling notifications again.",
     unavailable:
       "Push notifications aren’t available in this browser. Try opening the Control UI in a browser that supports them.",
     enableFirst: "Enable notifications before changing notification preferences.",
     vapidMismatch:
       "This browser’s notification subscription doesn’t match this Gateway. Use this Gateway’s own Control UI address, or ask whoever runs the mutually trusted Gateways to use matching notification keys.",
-    permission: "Notification permission not granted ({permission}).",
+    permission:
+      "Notification permission not granted ({permission}). Try again and allow notifications if prompted.",
     permissionDenied:
       "Notifications are blocked. Allow notifications in this site’s browser permissions.",
   },
