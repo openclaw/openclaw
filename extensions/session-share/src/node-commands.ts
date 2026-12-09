@@ -20,13 +20,14 @@ import {
   readSessionTranscriptCatalogTitleAsync,
 } from "openclaw/plugin-sdk/session-transcript-runtime";
 import { isRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
+import manifest from "../openclaw.plugin.json" with { type: "json" };
 import { sessionShareSelection } from "./config.js";
 
 export const SESSION_SHARE_LIST_COMMAND = "openclaw.sessions.list.v1";
 export const SESSION_SHARE_READ_COMMAND = "openclaw.sessions.read.v1";
 export const SESSION_SHARE_CATALOG_LIST_COMMAND = "openclaw.sessions.catalog.list.v1";
 export const SESSION_SHARE_CATALOG_READ_COMMAND = "openclaw.sessions.catalog.read.v1";
-export const SESSION_SHARE_COMMANDS = [SESSION_SHARE_LIST_COMMAND, SESSION_SHARE_READ_COMMAND];
+export const SESSION_SHARE_COMMANDS = manifest.nodeCommands.defaults.macos;
 export const SESSION_SHARE_CATALOG_COMMANDS = [
   SESSION_SHARE_CATALOG_LIST_COMMAND,
   SESSION_SHARE_CATALOG_READ_COMMAND,

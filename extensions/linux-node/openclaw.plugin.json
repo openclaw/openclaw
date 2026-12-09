@@ -1,5 +1,17 @@
 {
   "id": "linux-node",
+  "nodeCommands": {
+    "dangerous": [
+      "camera.snap",
+      "camera.clip"
+    ],
+    "defaults": {
+      "linux": [
+        "camera.list",
+        "location.get"
+      ]
+    }
+  },
   "categories": ["infrastructure"],
   "activation": {
     "onStartup": true

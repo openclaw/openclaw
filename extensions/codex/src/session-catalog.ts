@@ -10,6 +10,7 @@ import type {
   SessionCatalogProvider,
 } from "openclaw/plugin-sdk/session-catalog";
 import { sanitizeTerminalText } from "openclaw/plugin-sdk/terminal-safe-text";
+import manifest from "../openclaw.plugin.json" with { type: "json" };
 import { readCodexPluginConfig } from "./app-server/config-parsing.js";
 import { isCodexAppServerProxyLaunch } from "./app-server/launch-args.js";
 import type { CodexAppServerBindingStore } from "./app-server/session-binding.js";
@@ -28,9 +29,6 @@ import { projectCodexCatalogNativeThread } from "./session-catalog-native-projec
 import { CodexCatalogNodeSnapshots } from "./session-catalog-node-snapshot.js";
 import {
   CatalogParamsError,
-  CODEX_APP_SERVER_THREADS_LIST_COMMAND,
-  CODEX_APP_SERVER_THREAD_TURNS_LIST_COMMAND,
-  CODEX_CATALOG_TRANSCRIPT_READ_COMMAND,
   CODEX_LOCAL_SESSION_HOST_ID,
   DEFAULT_TRANSCRIPT_PAGE_LIMIT,
   isInteractiveThreadSource,
@@ -67,13 +65,9 @@ export { createCodexSessionCatalogNodeHostCommands } from "./session-catalog-lis
 export function createCodexSessionCatalogNodeInvokePolicies(): OpenClawPluginNodeInvokePolicy[] {
   return [
     {
-      commands: [
-        CODEX_APP_SERVER_THREADS_LIST_COMMAND,
-        CODEX_APP_SERVER_THREAD_TURNS_LIST_COMMAND,
-        CODEX_CATALOG_TRANSCRIPT_READ_COMMAND,
-        CODEX_TERMINAL_RESUME_COMMAND,
-        CODEX_TERMINAL_START_COMMAND,
-      ],
+      commands: manifest.nodeCommands.defaults.macos.filter(
+        (command) => command !== "codex.cli.sessions.list",
+      ),
       defaultPlatforms: ["macos", "linux", "windows"],
       handle: (context) => {
         if (context.command === CODEX_TERMINAL_START_COMMAND) {

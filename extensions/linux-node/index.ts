@@ -1,4 +1,5 @@
 import { definePluginEntry } from "openclaw/plugin-sdk/plugin-entry";
+import manifest from "./openclaw.plugin.json" with { type: "json" };
 import { createLinuxNodeCommands } from "./src/commands.js";
 import { createLinuxNodePluginConfigSchema, resolveLinuxNodePluginConfig } from "./src/config.js";
 
@@ -14,12 +15,12 @@ export default definePluginEntry({
     }
 
     api.registerNodeInvokePolicy({
-      commands: ["camera.list", "location.get"],
+      commands: manifest.nodeCommands.defaults.linux,
       defaultPlatforms: ["linux"],
       handle: async (ctx) => await ctx.invokeNode(),
     });
     api.registerNodeInvokePolicy({
-      commands: ["camera.snap", "camera.clip"],
+      commands: manifest.nodeCommands.dangerous,
       dangerous: true,
       handle: async (ctx) => await ctx.invokeNode(),
     });

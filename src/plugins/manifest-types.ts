@@ -542,6 +542,7 @@ export type PluginManifest = {
   nonSecretAuthMarkers?: string[];
   nodeCommands?: {
     dangerous?: string[];
+    sha256VersionedDangerous?: string[];
     defaults?: Record<string, string[]>;
   };
   /**

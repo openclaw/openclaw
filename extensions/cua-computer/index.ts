@@ -12,6 +12,7 @@ import {
 import { isRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { z } from "zod";
 import { registerCuaDriverDoctorChecks } from "./api.js";
+import manifest from "./openclaw.plugin.json" with { type: "json" };
 import { createCuaComputerProvider } from "./src/commands.js";
 import { verifyInstalledCuaDriverArtifacts } from "./src/driver-artifacts.js";
 
@@ -60,7 +61,7 @@ export default definePluginEntry({
       );
     }
     api.registerNodeInvokePolicy({
-      commands: [COMPUTER_ACT_COMMAND],
+      commands: manifest.nodeCommands.dangerous,
       dangerous: true,
       classifyRisk: ({ command, params }) => {
         if (command !== COMPUTER_ACT_COMMAND) {

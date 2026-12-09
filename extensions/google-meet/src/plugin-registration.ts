@@ -10,11 +10,11 @@ import {
   asNonArrayRecord as asParamRecord,
   normalizeOptionalString,
 } from "openclaw/plugin-sdk/string-coerce-runtime";
+import manifest from "../openclaw.plugin.json" with { type: "json" };
 import { GoogleMeetBrowserManualActionError } from "./browser-manual-action-error.js";
 import { resolveGoogleMeetGatewayOperationTimeoutMs, type GoogleMeetConfig } from "./config.js";
 import { normalizeMode, normalizeTransport } from "./join-options.js";
 import type { GoogleMeetRuntime } from "./runtime.js";
-import { GOOGLE_MEET_NODE_COMMAND } from "./transports/google-meet-platform-constants.js";
 
 export const loadGoogleMeetPluginHelpers = createLazyRuntimeModule(
   () => import("./plugin-helpers.js"),
@@ -177,7 +177,7 @@ export function createLazyGoogleMeetNodeInvokePolicy(
 ): OpenClawPluginNodeInvokePolicy {
   let policyPromise: Promise<OpenClawPluginNodeInvokePolicy> | undefined;
   return {
-    commands: [GOOGLE_MEET_NODE_COMMAND],
+    commands: manifest.nodeCommands.dangerous,
     dangerous: true,
     async handle(ctx) {
       let policy: OpenClawPluginNodeInvokePolicy;

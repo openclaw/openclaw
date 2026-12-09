@@ -499,6 +499,9 @@ export function loadPluginManifest(
     nodeCommands: isRecord(raw.nodeCommands)
       ? {
           dangerous: normalizeUniqueTrimmedStringList(raw.nodeCommands.dangerous),
+          sha256VersionedDangerous: normalizeUniqueTrimmedStringList(
+            raw.nodeCommands.sha256VersionedDangerous,
+          ),
           defaults: capabilityNormalizers.normalizeStringListRecord(raw.nodeCommands.defaults),
         }
       : undefined,

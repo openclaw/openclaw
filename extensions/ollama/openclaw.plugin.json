@@ -1,5 +1,21 @@
 {
   "id": "ollama",
+  "nodeCommands": {
+    "defaults": {
+      "macos": [
+        "ollama.models",
+        "ollama.chat"
+      ],
+      "linux": [
+        "ollama.models",
+        "ollama.chat"
+      ],
+      "windows": [
+        "ollama.models",
+        "ollama.chat"
+      ]
+    }
+  },
   "categories": ["models"],
   "doctorContract": {
     "configRepair": true

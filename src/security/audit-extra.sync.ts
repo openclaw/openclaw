@@ -23,6 +23,7 @@ import {
   PLATFORM_DEFAULTS,
   TALK_PTT_COMMANDS,
 } from "../gateway/node-command-policy.js";
+import { NODE_DEVICE_APPS_COMMAND, isPrivateNodeInvokeCommand } from "../infra/node-commands.js";
 import { listEffectiveGroupRouteBindings } from "../routing/resolve-route.js";
 import { levenshteinDistance } from "../shared/levenshtein-distance.js";
 import { listConfiguredOpenInboundPolicyPaths } from "./audit-open-inbound.js";
@@ -135,7 +136,11 @@ function listKnownNodeCommands(
   ]) {
     for (const cmd of commands) {
       const normalized = normalizeNodeCommand(cmd);
-      if (normalized) {
+      if (
+        normalized &&
+        !isPrivateNodeInvokeCommand(normalized) &&
+        (normalized !== NODE_DEVICE_APPS_COMMAND || cfg.wizard?.appRecommendations !== false)
+      ) {
         out.add(normalized);
       }
     }

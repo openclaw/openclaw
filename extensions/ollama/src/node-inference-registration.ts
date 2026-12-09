@@ -8,6 +8,7 @@ import type {
   OpenClawPluginNodeHostCommand,
   OpenClawPluginNodeInvokePolicy,
 } from "openclaw/plugin-sdk/plugin-entry";
+import manifest from "../openclaw.plugin.json" with { type: "json" };
 import {
   OLLAMA_CHAT_COMMAND,
   OLLAMA_MODELS_COMMAND,
@@ -51,7 +52,7 @@ export function createLazyOllamaNodeHostCommands(): OpenClawPluginNodeHostComman
 
 export function createOllamaNodeInvokePolicy(): OpenClawPluginNodeInvokePolicy {
   return {
-    commands: [...OLLAMA_NODE_INFERENCE_COMMANDS],
+    commands: manifest.nodeCommands.defaults.macos,
     defaultPlatforms: [...OLLAMA_NODE_INFERENCE_DEFAULT_PLATFORMS],
     handle: async (ctx) => await ctx.invokeNode(),
   };

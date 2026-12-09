@@ -1,7 +1,9 @@
+import { expectDefined } from "openclaw/plugin-sdk/expect-runtime";
 import {
   MeetingPlatformAdapter,
   type MeetingBrowserJoinSession,
 } from "openclaw/plugin-sdk/meeting-runtime";
+import manifest from "../../openclaw.plugin.json" with { type: "json" };
 import { slackHuddlePageScripts } from "./slack-huddles-page-scripts.js";
 import {
   isRecoverableSlackHuddleTab,
@@ -46,7 +48,7 @@ export const SLACK_HUDDLES_PLATFORM_ADAPTER = MeetingPlatformAdapter.create<
         ? "Slack user in Chrome on a paired node"
         : "Slack user in the OpenClaw Chrome profile",
   },
-  nodeCommandName: "slackhuddles.chrome",
+  nodeCommandName: expectDefined(manifest.nodeCommands.dangerous[0], "slack-huddles node command"),
   nodeConfigPath: "plugins.entries.slack-huddles.config.chromeNode.node",
   urls: {
     validateAndNormalize: normalizeSlackHuddleUrl,

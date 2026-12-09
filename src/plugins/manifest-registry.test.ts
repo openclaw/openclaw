@@ -1244,6 +1244,7 @@ it("carries normalized node command facts without importing plugin code", () => 
   });
   expect(registry.plugins[0]?.nodeCommands).toEqual({
     dangerous: ["file.write"],
+    sha256VersionedDangerous: [],
     defaults: { macos: ["canvas.present"] },
   });
 });

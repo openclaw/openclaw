@@ -1,5 +1,18 @@
 {
   "id": "google",
+  "nodeCommands": {
+    "defaults": {
+      "macos": [
+        "google.oauth.loopback"
+      ],
+      "linux": [
+        "google.oauth.loopback"
+      ],
+      "windows": [
+        "google.oauth.loopback"
+      ]
+    }
+  },
   "categories": ["models"],
   "capabilityCatalogEntry": "./capability-catalog.ts",
   "doctorContract": {},

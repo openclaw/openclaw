@@ -868,3 +868,9 @@ metadata does not register handlers or grant node execution permissions.
 The security audit reads enabled plugins' metadata for the audited configuration.
 It includes dangerous commands in the explicit-allow check and both dangerous and
 default commands in the known-command set for exact deny entries.
+
+`sha256VersionedDangerous` declares dangerous command bases that can also carry a
+`.` followed by exactly 64 lowercase hexadecimal characters, such as an enrolled
+Codex worker's configuration fingerprint. The audit recognizes the base and exact
+versioned names in the configured allow/deny lists; it does not accept arbitrary
+suffixes, execute plugin code, or read worker credentials to discover a version.

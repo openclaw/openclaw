@@ -1,7 +1,9 @@
+import { expectDefined } from "openclaw/plugin-sdk/expect-runtime";
 import {
   MeetingPlatformAdapter,
   type MeetingBrowserJoinSession,
 } from "openclaw/plugin-sdk/meeting-runtime";
+import manifest from "../../openclaw.plugin.json" with { type: "json" };
 import type {
   ZoomMeetingsChromeHealth,
   ZoomMeetingsMode,
@@ -46,7 +48,7 @@ export const ZOOM_MEETINGS_PLATFORM_ADAPTER = MeetingPlatformAdapter.create<
         ? "Zoom guest in Chrome on a paired node"
         : "Zoom guest in the OpenClaw Chrome profile",
   },
-  nodeCommandName: "zoommeetings.chrome",
+  nodeCommandName: expectDefined(manifest.nodeCommands.dangerous[0], "zoom-meetings node command"),
   nodeConfigPath: "plugins.entries.zoom-meetings.config.chromeNode.node",
   urls: {
     validateAndNormalize: normalizeZoomMeetingUrl,

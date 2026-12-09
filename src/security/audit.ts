@@ -1047,6 +1047,21 @@ export async function runSecurityAuditCore(
         continue;
       }
       pluginNodeCommands.dangerous.push(...(plugin.nodeCommands?.dangerous ?? []));
+      for (const prefix of plugin.nodeCommands?.sha256VersionedDangerous ?? []) {
+        pluginNodeCommands.dangerous.push(prefix);
+        for (const command of [
+          ...(cfg.gateway?.nodes?.commands?.allow ?? []),
+          ...(cfg.gateway?.nodes?.commands?.deny ?? []),
+        ]) {
+          const normalized = command.trim();
+          if (
+            normalized.startsWith(`${prefix}.`) &&
+            /^[a-f0-9]{64}$/.test(normalized.slice(prefix.length + 1))
+          ) {
+            pluginNodeCommands.dangerous.push(normalized);
+          }
+        }
+      }
       pluginNodeCommands.defaults.push(
         ...Object.values(plugin.nodeCommands?.defaults ?? {}).flat(),
       );

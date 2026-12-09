@@ -1,7 +1,9 @@
+import { expectDefined } from "openclaw/plugin-sdk/expect-runtime";
 import {
   MeetingPlatformAdapter,
   type MeetingBrowserJoinSession,
 } from "openclaw/plugin-sdk/meeting-runtime";
+import manifest from "../../openclaw.plugin.json" with { type: "json" };
 import { teamsMeetingPageScripts } from "./teams-meetings-page-scripts.js";
 import {
   isRecoverableTeamsMeetingTab,
@@ -46,7 +48,7 @@ export const TEAMS_MEETINGS_PLATFORM_ADAPTER = MeetingPlatformAdapter.create<
         ? "Microsoft Teams guest in Chrome on a paired node"
         : "Microsoft Teams guest in the OpenClaw Chrome profile",
   },
-  nodeCommandName: "teamsmeetings.chrome",
+  nodeCommandName: expectDefined(manifest.nodeCommands.dangerous[0], "teams-meetings node command"),
   nodeConfigPath: "plugins.entries.teams-meetings.config.chromeNode.node",
   urls: {
     validateAndNormalize: normalizeTeamsMeetingUrl,

@@ -1,5 +1,10 @@
 {
   "id": "slack-huddles",
+  "nodeCommands": {
+    "dangerous": [
+      "slackhuddles.chrome"
+    ]
+  },
   "categories": ["voice"],
   "name": "Slack huddles",
   "description": "Join Slack huddles through a dedicated Slack user in Chrome.",

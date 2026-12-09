@@ -12,6 +12,7 @@ import {
 } from "openclaw/plugin-sdk/session-catalog";
 import { createAcpSessionCatalogAdoption } from "openclaw/plugin-sdk/session-catalog-runtime";
 import { isRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
+import manifest from "./openclaw.plugin.json" with { type: "json" };
 import {
   OPENCODE_LOCAL_SESSION_HOST_ID as LOCAL_HOST_ID,
   OPENCODE_NODE_INVOKE_TIMEOUT_MS as NODE_TIMEOUT_MS,
@@ -247,6 +248,6 @@ export function registerOpenCodeSessionCatalog(api: OpenClawPluginApi): void {
     api.registerNodeHostCommand(command);
   }
   for (const policy of nodeHost.policies) {
-    api.registerNodeInvokePolicy(policy);
+    api.registerNodeInvokePolicy({ ...policy, commands: manifest.nodeCommands.defaults.macos });
   }
 }

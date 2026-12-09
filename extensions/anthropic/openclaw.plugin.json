@@ -1,5 +1,30 @@
 {
   "id": "anthropic",
+  "nodeCommands": {
+    "defaults": {
+      "macos": [
+        "anthropic.claude.sessions.list.v1",
+        "anthropic.claude.sessions.read.v1",
+        "agent.cli.claude.run.v1",
+        "anthropic.claude.terminal.resume.v1",
+        "anthropic.claude.terminal.start.v1"
+      ],
+      "linux": [
+        "anthropic.claude.sessions.list.v1",
+        "anthropic.claude.sessions.read.v1",
+        "agent.cli.claude.run.v1",
+        "anthropic.claude.terminal.resume.v1",
+        "anthropic.claude.terminal.start.v1"
+      ],
+      "windows": [
+        "anthropic.claude.sessions.list.v1",
+        "anthropic.claude.sessions.read.v1",
+        "agent.cli.claude.run.v1",
+        "anthropic.claude.terminal.resume.v1",
+        "anthropic.claude.terminal.start.v1"
+      ]
+    }
+  },
   "categories": ["models"],
   "doctorContract": {
     "configRepair": true

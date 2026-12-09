@@ -1,5 +1,12 @@
 {
   "id": "logbook",
+  "nodeCommands": {
+    "defaults": {
+      "macos": [
+        "logbook.snapshot"
+      ]
+    }
+  },
   "backupResources": [
     { "disposition": "include", "scope": "state", "relativePath": "logbook/logbook.sqlite" },
     { "disposition": "include", "scope": "state", "relativePath": "logbook/frames" }

@@ -1,5 +1,10 @@
 {
   "id": "cua-computer",
+  "nodeCommands": {
+    "dangerous": [
+      "computer.act"
+    ]
+  },
   "categories": ["computer-use"],
   "activation": {
     "onStartup": true

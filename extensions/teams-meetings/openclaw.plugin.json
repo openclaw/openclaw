@@ -1,5 +1,10 @@
 {
   "id": "teams-meetings",
+  "nodeCommands": {
+    "dangerous": [
+      "teamsmeetings.chrome"
+    ]
+  },
   "categories": ["voice"],
   "name": "Microsoft Teams meetings",
   "description": "Join Microsoft Teams meetings as a Chrome browser guest.",

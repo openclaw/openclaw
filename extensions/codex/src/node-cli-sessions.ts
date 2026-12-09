@@ -28,6 +28,7 @@ import {
   materializeWindowsSpawnProgram,
   resolveWindowsSpawnProgram,
 } from "openclaw/plugin-sdk/windows-spawn";
+import manifest from "../openclaw.plugin.json" with { type: "json" };
 import { resolveCodexAppServerUserHomeDir } from "./app-server/auth-start-options.js";
 import { formatCodexDisplayText } from "./command-formatters.js";
 import { visitJsonlLines } from "./jsonl-lines.js";
@@ -105,7 +106,7 @@ export function createCodexCliSessionNodeHostCommands(
     {
       command: CODEX_CLI_SESSION_RESUME_COMMAND,
       cap: CODEX_CLI_SESSION_SOURCE_CAPABILITY,
-      dangerous: true,
+      dangerous: manifest.nodeCommands.dangerous.includes(CODEX_CLI_SESSION_RESUME_COMMAND),
       hasActiveWork: () => activeResumeSessions.size > 0,
       handle: (paramsJSON, _io, context) =>
         resumeLocalCodexCliSession(paramsJSON, resolveCatalogSource, context),
@@ -116,13 +117,15 @@ export function createCodexCliSessionNodeHostCommands(
 export function createCodexCliSessionNodeInvokePolicies(): OpenClawPluginNodeInvokePolicy[] {
   return [
     {
-      commands: [CODEX_CLI_SESSIONS_LIST_COMMAND],
+      commands: manifest.nodeCommands.defaults.macos.filter(
+        (command) => command === CODEX_CLI_SESSIONS_LIST_COMMAND,
+      ),
       defaultPlatforms: ["macos", "linux", "windows"],
       handle: (ctx) => ctx.invokeNode(),
     },
     {
       commands: [CODEX_CLI_SESSION_RESUME_COMMAND],
-      dangerous: true,
+      dangerous: manifest.nodeCommands.dangerous.includes(CODEX_CLI_SESSION_RESUME_COMMAND),
       handle: (ctx) =>
         isRecord(ctx.params) &&
         (ctx.params.agentId !== undefined || ctx.params.sourceHomeId !== undefined) &&

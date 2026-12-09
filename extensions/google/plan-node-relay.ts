@@ -1,6 +1,7 @@
 import type { OpenClawPluginApi, ProviderAuthContext } from "openclaw/plugin-sdk/plugin-entry";
 import { startProviderOAuthLoopbackCallbackServer } from "openclaw/plugin-sdk/provider-auth-runtime";
 import { asOptionalRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
+import manifest from "./openclaw.plugin.json" with { type: "json" };
 
 const COMMAND = "google.oauth.loopback";
 
@@ -45,7 +46,7 @@ export function registerGooglePlanNodeRelay(api: OpenClawPluginApi) {
   });
   // Only a loopback listener for a Gateway-generated state; no device data or credentials.
   api.registerNodeInvokePolicy({
-    commands: [COMMAND],
+    commands: manifest.nodeCommands.defaults.macos,
     defaultPlatforms: ["macos", "linux", "windows"],
     handle: (ctx) => ctx.invokeNode({ params: ctx.params, timeoutMs: ctx.timeoutMs }),
   });
