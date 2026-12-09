@@ -627,14 +627,16 @@ async function authenticateGatewayConnectCore(
   return {
     ...admission,
     remoteIngressPrincipal,
-    authPolicy: captureGatewayAuthPolicy(context.configSnapshot, {
-      role,
-      authMethod: authResult.deviceTokenPerson?.authPolicy.authMethod ?? authMethod,
-      authModeOverride: resolvedAuth.modeSource === "override" ? resolvedAuth.mode : undefined,
-      verifiedIdentity: authResult.user,
-      delegation: authResult.delegation,
-      browserOrigin: context.browserOrigin,
-    }),
+    authPolicy:
+      authResult.deviceTokenPerson?.authPolicy ??
+      captureGatewayAuthPolicy(context.configSnapshot, {
+        role,
+        authMethod,
+        authModeOverride: resolvedAuth.modeSource === "override" ? resolvedAuth.mode : undefined,
+        verifiedIdentity: authResult.user,
+        delegation: authResult.delegation,
+        browserOrigin: context.browserOrigin,
+      }),
     resolvedAuth,
     scopes,
     hasRequestedScopes,

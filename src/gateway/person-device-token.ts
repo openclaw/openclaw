@@ -35,8 +35,10 @@ export async function verifyGatewayDeviceToken(
   const verified = await verifyDeviceToken(credential);
   if (
     verified.ok &&
-    expectedVerifiedIdentity !== undefined &&
-    (!verified.person?.authPolicy.verifiedIdentity ||
+    (expectedVerifiedIdentity !== undefined ||
+      verified.person?.authPolicy.authMethod === "trusted-proxy") &&
+    (expectedVerifiedIdentity === undefined ||
+      !verified.person?.authPolicy.verifiedIdentity ||
       !matchesVerifiedIdentity(
         verified.person.authPolicy.verifiedIdentity,
         expectedVerifiedIdentity,

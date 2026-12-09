@@ -274,11 +274,15 @@ async function checkHttpOperatorCredentials(
           retryAfterMs: deviceRateCheck.retryAfterMs,
         };
       } else {
+        const tailscaleIdentity =
+          personalCredential && ingressAttribution.kind === "tailscale-serve"
+            ? await ingressAttribution.verifyIdentity()
+            : undefined;
         const verified = await verifyHttpOperatorDeviceToken(
           token,
           authGeneration,
           params.requiredDeviceScopes,
-          personalProxyCredential ? (authResult.user ?? "") : undefined,
+          personalProxyCredential ? (authResult.user ?? "") : tailscaleIdentity?.login,
         );
         if (verified) {
           deviceToken = verified;

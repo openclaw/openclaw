@@ -271,10 +271,9 @@ async function resolveConnectAuthDecisionCore(
   }
 
   const deviceTokenCandidate = params.state.deviceTokenCandidate;
+  const personalCredential = isPersonDeviceAuthToken(deviceTokenCandidate);
   const personalAmbientCredential =
-    isPersonDeviceAuthToken(deviceTokenCandidate) &&
-    authOk &&
-    (authMethod === "trusted-proxy" || authMethod === "tailscale");
+    personalCredential && authOk && (authMethod === "trusted-proxy" || authMethod === "tailscale");
   if (
     !params.hasDeviceIdentity ||
     !params.deviceId ||
@@ -298,12 +297,20 @@ async function resolveConnectAuthDecisionCore(
     };
     return await finish();
   }
+  const deferredTailscaleIdentity =
+    personalCredential && !personalAmbientCredential
+      ? await params.state.verifyTailscaleIdentity?.()
+      : undefined;
   const tokenCheck = await params.verifyDeviceToken({
     deviceId: params.deviceId,
     token: deviceTokenCandidate,
     role: params.role,
     scopes: params.scopes,
-    expectedVerifiedIdentity: personalAmbientCredential ? (authResult.user ?? "") : undefined,
+    expectedVerifiedIdentity: personalAmbientCredential
+      ? (authResult.user ?? "")
+      : deferredTailscaleIdentity
+        ? (deferredTailscaleIdentity.user ?? "")
+        : undefined,
   });
   if (tokenCheck.ok) {
     authOk = true;

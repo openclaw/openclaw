@@ -792,10 +792,11 @@ it.each(["tailscale", "trusted-proxy"] as const)(
         agents: { defaults: { workspace: state.workspaceDir } },
       };
       setRuntimeConfigSnapshot(cfg);
-      vi.spyOn(tailscale, "readTailscaleWhoisIdentity").mockResolvedValue({
-        login: user,
+      let tailscaleLogin = user;
+      vi.spyOn(tailscale, "readTailscaleWhoisIdentity").mockImplementation(async () => ({
+        login: tailscaleLogin,
         name: "Browser Person",
-      });
+      }));
       const profile = await ensureCanonicalUserProfileForEmail(user);
       const issue = async (deviceId: string, scopes: string[]) => {
         const request = await requestDevicePairing({
@@ -834,7 +835,11 @@ it.each(["tailscale", "trusted-proxy"] as const)(
           "base64",
         ),
       );
-      const request = (token?: string, declared?: string) => {
+      const request = (
+        token?: string,
+        declared?: string,
+        ambientIdentity: string | null = user,
+      ) => {
         const req = createRequest({
           path: "/__openclaw__/assistant-media?meta=1&source=" + encodeURIComponent(outside),
           ...(token ? { authorization: "Bearer " + token } : {}),
@@ -843,9 +848,11 @@ it.each(["tailscale", "trusted-proxy"] as const)(
             "x-forwarded-proto": "https",
             "x-forwarded-host": "gateway.example.test",
             "sec-fetch-site": "same-origin",
-            ...(method === "tailscale"
-              ? { "tailscale-user-login": user }
-              : { "x-forwarded-user": user }),
+            ...(ambientIdentity === null
+              ? {}
+              : method === "tailscale"
+                ? { "tailscale-user-login": ambientIdentity }
+                : { "x-forwarded-user": ambientIdentity }),
             ...(declared === undefined ? {} : { "x-openclaw-scopes": declared }),
           },
         });
@@ -873,6 +880,42 @@ it.each(["tailscale", "trusted-proxy"] as const)(
         verifyDeviceToken: verifyGatewayDeviceToken,
       });
       expect(ws.authOk).toBe(false);
+      for (const ambientIdentity of [user, "other@example.test", null]) {
+        tailscaleLogin = ambientIdentity ?? user;
+        const allowed =
+          ambientIdentity === user || (method === "tailscale" && ambientIdentity === null);
+        for (const field of ["token", "deviceToken"] as const) {
+          const decision = await resolveConnectAuthDecision({
+            state: await resolveConnectAuthState({
+              resolvedAuth: auth,
+              connectAuth: field === "token" ? { token: limited } : { deviceToken: limited },
+              hasDeviceIdentity: true,
+              req: request(undefined, undefined, ambientIdentity),
+              trustedProxies,
+              allowRealIpFallback: false,
+            }),
+            hasDeviceIdentity: true,
+            deviceId: "limited-browser",
+            publicKey: "limited-browser-key",
+            role: "operator",
+            scopes: ["operator.read"],
+            verifyBootstrapToken: verifyDeviceBootstrapToken,
+            verifyDeviceToken: verifyGatewayDeviceToken,
+          });
+          expect.soft(decision.authOk, method + "/" + field + "/" + ambientIdentity).toBe(allowed);
+        }
+        const req = request(limited, undefined, ambientIdentity);
+        const http = await authorizeControlUiReadRequestOrReply({
+          req,
+          res: createResponse(req).res,
+          auth,
+          trustedProxies,
+          cfg,
+          requiredOperatorMethod: "users.self",
+        });
+        expect.soft(Boolean(http), method + "/http/" + ambientIdentity).toBe(allowed);
+      }
+      tailscaleLogin = user;
       for (const declared of [undefined, "operator.admin"]) {
         const req = request(undefined, declared);
         const response = createResponse(req);

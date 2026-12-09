@@ -10,6 +10,7 @@ import {
   publicKeyRawBase64UrlFromPem,
 } from "../infra/device-identity.js";
 import { approveDevicePairing } from "../infra/device-pairing-approval.js";
+import { deviceAuthTokenForWire } from "../infra/device-pairing-token-utils.js";
 import {
   ensureDeviceToken,
   rotateDeviceToken,
@@ -19,9 +20,11 @@ import { getPairedDevice, requestDevicePairing } from "../infra/device-pairing.j
 import { resetLogger } from "../logging/logger.js";
 import { clearPluginMetadataLifecycleCaches } from "../plugins/plugin-metadata-lifecycle.js";
 import { createDeferredCore } from "../shared/deferred.js";
+import { ensureCanonicalUserProfileForEmail } from "../state/user-profile-writes.js";
 import { setTestEnvValue } from "../test-utils/env.js";
 import { createOpenClawTestState } from "../test-utils/openclaw-test-state.js";
 import { getFreePort } from "../test-utils/ports.js";
+import { captureGatewayAuthPolicy, captureGatewayCredentialAuthPolicy } from "./auth-policy.js";
 import { GatewayClient, type GatewayClientOptions } from "./client.js";
 import { PUBLICATION_READ_SCOPE, PUBLICATION_STEER_SCOPE } from "./operator-scopes.js";
 import { startGatewayServerCore } from "./server-start.js";
@@ -76,6 +79,7 @@ describe("gateway shared auth rotation", () => {
   async function startGateway(
     token: GatewayAuthConfig["token"] = OLD_TOKEN,
     readerEnabled = false,
+    overrides?: OpenClawConfig["gateway"],
   ) {
     await state.writeConfig({
       gateway: {
@@ -88,6 +92,7 @@ describe("gateway shared auth rotation", () => {
         auth: { mode: "token", token },
         controlUi: { enabled: false, allowedOrigins: [`http://127.0.0.1:${port}`] },
         reload: { mode: "hybrid" },
+        ...overrides,
       },
       logging: { level: "silent", consoleLevel: "silent" },
       agents: { defaults: { workspace: state.workspaceDir } },
@@ -292,6 +297,80 @@ describe("gateway shared auth rotation", () => {
       ).rejects.toThrow();
     },
   );
+
+  it("retires a personal replay when its original sign-in origin is removed", async () => {
+    const originA = "https://first.example.test";
+    const originB = "https://second.example.test";
+    await startGateway(OLD_TOKEN, false, {
+      auth: { mode: "token", token: OLD_TOKEN, allowTailscale: true },
+      controlUi: { enabled: false, allowedOrigins: [originA, originB] },
+    });
+    const owner = await connect({ token: OLD_TOKEN });
+    const before = await owner.client.request<ConfigSnapshot>("config.get");
+    const user = "origin-reader@example.test";
+    const profile = await ensureCanonicalUserProfileForEmail(user);
+    const identity = loadOrCreateDeviceIdentity({
+      path: state.path("device-identity", "origin-reader", "client", "credentials.sqlite"),
+    });
+    const scopes = ["operator.read"];
+    const pending = await requestDevicePairing({
+      deviceId: identity.deviceId,
+      publicKey: publicKeyRawBase64UrlFromPem(identity.publicKeyPem),
+      clientId: "openclaw-control-ui",
+      clientMode: "webchat",
+      role: "operator",
+      scopes,
+    });
+    await approveDevicePairing(pending.request.requestId, { callerScopes: ["operator.admin"] });
+    const credential = await ensureDeviceToken({
+      deviceId: identity.deviceId,
+      role: "operator",
+      scopes,
+      person: {
+        profileId: profile.id,
+        deviceScopes: scopes,
+        authPolicy: captureGatewayCredentialAuthPolicy(
+          captureGatewayAuthPolicy(before.config, {
+            role: "operator",
+            authMethod: "tailscale",
+            verifiedIdentity: user,
+            browserOrigin: {
+              origin: originA,
+              requestHost: "first.example.test",
+              isLocalClient: false,
+            },
+          }),
+        ),
+      },
+    });
+    expect(credential).not.toBeNull();
+    if (!credential) {
+      throw new Error("expected personal device credential");
+    }
+    const replay = await connect({
+      clientName: "openclaw-control-ui",
+      mode: "webchat",
+      deviceIdentity: identity,
+      deviceToken: deviceAuthTokenForWire(credential),
+      origin: originB,
+      scopes,
+    });
+    expect(replay.hello.auth?.deviceToken).toBe(deviceAuthTokenForWire(credential));
+    await owner.client.request<ConfigAck>("config.patch", {
+      baseHash: before.hash,
+      raw: JSON.stringify({ gateway: { controlUi: { allowedOrigins: [originB] } } }),
+      replacePaths: ["gateway.controlUi.allowedOrigins"],
+      restartDelayMs: 1_000,
+    });
+    await expect(
+      withTestTimeout(
+        replay.closed,
+        10_000,
+        "original sign-in origin removal did not retire replay",
+      ),
+    ).resolves.toEqual({ code: 4001, reason: "gateway policy changed" });
+    await replay.client.stopAndWait();
+  });
 
   it("disconnects shared-auth websocket sessions when config.apply rewrites a SecretRef token", async () => {
     setTestEnvValue(SECRET_REF_TOKEN_ID, OLD_TOKEN);
