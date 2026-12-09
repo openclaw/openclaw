@@ -88,15 +88,19 @@ export async function buildCodexWorkspaceBootstrapContext(params: {
   const executionWorkspace = params.executionWorkspace ?? params.resolvedWorkspace;
   const inheritsAgentWorkspace = executionWorkspace !== params.resolvedWorkspace;
   const injectOpenClawContext = shouldIncludeAgentHarnessRuntimeContext(params.params);
-  const restrictedProjectDocNeedsOpenClawCarrier =
-    params.params.pluginHarnessToolPolicyRestricted === true &&
+  // Host-owned execution (such as managed GitHub identities) disables Codex's
+  // native environment selection, so Codex cannot discover root AGENTS.md natively.
+  const hostExecutionRequired =
+    params.params.hostCapabilities?.preparedEnvironment?.().hostExecutionRequired === true;
+  const projectDocNeedsOpenClawCarrier =
+    (params.params.pluginHarnessToolPolicyRestricted === true || hostExecutionRequired) &&
     !params.params.disableTools &&
     !isMessageOnlyCodexSourceReply(params.params) &&
     params.params.bootstrapContextMode !== "lightweight";
   const includeAgentWorkspaceInstructions =
     injectOpenClawContext &&
     !params.ringZeroActive &&
-    (inheritsAgentWorkspace || restrictedProjectDocNeedsOpenClawCarrier);
+    (inheritsAgentWorkspace || projectDocNeedsOpenClawCarrier);
   try {
     const promptWorkspace = inheritsAgentWorkspace
       ? params.resolvedWorkspace
