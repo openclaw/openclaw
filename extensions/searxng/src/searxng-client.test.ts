@@ -171,7 +171,6 @@ it.each([
 ] as const)(
   "stops waiting on stalled $protocol preflight DNS on $mode without starting HTTP",
   async ({ protocol, mode }) => {
-    // Restore the pinned-hostname test hook so preflight validation runs real DNS lookup.
     vi.restoreAllMocks();
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
     const privateAddresses: LookupAddress[] = [{ address: "10.20.30.40", family: 4 }];
@@ -218,7 +217,6 @@ it.each([
     expect(fetch).not.toHaveBeenCalled();
     expect(vi.getTimerCount()).toBe(0);
 
-    // Late DNS completion after abort/timeout must not start an HTTP request.
     pendingLookup.resolve(privateAddresses);
     await vi.advanceTimersByTimeAsync(0);
     expect(fetch).not.toHaveBeenCalled();

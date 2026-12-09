@@ -177,7 +177,6 @@ export async function runSearxngSearch(params: {
       "SearXNG base URL is not configured. Set SEARXNG_BASE_URL or configure plugins.entries.searxng.config.webSearch.baseUrl.",
     );
   }
-  // One deadline owns endpoint validation, transport, response consumption, and cache publication.
   const { signal, cleanup } = buildTimeoutAbortSignal({
     timeoutMs: timeoutSeconds * 1_000,
     signal: params.signal,
