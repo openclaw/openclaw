@@ -206,20 +206,18 @@ function finishedSessionText(finished: ProcessSession): string {
   );
 }
 
-function finishedPollResult(
-  sessionId: string,
+export function collectFinishedProcess(
   finished: ProcessSession,
-  pollScope: object | undefined,
-  pollCallId: string,
-): AgentToolResult<unknown> {
-  resetPollRetrySuggestion(sessionId);
+  pollScope = currentPollScope(),
+) {
+  resetPollRetrySuggestion(finished.id);
   const delivery = prepareSessionPoll(finished, pollScope);
   const { output: unreadOutput, outputDropped } = delivery;
   const output = unreadOutput.trim();
   // Omitted retained output is pageable only while this public id still owns
   // the exact process; a reused slug must never point the model at successor logs.
   const retainedOutputNote = outputDropped
-    ? getFinishedSession(sessionId) === finished
+    ? getFinishedSession(finished.id) === finished
       ? "[earlier output is omitted from this poll; use action=log with offset and limit to inspect retained output]\n\n"
       : "[earlier output is omitted from this poll; omitted output is no longer available through action=log]\n\n"
     : "";
@@ -230,17 +228,26 @@ function finishedPollResult(
       `\n\n${finishedSessionText(finished)}`,
     finished.exitReason,
   );
+  return {
+    text,
+    details: finishedSessionDetails(finished.id, finished),
+    acknowledge: () => {
+      delivery.acknowledge();
+      acknowledgeNotifyOnExit(finished);
+    },
+  };
+}
+
+function finishedPollResult(
+  finished: ProcessSession,
+  pollScope: object | undefined,
+  pollCallId: string,
+): AgentToolResult<unknown> {
+  const { text, details, acknowledge } = collectFinishedProcess(finished, pollScope);
   return markShellPollResult(
     attachInternalToolResultAcknowledgement(
-      textResult(text, {
-        ...finishedSessionDetails(sessionId, finished),
-        output: text,
-        aggregated: finished.aggregated,
-      }),
-      () => {
-        delivery.acknowledge();
-        acknowledgeNotifyOnExit(finished);
-      },
+      textResult(text, { ...details, output: text, aggregated: finished.aggregated }),
+      acknowledge,
     ),
     finished,
     pollCallId,
@@ -442,7 +449,7 @@ export function createProcessTool(
           if (!scopedSession) {
             if (scopedFinished) {
               assertCurrent();
-              return finishedPollResult(sessionId, scopedFinished, pollScope, toolCallId);
+              return finishedPollResult(scopedFinished, pollScope, toolCallId);
             }
             resetPollRetrySuggestion(sessionId);
             return failText(missingProcessMessage(sessionId));
@@ -467,7 +474,7 @@ export function createProcessTool(
             // Retention admission survives clear/eviction on this exact object.
             // A process removed before exit was never retained; never read a successor.
             if (scopedSession.endedAt !== undefined && isInScope(scopedSession)) {
-              return finishedPollResult(sessionId, scopedSession, pollScope, toolCallId);
+              return finishedPollResult(scopedSession, pollScope, toolCallId);
             }
             resetPollRetrySuggestion(sessionId);
             return failText(missingProcessMessage(sessionId));
