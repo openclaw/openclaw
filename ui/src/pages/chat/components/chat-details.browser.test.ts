@@ -217,17 +217,27 @@ describe("chat Details presentation", () => {
   });
 
   it("starts discovery without rendering an error in empty desktop Details", async () => {
-    const started = Promise.withResolvers<void>();
-    const observe = vi.fn(() => started.resolve());
+    // Drive the browser's idle boundary rather than waiting for a busy CI tab to go idle.
+    const visibility = vi.spyOn(document, "visibilityState", "get").mockReturnValue("visible");
+    const idle = vi.spyOn(window, "requestIdleCallback").mockReturnValue(1);
+    const cancelIdle = vi.spyOn(window, "cancelIdleCallback").mockImplementation(() => {});
+    onTestFinished(() => {
+      visibility.mockRestore();
+      idle.mockRestore();
+      cancelIdle.mockRestore();
+    });
+    const observe = vi.fn();
     const { element } = await fixture(
       props({ progressCard: undefined, environment: { onRequestUncommitted: observe } }),
       600,
       false,
       "desktop",
     );
-    await started.promise;
-    flush();
-    expect(observe).toHaveBeenCalledTimes(1);
+    const start = idle.mock.calls[0]?.[0];
+    expect(start).toBeDefined();
+    expect(observe).not.toHaveBeenCalled();
+    start!({ didTimeout: false, timeRemaining: () => 10 });
+    await expect.poll(() => observe.mock.calls.length).toBe(1);
     expect(element.querySelector(".lazy-view-error")).toBeNull();
   });
 
