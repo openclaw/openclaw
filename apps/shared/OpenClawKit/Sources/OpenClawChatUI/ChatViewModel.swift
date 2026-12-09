@@ -46,6 +46,8 @@ public final class OpenClawChatViewModel {
     @ObservationIgnored
     var draftsBySession: [String: String] = [:]
     @ObservationIgnored
+    var savedReplyTargetsBySession: [String: OpenClawChatReplyTarget] = [:]
+    @ObservationIgnored
     var composerRevisionsBySession: [String: UInt64] = [:]
     @ObservationIgnored
     var savedDraftRevisionsBySession: [String: UInt64] = [:]
@@ -1052,7 +1054,7 @@ extension OpenClawChatViewModel {
             preservingHeldHistory: context.preservingHeldHistory)
         guard self.isCurrentBootstrap(context) else { return }
         guard history.applied else {
-            if let errorDescription = history.errorDescription { self.reportChatLoadFailure(errorDescription) }
+            if let error = history.error { self.reportChatLoadFailure(error) }
             return
         }
         _ = await branchRefresh

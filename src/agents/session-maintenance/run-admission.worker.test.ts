@@ -100,10 +100,7 @@ it.each([
         flush.release();
       }
       await waitForSessionMaintenance(scope.sessionKey);
-      expectEffects(
-        mode === "completed-owner" || duringFlush ? 1 : 0,
-        mode === "completed-owner" ? 1 : 0,
-      );
+      expectEffects(mode === "completed-owner" || duringFlush ? 1 : 0);
     } finally {
       predecessor.resolve(false);
       flush?.release();

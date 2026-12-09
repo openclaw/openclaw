@@ -9,8 +9,9 @@ import {
   resolvePluginVersionDriftUpdateCommand,
   type PluginVersionRestartReadiness,
 } from "../plugins/plugin-version-drift.js";
+import { formatPluginCompatibilityNotice } from "../plugins/status-compatibility.js";
 import {
-  buildPluginCompatibilityWarnings,
+  buildPluginCompatibilityNotices,
   buildPluginRegistrySnapshotReport,
 } from "../plugins/status.js";
 
@@ -180,15 +181,12 @@ export function collectWorkspaceStatusHealthFindings(
     agentId,
     workspaceDir: resolveAgentWorkspaceDir(cfg, agentId),
   }));
+  const reportedSdkNotices = new Set<string>();
   const reportedPluginDiagnostics = new Set<string>();
   for (const { agentId, workspaceDir } of scopes) {
     const inspect = () => {
       const registry = buildPluginRegistrySnapshotReport({ config: cfg, workspaceDir });
-      const compatibilityWarnings = buildPluginCompatibilityWarnings({
-        config: cfg,
-        workspaceDir,
-        report: registry,
-      });
+      const notices = buildPluginCompatibilityNotices({ report: registry });
       const agentLabel = agentIds.length > 1 ? `Agent "${agentId}":` : "";
       const diagnostics = [
         ...registry.diagnostics,
@@ -208,18 +206,31 @@ export function collectWorkspaceStatusHealthFindings(
           })),
       ].filter((diagnostic) => claimPluginDiagnostic(reportedPluginDiagnostics, diagnostic));
       const prefix = agentLabel ? `${agentLabel} ` : "";
-      workspaceFindings.push(
-        ...compatibilityWarnings.map((message): HealthFinding => ({
+      for (const notice of notices) {
+        const sdk = notice.code === "deprecated-sdk-api";
+        if (sdk) {
+          // SDK usage is recorded per plugin, not per agent workspace.
+          if (reportedSdkNotices.has(notice.pluginId)) {
+            continue;
+          }
+          reportedSdkNotices.add(notice.pluginId);
+        }
+        workspaceFindings.push({
           checkId: WORKSPACE_STATUS_CHECK_ID,
           severity: "warning",
-          docsUrl: PLUGIN_DIAGNOSTICS_DOCS,
-          message: `${prefix}${message}`,
+          docsUrl: notice.migrationGuideUrl ?? PLUGIN_DIAGNOSTICS_DOCS,
+          message: sdk
+            ? `Plugin ${notice.pluginId} uses older OpenClaw APIs.${notice.removalDate ? ` Migration date: ${notice.removalDate}.` : ""}`
+            : `${prefix}${formatPluginCompatibilityNotice(notice)}`,
           path: "plugins",
           category: "recommended",
           requirement: "plugin-compatibility",
-          fixHint:
-            "Update or replace the plugin so it no longer depends on legacy compatibility paths.",
-        })),
+          fixHint: sdk
+            ? "If you have the latest plugin release, no action is needed. The plugin maintainer needs to migrate these APIs."
+            : "Update or replace the plugin so it no longer depends on legacy compatibility paths.",
+        });
+      }
+      workspaceFindings.push(
         ...diagnostics.map((diagnostic) =>
           pluginDiagnosticToHealthFinding(diagnostic, `${prefix}${diagnostic.message}`),
         ),

@@ -931,7 +931,7 @@ describe("renderModelProviders", () => {
       }),
     );
     button(expand(container), "Test access")!.click();
-    expect(onProbe).toHaveBeenCalledWith("openai", ["anthropic", "claude-cli"]);
+    expect(onProbe).toHaveBeenCalledWith("openai", "OpenAI", ["anthropic", "claude-cli"]);
   });
 
   it("keeps the key editor focused while typing and uses the original config key for mutations", () => {
@@ -1032,7 +1032,7 @@ describe("renderModelProviders", () => {
     );
     const setKey = button(expand(container), "Replace");
     expect(setKey?.disabled).toBe(true);
-    expect(setKey?.title).toContain("current sign-in method");
+    expect(setKey?.title).toBe("This provider isn’t set up to use an API key.");
   });
 });
 

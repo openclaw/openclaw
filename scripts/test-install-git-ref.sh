@@ -7,7 +7,7 @@ if [[ "${1:-}" != --case ]]; then
   default_installer="$root/scripts/install-cli.sh"
   [[ ! -f "$root/public/install-cli.sh" ]] || default_installer="$root/public/install-cli.sh"
   for installer in "${@:-$default_installer}"; do
-    for scenario in transient ssh exhausted authentication ssh-auth missing lightweight annotated full retained retained-annotated; do
+    for scenario in branch transient ssh exhausted authentication ssh-auth missing lightweight annotated full retained retained-annotated; do
       fixture="$(mktemp -d)"
       mkdir -p "$fixture/home"
       result=0
@@ -88,7 +88,34 @@ else
 fi
 printf 'main\n' > "$seed/state.txt"
 command git -C "$seed" commit -qam main
-if [[ "$scenario" == full ]]; then
+if [[ "$scenario" == branch ]]; then
+  command git -C "$seed" branch release-test "$expected"
+  command git clone -q --no-tags --branch release-test "file://$seed" "$repo"
+  printf 'unpublished\n' > "$repo/local-note"
+  command git -C "$repo" add local-note
+  command git -C "$repo" -c user.email=test@example.invalid -c user.name=test commit -qm local
+  local_head="$(command git -C "$repo" rev-parse HEAD)"
+
+  ensure_node() { :; }
+  ensure_pnpm() { :; }
+  should_prefer_offline_pnpm_install() { return 1; }
+  run_pnpm() {
+    [[ "$3" == install && "$4" == --no-frozen-lockfile ]] || exit 91
+    exit 73
+  }
+  set +e
+  (set -e; OPENCLAW_VERSION=release-test; install_openclaw_from_git "$repo") > "$work/reinstall.log" 2>&1
+  result=$?
+  set -e
+  [[ "$result" == 73 ]] || { cat "$work/reinstall.log"; exit 1; }
+  [[ "$(command git -C "$repo" rev-parse HEAD)" == "$expected" ]] || exit 1
+  if [[ "$(command git -C "$repo" rev-parse refs/heads/release-test)" != "$local_head" ]]; then
+    echo 'FAIL: reinstall moved the local release-test branch' >&2
+    exit 1
+  fi
+  printf 'PASS: %s %s\n' "$(basename "$installer")" "$scenario"
+  exit 0
+elif [[ "$scenario" == full ]]; then
   command git clone -q --no-tags "file://$seed" "$repo"
 elif [[ "$scenario" == retained* ]]; then
   command git clone -q --depth 3 --no-tags "file://$seed" "$repo"
@@ -103,14 +130,20 @@ export GIT_UPDATE=0
 if [[ "$scenario" == full ]]; then
   original="$(git -C "$repo" rev-parse HEAD)"
   git -C "$repo" config status.showUntrackedFiles no
-  echo keep > "$repo/local-note"
   ensure_node() { exit 90; }
   ensure_pnpm() { exit 90; }
-  result=0
-  (OPENCLAW_VERSION="$expected"; install_openclaw_from_git "$repo") > "$work/dirty.log" 2>&1 || result=$?
-  [[ "$result" == 1 ]] && grep -Fq "$expected" "$work/dirty.log" || { cat "$work/dirty.log"; exit 1; }
-  [[ "$(git -C "$repo" rev-parse HEAD)" == "$original" && "$(cat "$repo/local-note")" == keep ]] || exit 1
-  rm "$repo/local-note"
+  for local_file in local-note state.txt; do
+    echo keep > "$repo/$local_file"
+    result=0
+    (OPENCLAW_VERSION="$expected"; install_openclaw_from_git "$repo") > "$work/dirty.log" 2>&1 || result=$?
+    [[ "$result" == 1 ]] && grep -Fq "$expected" "$work/dirty.log" || { cat "$work/dirty.log"; exit 1; }
+    [[ "$(git -C "$repo" rev-parse HEAD)" == "$original" && "$(cat "$repo/$local_file")" == keep ]] || exit 1
+    if [[ "$local_file" == state.txt ]]; then
+      git -C "$repo" show HEAD:state.txt > "$repo/state.txt"
+    else
+      rm "$repo/$local_file"
+    fi
+  done
 fi
 requested="$ref"
 [[ "$scenario" != missing ]] || requested=v404
@@ -147,4 +180,52 @@ case "$scenario" in
   authentication|ssh-auth|lightweight|annotated|full|retained|retained-annotated) [[ "$(cat "$work/probes")" == 1 ]] ;;
   missing) [[ "$(cat "$work/probes")" == 2 ]] ;;
 esac || exit 1
+if [[ "$scenario" == full ]]; then
+  node_bin="$(command -v node)"
+  PREFIX="$work/prefix"
+  mkdir -p "$PREFIX/tools/node/bin"
+  ln -s "$node_bin" "$PREFIX/tools/node/bin/node"
+  printf 'dist/\npackage.json\nrelease-launcher-forward.mjs\n' >> "$repo/.git/info/exclude"
+  git -C "$repo" worktree add -q --detach "$work/linked" "$expected"
+  printf 'console.log("previous-release");\n' > "$work/launcher.mjs"
+  ensure_node() { :; }
+  ensure_pnpm() { :; }
+  ensure_user_local_bin_on_path() { mkdir -p "$HOME/.local/bin"; }
+  should_prefer_offline_pnpm_install() { return 1; }
+  run_pnpm() {
+    [[ "$3" == build ]] || return 0
+    [[ "$build_mode" != failed ]] || return 41
+    mkdir -p "$repo/dist"
+    payload='console.log("requested-checkout");'
+    [[ "$build_mode" != invalid ]] || payload='process.exit(42);'
+    printf 'import { forwardToReleaseLauncher } from "../release-launcher-forward.mjs";\nif (!(await forwardToReleaseLauncher(new URL("../", import.meta.url)))) %s\n' "$payload" > "$repo/dist/entry.js"
+  }
+  for repo in "$repo" "$work/linked"; do
+    printf '{"type":"module"}\n' > "$repo/package.json"
+    cp "$(dirname "$0")/../release-launcher-forward.mjs" "$repo/release-launcher-forward.mjs"
+    marker="$repo/.openclaw-launcher"
+    [[ ! -d "$repo/.git" ]] || marker="$repo/.git/openclaw-launcher"
+    printf '%s\n' "$work/launcher.mjs" > "$marker"
+    build_mode=valid
+    run_pnpm -C "$repo" build
+    [[ "$("$node_bin" "$repo/dist/entry.js" --version)" == previous-release ]] || exit 1
+    for build_mode in valid failed invalid; do
+      printf '%s\n' "$work/launcher.mjs" > "$marker"
+      set +e
+      (set -e; OPENCLAW_VERSION="$expected"; install_openclaw_from_git "$repo") > "$work/reinstall.log" 2>&1
+      result=$?
+      set -e
+      if [[ "$build_mode" != valid ]]; then
+        [[ "$result" != 0 && "$(cat "$marker")" == "$work/launcher.mjs" ]] || { cat "$work/reinstall.log"; exit 1; }
+        [[ "$("$node_bin" "$repo/dist/entry.js" --version)" == previous-release ]] || exit 1
+      else
+        [[ "$result" == 0 ]] || { cat "$work/reinstall.log"; exit 1; }
+        wrapper="$PREFIX/bin/openclaw"
+        [[ -x "$wrapper" ]] || wrapper="$HOME/.local/bin/openclaw"
+        [[ "$("$wrapper" --version)" == requested-checkout ]] || { cat "$work/reinstall.log"; exit 1; }
+        [[ "$("$node_bin" "$work/launcher.mjs" --version)" == previous-release ]] || exit 1
+      fi
+    done
+  done
+fi
 printf 'PASS: %s %s\n' "$(basename "$installer")" "$scenario"

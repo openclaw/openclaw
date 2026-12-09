@@ -381,7 +381,7 @@ describe.skipIf(!connection)("protected PostgreSQL upgrade carrier", () => {
       const convergenceImage = `${sourcePath}.pre-old.convergence`;
       await fs.rename(sourcePath, convergenceImage);
       expect(
-        await pruneGenerations(directory, "current", new Set(), new Set([sourcePath]), {
+        await pruneGenerations(directory, "current", () => [], new Set([sourcePath]), {
           config,
           activeAnchors: [sourcePath, shadowPath],
           warn: (message) => {

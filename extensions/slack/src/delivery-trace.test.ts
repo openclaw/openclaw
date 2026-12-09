@@ -667,7 +667,7 @@ describe("slack delivery trace goldens", () => {
           channel,
           channel_type: threadTs && replyToMode === "all" ? undefined : channelType,
           user: USER_ID,
-          text: threadTs && replyToMode === "all" ? text : `<@B1> ${text}`,
+          text: threadTs === INBOUND_TS ? text : `<@B1> ${text}`,
           ts,
           thread_ts: threadTs,
         },
@@ -679,6 +679,9 @@ describe("slack delivery trace goldens", () => {
       sessions.push(turn.ctxPayload.SessionKey);
       const original = sessions.length === 1;
       if (original) {
+        if (replyToMode === "off") {
+          await send("Correction under my request", "1767225601.000002", INBOUND_TS);
+        }
         await turn.replyOptions?.onItemEvent?.({
           kind: "preamble",
           itemId: "progress",
@@ -709,9 +712,7 @@ describe("slack delivery trace goldens", () => {
     });
     try {
       await send("Start work", INBOUND_TS);
-      if (replyToMode === "all") {
-        await send("After the task", "1767225603.000001", rootTs);
-      }
+      await send("After the task", "1767225603.000001", INBOUND_TS);
     } finally {
       vi.useRealTimers();
     }
@@ -723,7 +724,8 @@ describe("slack delivery trace goldens", () => {
       .toEqual([
         channelSession,
         channelSession,
-        ...(replyToMode === "all" ? [`${channelSession}:thread:${INBOUND_TS}`] : []),
+        ...(replyToMode === "off" ? [channelSession] : []),
+        `${channelSession}:thread:${INBOUND_TS}`,
       ]);
     expect
       .soft(requests.some((r) => r.method === "chat.delete" && r.body.get("ts") === rootTs))

@@ -102,6 +102,7 @@ internal data class WearSessionList(
   val eventStreamId: String? = null,
   val activeAgentId: String? = null,
   val selectedSessionValid: Boolean = false,
+  val selectedSessionAgentId: String? = null,
   val hasMore: Boolean = false,
   val nextOffset: Int? = null,
   val gatewayRoute: String? = null,
@@ -158,6 +159,9 @@ internal data class WearTranscript(
   val eventSequence: Long?,
   val phoneNodeId: String,
   val eventStreamId: String? = null,
+  val completedRunId: String? = null,
+  val abortedRunId: String? = null,
+  val failedRunId: String? = null,
 )
 
 internal data class WearChatEvent(
@@ -169,6 +173,7 @@ internal data class WearChatEvent(
   val streamText: String?,
   val streamTextComplete: Boolean,
   val message: WearChatMessage?,
+  val gatewayRoute: String? = null,
 )
 
 internal data class WearSendAttempt(
@@ -275,7 +280,7 @@ internal class WearSendAttemptTracker(
 
   fun reconcileTerminalHistory(transcript: WearTranscript): Boolean {
     val current = latestAttempt ?: return false
-    if (transcript.messages.none { it.replyOutcomeForRun(current.idempotencyKey) != null }) return false
+    if (transcript.terminalFor(current.idempotencyKey) == null) return false
     return retire(transcript.sessionKey, transcript.phoneNodeId, current.idempotencyKey)
   }
 }
@@ -403,6 +408,7 @@ internal class WearGatewayRepository(
   suspend fun sessions(
     expectedNodeId: String? = null,
     selectedSession: WearSession? = null,
+    fromNotification: Boolean = false,
     expectedGatewayRoute: String? = null,
     capabilities: Set<WearProxyCapability> = emptySet(),
     limit: Int = 30,
@@ -424,6 +430,7 @@ internal class WearGatewayRepository(
         if (lookup != null) {
           put("selectedSessionKey", lookup.key)
           put("gatewayRoute", lookup.gatewayRoute)
+          if (fromNotification && WearProxyCapability.NotificationSessionSelectionLookup in capabilities) put("notification", true)
         }
       }
     val result = response.payload.asObject("sessions.list")
@@ -439,6 +446,7 @@ internal class WearGatewayRepository(
       phoneNodeId = response.sourceNodeId,
       activeAgentId = result.string("activeAgentId"),
       selectedSessionValid = lookup != null && lookup.gatewayRoute == gatewayRoute && result.boolean("selectedSessionValid") == true,
+      selectedSessionAgentId = result.string("selectedSessionAgentId"),
       hasMore = result.boolean("hasMore") ?: false,
       nextOffset = result.long("nextOffset")?.toInt(),
     )
@@ -495,6 +503,9 @@ internal class WearGatewayRepository(
       messages = (result["messages"] as? JsonArray).orEmpty().mapNotNull(::parseChatMessage),
       activeRunId = inFlight?.string("runId"),
       activeText = inFlight?.string("text"),
+      completedRunId = result.string("completedRunId"),
+      abortedRunId = result.string("abortedRunId"),
+      failedRunId = result.string("failedRunId"),
       selectedModelRef = result.string("selectedModelRef"),
       eventStreamId = response.eventStreamId,
       eventSequence = response.eventSequence,
@@ -596,6 +607,7 @@ internal fun parseWearChatEvent(payload: JsonElement?): WearChatEvent? {
     streamText = source.string("streamText"),
     streamTextComplete = source.boolean("streamTextComplete") ?: false,
     message = parseChatMessage(source["message"]),
+    gatewayRoute = source.string("gatewayRoute"),
   )
 }
 

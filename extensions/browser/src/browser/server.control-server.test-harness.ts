@@ -128,7 +128,9 @@ const cdpMocks = vi.hoisted(() => ({
   createTargetViaCdp: vi.fn<() => Promise<{ targetId: string }>>(async () => {
     throw new Error("cdp disabled");
   }),
+  getCurrentHistoryUrlViaCdp: vi.fn(async () => state.tabUrl),
   getDocumentIdentitiesViaCdp: vi.fn(async () => ({
+    url: state.tabUrl,
     mainFrame: "cdp:test-document",
     frameTree: "cdp:test-tree",
   })),
@@ -145,12 +147,14 @@ const cdpMocks = vi.hoisted(() => ({
 /** Returns mocked CDP functions used by Browser control-server tests. */
 export function getCdpMocks(): {
   createTargetViaCdp: MockFn;
+  getCurrentHistoryUrlViaCdp: MockFn;
   getDocumentIdentitiesViaCdp: MockFn;
   snapshotAria: MockFn;
   snapshotRoleViaCdp: MockFn;
 } {
   return cdpMocks as unknown as {
     createTargetViaCdp: MockFn;
+    getCurrentHistoryUrlViaCdp: MockFn;
     getDocumentIdentitiesViaCdp: MockFn;
     snapshotAria: MockFn;
     snapshotRoleViaCdp: MockFn;
@@ -243,7 +247,9 @@ const pwMocks = vi.hoisted(() => {
     getObservedBrowserStateViaPlaywright: vi.fn(async () => ({
       dialogs: { pending: [], recent: [] },
     })),
+    getCurrentHistoryUrlViaPlaywright: vi.fn(async () => state.tabUrl),
     getDocumentIdentitiesViaPlaywright: vi.fn(async () => ({
+      url: state.tabUrl,
       mainFrame: "pw:test-document",
       frameTree: "pw:test-tree",
     })),
@@ -573,6 +579,7 @@ vi.mock("./chrome.js", () => ({
 vi.mock("./cdp.js", () => ({
   readCdpTargetCrashState: async () => false,
   createTargetViaCdp: cdpMocks.createTargetViaCdp,
+  getCurrentHistoryUrlViaCdp: cdpMocks.getCurrentHistoryUrlViaCdp,
   getDocumentIdentitiesViaCdp: cdpMocks.getDocumentIdentitiesViaCdp,
   normalizeCdpWsUrl: vi.fn((wsUrl: string) => wsUrl),
   snapshotAria: cdpMocks.snapshotAria,

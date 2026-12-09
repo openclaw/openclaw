@@ -145,8 +145,11 @@ docker_e2e_detect_available_cpus() {
 docker_e2e_resolve_cpus() {
   local requested="$1"
   local available=""
-  available="$(docker_e2e_detect_available_cpus "${2:-}" 2>/dev/null)" || available=""
-  if [[ "$requested" =~ ^[0-9]+$ ]] && [[ "$available" =~ ^[1-9][0-9]*$ ]] && [ "$requested" -gt "$available" ]; then
+  if ! available="$(docker_e2e_detect_available_cpus "${2:-}")" || ! [[ "$available" =~ ^[1-9][0-9]*$ ]]; then
+    echo "Docker CPU capacity discovery failed; limiting containers to at most 1 CPU" >&2
+    available=1
+  fi
+  if [[ "$requested" =~ ^[0-9]+([.][0-9]+)?$ ]] && [ "${requested%%.*}" -ge "$available" ]; then
     printf '%s\n' "$available"
     return 0
   fi

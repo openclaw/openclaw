@@ -1,7 +1,11 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { createDeferred, withTestTimeout } from "../../test/helpers/promise.js";
 import { configForProviders } from "../agents/model-auth.fixtures.test-support.js";
+import { prepareModelCatalogPublication } from "../agents/prepared-model-runtime.catalog-publication.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
+import { defineSelfHostedOpenAICompatibleProvider } from "../plugin-sdk/provider-model-shared.js";
+import { registerSingleProviderPlugin } from "../test-utils/plugin-registration.js";
+import { runProviderCatalog } from "./provider-discovery.js";
 import { discoverOpenAICompatibleLocalModels } from "./provider-self-hosted-discovery.js";
 
 const listenerMatch = vi.hoisted(() => vi.fn());
@@ -531,4 +535,178 @@ describe("discoverOpenAICompatibleLocalModels context metadata", () => {
       "invalid-child": 128_000,
     });
   });
+});
+
+describe("self-hosted model listing outcomes", () => {
+  const providers = [
+    { id: "vllm", label: "vLLM", defaultBaseUrl: "http://127.0.0.1:8000/v1" },
+    { id: "sglang", label: "SGLang", defaultBaseUrl: "http://127.0.0.1:30000/v1" },
+  ] as const;
+  const apiKey = "fixture-local-key";
+
+  it("reports a failed probe apart from a successful empty listing", async () => {
+    const listings: string[] = [];
+    const report = (result: { kind: string }) => listings.push(result.kind);
+    for (const response of [
+      Response.json({ data: [{ id: "model-a" }, { id: "model-b" }] }),
+      Response.json({ data: [] }),
+      new Response(null, { status: 503 }),
+    ]) {
+      fetchWithSsrFGuardMock.mockResolvedValueOnce(guarded(response));
+      await discoverOpenAICompatibleLocalModels({
+        baseUrl: "http://127.0.0.1:8080/v1",
+        label: "vLLM",
+        discoverRuntimeContext: false,
+        env: {},
+        onDiscoveryResult: report,
+      });
+    }
+
+    // Only the HTTP error is a failed listing; an answered empty list is a real answer.
+    expect(listings).toEqual(["success", "success", "http-error"]);
+  });
+
+  // The catalog hook and the publisher are one behavior: a listing outcome decides
+  // whether a refresh replaces the provider's rows or keeps the last good ones.
+  it.each(providers)(
+    "$id keeps the last good rows when a refresh listing fails",
+    async ({ id, label, defaultBaseUrl }) => {
+      const provider = await registerSingleProviderPlugin(
+        defineSelfHostedOpenAICompatibleProvider({
+          id,
+          label,
+          hint: "fixture",
+          groupHint: "fixture",
+          defaultBaseUrl,
+          apiKeyEnvVar: "FIXTURE_SELF_HOSTED_API_KEY",
+          modelPlaceholder: "model",
+        }),
+      );
+      const auth = {
+        authStore: { version: 1 as const, profiles: {} },
+        authModes: { [id]: "api_key" as const },
+        providerAuthLabels: new Map(),
+        credentials: { [id]: { type: "api_key" as const, key: apiKey } },
+      };
+      const runCatalog = () =>
+        runProviderCatalog({
+          provider,
+          config: {},
+          env: {},
+          resolveProviderApiKey: () => ({ apiKey }),
+          resolveProviderAuth: () => ({
+            apiKey,
+            discoveryApiKey: undefined,
+            mode: "api_key" as const,
+            source: "env" as const,
+          }),
+        });
+      const publish = (
+        result: Awaited<ReturnType<typeof runCatalog>>,
+        inventory: Parameters<typeof prepareModelCatalogPublication>[2],
+      ) => {
+        const models = result && "provider" in result ? result.provider.models : [];
+        const entries = models.map(({ id: modelId, name }) => ({
+          provider: id,
+          id: modelId,
+          name,
+        }));
+        return prepareModelCatalogPublication(
+          {
+            entries,
+            routeVariants: entries,
+            ...(result?.outcomes ? { providerOutcomes: result.outcomes } : {}),
+          },
+          new Map(),
+          inventory,
+          auth,
+          (value) => value,
+        );
+      };
+
+      fetchWithSsrFGuardMock.mockResolvedValueOnce(
+        guarded(Response.json({ data: [{ id: "model-a" }, { id: "model-b" }] })),
+      );
+      const listed = await runCatalog();
+      expect(listed?.outcomes).toEqual([{ provider: id, status: "ready" }]);
+      const accepted = publish(listed, undefined);
+      expect(accepted.catalog.entries.map((entry) => entry.id)).toEqual(["model-a", "model-b"]);
+
+      // The refresh cannot list models; the endpoint answers an error instead.
+      fetchWithSsrFGuardMock.mockResolvedValueOnce(guarded(new Response(null, { status: 503 })));
+      const failedListing = await runCatalog();
+      const published = publish(failedListing, { ...accepted, providers: new Map() });
+
+      // A cached read serves the last good rows and names the provider that could not refresh.
+      expect(published.catalog.entries.map((entry) => entry.id)).toEqual(["model-a", "model-b"]);
+      expect(published.catalog.providerOutcomes).toEqual([{ provider: id, status: "unavailable" }]);
+    },
+  );
+
+  it.each(providers)(
+    "$id lets an answered empty listing replace the previous rows",
+    async ({ id, label, defaultBaseUrl }) => {
+      const provider = await registerSingleProviderPlugin(
+        defineSelfHostedOpenAICompatibleProvider({
+          id,
+          label,
+          hint: "fixture",
+          groupHint: "fixture",
+          defaultBaseUrl,
+          apiKeyEnvVar: "FIXTURE_SELF_HOSTED_API_KEY",
+          modelPlaceholder: "model",
+        }),
+      );
+      const auth = {
+        authStore: { version: 1 as const, profiles: {} },
+        authModes: { [id]: "api_key" as const },
+        providerAuthLabels: new Map(),
+        credentials: { [id]: { type: "api_key" as const, key: apiKey } },
+      };
+      const accepted = prepareModelCatalogPublication(
+        {
+          entries: ["model-a", "model-b"].map((modelId) => ({
+            provider: id,
+            id: modelId,
+            name: modelId,
+          })),
+          routeVariants: [],
+          providerOutcomes: [{ provider: id, status: "ready" }],
+        },
+        new Map(),
+        undefined,
+        auth,
+        (value) => value,
+      );
+
+      fetchWithSsrFGuardMock.mockResolvedValueOnce(guarded(Response.json({ data: [] })));
+      const empty = await runProviderCatalog({
+        provider,
+        config: {},
+        env: {},
+        resolveProviderApiKey: () => ({ apiKey }),
+        resolveProviderAuth: () => ({
+          apiKey,
+          discoveryApiKey: undefined,
+          mode: "api_key" as const,
+          source: "env" as const,
+        }),
+      });
+      expect(empty?.outcomes).toEqual([{ provider: id, status: "ready" }]);
+      const published = prepareModelCatalogPublication(
+        {
+          entries: [],
+          routeVariants: [],
+          ...(empty?.outcomes ? { providerOutcomes: empty.outcomes } : {}),
+        },
+        new Map(),
+        { ...accepted, providers: new Map() },
+        auth,
+        (value) => value,
+      ).catalog;
+
+      expect(published.entries).toEqual([]);
+      expect(published.providerOutcomes).toEqual([{ provider: id, status: "ready" }]);
+    },
+  );
 });

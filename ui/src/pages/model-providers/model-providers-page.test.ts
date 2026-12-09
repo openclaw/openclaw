@@ -562,6 +562,35 @@ describe("ModelProvidersPage agent scope", () => {
     expect(page.querySelector(".model-providers__provider-list .provider-usage-error")).toBeNull();
   });
 
+  it("shows billing-route notices on a saved key without treating them as a failed apply", async () => {
+    const { context, request } = createHarness("main");
+    const page = appendPage(context);
+    await waitForProviders(page);
+    const originalRequest = request.getMockImplementation()!;
+    const notice =
+      "Billing route changed for agents.entries.main.model.primary (agent main): openai/gpt via subscription/OAuth profile openai:account -> openai/gpt via metered API-key profile openai:key.";
+    request.mockImplementation(async (method) => {
+      if (method === "models.authStatus") {
+        return createApiKeyProviderData().authStatus;
+      }
+      if (method === "models.authSetApiKey") {
+        return { provider: "openai", profileId: "openai:key", billingRouteWarnings: [notice] };
+      }
+      return originalRequest(method);
+    });
+    await saveKey(page, "replacement");
+    await waitForSolid(() => expect(page.view.props.messages.openai?.kind).toBe("success"));
+
+    expect(page.view.props.keyEditorProvider).toBeNull();
+    expect(page.view.props.messages.openai).toEqual({
+      kind: "success",
+      text: "API key saved and verified.",
+      warning: notice,
+    });
+    const row = await expandProvider(page, "openai");
+    expect(row.textContent).toContain(notice);
+  });
+
   it("removes saved provider access only after confirmation and reports the Gateway warning", async () => {
     const shell = document.body.appendChild(document.createElement("div"));
     shell.className = "shell";
@@ -909,7 +938,7 @@ describe("ModelProvidersPage agent scope", () => {
     await waitForProviders(page);
     request.mockClear();
 
-    page.view.props.onProbe("openai", ["openai"]);
+    page.view.props.onProbe("openai", "OpenAI", ["openai"]);
 
     await waitForSolid(() =>
       expect(request).toHaveBeenCalledWith("models.probe", {
@@ -920,25 +949,52 @@ describe("ModelProvidersPage agent scope", () => {
   });
 
   it("replaces a successful check when the next check request fails", async () => {
+    const toast = document.body.appendChild(document.createElement("openclaw-toast-host"));
     const { context, request } = createHarness("main");
-    const page = appendPage(context);
-    await waitForProviders(page);
-    page.view.props.onProbe("openai", ["openai"]);
-    await waitForSolid(() => expect(page.view.props.probeResults.openai?.status).toBe("ok"));
     const originalRequest = request.getMockImplementation()!;
+    let failProbe = false;
     request.mockImplementation(async (method) => {
-      if (method === "models.probe") {
+      if (method === "models.list") {
+        return {
+          models: [],
+          providerPresentations: { openai: { providerName: "Studio Models" } },
+        };
+      }
+      if (method === "models.probe" && failProbe) {
         throw new Error("Connection interrupted");
       }
       return originalRequest(method);
     });
-    page.view.props.onProbe("openai", ["openai"]);
+    const page = appendPage(context);
+    await waitForProviders(page);
+    publishRouteData(page, createApiKeyProviderData());
+    const row = await expandProvider(page, "openai");
+    await waitForSolid(() =>
+      expect(row.querySelector(".provider-row__name")?.textContent).toBe("Studio Models"),
+    );
+    const testAccess = () =>
+      Array.from(row.querySelectorAll("button")).find(
+        (button) => button.textContent === "Test access",
+      )!;
+    testAccess().click();
+    await waitForSolid(() => expect(page.view.props.probeResults.openai?.status).toBe("ok"));
+    failProbe = true;
+    testAccess().click();
     await waitForSolid(() => expect(page.view.props.busy["probe:openai"]).toBeUndefined());
     expect(page.view.props.probeResults.openai).toMatchObject({
       status: "unknown",
       error: expect.stringContaining("Connection interrupted"),
       results: [],
     });
+    await waitForSolid(() =>
+      expect(toast.querySelector('[role="alert"] .app-toast__message')?.textContent).toBe(
+        "Could not verify access to Studio Models.",
+      ),
+    );
+    expect(toast.querySelector("details")).toBeNull();
+    expect(row.textContent).toContain("Access failed");
+    expect(row.textContent).not.toContain("Connection interrupted");
+    expect(row.textContent).not.toContain("Could not verify access to Studio Models.");
   });
 
   it("stops queued provider probes after switching away from and back to the selected agent", async () => {
@@ -949,7 +1005,7 @@ describe("ModelProvidersPage agent scope", () => {
     const firstProbe = deferred<ModelsProbeResult>();
     request.mockImplementationOnce(() => firstProbe.promise);
 
-    page.view.props.onProbe("anthropic", ["anthropic", "claude-cli"]);
+    page.view.props.onProbe("anthropic", "Anthropic", ["anthropic", "claude-cli"]);
     await vi.waitFor(() =>
       expect(request).toHaveBeenCalledWith("models.probe", {
         provider: "anthropic",

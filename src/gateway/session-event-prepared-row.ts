@@ -13,7 +13,7 @@ import {
   type SessionRowReadView,
   withReadySessionRows,
 } from "./session-row-prepared-read.js";
-import type { Lookup } from "./session-row-projection-record.js";
+import type { Lookup, MaterializedRow } from "./session-row-projection-record.js";
 import type { SessionRowProjection } from "./session-row-projection.js";
 
 const PUBLICATIONS_PER_TURN = 8;
@@ -144,6 +144,7 @@ export async function withPreparedEventRow(
   publish: (
     read?: SessionRowReadView,
     ancestors?: ReturnType<SessionRowProjection["ancestorRows"]>,
+    record?: MaterializedRow,
   ) => void,
 ) {
   if (!projection || !query) {
@@ -170,7 +171,7 @@ export async function withPreparedEventRow(
         for (const key of children) {
           read.selectEntries({ key });
         }
-        publish(read, ancestors);
+        publish(read, ancestors, record);
       },
       { includeAncestors: true },
     ),

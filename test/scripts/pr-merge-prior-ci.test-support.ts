@@ -197,8 +197,6 @@ const securityResponse=()=>{
       content:config.fault==="changed-workflow-bytes"?Buffer.from("different bytes").toString("base64"):bytes.toString("base64")});
   } else if(endpoint.startsWith("repos/fixture/repo/compare/")) {
     reply({base_commit:{sha:source},merge_base_commit:{sha:config.fault==="untrusted-publisher-source"?"0".repeat(40):source},status:endpoint.includes("..."+source+"?")?"identical":"ahead"});
-  } else if(endpoint==="repos/fixture/repo/pulls/152415") {
-    reply({number:152415,base:{ref:"main",repo:{full_name:s.repo.nameWithOwner}},state:"closed",merged:true,merged_at:"2026-09-01T00:00:00Z",merge_commit_sha:source});
   } else if(endpoint.startsWith("repos/fixture/repo/pulls/123/files?")) {
     reply(securityFiles());
   } else if(endpoint.includes("/collaborators/")) {

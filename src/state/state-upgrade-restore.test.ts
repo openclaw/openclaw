@@ -91,7 +91,7 @@ it("removes obsolete SQLite images without inspecting bytes and keeps exact pend
   const removed = await pruneGenerations(
     f.root,
     f.generation,
-    new Set(["pinned", pending]),
+    () => ["pinned", pending],
     new Set([f.file]),
     {
       config: {},
@@ -114,7 +114,7 @@ it("does not inspect partial images even beside a PostgreSQL candidate", async (
   const f = await fixture();
   fs.writeFileSync(`${f.file}.pre-old.tmp-456`, "partial image");
   expect(
-    await pruneGenerations(f.root, f.generation, new Set(), new Set([f.file]), {
+    await pruneGenerations(f.root, f.generation, () => [], new Set([f.file]), {
       config: {},
       activeAnchors: [f.file],
       warn: (message) => {

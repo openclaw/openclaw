@@ -145,12 +145,17 @@ it("serializes racing app publications and preserves the first trial", async () 
   }
   const pending = await first;
   expect(await readUpdateLock(prefix)).toBeNull();
-  await expect(publishAppRelease(env)).rejects.toThrow(
-    `Update ${pending.runId} is already running.`,
-  );
   expect(await readTrial(prefix)).toEqual(pending);
+  // No Gateway started that trial; the next launch's build replaces it instead of blocking.
+  const replacement = await publishAppRelease(env);
+  expect(replacement).toMatchObject({ phase: "pending", buildId: "other-build" });
+  expect(replacement.runId).not.toBe(pending.runId);
+  await writeTrial({ ...replacement, phase: "trial" }, prefix);
+  mocks.buildId = "third-build";
+  await expect(publishAppRelease(env)).rejects.toThrow(
+    `Update ${replacement.runId} is already running.`,
+  );
   expect(await readUpdateLock(prefix)).toBeNull();
-  expect(mocks.check).toHaveBeenCalledOnce();
 });
 
 it("opens no store when publishing for an already-converted service", async () => {

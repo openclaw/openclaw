@@ -217,7 +217,9 @@ describe("login gate failure recovery", () => {
     expectText(failure, "command--hero code", true).toBe("openclaw dashboard");
     const steps = part(failure, "failure-steps");
     expect(steps?.textContent).toContain("browserUrl");
-    expect(steps.querySelector("code")?.textContent?.trim()).toBe("openclaw dashboard --json");
+    expect(steps.querySelector("code")?.textContent?.trim()).toBe(
+      "openclaw dashboard --json --browser-only",
+    );
     expect(failure?.textContent).not.toMatch(/Gateway secret rejected|Replace the Gateway secret/);
     expect(element.props.onConnect).not.toHaveBeenCalled();
   });
@@ -583,19 +585,4 @@ describe("login gate failure recovery", () => {
     expect(writeText).toHaveBeenCalledTimes(2);
     expect(execCommand).toHaveBeenCalledOnce();
   });
-});
-
-it("offers a static bug form without attaching connection failure or setup credentials", async () => {
-  const element = await mountFailure(
-    "Synthetic private connection failure",
-    Codes.AUTH_TOKEN_MISMATCH,
-    "synthetic-private-setup-code",
-  );
-  const link = element.querySelector<HTMLAnchorElement>("a.report-issue-link");
-  expect(link?.textContent).toBe("Report a bug");
-  expect(link?.getAttribute("href")).toBe(
-    "https://github.com/openclaw/openclaw/issues/new?template=bug_report.yml&title=%5BBug%5D%3A%20Control%20UI%3A%20",
-  );
-  expect(link?.rel).toBe("noopener noreferrer");
-  expect(link?.getAttribute("referrerpolicy")).toBe("no-referrer");
 });

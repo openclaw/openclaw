@@ -5,7 +5,6 @@ import { join, posix, resolve } from "node:path";
 import { beforeAll, expect, it } from "vitest";
 import noForcedProcessExit from "../../scripts/lib/no-forced-process-exit.mjs";
 import {
-  ACCESS_RECHECK_FILES,
   ADMISSION_FILES,
   MINT_FILES,
   TOOL_OWNER_READ_FILES,
@@ -73,7 +72,6 @@ const cases = [
 const allowlists = [
   ["no-operator-permission-read", "Permission read:", ADMISSION_FILES, 58],
   ["no-operator-permission-read", "Run authority minted:", MINT_FILES, 6],
-  ["no-operator-permission-read", "Access re-check:", ACCESS_RECHECK_FILES, 2],
   ["no-operator-permission-read", "Tool owner check:", TOOL_OWNER_READ_FILES, 13],
   ["no-operator-refusal-construction", "", REFUSAL_FILES, 9],
   ["no-turn-authority-derivation", "Turn-kind flag:", TURN_FLAG_FILES, 18],

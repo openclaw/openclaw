@@ -110,7 +110,7 @@ suite.define(() => {
           await input.press("Enter");
         }
         const selected = scenario.source
-          ? page.locator(`.session-data-row .session-link[href$="${targetId.replaceAll("-", "")}"]`)
+          ? page.locator(`.session-row .session-row__main[href$="${targetId.replaceAll("-", "")}"]`)
           : page.locator(".sessions-transcript-search__result");
         await selected.waitFor({ state: "visible" });
         const searchRequests = await gateway.getRequests("sessions.search");

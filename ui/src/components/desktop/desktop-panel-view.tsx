@@ -219,38 +219,34 @@ export function DesktopPicker(props: {
   });
   return (
     <>
-      {props.automatic ? (
-        <>
-          {props.openWindowHref && (
-            <div class="desktop-toolbar session-panel-rail" data-presentation="desktop">
-              <span class="desktop-toolbar__spacer" />
-              <DesktopOpenWindow href={props.openWindowHref} />
-            </div>
-          )}
-          {props.hostSetup ? (
-            <DesktopHostSetupNotice setup={props.hostSetup} loading={props.loading} />
-          ) : (
-            (props.loading || props.notice) && (
-              <PanelEmptyState
-                presentation={props.presentation}
-                icon={<Icon name="monitor" />}
-                heading={t("desktop.title")}
-                description={props.loading ? t("desktop.loading") : (props.notice ?? "")}
-                action={
-                  <button
-                    class="desktop-button desktop-source-retry"
-                    type="button"
-                    aria-label={props.loading ? t("desktop.disconnect") : undefined}
-                    onClick={() => (props.loading ? props.onDisconnect() : props.onRefresh())}
-                  >
-                    {t(props.loading ? "desktop.disconnect" : "common.retry")}
-                  </button>
-                }
-              />
-            )
-          )}
-        </>
-      ) : (
+      {props.automatic && props.openWindowHref && (
+        <div class="desktop-toolbar session-panel-rail" data-presentation="desktop">
+          <span class="desktop-toolbar__spacer" />
+          <DesktopOpenWindow href={props.openWindowHref} />
+        </div>
+      )}
+      {props.hostSetup && (
+        <DesktopHostSetupNotice setup={props.hostSetup} loading={props.loading} />
+      )}
+      {props.automatic && !props.hostSetup && (props.loading || props.notice) && (
+        <PanelEmptyState
+          presentation={props.presentation}
+          icon={<Icon name="monitor" />}
+          heading={t("desktop.title")}
+          description={props.loading ? t("desktop.loading") : (props.notice ?? "")}
+          action={
+            <button
+              class="desktop-button desktop-source-retry"
+              type="button"
+              aria-label={props.loading ? t("desktop.disconnect") : undefined}
+              onClick={() => (props.loading ? props.onDisconnect() : props.onRefresh())}
+            >
+              {t(props.loading ? "desktop.disconnect" : "common.retry")}
+            </button>
+          }
+        />
+      )}
+      {!props.automatic && (!props.hostSetup || props.environments.length > 0) && (
         <>
           <div
             class={["desktop-toolbar", { "session-panel-rail": props.presentation === "desktop" }]}

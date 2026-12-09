@@ -51,14 +51,23 @@
    release-branch original is valid only while no corresponding current-main
    forward-port exists; its GitHub merge commit pins the original source.
 
+   Discovery reads merge PR numbers and cherry-pick origins from Git, verifies
+   merge SHAs against GitHub PR metadata, and reuses that metadata for ledger
+   credit and issue references. Metadata is fetched up to 100 numbers at a time.
+   Only unresolved commit associations use commit lookups. The verifier reports
+   this fallback work and stops rather than silently dropping history if it
+   would exceed 500 distinct commits or 50 batches, including pagination.
+   Check the history and release boundary or supply missing release provenance
+   before retrying; do not replace a divergent shipped tag with a merge base.
+
    The verifier automatically reuses public GitHub GraphQL responses from an
    exact base/target SHA snapshot under the worktree's git metadata. Iterative
-   rewrites at the same target avoid repeated network discovery. Use
-   `--refresh-github-snapshot` after suspect API data, `--github-snapshot
-   <path>` for an explicit artifact, or `--no-github-snapshot` for a live-only
-   audit. Within one audit, consecutive passes reuse a complete lookup of the
-   same issue and PR references. Missing references are queried again. GitHub
-   release bodies are always read live.
+   rewrites at the same target avoid repeated network discovery; a changed
+   query shape requires a first fetch. Use `--refresh-github-snapshot` after
+   suspect API data, `--github-snapshot <path>` for an explicit artifact, or
+   `--no-github-snapshot` for a live-only audit. Within an audit, successful PR
+   and issue reads are shared across passes; missing references are queried
+   again. GitHub release bodies are always read live.
    Historical issue recovery:
    unavailable historical issues may be recovered only with explicit
    `--historical-issue-snapshot <path>` and

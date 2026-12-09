@@ -182,26 +182,23 @@ async function transportFixture(scopes: string[], firstStatus: number, signal: A
 }
 
 it.for([200, 401])(
-  "sends admitted HTTP requests with credential fallback after %s",
+  "sends an admitted HTTP write once when the response is %s",
   async (status, { signal }) => {
     const f = await transportFixture(["operator.admin"], status, signal);
     try {
       await expect(f.request()).resolves.toMatchObject({
-        ok: true,
-        status: 200,
+        ok: status === 200,
+        status,
         data: { marker: "server-response" },
       });
-      expect(f.arrivals).toEqual(
-        (status === 401
-          ? ["fixture-device-token", "fixture-saved-token"]
-          : ["fixture-device-token"]
-        ).map((token) => ({
+      expect(f.arrivals).toEqual([
+        {
           method: "PUT",
           path: "/api/channels/profile-fixture/main%2Faccount/profile",
-          authorization: `Bearer ${token}`,
+          authorization: "Bearer fixture-device-token",
           body: JSON.stringify({ name: "Example" }),
-        })),
-      );
+        },
+      ]);
       expect(f.errors).toEqual([]);
     } finally {
       await f.close();

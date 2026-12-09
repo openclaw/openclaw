@@ -39,6 +39,49 @@ serveWorkerMemorySamples(parentPort);
 // Endpoint results use their own ports; diagnostics must keep the Gateway's stdout clean.
 routeLogsToStderr();
 
+const activeWork =
+  workerData.activeWork instanceof Int32Array && workerData.activeWork.length >= 2
+    ? workerData.activeWork
+    : undefined;
+
+function isPromiseLike(value: unknown): value is PromiseLike<unknown> {
+  return (
+    (typeof value === "object" || typeof value === "function") &&
+    value !== null &&
+    "then" in value &&
+    typeof Reflect.get(value, "then") === "function"
+  );
+}
+
+function trackActiveWork<T>(run: () => T): T {
+  if (!activeWork) {
+    return run();
+  }
+  Atomics.add(activeWork, 0, 1);
+  Atomics.add(activeWork, 1, 1);
+  let released = false;
+  const release = () => {
+    if (released) {
+      return;
+    }
+    released = true;
+    Atomics.sub(activeWork, 0, 1);
+    Atomics.add(activeWork, 1, 1);
+  };
+  try {
+    const result = run();
+    if (isPromiseLike(result)) {
+      // SAFETY: Promise.resolve preserves the resolved/rejected outcome of PromiseLike T.
+      return Promise.resolve(result).finally(release) as T;
+    }
+    release();
+    return result;
+  } catch (error) {
+    release();
+    throw error;
+  }
+}
+
 const endpoints = new Map<number, HostedWorkerEndpoint>();
 const reply = (message: SharedWorkerHostReply) => control.postMessage(message, []);
 
@@ -53,6 +96,7 @@ async function startEndpoint(request: Extract<SharedWorkerHostRequest, { type: "
     workerData: request.workerData,
     ready: request.ready,
     fail: (reason) => reply({ type: "failed", id: request.id, reason }),
+    trackActiveWork,
   };
   endpoints.set(request.id, endpoint);
   // SAFETY: Hosted modules export the HostedWorkerStart returned by their server owner.
@@ -61,6 +105,7 @@ async function startEndpoint(request: Extract<SharedWorkerHostRequest, { type: "
 }
 
 async function stopEndpoint(id: number) {
+  reply({ type: "stopping", id });
   const endpoint = endpoints.get(id);
   endpoints.delete(id);
   try {

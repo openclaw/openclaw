@@ -9,42 +9,67 @@ import { worktreePathExists } from "./git.js";
 import { captureWorktreeRegistryReadGuard, readRegistryWorktree } from "./registry-read.js";
 import { retireMissingRegistryWorktree } from "./registry-retirement.js";
 import { captureWorktreeRunEndContext } from "./run-end-lifecycle.js";
+import {
+  observeMissingSessionWorktree,
+  type SessionWorktreeRecoveryTarget,
+} from "./session-recovery.js";
 import type { ManagedWorktreeRecord } from "./types.js";
 
 const log = createSubsystemLogger("agents/worktrees");
 
+export type SessionWorktreeAvailability =
+  | "ready"
+  | "removed-snapshot"
+  | "removed-fresh"
+  | "unavailable";
+
 export type SessionWorktreeObservation = {
   record: ManagedWorktreeRecord | undefined;
   missing?: true;
+  freshRestorable?: true;
 };
 
 /** Lifecycle availability is shared by session projections and turn admission. */
 export function sessionWorktreeAvailability(
   observation: SessionWorktreeObservation | null | undefined,
   sessionKey?: string,
-): "ready" | "removed-snapshot" | "removed-fresh" | undefined {
+): SessionWorktreeAvailability | undefined {
   const record = observation?.record;
   if (!record && sessionKey && captureAgentWorkspaceReadiness(sessionKey)?.isReady?.() === false) {
     return undefined;
   }
-  return record && record.removedAt === undefined && !observation?.missing
-    ? "ready"
-    : record?.snapshotRef
-      ? "removed-snapshot"
-      : "removed-fresh";
+  if (record && record.removedAt === undefined && !observation?.missing) {
+    return "ready";
+  }
+  if (record?.snapshotRef) {
+    return "removed-snapshot";
+  }
+  if (record || observation?.freshRestorable) {
+    return "removed-fresh";
+  }
+  return "unavailable";
 }
 
 class SessionWorktreeUnavailableError extends SessionWorkStartInvalidatedError {
-  constructor(id: string, label: string | undefined) {
+  constructor(
+    id: string,
+    label: string | undefined,
+    availability: Exclude<SessionWorktreeAvailability, "ready">,
+  ) {
     // Parents usually hit this on a child lane the person never opened, so name the session.
     // The label is capped because the chat error keeps only the first 240 characters.
     const session = label
       ? `Session "${truncateWithMarker(label, 40, { marker: "…", reserve: 1, trimEnd: true })}": its`
       : "This session's";
     super(
-      `${session} worktree was removed. Agents can't restore it. Its creator or an admin can open ${label ? "that" : "this"} session and choose Restore workspace (admins: Settings > Worktrees), or start a new session.`,
+      availability === "unavailable"
+        ? `${session} worktree was removed. OpenClaw can't restore it automatically. Ask an admin to recover the original workspace, or start a new session.`
+        : `${session} worktree was removed. Agents can't restore it. Its creator or an admin can open ${label ? "that" : "this"} session and choose Restore workspace (admins: Settings > Worktrees), or start a new session.`,
     );
-    log.warn("Session worktree unavailable", { worktreeId: id, reason: "restore-required" });
+    log.warn("Session worktree unavailable", {
+      worktreeId: id,
+      reason: availability === "unavailable" ? "unavailable" : "restore-required",
+    });
   }
 }
 
@@ -53,6 +78,7 @@ export async function reconcileSessionWorktreeAvailability(
   record: ManagedWorktreeRecord | undefined,
   env: NodeJS.ProcessEnv,
   assertCurrent: () => void,
+  recoveryTarget?: SessionWorktreeRecoveryTarget,
 ): Promise<SessionWorktreeObservation> {
   if (record && record.removedAt === undefined && !(await worktreePathExists(record.path))) {
     assertCurrent();
@@ -61,6 +87,21 @@ export async function reconcileSessionWorktreeAvailability(
       record: (await retireMissingRegistryWorktree(env, record, Date.now(), assertCurrent)).record,
       missing: true,
     };
+  }
+  if (!record && recoveryTarget) {
+    if (captureAgentWorkspaceReadiness(recoveryTarget.sessionKey)?.isReady?.() === false) {
+      return { record: undefined };
+    }
+    try {
+      return await observeMissingSessionWorktree(recoveryTarget, env, assertCurrent);
+    } catch (error) {
+      assertCurrent();
+      log.warn("Could not recover the missing worktree record", {
+        worktreeId: recoveryTarget.binding.id,
+        error: String(error),
+      });
+      return { record: undefined };
+    }
   }
   return { record };
 }
@@ -71,6 +112,8 @@ export async function resolveSessionWorktree(params: {
   /** The session's list name (label or display name), shown in the refusal. */
   label: string | undefined;
   sessionKey: string;
+  createdAt?: number;
+  updatedAt?: number;
   assertCurrent: () => void;
   turn?: boolean;
 }) {
@@ -78,11 +121,12 @@ export async function resolveSessionWorktree(params: {
   const context = captureWorktreeRunEndContext(process.env);
   const accept = params.turn ? undefined : captureWorktreeRegistryReadGuard(context, "lifecycle");
   let worktree = await readRegistryWorktree(context, binding.id);
-  const assertOwner = accept?.(worktree);
-  const assertCurrent = assertOwner
+  const initiallyMissing = !worktree;
+  let assertOwner = accept?.(worktree);
+  let assertCurrent = assertOwner
     ? composeSessionSourceAssertion([params.assertCurrent], (assertSource) => {
         assertSource();
-        assertOwner();
+        assertOwner?.();
       })
     : params.assertCurrent;
   assertCurrent();
@@ -107,14 +151,32 @@ export async function resolveSessionWorktree(params: {
     worktree,
     context.environment,
     params.assertCurrent,
+    {
+      sessionKey,
+      binding,
+      createdAt: params.createdAt,
+      updatedAt: params.updatedAt,
+    },
   );
   worktree = observation.record;
-  if (!worktree || sessionWorktreeAvailability(observation) !== "ready") {
+  if (initiallyMissing && worktree && !params.turn) {
+    assertOwner = captureWorktreeRegistryReadGuard(context, "lifecycle", worktree)(worktree);
+    assertCurrent = composeSessionSourceAssertion([params.assertCurrent], (assertSource) => {
+      assertSource();
+      assertOwner?.();
+    });
+  }
+  const availability = sessionWorktreeAvailability(observation);
+  if (!worktree || availability !== "ready") {
     if (observation.missing && worktree?.removedAt === undefined) {
       // Retirement could not publish a removal; refresh the existing conversation projection.
       emitSessionLifecycleEvent({ sessionKey, reason: "workspace" });
     }
-    throw new SessionWorktreeUnavailableError(binding.id, params.label);
+    throw new SessionWorktreeUnavailableError(
+      binding.id,
+      params.label,
+      availability && availability !== "ready" ? availability : "unavailable",
+    );
   }
   return { worktree, assertCurrent, context };
 }

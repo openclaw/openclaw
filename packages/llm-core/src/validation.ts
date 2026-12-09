@@ -378,16 +378,29 @@ function describeStringForContainer(args: unknown, error: TLocalizedValidationEr
   }
 }
 
+function describeEnumChoices(schema: unknown, error: TLocalizedValidationError): string {
+  if (error.keyword !== "enum") {
+    return "";
+  }
+  const field: unknown = Pointer.Get(schema, error.schemaPath.replace(/^#/u, ""));
+  const description =
+    isObjectBackedRecord(field) && typeof field.description === "string"
+      ? ` ${field.description}`
+      : "";
+  return ` (${error.params.allowedValues.map((value) => JSON.stringify(value)).join(", ")}).${description}`;
+}
+
 /** Lists each tool argument validation error as "  - path: message", one per line. */
 export function formatToolArgumentErrors(
   errors: Iterable<TLocalizedValidationError>,
   args: unknown,
+  schema: unknown,
 ): string {
   return (
     Array.from(
       errors,
       (error) =>
-        `  - ${formatValidationPath(error)}: ${error.message}${describeStringForContainer(args, error)}`,
+        `  - ${formatValidationPath(error)}: ${error.message}${describeStringForContainer(args, error)}${describeEnumChoices(schema, error)}`,
     ).join("\n") || "Unknown validation error"
   );
 }
@@ -436,7 +449,7 @@ export function validateToolArguments(tool: Tool, toolCall: ToolCall): unknown {
     return converted;
   }
 
-  const errors = formatToolArgumentErrors(validator.Errors(args), args);
+  const errors = formatToolArgumentErrors(validator.Errors(args), args, tool.parameters);
 
   throw new Error(
     `Validation failed for tool "${toolCall.name}":\n${errors}\n\nReceived arguments:\n${JSON.stringify(toolCall.arguments, null, 2)}`,

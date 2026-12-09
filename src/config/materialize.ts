@@ -2,7 +2,6 @@ import type { PluginManifestRegistry } from "../plugins/manifest-registry.js";
 import { isPlainObject, resolveUserPath } from "../utils.js";
 import { attachAgentListProjection } from "./agent-list-projection.js";
 import {
-  applyCompactionDefaults,
   applyContextPruningDefaults,
   applyAgentDefaults,
   applyMessageDefaults,
@@ -45,7 +44,6 @@ export function materializeRuntimeConfig(
   next = applySessionDefaults(next);
   next = applyAgentDefaults(next);
   next = applyContextPruningDefaults(next, options);
-  next = applyCompactionDefaults(next);
   next = applyModelDefaults(next, {
     manifestRegistry: options.manifestRegistry,
     loadManifestRegistry: options.loadManifestRegistry,
