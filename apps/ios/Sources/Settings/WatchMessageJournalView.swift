@@ -6,6 +6,7 @@ struct WatchMessageJournalView: View {
     @Environment(NodeAppModel.self) private var appModel
     @State private var journal: OpenClawWatchMessageJournal?
     @State private var entries: [OpenClawWatchMessageEntry] = []
+    @State private var connections: GatewaySettingsStore.GatewayRegistry = .empty
     @State private var pendingDiscard: OpenClawWatchMessageEntry?
     @State private var isUpdating = false
     @State private var didLoad = false
@@ -13,46 +14,40 @@ struct WatchMessageJournalView: View {
     @State private var refreshID = 0
 
     var body: some View {
-        Form {
-            if let warning = self.appModel.watchChatDeliveryWarning {
-                Section {
-                    Text(warning)
-                        .font(OpenClawType.body)
-                        .foregroundStyle(OpenClawBrand.warn)
-                }
-            }
+        List {
             if let notice = self.notice {
                 Section {
                     Text(notice)
-                        .font(OpenClawType.body)
+                        .font(SettingsType.label)
                     Button {
                         self.refreshID &+= 1
                     } label: {
                         Text("Try again")
-                            .font(OpenClawType.subheadSemiBold)
+                            .font(SettingsType.label)
                     }
                 }
-            }
-            if !self.didLoad {
-                ProgressView()
-            } else if self.entries.isEmpty, self.notice == nil {
-                Text("No saved Watch messages")
-                    .font(OpenClawType.body)
-                    .foregroundStyle(.secondary)
+            } else if let warning = self.appModel.watchChatDeliveryWarning {
+                Text(warning)
+                    .font(SettingsType.label)
+                    .foregroundStyle(OpenClawBrand.warn)
             }
             ForEach(self.entries) { entry in
-                Section {
-                    self.message(entry)
-                }
+                self.message(entry)
             }
-            Section {
-                Text(
-                    """
-                    Dismiss hides finished messages; receipts expire after 48 hours. \
-                    Messages marked “Needs review” stay until you discard them.
-                    """)
-                    .font(OpenClawType.footnote)
-                    .foregroundStyle(.secondary)
+        }
+        .listStyle(.plain)
+        .overlay {
+            if !self.didLoad, self.appModel.watchChatDeliveryWarning == nil {
+                ProgressView()
+            } else if self.entries.isEmpty, self.notice == nil, self.appModel.watchChatDeliveryWarning == nil {
+                ContentUnavailableView {
+                    Label {
+                        Text("No saved Watch messages")
+                            .font(OpenClawType.headline)
+                    } icon: {
+                        Image(systemName: "applewatch")
+                    }
+                }
             }
         }
         .navigationTitle("Message Delivery")
@@ -77,62 +72,70 @@ struct WatchMessageJournalView: View {
     }
 
     private func message(_ entry: OpenClawWatchMessageEntry) -> some View {
-        VStack(alignment: .leading, spacing: 10) {
-            Text(Self.statusTitle(entry))
-                .font(OpenClawType.subheadSemiBold)
-            if let text = entry.displayText, !text.isEmpty {
-                Text(verbatim: text)
-                    .font(OpenClawType.body)
+        HStack(alignment: .top, spacing: 8) {
+            VStack(alignment: .leading, spacing: 6) {
+                Text(verbatim: entry.displayText ?? "")
+                    .font(OpenClawType.headline)
                     .lineLimit(8)
                     .textSelection(.enabled)
-            }
-            if let context = entry.command?.context {
-                Text(verbatim: "\(context.agentId) · \(context.sessionKey)")
-                    .font(OpenClawType.caption)
-                    .foregroundStyle(.secondary)
-            }
-            if let gatewayID = entry.owner?.gatewayStableID {
-                Text(verbatim: gatewayID)
-                    .font(OpenClawType.caption)
-                    .foregroundStyle(.secondary)
-                    .lineLimit(2)
-            }
-            if let explanation = Self.explanation(entry) {
-                Text(explanation)
-                    .font(OpenClawType.caption)
-                    .foregroundStyle(.secondary)
-            }
-            if entry.skippedConflictingCopy {
-                Text("An older copy conflicted with this message and wasn’t sent from this iPhone.")
-                    .font(OpenClawType.caption)
-                    .foregroundStyle(.secondary)
-            }
-            if case let .reply(text) = entry.receipt?.terminal?.outcome {
-                DisclosureGroup {
-                    Text(verbatim: text)
-                        .font(OpenClawType.body)
-                        .textSelection(.enabled)
-                } label: {
-                    Text("Reply")
-                        .font(OpenClawType.captionSemiBold)
+                HStack(spacing: 6) {
+                    Circle()
+                        .fill(Self.statusColor(entry))
+                        .frame(width: 7, height: 7)
+                        .accessibilityHidden(true)
+                    Text(Self.statusTitle(entry))
+                        .font(SettingsType.description)
+                        .foregroundStyle(SettingsInk.secondary)
+                }
+                if let owner = entry.owner, let connection = self.connections.entries.first(where: {
+                    GatewayStableIdentifier.matches($0.stableID, owner.gatewayStableID)
+                }) {
+                    Text(verbatim: self.connections.compactName(for: connection))
+                        .font(SettingsType.footnote)
+                        .foregroundStyle(SettingsInk.secondary)
+                }
+                if let context = entry.command?.context {
+                    Text(verbatim: "\(context.agentId) · \(context.sessionKey)")
+                        .font(SettingsType.footnote)
+                        .foregroundStyle(SettingsInk.secondary)
+                }
+                if let explanation = Self.explanation(entry) {
+                    Text(explanation)
+                        .font(SettingsType.footnote)
+                        .foregroundStyle(SettingsInk.secondary)
+                }
+                if entry.skippedConflictingCopy {
+                    Text("An older copy was different, so this iPhone didn’t send it.")
+                        .font(SettingsType.footnote)
+                        .foregroundStyle(SettingsInk.secondary)
+                }
+                if case let .reply(text) = entry.receipt?.terminal?.outcome {
+                    DisclosureGroup {
+                        Text(verbatim: text)
+                            .font(SettingsType.label)
+                            .textSelection(.enabled)
+                    } label: {
+                        Text("Reply")
+                            .font(OpenClawType.subheadSemiBold)
+                    }
                 }
             }
-            HStack {
+            .frame(maxWidth: .infinity, alignment: .leading)
+            Menu {
                 if let text = entry.displayText, !text.isEmpty {
                     Button {
                         UIPasteboard.general.string = text
                     } label: {
                         Label("Copy message", systemImage: "doc.on.doc")
-                            .font(OpenClawType.captionSemiBold)
+                            .font(SettingsType.label)
                     }
                 }
-                Spacer()
                 if entry.phase == .needsReview {
                     Button(role: .destructive) {
                         self.pendingDiscard = entry
                     } label: {
                         Label("Discard…", systemImage: "trash")
-                            .font(OpenClawType.captionSemiBold)
+                            .font(SettingsType.label)
                     }
                     .disabled(self.isUpdating)
                 } else if entry.receipt?.terminal != nil {
@@ -140,14 +143,29 @@ struct WatchMessageJournalView: View {
                         Task { await self.remove(entry) }
                     } label: {
                         Label("Dismiss", systemImage: "xmark")
-                            .font(OpenClawType.captionSemiBold)
+                            .font(SettingsType.label)
                     }
                     .disabled(self.isUpdating)
                 }
+            } label: {
+                Image(systemName: "ellipsis")
+                    .foregroundStyle(.primary)
+                    .frame(width: 44, height: 44)
+                    .contentShape(Rectangle())
             }
             .buttonStyle(.borderless)
+            .accessibilityLabel("Message actions")
         }
-        .padding(.vertical, 4)
+        .padding(.vertical, 6)
+    }
+
+    private static func statusColor(_ entry: OpenClawWatchMessageEntry) -> Color {
+        switch entry.receipt?.terminal?.outcome {
+        case .reply, .forwarded: Color(uiColor: .systemGreen)
+        case .uncertain: OpenClawBrand.warn
+        case .failed: OpenClawBrand.danger
+        default: OpenClawBrand.textTertiary
+        }
     }
 
     static func statusTitle(_ entry: OpenClawWatchMessageEntry) -> String {
@@ -167,14 +185,15 @@ struct WatchMessageJournalView: View {
         case .sending: return String(localized: "Sending")
         case .accepted: return String(localized: "Accepted")
         case .receiptReady, .received: return String(localized: "Result saved")
-        case .needsReview: return entry
-            .skippedConflictingCopy ? String(localized: "Not sent") : String(localized: "Needs review")
+        case .needsReview where entry.owner == nil: return String(localized: "Not sent · Original connection unknown")
+        case .needsReview where entry.skippedConflictingCopy: return String(localized: "Not sent")
+        case .needsReview: return String(localized: "Needs review")
         case .tombstone: return String(localized: "Discarded")
         }
     }
 
     private static func explanation(_ entry: OpenClawWatchMessageEntry) -> String? {
-        if entry.phase == .needsReview, !entry.skippedConflictingCopy {
+        if entry.phase == .needsReview, entry.owner != nil, !entry.skippedConflictingCopy {
             return String(
                 localized: "Saved by an older app; not sent again. Copy it to Chat to send it.")
         }
@@ -188,6 +207,7 @@ struct WatchMessageJournalView: View {
         self.notice = nil
         self.entries = []
         self.didLoad = false
+        self.connections = self.appModel.loadDisplayedGatewayRegistry()
         do {
             let journal = try await self.appModel.watchMessageJournal()
             try Task.checkCancellation()

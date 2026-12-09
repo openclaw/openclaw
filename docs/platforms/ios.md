@@ -554,14 +554,18 @@ delivery operation or when the delivery list opens, not by a background timer.
 Previously saved messages marked **Needs review** remain on iPhone until you
 discard them or forget their Gateway.
 
-The phone retains hash-only import markers after Discard or Forget so an older
-app's saved queue cannot restore identical deleted text on a later upgrade.
-If an older copy conflicts with a saved message, iPhone keeps the saved message
-and shows a note on it in **Message Delivery**. A saved message previously marked
-**Needs review** is labeled **Not sent** once the conflict is resolved. The older
-copy is dropped without sending it. Messages from a forgotten Gateway stay deleted.
-New Watch messages can still send. **Reset Onboarding** erases all local client state, including
-the old queue and its import markers.
+The phone remembers which old messages you discarded or removed with a
+connection. An older app’s queue cannot restore those messages. If an
+older copy conflicts with a saved message, **Message Delivery** keeps the
+saved copy and explains why the other one was skipped.
+
+After you forget and re-pair a connection, an old unsent note may have no
+record of which pairing it came from. If iPhone has never seen its ID, it
+keeps the note on the phone with **Not sent · Original connection unknown**.
+It does not add the note to a conversation or send it. You can copy or
+discard it from the message’s actions menu. This can also make a previously
+unseen note written before Forget readable on the phone. **Reset Onboarding**
+erases all local client state, including saved Watch messages.
 
 Only the reply belonging to the submitted turn is read aloud. Switching the
 Gateway or chat on iPhone retires the pending spoken reply and clears the old

@@ -6737,7 +6737,12 @@ extension NodeAppModel {
             let journal = databases.watchMessages
             if self.preparedWatchJournal !== journal {
                 let snapshot = try WatchMessageLegacyDefaults.prepare(.standard)
-                try await journal.importLegacy(snapshot.legacyImport, nowMs: WatchMessagingPayloadCodec.nowMs())
+                let registeredIDs = snapshot.legacyImport.messages.isEmpty
+                    ? [] : GatewaySettingsStore.loadSavedGatewayRegistry()?.entries.map(\.stableID)
+                try await journal.importLegacy(
+                    snapshot.legacyImport,
+                    nowMs: WatchMessagingPayloadCodec.nowMs(),
+                    registeredGatewayIDs: registeredIDs)
                 guard self.clientDatabases === databases else { throw CancellationError() }
                 // Another caller may have completed this same preparation while import awaited.
                 guard self.preparedWatchJournal !== journal else { return journal }

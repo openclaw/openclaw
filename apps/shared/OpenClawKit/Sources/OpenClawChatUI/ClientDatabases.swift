@@ -14,7 +14,7 @@ private enum GatewayRemovalPhase: Int {
     case scrubbing = 3
 }
 
-private struct RegisteredGatewayIDs {
+struct RegisteredGatewayIDs {
     private let exactIDs: Set<Data>
 
     init(_ gatewayIDs: [String]) {

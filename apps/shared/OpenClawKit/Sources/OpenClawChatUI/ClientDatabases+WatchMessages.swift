@@ -59,7 +59,9 @@ extension OpenClawWatchMessageJournal {
 
     /// Reconcile every captured snapshot: an older app may write again after import.
     /// Hash-only receipts survive Forget and never grant permission to send.
-    public func importLegacy(_ prepared: OpenClawWatchMessageLegacyImport, nowMs: Int64) throws {
+    public func importLegacy(
+        _ prepared: OpenClawWatchMessageLegacyImport, nowMs: Int64, registeredGatewayIDs: [String]? = nil) throws
+    {
         guard nowMs >= 0, nowMs <= Int64.max - OpenClawWatchChatDeliveryCodec.lifetimeMs else {
             throw OpenClawWatchChatDeliveryError(code: "clock_error", message: "Check the date and time on iPhone.")
         }
@@ -70,6 +72,7 @@ extension OpenClawWatchMessageJournal {
         }
         let recentIDs = Array(recent.suffix(128))
         let retiredIDs = Set(recentIDs.map { Data($0.utf8) })
+        let registered = registeredGatewayIDs.map(RegisteredGatewayIDs.init)
         try self.queue.write { db in
             var importedIDs = Set<Data>()
             for message in prepared.messages {
@@ -107,21 +110,25 @@ extension OpenClawWatchMessageJournal {
                         try Self.markConflictingCopySkipped(db, id: message.id)
                     }
                 } else if !retired {
+                    let keepLocal = message.gatewayStableID.flatMap { registered?.contains($0) } ?? true
                     try db.execute(
                         sql: """
                         INSERT INTO watch_message_journal(
                             command_id, gateway_id, legacy_text, submitted_at_ms, admitted_at_ms, phase,
                             receipt_destination
                         )
-                        SELECT ?, ?, ?, ?, ?, 'needsReview', 'phone'
-                        WHERE NOT EXISTS(
-                            SELECT 1 FROM forgotten_gateways
-                            WHERE gateway_hash = ? AND (\(OpenClawClientDatabases.committedGatewayErasurePredicate))
+                        SELECT ?, CASE WHEN forgotten THEN NULL ELSE ? END, ?, ?, ?, 'needsReview', 'phone'
+                        FROM (
+                            SELECT EXISTS(
+                                SELECT 1 FROM forgotten_gateways
+                                WHERE gateway_hash = ? AND (\(OpenClawClientDatabases.committedGatewayErasurePredicate))
+                            ) AS forgotten
                         )
+                        WHERE NOT forgotten OR ?
                         """,
                         arguments: [
                             message.id, message.gatewayStableID, message.text, message.submittedAtMs, nowMs,
-                            message.gatewayStableID.map(OpenClawClientDatabases.gatewayIdentityHash),
+                            message.gatewayStableID.map(OpenClawClientDatabases.gatewayIdentityHash), keepLocal,
                         ])
                     if db.changesCount == 0 { savedHash = nil }
                 }
