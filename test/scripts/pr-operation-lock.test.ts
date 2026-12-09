@@ -845,7 +845,7 @@ describePosix("scripts/pr per-PR operation lock", () => {
     { lookup: "git-common", status: 1 },
   ])(
     "releases the real owner after $lookup lookup in an EXIT trap with status $status",
-    async ({ lookup, status }, { signal }) => {
+    async ({ lookup, status }) => {
       const repoDir = createRepo();
       // Bash 5.1/5.2 bare return inside EXIT uses the pre-trap status, even
       // in a nested root lookup. Use the real helpers rather than bashSource's override.
@@ -886,7 +886,7 @@ describePosix("scripts/pr per-PR operation lock", () => {
       child.stdout!.on("data", (chunk) => (stdout += chunk));
       child.stderr!.on("data", (chunk) => (stderr += chunk));
       try {
-        await withinTest(childCompletion(child, "close"), signal);
+        await childCompletion(child, "close");
         expect(child.exitCode, stdout + stderr).toBe(status);
         expect(child.signalCode).toBeNull();
         expect(stderr).toBe("");
