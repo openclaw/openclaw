@@ -22,11 +22,22 @@ import { leanToolResults } from "./tool-results.js";
 
 const isMemoryScribe = (scope: unknown) => scope === "memory" || hasMemorySourceSelection(scope);
 
+function prepareMemoryImportInput(input: unknown) {
+  return isRecord(input) && input.operation === "check" && !Object.hasOwn(input, "file")
+    ? { ...input, file: { path: "workspace" } }
+    : input;
+}
+
 function bindSelectedMemoryImport(tool: AnyAgentTool, context: OpenClawPluginToolContext) {
   const execute = tool.execute;
   const reader = memoryImportReader(context);
   tool.parameters = SelectedMemoryImportProgressInput;
-  tool.execute = async (id, input, signal, onUpdate) => {
+  const prepare = tool.prepareArguments;
+  tool.prepareArguments = prepare
+    ? (args) => prepareMemoryImportInput(prepare(args))
+    : prepareMemoryImportInput;
+  tool.execute = async (id, raw, signal, onUpdate) => {
+    const input = prepareMemoryImportInput(raw);
     if (!Check(SelectedMemoryImportProgressInput, input)) {
       const issue = schemaErrors(SelectedMemoryImportProgressInput, input)[0];
       return rejectMemoryImportInput(

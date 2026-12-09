@@ -103,6 +103,11 @@ it("publishes one source selector for a Memory completion across provider schema
     file: { path: row },
     result: { excerpt: "#1", items: rowItems },
   };
+  const prepare = expectDefined(tool.prepareArguments, "Memory import argument preparation");
+  const originalCheck = { operation: "check" };
+  expect(prepare(originalCheck)).toEqual({ operation: "check", file: { path: "workspace" } });
+  const noSource = { operation: "complete" };
+  expect(prepare(noSource)).toBe(noSource);
   const skipped = { kind: "skip", text: "No additional durable facts." };
   const preference = { kind: "preference", text: "The user prefers the Cedarorbit notebook." };
   for (const modelProvider of ["openai", "anthropic", "google", "openai-compatible", "deepseek"]) {
@@ -121,7 +126,7 @@ it("publishes one source selector for a Memory completion across provider schema
               : {}),
           });
     for (const invalid of [
-      { operation: "complete" },
+      prepare(noSource),
       { operation: "complete", result: workspace.result },
       mixed,
       { ...workspace, row: mixed.row },
@@ -134,6 +139,7 @@ it("publishes one source selector for a Memory completion across provider schema
       expect(Check(schema, invalid)).toBe(false);
     }
     for (const valid of [
+      prepare(originalCheck),
       { operation: "check", file: { path: "workspace" } },
       { operation: "check", file: { path: "lancedb" } },
       workspace,
