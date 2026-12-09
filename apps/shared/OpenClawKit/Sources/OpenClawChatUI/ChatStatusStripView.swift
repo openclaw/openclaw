@@ -56,8 +56,8 @@ struct ChatStatusStripView: View {
     private func row(_ status: OpenClawChatStatus) -> some View {
         HStack(spacing: 10) {
             ZStack {
-                self.mark(status.tone)
-                    .id(status.tone)
+                self.mark(status)
+                    .id(Self.markID(status))
                     .transition(Self.swap)
             }
             // One sentence at a time: the old one is gone before the new one is readable, while the
@@ -135,18 +135,24 @@ struct ChatStatusStripView: View {
         insertion: .opacity.animation(.easeOut(duration: 0.16).delay(0.1)),
         removal: .opacity.animation(.easeIn(duration: 0.08)))
 
-    private func mark(_ tone: OpenClawChatStatus.Tone) -> some View {
+    private static func markID(_ status: OpenClawChatStatus) -> String {
+        status.tone == .progress ? "progress" : self.symbol(status)
+    }
+
+    private static func symbol(_ status: OpenClawChatStatus) -> String {
+        if let systemImage = status.systemImage { return systemImage }
+        return status.tone == .info ? "info.circle" : "exclamationmark.circle"
+    }
+
+    private func mark(_ status: OpenClawChatStatus) -> some View {
         ZStack {
-            switch tone {
-            case .progress:
+            if status.tone == .progress {
                 // The app's spinner in neutral ink: waiting is not an error.
                 ProgressView()
                     .controlSize(.small)
                     .tint(OpenClawChatTheme.muted)
-            case .info:
-                Image(systemName: "info.circle")
-            case .error:
-                Image(systemName: "exclamationmark.circle")
+            } else {
+                Image(systemName: Self.symbol(status))
             }
         }
         // The symbol takes the sentence's own size, so it scales with it.

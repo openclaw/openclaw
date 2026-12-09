@@ -53,6 +53,7 @@ public struct OpenClawChatStatus: Sendable {
     /// rest of the sentence and the action stay whole.
     public var truncatable: String?
     public var tone: Tone
+    public var systemImage: String?
     public var action: Action?
     public var clearing: Clearing
     public var scope: Scope
@@ -65,6 +66,7 @@ public struct OpenClawChatStatus: Sendable {
         text: String,
         truncatable: String? = nil,
         tone: Tone,
+        systemImage: String? = nil,
         action: Action? = nil,
         clearing: Clearing = .byOwner,
         scope: Scope = .chat,
@@ -75,6 +77,7 @@ public struct OpenClawChatStatus: Sendable {
         self.text = text
         self.truncatable = truncatable
         self.tone = tone
+        self.systemImage = systemImage
         self.action = action
         self.clearing = clearing
         self.scope = scope
@@ -91,7 +94,7 @@ extension OpenClawChatStatus: Equatable {
     /// Two statuses look and read the same; the action's closure is not part of what shows.
     public static func == (lhs: Self, rhs: Self) -> Bool {
         lhs.id == rhs.id && lhs.priority == rhs.priority && lhs.text == rhs.text &&
-            lhs.truncatable == rhs.truncatable && lhs.tone == rhs.tone &&
+            lhs.truncatable == rhs.truncatable && lhs.tone == rhs.tone && lhs.systemImage == rhs.systemImage &&
             lhs.action?.title == rhs.action?.title && lhs.clearing == rhs.clearing
     }
 }

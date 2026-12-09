@@ -13,6 +13,7 @@ enum ChatConnectionStatus: Equatable {
     case signIn(GatewayConnectionProblem)
     case pairing(GatewayConnectionProblem)
     case certificate(GatewayConnectionProblem)
+    case problem(GatewayConnectionProblem)
 
     struct Input: Equatable {
         var state: GatewayDisplayState
@@ -38,8 +39,8 @@ enum ChatConnectionStatus: Equatable {
 
     private static func resolveConnection(_ input: Input) -> ChatConnectionStatus? {
         guard !input.isFirstSetup, input.state != .connected else { return nil }
-        if input.state == .error, let problem = input.problem, let status = rejection(problem) {
-            return status
+        if input.state == .error, let problem = input.problem, !problem.isUnreachable {
+            return self.rejection(problem) ?? .problem(problem)
         }
         if input.approvalFailedUnreachable { return .unreachable }
         switch input.state {
@@ -47,8 +48,7 @@ enum ChatConnectionStatus: Equatable {
             return nil
         case .error:
             // After a network failure the app keeps trying on its own (backing off, never giving up), so the
-            // strip waits with it, without a button. Other problems (an old Gateway, rate limits, Tailscale)
-            // keep the app's problem banner.
+            // strip waits with it, without a button.
             return input.problem?.isUnreachable == true ? .reconnecting : nil
         case .connecting:
             return .reconnecting
@@ -61,15 +61,30 @@ enum ChatConnectionStatus: Equatable {
     /// there. When the chat itself is connected the strip is empty and the banner keeps the problem.
     static func carries(_ problem: GatewayConnectionProblem, chatState: GatewayDisplayState) -> Bool {
         if problem.isUnreachable { return chatState != .connected }
-        return chatState == .error && self.rejection(problem) != nil
+        return chatState == .error
     }
 
     private static func rejection(_ problem: GatewayConnectionProblem) -> ChatConnectionStatus? {
-        if problem.needsCredentialUpdate { return .signIn(problem) }
         if problem.needsPairingApproval { return .pairing(problem) }
+        guard GatewayProblemRecovery.actsInStrip(on: problem) else { return nil }
+        if problem.needsCredentialUpdate { return .signIn(problem) }
         switch problem.kind {
         case .tlsPinMismatch, .tlsCertificateUntrusted: return .certificate(problem)
         default: return nil
+        }
+    }
+
+    static func symbol(for problem: GatewayConnectionProblem) -> String {
+        if problem.needsPairingApproval {
+            return UIDevice.current.userInterfaceIdiom == .pad ? "ipad" : "iphone"
+        }
+        if problem.needsCredentialUpdate { return "key" }
+        switch problem.kind {
+        case .deviceIdentityRequired, .deviceSignatureExpired, .deviceNonceRequired, .deviceNonceMismatch,
+             .deviceSignatureInvalid, .devicePublicKeyInvalid, .deviceIdMismatch:
+            return "lock.shield"
+        default:
+            return "exclamationmark.triangle"
         }
     }
 
@@ -109,6 +124,7 @@ enum ChatConnectionStatus: Equatable {
             _ priority: Int,
             _ format: String,
             tone: OpenClawChatStatus.Tone,
+            systemImage: String? = nil,
             action: OpenClawChatStatus.Action? = nil,
             delay: Duration = .zero) -> OpenClawChatStatus
         {
@@ -118,6 +134,7 @@ enum ChatConnectionStatus: Equatable {
                 text: String(format: format, host),
                 truncatable: host,
                 tone: tone,
+                systemImage: systemImage,
                 action: action,
                 scope: .app,
                 appearDelay: delay)
@@ -149,6 +166,7 @@ enum ChatConnectionStatus: Equatable {
                 OpenClawChatStatusPriority.unreachable,
                 String(localized: "Sign in to %@ again"),
                 tone: .error,
+                systemImage: Self.symbol(for: problem),
                 action: recovery?.action(for: problem, retry: tryAgain))
         case let .pairing(problem):
             return status(
@@ -157,6 +175,7 @@ enum ChatConnectionStatus: Equatable {
                     ? String(localized: "Approve this iPad on %@")
                     : String(localized: "Approve this iPhone on %@"),
                 tone: .error,
+                systemImage: Self.symbol(for: problem),
                 action: recovery?.action(for: problem, retry: tryAgain))
         case let .certificate(problem):
             return status(
@@ -165,7 +184,17 @@ enum ChatConnectionStatus: Equatable {
                     ? String(localized: "Verify %@ again")
                     : String(localized: "Can’t verify %@"),
                 tone: .error,
+                systemImage: Self.symbol(for: problem),
                 action: recovery?.action(for: problem, retry: tryAgain))
+        case let .problem(problem):
+            return OpenClawChatStatus(
+                id: Self.stripID,
+                priority: OpenClawChatStatusPriority.unreachable,
+                text: problem.localizedTitle,
+                tone: .error,
+                systemImage: Self.symbol(for: problem),
+                action: recovery?.details,
+                scope: .app)
         }
     }
 }
@@ -174,6 +203,14 @@ enum ChatConnectionStatus: Equatable {
 /// The strip reuses it so a problem has one recovery wherever it shows.
 struct GatewayProblemRecovery {
     let perform: @MainActor (GatewayConnectionProblem) -> Void
+    let showDetails: @MainActor () -> Void
+
+    static func actsInStrip(on problem: GatewayConnectionProblem) -> Bool {
+        switch GatewayProblemPrimaryAction.route(for: problem) {
+        case .retry, .trustCertificate, .openSettings: true
+        case .resetOnboarding, .protocolMismatch: false
+        }
+    }
 
     /// The strip's short name for the banner's action. Resetting onboarding forgets every Gateway, so the
     /// strip never offers it; the banner keeps it.
@@ -182,6 +219,9 @@ struct GatewayProblemRecovery {
         for problem: GatewayConnectionProblem,
         retry: OpenClawChatStatus.Action) -> OpenClawChatStatus.Action?
     {
+        if problem.needsPairingApproval {
+            return OpenClawChatStatus.Action(title: String(localized: "Show steps")) { self.showDetails() }
+        }
         let title: String
         switch GatewayProblemPrimaryAction.route(for: problem) {
         case .retry: return retry
@@ -190,6 +230,11 @@ struct GatewayProblemRecovery {
         case .openSettings: title = String(localized: "Settings")
         }
         return OpenClawChatStatus.Action(title: title) { self.perform(problem) }
+    }
+
+    @MainActor
+    var details: OpenClawChatStatus.Action {
+        OpenClawChatStatus.Action(title: String(localized: "Details")) { self.showDetails() }
     }
 }
 

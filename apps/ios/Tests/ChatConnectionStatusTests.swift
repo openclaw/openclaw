@@ -54,15 +54,46 @@ struct ChatConnectionStatusTests {
     }
 
     @Test
-    func `sign-in, pairing and certificate problems show in the strip, other problems keep the banner`() {
-        let token = self.problem(.gatewayAuthTokenMismatch)
+    func `every Gateway problem shows in the strip, with its own recovery when the strip has one`() {
+        let token = self.problem(.gatewayAuthTokenMissing)
         let pairing = self.problem(.pairingRequired)
         let certificate = self.problem(.tlsPinMismatch, owner: .network)
         #expect(ChatConnectionStatus.resolve(self.input(.error, problem: token)) == .signIn(token))
         #expect(ChatConnectionStatus.resolve(self.input(.error, problem: pairing)) == .pairing(pairing))
         #expect(ChatConnectionStatus.resolve(self.input(.error, problem: certificate)) == .certificate(certificate))
-        #expect(ChatConnectionStatus.resolve(self.input(.error, problem: self.problem(.protocolMismatch))) == nil)
+        for kind in [GatewayConnectionProblem.Kind.protocolMismatch, .gatewayAuthTokenMismatch, .unknown] {
+            let problem = self.problem(kind)
+            #expect(ChatConnectionStatus.resolve(self.input(.error, problem: problem)) == .problem(problem))
+        }
         #expect(ChatConnectionStatus.resolve(self.input(.error)) == nil)
+    }
+
+    @MainActor
+    private final class DetailsCount {
+        var value = 0
+    }
+
+    @Test
+    @MainActor
+    func `a problem without its own recovery names its title and opens its details`() async {
+        let detailsShown = DetailsCount()
+        let recovery = GatewayProblemRecovery(perform: { _ in }, showDetails: { detailsShown.value += 1 })
+        let rejected = GatewayConnectionProblem(
+            kind: .unknown,
+            owner: .unknown,
+            title: "Gateway rejected the connection",
+            message: "operator role policies require a verified user identity",
+            retryable: false,
+            pauseReconnect: true)
+        let status = ChatConnectionStatus.problem(rejected)
+            .strip(host: "Studio", waitBeforeShowing: .zero, recovery: recovery) {}
+        #expect(status.text == "Gateway rejected the connection")
+        #expect(status.systemImage == "exclamationmark.triangle")
+        #expect(status.action?.title == "Details")
+        #expect(ChatConnectionStatus.symbol(for: self.problem(.gatewayAuthTokenMismatch)) == "key")
+        #expect(ChatConnectionStatus.symbol(for: self.problem(.deviceSignatureExpired)) == "lock.shield")
+        await status.action?.perform()
+        #expect(detailsShown.value == 1)
     }
 
     @Test
@@ -72,7 +103,8 @@ struct ChatConnectionStatusTests {
         // The chat itself is connected, so its strip is empty: the banner keeps the problem.
         #expect(!ChatConnectionStatus.carries(pairing, chatState: .connected))
         #expect(ChatConnectionStatus.carries(self.unreachableProblem, chatState: .connecting))
-        #expect(!ChatConnectionStatus.carries(self.problem(.protocolMismatch), chatState: .error))
+        #expect(ChatConnectionStatus.carries(self.problem(.protocolMismatch), chatState: .error))
+        #expect(!ChatConnectionStatus.carries(self.problem(.protocolMismatch), chatState: .connected))
     }
 
     @Test
@@ -120,10 +152,11 @@ struct ChatConnectionStatusTests {
     @Test
     @MainActor
     func `the strip names the banner's recovery short and never offers to reset onboarding`() {
-        let recovery = GatewayProblemRecovery { _ in }
+        let recovery = GatewayProblemRecovery(perform: { _ in }, showDetails: {})
         let retry = OpenClawChatStatus.Action(title: "Try again") {}
         #expect(recovery.action(for: self.problem(.gatewayAuthTokenMismatch), retry: retry) == nil)
-        #expect(recovery.action(for: self.problem(.pairingRequired), retry: retry)?.title == "Settings")
+        #expect(recovery.action(for: self.problem(.gatewayAuthTokenMissing), retry: retry)?.title == "Settings")
+        #expect(recovery.action(for: self.problem(.pairingRequired), retry: retry)?.title == "Show steps")
         #expect(recovery.action(for: self.unreachableProblem, retry: retry)?.title == "Try again")
     }
 
@@ -198,7 +231,13 @@ struct ChatConnectionStatusTests {
         now += .seconds(2)
         #expect(strip.current == nil)
 
-        for kind in [GatewayConnectionProblem.Kind.gatewayAuthTokenMismatch, .pairingRequired, .tlsPinMismatch] {
+        let kinds: [GatewayConnectionProblem.Kind] = [
+            .gatewayAuthTokenMismatch,
+            .pairingRequired,
+            .tlsPinMismatch,
+            .unknown,
+        ]
+        for kind in kinds {
             show(.active, .connecting)
             show(.active, .error, problem: self.problem(kind))
             #expect(strip.current?.priority == OpenClawChatStatusPriority.unreachable)
