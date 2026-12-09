@@ -134,8 +134,8 @@ function prepareEnvelopeSerialization(
         }
         const bytes = Buffer.allocUnsafe(size);
         let offset = 0;
-        for (const { field, prefix } of segments) {
-          offset += prefix.copy(bytes, offset);
+        for (const { field, prefix: stablePrefix } of segments) {
+          offset += stablePrefix.copy(bytes, offset);
           offset += bytes.write(field === "ancestorSessions" ? ancestors : references, offset);
         }
         suffix.copy(bytes, offset);
