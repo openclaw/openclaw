@@ -1,14 +1,14 @@
 ---
-summary: "Connect Drex Max v1.1 as a native Decision model"
+summary: "Connect Drex Max v1.2 as a native Decision model"
 title: "Nace"
 read_when:
   - Configuring Nace credentials for native decisions
-  - Selecting Drex Max v1.1 for typed decisions
+  - Selecting Drex Max v1.2 for typed decisions
 ---
 
 # Nace
 
-Drex Max v1.1 answers typed questions with probabilities instead of
+Drex Max v1.2 answers typed questions with probabilities instead of
 generating chat text. OpenClaw uses its native OpenAI Decisions-compatible endpoint:
 
 ```text
@@ -41,7 +41,7 @@ Select the [Decision model](/concepts/decision-models) explicitly:
 ```json5
 {
   agents: {
-    defaults: { decisionModel: "nace/drex-max-v1.1" },
+    defaults: { decisionModel: "nace/drex-max-v1.2" },
   },
 }
 ```
@@ -69,16 +69,18 @@ supported. There is no chat-completions fallback.
 
 ## Limits and routing
 
-Drex Max v1.1 documents 512 questions, but this adapter uses the shared OpenAI
+Drex Max v1.2 documents 512 questions, but this adapter uses the shared OpenAI
 Decisions transport's conservative limit of 400. Choice and Score questions
 accept 2–255 options or levels. Its 262,144-token limit covers the **whole packed
 request**: state, all questions, formatting, and decision markers. It is not a
 per-question budget. The upstream serialized-body limit is 4 MiB. The provider
 rejects oversized requests; OpenClaw does not truncate or split the evidence.
 
-The selected model is pinned to `drex-max-v1.1`; this adapter does not substitute
-`drex-latest` or retired aliases. Nace documents that model availability can vary
-by environment and API key. A catalog entry does not establish access.
+The selected model is pinned to `drex-max-v1.2`; this adapter does not substitute
+`drex-latest` or retired aliases. Nace retired `drex-max-v1.1` on 2026-11-25 and
+answers requests that name it with `drex-max-v1.2`. Nace documents that model
+availability can vary by environment and API key. A catalog entry does not
+establish access.
 
 The default base URL is `https://console.nace.ai/v1`.
 Normal provider base-URL and prepared request-header overrides apply; the transport

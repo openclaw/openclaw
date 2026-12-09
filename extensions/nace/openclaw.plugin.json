@@ -60,8 +60,8 @@
         "baseUrl": "https://console.nace.ai/v1",
         "models": [
           {
-            "id": "drex-max-v1.1",
-            "name": "Drex Max v1.1",
+            "id": "drex-max-v1.2",
+            "name": "Drex Max v1.2",
             "input": [
               "text"
             ],

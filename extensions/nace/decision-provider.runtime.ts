@@ -12,7 +12,7 @@ export async function evaluateNaceDecision(
   context.signal.throwIfAborted();
   if (
     context.model.provider !== "nace" ||
-    context.model.id !== "drex-max-v1.1" ||
+    context.model.id !== "drex-max-v1.2" ||
     context.model.api !== undefined ||
     (batch.state.type !== "text" && batch.state.type !== "json") ||
     Object.values(batch.questions).some(
