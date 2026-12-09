@@ -1,3 +1,4 @@
+import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import fs from "node:fs/promises";
 import os from "node:os";
@@ -175,16 +176,18 @@ it("runs the Notion checkpoint instructions against the store without a page-cou
     "utf8",
   );
   const notion = skill.split("## Learn from Notion")[1];
-  expect(notion).toBeDefined();
-  const checkpoint = notion.split("2. **Checkpoint.**")[1].split("3. **List.**")[0];
+  assert(notion);
+  const checkpoint = notion.match(/2\. \*\*Checkpoint\.\*\*([\s\S]*?)3\. \*\*List\.\*\*/)?.[1];
+  assert(checkpoint);
   expect(checkpoint).toContain("knowledge_scribe_checkpoint");
   expect(checkpoint).not.toMatch(/knowledge_lookup|knowledge_save_page|knowledge_edit_body/);
-  const record = notion.split("8. **Record.**")[1].split("9. **Snapshot.**")[0];
+  const record = notion.match(/8\. \*\*Record\.\*\*([\s\S]*?)9\. \*\*Snapshot\.\*\*/)?.[1];
+  assert(record);
   expect(record).toContain("knowledge_scribe_checkpoint");
   expect(record).not.toMatch(/knowledge_edit_body|Keep at most 250/);
-  const example = checkpoint.match(/```json\s*([\s\S]*?)```/);
-  expect(example).not.toBeNull();
-  const input: unknown = JSON.parse(example![1]);
+  const example = checkpoint.match(/```json\s*([\s\S]*?)```/)?.[1];
+  assert(example);
+  const input: unknown = JSON.parse(example);
   if (!Check(ScribeCheckpointInput, input)) {
     throw new Error("The Notion checkpoint example must satisfy the tool input schema.");
   }
@@ -192,6 +195,7 @@ it("runs the Notion checkpoint instructions against the store without a page-cou
   const connectionKey = createHash("sha256").update("notion", "utf8").digest("hex");
   const metadata = run({ operation: "read", scribe: "notion", keys: [`meta/${connectionKey}`] })
     .entries![0];
+  assert(metadata);
   expect(metadata.state).toEqual({
     start: "2026-12-01",
     connection: "notion",
@@ -257,9 +261,10 @@ it("runs the Notion checkpoint instructions against the store without a page-cou
   });
   run({ ...input, entries: [{ key: metadata.key, state: metadata.state }] });
   expect(
-    run({ operation: "read", scribe: "notion", keys: [metadata.key] }).entries![0].state,
+    run({ operation: "read", scribe: "notion", keys: [metadata.key] }).entries?.[0]?.state,
   ).toEqual(metadata.state);
-  const previous = second.entries!.slice(-1)[0];
+  const previous = second.entries!.at(-1);
+  assert(previous);
   run({
     ...input,
     entries: [
@@ -276,22 +281,18 @@ it("runs the Notion checkpoint instructions against the store without a page-cou
     run({ operation: "read", scribe: "notion", keys: [previous.key, `page/${connectionKey}/302`] })
       .entries,
   ).toEqual([previous]);
-  const otherKeys = ["notion/team", "notion~work"]
-    .map((name) => {
-      const key = createHash("sha256").update(name, "utf8").digest("hex");
-      const request = {
-        ...input,
-        entries: [
-          { key: `meta/${key}`, state: { ...metadata.state, connection: name, workspace: name } },
-          { key: `page/${key}/000`, state: { edited: "2026-12-07T17:00Z", outcome: "gone" } },
-          { key: `capped/${key}/2026-12-07`, state: { date: "2026-12-07" } },
-        ],
-      };
-      expect(Check(ScribeCheckpointInput, request)).toBe(true);
-      run(request);
-      return request.entries.map((entry) => entry.key);
-    })
-    .flat();
+  const otherKeys = ["notion/team", "notion~work"].flatMap((name) => {
+    const key = createHash("sha256").update(name, "utf8").digest("hex");
+    const entries: NonNullable<Parameters<typeof run>[0]["entries"]> = [
+      { key: `meta/${key}`, state: { ...metadata.state, connection: name, workspace: name } },
+      { key: `page/${key}/000`, state: { edited: "2026-12-07T17:00Z", outcome: "gone" } },
+      { key: `capped/${key}/2026-12-07`, state: { date: "2026-12-07" } },
+    ];
+    const request = { ...input, entries };
+    expect(Check(ScribeCheckpointInput, request)).toBe(true);
+    run(request);
+    return entries.map((entry) => entry.key);
+  });
   const others = run({ operation: "read", scribe: "notion", keys: otherKeys });
   let after: string | undefined;
   do {
