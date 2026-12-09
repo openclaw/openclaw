@@ -23,8 +23,7 @@ const enNewSessionSetup = {
       "This model can’t work in an existing device folder. Choose an OpenClaw model or another workspace; your folder path is kept.",
     deviceFolderPathRequired:
       "Enter an absolute path to an existing folder on the selected device.",
-    deviceFolderAttachmentsUnsupported:
-      "OpenClaw can’t send file attachments to an existing folder on a device. Remove the file attachments or choose another workspace.",
+    deviceFolderAttachmentsUnsupported: "Remove attached files or switch workspaces.",
     requiredWorkerHint: "Say what you’d like to work on.",
     requiredWorker: "Device",
     requiredWorkerUnavailable: runtime.requiredWorkerUnavailable,

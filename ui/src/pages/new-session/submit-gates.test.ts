@@ -580,6 +580,35 @@ describe("DraftSubmissionFlow submit gates", () => {
     },
   );
 
+  it("offers both recovery paths when a file blocks an existing device folder", async () => {
+    const { flow, gateway, place, context } = deviceFixture(
+      "build-mac",
+      {
+        id: "openclaw",
+        source: "model",
+        cloudPlacementExecutionMode: "worker-turn",
+        devicePlacement: { requiredNodeCommands: [], consumesWorkerSlot: true },
+      },
+      { deviceFolders: true },
+    );
+    await gateway.refreshCloudProfiles();
+    await vi.waitFor(() => expect(place.devices()).toHaveLength(1));
+    place.selectDevice("build-mac");
+    place.selectDeviceFolder("/srv/fixture-folder");
+
+    const pasted = { id: "pasted", mimeType: "text/plain", origin: "paste" } as const;
+    flow.attachmentDraft.replace([pasted]);
+    expectGate(flow);
+    flow.attachmentDraft.replace([pasted, { id: "file", mimeType: "text/plain", origin: "file" }]);
+    expectGate(flow, "folder", "Remove attached files or switch workspaces.");
+
+    flow.attachmentDraft.replace([pasted]);
+    expectGate(flow);
+    expect(flow.message).toBe("hello");
+    expect(flow.attachmentDraft.attachments).toEqual([pasted]);
+    expect(context.sessions.createResult).not.toHaveBeenCalled();
+  });
+
   it("blocks a retained device choice when the selected runtime cannot dispatch there", async () => {
     const fixture = deviceFixture(
       "build-mac",
