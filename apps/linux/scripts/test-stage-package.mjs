@@ -29,6 +29,10 @@ for (const platform of ["linux", "windows", "darwin"]) {
     const native = `node_modules/@openai/codex-${platform === "windows" ? "win32" : platform}-x64`;
     write(installed, `${core}/package.json`, { name: "openclaw" });
     write(installed, `${core}/openclaw.mjs`, "export {};\n");
+    const npmShim = "node_modules/.bin/openclaw";
+    const npmLock = `${core}/node_modules/.package-lock.json`;
+    write(installed, npmShim, "npm command shim\n");
+    write(installed, npmLock, { lockfileVersion: 3 });
     write(installed, `${core}/dist/build-info.json`, { commit });
     write(installed, `${core}/dist/plugin-sdk/index.d.ts`, "export declare const sdk: string;\n");
     write(installed, "node_modules/openai/package.json", { name: "openai", version: "7.30.1", main: "index.js" });
@@ -70,6 +74,13 @@ for (const platform of ["linux", "windows", "darwin"]) {
     assert.equal(decode(`${native}/vendor/codex`).toString(), "synthetic platform executable");
     const manifest = read(work, "manifest.json");
     assert.deepEqual(manifest.runtime, { flavor: "jit", executable: "bin/bun", entry: "package/node_modules/openclaw/openclaw.mjs" });
+    const entry = fs.readFileSync(path.join(work, manifest.runtime.entry));
+    const expectedEntry = platform === "linux" ? "OPENCLAW-BUN-RUNTIME-V1\nexport {};\n" : "export {};\n";
+    assert.deepEqual(entry, Buffer.from(expectedEntry), `entry bytes for ${platform}`);
+    for (const file of [npmShim, npmLock]) {
+      assert.equal(fs.existsSync(path.join(work, "package", file)), false, `staged npm metadata: ${file}`);
+      assert.equal(Object.hasOwn(manifest.files, `package/${file}`), false, `manifest npm metadata: ${file}`);
+    }
     assert.deepEqual(payloadWrites.toSorted(), platform === "linux"
       ? Object.keys(manifest.files).filter((file) => file.startsWith("package/")).toSorted()
       : []);

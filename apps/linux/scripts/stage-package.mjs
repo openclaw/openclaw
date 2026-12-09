@@ -41,7 +41,6 @@ export function stageInstalledPackage(installed, work, target, plan) {
   }));
   const destination = path.join(work, "package");
   fs.mkdirSync(destination);
-  // The desktop invokes the entry with Bun; npm command links and locks are not runtime data.
   fs.cpSync(path.join(installed, "node_modules"), path.join(destination, "node_modules"),
     { recursive: true, dereference: true,
       filter: (source) => ![".bin", ".package-lock.json"].includes(path.basename(source)) });
@@ -64,7 +63,6 @@ export function stageInstalledPackage(installed, work, target, plan) {
           createHash("sha256").update(content).digest("hex");
         const resource = target.platform === "linux" ? resourceBytes(content) : content;
         resourceSize += resource.length;
-        // Windows already has the copied bytes; only Linux needs the resource envelope.
         if (target.platform === "linux") {
           fs.writeFileSync(file, resource);
         }
