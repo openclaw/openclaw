@@ -11,6 +11,7 @@ import {
   Show,
 } from "solid-js";
 import type { GatewaySessionRow, SessionsListResult } from "../../api/types.ts";
+import { ShellLayoutBoundary } from "../../app/shell-layout-traits-solid.tsx";
 import { IpLocation } from "../../components/ip-location.tsx";
 import { Icon } from "../../components/solid/icon.tsx";
 import { SettingsStatus, SettingsSegmented } from "../../components/solid/settings-ui.tsx";
@@ -112,6 +113,7 @@ function DaySessions(props: {
             <SessionLinkView
               row={row()}
               elementRef={motion.row}
+              paneScroll={props.view.paneScroll}
               onSummaryRetry={props.view.onSummaryRetry}
               presentationRevision={props.view.presentationRevision}
             />
@@ -456,16 +458,18 @@ export function renderSessionActivityView(props: SessionActivityViewProps) {
         </Loading>
       </div>
       <div class="activity-feed__main" ref={(element) => (main = element)}>
-        <Errored fallback={() => null}>
-          <Loading on={request()} fallback={!props.result ? renderActivityLoading() : undefined}>
-            {
-              (latest(read),
-              (props.loading || isPending(read)) && !props.result
-                ? renderActivityLoading()
-                : undefined)
-            }
-          </Loading>
-        </Errored>
+        <ShellLayoutBoundary traits={{ mainPaneLayoutPending: !props.result && !props.error }}>
+          <Errored fallback={() => null}>
+            <Loading on={request()} fallback={!props.result ? renderActivityLoading() : undefined}>
+              {
+                (latest(read),
+                (props.loading || isPending(read)) && !props.result
+                  ? renderActivityLoading()
+                  : undefined)
+              }
+            </Loading>
+          </Errored>
+        </ShellLayoutBoundary>
         {props.result?.activityPulse ? (
           <SessionActivityPulse
             pulse={props.result.activityPulse}

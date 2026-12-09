@@ -1,4 +1,5 @@
 import path from "node:path";
+import type { Page } from "playwright";
 import { expect, it } from "vitest";
 import { waitForControlUiRoute } from "../test-helpers/control-ui-e2e.ts";
 import { chatSessionListResponse, installMockGateway } from "./chat-flow.test-support.ts";
@@ -6,7 +7,154 @@ import { createControlUiE2eSuite } from "./control-ui-e2e-suite.test-support.ts"
 
 const suite = createControlUiE2eSuite({ name: "Activity reading position" });
 
+async function installActivityChatFixture(page: Page) {
+  const now = Date.now();
+  const sessions = Array.from({ length: 32 }, (_, index) => ({
+    key: `agent:main:activity-back-${index}`,
+    sessionId: `activity-back-${index}`,
+    kind: "direct" as const,
+    label: index === 15 ? "South rehearsal" : `Rehearsal ${index}`,
+    updatedAt: now - index * 60_000,
+  }));
+  const selected = sessions[15]!;
+  const transcript = "South rehearsal transcript is ready.";
+  const listing = chatSessionListResponse(sessions);
+  const gateway = await installMockGateway(page, {
+    sessionKey: selected.key,
+    sessions,
+    sessionTranscripts: {
+      [selected.key]: {
+        messages: [{ role: "assistant", content: transcript, timestamp: now - 1000 }],
+      },
+    },
+    methodResponses: { "sessions.list": listing },
+  });
+  return { gateway, listing, transcript };
+}
+
 suite.define(() => {
+  it.each([390, 1440])("restores the selected Activity link after Chat at %i px", async (width) => {
+    await suite.withPage(
+      { viewport: { width, height: 844 }, hasTouch: width === 390, locale: "en-US" },
+      async ({ page }) => {
+        const { gateway, listing, transcript } = await installActivityChatFixture(page);
+        const filtered = suite.server.baseUrl + "activity?time=24h";
+        await page.goto(filtered);
+        const link = page.getByRole("link", { name: /South rehearsal/ });
+        await link.waitFor();
+        await page.locator('[data-activity-session="agent:main:activity-back-14"]').press("Tab");
+        await expect
+          .poll(() => link.evaluate((element) => element === document.activeElement))
+          .toBe(true);
+        const scroller = page.locator(
+          width === 390 ? "main#control-ui-main" : ".activity-feed__main",
+        );
+        const other = page.locator(width === 390 ? ".activity-feed__main" : "main#control-ui-main");
+        const top = () => scroller.evaluate((element) => element.scrollTop);
+        const original = await top();
+        expect(original).toBeGreaterThan(0);
+        await page.keyboard.press("Enter");
+        await waitForControlUiRoute(page, {
+          routeId: "chat",
+          pathname: "/chat/main/activity-back-15",
+        });
+        await page.getByText(transcript, { exact: true }).waitFor();
+
+        const match = { source: "activity", includePeople: true, activeMinutes: 1_440 };
+        const after = await gateway.deferNext("sessions.list", match);
+        await page.goBack();
+        await gateway.waitForRequest("sessions.list", { after, match });
+        expect(await link.count()).toBe(0);
+        await gateway.resolveDeferred("sessions.list", listing, { match });
+        await link.waitFor();
+        expect(page.url()).toBe(filtered);
+        expect(
+          await page
+            .getByRole("button", { name: "Last 24 hours", exact: true })
+            .getAttribute("aria-pressed"),
+        ).toBe("true");
+        await expect.poll(top).toBe(original);
+        expect(await other.evaluate((element) => element.scrollTop)).toBe(0);
+        await expect
+          .poll(() => link.evaluate((element) => element === document.activeElement))
+          .toBe(true);
+      },
+    );
+  });
+
+  it("only refocuses the selected link when returning from its Chat entry", async () => {
+    await suite.withPage(
+      { viewport: { width: 1440, height: 900 }, locale: "en-US" },
+      async ({ page }) => {
+        const { gateway, listing, transcript } = await installActivityChatFixture(page);
+        const link = page.locator('[data-activity-session="agent:main:activity-back-15"]');
+        const search = page.getByRole("searchbox", { name: "Search session titles…" });
+        const openChat = async () => {
+          await page.locator('[data-activity-session="agent:main:activity-back-14"]').press("Tab");
+          expect(await link.evaluate((element) => element === document.activeElement)).toBe(true);
+          await page.keyboard.press("Enter");
+          await waitForControlUiRoute(page, {
+            routeId: "chat",
+            pathname: "/chat/main/activity-back-15",
+          });
+          await page.getByText(transcript, { exact: true }).waitFor();
+        };
+        const match = { source: "activity", includePeople: true };
+        const backToHeldActivity = async () => {
+          const after = await gateway.deferNext("sessions.list", match);
+          await page.goBack();
+          await gateway.waitForRequest("sessions.list", { after, match });
+          expect(await link.count()).toBe(0);
+        };
+        const releaseActivity = async () => {
+          await gateway.resolveDeferred("sessions.list", listing, { match });
+          await link.waitFor();
+          await page.evaluate(async () => {
+            await new Promise(requestAnimationFrame);
+            await new Promise(requestAnimationFrame);
+          });
+        };
+
+        await page.goto(suite.server.baseUrl + "new");
+        await waitForControlUiRoute(page, { routeId: "new-session", pathname: "/new" });
+        await page.locator('[data-navigation-view="online"]').click();
+        await waitForControlUiRoute(page, { routeId: "activity", pathname: "/activity" });
+        await link.waitFor();
+        await openChat();
+        await backToHeldActivity();
+        await releaseActivity();
+        expect(await link.evaluate((element) => element === document.activeElement)).toBe(true);
+
+        await page.goBack();
+        await waitForControlUiRoute(page, { routeId: "new-session", pathname: "/new" });
+        expect(await link.count()).toBe(0);
+        const after = await gateway.deferNext("sessions.list", match);
+        await page.goForward();
+        await gateway.waitForRequest("sessions.list", { after, match });
+        await releaseActivity();
+        expect(await page.evaluate(() => document.activeElement?.tagName)).toBe("BODY");
+        await page.keyboard.press("Tab");
+        const learnMore = page
+          .locator("openclaw-activity-page")
+          .getByRole("link", { name: "Learn more", exact: true });
+        expect(await learnMore.evaluate((element) => element === document.activeElement)).toBe(
+          true,
+        );
+
+        await openChat();
+        await backToHeldActivity();
+        await search.click();
+        await releaseActivity();
+        expect(await search.evaluate((element) => element === document.activeElement)).toBe(true);
+        await page.keyboard.press("Tab");
+        const timeframe = page.getByRole("button", { name: "Last 24 hours", exact: true });
+        expect(await timeframe.evaluate((element) => element === document.activeElement)).toBe(
+          true,
+        );
+      },
+    );
+  });
+
   it.each([1280, 390])(
     "keeps the reading row in place during live updates at %i px",
     async (width) => {
