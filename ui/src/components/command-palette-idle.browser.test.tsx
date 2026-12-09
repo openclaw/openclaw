@@ -117,8 +117,6 @@ it("keeps keyboard selection when scrolling moves a row under a parked pointer",
     palette.querySelector<HTMLElement>('[role="option"][aria-selected="true"]');
   const title = (row: Element | null) =>
     row?.querySelector(".cmd-palette__item-title")?.textContent ?? null;
-  // Park the pointer inside the scrolling results, then drive the list with the
-  // keyboard until scrolling moves other rows under the stationary pointer.
   await userEvent.hover(rows[3]!);
   await palette.updateComplete;
   expect(title(activeRow())).toBe("zzparked agent 03");
