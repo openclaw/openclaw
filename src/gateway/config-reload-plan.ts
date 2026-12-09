@@ -95,11 +95,13 @@ const RESTART_REQUIRED_CONFIG_ENV_KEYS: ReadonlySet<string> = new Set(
   GATEWAY_CONFIG_SELECTION_ENV_KEYS,
 );
 const RESTART_REQUIRED_CONFIG_ENV_PREFIX = "OPENCLAW_";
-const CHANNEL_ENV_VAR_ALIASES: ReadonlyMap<string, string> = new Map([
-  ["GOOGLE_CHAT_SERVICE_ACCOUNT", "googlechat"],
-  ["GOOGLE_CHAT_SERVICE_ACCOUNT_FILE", "googlechat"],
-  ["ZCA_PROFILE", "zalouser"],
-]);
+const CHANNEL_ENV_VAR_PREFIX_ALIASES: ReadonlyArray<readonly [prefix: string, channelId: string]> =
+  [
+    ["GOOGLE_CHAT_", "googlechat"],
+    ["SYNOLOGY_", "synology-chat"],
+    ["TWILIO_", "sms"],
+  ];
+const CHANNEL_ENV_VAR_ALIASES: ReadonlyMap<string, string> = new Map([["ZCA_PROFILE", "zalouser"]]);
 const SHARED_CHANNEL_PREFIXES = [
   "agents.defaults.mediaMaxMb",
   "channels.defaults",
@@ -425,8 +427,15 @@ function getReloadPolicyCatalog() {
     ...channelPlugins.map((plugin) => plugin.id),
   ]);
   const channelEnvPrefixes: Array<[prefix: string, channelId: string]> = [
-    ...candidateChannelIds,
-  ].map((channelId) => [`${channelId.replace(/[^a-z0-9]+/gi, "_").toUpperCase()}_`, channelId]);
+    ...[...candidateChannelIds].map((channelId): [string, string] => [
+      `${channelId.replace(/[^a-z0-9]+/gi, "_").toUpperCase()}_`,
+      channelId,
+    ]),
+    ...CHANNEL_ENV_VAR_PREFIX_ALIASES.map(([prefix, channelId]): [string, string] => [
+      prefix,
+      channelId,
+    ]),
+  ];
   cachedCatalog = {
     registry,
     version,

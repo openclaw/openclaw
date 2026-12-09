@@ -341,6 +341,9 @@ describe("Gateway core reload policy", () => {
       "env.vars.DISCORD_BOT_TOKEN",
       "env.vars.SLACK_BOT_TOKEN",
       "env.vars.GOOGLE_CHAT_SERVICE_ACCOUNT",
+      "env.vars.SYNOLOGY_ALLOWED_USER_IDS",
+      "env.vars.SYNOLOGY_RATE_LIMIT",
+      "env.vars.TWILIO_AUTH_TOKEN",
       "env.vars.ZCA_PROFILE",
     ]) {
       expect(buildGatewayReloadPlan([path])).toMatchObject({
@@ -351,7 +354,15 @@ describe("Gateway core reload policy", () => {
 
     // Loaded channels route their implicit env credentials through channel replacement.
     const registry = createEmptyPluginRegistry();
-    for (const id of ["telegram", "discord", "slack", "googlechat", "zalouser"] as const) {
+    for (const id of [
+      "telegram",
+      "discord",
+      "slack",
+      "googlechat",
+      "synology-chat",
+      "sms",
+      "zalouser",
+    ] as const) {
       registry.channels.push({
         pluginId: id,
         source: "test",
@@ -380,6 +391,9 @@ describe("Gateway core reload policy", () => {
       ["env.vars.SLACK_BOT_TOKEN", "slack"],
       ["env.vars.SLACK_APP_TOKEN", "slack"],
       ["env.vars.GOOGLE_CHAT_SERVICE_ACCOUNT", "googlechat"],
+      ["env.vars.SYNOLOGY_ALLOWED_USER_IDS", "synology-chat"],
+      ["env.vars.SYNOLOGY_RATE_LIMIT", "synology-chat"],
+      ["env.vars.TWILIO_AUTH_TOKEN", "sms"],
       ["env.vars.ZCA_PROFILE", "zalouser"],
     ] as const) {
       const plan = buildGatewayReloadPlan([path]);
