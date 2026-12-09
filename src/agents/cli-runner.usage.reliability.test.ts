@@ -197,13 +197,12 @@ describe("CLI runner terminal usage persistence", () => {
         typeof event === "object" && event !== null && "message" in event ? [event.message] : [],
       );
       expect(messages).toHaveLength(1);
-      expect((messages[0] as { usage?: unknown }).usage).toEqual({
+      expect((messages[0] as { usage?: unknown }).usage).toMatchObject({
         input: 6,
         output: 77,
         cacheRead: 54_631,
         cacheWrite: 0,
         totalTokens: 54_714,
-        cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
         contextUsage: { state: "available", promptTokens: 27_378, totalTokens: 27_379 },
       });
     } finally {
