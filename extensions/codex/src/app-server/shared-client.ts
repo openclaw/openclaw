@@ -492,18 +492,13 @@ async function acquireSharedCodexAppServerClient(
       startedCallback(entry.client);
     }
   }
-  const stopStartedClientNotifications = () => {
-    if (startedCallback) {
-      entry.onStartedClientCallbacks.delete(startedCallback);
-    }
-  };
   const startup =
     entry.startup ??
     (entry.startup = createSharedCodexAppServerClientStartup({
       ...startContext,
       lifetime,
       entry,
-      onManagedFallback: (fallback) => rekeySharedClientEntry(entry, keyFor(fallback)),
+      onManagedFallback: rekeySharedClientEntry.bind(undefined, entry, keyFor),
       authProfileId: usesNativeAuth || preparedAuth?.kind === "api-key" ? null : authProfileId,
       runtimeArtifactMode,
       expectedRuntimeArtifact: options?.expectedRuntimeArtifact,
@@ -552,7 +547,9 @@ async function acquireSharedCodexAppServerClient(
     }
     throw error;
   } finally {
-    stopStartedClientNotifications();
+    if (startedCallback) {
+      entry.onStartedClientCallbacks.delete(startedCallback);
+    }
     releasePendingAcquire();
   }
 }

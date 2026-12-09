@@ -40,6 +40,8 @@ type ThreadRoutes = {
 };
 
 type Owner = {
+  assertCurrent: () => void;
+  isMemoryConfigured: () => boolean;
   closed: boolean;
   memoryConfigured: boolean;
   routes: Map<string, Promise<CodexInferenceProxy>>;
@@ -79,6 +81,12 @@ export function ownCodexInferenceClient(
     return;
   }
   const owner: Owner = {
+    assertCurrent: () => {
+      if (owner.closed || owners.get(client) !== owner) {
+        throw new Error("Codex inference route ownership changed; reconnect before retrying");
+      }
+    },
+    isMemoryConfigured: () => owner.memoryConfigured,
     closed: false,
     memoryConfigured: false,
     routes: new Map(),
@@ -147,11 +155,7 @@ async function prepareCodexInferenceRoute(params: {
   if (!owner) {
     return undefined;
   }
-  const assertClient = () => {
-    if (owner.closed || owners.get(client) !== owner) {
-      throw new Error("Codex inference route ownership changed; reconnect before retrying");
-    }
-  };
+  const assertClient = owner.assertCurrent;
   const assertCurrent = () => {
     assertClient();
     params.signal?.throwIfAborted();
@@ -375,7 +379,7 @@ async function prepareCodexInferenceRoute(params: {
                   provider,
                   modelPolicyEnforced,
                   assertCurrent: assertClient,
-                  memoryConfigured: () => owner.memoryConfigured,
+                  memoryConfigured: owner.isMemoryConfigured,
                   captureModelSource: native.codexNativeSubagentMonitorRuntime.captureModelSource,
                   resolveModelThreadId:
                     native.codexNativeSubagentMonitorRuntime.resolveModelThreadId,
