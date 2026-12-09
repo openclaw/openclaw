@@ -418,16 +418,16 @@ it.each([
     }
     const before = (await fs.readdir(directory)).filter((name) => name.endsWith(".pack"));
     if (damage === "byte-limited" || damage === "index-limited") {
-      // Exercise byte/object-metadata budgets using tiny native packs.
+      // Scale only the admission cost so one fold fits 12 packs or 4 indexes.
       const realStat = fs.stat.bind(fs);
       vi.spyOn(fs, "stat").mockImplementation(async (...args) => {
         const stat = await realStat(...args);
         const file = String(args[0]);
         if (stat && path.dirname(file) === directory) {
           if (damage === "byte-limited" && file.endsWith(".pack")) {
-            stat.size = 1280 * 1024 * 1024;
+            stat.size = 20 * 1024 * 1024;
           } else if (damage === "index-limited" && file.endsWith(".idx")) {
-            stat.size = 32 * 1024 * 1024;
+            stat.size = 1792 * 1024;
           }
         }
         return stat;

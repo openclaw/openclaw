@@ -19,6 +19,7 @@ import type { MediaFact } from "../media/media-facts.js";
 import type { PromptImageOrderEntry } from "../media/prompt-image-order.js";
 import type { UserTurnTranscriptRecorder } from "../sessions/user-turn-transcript.types.js";
 import type { ReplyPayload } from "./reply-payload.js";
+import type { HistoryEntry } from "./reply/history.types.js";
 import type { ReplyMessageInjectionOutcome } from "./reply/message-injection-authority.js";
 import type { FollowupQueueDisposition } from "./reply/queue-policy.js";
 import type { TypingController } from "./reply/typing.js";
@@ -203,6 +204,16 @@ type ProgressCallbackResult = boolean | void;
 
 /** Reply generation options shared by auto-reply, webchat, channels, and tests. */
 export type GetReplyOptions = {
+  /** Process-local quiet history, distinct from this request. Only matched, rendered rows
+   * can move to a surviving request in the same group, queue, authority scope and channel buffer. */
+  pendingGroupHistory?: {
+    owner: symbol;
+    key: string;
+    limit: number;
+    rowCount: number;
+    senders: WeakMap<HistoryEntry, readonly string[]>;
+    includesSender: (senderIds: readonly string[]) => boolean;
+  };
   /** Host-issued capability for the exact findings acknowledged by the current operator. */
   providerReviewAcknowledgment?: import("../sessions/provider-review.js").ProviderReviewAcknowledgment;
   /** Channel-owned participant name encoding for source replies sent through message actions. */
@@ -340,8 +351,10 @@ export type GetReplyOptions = {
   streamReasoningInNonStreamModes?: boolean;
   /** Called when a thinking/reasoning block ends. */
   onReasoningEnd?: () => Promise<ProgressCallbackResult> | ProgressCallbackResult;
-  /** Called when a new assistant message starts (e.g., after tool call or thinking block). */
-  onAssistantMessageStart?: () => Promise<ProgressCallbackResult> | ProgressCallbackResult;
+  /** Opens a new preview scope. When supplied, the index also identifies its delivered replies. */
+  onAssistantMessageStart?: (
+    assistantMessageIndex?: number,
+  ) => Promise<ProgressCallbackResult> | ProgressCallbackResult;
   /** Called synchronously when a block reply is logically emitted, before async
    * delivery drains. Useful for channels that need to rotate preview state at
    * block boundaries without waiting for transport acks. */

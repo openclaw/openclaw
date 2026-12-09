@@ -1,29 +1,16 @@
 import type { Context } from "@openclaw/llm-core";
-import { afterAll, beforeEach, expect, it, vi } from "vitest";
+import { expect, it } from "vitest";
 import { makeUserMessage } from "../../../../test/helpers/user-message.js";
-import { configureAiTransportHost, getAiTransportHost } from "../host.js";
 import { createZeroUsage } from "../usage.test-support.js";
 import { createAnthropicMessagesTransportStreamFn } from "./anthropic-transport-stream.js";
 import {
-  installAnthropicTransportTestHost,
+  createAnthropicTransportTestHostFixture,
   makeAnthropicTransportModel,
 } from "./anthropic-transport-stream.test-support.js";
 
-const buildGuardedModelFetchMock = vi.fn();
-const guardedFetchMock = vi.fn();
-const coreTransportHost = getAiTransportHost();
+const { guardedFetchMock, registerHooks } = createAnthropicTransportTestHostFixture();
 
-beforeEach(() => {
-  installAnthropicTransportTestHost({
-    coreTransportHost,
-    buildModelFetch: buildGuardedModelFetchMock,
-    guardedFetch: guardedFetchMock,
-  });
-});
-
-afterAll(() => {
-  configureAiTransportHost(coreTransportHost);
-});
+registerHooks();
 
 // A request of three messages: the newest one is this request's own input.
 const context: Context = {

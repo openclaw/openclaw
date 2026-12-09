@@ -4,9 +4,9 @@ import {
   embeddedAgentLog,
   loadCodexBundleMcpThreadConfig,
   supportsModelTools,
-  type EmbeddedRunAttemptParamsV2 as EmbeddedRunAttemptParams,
 } from "openclaw/plugin-sdk/agent-harness-runtime";
 import { resolveCodexMcpToolOverridesForAgent } from "openclaw/plugin-sdk/codex-mcp-projection";
+import type { CodexRunAttemptParams } from "./attempt-params.js";
 import { prepareCodexAppServerAuthBinding } from "./auth-binding.js";
 import { resolveCodexAppServerAuthAccountCacheKey } from "./auth-bridge.js";
 import {
@@ -149,7 +149,6 @@ export async function prepareCodexAttemptRuntime(connection: CodexAttemptConnect
     requestedModelId: _outerRequestedModelId,
     fallbackReason: _outerFallbackReason,
     degradedReason: _outerDegradedReason,
-    thinkLevel: _outerThinkLevel,
     fastMode: _outerFastMode,
     ...paramsWithoutOuterNativeOwnership
   } = params;
@@ -163,15 +162,14 @@ export async function prepareCodexAttemptRuntime(connection: CodexAttemptConnect
     cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
     contextWindow: undefined,
     maxTokens: undefined,
-  } as unknown as EmbeddedRunAttemptParams["model"];
+  } as unknown as CodexRunAttemptParams["model"];
   const legacyScheduledAppRecoveryPrompt = buildLegacyScheduledCodexAppRecoveryPrompt(params);
-  const runtimeParams: EmbeddedRunAttemptParams = usesSupervisionConnection
+  const runtimeParams: CodexRunAttemptParams = usesSupervisionConnection
     ? {
         ...paramsWithoutOuterNativeOwnership,
         provider: "codex",
         modelId: effectiveRuntimeModelId,
         model: supervisedRuntimeModel,
-        thinkLevel: _outerThinkLevel,
         fastMode: _outerFastMode,
         sessionKey: contextSessionKey,
       }

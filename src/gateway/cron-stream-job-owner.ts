@@ -56,7 +56,7 @@ export class CronStreamJobOwner {
   private restartExhausted = false;
   private restartFailure?: string;
   private requestEpoch = 0;
-  private runningRequestEpoch?: number;
+  private activeRequestEpoch?: number;
   private cleanupHostScope?: () => Promise<void>;
   private sourceAuthority?: Awaited<ReturnType<typeof prepareCronStreamSourceAuthority>>;
   private opTail: Promise<void> = Promise.resolve();
@@ -151,12 +151,11 @@ export class CronStreamJobOwner {
       job.streamOperatorSource,
     );
     const nextSourceIdentity = sourceIdentityFor(job);
-    // Reconciliation can retain a live run, but cannot revive one fenced by an earlier request.
+    // Reconciliation retains the same pending start or live run, never a fenced request.
     const retainRunningSource =
-      this.run &&
-      this.state === "running" &&
+      (this.state === "starting" || (this.run && this.state === "running")) &&
       this.desiredRunning &&
-      this.runningRequestEpoch === this.requestEpoch &&
+      this.activeRequestEpoch === this.requestEpoch &&
       !job.state.streamRestartExhausted &&
       this.ownsSource(nextScheduleKey, nextSourceIdentity);
     const requestEpoch = retainRunningSource ? this.requestEpoch : ++this.requestEpoch;
@@ -173,7 +172,7 @@ export class CronStreamJobOwner {
       }
       if (
         this.state === "stopping" ||
-        (this.run && (this.state !== "running" || this.runningRequestEpoch !== requestEpoch))
+        (this.run && (this.state !== "running" || this.activeRequestEpoch !== requestEpoch))
       ) {
         await this.stopOperation("schedule-update");
         if (this.removalRequested || requestEpoch !== this.requestEpoch) {
@@ -322,7 +321,7 @@ export class CronStreamJobOwner {
       return;
     }
     this.state = "starting";
-    this.runningRequestEpoch = undefined;
+    this.activeRequestEpoch = this.requestEpoch;
     this.restartExhausted = false;
     this.restartFailure = undefined;
     if (this.scheduler.signal.aborted) {
@@ -480,7 +479,6 @@ export class CronStreamJobOwner {
       await this.stopOperation("schedule-update");
       return;
     }
-    this.runningRequestEpoch = requestEpoch;
     this.params.logger.info(
       { jobId: this.job.id, runId: run.runId },
       "cron-stream: source running",

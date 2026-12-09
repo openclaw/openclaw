@@ -118,6 +118,7 @@ describe("requester pause notices", () => {
       runId: "run-b",
       label: "landing child",
       pauseReason: "sessions_yield",
+      waitForMessage: true,
       requesterSettleWake: pendingWake(batchRunIds, {
         requesterYieldBatch: true,
         rearmGeneration: 1,

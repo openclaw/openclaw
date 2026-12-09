@@ -1,10 +1,22 @@
+import type { IncomingMessage } from "node:http";
 import { describe, expect, it, vi } from "vitest";
 import { createDeferred } from "../../../test/helpers/promise.js";
+import { createSubsystemLogger } from "../../logging/subsystem.js";
 import type { RpcSourceRef } from "../../sessions/session-controller.rpc-sources.js";
 import { rpcSourceTesting } from "../../sessions/session-lifecycle-admission.test-support.js";
+import { createRequestGatewayMethodRegistry } from "../server-methods.js";
+import { createContext } from "../server-plugin-in-process-dispatch.test-support.js";
+import { createGatewaySubagentRuntime } from "../server-plugin-subagent-runtime.js";
+import { createGatewayTestRegistry } from "../server/__tests__/test-utils.js";
+import { createGatewayPluginRequestHandler } from "../server/plugins-http.js";
+import { makeMockHttpResponse } from "../test-http-response.js";
 import { registerWorkerInferenceSessionControl } from "../worker-environments/inference-control-internal.js";
 import { createWorkerInferenceCancellationService } from "../worker-environments/inference-control.test-helpers.js";
-import { handleChatAbortRequestWithLifecycle } from "./chat-abort-handler.js";
+import type { AgentRunRequest } from "./agent-request-types.js";
+import {
+  handleChatAbortRequest,
+  handleChatAbortRequestWithLifecycle,
+} from "./chat-abort-handler.js";
 import {
   createSingleAbortContext,
   expectAbortPayload,
@@ -16,6 +28,7 @@ import {
   createChatAbortContext,
   invokeChatAbortHandler,
 } from "./chat.abort.test-helpers.js";
+import { authorizeGatewayRequestPreDispatch } from "./request-authorization.js";
 
 vi.mock("../session-utils.js", async () => ({
   ...(await vi.importActual<typeof import("../session-utils.js")>("../session-utils.js")),
@@ -433,5 +446,89 @@ describe("chat.abort original authority and registration", () => {
       expectResult(await abortAsAdmin({ context, runId }), [], false);
     }
     expect(captureSessionCancellation).not.toHaveBeenCalled();
+  });
+
+  it("admits a subagent run a webhook handler starts and lets only an admin or the session's creator stop it", async () => {
+    let started: RpcSourceRef | undefined;
+    const gateway = createContext();
+    const createFacade = gateway.createAgentTurnFacade;
+    if (!createFacade) {
+      throw new Error("expected the Gateway agent turn facade");
+    }
+    // The facade's own pre-dispatch authorization decides admission; once admitted, the run
+    // records the dispatching client's connection and device as its owner, as the agent turn
+    // service does. Only model execution is left out.
+    gateway.createAgentTurnFacade = async (principal) => ({
+      ...(await createFacade(principal)),
+      dispatch: async <T>(request: AgentRunRequest) => {
+        const authorization = await authorizeGatewayRequestPreDispatch({
+          method: "agent",
+          requestParams: request,
+          client: principal.client,
+          context: gateway,
+          methodRegistry: createRequestGatewayMethodRegistry(),
+        });
+        authorization.sessionMutationAuthorization?.release?.();
+        authorization.sessionAccessAuthority?.release();
+        if (authorization.error) {
+          throw new Error(authorization.error.message);
+        }
+        const connId = principal.client?.connId;
+        const deviceId = principal.client?.connect.device?.id;
+        started = createActiveRun("main", {
+          owner: connId || deviceId ? { connId, deviceId } : undefined,
+        });
+        return { runId: "webhook-run", sessionKey: "main" } as T;
+      },
+    });
+    const subagent = createGatewaySubagentRuntime(() => gateway);
+    let outcome: unknown;
+    const handler = createGatewayPluginRequestHandler({
+      registry: createGatewayTestRegistry({
+        httpRoutes: [
+          {
+            pluginId: "webhook",
+            source: "webhook",
+            path: "/hook",
+            auth: "plugin",
+            match: "exact",
+            handler: async () => {
+              outcome = await subagent
+                .run({ sessionKey: "main", message: "summarize", deliver: false })
+                .catch((error: unknown) => `refused: ${String(error)}`);
+              return true;
+            },
+          },
+        ],
+      }),
+      log: createSubsystemLogger("test/chat-abort-webhook-run"),
+      getGatewayRequestContext: () => gateway,
+    });
+    const { res } = makeMockHttpResponse();
+    expect(await handler({ url: "/hook" } as IncomingMessage, res)).toBe(true);
+    expect(outcome).toMatchObject({ runId: "webhook-run" });
+    if (!started) {
+      throw new Error("expected the agent handler to start the run");
+    }
+    const context = createChatAbortContext({ sources: [["webhook-run", started]] });
+    // A member who neither created the session nor holds admin is refused; the run keeps going.
+    const member = {
+      connId: "conn-member",
+      connect: { device: { id: "dev-member" }, scopes: ["operator.write"] },
+      authenticatedUserProfile: { profileId: "member-profile" },
+    } as never;
+    const memberStop = await invokeChatAbortHandler({
+      handler: handleChatAbortRequest,
+      context,
+      request: { sessionKey: "main" },
+      client: member,
+    });
+    expect(requireLastRespondCall(memberStop)).toEqual([
+      false,
+      undefined,
+      { code: "INVALID_REQUEST", message: "unauthorized" },
+    ]);
+    expect(started.input.abortSignal.aborted).toBe(false);
+    expectResult(await abortAsAdmin({ context }), ["webhook-run"]);
   });
 });

@@ -80,6 +80,7 @@ async function materializeDependencies() {
           "commander",
           "croner",
           "dotenv",
+          "entities",
           "execa",
           "hosted-git-info",
           "import-meta-resolve",

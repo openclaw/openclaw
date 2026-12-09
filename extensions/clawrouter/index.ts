@@ -34,7 +34,9 @@ import manifest from "./openclaw.plugin.json" with { type: "json" };
 import { parseClawRouterPool, type ClawRouterPoolResult } from "./pool.js";
 import {
   buildClawRouterProviderConfig,
+  ClawRouterCatalogRefusal,
   CLAWROUTER_MODEL_NOT_OFFERED_CODE,
+  CLAWROUTER_POOL_UNAVAILABLE_CODE,
   decisionCapabilities,
   CLAWROUTER_REASONING_EFFORT_LEVELS,
   normalizeClawRouterReasoningEfforts,
@@ -364,6 +366,27 @@ export default defineSingleProviderPluginEntry({
         if (code === CLAWROUTER_MODEL_NOT_OFFERED_CODE) {
           return "model_not_found";
         }
+        if (code === CLAWROUTER_POOL_UNAVAILABLE_CODE && status === undefined) {
+          return "route_unavailable";
+        }
+        // Router model-policy denials say nothing about the shared credential.
+        if (provider?.trim().toLowerCase() === PROVIDER_ID && status === 403) {
+          if (code === "model_not_allowed") {
+            return "route_unavailable";
+          }
+          // Google projects HTTP status as code and retains the direct JSON envelope.
+          // Do not infer denial scope from prose or nested upstream attempt history.
+          if (code === undefined || code === "403") {
+            try {
+              const body = readRecord(JSON.parse(errorMessage.replace(/^403:\s*/, "")));
+              if (readRecord(body?.error)?.code === "model_not_allowed") {
+                return "route_unavailable";
+              }
+            } catch {
+              // An ambiguous or incomplete 403 retains shared-auth handling.
+            }
+          }
+        }
         // The session's empty upstream grant cannot recover by retrying the shared router key.
         return provider?.trim().toLowerCase() === PROVIDER_ID &&
           status === 400 &&
@@ -459,10 +482,6 @@ export default defineSingleProviderPluginEntry({
         // A catalog that refuses this model stays authoritative. An unreachable one must
         // not fail or delay turns: the runner keeps the published row while one
         // background refresh at a time retries the catalog.
-        const isRefusal = (error: unknown) =>
-          error instanceof Error &&
-          "code" in error &&
-          error.code === CLAWROUTER_MODEL_NOT_OFFERED_CODE;
         const scope = JSON.stringify([normalizeClawRouterRootUrl(baseUrl), apiKey]);
         if (unreachableCatalogs.has(scope)) {
           if (!unreachableCatalogs.get(scope)) {
@@ -471,7 +490,7 @@ export default defineSingleProviderPluginEntry({
               loadCatalog().then(
                 () => unreachableCatalogs.delete(scope),
                 (error: unknown) =>
-                  isRefusal(error)
+                  error instanceof ClawRouterCatalogRefusal
                     ? unreachableCatalogs.delete(scope)
                     : unreachableCatalogs.set(scope, undefined),
               ),
@@ -480,7 +499,7 @@ export default defineSingleProviderPluginEntry({
           return undefined;
         }
         const providerConfig = await loadCatalog().catch(async (error: unknown) => {
-          if (isRefusal(error)) {
+          if (error instanceof ClawRouterCatalogRefusal) {
             throw error;
           }
           unreachableCatalogs.set(scope, undefined);

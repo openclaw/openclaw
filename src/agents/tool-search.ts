@@ -51,7 +51,11 @@ import {
   formatToolSearchControlResult,
   ToolSearchRuntime,
 } from "./tool-search-runtime.js";
-import type { ToolSearchCatalogRef, ToolSearchToolContext } from "./tool-search-types.js";
+import type {
+  ToolSearchCatalogRef,
+  ToolSearchCatalogSession,
+  ToolSearchToolContext,
+} from "./tool-search-types.js";
 import { textResult, ToolInputError, type AnyAgentTool } from "./tools/common.js";
 
 export {
@@ -327,6 +331,22 @@ function resolveSearchParameters(searchDefaultLimit: number): AnyAgentTool["para
   return parameters;
 }
 
+function assertCatalogTargetNotDirectOnly(
+  ctx: ToolSearchToolContext,
+  catalog: ToolSearchCatalogSession,
+  id: string,
+): void {
+  const needle = id.trim();
+  if (
+    ctx.catalogRef?.directOnlyToolNames?.has(needle) &&
+    !catalog.entries.some((entry) => entry.id === needle || entry.name === needle)
+  ) {
+    throw new ToolInputError(
+      "This tool is already available directly, not through the tool catalog. Call it directly by its declared name with its declared parameters.",
+    );
+  }
+}
+
 export function createToolSearchTools(ctx: ToolSearchToolContext): AnyAgentTool[] {
   const config = ctx.toolSearchConfig ?? resolveToolSearchConfig(ctx.runtimeConfig ?? ctx.config);
   const runtime = new ToolSearchRuntime(ctx, config, { validateInput: true });
@@ -376,8 +396,10 @@ export function createToolSearchTools(ctx: ToolSearchToolContext): AnyAgentTool[
       parameters: describeParameters,
       prepareArguments: prepareDispatchArguments,
       execute: async (toolCallId: string, args: unknown): Promise<AgentToolResult<unknown>> => {
+        const id = readToolSearchId(args);
         try {
-          const described = await runtime.describe(readToolSearchId(args), {
+          assertCatalogTargetNotDirectOnly(ctx, resolveCatalog(ctx), id);
+          const described = await runtime.describe(id, {
             parentToolCallId: toolCallId,
           });
           const includeOutputSchema =
@@ -407,14 +429,7 @@ export function createToolSearchTools(ctx: ToolSearchToolContext): AnyAgentTool[
         const catalog = resolveCatalog(ctx);
         const call = readToolSearchCallArgs(args, catalog);
         try {
-          if (
-            ctx.catalogRef?.directOnlyToolNames?.has(call.id) &&
-            !catalog.entries.some((entry) => entry.id === call.id || entry.name === call.id)
-          ) {
-            throw new ToolInputError(
-              "This tool is already available directly, not through the tool catalog. Call it directly by its declared name with its declared parameters.",
-            );
-          }
+          assertCatalogTargetNotDirectOnly(ctx, catalog, call.id);
           const callResult = await runtime.call(call.id, call.input, {
             parentToolCallId: toolCallId,
             signal,

@@ -215,6 +215,11 @@ If you use the `device-pair` plugin, you can do first-time device pairing entire
 5. The official mobile app connects automatically. If `/pair pending` shows a
    request, review its role and scopes before approving it.
 
+A verified channel command owner can create setup codes. On Gateway-backed
+surfaces, `/pair` and `/pair qr` require `operator.admin`. Callers with
+`operator.pairing` keep their existing access to pending requests, permitted
+manual approvals, and setup-code cleanup.
+
 The setup code is a base64-encoded JSON payload that contains:
 
 - `url`: the Gateway WebSocket URL (`ws://...` or `wss://...`)
@@ -229,8 +234,8 @@ That bootstrap token carries the built-in pairing bootstrap profile:
   native-mobile `operator` access
 - the handed-off `node` token stays `scopes: []`
 - the default handed-off `operator` token includes `operator.admin`,
-  `operator.approvals`, `operator.read`, `operator.talk.secrets`, and
-  `operator.write`
+  `operator.approvals`, `operator.questions`, `operator.read`,
+  `operator.talk.secrets`, and `operator.write`
 - Control UI **Limited access** and `openclaw qr --limited` omit
   `operator.admin` while keeping the other operator scopes
 - plaintext LAN `ws://` setup automatically uses the same limited profile;

@@ -16,6 +16,7 @@ import { waitForSolid } from "../test-helpers/solid-settle.ts";
 import { HomeSession } from "./home-session-solid.tsx";
 
 const focusComposerInput = vi.fn(() => true);
+const stageSelectionComment = vi.fn(() => true);
 let mockComposerDisabled = false;
 
 // mock-isolation: Home owns attachment controls; its child chat renderer is opaque.
@@ -26,6 +27,7 @@ vi.mock("../pages/chat/chat-pane.tsx", () => {
       get composerElement() {
         return { disabled: mockComposerDisabled } as HTMLTextAreaElement;
       }
+      stageSelectionComment = stageSelectionComment;
       focusComposerInput() {
         return focusComposerInput();
       }
@@ -36,6 +38,7 @@ vi.mock("../pages/chat/chat-pane.tsx", () => {
 
 afterEach(() => {
   focusComposerInput.mockClear();
+  stageSelectionComment.mockClear();
   mockComposerDisabled = false;
   window.getSelection()?.removeAllRanges();
   document.body.replaceChildren();
@@ -116,48 +119,68 @@ it("registers as the Home dock selection target only while active as Home and wr
     assistantDock: dock,
   };
   const [homeDock, setHomeDock] = createSignal(true);
+  const [sessionKey, setSessionKey] = createSignal("agent:main:main");
   const view = mountSolid(() => (
     <ApplicationProvider value={context}>
       <HomeSession
-        sessionKey="agent:main:main"
+        sessionKey={sessionKey()}
         agentId="main"
         homeDock={homeDock()}
         workContext={{ page: "chat", title: "Active task" }}
       />
     </ApplicationProvider>
   ));
-  await waitForSolid(() => expect(dock.canAttachHomeSelection()).toBe(true));
+  await waitForSolid(() => expect(dock.resolveHomeSelection()).toBeTypeOf("function"));
   const homeHost = view.container.querySelector("openclaw-home-session")!;
   const outsideNode = document.createElement("p");
-  expect(dock.canAttachHomeSelection(outsideNode)).toBe(true);
-  expect(dock.canAttachHomeSelection(homeHost)).toBe(false);
+  expect(dock.resolveHomeSelection(outsideNode)).toBeTypeOf("function");
+  expect(dock.resolveHomeSelection(homeHost)).toBeUndefined();
 
-  // Removing context first proves external selection re-enables it and focuses the dock composer.
   view.getByRole("button", { name: "Remove work context" }).click();
   await waitForSolid(() => expect(view.container.querySelector("pre")).toBeNull());
   chatInputOwnerForContext(context).claim("page");
-  expect(dock.attachHomeSelection("Quoted from work chat")).toBe(true);
-  await waitForSolid(() =>
-    expect(view.container.querySelector("pre")?.textContent).toContain("Quoted from work chat"),
-  );
+  const annotation = {
+    text: "Quoted from work chat",
+    comment: "Check this.",
+    sessionKey: "agent:main:work",
+    start: 0,
+    end: 21,
+  };
+  expect(dock.resolveHomeSelection()?.(annotation)).toBe(true);
+  expect(stageSelectionComment).toHaveBeenCalledWith(annotation);
+  expect(view.container.querySelector("pre")).toBeNull();
   expect(chatInputOwnerForContext(context).current).toBe("dock");
   expect(focusComposerInput).toHaveBeenCalledOnce();
 
   // Read-only Home disables selection handoff.
   mockComposerDisabled = true;
-  expect(dock.canAttachHomeSelection()).toBe(false);
-  expect(dock.attachHomeSelection("Ignored while read-only")).toBe(false);
+  expect(dock.resolveHomeSelection()).toBeUndefined();
+  expect(dock.resolveHomeSelection()?.(annotation)).toBeUndefined();
+  expect(stageSelectionComment).toHaveBeenCalledOnce();
   mockComposerDisabled = false;
-  expect(dock.canAttachHomeSelection()).toBe(true);
+  expect(dock.resolveHomeSelection()).toBeTypeOf("function");
 
   // Plugin sessions rendered in the same dock do not claim Home selection handoff.
   setHomeDock(false);
-  await waitForSolid(() => expect(dock.canAttachHomeSelection()).toBe(false));
+  await waitForSolid(() => {
+    expect(dock.resolveHomeSelection()).toBeUndefined();
+    expect(view.container.querySelector("openclaw-chat-pane")?.workContext).toEqual({
+      page: "chat",
+      title: "Active task",
+    });
+  });
+  view.getByRole("button", { name: "Remove work context" }).click();
+  setSessionKey("agent:main:card");
+  await waitForSolid(() => {
+    const pane = view.container.querySelector("openclaw-chat-pane");
+    expect(pane?.sessionKey).toBe("agent:main:card");
+    expect(pane?.workContext).toBeUndefined();
+  });
   setHomeDock(true);
-  await waitForSolid(() => expect(dock.canAttachHomeSelection()).toBe(true));
+  await waitForSolid(() => expect(dock.resolveHomeSelection()).toBeTypeOf("function"));
 
   homeOpen = false;
-  expect(dock.canAttachHomeSelection()).toBe(false);
+  expect(dock.resolveHomeSelection()).toBeUndefined();
   view.unmount();
 });
 
@@ -200,7 +223,9 @@ it.each([
       );
     } else {
       await waitForSolid(() =>
-        expect(view.container.textContent).toContain("This Home is unavailable."),
+        expect(view.container.textContent).toContain(
+          "OpenClaw couldn’t open Home. Choose New session or open another session from Sessions.",
+        ),
       );
       expect(view.container.querySelector("openclaw-chat-pane")).toBeNull();
       view.getByRole("button", { name: "New session" }).click();

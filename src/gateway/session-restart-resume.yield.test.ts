@@ -1,7 +1,17 @@
 import { expectDefined } from "@openclaw/normalization-core";
 import { expect, it, vi } from "vitest";
+import {
+  addSession,
+  createProcessSession,
+  setExitWakeRecorder,
+} from "../agents/bash-process-registry.js";
+import { resetProcessRegistryForTests } from "../agents/bash-process-registry.test-support.js";
 import { createSubagentRunRecord } from "../agents/subagent-test-fixtures.test-helpers.js";
 import { subagentRuns } from "../agents/subagents/registry/subagent-registry-memory.js";
+import {
+  settleRestartInterruptedSubagentRun,
+  settleUnreachableYieldedSubagentRun,
+} from "../agents/subagents/registry/subagent-registry-sweep-settle.js";
 import { prepareSessionEventInput } from "../auto-reply/reply/session-event-context.js";
 import * as sessionEvents from "../auto-reply/reply/session-event-handoff.js";
 import { setRuntimeConfigSnapshot } from "../config/runtime-snapshot.js";
@@ -9,7 +19,10 @@ import { loadExactSessionEntry } from "../config/sessions/session-accessor.js";
 import { replaceSessionEntrySync } from "../config/sessions/session-accessor.sqlite-entry.js";
 import { appendTranscriptMessage } from "../config/sessions/session-accessor.sqlite-transcript-write.js";
 import { readSessionEntryReadOnlyInWorker } from "../config/sessions/session-entry-read-runtime.js";
+import { resolvePhysicalSessionStorePath } from "../config/sessions/session-store-path.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
+import { openOpenClawAgentDatabase } from "../state/openclaw-agent-db.js";
+import { ensureSessionPendingInputsSchema } from "../state/openclaw-agent-pending-inputs-schema.js";
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
 import { decideChannelOwnerPrincipal } from "./operator-admission.js";
 import { captureChannelOperatorRunAuthority } from "./operator-run-authority.js";
@@ -114,7 +127,6 @@ it.for([
       "nested-retired-message",
       "stopped",
       "lost",
-      "interrupted",
     ].includes(source);
     const completed = source === "current-completed" || source === "retired-completed";
     const child = createSubagentRunRecord({
@@ -225,6 +237,8 @@ it.for([
             "nested-lost",
             "stale-requester",
             "current-completed",
+            // A child row left running settles itself: the restart sweep or its own resume.
+            "interrupted",
           ].includes(source)
             ? [[expect.stringContaining(target.sessionKey)]]
             : [],
@@ -242,6 +256,20 @@ it.for([
         }
         expect(restored.lastRunError).toBeUndefined();
       }
+      if (source === "interrupted") {
+        // The restart sweep ends the parked wait: it settles the running row once, which wakes
+        // the parent with the interruption.
+        const complete = vi.fn(async () => {});
+        await expect(
+          settleRestartInterruptedSubagentRun({
+            runId: childRunId,
+            entry: subagentRuns.get(childRunId)!,
+            complete,
+            processStartedAt: Number.POSITIVE_INFINITY,
+          }),
+        ).resolves.toBe(true);
+        expect(complete).toHaveBeenCalledOnce();
+      }
       expect(resume).toHaveBeenCalledTimes(recovery ? 1 : 0);
       expect(resumedSources).toEqual(recovery ? [requesterSource] : []);
       if (recovery) {
@@ -257,3 +285,312 @@ it.for([
     }
   }),
 );
+
+it.for(["pending-lost-exec", "owed-exec"] as const)(
+  "keeps a yielded root parked when a background exec wake survives restart (%s)",
+  (wakeKind) =>
+    withOpenClawTestState({ scenario: "minimal" }, async () => {
+      const cfg: OpenClawConfig = {
+        agents: { entries: { main: {} } },
+        commands: { ownerAllowFrom: ["telegram:111"] },
+      };
+      setRuntimeConfigSnapshot(cfg);
+      const target = {
+        agentId: "main",
+        sessionKey: "agent:main:telegram:group:-1001:topic:42",
+        sessionId: "exec-yield-root",
+      };
+      const runId = "exec-yield-run";
+      replaceSessionEntrySync(target, {
+        sessionId: target.sessionId,
+        lifecycleRevision: "exec-yield-rev",
+        activeWriterRunId: runId,
+        updatedAt: 100,
+      });
+      for (const event of [
+        { ts: 100, data: { phase: "start", startedAt: 100 } },
+        {
+          ts: 120,
+          data: {
+            phase: "end",
+            yielded: true,
+            livenessState: "paused",
+            stopReason: "end_turn",
+          },
+        },
+      ]) {
+        await persistGatewaySessionLifecycleEvent({
+          sessionKey: target.sessionKey,
+          event: { ...event, runId, sessionId: target.sessionId },
+        });
+      }
+      if (wakeKind === "pending-lost-exec") {
+        setExitWakeRecorder({
+          backgrounded: () => {},
+          exited: () => {},
+          hasPendingWake: (chat) =>
+            chat.agentId === target.agentId && chat.sessionKey === target.sessionKey,
+        });
+      } else {
+        const database = openOpenClawAgentDatabase({ agentId: target.agentId });
+        ensureSessionPendingInputsSchema(database.db);
+        database.db
+          .prepare(`INSERT INTO session_pending_inputs (
+            input_id, session_key, session_id, idempotency_key, run_id, request_hash,
+            message_json, lifecycle_generation, state, accepted_at, consumed_event_id
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'queued', ?, NULL)`)
+          .run(
+            "owed-exec-input",
+            target.sessionKey,
+            target.sessionId,
+            "exec:owed-after-yield",
+            "exec:owed-after-yield",
+            "owed:exec:owed-after-yield",
+            JSON.stringify({
+              role: "user",
+              content: "Exec failed (owed): stopped on shutdown",
+              timestamp: 130,
+              idempotencyKey: "exec:owed-after-yield",
+              provenance: { kind: "internal_system", sourceTool: "exec" },
+              kind: "exec",
+            }),
+            "previous-process",
+            130,
+          );
+      }
+      const resume = vi.spyOn(sessionEvents, "enqueueSessionEventForHost");
+      const warn = vi.fn();
+      try {
+        await resumeMarkedSessions({
+          context: createContext([], () => cfg),
+          signal: new AbortController().signal,
+          log: { warn },
+        });
+        expect(resume).not.toHaveBeenCalled();
+        expect(
+          warn.mock.calls.filter(([message]) => String(message).includes("Skipped restart resume")),
+        ).toEqual([]);
+        expect(
+          warn.mock.calls.filter(([message]) => String(message).includes("(yield-waiting)")),
+        ).toEqual([[expect.stringContaining(target.sessionKey)]]);
+        const restored = (await readSessionEntryReadOnlyInWorker(target))!;
+        expect(restored.lifecycleRunId).toBe(runId);
+        expect(restored.status).toBeUndefined();
+        expect(restored.lastRunError).toBeUndefined();
+      } finally {
+        setExitWakeRecorder(undefined);
+        resume.mockRestore();
+      }
+    }),
+);
+
+it("preserves requester custody and resumes a subagent yielded on a background exec after graceful restart", () =>
+  withOpenClawTestState({ scenario: "minimal" }, async () => {
+    const cfg: OpenClawConfig = {
+      agents: { entries: { main: {} } },
+      commands: { ownerAllowFrom: ["telegram:111"] },
+    };
+    setRuntimeConfigSnapshot(cfg);
+    const principal = expectDefined(
+      decideChannelOwnerPrincipal(cfg, {
+        channelId: "telegram",
+        accountId: "default",
+        senderId: "111",
+      }),
+      "configured owner",
+    );
+    const requesterSource = expectDefined(
+      captureQueuedOperatorRecoverySource(
+        captureChannelOperatorRunAuthority({ ...principal, getRuntimeConfig: () => cfg }),
+      ),
+      "captured owner source",
+    );
+    const parentTarget = {
+      agentId: "main",
+      sessionKey: "agent:main:telegram:group:-1001:topic:99",
+      sessionId: "parent-session",
+    };
+    const childTarget = {
+      agentId: "main",
+      sessionKey: "agent:main:dashboard:exec-yield-child",
+      sessionId: "child-session",
+    };
+    const parentRunId = "parent-run";
+    const childRunId = "child-run";
+    replaceSessionEntrySync(parentTarget, {
+      sessionId: parentTarget.sessionId,
+      lifecycleRevision: "parent-rev",
+      activeWriterRunId: parentRunId,
+      updatedAt: 100,
+    });
+    replaceSessionEntrySync(childTarget, {
+      sessionId: childTarget.sessionId,
+      lifecycleRevision: "child-rev",
+      activeWriterRunId: childRunId,
+      spawnedBy: parentTarget.sessionKey,
+      updatedAt: 100,
+    });
+    for (const [target, runId] of [
+      [parentTarget, parentRunId],
+      [childTarget, childRunId],
+    ] as const) {
+      for (const event of [
+        { ts: 100, data: { phase: "start", startedAt: 100 } },
+        {
+          ts: 120,
+          data: {
+            phase: "end",
+            yielded: true,
+            livenessState: "paused",
+            stopReason: "end_turn",
+          },
+        },
+      ]) {
+        await persistGatewaySessionLifecycleEvent({
+          sessionKey: target.sessionKey,
+          event: { ...event, runId, sessionId: target.sessionId },
+        });
+      }
+    }
+    const child = createSubagentRunRecord({
+      runId: childRunId,
+      childSessionKey: childTarget.sessionKey,
+      childAgentId: childTarget.agentId,
+      childSessionIdentity: { sessionId: childTarget.sessionId, lifecycleRevision: "child-rev" },
+      requesterSessionKey: parentTarget.sessionKey,
+      requesterAgentId: parentTarget.agentId,
+      requesterOperatorSource: requesterSource,
+      completionRequesterSessionId: parentTarget.sessionId,
+      completionRequesterLifecycleRevision: "parent-rev",
+      expectsCompletionMessage: true,
+      createdAt: Math.floor(performance.timeOrigin) - 60_000,
+      startedAt: Math.floor(performance.timeOrigin) - 60_000,
+      endedAt: 120,
+      pauseReason: "sessions_yield",
+      requesterSettleWake: {
+        status: "pending",
+        attemptCount: 0,
+        requesterYieldBatch: true,
+        requesterRunId: parentRunId,
+        batchRunIds: [childRunId],
+      },
+    });
+    subagentRuns.set(childRunId, child);
+    const proc = createProcessSession({
+      id: "child-exec:test",
+      command: "python3 sweep.py",
+      agentId: childTarget.agentId,
+      sessionKey: childTarget.sessionKey,
+      startedAt: Date.now(),
+      cwd: "/tmp",
+      cleanupMs: 60_000,
+      maxOutputChars: 1000,
+      totalOutputChars: 0,
+      pendingStdoutChars: 0,
+      pendingStderrChars: 0,
+      pendingOutputDropped: false,
+      exited: false,
+      truncated: false,
+      backgrounded: true,
+      cursorKeyMode: "normal",
+      notifyOnExit: true,
+      notifyOnExitEmptySuccess: true,
+      exitWakeAfterYield: true,
+      resumesYieldedRun: true,
+      notifySessionTarget: {
+        agentId: childTarget.agentId,
+        sessionKey: childTarget.sessionKey,
+        sessionId: childTarget.sessionId,
+        storePath: resolvePhysicalSessionStorePath(childTarget, cfg),
+        generation: "test-gen",
+      },
+      processActivity: {
+        deadlineAtMs: Date.now() + 60_000,
+        resultSettled: false,
+        lastOutputAtMs: Date.now(),
+      },
+    });
+    addSession(proc);
+    const resumedSessions: Array<{
+      sessionKey: string;
+      source?: string;
+      operatorSource?: QueuedOperatorRecoverySource;
+    }> = [];
+    const resume = vi
+      .spyOn(sessionEvents, "enqueueSessionEventForHost")
+      .mockImplementation((text, options) => {
+        resumedSessions.push({
+          sessionKey: options.sessionKey,
+          source: options.source,
+          operatorSource: captureQueuedOperatorRecoverySource(
+            prepareSessionEventInput(text, options).operatorAuthority,
+          ),
+        });
+        return {
+          accepted: Promise.resolve({ ok: true }),
+          id: "restart-child-input",
+          settled: Promise.resolve({
+            status: "completed",
+            executionStarted: true,
+            delivered: false,
+          }),
+          cancel: () => false,
+        };
+      });
+    try {
+      await persistRunningSessionsForRestart({ cfg });
+      expect(loadExactSessionEntry(childTarget)?.entry.resumeAfterRestart).toEqual({
+        sourceRunId: childRunId,
+        operatorSource: requesterSource,
+      });
+
+      // Simulate Gateway restart: ordinary background exec is gone and completion authority retires.
+      proc.exited = true;
+      proc.notifyOnExit = false;
+      resetProcessRegistryForTests();
+      child.execution.lifecycleGeneration = "previous-gateway";
+      subagentRuns.retireCompletionAuthority(child);
+
+      // An early startup sweep before prepareRestartCompletionCustody must not settle the child.
+      const earlyComplete = vi.fn(async () => {});
+      await expect(
+        settleUnreachableYieldedSubagentRun({
+          runId: childRunId,
+          entry: child,
+          complete: earlyComplete,
+        }),
+      ).resolves.toBe(false);
+      expect(earlyComplete).not.toHaveBeenCalled();
+
+      const warn = vi.fn();
+      const context = createContext([], () => cfg);
+      context.resolveGatewayContext = () => context;
+      await resumeMarkedSessions({
+        context,
+        signal: new AbortController().signal,
+        log: { warn },
+      });
+
+      expect(subagentRuns.isCompletionAuthorityRetired(child)).toBe(false);
+      expect(
+        warn.mock.calls.filter(([message]) => String(message).includes("Skipped restart resume")),
+      ).toEqual([]);
+      expect(resumedSessions).toEqual([
+        {
+          sessionKey: childTarget.sessionKey,
+          source: "restart",
+          operatorSource: requesterSource,
+        },
+      ]);
+      // Parent stays parked awaiting the resumed child's completion.
+      expect(
+        warn.mock.calls.filter(([message]) => String(message).includes("(yield-waiting)")),
+      ).toEqual([[expect.stringContaining(parentTarget.sessionKey)]]);
+    } finally {
+      proc.exited = true;
+      proc.notifyOnExit = false;
+      resetProcessRegistryForTests();
+      resume.mockRestore();
+      subagentRuns.delete(childRunId);
+    }
+  }));

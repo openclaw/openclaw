@@ -5,6 +5,7 @@ import { buildLexicalIndex, readParameterText, tokenizeDocument } from "./tool-s
 import type { ToolSearchCatalogEntry } from "./tool-search-types.js";
 
 type TextLexicalIndex = ReturnType<typeof buildLexicalIndex<number>> & { bytes: number };
+type ToolSearchLexicalIndex = { text: TextLexicalIndex; names: TextLexicalIndex };
 
 // Content is the revision: rebuilt tools, agents, and sessions share only lexical
 // data. Positions are rebound to the caller's current, policy-filtered inventory.
@@ -101,8 +102,8 @@ const catalogs = new WeakMap<
   readonly ToolSearchCatalogEntry[],
   {
     documents: Array<string | undefined>;
-    views: LruCache<WeakRef<ReturnType<typeof getTextLexicalIndex>>>;
-    current?: ReturnType<typeof getTextLexicalIndex>;
+    views: LruCache<WeakRef<ToolSearchLexicalIndex>>;
+    current?: ToolSearchLexicalIndex;
   }
 >();
 
@@ -131,11 +132,14 @@ export function getToolSearchLexicalIndex(
     prepared.current = cached;
     return cached;
   }
-  const index = getTextLexicalIndex(
-    positions.map(
-      (position) => (prepared.documents[position] ??= toolSearchEntryText(catalog[position]!)),
+  const index = {
+    text: getTextLexicalIndex(
+      positions.map(
+        (position) => (prepared.documents[position] ??= toolSearchEntryText(catalog[position]!)),
+      ),
     ),
-  );
+    names: getTextLexicalIndex(positions.map((position) => catalog[position]!.name)),
+  };
   // Only the current view pins an index; other views follow the shared owner's
   // byte budget and weak retirement, including oversized catalogs.
   prepared.current = index;

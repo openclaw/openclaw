@@ -36,10 +36,11 @@ export type BoardAutomationState = { jobId: string } & (
 );
 
 export type WorkboardProps = {
+  getRecoveryStorage?: () => ControlUiHost["recoveryStorage"];
   heading?: JSX.Element;
   scopeControl?: () => JSX.Element;
   revision?: number;
-  pageError?: string | null;
+  initialError?: string;
   overlayOpen?: boolean;
   presented?: boolean;
   detailBoardAutomation?: BoardAutomationState;
@@ -57,7 +58,7 @@ export type WorkboardProps = {
   onClearAgentScope?: () => void;
   showAgentFilter?: boolean;
   onOpenSession: ControlUiHost["sessions"]["open"];
-  onBoardFilterChange?: (boardFilter: string) => void;
+  onNavigate?: (boardFilter: string, cardId?: string) => void;
   onNewBoard?: () => void;
   onRequestUpdate?: () => void;
 };
@@ -197,13 +198,6 @@ export function refreshStatusLabel(state: WorkboardUiState) {
       : t("workboard.lastRefreshed", { time: formatRefreshTime(state.lastRefreshAt) });
   }
   return state.lastRefreshError ? t("workboard.refreshError") : "";
-}
-
-export function workboardErrorMessage(
-  state: Pick<WorkboardUiState, "error" | "lastRefreshError">,
-  pageError?: string | null,
-) {
-  return state.error ?? pageError ?? state.lastRefreshError;
 }
 
 export function canMutate(workboard: WorkboardProps): boolean {

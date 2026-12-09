@@ -37,6 +37,11 @@ openclaw-custodian-page {
   grid-template-rows: auto minmax(0, 1fr);
 }
 
+.custodian-surface--empty-error:has(> .custodian__history) {
+  /* Let History give up space before the startup alert or the docked composer. */
+  grid-template-rows: minmax(0, 1fr) minmax(0, max-content) auto auto;
+}
+
 .custodian__setup-state {
   display: flex;
   width: min(100%, 420px);
@@ -87,11 +92,6 @@ openclaw-custodian-page {
 
 .custodian-surface--panel .custodian__setup-state h2 {
   font-size: 18px;
-}
-
-.custodian-surface--empty-error {
-  grid-template-rows: auto auto auto;
-  align-content: start;
 }
 
 .custodian > openclaw-custodian-surface {
@@ -474,6 +474,14 @@ openclaw-custodian-page {
   color: var(--danger);
 }
 
+.custodian__startup-error {
+  margin: 0 2px 16px;
+}
+
+.custodian__history + .custodian__startup-error {
+  margin-block-end: 0;
+}
+
 .custodian__history {
   display: flex;
   max-height: min(46vh, 440px);
@@ -633,6 +641,30 @@ openclaw-custodian-page {
     align-items: flex-start;
     flex-direction: column;
     gap: 2px;
+  }
+
+  .custodian-surface--empty-error:has(> .custodian__history) {
+    /* When space runs out, scroll both regions instead of clipping History or moving the input. */
+    grid-template-rows: minmax(0, 1fr) minmax(4rem, max-content) minmax(4rem, max-content) auto;
+  }
+
+  .custodian-surface--empty-error > .custodian__history {
+    overflow-y: auto;
+  }
+
+  .custodian-surface--empty-error .custodian__change-list {
+    flex: none;
+    overflow: visible;
+  }
+
+  .custodian__history + .custodian__startup-error {
+    overflow-y: auto;
+    align-items: safe center;
+  }
+
+  .custodian__history + .custodian__startup-error > .btn {
+    position: sticky;
+    inset-block-start: 0;
   }
 
   .custodian__identity p {

@@ -3,7 +3,6 @@ import type { BoundAgentRunSessionTarget } from "../../agents/run-session-target
 import { withSessionActorStorage } from "../../config/sessions/session-actor-storage-acquisition.js";
 import { captureSessionActorStorageOwner } from "../../config/sessions/session-actor-storage-binding.js";
 import { captureSessionTranscriptTargetBinding } from "../../config/sessions/transcript-target-binding.js";
-import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { KeyedAsyncQueue } from "../../plugin-sdk/keyed-async-queue.js";
 import { createLazyRuntimeModule } from "../../shared/lazy-runtime.js";
 import type { WorkerConnectionIdentity } from "./connection-identity.js";
@@ -26,12 +25,11 @@ export type WorkerTranscriptCommitApplication = (params: {
 }) => Promise<WorkerTranscriptCommitOutcome>;
 
 export type WorkerTranscriptCommitterOptions = {
-  getConfig: () => OpenClawConfig;
   store?: WorkerTranscriptCommitStore;
 };
 
 /** Applies ordered, idempotent semantic worker turns to the canonical session transcript. */
-export function createWorkerTranscriptCommitter(options: WorkerTranscriptCommitterOptions) {
+export function createWorkerTranscriptCommitter(options: WorkerTranscriptCommitterOptions = {}) {
   let store = options.store;
   const sessionOperations = new KeyedAsyncQueue();
 
@@ -53,7 +51,6 @@ export function createWorkerTranscriptCommitter(options: WorkerTranscriptCommitt
         // Keep loading inside the queue, before authority checks or ledger reservations.
         const { commitWorkerTranscript } = await loadTranscriptCommitRuntime();
         return await commitWorkerTranscript(
-          options,
           namespace ? undefined : (store ??= createWorkerTranscriptCommitStore()),
           sessionId,
           captured,

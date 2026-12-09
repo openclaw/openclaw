@@ -300,7 +300,7 @@ const tableNames: readonly (readonly [string, readonly string[]])[] = [
   ["state_leases", []],
 ];
 const fingerprints: Readonly<Record<string, CatalogReference>> = {
-  // agent, agent-version-45, agent-version-46
+  // agent, agent-version-45, agent-version-46, agent-version-47
   "65c1c5835f052dc3b3373ed6ed87208f621976af44b26eda7edcf656f3ca4d55": [
     "agent",
     "57b5370fb5d03d95b1bdfb80e33fab0ae9deb514f6a1fd84c6e6d10c1bac1a46",

@@ -150,6 +150,11 @@ export async function withQuestionGateway(
               respond({ question });
             } else if (frame.method === "question.list") {
               respond({ questions: manager.list() });
+            } else if (frame.method === "node.list") {
+              // A session's loopback lists its whole tool set, including node and computer tools.
+              respond({ nodes: [] });
+            } else if (frame.method === "computer.status") {
+              respond({ configured: false, available: false });
             } else {
               throw new Error(`unexpected question fixture RPC: ${frame.method}`);
             }

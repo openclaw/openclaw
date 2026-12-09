@@ -389,20 +389,26 @@ async function runGatewayCommandOnce(opts: GatewayRunOpts, hooks: GatewayRunRunt
       startupTrace,
     });
   if (
-    !enforceGatewayRunFutureConfigGuard({
+    !(await enforceGatewayRunFutureConfigGuard({
       opts,
       runtime: defaultRuntime,
       snapshot,
-    })
+    }))
   ) {
     return;
   }
   const { applyFinalGatewayRunConfigEnv } = await import("./pre-bootstrap.js");
+  let pruneRecoveryImages:
+    | import("../../state/state-upgrade-restore.js").StateUpgradeRecoveryCleanup
+    | undefined;
   if (
     !(await applyFinalGatewayRunConfigEnv({
       lowerPrecedenceEnv,
       runtime: defaultRuntime,
       snapshot,
+      acceptRecoveryCleanup: (cleanup) => {
+        pruneRecoveryImages = cleanup;
+      },
     }))
   ) {
     return;
@@ -416,7 +422,7 @@ async function runGatewayCommandOnce(opts: GatewayRunOpts, hooks: GatewayRunRunt
   };
   let finalConfigAllowed: boolean;
   try {
-    finalConfigAllowed = enforceGatewayRunFutureConfigGuard({
+    finalConfigAllowed = await enforceGatewayRunFutureConfigGuard({
       opts,
       runtime: defaultRuntime,
       snapshot,
@@ -793,6 +799,7 @@ async function runGatewayCommandOnce(opts: GatewayRunOpts, hooks: GatewayRunRunt
             ...startupOptions,
             ...(requestHotReloadRecovery ? { hotReloadRecovery: requestHotReloadRecovery } : {}),
             startupConfigSnapshotRead: startupConfigSnapshotReadForThisStart,
+            pruneRecoveryImages,
             ...(envSidecarStartupMode !== "start" ? { sidecarStartup: envSidecarStartupMode } : {}),
             ...(channelAutostartSuppression ? { channelAutostartSuppression } : {}),
             ...(channelAutostartSuppression ? { tryRecoverChannelAutostartSuppression } : {}),

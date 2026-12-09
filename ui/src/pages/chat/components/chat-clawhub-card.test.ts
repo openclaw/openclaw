@@ -323,6 +323,67 @@ describe("ClawHub chat recommendations", () => {
     );
   });
 
+  it("waits for the authorization URL before opening a tab and offers a primary link if blocked", async () => {
+    const open = vi.spyOn(window, "open").mockReturnValue(null);
+    const progress = deferred<unknown>();
+    const prompt = deferred<unknown>();
+    const next = vi
+      .fn()
+      .mockReturnValueOnce(progress.promise)
+      .mockReturnValueOnce(prompt.promise)
+      .mockResolvedValue({ done: true, status: "done" });
+    const url = "https://authorization.example/connect";
+    const { card, harness, client } = mount(async (method) => {
+      if (method === "plugins.inspect") {
+        return createInspectResult({
+          mcpAuth: [{ serverName: "whatsapp", state: "requires-authorization" }],
+        });
+      }
+      if (method === "mcp.authLogin") {
+        return { done: false, status: "running" };
+      }
+      if (method === "wizard.next") {
+        return next();
+      }
+      return detail(true, {}, { pluginId: "whatsapp" });
+    });
+    harness.emit(client, false);
+    harness.emit(client, true, {
+      hello: gatewayHelloForMethods(["plugins.inspect", "mcp.authLogin"]),
+    });
+    await waitForSolid(() => expect(part(card, "sign-in")?.textContent).toBe("Sign in"));
+    part(card, "sign-in")!.click();
+    await waitForSolid(() =>
+      expect(part(card, "status")?.textContent).toContain("Waiting for authorization"),
+    );
+    expect.soft(open).not.toHaveBeenCalled();
+    expect(part(card, "reopen")).toBeNull();
+
+    progress.resolve({
+      done: false,
+      status: "running",
+      step: { id: "login", type: "progress", executor: "gateway", externalUrl: url },
+    });
+    await waitForSolid(() => expect(part(card, "reopen")).not.toBeNull());
+    expect(open).toHaveBeenCalledExactlyOnceWith(url, "_blank", "noopener,noreferrer");
+    const link = part(card, "reopen");
+    expect(document.querySelector("openclaw-modal-dialog")).toBeNull();
+    expect(link?.hasAttribute("data-link-reader-external")).toBe(true);
+    expect(link?.getAttribute("href")).toBe(url);
+    expect(link?.getAttribute("target")).toBe("_blank");
+    expect(link?.textContent).toBe("Reopen authorization");
+    expect([...card.querySelectorAll(".chat-clawhub-card__actions .primary")]).toEqual([link]);
+    // A provider that needs a pasted callback still gets the interactive wizard.
+    prompt.resolve({
+      done: false,
+      status: "running",
+      step: { id: "callback", type: "text", executor: "client", externalUrl: url },
+    });
+    await waitForSolid(() =>
+      expect(document.querySelector("openclaw-modal-dialog input")).not.toBeNull(),
+    );
+  });
+
   // A saved pending authorization is not a live one: the card must still offer sign-in.
   it.each(["requires-authorization", "pending-authorization", "unauthenticated"] as const)(
     "offers sign-in for an installed plugin until its account is connected (%s)",
@@ -398,6 +459,47 @@ describe("ClawHub chat recommendations", () => {
     },
   );
 
+  it.each([
+    [true, "Sign-in session ended"],
+    [false, "Couldn’t finish sign-in"],
+  ])(
+    "describes a stopped sign-in without reporting a lost connection (missing=%s)",
+    async (missing, label) => {
+      vi.spyOn(window, "open").mockReturnValue(null);
+      const { card, harness, client } = mount(async (method) => {
+        if (method === "plugins.inspect") {
+          return createInspectResult({
+            mcpAuth: [{ serverName: "fixture-calendar", state: "pending-authorization" }],
+          });
+        }
+        if (method === "mcp.authLogin") {
+          return { done: false, status: "running" };
+        }
+        if (method === "wizard.next") {
+          if (missing) {
+            throw new GatewayRequestError({
+              code: "INVALID_REQUEST",
+              message: "Fictional wizard is no longer present",
+              details: { code: "WIZARD_NOT_FOUND" },
+            });
+          }
+          return { done: true, status: "error", error: "Fictional wizard failed" };
+        }
+        return detail(true, {}, { pluginId: "fixture-calendar" });
+      });
+      harness.emit(client, false);
+      harness.emit(client, true, {
+        hello: gatewayHelloForMethods(["plugins.inspect", "mcp.authLogin", "wizard.next"]),
+      });
+      await vi.waitFor(() => expect(part(card, "sign-in")?.textContent?.trim()).toBe("Sign in"));
+      part(card, "sign-in")!.click();
+      await vi.waitFor(() => expect(part(card, "retry")?.textContent?.trim()).toBe("Retry"));
+      expect(part(card, "status")?.textContent?.trim()).toBe(label);
+      expect(part(card, "details")?.textContent?.trim()).toBe("Details");
+      expect(part(card, "manage")).toBeNull();
+    },
+  );
+
   it.each(["install", "unavailable"])(
     "only offers community installation when the catalog allows it (%s)",
     async (action) => {
@@ -406,11 +508,11 @@ describe("ClawHub chat recommendations", () => {
       const { card, context, request } = mount(async () => result);
       await vi.waitFor(() =>
         expect(part(card, action === "install" ? "install" : "status")?.textContent?.trim()).toBe(
-          action === "install" ? "Install" : "Unavailable",
+          action === "install" ? "Install" : "Not available to install",
         ),
       );
       expect(part(card, "status")?.textContent?.trim()).toBe(
-        action === "install" ? "Ready to install" : "Unavailable",
+        action === "install" ? "Ready to install" : "Not available to install",
       );
       expect(card.querySelector(".plugin-official-badge")).toBeNull();
       expect(part(card, "dismiss")).toBeNull();

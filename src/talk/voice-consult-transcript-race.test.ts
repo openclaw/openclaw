@@ -101,7 +101,7 @@ it.each([
       now: 3,
     });
 
-    expect(() => appendConsultReply()).toThrow("SQLite transcript changed while preparing rewrite");
+    expect(() => appendConsultReply()).toThrow("Transcript changed while preparing rewrite");
     expect(readMessageTexts(scope)).not.toContain(CONSULT_REPLY);
   },
 );

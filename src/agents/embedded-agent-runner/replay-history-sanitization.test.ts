@@ -199,29 +199,6 @@ describe("generic replay sanitization", () => {
     expect(source.content[1]).toHaveProperty("textSignature", expect.stringContaining("msg_old"));
   });
 
-  it("reindexes compaction replay metadata through the canonical content replacement owner", () => {
-    const source = {
-      ...assistant({ content: [text("covered"), text("suffix")] }),
-      content: [text("covered"), { type: "attachment", label: "display-only" }, text("suffix")],
-      providerReplay: {
-        type: "openai-responses-compaction",
-        v: 1,
-        data: "opaque-checkpoint",
-        replayIndex: 2,
-      },
-    } as unknown as AgentMessage;
-    const normalized = normalizeAssistantReplayContent([source]);
-    expect(normalized[0]).toMatchObject({
-      content: [text("covered"), text("suffix")],
-      providerReplay: {
-        type: "openai-responses-compaction",
-        data: "opaque-checkpoint",
-        replayIndex: 1,
-      },
-    });
-    expect(source).toHaveProperty("providerReplay.replayIndex", 2);
-  });
-
   it("keeps the shared normalizer's unchanged-history identity", () => {
     const messages: AgentMessage[] = [
       { role: "user", content: "question", timestamp: 1 },

@@ -6,6 +6,7 @@ import {
 import { resolveCronToolDefaults } from "../../cron/tool-defaults.js";
 import { isRecord } from "../../utils.js";
 import { readCronScheduledToolProjection } from "../exec-tool-target-pinning.js";
+import { toolPolicyNames } from "../tool-operation-identity.js";
 import { createToolPolicyMatcher } from "../tool-policy-match.js";
 import {
   buildPluginToolGroups,
@@ -99,39 +100,41 @@ export function replaceWithEffectiveCronCreatorToolAllowlist<T extends { name: s
   const captured = new Map<string, NormalizedCronCreatorTool>();
   for (const tool of tools) {
     const projection = readCronScheduledToolProjection(tool);
-    const name = normalizeToolPolicyName(projection ? projection.targetTool : tool.name);
-    if (!name) {
-      continue;
-    }
-    const aliasName = projection ? normalizeToolPolicyName(tool.name) : undefined;
-    const existing = captured.get(name);
-    if (existing !== undefined) {
-      // Merge duplicate grants of one canonical tool: alias names stay matchable,
-      // and the restrict-only target survives only when every grantor pins it.
-      if (aliasName && !existing.aliasName) {
-        existing.aliasName = aliasName;
+    for (const policyName of projection ? [projection.targetTool] : toolPolicyNames(tool)) {
+      const name = normalizeToolPolicyName(policyName);
+      if (!name) {
+        continue;
       }
-      if (existing.execTarget && !projection?.execTarget) {
-        delete existing.execTarget;
-      } else if (
-        existing.execTarget?.ask === "always" &&
-        projection?.execTarget?.ask !== "always"
-      ) {
-        delete existing.execTarget.ask;
+      const aliasName = projection ? normalizeToolPolicyName(tool.name) : undefined;
+      const existing = captured.get(name);
+      if (existing !== undefined) {
+        // Merge duplicate grants of one canonical tool: alias names stay matchable,
+        // and the restrict-only target survives only when every grantor pins it.
+        if (aliasName && !existing.aliasName) {
+          existing.aliasName = aliasName;
+        }
+        if (existing.execTarget && !projection?.execTarget) {
+          delete existing.execTarget;
+        } else if (
+          existing.execTarget?.ask === "always" &&
+          projection?.execTarget?.ask !== "always"
+        ) {
+          delete existing.execTarget.ask;
+        }
+        continue;
       }
-      continue;
+      const meta = toolMeta?.(tool);
+      const pluginId =
+        typeof meta?.pluginId === "string" ? normalizeToolPolicyName(meta.pluginId) : undefined;
+      captured.set(name, {
+        name,
+        ...(pluginId ? { pluginId } : {}),
+        ...(meta?.ownerUnverified ? { ownerUnverified: true } : {}),
+        ...(aliasName && aliasName !== name ? { aliasName } : {}),
+        ...(name === "exec" ? { execOrigin: "openclaw" as const } : {}),
+        ...(projection?.execTarget ? { execTarget: { ...projection.execTarget } } : {}),
+      });
     }
-    const meta = toolMeta?.(tool);
-    const pluginId =
-      typeof meta?.pluginId === "string" ? normalizeToolPolicyName(meta.pluginId) : undefined;
-    captured.set(name, {
-      name,
-      ...(pluginId ? { pluginId } : {}),
-      ...(meta?.ownerUnverified ? { ownerUnverified: true } : {}),
-      ...(aliasName && aliasName !== name ? { aliasName } : {}),
-      ...(name === "exec" ? { execOrigin: "openclaw" as const } : {}),
-      ...(projection?.execTarget ? { execTarget: { ...projection.execTarget } } : {}),
-    });
   }
   // Native harness tools do not have OpenClaw tool objects, so their trusted
   // runtime owner contributes canonical capability names at this same final seam.

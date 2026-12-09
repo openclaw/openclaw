@@ -15,7 +15,11 @@ type CronSessionVisibility = (sessionKey: string, agentId?: string) => boolean;
 
 function resolveCronEntryFilter(client: GatewayClient | null, cfg: OpenClawConfig) {
   const identity = client?.internal?.agentRuntimeIdentity;
-  if (identity && getCronManagementAuthority(identity)) {
+  // A scheduled run's automations tool is confined to its own job before it calls.
+  if (
+    (identity && getCronManagementAuthority(identity)) ||
+    client?.internal?.scheduledRequesterCeiling
+  ) {
     return undefined;
   }
   const sharing = prepareProjectedSessionSharing({ client, cfg, isMember: () => false });

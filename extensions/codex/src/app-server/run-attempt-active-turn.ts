@@ -551,6 +551,7 @@ export function activateCodexAttemptTurn(
     kind: "embedded" as const,
     runId: params.runId,
     terminalReplyExpectation: params.terminalReplyExpectation,
+    supportsUserReplyPromotion: true,
     startedAtMs: params.startedAtMs,
     toolAuthorityFingerprint: params.toolAuthorityFingerprint,
     supportsCrossProfileSteering: true,

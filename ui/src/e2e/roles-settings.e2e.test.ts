@@ -270,7 +270,9 @@ suite.define(() => {
           .uncheck();
       }
       await expect
-        .poll(() => page.getByText("Choose at least one permission.", { exact: false }).count())
+        .poll(() =>
+          page.getByText("Select at least one Gateway permission.", { exact: false }).count(),
+        )
         .toBe(1);
       await expect
         .poll(() => page.getByRole("button", { name: "Save", exact: true }).isDisabled())
@@ -357,7 +359,9 @@ suite.define(() => {
       const dialog = page.locator(".roles-dialog");
       await dialog.getByLabel("Role name").fill("Design Reviewers");
       await expect
-        .poll(() => dialog.getByText("Use 1–64 lowercase", { exact: false }).count())
+        .poll(() =>
+          dialog.getByText("Start with a lowercase letter (a–z).", { exact: false }).count(),
+        )
         .toBe(1);
       await dialog.getByLabel("Role name").fill("design-reviewers");
       await proof(page, "roles-create");

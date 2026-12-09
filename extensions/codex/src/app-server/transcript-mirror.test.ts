@@ -68,7 +68,7 @@ const { makeRoot, createSqliteMirrorTarget: createTarget } = createTranscriptMir
 type MirrorTarget = Awaited<ReturnType<typeof createTarget>>;
 type BestEffortOptions = Parameters<typeof mirrorBestEffort>[0];
 
-function settlementOptionsForPrompt(params: EmbeddedRunAttemptParams) {
+function settlementOptionsForPrompt(params: BestEffortOptions["params"]) {
   return {
     params,
     agentId: params.agentId,
@@ -81,7 +81,7 @@ function settlementOptionsForPrompt(params: EmbeddedRunAttemptParams) {
 }
 
 function settle(
-  params: EmbeddedRunAttemptParams,
+  params: BestEffortOptions["params"],
   result: BestEffortOptions["result"],
   overrides: Partial<BestEffortOptions> = {},
 ) {

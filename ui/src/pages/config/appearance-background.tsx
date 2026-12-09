@@ -3,6 +3,7 @@ import { SessionBackground } from "../../components/session-background-host.tsx"
 import { formatUiError } from "../../lib/format-error.ts";
 import { useApplication } from "../../lib/reactive/context.ts";
 import { t } from "../../lib/reactive/i18n.ts";
+import { showToast } from "../../lib/toast.ts";
 import { createAppearanceBackground } from "./appearance-background-state.ts";
 import { AppearanceBackground as AppearanceBackgroundView } from "./view-appearance-background.tsx";
 
@@ -35,16 +36,32 @@ export function AppearanceBackground() {
       throw outcome.error;
     }
   });
-  const presentMutation = action(function* (completion: Promise<string | null>) {
+  const presentMutation = action(function* (
+    completion: Promise<string | null>,
+    signal: AbortSignal,
+  ) {
     setSaving(true);
-    yield completion;
+    try {
+      yield completion;
+    } catch (error) {
+      if (!signal.aborted) {
+        showToast({
+          severity: "error",
+          message: t("configView.appearance.background.saveFailed"),
+          description: formatUiError(error),
+          signal,
+        });
+      }
+    }
   });
   function mutate(file?: File) {
-    const completion = file ? state.viewProps().onFile(file) : state.viewProps().onRemoveImage();
-    if (completion) {
+    const attempt = file ? state.viewProps().onFile(file) : state.viewProps().onRemoveImage();
+    if (attempt) {
       // Publish admission before the action holds its pending frame.
       onSettled(() => {
-        void presentMutation(completion).catch(() => undefined);
+        void presentMutation(attempt.completion, attempt.presentation.signal).catch(
+          () => undefined,
+        );
       });
     }
   }
@@ -83,30 +100,21 @@ export function AppearanceBackground() {
                   </Loading>
                   <Show when={state.viewProps().mutation} keyed>
                     {(mutation) => {
-                      const result = createMemo(() => mutation.completion);
+                      const result = createMemo(() => mutation.completion.catch(() => null));
                       return (
-                        <Errored
-                          fallback={(error) => (
-                            <div role="alert" class="settings-status settings-status--danger">
-                              <div>{t("configView.appearance.background.saveFailed")}</div>
-                              <div>{formatUiError(error())}</div>
-                            </div>
-                          )}
+                        <Loading
+                          fallback={
+                            <p role="status" class="settings-status settings-status--muted">
+                              {t(`configView.appearance.background.${mutation.kind}`)}
+                            </p>
+                          }
                         >
-                          <Loading
-                            fallback={
-                              <p role="status" class="settings-status settings-status--muted">
-                                {t(`configView.appearance.background.${mutation.kind}`)}
-                              </p>
-                            }
-                          >
-                            {result() ? (
-                              <p role="status" class="settings-status settings-status--muted">
-                                {result()}
-                              </p>
-                            ) : undefined}
-                          </Loading>
-                        </Errored>
+                          {result() ? (
+                            <p role="status" class="settings-status settings-status--muted">
+                              {result()}
+                            </p>
+                          ) : undefined}
+                        </Loading>
                       );
                     }}
                   </Show>

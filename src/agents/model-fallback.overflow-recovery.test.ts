@@ -73,7 +73,7 @@ beforeEach(() => {
 // withModelFallbackWorkspace clears runtime config after closing each case.
 it.each([
   ["recovery", true, false, "mock-1 compact mock-1"],
-  ["exhaustion", false, false, "mock-1 compact mock-1 compact mock-1 compact mock-1 mock-2"],
+  ["exhaustion", false, false, "mock-1 compact mock-1 mock-2"],
   ["side effects prevent replay", false, true, "mock-1"],
 ] as const)("handles overflow %s", async (_outcome, primaryRecovers, sideEffects, order) => {
   await withModelFallbackWorkspace(async ({ agentDir, workspaceDir }) => {

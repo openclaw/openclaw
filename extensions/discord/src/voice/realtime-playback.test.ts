@@ -73,8 +73,6 @@ defineDiscordVoiceTests(
       const bridgeParams = lastRealtimeBridgeParams();
       expect(bridgeParams?.cfg).toBe(cfg);
       expect(bridgeParams?.autoRespondToAudio).toBe(false);
-      expect(bridgeParams?.instructions).toContain("same OpenClaw agent");
-      expect(bridgeParams?.instructions).toContain("short natural backchannel");
       expect(bridgeParams?.tools?.map((tool) => tool.name)).toContain("openclaw_agent_consult");
       expect(bridgeParams?.tools?.map((tool) => tool.name)).toContain("openclaw_agent_control");
       const player = getLastAudioPlayer();

@@ -14,7 +14,7 @@ import { authorizeScopedGatewayHttpRequestOrReply, getHeader } from "./http-util
 import { prepareGatewayHttpOperatorRunAuthority } from "./operator-run-authority.js";
 import type { GatewayContextResolver } from "./server-methods/types.js";
 import { createSyntheticPluginRuntimeClient } from "./server-plugin-runtime-client.js";
-import { invokeGatewayTool, type ToolsInvokeInput } from "./tools-invoke-shared.js";
+import type { ToolsInvokeInput } from "./tools-invoke-shared.js";
 
 const DEFAULT_BODY_BYTES = 2 * 1024 * 1024;
 
@@ -80,7 +80,11 @@ export async function handleToolsInvokeHttpRequest(
       res,
       opts.maxBodyBytes ?? DEFAULT_BODY_BYTES,
     );
-    if (bodyUnknown === undefined || signal.aborted) {
+    if (bodyUnknown === undefined) {
+      return true;
+    }
+    const { invokeGatewayTool } = await import("./tools-invoke-shared.js");
+    if (signal.aborted) {
       return true;
     }
     const body = (bodyUnknown ?? {}) as ToolsInvokeInput;

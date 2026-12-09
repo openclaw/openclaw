@@ -19,6 +19,12 @@ function isSecretFlagName(flagName: string): boolean {
   return SECRET_FLAG_NAMES.has(flagName) || SECRET_FLAG_SUFFIX_PATTERN.test(flagName);
 }
 
+/** Recognizes a credential flag, including the inline `--flag=value` form. */
+export function isSensitiveArgvFlag(arg: string): boolean {
+  const flagName = parseFlagName(arg);
+  return flagName !== null && isSecretFlagName(flagName);
+}
+
 /**
  * Redacts recognized argv secrets without changing array length or non-secret flags.
  * Known secret flags bind the next value even when it begins with a dash; other
@@ -34,8 +40,7 @@ export function redactSensitiveArgv(argv: readonly string[], redactedValue?: str
       result.push(replacement);
       continue;
     }
-    const currentFlag = parseFlagName(current);
-    if (currentFlag !== null && isSecretFlagName(currentFlag)) {
+    if (isSensitiveArgvFlag(current)) {
       const equalsIndex = current.indexOf("=");
       if (equalsIndex !== -1) {
         result.push(`${current.slice(0, equalsIndex + 1)}${replacement}`);

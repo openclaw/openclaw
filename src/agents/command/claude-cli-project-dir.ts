@@ -46,10 +46,13 @@ function canonicalizeWorkspaceDir(workspaceDir: string): string {
 export function resolveClaudeCliProjectDirForWorkspace(params: {
   workspaceDir: string;
   homeDir?: string;
+  configDir?: string;
 }): string {
   const canonicalWorkspaceDir = canonicalizeWorkspaceDir(params.workspaceDir);
   return path.join(
-    resolveClaudeCliProjectsDir(params.homeDir),
+    params.configDir
+      ? path.resolve(params.configDir, "projects")
+      : resolveClaudeCliProjectsDir(params.homeDir),
     sanitizeClaudeCliProjectKey(canonicalWorkspaceDir),
   );
 }

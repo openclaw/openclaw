@@ -5,6 +5,7 @@ import {
   removeDirectiveSpan,
   skipDirectiveArgPrefix,
   takeDirectiveToken,
+  type DirectiveRemoval,
 } from "../directive-parsing.js";
 import { normalizeQueueDropPolicy, normalizeQueueMode } from "./normalize.js";
 import type { QueueDropPolicy } from "./types.js";
@@ -12,7 +13,7 @@ import type { QueueDropPolicy } from "./types.js";
 /** Extracts and removes a `/queue` directive from message text. */
 export function extractQueueDirective(
   rawBody?: string,
-  options?: { strict?: boolean },
+  options?: { strict?: boolean; onRemove?: DirectiveRemoval },
 ): {
   queueMode?: QueueMode;
   queueReset: boolean;
@@ -110,6 +111,9 @@ export function extractQueueDirective(
     !/^(?:debounce|cap|drop)[:=]/i.test(rest)
   ) {
     return { cleaned: body, hasDirective: false, queueReset: false, hasOptions: false };
+  }
+  if (options?.onRemove) {
+    removeDirectiveSpan(body, match.index, argsStart + consumed, options.onRemove);
   }
   return parsed;
 }

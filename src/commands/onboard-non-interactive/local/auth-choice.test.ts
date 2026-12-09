@@ -235,7 +235,65 @@ describe("applyNonInteractiveAuthChoice", () => {
     expect(applyPlugin).not.toHaveBeenCalled();
   });
 
+  it.each([
+    [undefined, "openai-responses"],
+    ["openai", "openai-completions"],
+  ] as const)(
+    "keeps the saved adapter unless compatibility is explicit on suffix reuse: %s",
+    async (customCompatibility, expectedApi) => {
+      const config = localConfig({ baseUrl: "https://other.example/v1" });
+      config.models!.providers!["local-2"] = {
+        baseUrl: customBaseUrl,
+        api: "openai-responses",
+        models: [authoredModel],
+      };
+      mockDiscovery(Response.json({ data: [{ id: "new-model" }] }));
+      const result = await applyCustom({ customProviderId: "local", customCompatibility }, config);
+      expectCleanRuntime();
+      expect(provider(result, "local-2")).toMatchObject({
+        api: expectedApi,
+        models: [authoredModel, expect.objectContaining({ id: "new-model" })],
+      });
+    },
+  );
+
   const discoveryKey = "fixture-configured-key";
+  const savedProvider = {
+    baseUrl: "https://models.custom.local/v2",
+    apiKey: discoveryKey,
+    headers: { "x-custom-header": "retained" },
+    models: [authoredModel],
+  };
+  it.each([2, 3])(
+    "reuses a suffixed provider's saved credential and authored settings during keyless discovery (-%i)",
+    async (suffix) => {
+      vi.stubEnv("CUSTOM_API_KEY", undefined);
+      const firstId = "custom-models-custom-local";
+      const savedId = `${firstId}-${suffix}`;
+      const config = localConfig({ apiKey: "fixture-first-key" }, firstId);
+      config.models!.providers![savedId] = structuredClone(savedProvider);
+      const request = authenticateDiscovery(discoveryKey);
+
+      const result = await applyCustom({ customBaseUrl: savedProvider.baseUrl }, config);
+
+      expectCleanRuntime();
+      expect(request).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({
+          url: "https://models.custom.local/v2/models",
+          init: { headers: { Authorization: `Bearer ${discoveryKey}` } },
+        }),
+      );
+      expect(Object.keys(result?.models?.providers ?? {})).toEqual([firstId, savedId]);
+      expect(provider(result, savedId)).toMatchObject({
+        ...savedProvider,
+        models: [authoredModel, expect.objectContaining({ id: "discovered-chat" })],
+      });
+      expect(resolveAgentModelPrimaryValue(result?.agents?.defaults?.model)).toBe(
+        `${savedId}/discovered-chat`,
+      );
+    },
+  );
+
   it.each([
     [discoveryKey, undefined, true],
     ["OPENAI_API_KEY", undefined, true],
@@ -368,6 +426,49 @@ describe("applyNonInteractiveAuthChoice", () => {
     }
   });
 
+  it("reuses an anonymous Azure resource suffix for both discovery and persistence", async () => {
+    const resource = "https://fixture.services.ai.azure.com";
+    const storedUrl = `${resource}/openai/v1`;
+    const config: OpenClawConfig = {
+      models: {
+        providers: {
+          local: { baseUrl: customBaseUrl, models: [] },
+          "local-2": { baseUrl: storedUrl, auth: "none", api: "openai-completions", models: [] },
+        },
+      },
+    };
+    resolveApiKey.mockRejectedValue(new Error("Anonymous providers must not look up a key"));
+    const request = mockDiscovery(
+      Response.json({ data: [{ id: "foundry-chat" }] }),
+      `${storedUrl}/models`,
+    );
+
+    const result = await applyCustom(
+      { customProviderId: "local", customBaseUrl: resource },
+      config,
+    );
+
+    expect(provider(result, "local-2")).toMatchObject({
+      baseUrl: storedUrl,
+      auth: "none",
+      models: [expect.objectContaining({ id: "foundry-chat" })],
+    });
+    expect(request).toHaveBeenCalledOnce();
+    const [input] = request.mock.calls[0]!;
+    expect(input.url).toBe(`${storedUrl}/models`);
+    expect(new Headers(input.init?.headers).has("api-key")).toBe(false);
+    expect(resolveApiKey).not.toHaveBeenCalled();
+    expectCleanRuntime();
+  });
+
+  it("explains when setup cannot reach the model server", async () => {
+    vi.spyOn(fetchGuard, "fetchWithSsrFGuard").mockRejectedValue(new Error("connection refused"));
+    expect(await applyCustom()).toBeNull();
+    expect(runtime.error).toHaveBeenCalledWith(
+      "Could not reach the model server; check that it is running and that --custom-base-url is correct.",
+    );
+  });
+
   it.each([Response.json({ data: [] }), new Response("unavailable", { status: 503 })])(
     "requires a manual model when discovery returns no usable ids (%#)",
     async (response) => {
@@ -383,13 +484,17 @@ describe("applyNonInteractiveAuthChoice", () => {
 
   registerCustomCatalogImportTests(applyChoice);
 
-  it("keeps discovered models together when a provider id collides", async () => {
+  it("keeps discovered models together when a provider id collides across a suffix gap", async () => {
     const request = mockDiscovery(Response.json({ data: [{ id: "first" }, { id: "second" }] }));
-    const result = await applyCustom(
-      { customProviderId: "local" },
-      localConfig({ baseUrl: "https://other.example/v1", apiKey: "other-endpoint-key" }),
-    );
+    const config = localConfig({
+      baseUrl: "https://other.example/v1",
+      apiKey: "other-endpoint-key",
+    });
+    config.models!.providers!["local-3"] = structuredClone(savedProvider);
+    const result = await applyCustom({ customProviderId: "local" }, config);
     expect(provider(result, "local")?.baseUrl).toBe("https://other.example/v1");
+    expect(provider(result, "local-2")?.baseUrl).toBe(customBaseUrl);
+    expect(provider(result, "local-3")).toEqual(savedProvider);
     expect(new Headers(request.mock.calls[0]?.[0].init?.headers).has("Authorization")).toBe(false);
     expect(resolveAgentModelPrimaryValue(result?.agents?.defaults?.model)).toBe("local-2/first");
     expect(result?.agents?.defaults?.models).toHaveProperty("local-2/second");

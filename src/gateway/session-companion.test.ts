@@ -183,6 +183,7 @@ it("keeps hostile transcript delimiters and instructions out of system priority"
   ]) {
     expect(call?.extraSystemPrompt).toContain(instruction);
   }
+  expect(call?.extraSystemPrompt).not.toMatch(/english|language/i);
   expect(call?.extraSystemPrompt).not.toContain(hostile);
   expect(call?.extraSystemPrompt).not.toContain("inheritedSessionMessages");
   expect(call?.prompt).toBe("What happened?");

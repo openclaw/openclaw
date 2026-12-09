@@ -88,7 +88,7 @@ export abstract class ChatPaneSidePanels extends ChatPaneStateOwner {
     return (
       this.mergedChrome &&
       !this.compact &&
-      !this.onBackToSubagents &&
+      !this.subagentReader &&
       !parseCatalogSessionKey(this.state?.sessionKey ?? "")
     );
   }

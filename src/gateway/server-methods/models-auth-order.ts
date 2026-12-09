@@ -4,10 +4,7 @@ import {
   validateModelsAuthOrderSetParams,
   validateModelsAuthProfileRenameParams,
 } from "../../../packages/gateway-protocol/src/index.js";
-import {
-  resolveExplicitAuthOrderSelection,
-  setAuthProfileOrder,
-} from "../../agents/auth-profiles.js";
+import { resolveExplicitAuthOrderSelection } from "../../agents/auth-profiles.js";
 import {
   resolveAuthProfileDisplayNameTarget,
   setAuthProfileDisplayName,
@@ -173,7 +170,9 @@ export const modelsAuthOrderHandlers: GatewayRequestHandlers = {
           );
           return;
         }
-        const updated = await setAuthProfileOrder({
+        const { saveModelAuthProfileOrder } = await import("../../commands/models/auth-order.js");
+        const updated = await saveModelAuthProfileOrder({
+          cfg: preparedSnapshot.config,
           agentDir: preparedSnapshot.agentDir,
           provider: authProvider,
           order: profileIds,
@@ -186,7 +185,12 @@ export const modelsAuthOrderHandlers: GatewayRequestHandlers = {
           );
           return;
         }
-        const result: ModelAuthOrderSetResult = { provider, profileIds };
+        const { billingRouteWarnings } = updated;
+        const result: ModelAuthOrderSetResult = {
+          provider,
+          profileIds,
+          ...(billingRouteWarnings.length > 0 ? { billingRouteWarnings } : {}),
+        };
         // The store already started auth publication. Await that owner so immediate status
         // is current, but do not report a committed write as failed if publication rejects.
         try {

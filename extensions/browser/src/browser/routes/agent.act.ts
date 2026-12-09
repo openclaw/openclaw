@@ -136,7 +136,15 @@ export function registerBrowserAgentActRoutes(
           toBoolean(req.query.operatorInput) === false,
         // Batch stays guarded because nested actions can read or return page data.
         enforceCurrentUrlAllowed: action.kind !== "resize" && action.kind !== "close",
-        run: async ({ cdpUrl, cdpPolicy, tab, signal, resolveTabUrl, assertCurrent }) => {
+        run: async ({
+          cdpUrl,
+          cdpPolicy,
+          tab,
+          signal,
+          resolveTabUrl,
+          assertCurrent,
+          assertCurrentUrlAllowed,
+        }) => {
           const evaluateEnabled = ctx.state().resolved.evaluateEnabled;
           const navigationPolicy = browserNavigationPolicyForProfile(ctx, profileCtx);
           let verificationDeadline: ReturnType<typeof createExistingSessionDeadline> | undefined;
@@ -263,7 +271,11 @@ export function registerBrowserAgentActRoutes(
                 try {
                   checkDeadline();
                   const result = await execute(
-                    { ...existingSessionTarget, signal: bodyDeadline?.signal ?? signal },
+                    {
+                      ...existingSessionTarget,
+                      signal: bodyDeadline?.signal ?? signal,
+                      assertCurrentUrlAllowed,
+                    },
                     checkDeadline,
                   );
                   checkDeadline();
@@ -481,7 +493,15 @@ export function registerBrowserAgentActRoutes(
       return jsonError(res, 400, "url is required");
     }
 
-    return async ({ profileCtx, cdpUrl, cdpPolicy, tab, signal, resolveTabUrl }) => {
+    return async ({
+      profileCtx,
+      cdpUrl,
+      cdpPolicy,
+      tab,
+      signal,
+      resolveTabUrl,
+      assertCurrentUrlAllowed,
+    }) => {
       if (getBrowserProfileCapabilities(profileCtx.profile).usesChromeMcp) {
         return jsonError(res, 501, EXISTING_SESSION_LIMITS.responseBody);
       }
@@ -494,6 +514,7 @@ export function registerBrowserAgentActRoutes(
         cdpPolicy,
         targetId: tab.targetId,
         signal,
+        assertCurrentUrlAllowed,
         url,
         timeoutMs,
         maxChars,
@@ -515,7 +536,15 @@ export function registerBrowserAgentActRoutes(
       return jsonError(res, 400, "ref is required");
     }
 
-    return async ({ profileCtx, cdpUrl, cdpPolicy, tab, signal, resolveTabUrl }) => {
+    return async ({
+      profileCtx,
+      cdpUrl,
+      cdpPolicy,
+      tab,
+      signal,
+      resolveTabUrl,
+      assertCurrentUrlAllowed,
+    }) => {
       const jsonOk = async () => {
         const currentUrl = await resolveTabUrl(tab.url);
         return res.json({
@@ -532,6 +561,7 @@ export function registerBrowserAgentActRoutes(
           args: [ref],
           timeoutMs: ctx.state().resolved.actionTimeoutMs,
           signal,
+          assertCurrentUrlAllowed,
           fn: `(el) => {
               if (!(el instanceof Element)) {
                 return false;

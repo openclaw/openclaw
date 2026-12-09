@@ -26,6 +26,7 @@ import type { PluginMetadataSnapshot } from "../../plugins/plugin-metadata-snaps
 import { loadPluginManifestRegistryForPluginRegistry } from "../../plugins/plugin-registry-contributions.js";
 import { isPathInsideWithRealpath } from "../../security/scan-paths.js";
 import { parseFrontmatterBool } from "../../shared/frontmatter.js";
+import { isSkillEntrySelected } from "../loading/config.js";
 import { resolveSkillTelemetrySource } from "../loading/source.js";
 import { filterSkillEntries } from "../loading/workspace-skill-filter.js";
 import { loadVisibleSkills, prepareWorkspaceSkills } from "../loading/workspace-skill-loader.js";
@@ -107,6 +108,7 @@ type WorkspaceSkillCommandOptions = {
   librarySelections?: SkillSnapshot["librarySelections"];
   agentId?: string;
   skillFilter?: string[];
+  skillOverrides?: SkillSnapshot["skillOverrides"];
   includeAllowlistHidden?: boolean;
   eligibility?: SkillEligibilityContext;
   pluginMetadataSnapshot?: PluginMetadataSnapshot;
@@ -170,7 +172,6 @@ function assembleWorkspaceSkillCommandSpecs(
   eligible: SkillEntry[],
   opts?: WorkspaceSkillCommandOptions,
 ): SkillCommandSpec[] {
-  const userInvocable = eligible.filter(isSkillUserInvocable);
   const used = new Set<string>();
   for (const reserved of opts?.reservedNames ?? []) {
     used.add(normalizeLowercaseStringOrEmpty(reserved));
@@ -203,7 +204,14 @@ function assembleWorkspaceSkillCommandSpecs(
     used.add(unique);
     return unique;
   };
-  for (const entry of userInvocable) {
+  for (const entry of eligible) {
+    // A chat can hide an eligible command, not grant one excluded by its channel or agent.
+    if (
+      !isSkillUserInvocable(entry) ||
+      !isSkillEntrySelected(entry, undefined, opts?.skillOverrides)
+    ) {
+      continue;
+    }
     const rawName = entry.skill.name;
     const unique = claimName(rawName);
     const description = entry.skill.description?.trim() || rawName;

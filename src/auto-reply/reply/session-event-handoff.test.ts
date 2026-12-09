@@ -44,6 +44,7 @@ import {
   resetSystemEventsForTest,
 } from "../../infra/system-events.js";
 import * as gatewayWork from "../../process/gateway-work-admission.js";
+import { persistUserTurnTranscript } from "../../sessions/user-turn-transcript.persistence.js";
 import { openOpenClawAgentDatabase } from "../../state/openclaw-agent-db.js";
 import { resolveOpenClawAgentSqlitePath } from "../../state/openclaw-agent-db.paths.js";
 import { openOpenClawStateDatabase } from "../../state/openclaw-state-db.js";
@@ -141,7 +142,7 @@ function enqueueCompletion(
 
 async function withTargetFixture(
   run: (fixture: OpenClawTestState & { storePath: string }) => Promise<void>,
-  options: { empty?: boolean; native?: boolean } = {},
+  options: { empty?: boolean; native?: boolean; allowDispatch?: boolean } = {},
 ) {
   await withOpenClawTestState(
     {
@@ -164,7 +165,9 @@ async function withTargetFixture(
       const storePath = resolveSessionStorePathCore(undefined, { agentId: "main", env: state.env });
       try {
         await run({ ...state, storePath });
-        expect(dispatch).not.toHaveBeenCalled();
+        if (!options.allowDispatch) {
+          expect(dispatch).not.toHaveBeenCalled();
+        }
       } finally {
         resetSystemEventsForTest();
         gatewayWork.resetGatewayWorkAdmission();
@@ -179,11 +182,14 @@ type TargetFixture = OpenClawTestState & { storePath: string };
 const it = baseIt.extend<{
   state: TargetFixture;
   nativeState: TargetFixture;
+  receiptState: TargetFixture;
   coldState: TargetFixture;
   emptyState: TargetFixture;
 }>({
   state: async ({ task: _task }, use) => withTargetFixture(use),
   nativeState: async ({ task: _task }, use) => withTargetFixture(use, { native: true }),
+  receiptState: async ({ task: _task }, use) =>
+    withTargetFixture(use, { native: true, allowDispatch: true }),
   coldState: async ({ task: _task }, use) => withTargetFixture(use, { empty: true, native: true }),
   emptyState: async ({ task: _task }, use) => withTargetFixture(use, { empty: true }),
 });
@@ -200,6 +206,105 @@ afterAll(() => {
 });
 
 describe("session event target custody", () => {
+  it("refuses a pending stable occurrence without acknowledging committed input", async ({
+    nativeState: { env },
+  }) => {
+    const target = await captureTarget("main", sessionKey, { env });
+    const options = {
+      ...eventScope,
+      source: "plugin" as const,
+      sourceTurnId: "pending-plugin-input",
+      expectedTarget: target,
+    };
+    const first = enqueueEvent("Pending notice", options);
+    try {
+      expect(() => enqueueEvent("Pending notice", options)).toThrow("already pending");
+    } finally {
+      first.cancel();
+      expect((await first.settled).previouslyCommitted).toBeUndefined();
+    }
+  });
+
+  it.for(["committed", "unrelated", "replaced", "readmission"] as const)(
+    "acknowledges only committed plugin input in the admitted transcript (%s)",
+    async (kind, { receiptState: { env, storePath } }) => {
+      const target = await captureTarget("main", sessionKey, { env });
+      const sourceTurnId = "plugin-event:committed-fixture";
+      await persistUserTurnTranscript({
+        ...eventScope,
+        storePath,
+        sessionId: target.sessionId,
+        sessionEntry: undefined,
+        input: {
+          text: "Committed notice",
+          idempotencyKey: sourceTurnId,
+          provenance:
+            kind === "unrelated"
+              ? { kind: "external_user" }
+              : { kind: "internal_system", sourceTool: "plugin" },
+        },
+      });
+      if (kind === "replaced") {
+        await replaceSessionEntry(
+          { ...eventScope, storePath },
+          { sessionId: "replacement", lifecycleRevision: "new", updatedAt: Date.now() },
+        );
+      }
+      const forwards = kind === "replaced" || kind === "readmission";
+      if (forwards) {
+        // Key-following and the original recovery owner both continue through normal admission.
+        dispatch.mockImplementationOnce(() => {
+          throw new Error("stop at retained admission");
+        });
+      }
+      const occurrence =
+        kind === "readmission"
+          ? enqueueRequiredSystemEventEntry(
+              "Committed notice",
+              { sessionKey, sessionStorePath: storePath },
+              { occurrenceId: sourceTurnId },
+            )
+          : undefined;
+      if (kind === "readmission") {
+        expect(occurrence).not.toBeNull();
+      }
+      const receipt = enqueueEvent("Committed notice", {
+        ...eventScope,
+        source: "plugin",
+        sourceTurnId,
+        expectedTarget: target,
+        ...(occurrence ? { occurrences: [occurrence] } : {}),
+      });
+      if (kind === "committed") {
+        expect(await receipt.accepted).toEqual({ ok: true });
+        receipt.cancel();
+        expect(await receipt.settled).toMatchObject({
+          status: "completed",
+          previouslyCommitted: true,
+          executionStarted: false,
+          delivered: false,
+        });
+        expect(peekSystemEventEntries(sessionKey)).toHaveLength(0);
+        expect(dispatch).not.toHaveBeenCalled();
+        return;
+      }
+      const outcome = await receipt.settled;
+      expect(outcome.status).not.toBe("completed");
+      expect(outcome.previouslyCommitted).toBeUndefined();
+      if (forwards) {
+        expect(dispatch).toHaveBeenCalledExactlyOnceWith(
+          expect.objectContaining({
+            replyOptions: expect.objectContaining({
+              expectedExistingSessionId: kind === "replaced" ? "replacement" : "original-session",
+            }),
+          }),
+        );
+      } else {
+        expect(dispatch).not.toHaveBeenCalled();
+      }
+    },
+  );
+
   it("retains scheduled sandbox restrictions for every target and private skill pins only for absent ones", async ({
     state: _state,
   }) => {

@@ -6,12 +6,10 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import type { ProviderMessage } from "../../../../packages/ai/src/provider-types.js";
 import { createDeferred } from "../../../../test/helpers/promise.js";
 import { useAutoCleanupTempDirTracker } from "../../../../test/helpers/temp-dir.js";
-import { markInboundContextLabel } from "../../../auto-reply/reply/inbound-context-marker.js";
 import { stageSessionPendingInput } from "../../../config/sessions/session-accessor.pending-inputs.js";
 import { upsertSessionEntryCore } from "../../../config/sessions/session-accessor.sqlite-entry.js";
 import { cloneTranscriptView } from "../../../config/sessions/transcript-snapshot.js";
 import { buildTimestampPrefix } from "../../../gateway/server-methods/agent-timestamp.js";
-import { labelRuntimeContextText } from "../../../llm/types.js";
 import { attachRuntimePromptMediaFacts } from "../../../media/media-facts.js";
 import type { PersistedUserTurnMessage } from "../../../sessions/user-turn-input.types.js";
 import {
@@ -19,7 +17,6 @@ import {
   createUserTurnTranscriptRecorder,
 } from "../../../sessions/user-turn-transcript.js";
 import { freezeJsonSnapshot } from "../../../shared/immutable-data.js";
-import { withEnvAsync } from "../../../test-utils/env.js";
 import { withOpenClawTestState } from "../../../test-utils/openclaw-test-state.js";
 import type { AgentMessage } from "../../runtime/index.js";
 import { guardSessionManager } from "../../session-tool-result-guard-wrapper.js";
@@ -46,14 +43,8 @@ import {
 import { SessionManager } from "../../sessions/session-manager.js";
 import { makeAssistantMessageFixture } from "../../test-helpers/assistant-message-fixtures.js";
 import {
-  beginPromptCacheObservation,
-  clearPromptCacheObservations,
-} from "../prompt-cache-observability.js";
-import {
-  clearEmbeddedSessionPromptStates,
   createToolResultPromptProjectionState,
   recordToolResultPromptProjection,
-  retainEmbeddedSessionPromptState,
   type ToolResultPromptProjectionState,
 } from "../session-prompt-state.js";
 import { bindToolResultPromptProjectionKeys } from "../tool-result-projection-key.js";
@@ -67,7 +58,6 @@ import {
 import { prepareEmbeddedAttemptSessionBoundary } from "./attempt-session-prepare.js";
 import { materializeProviderContext } from "./images.js";
 import {
-  applyRuntimeContextCarrierRetention,
   buildSystemUpdateMessage,
   buildRuntimeContextCustomMessage,
 } from "./runtime-context-prompt.js";
@@ -143,238 +133,39 @@ describe("prepareEmbeddedAttemptSessionBoundary", () => {
     expect(pending.content).toEqual([{ type: "text", text: '{"status":"started"}' }]);
   });
 
-  it("declares transient context movement after disposing the previous attempt", async () => {
-    await withEnvAsync({ OPENCLAW_PROMPT_CACHE_ASSERT: "1" }, async () => {
-      const sessionId = "boundary-disposed-lease";
-      const observe = (messages: Parameters<typeof beginPromptCacheObservation>[0]["messages"]) =>
-        beginPromptCacheObservation({
-          sessionId,
-          provider: "test-provider",
-          modelId: "test-model",
-          streamStrategy: "test",
-          systemPrompt: "stable",
-          tools: [],
-          messages,
-        });
-      const prepare = async () => {
-        const { activeSession } = createActiveSession();
-        activeSession.agent.convertToLlm = convertHarnessMessages;
-        await prepareEmbeddedAttemptSessionBoundary({
-          activeSession,
-          appendOnlyRuntimeContext: false,
-          attempt: { sessionId, prompt: "fixture" },
-          getUserTranscriptContexts: () => undefined,
-          ...createBoundaryInputDefaults(),
-        });
-        return activeSession;
-      };
-      const user = { role: "user" as const, content: "first question", timestamp: 1 };
-      const firstLease = retainEmbeddedSessionPromptState(sessionId);
-      try {
-        const first = await prepare();
-        expect(
-          observe(
-            await first.agent.convertToLlm([
-              expectDefined(buildRuntimeContextCustomMessage("first context"), "first carrier"),
-              user,
-            ]),
-          ).changes,
-        ).toBeNull();
-        firstLease[Symbol.dispose]();
-        using lease = retainEmbeddedSessionPromptState(sessionId);
-        void lease;
-        const next = await prepare();
-        const messages = await next.agent.convertToLlm([
-          user,
-          makeAssistantMessageFixture({ content: [{ type: "text", text: "first answer" }] }),
-          expectDefined(buildRuntimeContextCustomMessage("next context"), "next carrier"),
-          { role: "user", content: "next question", timestamp: 2 },
-        ]);
-        expect(observe(messages).changes).toEqual([
-          expect.objectContaining({ code: "runtimeContextCarrier" }),
-        ]);
-        expect(() => observe([{ ...user, content: "unrelated rewrite" }])).toThrow(
-          "historyRewrite",
-        );
-      } finally {
-        firstLease[Symbol.dispose]();
-        clearEmbeddedSessionPromptStates([sessionId]);
-        clearPromptCacheObservations(sessionId);
-      }
+  it("keeps the admitted user's timestamp through steering and retry replay", async () => {
+    const { activeSession } = createActiveSession();
+    activeSession.agent.convertToLlm = convertHarnessMessages;
+    const boundary = await prepareEmbeddedAttemptSessionBoundary({
+      ...createBoundaryInputDefaults(),
+      activeSession,
+      attempt: {
+        sessionId: "timestamp-steering-retry",
+        prompt: "Original request",
+        config: { agents: { defaults: { userTimezone: "UTC" } } },
+      },
+      getUserTranscriptContexts: () => undefined,
     });
+    boundary.setCurrentUserTimestampOverride({
+      timestamp: 1_717_570_800_000,
+      text: "Original request",
+    });
+    const original: AgentMessage = {
+      role: "user",
+      content: "Original request",
+      timestamp: 1_717_574_400_000,
+    };
+    const history = [original, buildRuntimeContextCustomMessage("Original context")!];
+    const first = await activeSession.agent.convertToLlm(history);
+    expect(JSON.stringify(first[0])).toContain("2024-06-05 07:00");
+    const steered: AgentMessage[] = [
+      ...history,
+      { role: "user", content: "Steering request", timestamp: 1_717_574_460_000 },
+    ];
+    expect((await activeSession.agent.convertToLlm(steered)).slice(0, first.length)).toEqual(first);
+    const retried = structuredClone(steered);
+    expect((await activeSession.agent.convertToLlm(retried)).slice(0, first.length)).toEqual(first);
   });
-
-  it.each([false, true])(
-    "does not re-declare repeated carrier removal (unrelated edit: %s)",
-    async (edit) =>
-      withEnvAsync({ OPENCLAW_PROMPT_CACHE_ASSERT: "1" }, async () => {
-        const sessionId = `persisted-carrier-${edit}`;
-        const previousUser: AgentMessage = {
-          role: "user",
-          content: "first question",
-          timestamp: 1,
-        };
-        const previousCarrier: AgentMessage =
-          buildRuntimeContextCustomMessage("persisted context")!;
-        previousCarrier.details = { runtimeContextCarrier: true };
-        const reply = makeAssistantMessageFixture({
-          content: [{ type: "text", text: "first answer" }],
-        });
-        const currentCarrier = buildRuntimeContextCustomMessage("current context")!;
-        const currentUser: AgentMessage = { role: "user", content: "next question", timestamp: 2 };
-        const messages = [previousUser, previousCarrier, reply, currentCarrier, currentUser];
-        const { activeSession } = createActiveSession();
-        activeSession.agent.convertToLlm = convertHarnessMessages;
-        await prepareEmbeddedAttemptSessionBoundary({
-          activeSession,
-          appendOnlyRuntimeContext: false,
-          attempt: { sessionId, prompt: "next question" },
-          getUserTranscriptContexts: () => undefined,
-          ...createBoundaryInputDefaults(),
-        });
-        try {
-          const observe = (input: Parameters<typeof beginPromptCacheObservation>[0]["messages"]) =>
-            beginPromptCacheObservation({
-              sessionId,
-              provider: "test-provider",
-              modelId: "test-model",
-              streamStrategy: "test",
-              systemPrompt: "stable",
-              tools: [],
-              messages: input,
-            });
-          const converted = await activeSession.agent.convertToLlm(messages);
-          expect(converted).toHaveLength(4);
-          expect(JSON.stringify(converted)).not.toContain("persisted context");
-          expect(converted.at(-1)).toMatchObject({
-            role: "user",
-            content: labelRuntimeContextText(currentCarrier.content),
-          });
-          expect(observe(converted).changes).toBeNull();
-          if (edit) {
-            messages[0] = { ...previousUser, content: "unrelated history edit" };
-          }
-          const repeated = await activeSession.agent.convertToLlm(messages);
-          if (edit) {
-            expect(() => observe(repeated)).toThrow("historyRewrite");
-          } else {
-            expect(repeated).toEqual(converted);
-            expect(observe(repeated).changes).toBeNull();
-          }
-        } finally {
-          clearPromptCacheObservations(sessionId);
-        }
-      }),
-  );
-
-  it.each([false, true])(
-    "replays turn and tool-loop prefixes with append-only runtime context %s",
-    async (appendOnlyRuntimeContext) =>
-      withEnvAsync({ OPENCLAW_PROMPT_CACHE_ASSERT: "1" }, async () => {
-        const { activeSession } = createActiveSession();
-        activeSession.agent.convertToLlm = convertHarnessMessages;
-        const sessionId = `boundary-cache-${appendOnlyRuntimeContext}`;
-        const observe = (messages: Parameters<typeof beginPromptCacheObservation>[0]["messages"]) =>
-          beginPromptCacheObservation({
-            sessionId,
-            provider: "test-provider",
-            modelId: "test-model",
-            streamStrategy: "test",
-            systemPrompt: "Stable system prompt",
-            tools: [],
-            messages,
-          });
-        await prepareEmbeddedAttemptSessionBoundary({
-          activeSession,
-          appendOnlyRuntimeContext,
-          attempt: {
-            sessionId,
-            config: { agents: { defaults: { userTimezone: "UTC" } } },
-            prompt: "first question",
-          },
-          getUserTranscriptContexts: () => undefined,
-          ...createBoundaryInputDefaults(),
-        });
-        const user = {
-          role: "user" as const,
-          content: [
-            {
-              type: "text" as const,
-              text: `${markInboundContextLabel("Conversation info:")}\n\`\`\`json\n{"channel":"discord"}\n\`\`\`\n\nfirst question`,
-            },
-          ],
-          timestamp: 1_717_570_800_000,
-        };
-        const carrier = buildRuntimeContextCustomMessage("first turn context")!;
-        const messages: AgentMessage[] = appendOnlyRuntimeContext
-          ? [user, carrier]
-          : [carrier, user];
-        const first = await activeSession.agent.convertToLlm(messages);
-        expect(observe(first).changes).toBeNull();
-        expect(first).toHaveLength(2);
-        expect(first[1]).toMatchObject({
-          role: "user",
-          content: labelRuntimeContextText(carrier.content),
-          runtimeContext: { retained: appendOnlyRuntimeContext },
-          runtimeContextCarrier: true,
-          runtimeContextCarrierRetained: appendOnlyRuntimeContext,
-        });
-        messages.push(
-          makeAssistantMessageFixture({
-            content: [{ type: "toolCall", id: "call_read", name: "read", arguments: {} }],
-            stopReason: "toolUse",
-          }),
-          {
-            role: "toolResult",
-            toolCallId: "call_read",
-            toolName: "read",
-            content: [{ type: "text", text: "result" }],
-            isError: false,
-            timestamp: user.timestamp + 1,
-          },
-        );
-        const toolLoop = await activeSession.agent.convertToLlm(messages);
-        expect(observe(toolLoop).changes).toEqual(
-          appendOnlyRuntimeContext
-            ? null
-            : [expect.objectContaining({ code: "runtimeContextCarrier" })],
-        );
-        if (appendOnlyRuntimeContext) {
-          expect(JSON.stringify(toolLoop.slice(0, first.length))).toBe(JSON.stringify(first));
-        } else {
-          expect(toolLoop.at(-1)).toEqual(first[1]);
-        }
-        expect(observe(await activeSession.agent.convertToLlm(messages)).changes).toBeNull();
-        const nextUser = {
-          role: "user" as const,
-          content: "next question",
-          timestamp: user.timestamp + 60_000,
-        };
-        const nextCarrier = buildRuntimeContextCustomMessage("second turn context")!;
-        messages.push(makeAssistantMessageFixture({ content: [{ type: "text", text: "done" }] }));
-        messages.push(
-          ...(appendOnlyRuntimeContext ? [nextUser, nextCarrier] : [nextCarrier, nextUser]),
-        );
-        const next = await activeSession.agent.convertToLlm(messages);
-        expect(observe(next).changes).toEqual(
-          appendOnlyRuntimeContext
-            ? null
-            : [expect.objectContaining({ code: "runtimeContextCarrier" })],
-        );
-        if (appendOnlyRuntimeContext) {
-          expect(JSON.stringify(next.slice(0, toolLoop.length))).toBe(JSON.stringify(toolLoop));
-          expect(next[1]).toEqual(first[1]);
-          expect(next[0]!.content).toContain("Conversation info:");
-        } else {
-          expect(next).not.toContainEqual(first[1]);
-          expect(next[0]!.content).toContain("Conversation info:");
-        }
-        expect(next.at(-1)).toMatchObject({
-          role: "user",
-          content: labelRuntimeContextText(nextCarrier.content),
-        });
-      }),
-  );
 
   it("resets restored state and preserves exact prompt bytes for raw model probes", async () => {
     const { activeSession, reset } = createActiveSession();
@@ -796,12 +587,10 @@ describe("turn media and replay policy boundaries", () => {
     for (const messages of [original, [...original, queued]]) {
       const normalized = normalizeMessagesForLlmBoundary(messages, {
         sessionVersion: 4,
-        appendOnlyRuntimeContext: true,
         timezone: "UTC",
         userTranscriptContexts: [{ runtimeMessage: current, transcriptMessage: currentTranscript }],
       });
       const converted = convertToLlm(normalized);
-      applyRuntimeContextCarrierRetention(converted, true);
       const provider = await materializeProviderContext({
         context: { messages: converted },
         workspaceDir,
@@ -823,7 +612,6 @@ describe("turn media and replay policy boundaries", () => {
       }
       expect(provider.messages[2]).toMatchObject({
         runtimeContextCarrier: true,
-        runtimeContextCarrierRetained: true,
       });
       if (messages.length === 4) {
         expect(provider.messages[3]?.content).toContain("Queued text without an attachment");
@@ -863,12 +651,7 @@ describe("turn media and replay policy boundaries", () => {
       ...tool,
       content: [{ type: "text", text: "other limit" }],
     });
-    const prepare = (
-      blockImages: boolean,
-      retained: boolean | undefined,
-      updates = true,
-      projections = state,
-    ) => {
+    const prepare = (blockImages: boolean, projections = state) => {
       const messages = bindToolResultPromptProjectionKeys(
         cloneTranscriptView(source),
         createToolResultPromptProjectionState(projections),
@@ -878,15 +661,12 @@ describe("turn media and replay policy boundaries", () => {
         {
           sessionVersion: 4,
           includeTimestamp: false,
-          appendOnlyRuntimeContext: true,
-          inHistorySystemUpdates: updates,
         },
       );
       const converted = convertToLlmWithBlockImages(normalized, blockImages);
-      applyRuntimeContextCarrierRetention(converted, retained);
       return converted;
     };
-    const first = prepare(false, true);
+    const first = prepare(false);
     const bytes = JSON.stringify(first);
     expect(first[1]).toMatchObject({ content: [{ type: "text", text: "short result" }] });
     expect(first[1]).not.toHaveProperty("details");
@@ -896,15 +676,14 @@ describe("turn media and replay policy boundaries", () => {
       synthetic: true,
     });
     {
-      const retained = false;
-      const other = prepare(true, retained, false, otherState);
+      const other = prepare(true, otherState);
       expect(other[1]).toMatchObject({ content: [{ type: "text", text: "other limit" }] });
-      expect(other[3]).toHaveProperty("runtimeContext.retained", retained);
-      expect(other[4]).not.toHaveProperty("operatorMessage");
+      expect(other[3]).toHaveProperty("runtimeContextCarrier", true);
+      expect(other[4]).toHaveProperty("operatorMessage.turnScoped", true);
       expect(other[5]).toMatchObject({
         content: [{ type: "text", text: "Image reading is disabled." }],
       });
-      const next = prepare(false, true);
+      const next = prepare(false);
       expect(JSON.stringify(next)).toBe(bytes);
     }
     expect(tool.content[0]?.text).toBe("full result");

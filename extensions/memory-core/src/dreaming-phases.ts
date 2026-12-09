@@ -171,7 +171,13 @@ function buildDailySnippetChunks(lines: string[], limit: number): DailySnippetCh
     chunkLines = [];
   };
 
-  for (let index = 0; index < lines.length; index += 1) {
+  const hasSessionHeader =
+    /^# Session: \d{4}-\d{2}-\d{2} /.test(lines[0] ?? "") &&
+    lines[1] === "" &&
+    lines[2]?.startsWith("- **Session Key**: ") &&
+    lines[3]?.startsWith("- **Session ID**: ") &&
+    /^- \*\*(?:Source|Reason)\*\*: /.test(lines[4] ?? "");
+  for (let index = hasSessionHeader ? 5 : 0; index < lines.length; index += 1) {
     const line = lines[index]!;
 
     const heading = normalizeDailyHeading(line);

@@ -108,9 +108,11 @@ it.skipIf(process.platform === "win32")(
             const child = text.match(/COLLECTOR_CHILD_[0-2]/)?.[0];
             assert(child, "Unexpected provider input");
             children.add(child);
-            assert(!restarted, "Interrupted child execution must not restart");
             if (child === "COLLECTOR_CHILD_0") {
+              assert(!restarted, "Completed child execution must not restart");
               reply("CAPTURED_COLLECTOR_RESULT");
+            } else if (restarted) {
+              reply(`RESUMED_${child}_RESULT`);
             }
           },
           { ignoreAborted: true },
@@ -134,7 +136,9 @@ it.skipIf(process.platform === "win32")(
       });
       try {
         const row = db
-          .prepare("SELECT payload_json FROM subagent_runs WHERE run_id = ?")
+          .prepare(
+            "SELECT payload_json FROM subagent_runs WHERE json_extract(payload_json, '$.swarmRunId') = ?",
+          )
           .get(runId);
         assert(typeof row?.payload_json === "string");
         return JSON.parse(row.payload_json);
@@ -174,6 +178,7 @@ it.skipIf(process.platform === "win32")(
         client = await connectRestartClient(instance, {}, signal);
         await vi.waitFor(
           async () => {
+            await Promise.race([failed.promise, Promise.resolve()]);
             const history = await client!.request<{ messages: unknown[] }>("chat.history", {
               sessionKey: rootKey,
             });
@@ -182,9 +187,10 @@ it.skipIf(process.platform === "win32")(
               collectorCompletion: { status: "done" },
               completion: { resultText: "CAPTURED_COLLECTOR_RESULT" },
             });
-            for (const id of ids.slice(1)) {
+            for (const [index, id] of ids.slice(1).entries()) {
               expect(readRun(id)).toMatchObject({
-                collectorCompletion: { status: expect.stringMatching(/failed|killed/) },
+                collectorCompletion: { status: "done" },
+                completion: { resultText: `RESUMED_COLLECTOR_CHILD_${index + 1}_RESULT` },
               });
             }
           },

@@ -44,6 +44,61 @@ function observerRequest(reply: (params?: Params) => unknown) {
 }
 
 describe("createSessionCapability message subscriptions", () => {
+  it.each([
+    { applied: false, reopen: false },
+    { applied: true, reopen: false },
+    { applied: false, reopen: true },
+    { applied: true, reopen: true },
+  ])(
+    "retries abandoned cleanup on disposal (unsubscribe applied: $applied, peer reopened: $reopen)",
+    async ({ applied, reopen }) => {
+      const admission = createDeferred();
+      const sent = createDeferred();
+      const observers = new Set<unknown>();
+      const failure = new Error("unsubscribe reply unavailable");
+      let unsubscribes = 0;
+      const request = vi.fn(async (method: string, params?: Params) => {
+        const id = params?.subscriptionId;
+        if (method === "sessions.messages.subscribe") {
+          observers.add(id);
+          sent.resolve();
+          await admission.promise;
+          return { key: params?.key };
+        }
+        unsubscribes++;
+        if (unsubscribes === 1 && !applied) {
+          throw failure;
+        }
+        observers.delete(id);
+        if (unsubscribes === 1) {
+          throw failure;
+        }
+        return {};
+      });
+      const gateway = createGateway(request);
+      const original = createTestSessionCapability(gateway);
+      const view = new AbortController();
+      const opening = original.subscribeMessages("main", { signal: view.signal });
+      await sent.promise;
+      view.abort();
+      admission.resolve();
+      await expect(opening).rejects.toBe(failure);
+      const peer = reopen ? createTestSessionCapability(gateway) : undefined;
+      if (peer) {
+        await peer.subscribeMessages("main");
+      }
+      original.dispose();
+      if (peer) {
+        expect(unsubscribes).toBe(1);
+        expect(observers.size).toBe(1);
+        peer.dispose();
+      }
+      await vi.waitFor(() => expect(unsubscribes).toBe(2));
+      expect(observers.size).toBe(0);
+      expect(new Set(request.mock.calls.map(([, params]) => params?.subscriptionId)).size).toBe(1);
+    },
+  );
+
   it("retains the requested subscription intent while admission is pending", async () => {
     await preloadSessionMessageSubscriptions();
     const request = vi.fn(async (_method: string, params?: Params) => ({

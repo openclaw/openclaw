@@ -147,11 +147,17 @@ export async function dragViaPlaywright(
   await runCancellablePageInteraction(
     page,
     opts,
-    async (signal) =>
-      await startLocator.dragTo(endLocator, {
-        timeout: resolveActInteractionTimeoutMs(opts.timeoutMs),
-        signal,
-      }),
+    async (signal) => {
+      try {
+        await startLocator.dragTo(endLocator, {
+          timeout: resolveActInteractionTimeoutMs(opts.timeoutMs),
+          signal,
+        });
+      } catch (error) {
+        await page.mouse.up().catch(() => {});
+        throw error;
+      }
+    },
     `${startLabel} -> ${endLabel}`,
   );
 }

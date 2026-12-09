@@ -421,7 +421,6 @@ suite.define(() => {
     expect(requireRecord(abortRequest.params)).toEqual({
       userInitiated: true,
       key: channelSessionKey,
-      clearQueued: true,
     });
     await gateway.setSessionsListResponse(
       chatSessionListResponse([

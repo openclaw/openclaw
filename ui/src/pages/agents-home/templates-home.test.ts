@@ -1,6 +1,7 @@
 /* @vitest-environment jsdom */
 
 import { setImmediate as nextTurn } from "node:timers/promises";
+import { within } from "@solidjs/testing-library";
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { createDeferredCore } from "../../../../src/shared/deferred.js";
 import { GatewayRequestError } from "../../api/gateway-connect-errors.ts";
@@ -65,51 +66,29 @@ function openCertifiedShelf() {
 }
 
 describe("Templates discovery", () => {
-  it("opens the complete workspace inventory from Personality and reads the selected file", async () => {
-    const names = [
-      "AGENTS.md",
-      "SOUL.md",
-      "USER.md",
-      "BOOTSTRAP.md",
-      "templates/AGENTS.md",
-      "fixtures/request.json",
-      "schemas/report.json",
-      "avatars/agent.svg",
-    ];
-    const { detail, request } = createDetail({ templatesEnabled: true, workspaceFileNames: names });
-    await vi.waitFor(() =>
-      expect(detail.querySelector(".templates-personality__file")?.textContent).toBe("SOUL.md"),
+  it("shows SOUL.md as a label without opening the workspace files", async () => {
+    const { detail, request } = createDetail({
+      templatesEnabled: true,
+      workspaceFileNames: ["SOUL.md", "AGENTS.md", "fixtures/request.json"],
+    });
+    const label = await within(detail).findByText("SOUL.md", { exact: true });
+    expect(within(detail).queryByRole("button", { name: "SOUL.md" })).toBeNull();
+    expect(label.tabIndex).toBe(-1);
+    label.click();
+    flush();
+    expect(detail.querySelector("openclaw-file-preview-modal")).toBeNull();
+    expect(request.mock.calls.some(([method]) => method === "templates.catalog.preview")).toBe(
+      false,
     );
-    detail.querySelector<HTMLButtonElement>(".templates-personality__file")!.click();
-    await vi.waitFor(() =>
-      expect(request).toHaveBeenCalledWith(
-        "templates.catalog.preview",
-        expect.objectContaining({ name: "SOUL.md" }),
-      ),
-    );
-    const preview = detail.querySelector("openclaw-file-preview-modal")!;
-    expect(preview.files.map((file) => file.path)).toEqual(names);
-    for (const name of names.filter((fileName) => fileName !== "SOUL.md")) {
-      preview.dispatchEvent(
-        new CustomEvent("file-preview-select", { detail: name, bubbles: true }),
-      );
-      await vi.waitFor(() =>
-        expect(request).toHaveBeenCalledWith(
-          "templates.catalog.preview",
-          expect.objectContaining({ name }),
-        ),
-      );
-    }
+    expect(within(detail).getByText("Keep the owner informed.")).toBeTruthy();
   });
 
-  it("releases a closed preview before transport settles and isolates its replacement", async () => {
+  it("releases a closed skill preview before transport settles and isolates its replacement", async () => {
     const { detail, request } = createDetail({ templatesEnabled: true });
-    await waitForSolid(() =>
-      expect(detail.querySelector(".templates-personality__file")).not.toBeNull(),
-    );
+    const skill = await within(detail).findByRole("button", { name: "@openclaw/research" });
     const retired = createDeferredCore<unknown>();
     request.mockReturnValueOnce(retired.promise);
-    detail.querySelector<HTMLButtonElement>(".templates-personality__file")!.click();
+    skill.click();
     await waitForSolid(() =>
       expect(detail.querySelector("openclaw-file-preview-modal")).not.toBeNull(),
     );
@@ -124,17 +103,17 @@ describe("Templates discovery", () => {
 
     const replacement = createDeferredCore<unknown>();
     request.mockReturnValueOnce(replacement.promise);
-    detail.querySelector<HTMLButtonElement>(".templates-personality__file")!.click();
+    skill.click();
     await waitForSolid(() =>
       expect(
         detail.querySelector("openclaw-file-preview-modal .body")?.getAttribute("aria-busy"),
       ).toBe("true"),
     );
-    retired.resolve({ preview: { kind: "instruction", name: "SOUL.md", content: "Retired" } });
+    retired.resolve({ preview: { kind: "skill", name: "@openclaw/research", content: "Retired" } });
     await nextTurn();
     expect(detail.textContent).not.toContain("Retired");
     replacement.resolve({
-      preview: { kind: "instruction", name: "SOUL.md", content: "\tCurrent preview" },
+      preview: { kind: "skill", name: "@openclaw/research", content: "\tCurrent preview" },
     });
     await waitForSolid(() =>
       expect(detail.querySelector(".detail-body pre code")?.textContent).toBe("Current preview\n"),

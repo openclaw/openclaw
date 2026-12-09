@@ -1,4 +1,9 @@
 import type { MessageEntity } from "grammy/types";
+import {
+  createChannelCommandSource,
+  type ChannelCommandSource,
+  type CommandSourceRange,
+} from "openclaw/plugin-sdk/channel-inbound";
 
 type TelegramMarkdownBoundary = {
   open: string;
@@ -157,12 +162,13 @@ function resolveTelegramBlockquoteClose(text: string, start: number, end: number
   return lineBreak.repeat(Math.max(0, missingBreaks));
 }
 
-export function renderTelegramTextEntities(
+export function renderTelegramCommandSource(
   text: string,
   entities?: readonly MessageEntity[] | null,
-): string {
+  sourceRanges: readonly CommandSourceRange[] = [],
+): ChannelCommandSource {
   if (!text || !entities?.length) {
-    return text;
+    return createChannelCommandSource(text, sourceRanges);
   }
 
   const quotedLineStarts = new Set<number>();
@@ -226,10 +232,17 @@ export function renderTelegramTextEntities(
     }
   });
 
-  if (boundaries.size === 0) {
-    return text;
-  }
-
+  const protectedRanges = [
+    ...sourceRanges,
+    ...entities
+      .filter(
+        (entity) =>
+          (entity.type === "text_mention" || entity.type === "mention") &&
+          hasValidTelegramEntityRange(text, entity),
+      )
+      .map((entity) => ({ start: entity.offset, end: entity.offset + entity.length })),
+  ];
+  const ranges: CommandSourceRange[] = [];
   let result = "";
   for (let offset = 0; offset <= text.length; offset += 1) {
     if (quotedLineStarts.has(offset)) {
@@ -253,8 +266,19 @@ export function renderTelegramTextEntities(
         });
     }
     if (offset < text.length) {
+      const start = result.length;
       result += escapedLinkLabelOffsets.has(offset) ? `\\${text[offset]}` : text[offset];
+      if (protectedRanges.some((range) => range.start <= offset && offset < range.end)) {
+        ranges.push({ start, end: result.length });
+      }
     }
   }
-  return result;
+  return createChannelCommandSource(result, ranges);
+}
+
+export function renderTelegramTextEntities(
+  text: string,
+  entities?: readonly MessageEntity[] | null,
+): string {
+  return renderTelegramCommandSource(text, entities).text;
 }

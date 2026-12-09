@@ -33,7 +33,7 @@ import { onAgentEvent } from "../infra/agent-events.js";
 import { formatErrorMessageWithCode } from "../infra/errors.js";
 import { resolvePluginArtifactDeclaredSurface } from "../plugins/capability-artifact.js";
 import { resolvePluginCapabilityConsent } from "../plugins/capability-consent.js";
-import { computeDeclaredSurfaceHash } from "../plugins/capability-summary.js";
+import { computeDeclaredSurfaceHash } from "../plugins/declared-surface-hash.js";
 import { getPluginInstance, type PluginInstanceHandle } from "../plugins/plugin-instance-scope.js";
 import { watchPluginReplacement } from "../plugins/plugin-replacement-watchers.js";
 import { getActivePluginRegistry } from "../plugins/runtime.js";
@@ -212,7 +212,11 @@ it.for(["resume", "followup", "failed-reload"] as const)(
         onRequest: async (request, response) => {
           try {
             const raw = await readRequestText(request);
-            const body = JSON.parse(raw) as { input?: InputItem[] };
+            const body = JSON.parse(raw) as {
+              input?: InputItem[];
+              tools?: Array<{ name?: string }>;
+            };
+            const agentTurn = (body.tools ?? []).some((tool) => tool.name === TOOL);
             const reply = (text: string) =>
               writeOpenAiResponsesText(response, {
                 text,
@@ -220,6 +224,10 @@ it.for(["resume", "followup", "failed-reload"] as const)(
                 responseId: randomUUID(),
               });
             if (raw.includes(ROOT)) {
+              if (!agentTurn) {
+                reply("Reload continuation proof");
+                return;
+              }
               if (!spawned) {
                 stage("spawn");
                 spawned = true;

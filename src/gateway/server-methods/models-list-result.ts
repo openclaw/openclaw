@@ -41,6 +41,7 @@ import {
 } from "../../agents/openai-model-routes.js";
 import { prepareOperatorModelPolicy } from "../../agents/operator-model-policy.js";
 import { publishedModelCatalogOwnerMatchesAgent } from "../../agents/prepared-model-catalog-owner.js";
+import { copyPreparedModelFullCatalogAuth } from "../../agents/prepared-model-runtime-auth.js";
 import {
   PreparedModelRuntimeOwnerNotPublishedError,
   PreparedModelRuntimePublicationSupersededError,
@@ -260,6 +261,7 @@ export async function prepareModelsListResult({
       ...(view === "provider-config" ? {} : profiles),
       routeResolverFactory: params.routeResolverFactory,
     };
+    copyPreparedModelFullCatalogAuth(snapshot, projectorParams.snapshot);
     const preloadedProjector = usedPreloadedCatalog ? params.catalogProjector : undefined;
     const projector = preloadedProjector
       ? await withCurrentReadAuthority(authority, () => preloadedProjector)

@@ -83,7 +83,7 @@ it.each([
   { name: "reduced motion", reducedMotion: true, textless: false },
   { name: "textless original", reducedMotion: false, textless: true },
 ])(
-  "reveals loaded replies and owns their flash lifetime: $name",
+  "reveals read-only loaded replies and owns their flash lifetime: $name",
   async ({ reducedMotion, textless }) => {
     vi.stubGlobal("matchMedia", (query: string) => ({
       matches: query.includes("prefers-reduced-motion") && reducedMotion,
@@ -91,7 +91,6 @@ it.each([
       removeEventListener: vi.fn(),
     }));
     const [source, reply] = replyMessages();
-    const access = replyAccess();
     const props = replyProps([
       textless
         ? {
@@ -103,7 +102,6 @@ it.each([
         : source,
       reply,
     ]);
-    props.replyMessageAccess = access;
     const { transcript, container, rerender } = threadView(props);
     rerender(true);
     await waitForSolid(() => expect(transcript.isPositionSettled).toBe(true));
@@ -130,7 +128,6 @@ it.each([
     const duration = reducedMotion ? 1_000 : 1_200;
     vi.useFakeTimers({ toNotFake: ["requestAnimationFrame", "cancelAnimationFrame"] });
     await clickReply();
-    expect(access.open).not.toHaveBeenCalled();
     expect(sourceBubble.classList.contains(replyTarget)).toBe(true);
     if (!textless) {
       sourceBubble.firstElementChild!.dispatchEvent(new Event("animationend", { bubbles: true }));
@@ -442,7 +439,7 @@ it.each([
   await Promise.resolve();
 
   expect(searchContainer.querySelector("input")).toBeNull();
-  if (loaded) {
+  if (readOnly) {
     expect(access.open).not.toHaveBeenCalled();
     const target = requireElement(threadContainer, sourceSelector);
     emitTranscriptResize(expectDefined(target.closest(".chat-virtual-row"), "reply row"), 800, 100);

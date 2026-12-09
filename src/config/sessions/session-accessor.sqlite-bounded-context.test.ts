@@ -1,15 +1,6 @@
 import assert from "node:assert/strict";
 import path from "node:path";
 import { expect, it as baseIt, vi } from "vitest";
-import { renderConversationEntriesWithinBudget } from "../../../packages/agent-core/src/harness/compaction/conversation-serialization.js";
-import {
-  collectConversationMessageFact,
-  collectConversationRangeDescriptors,
-  serializeConversationEntry,
-  serializeConversationWithinBudget,
-  type ConversationMessageFact,
-} from "../../../packages/agent-core/src/harness/compaction/utils.js";
-import { convertToLlm } from "../../../packages/agent-core/src/harness/messages.js";
 import { BACKGROUND_RESULT_PLACEMENT_CUSTOM_TYPE } from "../../../packages/agent-core/src/harness/session/background-result-placement.js";
 import { trackSqliteStatementExecutions } from "../../../test/helpers/sqlite-statement-execution-counter.js";
 import { CURRENT_SESSION_VERSION, SessionManager } from "../../agents/sessions/session-manager.js";
@@ -33,11 +24,7 @@ import {
   readTranscriptStatsSync,
   upsertSessionEntryCore,
 } from "./session-accessor.js";
-import { readSessionTranscriptCompactionPlanInTransaction } from "./session-accessor.sqlite-active-context-read.js";
-import {
-  readSessionTranscriptBoundedActiveContextCore as boundedContext,
-  readSessionTranscriptCompactionPlan,
-} from "./session-accessor.sqlite-active-context.js";
+import { readSessionTranscriptBoundedActiveContextCore as boundedContext } from "./session-accessor.sqlite-active-context.js";
 import {
   readRecentSessionTranscriptActiveEvents as recentEvents,
   readSessionTranscriptMessageEventPage as messagePage,
@@ -50,8 +37,6 @@ import {
   withRecentActiveTranscriptEvents as visitRecentEvents,
 } from "./session-accessor.sqlite-history.test-support.js";
 import { seedUnindexedTranscriptForTest } from "./session-accessor.sqlite-import.test-support.js";
-import { resolveSqliteTranscriptReadScope } from "./session-accessor.sqlite-read-scope.js";
-import { isIndexedSessionEntry } from "./session-entry-codec.js";
 import { prepareSessionTranscriptHydration } from "./session-transcript-hydration.js";
 import { runWithSessionTranscriptReadFence } from "./session-transcript-read-fence.js";
 import { waitForSessionTranscriptProjection as waitProjection } from "./session-transcript-reconcile.js";
@@ -351,93 +336,6 @@ function readHistory(scope: Scope) {
   return tailPage(scope, { maxBytes: 1024 * 1024, maxMessages: 100, offset: 0 });
 }
 
-it.for(["host", "borrowed"] as const)(
-  "collects %s range-rendering facts during the selector's sole payload decode",
-  async (owner, { scope }) => {
-    const marker = "single-compaction-decode:";
-    await persist(
-      scope,
-      Array.from({ length: 16 }, (_, index) =>
-        user(`row-${index}`, index === 0 ? null : `row-${index - 1}`, marker + "漢🦞".repeat(1024)),
-      ),
-    );
-    await waitProjection(scope);
-    const { events, ...expected } = boundedContext(scope, { compaction: true });
-    const messages = convertToLlm(
-      events
-        .filter(isIndexedSessionEntry)
-        .flatMap((entry) => (entry.type === "message" ? [entry.message] : [])),
-    );
-    const facts: ConversationMessageFact[] = [];
-    let payloadRows = 0;
-    let parseBytes = 0;
-    const database = openOpenClawAgentDatabase(scope);
-    const { db } = database;
-    const resolved = resolveSqliteTranscriptReadScope(scope);
-    const readPlan = (options: Parameters<typeof readSessionTranscriptCompactionPlan>[1]) =>
-      owner === "host"
-        ? readSessionTranscriptCompactionPlan(scope, options)
-        : runSqliteReadSnapshotSync(db, () => {
-            const value = readSessionTranscriptCompactionPlanInTransaction(
-              database,
-              resolved,
-              options,
-            );
-            expect(db.isTransaction).toBe(true);
-            return value;
-          });
-    if (owner === "borrowed") {
-      expect(() =>
-        readSessionTranscriptCompactionPlanInTransaction(database, resolved, { compaction: true }),
-      ).toThrow("Transcript projection lost its borrowed transaction");
-    }
-    const acquisition = observePayloadAcquisition(db, marker, () => {
-      const actual = readPlan({
-        compaction: true,
-        onEntry: (event, row) => {
-          expect(db.isTransaction).toBe(true);
-          payloadRows++;
-          parseBytes += row.serializedBytes - 1;
-          if (isIndexedSessionEntry(event) && event.type === "message") {
-            for (const message of convertToLlm([event.message])) {
-              facts.push(collectConversationMessageFact(message, facts.length));
-            }
-          }
-        },
-      });
-      expect(actual).toEqual(expected);
-    });
-    expect({ payloadRows, parseBytes }).toEqual({
-      payloadRows: events.length,
-      parseBytes: serializedBytes(events) - events.length,
-    });
-    expect(acquisition.decodedRows).toBe(16);
-    expect(JSON.stringify(facts)).not.toContain(marker);
-    for (const start of [0, 3, 12]) {
-      const rendered = renderConversationEntriesWithinBudget(
-        collectConversationRangeDescriptors(facts.slice(start)),
-        4000,
-        (descriptor, variant) => {
-          const message = messages[descriptor.source];
-          assert(message);
-          return serializeConversationEntry(message, descriptor, variant);
-        },
-      );
-      expect(rendered).toEqual(serializeConversationWithinBudget(messages.slice(start), 4000));
-    }
-    expect(() =>
-      readPlan({
-        compaction: true,
-        onEntry: () => {
-          expect(db.isTransaction).toBe(true);
-          throw new Error("stop extraction");
-        },
-      }),
-    ).toThrow("stop extraction");
-    expect(db.isTransaction).toBe(false);
-  },
-);
-
 it("does not acquire unrelated excluded history while selecting background dependencies", async ({
   scope,
 }) => {
@@ -711,6 +609,64 @@ it("retains the latest boundary and counts earlier resets before a truncated tai
   );
   expect(context.opaqueParents.get("middle")).toBe("summary");
   expect(context.boundaryCount).toBe(2);
+});
+
+it("keeps the latest compaction ahead of superseded checkpoints and newer rows", async ({
+  scope,
+}) => {
+  const systemPrompt = (id: string, parentId: string, data: Record<string, unknown>) =>
+    appendTranscriptEvent(scope, {
+      type: "custom",
+      customType: "openclaw.system-prompt",
+      id,
+      parentId,
+      timestamp: "2026-08-30T00:00:00.000Z",
+      data,
+    });
+  const checkpoint = { prefix: "p".repeat(8192), restart: false };
+  await persist(scope, [user("old", null)]);
+  await appendTranscriptEvent(scope, compaction("summary", "old", "old", "earlier work"));
+  await persist(scope, [user("question", "summary")]);
+  await systemPrompt("checkpoint-1", "question", checkpoint);
+  await systemPrompt("restart", "checkpoint-1", { restart: true, routeKey: "route" });
+  await persist(scope, [assistant("answer", "restart")]);
+  await systemPrompt("checkpoint-2", "answer", checkpoint);
+  await persist(scope, [user("follow-up", "checkpoint-2")]);
+  await systemPrompt("checkpoint-3", "follow-up", checkpoint);
+  const stored = loadTranscriptEventsSync(scope);
+  const bytes = new Map(
+    eventIds(stored).map((id, index) => [id, serializedBytes([stored[index]])]),
+  );
+  const budget = (ids: string[]) => ids.reduce((total, id) => total + bytes.get(id)!, 16);
+  // Charging every checkpoint fills this budget before the summary or the restart marker.
+  const context = readContext(
+    scope,
+    budget([scope.sessionId, "answer", "checkpoint-2", "follow-up", "checkpoint-3"]),
+    100,
+  );
+
+  expect(eventIds(context.events)).toEqual([
+    scope.sessionId,
+    "old",
+    "summary",
+    "question",
+    "restart",
+    "answer",
+    "follow-up",
+    "checkpoint-3",
+  ]);
+  expect(context.serializedBytes).toBe(serializedBytes(context.events));
+  expect(context.truncated).toBe(false);
+
+  // Rows after the summary alone exceed this budget; the summary still outranks them.
+  const tight = readContext(
+    scope,
+    budget([scope.sessionId, "summary", "follow-up", "checkpoint-3"]),
+    100,
+  );
+  expect(eventIds(tight.events)).toEqual([scope.sessionId, "summary", "follow-up", "checkpoint-3"]);
+  expect(tight.serializedBytes).toBe(serializedBytes(tight.events));
+  expect(tight.truncated).toBe(true);
 });
 
 it("keeps reset history closed across compaction with a warm history cache", async ({ scope }) => {

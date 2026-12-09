@@ -182,6 +182,45 @@ describe("gateway plugin instance bindings", () => {
     },
   );
 
+  it(
+    "reloads an omitted plugin setting using the replacement manifest default",
+    { timeout: 600_000 },
+    async () => {
+      const { bundledRoot } = await prepareBinding();
+      const pluginDir = path.join(bundledRoot, "instance-binding-probe");
+      const manifestPath = path.join(pluginDir, "openclaw.plugin.json");
+      const manifest = JSON.parse(await fs.readFile(manifestPath, "utf8"));
+      const writeMode = (mode: string) =>
+        fs.writeFile(
+          manifestPath,
+          JSON.stringify({
+            ...manifest,
+            configSchema: {
+              type: "object",
+              properties: { mode: { type: "string", enum: [mode], default: mode } },
+            },
+          }),
+        );
+      await fs.writeFile(
+        path.join(pluginDir, "index.js"),
+        `module.exports = {
+      register(api) { api.registerGatewayMethod("defaultsProbe", () => api.pluginConfig); }
+    };`,
+      );
+      await writeMode("old");
+      const maintenance = await observePostReadyStartupMaintenance();
+      const { server, port } = await startServer({ sidecarStartup: "start" });
+      await server.startupSettled;
+      await maintenance.settled;
+      const socket = await connectAdmin(port);
+      expect((await rpcReq(socket, "defaultsProbe", {})).payload).toEqual({ mode: "old" });
+      await writeMode("new");
+      const reloaded = await reloadPlugin(socket);
+      expect(reloaded, JSON.stringify(reloaded)).toMatchObject({ ok: true });
+      expect((await rpcReq(socket, "defaultsProbe", {})).payload).toEqual({ mode: "new" });
+    },
+  );
+
   it("discards startup preparation overtaken by close", { timeout: 600_000 }, async () => {
     const { coordinator } = await prepareBinding();
     const kernelModule = await import("./server-kernel.js");

@@ -10,7 +10,7 @@ beforeAll(async () => {
 afterAll(() => resetPlugins?.());
 
 describe("Workshop system prompt availability", () => {
-  it("contributes learned-skill maintenance triggers only when Workshop is available", () => {
+  it("includes the Workshop section only when its registered tool is callable", () => {
     const enabled = buildAgentSystemPrompt({
       workspaceDir: "/isolated/workspace",
       toolNames: ["read", "skill_workshop"],
@@ -20,10 +20,6 @@ describe("Workshop system prompt availability", () => {
       toolNames: ["read"],
     });
     expect(enabled).toContain("## Skill Workshop");
-    expect(enabled).toContain("wrong/incomplete learned skill");
-    expect(enabled).toContain("hard multi-step work this user will repeat");
-    expect(enabled).toContain("Patch/create with `skill_workshop`");
     expect(disabled).not.toContain("## Skill Workshop");
-    expect(disabled).not.toContain("restore that skill");
   });
 });

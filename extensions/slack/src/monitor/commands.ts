@@ -1,5 +1,23 @@
+import {
+  createChannelCommandSource,
+  replaceChannelCommandSource,
+} from "openclaw/plugin-sdk/channel-inbound";
 import type { SlackSlashCommandConfig } from "openclaw/plugin-sdk/config-contracts";
 import { normalizeOptionalString } from "openclaw/plugin-sdk/string-coerce-runtime";
+
+export function resolveSlackCommandSource(
+  text: string,
+  renderedMentions?: ReadonlyMap<string, string | null>,
+) {
+  return replaceChannelCommandSource(
+    createChannelCommandSource(text),
+    /<@([A-Z0-9]+)(?:\|[^>]+)?>/gi,
+    (match) => {
+      const rendered = renderedMentions?.get(match[1]!) ?? match[0];
+      return createChannelCommandSource(rendered, [{ start: 0, end: rendered.length }]);
+    },
+  );
+}
 
 /**
  * Strip Slack mentions (<@U123>, <@U123|name>) so command detection works on

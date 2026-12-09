@@ -33,6 +33,7 @@ const roles = {
   default: "reader",
   definitions: {
     writer: scope(["operator.read", "operator.write"]),
+    sandboxWriter: { ...scope(["operator.read", "operator.write"]), sandbox: "required" },
     reader: scope(["operator.read"]),
     scheduler: scope(["operator.cron"]),
     talker: scope(["operator.read", "operator.talk"]),
@@ -138,7 +139,7 @@ describe("saved requester start grant", () => {
       const allocation = () =>
         restoreWorkerProvisionOperator({ ...queued(fixture), committed: false });
       const command = () =>
-        restoreScheduledAutomationOperator({ ...queued(fixture), hostCommand: true });
+        restoreScheduledAutomationOperator({ ...queued(fixture), executionHost: "gateway" });
       (await allocation()).release();
       (await command()).release();
       setRole("scheduler");
@@ -146,6 +147,24 @@ describe("saved requester start grant", () => {
       await expect(command()).rejects.toThrow(OperatorRefusalError);
       // An uncertain provider response is reconciled under its original operation identity.
       (await restoreWorkerProvisionOperator({ ...queued(fixture), committed: true })).release();
+    }));
+
+  it("refuses host commands when the requester now requires a sandbox", () =>
+    withRequester("host-sandbox@example.test", "writer", async (fixture, setRole) => {
+      const command = () =>
+        restoreScheduledAutomationOperator({ ...queued(fixture), executionHost: "gateway" });
+      (await command()).release();
+      setRole("sandboxWriter");
+      await expect(command()).rejects.toMatchObject({
+        refusal: "automation-host-sandbox-required",
+      });
+      // Other scheduled work retains its admitted policy for its execution owner.
+      const scheduled = await automationStart(fixture);
+      try {
+        expect(scheduled.authority.scopes).toEqual(["operator.read", "operator.write"]);
+      } finally {
+        scheduled.release();
+      }
     }));
 
   it("refuses cron agent turn, command and script after its creator becomes read-only", () =>

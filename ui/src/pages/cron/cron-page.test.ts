@@ -132,7 +132,7 @@ it("does not treat an accepted edit as completion of a newer clone", async () =>
     expect(dom.inputValue(page, "#cron-name")).toBe("Garden reminder copy");
     const draft = page.cron.cronForm;
     saved.resolve({ ...job, name: "Earlier edit saved" });
-    await waitFor(() => expect(page.cron.cronBusy).toBe(false));
+    await waitFor(() => expect(page.cron.cronMutations.size).toBe(0));
     await page.settle();
     expect(page.cron).toMatchObject({ cronCreateOpen: true, cronEditingJob: null });
     expect(page.cron.cronForm).toBe(draft);
@@ -234,12 +234,11 @@ it.each(["visible", "later page"])("opens linked history for a job on %s", async
       deliveryStatuses: undefined,
     }),
   );
+  updateCronRunsFilter(page.cron, previousFilters);
   getButtonByText(page, "Show all activity").click();
   await waitFor(() => expect(page.querySelectorAll(".cron-run-entry")).toHaveLength(50));
   expect(page.querySelector(".cron-run-entry--highlighted")).toBeNull();
-  updateCronRunsFilter(page.cron, previousFilters);
-  page.routeSearch = "?job=linked-job";
-  await page.settle();
+  expect(page.routeSearch).toBe("?job=linked-job");
   expect(dom.callsFor(request, "cron.runs").at(-1)).toEqual([
     "cron.runs",
     expect.objectContaining({
@@ -665,7 +664,7 @@ it.each([false, true])("preserves valid pacing when editing (once: %s)", async (
   expect(submit.disabled).toBe(false);
   submit.click();
   await waitFor(() => expect(page.cron.cronEditingJob?.configRevision).toBe("saved-revision"));
-  await waitFor(() => expect(page.cron.cronBusy).toBe(false));
+  await waitFor(() => expect(page.cron.cronMutations.size).toBe(0));
   expect(page.cron.cronEditingJob?.name).toBe(saved.name);
   // A saved edit returns to the automation's prompt and history.
   await waitFor(() => expect(page.querySelector('.cron-page[data-view="detail"]')).not.toBeNull());

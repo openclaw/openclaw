@@ -207,6 +207,7 @@ export async function emitAgentHarnessAttemptEvent(
       runId: attempt.runId,
       stream: event.stream,
       data: event.data,
+      assistantAppendBase: event.assistantAppendBase,
       ...(attempt.sessionKey ? { sessionKey: attempt.sessionKey } : {}),
     });
   } catch (error) {
@@ -492,7 +493,7 @@ type PresentationStage =
   | "onReasoningEnd";
 
 export class AgentHarnessProjectionSettlement<
-  TParams extends AgentHarnessAttemptParamsV2 = AgentHarnessAttemptParamsV2,
+  TParams extends Omit<AgentHarnessAttemptParamsV2, "thinkLevel"> = AgentHarnessAttemptParamsV2,
 > {
   readonly params: TParams;
   private stage: string | undefined;

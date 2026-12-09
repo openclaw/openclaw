@@ -312,7 +312,25 @@ export function registerModelCapabilityCommands(capability: Command): void {
                     });
                     const text = collectTextContentBlocks(result.content).join("").trim();
                     const detail = result.errorMessage?.trim();
-                    const target = `for provider "${prepared.selection.provider}" model "${prepared.selection.modelId}"${detail ? `: ${detail}` : ""}.`;
+                    const ending = detail && /[.!?]$/u.test(detail) ? "" : ".";
+                    let target = `for provider "${prepared.selection.provider}" model "${prepared.selection.modelId}"${detail ? `: ${detail}` : ""}${ending}`;
+                    if (result.stopReason === "error") {
+                      const { classifyAssistantFailoverReason } =
+                        await import("../../agents/embedded-agent-helpers/assistant-message-failures.js");
+                      const { getModelProviderRuntimePluginHandle } =
+                        await import("../../plugins/provider-hook-runtime.js");
+                      const reason = classifyAssistantFailoverReason(result, {
+                        provider: prepared.model.provider,
+                        providerOwner:
+                          getModelProviderRuntimePluginHandle(prepared.model)?.plugin ?? null,
+                      });
+                      if (reason === "billing") {
+                        target +=
+                          " Check the provider's billing and available quota before retrying.";
+                      } else if (reason === "rate_limit") {
+                        target += " Retry after the provider's rate limit resets.";
+                      }
+                    }
                     if (!text) {
                       // Keep AI runtime imports out of command registration and help loading.
                       const {

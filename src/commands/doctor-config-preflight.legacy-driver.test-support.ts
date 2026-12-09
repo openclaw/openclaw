@@ -25,6 +25,7 @@ import {
   recordUpdateRunStep,
 } from "../infra/update-run-ledger.js";
 import { buildUpdateDoctorEnv } from "../infra/update-runner-doctor.js";
+import { persistAgentSchemaMetadata } from "../state/openclaw-agent-db-metadata-write.js";
 import {
   closeOpenClawAgentDatabasesForTest,
   openOpenClawAgentDatabase,
@@ -112,8 +113,9 @@ export function registerLegacyDriverTests(modes: readonly LegacyDriverMode[]) {
       restoreEmptyV21StorageForHistoricalFixture(legacy);
       removeCanonicalValidationFromHistoricalAgentFixture(legacy);
       legacy.exec(`DROP TABLE session_transcript_cold_archives;
-          PRAGMA user_version = 19;
-          UPDATE schema_meta SET schema_version = 19 WHERE meta_key = 'primary';
+          PRAGMA user_version = 19;`);
+      persistAgentSchemaMetadata(legacy, "main", 19);
+      legacy.exec(`
           INSERT INTO cache_entries(scope,key,value_json,expires_at,updated_at)
             VALUES ('upgrade-proof','retained','{"keep":true}',NULL,7);
           INSERT INTO session_nodes (session_key,current_session_id,entry_json,updated_at)
@@ -406,7 +408,14 @@ export function registerLegacyHeartbeatDriverTests() {
             meta: { lastTouchedVersion: version },
             plugins: { enabled: false },
             agents: {
-              ...(explicitConfig ? { defaults: { heartbeat } } : {}),
+              ...(explicitConfig
+                ? {
+                    defaults: {
+                      heartbeat,
+                      compaction: { memoryFlush: { enabled: true, model: "example/model" } },
+                    },
+                  }
+                : {}),
               ...(repair
                 ? { list: [main, { id: "second" }] }
                 : { entries: { main: { workspace: state.workspaceDir } } }),
@@ -468,6 +477,9 @@ export function registerLegacyHeartbeatDriverTests() {
           expect(output).not.toContain("Gateway restarted");
           const saved = JSON.parse(fs.readFileSync(state.configPath, "utf8"));
           expect(saved.agents.defaults?.heartbeat).toBeUndefined();
+          if (explicitConfig) {
+            expect(saved.agents.defaults.compaction.memoryFlush).toEqual({ enabled: true });
+          }
           if (repair) {
             const backups = fs
               .readdirSync(path.dirname(state.configPath))

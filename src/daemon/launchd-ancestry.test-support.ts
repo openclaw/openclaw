@@ -70,12 +70,16 @@ const formatPortDiagnostics = vi.hoisted(() => vi.fn(() => ["Port 18789 is alrea
 const resolveGatewayServiceProbeHosts = vi.hoisted(() =>
   vi.fn<(_params?: unknown) => Promise<readonly string[]>>(async () => ["127.0.0.1"]),
 );
-export function setLegacyGatewayLaunchAgentPlist(plistPath: string, extraLines: string[]): void {
+export function setLegacyGatewayLaunchAgentPlist(
+  plistPath: string,
+  extraLines: string[],
+  programArguments = ["node", "gateway.js"],
+): void {
   state.files.set(
     plistPath,
     createTestLaunchAgentPlist({
       label: "ai.openclaw.gateway",
-      programArguments: ["node", "gateway.js"],
+      programArguments,
     })
       .replace("  </dict>", `${extraLines.join("\n")}\n  </dict>`)
       .trimEnd(),
@@ -179,7 +183,9 @@ function executeLaunchctlMock(file: string, args: string[]) {
     return printed(
       state.printOutput ||
         [
-          state.serviceRunning ? "state = running\npid = 4242" : "state = waiting\npid = 0",
+          state.serviceRunning
+            ? "state = running\npid = 4242\nruns = 1"
+            : "state = waiting\nruns = 0",
           `program = ${programArguments[0] ?? "node"}`,
           "arguments = {",
           ...programArguments.map((arg) => `\t${arg}`),
@@ -214,7 +220,7 @@ function executeLaunchctlMock(file: string, args: string[]) {
       // Model a booted-out job finishing teardown after one bootstrap attempt.
       state.bootstrapError = state.bootstrapTransient ? "" : detail;
       if (state.bootstrapLoadsServiceOnFailure) {
-        Object.assign(state, { serviceLoaded: true, serviceRunning: true });
+        Object.assign(state, { serviceLoaded: true, serviceRunning: state.bootstrapStartsService });
       }
       return {
         ...commandResult("", detail, state.bootstrapCode),

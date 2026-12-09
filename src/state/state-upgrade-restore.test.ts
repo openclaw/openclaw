@@ -13,7 +13,11 @@ import { resolveRuntimeServiceBuildId, VERSION } from "../version.js";
 import { ensureOpenClawAgentSchema } from "./openclaw-agent-db-schema.js";
 import { OPENCLAW_AGENT_SCHEMA_VERSION } from "./openclaw-schema-versions.js";
 import type { DatabaseTarget } from "./state-upgrade-databases.js";
-import { beginStateUpgradeRestore, publishStateUpgradeRestore } from "./state-upgrade-restore.js";
+import {
+  beginStateUpgradeRestore,
+  pruneGenerations,
+  publishStateUpgradeRestore,
+} from "./state-upgrade-restore.js";
 
 const dirs = useAutoCleanupTempDirTracker(afterEach);
 afterEach(() => {
@@ -75,6 +79,50 @@ function value(file: string): string {
   using db = new DatabaseSync(`${pathToFileURL(file).href}?immutable=1`, { readOnly: true });
   return String(db.prepare("SELECT value FROM witness").get()?.value);
 }
+
+it("removes obsolete SQLite images without inspecting bytes and keeps exact pending images", async () => {
+  const f = await fixture();
+  const suffixes = ["old", "old.convergence", "old.tmp-123", "pending.convergence", "pinned"];
+  for (const suffix of suffixes) {
+    // Deliberately not databases: any attempt to inspect an image must fail.
+    fs.writeFileSync(`${f.file}.pre-${suffix}`, "unopened recovery bytes");
+  }
+  const pending = `${f.file}.pre-pending.convergence`;
+  const removed = await pruneGenerations(
+    f.root,
+    f.generation,
+    () => ["pinned", pending],
+    new Set([f.file]),
+    {
+      config: {},
+      activeAnchors: [],
+      warn: (message) => {
+        throw new Error(message);
+      },
+    },
+  );
+  expect(removed.toSorted()).toEqual(
+    ["old", "old.convergence", "old.tmp-123"]
+      .map((suffix) => `live.sqlite.pre-${suffix}`)
+      .toSorted(),
+  );
+  expect(fs.existsSync(pending)).toBe(true);
+  expect(fs.existsSync(`${f.file}.pre-pinned`)).toBe(true);
+});
+
+it("does not inspect partial images even beside a PostgreSQL candidate", async () => {
+  const f = await fixture();
+  fs.writeFileSync(`${f.file}.pre-old.tmp-456`, "partial image");
+  expect(
+    await pruneGenerations(f.root, f.generation, () => [], new Set([f.file]), {
+      config: {},
+      activeAnchors: [f.file],
+      warn: (message) => {
+        throw new Error(message);
+      },
+    }),
+  ).toHaveLength(1);
+});
 
 it.each(["pending", "committed", "rolled-back"] as const)(
   "does not authorize restore writes from phase %s",

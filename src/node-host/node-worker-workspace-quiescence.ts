@@ -8,6 +8,7 @@ import { racePromiseWithAbortSignal } from "../infra/abort-signal.js";
 import { throwSettledAggregate } from "../infra/error-graph-internal.js";
 import { runtimeProcessEntrypoints } from "../infra/runtime-process-entrypoints.js";
 import { resolveRuntimeWorkerArgv, resolveRuntimeWorkerUrl } from "../infra/runtime-worker-url.js";
+import { recordUnobservedProcessExecution } from "../process/process-execution-witness.js";
 import { getProcessSupervisor } from "../process/supervisor/index.js";
 import { createDeferredCore } from "../shared/deferred.js";
 import type {
@@ -233,6 +234,9 @@ export class NodeWorkerWorkspaceQuiescence {
     const releaseWorkspace = context.retainWorkspace();
     let child: ChildProcess;
     try {
+      if (!idle) {
+        recordUnobservedProcessExecution();
+      }
       // An idle helper must not hold a Windows directory lock on its released workspace.
       child =
         idle?.child ??

@@ -1,20 +1,11 @@
-import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import {
   createLazyRuntimeModule,
   createLazyRuntimeSurface,
 } from "openclaw/plugin-sdk/lazy-runtime";
 import { normalizeProviderId } from "openclaw/plugin-sdk/provider-model-metadata";
 import type { ProviderPlugin } from "openclaw/plugin-sdk/provider-model-shared";
-import {
-  normalizeOptionalString,
-  normalizeLowercaseStringOrEmpty,
-} from "openclaw/plugin-sdk/string-coerce-runtime";
-import {
-  classifyOpenAIBaseUrl,
-  isOpenAIApiBaseUrl,
-  isOpenAICodexBaseUrl,
-  OPENAI_API_BASE_URL,
-} from "./base-url.js";
+import { normalizeLowercaseStringOrEmpty } from "openclaw/plugin-sdk/string-coerce-runtime";
+import { classifyOpenAIBaseUrl, isOpenAIApiBaseUrl, isOpenAICodexBaseUrl } from "./base-url.js";
 import { buildOpenAIReplayPolicy } from "./replay-policy.js";
 import { TOKEN_SHARING_AUTH_FLOW } from "./token-sharing.js";
 
@@ -46,10 +37,6 @@ function usesKnownNativeOpenAIRoute(provider: string, baseUrl?: string): boolean
     return !baseUrl || isAzureOpenAIBaseUrl(baseUrl);
   }
   return false;
-}
-
-export function resolveConfiguredOpenAIBaseUrl(cfg: OpenClawConfig | undefined): string {
-  return normalizeOptionalString(cfg?.models?.providers?.openai?.baseUrl) ?? OPENAI_API_BASE_URL;
 }
 
 type OpenAIResponsesProviderHooks = Pick<

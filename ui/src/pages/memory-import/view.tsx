@@ -413,12 +413,6 @@ function Confirmation(props: { view: MemoryImportViewProps; backfill?: boolean }
                     : "memoryImport.confirmBackup",
               )}
             </div>
-            <Show when={!props.backfill && props.view.applyError}>
-              <InlineAlert tone="danger" role="alert">
-                <div>{t("memoryImport.importFailed")}</div>
-                {props.view.applyError}
-              </InlineAlert>
-            </Show>
           </div>
           <openclaw-modal-actions class="oc-dialog__footer">
             <button class="btn" disabled={busy()} onClick={cancel}>
@@ -579,12 +573,6 @@ function BackfillSection(props: { view: MemoryImportViewProps }) {
               </div>
             }
           />
-          <Show when={props.view.backfillError}>
-            <InlineAlert tone="danger" role="alert">
-              <div>{t("memoryImport.backfillFailed")}</div>
-              {props.view.backfillError}
-            </InlineAlert>
-          </Show>
           <Errored fallback={renderReadError}>
             <Loading on={props.view.readScope}>
               <Show when={props.view.readPreview()}>
@@ -701,12 +689,6 @@ export function MemoryImport(props: MemoryImportViewProps) {
             <InlineAlert tone="danger" role="alert">
               <div>{t("memoryImport.loadFailed")}</div>
               {props.error}
-            </InlineAlert>
-          </Show>
-          <Show when={props.applyError && !props.pendingProviderId}>
-            <InlineAlert tone="danger" role="alert">
-              <div>{t("memoryImport.importFailed")}</div>
-              {props.applyError}
             </InlineAlert>
           </Show>
           <Errored fallback={renderReadError}>

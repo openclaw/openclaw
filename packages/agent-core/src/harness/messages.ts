@@ -189,6 +189,9 @@ export function convertToLlm(messages: AgentMessage[]): Message[] {
         content: message.content,
         timestamp: message.timestamp,
         operatorMessage: { turnScoped },
+        ...(getOpenClawSystemUpdateKind(message) === "runtime-context"
+          ? { runtimeContext: {} }
+          : {}),
       });
       return;
     }

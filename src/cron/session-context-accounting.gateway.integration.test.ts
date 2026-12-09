@@ -7,6 +7,7 @@ import { afterEach, expect, it } from "vitest";
 import { isCompactionSummaryRequest } from "../../test/helpers/compaction-summary-request.js";
 import { writeOpenAiResponsesItem } from "../../test/helpers/openai-responses-item.test-support.js";
 import { writeOpenAiResponsesText } from "../../test/helpers/openai-responses-sse.js";
+import { checkpointText } from "../agents/sessions/compaction/checkpoint.test-support.js";
 import { SessionManager } from "../agents/sessions/session-manager.js";
 import { makeAssistantMessageFixture } from "../agents/test-helpers/assistant-message-fixtures.js";
 import { createUsageFixture } from "../agents/test-helpers/usage-fixtures.js";
@@ -53,6 +54,7 @@ it(
           lastItemTokens: number;
         }> = [];
         let publishedBeforeSummary = 0;
+        let lastToolTokens = 0;
         let lastAnswerTokens = 0;
         let listRow: ((key: string) => Promise<GatewaySessionRow | undefined>) | undefined;
         const providerWork: Promise<void>[] = [];
@@ -96,7 +98,8 @@ it(
                 }
                 if (longTurn && summaryRequests === 0) {
                   const row = await expectDefined(listRow, "connected list reader")(longKey);
-                  publishedBeforeSummary = Math.max(publishedBeforeSummary, row?.totalTokens ?? 0);
+                  publishedBeforeSummary = row?.totalTokens ?? 0;
+                  expect.soft(publishedBeforeSummary).toBeGreaterThanOrEqual(lastToolTokens);
                 }
                 const summary = isCompactionSummaryRequest(body);
                 if (longTurn) {
@@ -110,7 +113,9 @@ it(
                 if (summary) {
                   summaryRequests += 1;
                   writeOpenAiResponsesText(response, {
-                    text: "Earlier report evidence summarized; finish the scheduled task.",
+                    text: checkpointText({
+                      Goal: "Earlier report evidence summarized; finish the scheduled task.",
+                    }),
                     messageId: "summary",
                     responseId: "response-summary",
                   });
@@ -122,6 +127,7 @@ it(
                   total_tokens: (longTurn ? tokens : 3_000) + 5,
                 };
                 if (longTurn && summaryRequests === 0 && toolRounds < 64) {
+                  lastToolTokens = usage.total_tokens;
                   toolRounds += 1;
                   writeOpenAiResponsesItem(
                     response,
@@ -299,8 +305,8 @@ it(
           expect(overWindow).toBe(0);
           expect(toolRounds).toBeGreaterThan(1);
           expect(summaryRequests).toBeGreaterThan(0);
-          // The warm summary request is the request that crossed the shared trigger plus one
-          // instruction: it exceeds the trigger by at most one tool round and that instruction.
+          // One request past the shared trigger may be deferred to a safe tool boundary, so the
+          // warm summary request exceeds the trigger by at most two tool rounds and its instruction.
           const summaryAt = longTurnRequests.findIndex((request) => request.summary);
           const beforeSummary = longTurnRequests.slice(0, summaryAt);
           const toolRound = Math.max(
@@ -312,8 +318,14 @@ it(
             contextWindowTokens: 1_000_000,
             reserveTokensFloor: 0,
           });
+          const deferredRequests = beforeSummary.filter((request) => request.tokens >= trigger);
+          expect(deferredRequests.length).toBeLessThanOrEqual(1);
+          expect(longTurnRequests[summaryAt]!.tokens).toBeGreaterThanOrEqual(trigger);
           expect(largestPrompt).toBeLessThan(
-            Math.min(1_000_000, trigger + toolRound + longTurnRequests[summaryAt]!.lastItemTokens),
+            Math.min(
+              1_000_000,
+              trigger + 2 * toolRound + longTurnRequests[summaryAt]!.lastItemTokens,
+            ),
           );
           expect(publishedBeforeSummary).toBeGreaterThan(700_000);
         } finally {

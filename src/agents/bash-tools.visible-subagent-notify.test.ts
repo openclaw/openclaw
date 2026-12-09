@@ -173,11 +173,13 @@ it.skipIf(process.platform === "win32").each([
       );
     }
     subagentRuns.delete(RUN_ID);
-    const processTool = createProcessTool({ scopeKey: sessionKey });
+    const processTool = createProcessTool({ scopeKey: sessionKey, sessionKey, agentId: "main" });
     await fs.writeFile(releaseFile, "go");
     await waitForExecScope(sessionKey);
     expect(getFinishedSession(sessionId)?.exitCode).toBe(7);
-    expect(enqueueSessionEvent).toHaveBeenCalledTimes(notified ? 1 : 0);
+    await vi.waitFor(() => expect(enqueueSessionEvent).toHaveBeenCalledTimes(notified ? 1 : 0), {
+      timeout: 5_000,
+    });
     if (notified) {
       const receipt = vi.mocked(enqueueSessionEvent).mock.results[0]!.value;
       await expect(receipt.settled).resolves.toMatchObject({

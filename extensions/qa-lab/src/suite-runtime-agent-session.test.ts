@@ -597,6 +597,70 @@ describe("qa suite runtime agent session helpers", () => {
     expect(await pending()).toBe(false);
   });
 
+  it("observes a resumed native wait absent from the mirror, not a reused cell or a finished turn", async () => {
+    const thread = "59219db5-0440-4d8c-a066-1a4b64d79de2";
+    const transcript = await makeTranscript([
+      {
+        ...call("inner", "qa_restart_wait", {}),
+        idempotencyKey: `codex-app-server:${thread}:first:inner`,
+        __openclaw: { mirrorOrigin: "codex-app-server" },
+      },
+      {
+        ...textMessage("user", "resume", 20),
+        __openclaw: { mirrorOrigin: "codex-app-server", mirrorIdentity: "second:prompt" },
+      },
+    ]);
+    const cursor = (await transcript.read()).eventCursor;
+    const pending = async () =>
+      (
+        await transcript.read({
+          codexCheckpoint: { resumeCursor: cursor },
+          pendingCodeModeExecNeedle: "CHECKPOINT-2",
+        })
+      ).hasPendingCodeModeWait;
+    const dir = qaPath("agent/codex-home/sessions/2026/12/05");
+    await fs.mkdir(dir, { recursive: true });
+    const file = path.join(dir, `rollout-test-${thread}.jsonl`);
+    const append = (type: string, payload: unknown) =>
+      fs.appendFile(file, JSON.stringify({ type, payload }) + "\n");
+    const item = (payload: unknown) => append("response_item", payload);
+    const running = [
+      {
+        type: "input_text",
+        text: "Script running with cell ID 1\nWall time 1.0 seconds\nOutput:\n",
+      },
+    ];
+    const execCell = async () => {
+      await item({
+        type: "custom_tool_call",
+        name: "exec",
+        input: "text('CHECKPOINT-2')",
+        call_id: "exec",
+      });
+      await item({ type: "custom_tool_call_output", call_id: "exec", output: running });
+    };
+    const poll = async () => {
+      await item({
+        type: "function_call",
+        name: "wait",
+        arguments: '{"cell_id":"1"}',
+        call_id: "poll",
+      });
+      await item({ type: "function_call_output", call_id: "poll", output: running });
+    };
+    await append("event_msg", { type: "task_started", turn_id: "first" });
+    await execCell();
+    await poll();
+    await append("event_msg", { type: "turn_started", turn_id: "second" });
+    await append("turn_context", { cwd: dir });
+    await execCell();
+    expect(await pending()).toBe(false);
+    await poll();
+    expect(await pending()).toBe(true);
+    await append("event_msg", { type: "turn_complete", turn_id: "second" });
+    expect(await pending()).toBe(false);
+  });
+
   it.each([
     ["completed", "matched"],
     ["nested only", "not-recorded"],
@@ -685,6 +749,7 @@ describe("qa suite runtime agent session helpers", () => {
       state,
       api: {
         ...sessionApi,
+        startAgentRun: async () => ({ runId: "seeded-run" }),
         fs,
         path,
         transport,

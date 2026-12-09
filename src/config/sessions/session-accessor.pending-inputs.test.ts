@@ -1,8 +1,9 @@
 import path from "node:path";
-import { afterEach, beforeEach, expect, it, onTestFinished, vi } from "vitest";
+import { afterEach, assert, beforeEach, expect, it, onTestFinished, vi } from "vitest";
 import { createDeferred } from "../../../test/helpers/promise.js";
 import { trackSqliteStatementExecutions } from "../../../test/helpers/sqlite-statement-execution-counter.js";
 import { useSqliteWorkerFault } from "../../../test/helpers/sqlite-worker-fault.js";
+import { createAgentRunDirectAbortError } from "../../agents/run-termination.js";
 import { rotateAgentEventLifecycleGeneration } from "../../infra/agent-events.js";
 import { resetLogger, setLoggerOverride } from "../../logging/logger.js";
 import type { PersistedUserTurnMessage } from "../../sessions/user-turn-input.types.js";
@@ -74,6 +75,7 @@ const custodyFault = useSqliteWorkerFault([
     name: "reject_pending_finish",
     match: /^update session_pending_inputs\b/u,
     sql: `CREATE TEMP TRIGGER reject_pending_finish BEFORE UPDATE OF state ON main.session_pending_inputs
+      WHEN OLD.run_id = 'failed-settlement'
       BEGIN SELECT RAISE(ABORT, 'finish failed'); END`,
   },
 ]);
@@ -744,6 +746,35 @@ it.each(["cancelled", "interrupted"] as const)(
     expect(await promote(await stage("new-authorized-run"))).toMatchObject({ appended: true });
   },
 );
+
+it("preserves a failed cancellation write after Stop rejects stage publication", async () => {
+  const source = new AbortController();
+  const stop = createAgentRunDirectAbortError("user-stop");
+  let committed: SessionPendingInputReceipt | undefined;
+  await expect(
+    stage("failed-settlement", {
+      assertCurrent: () => source.signal.throwIfAborted(),
+      onCommitted(receipt) {
+        committed = receipt;
+        receipts.push(receipt);
+        source.abort(stop);
+      },
+    }),
+  ).rejects.toBe(stop);
+  assert(committed);
+  await expect(committed.settled?.()).rejects.toBe(stop);
+
+  custodyFault.enable(2);
+  committed.finish("cancelled", "user-stop");
+  const failure = await committed.settled?.().catch((error: unknown) => error);
+  assert(failure instanceof AggregateError);
+  expect(failure.errors).toHaveLength(2);
+  expect(failure.errors[0]).toBe(stop);
+  expect(failure.errors[1]).toMatchObject({ message: expect.stringContaining("finish failed") });
+  expect(storedInputs()).toMatchObject([
+    { input_id: committed.inputId, state: "queued", end_cause: null },
+  ]);
+});
 
 it("does not let a fresh send reattach queued input after terminal settlement failed", async () => {
   const receipt = await stage("failed-settlement");

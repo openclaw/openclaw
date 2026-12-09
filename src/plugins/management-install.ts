@@ -452,6 +452,7 @@ async function installResolvedManagedPluginSource(
       extensionsDir,
       logger: params.logger,
       beforePersistentApply: params.beforePersistentApply,
+      onPluginArtifactAccept: capabilityConsent?.onPluginArtifactAccept,
       ...(capabilityConsent || params.onBeforePluginArtifactCommit || params.beforePersistentEffect
         ? {
             onBeforePluginArtifactCommit: async (artifact: PluginInstallArtifactConsentRequest) => {

@@ -114,7 +114,7 @@ export function buildMessagingSection(params: {
           "### message tool",
           "- Use `message` for proactive sends and channel actions (polls, reactions, etc.).",
           groupMessageToolOnly
-            ? "- Group/channel: stale/joke/light ack/low-value chatter => reaction or silence. Needed text reply => `message(action=send)`; final text private."
+            ? "- Group/channel: stale/joke/light ack/low-value chatter => a reaction may be enough. Needed text reply => `message(action=send)`; final text private."
             : "",
           messageToolOnly ? messageToolTargetInstruction : "- `send`: `target` + `message`.",
           params.messageChannelOptions
@@ -126,12 +126,8 @@ export function buildMessagingSection(params: {
               ? "- Private final => visible via `message(send)`; otherwise reply once normally."
               : `- After visible \`message(send)\`, reply ONLY exact uppercase ${SILENT_REPLY_TOKEN} (no punctuation/quotes; discards unsent text from this turn).`,
           "- A confirmed final message or final reaction to the current source completes the reply; never repeat it in text.",
-          showGenericInlineButtonHint
-            ? params.inlineButtonsEnabled
-              ? '- Inline buttons: `presentation={"blocks":[{"type":"buttons","buttons":[{"label":"Yes","action":{"type":"callback","value":"yes"},"style":"primary"}]}]}`.'
-              : params.runtimeChannel
-                ? `- Inline buttons OFF for ${params.runtimeChannel}; ask owner for ${params.runtimeChannel}.capabilities.inlineButtons=dm|group|all|allowlist.`
-                : ""
+          showGenericInlineButtonHint && params.inlineButtonsEnabled
+            ? '- Inline buttons: `presentation={"blocks":[{"type":"buttons","buttons":[{"label":"Yes","action":{"type":"callback","value":"yes"},"style":"primary"}]}]}`.'
             : "",
           ...(params.messageToolHints ?? []),
         ]

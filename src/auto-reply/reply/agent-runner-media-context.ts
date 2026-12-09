@@ -8,7 +8,7 @@ export function buildReplyMediaContextParams(
   return {
     cfg,
     agentId: run.agentId,
-    sessionKey,
+    sessionKey: run.runtimePolicySessionKey ?? sessionKey,
     workspaceDir: run.workspaceDir,
     mediaNormalizationOwner: run.mediaNormalizationOwner,
     messageProvider: run.messageProvider,

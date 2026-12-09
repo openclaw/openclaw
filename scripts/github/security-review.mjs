@@ -20,7 +20,6 @@ import {
   publishGuardStatus,
   withSecurityReviewRecovery,
 } from "./guard-shared.mjs";
-import { securityReviewRollout } from "./security-review-rollout.mjs";
 import { reviewSecuritySensitiveChanges } from "./security-sensitive-guard.mjs";
 
 function ciRunState(run) {
@@ -214,73 +213,58 @@ async function main() {
   review.guards = [];
   await publishGuardStatus(review, "pending", "CI and security review have not completed");
   try {
-    review.rollout = await securityReviewRollout(review);
-    if (review.rollout.mode === "enforced") {
-      if (mode !== "enforce" && mode !== "prepare") {
-        await reviewDependencyChanges(review, mode);
-        return;
-      }
-      // Each guard must publish its own notice even when its sibling rejects a PR.
-      const errors = [];
-      let allowed = true;
-      for (const guard of [reviewDependencyChanges, reviewSecuritySensitiveChanges]) {
-        const guardIndex = review.guards.length;
-        try {
-          if (!(await guard(review, mode === "prepare" ? "prepare" : "enforce"))) {
-            allowed = false;
-          }
-          if (review.autoscrubPending) {
-            return;
-          }
-        } catch (error) {
-          const failedGuard = review.guards[guardIndex];
-          if (failedGuard) {
-            review.failedGuard = failedGuard;
-            await failGuard(failedGuard, error);
-          }
-          if (
-            error instanceof GitHubRateLimitError ||
-            ((error instanceof GitHubStatusPublicationError ||
-              error instanceof GitHubNoticePublicationError ||
-              error instanceof GitHubReadTimeoutError ||
-              error instanceof GitHubDiffDataError ||
-              error instanceof ObsoleteReviewError) &&
-              errors.length === 0)
-          ) {
-            throw error;
-          }
-          if (error instanceof GitHubReadTimeoutError && errors.length > 0 && failedGuard) {
-            await failGuard(failedGuard, error, { terminal: true });
-          }
-          errors.push(error);
+    if (mode !== "enforce" && mode !== "prepare") {
+      await reviewDependencyChanges(review, mode);
+      return;
+    }
+    // Each guard must publish its own notice even when its sibling rejects a PR.
+    const errors = [];
+    let allowed = true;
+    for (const guard of [reviewDependencyChanges, reviewSecuritySensitiveChanges]) {
+      const guardIndex = review.guards.length;
+      try {
+        if (!(await guard(review, mode === "prepare" ? "prepare" : "enforce"))) {
+          allowed = false;
         }
+        if (review.autoscrubPending) {
+          return;
+        }
+      } catch (error) {
+        const failedGuard = review.guards[guardIndex];
+        if (failedGuard) {
+          review.failedGuard = failedGuard;
+          await failGuard(failedGuard, error);
+        }
+        if (
+          error instanceof GitHubRateLimitError ||
+          ((error instanceof GitHubStatusPublicationError ||
+            error instanceof GitHubNoticePublicationError ||
+            error instanceof GitHubReadTimeoutError ||
+            error instanceof GitHubDiffDataError ||
+            error instanceof ObsoleteReviewError) &&
+            errors.length === 0)
+        ) {
+          throw error;
+        }
+        if (error instanceof GitHubReadTimeoutError && errors.length > 0 && failedGuard) {
+          await failGuard(failedGuard, error, { terminal: true });
+        }
+        errors.push(error);
       }
-      if (errors.length > 0) {
-        throw new Error(
-          errors
-            .map((error) => (error instanceof Error ? error.message : String(error)))
-            .join("\n"),
-        );
-      }
-      if (!allowed) {
-        await publishGuardStatus(
-          review,
-          "failure",
-          "A maintainer must approve the current PR revision",
-        );
-        console.log("Security review is awaiting maintainer approval.");
-        return;
-      }
-    } else {
-      const summary = `Security review: ${review.rollout.mode}; standalone review statuses are not published.`;
-      if (process.env.GITHUB_STEP_SUMMARY) {
-        await appendFile(process.env.GITHUB_STEP_SUMMARY, `${summary}\n`);
-      } else {
-        console.log(summary);
-      }
-      if (mode !== "enforce" && mode !== "prepare") {
-        return;
-      }
+    }
+    if (errors.length > 0) {
+      throw new Error(
+        errors.map((error) => (error instanceof Error ? error.message : String(error))).join("\n"),
+      );
+    }
+    if (!allowed) {
+      await publishGuardStatus(
+        review,
+        "failure",
+        "A maintainer must approve the current PR revision",
+      );
+      console.log("Security review is awaiting maintainer approval.");
+      return;
     }
     const ci = await ciState(review);
     if (ci === "pending") {

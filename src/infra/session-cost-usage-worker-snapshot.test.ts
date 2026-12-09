@@ -180,8 +180,18 @@ function execute(
     {
       kind: "usage-cost",
       location: { agentId: "main", databasePath: ":memory:", storePath: ":memory:", env: {} },
-      databases: [{ agentId: "main", path: ":memory:" }],
-      stores: [],
+      // The synthetic SQLite markers name a store outside the cache database.
+      databases: [
+        { agentId: "main", path: ":memory:" },
+        { agentId: "main", path: "/synthetic/openclaw-agent.sqlite" },
+      ],
+      stores: [
+        {
+          agentId: "main",
+          storePath: "/synthetic/openclaw-agent.sqlite",
+          database: { agentId: "main", path: "/synthetic/openclaw-agent.sqlite" },
+        },
+      ],
       archiveStorePaths: [],
       operation,
     },

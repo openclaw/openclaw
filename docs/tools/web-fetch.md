@@ -70,6 +70,10 @@ Truncate output to this many characters. Clamped to `tools.web.fetch.maxCharsCap
 `length` is the wrapped `text` length. `rawLength` is the extracted content length
 before external-content wrapping.
 
+The model reads the same result without the bookkeeping fields `extractor`,
+`length`, `rawLength`, `fetchedAt`, and `tookMs`; tool details, hooks, and Code
+Mode values keep the complete result.
+
 `text`, `title`, and `warning` share `maxChars`, including their content wrappers.
 Titles and warnings retain at most 256 characters each, with a combined wrapped
 allowance of at most 512 characters and half of `maxChars`. Warnings take priority
@@ -176,7 +180,7 @@ existing HTML limits; its late result is discarded.
 
 ## Firecrawl fallback
 
-For PDF, Word (`.doc`, `.docx`), Excel (`.xls`, `.xlsx`), and PowerPoint (`.ppt`, `.pptx`) downloads, `web_fetch` sends the URL to the selected fetch provider to read the document. If no provider is available, it reports that it cannot read the document instead of returning the file as text. CSV downloads served with the legacy Excel content type (`application/vnd.ms-excel`) can still be read directly, without a provider.
+For PDF, Word (`.doc`, `.docx`), Excel (`.xls`, `.xlsx`), and PowerPoint (`.ppt`, `.pptx`) downloads, `web_fetch` sends the URL to the selected fetch provider to read the document. Legacy Office downloads identified as `application/x-cfb` use the same document extraction. If a redirect removes the filename, the original link still identifies the document when the response and final URL do not. When the response type and selected filename do not identify a known format, `web_fetch` checks a bounded prefix of the downloaded bytes, so script URLs can still return readable documents. Specific content types and recognized filenames, including text filenames, retain precedence. If no provider is available, it reports that it cannot read the document instead of returning the file as text. CSV downloads served with the legacy Excel content type (`application/vnd.ms-excel`) can still be read directly, without a provider.
 
 If Readability extraction fails, `web_fetch` can fall back to
 [Firecrawl](/tools/firecrawl) for bot-circumvention and better extraction:

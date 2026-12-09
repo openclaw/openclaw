@@ -299,6 +299,7 @@ export async function executeTtsProviderAttempts<TSynthesis, TResult>(params: {
   );
 
   for (const { provider, voiceModel } of providers) {
+    const isModelFallback = attemptedProviders.includes(provider);
     attemptedProviders.push(provider);
     const providerStart = Date.now();
     try {
@@ -318,12 +319,14 @@ export async function executeTtsProviderAttempts<TSynthesis, TResult>(params: {
           provider: candidateProvider,
           cfg,
           voiceModel,
+          isModelFallback,
           registry: providerRegistry,
         });
         const merged = mergeProviderConfigWithPersona({
           providerConfig,
           persona,
           providerId: candidateProvider.id,
+          isModelFallback,
         });
         if (persona?.fallbackPolicy === "fail" && merged.personaBinding === "missing") {
           return {

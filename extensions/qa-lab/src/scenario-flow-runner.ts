@@ -315,7 +315,10 @@ async function runFlowAction(
     // Value resolution may cross the deadline, so fence every callable at invocation time.
     throwIfFlowAborted(api, options);
     const restart = options.restart;
-    if (transportAction === "sendInbound" && restart?.turn === "before-inbound") {
+    if (
+      restart?.turn === "before-inbound" &&
+      (transportAction === "sendInbound" || call === "startAgentRun")
+    ) {
       restart.turn = "unknown";
     }
     const result = await callable(...args);

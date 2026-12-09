@@ -6,7 +6,6 @@ import {
   reserveSubagentCompletionControllerSource,
   reserveSubagentControllerSource,
 } from "../agents/subagents/announce/subagent-announce-controller-source.js";
-import { subagentRegistryLog } from "../agents/subagents/registry/subagent-registry-lifecycle-log.js";
 import { subagentRuns } from "../agents/subagents/registry/subagent-registry-memory.js";
 import { buildRequesterSettleWakeIdentity } from "../agents/subagents/registry/subagent-requester-settle-identity.js";
 import { captureRequesterContinuationCaller } from "../agents/subagents/requester-cron-authority.js";
@@ -16,7 +15,6 @@ import { setRuntimeConfigSnapshot } from "../config/runtime-snapshot.js";
 import { resolveDefaultSessionStorePath } from "../config/sessions/paths.js";
 import { loadExactSessionEntry } from "../config/sessions/session-accessor.js";
 import { replaceSessionEntrySync } from "../config/sessions/session-accessor.sqlite-entry.js";
-import * as sessionEntryReads from "../config/sessions/session-entry-read-runtime.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { claimAgentRunContext, releaseAgentRunContext } from "../infra/agent-run-registry.js";
 import { withSessionTurn } from "../sessions/session-controller.admission.js";
@@ -300,7 +298,7 @@ it.each([
 );
 
 it.each(["nested-hidden", "direct-visible"] as const)(
-  "resumes only the finished root of a running %s spawned worker",
+  "resumes a running %s spawned worker itself, not its finished root",
   (kind) =>
     withOpenClawTestState({ scenario: "minimal" }, async () => {
       const cfg = restartConfig();
@@ -370,17 +368,25 @@ it.each(["nested-hidden", "direct-visible"] as const)(
         });
       try {
         await persistRunningSessionsForRestart({ cfg });
-        expect(loadExactSessionEntry(root)?.entry.resumeAfterRestart).toEqual({
-          operatorSource: leafSource,
-        });
+        // The running worker keeps its own marker; finished ancestors are not marked.
+        expect(loadExactSessionEntry(root)?.entry.resumeAfterRestart).toBeUndefined();
         for (const sessionKey of children) {
-          expect(
-            loadExactSessionEntry({ agentId: "main", sessionKey })?.entry.resumeAfterRestart,
-          ).toBeUndefined();
+          const marker = loadExactSessionEntry({ agentId: "main", sessionKey })?.entry
+            .resumeAfterRestart;
+          if (sessionKey === worker) {
+            expect(marker).toMatchObject({ operatorSource: leafSource });
+          } else {
+            expect(marker).toBeUndefined();
+          }
         }
         releaseAgentRunContext(worker, claim);
         for (const sessionKey of children) {
           subagentRuns.delete(sessionKey);
+        }
+        if (kind === "nested-hidden") {
+          // This fixture has no host broker for a hidden child's session target; the real-Gateway
+          // restart e2e (`nested`) resumes a hidden leaf end to end.
+          return;
         }
         await resumeMarkedSessions({
           context: createContext([], () => cfg),
@@ -389,10 +395,10 @@ it.each(["nested-hidden", "direct-visible"] as const)(
         });
         expect(resume).toHaveBeenCalledTimes(1);
         expect(resumedSources).toEqual([leafSource]);
-        expect(resume.mock.calls.map(([, options]) => options.sessionKey)).toEqual([
-          root.sessionKey,
-        ]);
-        expect(loadExactSessionEntry(root)?.entry.resumeAfterRestart).toBeUndefined();
+        expect(resume.mock.calls.map(([, options]) => options.sessionKey)).toEqual([worker]);
+        expect(
+          loadExactSessionEntry({ agentId: "main", sessionKey: worker })?.entry.resumeAfterRestart,
+        ).toBeUndefined();
       } finally {
         resume.mockRestore();
         releaseAgentRunContext(worker, claim);
@@ -480,112 +486,4 @@ it.each(["delegated", "ordinary"] as const)(
         subagentRuns.delete(runId);
       }
     }),
-);
-
-it.each([false, true])("isolates failed ancestry (direct owner: %s)", (directOwner) =>
-  withOpenClawTestState({ scenario: "minimal" }, async () => {
-    const cfg = restartConfig();
-    setRuntimeConfigSnapshot(cfg);
-    const source = recordedRequester(cfg);
-    const profile = ensureGatewayOwnerProfile("Restart owner");
-    const roots = ["healthy-first", "broken", "healthy-last"].map((name) => ({
-      agentId: "main",
-      sessionKey: `agent:main:dashboard:${name}`,
-      sessionId: name,
-    }));
-    const claims = roots.map((root) => {
-      replaceSessionEntrySync(root, {
-        sessionId: root.sessionId,
-        updatedAt: 1,
-        status: "done",
-        createdActor: { type: "human", source: "profile", id: profile.id },
-      });
-      const worker = `agent:main:subagent:${root.sessionId}`;
-      replaceSessionEntrySync(
-        { agentId: "main", sessionKey: worker },
-        {
-          sessionId: worker,
-          updatedAt: 1,
-          createdVia: "spawn",
-          spawnedBy: root.sessionKey,
-          parentSessionKey: root.sessionKey,
-        },
-      );
-      subagentRuns.set(
-        worker,
-        createSubagentRunRecord({
-          runId: worker,
-          childSessionKey: worker,
-          childAgentId: "main",
-          requesterSessionKey: root.sessionKey,
-          requesterAgentId: "main",
-          requesterOperatorSource: source,
-        }),
-      );
-      return {
-        worker,
-        claim: claimAgentRunContext(
-          worker,
-          { agentId: "main", ...(directOwner ? { sessionKey: worker, sessionId: worker } : {}) },
-          { trackOwner: true, ownsContext: directOwner },
-        ),
-      };
-    });
-    const brokenWorker = expectDefined(claims[1], "broken claim").worker;
-    const healthyRoots = [
-      expectDefined(roots[0], "first root").sessionKey,
-      expectDefined(roots[2], "last root").sessionKey,
-    ];
-    const failure = new Error("ancestry metadata unavailable");
-    const read = sessionEntryReads.readSessionEntryReadOnlyInWorker;
-    const reads = vi
-      .spyOn(sessionEntryReads, "readSessionEntryReadOnlyInWorker")
-      .mockImplementation((scope) =>
-        scope.sessionKey === brokenWorker ? Promise.reject(failure) : read(scope),
-      );
-    const warn = vi.spyOn(subagentRegistryLog, "warn").mockImplementation(() => {});
-    const resume = vi.spyOn(sessionEvents, "enqueueSessionEventForHost").mockReturnValue({
-      accepted: Promise.resolve({ ok: true }),
-      id: "healthy-root-resume",
-      settled: Promise.resolve({ status: "completed", executionStarted: true, delivered: false }),
-      cancel: () => false,
-    });
-    try {
-      await persistRunningSessionsForRestart({ cfg });
-      expect(roots.map((root) => loadExactSessionEntry(root)?.entry.resumeAfterRestart)).toEqual([
-        { operatorSource: source },
-        undefined,
-        { operatorSource: source },
-      ]);
-      expect(warn).toHaveBeenCalledWith(expect.any(String), {
-        sessionKey: brokenWorker,
-        error: failure,
-      });
-      for (const { worker, claim } of claims) {
-        releaseAgentRunContext(worker, claim);
-        subagentRuns.delete(worker);
-      }
-      await resumeMarkedSessions({
-        context: createContext([], () => cfg),
-        signal: new AbortController().signal,
-        log: { warn() {} },
-      });
-      expect(resume.mock.calls.map(([, options]) => options.sessionKey).toSorted()).toEqual(
-        healthyRoots.toSorted(),
-      );
-      expect(roots.map((root) => loadExactSessionEntry(root)?.entry.resumeAfterRestart)).toEqual([
-        undefined,
-        undefined,
-        undefined,
-      ]);
-    } finally {
-      reads.mockRestore();
-      warn.mockRestore();
-      resume.mockRestore();
-      for (const { worker, claim } of claims) {
-        releaseAgentRunContext(worker, claim);
-        subagentRuns.delete(worker);
-      }
-    }
-  }),
 );

@@ -1,7 +1,10 @@
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import fs from "node:fs";
+import type { IncomingMessage } from "node:http";
 import path from "node:path";
+import { buffer } from "node:stream/consumers";
+import { gzipSync } from "node:zlib";
 import {
   fixtureReceiptClientSource,
   type FixtureReceiptChannel,
@@ -71,11 +74,13 @@ export async function createNodePackageFixture(
   receipts: FixtureReceiptChannel,
   postinstall = "",
   install: "bundle" | "npm" = "npm",
+  extraFiles: Record<string, Buffer> = {},
 ): Promise<Buffer> {
   const root = makeTempDir("crabbox-bootstrap-package-");
   const packageRoot = path.join(root, "package");
   fs.mkdirSync(packageRoot);
   const files = {
+    ...extraFiles,
     "package.json": JSON.stringify({
       name: "openclaw",
       version: "2026.8.1",
@@ -153,41 +158,106 @@ if (args[0] === "--version") {
       }),
     );
     fs.writeFileSync(path.join(dependency, "index.js"), 'export const version = "2026.8.1";');
-    fs.writeFileSync(
-      path.join(packageRoot, "node-runtime.json"),
-      JSON.stringify({
-        buildId: "fixture-runtime-build",
-        openclawVersion: "2026.8.1",
-        install,
-        platforms: [{ platform: process.platform, arch: process.arch, prefix: "" }],
-      }),
-    );
-    const inventory: Array<{ path: string; size: number; mode: number; sha256: string }> = [];
-    const visit = (directory: string) => {
-      for (const entry of fs.readdirSync(directory, { withFileTypes: true })) {
-        const file = path.join(directory, entry.name);
-        if (entry.isDirectory()) {
-          visit(file);
-        } else {
-          const contents = fs.readFileSync(file);
-          inventory.push({
-            path: "package/" + path.relative(packageRoot, file).split(path.sep).join("/"),
-            size: contents.length,
-            mode: fs.statSync(file).mode & 0o777,
-            sha256: createHash("sha256").update(contents).digest("hex"),
-          });
-        }
-      }
-    };
-    visit(packageRoot);
-    fs.writeFileSync(
-      path.join(packageRoot, "node-runtime.manifest.json"),
-      JSON.stringify(inventory),
-    );
   }
+  fs.writeFileSync(
+    path.join(packageRoot, "node-runtime.json"),
+    JSON.stringify({
+      buildId: "fixture-runtime-build",
+      openclawVersion: "2026.8.1",
+      install,
+      platforms:
+        install === "bundle"
+          ? [{ platform: process.platform, arch: process.arch, prefix: "" }]
+          : [],
+    }),
+  );
+  const inventory: Array<{ path: string; size: number; mode: number; sha256: string }> = [];
+  const visit = (directory: string) => {
+    for (const entry of fs.readdirSync(directory, { withFileTypes: true })) {
+      const file = path.join(directory, entry.name);
+      if (entry.isDirectory()) {
+        visit(file);
+      } else {
+        const contents = fs.readFileSync(file);
+        inventory.push({
+          path: "package/" + path.relative(packageRoot, file).split(path.sep).join("/"),
+          size: contents.length,
+          mode: fs.statSync(file).mode & 0o777,
+          sha256: createHash("sha256").update(contents).digest("hex"),
+        });
+      }
+    }
+  };
+  visit(packageRoot);
+  fs.writeFileSync(path.join(packageRoot, "node-runtime.manifest.json"), JSON.stringify(inventory));
   const archive = path.join(root, "package.tgz");
-  await tar.create({ cwd: root, file: archive, gzip: true }, ["package"]);
+  // Match the production producer's regular-file-only archives.
+  const archiveFiles: string[] = [];
+  const collect = (directory: string) => {
+    for (const entry of fs.readdirSync(directory, { withFileTypes: true })) {
+      const file = path.join(directory, entry.name);
+      if (entry.isDirectory()) {
+        collect(file);
+      } else {
+        archiveFiles.push(path.relative(root, file).split(path.sep).join("/"));
+      }
+    }
+  };
+  collect(packageRoot);
+  await tar.create({ cwd: root, file: archive, gzip: true, noDirRecurse: true }, archiveFiles);
   return fs.readFileSync(archive);
+}
+
+/** Fixed external HTTP contract for guest-script tests; server-owner tests use its real route. */
+export async function runtimeDeltaFixtureResponse(
+  archive: Buffer,
+  request: IncomingMessage,
+  onSelection: (paths: string[]) => void,
+  corrupt = false,
+) {
+  const files: Array<{ path: string; size: number; mode: number; sha256: string; data: Buffer }> =
+    [];
+  await tar.list({
+    input: archive,
+    async onEntry(entry) {
+      if (entry.type !== "File" || entry.mode === undefined) {
+        throw new Error("Invalid fixture entry");
+      }
+      const data = await buffer(entry.body);
+      files.push({
+        path: entry.path,
+        size: data.length,
+        mode: entry.mode,
+        sha256: createHash("sha256").update(data).digest("hex"),
+        data,
+      });
+    },
+  });
+  if (request.headers["x-openclaw-artifact"] === "manifest") {
+    return gzipSync(JSON.stringify(files.map(({ data: _data, ...entry }) => entry)));
+  }
+  const selection = Buffer.from(
+    JSON.parse((await buffer(request)).toString("utf8")) as string,
+    "base64",
+  );
+  onSelection(
+    files
+      .filter((_entry, index) => selection[index >> 3]! & (1 << (index & 7)))
+      .map((entry) => entry.path),
+  );
+  const pack = new tar.Pack({ gzip: true, noMtime: true, portable: true });
+  const result = buffer(pack);
+  files.forEach((entry, index) => {
+    if (selection[index >> 3]! & (1 << (index & 7))) {
+      const data = Buffer.from(entry.data);
+      if (corrupt && data.length) {
+        data[0]! ^= 1;
+      }
+      pack.add(new tar.WriteEntry({ ...entry, type: "File" }, data));
+    }
+  });
+  pack.end();
+  return result;
 }
 
 export async function expectSetupPhases(

@@ -10,6 +10,7 @@ import {
   resolveExistingSqliteFileUri,
   resolveImmutableSqliteFileUri,
 } from "./node-sqlite.js";
+import { revokeSqliteDatabaseAdmissionsForPath } from "./sqlite-database-admission.js";
 import { assertSqliteIntegrity } from "./sqlite-integrity.js";
 import { createPrivateSqliteTempDirectory } from "./sqlite-private-directory.js";
 import { foldSqliteIdentifierCase, quoteSqliteIdentifier } from "./sqlite-schema-sql.js";
@@ -546,6 +547,8 @@ export function restoreScopedMigrationSnapshot(params: {
     if (inspection.sourcePath !== fs.realpathSync(params.sourcePath)) {
       throw new Error("Scoped migration backup belongs to another database path");
     }
+    // Restored rows come from the backup image; the live file's verification no longer covers them.
+    revokeSqliteDatabaseAdmissionsForPath(params.sourcePath);
     const target = openNodeSqliteDatabase(resolveExistingSqliteFileUri(params.sourcePath));
     try {
       requireAuthorizer(target);

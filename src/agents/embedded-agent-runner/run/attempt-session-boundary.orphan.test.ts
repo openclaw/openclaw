@@ -1,7 +1,7 @@
 import path from "node:path";
 import { assert, describe, expect, it, vi } from "vitest";
-import { buildOpenAIResponsesReasoningReplayMetadata } from "../../../../packages/ai/src/transports/openai-responses-compaction-replay.js";
 import { buildOpenAIResponsesParams } from "../../../../packages/ai/src/transports/openai-responses-params-internal.js";
+import { buildOpenAIResponsesReasoningReplayMetadata } from "../../../../packages/ai/src/transports/provider-replay-context.js";
 import { awaitGateBeforeSettlement, createDeferred } from "../../../../test/helpers/promise.js";
 import { setRuntimeConfigSnapshot } from "../../../config/runtime-snapshot.js";
 import {

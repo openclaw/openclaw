@@ -12,6 +12,8 @@ import { isSessionRunActive } from "../../../sessions/session-controller.queries
 import { captureOpenClawStateWorkerContext } from "../../../state/openclaw-state-worker-context.js";
 import type { OpenClawStateWorkerContext } from "../../../state/openclaw-state-worker-context.types.js";
 import { buildAnnounceIdempotencyKey } from "../../announce-idempotency.js";
+import { classifyFailoverReasonCore } from "../../failover/classify-core.js";
+import type { FailoverReason } from "../../failover/signal.js";
 import type { SubagentAnnounceDeliveryResult } from "../announce/subagent-announce-dispatch.js";
 import { readSubagentRunAnnounceResult } from "../announce/subagent-announce-output.js";
 import { retireSubagentCompletionControllerInput } from "../registry/subagent-controller-inputs.js";
@@ -68,29 +70,45 @@ const CHILD_STATUS_CUSTOM_TYPE = "subagent-completion";
 const CHILD_STATUS_NOTICE_CUSTOM_TYPE = "subagent-completion-notice";
 const MAX_CHILD_STATUS_CHARS = 8_000;
 const MAX_STATUS_CHARS = 32_000;
+const PLAIN_DELIVERY_FAILURES: Partial<Record<FailoverReason, string>> = {
+  rate_limit: "the AI service reached its usage limit",
+  billing: "the AI service reported a billing problem",
+  overloaded: "the AI service is busy",
+  auth: "OpenClaw couldn't sign in to the AI service",
+  auth_permanent: "OpenClaw couldn't sign in to the AI service",
+};
 const NEXT_ACTION =
   "If you still need this work, resume it with sessions_send or start a new child with sessions_spawn.";
 
 /** `budget` is this child's share of the whole entry, so a large cohort stays bounded. */
-async function formatChildStatus(child: SubagentRunRecord, budget: number): Promise<string> {
+async function formatChildStatus(child: SubagentRunRecord, budget: number) {
+  const pauseNotice = isSubagentPausedByYield(child)
+    ? child.requesterSettleWake?.pauseNotice
+    : undefined;
   const outcome = child.execution.outcome;
   const ended = subagentWorkerOutcomeStatus(child.endedReason, outcome);
   const killed = ended === "killed";
-  const status = killed
-    ? "killed"
-    : ended === "interrupted"
-      ? (outcome?.error ?? "Gateway tracking interrupted; worker outcome unknown")
-      : ended === "ok"
-        ? "completed"
-        : ended === "timeout"
-          ? `timed out${outcome?.error ? `: ${outcome.error}` : ""}`
-          : ended === "error"
-            ? outcome?.error === "Gateway stopped"
-              ? "interrupted by Gateway restart"
-              : `failed: ${outcome?.error || "unknown error"}`
-            : "ended with unknown status";
+  const status = pauseNotice
+    ? "waiting for instructions"
+    : killed
+      ? "killed"
+      : ended === "interrupted"
+        ? (outcome?.error ?? "Gateway tracking interrupted; worker outcome unknown")
+        : ended === "ok"
+          ? "completed"
+          : ended === "timeout"
+            ? `timed out${outcome?.error ? `: ${outcome.error}` : ""}`
+            : ended === "error"
+              ? outcome?.error === "Gateway stopped"
+                ? "interrupted by Gateway restart"
+                : `failed: ${outcome?.error || "unknown error"}`
+              : "ended with unknown status";
   const label = child.label?.trim() || child.task?.trim() || "child task";
-  const nextAction = killed || ended === "interrupted" || ended === "ok" ? "" : NEXT_ACTION;
+  const nextAction = pauseNotice
+    ? "Reply to the child with sessions_send to continue its task."
+    : killed || ended === "interrupted" || ended === "ok"
+      ? ""
+      : NEXT_ACTION;
   // Every rendered part, its "\n\n" joins and the truncation note count against `budget`.
   const actionChars = nextAction ? nextAction.length + 2 : 0;
   const header = truncateUtf16Safe(
@@ -99,12 +117,14 @@ async function formatChildStatus(child: SubagentRunRecord, budget: number): Prom
   );
   const resultBudget = Math.max(0, budget - header.length - actionChars - 2);
   // A retired or replaced row keeps its frozen captured result.
-  const result = killed
-    ? ""
-    : ((await readSubagentRunAnnounceResult(child).then(
-        (prepared) => prepared.text,
-        () => resolveSubagentCompletionResultText(child),
-      )) ?? "");
+  const result = pauseNotice
+    ? (pauseNotice.acknowledgment ?? "")
+    : killed
+      ? ""
+      : ((await readSubagentRunAnnounceResult(child).then(
+          (prepared) => prepared.text,
+          () => resolveSubagentCompletionResultText(child),
+        )) ?? "");
   const shownText = result.trim();
   // sessions_history caps each text block, so a kept child itself is the reader for the rest;
   // delete cleanup removes the child session, leaving no reader to name.
@@ -118,7 +138,11 @@ async function formatChildStatus(child: SubagentRunRecord, budget: number): Prom
       : resultBudget > note.length
         ? `${truncateUtf16Safe(shownText, resultBudget - note.length)}${note}`
         : "";
-  return [header, shownResult, nextAction].filter(Boolean).join("\n\n");
+  return {
+    content: [header, shownResult, nextAction].filter(Boolean).join("\n\n"),
+    noticeLabel:
+      pauseNotice || ended !== "ok" || shownText ? `"${truncateUtf16Safe(label, 80)}"` : undefined,
+  };
 }
 
 /**
@@ -133,7 +157,7 @@ async function appendChildStatusToRequester(
     (child) =>
       child.expectsCompletionMessage !== false &&
       child.execution.status === "terminal" &&
-      !isSubagentPausedByYield(child) &&
+      (!isSubagentPausedByYield(child) || Boolean(child.requesterSettleWake?.pauseNotice)) &&
       !hasConsumedRequesterInput(child) &&
       child.delivery?.status !== "delivered",
   );
@@ -172,9 +196,8 @@ async function appendChildStatusToRequester(
     MAX_CHILD_STATUS_CHARS,
     Math.floor((MAX_STATUS_CHARS - 2 * (shown.length - 1)) / shown.length),
   );
-  const content = (await Promise.all(shown.map((child) => formatChildStatus(child, budget)))).join(
-    "\n\n",
-  );
+  const reports = await Promise.all(shown.map((child) => formatChildStatus(child, budget)));
+  const content = reports.map((report) => report.content).join("\n\n");
   const result = await runWithoutOwnedSessionTranscriptWrites(() =>
     appendSessionTranscriptReport(target, {
       kind: "custom",
@@ -198,6 +221,7 @@ async function appendChildStatusToRequester(
   subagentRegistryLog.info("Subagent status appended to requester history", {
     requesterSessionKey: first.requesterSessionKey,
     runIds: shown.map((child) => child.runId),
+    ...(reason ? { deliveryError: reason } : {}),
   });
   // A running requester turn reads the entry on its next model call. An idle requester has
   // nothing left to wake it, so the person gets one short line; the result stays in the entry.
@@ -205,14 +229,18 @@ async function appendChildStatusToRequester(
   if (isSessionRunActive(current.sessionId)) {
     return;
   }
-  const labels = shown
-    .map(
-      (child) =>
-        `"${truncateUtf16Safe(child.label?.trim() || child.task?.trim() || "child task", 80)}"`,
-    )
-    .join(", ");
-  const one = shown.length === 1;
-  const notice = `${one ? "Child" : "Children"} ${labels} finished, but ${one ? "its result" : "their results"} couldn't reach this chat${reason ? `: ${truncateUtf16Safe(reason, 300)}` : ""}. Send a message to continue.`;
+  const noticeLabels = reports.flatMap(({ noticeLabel }) => (noticeLabel ? [noticeLabel] : []));
+  if (noticeLabels.length === 0) {
+    return;
+  }
+  const labels = noticeLabels.join(", ");
+  const one = noticeLabels.length === 1;
+  const waiting = shown.some(isSubagentPausedByYield);
+  const failoverReason = reason ? classifyFailoverReasonCore(reason) : null;
+  const plainReason = failoverReason ? PLAIN_DELIVERY_FAILURES[failoverReason] : undefined;
+  const notice = waiting
+    ? `${one ? "Task" : "Tasks"} ${labels} ${one ? "needs" : "need"} your input. ${one ? "Its message" : "Their messages"} couldn't be delivered here. Send a message to continue.`
+    : `Couldn't deliver ${one ? `the automatic follow-up from ${labels}` : `automatic follow-ups from ${noticeLabels.length} helpers`}${plainReason ? ` because ${plainReason}` : ""}. ${one ? "Its status is" : "Their statuses are"} saved for the next turn.`;
   const shownNotice = await runWithoutOwnedSessionTranscriptWrites(() =>
     appendSessionTranscriptReport(target, {
       kind: "custom",

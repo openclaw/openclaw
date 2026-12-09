@@ -137,6 +137,7 @@ export function createOpenClawIdService(params: {
   let lifecycle = new AbortController();
   // A full stop ends this Gateway's OpenClaw ID lifetime; late loads must not resume it.
   let closed = false;
+  let homeRelayUrl: string | undefined;
   const enabled = () => !closed && isOpenClawIdEnabled(params.getConfig());
   let stopAuthorityChanges: (() => void) | undefined;
   const peopleListeners = new Set<() => void>();
@@ -235,6 +236,7 @@ export function createOpenClawIdService(params: {
     lifecycle = new AbortController();
     const current = runtime;
     runtime = undefined;
+    homeRelayUrl = undefined;
     publicationRetry.stop();
     mailbox?.stop();
     mailbox = undefined;
@@ -316,6 +318,8 @@ export function createOpenClawIdService(params: {
       // A token issued over the tunnel must find its binding writer, so it exists first.
       await publishTokenBindings();
       const { startTunnelRuntime } = await import("./tunnel-runtime.js");
+      homeRelayUrl = settings.relayUrl;
+      const runtimeSignal = lifecycle.signal;
       runtime = await startTunnelRuntime({
         settings,
         gatewayServer: params.getGatewayServer,
@@ -323,6 +327,17 @@ export function createOpenClawIdService(params: {
         boundEndpointKey: () => endpointKeyPin.read(authority?.current()),
         log: params.log,
         onStatus: (tunnel) => {
+          if (runtimeSignal.aborted) {
+            return;
+          }
+          if (tunnel.state === "running" && tunnel.relayUrl !== homeRelayUrl) {
+            homeRelayUrl = tunnel.relayUrl;
+            void publicationRetry
+              .request()
+              .catch((error: unknown) =>
+                params.log.warn(`openclaw-id: relay publication failed: ${String(error)}`),
+              );
+          }
           status = openClawIdTunnelStatus(tunnel);
           ownerAttention.observeStatus(status);
         },
@@ -356,7 +371,8 @@ export function createOpenClawIdService(params: {
     }
     const owner = await getAuthority();
     let record = owner.current();
-    if (!config?.discoveryUrl || !config.relayUrl || !record?.authority) {
+    const relayUrl = homeRelayUrl ?? config?.relayUrls?.[0] ?? config?.relayUrl;
+    if (!config?.discoveryUrl || !relayUrl || !record?.authority) {
       return undefined;
     }
     const [{ publishClaw }, { createDiscoveryClient }] = await Promise.all([
@@ -386,7 +402,7 @@ export function createOpenClawIdService(params: {
       (await publishClaw({
         record,
         readMemberProfiles: owner.memberProfiles,
-        relayUrl: config.relayUrl,
+        relayUrl,
         client,
         signer,
         enrollmentCode: code,

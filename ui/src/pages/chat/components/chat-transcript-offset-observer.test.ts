@@ -7,6 +7,7 @@ import {
   handleChatScroll,
   handleChatScrollTakeover,
 } from "../scroll.ts";
+import { contact } from "../test-helpers/chat-transcript-native.tsx";
 import { TranscriptEndAnchor } from "./chat-transcript-end-anchor.ts";
 import { TranscriptLayoutOwner } from "./chat-transcript-layout-owner.ts";
 import {
@@ -17,6 +18,7 @@ import {
   TranscriptOffsetState,
 } from "./chat-transcript-offset-observer.ts";
 import { TranscriptPrependAnchor } from "./chat-transcript-prepend-anchor.ts";
+import { publishTranscriptScroll } from "./chat-transcript-scroll-events.ts";
 import { createTranscriptPresentation } from "./chat-transcript-session.ts";
 import {
   installTranscriptDomMocks,
@@ -146,8 +148,33 @@ function createWheelForecastObserver() {
   );
   onWheel.mockClear();
   onOffset.mockClear();
-  return { element, virtualizer, onWheel, onOffset };
+  return { element, state, virtualizer, onWheel, onOffset };
 }
+
+it("releases detached contacts without losing another contact on the same target", () => {
+  const { element, state } = createWheelForecastObserver();
+  document.body.append(element);
+  onTestFinished(() => element.remove());
+  const target = element.appendChild(document.createElement("p"));
+  const first = contact(1, target);
+  const last = contact(2, target);
+  target.dispatchEvent(
+    new TouchEvent("touchstart", {
+      touches: [first, last],
+      changedTouches: [first, last],
+      bubbles: true,
+    }),
+  );
+  target.remove();
+  target.dispatchEvent(
+    new TouchEvent("touchend", { touches: [last], changedTouches: [first], bubbles: true }),
+  );
+  expect(state.touchActive).toBe(true);
+  target.dispatchEvent(
+    new TouchEvent("touchcancel", { touches: [], changedTouches: [last], bubbles: true }),
+  );
+  expect(state.touchActive).toBe(false);
+});
 
 it.each([
   { name: "pixel", options: {}, expected: true },
@@ -714,6 +741,7 @@ it.each([
   const dispose = mount();
   onTestFinished(() => {
     dispose();
+    expect(state.readNativeOffset).toBeNull();
     resetTranscriptTestDom();
   });
   update();
@@ -725,6 +753,7 @@ it.each([
   }
   expect(virtualizer.scrollOffset).toBe(400);
   expect(element.scrollTop).toBe(300);
+  expect(state.readNativeOffset?.()).toBe(300);
 
   // Separate observer deliveries must retain compensation until the sizer commits.
   await Promise.resolve();
@@ -742,4 +771,13 @@ it.each([
     update();
     expect(element.scrollTop).toBe(expected);
   }
+  expect(state.readNativeOffset?.()).toBe(expected);
+  scrollHeight = 100;
+  element.scrollTop = 0;
+  publishTranscriptScroll(element, {
+    type: "resize",
+    viewport: { clientHeight: 100, scrollHeight: 100, scrollTop: 0 },
+    scrollCorrection: { before: expected, after: 0 },
+  });
+  expect(state.readNativeOffset?.()).toBe(0);
 });

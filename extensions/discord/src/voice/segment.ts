@@ -136,6 +136,7 @@ export async function respondToDiscordVoiceTranscript(
   let replyText: string;
   const control = await maybeControlDiscordVoiceAgentRun({
     entry,
+    userId,
     accountId: params.accountId,
     context: ingress,
     isCurrent: conversationCurrent,

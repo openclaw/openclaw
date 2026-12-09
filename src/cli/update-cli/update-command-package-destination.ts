@@ -4,10 +4,8 @@ import { summarizeGatewayServiceLayout } from "../../daemon/service-layout.js";
 import { resolveManagedGatewayServiceCommand } from "../../daemon/service-types.js";
 import { hasErrnoCode } from "../../infra/errno.js";
 import {
-  GIT_RELEASE_LAUNCHER,
   isGitReleaseForwardingPackage,
   resolveGitReleasePrefix,
-  servingGitReleaseSlot,
 } from "../../infra/git-release-paths.js";
 import { readPackageReleaseSlotSync } from "../../infra/package-release-slot-path.js";
 import { restoreInterruptedNpmPackageRootLink } from "../../infra/package-update-npm-root.js";
@@ -21,12 +19,9 @@ import { createUpdateFailureFact } from "../../infra/update-failure-facts.js";
 import type { ResolvedGlobalInstallTarget } from "../../infra/update-global.js";
 import {
   inspectNpmLauncher,
-  probeNpmGlobalPrefix,
   resolveNpmGlobalPrefixLayoutFromGlobalRoot,
 } from "../../infra/update-npm-prefix.js";
-import { runCommandWithTimeout } from "../../process/exec.js";
 import { UPDATE_FOREIGN_DESTINATION_REASON } from "../../shared/update-outcome.js";
-import { readPackageForwardingLauncher } from "../../update/installation-identity.js";
 import { formatCliCommand } from "../command-format.js";
 import { quoteCliArg, quotePowerShellArg } from "../quote-cli-arg.js";
 import {
@@ -34,23 +29,6 @@ import {
   isGatewayServiceManagementAllowedForUpdate,
   readManagedGatewayServiceForUpdate,
 } from "./update-command-service-plan.js";
-
-/** The selected package serves the version; the original global package still records its owner. */
-export async function resolvePreviewNpmFrontend(root: string, timeoutMs: number) {
-  const slot = readPackageReleaseSlotSync(servingGitReleaseSlot(resolveGitReleasePrefix()));
-  if (!slot || slot.releaseRoot !== (await realpathOrResolve(root))) {
-    return undefined;
-  }
-  const layout = await probeNpmGlobalPrefix(runCommandWithTimeout, timeoutMs);
-  if (!layout) {
-    return undefined;
-  }
-  const frontend = path.join(layout.globalRoot, "openclaw");
-  return (await readPackageForwardingLauncher(frontend)) ===
-    path.join(slot.prefix, GIT_RELEASE_LAUNCHER)
-    ? frontend
-    : undefined;
-}
 
 /** Inspect the same destination the package transaction will write after a Node switch. */
 export async function inspectNpmGlobalDestination(
@@ -208,67 +186,6 @@ export async function inspectNpmGlobalDestination(
         : "unreadable-layout",
     );
   }
-}
-
-/**
- * A pnpm or Bun global entry that links to this Git checkout is the checkout's own
- * `openclaw` command. This updater cannot switch it to the package: replacing the entry
- * changes what every later service ownership check names, so revalidation, rollback and
- * recovery refuse and leave the Gateway stopped, and current pnpm launchers staged for the
- * replacement still point into the removed stage. Refuse before anything changes.
- */
-export async function inspectCheckoutLinkPackageSwitch(params: {
-  checkoutRoot: string;
-  installTarget: ResolvedGlobalInstallTarget;
-  serviceRunsCheckout: boolean;
-  targetSpec: string;
-  storedChannel: string | null;
-  requestedChannel: string;
-}) {
-  const { manager, packageRoot } = params.installTarget;
-  if (manager === "npm" || !packageRoot) {
-    return null;
-  }
-  if (!(await fs.lstat(packageRoot).catch(() => null))?.isSymbolicLink()) {
-    return null;
-  }
-  const [linked, checkout] = await Promise.all([
-    realpathOrResolve(packageRoot),
-    realpathOrResolve(params.checkoutRoot),
-  ]);
-  if (linked !== checkout) {
-    return null;
-  }
-  const running = params.serviceRunsCheckout
-    ? "the CLI and Gateway still run"
-    : "the CLI still runs";
-  // No manual install recipe: it would bypass the updater's schema, runtime and service
-  // definition checks. The agent route can inspect this instance before switching.
-  const followChannel =
-    params.storedChannel === params.requestedChannel
-      ? [formatCliCommand("openclaw update")]
-      : [
-          formatCliCommand(`openclaw config set update.channel ${params.requestedChannel}`),
-          formatCliCommand("openclaw update"),
-        ];
-  const message = [
-    `Switch to ${params.targetSpec} not started: \`openclaw\` is a ${manager} global link to this Git checkout (${packageRoot} -> ${checkout})${params.serviceRunsCheckout ? " and the managed Gateway runs from that checkout" : ""}.`,
-    `This updater cannot replace that link in a way it can verify and roll back, so nothing was stopped or changed; ${running} the checkout.`,
-    `To keep this checkout and follow the ${params.requestedChannel} channel through its release tags, run ${followChannel.map((command) => `\`${command}\``).join(", then ")}.`,
-    `To switch to the package anyway, run \`${formatCliCommand("openclaw triage")}\` or ask this instance's agent; it can check database, runtime and Gateway service compatibility before moving the install.`,
-  ].join(" ");
-  return {
-    reason: "unsupported-package-target",
-    message,
-    failureFacts: [
-      createUpdateFailureFact({
-        check: "installation-inspection",
-        code: "unsupported-package-target",
-        message,
-      }),
-    ],
-    recoverySteps: followChannel.map((command) => ({ kind: "continue-update" as const, command })),
-  };
 }
 
 function destinationRefusal(detail: string, destination: UpdateDestinationFailure) {

@@ -133,6 +133,30 @@ it("coalesces deferred duplicates only within the same selected scheduled slot",
   await consumeScheduled(sessionKey, owner.jobId, 200, original.slice(1), []);
 });
 
+it("budgets independent deferred turns separately while retaining queue and event bounds", async () => {
+  const sessionKey = "agent:main:independent-deferred-budget";
+  const owner = { ...scheduledOwner("receiver"), notBeforeRunAtMs: 100 };
+  const manual = { ...owner, separateTurn: true as const };
+  const enqueue = (text: string) => enqueueAutomationSystemEvent(text, { sessionKey }, manual);
+  expect(enqueue("a".repeat(1200))).toBe("queued");
+  expect(enqueue("b".repeat(1200))).toBe("queued");
+  expect(() => enqueue("x".repeat(2001))).toThrow("prompt limit of 2000");
+  expect(enqueueAutomationSystemEvent("c".repeat(1200), { sessionKey }, owner)).toBe("queued");
+  expect(() => enqueueAutomationSystemEvent("d".repeat(1200), { sessionKey }, owner)).toThrow(
+    "prompt limit of 2000",
+  );
+  const prepared = await prepareAutomationSystemEvents(sessionKey, owner.jobId, 100);
+  try {
+    expect(prepared.events.map(({ text }) => text)).toEqual(["c".repeat(1200)]);
+  } finally {
+    prepared.release();
+  }
+  for (let index = 3; index < 20; index++) {
+    expect(enqueue(`Independent ${index}`)).toBe("queued");
+  }
+  expect(() => enqueue("Overflow")).toThrow("queue is full");
+});
+
 it("coalesces an exact duplicate in a full scheduled batch without admitting more text", async () => {
   const sessionKey = "agent:main:bounded-deferred";
   const owner = {

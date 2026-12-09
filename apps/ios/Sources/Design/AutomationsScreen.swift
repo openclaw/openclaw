@@ -20,11 +20,21 @@ struct AutomationsScreen: View {
                     AutomationList(gateway: client, agentID: self.app.chatAgentId, sessionKey: self.app.mainSessionKey)
                 }
             } else if self.resolved {
-                ContentUnavailableView {
-                    Label { Text("Connect to view automations").font(OpenClawType.headline) } icon: {
-                        Image(systemName: RootTabs.SidebarDestination.cron.systemImage)
-                    }
-                } actions: { Button { self.retry += 1 } label: { Text("Retry").font(OpenClawType.body) } }
+                if GatewayStatusBuilder.buildChat(appModel: self.app) == .connected {
+                    OpenClawUnavailableView(
+                        systemImage: RootTabs.SidebarDestination.cron.systemImage,
+                        title: String(localized: "Couldn’t load automations"),
+                        primary: .init(
+                            title: String(localized: "Try Again"),
+                            accessibilityIdentifier: "Automations.TryAgain",
+                            perform: { self.retry += 1 }))
+                } else {
+                    GatewayUnavailableView(
+                        systemImage: RootTabs.SidebarDestination.cron.systemImage,
+                        purpose: String(localized: "Automations run your agent’s tasks on a schedule."),
+                        offlineNote: String(localized: "Automations run on your computer, not this iPhone."),
+                        reload: { self.retry += 1 })
+                }
             } else {
                 ProgressView()
             }
@@ -126,21 +136,20 @@ private struct AutomationList: View {
                         }
                 }
             }
-            if let errorText {
-                Section { Text(verbatim: errorText).font(OpenClawType.body)
-                    Button { Task { await self.load() } } label: { Text("Retry").font(OpenClawType.body) }
+            if let errorText, !self.jobs.isEmpty {
+                // Rows already on screen stay; the failure sits above them with its retry.
+                Section {
+                    Text(verbatim: errorText).font(OpenClawType.body)
+                    Button { Task { await self.load() } } label: { Text("Try Again").font(OpenClawType.body) }
                 }
+            } else if self.errorText != nil {
+                // Nothing to list: the page's overlay says what failed.
+                EmptyView()
             } else if self.revision == nil {
                 ProgressView()
             } else if self.jobs.isEmpty, self.gateway.canManage {
                 AutomationExamplesSection(examples: AutomationExample.available(with: self.tools)) {
                     self.example = $0
-                }
-            } else if self.jobs.isEmpty {
-                ContentUnavailableView {
-                    Label { Text("No automations yet").font(OpenClawType.headline) } icon: {
-                        Image(systemName: RootTabs.SidebarDestination.cron.systemImage)
-                    }
                 }
             }
             ForEach(self.jobs) { job in
@@ -153,6 +162,24 @@ private struct AutomationList: View {
             }
         }
         .contentMargins(.horizontal, OpenClawProMetric.pagePadding, for: .scrollContent)
+        // Like the system's lists, a page with nothing to list says why in its middle.
+        .overlay {
+            if let errorText, self.jobs.isEmpty {
+                OpenClawUnavailableView(
+                    systemImage: RootTabs.SidebarDestination.cron.systemImage,
+                    title: String(localized: "Couldn’t load automations"),
+                    message: errorText,
+                    primary: .init(
+                        title: String(localized: "Try Again"),
+                        accessibilityIdentifier: "Automations.TryAgain",
+                        perform: { Task { await self.load() } }))
+            } else if self.errorText == nil, self.revision != nil, self.jobs.isEmpty, !self.gateway.canManage {
+                // Only someone who can't manage automations lands here; the others get the examples.
+                OpenClawUnavailableView(
+                    systemImage: RootTabs.SidebarDestination.cron.systemImage,
+                    title: String(localized: "No automations yet"))
+            }
+        }
         .navigationTitle("Automations").refreshable { await self.load() }.task { await self.load() }
         .safeAreaBar(edge: .bottom) {
             if self.jobs.isEmpty, self.revision != nil, self.errorText == nil, self.gateway.canManage {

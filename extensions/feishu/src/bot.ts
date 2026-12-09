@@ -1,4 +1,8 @@
 import {
+  createChannelCommandSource,
+  joinChannelCommandSources,
+  trimChannelCommandSource,
+  type ChannelCommandSource,
   formatAgentEnvelope,
   formatInboundMediaUnavailableText,
   recordChannelBotPairLoopAndCheckSuppression,
@@ -59,7 +63,12 @@ import { maybeCreateDynamicAgent } from "./dynamic-agent.js";
 import type { FeishuMessageEvent } from "./event-types.js";
 import type { FeishuIngressLifecycle } from "./feishu-ingress.js";
 import { isFeishuBroadcastMention, normalizeMentions } from "./mention.js";
-import { normalizeFeishuCommandProbeBody, parseFeishuMessageEvent } from "./message-content.js";
+import {
+  normalizeFeishuCommandProbeBody,
+  normalizeFeishuCommandProbeSource,
+  parseFeishuMessageEvent,
+  projectFeishuCommandSource,
+} from "./message-content.js";
 import {
   hasExplicitFeishuGroupConfig,
   normalizeFeishuAllowEntry,
@@ -93,6 +102,7 @@ export async function handleFeishuMessage(params: {
   cfg: ClawdbotConfig;
   event: FeishuMessageEvent;
   preparedContent?: string;
+  preparedCommandSource?: ChannelCommandSource;
   botOpenId?: string;
   runtime?: RuntimeEnv;
   channelRuntime?: ReturnType<typeof getFeishuRuntime>["channel"];
@@ -106,6 +116,7 @@ export async function handleFeishuMessage(params: {
   const {
     event,
     preparedContent,
+    preparedCommandSource,
     botOpenId,
     runtime,
     channelRuntime,
@@ -140,7 +151,7 @@ export async function handleFeishuMessage(params: {
     return;
   }
 
-  let ctx = parseFeishuMessageEvent(event, botOpenId, preparedContent);
+  let ctx = parseFeishuMessageEvent(event, botOpenId, preparedContent, preparedCommandSource);
   const isGroup = isFeishuGroupChatType(ctx.chatType);
   const isDirect = !isGroup;
   const directPreDispatchTarget = isDirect
@@ -212,12 +223,24 @@ export async function handleFeishuMessage(params: {
         );
         return;
       }
+      const verifiedPrefix = normalizeMentions(verifiedBotMention.key, [verifiedBotMention]);
+      const verifiedSource = trimChannelCommandSource(
+        joinChannelCommandSources(
+          [
+            createChannelCommandSource(verifiedPrefix, [{ start: 0, end: verifiedPrefix.length }]),
+            normalizeFeishuCommandProbeSource(
+              ctx.commandSource ?? createChannelCommandSource(ctx.content),
+            ),
+          ],
+          " ",
+        ),
+      );
       ctx = {
         ...ctx,
+        commandSource: verifiedSource,
         mentionedBot: true,
         // Only this receiving bot's identity was verified with the local app.
-        content:
-          `${normalizeMentions(verifiedBotMention.key, [verifiedBotMention])} ${normalizeFeishuCommandProbeBody(ctx.content)}`.trim(),
+        content: verifiedSource.text,
         // App-scoped IDs cannot safely identify additional recipients here.
         mentionTargets: undefined,
       };
@@ -460,7 +483,11 @@ export async function handleFeishuMessage(params: {
       channel: "feishu",
       accountId: account.accountId,
     });
-    const commandProbeBody = normalizeFeishuCommandProbeBody(ctx.content);
+    const commandSource =
+      ctx.commandSource?.text === ctx.content
+        ? ctx.commandSource
+        : createChannelCommandSource(ctx.content);
+    const commandProbeBody = projectFeishuCommandSource(commandSource);
     const shouldComputeCommandAuthorized = core.channel.commands.shouldComputeCommandAuthorized(
       commandProbeBody,
       cfg,
@@ -1085,6 +1112,7 @@ export async function handleFeishuMessage(params: {
             requireMention,
             mentionedBot: ctx.mentionedBot,
             contextBinding,
+            parentId: parentPeer?.id,
             threadId: ctx.rootId && isTopicSession ? ctx.rootId : undefined,
           })
         : await resolveFeishuDmIngressAccess({
@@ -1159,6 +1187,12 @@ export async function handleFeishuMessage(params: {
           inboundHistory,
           rawBody: commandFacingContent,
           commandBody: effectiveCommandProbeBody,
+        },
+        channelContext: {
+          chat: {
+            commandSource: audioTranscript === undefined ? commandSource : undefined,
+            commandInvocationText: normalizeFeishuCommandProbeBody(commandFacingContent),
+          },
         },
         sessionTranscript: { historyLimit: isGroup ? historyLimit : 0 },
         access: {
@@ -1274,6 +1308,7 @@ export async function handleFeishuMessage(params: {
         runtime: runtime as RuntimeEnv,
         chatId: ctx.chatId,
         sendTarget: feishuReplyTarget,
+        sourceTarget: feishuTo,
         replyToMessageId: replyTargetMessageId,
         typingTargetMessageId,
         skipReplyToInMessages: !isGroup && !directThreadReply,

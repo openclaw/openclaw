@@ -126,17 +126,30 @@ runWithWindowsPowerShell(
     runHandoffFixture("launch");
   },
 );
-runWithWindowsPowerShell("accepts a Git checkout directly under a drive root", () => {
+runWithWindowsPowerShell("resolves drive-root and linked Git checkout paths without Node", () => {
   const define = (name: string) => `function ${name} {\n${body(name)}}`;
+  const root = harness.createTempDir("openclaw-install-path-");
+  const physical = join(root, "physical");
   const result = runPowerShell([
     "-Command",
     `$ErrorActionPreference = 'Stop'
 ${define("Resolve-PhysicalDirectoryPath")}
 ${define("Resolve-GitCheckoutPath")}
-Resolve-GitCheckoutPath -RepoDir "$env:SystemDrive\\openclaw-drive-root-checkout"`,
+$env:PATH = "$env:SystemRoot\\System32;$env:SystemRoot\\System32\\WindowsPowerShell\\v1.0"
+if (Get-Command node -ErrorAction SilentlyContinue) { throw 'Node must be absent' }
+$physical = '${physical.replaceAll("'", "''")}'
+$alias = Join-Path '${root.replaceAll("'", "''")}' 'alias [checkout]'
+$null = New-Item -ItemType Directory -Path (Join-Path $physical 'nested')
+$null = New-Item -ItemType Junction -Path $alias -Target $physical
+Resolve-GitCheckoutPath -RepoDir "$env:SystemDrive\\openclaw-drive-root-checkout"
+Resolve-GitCheckoutPath -RepoDir (Join-Path $alias 'nested\\checkout')
+Resolve-GitCheckoutPath -RepoDir $alias`,
   ]);
   expect(result.status, result.stdout + result.stderr).toBe(0);
-  expect(result.stdout.trim()).toMatch(/^[A-Za-z]:\\openclaw-drive-root-checkout$/);
+  const [driveRoot, nested, linked] = result.stdout.trim().toLowerCase().split(/\r?\n/);
+  expect(driveRoot).toMatch(/^[A-Za-z]:\\openclaw-drive-root-checkout$/);
+  expect(nested).toBe(join(physical, "nested", "checkout").toLowerCase());
+  expect(linked).toBe(physical.toLowerCase());
 });
 runWithPowerShell("replaces an existing command wrapper when reinstalling", () => {
   const define = (name: string) => `function ${name} {\n${body(name)}}`;

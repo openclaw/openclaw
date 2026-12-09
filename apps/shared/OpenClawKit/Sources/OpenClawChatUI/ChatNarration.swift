@@ -14,25 +14,26 @@ struct ChatNarration {
 
     private var segments: [Segment] = []
 
-    mutating func receive(_ event: OpenClawAgentEventPayload, history: [OpenClawChatMessage]) {
+    @discardableResult
+    mutating func receive(_ event: OpenClawAgentEventPayload, history: [OpenClawChatMessage]) -> Bool {
         let text = (event.data["progressText"]?.value as? String ?? "")
             .trimmingCharacters(in: .whitespacesAndNewlines)
         let phase = event.data["phase"]?.value as? String
         // Match the Gateway's completed-preamble contract: growing previews are
         // not transcript rows, but an empty update can retract a sealed item.
-        guard text.isEmpty || (phase != "start" && phase != "update") else { return }
+        guard text.isEmpty || (phase != "start" && phase != "update") else { return false }
         let rawItemID = event.data["itemId"]?.value as? String ?? event.data["id"]?.value as? String
         let key = ChatPayloadDecoding.trimmedNonEmptyString(rawItemID)
         if let key, history.contains(where: {
             $0.streamSegmentID == key && ($0.transcriptRunID ?? $0.streamFallback?.runId) == event.runId
-        }) { return }
+        }) { return false }
         let index = self.segments.firstIndex {
             $0.runID == event.runId && (key != nil
                 ? $0.itemID == key : $0.eventID == event.id)
         }
         let previous = index.map { self.segments[$0] }
         if let sequence = event.seq, let previousSequence = previous?.sequence,
-           sequence <= previousSequence { return }
+           sequence <= previousSequence { return false }
         let message = OpenClawChatMessage(
             id: previous?.message.id ?? UUID(),
             role: "assistant",
@@ -54,7 +55,10 @@ struct ChatNarration {
             // Retractions also own a sequence before the first local render;
             // an older reconnect snapshot must not resurrect the removed item.
             self.segments.append(segment)
+        } else {
+            return false
         }
+        return true
     }
 
     mutating func appendCLICommentary(_ text: String, before tool: OpenClawChatPendingToolCall, runID: String) {
@@ -161,10 +165,14 @@ extension OpenClawChatViewModel {
         guard event.stream == "item", event.data["kind"]?.value as? String == "preamble",
               self.ownsLiveTelemetryRun(event.runId)
         else { return }
-        // Live commentary supersedes older idle snapshots; replay must not
-        // invalidate the history response that owns its own adoption.
-        if !self.isApplyingRunSnapshot { self.invalidateRunSnapshots() }
-        self.narration.receive(event, history: self.messages)
+        if self.isApplyingRunSnapshot {
+            var narration = self.narration
+            guard narration.receive(event, history: self.messages) else { return }
+            self.narration = narration
+        } else {
+            self.invalidateRunSnapshots()
+            self.narration.receive(event, history: self.messages)
+        }
         self.markTimelineChanged()
     }
 }

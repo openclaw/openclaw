@@ -24,8 +24,12 @@ python3 scripts/ci-failure-clusters.py 2026-12-01T00:00:00Z 2026-12-01T04:00:00Z
 ```
 
 By default it scans up to 100 failed PR CI runs created in the last four hours.
-The summary counts skipped runs and failures without a usable signature. The
-replay uses the latest retained attempt, not a reconstruction of overwritten
+The summary counts skipped runs and failures without a usable signature. Transient
+GitHub server errors and rate limits are retried with backoff. If a run still
+cannot be read, the summary links it as unreadable and reports matches from the
+remaining readable runs. An incomplete scan is not an all-clear. If the run
+listing itself is unavailable, the job writes a notice and fails.
+The replay uses the latest retained attempt, not a reconstruction of overwritten
 attempts. A quiet report does not prove main is green.
 
 ## Watching pull request CI

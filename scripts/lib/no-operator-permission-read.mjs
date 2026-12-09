@@ -98,17 +98,11 @@ export const MINT_FILES = new Map([
   ["src/plugin-sdk/plugin-test-runtime.ts", 2],
 ]);
 
-// Requests that re-check their connection's access after admission.
-export const ACCESS_RECHECK_FILES = new Map([
-  ["src/gateway/question-session-access.ts", 3],
-  ["src/gateway/session-communication-approval.ts", 1],
-]);
-
 // Agent tools that still read the sender bit. Owner-only tools are gated once by the turn tool
 // gate; a tool reads the admitted grant, never the sender. Forwarding the bit to another
 // factory counts too. `session-portal-target.ts` builds the turn gate's owner-only denylist.
 export const TOOL_OWNER_READ_FILES = new Map([
-  ["src/agents/openclaw-tools.gateway.ts", 2],
+  ["src/agents/openclaw-tools.gateway.ts", 1],
   ["src/agents/openclaw-tools.plugin-context.ts", 1],
   ["src/agents/openclaw-tools.ts", 1],
   ["src/agents/tools/gateway-tool.ts", 1],
@@ -158,8 +152,10 @@ const CHECKS = {
     message: () =>
       `Run authority minted: ${MINTER} outside admission. Pass the admitted run authority on; a started run keeps it until it ends.`,
   },
+  // Requests that re-check their connection's access after admission. The count reached zero;
+  // the check keeps it there.
   recheck: {
-    files: ACCESS_RECHECK_FILES,
+    files: new Map(),
     message: () =>
       "Access re-check: operatorAccessAuthority.assertCurrent() after the request started. Access is checked once when the request is admitted; a started request finishes.",
   },

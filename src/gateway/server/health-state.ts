@@ -129,6 +129,7 @@ function healthEventDigest(snap: HealthSummary): string {
     lastMessageAt: _lastMessageAt,
     lastEventAt: _lastEventAt,
     lastRunActivityAt: _lastRunActivityAt,
+    lastDirectDispatchAt: _lastDirectDispatchAt,
     busy: _busy,
     activeRuns: _activeRuns,
     activeRunStartedAt: _activeRunStartedAt,

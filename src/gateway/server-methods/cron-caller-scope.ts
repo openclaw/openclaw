@@ -123,6 +123,7 @@ export function resolveCronMutationCommitGuard(
     jobId: string;
     allowCurrentJob?: boolean;
     allowPersonalEdit?: boolean;
+    acceptingOwner?: string;
     expectedConfigRevision?: string;
   },
   callerAuthority?: Pick<
@@ -152,7 +153,7 @@ export function resolveCronMutationCommitGuard(
       if (!job) {
         throw new TypeError("Automation no longer exists.");
       }
-      assertHumanCronJobAccess(client, job);
+      assertHumanCronJobAccess(client, job, jobScope.acceptingOwner);
       if (callerAuthority?.modelJobPolicy) {
         assertHumanCronExecutionAccess(client, job, callerAuthority.modelJobPolicy.patch);
       }
@@ -282,7 +283,10 @@ export function readCronCallerScope(
     ...(grantProvenance?.personalProfileId
       ? { personalProfileId: grantProvenance.personalProfileId }
       : {}),
-    ...(grantProvenance?.personalEditsOnly ? { personalEditsOnly: true } : {}),
+    ...(grantProvenance?.personalEditsOnly ||
+    client?.internal?.operatorRunAuthority?.participationCeiling
+      ? { personalEditsOnly: true }
+      : {}),
     ...(grantProvenance?.creatorProfileId
       ? { creatorProfileId: grantProvenance.creatorProfileId }
       : {}),
@@ -445,6 +449,12 @@ export function cronPersonalJobMatches(job: CronStoredJob, scope?: CronCallerSco
   );
 }
 
+function usesOnlyPersonalJobs(scope: CronCallerScope) {
+  return (
+    scope.personalEditsOnly || (scope.personalProfileId && isSubagentSessionKey(scope.sessionKey))
+  );
+}
+
 export function cronJobMatchesCallerScope(params: {
   job: CronJob;
   callerScope: CronCallerScope | undefined;
@@ -457,13 +467,6 @@ export function cronJobMatchesCallerScope(params: {
   if (params.callerScope.manageAll) {
     params.callerScope.manageAll();
     return true;
-  }
-  // A personal-only grant cannot use the chat/account fallback to read or change another job.
-  if (
-    params.callerScope.personalEditsOnly ||
-    (params.callerScope.personalProfileId && isSubagentSessionKey(params.callerScope.sessionKey))
-  ) {
-    return false;
   }
   // Command cron is an operator-admin automation surface, not a model-visible
   // agent tool capability. Hide it before owner/routing fallback can expose
@@ -481,6 +484,10 @@ export function cronJobMatchesCallerScope(params: {
     cronCallerRunsJob(params.job, params.callerScope, params.defaultAgentId)
   ) {
     return true;
+  }
+  // Neither a participant nor a personal task can fall back to the shared conversation’s jobs.
+  if (usesOnlyPersonalJobs(params.callerScope)) {
+    return false;
   }
   // Account jobs retain the exact creator session's scheduled authority. Trusted jobs stay
   // visible to their recorded owner conversation; edits that change what runs narrow them.
@@ -513,18 +520,25 @@ export function cronJobMatchesCallerScope(params: {
 }
 
 export function cronJobMatchesDeclarationScope(params: {
-  job: CronJob;
+  job: CronStoredJob;
   input: CronJobCreate;
   callerScope: CronCallerScope | undefined;
+  creatorProfileId?: string;
   defaultAgentId?: string;
 }): boolean {
+  // A participant's declaration shares the chat and account, not another human's key space.
+  if (
+    params.job.operatorSource?.source.snapshot.participationCeiling &&
+    (!params.creatorProfileId || params.job.ownerProfileId !== params.creatorProfileId)
+  ) {
+    return false;
+  }
   if (params.callerScope) {
-    if (
-      params.callerScope.personalProfileId &&
-      isSubagentSessionKey(params.callerScope.sessionKey)
-    ) {
+    if (usesOnlyPersonalJobs(params.callerScope)) {
       return (
         params.job.scheduledToolPolicy?.mode !== "trusted" &&
+        (!params.job.ownerProfileId ||
+          params.job.ownerProfileId === params.callerScope.personalProfileId) &&
         cronPersonalJobMatches(params.job, params.callerScope) &&
         cronTrustedJobOwnedByCaller(params.job, params.callerScope, { requireAccount: true })
       );

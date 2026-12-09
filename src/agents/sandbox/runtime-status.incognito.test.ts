@@ -20,6 +20,7 @@ import type { AgentHarness } from "../harness/types.js";
 import { resolveSandboxContext } from "./context.js";
 import {
   resolveSandboxRuntimeStatus,
+  readSandboxRuntimeStatusesForDelivery,
   resolvePreparedSandboxRuntimeStatus,
   resolveSandboxRuntimeStatusAsync,
   resolveSandboxRuntimeStatusesForPersistedSessions,
@@ -191,6 +192,16 @@ it("uses canonical classification identity in exact, persisted, and context reso
       { sessionId: "native", updatedAt: 1, sandbox: "required", sandboxMode: "off" },
     );
     expect(await classify(native)).toMatchObject(requiredStatus);
+    const delivery = await readSandboxRuntimeStatusesForDelivery(
+      [required, optional, native].map((sessionKey) => ({
+        cfg,
+        sessionKey,
+        classificationSessionKey: optional,
+      })),
+      state.env,
+      () => {},
+    );
+    expect(delivery).toMatchObject([requiredStatus, optionalStatus, requiredStatus]);
     // An opted-out session must not start or prepare any sandbox backend.
     await expect(
       resolveSandboxContext({

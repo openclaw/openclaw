@@ -65,7 +65,7 @@ export function selectConversationRowsFromDatabase(
     // session's replies go, which is not a claim on the chat.
     query = query
       .where("c.account_id", "=", options.deliveryAddress.accountId)
-      .where("c.delivery_target", "=", options.deliveryAddress.target)
+      .where("c.delivery_target", "in", options.deliveryAddress.targets)
       .where("s.chat_type", "is not", null);
     query = options.deliveryAddress.threadId
       ? query.where("c.thread_id", "=", options.deliveryAddress.threadId)

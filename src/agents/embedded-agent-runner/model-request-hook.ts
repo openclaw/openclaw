@@ -1,4 +1,3 @@
-import { isResponsesCompactRequest } from "@openclaw/ai/internal/openai";
 import { sanitizeSurrogates } from "@openclaw/ai/internal/shared";
 import { getRuntimeContextDataRanges, getRuntimeContextDataText } from "@openclaw/llm-core/types";
 import type { Context, Model } from "openclaw/plugin-sdk/llm";
@@ -76,12 +75,7 @@ function createModelRequestTransformer(
   hookContext: PluginHookAgentContext,
   requestKind: PluginHookModelRequestKind,
 ) {
-  return async (
-    payload: unknown,
-    model: Model,
-    context: Context,
-    options: Parameters<StreamFn>[2],
-  ): Promise<unknown> => {
+  return async (payload: unknown, model: Model, context: Context): Promise<unknown> => {
     const hooks = getGlobalHookRunner();
     if (!hooks?.hasHooks("before_model_request")) {
       return payload;
@@ -92,7 +86,7 @@ function createModelRequestTransformer(
     const result = await hooks.runBeforeModelRequest(
       {
         runtime: "embedded",
-        requestKind: isResponsesCompactRequest(options) ? "compaction" : requestKind,
+        requestKind,
         payload,
         provider: model.provider,
         model: model.id,

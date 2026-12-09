@@ -26,8 +26,13 @@ import {
   readSessionEntriesFromStoreInWorker,
   withSessionEntryReadOnlyInWorker,
   withSessionEntriesFromStoreInWorker,
+  withSessionEntriesFromStoresInWorker,
 } from "../../config/sessions/session-entry-read-runtime.js";
-import type { SessionEntryCohortReader } from "../../config/sessions/session-entry-read-runtime.types.js";
+import type {
+  PreparedSessionEntryWorkerRead,
+  SessionEntryCohortReader,
+  SessionEntryWorkerRead,
+} from "../../config/sessions/session-entry-read-runtime.types.js";
 import { assertCapturedSessionEntryReadSource } from "../../config/sessions/session-entry-read-source.js";
 import type { CapturedSessionEntryReadSource } from "../../config/sessions/session-entry-read-source.types.js";
 import {
@@ -46,11 +51,12 @@ import {
   classifyToolAgainstSandboxToolPolicy,
   resolveSandboxToolPolicyForAgent,
 } from "./tool-policy.js";
-import type {
-  SandboxConfig,
-  SandboxIsolationSubject,
-  SandboxToolPolicyResolved,
-  SandboxWorkspaceAccess,
+import {
+  SANDBOX_DEFAULT_TOOL_ALLOW,
+  type SandboxConfig,
+  type SandboxIsolationSubject,
+  type SandboxToolPolicyResolved,
+  type SandboxWorkspaceAccess,
 } from "./types.js";
 
 type SandboxRuntimeIsolation =
@@ -353,6 +359,120 @@ export async function withSandboxRuntimeStatusInWorker<T>(
   );
 }
 
+/** Read the run and policy rows for one collect decision after all its stores are admitted. */
+export function readSandboxRuntimeStatusesForDelivery(
+  requests: readonly Omit<SandboxRuntimeStatusParams, "preparedSessionEntry">[],
+  env: NodeJS.ProcessEnv,
+  assertCurrent: () => void,
+) {
+  assertCurrent();
+  const inputs: Array<SessionEntryWorkerRead & { sessionKeys: string[] }> = [];
+  const selectRow = (classification: ReturnType<typeof resolveSandboxClassification>) => {
+    const { cfg, classificationAgentId: agentId, comparableSessionKey } = classification;
+    const sessionKey = resolveSqliteSessionKey(comparableSessionKey, agentId);
+    const storePath = resolveSessionStorePathCore(cfg?.session?.store, { agentId, env });
+    const memory = captureSessionActorStorageOwner(
+      { agentId, sessionKey, storePath, env },
+      { assertCurrent, authorize() {} },
+    );
+    if (memory) {
+      return () => ({
+        entry: readCapturedSessionActorEntry(memory, sessionKey),
+        owner: ["memory", memory.path, agentId, sessionKey],
+      });
+    }
+    let index = inputs.findIndex(
+      (input) => input.agentId === agentId && input.storePath === storePath,
+    );
+    if (index === -1) {
+      index =
+        inputs.push({
+          agentId,
+          storePath,
+          env,
+          sessionKeys: [],
+          projection: "exact",
+          snapshotFields: [],
+        }) - 1;
+    }
+    inputs[index]!.sessionKeys.push(
+      normalizeStoreSessionKey(sessionKey),
+      ...collectSessionEntryLookupKeys(sessionKey),
+    );
+    return (reads: readonly PreparedSessionEntryWorkerRead[]) => {
+      const read = reads[index]!;
+      return {
+        entry: resolveSessionEntryCandidates({
+          entries: read.result.entries,
+          sessionKey,
+          canonicalKeys: true,
+        }).existing?.entry,
+        owner: [
+          "durable",
+          read.result.source?.databaseIdentity ?? read.database.path,
+          agentId,
+          sessionKey,
+        ],
+      };
+    };
+  };
+  const project = requests.map((params) => {
+    const classification = resolveSandboxClassification(params);
+    const { cfg, agentId, sessionKey, classificationSessionKey } = classification;
+    const own =
+      !params.grant && sessionKey && sessionKey !== classificationSessionKey
+        ? selectRow(resolveSandboxClassification({ cfg, agentId, sessionKey }))
+        : undefined;
+    const policy = classificationSessionKey ? selectRow(classification) : undefined;
+    return (reads: readonly PreparedSessionEntryWorkerRead[]) => {
+      const runRow = own?.(reads);
+      const policyRow = policy?.(reads);
+      const status = resolveSandboxRuntimeStatusForClassification(
+        {
+          ...params,
+          grant: runRow
+            ? resolveSessionSandboxGrant({ cfg, agentId, sessionKey, entry: runRow.entry })
+            : params.grant,
+          preparedSessionEntry: policyRow?.entry ?? null,
+        },
+        classification,
+      );
+      const toolPolicy = status.toolPolicy;
+      return {
+        ...status,
+        deliveryPolicyKey: [
+          runRow?.owner ?? policyRow?.owner,
+          policyRow?.owner,
+          status.mode,
+          status.sandboxed,
+          status.sandboxRequired,
+          status.sandboxed
+            ? [
+                // A managed projection honors configured access; a required grant can cap the ordinary mount.
+                classification.sandboxCfg.workspaceAccess,
+                status.workspaceAccess,
+                toolPolicy.allow.toSorted(),
+                toolPolicy.deny.toSorted(),
+                toolPolicy[SANDBOX_DEFAULT_TOOL_ALLOW] === toolPolicy.allow,
+                // A worker may relax a default deny for a contained tool, never an explicit deny.
+                toolPolicy.sources.deny.source === "default",
+              ]
+            : null,
+        ],
+      };
+    };
+  });
+  const classify = (reads: readonly PreparedSessionEntryWorkerRead[]) => {
+    assertCurrent();
+    return project.map((select) => select(reads));
+  };
+  return inputs.length
+    ? withSessionEntriesFromStoresInWorker(inputs, classify, { ordered: true })
+    : Promise.resolve(classify([]));
+}
+
+export type PersistedSandboxSession = { sessionKey: string; entry: SandboxSessionEntry };
+
 /** Classifies durable canonical keys without admitting the same store once per session. */
 export async function resolveSandboxRuntimeStatusesForPersistedSessions(
   requests: readonly {
@@ -360,29 +480,33 @@ export async function resolveSandboxRuntimeStatusesForPersistedSessions(
     agentId: string;
     sessionKeys: readonly string[];
     env: NodeJS.ProcessEnv;
+    /** Upgrade discovery already inspected these policy fields in the source schema. */
+    entries?: readonly PersistedSandboxSession[];
   }[],
 ) {
   const results = await Promise.all(
-    requests.map(async (params) =>
-      params.sessionKeys.length === 0
-        ? { entries: [] }
-        : readSessionEntriesFromStoreInWorker({
-            agentId: params.agentId,
-            env: params.env,
-            storePath: resolveSessionStorePathCore(params.cfg.session?.store, {
-              agentId: params.agentId,
-              env: params.env,
-            }),
-            projection: "list" as const,
-            sessionKeys: params.sessionKeys.map((sessionKey) =>
-              canonicalizeMainSessionAlias({ ...params, sessionKey }),
-            ),
-          }),
-    ),
+    requests.map(async (params) => {
+      if (params.entries || params.sessionKeys.length === 0) {
+        return params.entries ?? [];
+      }
+      const { entries } = await readSessionEntriesFromStoreInWorker({
+        agentId: params.agentId,
+        env: params.env,
+        storePath: resolveSessionStorePathCore(params.cfg.session?.store, {
+          agentId: params.agentId,
+          env: params.env,
+        }),
+        projection: "list",
+        sessionKeys: params.sessionKeys.map((sessionKey) =>
+          canonicalizeMainSessionAlias({ ...params, sessionKey }),
+        ),
+      });
+      return entries;
+    }),
   );
   return requests.map((params, index) => {
-    const result = expectDefined(results[index], "sandbox session read result");
-    const byKey = new Map(result.entries.map(({ sessionKey, entry }) => [sessionKey, entry]));
+    const entries = expectDefined(results[index], "sandbox session read result");
+    const byKey = new Map(entries.map(({ sessionKey, entry }) => [sessionKey, entry]));
     // Retained or removed entries still need the configured mode classification.
     return params.sessionKeys.map((sessionKey) => {
       const classification = resolveSandboxClassification({ ...params, sessionKey });

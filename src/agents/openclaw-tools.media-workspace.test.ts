@@ -6,6 +6,7 @@ import { afterEach, expect, it, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import { getMediaDir, saveMediaBuffer } from "../media/store.js";
 import { createDeferredCore } from "../shared/deferred.js";
+import { createOpenClawCodingTools } from "./agent-tools.js";
 import { createOpenClawTools } from "./openclaw-tools.js";
 import { applyNodesToolWorkspaceGuard } from "./openclaw-tools.registration.js";
 import { createHostSandboxFsBridge } from "./test-helpers/host-sandbox-fs-bridge.js";
@@ -85,6 +86,39 @@ async function sessionFiles(name = "reference.png") {
 }
 const expectOutside = (result: Promise<unknown>) =>
   expect(result).rejects.toThrow(/not under an allowed directory/i);
+
+it("applies the admitted sender read policy to host media while preserving inbound images", async () => {
+  vi.stubEnv("OPENCLAW_STATE_DIR", tempDirs.make("openclaw-media-policy-state-"));
+  const workspaceDir = tempDirs.make("openclaw-media-policy-workspace-");
+  const agentDir = tempDirs.make("openclaw-media-policy-agent-");
+  const hostImage = path.join(tempDirs.make("openclaw-media-policy-host-"), "private.png");
+  await fs.writeFile(hostImage, png);
+  const inbound = await saveMediaBuffer(png, "image/png", "inbound");
+  const inspect = (senderId: string) => {
+    const tools = createOpenClawCodingTools({
+      config: {
+        plugins: { enabled: false },
+        tools: {
+          codeMode: false,
+          toolSearch: false,
+          toolsBySender: { "id:guest": { deny: ["group:fs"] } },
+        },
+      },
+      agentDir,
+      workspaceDir,
+      modelHasVision: true,
+      messageProvider: "telegram",
+      senderId,
+    });
+    const tool = tools.find((candidate) => candidate.name === "view_image");
+    assert(tool, "Expected registered view_image tool");
+    return tool;
+  };
+  await expectLoadedImage(inspect("allowed"), hostImage);
+  const denied = inspect("guest");
+  await expectOutside(denied.execute("inspect-host", { path: hostImage }));
+  await expectLoadedImage(denied, inbound.path);
+});
 
 it("loads Gateway media with workspace-only access while rejecting outside files and symlinks", async () => {
   vi.stubEnv("OPENCLAW_STATE_DIR", tempDirs.make("openclaw-media-state-"));

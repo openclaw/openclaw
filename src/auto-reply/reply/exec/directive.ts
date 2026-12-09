@@ -11,6 +11,7 @@ import {
   removeDirectiveSpan,
   skipDirectiveArgPrefix,
   takeDirectiveToken,
+  type DirectiveRemoval,
 } from "../directive-parsing.js";
 
 /** Parsed `/exec` directive state used to override execution policy for one turn. */
@@ -33,7 +34,10 @@ type ExecDirectiveParse = {
 };
 
 /** Extracts and removes `/exec` options from message text. */
-export function extractExecDirective(rawBody?: string): ExecDirectiveParse {
+export function extractExecDirective(
+  rawBody?: string,
+  options?: { onRemove?: DirectiveRemoval },
+): ExecDirectiveParse {
   const body = rawBody ?? "";
   const re = /(?<!\S)\/exec(?=$|\s|:)/i;
   const match = re.exec(body);
@@ -93,6 +97,6 @@ export function extractExecDirective(rawBody?: string): ExecDirectiveParse {
   }
 
   // Remove only consumed key/value options so remaining text still reaches the agent.
-  parsed.cleaned = removeDirectiveSpan(body, start, argsStart + consumed);
+  parsed.cleaned = removeDirectiveSpan(body, start, argsStart + consumed, options?.onRemove);
   return parsed;
 }

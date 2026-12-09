@@ -1,22 +1,19 @@
 import { randomUUID } from "node:crypto";
 import type { ServerResponse } from "node:http";
 import path from "node:path";
-import { expect, it, vi } from "vitest";
+import { expect, it } from "vitest";
+import { CHECKPOINT_INSTRUCTION_MARKER } from "../agents/sessions/compaction/checkpoint.js";
 import { resolveSessionStorePathCore } from "../config/sessions/paths.js";
 import {
   appendTranscriptMessage,
-  loadTranscriptEventsSync,
   upsertSessionEntryCore,
 } from "../config/sessions/session-accessor.js";
 import { SESSION_TOTAL_TOKENS_VERSION } from "../config/sessions/types.js";
-import { findSessionControllerOperationByRunId } from "../sessions/session-controller.queries.js";
 import { createChatFixture } from "./gateway-chat-fixture.test-support.js";
 
 type ChatFixtureConfigure = NonNullable<Parameters<typeof createChatFixture>[1]>["configure"] & {};
-import { buildOpenAiResponsesTestModel } from "./test-openai-responses-model.js";
 
 const sessionKey = "agent:main:main";
-const summaryModel = "preflight-summary";
 
 function writeEvent(response: ServerResponse, event: object) {
   response.write("data: " + JSON.stringify(event) + "\n\n");
@@ -43,28 +40,13 @@ function writeDelta(response: ServerResponse, id: string, delta: string) {
 
 const configurePreflight =
   (compaction: Record<string, unknown>): ChatFixtureConfigure =>
-  (config, model) => ({
+  (config) => ({
     ...config,
     agents: {
       defaults: {
         ...config.agents?.defaults,
         timeoutSeconds: 900,
-        compaction: {
-          model: model.providerId + "/" + summaryModel,
-          keepRecentTokens: 1,
-          recentTurnsPreserve: 1,
-          qualityGuard: { enabled: false },
-          ...compaction,
-        },
-      },
-    },
-    models: {
-      mode: "replace",
-      providers: {
-        [model.providerId]: {
-          ...model.config,
-          models: [...model.config.models, buildOpenAiResponsesTestModel(summaryModel)],
-        },
+        compaction: { keepRecentTokens: 1, ...compaction },
       },
     },
     plugins: {
@@ -77,97 +59,9 @@ const configurePreflight =
   });
 
 it(
-  "delivers a Control UI turn after a private memory flush streams past six minutes",
+  "cancels a stalled compaction on time and delivers the Control UI reply",
   { timeout: 180_000 },
   async () => {
-    // NO_REPLY also appears in the foreground runtime instructions.
-    const flushDeltas = ["Private", " watchdog", " canary", " 48c7ef."];
-    const flushText = flushDeltas.join("");
-    const requests: string[] = [];
-    let flush: ServerResponse | undefined;
-    const fixture = createChatFixture("preflight-watchdog", {
-      configure: configurePreflight({ memoryFlush: { enabled: true } }),
-      respond: async (body, _sessionId, response) => {
-        if (body.includes("Pre-compaction memory flush")) {
-          requests.push("flush");
-          openMessageStream(response, "msg_flush");
-          flush = response;
-          return undefined;
-        }
-        const { model } = JSON.parse(body) as { model: string };
-        const isSummary = model === summaryModel;
-        requests.push(isSummary ? "summary" : "reply");
-        return isSummary
-          ? "Earlier messages discussed the fixture."
-          : "The foreground reply arrived.";
-      },
-    });
-    const wallNow = Date.now;
-    let offset = 0;
-    try {
-      await fixture.start();
-      const scope = await seedLongSession(120_000);
-      vi.spyOn(Date, "now").mockImplementation(() => wallNow() + offset);
-      const { runId } = await fixture.client.request<{ runId: string }>("chat.send", {
-        sessionKey,
-        message: "Answer after maintenance.",
-        idempotencyKey: randomUUID(),
-      });
-      await vi.waitFor(() => expect(requests).toEqual(["flush"]), { timeout: 15_000 });
-      const response = flush!;
-      const operation = findSessionControllerOperationByRunId(runId)!;
-      expect(operation.phase).toBe("memory_flushing");
-      // Accelerate the reply watchdog's wall clock, leaving actual socket IO and timers intact.
-      for (const delta of flushDeltas) {
-        offset += 100_000;
-        expect((await operation.watchdog.tick()).action).toBe("observe");
-        writeDelta(response, "msg_flush", delta);
-        await vi.waitFor(() => {
-          const { lastProgressReason, semanticProgressAtMs } = operation.watchdog.snapshot();
-          expect(lastProgressReason).toBe("memory_flush:model_output");
-          expect(semanticProgressAtMs).toBeGreaterThanOrEqual(wallNow() + offset - 1_000);
-        });
-      }
-      const item = {
-        id: "msg_flush",
-        type: "message",
-        status: "completed",
-        role: "assistant",
-        content: [{ type: "output_text", text: flushText, annotations: [] }],
-      };
-      writeEvent(response, { type: "response.output_item.done", output_index: 0, item });
-      writeEvent(response, {
-        type: "response.completed",
-        response: {
-          id: "resp_flush",
-          status: "completed",
-          output: [item],
-          usage: { input_tokens: 117_000, output_tokens: 4, total_tokens: 117_004 },
-        },
-      });
-      response.end("data: [DONE]\n\n");
-      await expect(
-        fixture.client.request("agent.wait", { runId, timeoutMs: 45_000 }, { timeoutMs: 50_000 }),
-      ).resolves.toMatchObject({ status: "ok" });
-      expect(requests).toEqual(["flush", "summary", "reply"]);
-      const transcript = JSON.stringify(loadTranscriptEventsSync(scope));
-      expect(transcript).toContain("The foreground reply arrived.");
-      expect(transcript.includes(flushText)).toBe(false);
-      expect(fixture.requests.slice(1).some((body) => body.includes(flushText))).toBe(false);
-    } finally {
-      flush?.destroy();
-      vi.mocked(Date.now).mockRestore?.();
-      await fixture.close();
-    }
-  },
-);
-
-type StallCase = { stage: "memory flush" | "compaction" };
-
-it.each([{ stage: "memory flush" }, { stage: "compaction" }] satisfies StallCase[])(
-  "cancels a stalled $stage on time and delivers the Control UI reply",
-  { timeout: 180_000 },
-  async ({ stage }) => {
     const silenceSeconds = 5;
     const requests: string[] = [];
     const held: ServerResponse[] = [];
@@ -181,20 +75,12 @@ it.each([{ stage: "memory flush" }, { stage: "compaction" }] satisfies StallCase
       },
       configure: configurePreflight({
         timeoutSeconds: silenceSeconds,
-        memoryFlush: { enabled: stage === "memory flush" },
+        memoryFlush: { enabled: false },
       }),
       respond: async (body, _sessionId, response) => {
-        const { model } = JSON.parse(body) as { model: string };
-        const kind = body.includes("Pre-compaction memory flush")
-          ? "flush"
-          : model === summaryModel
-            ? "summary"
-            : "reply";
+        const kind = body.includes(CHECKPOINT_INSTRUCTION_MARKER) ? "summary" : "reply";
         requests.push(kind);
-        if (
-          (stage === "memory flush" && kind === "flush") ||
-          (stage === "compaction" && kind === "summary")
-        ) {
+        if (kind === "summary") {
           // Accept the request, emit one delta, then go silent while keeping the socket open.
           openMessageStream(response, "msg_stall");
           writeDelta(response, "msg_stall", "Partial");
@@ -205,14 +91,13 @@ it.each([{ stage: "memory flush" }, { stage: "compaction" }] satisfies StallCase
           held.push(response);
           return undefined;
         }
-        return kind === "summary"
-          ? "Earlier messages discussed the fixture."
-          : "The foreground reply arrived.";
+        return "The foreground reply arrived.";
       },
     });
     try {
       await fixture.start();
-      await seedLongSession(140_000);
+      // Over the compaction threshold but inside the window, so a failed compaction still replies.
+      await seedLongSession(110_000, "preflight-stall");
       const { runId } = await fixture.client.request<{ runId: string }>("chat.send", {
         sessionKey,
         message: "Answer after maintenance.",
@@ -229,12 +114,9 @@ it.each([{ stage: "memory flush" }, { stage: "compaction" }] satisfies StallCase
       expect(closedAfterMs).toBeGreaterThanOrEqual(silenceSeconds * 1000 - 250);
       expect(closedAfterMs).toBeLessThan(silenceSeconds * 1000 + 15_000);
       expect(delivered).not.toContain("stopped making progress");
-      // A silent flush is abandoned as an ordinary flush failure; compaction then proceeds.
-      // A silent compaction reports its own timeout before the reply watchdog's backstop, and a
-      // prompt that still fits continues to the reply instead of a generic stall.
-      expect(requests).toEqual(
-        stage === "memory flush" ? ["flush", "summary", "reply"] : ["summary", "reply"],
-      );
+      // Each silent summary attempt (warm, then cold) times out on its own before the reply
+      // watchdog's backstop, and a prompt that still fits continues to the reply.
+      expect(requests).toEqual(["summary", "summary", "reply"]);
       expect(wait.status).toBe("ok");
       expect(delivered).toContain("The foreground reply arrived.");
     } finally {
@@ -246,7 +128,9 @@ it.each([{ stage: "memory flush" }, { stage: "compaction" }] satisfies StallCase
   },
 );
 
-async function seedLongSession(totalTokens: number) {
+// Four answers of `totalTokens` chars each hold about `totalTokens` estimated tokens. Measured
+// usage counts only for the model that produced it, so seed the fixture's own model.
+async function seedLongSession(totalTokens: number, fixtureName: string) {
   const now = Date.now();
   const scope = {
     agentId: "main",
@@ -268,10 +152,10 @@ async function seedLongSession(totalTokens: number) {
     await appendTranscriptMessage(scope, {
       message: {
         role: "assistant",
-        content: [{ type: "text", text: "Historical answer " + turn }],
+        content: [{ type: "text", text: `Historical answer ${turn} ${"x".repeat(totalTokens)}` }],
         api: "openai-responses",
         provider: "mock-openai",
-        model: "preflight-watchdog-fixture",
+        model: `${fixtureName}-fixture`,
         usage: {
           input: totalTokens,
           output: 10,

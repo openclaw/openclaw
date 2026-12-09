@@ -67,9 +67,9 @@ node \"\$entry\" doctor --fix --non-interactive >/tmp/exec-approvals-seed.log 2>
 node scripts/e2e/lib/config-reload/exec-approvals-conflict.mjs conflict
 openclaw_e2e_exec_gateway \"\$entry\" $PORT loopback /tmp/config-reload-e2e.log" >/dev/null
 
-echo "Waiting for gateway..."
-if ! docker_e2e_wait_container_bash "$CONTAINER_NAME" 180 0.5 "source scripts/lib/openclaw-e2e-instance.sh; openclaw_e2e_probe_tcp 127.0.0.1 $PORT"; then
-  echo "Gateway failed to start"
+echo "Waiting for gateway readiness..."
+if ! docker_e2e_wait_container_bash "$CONTAINER_NAME" 180 0.5 "source scripts/lib/openclaw-e2e-instance.sh; openclaw_e2e_probe_http http://127.0.0.1:$PORT/readyz gateway-ready"; then
+  echo "Gateway did not become ready"
   docker_e2e_docker_cmd inspect -f 'Gateway process exited: status={{.State.ExitCode}}; restarts={{.RestartCount}}' "$CONTAINER_NAME" || true
   failure_log="$(mktemp)"
   docker_e2e_docker_cmd cp "$CONTAINER_NAME:/tmp/config-reload-e2e.log" "$failure_log" && tail -n 120 "$failure_log" || true
@@ -82,11 +82,7 @@ fi
 echo "Checking initial RPC status..."
 check_rpc_status /tmp/config-reload-status-before.log
 gateway_pid="$(docker_e2e_docker_cmd inspect -f '{{.State.Pid}}' "$CONTAINER_NAME")"
-docker_e2e_docker_cmd exec "$CONTAINER_NAME" node --input-type=module -e "
-const response = await fetch('http://127.0.0.1:$PORT/readyz');
-if (response.status !== 200) throw new Error('Gateway readiness status ' + response.status);
-console.log('Gateway ready: /readyz=200; RPC health ok');
-"
+echo "Gateway ready: /readyz=200; RPC health ok"
 
 echo "Mutating hot-reload gateway metadata..."
 docker_e2e_docker_cmd exec "$CONTAINER_NAME" bash -lc "source /tmp/openclaw-test-state-env

@@ -157,34 +157,56 @@ suite.define(() => {
       expect(await gateway.getRequests("cron.add")).toHaveLength(0);
     });
   });
-  it("shows how to retry loading events and restores the choices without saving", async () => {
+  it("discloses only useful catalog diagnostics and refreshes without saving", async () => {
     await suite.withPage(createControlUiE2eContextOptions(), async ({ page }) => {
+      const method = "mcp.events.list";
+      const diagnostic =
+        "MCP event catalog unavailable. Check the server's Events support, your account connection, and current access.";
       const gateway = await installMockGateway(page, {
-        featureMethods: [...defaultControlUiFeatureMethods, "mcp.events.list", "mcp-events.status"],
+        featureMethods: [...defaultControlUiFeatureMethods, method, "mcp-events.status"],
         methodResponses: {
           "config.get": configSnapshot(config, "mcp-config"),
           "cron.list": cronList([], "event-readiness"),
           "cron.runs": cronRuns([]),
           "cron.status": { enabled: true, jobs: 0, nextWakeAtMs: null },
-          "mcp.events.list": {
-            __mockError: {
-              code: "UNAVAILABLE",
-              message: "Event catalog is temporarily unavailable",
-            },
-          },
+          [method]: { __mockError: { code: "UNAVAILABLE", message: diagnostic } },
         },
       });
       await page.goto(new URL("/cron?new", suite.server.baseUrl).toString());
       await chooseScheduleKind(page, "event");
       await page.locator("#cron-event-server").click();
       await page.getByRole("option", { name: "deployments", exact: true }).click();
-      const method = "mcp.events.list";
       const match = { serverName: "deployments" };
       await gateway.waitForRequest(method, { match });
-      const alert = page
-        .getByRole("alert")
-        .filter({ hasText: "Event catalog is temporarily unavailable" });
-      const before = (await alert.textContent())?.trim();
+      const alert = page.locator(".callout").filter({ hasText: /^Couldn’t load events[.]/ });
+      const headline = alert.getByText("Couldn’t load events.", { exact: true });
+      const disclosure = alert.locator("summary").filter({ hasText: "Show details" });
+      const detail = alert.getByText(diagnostic, { exact: true });
+      const refresh = page.getByRole("button", { name: "Refresh events and status", exact: true });
+      await alert.waitFor();
+      expect(await headline.isVisible()).toBe(true);
+      expect(await detail.isVisible()).toBe(false);
+      await disclosure.press("Enter");
+      await detail.waitFor();
+      expect(await refresh.isEnabled()).toBe(true);
+      await disclosure.press("Space");
+      await detail.waitFor({ state: "hidden" });
+
+      for (const message of [
+        " ",
+        "Couldn’t load events.",
+        "Authorization: Bearer fixture-secret",
+      ]) {
+        const after = await gateway.deferNext(method);
+        await refresh.click();
+        await gateway.waitForRequest(method, { after, match });
+        await alert.waitFor({ state: "hidden" });
+        await gateway.rejectDeferred(method, { code: "UNAVAILABLE", message });
+        await headline.waitFor();
+        expect(await alert.textContent()).toBe("Couldn’t load events.");
+        expect(await disclosure.count()).toBe(0);
+      }
+
       const after = (await gateway.getRequests(method)).length;
       await gateway.setMethodResponse(method, {
         serverName: "deployments",
@@ -197,16 +219,13 @@ suite.define(() => {
           },
         ],
       });
-      await page.getByRole("button", { name: "Refresh events and status", exact: true }).click();
+      await refresh.click();
       await gateway.waitForRequest(method, { after, match });
       await alert.waitFor({ state: "hidden" });
       await page.locator("#cron-event-name").click();
       await page.getByRole("option", { name: "deployment.changed", exact: true }).click();
       expect(await gateway.getRequests("cron.add")).toHaveLength(0);
       expect(await gateway.getRequests("cron.update")).toHaveLength(0);
-      expect(before).toBe(
-        "Couldn’t load events. Try Refresh events and status. Details: Event catalog is temporarily unavailable",
-      );
     });
   });
 

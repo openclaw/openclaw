@@ -381,7 +381,9 @@ async function stagePreparedPendingInput(
         previous.outcome,
       );
     }
-    const assertUnowned = (row = existing) => {
+    const assertUnowned = (
+      row: Parameters<typeof hasRegisteredSessionPendingInputOwner>[1] | undefined = existing,
+    ) => {
       if (row && hasRegisteredSessionPendingInputOwner(store.workerDatabasePath, row)) {
         throw new SessionPendingInputCustodyError(
           "Pending input is already admitted; wait for its current turn",

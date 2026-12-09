@@ -52,6 +52,7 @@ export function prepareEmbeddedRunPermissionChange(target: SessionTarget) {
     apply: async (
       mode: Parameters<typeof applyPermissionMode>[0],
       revokeApprovals: (authority: AgentRunDelegatedAuthority) => void,
+      fullAccessConsentSessionId?: string,
     ): Promise<boolean> => {
       if (!ownsRuntime()) {
         return false;
@@ -65,7 +66,9 @@ export function prepareEmbeddedRunPermissionChange(target: SessionTarget) {
         }
       };
       const apply = () => applyPermissionMode(mode, revoke);
-      const applied = await (owner ? withAuthorizedPermissionChange(owner, mode, apply) : apply());
+      const applied = await (owner
+        ? withAuthorizedPermissionChange(owner, mode, apply, fullAccessConsentSessionId)
+        : apply());
       const currentOperation = getSessionControllerOperation(target.sessionKey, target);
       return (
         applied &&

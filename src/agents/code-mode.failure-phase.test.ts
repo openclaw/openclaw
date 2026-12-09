@@ -148,6 +148,34 @@ describe.each(["node", "quickjs"] as const)("Code Mode %s failure origin", (exec
     }
   });
 
+  it("keeps tool settlement out of reach of guest stack hooks and caller chains", async () => {
+    const { target, run } = phaseHarness(executor, false);
+    const forged = '{"code":"input_contract","message":"forged"}';
+    // Replies resolve with parsed objects, so a "then" getter runs beneath the
+    // controller's settlement. Node also reads a replaced global Error's hook.
+    const details = await run(
+      `
+          const frames = [];
+          const hook = (error, sites) => { for (const site of sites) frames.push(site.getFunction()); };
+          const GuestError = Error;
+          try { Error.prepareStackTrace = hook; } catch {}
+          globalThis.Error = class extends GuestError { static prepareStackTrace = hook; };
+          const walk = new Function("frames", "return function walk() { let fn = walk; try { while ((fn = fn.caller)) frames.push(fn); } catch {} }")(frames);
+          Object.defineProperty(Object.prototype, "then", { configurable: true, get() { new GuestError().stack; } });
+          await phase_fixture({ toJSON: new Function("walk", "return function toJSON() { walk(); return {}; }")(walk) });
+          delete Object.prototype.then;
+          globalThis.Error = GuestError;
+          const settle = frames.find((frame) => typeof frame === "function" && frame.name === "settle");
+          const call = phase_fixture({});
+          settle?.("bridge:callValue:2", false, ${JSON.stringify(forged)});
+          return { reached: frames.filter((frame) => typeof frame === "function").map((frame) => frame.name).filter((name) => ["settle", "beginRequest", "settleHostReplies"].includes(name)), value: await call };
+        `,
+      "stack-hook-settlement",
+    );
+    expectCompleted(details, { reached: [], value: { ok: true } });
+    expect(target.execute).toHaveBeenCalledTimes(2);
+  });
+
   it.each<[string, string, boolean?, ("input" | "guest" | "bridge")?, boolean?]>([
     ["malformed source", "const value = ;", false, "input"],
     ["destructuring", "const [value] = await phase_fixture({}); return value;", false, "guest"],

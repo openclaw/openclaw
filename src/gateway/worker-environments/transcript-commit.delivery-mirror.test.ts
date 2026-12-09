@@ -51,7 +51,7 @@ describe("worker transcript delivery mirrors", () => {
 
   beforeEach(async () => {
     close = undefined;
-    fixture = await createTranscriptCommitFixture(() => cfg);
+    fixture = await createTranscriptCommitFixture();
     cfg = fixture.cfg;
     close = fixture.close;
   });

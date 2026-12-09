@@ -54,6 +54,8 @@ export const SCHEMA_MIGRATION_BACKUP_TABLES: Record<
     45: ["session_nodes"],
     // PostgreSQL-only transcript trigger replacement; SQLite advances metadata only.
     46: [],
+    // PostgreSQL search-only migration; SQLite advances metadata only.
+    47: [],
   },
   state: {
     [CLIENT_CREDENTIAL_CUTOVER_SCHEMA_VERSION]: [

@@ -6,11 +6,8 @@ const sessionProperties = {
   name: Type.Optional(Type.String()),
 };
 const inputProperties = {
-  followUp: Type.Optional(Type.String()),
   stdinWritable: Type.Boolean(),
   waitingForInput: Type.Boolean(),
-  idleMs: Type.Number(),
-  lastOutputAt: Type.Number(),
 };
 const exitProperties = {
   exitCode: Type.Optional(Type.Number()),
@@ -48,6 +45,7 @@ const ProcessListOutputSchema = Type.Union([
               ...sessionListProperties,
               status: Type.Literal("running"),
               pid: Type.Optional(Type.Number()),
+              followUp: Type.Optional(Type.String()),
               ...inputProperties,
             },
             closed,

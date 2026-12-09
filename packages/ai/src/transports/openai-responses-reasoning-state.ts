@@ -33,8 +33,7 @@ export function recordResponsesReasoningState(
     !isRecord(request.reasoning) ||
     !request.input ||
     request.previous_response_id ||
-    message.providerReplay ||
-    output.some((item) => isRecord(item) && item.type === "compaction")
+    message.providerReplay
   ) {
     return;
   }

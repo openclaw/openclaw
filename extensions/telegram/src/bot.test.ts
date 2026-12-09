@@ -2111,61 +2111,105 @@ describe("createTelegramBot", () => {
     },
   );
 
-  it("defers reply media download until debounce flush", async () => {
-    const DEBOUNCE_MS = 4321;
-    const botShutdown = new AbortController();
-    const mediaAbort = new AbortController();
-    mockTelegramConfig(openDirect(), {
-      agents: { defaults: { userTimezone: "UTC" } },
-      messages: { inbound: { debounceMs: DEBOUNCE_MS } },
-    });
-
-    const mediaFetch = vi.fn(async () => pngResponse());
-    using _ = pinMediaHostname();
-    const setTimeoutSpy = vi.spyOn(globalThis, "setTimeout");
-    try {
-      const replyDelivered = waitForReplyCalls(1);
-      const handler = await createMessageHandler({
-        fetchAbortSignal: botShutdown.signal,
-        mediaAbortSignal: mediaAbort.signal,
-        telegramTransport: makeTelegramTransport(mediaFetch as typeof fetch),
+  it.each(["plain first", "same reply", "distinct external replies"])(
+    "hydrates batched reply media after flush (%s)",
+    async (scenario) => {
+      const DEBOUNCE_MS = 4321;
+      const botShutdown = new AbortController();
+      const mediaAbort = new AbortController();
+      mockTelegramConfig(openDirect(), {
+        agents: { defaults: { userTimezone: "UTC" } },
+        messages: { inbound: { debounceMs: DEBOUNCE_MS } },
       });
 
-      for (const [index, text] of ["first", "second"].entries()) {
-        await handler({
-          message: {
-            ...createReplyPhotoMessage(text),
-            date: 1736380800 + index,
-            message_id: 101 + index,
-            from: { id: 42, first_name: "Ada" },
-          },
-          me: { username: "openclaw_bot" },
-          getFile: async () => ({}),
+      const mediaFetch = vi.fn(async () => pngResponse());
+      using _ = pinMediaHostname();
+      const setTimeoutSpy = vi.spyOn(globalThis, "setTimeout");
+      try {
+        const replyDelivered = waitForReplyCalls(1);
+        const handler = await createMessageHandler({
+          fetchAbortSignal: botShutdown.signal,
+          mediaAbortSignal: mediaAbort.signal,
+          telegramTransport: makeTelegramTransport(mediaFetch as typeof fetch),
         });
+
+        for (const [index, text] of ["first", "second"].entries()) {
+          await handler({
+            message: {
+              ...createReplyPhotoMessage(text),
+              ...(index === 0 && scenario === "plain first" ? { reply_to_message: undefined } : {}),
+              ...(scenario === "distinct external replies"
+                ? {
+                    reply_to_message: undefined,
+                    external_reply: {
+                      origin: {
+                        type: "user",
+                        date: 1736380700,
+                        sender_user: { id: 50 + index, is_bot: false, first_name: text },
+                      },
+                      photo: [
+                        {
+                          file_id: `external-photo-${index}`,
+                          file_unique_id: `external-unique-${index}`,
+                          width: 1,
+                          height: 1,
+                        },
+                      ],
+                    },
+                  }
+                : {}),
+              date: 1736380800 + index,
+              message_id: 101 + index,
+              from: { id: 42, first_name: "Ada" },
+            },
+            me: { username: "openclaw_bot" },
+            getFile: async () => ({}),
+          });
+        }
+
+        expect(replySpy).not.toHaveBeenCalled();
+        expect(getFileSpy).not.toHaveBeenCalled();
+
+        await flushDebounce(setTimeoutSpy, DEBOUNCE_MS);
+        await replyDelivered;
+
+        const distinctReplies = scenario === "distinct external replies";
+        const expectedMediaCount = distinctReplies ? 2 : 1;
+        expect(getFileSpy).toHaveBeenCalledWith(
+          distinctReplies ? "external-photo-0" : "reply-photo-1",
+          expect.any(AbortSignal),
+        );
+        expect(mediaFetch).toHaveBeenCalledTimes(expectedMediaCount);
+        const payload = replyContext();
+        expect(payload.ReplyChain).toEqual(
+          Array.from({ length: expectedMediaCount }, () =>
+            expect.objectContaining({ mediaPath: expect.any(String), mediaKind: "image" }),
+          ),
+        );
+        expect(new Set(payload.ReplyChain?.map((entry) => entry.mediaPath)).size).toBe(
+          expectedMediaCount,
+        );
+        expect(payload.media).toEqual(
+          Array.from({ length: expectedMediaCount }, () =>
+            expect.objectContaining({ path: expect.any(String), kind: "image" }),
+          ),
+        );
+        expect(new Set(payload.media?.map((media) => media.path)).size).toBe(expectedMediaCount);
+        const replyGetFileSignal = mockArg(getFileSpy, 0, 1, "reply getFile signal");
+        if (!(replyGetFileSignal instanceof AbortSignal)) {
+          throw new Error("Expected reply media abort signal");
+        }
+        expect(replyGetFileSignal.aborted).toBe(false);
+        mediaAbort.abort();
+        expect(replyGetFileSignal.aborted).toBe(true);
+        expect(botShutdown.signal.aborted).toBe(false);
+      } finally {
+        mediaAbort.abort();
+        botShutdown.abort();
+        setTimeoutSpy.mockRestore();
       }
-
-      expect(replySpy).not.toHaveBeenCalled();
-      expect(getFileSpy).not.toHaveBeenCalled();
-
-      await flushDebounce(setTimeoutSpy, DEBOUNCE_MS);
-      await replyDelivered;
-
-      expect(getFileSpy).toHaveBeenCalledWith("reply-photo-1", expect.any(AbortSignal));
-      expect(mediaFetch).toHaveBeenCalled();
-      const replyGetFileSignal = mockArg(getFileSpy, 0, 1, "reply getFile signal");
-      if (!(replyGetFileSignal instanceof AbortSignal)) {
-        throw new Error("Expected reply media abort signal");
-      }
-      expect(replyGetFileSignal.aborted).toBe(false);
-      mediaAbort.abort();
-      expect(replyGetFileSignal.aborted).toBe(true);
-      expect(botShutdown.signal.aborted).toBe(false);
-    } finally {
-      mediaAbort.abort();
-      botShutdown.abort();
-      setTimeoutSpy.mockRestore();
-    }
-  });
+    },
+  );
 
   it("preserves forwarded origin from external reply targets", async () => {
     onSpy.mockReset();

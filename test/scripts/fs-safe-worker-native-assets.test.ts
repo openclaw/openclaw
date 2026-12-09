@@ -61,7 +61,8 @@ async function fixture() {
     manifest,
     filenames,
     fetch,
-    copy: () => copyWorkerNativeArchiveCache(root, snapshot, manifest),
+    copy: (options?: Parameters<typeof copyWorkerNativeArchiveCache>[3]) =>
+      copyWorkerNativeArchiveCache(root, snapshot, manifest, options),
   };
 }
 
@@ -89,3 +90,76 @@ it("rejects tampered native bytes before copying or fetching", async () => {
   });
   expect(f.fetch).not.toHaveBeenCalled();
 });
+
+it("optionally copies only the complete pinned set", async () => {
+  const f = await fixture();
+  await fs.writeFile(path.join(f.cache, "unrelated-private.tgz"), "must not copy");
+  expect(await f.copy({ optional: true })).toHaveLength(2);
+  expect(
+    (await fs.readdir(path.join(f.snapshot, ".artifacts/worker-native-assets"))).toSorted(),
+  ).toEqual(f.filenames.toSorted());
+  expect(f.fetch).not.toHaveBeenCalled();
+});
+
+it.each(["missing-lock", "malformed-lock", "missing-manifest", "malformed-manifest", "other-pins"])(
+  "leaves historical qualification to the build for %s metadata",
+  async (kind) => {
+    const f = await fixture();
+    if (kind === "missing-lock") {
+      await fs.unlink(path.join(f.snapshot, "pnpm-lock.yaml"));
+    } else if (kind === "malformed-lock") {
+      await fs.writeFile(path.join(f.snapshot, "pnpm-lock.yaml"), "packages: [");
+    } else if (kind === "missing-manifest") {
+      await fs.unlink(f.manifest);
+    } else if (kind === "malformed-manifest") {
+      await fs.writeFile(f.manifest, "{");
+    } else {
+      await fs.writeFile(path.join(f.snapshot, "pnpm-lock.yaml"), "packages: {}");
+    }
+    expect(await f.copy({ optional: true })).toEqual([]);
+    await expect(f.copy()).rejects.toThrow();
+    await expect(fs.stat(path.join(f.snapshot, ".artifacts"))).rejects.toMatchObject({
+      code: "ENOENT",
+    });
+    expect(f.fetch).not.toHaveBeenCalled();
+  },
+);
+
+it("does not partially seed a historical cache", async () => {
+  const f = await fixture();
+  await fs.unlink(path.join(f.cache, f.filenames[1]!));
+  expect(await f.copy({ optional: true })).toEqual([]);
+  await expect(f.copy()).rejects.toThrow("Offline worker native archive unavailable");
+  await expect(fs.stat(path.join(f.snapshot, ".artifacts"))).rejects.toMatchObject({
+    code: "ENOENT",
+  });
+  expect(f.fetch).not.toHaveBeenCalled();
+});
+
+it.each(["tampered", "symlink", "directory", "oversized"])(
+  "rejects an available %s archive even when its sibling is absent",
+  async (kind) => {
+    const f = await fixture();
+    const file = path.join(f.cache, f.filenames[0]!);
+    await fs.unlink(path.join(f.cache, f.filenames[1]!));
+    if (kind === "tampered") {
+      await fs.writeFile(file, "not the pinned archive");
+    } else if (kind === "oversized") {
+      await fs.truncate(file, 32 * 1024 * 1024 + 1);
+    } else {
+      await fs.unlink(file);
+      if (kind === "symlink") {
+        await fs.symlink(f.manifest, file);
+      } else {
+        await fs.mkdir(file);
+      }
+    }
+    await expect(f.copy({ optional: true })).rejects.toThrow(
+      kind === "tampered" ? "integrity mismatch" : "Offline worker native archive unavailable",
+    );
+    await expect(fs.stat(path.join(f.snapshot, ".artifacts"))).rejects.toMatchObject({
+      code: "ENOENT",
+    });
+    expect(f.fetch).not.toHaveBeenCalled();
+  },
+);

@@ -58,7 +58,10 @@ type PairingBoundNodeSession = NodeRunnerRegistrySession & { pairingIdentity: st
 type NodeWorkerPrivateCommand = (typeof NODE_WORKER_PRIVATE_COMMANDS)[number];
 
 export type NodeWorkerSupervisorTransport = {
-  getCurrentNode(nodeId: string): Promise<NodeWorkerSupervisorNodeProof | undefined>;
+  getCurrentNode(
+    nodeId: string,
+    reconnect?: { afterConnId?: string; signal: AbortSignal; assertCurrent: () => void },
+  ): Promise<NodeWorkerSupervisorNodeProof | undefined>;
   listCurrentNodes(): Promise<readonly NodeWorkerSupervisorNodeProof[]>;
   hasCurrentRunner(nodeId: string): boolean;
   /** Diagnostic connection presence, independent of session-host eligibility. */
@@ -392,7 +395,15 @@ export function registerNodeRegistryPrivateRuntime(
     runnerState,
     generationBoundInvokes: new WeakMap(),
     workerSupervisorTransport: {
-      getCurrentNode: async (nodeId) => {
+      getCurrentNode: async (nodeId, reconnect) => {
+        if (reconnect) {
+          await waitForNodeRunnerAvailability(
+            runnerState,
+            state.workerSupervisorTransport,
+            nodeId,
+            reconnect,
+          );
+        }
         const node = await context.getCurrentConnected(nodeId);
         return node
           ? resolveNodeWorkerSupervisorProof(node, state.runnerInventoryByConn)

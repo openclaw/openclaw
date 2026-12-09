@@ -541,10 +541,10 @@ extension GatewayIngressControllerTests {
             userInitiated: false,
             admissionCheckpoint: ingress.admissionCheckpoint())
         let old = try #require(admitted)
-        let activeProbes = AsyncStream<Void>.makeStream()
+        let activeProbes = AsyncTestGate()
         fixture.probeStableID = fixture.stableID
-        fixture.probeGate = activeProbes.stream
-        defer { activeProbes.continuation.finish() }
+        fixture.probeGate = activeProbes
+        defer { activeProbes.open() }
         try model.applyGatewayConnectConfig(fixture.config(old))
         try await waitForIngress { fixture.pendingProbes == 2 }
         fixture.revoked = true
@@ -557,7 +557,7 @@ extension GatewayIngressControllerTests {
         #expect(ingress.attention?.stableID == backgroundID)
         #expect(fixture.pendingProbes == 0)
         fixture.probeGate = nil
-        activeProbes.continuation.finish()
+        activeProbes.open()
         fixture.revoked = false
         let retry = Task { await controller.retryGatewayConnection() }
         defer { fixture.release.continuation.finish()
@@ -870,8 +870,8 @@ extension GatewayIngressControllerTests {
             gatewayStableID: fixture.stableID,
             suppressStoredDeviceAuth: false,
             instanceId: instanceID))
-        let gate = AsyncStream<Void>.makeStream()
-        fixture.probeGate = gate.stream
+        let gate = AsyncTestGate()
+        fixture.probeGate = gate
         try model.applyGatewayConnectConfig(fixture.config(authorization))
         let generation = model.gatewayConnectGeneration
         let backgroundID = "manual|background-route.example.test|8443"
@@ -890,7 +890,7 @@ extension GatewayIngressControllerTests {
         #expect(stored.token == "gateway-token")
         #expect(stored.password == "gateway-password")
         #expect(fixture.browser.presented.isEmpty)
-        gate.continuation.finish()
+        gate.open()
     }
 
     @Test @MainActor

@@ -1051,9 +1051,30 @@ describe("openclaw path CLI", () => {
   });
 
   describe("emit", () => {
+    it.each(["human", "json"] as const)("refuses a lossy %s round-trip", async (mode) => {
+      const { filePath } = fileFixture("notes.md");
+      // Windows PowerShell Out-File writes UTF-16LE with a BOM by default.
+      const source = Buffer.from("\uFEFF# Meeting notes\r\n", "utf16le");
+      writeFileSync(filePath, source);
+      const rt = createTestRuntime();
+      await pathEmitCommand(filePath, { [mode]: true }, rt);
+      expect(rt.exitCode).toBe(2);
+      if (mode === "json") {
+        expect(JSON.parse(stdoutText(rt))).toMatchObject({
+          ok: false,
+          error: { code: "OC_PATH_INPUT_NOT_UTF8" },
+        });
+      } else {
+        expect(stdoutText(rt)).toBe("");
+        expect(stderrText(rt)).toContain("OC_PATH_INPUT_NOT_UTF8");
+      }
+      expect(readFileSync(filePath)).toEqual(source);
+    });
+
     it.each([
       ["gateway.jsonc", undefined, "jsonc", '// keep this comment\n{\n  "v": 1\n}\n'],
       ["empty.jsonc", undefined, "jsonc", ""],
+      ["notes.md", undefined, "md", "\uFEFF# 東京 �\r\n"],
       ["AGENTS.md", undefined, "md", "## Tools\n- gh\n## Boundaries\n- never rm -rf\n"],
       ["snapshot.tmp", "original.json", "jsonc", '{"count":7}\n'],
       ["snapshot.yaml", "original.json", "yaml", '{"count":7}\n'],

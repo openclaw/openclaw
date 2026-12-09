@@ -231,11 +231,12 @@ describe("dreaming controller", () => {
     };
     const config = createConfig(state);
 
-    await expect(updateDreamingEnabled(state, config, false)).resolves.toBe(true);
+    await expect(updateDreamingEnabled(state, config, false)).resolves.toBe("updated");
     expect(config.patch).toHaveBeenCalledWith({
       note: "Dreaming settings updated from the Dreaming tab.",
       raw: expect.any(Object),
       canDispatch: expect.any(Function),
+      onValidationRejected: expect.any(Function),
     });
     expect(vi.mocked(config.patch).mock.calls[0]?.[0]?.raw).toEqual({
       plugins: {
@@ -261,7 +262,7 @@ describe("dreaming controller", () => {
       children: [],
     });
 
-    await expect(update).resolves.toBe(false);
+    await expect(update).resolves.toBe("not-updated");
     expect(config.patch).not.toHaveBeenCalled();
   });
 
@@ -281,9 +282,7 @@ describe("dreaming controller", () => {
     request.mockResolvedValue({ ok: true });
     const config = createConfig(state);
 
-    const ok = await updateDreamingEnabled(state, config, true);
-
-    expect(ok).toBe(true);
+    await expect(updateDreamingEnabled(state, config, true)).resolves.toBe("updated");
     expect(vi.mocked(config.patch).mock.calls[0]?.[0]?.raw).toEqual({
       plugins: {
         entries: {
@@ -314,7 +313,7 @@ describe("dreaming controller", () => {
       ],
     });
 
-    await expect(updateDreamingEnabled(state, config, true)).resolves.toBe(false);
+    await expect(updateDreamingEnabled(state, config, true)).resolves.toBe("not-updated");
     expect(config.lookupSchemaPath).toHaveBeenCalledWith("plugins.entries.memory-lancedb.config");
     expect(config.patch).not.toHaveBeenCalled();
     expect(state.dreamingStatusError).toBe(
@@ -391,7 +390,7 @@ describe("dreaming controller", () => {
     state.configSnapshot = {};
     const config = createConfig(state);
 
-    await expect(updateDreamingEnabled(state, config, true)).resolves.toBe(false);
+    await expect(updateDreamingEnabled(state, config, true)).resolves.toBe("not-updated");
     expect(config.patch).not.toHaveBeenCalled();
     expect(config.lookupSchemaPath).not.toHaveBeenCalled();
     expect(state.dreamingStatusError).toBe("Couldn’t save settings. Refresh and try again.");
@@ -520,19 +519,40 @@ describe("dreaming controller", () => {
     expect(state.dreamDiaryActionArchivePath).toBeNull();
   });
 
-  it.each([
-    { copied: true, kind: "success", text: "Archive path copied." },
-    { copied: false, kind: "error", text: "Couldn’t copy the archive path. Try again." },
-  ])("reports clipboard result: $kind", async ({ copied, kind, text }) => {
+  it("does not report an old archive copy as failed after the archive changes", async () => {
     const { state } = createState();
-    state.dreamDiaryActionArchivePath = "/tmp/openclaw/archive";
-    const writeText = copied
-      ? vi.fn().mockResolvedValue(undefined)
-      : vi.fn().mockRejectedValue(new Error("denied"));
-    vi.stubGlobal("navigator", { clipboard: { writeText } } as unknown as Navigator);
+    state.dreamDiaryActionArchivePath = "/tmp/old-archive";
+    const pending = createDeferred();
+    const writeText = vi.fn(() => pending.promise);
+    const onFailure = vi.fn();
+    vi.stubGlobal("navigator", { clipboard: { writeText } });
 
-    await expect(copyDreamingArchivePath(state)).resolves.toBe(copied);
-    expect(writeText).toHaveBeenCalledWith("/tmp/openclaw/archive");
-    expect(state.dreamDiaryActionMessage).toEqual({ kind, text });
+    const copy = copyDreamingArchivePath(state, () => true, onFailure);
+    expect(writeText).toHaveBeenCalledExactlyOnceWith("/tmp/old-archive");
+    state.dreamDiaryActionArchivePath = "/tmp/new-archive";
+    pending.reject(new Error("denied"));
+    await expect(copy).resolves.toBe(false);
+    expect(onFailure).not.toHaveBeenCalled();
+    expect(state.dreamDiaryActionMessage).toBeNull();
   });
+
+  it.each([true, false])(
+    "only replaces the repair receipt after a successful copy (%s)",
+    async (copied) => {
+      const { state } = createState();
+      const receipt = { kind: "success", text: "Synthetic repair receipt" } as const;
+      state.dreamDiaryActionMessage = receipt;
+      state.dreamDiaryActionArchivePath = "/tmp/openclaw/archive";
+      const writeText = copied
+        ? vi.fn().mockResolvedValue(undefined)
+        : vi.fn().mockRejectedValue(new Error("denied"));
+      vi.stubGlobal("navigator", { clipboard: { writeText } } as unknown as Navigator);
+
+      await expect(copyDreamingArchivePath(state)).resolves.toBe(copied);
+      expect(writeText).toHaveBeenCalledWith("/tmp/openclaw/archive");
+      expect(state.dreamDiaryActionMessage).toEqual(
+        copied ? { kind: "success", text: "Archive path copied." } : receipt,
+      );
+    },
+  );
 });

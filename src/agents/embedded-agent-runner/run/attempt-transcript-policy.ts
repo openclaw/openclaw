@@ -27,7 +27,6 @@ export function resolveAttemptTranscriptPolicy(params: {
     params.runtimePlan?.transcript.resolvePolicy(params.runtimePlanModelContext) ??
     resolveTranscriptPolicy({
       modelApi: params.runtimePlanModelContext.modelApi,
-      directApiKey: params.runtimePlanModelContext.directApiKey,
       provider: params.provider,
       modelId: params.modelId,
       config: params.config,

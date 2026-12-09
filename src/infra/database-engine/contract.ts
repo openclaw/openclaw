@@ -38,6 +38,8 @@ export type PostgresSchemaFragment = {
   dependencies: readonly string[];
   activation: "first-use" | "version-additive";
 };
+export type PostgresTextSearchVersion = 1 | 2 | 3;
+
 type PostgresSchemaDefinition = {
   postgres: string;
   postgresFragments?: readonly PostgresSchemaFragment[];
@@ -47,8 +49,8 @@ type PostgresSchemaDefinition = {
   postgresVectorDecoderVersion?: 1 | 2;
   /** Version 2 adds the stored binary candidate projection; historical schemas stay exact. */
   postgresVectorSearchVersion?: 1 | 2;
-  /** Version 2 splits punctuation-joined tokens like SQLite FTS5; historical schemas stay exact. */
-  postgresTextSearchVersion?: 1 | 2;
+  /** v2 splits punctuation; v3 adds a locale-independent case-folded full-text index. */
+  postgresTextSearchVersion?: PostgresTextSearchVersion;
 };
 export type StoreSchema = {
   id: string;
@@ -77,8 +79,7 @@ export type StoreSchema = {
   postgresVectorDecoderVersion?: 1 | 2;
   /** Version 2 adds the stored binary candidate projection; historical schemas stay exact. */
   postgresVectorSearchVersion?: 1 | 2;
-  /** Version 2 splits punctuation-joined tokens like SQLite FTS5; historical schemas stay exact. */
-  postgresTextSearchVersion?: 1 | 2;
+  postgresTextSearchVersion?: PostgresTextSearchVersion;
   search?: SearchSchema;
   /** Persisted, owner-registered derived search definitions. */
   searchExtensions?: Record<string, SearchSchema>;

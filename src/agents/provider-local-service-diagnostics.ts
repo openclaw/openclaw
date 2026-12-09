@@ -42,12 +42,16 @@ export function captureLocalServiceOutput(
   healthHeaders: HeadersInit | undefined,
 ): void {
   let truncated = false;
+  const healthPort = URL.parse(diagnostics.healthUrl)?.port ?? "";
+  const args = service.args ?? [];
   const values = [
     ...Object.values(service.env ?? {}),
     ...Object.entries(process.env).flatMap(([key, value]) =>
       value && isSensitiveFieldKey(key) ? [value] : [],
     ),
-    ...(service.args ?? []),
+    ...args.filter(
+      (arg, index) => !(healthPort && args[index - 1] === "--port" && arg === healthPort),
+    ),
     ...collectRequestHeaderSecretValues(healthHeaders ?? {}),
   ];
   const secretValues = [
@@ -107,6 +111,7 @@ export function createLocalServiceLease(
   release: () => void,
   diagnostics?: LocalServiceDiagnostics,
   headers?: HeadersInit,
+  diagnosticHeaders: HeadersInit | undefined = headers,
 ): ProviderLocalServiceLease {
   const lease = { release };
   if (diagnostics) {
@@ -114,7 +119,7 @@ export function createLocalServiceLease(
     for (const value of collectRequestHeaderSecretValues(headers ?? {})) {
       registerSecretValueForRedaction(value);
     }
-    leaseDiagnostics.set(lease, { diagnostics, headers });
+    leaseDiagnostics.set(lease, { diagnostics, headers: diagnosticHeaders });
   }
   return lease;
 }

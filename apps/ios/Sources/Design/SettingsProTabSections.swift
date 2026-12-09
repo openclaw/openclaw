@@ -500,7 +500,14 @@ extension SettingsProTab {
     var gatewaySetupCard: some View {
         let limited = appModel.isOperatorGatewayConnected && !appModel.hasOperatorAdminScope
         return Section {
-            if self.stagedGatewaySetupLink != nil {
+            if let link = self.stagedGatewaySetupLink {
+                if let destination = GatewayProxyLoginDestination(link: link) {
+                    NavigationLink {
+                        GatewayProxyLoginSettingsView(destination: destination)
+                    } label: {
+                        Text("Proxy login").font(SettingsType.label)
+                    }
+                }
                 self.gatewayActionButton(
                     title: "Connect",
                     isBusy: self.setupAttemptID != nil,
@@ -742,6 +749,16 @@ extension SettingsProTab {
             if !self.appModel.isLocalGatewayFixtureEnabled {
                 self.gatewaySecureField("Gateway Auth Token", text: self.gatewayCredentialBinding(\.token))
                 self.gatewaySecureField("Gateway Password", text: self.gatewayCredentialBinding(\.password))
+                if let destination = self.gatewayProxyLoginDestination {
+                    NavigationLink {
+                        GatewayProxyLoginSettingsView(destination: destination) {
+                            Task { await self.reconnectGateway() }
+                        }
+                    } label: {
+                        Text("Proxy login").font(SettingsType.label)
+                    }
+                    .accessibilityIdentifier("GatewaySettings.ProxyLogin")
+                }
                 if let headersStableID = self.gatewayCustomHeadersTargetStableID {
                     NavigationLink {
                         GatewayCustomHeadersSettingsView(gatewayStableID: headersStableID)

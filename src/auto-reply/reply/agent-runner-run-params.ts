@@ -12,7 +12,6 @@ import {
   findConfiguredProviderModel,
   resolveMergedModelProviderConfig,
 } from "../../config/model-provider-config.js";
-import { followsSessionInferenceAccount } from "../../cron/inference-binding.js";
 import { resolveCronFallbacksOverride } from "../../cron/isolated-agent/run-fallback-policy.js";
 import { resolveCronScheduledToolPolicy } from "../../cron/scheduled-tool-policy.js";
 import { resolveCronRunToolsAllow } from "../../cron/tools-allow.js";
@@ -101,14 +100,7 @@ export function buildRunEntrySelection(
     agentDir: selection.agentDir,
     fallbacksOverride: selection.fallbacksOverride,
     cyberAccessProgram: run.cyberAccessProgram,
-    userLockedAuthProfileId:
-      run.scheduledAutomation && !followsSessionInferenceAccount(run.scheduledAutomation.job)
-        ? run.scheduledAutomation.job.inferenceBinding?.source === "user"
-          ? run.scheduledAutomation.job.inferenceBinding.profileId
-          : undefined
-        : run.authProfileIdSource === "user"
-          ? run.authProfileId
-          : undefined,
+    userLockedAuthProfileId: run.authProfileIdSource === "user" ? run.authProfileId : undefined,
   };
 }
 
@@ -235,6 +227,7 @@ export function buildReplyRunStateParams(run: FollowupRun["run"]) {
     requesterOrigin: run.requesterOrigin,
     operatorProfileId: run.operatorProfileId,
     conversationId: run.conversationId,
+    ...(run.messageThreadId !== undefined ? { messageThreadId: run.messageThreadId } : {}),
     channelContext: run.channelContext,
     approvalReviewerDeviceId: run.approvalReviewerDeviceId,
     terminalReplyExpectation: run.terminalReplyExpectation,

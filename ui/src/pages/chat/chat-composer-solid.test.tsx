@@ -102,7 +102,7 @@ it("rebinds the native composer when its pane presentation changes", () => {
   expect(owner.composerDraft.read().draft).toBe("Describe this shell.");
 });
 
-it("updates edits and history from the draft owner without remounting the input", () => {
+it("updates edits and history from the draft owner without remounting the input", async () => {
   const { owner, state, view } = mountOwnedComposer();
   const textarea = view.textarea();
   inputEvent(textarea, "An ordinary edit", { inputType: "insertText" });
@@ -113,7 +113,7 @@ it("updates edits and history from the draft owner without remounting the input"
   flush();
   expect(textarea.value).toBe("@Alex restored");
   state.chatLocalInputHistoryBySession[state.sessionKey] = [{ text: "Earlier input", ts: 1 }];
-  state.handleChatInputHistoryKey({
+  await state.handleChatInputHistoryKey({
     key: "ArrowUp",
     selectionStart: 0,
     selectionEnd: 0,
@@ -627,6 +627,27 @@ it("keeps a pending dictation send bound to the action that started it", async (
   await Promise.resolve();
   expect(firstSend).toHaveBeenCalledOnce();
   expect(laterSend).not.toHaveBeenCalled();
+});
+
+it("keeps Enter from sending the replaced prompt while a recalled prompt loads", async () => {
+  const recall = createDeferred<boolean>();
+  const onSend = vi.fn();
+  const { view, input, enter } = mountOwnedComposer({
+    onSend,
+    onHistoryKeydown: () => recall.promise,
+  });
+  input("Previous short prompt");
+  const textarea = view.textarea();
+  textarea.setSelectionRange(0, 0);
+  textarea.dispatchEvent(
+    new KeyboardEvent("keydown", { key: "ArrowUp", bubbles: true, cancelable: true }),
+  );
+  enter();
+  expect(onSend).not.toHaveBeenCalled();
+  recall.resolve(true);
+  await recall.promise;
+  enter();
+  expect(onSend).toHaveBeenCalledOnce();
 });
 
 it("recalls each multiline prompt once per round and restores the unsent draft", () => {

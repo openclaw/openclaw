@@ -75,7 +75,7 @@ dock?: {
     sessionKey: string;
     agentId: string;
     label: string;
-    context?: { page: string; detail?: Readonly<Record<string, string>> };
+    context?: { page: string; title?: string; detail?: Readonly<Record<string, string>> };
   }) => void;
   close: () => void;
   readonly openSessionKey: string | null;
@@ -106,14 +106,18 @@ the dock and receive the existing read-only composer behavior. A session the
 viewer cannot open displays the pane's normal error state. Docking grants no
 additional session access.
 
-The optional `context` supplies an untrusted ambient hint. `page` can name a
-plugin page; `detail` is a flat record of string fields. The host retains up
+The optional `context` supplies an untrusted reference that the composer shows
+as a removable "Working on" line naming `title`, or the dock `label` when
+`title` is omitted. It joins the next accepted send only: a send the host
+refuses keeps it attached, and each `openSession` call attaches it again.
+`page` can name a plugin page; `detail` is a flat record of string fields.
+The host retains up
 to four detail fields in sorted key order, omits empty or oversized keys,
 and bounds each escaped key to 32 characters and each JSON-encoded value to
 128 characters. These limits include escaping; the value limit includes its
 JSON quotes. The page uses the existing 64-character work-context limit.
 When `context` is omitted, the host builds the current page's reference as it
-does for Home.
+does for Home and includes it with every send until the operator removes it.
 
 The operator can remove the reference before sending. At send time the host
 captures a snapshot and formats it as quoted reference data, never

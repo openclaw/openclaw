@@ -157,7 +157,11 @@ it("shows binding_superseded and clears after recovery", async () => {
   const current = { ...status, status: { state: "on" as const } };
   const h = setup(async () => current);
   await waitForFast(() =>
-    expect(store?.entries[0]).toMatchObject({ label: "Newer keys are in use for this claw" }),
+    expect(store?.entries[0]).toMatchObject({
+      label: "Newer keys are in use for this claw",
+      detail:
+        "Moving the Claw or restoring a backup can leave its keys out of sync with OpenClaw ID. If you didn’t move the keys, use your recovery kit to move to new keys on the computer running the Claw.",
+    }),
   );
   store?.refreshOpenClawId();
   await waitForFast(() =>

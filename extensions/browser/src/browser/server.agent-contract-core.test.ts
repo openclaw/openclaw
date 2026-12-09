@@ -282,7 +282,7 @@ describe("browser control server", () => {
         "/cookies",
         "cookiesGetViaPlaywright",
         { cookies: [{ name: "session" }] },
-        { partition: undefined, signal: expect.any(AbortSignal) },
+        { partition: undefined },
       ],
       [
         "/storage/local?key=token",
@@ -299,6 +299,8 @@ describe("browser control server", () => {
         cdpUrl: state.cdpBaseUrl,
         cdpPolicy: { allowPrivateNetwork: true, allowedHostnames: ["127.0.0.1"] },
         targetId,
+        signal: expect.any(AbortSignal),
+        assertCurrentUrlAllowed: expect.any(Function),
         ...options,
       });
     }

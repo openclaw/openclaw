@@ -53,6 +53,21 @@ describe("system prompt messaging routing", () => {
     expect(prompt.includes("Only that whole reply is silent.")).toBe(testCase.silent);
   });
 
+  it.each(["webchat", "discord", "telegram"])(
+    "does not invent button configuration for %s",
+    (channel) => {
+      const hint = "Channel-owned button guidance.";
+      const prompt = buildAgentSystemPrompt({
+        workspaceDir: "/tmp/openclaw",
+        toolNames: ["message"],
+        runtimeInfo: { channel },
+        messageToolHints: [hint],
+      });
+      expect(prompt).not.toContain(".capabilities.inlineButtons=");
+      expect(prompt).toContain(hint);
+    },
+  );
+
   it("omits silence guidance for a private completion on an external channel", () => {
     const prompt = buildAgentSystemPrompt({
       workspaceDir: "/tmp/openclaw",

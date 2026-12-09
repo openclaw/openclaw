@@ -82,7 +82,7 @@ Tool availability is filtered through the same policy chain used by Gateway agen
 - group policies (if the session key maps to a group or channel)
 - subagent policy (when invoking with a subagent session key)
 
-If a tool is not allowed by policy, the endpoint returns **404**.
+If a tool is not allowed by policy, the endpoint returns **404**. Naming a tool in an HTTP or WebSocket `tools.invoke` request does not grant it, including for an admitted owner or administrator. Optional plugin tools and tools outside the active profile need a configured grant, such as `tools.alsoAllow` or an appropriate profile. Older direct-call automations that relied on naming a tool must add that grant. Manifest-granted profile tools remain available, and explicit denies still take precedence.
 
 ### Configured MCP tools
 

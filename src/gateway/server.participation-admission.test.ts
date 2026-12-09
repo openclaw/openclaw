@@ -255,6 +255,7 @@ it("readmits pending native child and scheduled work under current invitation bo
       await wait("bounded-success");
       expect(await fs.readFile(inside, "utf8")).toBe("BOUNDED_SUCCESS");
       step = 0;
+      let scheduleTarget = `session:${parent.key}`;
       providerReplies.reply = (_body, response) => {
         if (step++ === 0) {
           writeToolCall(response, "automations", {
@@ -268,7 +269,7 @@ it("readmits pending native child and scheduled work under current invitation bo
               name: "Native pending invitation",
               deleteAfterRun: false,
               schedule: { kind: "at", at: new Date(Date.now() + 86_400_000).toISOString() },
-              sessionTarget: `session:${parent.key}`,
+              sessionTarget: scheduleTarget,
               wakeMode: "now",
               payload: { kind: "agentTurn", message: "NATIVE_OCCURRENCE" },
               delivery: { mode: "none" },
@@ -294,6 +295,70 @@ it("readmits pending native child and scheduled work under current invitation bo
       if (!job) {
         throw new Error("Model did not create its pending job");
       }
+      const schedule = providerReplies.reply;
+      scheduleTarget = "isolated";
+      const childResult = createDeferred<string | undefined>();
+      let spawned = false;
+      step = 0;
+      providerReplies.reply = (body, response) => {
+        if (body.includes("DELEGATED_SCHEDULE") && !body.includes("ASK_DELEGATE")) {
+          if (step === 2) {
+            const { input } = JSON.parse(body) as { input: { output?: string }[] };
+            childResult.resolve(input.at(-1)?.output);
+          }
+          schedule(body, response);
+        } else if (!spawned) {
+          spawned = true;
+          writeToolCall(response, "sessions_spawn", {
+            task: "DELEGATED_SCHEDULE",
+            runtime: "subagent",
+            context: "isolated",
+            expectsCompletionMessage: false,
+          });
+        } else {
+          reply(response);
+        }
+      };
+      await invited.request(
+        "chat.send",
+        { ...target, message: "ASK_DELEGATE", idempotencyKey: "delegate-schedule" },
+        { signal },
+      );
+      const addOutput = await withinTest(childResult.promise, signal);
+      await wait("delegate-schedule");
+      const delegated = (await loadCronJobsStore()).jobs.find(({ id }) => id !== job.id);
+      expect(delegated, addOutput).toMatchObject({
+        ownerProfileId: carol.id,
+        owner: { sessionKey: expect.stringContaining(":subagent:") },
+        operatorSource: { source: { snapshot: { participationCeiling: { profileId: carol.id } } } },
+      });
+      // Another participant at the same agent, session and account cannot pause Carol’s job.
+      await sender.request(
+        "session.members.add",
+        { ...target, identityId: fixture.dave.id, access: "send" },
+        { signal },
+      );
+      const dave = await fixture.connectMember("dave", "other-scheduler");
+      step = 0;
+      providerReplies.reply = (_body, response) => {
+        if (step++ === 0) {
+          writeToolCall(response, "automations", {
+            action: "update",
+            jobId: job.id,
+            job: { enabled: false },
+          });
+        } else {
+          reply(response);
+        }
+      };
+      await dave.request(
+        "chat.send",
+        { ...target, message: "Pause the job", idempotencyKey: "other-scheduler" },
+        { signal },
+      );
+      await wait("other-scheduler");
+      const afterUpdate = (await loadCronJobsStore()).jobs.find((item) => item.id === job.id);
+      expect(afterUpdate?.enabled).toBe(true);
       const childEntered = createDeferred<{ sessionKey: string; runId: string }>();
       const releaseChild = createDeferred();
       const childFinished = createDeferred<unknown>();

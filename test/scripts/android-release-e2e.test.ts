@@ -44,8 +44,13 @@ const suiteDirs = useAutoCleanupTempDirTracker(afterAll);
 let main: typeof import("../../scripts/android-release-e2e.js").main;
 let candidateSha: string;
 const originalExitCode = process.exitCode;
+const uiHelper =
+  "apps/android/release-validation/src/main/java/ai/openclaw/releasevalidation/ReleaseValidationUi.kt";
 function checkout(root: string) {
   initGit(root, { name: "Fixture", email: "fixture@example.invalid" });
+  const helper = path.join(root, uiHelper);
+  mkdirSync(path.dirname(helper), { recursive: true });
+  writeFileSync(helper, path.basename(root));
   writeFileSync(path.join(root, ".gitignore"), "apps/android/**/build/\n");
   writeFileSync(path.join(root, "identity.txt"), path.basename(root));
   return commit(root, "fixture");
@@ -108,6 +113,7 @@ it("rejects the candidate checkout as the stable client", async () => {
 it.each([
   "compatibility",
   "default",
+  "build-failure",
   "dirty-client",
   "wrong-client-head",
   "changed-client",
@@ -150,6 +156,7 @@ it.each([
     }
     const counters = new Map<string, number>();
     const launchedFrom: string[] = [];
+    const helpersAtBuild: string[] = [];
     const apkPaths: string[] = [];
     mocks.gateway.mockImplementation(async (options) => {
       if (separateCandidate) {
@@ -224,6 +231,10 @@ it.each([
         emit(execFileSync("git", args, { cwd: options.cwd, encoding: "utf8" }));
       } else if (args.includes("scripts/run-android-gradle.mts")) {
         launchedFrom.push(options.cwd);
+        helpersAtBuild.push(readFileSync(path.join(options.cwd, uiHelper), "utf8"));
+        if (scenario === "build-failure") {
+          return 1;
+        }
         for (const relative of [
           "app/build/outputs/apk/play/debug",
           "app/build/outputs/apk/androidTest/play/debug",
@@ -370,6 +381,10 @@ it.each([
       expect(proof.status).toBe("failed");
       expect(proof.failure).toBe("gateway-install");
       expect(counters.size).toBe(0);
+    } else if (scenario === "build-failure") {
+      expect(proof).toMatchObject({ status: "failed", failure: "build", cleanupConfirmed: true });
+      expect(launchedFrom).toEqual([client]);
+      expect(mocks.gateway).not.toHaveBeenCalled();
     } else if (["dirty-client", "wrong-client-head"].includes(scenario)) {
       expect(proof.status).toBe("failed");
       expect(proof.failure).toBe("source");
@@ -393,6 +408,8 @@ it.each([
       expect(options.targetSha).toBe(targetSha);
       expect(options.candidateDir).toBe(scenario === "default" ? undefined : candidateRoot);
     }
+    expect(helpersAtBuild).toEqual(launchedFrom.map(() => "candidate"));
+    expect(readFileSync(path.join(client, uiHelper), "utf8")).toBe("stable");
     expect(proof.targetSha).toBe(scenario === "candidate-mismatch" ? "0".repeat(40) : targetSha);
     expect(proof.harnessSha).toBe(candidateSha);
     if (scenario === "separate-candidate") {

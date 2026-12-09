@@ -93,6 +93,7 @@ export const GATEWAY_CLIENT_CAPS = {
   AGENT_KIND: "agent-kind",
   APPROVALS: "approvals",
   CHAT_ONLY_ASSISTANT_TEXT: "chat-only-assistant-text",
+  CHAT_VIDEO_UPLOAD: "chat-video-upload",
   CHAT_QUEUE_STATUS: "chat-queue-status",
   CHAT_HISTORY_QUEUE_OBSERVATION: "chat-history-queue-observation",
   EXEC_APPROVALS: "exec-approvals",

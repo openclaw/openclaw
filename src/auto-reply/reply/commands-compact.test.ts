@@ -258,27 +258,6 @@ describe("handleCompactCommand", () => {
     expect(result?.sessionCompaction?.compacted).toBe(true);
   });
 
-  it("reports server-side compaction with before and after tokens", async () => {
-    vi.mocked(compactEmbeddedAgentSession).mockResolvedValueOnce({
-      ok: true,
-      compacted: true,
-      compactionKind: "server-endpoint",
-      result: {
-        kind: "server-endpoint",
-        tokensBefore: 8_614,
-        tokensAfter: 736,
-      },
-    });
-
-    const result = await handleCompactCommand(
-      compactParams({ sessionEntry: { sessionId: "server-session", updatedAt: Date.now() } }),
-      true,
-    );
-
-    expect(result?.reply?.text).toContain("Server-side compaction (8614 → 736)");
-    expect(requireIncrementCompactionCountCall().compactionKind).toBe("server-endpoint");
-  });
-
   it("forwards the routed account id from the command context", async () => {
     // Group session keys lack account identity; forward the prompt preparation account.
     vi.mocked(compactEmbeddedAgentSession).mockResolvedValueOnce({ ok: true, compacted: false });

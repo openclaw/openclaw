@@ -65,7 +65,10 @@ import {
 } from "../../state/openclaw-agent-tool-usage-schema.js";
 import { withLegacyAgentPostgresTrajectoryStorage } from "../../state/openclaw-agent-trajectory-storage-migration.js";
 import { withLegacyAgentPostgresWriteLayout } from "../../state/openclaw-agent-write-layout-migration.js";
-import { AGENT_ARCHIVE_UNDO_SCHEMA_VERSION } from "../../state/openclaw-schema-versions.js";
+import {
+  AGENT_ARCHIVE_UNDO_SCHEMA_VERSION,
+  AGENT_SEARCH_CASE_SCHEMA_VERSION,
+} from "../../state/openclaw-schema-versions.js";
 import { ensureColumn } from "../../state/openclaw-state-db-schema-helpers.js";
 import metadata from "../../state/postgres-schema.generated/agent-port.json" with { type: "json" };
 import { agentPostgresRuntime } from "../../state/postgres-schema.generated/agent-runtime.js";
@@ -100,6 +103,14 @@ import {
 import { withLegacyPostgresIndexOrdering } from "./postgres-index-ordering.js";
 import { pgSearchName, postgresSearchSql } from "./postgres-search-schema.js";
 import { resolveDatabaseFamilyEngines } from "./registry.js";
+
+function postgresTextSearchVersion(version: number) {
+  return version >= AGENT_SEARCH_CASE_SCHEMA_VERSION
+    ? 3
+    : version >= AGENT_TEXT_SEARCH_SCHEMA_VERSION
+      ? 2
+      : 1;
+}
 
 function hasRetiredRecoveryColumn(db: DatabaseSync): boolean {
   admitSqliteSchema(db);
@@ -187,7 +198,7 @@ const agentSourceSearchPostData: NonNullable<PortDescriptor["postgresSourcePostD
           shared,
           row!.metadata.version >= AGENT_VECTOR_DECODER_SCHEMA_VERSION ? 2 : 1,
           row!.metadata.version >= AGENT_VECTOR_SEARCH_SCHEMA_VERSION ? 2 : 1,
-          row!.metadata.version >= AGENT_TEXT_SEARCH_SCHEMA_VERSION ? 2 : 1,
+          postgresTextSearchVersion(row!.metadata.version),
         );
         shared.vector ||= Object.keys(schema.vector ?? {}).length > 0;
         return sql;
@@ -214,12 +225,12 @@ export async function loadAgentPortDescriptor(
     // Schema 43 adds pending-input endings and reserved provenance columns.
     // Schema 44 adds optional member access levels.
     // Schema 45 adds the private session-node archive undo marker.
-    // Schema 46 replaces only the built-in transcript search function.
+    // Schema 46 replaces only the built-in transcript search function; 47 adds folded indexes.
     // Pin the remaining shared layout so future DDL gets its own descriptor.
     if (
       backup ||
-      OPENCLAW_AGENT_SCHEMA_VERSION !== 46 ||
-      ![27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45].includes(
+      OPENCLAW_AGENT_SCHEMA_VERSION !== 47 ||
+      ![27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46].includes(
         sourceVersion,
       )
     ) {
@@ -344,11 +355,13 @@ export async function loadAgentPortDescriptor(
         {},
         1,
         1,
-        sourceVersion >= AGENT_TEXT_SEARCH_SCHEMA_VERSION ? 2 : 1,
+        postgresTextSearchVersion(sourceVersion),
         sourceVersion,
       ),
     postgresSourcePostData: agentSourceSearchPostData,
     postgresDerivedTables: ["session_transcript_fts"],
+    postgresDerivedViews:
+      sourceVersion >= AGENT_SEARCH_CASE_SCHEMA_VERSION ? ["openclaw_search_case_map"] : [],
     expectedCatalog: catalog,
     projections: [
       {

@@ -1,7 +1,6 @@
 import {
   prepareHarnessNativeMcpAppPreview,
   loadAgentHarnessMcpConfig,
-  type EmbeddedRunAttemptParamsV2 as EmbeddedRunAttemptParams,
   type McpToolCatalog,
   type SessionMcpRuntime,
 } from "openclaw/plugin-sdk/agent-harness-runtime";
@@ -17,6 +16,7 @@ import {
   normalizeLowercaseStringOrEmpty,
   normalizeOptionalString,
 } from "openclaw/plugin-sdk/string-coerce-runtime";
+import type { CodexRunAttemptParams } from "./attempt-params.js";
 import { protectCodexAppServerLiveThread } from "./client-runtime.js";
 import type { CodexAppServerClient } from "./client.js";
 import { jsonObjectSchema, jsonValueSchema } from "./json-schema.js";
@@ -67,7 +67,7 @@ export function createNativeMcpRuntime(params: {
   client: CodexAppServerClient;
   threadId: string;
   attempt: Pick<
-    EmbeddedRunAttemptParams,
+    CodexRunAttemptParams,
     "sessionId" | "sessionKey" | "workspaceDir" | "senderId" | "config" | "toolOverrides"
   >;
   originCallId: string;
@@ -298,7 +298,7 @@ export function createNativeMcpRuntime(params: {
 export function createCodexNativeMcpAppResultDetailsPreparer(params: {
   client: CodexAppServerClient;
   threadId: string;
-  attempt: EmbeddedRunAttemptParams;
+  attempt: CodexRunAttemptParams;
 }): ((item: CodexThreadItem) => Promise<unknown>) | undefined {
   if (params.attempt.config?.mcp?.apps?.enabled !== true) {
     return undefined;
@@ -359,7 +359,7 @@ export function createCodexNativeMcpAppResultDetailsPreparer(params: {
 export async function prepareCodexNativeMcpFormResourceContext(params: {
   client: CodexAppServerClient;
   threadId: string;
-  attempt: EmbeddedRunAttemptParams;
+  attempt: CodexRunAttemptParams;
   request: { requestId: string | number; snapshot: Record<string, unknown>; signal: AbortSignal };
   readOrigin: (serverName: string) => { id: string; server: string; tool: string } | undefined;
 }) {

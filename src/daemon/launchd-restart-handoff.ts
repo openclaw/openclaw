@@ -1,4 +1,5 @@
 import { spawn } from "node:child_process";
+import { Socket } from "node:net";
 import os from "node:os";
 import path from "node:path";
 import { err, ok, type Result } from "@openclaw/normalization-core/result";
@@ -30,8 +31,30 @@ function buildLaunchdRestartScript(
   restartLogEnv: NodeJS.ProcessEnv,
   label: string,
 ): string {
-  // The detached shell waits for the caller before touching launchd so the
-  // current gateway process can exit cleanly after scheduling the handoff.
+  // Node closes the unreferenced pipe during native cleanup, after its synchronous
+  // exit handlers. Its JS watchdog can no longer fire if teardown stalls there.
+  // Signal only our outgoing parent so a KeepAlive replacement keeps running.
+  const waitForCaller =
+    mode === "start-after-exit"
+      ? `IFS= read -r _ || :
+  remaining=${LAUNCH_AGENT_EXIT_TIMEOUT_SECONDS}
+  while kill -0 "$wait_pid" 2>/dev/null; do
+    if [ "$remaining" -le 0 ]; then
+      parent_pid=$(ps -o ppid= -p "$$") || exit 1
+      [ "$parent_pid" -eq "$wait_pid" ] || break
+      if [ "$remaining" -lt 0 ]; then
+        printf '[%s] openclaw restart failed source=handoff mode=start-after-exit pid=%s still present\\n' "$(date -u +%FT%TZ)" "$wait_pid" >&2
+        exit 1
+      fi
+      printf '[%s] openclaw restart timeout source=handoff mode=start-after-exit pid=%s; terminating outgoing process\\n' "$(date -u +%FT%TZ)" "$wait_pid" >&2
+      kill -KILL "$wait_pid" 2>/dev/null || :
+    fi
+    remaining=$((remaining - 1))
+    sleep 1
+  done`
+      : `while kill -0 "$wait_pid" >/dev/null 2>&1; do
+    sleep 0.1
+  done`;
   const preamble = `service_target="$1"
 domain="$2"
 plist_path="$3"
@@ -39,9 +62,7 @@ wait_pid="$4"
 ${renderPosixRestartLogSetup(restartLogEnv)}
 printf '[%s] openclaw restart attempt source=handoff mode=${mode} target=%s pid=%s interactive=0\\n' "$(date -u +%FT%TZ)" "$service_target" "$wait_pid" >&2
 if [ -n "$wait_pid" ] && [ "$wait_pid" -gt 1 ] 2>/dev/null; then
-  while kill -0 "$wait_pid" >/dev/null 2>&1; do
-    sleep 0.1
-  done
+  ${waitForCaller}
 fi
 `;
 
@@ -190,10 +211,13 @@ function scheduleDetachedLaunchdHandoff(params: {
       ],
       {
         detached: true,
-        stdio: "ignore",
+        stdio: params.mode === "start-after-exit" ? ["pipe", "ignore", "ignore"] : "ignore",
         env: restartEnv,
       },
     );
+    if (child.stdin instanceof Socket) {
+      child.stdin.unref();
+    }
     // Node reports OS-level spawn failures asynchronously. The caller must
     // confirm this before exiting or a failed handoff can strand the gateway.
     const spawned = new Promise<boolean>((resolve) => {

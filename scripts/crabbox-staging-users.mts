@@ -1,10 +1,39 @@
+import { isUtf8 } from "node:buffer";
 import { lstatSync, realpathSync } from "node:fs";
-import { isAbsolute } from "node:path";
+import { isAbsolute, resolve, sep } from "node:path";
 import { hasUnjoinedWork, runManagedCommand } from "./lib/managed-child-process.mts";
 
 type UserVerification = { ok: true } | { ok: false; reason: string; unjoined?: true };
 const stdoutLimit = 1024 * 1024;
 const stderrLimit = 64 * 1024;
+
+function relevantDiagnostics(output: Buffer, roots: string[]): boolean {
+  if (!isUtf8(output)) {
+    return true;
+  }
+  // lsof checks every mount, including inaccessible mounts outside +D. Only
+  // discard that exact warning when it cannot cover any part of staging.
+  const fold = (path: string) => (process.platform === "darwin" ? path.toLowerCase() : path);
+  const contains = (parent: string, child: string) =>
+    parent === child || child.startsWith(parent.endsWith(sep) ? parent : parent + sep);
+  return (
+    output
+      .toString("utf8")
+      .replace(
+        /^lsof: WARNING: can't stat\(\) \S+ file system (\/[^\r\n]+)\n {6}Output information may be incomplete\.\n/gmu,
+        (warning, mount: string) => {
+          if (resolve(mount) !== mount || /[\p{Cc}\\]/u.test(mount)) {
+            return warning;
+          }
+          return roots.some(
+            (root) => contains(fold(mount), fold(root)) || contains(fold(root), fold(mount)),
+          )
+            ? warning
+            : "";
+        },
+      ).length > 0
+  );
+}
 
 function inspectUsers(output: string, ignoredIdentities: Set<string>): UserVerification {
   if (!output.endsWith("\n") || output.includes("\0")) {
@@ -121,6 +150,7 @@ export async function verifyNoStagingUsers(params: {
       const abort = new AbortController();
       const signal = params.signal ? AbortSignal.any([params.signal, abort.signal]) : abort.signal;
       const stdout = Buffer.alloc(stdoutLimit);
+      const stderr = Buffer.alloc(stderrLimit);
       let stdoutBytes = 0;
       let stderrBytes = 0;
       const exceedLimit = () => {
@@ -150,10 +180,14 @@ export async function verifyNoStagingUsers(params: {
             stdoutBytes += chunk.copy(stdout, stdoutBytes);
           });
           child.stderr.on("data", (chunk: Buffer) => {
-            stderrBytes += chunk.length;
-            if (stderrBytes > stderrLimit) {
-              exceedLimit();
+            if (captureFailure) {
+              return;
             }
+            if (stderrBytes + chunk.length > stderrLimit) {
+              exceedLimit();
+              return;
+            }
+            stderrBytes += chunk.copy(stderr, stderrBytes);
           });
         },
       });
@@ -161,7 +195,7 @@ export async function verifyNoStagingUsers(params: {
       if (captureFailure) {
         return { ok: false, reason: captureFailure };
       }
-      if (stderrBytes) {
+      if (stderrBytes && relevantDiagnostics(stderr.subarray(0, stderrBytes), roots)) {
         return { ok: false, reason: "lsof reported an incomplete staging-user inspection." };
       }
       if (code === 1 && stdoutBytes === 0) {

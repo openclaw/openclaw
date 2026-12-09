@@ -61,6 +61,7 @@ import {
   type AgentAttemptLifecycleState,
 } from "./attempt-callbacks.js";
 import { persistAgentSession } from "./attempt-execution.shared.js";
+import type { CommandMaintenanceProfiles } from "./attempt-execution.types.js";
 import { createCommandCompactionAccounting } from "./compaction-accounting.js";
 import { createAgentCommandLifecycle, resolveAgentRunFailureNotice } from "./lifecycle.js";
 import { withCommandThinkingClamp } from "./model-selection.js";
@@ -111,6 +112,10 @@ export async function runEmbeddedAgentAttempt(params: RunEmbeddedAgentAttemptPar
     immutableThinkLevel,
     sessionFile,
   } = params.modelSelection;
+  const resolveConfiguredAuthProfileId = (provider: string, model: string) =>
+    provider === defaultProvider && model === defaultModel
+      ? configuredDefaultAuthProfileId
+      : undefined;
   let {
     provider,
     model,
@@ -190,9 +195,7 @@ export async function runEmbeddedAgentAttempt(params: RunEmbeddedAgentAttemptPar
       sessionEntryForAttempt = sessionEntry;
     },
   });
-  let maintenanceAuthProfile:
-    | { authProfileId?: string; authProfileIdSource?: "auto" | "user" }
-    | undefined;
+  let maintenanceProfiles: CommandMaintenanceProfiles | undefined;
   let fallbackProvider = provider;
   let fallbackModel = model;
   let fallbackExhausted = false;
@@ -278,10 +281,15 @@ export async function runEmbeddedAgentAttempt(params: RunEmbeddedAgentAttemptPar
           cfg,
           provider,
           model,
+          sessionEntry:
+            params.suppressVisibleSessionEffects || params.preserveUserFacingSessionModelState
+              ? undefined
+              : sessionEntryForAttempt,
           requestedRouteResolution: params.modelSelection.requestedRouteResolution,
           agentDir,
           fallbacksOverride: effectiveFallbacksOverride,
           cyberAccessProgram: sessionEntryForAttempt?.cyberAccessProgram,
+          resolveConfiguredAuthProfileId,
           userLockedAuthProfileId:
             resolveSessionAuthProfileOverrideSource(sessionEntryForAttempt) === "user"
               ? sessionEntryForAttempt?.authProfileOverride
@@ -357,8 +365,8 @@ export async function runEmbeddedAgentAttempt(params: RunEmbeddedAgentAttemptPar
           fallbackTrajectoryRecorder?.recordEvent("model.fallback_step", step);
         },
         runCandidate: async (providerOverride, modelOverride, runOptions) => {
-          const candidateAccounting = compactionAccounting.beginCandidate(deferredLifecycle.signal);
-          maintenanceAuthProfile = undefined;
+          const candidateAccounting = compactionAccounting.beginCandidate();
+          maintenanceProfiles = undefined;
           attemptMediaTaskIds = getGeneratedMediaTaskIdsForSessionKey(sessionKey, sessionAgentId);
           resetAgentAttemptLifecycle(attemptLifecycleState);
           const isAutoFallbackPrimaryProbeCandidate =
@@ -386,10 +394,6 @@ export async function runEmbeddedAgentAttempt(params: RunEmbeddedAgentAttemptPar
             sessionEntry,
           });
           const fastMode = params.opts.fastMode ?? fastModeState.requestMode;
-          const configuredAuthProfileId =
-            providerOverride === defaultProvider && modelOverride === defaultModel
-              ? configuredDefaultAuthProfileId
-              : undefined;
           const agentHarnessRuntimeOverride = runOptions.agentHarnessRuntimeOverride;
           const candidateRuntime =
             agentHarnessRuntimeOverride ??
@@ -483,7 +487,9 @@ export async function runEmbeddedAgentAttempt(params: RunEmbeddedAgentAttemptPar
                 [candidateThinkingCatalog, params.prepared.configuredThinkingCatalog],
                 [providerOverride, modelOverride, candidateRuntime],
               ),
-              configuredAuthProfileId: runOptions.authProfileId ?? configuredAuthProfileId,
+              configuredAuthProfileId:
+                runOptions.authProfileId ??
+                resolveConfiguredAuthProfileId(providerOverride, modelOverride),
               modelFallbacksOverride: runOptions.modelFallbacksOverride,
               originalProvider: provider,
               cfg,
@@ -498,7 +504,10 @@ export async function runEmbeddedAgentAttempt(params: RunEmbeddedAgentAttemptPar
               body,
               transcriptBody,
               preserveCliSessionBinding: params.preserveUserFacingSessionModelState,
-              resolvedThinkLevel: candidateThinkLevel,
+              resolvedThinkLevel:
+                changedCandidate && !thinkingModel && candidateRuntime === "openclaw"
+                  ? (candidateConfiguredThinkLevel ?? candidateThinkLevel)
+                  : candidateThinkLevel,
               thinkingExplicit: candidateConfiguredThinkLevel !== undefined,
               fastMode,
               fastModeStartedAtMs,
@@ -536,10 +545,9 @@ export async function runEmbeddedAgentAttempt(params: RunEmbeddedAgentAttemptPar
                 userTurnTranscriptRecorder.isBlocked(),
               userTurnTranscriptRecorder,
               onCompactionAccounting: candidateAccounting.observe,
-              onCompactionRequestBudget: candidateAccounting.observeRequestBudget,
               onSuccessfulAuthProfile: (selection) => {
                 // Absence is a valid ambient-auth result; only an uncalled observer is unknown.
-                maintenanceAuthProfile = selection;
+                maintenanceProfiles = selection;
               },
               onLifecycleGenerationChanged: (nextLifecycleGeneration) => {
                 lifecycleGeneration = nextLifecycleGeneration;
@@ -706,9 +714,8 @@ export async function runEmbeddedAgentAttempt(params: RunEmbeddedAgentAttemptPar
     lifecycleGeneration,
     effectiveTurnThinkLevel,
     effectiveTurnThinkingCatalog,
-    maintenanceAuthProfile,
+    maintenanceProfiles,
     compactionAccounting: compactionAccounting.fact,
-    compactionRequestBudget: compactionAccounting.requestBudget,
     internalSessionTarget,
     attemptExecutionRuntime,
     messageChannel,

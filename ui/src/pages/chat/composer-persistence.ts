@@ -144,6 +144,10 @@ export class ChatComposerPersistence {
     return this.#lastPersisted?.owner;
   }
 
+  get restoring(): Promise<void> {
+    return this.#durablePersistence.restoring;
+  }
+
   get draftRevision(): number {
     return this.#latestDraftRevision;
   }

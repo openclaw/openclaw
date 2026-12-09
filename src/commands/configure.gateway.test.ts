@@ -200,9 +200,7 @@ describe("promptGatewayConfig", () => {
 
   it("rejects an empty entry in trusted proxy input", async () => {
     await runTrustedProxyPrompt({ textQueue: ["18789", "x-forwarded-user", "", "", "10.42.0.1"] });
-    const prompt = mocks.text.mock.calls.find(
-      ([options]) => options.message === "Trusted proxy IPs (comma-separated)",
-    )?.[0];
+    const prompt = mocks.text.mock.calls.at(-1)?.[0];
     expect(prompt?.validate).toBeTypeOf("function");
     expect(prompt.validate("10.42.0.1, ")).toEqual(expect.stringMatching(/IPv4.*IPv6.*CIDR/));
   });
@@ -215,9 +213,7 @@ describe("promptGatewayConfig", () => {
       confirmResult: true,
     });
     expect(result.config.gateway?.auth?.trustedProxy?.allowLoopback).toBe(true);
-    const prompt = mocks.text.mock.calls.find(
-      ([options]) => options.message === "Trusted proxy IPs (comma-separated)",
-    )?.[0];
+    const prompt = mocks.text.mock.calls.at(-1)?.[0];
     expect(prompt.validate(proxies)).toBeUndefined();
     expect(mocks.confirm).toHaveBeenCalledWith(expect.objectContaining({ initialValue: false }));
     expect(mocks.note).toHaveBeenCalledWith(

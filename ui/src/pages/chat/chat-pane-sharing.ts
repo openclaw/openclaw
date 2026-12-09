@@ -23,7 +23,6 @@ import {
   uiSessionEventMatches,
 } from "../../lib/sessions/session-key.ts";
 import { readSessionChangedEvent } from "../../lib/sessions/session-row-reconcile.ts";
-import { EXPECTED_CHAT_REFUSAL } from "./chat-error-state.ts";
 import { ChatPaneReactions } from "./chat-pane-reactions.ts";
 import { selectedChatSessionRow } from "./chat-state-route.ts";
 import {
@@ -330,7 +329,6 @@ export abstract class ChatPaneSharing extends ChatPaneReactions {
             ? "chat.mentions.unsupported"
             : "chat.sessionSuggestions.attachmentsUnsupported",
         ),
-        EXPECTED_CHAT_REFUSAL,
       );
       return;
     }

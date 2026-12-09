@@ -13,6 +13,7 @@ import { extractAssistantPhaseText } from "../../shared/chat-message-content.js"
 import type { OpenClawStateWorkerErrorPayload } from "../../state/openclaw-state-worker-error.js";
 import {
   applySessionGoalOperation,
+  createSessionTurnGoalIntent,
   prepareSessionTurnGoalMessage,
 } from "./goals-operation-policy.js";
 import { resolveSqliteSessionKey } from "./session-accessor.sqlite-scope-helpers.js";
@@ -381,7 +382,7 @@ export function createSessionActorMemoryTranscript(options: {
             continue;
           }
         }
-        const committed = appendMessage({
+        const messageInput = {
           ...append,
           message: prepareSessionTurnGoalMessage(append.message, mutation, goal?.id),
           cwd: append.cwd ?? opts.cwd,
@@ -404,7 +405,11 @@ export function createSessionActorMemoryTranscript(options: {
               admit("transaction", { kind: "session-turn-fresh", index, sourceValidation });
             }
           },
-        });
+        };
+        const committed = appendMessage(
+          messageInput,
+          mutation && goal ? createSessionTurnGoalIntent(mutation.operation, goal.id) : undefined,
+        );
         if (committed.result) {
           appendedMessages.push(committed.result);
         }

@@ -4,7 +4,7 @@ import type {
   ConfiguredModelProviderRequest,
   ConfiguredProviderRequest,
 } from "../config/types.provider-request.js";
-import { assertSecretInputResolved } from "../config/types.secrets.js";
+import { assertSecretInputResolved, type SecretInput } from "../config/types.secrets.js";
 import type { PinnedDispatcherPolicy } from "../infra/net/ssrf.js";
 import type { Api, ModelRequestHeaders } from "../llm/types.js";
 import type { PluginMetadataSnapshotOwnerMaps } from "../plugins/plugin-metadata-snapshot.types.js";
@@ -71,6 +71,14 @@ function sanitizeConfiguredRequestString(value: unknown, path: string): string |
   return trimmed ? trimmed : undefined;
 }
 
+export function resolveConfiguredBearerToken(value: SecretInput): string {
+  const token = sanitizeConfiguredRequestString(value, "request.auth.token");
+  if (!token) {
+    throw new Error("request.auth.token must resolve to a non-empty value");
+  }
+  return token;
+}
+
 /** Sanitizes provider-level request overrides after secret resolution. */
 export function sanitizeConfiguredProviderRequest(
   request: ConfiguredProviderRequest | undefined,
@@ -99,11 +107,7 @@ export function sanitizeConfiguredProviderRequest(
     if (rawAuth.mode === "provider-default") {
       auth = { mode: "provider-default" };
     } else if (rawAuth.mode === "authorization-bearer") {
-      const token = sanitizeConfiguredRequestString(rawAuth.token, "request.auth.token");
-      if (!token) {
-        throw new Error("request.auth.token must resolve to a non-empty value");
-      }
-      auth = { mode: "authorization-bearer", token };
+      auth = { mode: "authorization-bearer", token: resolveConfiguredBearerToken(rawAuth.token) };
     } else if (rawAuth.mode === "header") {
       const headerName = sanitizeConfiguredRequestString(
         rawAuth.headerName,

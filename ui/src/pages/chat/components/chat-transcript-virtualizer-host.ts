@@ -615,6 +615,10 @@ export class ChatSessionVirtualizerHost implements ChatTranscriptSession {
     return this.#acceptedRows?.some((row) => row.kind === "item") ?? false;
   }
 
+  get observedScrollTop(): number | null {
+    return this.offsetState.readNativeOffset?.() ?? null;
+  }
+
   get isPositionSettled(): boolean {
     return this.layout.ready && !this.initialRange.pending && !this.offsetState.pendingScrollOffset;
   }

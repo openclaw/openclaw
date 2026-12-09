@@ -21,7 +21,7 @@ import { realpathOrResolve } from "./path-existence.js";
 import { parseSemver } from "./runtime-guard.js";
 import type { CommandRunner } from "./update-global-command-runner.js";
 import {
-  applyNonInteractivePackageManagerEnv,
+  globalPackageManagerProbeOptions,
   type GlobalInstallManager,
 } from "./update-global-env.js";
 import {
@@ -109,7 +109,7 @@ async function resolveNpmOwner(params: {
   timeoutMs: number;
 }): Promise<NonNullable<ResolvedGlobalInstallTarget["npmOwner"]>> {
   const result = await params
-    .runCommand([params.command, "--version"], { timeoutMs: params.timeoutMs })
+    .runCommand([params.command, "--version"], globalPackageManagerProbeOptions(params.timeoutMs))
     .catch((error: unknown) => ({
       stdout: "",
       stderr: coerceErrorMessage(error),
@@ -138,7 +138,7 @@ export function isMainPackageTarget(value: string | null): boolean {
 function isExplicitPackageInstallSpec(value: string): boolean {
   const trimmed = value.trim();
   return (
-    /\.(?:tgz|tar\.gz)$/iu.test(trimmed) ||
+    /\.(?:tgz|tar\.gz|tar)$/iu.test(trimmed) ||
     trimmed.includes("://") ||
     trimmed.includes("#") ||
     /^(?:file|github|git\+ssh|git\+https|git\+http|git\+file|npm):/i.test(trimmed)
@@ -254,6 +254,9 @@ export function resolveExpectedInstalledVersionFromSpec(
     return null;
   }
   const rawVersion = normalizedSpec.slice(normalizedPackageName.length + 1).trim();
+  if (isExplicitPackageInstallSpec(rawVersion)) {
+    return null;
+  }
   // npm-package-arg classifies registry specs as exact versions with the same
   // loose SemVer check. Everything else may resolve to a different version.
   return validSemver(rawVersion, true);
@@ -844,15 +847,10 @@ async function resolveGlobalRoot(
   if (resolved.manager === "bun") {
     return inferBunGlobalRootFromPackageRoot(pkgRoot) ?? resolveBunGlobalInstallOwner().globalRoot;
   }
-  // Discovery runs while the updater owns the terminal pane: a Corepack shim must not prompt,
-  // and the probe must never wait for input that the pane cannot answer.
-  const probeEnv: NodeJS.ProcessEnv = { ...process.env };
-  applyNonInteractivePackageManagerEnv(probeEnv);
-  const res = await runCommand([resolved.command, "root", "-g"], {
-    timeoutMs,
-    env: probeEnv,
-    input: "",
-  }).catch(() => null);
+  const res = await runCommand(
+    [resolved.command, "root", "-g"],
+    globalPackageManagerProbeOptions(timeoutMs),
+  ).catch(() => null);
   if (!res || res.code !== 0) {
     return null;
   }

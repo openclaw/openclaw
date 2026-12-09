@@ -5,7 +5,11 @@ import { expectDefined } from "@openclaw/normalization-core";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createDeferred } from "../../test/helpers/promise.js";
 import type { SkillBinTrustEntry } from "../infra/exec-approvals.js";
-import { NODE_AGENT_CLI_CLAUDE_RUN_COMMAND } from "../infra/node-commands.js";
+import {
+  NODE_AGENT_CLI_CLAUDE_RUN_COMMAND,
+  NODE_WORKER_BUNDLE_INSTALL_COMMAND,
+  NODE_WORKER_WORKSPACE_PREPARE_COMMAND,
+} from "../infra/node-commands.js";
 import { NODE_DESKTOP_STREAM_COMMAND } from "../shared/node-desktop-stream.js";
 import { captureEnv, setTestEnvValue } from "../test-utils/env.js";
 import type { SkillBinsProvider } from "./runtime-skill-bins.js";
@@ -17,7 +21,43 @@ import {
   startRuntime,
 } from "./runtime.test-support.js";
 
+const pluginNodeHost = await import("./plugin-node-host.js");
+
 type SkillBinsResponse = { bins: string[] };
+it.each([NODE_WORKER_BUNDLE_INSTALL_COMMAND, NODE_WORKER_WORKSPACE_PREPARE_COMMAND])(
+  "settles %s before reconnecting for a changed command manifest",
+  async (command) => {
+    let availabilityChanged: (() => void) | undefined;
+    const watcher = vi.mocked(pluginNodeHost.watchRegisteredNodeHostCommandAvailability);
+    watcher.mockImplementationOnce((_context, changed) => {
+      availabilityChanged = changed;
+      return async () => {};
+    });
+    const held = holdInvoke();
+    const onManifestChanged = vi.fn();
+    const runtime = await startRuntime(undefined, { onManifestChanged });
+    const pending = runtime.invoke({ ...frame, command });
+    await held.entered;
+    const listing = vi.mocked(pluginNodeHost.listRegisteredNodeHostCapsAndCommands);
+    const originalListing = expectDefined(
+      listing.getMockImplementation(),
+      "plugin manifest fixture",
+    );
+    listing.mockReturnValue({ caps: [], commands: [], nodePluginTools: [] });
+    try {
+      availabilityChanged?.();
+      expect(onManifestChanged).not.toHaveBeenCalled();
+      held.release();
+      await pending;
+      expect(onManifestChanged).toHaveBeenCalledOnce();
+    } finally {
+      held.release();
+      await pending;
+      listing.mockImplementation(originalListing);
+      await runtime.close();
+    }
+  },
+);
 describe("node-host skill-bin cache", () => {
   const requests: Array<ReturnType<typeof createDeferred<SkillBinsResponse>>> = [];
   const observed = new Map<string, SkillBinTrustEntry[]>();

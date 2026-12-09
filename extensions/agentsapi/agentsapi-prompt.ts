@@ -179,6 +179,7 @@ export async function buildAgentsApiTurnInput(
     return joinSections([
       "OpenClaw runtime context for this turn (replaces earlier runtime facts):",
       buildTemporalContextText({
+        userMessage: params.userTurnTranscriptRecorder?.message,
         configuredTimezone: params.config?.agents?.defaults?.userTimezone,
         sessionStatusAvailable: toolNames.has("session_status"),
       }),

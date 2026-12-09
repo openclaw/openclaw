@@ -2,8 +2,14 @@ import { createSignal, flush } from "solid-js";
 import { expect, it, vi } from "vitest";
 import type { PluginCredentialInspection } from "../../../../packages/gateway-protocol/src/schema/plugin-credentials.ts";
 import { createDeferred } from "../../../../test/helpers/promise.ts";
+import "../../lib/toast-host.tsx";
+import { GatewayRequestError } from "../../api/gateway-connect-errors.ts";
 import { REDACTED_SENTINEL } from "../../lib/config-form-utils.ts";
 import { createInitialConfigState } from "../../lib/config/config-state-model.ts";
+import {
+  createConfigCapabilityHarness,
+  createDeferredSetServerMock,
+} from "../../lib/config/config-test-harness.ts";
 import type { GatewayPageBinding } from "../../lib/gateway-page-binding.ts";
 import { domProbe } from "../../test-helpers/dom-probe.ts";
 import { nextFrame } from "../../test-helpers/modal-dialog.ts";
@@ -86,6 +92,7 @@ async function mount(state: PluginCredentialInspection = { kind: "literal" }, wi
   const [props, setProps] = createSignal({ field: { ...field }, context: { ...context } });
   const { container } = mountSolid(() => (
     <>
+      <openclaw-toast-host />
       <p id={field.descriptionId}>Provider-owned credential help.</p>
       <div style={{ padding: "16px", "box-sizing": "border-box", width: "100%" }}>
         <PluginCredentialEditor {...props()} descriptor={descriptor} />
@@ -93,6 +100,7 @@ async function mount(state: PluginCredentialInspection = { kind: "literal" }, wi
     </>
   ));
   const editor = container.querySelector<HTMLElement>("openclaw-plugin-credential-editor")!;
+  const toastHost = container.querySelector("openclaw-toast-host")!;
   const update = async (
     contextChanges: Partial<Context> = {},
     fieldChanges: Partial<typeof field> = {},
@@ -121,6 +129,7 @@ async function mount(state: PluginCredentialInspection = { kind: "literal" }, wi
   await vi.waitFor(() => expect(editor.textContent).not.toContain("Loading"));
   return {
     editor,
+    toastHost,
     scope,
     context,
     update,
@@ -130,7 +139,9 @@ async function mount(state: PluginCredentialInspection = { kind: "literal" }, wi
       return editor.querySelector<HTMLInputElement>("input")!;
     },
     committed: (value: unknown) =>
-      vi.waitFor(() => expect(context.onCommit).toHaveBeenCalledWith(path, value)),
+      vi.waitFor(() =>
+        expect(context.onCommit).toHaveBeenCalledWith(path, value, expect.any(Function)),
+      ),
   };
 }
 function clickButton(editor: Element, label: string) {
@@ -223,7 +234,7 @@ it.each(["button", "modal"])("blocks %s dismissal during Save", async (dismissal
 });
 
 it("keeps a successor reference busy when a retired save completes", async () => {
-  const { editor, context, scope, update, click } = await mount(reference());
+  const { editor, context, scope, toastHost, update, click } = await mount(reference());
   const retired = createDeferred<boolean>();
   const successor = createDeferred<boolean>();
   vi.mocked(context.onCommit)
@@ -240,7 +251,7 @@ it("keeps a successor reference busy when a retired save completes", async () =>
   flush();
   click("Save");
   expect(context.onCommit).toHaveBeenCalledTimes(2);
-  retired.resolve(true);
+  retired.resolve(false);
   await retired.promise;
   await nextFrame();
   flush();
@@ -248,6 +259,7 @@ it("keeps a successor reference busy when a retired save completes", async () =>
   expect(id.value).toBe("SUCCESSOR_KEY");
   expect(button(editor, "Saving…").disabled).toBe(true);
   expect(button(editor, "Cancel").disabled).toBe(true);
+  expect(toastHost.toasts).toHaveLength(0);
 
   successor.resolve(true);
   await vi.waitFor(() => expect(modal(editor)).toBeNull());
@@ -306,7 +318,11 @@ it("retries inspection after a saved credential without retaining the command er
   await vi.waitFor(() => expect(scope.client.request).toHaveBeenCalledTimes(3));
   await vi.waitFor(() => expect(editor.querySelector('[role="alert"]')).toBeNull());
   expect(editor.querySelector("input")).toBe(input);
-  expect(context.onCommit).toHaveBeenCalledExactlyOnceWith(path, "synthetic-saved-key");
+  expect(context.onCommit).toHaveBeenCalledExactlyOnceWith(
+    path,
+    "synthetic-saved-key",
+    expect.any(Function),
+  );
 });
 
 it("commits when focus leaves for another credential, but not its own reveal button", async () => {
@@ -320,7 +336,11 @@ it("commits when focus leaves for another credential, but not its own reveal but
   expect(first.context.onCommit).not.toHaveBeenCalled();
   second.input.focus();
   await vi.waitFor(() => expect(first.context.onCommit).toHaveBeenCalledOnce());
-  expect(first.context.onCommit).toHaveBeenCalledWith(path, "synthetic-first-key");
+  expect(first.context.onCommit).toHaveBeenCalledWith(
+    path,
+    "synthetic-first-key",
+    expect.any(Function),
+  );
   expect(second.context.onCommit).not.toHaveBeenCalled();
 });
 
@@ -418,21 +438,33 @@ it.each(["env", "file"] as const)("edits %s references; Cancel never patches", a
   await committed({ source: changedSource, provider: "changed", id: changedId });
 });
 
-it("retains the reference draft and Cancel until a failed write's retry succeeds", async () => {
-  const { editor, context, text, click } = await mount(
+it("toasts once for an unconfirmed reference save and keeps ordinary Save and Cancel", async () => {
+  const { editor, context, toastHost, update, click } = await mount(
     reference("env", "ORIGINAL_KEY", "default", true),
   );
-  vi.mocked(context.onCommit).mockResolvedValueOnce(false).mockResolvedValueOnce(true);
-  await open(editor);
+  vi.mocked(context.onCommit)
+    .mockImplementationOnce(async (_path, _value, reportUnconfirmed) => {
+      reportUnconfirmed("unconfirmed");
+      return false;
+    })
+    .mockResolvedValueOnce(true);
+  const { dialog } = await open(editor);
   const id = identifierInput(editor);
   editInput(id, "CHANGED_KEY");
   flush();
   click("Save");
   await vi.waitFor(() =>
-    expect(text('[role="alert"]')).toContain("OpenClaw couldn’t confirm the save."),
+    expect(dialog.textContent).toContain("OpenClaw couldn’t confirm the save."),
   );
+  expect(dialog.querySelectorAll('.app-toast[role="alert"]')).toHaveLength(1);
+  expect(
+    editor.querySelector('.plugin-credential__dialog [role="alert"]:not(.app-toast)'),
+  ).toBeNull();
   expect(id.value).toBe("CHANGED_KEY");
   expect(button(editor, "Cancel")).toBeDefined();
+  const notice = toastHost.toasts[0];
+  await update();
+  expect(toastHost.toasts.map((toast) => toast.id)).toEqual([notice?.id]);
   editInput(id, "RETRIED_KEY");
   flush();
   expect(vi.mocked(context.onCommit).mock.calls[0]?.[1]).toEqual({
@@ -444,27 +476,32 @@ it("retains the reference draft and Cancel until a failed write's retry succeeds
   await vi.waitFor(() => expect(modal(editor)).toBeNull());
 });
 
-it("clears a rejected discard while retrying without losing the reference draft", async () => {
-  const { editor, context, text } = await mount(reference());
+it("toasts an unconfirmed discard without losing the reference draft", async () => {
+  const { editor, context } = await mount(reference());
   const retried = createDeferred<boolean>();
-  vi.mocked(context.onCommit).mockResolvedValueOnce(false);
+  vi.mocked(context.onCommit).mockImplementationOnce(async (_path, _value, reportUnconfirmed) => {
+    reportUnconfirmed("unconfirmed");
+    return false;
+  });
   vi.mocked(context.onDiscard)
-    .mockRejectedValueOnce(new Error("Discard unavailable"))
+    .mockImplementationOnce(async (reportUnconfirmed) => {
+      reportUnconfirmed("unconfirmed");
+      return false;
+    })
     .mockReturnValueOnce(retried.promise);
-  await open(editor);
+  const { dialog } = await open(editor);
   const id = identifierInput(editor);
   editInput(id, "CHANGED_KEY");
   await vi.waitFor(() => expect(button(editor, "Save").disabled).toBe(false));
   button(editor, "Save").click();
   await vi.waitFor(() =>
-    expect(text('[role="alert"]')).toContain("OpenClaw couldn’t confirm the save."),
+    expect(dialog.textContent).toContain("OpenClaw couldn’t confirm the save."),
   );
   button(editor, "Cancel").click();
-  await vi.waitFor(() => expect(text('[role="alert"]')).toContain("Discard unavailable"));
+  await vi.waitFor(() => expect(dialog.textContent).toContain("Your draft is kept."));
 
   button(editor, "Cancel").click();
   await vi.waitFor(() => expect(button(editor, "Cancel").disabled).toBe(true));
-  await vi.waitFor(() => expect(editor.querySelector('[role="alert"]')).toBeNull());
   expect(identifierInput(editor)).toBe(id);
   expect(id.value).toBe("CHANGED_KEY");
   expect(modal(editor)).not.toBeNull();
@@ -482,7 +519,7 @@ it("keeps environment fallback inspect-only", async () => {
 
 it("keeps controls within a mobile viewport and rejects invalid environment IDs", async () => {
   const width = 390;
-  const { editor } = await mount({ kind: "missing" }, width);
+  const { editor, toastHost, context } = await mount({ kind: "missing" }, width);
   expect(document.documentElement.scrollWidth).toBeLessThanOrEqual(width);
   const { dialog } = await open(editor, "Use a secret reference");
   const rect = dialog.getBoundingClientRect();
@@ -493,6 +530,111 @@ it("keeps controls within a mobile viewport and rejects invalid environment IDs"
   editInput(input, "invalid lower-case env id");
   flush();
   expect(button(editor, "Save").disabled).toBe(true);
+  expect(context.onCommit).not.toHaveBeenCalled();
+  expect(toastHost.toasts).toHaveLength(0);
+});
+
+it("keeps an invalid saved value in the field description, not a toast", async () => {
+  const { editor, toastHost, update } = await mount({ kind: "invalid" });
+  await update({}, { value: { source: "env", provider: "default", id: "invalid value" } });
+  const input = editor.querySelector("input")!;
+  const descriptions = input.getAttribute("aria-describedby")?.split(" ") ?? [];
+  expect(input.getAttribute("aria-invalid")).toBe("true");
+  expect(descriptions.map((id) => document.getElementById(id)?.textContent)).toEqual([
+    "Provider-owned credential help.",
+    "OpenClaw can’t use the saved value. Enter a new value or use a secret reference.",
+  ]);
+  expect(editor.querySelector('[role="alert"]')).toBeNull();
+  expect(toastHost.toasts).toHaveLength(0);
+});
+
+it("toasts once on a reported unconfirmed literal save without exposing the draft or adding Retry", async () => {
+  const { editor, input, context, toastHost } = await mount();
+  const draft = "synthetic-unconfirmed-literal";
+  vi.mocked(context.onCommit).mockImplementationOnce(async (_path, _value, reportUnconfirmed) => {
+    reportUnconfirmed("unconfirmed");
+    return false;
+  });
+  editInput(input, draft);
+  input.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+  await vi.waitFor(() => expect(toastHost.toasts).toHaveLength(1));
+  expect(toastHost.toasts[0]?.options.severity).toBe("error");
+  expect(toastHost.toasts[0]?.options.durationMs).toBeUndefined();
+  expect(toastHost.toasts[0]?.options.message).toBe(
+    "OpenClaw couldn’t confirm the save. Your draft is still here.",
+  );
+  expect(input.value).toBe(draft);
+  expect(editor.textContent).not.toContain("Retry");
+  expect(context.onCommit).toHaveBeenCalledExactlyOnceWith(path, draft, expect.any(Function));
+});
+
+it("does not resubmit a literal on blur after Enter unless the field was edited again", async () => {
+  const { input, context } = await mount();
+  const commit = vi.mocked(context.onCommit);
+  const pending = createDeferred<boolean>();
+  commit.mockImplementationOnce(async (_path, _value, reportFailure) => {
+    reportFailure("unconfirmed");
+    return pending.promise;
+  });
+  commit.mockResolvedValueOnce(false);
+  const draft = "synthetic-first-edit";
+  input.focus();
+  editInput(input, draft);
+  input.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+  await vi.waitFor(() => expect(input.disabled).toBe(true));
+  pending.resolve(false);
+  await vi.waitFor(() => expect(input.disabled).toBe(false));
+  expect(input.value).toBe(draft);
+
+  input.focus();
+  expect(document.activeElement).toBe(input);
+  input.blur();
+  expect(commit).toHaveBeenCalledExactlyOnceWith(path, draft, expect.any(Function));
+
+  input.focus();
+  input.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+  expect(commit).toHaveBeenCalledTimes(2);
+  expect(commit).toHaveBeenLastCalledWith(path, draft, expect.any(Function));
+  await nextFrame();
+  await vi.waitFor(() => expect(input.disabled).toBe(false));
+  input.focus();
+  editInput(input, "synthetic-second-edit");
+  input.blur();
+  expect(commit).toHaveBeenCalledTimes(3);
+  expect(commit).toHaveBeenLastCalledWith(path, "synthetic-second-edit", expect.any(Function));
+});
+
+it("keeps the earlier Settings failure without toasting a queued credential that never sent", async () => {
+  const { request, submissions, firstSet } = createDeferredSetServerMock();
+  const { runtimeConfig } = createConfigCapabilityHarness(request);
+  const { input, context, toastHost } = await mount();
+  await runtimeConfig.ensureLoaded();
+  vi.mocked(context.onCommit).mockImplementation((fieldPath, value, reportUnconfirmed) => {
+    runtimeConfig.patchForm(fieldPath, value);
+    return runtimeConfig.flushFormChanges(reportUnconfirmed);
+  });
+  runtimeConfig.patchForm(["count"], 2);
+  const first = runtimeConfig.flushFormChanges();
+  const draft = "synthetic-queued-credential";
+  try {
+    editInput(input, draft);
+    input.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+    await vi.waitFor(() => expect(input.disabled).toBe(true));
+    firstSet.reject(
+      new GatewayRequestError({ code: "UNAVAILABLE", message: "Earlier Settings write timed out" }),
+    );
+    await expect(first).resolves.toBe(false);
+    await vi.waitFor(() => expect(input.disabled).toBe(false));
+    expect(runtimeConfig.state.lastError).toContain("Earlier Settings write timed out");
+    expect(submissions).toHaveLength(1);
+    expect(submissions[0]?.raw).not.toContain(draft);
+    expect(input.value).toBe(draft);
+    expect(toastHost.toasts).toHaveLength(0);
+  } finally {
+    firstSet.resolve({});
+    await first;
+    runtimeConfig.dispose();
+  }
 });
 
 it("rejects stale reference edits after config changes and clears on Gateway retirement", async () => {

@@ -212,7 +212,12 @@ suite.define(() => {
           HOME_PANEL_TOGGLE_EVENT,
         );
         await expect(rpc(reader, "chat.history", { sessionKey: homeKey })).rejects.toThrow();
-        await dock.getByText(/^This Home is unavailable\./).waitFor({ state: "visible" });
+        await dock
+          .getByText(
+            "OpenClaw couldn’t open Home. Choose New session or open another session from Sessions.",
+            { exact: true },
+          )
+          .waitFor({ state: "visible" });
         expect(
           await dock.getByRole("textbox", { name: "Chat composer", exact: true }).count(),
         ).toBe(0);

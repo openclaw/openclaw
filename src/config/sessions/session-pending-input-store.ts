@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { observeDiagnosticsTimelinePhases } from "../../infra/diagnostics-timeline.js";
+import { throwSqliteLifecycleErrors } from "../../infra/sqlite-lifecycle-errors.js";
 import { hasSqliteWorkerOutcomeUnknown } from "../../infra/sqlite-worker-contract.js";
 import { registerOpenClawAgentDatabaseAsyncResource } from "../../state/openclaw-agent-db-resources.js";
 import { runOpenClawAgentWriteTransaction } from "../../state/openclaw-agent-db.js";
@@ -113,7 +114,7 @@ export async function preparePendingInputStore(
   let revoked = false;
   let revokeCustody = () => {};
   const pending = new Set<Promise<unknown>>();
-  const failures: unknown[] = [];
+  const failures = new Set<unknown>();
   const drain = async () => {
     while (pending.size) {
       await Promise.allSettled(pending);
@@ -121,9 +122,7 @@ export async function preparePendingInputStore(
   };
   const settled = async () => {
     await drain();
-    if (failures.length) {
-      throw failures[0];
-    }
+    throwSqliteLifecycleErrors([...failures], "Pending input settlement failed");
   };
   const unregister = registerOpenClawAgentDatabaseAsyncResource({
     agentId: options.agentId ?? resolved.agentId,
@@ -148,7 +147,8 @@ export async function preparePendingInputStore(
     void operation.then(
       () => pending.delete(operation),
       (error: unknown) => {
-        failures.push(error);
+        // Retirement can rethrow the same mutation failure it waited for.
+        failures.add(error);
         pending.delete(operation);
       },
     );

@@ -32,6 +32,8 @@ export type SystemAgentOperationResult = {
   exitsInteractive?: boolean;
   message?: string;
   pluginCapabilityReview?: SystemAgentPluginCapabilityReview;
+  /** Exact reviewed Template with acknowledgements supplied by the host consent owner. */
+  preparedTemplateOperation?: Extract<SystemAgentOperation, { kind: "template-install" }>;
   nextInput?: string;
   /** Agent TUI exited via /openclaw: re-enter the shell even without a request. */
   returnToShell?: boolean;

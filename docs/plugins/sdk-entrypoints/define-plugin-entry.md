@@ -139,6 +139,12 @@ export default definePluginEntry({
   list operation below closes. Prepare the facts needed by late host mapping
   before that boundary.
 
+  A provider can declare `sessionEntryScope` when its listing and returned
+  `sessionKey` bindings use only entries matched by `pluginOwnerId`, the named
+  `pluginFields` under a plugin's session extension, or `cliBackend`. The Gateway
+  can then capture only matching entries using the resident row indexes. In a
+  multi-provider listing the shared snapshot can include other providers' entries.
+
   `sessionEntries.revision`, when present, is an opaque token for immutable local
   entry facts, including configuration and selection scope. Providers may weakly
   cache derived metadata by that token, together with their own query and config

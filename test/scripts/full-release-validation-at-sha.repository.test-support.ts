@@ -121,16 +121,23 @@ console.log(JSON.stringify({ valid: true, current: { runId: "123" }, root: { run
   if (options.unreachableContributionRecord) {
     write("squashed.txt", "pre-squash pull request head\n");
   }
+  for (const [relativePath, content] of Object.entries(options.targetSource ?? {})) {
+    write(relativePath, content);
+  }
+  const auditedTarget = commit("test: release source");
   if (options.candidateOwned) {
+    const version = (
+      JSON.parse(readFileSync(join(checkout, "package.json"), "utf8")) as { version: string }
+    ).version;
     write(
       "CHANGELOG.md",
-      `## 2026.8.1
+      `## ${version}
 
 ${options.releaseNotes ?? "Release notes for the selected candidate."}
 
 ### Complete contribution record
 
-This audited record covers the complete ${oldWorkflowSha}..${recordTarget} history: 1 in-range PR + 0 retained seed-only PRs = 1 unique PR.
+This audited record covers the complete ${oldWorkflowSha}..${options.unreachableContributionRecord ? recordTarget : auditedTarget} history: 1 in-range PR + 0 retained seed-only PRs = 1 unique PR.
 
 #### Pull requests
 
@@ -138,10 +145,7 @@ This audited record covers the complete ${oldWorkflowSha}..${recordTarget} histo
 `,
     );
   }
-  for (const [relativePath, content] of Object.entries(options.targetSource ?? {})) {
-    write(relativePath, content);
-  }
-  const targetSha = commit("test: release target");
+  const targetSha = options.candidateOwned ? commit("test: release target") : auditedTarget;
   if (options.targetAlreadyRemote !== false) {
     runGit(checkout, ["push", "-u", "origin", releaseRef]);
   }

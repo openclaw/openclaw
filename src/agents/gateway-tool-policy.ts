@@ -8,6 +8,12 @@ import type { AnyAgentTool } from "./agent-tools.types.js";
 import { isCodeModeControlTool } from "./code-mode-control-tools.js";
 import { markToolExecutionRefused } from "./tool-effect-receipt.js";
 import { ToolAuthorizationError } from "./tool-input-error.js";
+import {
+  boundToolOperations,
+  hasToolActionSelector as hasAction,
+  toolPolicyNames,
+} from "./tool-operation-identity.js";
+import { restrictToolOperations } from "./tool-operation-policy.js";
 import { normalizeToolPolicyName } from "./tool-policy-shared.js";
 
 type GatewayToolPolicyTarget = { name: string; parameters: unknown };
@@ -29,20 +35,6 @@ function policyActions(policy: GatewayToolPolicyConfig, name: string): string[] 
   return lists.length
     ? lists.reduce((result, next) => result.filter((action) => next.includes(action)))
     : undefined;
-}
-
-function hasAction(schema: unknown): boolean {
-  if (!isRecord(schema)) {
-    return false;
-  }
-  return (
-    Boolean(isRecord(schema.properties) && schema.properties.action) ||
-    [schema.anyOf, schema.oneOf, schema.allOf].some(
-      (variants) =>
-        Array.isArray(variants) &&
-        variants.some((variant) => isRecord(variant) && hasAction(variant)),
-    )
-  );
 }
 
 function narrowActions(
@@ -110,8 +102,16 @@ export function createGatewayToolPolicyAssertion(
     if (!policy || isGatewayToolPolicyControl(tool) || isCodeModeControlTool(tool)) {
       return;
     }
+    if (
+      boundToolOperations(tool) &&
+      toolPolicyNames(tool).every(
+        (id) => toolAllowed(policy, id) && policyActions(policy, id) === undefined,
+      )
+    ) {
+      return;
+    }
     const name = normalizeToolPolicyName(tool.name);
-    if (!toolAllowed(policy, name)) {
+    if (!toolAllowed(policy, name) || boundToolOperations(tool)) {
       throw gatewayPolicyDenial(`Gateway tool policy denies tool "${name}".`);
     }
     const actions = policyActions(policy, name);
@@ -141,6 +141,13 @@ export function applyGatewayToolPolicy<T extends GatewayToolPolicyTarget>(
   return tools.flatMap((tool) => {
     if (isGatewayToolPolicyControl(tool) || isCodeModeControlTool(tool)) {
       return [bind(tool, false)];
+    }
+    if (boundToolOperations(tool)) {
+      const admitted = restrictToolOperations(
+        tool,
+        (id) => toolAllowed(policy, id) && policyActions(policy, id) === undefined,
+      );
+      return admitted ? [bind(admitted, false)] : [];
     }
     const name = normalizeToolPolicyName(tool.name);
     if (!toolAllowed(policy, name)) {

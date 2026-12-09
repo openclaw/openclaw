@@ -115,7 +115,7 @@ export function createLifecycleEventBroadcastHandler(params: {
           )
         : undefined;
     const publish = () =>
-      withPreparedEventRow(projection, query, (read, ancestors) => {
+      withPreparedEventRow(projection, query, (read, ancestors, record) => {
         const current = captured ?? projection?.capture(query);
         if (
           params.getSessionRowProjection?.() !== projection ||
@@ -123,7 +123,6 @@ export function createLifecycleEventBroadcastHandler(params: {
         ) {
           return;
         }
-        const record = read?.describe(query);
         const sessionRow = record && read?.present(record);
         const activeRunState =
           capacityState ??

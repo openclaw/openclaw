@@ -20,7 +20,7 @@ type ChatBroadcastContext = Pick<
   GatewayRequestContext,
   "broadcast" | "nodeSendToSession" | "agentRunSeq"
 > &
-  Partial<Pick<GatewayRequestContext, "getRuntimeConfig" | "chatRunState">>;
+  Partial<Pick<GatewayRequestContext, "getRuntimeConfig" | "chatRunState" | "broadcastToConnIds">>;
 
 type SideResultPayload = {
   kind: "btw";
@@ -100,6 +100,8 @@ type ChatBroadcastParams = {
   agentId?: string;
   /** The ending run's facts when its runtime id differs from `runId`. */
   notificationRun?: NotificationRunFacts;
+  /** Only this admitted connection receives the command's private display. */
+  privateDisplay?: { connId: string; message: Record<string, unknown>; deltaText?: string };
 };
 
 function broadcastChatPayload(
@@ -190,7 +192,26 @@ function broadcastChatFrame(
       agentId: payloadAgentId,
     }),
   };
-  broadcastChatPayload({ ...params, agentId: payloadAgentId }, "chat", payload, opts);
+  const privateDisplay = params.privateDisplay;
+  const privateRecipients = privateDisplay ? new Set([privateDisplay.connId]) : undefined;
+  broadcastChatPayload(
+    { ...params, agentId: payloadAgentId },
+    "chat",
+    payload,
+    privateRecipients ? { ...opts, excludeConnIds: privateRecipients } : opts,
+  );
+  if (privateDisplay && privateRecipients) {
+    params.context.broadcastToConnIds?.(
+      "chat",
+      {
+        ...payload,
+        message: projectChatDisplayMessage(privateDisplay.message),
+        ...(params.state === "delta" ? { deltaText: privateDisplay.deltaText ?? "" } : {}),
+      },
+      privateRecipients,
+      opts,
+    );
+  }
 }
 
 /** Text-only clients need one acknowledgment; queue-aware clients use pending inputs. */

@@ -24,6 +24,7 @@ import { normalizeUniqueTrimmedStringList } from "openclaw/plugin-sdk/string-coe
 import { resolveWhatsAppAccount } from "./accounts.js";
 import { getWhatsAppApprovalApprovers, whatsappApprovalAuth } from "./approval-auth.js";
 import { listWhatsAppDeliveredMessageIdentities } from "./inbound/send-result.js";
+import { isWhatsAppGroupJid, normalizeWhatsAppTarget } from "./normalize-target.js";
 import { buildWhatsAppReactionTargetKey } from "./reaction-target.js";
 import { getOptionalWhatsAppRuntime } from "./runtime.js";
 
@@ -295,6 +296,7 @@ export async function maybeResolveWhatsAppApprovalReaction(params: {
   const reaction = msg.message?.reactionMessage;
   const reactionKey = reaction?.text?.trim() ?? "";
   const messageId = reaction?.key?.id?.trim() ?? "";
+  const conversationId = normalizeWhatsAppTarget(msg.key?.remoteJid ?? "");
   const remoteJids = normalizeUniqueTrimmedStringList([
     reaction?.key?.remoteJid,
     msg.key?.remoteJid,
@@ -322,6 +324,12 @@ export async function maybeResolveWhatsAppApprovalReaction(params: {
 
   let matchedTarget: ResolvedWhatsAppApprovalReactionTarget | null = null;
   for (const remoteJid of normalizeUniqueTrimmedStringList(candidateRemoteJids)) {
+    if (
+      (isWhatsAppGroupJid(remoteJid) || (conversationId && isWhatsAppGroupJid(conversationId))) &&
+      normalizeWhatsAppTarget(remoteJid) !== conversationId
+    ) {
+      continue;
+    }
     const candidateTarget = await resolveWhatsAppApprovalReactionTargetWithPersistence({
       accountId,
       remoteJid,
@@ -355,9 +363,10 @@ export async function maybeResolveWhatsAppApprovalReaction(params: {
       channel: "whatsapp",
       accountId: params.accountId,
       senderId: actorId,
+      conversationId: target.remoteJid,
     },
     approvers: getWhatsAppApprovalApprovers({ cfg: params.cfg, accountId: params.accountId }),
-    authorizeActorAction: (input) => whatsappApprovalAuth.authorizeActorAction(input),
+    authorizeActorAction: (input) => whatsappApprovalAuth.authorizeActorActionAsync(input),
     loadResolver: async () =>
       (await import("openclaw/plugin-sdk/approval-gateway-runtime")).resolveApprovalOverGateway,
     clearTarget: () =>

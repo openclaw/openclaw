@@ -148,6 +148,11 @@ export type CapturedSessionStoreTargetInventory = Omit<
   retiredAgentIds: string[];
 };
 
+export type SessionStoreInventoryExclusions = {
+  agentIds?: ReadonlySet<string>;
+  databasePaths?: ReadonlySet<string>;
+};
+
 /** Keep process-owned routing and admission facts on the host before physical qualification. */
 export function captureSessionStoreTargetInventory(
   cfg: OpenClawConfig,
@@ -155,6 +160,7 @@ export function captureSessionStoreTargetInventory(
   inputEnv?: NodeJS.ProcessEnv,
   selection?: SessionStoreTargetInventoryRequest["selection"],
   admission: "read" | "write" = "write",
+  exclusions?: SessionStoreInventoryExclusions,
 ): CapturedSessionStoreTargetInventory {
   const environment = captureSessionStoreEnvironment(cfg, inputEnv);
   const { config, env, serialized } = environment;
@@ -172,6 +178,14 @@ export function captureSessionStoreTargetInventory(
   const excludedDatabasePaths = new Set(
     refusals.flatMap((refusal) => refusal.paths.map((pathname) => path.resolve(pathname))),
   );
+  if (selection === "recovery" || selection === "configured") {
+    for (const agentId of exclusions?.agentIds ?? []) {
+      excludedAgentIds.add(normalizeAgentId(agentId));
+    }
+    for (const pathname of exclusions?.databasePaths ?? []) {
+      excludedDatabasePaths.add(path.resolve(pathname));
+    }
+  }
   const { agentIds, paths, logicalPaths, roots, retired, perAgent } =
     captureSessionStoreInventoryRouting(environment, inputAgentIds, excludedAgentIds);
   return {
@@ -184,7 +198,7 @@ export function captureSessionStoreTargetInventory(
     logicalPaths: [...logicalPaths],
     roots: [...roots],
     retiredAgentIds: perAgent ? [...retired] : [],
-    ...(refusals.length > 0
+    ...(excludedAgentIds.size > 0 || excludedDatabasePaths.size > 0
       ? {
           recoveryExclusions: {
             agentIds: [...excludedAgentIds],

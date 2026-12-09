@@ -44,8 +44,9 @@ vi.mock("../../infra/directory-durability.js", async (importOriginal) => {
 vi.mock("../../commands/node-runtime-diagnostics.js", () => ({
   collectNodeRuntimeFindings: async () => [],
 }));
-vi.mock("../../commands/doctor-session-sqlite-warnings.js", () => ({
-  readSessionSqliteMigrationWarnings: () => [],
+vi.mock("../../commands/doctor-session-sqlite-warnings.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../commands/doctor-session-sqlite-warnings.js")>()),
+  readSessionSqliteMigrationStatus: () => ({ warnings: [], historicalNotices: [] }),
 }));
 vi.mock("../../infra/deferred-plugin-migrations.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../infra/deferred-plugin-migrations.js")>()),

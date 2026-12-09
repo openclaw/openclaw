@@ -24,6 +24,20 @@ export function getWebhookLegacyListener(req: IncomingMessage): LegacyEndpoint |
   return forwardedRequests.get(req);
 }
 
+const validatedClientIps = resolveGlobalSingleton(
+  Symbol.for("openclaw.pluginHttpRequestClientIps"),
+  () => new WeakMap<IncomingMessage, string>(),
+);
+
+/** Host-owned client address after Gateway trusted-proxy attribution. */
+export function markPluginHttpRequestClientIp(req: IncomingMessage, clientIp: string): void {
+  validatedClientIps.set(req, clientIp);
+}
+
+export function getPluginHttpRequestClientIp(req: IncomingMessage): string | undefined {
+  return validatedClientIps.get(req);
+}
+
 function hasEndpoint(endpoints: readonly LegacyEndpoint[] | undefined, endpoint: LegacyEndpoint) {
   return (
     endpoints?.some(

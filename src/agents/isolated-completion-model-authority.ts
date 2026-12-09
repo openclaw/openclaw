@@ -55,7 +55,7 @@ export function resolveIsolatedStreamParams(
 
 export function prepareIsolatedHostAuthorization<
   T extends Pick<AgentHarnessIsolatedCompletionParams, "model" | "auth">,
->(harness: AgentHarness, authorization: T): T {
+>(harness: Pick<AgentHarness, "id">, authorization: T): T {
   if (harness.id === "openclaw") {
     return authorization;
   }

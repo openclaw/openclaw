@@ -64,7 +64,6 @@ function surface(mode: Mode) {
     agentId: "main",
     sessionKey: "agent:main:main",
     modelToolsEnabled: true,
-    loadsOnDemandTools: true,
   });
   assert.equal(runtime.codeModeControlsEnabled, mode === "code-mode");
   const tools = createOpenClawCodingTools({

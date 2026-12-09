@@ -11,6 +11,7 @@ import { NODE_WORKER_INFERENCE_SETUP_ERROR } from "../infra/node-runner-inventor
 import { isPathInside } from "../infra/path-guards.js";
 import { resolveRuntimeDeployEntrypointUrl } from "../infra/runtime-process-url.js";
 import { resolveRuntimeArgs, resolveRuntimeWorkerEnv } from "../infra/runtime-worker-url.js";
+import { createSubsystemLogger } from "../logging/subsystem.js";
 import {
   createChildAdapter,
   type AwaitedStdoutChildAdapter,
@@ -54,6 +55,8 @@ import {
 } from "./node-worker-output.js";
 import type { NodeWorkerProcessIdentity } from "./node-worker-process-identity.js";
 import type { NodeWorkerWorkspaceLaunchReference } from "./node-worker-workspace-identity.js";
+
+const log = createSubsystemLogger("node/worker");
 
 export type NodeWorkerChildAdapter = AwaitedStdoutChildAdapter & {
   confirmExtinction?: () => boolean;
@@ -212,6 +215,10 @@ export async function prepareNodeWorkerLaunchTransport(
         : undefined;
       let ownedAdapter: NodeWorkerChildAdapter | undefined;
       try {
+        log.debug("Worker launch phase", {
+          phase: "relay-spawn-requested",
+          launchId: options.input.launchId,
+        });
         const { adapter, ready } = await createServiceChildRelayAdapter({
           ...workerOptions,
           ...(nativeProcessOwnerSupported ? { nativeProcessOwnerSupported: true as const } : {}),

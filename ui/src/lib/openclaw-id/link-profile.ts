@@ -8,6 +8,7 @@ import {
 } from "../../api/gateway-connect-errors.ts";
 import type { GatewayBrowserClient } from "../../api/gateway.ts";
 import { resolveControlUiPaths } from "../../app/browser.ts";
+import { retryControlUiImport } from "../../app/stale-chunk-reload.ts";
 import { openClawIdAccount, readOpenClawIdSignOutGeneration } from "./account.ts";
 import type { OpenClawIdLinkOutcome } from "./device-sign-in.ts";
 
@@ -40,8 +41,9 @@ export async function linkOpenClawIdToProfile(
       }
     }
   }
-  const { showDeviceSignInDialog } =
-    await import("../../components/openclaw-id/device-sign-in-dialog.tsx");
+  const { showDeviceSignInDialog } = await retryControlUiImport(
+    () => import("../../components/openclaw-id/device-sign-in-dialog.tsx"),
+  );
   const done = await showDeviceSignInDialog({
     client,
     basePath: resolveControlUiPaths(window.location.pathname)[0],

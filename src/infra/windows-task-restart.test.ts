@@ -1,3 +1,4 @@
+import { spawnSync, type SpawnOptions } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -49,13 +50,6 @@ function executeRestart(command: (line: string) => number, env: NodeJS.ProcessEn
     return command(line);
   }).join("\n");
   return { commands, output };
-}
-
-function decodeCmdPathArg(value: string): string {
-  const trimmed = value.trim();
-  const withoutQuotes =
-    trimmed.startsWith('"') && trimmed.endsWith('"') ? trimmed.slice(1, -1) : trimmed;
-  return withoutQuotes.replace(/\^!/g, "!").replace(/%%/g, "%");
 }
 
 // Execute the emitted batch control flow with native commands stubbed. Unknown
@@ -128,10 +122,12 @@ afterEach(() => {
 beforeEach(() => {
   process.argv = [process.execPath, "C:\\OpenClaw\\dist\\entry.js", "gateway", "--port", "18789"];
   unref.mockReset();
-  spawnMock.mockReset().mockImplementation((_file: string, args: string[]) => {
-    scriptPath = decodeCmdPathArg(expectDefined(args[3], "helper path"));
-    return { unref };
-  });
+  spawnMock
+    .mockReset()
+    .mockImplementation((_file: string, _args: string[], options: SpawnOptions) => {
+      scriptPath = options.env?.OPENCLAW_RESTART_SCRIPT;
+      return { unref };
+    });
   resolvePreferredOpenClawTmpDirMock.mockReset().mockReturnValue(tempDirs.make("task-restart-"));
   resolveTaskScriptPathMock.mockReset().mockImplementation((env) => {
     const home = env.USERPROFILE || env.HOME || os.homedir();
@@ -141,22 +137,15 @@ beforeEach(() => {
 });
 
 it("writes a detached schtasks relaunch helper", () => {
-  const tmpDir = tempDirs.make("openclaw&(restart)-");
+  const tmpDir = tempDirs.make("openclaw &(restart)!%OS%-");
   resolvePreferredOpenClawTmpDirMock.mockReturnValue(tmpDir);
   const result = relaunchGatewayScheduledTask({ OPENCLAW_PROFILE: "work" });
   const cmdExePath = getWindowsCmdExePath();
   const spawnCall = expectDefined(spawnMock.mock.calls[0], "restart helper spawn call");
-  const seenCommandArg = expectDefined(spawnCall[1][3], "scheduled-task command argument");
   expect(spawnMock).toHaveBeenCalledOnce();
-  expect(seenCommandArg.startsWith('"')).toBe(true);
-  expect(seenCommandArg.endsWith('"')).toBe(true);
-  expect(seenCommandArg).toContain("&");
   expect(result).toMatchObject({ ok: true, method: "schtasks" });
-  expect(spawnCall).toStrictEqual([
-    cmdExePath,
-    ["/d", "/s", "/c", seenCommandArg],
-    { detached: true, stdio: "ignore", windowsHide: true },
-  ]);
+  expect(spawnCall[0]).toBe(cmdExePath);
+  expect(spawnCall[2]).toMatchObject({ detached: true, stdio: "ignore", windowsHide: true });
   expect(unref).toHaveBeenCalledOnce();
   const script = readScript();
   // ASCII helper scripts stay marker-free UTF-8 bytes.
@@ -178,6 +167,11 @@ it("writes a detached schtasks relaunch helper", () => {
     expect(script).toContain(fragment);
   }
   expect(script).not.toContain("Get-ScheduledTask");
+  if (process.platform === "win32") {
+    // Exercise the actual invocation without restarting a task on the test host.
+    fs.writeFileSync(expectDefined(scriptPath, "helper path"), "@exit /b 42\r\n");
+    expect(spawnSync(cmdExePath, spawnCall[1], spawnCall[2]).status).toBe(42);
+  }
 });
 
 it.each([

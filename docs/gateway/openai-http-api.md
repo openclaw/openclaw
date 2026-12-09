@@ -18,6 +18,8 @@ Once enabled, it serves all of these on the same port as the Gateway (WS + HTTP 
 
 `POST /v1/responses` is enabled separately with `gateway.http.endpoints.responses.enabled`. See [OpenResponses API](/gateway/openresponses-http-api).
 
+The model and embedding routes are shared by both surfaces: enabling `gateway.http.endpoints.responses.enabled` alone also serves `GET /v1/models`, `GET /v1/models/{id}`, and `POST /v1/embeddings`, so leaving `chatCompletions.enabled` off does not close them.
+
 Requests run as a normal Gateway agent run (same codepath as `openclaw agent`), so routing, permissions, and config match your Gateway.
 
 ## Enabling the endpoint

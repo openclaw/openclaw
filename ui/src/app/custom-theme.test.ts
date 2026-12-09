@@ -2,7 +2,10 @@
 // Control UI tests cover custom theme behavior.
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { i18n } from "../i18n/index.ts";
-import { importCustomThemeFromUrl } from "../pages/config/custom-theme-import.ts";
+import {
+  formatThemeValidationError,
+  importCustomThemeFromUrl,
+} from "../pages/config/custom-theme-import.ts";
 import {
   createImportedCustomThemeFixture as createImportedTheme,
   createTweakcnThemePayload as createTweakcnPayload,
@@ -56,6 +59,35 @@ describe("custom theme localized validation", () => {
     expect(describeThemeLabel(undefined)).toBe("");
     expect(describeThemeLabel("  My theme  ")).toBe("My theme");
   });
+
+  it.each([
+    ["fictional-peach", "OpenClaw can’t use the theme’s background value."],
+    [" ", "The theme is missing a required value: background."],
+  ])(
+    "localizes the reason for unusable background %j without echoing it",
+    async (value, message) => {
+      const payload = createTweakcnPayload();
+      payload.cssVars.light.background = value;
+      vi.mocked(fetch).mockResolvedValue(createResponse(JSON.stringify(payload)));
+
+      await expect(importCustomThemeFromUrl("test-theme")).rejects.toHaveProperty(
+        "message",
+        message,
+      );
+    },
+  );
+
+  it("accepts a required color from shared values and falls back to default fonts", async () => {
+    const { cssVars } = createTweakcnPayload();
+    const { background, ...light } = cssVars.light;
+    vi.mocked(fetch).mockResolvedValue(
+      createResponse(JSON.stringify({ cssVars: { ...cssVars, light, theme: { background } } })),
+    );
+
+    await expect(importCustomThemeFromUrl("test-theme")).resolves.toMatchObject({
+      light: { bg: "oklch(0.98 0.01 120)", "font-body": expect.stringContaining('"Inter"') },
+    });
+  });
 });
 
 beforeEach(() => vi.stubGlobal("fetch", vi.fn()));
@@ -103,6 +135,7 @@ function firstFetchCall(): [string, { headers?: unknown; redirect?: unknown; sig
 }
 
 describe("custom theme import helpers", () => {
+  const tooLarge = "This theme file exceeds the 200 KB limit. Try a different theme.";
   it("keeps imported theme labels on a UTF-16 boundary", () => {
     const parsed = parseImportedCustomTheme({
       ...createImportedTheme(),
@@ -154,15 +187,120 @@ describe("custom theme import helpers", () => {
     expect(firstFetchCall()[0]).toBe("https://tweakcn.com/r/themes/cmlhfpjhw000004l4f4ax3m7z");
   });
 
+  it("explains the accepted input forms before fetching an invalid theme link", async () => {
+    await expect(importCustomThemeFromUrl("not a theme link")).rejects.toHaveProperty(
+      "message",
+      "Enter a tweakcn theme link or a theme ID.",
+    );
+    expect(fetch).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    "https://tweakcn.com/themes/invalid%20theme",
+    "https://tweakcn.com/r/themes/invalid%20theme",
+    "https://tweakcn.com/editor/theme?theme=invalid%20theme",
+    "https://tweakcn.com/editor/theme?themeId=invalid%20theme",
+    "https://tweakcn.com/editor/theme?id=invalid%20theme",
+  ])("explains a malformed tweakcn theme ID before fetching %s", async (input) => {
+    await expect(importCustomThemeFromUrl(input)).rejects.toHaveProperty(
+      "message",
+      "OpenClaw can’t read the theme ID in this link. Copy the theme’s Share link from tweakcn.",
+    );
+    expect(fetch).not.toHaveBeenCalled();
+  });
+
+  it.each(["before headers", "while the body is still streaming"])(
+    "times out ten seconds after starting the download %s",
+    async (phase) => {
+      vi.useFakeTimers();
+      try {
+        const abortError = new DOMException("The fixture download was aborted", "AbortError");
+        let signal: AbortSignal | undefined;
+        let reads = 0;
+        vi.mocked(fetch).mockImplementation((_url, init) => {
+          const abortSignal = init!.signal!;
+          signal = abortSignal;
+          return new Promise<Response>((resolve, reject) => {
+            if (phase === "before headers") {
+              abortSignal.addEventListener("abort", () => reject(abortError), {
+                once: true,
+              });
+              return;
+            }
+            setTimeout(() => {
+              const body = new ReadableStream<Uint8Array>(
+                {
+                  start(controller) {
+                    abortSignal.addEventListener("abort", () => controller.error(abortError), {
+                      once: true,
+                    });
+                  },
+                  pull(controller) {
+                    if (++reads === 1) {
+                      controller.enqueue(new TextEncoder().encode('{"name":'));
+                    }
+                  },
+                },
+                { highWaterMark: 0 },
+              );
+              resolve(new Response(body, { status: 200 }));
+            }, 4_000);
+          });
+        });
+
+        const outcome = importCustomThemeFromUrl("test-theme").catch((error: unknown) => error);
+        await vi.advanceTimersByTimeAsync(9_999);
+        expect(reads).toBe(phase === "before headers" ? 0 : 2);
+        expect(signal?.aborted).toBe(false);
+        await vi.advanceTimersByTimeAsync(1);
+        expect(signal?.aborted).toBe(true);
+        expect(await outcome).toMatchObject({
+          message: "The theme download from tweakcn took too long. Try importing again.",
+          cause: abortError,
+        });
+      } finally {
+        vi.useRealTimers();
+      }
+    },
+  );
+
   it("rejects oversized tweakcn theme responses before parsing", async () => {
     const response = createResponse("{}", {
       headers: { "content-length": "200001" },
     });
     vi.mocked(fetch).mockResolvedValue(response);
 
-    await expect(
-      importCustomThemeFromUrl("https://tweakcn.com/themes/cmlhfpjhw000004l4f4ax3m7z"),
-    ).rejects.toThrow("too large");
+    await expect(importCustomThemeFromUrl("test-theme")).rejects.toHaveProperty(
+      "message",
+      tooLarge,
+    );
+  });
+
+  it("accepts 200,000 streamed bytes but rejects one more without Content-Length", async () => {
+    const theme = new TextEncoder().encode(JSON.stringify(createTweakcnPayload()).padEnd(200_000));
+    expect(theme).toHaveLength(200_000);
+    const stream = (overflow: boolean) =>
+      new Response(
+        new ReadableStream<Uint8Array>({
+          start(controller) {
+            controller.enqueue(theme.subarray(0, 100_000));
+            controller.enqueue(theme.subarray(100_000));
+            if (overflow) {
+              controller.enqueue(Uint8Array.of(32));
+            }
+            controller.close();
+          },
+        }),
+      );
+    vi.mocked(fetch).mockResolvedValueOnce(stream(false)).mockResolvedValueOnce(stream(true));
+
+    await expect(importCustomThemeFromUrl("test-theme")).resolves.toMatchObject({
+      label: "Light Green",
+    });
+    await expect(importCustomThemeFromUrl("test-theme")).rejects.toHaveProperty(
+      "message",
+      tooLarge,
+    );
   });
 
   it("rejects unsafe tweakcn content-length values before acquiring the body reader", async () => {
@@ -181,7 +319,7 @@ describe("custom theme import helpers", () => {
 
     await expect(
       importCustomThemeFromUrl("https://tweakcn.com/themes/cmlhfpjhw000004l4f4ax3m7z"),
-    ).rejects.toThrow("too large");
+    ).rejects.toHaveProperty("message", tooLarge);
     expect(getReader).not.toHaveBeenCalled();
     expect(cancel).toHaveBeenCalledOnce();
   });
@@ -194,6 +332,25 @@ describe("custom theme import helpers", () => {
       importCustomThemeFromUrl("https://tweakcn.com/themes/cmlhfpjhw000004l4f4ax3m7z"),
     ).rejects.toThrow("unreadable theme file");
     expect(response["text"]).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    [
+      "a response that is not JSON",
+      "<html>Not a theme</html>",
+      "tweakcn sent a response in a format OpenClaw couldn’t read. Try a different theme.",
+    ],
+    [
+      "JSON without theme settings",
+      '{"name":"Not a usable theme"}',
+      "The theme file doesn’t have the settings OpenClaw expects. Try a different theme.",
+    ],
+  ])("explains a successful download containing %s", async (_description, body, message) => {
+    vi.mocked(fetch).mockResolvedValue(createResponse(body, { status: 200 }));
+
+    await expect(
+      importCustomThemeFromUrl("test-theme").catch(formatThemeValidationError),
+    ).resolves.toBe(message);
   });
 
   it("rejects redirected tweakcn import responses", async () => {
@@ -223,7 +380,7 @@ describe("custom theme import helpers", () => {
 
     await expect(
       importCustomThemeFromUrl("https://tweakcn.com/themes/cmlhfpjhw000004l4f4ax3m7z"),
-    ).rejects.toThrow("Unsupported tweakcn token");
+    ).rejects.toHaveProperty("message", `OpenClaw can’t use the theme’s ${key} value.`);
   });
 
   it("validates imported font families without regex backtracking", async () => {
@@ -233,7 +390,7 @@ describe("custom theme import helpers", () => {
 
     await expect(
       importCustomThemeFromUrl("https://tweakcn.com/themes/cmlhfpjhw000004l4f4ax3m7z"),
-    ).rejects.toThrow("Unsupported tweakcn token");
+    ).rejects.toHaveProperty("message", "OpenClaw can’t use the theme’s font-sans value.");
   });
 
   it("parses stored imported themes and rejects malformed records", () => {

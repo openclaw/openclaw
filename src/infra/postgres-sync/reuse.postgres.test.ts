@@ -192,10 +192,10 @@ describe.skipIf(!connection)("PostgreSQL exclusive idle connection reuse", () =>
     try {
       await admin.query("SET LOCAL lock_timeout = '5s'");
       await admin.query("SELECT pg_advisory_xact_lock($1)", [lockKey]);
-      expect(await backendRows(firstPid)).toEqual([]);
     } finally {
       await admin.query("ROLLBACK");
     }
+    await expect.poll(() => backendRows(firstPid), { timeout: 10_000, interval: 50 }).toEqual([]);
   });
 
   it.each(["retained", "pooled"])(

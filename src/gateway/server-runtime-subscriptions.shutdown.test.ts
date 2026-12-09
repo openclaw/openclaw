@@ -17,6 +17,9 @@ import {
   upsertSessionEntryCore,
 } from "../config/sessions/session-accessor.js";
 import { heartbeatNotifications } from "../infra/heartbeat-events.js";
+import { createMainThreadStallMonitor } from "../infra/main-thread-stall.js";
+import { emitSessionLifecycleEvent } from "../sessions/session-lifecycle-events.js";
+import { emitSessionTranscriptUpdate } from "../sessions/transcript-events.js";
 import { readGlobalSingleton } from "../shared/global-singleton.js";
 import { createOpenClawTestState } from "../test-utils/openclaw-test-state.js";
 import { GatewayConnectionWork } from "./server-connection-work.js";
@@ -47,6 +50,39 @@ vi.mock("../audit/audit-recorder.js", () => ({
     stop: vi.fn(async () => {}),
   }),
 }));
+
+it("attributes detached lifecycle and transcript fan-out to session-event publication", async () => {
+  const params = createSubscriptionTestFixture().createParams();
+  const sessionKey = "agent:main:publication";
+  params.sessionEventSubscribers.subscribe("viewer");
+  let now = 0;
+  const sent: string[] = [];
+  const monitor = createMainThreadStallMonitor(() => now);
+  params.broadcastToConnIds = (event) => {
+    now += 300;
+    sent.push(event);
+  };
+  const subscriptions = startGatewayEventSubscriptions(params);
+  try {
+    emitSessionLifecycleEvent({ sessionKey, agentId: "main", reason: "delete" });
+    emitSessionTranscriptUpdate({
+      target: { sessionKey, agentId: "main", sessionId: "publication" },
+      messageSeq: 1,
+      message: { role: "user", content: "Synthetic message" },
+    });
+    await subscriptions.agentUnsub();
+    expect(sent.toSorted()).toEqual(["session.message", "sessions.changed"]);
+    expect(monitor.drain().stalls.map(({ task, taskMs }) => [task, taskMs])).toEqual([
+      ["gateway:session-event:publish", 300],
+      ["gateway:session-event:publish", 300],
+    ]);
+  } finally {
+    monitor.stop();
+    heartbeatNotifications.onEvent = () => {};
+    subscriptions.transcriptUnsub();
+    subscriptions.lifecycleUnsub();
+  }
+});
 
 it("coalesces background process changes without invalidating session rows and stops on disposal", async () => {
   const listeners = readGlobalSingleton(Symbol.for("openclaw.internalSessionTranscriptListeners"));

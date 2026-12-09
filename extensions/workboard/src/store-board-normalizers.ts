@@ -58,7 +58,9 @@ export function normalizeBoardMetadata(
     ? undefined
     : normalizeBoundedString(input.color, fallback?.color, 40, "board color");
   let automationJobId = fallback?.automationJobId;
-  if (Object.hasOwn(input, "automationJobId")) {
+  if (input.automationJobId === null) {
+    automationJobId = undefined;
+  } else if (Object.hasOwn(input, "automationJobId")) {
     automationJobId = normalizeOptionalString(input.automationJobId);
     if (!automationJobId) {
       throw new Error("automation job id must be a non-empty string.");

@@ -3,6 +3,7 @@ import { readArchiveEntry } from "../infra/archive.js";
 import { gitCommitPrefixesMatch } from "../infra/git-commit.js";
 import { gitCommandArgv, gitReadOnlyEnvironment } from "../infra/git-exec.js";
 import { packNpmSpecToArchive, withInstallWorkspace } from "../infra/install-source-utils.js";
+import { isExactRegistryVersion } from "../infra/npm-registry-spec.js";
 import { DEV_BRANCH, type UpdateChannel } from "../infra/update-channels.js";
 import { fetchNpmTagVersion, resolveNpmChannelTag } from "../infra/update-check.js";
 import {
@@ -41,6 +42,14 @@ export type UpdateTarget =
       schemaVersions?: OpenClawSchemaVersions;
       archivePath?: string;
     };
+
+/** Saved channels select a version; only an explicit request switches a Git install to npm. */
+export function resolveTargetKind(
+  installed: UpdateTarget["kind"],
+  requestedChannel?: UpdateChannel,
+): UpdateTarget["kind"] {
+  return requestedChannel === "stable" || requestedChannel === "beta" ? "package" : installed;
+}
 
 /** A replay may have the same contents as the serving build but a new commit timestamp. */
 export async function gitTargetIsCurrent(
@@ -178,6 +187,11 @@ export async function resolveTarget(params: {
       : await resolveNpmChannelTag({ channel: params.channel, timeoutMs });
     if (!selected.version) {
       throw new Error(selected.error ?? "No release is available for this channel.");
+    }
+    if (!isExactRegistryVersion(selected.version)) {
+      throw new Error(
+        `The package registry returned an invalid version: ${selected.version}. Try again later, or report this response to the registry operator.`,
+      );
     }
     return {
       kind: "package",

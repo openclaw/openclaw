@@ -1,5 +1,6 @@
 import { recordChannelActivity } from "openclaw/plugin-sdk/channel-activity-runtime";
 import {
+  projectChannelCommandText,
   classifyChannelInboundEvent,
   recordChannelBotPairLoopAndCheckSuppression,
   resolveUnmentionedGroupInboundPolicy,
@@ -9,6 +10,7 @@ import {
 import { isRecentOutboundMessageIdentity } from "openclaw/plugin-sdk/channel-outbound";
 import { hasControlCommand } from "openclaw/plugin-sdk/command-detection";
 import { isAbortRequestText } from "openclaw/plugin-sdk/command-primitives-runtime";
+import { normalizeCommandBody } from "openclaw/plugin-sdk/command-surface";
 import { mimeTypeFromFilePath } from "openclaw/plugin-sdk/media-mime";
 import { parseDateStringTimestampMs } from "openclaw/plugin-sdk/number-runtime";
 import { createChannelHistoryWindow } from "openclaw/plugin-sdk/reply-history";
@@ -45,7 +47,10 @@ import type {
 } from "./message-handler.preflight.types.js";
 import { resolveDiscordPreflightRoute } from "./message-handler.routing-preflight.js";
 import { resolveDiscordMessageBatchMedia, resolveMediaList } from "./message-media.js";
-import { resolveDiscordMessageBatchText } from "./message-text.js";
+import {
+  resolveDiscordMessageBatchText,
+  resolveDiscordMessageBatchCommandSource,
+} from "./message-text.js";
 import { resolveDiscordSenderIdentity, resolveDiscordWebhookId } from "./sender-identity.js";
 import {
   DISCORD_ATTACHMENT_IDLE_TIMEOUT_MS,
@@ -267,7 +272,11 @@ export async function preflightDiscordMessage(
   }
 
   const botId = params.botUserId;
-  const baseText = resolveDiscordMessageBatchText(messages, { includeForwarded: false });
+  const commandSource = resolveDiscordMessageBatchCommandSource(messages);
+  const baseText = commandSource.text;
+  const commandBody = normalizeCommandBody(projectChannelCommandText(commandSource), {
+    preserveArguments: true,
+  });
 
   recordChannelActivity({
     channel: "discord",
@@ -320,7 +329,7 @@ export async function preflightDiscordMessage(
     return null;
   }
 
-  const hasControlCommandInMessage = hasControlCommand(baseText, params.cfg);
+  const hasControlCommandInMessage = hasControlCommand(commandBody, params.cfg);
   messageAccess ??= await prepareDiscordMessageAccess(params, {
     sender,
     authorIsBot: author.bot === true,
@@ -402,7 +411,7 @@ export async function preflightDiscordMessage(
     return null;
   }
 
-  const hasAbortRequest = isAbortRequestText(baseText);
+  const hasAbortRequest = isAbortRequestText(commandBody);
 
   const {
     groupThread,
@@ -598,6 +607,8 @@ export async function preflightDiscordMessage(
     commandAuthorized,
     resolveChannelIngress: messageAccess.resolveChannelIngress,
     baseText,
+    commandSource,
+    commandBody,
     messageText,
     ...(preflightTranscript !== undefined ? { preflightAudioTranscript: preflightTranscript } : {}),
     preparedMedia,

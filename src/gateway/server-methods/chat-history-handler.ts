@@ -51,9 +51,10 @@ import { buildGatewaySessionSnapshot } from "../session-event-payload.js";
 import { prepareSessionFastModePresentation } from "../session-fast-mode-presentation.js";
 import { usesLegacySessionPins } from "../session-pin-compatibility.js";
 import { tryResolveSessionCompatibilityOwnerAgentId } from "../session-request-agent.js";
-import { withReadySessionRows, type SessionRowReadView } from "../session-row-prepared-read.js";
+import type { SessionRowReadView } from "../session-row-prepared-read.js";
 import { prepareProjectedSessionPresentation } from "../session-row-presentation.js";
 import { getSessionRowProjection } from "../session-row-projection-access.js";
+import { captureRuntimeSessionTarget } from "../session-runtime-scope.js";
 import { resolveGatewayModelThinkingProfile } from "../session-utils-model.js";
 import { getSessionDefaults, resolveSessionModelRef } from "../session-utils.js";
 import { withPreparedSessionResolve } from "../sessions-resolve.js";
@@ -64,6 +65,7 @@ import {
   respondChatHistoryReadError,
   captureHistoryRunCut,
   applyHistoryActiveRun,
+  resumeHistoryToolEvents,
   type ChatHistoryMethod,
 } from "./chat-history-recovery.js";
 import {
@@ -147,14 +149,8 @@ export async function handleChatHistoryRequest({
     return;
   }
   const readSelectedHistory = async () => {
-    const {
-      selectedSession,
-      entry,
-      queries,
-      readCurrentSharing,
-      readTranscriptOwner,
-      rowProjection,
-    } = selection;
+    const { selectedSession, entry, readCurrentSharing, readTranscriptOwner, rowProjection } =
+      selection;
     const { cfg, agentId: sessionAgentId, storePath, canonicalKey } = selectedSession;
     const readStartupProjection = () =>
       measureDiagnosticsTimelineSpan(
@@ -487,7 +483,7 @@ export async function handleChatHistoryRequest({
             respondChatHistoryReadError(method, respond, error);
             return undefined;
           }
-          return withReadySessionRows(rowProjection, queries, (publicationRead) => {
+          return selection.readRows((publicationRead) => {
             const publicationSharing = readCurrentSharing(publicationRead);
             if (!publicationSharing) {
               return undefined;
@@ -624,12 +620,34 @@ export async function handleChatHistoryRequest({
             publish: () => respond(true, presentHistory(payload)),
           });
       }
+      // Hand the authorized live snapshot directly to the replacement socket's event stream.
+      if (
+        method === "chat.history" &&
+        isCurrentSession &&
+        sessionId &&
+        boundedInFlightRun &&
+        inFlightRun &&
+        params.resumeToolEventsForRun
+      ) {
+        const target = captureRuntimeSessionTarget(
+          { storePath, physicalPaths: read.physicalPaths },
+          { sessionKey: canonicalKey, aliases: [sessionKey], agentId: sessionAgentId },
+        );
+        resumeHistoryToolEvents(
+          context,
+          client,
+          params.resumeToolEventsForRun,
+          inFlightRun.runId,
+          sessionId,
+          target,
+        );
+      }
       respond(true, presentHistory(payload));
       return undefined;
     };
     const presentPage = (page: PreparedPage) =>
       measureDiagnosticsTimelineSpan(`gateway.${method}.projection_final`, () =>
-        withReadySessionRows(rowProjection, queries, (read) => presentRead(read, page)),
+        selection.readRows((read) => presentRead(read, page)),
       );
     let publish = await presentPage(initialPage);
     if (preambleReserve) {

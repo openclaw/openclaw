@@ -30,6 +30,7 @@ registerModelSetupEnglish();
 registerEnglishCatalog(registerSettingsEnglish);
 
 export function createWizardLogin(options: {
+  deferBrowserTab?: boolean;
   getClient: () => GatewayBrowserClient | null;
   getAgentId: () => string | null;
   onClose: () => void;
@@ -77,7 +78,7 @@ export function createWizardLogin(options: {
       }
     },
     cancelledMessage: () => t("modelSetup.wizard.cancelled"),
-    gatewayNotRespondingMessage: () => t("modelSetup.wizard.gatewayNotResponding"),
+    gatewayNotRespondingMessage: () => t("modelSetup.wizard.dialogStartUnconfirmed"),
   });
   onSettled(() => () => {
     // Teardown cannot publish UI state.

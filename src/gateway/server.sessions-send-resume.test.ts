@@ -129,7 +129,7 @@ async function arrangeAuthorityProof(
   const send = (
     caller = parent,
     approvalSignal?: AbortSignal,
-    options: { mode?: "resume"; timeoutSeconds?: number; watch?: boolean } = {},
+    options: { mode?: "resume"; timeoutSeconds?: number } = {},
     idempotencyKey: string | null = runId,
   ) => {
     const tool = createSessionsSendTool({
@@ -455,7 +455,7 @@ it.each(["explicit", "automatic"] as const)(
           proof.send(
             parent,
             undefined,
-            mode === "explicit" ? { mode: "resume" } : { timeoutSeconds: 30, watch: true },
+            mode === "explicit" ? { mode: "resume" } : { timeoutSeconds: 30 },
             null,
           ),
       );

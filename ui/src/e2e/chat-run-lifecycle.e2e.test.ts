@@ -710,7 +710,7 @@ suite.define(() => {
     await gateway.deferNext("sessions.abort");
     await stop.click();
     const abort = await gateway.waitForRequest("sessions.abort");
-    expect(abort.params).toEqual({ key: sessionKey, clearQueued: true, userInitiated: true });
+    expect(abort.params).toEqual({ key: sessionKey, userInitiated: true });
     expect(await gateway.getRequests("chat.abort")).toHaveLength(0);
     // Post-Stop reads begin when the Gateway answers Stop. Publishing them earlier
     // lets a still-pending startup read settle the run before Stop is clicked.

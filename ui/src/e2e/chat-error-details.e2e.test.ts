@@ -170,9 +170,7 @@ suite.define(() => {
       expect(await detail.textContent()).toBe(diagnostic);
       expect(await notice.textContent()).not.toContain("synthetic-oauth-response");
       expect(
-        await notice
-          .locator("details, [aria-expanded], .lazy-view-error__detail, .report-issue-link")
-          .count(),
+        await notice.locator("details, [aria-expanded], .lazy-view-error__detail").count(),
       ).toBe(0);
       await notice.getByRole("button", { name: "Open Models", exact: true }).waitFor();
       expect(await notice.getByRole("button", { name: "Refresh", exact: true }).count()).toBe(0);
@@ -429,9 +427,7 @@ suite.define(() => {
       await alert.waitFor();
       expect(await alert.locator(".app-toast__message").textContent()).toBe(safeError);
       expect(
-        await alert
-          .locator("details, [aria-expanded], .lazy-view-error__detail, .report-issue-link")
-          .count(),
+        await alert.locator("details, [aria-expanded], .lazy-view-error__detail").count(),
       ).toBe(0);
       expect(await alert.textContent()).not.toContain("synthetic-password");
       expect(await page.locator(".chat-thread").textContent()).toContain(prompt);

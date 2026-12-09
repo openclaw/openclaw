@@ -137,6 +137,21 @@ describe("tool-policy", () => {
   it("does not deny apply_patch when write is denied", () => {
     expect(isToolAllowedByPolicyName("apply_patch", { deny: ["write"] })).toBe(true);
   });
+  it("does not implicitly allow apply_patch via a denied write entry", () => {
+    expect(
+      isToolAllowedByPolicyName("apply_patch", { allow: ["read", "write"], deny: ["write"] }),
+    ).toBe(false);
+    expect(
+      isToolAllowedByPolicyName("apply_patch", { allow: ["read", "write"], deny: ["write*"] }),
+    ).toBe(false);
+    expect(
+      isToolAllowedByPolicyName("apply_patch", {
+        allow: ["read", "apply_patch", "write"],
+        deny: ["write"],
+      }),
+    ).toBe(true);
+    expect(isToolAllowedByPolicyName("apply_patch", { allow: ["read", "write"] })).toBe(true);
+  });
 
   it("keeps runtime write compatibility out of construction planning", () => {
     expect(isRuntimeToolAllowed("apply_patch", ["write"])).toBe(true);

@@ -7,6 +7,16 @@ import { LruCache } from "../infra/lru-cache.js";
 
 const absoluteStateDirs = new LruCache<string>(64);
 
+export const stateDirectoryEnvironmentKeys = [
+  "OPENCLAW_STATE_DIR",
+  "OPENCLAW_PROFILE",
+  "OPENCLAW_HOME",
+  "HOME",
+  "USERPROFILE",
+  "PREFIX",
+  "ANDROID_DATA",
+] as const;
+
 export function resolveLegacyStateDirs(homedir: () => string = resolveRequiredHomeDir): string[] {
   return [path.join(homedir(), ".clawdbot")];
 }

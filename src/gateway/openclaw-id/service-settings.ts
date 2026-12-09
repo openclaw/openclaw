@@ -8,12 +8,14 @@ export function resolveSettings(
   config: GatewayOpenClawIdConfig,
   stateDir: string,
 ): TunnelRuntimeSettings | { missing: Array<keyof GatewayOpenClawIdConfig> } {
-  if (!config.relayUrl) {
+  const relayUrl = config.relayUrls?.[0] ?? config.relayUrl;
+  if (!relayUrl) {
     return { missing: ["relayUrl"] };
   }
   return {
     stateDir,
-    relayUrl: config.relayUrl,
+    relayUrl,
+    ...(config.relayUrls ? { relayUrls: config.relayUrls } : {}),
     // Browsers reach a linked claw over the HTTPS loader origin.
     forwardedProto: config.loaderDomain ? "https" : "http",
   };
@@ -22,7 +24,10 @@ export function resolveSettings(
 /** Whether two tunnel runtimes would run with the same settings. */
 export function sameSettings(a: TunnelRuntimeSettings, b: TunnelRuntimeSettings): boolean {
   return (
-    a.stateDir === b.stateDir && a.relayUrl === b.relayUrl && a.forwardedProto === b.forwardedProto
+    a.stateDir === b.stateDir &&
+    a.relayUrl === b.relayUrl &&
+    JSON.stringify(a.relayUrls) === JSON.stringify(b.relayUrls) &&
+    a.forwardedProto === b.forwardedProto
   );
 }
 

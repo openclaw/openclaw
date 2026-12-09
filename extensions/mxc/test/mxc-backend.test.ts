@@ -114,7 +114,7 @@ type CapturedCommand = {
   config: Payload["config"];
   file: string;
   script: string;
-  options: { baseEnv?: NodeJS.ProcessEnv; input?: Uint8Array | string };
+  options: { cwd?: string; baseEnv?: NodeJS.ProcessEnv; input?: Uint8Array | string };
 };
 
 const readText = (file: string) => readFileSync(file, "utf-8");
@@ -227,8 +227,10 @@ describeOnWindows("createMxcSandboxBackendHandle (Windows-only MXC backend tests
   });
 
   test.each([false, true])("buildExecSpec launcher (PTY=%s)", async (usePty) => {
+    const selectedWorkdir = path.join(cwd, "selected");
+    mkdirSync(selectedWorkdir);
     const handle = makeHandle();
-    const spec = await buildSpec(handle, { usePty });
+    const spec = await buildSpec(handle, { usePty, workdir: selectedWorkdir });
     expect(spec).toMatchObject({
       argv: [
         process.execPath,
@@ -236,6 +238,7 @@ describeOnWindows("createMxcSandboxBackendHandle (Windows-only MXC backend tests
         "--payload-file",
         expect.any(String),
       ],
+      cwd: path.dirname(process.execPath),
       stdinMode: usePty ? "pipe-open" : "pipe-closed",
     });
 
@@ -244,7 +247,7 @@ describeOnWindows("createMxcSandboxBackendHandle (Windows-only MXC backend tests
     expect(cfg).toMatchObject({
       process: {
         commandLine: `${expectedShell} /d /s /c "echo hello"`,
-        cwd,
+        cwd: selectedWorkdir,
         timeout: 120_000,
       },
       network: { defaultPolicy: "block", enforcementMode: "capabilities" },
@@ -537,6 +540,8 @@ describeOnWindows("createMxcSandboxBackendHandle (Windows-only MXC backend tests
     expect(env.some((entry) => entry.startsWith("OPENCLAW_MXC_SECRET_TEST="))).toBe(false);
     expect(options.baseEnv?.SystemRoot).toBe("C:\\Windows");
     expect(options.baseEnv?.OPENCLAW_MXC_SECRET_TEST).toBeUndefined();
+    expect(options.cwd).toBe(path.dirname(process.execPath));
+    expect(config.process.cwd).toBe(cwd);
     expect(options.input).toEqual(Buffer.from("shell-input", "utf-8"));
     expect(existsSync(path.dirname(file))).toBe(false);
     expect(isPathInside(tempRoot, file)).toBe(true);

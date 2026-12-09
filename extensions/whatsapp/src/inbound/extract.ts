@@ -251,7 +251,8 @@ export function extractExternalAdReplyContext(source: WhatsAppInboundMessageSour
   const message = unwrapMessage(source);
   const adReply =
     message?.imageMessage?.contextInfo?.externalAdReply ??
-    message?.videoMessage?.contextInfo?.externalAdReply;
+    message?.videoMessage?.contextInfo?.externalAdReply ??
+    message?.extendedTextMessage?.contextInfo?.externalAdReply;
   if (!adReply) {
     return undefined;
   }

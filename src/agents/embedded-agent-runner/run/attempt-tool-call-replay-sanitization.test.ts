@@ -340,7 +340,6 @@ describe("wrapStreamFnSanitizeMalformedToolCalls", () => {
       validateGeminiTurns: false,
       preserveSignatures: true,
       dropThinkingBlocks: false,
-      appendOnlyRuntimeContext: true,
     });
     void wrapped(
       { api: "bedrock-converse-stream" } as never,

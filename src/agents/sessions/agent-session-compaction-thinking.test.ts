@@ -1,7 +1,7 @@
 import { expect, it } from "vitest";
-import type { Model } from "../../llm/types.js";
 import { createAttemptCompactionThinkingResolver } from "../embedded-agent-runner/run/attempt-compaction-thinking.js";
 import { textStream } from "./agent-session-boundary.test-support.js";
+import { agentSessionAutomaticCompaction } from "./agent-session-compaction.js";
 import {
   createAssistant,
   createTestSession,
@@ -9,28 +9,18 @@ import {
   streamMocks,
   testModel,
 } from "./agent-session-loop-correctness.test-support.js";
-import type { AgentSessionEvent } from "./agent-session-types.js";
+import { checkpointText } from "./compaction/checkpoint.test-support.js";
 import { SessionManager } from "./session-manager.js";
 import { SettingsManager } from "./settings-manager.js";
 
 registerAgentSessionLoopTestLifecycle();
 
-function resolver(thinkingLevel?: "low" | "inherit" | "adaptive" | "ultra") {
-  const compaction = { thinkingLevel };
-  const config = thinkingLevel ? { agents: { defaults: { compaction } } } : undefined;
-  return createAttemptCompactionThinkingResolver({ config }, "main");
-}
-
 it.each([
-  [undefined, undefined, "low"],
-  [undefined, "off", "off"],
-  ["low", "off", "low"],
-  ["inherit", undefined, "high"],
-  ["adaptive", undefined, "medium"],
-  ["ultra", undefined, "high"],
+  [undefined, "low"],
+  ["off", "off"],
 ] as const)(
-  "applies compaction thinking %s with provider default %s as %s",
-  async (configured, providerDefault, expected) => {
+  "applies the provider compaction thinking default %s as %s",
+  async (providerDefault, expected) => {
     const model = {
       ...testModel,
       reasoning: true,
@@ -50,8 +40,7 @@ it.each([
     const reasoning: Array<string | undefined> = [];
     streamMocks.streamSimple.mockImplementation((activeModel, _context, options) => {
       reasoning.push(options?.reasoning);
-      const first = reasoning.length === 1;
-      return textStream(activeModel, first ? "reply" : "summary", "stop", first ? 3_900 : 30);
+      return textStream(activeModel, checkpointText(), "stop", 30);
     });
     const { session } = await createTestSession({
       model,
@@ -61,30 +50,12 @@ it.each([
         compaction: { enabled: true, reserveTokens: 1_024, keepRecentTokens: 1 },
         retry: { enabled: false },
       }),
-      resolveCompactionThinkingLevel: resolver(configured),
-    });
-    const ends: Array<Extract<AgentSessionEvent, { type: "compaction_end" }>> = [];
-    session.subscribe((event) => {
-      if (event.type === "compaction_end") {
-        ends.push(event);
-      }
+      resolveCompactionThinkingLevel: createAttemptCompactionThinkingResolver({}, "main"),
     });
 
-    await session.prompt("trigger threshold");
+    const outcome = await session[agentSessionAutomaticCompaction]();
 
-    expect(ends).toMatchObject([{ reason: "threshold", outcome: { status: "completed" } }]);
-    expect(reasoning).toEqual(["high", expected, expected]);
+    expect(outcome.status).toBe("completed");
+    expect(reasoning).toEqual([expected]);
   },
 );
-
-it.each([
-  { provider: "anthropic", id: "claude-sonnet-4-6" },
-  {
-    provider: "claude-gateway",
-    id: "team-sonnet",
-    params: { canonicalModelId: "claude-sonnet-4-6" },
-  },
-])("runs adaptive summaries at high effort for $provider/$id", (model) => {
-  const candidate: Model = { ...testModel, ...model, api: "anthropic-messages", reasoning: true };
-  expect(resolver("adaptive")(candidate, "low")).toBe("high");
-});

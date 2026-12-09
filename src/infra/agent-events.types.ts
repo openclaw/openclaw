@@ -37,6 +37,7 @@ export type AgentEventStream =
 
 /** Enriched event delivered to subscribers after sequencing and context stamping. */
 export type AgentEventPayload = {
+  readonly execSourceRunId?: string;
   runId: string;
   seq: number;
   stream: AgentEventStream;
@@ -77,6 +78,7 @@ export type AgentEventRuntimePayload = AgentEventPayload & {
   readonly admitLifecyclePublication?: () => boolean;
   readonly assistantSource?: AgentAssistantSourceReceipt;
   readonly assistantProjection?: AgentAssistantProjection;
+  readonly assistantAppendBase?: string;
   readonly controlUiVisible?: boolean;
   readonly contextClaimId?: string;
   readonly deliverySessionKey?: string;

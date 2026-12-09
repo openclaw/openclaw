@@ -44,6 +44,7 @@ it("delivers a finished command's result when its owed row cannot be stored", as
       notifyOnExit: true,
       notifyOnExitEmptySuccess: true,
       exitCode: 0,
+      startedByRunId: "launch-A",
     });
     try {
       await prepareExecExitNotification(process, false, false);
@@ -58,6 +59,8 @@ it("delivers a finished command's result when its owed row cannot be stored", as
         agentId: "main",
         sessionKey,
         source: "exec",
+        sourceRunId: "launch-A",
+        execResultStored: false,
       });
     } finally {
       resetProcessRegistryForTests();

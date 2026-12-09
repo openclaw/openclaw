@@ -46,6 +46,7 @@ import type { SessionEntryCurrentCheck } from "./session-entry-current.types.js"
 import { readSessionEntryList } from "./session-entry-list.worker.js";
 import {
   readSessionEntryReadOnlyInWorker,
+  readSessionEntrySummariesInWorker,
   readSessionEntriesFromStoreInWorker,
   withSessionEntryReadOnlyInWorker,
 } from "./session-entry-read-runtime.js";
@@ -86,7 +87,7 @@ it("hydrates only selected entries in a worker listing", () =>
       });
     }
     using parsed = vi.spyOn(JSON, "parse");
-    const result = await readSessionEntryList({
+    const result = readSessionEntryList({
       kind: "session-entry-list",
       database: databaseTarget(database),
       scope: { ...scope, sessionKeys: [scope.sessionKey], projection: "full" },
@@ -95,6 +96,44 @@ it("hydrates only selected entries in a worker listing", () =>
     expect(
       parsed.mock.calls.filter(([json]) => json.includes('"sessionId":"unrelated-')),
     ).toHaveLength(0);
+  }));
+
+it("pages by metadata bytes and returns every session in a complete listing", () =>
+  withOpenClawTestState({ scenario: "minimal" }, async ({ env }) => {
+    const { database, scope } = createEntryFixture(env);
+    const keys = Array.from(
+      { length: 128 },
+      (_, index) => `agent:main:large-${String(index).padStart(3, "0")}`,
+    );
+    const payload = "synthetic ".repeat(7_000);
+    runSqliteImmediateTransactionSync(database.db, () => {
+      for (const sessionKey of keys) {
+        writeSessionEntry(database, sessionKey, {
+          sessionId: sessionKey,
+          updatedAt: 1,
+          pluginExtensions: { fixture: { payload } },
+        });
+      }
+    });
+    const req = {
+      kind: "session-entry-list" as const,
+      database: databaseTarget(database),
+      scope: { ...scope, projection: "list" as const },
+    };
+    const first = readSessionEntryList(req);
+    expect(first.entries.length).toBeLessThan(128);
+    expect(first.nextSessionKey).toBe(first.entries.at(-1)?.sessionKey);
+    const second = readSessionEntryList({
+      ...req,
+      scope: { ...req.scope, afterSessionKey: first.nextSessionKey },
+    });
+    expect([...first.entries, ...second.entries].map(({ sessionKey }) => sessionKey)).toEqual([
+      ...keys,
+      scope.sessionKey,
+    ]);
+    const entries = await readSessionEntrySummariesInWorker(scope);
+    expect(entries.map(({ sessionKey }) => sessionKey)).toEqual([...keys, scope.sessionKey]);
+    expect(entries[0]?.entry.pluginExtensions?.fixture?.payload).toBe(payload);
   }));
 
 it("reuses listing revisions and invalidates sibling edits and reopened readers", () =>
@@ -125,11 +164,11 @@ it("reuses listing revisions and invalidates sibling edits and reopened readers"
         ifRevision,
       });
     try {
-      const originalRevision = await retained.run(target, async () => {
-        const first = await read();
+      const originalRevision = retained.run(target, () => {
+        const first = read();
         expect(first.entries).toMatchObject(listed("Team"));
         expect(first.revision).toBeTypeOf("string");
-        expect(await read(first.revision)).toMatchObject({
+        expect(read(first.revision)).toMatchObject({
           entries: [],
           unchanged: true,
           revision: first.revision,
@@ -146,16 +185,16 @@ it("reuses listing revisions and invalidates sibling edits and reopened readers"
             .prepare("UPDATE session_nodes SET entry_valid = 1 WHERE session_key = ?")
             .run(sessionKey);
         });
-        const changed = await read(first.revision);
+        const changed = read(first.revision);
         expect(changed.entries).toMatchObject(listed("Private"));
         expect(changed.revision).not.toBe(first.revision);
         expect(changed.unchanged).toBeUndefined();
         return first.revision;
       });
       retained.close();
-      await retained.run(target, async () => {
+      retained.run(target, () => {
         // A new connection can reuse the original SQLite counters, but never its revision.
-        const reopened = await read(originalRevision);
+        const reopened = read(originalRevision);
         expect(reopened.revision).not.toBe(originalRevision);
         expect(reopened.unchanged).toBeUndefined();
         expect(reopened.entries).toMatchObject(listed("Private"));

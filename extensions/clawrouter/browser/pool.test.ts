@@ -53,6 +53,7 @@ async function fixture() {
       return unused();
     },
     ui: {
+      showToast: unused,
       invalidate: unused,
       registerPage: (entry) => {
         page = entry;
@@ -68,6 +69,7 @@ async function fixture() {
       registerAccessory: unused,
       registerWidget: unused,
       registerInlineView: unused,
+      registerNoticeView: unused,
       registerReplacement: unused,
       selectReplacement: unused,
     },
