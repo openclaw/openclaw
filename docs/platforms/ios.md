@@ -535,10 +535,9 @@ also retries saved result delivery without submitting another chat.
 If delivery stalls, open **Settings → Accessories → Apple Watch → Message Delivery** on
 iPhone. **Delivery uncertain** means the phone cannot prove whether a send
 reached the Gateway; check the original conversation before resending. It does
-not automatically repeat that send. Saved messages that lack delivery context
-appear as **Needs review**. Copy their text to Chat if you still want to send
-it, or use **Discard** to delete that text. Completed
-cards offer **Dismiss**, which hides the card while preserving its original
+not automatically repeat that send. Old unsent notes appear as **Not sent**.
+Open the message’s actions menu to copy its text to Chat or discard it. Completed
+messages offer **Dismiss**, which hides the message while preserving its original
 receipt for the Watch. Active deliveries offer neither action. Dismiss does
 not cancel a Gateway run or extend the reply's expiry.
 
@@ -551,8 +550,7 @@ from their original submission, not the most recent retry. Expiration stops
 automatic delivery and reply replay; it does not cancel remote work or delete
 the Gateway conversation. Expired app-local copies are removed on the next
 delivery operation or when the delivery list opens, not by a background timer.
-Previously saved messages marked **Needs review** remain on iPhone until you
-discard them or forget their Gateway.
+An old unsent note stays on iPhone until you discard it or forget its connection.
 
 The phone remembers which old messages you discarded or removed with a
 connection. An older app’s queue cannot restore those messages. If an
@@ -564,7 +562,8 @@ record of which pairing it came from. If iPhone has never seen its ID, it
 keeps the note on the phone with **Not sent · Original connection unknown**.
 It does not add the note to a conversation or send it. You can copy or
 discard it from the message’s actions menu. This can also make a previously
-unseen note written before Forget readable on the phone. **Reset Onboarding**
+unseen note written before Forget readable on the phone. Forgetting that same
+connection again removes the recovered note. **Reset Onboarding**
 erases all local client state, including saved Watch messages.
 
 Only the reply belonging to the submitted turn is read aloud. Switching the

@@ -117,18 +117,15 @@ extension OpenClawWatchMessageJournal {
                             command_id, gateway_id, legacy_text, submitted_at_ms, admitted_at_ms, phase,
                             receipt_destination
                         )
-                        SELECT ?, CASE WHEN forgotten THEN NULL ELSE ? END, ?, ?, ?, 'needsReview', 'phone'
-                        FROM (
-                            SELECT EXISTS(
-                                SELECT 1 FROM forgotten_gateways
-                                WHERE gateway_hash = ? AND (\(OpenClawClientDatabases.committedGatewayErasurePredicate))
-                            ) AS forgotten
+                        SELECT ?, ?, ?, ?, ?, 'needsReview', 'phone'
+                        WHERE ? OR NOT EXISTS(
+                            SELECT 1 FROM forgotten_gateways
+                            WHERE gateway_hash = ? AND (\(OpenClawClientDatabases.committedGatewayErasurePredicate))
                         )
-                        WHERE NOT forgotten OR ?
                         """,
                         arguments: [
                             message.id, message.gatewayStableID, message.text, message.submittedAtMs, nowMs,
-                            message.gatewayStableID.map(OpenClawClientDatabases.gatewayIdentityHash), keepLocal,
+                            keepLocal, message.gatewayStableID.map(OpenClawClientDatabases.gatewayIdentityHash),
                         ])
                     if db.changesCount == 0 { savedHash = nil }
                 }

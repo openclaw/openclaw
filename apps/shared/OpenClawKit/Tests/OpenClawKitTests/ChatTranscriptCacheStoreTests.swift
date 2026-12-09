@@ -2694,9 +2694,9 @@ final class WatchMessageJournalStoreTests: ClientDatabaseTestSuite, @unchecked S
         } else {
             let saved = try #require(entries.first)
             #expect(saved.displayText == note.text)
-            #expect(saved.owner == nil && saved.command == nil && saved.receipt == nil)
+            #expect(saved.command == nil && saved.receipt == nil && saved.owner?.routeGeneration == nil)
             #expect(saved.phase == .needsReview)
-            #expect(try await self.journal.discard(id: note.id, exactOwner: nil) == .applied)
+            try self.databases.removeGatewayData(gatewayID: "gw-a")
             try await self.journal.importLegacy(snapshot, nowMs: self.now, registeredGatewayIDs: registered)
             #expect(try await self.journal.entries().isEmpty)
         }
@@ -2716,7 +2716,7 @@ final class WatchMessageJournalStoreTests: ClientDatabaseTestSuite, @unchecked S
         try self.databases.cancelGatewayRemoval(gatewayID: "gw-a")
         let saved = try #require(try await self.journal.entries().first)
         #expect(saved.displayText == message.text)
-        #expect(saved.owner?.gatewayStableID == (previouslyForgotten ? nil : "gw-a"))
+        #expect(saved.owner == .init(gatewayStableID: "gw-a", routeGeneration: nil))
     }
 
     @Test func `legacy import identities preserve exact UTF8 bytes`() async throws {

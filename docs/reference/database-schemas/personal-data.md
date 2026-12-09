@@ -70,18 +70,20 @@ Old Watch UserDefaults are decoded and reconciled in one SQLite transaction
 whenever the phone prepares its journal. Imported rows and their hash receipts
 commit together before cleanup checks that both source blobs are unchanged.
 This also recovers messages written by an older app after downgrade. Unprovable
-queued text becomes **Needs review**, never an automatic send. When an old copy conflicts with a saved message, the journal keeps the saved
+queued text stays on the phone as **Not sent**. When an old copy conflicts
+with a saved message, the journal keeps the saved
 content and delivery state. Its `skipped_conflicting_copy` column records the
 conflict for display on that message. For an unseen ID from a previously
 forgotten Gateway, a saved registration can establish that the connection
 was re-paired, but cannot establish the old message’s owner. The journal
-retains the text with no Gateway ID, route generation, command, or delivery
-receipt. It also keeps this local copy if the registry cannot be read.
+retains the text and its old Gateway ID so a later Forget can remove it.
+It has no route generation, command, or delivery receipt. The journal also
+keeps this local copy if the registry cannot be read.
 A registry that confirms the Gateway is still absent leaves only an import
 receipt. Other messages in the batch import normally.
 
-Unattributed notes remain until explicit discard or full reset. Gateway Forget
-removes text owned by that Gateway. Each imported message’s hash-only
+Discard removes an individual note. Forget removes notes bearing the selected
+Gateway ID, including those with no known pairing. Each imported message’s hash-only
 receipt has no timed expiry and survives both actions, so an identical old
 snapshot cannot resurrect deleted text. This storage grows per legacy ID and is
 removed only by a full onboarding reset, which clears the old UserDefaults

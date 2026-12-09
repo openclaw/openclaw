@@ -87,8 +87,8 @@ struct WatchMessageJournalView: View {
                         .font(SettingsType.description)
                         .foregroundStyle(SettingsInk.secondary)
                 }
-                if let owner = entry.owner, let connection = self.connections.entries.first(where: {
-                    GatewayStableIdentifier.matches($0.stableID, owner.gatewayStableID)
+                if let context = entry.command?.context, let connection = self.connections.entries.first(where: {
+                    GatewayStableIdentifier.matches($0.stableID, context.gatewayStableID)
                 }) {
                     Text(verbatim: self.connections.compactName(for: connection))
                         .font(SettingsType.footnote)
@@ -128,6 +128,10 @@ struct WatchMessageJournalView: View {
                     } label: {
                         Label("Copy message", systemImage: "doc.on.doc")
                             .font(SettingsType.label)
+                        if entry.phase == .needsReview {
+                            Text("Paste in Chat to send")
+                                .font(SettingsType.description)
+                        }
                     }
                 }
                 if entry.phase == .needsReview {
@@ -185,21 +189,16 @@ struct WatchMessageJournalView: View {
         case .sending: return String(localized: "Sending")
         case .accepted: return String(localized: "Accepted")
         case .receiptReady, .received: return String(localized: "Result saved")
-        case .needsReview where entry.owner == nil: return String(localized: "Not sent · Original connection unknown")
         case .needsReview where entry.skippedConflictingCopy: return String(localized: "Not sent")
-        case .needsReview: return String(localized: "Needs review")
+        case .needsReview: return String(localized: "Not sent · Original connection unknown")
         case .tombstone: return String(localized: "Discarded")
         }
     }
 
     private static func explanation(_ entry: OpenClawWatchMessageEntry) -> String? {
-        if entry.phase == .needsReview, entry.owner != nil, !entry.skippedConflictingCopy {
-            return String(
-                localized: "Saved by an older app; not sent again. Copy it to Chat to send it.")
-        }
         switch entry.receipt?.terminal?.outcome {
-        case let .failed(_, message), let .uncertain(message): return message
-        default: return nil
+        case let .failed(_, message), let .uncertain(message): message
+        default: nil
         }
     }
 
