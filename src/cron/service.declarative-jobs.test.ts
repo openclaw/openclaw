@@ -127,7 +127,7 @@ it("keeps an existing create-only declaration byte-for-byte without granting vis
 });
 
 it("creates, no-ops, and converges in place while preserving state and enablement", async () => {
-  const { cron } = await setup();
+  const { cron, storePath } = await setup();
   const created = await add(cron, declaration({ declarationKey: "  agent:ops:daily-report  " }), {
     enabledExplicit: true,
   });
@@ -158,12 +158,14 @@ it("creates, no-ops, and converges in place while preserving state and enablemen
   };
   await cron.update(created.id, { enabled: false, state: previousFailure });
   const summary = {
+    restartRetry: "none",
     displayName: "Daily summary",
     schedule: { kind: "every", everyMs: 120_000 },
     payload: { kind: "agentTurn", message: "summarize" },
     delivery: { mode: "none" },
   } satisfies Partial<CronJobCreate>;
   const converged = await add(cron, declaration(summary), { enabledExplicit: false });
+  expect((await storedJob(storePath, created.id)).restartRetry).toBe("none");
   expectUpdate(converged, created.id, {
     ...summary,
     id: created.id,

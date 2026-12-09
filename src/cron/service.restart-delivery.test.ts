@@ -302,6 +302,8 @@ it.for([
   ["cold none", "none", 1, 1],
   ["explicit cancel", "once", 0, 1],
   ["unattributed abort", "once", 0, 1],
+  ["settled in-flight edit", "once", 0, 1],
+  ["cold in-flight edit", "once", 1, 1],
   ["changed definition", "once", 0, 1],
   ["patch to none", "once", 0, 1],
   ["manual before retry", "once", 0, 3],
@@ -315,12 +317,17 @@ it.for([
     const entered = createDeferred();
     const release = createDeferred();
     const cancel = scenario === "explicit cancel";
+    const editInFlight = scenario.endsWith("in-flight edit");
     const restart = scenario !== "unattributed abort";
     const run = vi.fn(async () => {
       if (scenario.includes("provider backoff") && run.mock.calls.length === 2) {
         return { status: "error" as const, error: "429 rate limit exceeded" };
       }
-      if (run.mock.calls.length === coldAt || cancel) {
+      if (
+        run.mock.calls.length === coldAt ||
+        cancel ||
+        (editInFlight && run.mock.calls.length === 1)
+      ) {
         entered.resolve();
         await release.promise;
       }
@@ -359,11 +366,20 @@ it.for([
         }
         clock.setTime(due);
         const tick = onTimer(current.state);
-        if (attempt + 1 === coldAt || cancel) {
+        const editNow = editInFlight && attempt === 0;
+        if (attempt + 1 === coldAt || cancel || editNow) {
           await withinTest(
             awaitGateBeforeSettlement(entered.promise, tick, "retry did not start"),
             signal,
           );
+        }
+        if (editNow) {
+          await current.cron.update(job.id, {
+            payload: { kind: "agentTurn", message: "new task" },
+          });
+          if (coldAt === 0) {
+            release.resolve();
+          }
         }
         if (attempt + 1 === coldAt) {
           abandoned = tick;
@@ -402,6 +418,10 @@ it.for([
       const ended = await current.cron.readJob(job.id);
       expect(ended).toMatchObject({ enabled: false, state: { oneShotEnded: true } });
       expect(ended?.state.nextRunAtMs).toBeUndefined();
+      if (editInFlight) {
+        expect(ended?.payload).toMatchObject({ message: "new task" });
+        expect(ended?.state.restartRetryConsumed).toBeUndefined();
+      }
     } finally {
       current.cron.stop();
       first.cron.stop();

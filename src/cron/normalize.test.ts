@@ -83,6 +83,16 @@ const envelopes = {
   },
 };
 
+it("omits a null restart policy only on create and trims policy values", () => {
+  const created = createAgent({ restartRetry: null });
+  expect(created).not.toHaveProperty("restartRetry");
+  expect(validateCronAddParams(created)).toBe(true);
+  expect(createAgent({ restartRetry: " once " }).restartRetry).toBe("once");
+  expect(normalizePatch({ restartRetry: " none " })).toEqual({ restartRetry: "none" });
+  expect(normalizePatch({ restartRetry: null })).toEqual({ restartRetry: null });
+  expect(validateCronAddParams(createAgent({ restartRetry: " invalid " }))).toBe(false);
+});
+
 it("does not materialize omitted, undefined, or inherited authority fields", () => {
   for (const input of [
     {},

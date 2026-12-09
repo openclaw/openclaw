@@ -362,6 +362,12 @@ export function normalizeCronJobInput(
     }
   }
 
+  if (typeof base.restartRetry === "string") {
+    next.restartRetry = base.restartRetry.trim();
+  } else if (options.applyDefaults && base.restartRetry === null) {
+    delete next.restartRetry;
+  }
+
   if ("enabled" in base) {
     const enabled = parseBoolean(base.enabled);
     if (enabled !== undefined) {
