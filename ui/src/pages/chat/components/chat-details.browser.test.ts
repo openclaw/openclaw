@@ -217,7 +217,6 @@ describe("chat Details presentation", () => {
   });
 
   it("starts discovery without rendering an error in empty desktop Details", async () => {
-    // Drive the browser's idle boundary rather than waiting for a busy CI tab to go idle.
     const visibility = vi.spyOn(document, "visibilityState", "get").mockReturnValue("visible");
     const idle = vi.spyOn(window, "requestIdleCallback").mockReturnValue(1);
     const cancelIdle = vi.spyOn(window, "cancelIdleCallback").mockImplementation(() => {});
@@ -234,9 +233,11 @@ describe("chat Details presentation", () => {
       "desktop",
     );
     const start = idle.mock.calls[0]?.[0];
-    expect(start).toBeDefined();
+    if (!start) {
+      throw new Error("Expected Chat Details discovery to schedule an idle callback");
+    }
     expect(observe).not.toHaveBeenCalled();
-    start!({ didTimeout: false, timeRemaining: () => 10 });
+    start({ didTimeout: false, timeRemaining: () => 10 });
     await expect.poll(() => observe.mock.calls.length).toBe(1);
     expect(element.querySelector(".lazy-view-error")).toBeNull();
   });
