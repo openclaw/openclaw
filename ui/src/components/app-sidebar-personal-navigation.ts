@@ -176,7 +176,7 @@ export function createSidebarPinnedSessions(
     }
     return source;
   }
-  function synchronize() {
+  function synchronize(retryFailedChildren = false) {
     synchronizeSource();
     const pins = savedSessionReferences(host.sidebarEntries);
     for (const key of reads.keys()) {
@@ -192,6 +192,14 @@ export function createSidebarPinnedSessions(
     for (const [key, branch] of branches) {
       if (!host.sessionInvolvingMeFilterActive || !pins.get(key)) {
         retireBranch(key, branch);
+      } else if (retryFailedChildren) {
+        for (const [parentKey, read] of branch) {
+          const snapshot = source?.listSnapshot(read.query);
+          if (snapshot?.error && !snapshot.result) {
+            read.observation?.dispose();
+            branch.delete(parentKey);
+          }
+        }
       }
     }
     return source;
