@@ -397,6 +397,13 @@ export function buildExternalRunFailureReply(
     return { text: cliBackendTimeoutFailure, isGenericRunnerFailure: false };
   }
   if (
+    error instanceof FailoverError &&
+    error.userMessage &&
+    (options?.failureSummary?.kind !== "billing" || readFallbackAttempts(error).length < 2)
+  ) {
+    return { text: error.userMessage, isGenericRunnerFailure: false, summaryAsTitle: true };
+  }
+  if (
     failoverFacts.rateLimitRetriesExhausted !== undefined ||
     failoverFacts.rateLimitResetAt !== undefined
   ) {
@@ -411,14 +418,6 @@ export function buildExternalRunFailureReply(
     if (summary) {
       return { text: summary.text, isGenericRunnerFailure: false };
     }
-  }
-  // A chain's billing guidance outranks the last provider's own copy; a single failure keeps it.
-  if (
-    error instanceof FailoverError &&
-    error.userMessage &&
-    (options?.failureSummary?.kind !== "billing" || readFallbackAttempts(error).length < 2)
-  ) {
-    return { text: error.userMessage, isGenericRunnerFailure: false, summaryAsTitle: true };
   }
   const providerRequestError = failoverFacts.providerRequestError;
   if (
