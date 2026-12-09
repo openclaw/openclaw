@@ -316,13 +316,10 @@ const ChatSteerResultSchema = Type.Union([
   }),
 ]);
 
-export const ChatSteerNowResultSchema = Type.Union([
-  closedObject({
-    status: Type.Enum(["interrupted", "idle", "blocked", "settled", "unavailable"]),
-    tools: Type.Array(NonEmptyString),
-  }),
-  ChatSteerResultSchema,
-]);
+export const ChatSteerNowResultSchema = closedObject({
+  status: Type.Enum(["interrupted", "idle", "blocked", "settled", "unavailable"]),
+  tools: Type.Array(NonEmptyString),
+});
 
 export type ChatSteerResult = Static<typeof ChatSteerResultSchema>;
 export type ChatSteerNowParams = Static<typeof ChatSteerNowParamsSchema>;

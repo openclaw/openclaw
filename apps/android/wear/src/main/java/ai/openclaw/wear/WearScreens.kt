@@ -172,6 +172,7 @@ internal fun OpenClawWearScreens(
   onAgentPulseVisibilityChanged: (Boolean) -> Unit = {},
   onAgentPulseRefresh: () -> Unit = {},
   onRefresh: () -> Unit,
+  onConnectionRetry: () -> Unit = onRefresh,
   onGatewayEnabledChange: (Boolean) -> Unit,
   onThemeModeChange: (WearThemeMode) -> Unit,
   onAutoSpeakChange: (Boolean) -> Unit,
@@ -230,7 +231,7 @@ internal fun OpenClawWearScreens(
     ConnectionStateScreen(
       loading = loading,
       failure = failure,
-      onRefresh = onRefresh,
+      onRetry = onConnectionRetry,
     )
     return
   }
@@ -1418,7 +1419,7 @@ private fun AgentPulseMetricRow(
 private fun ConnectionStateScreen(
   loading: Boolean,
   failure: WearConversationFailure?,
-  onRefresh: () -> Unit,
+  onRetry: () -> Unit,
 ) {
   val colors = OpenClawWearTheme.colors
   val canvasColors = OpenClawWearTheme.canvasColors
@@ -1429,7 +1430,7 @@ private fun ConnectionStateScreen(
     edgeButtonSpacing = 8.dp,
     edgeButton = {
       EdgeButton(
-        onClick = onRefresh,
+        onClick = onRetry,
         enabled = !loading,
         buttonSize = EdgeButtonSize.ExtraSmall,
         colors =

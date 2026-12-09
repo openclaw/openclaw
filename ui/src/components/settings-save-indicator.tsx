@@ -37,6 +37,7 @@ export type SettingsSaveIndicatorProps = {
   applying: boolean;
   applyDisabled: boolean;
   presentationRetired: () => Promise<void>;
+  retryBlockedByGateway: boolean;
   onRetry: () => Promise<unknown>;
   onSave: () => Promise<unknown>;
   onReload: () => Promise<unknown>;
@@ -221,7 +222,12 @@ export function SettingsSaveIndicator(props: SettingsSaveIndicatorProps) {
           {(reason) => <p class="settings-save-indicator__reason">{reason()}</p>}
         </Show>
         <div class="settings-save-indicator__actions">
-          <Show when={card.failure.kind !== "recovery"}>
+          <Show
+            when={
+              card.failure.kind !== "recovery" &&
+              (card.failure.kind !== "error" || !props.retryBlockedByGateway)
+            }
+          >
             <button
               class="btn btn--sm primary settings-save-indicator__action"
               type="button"

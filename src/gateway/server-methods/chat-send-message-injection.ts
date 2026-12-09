@@ -38,7 +38,6 @@ import { getGlobalHookRunner } from "../../plugins/hook-runner-global.js";
 import { isProgressCardRefreshInputProvenance } from "../../sessions/input-provenance.js";
 import { captureReplySessionExecutionSelection } from "../../sessions/session-controller.execution-selection.js";
 import {
-  beginSessionControllerSteer,
   finalizeReplyMessageInjectionAttempt,
   type ReplyBackendQueueMessageOptions,
   type ReplyMessageInjectionAttempt,
@@ -50,6 +49,10 @@ import {
   getRpcSourceLifecycleGeneration,
   type RpcSourceRef,
 } from "../../sessions/session-controller.rpc-sources.js";
+import {
+  beginSessionControllerQueuedSteer,
+  beginSessionControllerSteer,
+} from "../../sessions/session-controller.steer.js";
 import { recordAcceptedSessionParticipantInput } from "../../sessions/session-participant-input-recording.js";
 import type { UserTurnTranscriptPersistResult } from "../../sessions/user-turn-transcript.types.js";
 import { createLazyImportLoader } from "../../shared/lazy-promise.js";
@@ -133,13 +136,17 @@ export function createChatSendMessageInjectionStarter(params: {
     params.session;
   const { ctx, isInternalTextSlashCommandTurn, replyOptionImages, replyOptionMedia } = params.turn;
   params.sourceRef.input.steer = {
-    retry: (target, assertCurrent) => start(assertCurrent, target),
+    retry: async (target, assertCurrent) => {
+      const followup = params.sourceRef.input.source;
+      return followup ? start(assertCurrent, target, followup) : undefined;
+    },
   };
   return start;
 
   async function start(
     assertRetryCurrent?: () => void,
     target = params.target,
+    followup?: RpcSourceRef["input"]["source"],
   ): Promise<ReplyMessageInjectionAttempt | undefined> {
     const assertCurrent = () => {
       params.abortSignal.throwIfAborted();
@@ -195,8 +202,11 @@ export function createChatSendMessageInjectionStarter(params: {
       const rendered =
         params.documentContext?.status === "rendered" ? params.documentContext : undefined;
       const documentImages = rendered?.images ?? [];
-      const injectionImages: ChatImageContent[] | undefined =
-        documentImages.length > 0
+      const imageOrder = followup ? followup.imageOrder : params.imageOrder;
+      const media = followup ? followup.media : replyOptionMedia;
+      const injectionImages: ChatImageContent[] | undefined = followup
+        ? followup.images
+        : documentImages.length > 0
           ? [
               ...(replyOptionImages ?? []),
               // Keep the same inline-then-extracted ordering reply dispatch produces.
@@ -310,28 +320,30 @@ export function createChatSendMessageInjectionStarter(params: {
       const baseText = ctx.BodyForAgent ?? ctx.Body ?? rawMessage;
       const documentContext = rendered?.text.trim();
       const text =
-        ctx.media?.length || documentContext || params.documentContext?.status === "failed"
+        followup?.prompt ??
+        (ctx.media?.length || documentContext || params.documentContext?.status === "failed"
           ? [buildInboundMediaNoteProjection(ctx).text, baseText.trim(), documentContext]
               .filter(Boolean)
               .join("\n\n")
-          : baseText;
+          : baseText);
       let admissionRefused = false;
       phase?.mark("detail.run_admission.steer_admit");
-      const attempt = await beginSessionControllerSteer({
+      const steering: Parameters<typeof beginSessionControllerQueuedSteer>[0] = {
         input: params.sourceRef.input,
-        retry: (assertSendNowCurrent) => start(assertSendNowCurrent, target),
-        retryWithdrawnSteer: assertRetryCurrent !== undefined,
         target,
-        text: p.replyToId
-          ? buildChatSendReplyInjectionText({ body: text, cfg, ctx, sessionEntry: entry })
-          : text,
+        text:
+          !followup && p.replyToId
+            ? buildChatSendReplyInjectionText({ body: text, cfg, ctx, sessionEntry: entry })
+            : text,
         options: {
           // Reply-target injection already includes this prefix in its text.
-          currentInboundContext: p.replyToId
-            ? undefined
-            : {
-                text: buildInboundUserContext(ctx, resolveEnvelopeFormatOptions(cfg), entry).text,
-              },
+          currentInboundContext: followup
+            ? followup.currentInboundContext
+            : p.replyToId
+              ? undefined
+              : {
+                  text: buildInboundUserContext(ctx, resolveEnvelopeFormatOptions(cfg), entry).text,
+                },
           canAdmit: () => {
             admissionRefused = !canAdmit();
             return !admissionRefused;
@@ -390,8 +402,8 @@ export function createChatSendMessageInjectionStarter(params: {
             ? { toolAuthorityFingerprint: preparedJoin.fingerprint }
             : { toolAuthorityOverlay: overlay }),
           ...(injectionImages?.length ? { images: injectionImages } : {}),
-          ...(params.imageOrder?.length ? { imageOrder: params.imageOrder } : {}),
-          ...(replyOptionMedia?.length ? { media: replyOptionMedia } : {}),
+          ...(imageOrder?.length ? { imageOrder } : {}),
+          ...(media?.length ? { media } : {}),
           ...(activeSteer ? { debounceMs: 0 } : {}),
           waitForTranscriptCommit: true,
           abortSignal: params.abortSignal,
@@ -407,7 +419,14 @@ export function createChatSendMessageInjectionStarter(params: {
             : { taskSuggestionDeliveryMode: supportsTaskSuggestions ? "gateway" : undefined }),
           userTurnTranscriptRecorder: params.userTurnTranscriptRecorder,
         },
-      });
+      };
+      const attempt = followup
+        ? await beginSessionControllerQueuedSteer(steering)
+        : await beginSessionControllerSteer({
+            ...steering,
+            retry: (assertSendNowCurrent) => start(assertSendNowCurrent, target),
+            retryWithdrawnSteer: assertRetryCurrent !== undefined,
+          });
       if (!attempt) {
         return undefined;
       }

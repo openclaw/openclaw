@@ -61,8 +61,40 @@ export type SessionControllerSteerResult =
     };
 
 /** Admits the input behind older reservations and injects it; custody settles on the native outcome. */
-export async function beginSessionControllerSteer(
+export function beginSessionControllerSteer(
   params: SessionControllerSteerParams,
+): Promise<ReplyMessageInjectionAttempt | undefined> {
+  return beginSessionControllerInputSteer(params, async (_attempt, outcome, finish) => {
+    await finish(outcome.status === "accepted" || outcome.status === "indeterminate");
+  });
+}
+
+export function beginSessionControllerQueuedSteer(
+  params: Omit<SessionControllerSteerParams, "retry" | "retryWithdrawnSteer">,
+): Promise<ReplyMessageInjectionAttempt | undefined> {
+  return beginSessionControllerInputSteer(
+    { ...params, retryWithdrawnSteer: true },
+    async (attempt, outcome, finish) => {
+      try {
+        await finalizeReplyMessageInjectionAttempt({
+          attempt,
+          target: params.target,
+          inboundAudio: params.options.inboundAudio,
+        });
+      } finally {
+        await finish(outcome.status === "accepted" || outcome.status === "indeterminate");
+      }
+    },
+  );
+}
+
+async function beginSessionControllerInputSteer(
+  params: SessionControllerSteerParams,
+  settle: (
+    attempt: ReplyMessageInjectionAttempt,
+    outcome: ReplyMessageInjectionOutcome,
+    finish: (consumed: boolean) => Promise<void>,
+  ) => Promise<void>,
 ): Promise<ReplyMessageInjectionAttempt | undefined> {
   const injection = beginSessionControllerSourceInjection(params.input, {
     retryWithdrawnSteer: params.retryWithdrawnSteer,
@@ -126,7 +158,7 @@ export async function beginSessionControllerSteer(
   const acceptance = attempt.acceptance.then((accepted) => {
     injection.accepted(
       accepted,
-      params.retryWithdrawnSteer && params.input.steerNow?.target === params.target
+      params.retryWithdrawnSteer
         ? undefined
         : { target: params.target, queueIdentity, retry: params.retry },
     );
@@ -155,19 +187,7 @@ export async function beginSessionControllerSteer(
         await finish(true);
         throw error;
       }
-      try {
-        if (params.retryWithdrawnSteer) {
-          await finalizeReplyMessageInjectionAttempt({
-            attempt,
-            target: params.target,
-            inboundAudio: params.options.inboundAudio,
-          });
-        }
-      } finally {
-        await finish(
-          nativeOutcome.status === "accepted" || nativeOutcome.status === "indeterminate",
-        );
-      }
+      await settle(attempt, nativeOutcome, finish);
       if (nativeOutcome.status === "rejected" && nativeOutcome.errorMessage) {
         diagnosticLogger.warn("steering runtime rejected input", {
           sessionKey: params.input.mailbox.key,
@@ -215,8 +235,10 @@ export async function sendSessionControllerSteer(
   if (!target) {
     return { status: "queued", reason: active ? "unavailable" : "no_active_run" };
   }
+  let settlement: ReplyMessageInjectionAttempt["outcome"] | undefined;
   steer.result = (async (): Promise<ChatSteerResult> => {
     const attempt = await steer.retry(target, assertCurrent);
+    settlement = attempt?.outcome;
     if (!attempt) {
       return { status: "queued", reason: "incompatible" };
     }
@@ -239,7 +261,14 @@ export async function sendSessionControllerSteer(
         }
       : { status: "accepted" };
   })().finally(() => {
-    steer.result = undefined;
+    const clearResult = () => {
+      steer.result = undefined;
+    };
+    if (settlement) {
+      void settlement.then(clearResult, clearResult);
+    } else {
+      clearResult();
+    }
   });
   return steer.result;
 }

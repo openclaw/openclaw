@@ -1,9 +1,12 @@
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import {
+  executeSqliteQuerySync,
   executeSqliteQueryTakeFirstSync,
   getNodeSqliteKysely,
   iterateSqliteQuerySync,
+  sqliteStringSet,
 } from "../../infra/kysely-sync.js";
+import { coerceRequiredSqliteNumber as sqliteNumber } from "../../infra/sqlite-number.js";
 import { runSqliteReadSnapshotSync } from "../../infra/sqlite-transaction.js";
 import { isTranscriptOnlyOpenClawAssistantModel } from "../../shared/transcript-only-openclaw-assistant.js";
 import type { OpenClawAgentDatabase } from "../../state/openclaw-agent-db-contract.js";
@@ -11,16 +14,92 @@ import type { DB } from "../../state/openclaw-agent-db.generated.js";
 import type {
   LatestTranscriptAssistantMessage,
   LatestTranscriptAssistantText,
+  SessionTranscriptEventRow,
   TranscriptEvent,
 } from "./session-accessor.sqlite-contract.js";
+import { getSessionKysely } from "./session-accessor.sqlite-scope-helpers.js";
 import type { ResolvedTranscriptReadScope } from "./session-accessor.sqlite-scope.js";
+import { readSessionActorTransactionState } from "./session-actor-transaction.js";
 import {
   assertSessionTranscriptHot,
   readHotSessionTranscriptSnapshot,
 } from "./session-cold-storage-state.js";
 import { resolveSqliteSessionTranscriptReadFence } from "./session-transcript-read-fence.js";
 import { projectAssistantTranscriptText } from "./transcript-assistant-delivery-read.js";
-import { transcriptEventJsonSql, transcriptEventNavigationSql } from "./transcript-payload.js";
+import {
+  readTranscriptPayload,
+  transcriptEventJsonSql,
+  transcriptEventNavigationSql,
+} from "./transcript-payload.js";
+
+export function readTranscriptEventAtSeqInTransaction(
+  database: Pick<OpenClawAgentDatabase, "db">,
+  sessionId: string,
+  seq: number,
+): SessionTranscriptEventRow | undefined {
+  const row = executeSqliteQueryTakeFirstSync(
+    database.db,
+    getSessionKysely(database.db)
+      .selectFrom("transcript_events")
+      .select(["event_json", "event_zstd", "event_utf8_bytes", "seq"])
+      .where("session_id", "=", sessionId)
+      .where("seq", "=", seq),
+  );
+  return row
+    ? {
+        event: JSON.parse(readTranscriptPayload(row)),
+        seq: sqliteNumber(row.seq),
+      }
+    : undefined;
+}
+
+export function readTranscriptAppendIdentities(
+  database: Pick<OpenClawAgentDatabase, "db">,
+  sessionId: string,
+  eventIds: readonly string[],
+  keys: readonly string[],
+) {
+  const actor = readSessionActorTransactionState(database, { sessionId });
+  if (actor?.transcript.complete) {
+    const selected = new Map(
+      eventIds.flatMap((eventId) => {
+        const row = actor.transcript.identities.get(eventId);
+        return row ? [[eventId, row] as const] : [];
+      }),
+    );
+    const remainingKeys = new Set(keys);
+    if (remainingKeys.size > 0) {
+      for (const row of actor.transcript.identities.values()) {
+        if (
+          row.message_idempotency_key !== null &&
+          remainingKeys.delete(row.message_idempotency_key)
+        ) {
+          selected.set(row.event_id, row);
+          if (remainingKeys.size === 0) {
+            break;
+          }
+        }
+      }
+    }
+    return [...selected.values()];
+  }
+  return executeSqliteQuerySync(
+    database.db,
+    getSessionKysely(database.db)
+      .selectFrom("transcript_event_identities")
+      .select(["event_id", "seq", "message_idempotency_key"])
+      .where("session_id", "=", sessionId)
+      .where((eb) => {
+        const keyMatch =
+          keys.length === 0
+            ? eb.lit(false)
+            : eb("message_idempotency_key", "in", keys.length <= 64 ? keys : sqliteStringSet(keys));
+        return eventIds.length > 0
+          ? eb.or([eb("event_id", "in", sqliteStringSet(eventIds)), keyMatch])
+          : keyMatch;
+      }),
+  ).rows;
+}
 
 /** Checks physical message history without loading payloads covered by the identity index. */
 export function hasSessionTranscriptMessageInDatabase(

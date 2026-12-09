@@ -65,6 +65,7 @@ import {
   shouldResolveSessionIdInput,
 } from "./sessions-helpers.js";
 import { projectActivityHistory } from "./sessions-history-activity-view.js";
+import { SESSIONS_HISTORY_MAX_BYTES } from "./sessions-history-limits.js";
 
 // Bounds Gateway calls and their requested limits, not physical database reads.
 const MAX_SCAN_PAGES = 8;
@@ -179,7 +180,6 @@ const SessionsHistoryOutputSchema = Type.Union([
   ),
 ]);
 
-const SESSIONS_HISTORY_MAX_BYTES = 80 * 1024;
 const SESSIONS_HISTORY_TEXT_MAX_CHARS = 4000;
 const SESSIONS_HISTORY_PENDING_MAX_BYTES = 4096;
 type HistoryPage = Pick<ChatHistoryDeltaResult, "messages" | "pendingInputs" | "activity"> &

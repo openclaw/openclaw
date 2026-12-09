@@ -246,7 +246,7 @@ openclaw infer audio transcribe --file ./memo.m4a --model openai/whisper-1 --jso
 If transcription skips a file, the error reports the reason when available,
 such as a missing file or the minimum or maximum size limit.
 
-For a local WebM recording, the CLI uses `ffprobe` (included with FFmpeg) to
+For a local WebM or MP4 recording, the CLI uses `ffprobe` (included with FFmpeg) to
 check for an audio track and no video track. Without `ffprobe`, use a WAV copy.
 
 An accepted interrupt cancels the pending transcription request and suppresses

@@ -3,6 +3,7 @@ import {
   errorShape,
   validateChatSteerNowParams,
   type ChatSteerNowResult,
+  type ChatSteerResult,
 } from "../../../packages/gateway-protocol/src/index.js";
 import { getRpcSourceForGateway } from "../../sessions/session-controller.rpc-sources.js";
 import {
@@ -28,7 +29,7 @@ export const chatSteerNowHandlers: GatewayRequestHandlers = {
         undefined,
         errorShape(
           ErrorCodes.FORBIDDEN,
-          "Steering a pending message requires session write access.",
+          "Sending a pending steer now requires session write access.",
         ),
       );
       return;
@@ -44,7 +45,7 @@ export const chatSteerNowHandlers: GatewayRequestHandlers = {
       const projection = getSessionRowProjection(context);
       const chat = projection?.sharingTarget({ agentId: target.agentId, key: target.sessionKey });
       const source = getRpcSourceForGateway(params.runId, context.resolveGatewayContext);
-      let result: ChatSteerNowResult = params.retryQueued
+      let result: ChatSteerNowResult | ChatSteerResult = params.retryQueued
         ? { status: "settled" }
         : { status: "settled", tools: [] };
       if (source) {
