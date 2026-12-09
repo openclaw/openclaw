@@ -134,7 +134,7 @@ function isMissingFdProtocolError(error: unknown): boolean {
 async function probeMediaSource(
   source: { stdinFile: CommandStdinFile } | { input: Buffer },
   kind: MediaProbeKind,
-  { timeoutMs, inputFormat }: { timeoutMs?: number; inputFormat?: "matroska" } = {},
+  { timeoutMs, inputFormat }: { timeoutMs?: number; inputFormat?: "matroska" | "mov" } = {},
 ): Promise<PlaybackMediaProbeResult | null> {
   const isFileDescriptor = "stdinFile" in source;
   const runProbe = async (protocol: "fd" | "pipe") =>
@@ -240,17 +240,21 @@ export async function probePlaybackMediaFile(
   return await probeMediaSource({ stdinFile }, kind);
 }
 
-/** A WebM filename alone cannot distinguish a voice recording from video. */
-export async function probeAudioWebmMime(filePath: string): Promise<"audio/webm" | undefined> {
+export async function probeAudioContainerMime(
+  filePath: string,
+  containerMime: "video/webm" | "video/mp4",
+): Promise<"audio/webm" | "audio/mp4" | undefined> {
   await using opened = await openLocalFileSafely({ filePath }).catch(() => null);
   if (!opened) {
     return undefined;
   }
   const streams = await probeMediaSource({ stdinFile: bindCommandStdinFile(opened) }, "audio", {
-    inputFormat: "matroska",
+    inputFormat: containerMime === "video/webm" ? "matroska" : "mov",
   });
   return streams?.audioStreamIndex !== undefined && streams.videoStreamIndex === undefined
-    ? "audio/webm"
+    ? containerMime === "video/webm"
+      ? "audio/webm"
+      : "audio/mp4"
     : undefined;
 }
 

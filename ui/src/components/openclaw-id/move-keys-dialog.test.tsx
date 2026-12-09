@@ -7,6 +7,12 @@ import * as toast from "../../lib/toast.ts";
 import { cleanupSolid } from "../../test-helpers/mount-solid.ts";
 import { showMoveKeysDialog } from "./move-keys-dialog.tsx";
 
+const invalidRecoveryCode = "NOT A RECOVERY CODE";
+const unavailableLookupPlaceholder = "DISPLAY PLACEHOLDER, NOT A RECOVERY CODE";
+const lowSequencePlaceholder = "SECOND DISPLAY PLACEHOLDER, NOT A RECOVERY CODE";
+const missingLinkPlaceholder = "MISSING LINK FIXTURE, NOT A RECOVERY CODE";
+const retryNotice = "OpenClaw couldn’t verify the keys for this Claw. Select Check to try again.";
+
 // Kit signing is covered by rebind.test.ts; hold commit settlement to exercise dismissal.
 const commit = vi.hoisted(() => ({
   reject: (_error: Error) => {},
@@ -15,18 +21,34 @@ const commit = vi.hoisted(() => ({
 }));
 vi.mock("../../lib/openclaw-id/rebind.ts", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../lib/openclaw-id/rebind.ts")>()),
-  prepareRebind: async () => ({
-    ok: true,
-    plan: {
-      hostname: "studio.example.test",
-      code: "c",
-      binding: {},
-      root: "ROOT",
-      bindingSeq: { from: 1, to: 2 },
-      endpoint: { from: "A", to: "B" },
-      gateway: { from: "C", to: "D" },
-    },
-  }),
+  prepareRebind: async ({ kitText }: { kitText: string }) => {
+    if (kitText === invalidRecoveryCode) {
+      return { ok: false, code: "bad_kit" };
+    }
+    if (kitText === unavailableLookupPlaceholder) {
+      return { ok: false, code: "published_unavailable" };
+    }
+    if (kitText === lowSequencePlaceholder) {
+      return { ok: false, code: "binding_seq_too_low" };
+    }
+    if (kitText === missingLinkPlaceholder) {
+      throw Object.assign(new Error("this claw is not linked"), {
+        details: { code: "not_linked" },
+      });
+    }
+    return {
+      ok: true,
+      plan: {
+        hostname: "studio.example.test",
+        code: "c",
+        binding: {},
+        root: "ROOT",
+        bindingSeq: { from: 1, to: 2 },
+        endpoint: { from: "A", to: "B" },
+        gateway: { from: "C", to: "D" },
+      },
+    };
+  },
   commitRebind: () =>
     new Promise<RebindCommitResult>((resolve, reject) => {
       commit.reject = reject;
@@ -60,6 +82,59 @@ async function click(label: string) {
     button!.click();
   });
 }
+
+it.each([
+  {
+    reason: "an unreadable recovery code",
+    placeholder: invalidRecoveryCode,
+    notice:
+      "OpenClaw couldn’t read that recovery code. Paste the full code from your recovery kit and select Check.",
+  },
+  {
+    reason: "an unavailable published-key lookup",
+    placeholder: unavailableLookupPlaceholder,
+    notice: retryNotice,
+  },
+  {
+    reason: "a binding sequence refusal",
+    placeholder: lowSequencePlaceholder,
+    notice: retryNotice,
+  },
+  {
+    reason: "a missing link",
+    placeholder: missingLinkPlaceholder,
+    notice: "OpenClaw couldn’t find a remote-access link for this Claw.",
+    diagnostic: "this claw is not linked",
+  },
+])("explains $reason without advancing to confirmation", async (fixture) => {
+  const { placeholder, notice, diagnostic } = fixture;
+  const result = showMoveKeysDialog({
+    client: {} as GatewayBrowserClient,
+    signedIn,
+    hostname: "studio.example.test",
+  });
+  await vi.waitFor(() => expect(document.querySelector("input[type=password]")).not.toBeNull());
+  const input = document.querySelector<HTMLInputElement>("input[type=password]")!;
+  input.value = placeholder;
+  input.dispatchEvent(new Event("input", { bubbles: true }));
+  await click("Check");
+  await vi.waitFor(() => {
+    const alert = document.querySelector('[role="alert"]');
+    if (diagnostic) {
+      expect(alert?.firstElementChild?.textContent).toBe(notice);
+      expect(alert?.querySelector("details")?.open).toBe(false);
+      expect(alert?.querySelector("details > div")?.textContent).toBe(diagnostic);
+    } else {
+      expect(alert?.textContent).toBe(notice);
+    }
+  });
+  expect(input.disabled).toBe(false);
+  expect(input.value).toBe(placeholder);
+  expect(document.body.textContent).not.toContain("Confirm the new keys");
+  await click("Cancel");
+  expect(await result).toBe(false);
+  expect(commit.calls).toEqual([]);
+});
 
 it.each(["success", "follow-up-failed", "retired-follow-up-failed"])(
   "stays open through commit and reports %s without inviting another move",
@@ -105,7 +180,7 @@ it.each(["success", "follow-up-failed", "retired-follow-up-failed"])(
             severity: "warning",
             message: "This claw now uses new keys.",
             description:
-              "Follow-up setup failed. Run openclaw id status to check remote access. Do not move to new keys again.",
+              "OpenClaw couldn’t restart remote access with the new keys. Run openclaw id status on the computer running OpenClaw. Don’t move to new keys again.",
           },
     );
   },

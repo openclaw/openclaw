@@ -51,6 +51,12 @@ const enSettings = {
       hiddenSessionSections: "Hidden session sections",
       showSessionSection: "Show",
     },
+    modelControls: {
+      decisionHelp:
+        "Handles structured choices and scores. Select a decision model to enable it; chat models are not used as fallback.",
+      decisionAgentHelp:
+        "Use the global decision model, choose an override, or disable decisions for this agent.",
+    },
   },
   agents: {
     createdBy: registerSettingsSidebarEnglish.catalog.agents.createdBy,
@@ -818,7 +824,7 @@ const enSettings = {
       "Configure a provider for OpenClaw web search. External harnesses may also supply their own search tools.",
     configured: "Configured",
     pluginUnavailable: "Enable plugin to use",
-    pluginMissing: "Install plugin to use",
+    pluginMissing: "Plugin required",
     testInChat: "Test in chat",
     testInChatHint: "Open a new session with this agent and model. Nothing is sent automatically.",
     needsSetup: "Needs setup",
@@ -1182,7 +1188,7 @@ const enSettings = {
       setupDescription:
         "Choose how to connect. Setup can also verify and select a model for this agent.",
       done: "Provider credentials saved.",
-      statusRefreshFailed: "Sign-in saved, but refreshing status failed. Retry",
+      statusRefreshFailed: "Couldn’t refresh provider status. Select Retry to check again.",
       startChat: "Start a new chat with {model}",
       modelReady: "{model} is ready for your agent.",
       missingSelection:
@@ -1223,9 +1229,9 @@ const enSettings = {
       ready: "Ready",
       expiring: "Expiring",
       expired: "Expired",
-      missing: "Not signed in",
+      missing: "A credential needs attention",
       apiKey: registerModelProviderAuthEnglish.catalog.modelProviders.status.apiKey,
-      denied: "Credentials rejected",
+      denied: "Can’t access the provider’s model list",
       signInExpired: "Sign-in expired",
       refreshing: "Refreshing",
       managedExternally: "Managed externally",
@@ -1347,12 +1353,12 @@ const enSettings = {
       latency: "Request round-trip: {ms} ms",
       status: {
         ok: "Access verified",
-        auth: "Authentication failed",
-        rate_limit: "Rate limited",
+        auth: "Authentication not verified",
+        rate_limit: "Rate or capacity limit",
         billing: "Billing problem",
         timeout: "Timed out",
-        format: "Invalid response",
-        unknown: "Access failed",
+        format: "Model, request, or response issue",
+        unknown: "Access check failed",
         no_model: "No models available",
         partial: "Access verified with warnings",
       },
@@ -1409,7 +1415,7 @@ const enSettings = {
       verified: "Added {provider}. Access verified.",
       ready: "Added {provider}. {model} is ready to chat.",
       billingFailed:
-        "API key saved, but the account couldn’t be used. {reason} Check the provider’s billing or quota, then save again.",
+        "API key saved, but setup reported a billing issue. {reason} Check the provider’s billing or quota, then save again.",
     },
     defaults: {
       title: "Defaults for all agents",
@@ -1619,7 +1625,6 @@ const enSettings = {
       keepGatewayRunning: "Keep OpenClaw running when the app is closed",
       keepGatewayRunningHint:
         "Runs the Gateway as a background service so channels and automations keep working after you quit OpenClaw.",
-      keepGatewayRunningFailed: "Couldn’t change whether OpenClaw stays running. Try again.",
       quickChat: "Quick chat enabled",
       quickChatHint:
         "Show a floating composer for quick messages, summoned with a global shortcut.",
@@ -2261,7 +2266,7 @@ const enSettings = {
       gateway: "Gateway",
       status: "Status",
     },
-    readRestricted: "These settings are managed by Gateway operators.",
+    readRestricted: "These settings require Gateway admin access. Ask an admin for help.",
     readDisconnected: "Reconnect to load these Gateway settings.",
     root: "<root>",
     itemCount: "[{count} item]",
@@ -2291,7 +2296,7 @@ const enSettings = {
     autoSaveConflict: registerSettingsSidebarEnglish.catalog.configView.autoSaveConflict,
     retry: registerSettingsSidebarEnglish.catalog.configView.retry,
     applyChanges: registerSettingsSidebarEnglish.catalog.configView.applyChanges,
-    reloadBlocked: en.configView.reloadBlocked,
+    reloadBlocked: registerSettingsSidebarEnglish.catalog.configView.reloadBlocked,
     rawDraftBlocksApply: registerSettingsSidebarEnglish.catalog.configView.rawDraftBlocksApply,
     rawDraftBlocksFormEdit:
       registerSettingsSidebarEnglish.catalog.configView.rawDraftBlocksFormEdit,
@@ -2543,7 +2548,7 @@ const enSettings = {
         title: "Dreaming settings",
         rowTitle: "Not available for this engine",
         description:
-          "The {plugin} plugin owns the memory slot and its config schema has no dreaming section, so these settings cannot be stored. Switch the engine above to edit them.",
+          "The {plugin} plugin can’t save Dreaming settings. If you can change the memory engine, choose one that supports Dreaming.",
       },
     },
   },
@@ -2571,8 +2576,9 @@ export const registerSettingsEnglish = Object.assign(
     Object.assign(en.configView, enSettings.configView);
     Object.assign(en.updates, enSettings.updates);
     Object.assign(en.languages, enSettings.languages);
-    const { sidebar, ...chat } = enSettings.chat;
+    const { modelControls, sidebar, ...chat } = enSettings.chat;
     Object.assign(en.chat, chat);
+    Object.assign(en.chat.modelControls, modelControls);
     Object.assign(en.chat.sidebar, sidebar);
   },
   { catalog: enSettings },
