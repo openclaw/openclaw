@@ -221,6 +221,10 @@ You can also remove OpenClaw at [Google Account Connections](https://myaccount.g
   <Accordion title="A Gemini model is missing on the plan">
     A plan account serves only the five models above. Without a Gemini API key, `openclaw models list` and the model picker show other Gemini models, such as `google/gemini-4-argon`, as unavailable. Add a Gemini API key to use them.
   </Accordion>
+
+  <Accordion title="Image, video, or music generation is missing on the plan">
+    The plan does not cover Google's image, video, or music generation models. With a plan sign-in and no Gemini API key, OpenClaw does not offer Google for `image_generate`, `video_generate`, or `music_generate`. Add a Gemini API key to use them.
+  </Accordion>
 </AccordionGroup>
 
 ## Related
