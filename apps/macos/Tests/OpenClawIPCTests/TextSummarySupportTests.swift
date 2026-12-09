@@ -79,7 +79,9 @@ struct TextSummarySupportTests {
     @Test(arguments: [1, 39, 40])
     func `selects the most recent service error within forty diagnostic lines`(frameCount: Int) {
         let frames = (1...frameCount).map { "at frame \($0)" }
-        let nodeError = "TypeError: current failure"
+        let nodeError = frameCount == 39
+            ? #"TypeError [ERR_INVALID_ARG_TYPE]: The "paths[0]" argument must be of type string. Received null"#
+            : "TypeError: current failure"
         let nodeOutput = (["Error: earlier failure", nodeError] + frames + ["Node.js v22.0.0", "Node.js v26.5.1"])
             .joined(separator: "\n")
         #expect(TextSummarySupport.summarizeLastLine(nodeOutput) == (frameCount == 40 ? "at frame 40" : nodeError))
