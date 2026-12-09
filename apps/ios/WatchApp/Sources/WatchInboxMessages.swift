@@ -393,7 +393,8 @@ struct WatchExecApprovalOutcome: Codable, Equatable {
     static func decodeLegacyLocalizedText(_ text: String) -> Self? {
         guard !text.isEmpty else { return nil }
         return switch text {
-        case "Allowed once", "Approval allowed once.", "This approval was already allowed once.":
+        case "Allowed once", "Approval allowed.", "Approval allowed once.",
+             "This approval was already allowed once.", "This approval was already allowed.":
             Self(code: .allowedOnce)
         case "Approval set to Always Allow.", "This approval was already set to Always Allow.":
             Self(code: .allowedAlways)

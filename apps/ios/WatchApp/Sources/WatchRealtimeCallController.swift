@@ -208,7 +208,7 @@ final class WatchRealtimeCallController {
                             ok: false,
                             error: OpenClawNodeError(
                                 code: .unavailable,
-                                message: "Voice connection has no node commands."))
+                                message: String(localized: "Voice connection has no node commands.")))
                     },
                     onRouteInvalidated: { events.yield(.gatewayDisconnected(index)) })
                 try self.checkCurrent(attempt)

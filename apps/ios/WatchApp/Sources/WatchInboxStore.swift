@@ -117,7 +117,7 @@ import WatchKit
     private static let maxExecApprovalTerminalTombstones = 128
     private static let execApprovalTerminalTombstoneLifetime: TimeInterval = 24 * 60 * 60
     private static let defaultTitle = "OpenClaw"
-    private static let defaultBody = "Waiting for messages from your iPhone."
+    private static let defaultBody = String(localized: "Waiting for messages from your iPhone.")
     private let defaults: UserDefaults
     let chatDeliveryJournal: OpenClawWatchChatDeliveryStore
     var chatDeliveryEntries: [OpenClawWatchChatDeliveryStore.Entry] = []

@@ -558,7 +558,7 @@ final class WatchDirectNode {
                 return Self.errorResponse(
                     id: request.id,
                     code: .invalidRequest,
-                    message: "INVALID_REQUEST: unsupported watchOS command")
+                    message: String(localized: "Unsupported watchOS command"))
             }
         } catch {
             return Self.errorResponse(
@@ -577,14 +577,14 @@ final class WatchDirectNode {
             return Self.errorResponse(
                 id: request.id,
                 code: .invalidRequest,
-                message: "INVALID_REQUEST: empty notification")
+                message: String(localized: "Notification has no title or body"))
         }
         let status = await self.notificationCenter.authorizationStatus()
         guard status == .authorized || status == .provisional else {
             return Self.errorResponse(
                 id: request.id,
                 code: .unavailable,
-                message: "NOT_AUTHORIZED: notifications")
+                message: String(localized: "Notifications are not authorized on this Watch"))
         }
 
         let content = UNMutableNotificationContent()

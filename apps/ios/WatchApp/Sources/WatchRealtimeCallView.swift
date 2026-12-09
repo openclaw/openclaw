@@ -97,8 +97,8 @@ struct WatchRealtimeCallView: View {
 
                     if let errorText = self.controller.errorText {
                         Text(verbatim: errorText)
-                            .font(WatchClawType.body(size: 12))
-                            .foregroundStyle(WatchClawStyle.accent)
+                            .font(WatchClawType.body(size: 12, weight: .medium))
+                            .foregroundStyle(WatchClawStyle.warning)
                             .fixedSize(horizontal: false, vertical: true)
                     }
                     if !self.controller.latestUserTranscript.isEmpty {
@@ -118,7 +118,7 @@ struct WatchRealtimeCallView: View {
                 .padding(.horizontal, 8)
                 .padding(.bottom, 5)
         }
-        .background(WatchClawStyle.background.ignoresSafeArea())
+        .background(WatchClawBackdrop())
         .navigationTitle("Voice")
         .toolbar(.visible, for: .navigationBar)
     }
@@ -166,7 +166,7 @@ struct WatchRealtimeCallView: View {
                     }
                     .padding(.horizontal, 10)
                     .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
-                    .background(WatchClawStyle.raised, in: RoundedRectangle(cornerRadius: 14))
+                    .watchPanel(.standard, radius: 16)
                 }
                 .buttonStyle(.plain)
             }
@@ -223,9 +223,9 @@ struct WatchRealtimeCallView: View {
                 .font(WatchClawType.body(size: 13))
                 .fixedSize(horizontal: false, vertical: true)
         }
-        .padding(9)
+        .padding(10)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(WatchClawStyle.surface, in: RoundedRectangle(cornerRadius: 14))
+        .watchPanel(.inset, radius: 16)
     }
 
     private func startCall() {
