@@ -246,7 +246,9 @@ it("sums the unfiltered overview in SQL exactly like per-session rows", async ()
           uncached.mockRestore();
         }
       };
-      const today = new Intl.DateTimeFormat("en-CA", { timeZone: "Asia/Kolkata" }).format(now);
+      const kolkataDate = (at: number) =>
+        new Intl.DateTimeFormat("en-CA", { timeZone: "Asia/Kolkata" }).format(at);
+      const today = kolkataDate(now);
       const comparable = ({ updatedAt: _updatedAt, cacheStatus, ...result }: SessionsUsageResult) =>
         settled({ ...result, cacheStatus: { ...cacheStatus, refreshedAt: undefined } });
       for (const groupBy of ["family", "instance"]) {
@@ -292,9 +294,10 @@ it("sums the unfiltered overview in SQL exactly like per-session rows", async ()
             results.filter((result) => result.kind === "overview-sql" && "report" in result),
             label,
           ).toHaveLength(2);
-          // Rows load for the table page and the selection only, whatever the offset.
+          // Rows load for the table page, the selection, and the rows the dates match only.
           expect(loaded.flat().length, label).toBeLessThanOrEqual(
-            summed.sessions.length + (order.selectedSessions?.length ?? 0),
+            (order.selectedDays ? summed.overview!.tableSessionCount : summed.sessions.length) +
+              (order.selectedSessions?.length ?? 0),
           );
           expect(comparable(summed), label).toEqual(comparable(await perSession(params)));
         }

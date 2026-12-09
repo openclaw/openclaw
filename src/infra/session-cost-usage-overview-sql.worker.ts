@@ -275,6 +275,8 @@ function readUsageOverviewSqlInDatabase(
     endMs: number;
     /** Ascending start of each report day; a quarter belongs to the last day starting at or before it. */
     dayStarts: readonly number[];
+    /** Report day indexes the request selects (`UsageOverviewSqlPageOrder.days`). */
+    selectedDays?: readonly number[];
     grouping: "instance" | "family";
     page: UsageOverviewSqlPageOrder;
     /** Retained transcript files beside the store since the range start, from usage discovery. */
@@ -566,6 +568,19 @@ function readUsageOverviewSqlInDatabase(
   }[params.page.sort];
   const pageOrder = params.page.ascending ? sql`ASC` : sql`DESC`;
   const pageThrough = params.page.ascending ? sql`<=` : sql`>=`;
+  // Rows of the table page through its end, or every row a date selection matches.
+  const selectedDays =
+    params.selectedDays &&
+    sql`(${sql.join(params.selectedDays.length > 0 ? params.selectedDays : [-1])})`;
+  const pageRows = selectedDays
+    ? sql`SELECT ps.row_id, ${pageMetric} AS metric, ps.updated_at FROM ps
+    WHERE ${live} AND (EXISTS (SELECT 1 FROM rdays d WHERE d.row_id = ps.row_id AND d.day IN ${selectedDays})
+      OR (ps.active_days = '' AND ${reported(sql`ps.updated_at`)} AND ${dayOf(sql`ps.updated_at`)} IN ${selectedDays})
+      OR ps.row_id IN ${sqliteStringSet(selectedRows)})`
+    : sql`SELECT ps.row_id, ${pageMetric} AS metric, ps.updated_at FROM ps JOIN tie t ON t.row_id = ps.row_id LEFT JOIN bound ON 1
+    WHERE ${live} AND (bound.metric IS NULL
+      OR (${pageMetric}, ps.updated_at, t.tie) ${pageThrough} (bound.metric, bound.updated_at, bound.tie)
+      OR ps.row_id IN ${sqliteStringSet(selectedRows)})`;
   const noRows = (names: readonly string[]) =>
     sql`SELECT ${sql.join(
       names.map(
@@ -818,10 +833,7 @@ UNION ALL SELECT ${columns({
     num: sql`pop.mtime_ms`,
     rest: sql`count(*) AS sessions, 0 AS cached, 0 AS counted, 0 AS pending, max(pg.updated_at) AS latest, 0 AS messages, 0 AS errors, max(pg.metric) AS longest, 0 AS duration, 0 AS duration_count`,
   })} FROM pop JOIN (
-    SELECT ps.row_id, ${pageMetric} AS metric, ps.updated_at FROM ps JOIN tie t ON t.row_id = ps.row_id LEFT JOIN bound ON 1
-    WHERE ${live} AND (bound.metric IS NULL
-      OR (${pageMetric}, ps.updated_at, t.tie) ${pageThrough} (bound.metric, bound.updated_at, bound.tie)
-      OR ps.row_id IN ${sqliteStringSet(selectedRows)})
+    ${pageRows}
   ) pg ON pg.row_id = pop.row_id GROUP BY pop.session_id, pop.file_idx
 UNION ALL SELECT ${columns({ kind: "refresh", k1: sql`pop.session_id`, k3: sql`pop.file_idx` })}
   FROM pop WHERE pop.state > 0 GROUP BY pop.session_id, pop.file_idx${
@@ -1044,6 +1056,11 @@ export type UsageOverviewSqlPageOrder = {
   ascending: boolean;
   /** Session keys the request selects; their rows return wherever they sort. */
   selected: string[];
+  /**
+   * Report dates the request selects: the page then holds every row active on one of them
+   * (or, without activity in range, updated on one), as `selectUsageOverviewSessions` matches.
+   */
+  days?: string[];
 };
 
 /**
@@ -1144,6 +1161,11 @@ export async function readUsageOverviewSqlInWorker(params: {
   if (!dayStarts) {
     return { kind: "overview-sql", refusal: "split-quarters" };
   }
+  const dates = dayStarts.map((start) => calendar.at(start).date);
+  const selectedDays = operation.page.days?.flatMap((date) => {
+    const day = dates.indexOf(date);
+    return day < 0 ? [] : [day];
+  });
   const files = await params.listFiles();
   const read = await params.readCache(
     (db) =>
@@ -1153,6 +1175,7 @@ export async function readUsageOverviewSqlInWorker(params: {
           startMs: operation.startMs,
           endMs: operation.endMs,
           dayStarts,
+          ...(selectedDays ? { selectedDays } : {}),
           grouping: operation.grouping,
           page: operation.page,
           files,
@@ -1199,7 +1222,7 @@ export async function readUsageOverviewSqlInWorker(params: {
     kind: "overview-sql",
     report: read.report,
     ...(aggregate ? { aggregate } : {}),
-    dates: dayStarts.map((start) => calendar.at(start).date),
+    dates,
     staleSessionFiles: [
       ...read.report.refresh.map(params.sessionFileOf),
       ...read.report.refreshFiles,

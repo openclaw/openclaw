@@ -48,7 +48,10 @@ export type UsageOverviewSqlSummary = {
   /** Transcripts queued in the usage refresh of the summed agents. */
   queued: number;
   refreshedAt: number;
-  /** Session keys of the table page (`offset` to `offset + limit`), in table order. */
+  /**
+   * Session keys of the table page (`offset` to `offset + limit`), in table order; with a
+   * date selection, every row it matches.
+   */
   pageKeys: string[];
 };
 
@@ -65,6 +68,11 @@ function usageOverviewSqlPageKeys(
     for (const row of agent.report.page) {
       rows.set(row.sessionKey, row);
     }
+  }
+  // A date selection returns every row it matches; the overview pages them by their usage
+  // on the selected days.
+  if (page.days) {
+    return [...rows.keys()];
   }
   const direction = page.ascending ? -1 : 1;
   return [...rows]

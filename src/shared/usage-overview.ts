@@ -731,6 +731,28 @@ export function buildSummedUsageOverview(params: {
   accumulator.merge({ totals: createEmptyCostUsageTotals(), aggregates: params.attribution });
   const aggregates = accumulator.finish();
   overview.selectedSessionCount = aggregates.sessionCount ?? 0;
+  if (options.selectedDays?.length) {
+    // `rows` holds every session the dates match: their overview is the per-session one. Only
+    // the filter options and, without a session selection, the calendar (cost and model
+    // series) cover the whole population.
+    const matched = buildUsageOverview({ rows: params.rows, options, dayBucket: params.dayBucket });
+    return {
+      ...matched,
+      aggregates: options.selectedSessions?.length
+        ? matched.aggregates
+        : {
+            ...matched.aggregates,
+            costDaily: aggregates.costDaily,
+            modelDaily: aggregates.modelDaily,
+          },
+      overview: {
+        ...matched.overview,
+        unfilteredSessionCount: params.population,
+        filterOptions: overview.filterOptions,
+        filterOptionCounts: counts,
+      },
+    };
+  }
   const days = new Set<string>();
   const rowsByKey = new Map(params.rows.map((row) => [row.key, row]));
   const sessions = params.pageKeys.flatMap((key) => {
