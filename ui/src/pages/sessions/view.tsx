@@ -25,6 +25,7 @@ import { formatUiError } from "../../lib/format-error.ts";
 import { useOptionalApplication } from "../../lib/reactive/context.ts";
 import { t } from "../../lib/reactive/i18n.ts";
 import { listen } from "../../lib/reactive/listener.ts";
+import { createIntersectionObserver } from "../../lib/reactive/observers.ts";
 import { createMediaQuery } from "../../lib/reactive/platform.ts";
 import { createSessionSnoozeWake } from "../../lib/reactive/session-snooze-wake.ts";
 import { readVisibleTime } from "../../lib/reactive/visible-clock.ts";
@@ -421,6 +422,47 @@ function SelectionControls(
   );
 }
 
+function SessionsLoadMore(props: {
+  page: string | undefined;
+  loading: boolean;
+  onRevealMore: () => void;
+}) {
+  let button!: HTMLButtonElement;
+  let requestedPage: string | undefined;
+  const readyPage = createMemo(() => (props.loading ? undefined : props.page));
+  function revealMore() {
+    requestedPage = props.page;
+    props.onRevealMore();
+  }
+  createIntersectionObserver(
+    () => {
+      const page = readyPage();
+      return page !== undefined && page !== requestedPage ? [button] : [];
+    },
+    (entries) => {
+      const page = readyPage();
+      if (page !== undefined && page !== requestedPage && entries.at(-1)?.isIntersecting) {
+        revealMore();
+      }
+    },
+  );
+  return (
+    <div class="sessions-load-more">
+      <button
+        ref={(element) => {
+          button = element;
+        }}
+        type="button"
+        class="btn btn--ghost"
+        disabled={props.loading}
+        onClick={revealMore}
+      >
+        {t("sessionsView.loadMore")}
+      </button>
+    </div>
+  );
+}
+
 function SessionsListArea(
   props: SessionsProps & {
     readRoster: () => RosterOutcome;
@@ -480,16 +522,17 @@ function SessionsListArea(
           (props.result?.hasMore && props.result.nextOffset != null)
         }
       >
-        <div class="sessions-load-more">
-          <button
-            type="button"
-            class="btn btn--ghost"
-            disabled={props.loading}
-            onClick={() => props.onRevealMore()}
-          >
-            {t("sessionsView.loadMore")}
-          </button>
-        </div>
+        <SessionsLoadMore
+          page={
+            props.projection.hiddenCount > 0
+              ? `held:${props.visibleRows}`
+              : props.refreshing
+                ? undefined
+                : `remote:${props.result?.nextOffset}`
+          }
+          loading={props.loading}
+          onRevealMore={() => props.onRevealMore()}
+        />
       </Show>
     </>
   );
