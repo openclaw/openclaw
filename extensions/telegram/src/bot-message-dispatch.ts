@@ -23,8 +23,12 @@ import {
   deliverFallback,
   finalizePendingAnswerBlockDraft,
 } from "./bot-message-dispatch-delivery.js";
-import { cleanupDrafts, createDraftState } from "./bot-message-dispatch-draft.js";
-import { createProgressState, settleTelegramReplyNotice } from "./bot-message-dispatch-progress.js";
+import { createDraftState } from "./bot-message-dispatch-draft.js";
+import {
+  cleanupDrafts,
+  createProgressState,
+  settleTelegramReplyNotice,
+} from "./bot-message-dispatch-progress.js";
 import { createReplyState, shouldReportTelegramError } from "./bot-message-dispatch-reply.js";
 import {
   createFreshTelegramSessionEntryLoader,
@@ -322,6 +326,10 @@ async function dispatchPreparedTurn(turn: TelegramDispatchTurn): Promise<Telegra
       logVerbose(`telegram: status reaction ${label} failed: ${String(err)}`);
     });
   };
+  const cancelTurn = () => {
+    finalizeStatusInBackground("cancelled", "cancelled finalize");
+    return { kind: "completed" } as const;
+  };
   let shouldLabelDmTopic = false;
   let topicNameScope: string | undefined;
   let topicNameBeforeLabel: string | undefined;
@@ -357,12 +365,9 @@ async function dispatchPreparedTurn(turn: TelegramDispatchTurn): Promise<Telegra
   // ingress watchdog. Never enter the reply pipeline after that owner has
   // already fenced this attempt; the canonical spool row will retry it.
   if (turn.isSuperseded()) {
-    finalizeStatusInBackground("cancelled", "cancelled finalize");
-    return { kind: "completed" };
+    return cancelTurn();
   }
-  if (statusReactionController && !isRoomEvent) {
-    void statusReactionController.setThinking();
-  }
+  void statusReactionController?.setThinking();
   try {
     turnDispatched = await runTelegramDispatchTurn(turn);
   } catch (err) {
@@ -392,15 +397,8 @@ async function dispatchPreparedTurn(turn: TelegramDispatchTurn): Promise<Telegra
   }
   let deliverySummary = turn.deliveryState.snapshot();
   let sentFallback = false;
-  if (turnDispatched === false) {
-    // Core dropped the turn before dispatch (for example the bot-pair loop guard). Settle the
-    // thinking reaction and its stall timers instead of leaving them running.
-    finalizeStatusInBackground("cancelled", "skipped finalize");
-    return { kind: "completed" };
-  }
-  if (turn.isSuperseded()) {
-    finalizeStatusInBackground("done", "finalize");
-    return { kind: "completed" };
+  if (turnDispatched === false || turn.isSuperseded()) {
+    return cancelTurn();
   }
   const deliveryError = turn.dispatchError ?? turn.finalDeliveryError;
   if (
@@ -468,8 +466,7 @@ async function dispatchPreparedTurn(turn: TelegramDispatchTurn): Promise<Telegra
   }
 
   if (turn.isSuperseded()) {
-    finalizeStatusInBackground("done", "finalize");
-    return { kind: "completed" };
+    return cancelTurn();
   }
   const intentionalNoResponse =
     turn.previewLifecycle.finalSuppressed ||
@@ -558,6 +555,9 @@ async function dispatchPreparedTurn(turn: TelegramDispatchTurn): Promise<Telegra
           logVerbose("auto-topic-label: topic name changed, skipping rename");
           return;
         }
+        if (turn.isSuperseded()) {
+          return;
+        }
         await turn.bot.api.editForumTopic(dispatchContext.chatId, topicThreadId, { name: label });
         // The Bot API returns only true; do not depend on a service-message echo
         // to retire the placeholder and prevent renaming on every later turn.
@@ -574,17 +574,15 @@ async function dispatchPreparedTurn(turn: TelegramDispatchTurn): Promise<Telegra
     });
   };
   scheduleDmTopicLabel();
-  if (statusReactionController) {
-    finalizeStatusInBackground(
-      turn.agentRunFailed ||
-        turn.dispatchError != null ||
-        turn.previewLifecycle.finalFailed ||
-        (turn.previewLifecycle.finalDelivered && !turn.previewLifecycle.finalSucceeded) ||
-        sentFallback
-        ? "error"
-        : "done",
-      "finalize",
-    );
-  }
+  finalizeStatusInBackground(
+    turn.agentRunFailed ||
+      turn.dispatchError != null ||
+      turn.previewLifecycle.finalFailed ||
+      (turn.previewLifecycle.finalDelivered && !turn.previewLifecycle.finalSucceeded) ||
+      sentFallback
+      ? "error"
+      : "done",
+    "finalize",
+  );
   return { kind: "completed" };
 }

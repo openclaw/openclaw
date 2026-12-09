@@ -653,9 +653,10 @@ describe("Telegram progress custody and delivery outcomes through HTTP", () => {
     expect(retiredAt).toBeGreaterThan(finalAt);
   });
 
-  it.each(["dispatcher", "message-tool"] as const)(
-    "keeps cards and accepted answers across tool, %s final, and queued transitions",
-    async (delivery) => {
+  it.each(["completed", "failed", "aborted"] as const)(
+    "keeps the accepted answer across tool and queued transitions (follow-up %s)",
+    async (outcome) => {
+      const failed = outcome !== "completed";
       let followup: ReplyResolverOptions;
       const advance = (ms = 1_500) => vi.advanceTimersByTimeAsync(ms);
       const sends = () => callsFor("sendMessage").length;
@@ -741,7 +742,7 @@ describe("Telegram progress custody and delivery outcomes through HTTP", () => {
           await card(["Exec"], ["Resumed", "Resume work"]);
 
           await start();
-          if (delivery === "message-tool") {
+          if (failed) {
             await http.bot.api.sendMessage(123, "Done");
             await o.onObservedReplyDelivery?.();
           } else {
@@ -762,19 +763,18 @@ describe("Telegram progress custody and delivery outcomes through HTTP", () => {
       );
 
       await eventually(texts).toEqual(["Done"]);
-      if (delivery === "dispatcher") {
-        const [finalId] = visibleMessages.keys();
-        await followup?.onQueuedFollowupAdmitted?.();
-        await tool(followup, "followup");
-        await advance();
-        await eventually(() => [...visibleMessages]).toEqual([
-          [finalId, "Done"],
-          [expect.any(Number), expect.stringContaining("Exec")],
-        ]);
-        await followup?.onQueuedFollowupSettled?.();
-        await advance(4_000);
-        await eventually(() => [...visibleMessages]).toEqual([[finalId, "Done"]]);
-      }
+      const [finalId] = visibleMessages.keys();
+      await followup?.onQueuedFollowupAdmitted?.();
+      await tool(followup, "followup");
+      await advance();
+      await eventually(texts).toEqual(["Done", expect.stringContaining("Exec")]);
+      const [, followupId] = visibleMessages.keys();
+      await followup?.onQueuedFollowupSettled?.(outcome);
+      await advance(4_000);
+      await eventually(() => [...visibleMessages.keys()]).toEqual(
+        failed ? [finalId, followupId] : [finalId],
+      );
+      expect(texts()).toEqual(failed ? ["Done", DELIVERY_WARNING] : ["Done"]);
     },
     30_000,
   );

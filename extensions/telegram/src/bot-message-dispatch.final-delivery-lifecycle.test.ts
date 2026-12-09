@@ -367,6 +367,7 @@ describeTelegramDispatch("dispatchTelegramMessage final-delivery-lifecycle", () 
   it("catches a fallback abort before the first Telegram send", async () => {
     const { bot, sendMessage, deliver } = await observeTransport();
     const abort = new AbortController();
+    const status = createReactions();
     dispatchReplyMock.mockRejectedValueOnce(new Error("fixture dispatch failure"));
     deliverReplies.mockImplementationOnce((params) => {
       abort.abort();
@@ -374,6 +375,7 @@ describeTelegramDispatch("dispatchTelegramMessage final-delivery-lifecycle", () 
     });
     expect(
       await dispatchTurn(bot, {
+        status,
         retryDispatchErrors: true,
         suppressFailureFallback: false,
         turnAdoptionLifecycle: { abortSignal: abort.signal, onAdopted: vi.fn() },
@@ -381,6 +383,7 @@ describeTelegramDispatch("dispatchTelegramMessage final-delivery-lifecycle", () 
     ).toEqual({ kind: "completed" });
     expect(deliverReplies).toHaveBeenCalledOnce();
     expect(sendMessage).not.toHaveBeenCalled();
+    expectStatus(status, 0, 0);
   });
 
   it("does not retry or erase an accepted final after late cancellation", async () => {
@@ -414,7 +417,7 @@ describeTelegramDispatch("dispatchTelegramMessage final-delivery-lifecycle", () 
     expect([...messages.values()].filter((text) => text === final)).toEqual([final]);
     expect(sendMessage.mock.calls.filter(([, text]) => text === final)).toHaveLength(1);
     expect(deliverReplies).toHaveBeenCalledOnce();
-    expect(status.setError).not.toHaveBeenCalled();
+    expectStatus(status, 0, 0);
   });
 });
 

@@ -152,6 +152,27 @@ export function createProgressState(
   };
 }
 
+export async function cleanupDrafts(turn: Turn, failed = false): Promise<void> {
+  turn.progressCompositor.cancel();
+  const settle = async () => {
+    if (failed && !turn.isSuperseded()) {
+      await turn.answerLane.stream?.discard();
+      await settleTelegramReplyNotice(turn, false);
+    }
+    const failedDelivery =
+      !turn.isSuperseded() && (failed || turn.deliveryState.snapshot().failedNonSilent > 0);
+    if (!failedDelivery && isDisposablePreview(turn, turn.answerLane)) {
+      await turn.answerLane.stream?.clear();
+    }
+    const failedTurn = turn.isSuperseded() || turn.dispatchError != null || turn.agentRunFailed;
+    await turn.previewLifecycle.cleanup({ failed: failedTurn || failedDelivery });
+    for (const { stream } of Object.values(turn.lanes)) {
+      stream?.retireSupersededPreviews();
+    }
+  };
+  await enqueueDraftEvent(turn, settle, "delivery");
+}
+
 export async function settleTelegramReplyNotice(
   turn: Turn,
   resumesAfterRestart: boolean,

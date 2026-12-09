@@ -521,7 +521,6 @@ export function isDisposablePreview(turn: Turn, lane: DraftLaneState): boolean {
   if (lane !== turn.answerLane || lane.finalized || turn.finalHandoff) {
     return false;
   }
-  // A refused final may still own the only visible answer or delivery notice.
   const refusedFinal =
     turn.previewLifecycle.finalFailed &&
     (turn.finalDispatchClaimed || turn.finalDeliveryError != null);
@@ -539,8 +538,7 @@ export async function beginDraftQueuedFollowup(turn: Turn): Promise<void> {
       continue;
     }
     if (isDisposablePreview(turn, lane)) {
-      // The first send may be accepted while its response is still in flight.
-      await lane.stream.discard();
+      await lane.stream.waitForInFlight();
       lane.stream.rotateToNewMessageDeferringDelete();
     } else {
       lane.stream.forceNewMessage();
@@ -548,30 +546,4 @@ export async function beginDraftQueuedFollowup(turn: Turn): Promise<void> {
     resetLaneState(turn, lane);
   }
   turn.finalHandoff = undefined;
-}
-
-export async function cleanupDrafts(turn: Turn, failed = false): Promise<void> {
-  turn.progressCompositor.cancel();
-  await enqueueDraftEvent(
-    turn,
-    async () => {
-      const failedDelivery =
-        !turn.isSuperseded() && turn.deliveryState.snapshot().failedNonSilent > 0;
-      if (!failedDelivery && isDisposablePreview(turn, turn.answerLane)) {
-        await turn.answerLane.stream?.clear();
-      }
-      await turn.previewLifecycle.cleanup({
-        failed:
-          failed ||
-          failedDelivery ||
-          turn.isSuperseded() ||
-          turn.dispatchError != null ||
-          turn.agentRunFailed,
-      });
-      for (const { stream } of Object.values(turn.lanes)) {
-        stream?.retireSupersededPreviews();
-      }
-    },
-    "delivery",
-  );
 }

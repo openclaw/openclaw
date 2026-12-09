@@ -16,7 +16,6 @@ import { resolveTelegramBotLoopProtection } from "./bot-loop-protection.js";
 import { sendPayload } from "./bot-message-dispatch-delivery.js";
 import {
   beginDraftQueuedFollowup,
-  cleanupDrafts,
   enqueueDraftEvent,
   dropQueuedAnswerBlockRotation,
   ingestDraftLaneSegments,
@@ -31,6 +30,7 @@ import {
 } from "./bot-message-dispatch-payload.js";
 import {
   canPushToolProgress,
+  cleanupDrafts,
   handleCompactionEnd,
   handleCompactionStart,
   handleItemEvent,
@@ -352,8 +352,6 @@ function createTelegramDispatchReplyOptions(
       );
     },
     onQueuedFollowupSettled: (outcome) => {
-      // A retained follow-up may outlive dispatch. Otherwise the outer finally
-      // owns deletion after the failure notice has had its chance to edit the card.
       if (turn.dispatchSettled) {
         return cleanupDrafts(turn, outcome === "failed" || outcome === "aborted");
       }
