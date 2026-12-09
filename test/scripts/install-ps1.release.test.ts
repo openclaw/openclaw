@@ -219,7 +219,7 @@ function Get-OpenClawCommandPath { return 'openclaw' }
 function Invoke-OpenClawCommand {
     $command = $args -join ' '
     switch ($command) {
-        'daemon status --json' { return (@{ service = @{ loaded = $true; runtime = @{ state = $script:State }; command = @{ startupEntryPaths = $script:StartupEntryPaths } }; gateway = @{ port = 19437; portSource = 'service args' } } | ConvertTo-Json -Depth 4) }
+        'daemon status --json' { return (@{ service = @{ loaded = $true; runtime = @{ state = $script:State }; command = $(if ($script:StartupEntryPaths) { @{ startupEntryPaths = $script:StartupEntryPaths } } else { @{} }) }; gateway = @{ port = 19437; portSource = 'service args' } } | ConvertTo-Json -Depth 4) }
         'gateway install --force --port 19437' { Set-Content -LiteralPath $script:Launcher -Value $script:ReplacementEntry; $script:Enabled = $true }
         'gateway install --force --port 19437 --stage-only' {
             if ($script:RefreshFailure) { throw 'fixture service refresh failure' }

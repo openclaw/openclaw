@@ -651,6 +651,8 @@ describe("runDaemonInstall", () => {
     });
 
     delete process.env.OPENAI_API_KEY;
+    delete process.env.OPENCLAW_STATE_DIR;
+    delete process.env.OPENCLAW_CONFIG_PATH;
     await expectReinstall({ force: true });
 
     const env = readFirstInstallPlanArg().env as Record<string, string | undefined>;
