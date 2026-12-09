@@ -1580,7 +1580,7 @@ const startupEnglish = {
     subagentsPanel: {},
     parentSession: "the parent session",
     openParentSession: "Open parent session",
-    parentSessionUnavailable: "Parent session information is unavailable.",
+    parentSessionUnavailable: "OpenClaw doesn’t have a link to the parent session.",
     sessionRoute: {},
     commandResults: {
       emptyExport: "No messages to export yet.",
