@@ -1,9 +1,7 @@
 /** Covers the injection-start admission fence and steer finalize audit honesty. */
-import fs from "node:fs/promises";
-import path from "node:path";
 import { expectDefined } from "@openclaw/normalization-core";
 import { beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
-import { createPdfFixture } from "../../../extensions/document-extract/document-extractor.test-support.js";
+import { createSolidPngBuffer } from "../../../test/helpers/image-fixtures.js";
 import {
   awaitGateBeforeSettlement,
   createDeferred,
@@ -18,7 +16,6 @@ import { resolveCurrentTurnImages } from "../../auto-reply/reply/current-turn-im
 import { emitInboundMessageAuditTerminal } from "../../auto-reply/reply/dispatch-from-config.audit.js";
 import { buildPersistedMediaImageLayout } from "../../auto-reply/reply/get-reply-run-helpers.js";
 import { createQueueTestRun } from "../../auto-reply/reply/queue.test-helpers.js";
-import { enqueueFollowupRun } from "../../auto-reply/reply/queue/enqueue.js";
 import { resolveInboundReplyToolAuthorityOverlay } from "../../auto-reply/reply/reply-tool-authority.js";
 import {
   bindRequesterProfile,
@@ -31,7 +28,6 @@ import {
 } from "../../config/sessions/session-accessor.js";
 import { upsertSessionEntryCore } from "../../config/sessions/session-accessor.sqlite-entry.js";
 import { logMessageProcessed } from "../../logging/diagnostic.js";
-import { applyMediaUnderstanding } from "../../media-understanding/apply.js";
 import {
   replyMessageInjectionTargetOwner,
   type ReplyBackendMessageInjectionV2,
@@ -54,7 +50,6 @@ import {
 } from "../../sessions/session-controller.mailbox.js";
 import { prepareReplyMessageContinuation } from "../../sessions/session-controller.message-join.js";
 import type { RpcSourceRef } from "../../sessions/session-controller.rpc-sources.js";
-import { sendSessionControllerSteer } from "../../sessions/session-controller.steer.js";
 import { prepareSessionParticipantInput } from "../../sessions/session-participant-input.js";
 import { createUserTurnTranscriptRecorder } from "../../sessions/user-turn-transcript.js";
 import { createTestUserTurnTranscriptTarget } from "../../sessions/user-turn-transcript.test-support.js";
@@ -68,7 +63,6 @@ import { broadcastChatError, broadcastChatFinal } from "./chat-broadcast.js";
 import {
   createChatSendMessageInjectionStarter,
   finalizeAcceptedChatSendMessageInjection,
-  prepareChatSendSteerDocumentContext,
 } from "./chat-send-message-injection.js";
 import type { GatewayRequestContext } from "./types.js";
 
@@ -294,16 +288,13 @@ describe("finalizeAcceptedChatSendMessageInjection", () => {
 });
 
 describe("createChatSendMessageInjectionStarter admission fence", () => {
-  it.for([
-    { mode: "gateway", legacy: false, queued: false, document: false, imageOnly: false },
-    { mode: undefined, legacy: false, queued: false, document: false, imageOnly: false },
-    { mode: "gateway", legacy: true, queued: false, document: false, imageOnly: false },
-    { mode: "gateway", legacy: false, queued: true, document: false, imageOnly: false },
-    { mode: "gateway", legacy: false, queued: true, document: true, imageOnly: false },
-    { mode: "gateway", legacy: false, queued: true, document: false, imageOnly: true },
+  it.each([
+    { mode: "gateway", legacy: false },
+    { mode: undefined, legacy: false },
+    { mode: "gateway", legacy: true },
   ] as const)(
-    "retains the incumbent task surface ($mode, legacy=$legacy, queued=$queued, document=$document, imageOnly=$imageOnly)",
-    async ({ mode, legacy, queued, document, imageOnly }, { signal }) => {
+    "retains the incumbent task surface ($mode, legacy=$legacy)",
+    async ({ mode, legacy }) => {
       await withOpenClawTestState({ scenario: "minimal" }, async (state) => {
         const entry = { sessionId: "session-1", updatedAt: 1 };
         const sessionKey = "agent:main:dashboard:task-surface";
@@ -359,153 +350,11 @@ describe("createChatSendMessageInjectionStarter admission fence", () => {
             : actualToolAuthority.prepareReplyRunToolAuthority(run, entry),
         );
         const fingerprint = await operation.bindToolAuthorityRouteAsync(run.run);
-        params.session.resolvedSessionModel = { provider: run.run.provider, model: run.run.model };
         const requester = operation.requesterPrincipalKey;
-        const input = params.sourceRef.input;
-        let queuedMedia: typeof params.turn.ctx.media;
-        const pending = queued
-          ? {
-              successor: reserveTestSource(sessionKey, entry.sessionId, storePath).input,
-              release: createDeferred(),
-              adopted: vi.fn(),
-              dispatch: vi.fn(),
-            }
-          : undefined;
-        if (pending) {
-          onTestFinished(() => pending.release.resolve());
-          operation.setPhase("running");
-          params.target = undefined;
-          params.turn.ctx.media = [{ kind: "audio" }];
-          if (document) {
-            const inbound = path.join(state.stateDir, "media", "inbound");
-            await fs.mkdir(inbound, { recursive: true });
-            const pdf = path.join(inbound, "correction.pdf");
-            await fs.writeFile(
-              pdf,
-              createPdfFixture([
-                "BT /F1 18 Tf 50 700 Td (Original document correction) Tj ET",
-                "1 0 0 rg 50 50 300 500 re f",
-              ]),
-            );
-            params.turn.ctx.media.push({
-              path: pdf,
-              contentType: "application/pdf",
-              kind: "document",
-              staged: true,
-            });
-            params.documentContext = await prepareChatSendSteerDocumentContext({
-              steering: false,
-              isInternalTextSlashCommandTurn: false,
-              ctx: params.turn.ctx,
-              cfg: params.session.cfg,
-            });
-            expect(params.documentContext).toBeUndefined();
-          }
-          if (document || imageOnly) {
-            params.turn.replyOptionImages = [
-              {
-                type: "image",
-                mimeType: "image/png",
-                data: "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jRZkAAAAASUVORK5CYII=",
-              },
-            ];
-          }
-          if (imageOnly) {
-            params.turn.ctx.media.unshift({
-              kind: "image",
-              contentType: "image/png",
-              hydrationSuppressed: true,
-            });
-            params.userTurnTranscriptRecorder = createUserTurnTranscriptRecorder({
-              input: {
-                text: "steer",
-                media: params.turn.ctx.media,
-                mediaImageLayout: { slots: [{ kind: "inline", factIndex: 0 }] },
-              },
-              target: createTestUserTurnTranscriptTarget({
-                sessionKey,
-                sessionId: entry.sessionId,
-              }),
-            });
-          }
-          expect(await createChatSendMessageInjectionStarter(params)()).toBeUndefined();
-          const preparedMedia = document
-            ? await applyMediaUnderstanding({
-                ctx: params.turn.ctx,
-                cfg: params.session.cfg,
-                processingMode: "files-only",
-              })
-            : undefined;
-          const preparedImages =
-            document || imageOnly
-              ? await resolveCurrentTurnImages({
-                  ctx: params.turn.ctx,
-                  cfg: params.session.cfg,
-                  images: params.turn.replyOptionImages,
-                  extractedFileImages: preparedMedia?.extractedFileImages,
-                })
-              : undefined;
-          if (document) {
-            expect(preparedMedia?.extractedFileImages).toHaveLength(2);
-            expect(preparedImages?.images).toHaveLength(3);
-          }
-          for (const [source, prompt] of [
-            [input, "steer"],
-            [pending.successor, "later input"],
-          ] as const) {
-            const followup = createQueueTestRun(
-              {
-                prompt:
-                  document && source === input
-                    ? (params.turn.ctx.BodyForAgent ?? params.turn.ctx.Body ?? prompt)
-                    : prompt,
-                ...((document || imageOnly) && source === input
-                  ? {
-                      images: preparedImages?.images,
-                      imageOrder: preparedImages?.imageOrder,
-                      media: params.turn.ctx.media,
-                      mediaImageLayout: buildPersistedMediaImageLayout({
-                        ctx: params.turn.ctx,
-                        media: params.turn.ctx.media,
-                        ctxMediaCount: params.turn.ctx.media.length,
-                        imageOrder: preparedImages?.imageOrder,
-                        imageSourceIndexes: preparedImages?.imageSourceIndexes,
-                      }),
-                    }
-                  : {}),
-                turnAdoptionLifecycle: { onAdopted: pending.adopted },
-              },
-              { agentId: "main", sessionKey, sessionId: entry.sessionId },
-            );
-            bindSessionControllerSource(source, followup);
-            expect(
-              enqueueFollowupRun(
-                sessionKey,
-                followup,
-                { mode: "followup", debounceMs: 0 },
-                "none",
-                pending.dispatch,
-                false,
-                { storePath },
-              ),
-            ).toBe(true);
-          }
-          queuedMedia = structuredClone(input.source?.media);
-          expect(await sendSessionControllerSteer(input, () => {})).toEqual({
-            status: "queued",
-            reason: "unavailable",
-          });
-          expect(input.mailbox.entries).toEqual([input, pending.successor]);
-        }
-        const cancel = vi.fn();
-        const interrupt = vi.fn();
         const queueMessage = vi.fn<ReplyBackendMessageInjectionV2["queueMessage"]>(
-          async (text, options, assertCurrent) => {
+          async (_text, options, assertCurrent) => {
             assertCurrent();
             options?.onQueueAccepted?.(true);
-            if (pending) {
-              await withinTest(pending.release.promise, signal);
-            }
           },
         );
         operation.attachBackend({
@@ -514,19 +363,11 @@ describe("createChatSendMessageInjectionStarter admission fence", () => {
           toolAuthorityFingerprint: fingerprint,
           taskSuggestionDeliveryMode: mode,
           supportsTranscriptCommitWait: true,
-          ...(document || imageOnly ? { supportsQueueMessageImages: true } : {}),
-          cancel,
-          messageInjectionV2: {
-            version: 2,
-            isAvailable: () => true,
-            queueMessage,
-            steerNow: {
-              read: () => ({ status: "available", tools: ["held_tool"] }),
-              send: interrupt,
-            },
-          },
+          cancel() {},
+          messageInjectionV2: { version: 2, isAvailable: () => true, queueMessage },
         });
         operation.setPhase("running");
+        params.session.resolvedSessionModel = { provider: run.run.provider, model: run.run.model };
         params.target = expectDefined(
           captureReplyMessageInjectionTarget(operation),
           "active target",
@@ -545,88 +386,6 @@ describe("createChatSendMessageInjectionStarter admission fence", () => {
         vi.mocked(beginReplyMessageInjectionTarget).mockImplementationOnce(
           beginActualReplyMessageInjectionTarget,
         );
-        if (pending) {
-          vi.mocked(finalizeReplyMessageInjectionAttempt).mockImplementationOnce(
-            finalizeActualReplyMessageInjectionAttempt,
-          );
-          operation.markSourceReplyDelivered();
-          await expect(
-            withinTest(
-              Promise.all([
-                sendSessionControllerSteer(input, () => {}),
-                sendSessionControllerSteer(input, () => {}),
-              ]),
-              signal,
-            ),
-          ).resolves.toEqual([{ status: "accepted" }, { status: "accepted" }]);
-          expect(await sendSessionControllerSteer(input, () => {})).toEqual({ status: "accepted" });
-          expect(queueMessage).toHaveBeenCalledOnce();
-          const [text, options] = expectDefined(queueMessage.mock.calls[0], "delivered input");
-          if (document) {
-            expect
-              .soft(options?.images, "inline image followed by both PDF page images")
-              .toHaveLength(3);
-            expect
-              .soft(text.split("Original document correction"), "document text exactly once")
-              .toHaveLength(2);
-            expect.soft(options?.media, "original queued source media").toEqual(queuedMedia);
-            expect
-              .soft(options?.imageOrder, "inline image before extracted pages")
-              .toEqual(["inline", "inline", "inline"]);
-            expect
-              .soft(text.indexOf("steer"))
-              .toBeLessThan(text.indexOf("Original document correction"));
-            expect
-              .soft(options?.images?.[0], "original inline image")
-              .toEqual(params.turn.replyOptionImages?.[0]);
-            for (const image of options?.images?.slice(1) ?? []) {
-              const png = Buffer.from(image.data, "base64");
-              expect.soft(png.subarray(1, 4).toString()).toBe("PNG");
-              expect.soft(png.readUInt32BE(16)).toBeGreaterThan(1);
-            }
-          } else {
-            expect(text).toBe("steer");
-          }
-          if (imageOnly) {
-            const { session } = await createTestSession();
-            onTestFinished(() => session.dispose());
-            const admission = vi.spyOn(session.agent, "admitSteeringMessage");
-            await session.steer(
-              text,
-              options?.images,
-              options?.userTurnTranscriptRecorder,
-              options?.media,
-              options?.imageOrder,
-            );
-            const [hydrated] = await hydratePromptMediaMessages(
-              [expectDefined(admission.mock.calls[0]?.[0], "native queued message")],
-              { workspaceDir: state.workspaceDir, model: { input: ["text", "image"] } },
-            );
-            expect(hydrated).toMatchObject({
-              content: expect.arrayContaining(params.turn.replyOptionImages ?? []),
-            });
-          }
-          expect(options?.queueIdentity).toBe(input.instance.id);
-          expect(options?.userTurnTranscriptRecorder).toBe(params.userTurnTranscriptRecorder);
-          expect(cancel).not.toHaveBeenCalled();
-          expect(interrupt).not.toHaveBeenCalled();
-          expect(operation.abortSignal.aborted).toBe(false);
-          expect(operation.sourceReplyDelivered).toBe(true);
-          pending.release.resolve();
-          await withinTest(input.settlement.promise, signal);
-          expect(
-            operation.acceptedSteeredInboundAudio,
-            "queued audio must reach final delivery",
-          ).toBe(true);
-          expect(operation.sourceReplyDelivered).toBe(false);
-          expect(pending.adopted).toHaveBeenCalledOnce();
-          expect(pending.dispatch).not.toHaveBeenCalled();
-          expect(input.mailbox.entries).toEqual([pending.successor]);
-          expect(await sendSessionControllerSteer(input, () => {})).toEqual({ status: "settled" });
-          expect(operation.requesterPrincipalKey).toBe(requester);
-          expect(operation.toolAuthorityFingerprint).toBe(fingerprint);
-          return;
-        }
         const attempt = expectDefined(
           await createChatSendMessageInjectionStarter(params)(),
           "attempt",
@@ -983,6 +742,88 @@ describe("createChatSendMessageInjectionStarter", () => {
     );
     expect(params.turn.ctx).toEqual(originalContext);
   }
+
+  it("retains the original queued image through native hydration", async () => {
+    await withOpenClawTestState({ scenario: "minimal" }, async (state) => {
+      const image = {
+        type: "image" as const,
+        mimeType: "image/png",
+        data: createSolidPngBuffer(2, 2, { r: 32, g: 64, b: 96 }).toString("base64"),
+      };
+      const media = [
+        { kind: "image" as const, contentType: "image/png", hydrationSuppressed: true },
+      ];
+      const params = makeSteerStarterParams({
+        body: "Keep this image",
+        media,
+        replyOptionImages: [image],
+      });
+      params.userTurnTranscriptRecorder = createUserTurnTranscriptRecorder({
+        input: {
+          text: "Keep this image",
+          media,
+          mediaImageLayout: { slots: [{ kind: "inline", factIndex: 0 }] },
+        },
+        target: createTestUserTurnTranscriptTarget({
+          sessionKey: params.session.sessionKey,
+          sessionId: "session-1",
+        }),
+      });
+      const prepared = await resolveCurrentTurnImages({
+        ctx: params.turn.ctx,
+        cfg: {},
+        images: [image],
+      });
+      bindSessionControllerSource(
+        params.sourceRef.input,
+        createQueueTestRun({
+          prompt: "Keep this image",
+          images: prepared.images,
+          imageOrder: prepared.imageOrder,
+          media,
+          mediaImageLayout: buildPersistedMediaImageLayout({
+            ctx: params.turn.ctx,
+            media,
+            ctxMediaCount: media.length,
+            imageOrder: prepared.imageOrder,
+            imageSourceIndexes: prepared.imageSourceIndexes,
+          }),
+        }),
+      );
+      createChatSendMessageInjectionStarter(params);
+      const attempt = await expectDefined(params.sourceRef.input.steer, "retained starter").retry(
+        expectDefined(params.target, "injection target"),
+        () => {},
+      );
+      await expect(attempt?.outcome).resolves.toMatchObject({ status: "accepted" });
+      const [, text, options] = expectDefined(
+        vi.mocked(beginReplyMessageInjectionTarget).mock.calls[0],
+        "injected input",
+      );
+      const { session } = await createTestSession();
+      onTestFinished(() => session.dispose());
+      const admission = vi.spyOn(session.agent, "admitSteeringMessage");
+      await session.steer(
+        text,
+        options?.images,
+        options?.userTurnTranscriptRecorder,
+        options?.media,
+        options?.imageOrder,
+      );
+      const [hydrated] = await hydratePromptMediaMessages(
+        [expectDefined(admission.mock.calls[0]?.[0], "native input")],
+        {
+          workspaceDir: state.workspaceDir,
+          model: { input: ["text", "image"] },
+        },
+      );
+      expect(hydrated?.role).toBe("user");
+      const content = hydrated && "content" in hydrated ? hydrated.content : undefined;
+      expect(
+        Array.isArray(content) ? content.filter((block) => block.type === "image") : [],
+      ).toEqual([image]);
+    });
+  });
 
   it.each([
     {

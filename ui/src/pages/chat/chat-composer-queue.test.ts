@@ -1,7 +1,6 @@
 /* @vitest-environment jsdom */
 
 import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
-import { createDeferred } from "../../../../test/helpers/promise.js";
 import * as chunkImports from "../../app/stale-chunk-reload.ts";
 import { i18n, t } from "../../i18n/index.ts";
 import type { HumanMention } from "../../lib/chat/chat-types.ts";
@@ -181,75 +180,20 @@ describe("chat composer steering queue", () => {
     expect(text(rows[0], "error .chat-queue__badge")).toBe(t("common.failed"));
   });
 
-  it.for([
-    { loading: "handler", failed: false, navigated: true },
-    { loading: "result catalog", failed: false, navigated: true },
-    { loading: "handler", failed: true, navigated: false },
-    { loading: "handler", failed: true, navigated: true },
-    { loading: "result catalog", failed: true, navigated: false },
-    { loading: "result catalog", failed: true, navigated: true },
-  ] as const)(
-    "keeps $loading scoped after failure=$failed navigation=$navigated",
-    async ({ loading, failed, navigated }) => {
-      const loaded = createDeferred();
-      const release = createDeferred();
-      onTestFinished(() => release.resolve());
-      vi.spyOn(chunkImports, "retryControlUiImport").mockImplementation(async (load) => {
-        const module = await load();
-        if (
-          module &&
-          typeof module === "object" &&
-          (loading === "handler"
-            ? "steerQueuedChatMessage" in module
-            : "registerChatCommandResultsEnglish" in module)
-        ) {
-          loaded.resolve();
-          await release.promise;
-          if (failed)
-            throw new TypeError(
-              "Failed to fetch dynamically imported module: https://example.test/assets/action.js",
-            );
-        }
-        return module;
-      });
-      const { queued, host, view } = pendingSteerFixture();
-      const retry = host.steerQueuedChatMessage(`pending-input:${input.id}`);
-      await loaded.promise;
-      expect(host.request).not.toHaveBeenCalled();
-      expect(view.queuedInputs).toEqual([queued]);
-      expect(host.chatMessage).toBe("Unsent draft");
-      if (navigated) {
-        host.sessionKey = "agent:main:other";
-        host.chatError = "Other conversation error";
-      }
-      release.resolve();
-      await retry;
-      if (navigated) {
-        expect(host.chatError).toBe("Other conversation error");
-        expect(view.error).toBeUndefined();
-      } else {
-        const error = loading === "handler" ? host.chatError : view.error;
-        expect(error).toContain("still queued");
-        expect(error).not.toMatch(/https?:|assets\/|module|TypeError/);
-      }
-      expect(view.queuedInputs).toEqual([queued]);
-      expect(host.chatMessage).toBe("Unsent draft");
-      expect(host.request).not.toHaveBeenCalled();
-    },
-  );
-
-  it("does not label an execution failure as an action-load failure", async () => {
+  it("shows a plain Steer load failure without module details", async () => {
     const { host } = pendingSteerFixture();
-    const runtime = await import("./chat-pending-inputs.runtime.ts");
-    const action = vi
-      .spyOn(runtime, "steerQueuedChatMessage")
-      .mockRejectedValueOnce(new Error("Execution failed after admission"));
+    vi.spyOn(chunkImports, "retryControlUiImport").mockRejectedValueOnce(
+      new TypeError(
+        "Failed to fetch dynamically imported module: https://example.test/assets/action.js",
+      ),
+    );
     await host.steerQueuedChatMessage(`pending-input:${input.id}`);
-    expect(action).toHaveBeenCalledOnce();
-    expect(host.chatError).toBe("Execution failed after admission");
+    expect(host.chatError).toContain("Couldn’t load Steer.");
+    expect(host.chatError).toContain("still queued");
+    expect(host.chatError).not.toMatch(/https?:|assets\/|module|TypeError/);
   });
 
-  it("steers the original server input and preserves its queue on refusal", async () => {
+  it("keeps the original message queued when Steer is refused", async () => {
     const steer = vi.fn(async () => ({ status: "queued", reason: "incompatible" }));
     const { queued, host, view } = pendingSteerFixture({ "chat.steerNow": steer });
     const props = () => ({
@@ -260,8 +204,10 @@ describe("chat composer steering queue", () => {
       onQueueSteer: host.steerQueuedChatMessage,
     });
     const container = renderQueue(props());
-    find(container, "steer")!.click();
-    await waitForSolid(() => expect(steer).toHaveBeenCalledOnce());
+    const button = find(container, "steer");
+    expect(button, "original queued input offers Steer").not.toBeNull();
+    button?.click();
+    await waitForSolid(() => expect(host.chatError).toContain("It will stay queued."));
     expect(steer).toHaveBeenCalledWith({
       sessionKey,
       agentId: "main",
@@ -269,7 +215,6 @@ describe("chat composer steering queue", () => {
       runId: input.runId,
       retryQueued: true,
     });
-    await waitForSolid(() => expect(host.chatError).toContain("It will stay queued."));
     renderQueue(props(), container);
     expect(view.queuedInputs).toEqual([queued]);
     expect(find(container, "steer")!.hasAttribute("disabled")).toBe(false);

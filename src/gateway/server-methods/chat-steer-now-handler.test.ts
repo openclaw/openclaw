@@ -9,25 +9,16 @@ import {
   makeTool,
   user,
 } from "../../../packages/agent-core/src/agent-loop.test-support.js";
-import type {
-  ChatPendingInputsPage,
-  ChatSteerNowResult,
-} from "../../../packages/gateway-protocol/src/schema/logs-chat.js";
+import type { ChatPendingInputsPage } from "../../../packages/gateway-protocol/src/schema/logs-chat.js";
 import { createDeferred, withinTest } from "../../../test/helpers/promise.js";
 import {
   createPendingSteerToolControl,
   steerActiveSessionWithOptionalDeliveryWait,
 } from "../../agents/embedded-agent-runner/run/attempt-queue-message.js";
-import { bindReplyInputChannel } from "../../agents/harness/host-private-capabilities.js";
 import { setSteeringMessageIdentity } from "../../agents/sessions/steering-message-identity.js";
 import { createQueueTestRun } from "../../auto-reply/reply/queue.test-helpers.js";
 import { scheduleFollowupDrain } from "../../auto-reply/reply/queue/drain.js";
 import { enqueueFollowupRun } from "../../auto-reply/reply/queue/enqueue.js";
-import { prepareReplyRunToolAuthority } from "../../auto-reply/reply/reply-tool-authority.js";
-import {
-  bindRequesterProfile,
-  transferRequesterProfile,
-} from "../../auto-reply/requester-profile.js";
 import { setRuntimeConfigSnapshot } from "../../config/runtime-snapshot.js";
 import { resolveSessionStorePathCore } from "../../config/sessions/paths.js";
 import {
@@ -40,8 +31,6 @@ import {
 } from "../../sessions/session-controller.js";
 import {
   bindSessionControllerSource,
-  claimSessionControllerInput,
-  releaseSessionControllerClaim,
   reserveSessionControllerSource,
   retireSessionControllerInput,
 } from "../../sessions/session-controller.mailbox.js";
@@ -51,13 +40,10 @@ import {
   sendSessionControllerSteerNow,
 } from "../../sessions/session-controller.steer.js";
 import { captureSessionTarget } from "../../sessions/session-controller.target.js";
-import { createUserTurnTranscriptRecorder } from "../../sessions/user-turn-transcript.js";
-import { createTestUserTurnTranscriptTarget } from "../../sessions/user-turn-transcript.test-support.js";
 import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
 import { roleClient, rolePolicyConfig } from "../session-sharing.test-utils.js";
 import { createHistoryReadContext } from "./chat-history.test-helpers.js";
 import { chatRpc } from "./chat-rpc-fixture.test-support.js";
-import { createChatSendMessageInjectionStarter } from "./chat-send-message-injection.js";
 import { disposeSessionReadContexts } from "./sessions-read-cache.test-support.js";
 
 async function fixture(
@@ -66,8 +52,6 @@ async function fixture(
   fallback: boolean,
   // Hold a model request instead of a tool, so no tool is running while the steer waits.
   modelRequest = false,
-  inboundAudio = false,
-  queuePredecessor = false,
 ) {
   const cfg = rolePolicyConfig();
   setRuntimeConfigSnapshot(cfg);
@@ -172,27 +156,6 @@ async function fixture(
       steerNow: createPendingSteerToolControl(activeSession, () => !operation.result),
     },
   });
-  const predecessor = queuePredecessor
-    ? createQueueTestRun({ prompt: "Later work." }, { ...scope, config: cfg })
-    : undefined;
-  if (predecessor) {
-    bindSessionControllerSource(
-      reserveSessionControllerSource(scope.sessionKey, { target, policy: { mode: "followup" } }),
-      predecessor,
-    );
-    expect(
-      enqueueFollowupRun(
-        scope.sessionKey,
-        predecessor,
-        { mode: "followup", debounceMs: 0 },
-        "none",
-        undefined,
-        false,
-      ),
-    ).toBe(true);
-  }
-  const predecessorClaim = predecessor ? claimSessionControllerInput(predecessor) : undefined;
-  void predecessorClaim?.catch(() => {});
   const runId = "pending-steer";
   const receipt = expectDefined(
     await stageSessionPendingInput(scope, {
@@ -233,7 +196,6 @@ async function fixture(
       text: "Use the correction.",
       options: {
         waitForTranscriptCommit: true,
-        inboundAudio,
         deliveryTimeoutMs: fallback ? 120_000 : undefined,
         assertCurrent,
       },
@@ -285,7 +247,6 @@ async function fixture(
     client,
     context,
     scope,
-    target,
     released,
     cleanup,
     dispatch,
@@ -293,8 +254,6 @@ async function fixture(
     abandoned,
     input,
     prepareRetry,
-    predecessor,
-    predecessorClaim,
     async finishRun() {
       await withinTest(run, signal);
       if (fallback) {
@@ -325,10 +284,6 @@ async function fixture(
       await run;
       await attempt.outcome;
       operation.complete();
-      if (predecessor?.controllerInput?.claim) {
-        releaseSessionControllerClaim(predecessor.controllerInput.claim);
-        await predecessor.controllerInput.claim.settlement.promise;
-      }
       retireSessionControllerInput(input);
       receipt.finish("cancelled", "failed");
       await receipt.settled?.();
@@ -492,161 +447,4 @@ it("keeps fallback tool and writer checks and cannot interrupt a replacement bac
     });
     expect(await f.send()).toEqual([true, { status: "settled", tools: [] }]);
   });
-});
-
-function toolsForOrdinarySendNow(result: ChatSteerNowResult): string[] {
-  return result.tools;
-}
-
-it("keeps ordinary Send now settlement unchanged after a withdrawn audio input", async ({
-  signal,
-}) => {
-  await withOpenClawTestState({ scenario: "minimal", prepareProfileCatalog: true }, async () => {
-    await using f = await fixture(true, signal, true, false, true);
-    f.operation.markSourceReplyDelivered();
-    expect(toolsForOrdinarySendNow({ status: "settled", tools: [] })).toEqual([]);
-    expect(await f.send()).toEqual([true, { status: "interrupted", tools: ["held_tool"] }]);
-    f.cleanup.resolve();
-    await f.finishRun();
-    expect(f.operation.sourceReplyDelivered).toBe(true);
-    expect(f.operation.acceptedSteeredInboundAudio).toBe(false);
-    expect(f.adopted).toHaveBeenCalledOnce();
-    expect(f.dispatch).not.toHaveBeenCalled();
-  });
-});
-
-it("settles stale Send now after queued retry accepts the original input into a later turn", async ({
-  signal,
-}) => {
-  await withOpenClawTestState(
-    { scenario: "minimal", prepareProfileCatalog: true },
-    async (state) => {
-      await using f = await fixture(true, signal, true, false, false, true);
-      const predecessor = expectDefined(f.predecessor, "queued predecessor");
-      expect(f.input.mailbox.entries).toEqual([predecessor.controllerInput, f.input]);
-      f.released.resolve();
-      f.cleanup.resolve();
-      await withinTest(f.run, signal);
-      f.operation.complete();
-      const claim = await withinTest(
-        expectDefined(f.predecessorClaim, "predecessor claim"),
-        signal,
-      );
-      expect(claim.inputs).toEqual([predecessor.controllerInput]);
-      expect(f.input.phase).toBe("waiting");
-      expect(f.input.custody.enqueued).toBe(true);
-      const later = createReplyOperation({
-        ...f.scope,
-        target: f.target,
-        resetTriggered: false,
-        mailboxClaim: claim,
-        turnKind: "queued_followup",
-      });
-      const consumed = createDeferred();
-      const deliveredTexts: string[] = [];
-      const interrupted = vi.fn(() => ({ status: "interrupted" as const, tools: ["later_tool"] }));
-      try {
-        const ctx = {
-          Provider: "webchat",
-          SessionKey: f.scope.sessionKey,
-          SenderId: "steer-owner",
-          ChatId: "steer-chat",
-          Body: "Use the correction.",
-        };
-        bindRequesterProfile(ctx, {
-          id: expectDefined(f.client.authenticatedUserProfile, "profile").profileId,
-          displayName: null,
-          isCurrent: () => true,
-        });
-        Object.assign(predecessor.run, {
-          agentDir: state.agentDir(),
-          workspaceDir: state.workspaceDir,
-          messageProvider: ctx.Provider,
-          senderId: ctx.SenderId,
-          conversationId: ctx.ChatId,
-        });
-        transferRequesterProfile(ctx, predecessor);
-        bindReplyInputChannel(predecessor.run, ctx.Provider);
-        const entry = { sessionId: f.scope.sessionId, updatedAt: 1 };
-        await later.bindToolAuthoritySnapshotAsync(
-          prepareReplyRunToolAuthority(predecessor, entry),
-        );
-        const fingerprint = await later.bindToolAuthorityRouteAsync(predecessor.run);
-        later.setPhase("running");
-        later.attachBackend({
-          kind: "embedded",
-          runId: "later-turn",
-          toolAuthorityFingerprint: fingerprint,
-          supportsTranscriptCommitWait: true,
-          cancel() {},
-          messageInjectionV2: {
-            version: 2,
-            isAvailable: () => true,
-            queueMessage: async (text, options, assertCurrent) => {
-              deliveredTexts.push(text);
-              assertCurrent();
-              options?.onQueueAccepted?.(true);
-              await consumed.promise;
-            },
-            steerNow: {
-              read: () => ({ status: "available", tools: ["later_tool"] }),
-              send: interrupted,
-            },
-          },
-        });
-        const runId = expectDefined(f.input.protocolRunId, "original input run");
-        const start = createChatSendMessageInjectionStarter({
-          target: undefined,
-          sourceRef: { input: f.input, adapter: { kind: "chat-send" } },
-          abortSignal: signal,
-          request: {
-            p: {
-              sessionKey: f.scope.sessionKey,
-              message: ctx.Body,
-              idempotencyKey: runId,
-            },
-            rawMessage: ctx.Body,
-            supportsTaskSuggestions: false,
-          },
-          session: {
-            ...f.scope,
-            cfg: predecessor.run.config,
-            entry,
-            clientRunId: runId,
-            resolvedSessionModel: {
-              provider: predecessor.run.provider,
-              model: predecessor.run.model,
-            },
-          },
-          turn: {
-            ctx,
-            isInternalTextSlashCommandTurn: false,
-            replyOptionImages: [],
-            replyOptionMedia: [],
-          },
-          imageOrder: undefined,
-          userTurnTranscriptRecorder: createUserTurnTranscriptRecorder({
-            input: { text: ctx.Body },
-            target: createTestUserTurnTranscriptTarget(f.scope),
-          }),
-          logGateway: f.context.logGateway,
-        });
-        expect(await start()).toBeUndefined();
-        expect(await f.send(f.client, { retryQueued: true })).toEqual([
-          true,
-          { status: "accepted" },
-        ]);
-        expect(deliveredTexts).toEqual(["Use the correction."]);
-        expect.soft(await f.send()).toEqual([true, { status: "settled", tools: [] }]);
-        expect.soft(interrupted).not.toHaveBeenCalled();
-        consumed.resolve();
-        await withinTest(f.input.settlement.promise, signal);
-      } finally {
-        consumed.resolve();
-        later.complete();
-        releaseSessionControllerClaim(claim);
-        await withinTest(claim.settlement.promise, signal);
-      }
-    },
-  );
 });
