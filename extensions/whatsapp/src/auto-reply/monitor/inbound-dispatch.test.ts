@@ -5,9 +5,14 @@ import {
   createChannelPartialDeliveryError,
 } from "openclaw/plugin-sdk/channel-inbound";
 import { saveMediaStream } from "openclaw/plugin-sdk/media-store";
-import { withTempHome } from "openclaw/plugin-sdk/test-env";
+import {
+  recordSessionMetaFromInbound,
+  sessionDeliveryOrigin,
+} from "openclaw/plugin-sdk/session-store-runtime";
+import { closeOpenClawAgentDatabasesAsync } from "openclaw/plugin-sdk/sqlite-runtime-testing";
+import { useAutoCleanupTempDirTracker, withTempHome } from "openclaw/plugin-sdk/test-env";
 import { loadWebMedia } from "openclaw/plugin-sdk/web-media";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { createAcceptedWhatsAppSendResult } from "../../inbound/send-result.test-helper.js";
 import { createTestWebInboundMessage } from "../../inbound/test-message.test-helper.js";
 import { deliverWebReply } from "../deliver-reply.js";
@@ -37,6 +42,14 @@ vi.mock("openclaw/plugin-sdk/web-media", async (importOriginal) => ({
   ...(await importOriginal<typeof import("openclaw/plugin-sdk/web-media")>()),
   loadWebMedia: vi.fn(),
 }));
+
+const tempDirs = useAutoCleanupTempDirTracker((cleanup) => {
+  afterAll(async () => {
+    await closeOpenClawAgentDatabasesAsync(sessionRoot);
+    cleanup();
+  });
+});
+const sessionRoot = tempDirs.make("openclaw-whatsapp-inbound-");
 
 type Params = Parameters<typeof createWhatsAppReplyPlan>[0];
 type PrepareParams = Parameters<typeof prepareWhatsAppInboundContext>[0];
@@ -247,6 +260,39 @@ describe("prepared WhatsApp inbound boundary", () => {
     expectPortable(prepared.inbound);
     expect(prepared.inbound).not.toHaveProperty("platform");
     expect(prepared.inbound).not.toHaveProperty("admission");
+  });
+
+  it("names a DM after the sender, not the phone number, unless the account sent it", async () => {
+    const named = await prepare({ sender: { id: "+1000", name: "Alice", e164: "+1000" } });
+    expect(named.ctxPayload.ConversationLabel).toBe("Alice");
+
+    const unnamed = await prepare({ sender: { id: "+1000", e164: "+1000" } });
+    expect(unnamed.ctxPayload.ConversationLabel).toBe("+1000");
+
+    const own = await prepare({
+      msg: message({ platform: { fromMe: true } }),
+      sender: { id: "+2000", name: "Owner", e164: "+2000" },
+    });
+    expect(own.ctxPayload.ConversationLabel).toBe("+1000");
+  });
+
+  it("stores the sender name as the DM session origin label, replacing an earlier phone label", async () => {
+    const storePath = `${tempDirs.make("case-", sessionRoot)}/sessions.json`;
+    const sessionKey = route().sessionKey;
+    const record = async (sender: PrepareParams["sender"]) =>
+      await recordSessionMetaFromInbound({
+        storePath,
+        sessionKey,
+        ctx: (await prepare({ sender })).ctxPayload,
+      });
+
+    const unnamed = await record({ id: "+1000", e164: "+1000" });
+    expect(sessionDeliveryOrigin(unnamed ?? undefined)?.label).toBe("+1000");
+    const named = await record({ id: "+1000", name: "Alice", e164: "+1000" });
+    expect(sessionDeliveryOrigin(named ?? undefined)).toMatchObject({
+      label: "Alice",
+      from: "+1000",
+    });
   });
 
   it("exposes native third-party group mentions as structured ids without claiming the bot was mentioned", async () => {
