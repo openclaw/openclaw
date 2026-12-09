@@ -73,6 +73,43 @@ describe("Gateway core reload policy", () => {
     ).toBe(true);
   });
 
+  it("hot-applies visitor limits while preserving replacement for resource changes", async () => {
+    const { default: visitor } = await loadBundledPluginFacade<{
+      default: OpenClawPluginDefinition;
+    }>({ pluginId: "visitor-access", artifactBasename: "index.ts" });
+    const registry = createEmptyPluginRegistry();
+    if (visitor.reload) {
+      registry.reloads.push({
+        pluginId: "visitor-access",
+        source: "test",
+        registration: visitor.reload,
+      });
+    }
+    setActivePluginRegistry(registry);
+    const limits = ["maxVisitors", "defaultTtlDays"].map(
+      (key) => `plugins.entries.visitor-access.config.${key}`,
+    );
+    expect(buildGatewayReloadPlan(limits)).toMatchObject({
+      reloadPlugins: false,
+      restartGateway: false,
+    });
+    for (const key of ["accountId", "appId", "apiToken", "policyName"]) {
+      expect(
+        buildGatewayReloadPlan([...limits, `plugins.entries.visitor-access.config.${key}`])
+          .reloadPlugins,
+      ).toBe(true);
+    }
+    expect(
+      buildGatewayReloadPlan(limits, {
+        pluginLifecycle: {
+          pluginIds: ["visitor-access"],
+          reason: "reload",
+          operationId: "code-replacement",
+        },
+      }).reloadPlugins,
+    ).toBe(true);
+  });
+
   it.each(["memory-core", "none"])(
     "reloads the selected memory index service for provider changes (memory slot: %s)",
     async (memorySlot) => {
@@ -120,6 +157,7 @@ describe("Gateway core reload policy", () => {
   it.each([
     { change: "allow", mode: "noop" },
     { change: "remove-policy", mode: "noop" },
+    { change: "project-grant", mode: "noop" },
     { change: "default", mode: "hot" },
     { change: "github-assignment", mode: "hot" },
     { change: "remove-role", mode: "hot" },
@@ -156,6 +194,10 @@ describe("Gateway core reload policy", () => {
         break;
       case "remove-policy":
         delete role.modelPolicy;
+        break;
+      case "project-grant":
+        role.projects = ["handbook"];
+        roles.definitions.staff!.projects = "*";
         break;
       case "default":
         roles.default = "staff";
@@ -240,4 +282,10 @@ describe("Gateway core reload policy", () => {
     expect(plan.hotReasons).toEqual(restart ? [] : [path]);
     expect(resolveConfigReloadMetadata(path).kind).toBe(restart ? "restart" : "hot");
   });
+});
+
+it("hot-applies the publication-reader opt-in without restarting", () => {
+  const plan = buildGatewayReloadPlan(["gateway.sessionControl.publicationReadEnabled"]);
+  expect(plan.restartGateway).toBe(false);
+  expect(plan.reloadPlugins).toBe(false);
 });

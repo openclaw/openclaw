@@ -1,3 +1,4 @@
+import type { ThinkLevel } from "../../../auto-reply/thinking.js";
 import { formatErrorMessage } from "../../../infra/errors.js";
 import type { Model } from "../../../llm/types.js";
 import {
@@ -17,10 +18,12 @@ import {
   resolveSubscriptionAuthModeForProfiles,
 } from "../../auth-profiles.js";
 import { advanceAuthProfileCandidate } from "../../auth-profiles/advance.js";
+import { assertSettledAuthProfileAuthorization } from "../../auth-profiles/authorization-settle.js";
 import {
   captureAuthProfileAuthorization,
   type AuthProfileAuthorization,
 } from "../../auth-profiles/authorization.js";
+import { hasRefreshableOAuthGrant } from "../../auth-profiles/credential-state.js";
 import { hasOAuthIdentity, isSafeToCopyOAuthIdentity } from "../../auth-profiles/oauth-identity.js";
 import { OAuthRefreshFailureError } from "../../auth-profiles/oauth-refresh-failure.js";
 import {
@@ -31,7 +34,7 @@ import { isSetupCredentialAccessible } from "../../auth-profiles/setup-access.js
 import { FailoverError, resolveFailoverStatus } from "../../failover-error.js";
 import { classifyFailoverReason } from "../../failover/classify.js";
 import { getFailoverErrorCode } from "../../failover/error.js";
-import { resolveRetryAfterMs } from "../../failover/retry-evidence.js";
+import { readErrorRetrySignal } from "../../failover/retry-evidence.js";
 import type { FailoverReason } from "../../failover/signal.js";
 import { renderAuthProfileFailoverCopy } from "../../failover/user-copy.js";
 import { resolveProviderModelAuthPolicy } from "../../model-auth-policy.js";
@@ -42,6 +45,7 @@ import { applyPreparedRuntimeAuthToModel } from "../../provider-request-config.j
 import { protectPreparedProviderRuntimeAuth } from "../../provider-runtime-auth-protection.js";
 import { unwrapSecretSentinelsForProviderEgress } from "../../provider-secret-egress.js";
 import { createRuntimeAuthDeadline } from "../../runtime-auth-refresh.js";
+import { createAuthProfileCooldownError } from "../../runtime-plan/prepare-auth.js";
 import { resolveAgentTimeoutMs } from "../../timeout.js";
 import type { EmbeddedRunAuthControllerParams, LogLike } from "./auth-controller.types.js";
 import {
@@ -87,7 +91,9 @@ export function createEmbeddedAuthProfileAdmission(
 /**
  * Own profile selection, runtime auth refresh and failover for one run's shared snapshots.
  */
-export function createEmbeddedRunAuthController(params: EmbeddedRunAuthControllerParams) {
+export function createEmbeddedRunAuthController<TThinking extends ThinkLevel | undefined>(
+  params: EmbeddedRunAuthControllerParams<TThinking>,
+) {
   const { state } = params;
   const {
     run: withAuthDeadline,
@@ -130,12 +136,8 @@ export function createEmbeddedRunAuthController(params: EmbeddedRunAuthControlle
     withAuthDeadline(
       "runtime auth exchange",
       async (signal) => {
-        // Canonical observation follows credential resolution and precedes provider egress.
-        // It catches another process replacing a profile that retained the same ID.
-        await params.authProfileBinding?.revalidate();
         signal.throwIfAborted();
         params.assertCurrent?.();
-        params.authProfileBinding?.assertCurrent();
         const preparedAuth = await prepareProviderRuntimeAuth({
           assertCurrent: () => {
             signal.throwIfAborted();
@@ -336,7 +338,7 @@ export function createEmbeddedRunAuthController(params: EmbeddedRunAuthControlle
         agentDir: params.agentDir,
         runId: params.runId,
         modelId: params.modelId,
-        retryAfterMs: resolveRetryAfterMs(errorText, Date.now(), error),
+        ...readErrorRetrySignal(errorText, error),
       });
     } catch (markError) {
       params.log.warn(
@@ -396,10 +398,17 @@ export function createEmbeddedRunAuthController(params: EmbeddedRunAuthControlle
         cause: failoverParams.error,
       });
     }
-    if (failoverParams.error instanceof Error) {
-      throw failoverParams.error;
-    }
-    throw new Error(message);
+    // Without fallbacks, an exhausted cooldown tier is refused with its stored reason.
+    throw failoverParams.allInCooldown
+      ? createAuthProfileCooldownError({
+          store: params.authStore,
+          provider,
+          modelId,
+          profileIds: params.profileCandidates.filter((id): id is string => Boolean(id)),
+        })
+      : failoverParams.error instanceof Error
+        ? failoverParams.error
+        : new Error(message);
   };
 
   const applyApiKeyInfo = async (
@@ -444,10 +453,6 @@ export function createEmbeddedRunAuthController(params: EmbeddedRunAuthControlle
         `Resolved ${apiKeyInfo.mode ?? "unknown"} credentials are incompatible with the selected ${preparedModel.authRequirement} route for ${preparedModel.runtimeModel.provider}.`,
       );
     }
-    params.authProfileBinding?.assertCurrent();
-    if (params.authProfileBinding && apiKeyInfo.profileId !== params.authProfileBinding.profileId) {
-      throw new Error("Resolved credentials do not belong to the automation inference owner.");
-    }
     // Preserve the checked source even when resolution fails before route commit.
     state.apiKeyInfo = apiKeyInfo;
     const usesAwsSdkChain = !apiKeyInfo.apiKey && apiKeyInfo.mode === "aws-sdk";
@@ -477,7 +482,6 @@ export function createEmbeddedRunAuthController(params: EmbeddedRunAuthControlle
       if (state.runtimeAuthRefreshCancelled || requestAuthGeneration !== generation) {
         throw new Error("Provider request auth capability is closed.");
       }
-      params.authProfileBinding?.assertCurrent();
       assertProviderAuthAuthority(runtimeModel);
     };
     // Canonical writers retire account authorization on reconnect/removal; overlays keep their owner.
@@ -529,7 +533,7 @@ export function createEmbeddedRunAuthController(params: EmbeddedRunAuthControlle
         runtimeAuthHandled = true;
       }
     } catch (error) {
-      if (authSignal.aborted || params.authProfileBinding || !usesAwsSdkChain) {
+      if (authSignal.aborted || !usesAwsSdkChain) {
         throw error;
       }
       params.log.warn(
@@ -553,35 +557,47 @@ export function createEmbeddedRunAuthController(params: EmbeddedRunAuthControlle
                 assertSelectionCurrent();
                 authorization.assertCurrent();
               };
-              assertCurrent();
               // Omit the attempt's captured store. Canonical resolution owns refresh/rotation.
               const current = await withAuthDeadline(
                 "credential resolution",
-                (credentialSignal) =>
-                  getApiKeyForModelCore({
-                    model: runtimeModel,
-                    cfg: params.config,
-                    profileId,
-                    lockedProfile: true,
-                    allowAuthProfileFallback: false,
-                    agentDir: params.agentDir,
-                    workspaceDir: params.workspaceDir,
-                    signal: credentialSignal,
-                    assertRefreshAdmission: assertCurrent,
-                    validateOAuthCredential: (credential) => {
-                      if (
-                        credential.provider !== selected.provider ||
-                        credential.authFlow !== selected.authFlow ||
-                        !isSafeToCopyOAuthIdentity(selected, credential) ||
-                        (!hasOAuthIdentity(selected) && credential.refresh !== selected.refresh)
-                      ) {
-                        throw new Error("Provider request credentials changed account identity.");
-                      }
-                    },
-                  }),
+                async (credentialSignal) => {
+                  await assertSettledAuthProfileAuthorization(assertCurrent, credentialSignal);
+                  while (true) {
+                    const resolved = await getApiKeyForModelCore({
+                      model: runtimeModel,
+                      cfg: params.config,
+                      profileId,
+                      lockedProfile: true,
+                      allowAuthProfileFallback: false,
+                      agentDir: params.agentDir,
+                      workspaceDir: params.workspaceDir,
+                      signal: credentialSignal,
+                      assertRefreshAdmission: assertCurrent,
+                      validateOAuthCredential: (credential) => {
+                        if (
+                          credential.provider !== selected.provider ||
+                          credential.authFlow !== selected.authFlow ||
+                          !isSafeToCopyOAuthIdentity(selected, credential) ||
+                          (!hasOAuthIdentity(selected) && credential.refresh !== selected.refresh)
+                        ) {
+                          throw new Error("Provider request credentials changed account identity.");
+                        }
+                      },
+                    });
+                    // A peer publication can begin as lookup completes. Settle it within the same
+                    // deadline, then resolve again so the request never carries the superseded token.
+                    if (
+                      !(await assertSettledAuthProfileAuthorization(
+                        assertCurrent,
+                        credentialSignal,
+                      ))
+                    ) {
+                      return resolved;
+                    }
+                  }
+                },
                 requestSignal,
               );
-              assertCurrent();
               if (current.profileId !== profileId || current.mode !== "oauth" || !current.apiKey) {
                 throw new Error(
                   "Provider request credentials no longer match the selected OAuth profile.",
@@ -669,6 +685,21 @@ export function createEmbeddedRunAuthController(params: EmbeddedRunAuthControlle
     }
   };
 
+  const canForceRefreshOAuthAuthError = (errorText: string): boolean => {
+    if (!state.lastProfileId || state.apiKeyInfo?.mode !== "oauth") {
+      return false;
+    }
+    const stored = params.authStore.profiles[state.lastProfileId];
+    if (stored?.type === "oauth" && hasRefreshableOAuthGrant(stored)) {
+      return true;
+    }
+    return (
+      params.provider === "openai" &&
+      state.apiKeyInfo.authFlow === "chatgpt-token-sharing" &&
+      /\btoken_expired\b|\bauthentication token is expired\b/iu.test(errorText)
+    );
+  };
+
   const maybeRefreshRuntimeAuthForAuthError = async (
     errorText: string,
     retried: boolean,
@@ -680,13 +711,7 @@ export function createEmbeddedRunAuthController(params: EmbeddedRunAuthControlle
       if (state.runtimeAuthState) {
         await refreshRuntimeAuth("auth-error");
         scheduleRuntimeAuthRefresh();
-      } else if (
-        params.provider === "openai" &&
-        state.lastProfileId &&
-        state.apiKeyInfo?.mode === "oauth" &&
-        state.apiKeyInfo.authFlow === "chatgpt-token-sharing" &&
-        /\btoken_expired\b|\bauthentication token is expired\b/iu.test(errorText)
-      ) {
+      } else if (canForceRefreshOAuthAuthError(errorText)) {
         await applyApiKeyInfo(state.lastProfileId, state.profileIndex, true);
       } else {
         return false;

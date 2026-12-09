@@ -26,12 +26,21 @@ struct RemoteGatewayAdvanceDecision: Equatable {
 @MainActor
 @Observable
 final class OnboardingFinishState {
+    enum ConnectionCompletion {
+        case browser(String)
+        case node(String)
+    }
+
     var didFinish = false
+    /// A completed setup outcome, not authority for an ongoing connection.
+    var connectionCompletion: ConnectionCompletion?
 }
 
-/// Dashboard surface opened when onboarding finishes with working inference.
+/// Surface opened when onboarding finishes with working inference.
 enum OnboardingDashboardHandoff: Equatable {
-    /// Fresh activation: the custodian flow owns the remaining first-run steps.
+    /// Fresh primary activation: the default agent's conversation, ready for input.
+    case chat
+    /// Utility-only activation cannot run the agent; OpenClaw help adds a primary model.
     case custodianOnboarding
     /// Live-verified pre-existing setup: reopen the normal dashboard.
     case dashboard
@@ -514,7 +523,6 @@ final class OnboardingController: NSObject, NSWindowDelegate {
     static let windowStyleMask: NSWindow.StyleMask = [.titled, .closable, .resizable, .fullSizeContentView]
     private var window: NSWindow?
     private var closeConfirmationPending = false
-    var automaticSetupTask: Task<OnboardingFirstRun.Fallback?, Never>?
     var sheetPresentationWindow: NSWindow? {
         self.window
     }
@@ -532,9 +540,6 @@ final class OnboardingController: NSObject, NSWindowDelegate {
     }
 
     func show(page: OnboardingFirstRun.Page = .welcome, error: String? = nil) {
-        let replacingAutomaticSetup = self.automaticSetupTask != nil
-        self.automaticSetupTask?.cancel()
-        if replacingAutomaticSetup { self.busyReason = nil }
         if ProcessInfo.processInfo.isNixMode {
             // Nix mode is fully declarative; onboarding would suggest interactive setup that doesn't apply.
             Self.markComplete()
@@ -542,7 +547,7 @@ final class OnboardingController: NSObject, NSWindowDelegate {
         }
         self.present(
             OnboardingView(initialPage: page, initialError: error),
-            replaceContent: replacingAutomaticSetup || page != .welcome)
+            replaceContent: page != .welcome)
     }
 
     func present(_ content: some View, replaceContent: Bool = true) {
@@ -642,7 +647,6 @@ final class OnboardingController: NSObject, NSWindowDelegate {
 
     func windowWillClose(_ notification: Notification) {
         guard let closing = notification.object as? NSWindow, closing === window else { return }
-        self.automaticSetupTask?.cancel()
         self.busyReason = nil
         self.window = nil
     }
@@ -667,8 +671,18 @@ struct OnboardingView: View {
     @State var cliInstalled = false
     @State var cliStatusKnown = false
     @State var onboardingVisible = false
-    @State var cliInstallLocation: String?
     @State var showRemoteChoices = false
+    @State var remoteSetupSelected = false
+    var savedBrowserGatewayName: String? {
+        get {
+            guard case let .browser(name) = self.finishState.connectionCompletion else { return nil }
+            return name
+        }
+        nonmutating set { self.finishState.connectionCompletion = newValue.map { .browser($0) } }
+    }
+
+    @State var showOpenClawID = false
+    @State var openClawID: OnboardingOpenClawIDModel
     @State var showBrowserGateway = false
     @State var showConnectionEditor = false
     @State var remoteProbeState: RemoteOnboardingProbeState = .idle
@@ -677,7 +691,7 @@ struct OnboardingView: View {
     @State var remoteAuthIssue: RemoteGatewayAuthIssue?
     @State var suppressRemoteProbeReset = false
     @State var gatewayDiscovery: GatewayDiscoveryModel
-    @State var finishState = OnboardingFinishState()
+    @State var finishState: OnboardingFinishState
     @State var aiSetup = OnboardingAISetupModel()
     @State var configuredGatewayProbe = OnboardingConfiguredGatewayProbe()
     @State var localGatewayProbe: LocalGatewayProbe?
@@ -695,9 +709,11 @@ struct OnboardingView: View {
     static let minimumWindowHeight: CGFloat = 520
 
     let pageWidth: CGFloat = Self.windowWidth
-    let connectionPageIndex = 1
+    let welcomePageIndex = 0
     let cliPageIndex = 2
     let aiPageIndex = 3
+    let findPageIndex = 4
+    let reachabilityPageIndex = 5
     let readyPageIndex = 9
 
     /// The active page is scrollable on short screens. Taller windows donate all
@@ -708,19 +724,24 @@ struct OnboardingView: View {
 
     static func pageOrder(
         for mode: AppState.ConnectionMode,
-        requiresCLIInstall: Bool) -> [Int]
+        requiresCLIInstall: Bool,
+        joinedClaw: Bool = false,
+        openClawIDEnabled: Bool = MacOpenClawIDFeature.isEnabled) -> [Int]
     {
-        switch mode {
+        // The welcome page asks where to run. A verified AI connection finishes
+        // onboarding, so only flows without that handoff end on the ready page.
+        // The OpenClaw ID claw owns its AI setup, which needs operator.admin a member key does
+        // not hold; there is no Gateway to find either.
+        if mode == .remote, joinedClaw { return [0, 9] }
+        return switch mode {
         case .local:
-            // Native onboarding ends once inference works: install (when
-            // needed) plus AI setup. Successful first run lands in the normal dashboard.
-            requiresCLIInstall ? [0, 1, 2, 3] : [0, 1, 3]
+            (requiresCLIInstall ? [0, 2, 3] : [0, 3]) + (openClawIDEnabled ? [5] : [])
         case .remote:
-            [0, 1, 3]
+            [0, 4, 3]
         case .unconfigured:
             // "Set up later" has no gateway to hand off to; keep the native
             // ready page so the flow still ends with a visible outcome.
-            [0, 1, 9]
+            [0, 9]
         }
     }
 
@@ -729,17 +750,24 @@ struct OnboardingView: View {
     }
 
     var selectedConnectionMode: AppState.ConnectionMode {
-        self.isConnectionSelectionBlocking ? .local : self.state.connectionMode
+        self.remoteSetupSelected ? .remote : (self.isConnectionSelectionBlocking ? .local : self.state.connectionMode)
     }
 
     var isConnectionSelectionBlocking: Bool {
-        self.defaultsToLocalGateway && self.state.connectionMode == .unconfigured
+        !self.remoteSetupSelected && self.defaultsToLocalGateway && self.state.connectionMode == .unconfigured
     }
 
     var pageOrder: [Int] {
-        Self.pageOrder(
+        if self.finishState.connectionCompletion != nil { return [0, 4, 9] }
+        return Self.pageOrder(
             for: self.selectedConnectionMode,
-            requiresCLIInstall: self.requiresLocalCLI && !self.cliInstalled)
+            requiresCLIInstall: self.requiresLocalCLI && !self.cliInstalled,
+            joinedClaw: self.primaryIsJoinedClaw)
+    }
+
+    var primaryIsJoinedClaw: Bool {
+        MacOpenClawIDJoinCompletion.primaryIsJoinedClaw(
+            mode: self.state.connectionMode, remoteUrl: self.state.remoteUrl)
     }
 
     var pageCount: Int {
@@ -756,12 +784,34 @@ struct OnboardingView: View {
         min(max(0, cursor), max(0, pageCount - 1))
     }
 
+    static func pageCursor(preserving cursor: Int, from previous: [Int], to next: [Int]) -> Int {
+        guard !previous.isEmpty, !next.isEmpty else { return 0 }
+        let visible = Self.visiblePageCursor(cursor, pageCount: previous.count)
+        for page in previous[visible...] {
+            if let index = next.firstIndex(of: page) { return index }
+        }
+        return next.count - 1
+    }
+
+    func preservePageAfterCLIReadiness(wasInstalled: Bool) {
+        let previous = Self.pageOrder(
+            for: self.selectedConnectionMode,
+            requiresCLIInstall: self.requiresLocalCLI && !wasInstalled)
+        self.currentPage = Self.pageCursor(preserving: self.requestedPage, from: previous, to: self.pageOrder)
+    }
+
     var activePageIndex: Int {
         self.activePageIndex(for: self.currentPage)
     }
 
     var buttonTitle: String {
-        self.currentPage == self.pageCount - 1 ? "Finish" : "Next"
+        if self.activePageIndex == self.welcomePageIndex, self.selectedConnectionMode == .local {
+            return "Use this Mac"
+        }
+        if self.activePageIndex == self.reachabilityPageIndex { return "Not now" }
+        // A passing AI test finishes onboarding itself, so AI setup never offers "Finish".
+        let finishes = self.currentPage == self.pageCount - 1 && self.activePageIndex != self.aiPageIndex
+        return finishes ? "Finish" : "Next"
     }
 
     var isCLIBlocking: Bool {
@@ -770,7 +820,7 @@ struct OnboardingView: View {
 
     /// Onboarding must not finish without working inference: the AI page
     /// blocks Next until a candidate passed its live test (config is authored
-    /// server-side on that success). "Configure later" on the connection page
+    /// server-side on that success). "Set up later" on the welcome page
     /// remains the explicit skip path.
     var isAISetupBlocking: Bool {
         Self.shouldBlockAISetup(
@@ -797,8 +847,26 @@ struct OnboardingView: View {
         return currentPage >= aiPageCursor
     }
 
+    var canAdvanceFromFind: Bool {
+        self.state.connectionMode == .remote || self.finishState.connectionCompletion != nil
+    }
+
     var canAdvance: Bool {
-        !self.isCLIBlocking && !self.isAISetupBlocking && !self.updatingGatewayHosting
+        !self.isCLIBlocking && !self.isAISetupBlocking && !self.updatingGatewayHosting &&
+            (self.activePageIndex != self.findPageIndex || self.canAdvanceFromFind)
+    }
+
+    var findPageAdvanceDecision: RemoteGatewayAdvanceDecision {
+        if self.finishState.connectionCompletion != nil {
+            return RemoteGatewayAdvanceDecision(canAdvance: true, shouldProbe: false)
+        }
+        return Self.remoteGatewayAdvanceDecision(
+            connectionMode: self.state.connectionMode,
+            activePageIndex: self.findPageIndex,
+            connectionPageIndex: self.findPageIndex,
+            authIssue: self.remoteAuthIssue,
+            probeState: self.remoteProbeState,
+            input: self.remoteGatewayProbeInput)
     }
 
     static func remoteGatewayAdvanceDecision(
@@ -847,8 +915,10 @@ struct OnboardingView: View {
                 self.subtitle = "Port \(port) already in use\(process). Choose a different Gateway port\(profile)."
                 return
             }
-            let base = looksLikeGateway ? "Existing gateway detected" : "Port \(port) already in use"
-            self.subtitle = "\(base)\(process). Will attach."
+            // Name the outcome for an OpenClaw listener, not its process name or PID.
+            self.subtitle = looksLikeGateway
+                ? "OpenClaw is already running here. Setup will use it."
+                : "Port \(port) already in use\(process). Will attach."
         }
     }
 
@@ -856,9 +926,10 @@ struct OnboardingView: View {
         initialPage: OnboardingFirstRun.Page = .welcome,
         initialError: String? = nil,
         state: AppState = AppStateStore.shared,
+        openClawIDService: any OnboardingOpenClawIDService = OnboardingOpenClawIDSignInService(),
+        // Nearby lists other computers; "On this Mac" already covers this Mac's own Gateway.
         discoveryModel: GatewayDiscoveryModel = GatewayDiscoveryModel(
-            localDisplayName: InstanceIdentity.displayName,
-            filterLocalGateways: false),
+            localDisplayName: InstanceIdentity.displayName),
         aiSetupGateway: GatewayConnection = .shared,
         systemAgentDefaults: UserDefaults = AppDefaults.standard,
         aiSetupRouteIdentityProvider: (@MainActor () -> String?)? = nil,
@@ -866,6 +937,7 @@ struct OnboardingView: View {
         gatewaySelectionPersister: (@MainActor () -> Bool)? = nil,
         dashboardHandoffOpener: @escaping @MainActor (OnboardingDashboardHandoff) -> Void = {
             switch $0 {
+            case .chat: AppNavigationActions.openChat(focusComposer: true)
             case .custodianOnboarding: AppNavigationActions.openDashboardOnboarding()
             case .dashboard: AppNavigationActions.openDashboard()
             }
@@ -874,6 +946,11 @@ struct OnboardingView: View {
         self.initialPage = initialPage
         self.initialError = initialError
         self.state = state
+        let finishState = OnboardingFinishState()
+        _finishState = State(initialValue: finishState)
+        _openClawID = State(initialValue: OnboardingOpenClawIDModel(
+            service: openClawIDService,
+            onNodeConnected: { finishState.connectionCompletion = .node($0) }))
         self.systemAgentDefaults = systemAgentDefaults
         let routeIdentityProvider = aiSetupRouteIdentityProvider ?? {
             OnboardingSystemAgentResumeStore.selectedRouteIdentity(state: state)

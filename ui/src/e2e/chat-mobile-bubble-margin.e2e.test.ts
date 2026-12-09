@@ -32,8 +32,10 @@ function expectMediaInside({ media }: Margin, label: string) {
     `${label} media stays inside its surface`,
   ).toEqual([]);
 }
+// Expanded incoming messages stay inside the participant column without stretching to fill it.
 function expectActivityEdges(margin: Margin, label: string) {
-  expect(margin, label).toMatchObject({ closed: expect.closeTo(0, 0), open: expect.closeTo(0, 0) });
+  expect(margin.closed, label).toBeCloseTo(0, 0);
+  expect(margin.open, label).toBeGreaterThanOrEqual(-1);
 }
 
 suite.define(() => {
@@ -154,6 +156,7 @@ suite.define(() => {
         await page.emulateMedia({ colorScheme: theme });
         await expectBrowser(page.locator("html")).toHaveAttribute("data-theme-mode", theme);
         if (testCase.id === "user-video" || testCase.id === "user-mixed") {
+          await activePane.locator(".chat-video-preview").scrollIntoViewIfNeeded();
           const poster = activePane.locator(".chat-video-preview img");
           await expectBrowser(poster).toBeVisible();
           await expect
@@ -195,27 +198,25 @@ suite.define(() => {
         const pollMargin = <T>(project: (margin: Margin) => T) =>
           expect.poll(async () => project(await measure()), { message: label });
         await resizeMarginViewport(page, width);
-        if (testCase.selector === ".chat-session-activity") {
-          const activity = activePane.locator(".chat-thread .chat-session-activity");
-          const chevron = activity.locator("summary .chat-session-activity__chevron");
-          await expectBrowser(activity.locator("summary"), label).toBeVisible();
-          await expectBrowser(activity.locator(".chat-bubble"), label).toHaveCount(0);
+        if (testCase.id.startsWith("forwarded")) {
+          const activity = activePane.locator(".chat-group--inter-session .chat-bubble");
+          const toggle = activity.locator(".chat-message-disclosure__toggle");
+          const original = activity.locator(".chat-message-disclosure__original");
+          await expectBrowser(toggle, label).toHaveAttribute("aria-expanded", "false");
+          await expectBrowser(original, label).toHaveCount(0);
           const collapsed = await measure();
-          expectActivityEdges(collapsed, label);
-          await chevron.click();
-          await expectBrowser(activity.locator(".chat-bubble"), label).toBeVisible();
-          await expectBrowser(
-            activity.locator(".chat-message-disclosure__toggle"),
-            label,
-          ).toHaveCount(0);
+          expect(collapsed.closed, label).toBeCloseTo(0, 0);
+          expect(collapsed.open, label).toBeGreaterThan(0);
+          await toggle.click();
+          await expectBrowser(original, label).toBeVisible();
           const expanded = await measure();
           expectActivityEdges(expanded, label);
           expect(expanded.height, label).toBeGreaterThan(collapsed.height);
           expect(expanded.overflow, label).toBe(0);
           expectMediaInside(expanded, label);
-          await chevron.click();
-          await expectBrowser(activity, label).toHaveJSProperty("open", false);
-          await expectBrowser(activity.locator(".chat-bubble"), label).toHaveCount(0);
+          await toggle.click();
+          await expectBrowser(toggle, label).toHaveAttribute("aria-expanded", "false");
+          await expectBrowser(original, label).toHaveCount(0);
         } else if (!("excluded" in testCase)) {
           const mobile = await vi.waitFor(
             async () => {

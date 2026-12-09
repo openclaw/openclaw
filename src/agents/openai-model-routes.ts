@@ -1,7 +1,6 @@
 /** Cold adapter for provider-owned OpenAI model route facts. */
 import type { ProviderModelRef } from "@openclaw/model-catalog-core/model-catalog-refs";
 import { normalizeProviderId } from "@openclaw/model-catalog-core/provider-id";
-import { resolveMergedModelProviderConfig } from "../config/model-provider-config.js";
 import type { ModelApi } from "../config/types.models.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import type {
@@ -25,21 +24,24 @@ import { createProviderModelCatalogRoutePolicy } from "./provider-model-route.js
 
 const OPENAI_PROVIDER_ID = "openai";
 
-export function createOpenAIModelRoutesResolver(params: {
-  config?: OpenClawConfig;
-  agentId?: string;
-  primaryModel?: ProviderModelRef;
-  resolveProfileAuthMode?: (profileId: string) => string | undefined;
-  resolveProfileAuthFlow?: (profileId: string) => string | undefined;
-  env?: Readonly<Record<string, string | undefined>>;
-  requestTransportOverrides?: ProviderRouteOverridePresence;
-}) {
-  const resolveRoutes = createProviderModelRoutesResolver({
+/** Prepared callers share config-only indexes; agent/account route intent stays per call. */
+export function createOpenAIModelRoutesResolver(
+  params: {
+    config?: OpenClawConfig;
+    agentId?: string;
+    primaryModel?: ProviderModelRef;
+    resolveProfileAuthMode?: (profileId: string) => string | undefined;
+    resolveProfileAuthFlow?: (profileId: string) => string | undefined;
+    env?: Readonly<Record<string, string | undefined>>;
+    requestTransportOverrides?: ProviderRouteOverridePresence;
+  },
+  resolveRoutes = createProviderModelRoutesResolver({
     provider: OPENAI_PROVIDER_ID,
     config: params.config,
     env: params.env,
     requestTransportOverrides: params.requestTransportOverrides,
-  });
+  }),
+) {
   return (observed: {
     modelId?: string;
     api?: string | null;
@@ -61,6 +63,7 @@ export function createOpenAIModelRoutesResolver(params: {
       });
     return resolveRoutes({
       modelId: observed.modelId ? splitTrailingAuthProfile(observed.modelId).model : undefined,
+      requestTransportOverrides: params.requestTransportOverrides,
       routeIntent:
         routeIntent?.source === "inherited" &&
         routeIntent.authRequirement &&
@@ -80,11 +83,6 @@ export function createOpenAIModelRoutesResolver(params: {
           : undefined),
     });
   };
-}
-
-/** Returns the authored OpenAI provider auth mode, if one exists. */
-export function resolveConfiguredOpenAIAuthMode(config?: OpenClawConfig): string | undefined {
-  return resolveMergedModelProviderConfig(config, OPENAI_PROVIDER_ID)?.auth;
 }
 
 export function selectOpenAIModelRouteAuth(params: {
@@ -135,34 +133,40 @@ function resolveModelCatalogIdentityKeyWithPolicies(
 }
 
 /** Resolves provider-owned OpenAI route state without loading the full provider runtime. */
-export function resolveOpenAIModelRoutes(params: {
-  provider?: string;
-  modelId?: string;
-  api?: string | null;
-  baseUrl?: unknown;
-  observedRoutes?: readonly ProviderModelRouteSource[];
-  config?: OpenClawConfig;
-  agentId?: string;
-  primaryModel?: ProviderModelRef;
-  resolveProfileAuthMode?: (profileId: string) => string | undefined;
-  resolveProfileAuthFlow?: (profileId: string) => string | undefined;
-  env?: Readonly<Record<string, string | undefined>>;
-  requestTransportOverrides?: ProviderRouteOverridePresence;
-  routeIntent?: ProviderResolveModelRoutesContext["routeIntent"];
-  pinnedAuthRequirement?: ProviderModelRouteAuthRequirement;
-}): ProviderModelRouteResolution | null {
+export function resolveOpenAIModelRoutes(
+  params: {
+    provider?: string;
+    modelId?: string;
+    api?: string | null;
+    baseUrl?: unknown;
+    observedRoutes?: readonly ProviderModelRouteSource[];
+    config?: OpenClawConfig;
+    agentId?: string;
+    primaryModel?: ProviderModelRef;
+    resolveProfileAuthMode?: (profileId: string) => string | undefined;
+    resolveProfileAuthFlow?: (profileId: string) => string | undefined;
+    env?: Readonly<Record<string, string | undefined>>;
+    requestTransportOverrides?: ProviderRouteOverridePresence;
+    routeIntent?: ProviderResolveModelRoutesContext["routeIntent"];
+    pinnedAuthRequirement?: ProviderModelRouteAuthRequirement;
+  },
+  resolveProviderRoutes?: ReturnType<typeof createProviderModelRoutesResolver>,
+): ProviderModelRouteResolution | null {
   if (normalizeProviderId(params.provider ?? "") !== OPENAI_PROVIDER_ID) {
     return null;
   }
-  return createOpenAIModelRoutesResolver({
-    config: params.config,
-    agentId: params.agentId,
-    primaryModel: params.primaryModel,
-    resolveProfileAuthMode: params.resolveProfileAuthMode,
-    resolveProfileAuthFlow: params.resolveProfileAuthFlow,
-    env: params.env,
-    requestTransportOverrides: params.requestTransportOverrides,
-  })({
+  return createOpenAIModelRoutesResolver(
+    {
+      config: params.config,
+      agentId: params.agentId,
+      primaryModel: params.primaryModel,
+      resolveProfileAuthMode: params.resolveProfileAuthMode,
+      resolveProfileAuthFlow: params.resolveProfileAuthFlow,
+      env: params.env,
+      requestTransportOverrides: params.requestTransportOverrides,
+    },
+    resolveProviderRoutes,
+  )({
     modelId: params.modelId,
     api: params.api as ModelApi | null | undefined,
     baseUrl: params.baseUrl,

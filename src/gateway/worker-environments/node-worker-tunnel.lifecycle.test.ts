@@ -9,6 +9,7 @@ import {
 import { createDeferred, withinTest } from "../../../test/helpers/promise.js";
 import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js";
 import {
+  NODE_MCP_TOOLS_CALL_COMMAND,
   NODE_WORKER_ENVIRONMENT_STOP_COMMAND as STOP_ENVIRONMENT,
   NODE_WORKER_SUPERVISOR_CANCEL_COMMAND as CANCEL_LAUNCH,
   NODE_WORKER_SUPERVISOR_LAUNCH_COMMAND as LAUNCH,
@@ -44,6 +45,7 @@ import {
   workspaceReply,
   tunnelLaunchPlan as plan,
 } from "./node-worker-tunnel.test-support.js";
+import { drainNodeWorkerWorkspace } from "./node-worker-workspace-drain.js";
 import { sameWorkerSessionTurnClaim } from "./placement-record.js";
 import { WorkerTunnelOwnerDisconnectedError } from "./tunnel-contract.js";
 
@@ -151,6 +153,41 @@ function turnClaim(launchPlan = plan()) {
 }
 
 describe("node worker tunnel lifetime", () => {
+  it.each([
+    {
+      code: "INVALID_REQUEST",
+      disconnected: false,
+      message: /^Node workspace drain failed \(INVALID_REQUEST\)$/,
+    },
+    {
+      code: "TIMEOUT",
+      disconnected: true,
+      message: /\(TIMEOUT\); reconnect the session runner/,
+    },
+    {
+      code: undefined,
+      disconnected: true,
+      message: /\(UNAVAILABLE\); reconnect the session runner/,
+    },
+  ])("classifies a failed workspace drain for $code", async ({ code, disconnected, message }) => {
+    nodeTransport.invoke = async () => (code ? { ok: false, error: { code } } : { ok: false });
+    const failure = await drainNodeWorkerWorkspace({
+      gatewayNamespace: "gateway",
+      environmentId: record.environmentId,
+      ownerEpoch: record.ownerEpoch,
+      sessionId: "session-1",
+      timeoutMs: 1_000,
+      isAuthorized: () => true,
+      findNode: async () => ({
+        transport: nodeTransport,
+        node: (await nodeTransport.listCurrentNodes())[0]!,
+      }),
+    }).catch((error: unknown) => error);
+    expect(failure).toBeInstanceOf(Error);
+    expect(failure instanceof WorkerTunnelOwnerDisconnectedError).toBe(disconnected);
+    expect(failure).toMatchObject({ message: expect.stringMatching(message) });
+  });
+
   it("joins supported workspace drain when the node cannot stop its environment", async ({
     signal,
   }) => {
@@ -382,23 +419,62 @@ describe("node worker tunnel lifetime", () => {
     }
   });
 
+  it("negotiates local MCP only for a paired host approved to invoke MCP", async () => {
+    const node = (await nodeTransport.listCurrentNodes())[0]!;
+    const manager = createManager();
+    const handle = await manager.start(startRequest());
+    nodeTransport.listCurrentNodes = async () => [
+      { ...node, commands: [NODE_MCP_TOOLS_CALL_COMMAND] },
+    ];
+    await expect(handle.readLaunchCapabilities()).resolves.toMatchObject({ localMcp: false });
+    node.workerHost.localMcp = true;
+    await expect(handle.readLaunchCapabilities()).resolves.toMatchObject({ localMcp: true });
+    nodeTransport.listCurrentNodes = async () => [{ ...node, commands: [] }];
+    await expect(handle.readLaunchCapabilities()).resolves.toMatchObject({ localMcp: false });
+  });
+
   it("reads the current destination's launch vocabulary with a legacy fallback while offline", async () => {
     const host = await currentNodeHost();
     let currentTransport: NodeWorkerSupervisorTransport | undefined = nodeTransport;
     const manager = createManager({ getTransport: () => currentTransport });
     const handle = await manager.start(startRequest());
     const legacy = resolveNodeWorkerLaunchToolNames(host);
-    await expect(handle.readLaunchToolNames()).resolves.toEqual(legacy);
+    await expect(handle.readLaunchCapabilities()).resolves.toMatchObject({ toolNames: legacy });
 
     for (const names of [[], ["read", "presence"]]) {
       host.launchToolNames = names;
-      await expect(handle.readLaunchToolNames()).resolves.toEqual(names);
+      await expect(handle.readLaunchCapabilities()).resolves.toMatchObject({ toolNames: names });
     }
 
     nodeTransport.listCurrentNodes = async () => [];
-    await expect(handle.readLaunchToolNames()).resolves.toEqual(legacy);
+    await expect(handle.readLaunchCapabilities()).resolves.toEqual({
+      toolNames: legacy,
+      localMcp: false,
+      requesterProcessStop: false,
+    });
     currentTransport = undefined;
-    await expect(handle.readLaunchToolNames()).resolves.toEqual(legacy);
+    await expect(handle.readLaunchCapabilities()).resolves.toEqual({
+      toolNames: legacy,
+      localMcp: false,
+      requesterProcessStop: false,
+    });
+  });
+
+  it("reads every launch capability from one current paired-node proof", async () => {
+    const node = (await nodeTransport.listCurrentNodes())[0]!;
+    node.commands = [NODE_MCP_TOOLS_CALL_COMMAND];
+    node.workerHost.localMcp = true;
+    node.workerHost.requesterProcessStop = 1;
+    node.workerHost.launchToolNames = ["read", "presence"];
+    nodeTransport.listCurrentNodes = async () => [node];
+    const handle = await createManager().start(startRequest());
+    const reads = vi.spyOn(nodeTransport, "getCurrentNode");
+    await expect(handle.readLaunchCapabilities()).resolves.toEqual({
+      toolNames: ["read", "presence"],
+      localMcp: true,
+      requesterProcessStop: true,
+    });
+    expect(reads).toHaveBeenCalledOnce();
   });
 
   it("revalidates the exact claim when a same-run replacement launches", async () => {
@@ -637,7 +713,7 @@ describe("node worker tunnel lifetime", () => {
       const first = await manager.start(request);
       await expect(
         first.runWorkspaceCommand({ argv: ["write-command"], transportRetry: "never" }),
-      ).rejects.toThrow("not connected");
+      ).rejects.toThrow("The device supervisor is unavailable");
       expect(manager.status(record.environmentId)).toBe("stopped");
       await expect(
         first.runWorkspaceCommand({ argv: ["write-command"], transportRetry: "never" }),

@@ -1,4 +1,4 @@
-import type { WAMessage } from "baileys";
+import { normalizeMessageContent, proto, type WAMessage } from "baileys";
 import { createChannelPairingChallengeIssuer } from "openclaw/plugin-sdk/channel-pairing";
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import { upsertChannelPairingRequest } from "openclaw/plugin-sdk/conversation-runtime";
@@ -73,13 +73,30 @@ export function createWhatsAppInboundMessageNormalizer(options: {
     }
     // Receipts, presence, and protocol messages share the upsert stream. Gate
     // access control on actual user content to avoid unsolicited pairing replies.
+    let groupEdit: { id: string; message: proto.IMessage } | undefined;
     if (!hasInboundUserContent(msg.message ?? undefined)) {
-      return null;
+      const protocol = group
+        ? normalizeMessageContent(msg.message ?? undefined)?.protocolMessage
+        : undefined;
+      if (
+        !protocol ||
+        protocol.type !== proto.Message.ProtocolMessage.Type.MESSAGE_EDIT ||
+        !protocol.key?.id ||
+        !protocol.editedMessage ||
+        !hasInboundUserContent(protocol.editedMessage)
+      ) {
+        return null;
+      }
+      groupEdit = { id: protocol.key.id, message: protocol.editedMessage };
     }
 
     const participantJid = msg.key?.participant ?? undefined;
     const from = group ? remoteJid : await socketSession.resolveInboundJid(remoteJid);
     if (!from) {
+      if (remoteJid.endsWith("@lid") || remoteJid.endsWith("@hosted.lid")) {
+        // Missing LID mappings must retry instead of completing the durable claim.
+        throw new Error("WhatsApp inbound LID identity unavailable");
+      }
       return null;
     }
     const senderE164 = group
@@ -122,15 +139,26 @@ export function createWhatsAppInboundMessageNormalizer(options: {
     const admissionSenderId = group ? (senderE164 ?? participantJid ?? from) : from;
     const resolveChannelIngress = async (
       contextBinding?: import("openclaw/plugin-sdk/channel-ingress-runtime").ChannelIngressContextBinding,
-    ) =>
-      await resolveWhatsAppIngressAccess({
-        cfg,
-        policy,
+    ) => {
+      // A queued message keeps its authenticated receive identity. Its final
+      // context-bound decision admits a new turn under the current policy.
+      const admissionCfg = contextBinding ? (options.loadConfig?.() ?? options.cfg) : cfg;
+      const admissionPolicy = contextBinding
+        ? resolveWhatsAppInboundPolicy({
+            cfg: admissionCfg,
+            accountId: options.accountId,
+            selfE164,
+          })
+        : policy;
+      return await resolveWhatsAppIngressAccess({
+        cfg: admissionCfg,
+        policy: admissionPolicy,
         isGroup: group,
         conversationId,
         senderId: accessSenderId,
         contextBinding,
       });
+    };
     const ingressAccess = await resolveChannelIngress();
     const { senderAccess } = ingressAccess;
     if (group && senderAccess.decision !== "allow") {
@@ -211,6 +239,7 @@ export function createWhatsAppInboundMessageNormalizer(options: {
     };
 
     return {
+      groupEdit,
       id,
       remoteJid,
       group,

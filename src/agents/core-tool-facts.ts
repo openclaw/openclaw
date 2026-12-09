@@ -19,6 +19,10 @@ type CoreToolFacts = {
   factoryFamily?: CoreToolFactoryFamily;
   // Recorded-call replay and blind attempt retry have distinct audited allowlists.
   replay?: "both" | "blind" | "recorded";
+  // Present only on runs whose owner granted it; absence is not a policy mistake.
+  runGranted?: true;
+  // A plugin builds this tool; only these ids may be claimed in a manifest's contracts.tools.
+  pluginBuilt?: true;
 };
 
 export type CoreToolDefinition = CoreToolFacts & {
@@ -28,6 +32,8 @@ export type CoreToolDefinition = CoreToolFacts & {
   executionLocation?: "placement" | "gateway";
   includeInSectionGroup?: boolean;
   includeInOpenClawGroup?: boolean;
+  /** Extra section groups that keep saved policies' meaning after a tool moves section. */
+  alsoInGroups?: string[];
 };
 
 type CoreToolOptions = Omit<CoreToolDefinition, "id" | "sectionId">;
@@ -64,7 +70,10 @@ export const CORE_TOOL_DEFINITIONS = [
   ...coreTools("runtime", { profiles: ["coding"] }, [
     ["exec", { executionLocation: "placement", factoryFamily: "shell" }],
     ["process", { executionLocation: "placement", factoryFamily: "shell" }],
-    ["code_execution", { includeInOpenClawGroup: true, factoryFamily: undefined }],
+    [
+      "code_execution",
+      { includeInOpenClawGroup: true, factoryFamily: undefined, pluginBuilt: true },
+    ],
     [
       "secrets",
       {
@@ -80,14 +89,14 @@ export const CORE_TOOL_DEFINITIONS = [
       includeInOpenClawGroup: true,
       replay: "both",
     },
-    [["web_search"], ["web_fetch"], ["x_search", { factoryFamily: undefined }]],
+    [["web_search"], ["web_fetch"], ["x_search", { factoryFamily: undefined, pluginBuilt: true }]],
   ),
   ...coreTools(
     "memory",
     { profiles: ["coding"], includeInOpenClawGroup: true, factoryFamily: undefined },
     [
-      ["memory_search"],
-      ["memory_get", { replay: "both" }],
+      ["memory_search", { pluginBuilt: true }],
+      ["memory_get", { replay: "both", pluginBuilt: true }],
       ["personal_instructions", { profiles: ["coding", "messaging"], factoryFamily: "openclaw" }],
     ],
   ),
@@ -103,23 +112,34 @@ export const CORE_TOOL_DEFINITIONS = [
     ["conversations_turn"],
     ["sessions_send", { executionLocation: "gateway" }],
     ["sessions_spawn", { executionLocation: "gateway" }],
-    ["github_identity_status", { profiles: ["coding"] }],
-    ["github_publish", { profiles: ["coding"] }],
+    ["session_project"],
     ["agents_wait", { profiles: ["coding"] }],
     ["sessions_yield"],
     ["subagents"],
     ["session_status", { profiles: ["minimal", "coding", "messaging"] }],
-    ["suggest_task", { profiles: ["coding"] }],
-    ["dismiss_task", { profiles: ["coding"] }],
+    // Offered only when the requesting operator UI can act on suggestion cards.
+    ["suggest_task", { profiles: ["coding"], runGranted: true }],
+    ["dismiss_task", { profiles: ["coding"], runGranted: true }],
   ]),
+  ...coreTools(
+    "github",
+    { profiles: ["coding"], includeInOpenClawGroup: true, alsoInGroups: ["sessions"] },
+    [["github_identity_status"], ["github_publish"]],
+  ),
   ...coreTools("ui", { profiles: ["coding"], includeInOpenClawGroup: true }, [
-    ["browser", { executionLocation: "placement", profiles: [], factoryFamily: undefined }],
+    [
+      "browser",
+      { executionLocation: "placement", profiles: [], factoryFamily: undefined, pluginBuilt: true },
+    ],
     ["screen"],
     ["theme", { profiles: ["coding", "messaging"] }],
     ["dashboard"],
     ["terminal"],
     ["portal", { executionLocation: "gateway" }],
-    ["canvas", { profiles: [], includeInOpenClawGroup: false, factoryFamily: undefined }],
+    [
+      "canvas",
+      { profiles: [], includeInOpenClawGroup: false, factoryFamily: undefined, pluginBuilt: true },
+    ],
     ["show_widget", { profiles: [] }],
   ]),
   ...coreTools("messaging", { profiles: ["messaging"], includeInOpenClawGroup: true }, [
@@ -143,7 +163,12 @@ export const CORE_TOOL_DEFINITIONS = [
     ["update_goal"],
     ["progress_card"],
     ["ask_user", { profiles: ["coding", "messaging"] }],
-    ["skill_workshop", { executionLocation: "gateway" }],
+    // Owned by the skill-workshop plugin; listed for profile and group membership.
+    [
+      "skill_workshop",
+      { executionLocation: "gateway", factoryFamily: undefined, pluginBuilt: true },
+    ],
+    ["skill_library", { executionLocation: "gateway", runGranted: true }],
     ["skills_search", { factoryFamily: undefined, replay: "blind" }],
     ["skills_read", { factoryFamily: undefined, replay: "blind" }],
   ]),
@@ -170,6 +195,8 @@ const RUNTIME_ONLY_TOOL_FACTS = new Map<string, CoreToolFacts>([
   ...["search", "find", "grep", "glob", "tool_search", "tool_describe"].map(
     (name): [string, CoreToolFacts] => [name, { replay: "both" }],
   ),
+  ["github_read", { replay: "both" }],
+  ["github_search", { replay: "both" }],
   ["structured_output", { factoryFamily: "openclaw" }],
 ]);
 
@@ -242,10 +269,12 @@ function buildCoreToolGroupMap() {
     if (tool.includeInSectionGroup === false) {
       continue;
     }
-    const groupId = `group:${tool.sectionId}`;
-    const list = sectionToolMap.get(groupId) ?? [];
-    list.push(tool.id);
-    sectionToolMap.set(groupId, list);
+    for (const sectionId of [tool.sectionId, ...(tool.alsoInGroups ?? [])]) {
+      const groupId = `group:${sectionId}`;
+      const list = sectionToolMap.get(groupId) ?? [];
+      list.push(tool.id);
+      sectionToolMap.set(groupId, list);
+    }
   }
   const openclawTools = CORE_TOOL_DEFINITIONS.filter((tool) => tool.includeInOpenClawGroup).map(
     (tool) => tool.id,
@@ -291,4 +320,14 @@ export function resolveCoreToolProfiles(toolId: string): ToolProfileId[] {
 /** Returns true when a tool id is a known core tool. */
 export function isKnownCoreToolId(toolId: string): boolean {
   return CORE_TOOL_BY_ID.has(toolId);
+}
+
+/** Core tools that only exist on runs whose owner granted them, such as `skill_library`. */
+export function isRunGrantedCoreToolId(toolId: string): boolean {
+  return CORE_TOOL_BY_ID.get(toolId)?.runGranted === true;
+}
+
+/** Catalog ids a plugin builds, such as `browser`; a manifest may claim only these. */
+export function isPluginBuiltCoreToolId(toolId: string): boolean {
+  return CORE_TOOL_BY_ID.get(toolId)?.pluginBuilt === true;
 }

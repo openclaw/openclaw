@@ -13,11 +13,13 @@ import {
 import {
   authorizeHttpGatewayConnect,
   authorizeWsControlUiGatewayConnect,
+  resolveConnectSecret,
   type GatewayAuthResult,
   type ResolvedGatewayAuth,
 } from "../../auth.js";
 import { PROXY_ATTRIBUTION_REQUIRED_REASON } from "../../ingress-attribution.js";
 import { withSerializedRateLimitAttempt } from "../../rate-limit-attempt-serialization.js";
+import { GATEWAY_DELEGATION_DENIED } from "../../trusted-proxy-delegation.js";
 
 type DeviceTokenCandidateSource = "explicit-device-token" | "shared-token-fallback";
 
@@ -27,9 +29,12 @@ type ConnectAuthState = {
   authMethod: GatewayAuthResult["method"];
   sharedAuthOk: boolean;
   pendingSharedAuthFailure: boolean;
+  sharedSecretMatchesDeviceToken: boolean;
   bootstrapTokenCandidate?: string;
   deviceTokenCandidate?: string;
   deviceTokenCandidateSource?: DeviceTokenCandidateSource;
+  /** Verifies the Tailscale Serve person that `auth.token` kept out of the primary result. */
+  verifyTailscaleIdentity?: () => Promise<GatewayAuthResult | undefined>;
 };
 
 type ConnectAuthDecision = {
@@ -110,6 +115,21 @@ export async function resolveConnectAuthState(params: {
     deferRateLimitFailure &&
     (authResult.reason === "token_mismatch" || authResult.reason === "password_mismatch");
 
+  // Native Apple clients present a stored device token as `auth.token`, which
+  // skips ambient Tailscale auth above. A verified device token keeps the person.
+  const verifyTailscaleIdentity =
+    sharedConnectAuth && deviceCredential && params.resolvedAuth.allowTailscale
+      ? async () => {
+          const result = await authorizeWsControlUiGatewayConnect({
+            auth: params.resolvedAuth,
+            req: params.req,
+            trustedProxies: params.trustedProxies,
+            allowRealIpFallback: params.allowRealIpFallback,
+          });
+          return result.ok && result.method === "tailscale" ? result : undefined;
+        }
+      : undefined;
+
   return {
     authResult,
     authOk: authResult.ok,
@@ -117,6 +137,11 @@ export async function resolveConnectAuthState(params: {
       authResult.method ?? (params.resolvedAuth.mode === "password" ? "password" : "token"),
     sharedAuthOk,
     pendingSharedAuthFailure,
+    sharedSecretMatchesDeviceToken: Boolean(
+      deviceCredential &&
+      (params.resolvedAuth.mode === "token" || params.resolvedAuth.mode === "password") &&
+      resolveConnectSecret(params.resolvedAuth.mode, sharedConnectAuth) === deviceCredential,
+    ),
     bootstrapTokenCandidate,
     deviceTokenCandidate: deviceCredential,
     deviceTokenCandidateSource: explicitDeviceToken
@@ -124,6 +149,7 @@ export async function resolveConnectAuthState(params: {
       : deviceCredential
         ? "shared-token-fallback"
         : undefined,
+    verifyTailscaleIdentity,
   };
 }
 
@@ -155,9 +181,14 @@ async function resolveConnectAuthDecisionCore(
   let authMethod = params.state.authMethod;
   let deviceTokenSharedGatewaySessionGeneration: string | undefined;
   let pendingBootstrapFailure = false;
+  let genuineDeviceToken = false;
 
   async function finish(): Promise<ConnectAuthDecision> {
-    if (params.state.pendingSharedAuthFailure && !authOk) {
+    if (
+      params.state.pendingSharedAuthFailure &&
+      !authOk &&
+      !(genuineDeviceToken && params.state.sharedSecretMatchesDeviceToken)
+    ) {
       await params.rateLimiter?.recordFailureAndDelay(
         params.clientIp,
         AUTH_RATE_LIMIT_SCOPE_SHARED_SECRET,
@@ -174,9 +205,13 @@ async function resolveConnectAuthDecisionCore(
     };
   }
 
-  // Invalid ingress or a redacted configured credential cannot be repaired by
-  // trying another device/bootstrap credential during this handshake.
+  // Tunnel membership is terminal: credentials cannot replace its role or repair
+  // denied admission. Invalid ingress/config also forbids credential fallbacks.
   if (
+    authResult.openclawId ||
+    authResult.delegation ||
+    authResult.reason === GATEWAY_DELEGATION_DENIED ||
+    authResult.reason === "openclaw_id_not_admitted" ||
     authResult.reason === PROXY_ATTRIBUTION_REQUIRED_REASON ||
     authResult.reason === "token_redacted_config" ||
     authResult.reason === "password_redacted_config"
@@ -261,10 +296,17 @@ async function resolveConnectAuthDecisionCore(
   if (tokenCheck.ok) {
     authOk = true;
     authMethod = "device-token";
+    authResult = (await params.state.verifyTailscaleIdentity?.()) ?? authResult;
     if (tokenCheck.issuer?.kind === "shared-gateway-auth") {
       deviceTokenSharedGatewaySessionGeneration = tokenCheck.issuer.generation;
     }
     params.rateLimiter?.reset(params.clientIp, AUTH_RATE_LIMIT_SCOPE_DEVICE_TOKEN);
+  } else if (
+    tokenCheck.reason === "issuer-generation-stale" ||
+    tokenCheck.reason === "legacy-browser-token"
+  ) {
+    genuineDeviceToken = true;
+    authResult = { ok: false, reason: tokenCheck.reason };
   } else {
     authResult = {
       ok: false,

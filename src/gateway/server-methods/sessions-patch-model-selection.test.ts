@@ -1,7 +1,7 @@
 import path from "node:path";
 import { expectDefined } from "@openclaw/normalization-core";
 import { afterEach, expect, it, vi } from "vitest";
-import type { ModelCatalogEntry } from "../../agents/model-catalog.js";
+import type { ModelCatalogEntry } from "../../agents/model-catalog.types.js";
 import { resolveSessionModelRef } from "../../agents/session-model-ref.js";
 import { SessionManager } from "../../agents/sessions/session-manager.js";
 import { resolveModelFallbackOptions } from "../../auto-reply/reply/agent-runner-run-params.js";
@@ -16,11 +16,9 @@ import {
   clearFollowupQueue,
   getExistingFollowupQueue,
 } from "../../auto-reply/reply/queue/state.js";
-import {
-  prepareReplyAgentTurn,
-  type AdmittedFollowupTurn,
-} from "../../auto-reply/reply/reply-agent-turn-preparation.js";
+import { prepareReplyAgentTurn } from "../../auto-reply/reply/reply-agent-turn-preparation.js";
 import * as replyAdmission from "../../auto-reply/reply/reply-turn-admission.js";
+import type { AdmittedFollowupTurn } from "../../auto-reply/reply/reply-turn-admission.types.js";
 import { createTypingController } from "../../auto-reply/reply/typing.js";
 import type { SessionEntry } from "../../config/sessions.js";
 import {
@@ -124,7 +122,7 @@ async function admitQueued(
 }
 
 afterEach(() => {
-  clearFollowupQueue(sessionKey);
+  clearFollowupQueue(sessionKey, "reset");
 });
 
 async function seedSession(thinkingLevel = "low", overrides: Partial<SessionEntry> = {}) {
@@ -450,6 +448,7 @@ it.each([
         cfg,
         agentId: "main",
         sessionKey,
+        runtimePolicySessionKey: sessionKey,
         storePath: path.join(state.sessionsDir(), "sessions.json"),
         sessionEntry,
         sessionStore: { [sessionKey]: sessionEntry },

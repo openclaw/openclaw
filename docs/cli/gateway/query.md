@@ -48,6 +48,10 @@ before retrying.
 When you set `--url`, the CLI does not fall back to config or environment credentials. Pass `--token` or `--password` explicitly. Missing explicit credentials is an error.
 </Note>
 
+Invalid client ports and combining `--port` with `--url` report their specific
+input error with exit code 1. JSON error envelopes remain unchanged, including
+the separate options-phase errors from `setup` and `onboard`.
+
 WebSocket opening-handshake timeouts report a Gateway transport error with
 `ETIMEDOUT`, including the target and a status-check hint. JSON error output uses
 `error.type: "gateway_transport_error"`, as for other connection failures.
@@ -218,6 +222,10 @@ own state selectors. An inspecting CLI's `OPENCLAW_HOME`, `OPENCLAW_STATE_DIR`,
 `OPENCLAW_PROFILE`, and `OPENCLAW_CONFIG_PATH` do not fill in selectors omitted
 from the service definition.
 
+Plugin-version drift checks read committed install records without staging a copy
+of the shared state database. SQLite may update WAL/SHM coordination files; the
+check does not write plugin records or change the schema.
+
 ```bash
 openclaw gateway status
 openclaw gateway status --json
@@ -273,7 +281,7 @@ status does not bypass the live Gateway's artifact-publication safeguards.
 <a id="param-require-rpc"></a>
 
 <ParamField path="--require-rpc" type="boolean">
-  Upgrade the connectivity check to a read check and exit non-zero if it fails. Cannot combine with `--no-probe`.
+  Upgrade the connectivity check to a read check and exit non-zero if it fails. If an implicit local check fails during startup, wait using the shared diagnostic readiness allowance before retrying RPC. An explicit `--timeout` limits this allowance; the retry receives only the remaining probe budget. This does not start or restart the Gateway. Cannot combine with `--no-probe`.
 </ParamField>
 
 <AccordionGroup>
@@ -287,7 +295,7 @@ status does not bypass the live Gateway's artifact-publication safeguards.
     - JSON output includes `gateway.version` when the running Gateway reports it; `--require-rpc` can fall back to the `status.runtimeVersion` RPC payload if the handshake check cannot supply version metadata.
     - By default, exit 0 means diagnostics completed, not that the Gateway is healthy. A missing listener or failed auth/connectivity check can still exit 0; errors that prevent diagnostics from completing exit non-zero. `--json` changes the output format, not this exit behavior.
     - Use `openclaw gateway status --deep --require-rpc` as a repair acceptance check or in scripts/automation that require working read-scope RPC. It exits non-zero if the read check fails, but does not certify plugin or channel readiness; inspect relevant diagnostics and reproduce the original symptom too. Status never starts or restarts the Gateway.
-    - `--deep` scans for extra launchd/systemd/schtasks installs; when multiple gateway-like services are found, human output prints cleanup hints (usually run one gateway per machine) and reports a recent supervisor restart handoff when relevant.
+    - `--deep` scans for extra launchd/systemd/schtasks installs; when multiple gateway-like services are found, human output prints cleanup hints (usually run one gateway per machine) and reports a recent supervisor restart handoff when relevant. With `OPENCLAW_SUPERVISOR_MODE=external`, detected services remain visible, but the single-gateway recommendation is omitted.
     - `--deep` confirms exact npm targets before suggesting repairs for official-plugin version drift. Unpublished versions or registry failures are reported without an update command; retry deep status after registry access or the release cohort is restored. Ordinary status and readiness checks do not query npm for drift repairs.
     - `--deep` also runs config validation in plugin-aware mode (`pluginValidation: "full"`) and surfaces plugin manifest warnings (e.g. missing channel config metadata). Default `gateway status` keeps the fast read-only path that skips plugin validation.
     - On Linux, status reports the effective service currently loaded by systemd, including loaded drop-ins. If the unit or a drop-in changed on disk, `Systemd reload: pending` means you must run `systemctl --user daemon-reload` (or `sudo systemctl daemon-reload` for a system service) before those changes take effect.
@@ -406,6 +414,12 @@ install the **OpenSSH Client** optional feature; Windows places it under
 
 Config defaults (optional): `gateway.remote.sshTarget`, `gateway.remote.sshIdentity`.
 
+When the selected SSH target and remote port match a configured `wss://` SSH
+route, the probe retains that endpoint's TLS identity and path through the tunnel.
+The saved certificate fingerprint is enforced; without a pin, normal certificate
+verification applies. A different SSH target or remote port, or configured
+`direct` transport does not inherit that endpoint's TLS settings.
+
 ### `gateway call <method>`
 
 Low-level RPC helper.
@@ -419,6 +433,11 @@ without changing URL selection or authentication. The CLI compares the exact
 resolved URL before connecting and fails if the destination changed. Automation
 can obtain the endpoint from `gateway.url` in `openclaw status --json`; a redacted
 URL cannot serve as an exact endpoint assertion.
+
+The CLI normally requests the method's least-privilege scopes. Pass `--admin` to
+explicitly request `operator.admin` when your target requires admin access.
+The Gateway must approve that scope. Device grants and named operator
+roles still limit access.
 
 ```bash
 openclaw gateway call status
@@ -437,21 +456,26 @@ coordination; `--timeout` independently limits how long this CLI waits:
 openclaw gateway call sessions.send --params '{"key":"<session-key>","message":"Status update"}' --timeout 10000
 ```
 
-A `started` response confirms acceptance, not a completed reply. These CLI methods
-are for operators and external automation. Agents use their exposed
-[`sessions_send` tool](/concepts/session-tool#sending-cross-session-messages),
-never a shell or direct RPC substitute. An unavailable messaging tool is not
-permission to use the CLI. Subagents return results through their accepted task
-completion path; the parent relays any necessary coordination with other sessions.
+A `started` response confirms acceptance. The receiving agent's reply may arrive later.
+Operators, external automation, and top-level agent scripts can use the CLI to
+start sessions and send messages. For messages between sessions on the same Gateway,
+the [`sessions_send` tool](/concepts/session-tool#sending-cross-session-messages)
+identifies the sending session to the receiver.
 
-In an agent's `exec` subprocess (`OPENCLAW_SHELL=exec`), message RPCs are
-refused before connecting so worker reports cannot appear as fresh human input.
-Ordinary operator terminals and non-message Gateway diagnostics are unchanged.
+The CLI blocks `sessions.send`, `sessions.steer`, and `chat.send` from subagent
+shells. A visible subagent can use `sessions_send` when its tool and session
+permissions allow it. Hidden subagents return results to their parent through
+task completion. See [Sub-agent tool policy](/tools/subagents/tool-policy).
 
 <a id="param-params"></a>
 
 <ParamField path="--params <json>" type="string" default="{}">
   JSON object string for params.
+</ParamField>
+<a id="param-admin"></a>
+
+<ParamField path="--admin" type="boolean" default="false">
+  Request admin access (`operator.admin`) for this call. Requires Gateway approval.
 </ParamField>
 <a id="param-url-2"></a>
 

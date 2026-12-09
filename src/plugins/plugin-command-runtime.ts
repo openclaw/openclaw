@@ -53,6 +53,10 @@ export type PluginCommandDispatchContext = Readonly<{
   diagnosticsPreviewOnly?: PluginCommandContext["diagnosticsPreviewOnly"];
   diagnosticsPrivateRouted?: PluginCommandContext["diagnosticsPrivateRouted"];
   runtimeContext?: {
+    /** Core-only factory; captures the command's admitted manual-pairing authority. */
+    createDevicePairing?: (
+      assertCurrent: () => void,
+    ) => NonNullable<PluginCommandContext["runtimeContext"]>["devicePairingV1"];
     /** Host-only factory, bound to the command invocation before the reader is exposed. */
     createModels?: (params: {
       signal: AbortSignal;
@@ -60,6 +64,13 @@ export type PluginCommandDispatchContext = Readonly<{
     }) => NonNullable<PluginCommandContext["runtimeContext"]>["models"];
     /** Core-only factory; requester authority is captured by the dispatch owner. */
     createSubagents?: import("./runtime/native-subagent-context.js").NativeSubagentCommandFactory;
+    /** Core-only session mutation bound to the admitted requester and exact target. */
+    setPermissionModeV1?: (
+      request: Parameters<
+        NonNullable<NonNullable<PluginCommandContext["runtimeContext"]>["setPermissionModeV1"]>
+      >[0],
+      signal: AbortSignal,
+    ) => Promise<void>;
     compactCurrent?: (
       signal?: AbortSignal,
       assertOwnerCurrent?: () => void,
@@ -77,6 +88,28 @@ export type PluginCommandDispatch = Readonly<{
 }>;
 
 export type PluginCommandCatalogDecision = PluginCommandDispatch | Readonly<{ kind: "non-plugin" }>;
+
+/** The selected command owner decides whether text controls may run beside an active turn. */
+export function isActiveRunSafePluginCommand(
+  commandBody: string,
+  options: { channel: string; provider?: string },
+): boolean {
+  const registry = getPluginRegistryForContext();
+  if (!registry || isPluginRegistryRetired(registry)) {
+    return false;
+  }
+  const match = matchPluginCommandInvocation(createPluginCommandRuntime(), commandBody, options);
+  const selected = match ? dispatchSelections.get(match.dispatch) : undefined;
+  if (
+    !selected ||
+    isPluginRegistryRetired(selected.registry) ||
+    selected.selection.availability !== "loaded"
+  ) {
+    return false;
+  }
+  const policy = selected.selection.command.activeRunSafe;
+  return policy === true || (typeof policy === "function" && policy(selected.selection.args ?? ""));
+}
 
 /** Internal reply-pipeline view after the opaque catalog decision has been validated. */
 export type PluginCommandExecutionReplyOptions = Readonly<{
@@ -114,6 +147,50 @@ type SelectedCommand = {
 };
 
 const dispatchSelections = new WeakMap<object, SelectedCommand>();
+// A channel that runs a dispatch itself hands a continuing result to the reply pipeline by passing
+// the same dispatch; the pipeline applies it once instead of running the command a second time.
+const continuedDispatches = new WeakMap<PluginCommandDispatch, PluginCommandResult>();
+
+/** True when a command result hands the turn to the agent (`true` or `{ prompt }`). */
+export function pluginCommandResultContinuesAgent(result: PluginCommandResult): boolean {
+  const continuation: unknown = result.continueAgent;
+  return continuation === true || (typeof continuation === "object" && continuation !== null);
+}
+
+/**
+ * Takes the continuing result a channel already produced for this dispatch, at most once. The
+ * handler ran under the channel's authorization; the reply turn re-applies requester
+ * authorization with its own current facts before the continuation reaches the agent.
+ */
+export async function takeContinuedPluginCommandResult(
+  dispatch: PluginCommandDispatch,
+  context: PluginCommandDispatchContext,
+): Promise<PluginCommandResult | undefined> {
+  const result = continuedDispatches.get(dispatch);
+  if (!result) {
+    return undefined;
+  }
+  continuedDispatches.delete(dispatch);
+  const selected = dispatchSelections.get(dispatch);
+  if (
+    !selected ||
+    selected.selection.availability !== "loaded" ||
+    selected.channel !== (normalizeOptionalLowercaseString(context.channel) ?? "")
+  ) {
+    return { ...INVALID_SELECTION_REPLY };
+  }
+  if (isPluginRegistryRetired(selected.registry)) {
+    return { ...RETIRED_SELECTION_REPLY };
+  }
+  const { resolvePluginCommandAuthorizationRefusal } =
+    await import("./plugin-command-execution.js");
+  const refusal = resolvePluginCommandAuthorizationRefusal({
+    ...context,
+    command: selected.selection.command,
+  });
+  return refusal ? { text: refusal } : result;
+}
+
 const runtimeStates = new WeakMap<PluginCommandRuntime, PluginCommandRuntimeState>();
 
 const INVALID_SELECTION_REPLY = {
@@ -134,7 +211,11 @@ function createSelectedPluginCommandDispatch(
       if (this !== dispatch) {
         return { ...INVALID_SELECTION_REPLY };
       }
-      return await executePluginCommandDispatch(dispatch, context);
+      const result = await executePluginCommandDispatch(dispatch, context);
+      if (pluginCommandResultContinuesAgent(result)) {
+        continuedDispatches.set(dispatch, result);
+      }
+      return result;
     },
   }) as PluginCommandDispatch;
   dispatchSelections.set(dispatch, {
@@ -329,4 +410,32 @@ export function matchPluginCommandInvocation(
     requireAuth: metadata.requireAuth,
     ...(metadata.progressMessage ? { progressMessage: metadata.progressMessage } : {}),
   };
+}
+
+/** Core selection uses executable text, while the selected plugin retains its original arguments. */
+export function matchPluginCommandInvocationWithOriginal(
+  runtime: PluginCommandRuntime,
+  commandBody: string,
+  originalCommandBody: string,
+  options: { channel: string; provider?: string },
+): PluginCommandInvocationMatch | null {
+  const selected = matchPluginCommandInvocation(runtime, commandBody, options);
+  if (!selected || commandBody === originalCommandBody) {
+    return selected;
+  }
+  const original = matchPluginCommandInvocation(runtime, originalCommandBody, options);
+  if (!original) {
+    return null;
+  }
+  const left = dispatchSelections.get(selected.dispatch)?.selection;
+  const right = dispatchSelections.get(original.dispatch)?.selection;
+  return left?.availability === "loaded" && right?.availability === "loaded"
+    ? left.command === right.command
+      ? original
+      : null
+    : left?.availability === "manifest-only" &&
+        right?.availability === "manifest-only" &&
+        left.plugin === right.plugin
+      ? original
+      : null;
 }

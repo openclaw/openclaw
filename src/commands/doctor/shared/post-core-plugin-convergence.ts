@@ -9,6 +9,7 @@ import {
   resolveDefaultPluginExtensionsDir,
   resolveDefaultPluginNpmDir,
 } from "../../../plugins/install-paths.js";
+import { copyPluginInstallTransactionRequest } from "../../../plugins/install-transaction.js";
 import { listManagedPluginNpmRootsForInstallRecords } from "../../../plugins/installed-plugin-npm-roots.js";
 import {
   runPluginPayloadSmokeCheck,
@@ -17,7 +18,6 @@ import {
 import { withPluginLifecycleLease } from "../../../plugins/plugin-lifecycle-lease.js";
 import { repairInstalledOpenClawHostLinks } from "../../../plugins/plugin-peer-link.js";
 import { detectPluginVersionDrift } from "../../../plugins/plugin-version-drift.js";
-import { pruneStaleLocalBundledPluginInstallRecords } from "../../../plugins/stale-local-bundled-plugin-install-records.js";
 import type { PluginUpdateOutcome } from "../../../plugins/update.js";
 import { resolveUserPath } from "../../../utils.js";
 import { resolveCompatibilityHostVersion } from "../../../version.js";
@@ -133,33 +133,29 @@ async function runPostCorePluginConvergenceWithLease(
   });
   const convergenceBaseline =
     staleManagedNpmBundledPluginRepair?.installRecords ?? params.baselineInstallRecords;
-  const prunedBaseline = convergenceBaseline
-    ? pruneStaleLocalBundledPluginInstallRecords({
-        installRecords: convergenceBaseline,
-        env,
-      })
-    : null;
 
   const warnings: PostCoreConvergenceWarning[] = [];
-  const repair = await repairMissingConfiguredPluginInstalls({
-    cfg: params.cfg,
-    // App-owned activation reaches this pass before plugin migrations, without CLI cohort sync.
-    repairVersionDrift,
-    timeoutMs: params.timeoutMs,
-    workTimeoutMs: params.workTimeoutMs,
-    env,
-    ...(prunedBaseline ? { baselineRecords: prunedBaseline.records } : {}),
-    onCapabilityConsent: params.onCapabilityConsent,
-    onWarning: ({ message, pluginId }) => {
-      warnings.push({
-        ...(pluginId ? { kind: "repair", pluginId } : {}),
-        reason: message,
-        message,
-        guidance: [REPAIR_GUIDANCE],
-      });
-    },
-    beforePersistentEffect: params.beforePersistentEffect,
-  });
+  const repair = await repairMissingConfiguredPluginInstalls(
+    copyPluginInstallTransactionRequest(params, {
+      cfg: params.cfg,
+      // App-owned activation reaches this pass before plugin migrations, without CLI cohort sync.
+      repairVersionDrift,
+      timeoutMs: params.timeoutMs,
+      workTimeoutMs: params.workTimeoutMs,
+      env,
+      ...(convergenceBaseline ? { baselineRecords: convergenceBaseline } : {}),
+      onCapabilityConsent: params.onCapabilityConsent,
+      onWarning: ({ message, pluginId }) => {
+        warnings.push({
+          ...(pluginId ? { kind: "repair", pluginId } : {}),
+          reason: message,
+          message,
+          guidance: [REPAIR_GUIDANCE],
+        });
+      },
+      beforePersistentEffect: params.beforePersistentEffect,
+    }),
+  );
   params.beforePersistentEffect?.();
 
   const hostLinkInstallRecords = repair.records;
@@ -305,9 +301,6 @@ async function runPostCorePluginConvergenceWithLease(
     changes: [
       ...(staleManagedNpmBundledPluginRepair?.removedPluginIds.map(
         (pluginId) => `Removed stale managed install record for bundled plugin "${pluginId}".`,
-      ) ?? []),
-      ...(prunedBaseline?.stale.map(
-        (record) => `Removed stale local bundled plugin install record "${record.pluginId}".`,
       ) ?? []),
       ...repair.changes,
       ...peerLinkChanges,

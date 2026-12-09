@@ -1,21 +1,14 @@
+import type { ArtifactsListResult } from "../../../../../packages/gateway-protocol/src/schema/artifacts.js";
 import { createChangeListeners } from "../../../../../src/shared/listeners.js";
-import type { SessionWorkspaceListResult } from "../../../api/types.ts";
-import { showConfirmChoiceDialog } from "../../../components/confirm-dialog.ts";
-import { t } from "../../../i18n/index.ts";
 import { formatUiError } from "../../../lib/format-error.ts";
-import { showToast } from "../../../lib/toast.ts";
-import { readFileDraft, reviewRetainedFileDrafts } from "./chat-file-drafts.ts";
+import { readFileDraft } from "./chat-file-drafts.ts";
 import { createSessionWorkspaceState, resolvePaneAgent } from "./chat-session-workspace-model.ts";
 import type {
   SessionWorkspaceArtifacts,
   SessionWorkspaceHost,
   SessionWorkspaceState,
 } from "./chat-session-workspace-types.ts";
-import type {
-  SessionWorkspaceNavigation,
-  FileReaderDraftState,
-  SidebarSelection,
-} from "./chat-sidebar-content-types.ts";
+import type { SessionWorkspaceNavigation, SidebarSelection } from "./chat-sidebar-content-types.ts";
 
 type SessionWorkspaceOwner = {
   readonly state: SessionWorkspaceState | undefined;
@@ -104,7 +97,6 @@ export function clearSessionWorkspaceError(workspace: SessionWorkspaceState, own
 type ArtifactRole = "all" | "assistant";
 const artifactLoads = new WeakMap<SessionWorkspaceArtifacts, Promise<void>>();
 const artifactDemands = new WeakMap<SessionWorkspaceHost, Map<ArtifactRole, number>>();
-const directoryLoads = new WeakMap<SessionWorkspaceState, Map<string, Promise<void>>>();
 type FileListing = Awaited<ReturnType<SessionWorkspaceHost["sessions"]["listFiles"]>>;
 const fileLoads = new WeakMap<SessionWorkspaceState, Map<string, Promise<FileListing>>>();
 const artifactRefreshPending = new WeakSet<SessionWorkspaceArtifacts>();
@@ -165,9 +157,12 @@ export function loadSessionWorkspaceArtifacts(
   const client = state.client;
   const request = (async () => {
     try {
-      const result = await client.request<{
-        artifacts?: SessionWorkspaceListResult["artifacts"];
-      } | null>("artifacts.list", {
+      const atRequest = new WeakSet(
+        !messageRole
+          ? state.chatMessages?.filter((m): m is object => m !== null && typeof m === "object")
+          : undefined,
+      );
+      const result = await client.request<ArtifactsListResult | null>("artifacts.list", {
         sessionKey: workspace.sessionKey,
         agentId: workspace.agentId,
         ...(messageRole ? { messageRole } : {}),
@@ -177,6 +172,9 @@ export function loadSessionWorkspaceArtifacts(
         return;
       }
       artifacts.items = result?.artifacts ?? [];
+      artifacts.attachments = result?.attachments
+        ? { ...result.attachments, atRequest }
+        : undefined;
       artifacts.loaded = true;
       artifacts.resolved = true;
       if (!messageRole && workspace.list) {
@@ -227,19 +225,15 @@ export function loadSessionWorkspaceDirectory(
 ): Promise<void> {
   const workspace = getSessionWorkspace(state);
   const directories = (workspace.directories ??= Object.create(null));
-  let requests = directoryLoads.get(workspace);
-  if (!requests) {
-    requests = new Map();
-    directoryLoads.set(workspace, requests);
+  const existing = directories[path];
+  if (existing?.loading && existing.readResult) {
+    return existing.readResult;
   }
-  const pending = requests.get(path);
-  if (pending) {
-    return pending;
-  }
-  if (!state.connected || !state.client || directories[path]?.browser) {
+  if (!state.connected || !state.client || (existing?.browser && !existing.stale)) {
     return Promise.resolve();
   }
   const directory = (directories[path] ??= { loading: false, error: null });
+  directory.stale = false;
   directory.loading = true;
   directory.error = null;
   const request = (async () => {
@@ -254,18 +248,17 @@ export function loadSessionWorkspaceDirectory(
       }
     } catch (error) {
       if (isCurrentSessionWorkspace(state, workspace)) {
+        directory.browser = undefined;
         directory.error = formatUiError(error);
       }
     } finally {
       directory.loading = false;
-      requests.delete(path);
       if (isCurrentSessionWorkspace(state, workspace)) {
         sessionWorkspaceForHost(state).publish();
       }
     }
   })();
   directory.readResult = request;
-  requests.set(path, request);
   sessionWorkspaceForHost(state).publish();
   return request;
 }
@@ -303,7 +296,7 @@ function applySessionWorkspaceNavigation(
 }
 
 /** The tabs owner calls this without changing preview identity or reader contents. */
-function restoreSessionWorkspaceNavigation(
+export function restoreSessionWorkspaceNavigation(
   state: SessionWorkspaceHost,
   navigation: SessionWorkspaceNavigation,
 ) {
@@ -335,7 +328,6 @@ export function loadSessionWorkspace(
   if (force) {
     workspace.list = null;
     workspace.directories = Object.create(null);
-    directoryLoads.delete(workspace);
     fileLoads.delete(workspace);
   }
   const directories = (workspace.directories ??= Object.create(null));
@@ -352,6 +344,10 @@ export function loadSessionWorkspace(
       ]);
       if (!isCurrentListing()) {
         return;
+      }
+      if (workspace.list && workspace.list.root !== files?.root) {
+        workspace.directories = Object.create(null);
+        fileLoads.delete(workspace);
       }
       workspace.list = {
         ...files,
@@ -378,7 +374,7 @@ export function loadSessionWorkspace(
     } finally {
       if (isCurrentSessionWorkspace(state, workspace)) {
         workspace.loading = false;
-        if (!isCurrentListing()) {
+        if (workspace.browserPath !== browserPath || workspace.browserSearch !== browserSearch) {
           workspace.list = null;
         }
         sessionWorkspaceForHost(state).publish();
@@ -388,17 +384,16 @@ export function loadSessionWorkspace(
   sessionWorkspaceForHost(state).publish();
 }
 
-/** Refresh workspace facts after a run, which may have created a git checkout. */
+/** Refresh workspace facts after a run, which may have created a git checkout. Returns the retired diff. */
 export function refreshSessionWorkspaceState(
   state: SessionWorkspaceHost,
   refreshFiles: boolean,
-): boolean {
+): SessionWorkspaceState["diffContent"] {
   const workspace = state.sessionWorkspaceState;
-  if (!workspace || workspace.sessionKey !== state.sessionKey) {
-    return false;
+  if (!workspace || !isCurrentSessionWorkspace(state, workspace)) {
+    return undefined;
   }
-  const diffOpen =
-    workspace.diffContent !== undefined && state.sidebarContent === workspace.diffContent;
+  const retiredDiff = workspace.diffContent;
   delete workspace.diffContent;
   for (const role of ["all", "assistant"] as const) {
     const artifacts = role === "all" ? workspace.artifacts : workspace.assistantArtifacts;
@@ -413,15 +408,23 @@ export function refreshSessionWorkspaceState(
       void loadSessionWorkspaceArtifacts(state, true, role === "assistant" ? role : undefined);
     }
   }
-  workspace.directories = Object.create(null);
-  directoryLoads.delete(workspace);
+  workspace.fileLinksRevision = (workspace.fileLinksRevision ?? 0) + 1;
+  // Retire in-flight reads, not the accepted rows of expanded folders in this checkout.
+  const directories: NonNullable<SessionWorkspaceState["directories"]> = Object.create(null);
+  for (const path of workspace.tree?.expandedPaths ?? []) {
+    const browser = workspace.directories?.[path]?.browser;
+    if (browser) {
+      directories[path] = { browser, stale: true, loading: false, error: null };
+    }
+  }
+  workspace.directories = directories;
   fileLoads.delete(workspace);
   if (!refreshFiles || workspace.loading) {
     workspace.pendingReload = true;
   } else {
     loadSessionWorkspace(state, workspace);
   }
-  return diffOpen;
+  return retiredDiff;
 }
 
 /** Retire facts owned by one checkout without disturbing panel layout or retained drafts. */
@@ -517,21 +520,6 @@ export function openSessionWorkspacePreview(
   return preview;
 }
 
-/** Reader interaction fixes the existing tab without replacing its content or DOM key. */
-export function pinSessionWorkspacePreview(state: SessionWorkspaceHost, id: string): boolean {
-  const workspace = state.sessionWorkspaceState;
-  const preview = workspace?.previews.find((entry) => entry.id === id);
-  if (!workspace || !preview || !isCurrentSessionWorkspace(state, workspace)) {
-    return false;
-  }
-  if (preview.pinned === false) {
-    preview.pinned = true;
-    workspace.previews = [...workspace.previews];
-    sessionWorkspaceForHost(state).publish();
-  }
-  return true;
-}
-
 export function selectSessionWorkspacePreview(state: SessionWorkspaceHost, id: string | null) {
   const workspace = getSessionWorkspace(state);
   if (id === null || workspace.previews.some((entry) => entry.id === id)) {
@@ -556,23 +544,6 @@ export function selectSessionWorkspacePreview(state: SessionWorkspaceHost, id: s
   }
 }
 
-function closeSessionWorkspacePreview(state: SessionWorkspaceHost, id: string) {
-  const workspace = getSessionWorkspace(state);
-  const index = workspace.previews.findIndex((entry) => entry.id === id);
-  if (index < 0) {
-    return;
-  }
-  workspace.pendingPreview = undefined;
-  workspace.previews = workspace.previews.filter((entry) => entry.id !== id);
-  if (workspace.activePreviewId === id) {
-    selectSessionWorkspacePreview(
-      state,
-      workspace.previews[Math.min(index, workspace.previews.length - 1)]?.id ?? null,
-    );
-  }
-  sessionWorkspaceForHost(state).publish();
-}
-
 export function clearSessionWorkspacePreviews(state: SessionWorkspaceHost) {
   const workspace = state.sessionWorkspaceState;
   if (workspace) {
@@ -589,146 +560,4 @@ export function clearSessionWorkspacePreviews(state: SessionWorkspaceHost) {
     workspace.activePreviewId = null;
     sessionWorkspaceForHost(state).publish();
   }
-}
-
-/** Reader facts are references to the native editor's operations, never another draft store. */
-export function setSessionWorkspacePreviewDraft(
-  state: SessionWorkspaceHost,
-  id: string,
-  draft: FileReaderDraftState | null,
-) {
-  const workspace = state.sessionWorkspaceState;
-  const preview = workspace?.previews.find((entry) => entry.id === id);
-  if (!workspace || !preview || !isCurrentSessionWorkspace(state, workspace)) {
-    return;
-  }
-  if (draft && draft.file !== preview.content) {
-    return;
-  }
-  preview.readerDraft = draft ?? undefined;
-  if (draft?.dirty) {
-    pinSessionWorkspacePreview(state, id);
-  }
-}
-
-/** UI close path; session teardown keeps the raw close/clear operations and retained draft guard. */
-export async function requestCloseSessionWorkspacePreview(
-  state: SessionWorkspaceHost,
-  id: string,
-): Promise<boolean> {
-  const workspace = state.sessionWorkspaceState;
-  const preview = workspace?.previews.find((entry) => entry.id === id);
-  if (!workspace || !preview) {
-    return true;
-  }
-  if (!isCurrentSessionWorkspace(state, workspace)) {
-    return false;
-  }
-  const file = preview.content;
-  const current = () =>
-    isCurrentSessionWorkspace(state, workspace) &&
-    workspace.previews.includes(preview) &&
-    preview.content === file;
-  const reveal = () => {
-    if (!current()) {
-      return;
-    }
-    showSessionWorkspacePreviewReader(state, id);
-    state.handleOpenSidebar({
-      ...file,
-      fileTab: {
-        id,
-        label: preview.label,
-        disposition: preview.pinned === false ? "preview" : "pinned",
-      },
-    });
-  };
-  if (file.kind === "file" && (readFileDraft(file) || preview.readerDraft?.saving)) {
-    const draft = preview.readerDraft;
-    if (draft?.saving) {
-      return false;
-    }
-    if (!file.edit || !draft || draft.file !== file || !draft.editing) {
-      // Read-only readers do not restore retained edits. Their no-op Discard
-      // cannot settle them; the draft owner exposes the recoverable bytes.
-      await reviewRetainedFileDrafts({ file, isCurrent: current });
-      if (!current() || readFileDraft(file)) {
-        return false;
-      }
-    } else {
-      try {
-        const choice = await showConfirmChoiceDialog({
-          message: t("chat.sidePanel.closeFileChanges", { file: preview.label }),
-          confirmLabel: t("common.save"),
-          alternativeLabel: t("chat.detailPanel.discard"),
-          cancelLabel: t("common.cancel"),
-        });
-        if (!choice || !current()) {
-          return false;
-        }
-        const settled = choice === "confirm" ? await draft.save() : draft.discard();
-        if (!current()) {
-          return false;
-        }
-        if (!settled || readFileDraft(file)) {
-          reveal();
-          return false;
-        }
-      } catch (error) {
-        if (current()) {
-          reveal();
-          showToast({ message: formatUiError(error) });
-        }
-        return false;
-      }
-    }
-  }
-  if (!current()) {
-    return false;
-  }
-  closeSessionWorkspacePreview(state, id);
-  return !workspace.previews.includes(preview);
-}
-
-/** Breadcrumb navigation changes the same tab's view; the keyed reader stays retained. */
-export function browseSessionWorkspacePreviewPath(
-  state: SessionWorkspaceHost,
-  id: string,
-  path: string,
-): boolean {
-  const workspace = state.sessionWorkspaceState;
-  const preview = workspace?.previews.find((entry) => entry.id === id);
-  if (
-    !workspace ||
-    !preview ||
-    workspace.activePreviewId !== id ||
-    !isCurrentSessionWorkspace(state, workspace)
-  ) {
-    return false;
-  }
-  const navigation = captureSessionWorkspaceNavigation(workspace);
-  preview.catalogNavigation = {
-    ...navigation,
-    browserPath: path,
-    browserSearch: "",
-    searchOpen: false,
-    filter: "all",
-    treeVisible: true,
-    treeScroll: 0,
-    expandedPaths: [...new Set([...navigation.expandedPaths, path])],
-  };
-  preview.catalogVisible = true;
-  restoreSessionWorkspaceNavigation(state, preview.catalogNavigation);
-  return true;
-}
-
-function showSessionWorkspacePreviewReader(state: SessionWorkspaceHost, id: string): boolean {
-  const workspace = state.sessionWorkspaceState;
-  const preview = workspace?.previews.find((entry) => entry.id === id);
-  if (!workspace || !preview || !isCurrentSessionWorkspace(state, workspace)) {
-    return false;
-  }
-  preview.catalogVisible = false;
-  selectSessionWorkspacePreview(state, id);
-  return true;
 }

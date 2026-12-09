@@ -7,6 +7,8 @@ import type { z } from "zod";
 import type { SchemaContract } from "../../../packages/gateway-protocol/src/schema-contract.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import type { SecretRef } from "../../config/types.secrets.js";
+import type { DatabasePathIdentity } from "../../infra/sqlite-worker-identity.js";
+import type { AgentDatabaseExecutionFileIdentity } from "../../state/openclaw-agent-execution-identity.types.js";
 import type {
   inlineAuthProfileCredentialSchema,
   OAuthCredentialMetadata,
@@ -20,6 +22,7 @@ export type SharedAuthStoreOwnership = { location: "legacy-main" } | { location:
 /** Internal prepared ownership, carried through commit publication and compensation. */
 export type AuthProfileStoreOwner = {
   databasePath: string;
+  databaseIdentity?: DatabasePathIdentity | AgentDatabaseExecutionFileIdentity;
   sharedDatabasePath: string;
   location: SharedAuthStoreOwnership["location"];
 };
@@ -30,13 +33,14 @@ export type PreparedAuthProfileStoreOwner = AuthProfileStoreOwner & { env: NodeJ
 export type OAuthProvider = string;
 
 /** Refreshable OAuth credential fields persisted for provider auth profiles. */
-export type OAuthCredentials = OAuthCredentialMetadata & {
-  access: string;
-  refresh: string;
-  expires: number;
-  provider?: OAuthProvider;
-  email?: string;
-};
+export type OAuthCredentials = OAuthCredentialMetadata &
+  Pick<
+    Extract<InlineAuthProfileCredential, { type: "oauth" }>,
+    "access" | "refresh" | "expires" | "dpop" | "refreshExpiresAt"
+  > & {
+    provider?: OAuthProvider;
+    email?: string;
+  };
 
 export type ApiKeyCredential = SchemaContract<
   Omit<Extract<InlineAuthProfileCredential, { type: "api_key" }>, "key">
@@ -116,6 +120,8 @@ export type ProfileUsageStats = {
   cooldownReason?: AuthProfileFailureReason;
   cooldownClassification?: AuthProfileCooldownClassification;
   cooldownModel?: string;
+  /** Provider-reported deadline and its original scope, independent of local backoff. */
+  rateLimitReset?: { at: number; model?: string };
   disabledUntil?: number;
   disabledReason?: AuthProfileFailureReason;
   /** Counts only locally timed failures; provider timing alone bounds rate limits. */

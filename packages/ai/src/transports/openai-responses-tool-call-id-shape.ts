@@ -7,7 +7,7 @@
  * recognize its own cached raw ids after this same reshaping and restore
  * them on a replayed wire request -- see openai-responses-continuation.ts.
  */
-import { sha256Hex } from "./transport-utils.js";
+import { sha256Hex } from "@openclaw/normalization-core/node-crypto";
 
 export const OPENAI_RESPONSES_ID_MAX_LENGTH = 64;
 export const OPENAI_RESPONSES_CALL_ID_RE = /^call_[A-Za-z0-9_-]{1,59}$/;
@@ -48,10 +48,9 @@ function normalizeOpenAIResponsesIdPart(value: string, prefix: "call_" | "fc_"):
 /** Same shaping `normalizeOpenAIResponsesToolCallIds` applies to a replayed `call_id`/`call_id|fc_id` pair. */
 export function normalizeOpenAIResponsesFunctionCallId(id: string): string {
   const { callId, itemId } = splitOpenAIFunctionCallPairing(id);
-  const normalizedCallId = normalizeOpenAIResponsesIdPart(
-    itemId ? `${callId}|${itemId}` : callId,
-    "call_",
-  );
+  const normalizedCallId = OPENAI_RESPONSES_CALL_ID_RE.test(callId)
+    ? callId
+    : normalizeOpenAIResponsesIdPart(id, "call_");
 
   if (!itemId) {
     return normalizedCallId;

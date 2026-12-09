@@ -2,6 +2,7 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { afterEach, expect, it, vi } from "vitest";
+import { expectBytesEqual } from "../../test/helpers/file-snapshots.js";
 import { resolveCliStartupPolicy } from "../cli/command-startup-policy.js";
 import { bootstrapGatewayRun } from "../cli/gateway-cli/run-command.js";
 import { resolveGatewayStartupFailureExitCode } from "../cli/gateway-cli/startup-maintenance.js";
@@ -9,13 +10,21 @@ import { testApi as configGuardTestApi } from "../cli/program/config-guard.js";
 import * as serviceInstallation from "../cli/run-main-service-installation.js";
 import { createGatewayDispatchStartupTrace } from "../cli/startup-trace.js";
 import { writeOpenClawConfig } from "../config/test-helpers.js";
+import * as snapshotSource from "../infra/sqlite-snapshot-source.js";
 import { withAgentDatabaseStartupAdmission } from "../state/agent-database-startup.js";
+import { withLiveStateReads } from "../state/artifact-preserving-state-reads.js";
 import { OPENCLAW_AGENT_SCHEMA_VERSION } from "../state/openclaw-agent-db-contract.js";
+import { OPENCLAW_AGENT_SCHEMA_V24_SQL } from "../state/openclaw-agent-schema-v24.test-support.js";
 import { openOpenClawStateDatabase } from "../state/openclaw-state-db.js";
 import { cleanupSessionStateForTest } from "../test-utils/session-state-cleanup.js";
 import { withDoctorConfigPreflightHome } from "./doctor-config-preflight.test-support.js";
 import * as schemaMigrations from "./doctor-schema-migrations.js";
 
+// Startup migration normally brings these databases current before activation repair.
+// mock-isolation: Keep Doctor's offline activation repair reachable without startup migrations.
+vi.mock("../state/state-upgrade-startup.js", () => ({
+  upgradeStateOnGatewayStart: vi.fn(async () => {}),
+}));
 vi.mock("../cli/run-main-service-installation.js", async (importOriginal) => ({
   ...(await importOriginal<typeof serviceInstallation>()),
   readOwnGatewayServiceCommand: vi.fn(),
@@ -44,12 +53,7 @@ async function fixture(run: (pathname: string, home: string) => Promise<void>) {
     await fs.mkdir(path.dirname(pathname), { recursive: true });
     {
       using db = new DatabaseSync(pathname);
-      db.exec(
-        await fs.readFile(
-          new URL("../../test/fixtures/sqlite/openclaw-agent-schema-v24.sql", import.meta.url),
-          "utf8",
-        ),
-      );
+      db.exec(OPENCLAW_AGENT_SCHEMA_V24_SQL);
       db.exec(`PRAGMA user_version=24;
         INSERT INTO schema_meta (meta_key, role, schema_version, agent_id, created_at, updated_at)
         VALUES ('primary', 'agent', 24, 'openclaw', 1, 1);
@@ -76,19 +80,22 @@ const runtime = {
 async function bootstrap() {
   configGuardTestApi.resetConfigGuardStateForTests();
   const argv = ["node", "openclaw", "gateway", "run"];
+  // The gateway run action enters activation under startup admission and live state reads.
   await withAgentDatabaseStartupAdmission(
     () =>
-      bootstrapGatewayRun({
-        opts: {},
-        runtime,
-        commandPath: ["gateway", "run"],
-        startupPolicy: resolveCliStartupPolicy({
-          argv,
+      withLiveStateReads(() =>
+        bootstrapGatewayRun({
+          opts: {},
+          runtime,
           commandPath: ["gateway", "run"],
-          jsonOutputMode: false,
+          startupPolicy: resolveCliStartupPolicy({
+            argv,
+            commandPath: ["gateway", "run"],
+            jsonOutputMode: false,
+          }),
+          startupTrace: createGatewayDispatchStartupTrace(argv, "cli.main"),
         }),
-        startupTrace: createGatewayDispatchStartupTrace(argv, "cli.main"),
-      }),
+      ),
     { deferInspections: false },
   );
 }
@@ -138,6 +145,28 @@ test("backs up and migrates a managed activation, preserving data and skipping r
   });
 });
 
+test("reads a healthy, cleanly closed agent store in place on activation instead of copying it", async () => {
+  await fixture(async (pathname, home) => {
+    await bootstrap();
+    await cleanupSessionStateForTest({ stateDir: path.join(home, ".openclaw") });
+    {
+      // Runtime agent stores are WAL; the last clean close removes both sidecars.
+      using db = new DatabaseSync(pathname);
+      expect(db.prepare("PRAGMA journal_mode=WAL").get()).toEqual({ journal_mode: "wal" });
+    }
+    const family = await fs.readdir(path.dirname(pathname));
+    expect(family.filter((file) => /-(wal|shm|journal)$/.test(file))).toEqual([]);
+    const snapshots = vi.spyOn(snapshotSource, "prepareSqliteReadOnlyLocation");
+    runtime.log.mockClear();
+    await bootstrap();
+    const agentPath = await fs.realpath(pathname);
+    expect(snapshots.mock.calls.map(([source]) => source)).not.toContain(agentPath);
+    expect(
+      runtime.log.mock.calls.filter(([line]) => String(line).startsWith("Systemd activation:")),
+    ).toEqual([]);
+  });
+});
+
 it.each(["ordinary", "child", "newer", "corrupt", "foreign"])(
   "preserves %s state without activation repair",
   async (kind) => {
@@ -158,7 +187,7 @@ it.each(["ordinary", "child", "newer", "corrupt", "foreign"])(
       }
       const before = await fs.readFile(pathname);
       await expect(bootstrap()).rejects.toThrow();
-      expect(await fs.readFile(pathname)).toEqual(before);
+      expectBytesEqual(await fs.readFile(pathname), before, pathname);
       expect((await fs.readdir(path.dirname(pathname))).some((file) => file.includes(".bak"))).toBe(
         false,
       );
@@ -176,7 +205,7 @@ test("parks failed activation repair without migrating unbacked state", async ()
     expect(failure).toBeInstanceOf(Error);
     expect(String(failure)).toContain("synthetic pre-migration backup refusal");
     expect(resolveGatewayStartupFailureExitCode(failure)).toBe(78);
-    expect(await fs.readFile(pathname)).toEqual(before);
+    expectBytesEqual(await fs.readFile(pathname), before, pathname);
     expect((await fs.readdir(path.dirname(pathname))).some((file) => file.includes(".bak"))).toBe(
       false,
     );

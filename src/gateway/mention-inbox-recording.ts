@@ -1,8 +1,9 @@
 import { createHash, randomUUID } from "node:crypto";
+import { isDeepStrictEqual } from "node:util";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { createSubsystemLogger } from "../logging/subsystem.js";
 import { isIncognitoSessionKey } from "../routing/session-key.js";
-import type { createHumanMentionPolicy } from "./human-mention-policy.js";
+import type { createHumanMentionPolicy, MentionSharingTarget } from "./human-mention-policy.js";
 import { hasValidMentionReferences, type MentionCommittedInput } from "./mention-inbox-input.js";
 import { formatMentionExcerpt } from "./mention-inbox-presentation.js";
 import {
@@ -15,7 +16,7 @@ import {
   type StoredMention,
 } from "./mention-inbox-projection.js";
 import { MAX_MENTION_SOURCES, MENTION_RETENTION_MS } from "./mention-inbox-store.js";
-import type { SessionSharingTarget } from "./session-sharing-policy.js";
+import { isSameSessionSharingTarget } from "./session-sharing-target-read.js";
 
 const log = createSubsystemLogger("gateway/mentions");
 
@@ -42,7 +43,7 @@ export function createMentionInputRecorder(params: {
     draft: InboxState,
     guards: Array<() => void>,
     bounds: Pick<ReturnType<typeof createMentionMutationProjection>, "sourceIndex" | "itemLimit">,
-    readTarget: () => SessionSharingTarget | null,
+    readTarget: () => MentionSharingTarget | null,
   ): StoredMention[] {
     const { processed, head, dirtySources, items } = draft;
     const cfg = params.getRuntimeConfig();
@@ -60,11 +61,15 @@ export function createMentionInputRecorder(params: {
       const current = readTarget();
       if (
         !current ||
-        current.entry.sessionId !== input.sessionId ||
+        !isSameSessionSharingTarget(current, resolved) ||
         current.entry.incognito === true ||
-        current.canonicalKey !== resolved.canonicalKey ||
-        current.storePath !== resolved.storePath ||
-        current.entry.visibility !== resolved.entry.visibility
+        current.entry.visibility !== resolved.entry.visibility ||
+        !isDeepStrictEqual(current.entry.createdActor, resolved.entry.createdActor) ||
+        !isDeepStrictEqual(current.membership, resolved.membership) ||
+        Array.from(resolved.membership ?? []).some(
+          (id) =>
+            (current.memberAccess?.[id] ?? "read") !== (resolved.memberAccess?.[id] ?? "read"),
+        )
       ) {
         throw new Error("Committed mention session changed before commit");
       }
@@ -97,6 +102,7 @@ export function createMentionInputRecorder(params: {
       agentId: resolved.agentId,
       sessionKey: resolved.canonicalKey,
       entry: resolved.entry,
+      membership: resolved.membership,
     };
     const excerpt = formatMentionExcerpt(input.excerpt);
     // Recipients share immutable message data; consumed sources retain only replay tombstones.

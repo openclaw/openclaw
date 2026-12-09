@@ -41,7 +41,9 @@ export function AppearanceBackground(props: AppearanceBackgroundView) {
       </div>
       <div class="settings-group">
         <SettingsRow
+          setting="local.background.source"
           title={t("configView.appearance.background.source")}
+          description={t("configView.appearance.background.formats")}
           stacked={true}
           control={
             <div class="settings-background-artwork">
@@ -70,39 +72,29 @@ export function AppearanceBackground(props: AppearanceBackgroundView) {
                       <span class="settings-background-option__sample" aria-hidden="true">
                         {source === "custom" && props.imageUrl ? (
                           <img src={props.imageUrl} alt="" />
-                        ) : source === "none" ? (
-                          <Icon name="circleX" />
                         ) : source === "custom" ? (
                           <Icon name="image" />
-                        ) : (
-                          <Icon name="palette" />
-                        )}
+                        ) : undefined}
+                        {preference().source.kind === source ? (
+                          <span class="settings-background-option__check">
+                            <Icon name="check" />
+                          </span>
+                        ) : undefined}
                       </span>
                       <span class="settings-background-option__label">
                         {t(
                           `configView.appearance.background.${source === "none" ? "none" : `${source}Choice`}`,
                         )}
-                        {preference().source.kind === source ? (
-                          <span aria-hidden="true">
-                            <Icon name="check" />
-                          </span>
-                        ) : undefined}
                       </span>
                     </button>
                   )}
                 </For>
               </div>
               <div class="settings-background-actions">
-                {!props.hasImage ? (
-                  <span class="settings-background-formats">
-                    {t("configView.appearance.background.formats")}
-                  </span>
-                ) : undefined}
                 <button
                   type="button"
                   class="btn btn--sm"
                   data-background-upload
-                  title={t("configView.appearance.background.formats")}
                   disabled={props.busy || !props.uploadAllowed}
                   onClick={() => props.onChooseImage()}
                 >
@@ -128,6 +120,7 @@ export function AppearanceBackground(props: AppearanceBackgroundView) {
           }
         />
         <SettingsRow
+          setting="local.background.presentation"
           title={t("configView.appearance.background.presentation")}
           description={t(`configView.appearance.background.${presentation()}Hint`)}
           stackedOnNarrow={true}
@@ -151,6 +144,7 @@ export function AppearanceBackground(props: AppearanceBackgroundView) {
           }
         />
         <SettingsRow
+          setting="local.background.visibility"
           title={t("configView.appearance.background.visibility")}
           description={
             <span id="settings-background-visibility-hint">
@@ -159,7 +153,10 @@ export function AppearanceBackground(props: AppearanceBackgroundView) {
           }
           stackedOnNarrow={true}
           control={
-            <div class="settings-background-visibility">
+            <div
+              class="settings-background-visibility"
+              style={{ "--settings-range-fill": `${visibility()}%` }}
+            >
               <input
                 type="range"
                 min="0"
@@ -199,6 +196,11 @@ export function AppearanceBackground(props: AppearanceBackgroundView) {
         >
           {([key, label]) => (
             <SettingsToggleRow
+              setting={
+                key === "showOnNewSession"
+                  ? "local.background.showOnNewSession"
+                  : "local.background.showInSessions"
+              }
               title={t(`configView.appearance.background.${label}`)}
               checked={preference()[key]}
               disabled={disabled()}
@@ -222,37 +224,39 @@ export function AppearanceBackground(props: AppearanceBackgroundView) {
           }
         }}
       />
-      {placementHint() ? (
-        <p class="settings-section__desc">
-          {t(`configView.appearance.background.${placementHint()}`)}
-        </p>
-      ) : undefined}
-      <p class="settings-section__desc">{props.scopeHint}</p>
-      {props.status ??
-        (props.message ? (
-          <p
-            role={props.message.kind === "error" ? "alert" : "status"}
-            class={[
-              "settings-status",
-              {
-                "settings-status--danger": props.message.kind === "error",
-                "settings-status--muted": props.message.kind !== "error",
-              },
-            ]}
-          >
-            {props.message.text}{" "}
-            {props.onRetry ? (
-              <button
-                type="button"
-                class="btn btn--sm"
-                data-background-retry
-                onClick={() => props.onRetry?.()}
-              >
-                {t("common.retry")}
-              </button>
-            ) : undefined}
-          </p>
-        ) : undefined)}
+      <p class="settings-section__desc settings-section__scope settings-background-note">
+        {placementHint() ? (
+          <>{t(`configView.appearance.background.${placementHint()}`)} </>
+        ) : undefined}
+        {props.scopeHint}
+      </p>
+      <div class="settings-background-status">
+        {props.status ??
+          (props.message ? (
+            <p
+              role={props.message.kind === "error" ? "alert" : "status"}
+              class={[
+                "settings-status",
+                {
+                  "settings-status--danger": props.message.kind === "error",
+                  "settings-status--muted": props.message.kind !== "error",
+                },
+              ]}
+            >
+              {props.message.text}{" "}
+              {props.onRetry ? (
+                <button
+                  type="button"
+                  class="btn btn--sm"
+                  data-background-retry
+                  onClick={() => props.onRetry?.()}
+                >
+                  {t("common.retry")}
+                </button>
+              ) : undefined}
+            </p>
+          ) : undefined)}
+      </div>
     </section>
   );
 }

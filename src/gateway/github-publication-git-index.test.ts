@@ -9,6 +9,7 @@ import {
   createOpenClawTestState,
   type OpenClawTestState,
 } from "../test-utils/openclaw-test-state.js";
+import { resolveGitHubPublicationFailure } from "./github-publication-failure.js";
 import {
   assertGitHubPublicationRefCasCompleted,
   recoverGitHubPublicationBranchAndIndex,
@@ -17,6 +18,7 @@ import {
 import {
   assertSafeGitPublicationWorkspace,
   captureGitHubPublicationWorkspaceSnapshot,
+  captureSettledGitHubPublicationWorkspaceSnapshot,
   githubPublicationPushArgs,
   githubPublicationUpdateRefArgs,
   requireGitHubPublicationCommit,
@@ -155,55 +157,152 @@ async function interruptAcceptedUpdate() {
 }
 
 describe("GitHub publication index update", () => {
-  it("reuses a local partial-clone commit and fetches only an absent publication commit", async () => {
-    await f.git("config", "uploadpack.allowFilter", "true");
-    const clone = await makeDirectory("partial");
-    const url = pathToFileURL(f.cwd).href;
-    await git(clone, ["clone", "--filter=blob:none", "--no-checkout", url, "."]);
-    const tree = await f.git("rev-parse", "HEAD^{tree}");
-    const local = await git(clone, ["commit-tree", tree, "-p", f.previousHead], "local\n", {
-      ...process.env,
-      GIT_AUTHOR_NAME: "Publication Test",
-      GIT_AUTHOR_EMAIL: "publication@example.test",
-      GIT_COMMITTER_NAME: "Publication Test",
-      GIT_COMMITTER_EMAIL: "publication@example.test",
-    });
-    let fetches = 0;
-    let allowFetch = false;
-    const run: typeof runPublicationCommand = async (argv, options) => {
-      if (argv.includes("fetch")) {
-        fetches++;
+  it.each(["full", "shallow", "uncached", "unregistered", "contents", "trees"])(
+    "reuses commits and isolates cached-base fetches (%s)",
+    async (mode) => {
+      const shallow = mode === "shallow";
+      const hydrateContents = mode === "contents" || mode === "trees";
+      await f.git("config", "uploadpack.allowFilter", "true");
+      const clone = await makeDirectory("partial");
+      const url = pathToFileURL(f.cwd).href;
+      await git(clone, [
+        "clone",
+        ...(mode === "unregistered"
+          ? []
+          : [`--filter=${mode === "trees" ? "tree:0" : "blob:none"}`]),
+        "--no-checkout",
+        ...(shallow ? ["--depth=1"] : []),
+        url,
+        ".",
+      ]);
+      if (mode !== "unregistered" && !hydrateContents) {
+        await git(clone, ["config", `remote.${url}.promisor`, "true"]);
       }
-      return await runPublicationCommand(
-        argv.map((arg) => (arg === "https://github.com/example/project.git" ? url : arg)),
-        { ...options, env: { ...options?.env, GIT_ALLOW_PROTOCOL: allowFetch ? "file" : "" } },
-      );
-    };
-    const prepare = (sha: string) =>
-      requireGitHubPublicationCommit(
-        run,
-        "example/project",
-        sha,
-        "github.com",
+      if (mode !== "full") {
+        await git(clone, ["symbolic-ref", "--delete", "refs/remotes/origin/HEAD"]);
+      }
+      if (mode === "uncached") {
+        await git(clone, ["update-ref", "-d", "refs/remotes/origin/main"]);
+      }
+      const workspace = mode === "full" ? await makeDirectory("linked") : clone;
+      if (workspace !== clone) {
+        await git(clone, ["worktree", "add", "--detach", "--no-checkout", workspace, "HEAD"]);
+      }
+      const tree = await f.git("rev-parse", "HEAD^{tree}");
+      const local = await git(clone, ["commit-tree", tree, "-p", f.previousHead], "local\n", {
+        ...process.env,
+        GIT_AUTHOR_NAME: "Publication Test",
+        GIT_AUTHOR_EMAIL: "publication@example.test",
+        GIT_COMMITTER_NAME: "Publication Test",
+        GIT_COMMITTER_EMAIL: "publication@example.test",
+        // Create a fixture-local commit without hydrating the treeless clone.
+        GIT_ALTERNATE_OBJECT_DIRECTORIES: path.join(f.cwd, ".git/objects"),
+      });
+      await git(clone, ["update-ref", "refs/heads/unrelated-session", local]);
+      const unrelatedPack = await git(
         clone,
-        process.env,
-        "Publication commit unavailable",
+        ["pack-objects", path.join(clone, ".git/objects/pack/pack")],
+        `${local}\n`,
       );
-    const missing = await git(clone, ["rev-list", "--objects", "--missing=print", local]);
-    expect(missing).toContain("?");
-    await prepare(local);
-    expect(fetches).toBe(0);
-    expect(await git(clone, ["rev-list", "--objects", "--missing=print", local])).toBe(missing);
+      await fs.unlink(path.join(clone, ".git/objects", local.slice(0, 2), local.slice(2)));
+      const accesses = testState.path("fetch.pack-access");
+      const packets = testState.path("fetch.packet");
+      let fetches = 0;
+      let allowFetch = false;
+      const run: typeof runPublicationCommand = async (argv, options) => {
+        if (argv.includes("fetch")) {
+          fetches++;
+        }
+        const args = argv.map((arg) => arg.replace("https://github.com/example/project.git", url));
+        if (mode === "contents" && argv.includes("--stdin")) {
+          // A concurrent preparation has already completed this captured content batch.
+          const hydrated = await runPublicationCommand(args, {
+            ...options,
+            env: { ...options?.env, GIT_ALLOW_PROTOCOL: "file" },
+          });
+          expect(hydrated.code).toBe(0);
+          await fs.writeFile(packets, "");
+        }
+        return await runPublicationCommand(args, {
+          ...options,
+          env: {
+            ...options?.env,
+            GIT_ALLOW_PROTOCOL: allowFetch ? "file" : "",
+            GIT_TRACE_PACKET: packets,
+            GIT_TRACE_PACK_ACCESS: accesses,
+          },
+        });
+      };
+      const prepare = (sha: string, contents = false) =>
+        requireGitHubPublicationCommit(
+          run,
+          "example/project",
+          sha,
+          "github.com",
+          workspace,
+          process.env,
+          "Publication commit unavailable",
+          { baseBranch: "main", contents },
+        );
+      const missing = await git(clone, ["rev-list", "--objects", "--missing=print", local]);
+      if (mode !== "unregistered") {
+        expect(missing).toContain("?");
+      }
+      await prepare(local);
+      expect(fetches).toBe(0);
+      expect(await git(clone, ["rev-list", "--objects", "--missing=print", local])).toBe(missing);
 
-    // The source already owns this unadvertised commit, but the clone does not.
-    await f.git("update-ref", "refs/heads/publication", f.headCommit);
-    allowFetch = true;
-    await prepare(f.headCommit);
-    expect(fetches).toBe(1);
-    expect(await git(clone, ["cat-file", "-t", f.headCommit])).toBe("commit");
-    expect(await git(clone, ["rev-parse", "HEAD"])).toBe(f.previousHead);
-    await expect(fs.access(path.join(clone, ".git", "FETCH_HEAD"))).rejects.toThrow();
-  });
+      if (hydrateContents) {
+        await git(clone, ["config", "fetch.unpackLimit", "1"]);
+        const packDirectory = path.join(clone, ".git/objects/pack");
+        const previousPacks = new Set(await fs.readdir(packDirectory));
+        allowFetch = true;
+        await prepare(f.previousHead, true);
+        expect(await git(clone, ["show", `${f.previousHead}:artifact.txt`])).toBe("base");
+        const packs = (await fs.readdir(packDirectory)).filter(
+          (file) => file.endsWith(".pack") && !previousPacks.has(file),
+        );
+        expect(fetches).toBe(mode === "trees" ? 2 : 1);
+        if (mode === "contents") {
+          expect(await fs.readFile(packets, "utf8")).not.toMatch(/>\s+want [0-9a-f]{40}/u);
+        }
+        expect(packs).toHaveLength(fetches);
+        for (const pack of packs) {
+          await expect(
+            fs.access(path.join(packDirectory, pack.replace(/\.pack$/u, ".promisor"))),
+          ).resolves.toBeUndefined();
+        }
+        return;
+      }
+
+      // The source already owns this unadvertised commit, but the clone does not.
+      await f.git("update-ref", "refs/heads/publication", f.headCommit);
+      await fs.writeFile(accesses, "");
+      allowFetch = true;
+      await prepare(f.headCommit);
+      expect(fetches).toBe(1);
+      expect(await git(clone, ["rev-parse", `refs/openclaw/fetched/${f.headCommit}`])).toBe(
+        f.headCommit,
+      );
+      const trace = await fs.readFile(packets, "utf8");
+      expect(trace).toContain(`fetch> have ${f.previousHead}`);
+      if (mode !== "uncached" && mode !== "unregistered") {
+        expect(trace).not.toContain(`fetch> have ${local}`);
+        expect(await fs.readFile(accesses, "utf8")).not.toContain(`pack-${unrelatedPack}.pack`);
+      }
+      expect(await git(clone, ["cat-file", "-t", f.headCommit])).toBe("commit");
+      if (mode === "unregistered") {
+        expect(await git(clone, ["show", `${f.headCommit}:artifact.txt`])).toBe("accepted");
+      }
+      expect(await git(clone, ["rev-parse", "HEAD"])).toBe(f.previousHead);
+      if (shallow) {
+        expect(await fs.readFile(path.join(clone, ".git/shallow"), "utf8")).toBe(
+          `${f.previousHead}\n`,
+        );
+      }
+      await expect(fs.access(path.join(clone, ".git", "FETCH_HEAD"))).rejects.toThrow();
+    },
+  );
 
   it("inherits the admitted environment while preserving explicit overrides and deletions", async () => {
     vi.stubEnv("OPENCLAW_PUBLICATION_INHERITED", "before-admission");
@@ -343,7 +442,8 @@ describe("GitHub publication index update", () => {
     await expect(fs.access(marker)).rejects.toThrow();
   });
 
-  it("rejects a filter from Git's default global attributes file", async () => {
+  it("rejects global attribute filters when system attributes are disabled", async () => {
+    vi.stubEnv("GIT_ATTR_NOSYSTEM", "1");
     const globalAttributes = path.join(testState.home, ".config", "git", "attributes");
     await fs.mkdir(path.dirname(globalAttributes), { recursive: true });
     await f.snapshot();
@@ -516,6 +616,42 @@ it("accepts checkout-configured hooks while snapshot commands keep every hook di
   await expect(fs.access(sentinel)).rejects.toMatchObject({ code: "ENOENT" });
 });
 
+it("prunes only unadmitted raw paths from the private publication index", async () => {
+  const admitted = new Set(["artifact.txt", "source-\uFFFD", "source-é\tline\n.txt"]);
+  for (const file of admitted) {
+    await f.write(file, "accepted content\n");
+  }
+  await f.git("add", "-A");
+  const blob = await f.git("rev-parse", ":artifact.txt");
+  const invalid = Buffer.concat([Buffer.from("source-"), Buffer.from([0xff, 0])]);
+  // An index-only skipped path works even on filesystems rejecting non-UTF-8 names.
+  for (const [args, input] of [
+    [
+      ["update-index", "-z", "--index-info"],
+      Buffer.concat([Buffer.from(`100644 ${blob}\t`), invalid]),
+    ],
+    [["update-index", "--skip-worktree", "-z", "--stdin"], invalid],
+  ] as const) {
+    const result = await runPublicationCommand(["git", ...args], { cwd: f.cwd, input });
+    expect(result.code).toBe(0);
+  }
+  await fs.mkdir(f.file("unadmitted"));
+  await f.write("unadmitted/private\tdata\n.txt", "synthetic host-only bytes\n");
+  const before = await fs.readFile(f.file(".git", "index"));
+  const snapshot = await captureSettledGitHubPublicationWorkspaceSnapshot(
+    { cwd: f.cwd },
+    undefined,
+    admitted,
+  );
+  const listing = await runPublicationCommand(
+    ["git", "ls-tree", "-r", "-z", "--name-only", snapshot.workspaceTree],
+    { cwd: f.cwd },
+  );
+  expect(listing.code).toBe(0);
+  expect(listing.stdout).toEqual(Buffer.from([...admitted].toSorted().join("\0") + "\0"));
+  expect(await fs.readFile(f.file(".git", "index"))).toEqual(before);
+});
+
 it("captures a large tree without buffering unrelated paths for its attribute check", async () => {
   // 600 ~540-byte entries exceed the default 256KB `ls-tree -r` output cap.
   const directory = "a".repeat(240);
@@ -567,10 +703,49 @@ it.each(["replace refs", "grafts"])("rejects Git replacement metadata from %s", 
   if (kind === "replace refs") {
     await f.git("update-ref", `refs/replace/${head}`, head);
   } else {
+    await fs.mkdir(f.file(".git/info"), { recursive: true });
     await f.write(".git/info/grafts", `${head}\n`);
   }
 
   await expect(assertSafeGitPublicationWorkspace(f.cwd, runPublicationCommand)).rejects.toThrow(
     "replacement metadata",
   );
+});
+
+it("names refused transport keys and publishes past local push settings", async () => {
+  const remote = await makeDirectory("remote");
+  const marker = path.join(await makeDirectory("signer"), "signed");
+  const signer = path.join(path.dirname(marker), "gpg");
+  await fs.writeFile(signer, `#!/bin/sh\nprintf signed > "${marker}"\nexit 1\n`, { mode: 0o755 });
+  await git(remote, ["init", "--bare"]);
+  await f.git("config", "--local", "http.proxy", "http://127.0.0.1:9");
+  const secretUrl = "https://example.test/subsection-marker/";
+  await f.git("config", "--local", `url.${secretUrl}.insteadOf`, "https://github.com/");
+  const refusal = await assertSafeGitPublicationWorkspace(f.cwd, runPublicationCommand).catch(
+    (error: unknown) => error,
+  );
+  expect(resolveGitHubPublicationFailure(refusal)).toEqual({
+    code: "workspace_changed",
+    nextAction:
+      "GitHub publication workspace has unsupported Git transport configuration: http.proxy, url.*.insteadof. Remove it from the session worktree, then retry.",
+  });
+  await f.git("config", "--local", "--unset", "http.proxy");
+  await f.git("config", "--local", "--unset", `url.${secretUrl}.insteadOf`);
+  for (const [key, value] of [
+    ["push.default", "simple"],
+    ["push.gpgSign", "true"],
+    ["gpg.program", signer],
+    ["push.pushOption", "probe"],
+    ["push.negotiate", "true"],
+  ] as const) {
+    await f.git("config", "--local", key, value);
+  }
+
+  await expect(
+    assertSafeGitPublicationWorkspace(f.cwd, runPublicationCommand),
+  ).resolves.toBeUndefined();
+  await f.run(githubPublicationPushArgs(remote, f.headCommit, "publication", ""));
+
+  expect(await git(remote, ["rev-parse", "refs/heads/publication"])).toBe(f.headCommit);
+  await expect(fs.access(marker)).rejects.toThrow();
 });

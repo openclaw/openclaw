@@ -188,11 +188,15 @@ function BoardWidgetCellContent(
       ? getPluginWidgetKindContribution(props.widget.pluginKind, activeKinds())
       : null,
   );
+  // Layout must not replace the widget binding observed by frames and plugins.
+  const layoutWidget = () => props.layoutPreview ?? props.widget;
   const fixedReport = () =>
     props.widget?.heightMode === "fixed" && contribution()?.kind === "session:report";
   const [reportEntered, setReportEntered] = createSignal(false);
-  // Fixed reports already reserve their full height. Build nearby bodies once,
-  // then let the existing core-widget latch retain them across tab switches.
+  const needsGrantNotice = () =>
+    props.widget?.grantState === "pending" || props.widget?.grantState === "rejected";
+  // Fixed reports reserve their full height. Keep their shells ready for scroll,
+  // but admit heavy report content only nearby and retain it across tab switches.
   // Observe the card because the display:contents host has no intersection box.
   createIntersectionObserver(
     () => (fixedReport() && !reportEntered() && widgetRoot() ? [widgetRoot()!] : []),
@@ -229,7 +233,7 @@ function BoardWidgetCellContent(
         void setActionFailure(completion);
       }
       if (failureMessage) {
-        showToast({ message: failureMessage });
+        showToast({ severity: "error", message: failureMessage });
       }
     });
   }
@@ -248,7 +252,7 @@ function BoardWidgetCellContent(
         ([preset]) => preset === value.slice(7),
       )?.[1];
       if (size) {
-        runAction(() => callbacks.resizeTo(widget, size.w, size.h));
+        runAction(() => callbacks.resizeTo(widget, size.w, size.h, "preset"));
       }
     } else if (value === "height:auto") {
       runAction(() =>
@@ -258,8 +262,7 @@ function BoardWidgetCellContent(
   }
   const presentationReady = () =>
     !props.widget?.viewTicket ||
-    props.widget.grantState === "pending" ||
-    props.widget.grantState === "rejected" ||
+    needsGrantNotice() ||
     bodyErrored() ||
     (resources()?.frame.presentationReady ?? false);
   cells.set(host, {
@@ -495,9 +498,7 @@ function BoardWidgetCellContent(
           />
         )}
       </Match>
-      <Match
-        when={props.widget?.grantState === "pending" || props.widget?.grantState === "rejected"}
-      >
+      <Match when={needsGrantNotice()}>
         <AccessNotice />
       </Match>
       <Match when={props.widget?.contentKind === "plugin" && !props.widget.frameUrl}>
@@ -529,8 +530,7 @@ function BoardWidgetCellContent(
   const scrollable = () =>
     bodyErrored() ||
     actionFailed() ||
-    props.widget?.grantState === "pending" ||
-    props.widget?.grantState === "rejected" ||
+    needsGrantNotice() ||
     props.widget?.contentKind === "mcp-app" ||
     (props.widget?.contentKind === "plugin" && !props.widget.frameUrl);
   const style = (): SolidJSX.CSSProperties => {
@@ -539,7 +539,7 @@ function BoardWidgetCellContent(
       props.dragging || props.pageChrome || props.widget!.contentKind !== "html"
         ? undefined
         : exactBoardWidgetHeightPx(
-            props.widget!,
+            layoutWidget()!,
             props.contentHeightPx,
             boardChromeRowPx(),
             props.fitAutoContent ? BOARD_DOCUMENT_AUTO_MAX_ROWS : undefined,
@@ -590,6 +590,7 @@ function BoardWidgetCellContent(
             "board-widget--page-chrome": props.pageChrome,
             "board-widget--dragging": props.dragging,
             "board-widget--fixed-report": fixedReport(),
+            "board-widget--fit-content": contribution()?.fitsContent === true,
           },
           presentation() && `board-widget--${presentation()}`,
         ]}
@@ -615,7 +616,6 @@ function BoardWidgetCellContent(
                 <span
                   class="board-widget__drag-handle"
                   aria-hidden="true"
-                  title={t("board.widget.moveHandle", { title: label() })}
                   onPointerDown={(event) => props.callbacks!.movePointerDown(props.widget!, event)}
                 >
                   <span aria-hidden="true">⠿</span>
@@ -634,7 +634,7 @@ function BoardWidgetCellContent(
               <BoardGrantedCapabilities widget={props.widget!} />
               <Show when={canMutate() && (!fixedReport() || reportEntered())}>
                 <BoardWidgetMenu
-                  widget={props.widget!}
+                  widget={layoutWidget()!}
                   tabs={props.tabs ?? []}
                   disabled={props.busy || actionPending()}
                   onSelect={selectMenuItem}
@@ -673,7 +673,6 @@ function BoardWidgetCellContent(
           <span
             class="board-widget__resize-handle"
             aria-hidden="true"
-            title={t("board.widget.resizeHandle", { title: label() })}
             onPointerDown={(event) => props.callbacks!.resizePointerDown(props.widget!, event)}
           />
         </Show>
@@ -691,6 +690,7 @@ export const BoardWidgetCell = defineSolidBridge<BoardWidgetCellProps, BoardWidg
   {
     properties: {
       widget: { default: undefined, attribute: false },
+      layoutPreview: { default: undefined, attribute: false },
       boardRevision: { default: 0, type: Number },
       rect: { default: undefined, attribute: false },
       contentHeightPx: { default: undefined, attribute: false },
@@ -715,9 +715,7 @@ export const BoardWidgetCell = defineSolidBridge<BoardWidgetCellProps, BoardWidg
     methods: {
       focusWidget: (host) => cells.get(host)?.focusWidget(),
       selectMenuItem: (host, value) => cells.get(host)?.selectMenuItem(value),
-      teardown: async (host) => {
-        await cells.get(host)?.teardown();
-      },
+      teardown: async (host) => cells.get(host)?.teardown(),
       restartAfterTeardown: (host) => cells.get(host)?.restartAfterTeardown(),
     },
   },

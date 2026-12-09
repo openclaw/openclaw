@@ -1,6 +1,7 @@
 import Foundation
 import OpenClawKit
 import SwiftUI
+import UIKit
 
 /// Keeps operator sessions for non-focused gateways live in the foreground.
 /// The focused gateway remains owned by `NodeAppModel`, including its capability-bearing
@@ -40,10 +41,12 @@ final class GatewayOperatorFleet {
     {
         let desiredKeys = Set(desiredStableIDs.compactMap(GatewayStableIdentifier.key))
         var desired: [GatewayStableIdentifier.Key: GatewayConnectConfig] = [:]
-        for config in configs {
+        for var config in configs {
             guard let key = GatewayStableIdentifier.key(config.effectiveStableID),
                   desiredKeys.contains(key)
             else { continue }
+            // Compare and retain the options sent by this operator, not any node inventory.
+            config.nodeOptions = Self.operatorOptions(from: config.nodeOptions)
             desired[key] = config
         }
 
@@ -76,7 +79,10 @@ final class GatewayOperatorFleet {
     }
 
     func retire(origin: CloudflareAccessOrigin) async {
-        let matching = self.runtimes.filter { $0.value.config.ingressAuthorization?.origin == origin }
+        let matching = self.runtimes.filter {
+            $0.value.config.ingressAuthorization?.requiresForegroundSignIn == true &&
+                $0.value.config.ingressAuthorization?.origin == origin
+        }
         for (key, runtime) in matching {
             self.runtimes.removeValue(forKey: key)
             runtime.task?.cancel()
@@ -112,7 +118,6 @@ final class GatewayOperatorFleet {
 
     private func run(runtime: Runtime, key: GatewayStableIdentifier.Key) async {
         let config = runtime.config
-        let options = Self.operatorOptions(from: config.nodeOptions)
         // The session box is part of GatewayNodeSession's route identity. Keep it for
         // this runtime so a retry cannot replace an unchanged TLS transport.
         let sessionBox = config.webSocketSessionBox()
@@ -125,12 +130,26 @@ final class GatewayOperatorFleet {
         var attempt = 0
         while !Task.isCancelled, self.runtimes[key]?.id == runtime.id {
             do {
+                let bindingStore = GatewayAccessDeviceAuthBindingStore.shared
+                let optionsBase = config.nodeOptions
+                let deviceAuthGatewayID = optionsBase.deviceAuthGatewayID ?? config.effectiveStableID
+                let storedOperatorAuth = bindingStore.storedDeviceAuth(
+                    role: "operator",
+                    gatewayID: deviceAuthGatewayID,
+                    profile: optionsBase.deviceIdentityProfile)
+                var options = optionsBase
+                options.allowStoredDeviceAuth = bindingStore.allowsStoredDeviceAuth(
+                    entry: storedOperatorAuth,
+                    principal: config.ingressAuthorization?.principal,
+                    gatewayID: deviceAuthGatewayID,
+                    role: "operator",
+                    profile: optionsBase.deviceIdentityProfile,
+                    fallbackAllowed: optionsBase.allowStoredDeviceAuth)
+                let tokenVersionBeforeConnect = bindingStore.tokenVersion(for: storedOperatorAuth)
+                let (disconnection, signal) = AsyncStream<Void>.makeStream()
                 try await runtime.session.connect(
                     url: config.url,
-                    credentials: GatewayNodeSessionCredentials(
-                        token: config.token,
-                        bootstrapToken: config.bootstrapToken,
-                        password: config.password),
+                    credentials: config.operatorCredentials,
                     connectOptions: options,
                     sessionBox: sessionBox,
                     extraHeadersProvider: {
@@ -142,13 +161,19 @@ final class GatewayOperatorFleet {
                     },
                     onConnected: { [weak self] in
                         await MainActor.run {
-                            guard self?.runtimes[key]?.id == runtimeID else { return }
+                            guard let self, self.runtimes[key]?.id == runtimeID else { return }
+                            _ = GatewayAccessDeviceAuthBindingStore.shared.bindCurrentTokenAfterHandshake(
+                                principal: config.ingressAuthorization?.principal,
+                                gatewayID: deviceAuthGatewayID,
+                                role: "operator",
+                                profile: optionsBase.deviceIdentityProfile,
+                                previousVersion: tokenVersionBeforeConnect)
                             _ = GatewaySettingsStore.markGatewayConnected(
                                 stableID: config.effectiveStableID,
                                 atMs: Int(Date().timeIntervalSince1970 * 1000))
                         }
                     },
-                    onDisconnected: { _ in },
+                    onDisconnected: { _ in signal.finish() },
                     onInvoke: { request in
                         BridgeInvokeResponse(
                             id: request.id,
@@ -158,10 +183,9 @@ final class GatewayOperatorFleet {
                                 message: "INVALID_REQUEST: background operator sessions cannot invoke node commands"))
                     })
                 attempt = 0
-                // connect returns at readiness; the channel owns the live connection.
-                repeat {
-                    try await Task.sleep(for: .seconds(1))
-                } while await runtime.session.currentRoute() != nil
+                // Finishing before connect returns is safe: the iterator still sees the disconnect.
+                var waiter = disconnection.makeAsyncIterator()
+                _ = await waiter.next()
             } catch {
                 guard !Task.isCancelled, self.runtimes[key]?.id == runtime.id else { break }
                 // An in-place reconnect can retire an admission without canceling this runtime.
@@ -201,6 +225,7 @@ final class GatewayOperatorFleet {
             clientId: nodeOptions.clientId,
             clientMode: "ui",
             clientDisplayName: nodeOptions.clientDisplayName,
+            deviceIdentityProfile: nodeOptions.deviceIdentityProfile,
             includeDeviceIdentity: true,
             allowStoredDeviceAuth: nodeOptions.allowStoredDeviceAuth,
             deviceAuthGatewayID: nodeOptions.deviceAuthGatewayID)
@@ -333,9 +358,25 @@ extension GatewayConnectionController {
                 currentCredentials.suppressStoredDeviceAuth == credentials.suppressStoredDeviceAuth &&
                 GatewayTLSStore.loadFingerprint(stableID: stableID) == route.1?.expectedFingerprint
         }
-        let nodeOptions = await makeConnectOptions(
-            deviceAuthGatewayID: GatewaySettingsStore.authenticationOwnerID(routeStableID: stableID),
-            allowStoredDeviceAuth: !credentials.suppressStoredDeviceAuth)
+        let device = UIDevice.current
+        let displayName = NodeDisplayName.resolve(
+            existing: UserDefaults.standard.string(forKey: "node.displayName"),
+            deviceName: device.name,
+            interfaceIdiom: device.userInterfaceIdiom)
+        // The fleet normalizes these identity inputs to its operator role. Only the focused
+        // route needs to query OS permissions or persist a default node display name.
+        let identityOptions = GatewayConnectOptions(
+            role: "operator",
+            scopes: [],
+            caps: [],
+            commands: [],
+            permissions: [:],
+            clientId: "openclaw-ios",
+            clientMode: "ui",
+            clientDisplayName: displayName,
+            allowStoredDeviceAuth: !credentials.suppressStoredDeviceAuth,
+            deviceAuthGatewayID: GatewayStableIdentifier.exact(
+                GatewaySettingsStore.authenticationOwnerID(routeStableID: stableID)))
         // Endpoint and permission work may outlive Forget's initial invalidation.
         // Its retained registry row is cleanup ownership, not fresh admission authority.
         guard isCurrent() else { return nil }
@@ -355,7 +396,8 @@ extension GatewayConnectionController {
             token: credentials.token,
             bootstrapToken: credentials.bootstrapToken,
             password: credentials.password,
-            nodeOptions: nodeOptions,
-            ingressAuthorization: ingressAuthorization)
+            nodeOptions: identityOptions,
+            ingressAuthorization: ingressAuthorization,
+            personalTailscaleAuthentication: entry.personalTailscaleAuthentication == true)
     }
 }

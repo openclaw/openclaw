@@ -119,55 +119,77 @@ describe("session lifecycle state", () => {
   beforeEach(() => setRuntimeConfigSnapshot({}));
   afterEach(clearRuntimeConfigSnapshot);
 
-  const goalEntry: SessionEntry = {
-    sessionId: "goal-session",
-    updatedAt: 1_000,
-    startedAt: 1_000,
+  const goalEntry = {
+    ...runningEntry,
     lifecycleRunId: "goal-run",
     goal: createSessionGoalFixture("goal-1", "Finish the work", {
       createdAt: 1_000,
       updatedAt: 1_000,
       tokensUsed: 12,
     }),
-  };
-  const goalFailure: LifecycleEvent = {
-    sessionId: "goal-session",
-    runId: "goal-run",
-    ts: 2_000,
+  } satisfies SessionEntry;
+  const goalFailure = lifecycleEvent(
+    { phase: "error", endedAt: 2_000, error: "stream disconnected before completion" },
+    { runId: "goal-run" },
+  );
+  const goalStop: LifecycleEvent = {
+    ...goalFailure,
     data: {
-      phase: "error",
-      startedAt: 1_000,
-      endedAt: 2_000,
-      error: "stream disconnected before completion",
+      ...goalFailure.data,
+      phase: "end",
+      status: "cancelled",
+      aborted: true,
+      stopReason: "rpc",
     },
   };
 
-  it.each([
-    { phase: "error", stopReason: undefined, status: "failed" },
-    { phase: "end", stopReason: "error", status: "failed" },
-    { phase: "end", stopReason: "timeout", status: "timeout" },
-  ])("pauses an active goal when its run settles as $status via $phase", async (terminal) => {
-    const stopped = await persistLifecycle(goalEntry, {
-      ...goalFailure,
-      data: { ...goalFailure.data, phase: terminal.phase, stopReason: terminal.stopReason },
+  it("retains the writer that took over a marked lifecycle during graceful shutdown", () => {
+    const entry = {
+      ...runningEntry,
+      lifecycleRunId: "predecessor",
+      activeWriterRunId: "successor",
+      resumeAfterRestart: { operatorSource: { kind: "unavailable", reason: "no-source" } },
+    } as const;
+    const operatorSource = {
+      kind: "channel-owner",
+      sender: { channelId: "discord", accountId: "default", senderId: "111" },
+    } as const;
+    const start: SessionLifecyclePatchInput = {
+      canonicalKey: "agent:main:takeover",
+      currentLifecycleGeneration: getAgentEventLifecycleGeneration(),
+      exactCronRun: false,
+      event: startEvent(1_500, "successor"),
+      gatewayShutdown: true,
+      restartOperatorSource: operatorSource,
+    };
+    expect(
+      projectSessionLifecyclePatch(entry, { ...start, gatewayShutdown: undefined }).patch,
+    ).not.toHaveProperty("resumeAfterRestart");
+    const started = projectSessionLifecyclePatch(entry, start).patch;
+    const marker = { sourceRunId: "successor", operatorSource };
+    expect(started).toMatchObject({ lifecycleRunId: "successor", resumeAfterRestart: marker });
+    const successor = { ...entry, ...started };
+    const completed = projectSessionLifecyclePatch(successor, {
+      ...start,
+      event: lifecycleEvent({ phase: "end", stopReason: "end_turn" }, { runId: "successor" }),
+    }).patch;
+    expect({ ...successor, ...completed }).toMatchObject({
+      status: "done",
+      resumeAfterRestart: undefined,
     });
-    expect(stopped.status).toBe(terminal.status);
-    expect(stopped.goal).toMatchObject({
-      id: "goal-1",
-      objective: "Finish the work",
-      status: "paused",
-      pausedAt: 2_000,
-      updatedAt: 2_000,
-      tokensUsed: 12,
-      lastStatusNote: expect.stringContaining("stream disconnected before completion"),
+    const stopped = projectSessionLifecyclePatch(successor, {
+      ...start,
+      event: lifecycleEvent(
+        { phase: "end", aborted: true, stopReason: "restart" },
+        { runId: "successor" },
+      ),
+      restartOperatorSource: undefined,
+    }).patch;
+    expect(stopped).toMatchObject({
+      status: "killed",
+      lastRunId: "successor",
+      resumeAfterRestart: marker,
     });
-    const next = await persistLifecycle(stopped, {
-      ...goalFailure,
-      runId: "next-run",
-      ts: 3_000,
-      data: { phase: "start", startedAt: 3_000 },
-    });
-    expect(next.goal).toEqual(stopped.goal);
   });
 
   it("preserves an already paused goal on run failure", async () => {
@@ -177,7 +199,8 @@ describe("session lifecycle state", () => {
 
   it.each([
     { phase: "start", startedAt: 1_000 },
-    { phase: "end", endedAt: 2_000 },
+    { phase: "end", endedAt: 2_000, stopReason: "stop" },
+    { phase: "end", aborted: true, stopReason: "superseded", endedAt: 2_000 },
     { phase: "end", yielded: true, livenessState: "waiting", endedAt: 2_000 },
     { phase: "error", aborted: true, stopReason: "restart", endedAt: 2_000 },
   ])("keeps the goal active for non-failure lifecycle $phase / $stopReason", async (data) => {
@@ -186,20 +209,50 @@ describe("session lifecycle state", () => {
     );
   });
 
-  it("does not pause the goal for a stale run or pre-reset session failure (#88538)", async () => {
-    for (const event of [
-      { ...goalFailure, sessionId: "old-session" },
-      { ...goalFailure, runId: "old-run", data: { ...goalFailure.data, startedAt: 500 } },
-    ]) {
-      expect((await persistLifecycle(goalEntry, event)).goal).toEqual(goalEntry.goal);
-    }
-  });
+  it.each([true, false])(
+    "stops an admitted pre-run Goal only for its own input (own: %s)",
+    async (own) => {
+      const stopped = await persistLifecycle(goalEntry, {
+        ...goalStop,
+        runId: own ? "goal-run" : "queued-run",
+        data: { ...goalStop.data, executionStarted: false },
+      });
+      expect(stopped.goal?.status).toBe(own ? "paused" : "active");
+      expect(stopped.goal?.lastStatusNote).toBe(
+        own ? "Paused after an interruption. Resume to continue." : undefined,
+      );
+      if (!own) {
+        expect(stopped).toEqual(goalEntry);
+      }
+    },
+  );
+
+  it.each([goalFailure, goalStop])(
+    "preserves newer Goal/session ownership (#88538) via $data.phase / $data.stopReason",
+    async (event) => {
+      for (const newer of [
+        { ...goalEntry, sessionId: "new-session" },
+        { ...goalEntry, lifecycleRunId: "new-run", startedAt: 2_500 },
+        { ...goalEntry, goal: { ...goalEntry.goal!, updatedAt: 2_500 } },
+        {
+          ...goalEntry,
+          goal: { ...goalEntry.goal!, id: "replacement-goal", createdAt: 2_500, updatedAt: 2_500 },
+        },
+      ]) {
+        const persisted = await persistLifecycle(newer, {
+          ...event,
+          data: { ...event.data, startedAt: 1_000 },
+        });
+        expect(persisted.goal).toEqual(newer.goal);
+      }
+    },
+  );
 
   it("records an explicitly captured preparation failure only on its unowned session revision", () => {
     const entry: SessionEntry = {
-      sessionId: "preparation-session",
+      ...freshEntry,
       lifecycleRevision: "preparation-revision",
-      updatedAt: 900,
+      goal: goalEntry.goal,
     };
     const input: SessionLifecyclePatchInput = {
       canonicalKey: "agent:main:preparation",
@@ -315,7 +368,7 @@ describe("session lifecycle state", () => {
     },
   );
 
-  it("settles a same-run terminal event whose outer start time predates its embedded start", async () => {
+  it("settles a same-run terminal before its embedded start and refuses a delayed same-run start", async () => {
     const started = await persistLifecycle(freshEntry, startEvent(2_000, "run-a"));
     const completed = await persistLifecycle(
       started,
@@ -330,57 +383,34 @@ describe("session lifecycle state", () => {
       startedAt: 1_900,
       endedAt: 3_000,
       runtimeMs: 1_100,
-    });
-    expect(completed.lifecycleRunId).toBeUndefined();
-  });
-
-  it("does not reopen a terminal row when its same-run start persistence arrives late", async () => {
-    const completed = await persistLifecycle(
-      {
-        sessionId: "session-id",
-        updatedAt: 2_000,
-        status: "done",
-        startedAt: 1_000,
-        endedAt: 2_000,
-        runtimeMs: 1_000,
-        lastRunId: "run-a",
-      },
-      { ...startEvent(1_000, "run-a"), ts: 2_100 },
-    );
-
-    expect(completed).toMatchObject({
-      status: "done",
-      endedAt: 2_000,
       lastRunId: "run-a",
     });
+    expect(completed.lifecycleRunId).toBeUndefined();
+    expect(await persistLifecycle(completed, { ...startEvent(1_900, "run-a"), ts: 3_100 })).toEqual(
+      completed,
+    );
   });
 
   it.each([false, true])(
     "keeps provider ownership while recording the client terminal run (separate fact: %s)",
     async (separate) => {
-      const started = await persistLifecycle(
-        freshEntry,
-        {
-          ...startEvent(1_000, "provider-run"),
-          ...(!separate ? { clientRunId: "client-run" } : {}),
-        },
-        undefined,
-        separate ? "client-run" : undefined,
-      );
+      const persistClientRun = (entry: SessionEntry, event: LifecycleEvent) =>
+        persistLifecycle(
+          entry,
+          { ...event, ...(!separate ? { clientRunId: "client-run" } : {}) },
+          undefined,
+          separate ? "client-run" : undefined,
+        );
+      const started = await persistClientRun(freshEntry, startEvent(1_000, "provider-run"));
       expect(started.lifecycleRunId).toBe("provider-run");
       expect(started.status).toBeUndefined();
 
-      const completed = await persistLifecycle(
+      const completed = await persistClientRun(
         started,
         lifecycleEvent(
           { phase: "end", startedAt: 1_000, endedAt: 2_000 },
-          {
-            runId: "provider-run",
-            ...(!separate ? { clientRunId: "client-run" } : {}),
-          },
+          { runId: "provider-run" },
         ),
-        undefined,
-        separate ? "client-run" : undefined,
       );
 
       expect(completed.lifecycleRunId).toBeUndefined();
@@ -390,13 +420,7 @@ describe("session lifecycle state", () => {
 
   it("clears inherited run ownership when a start event has no run id", async () => {
     const started = await persistLifecycle(
-      {
-        sessionId: "session-id",
-        updatedAt: 900,
-        startedAt: 900,
-        lifecycleRunId: "old-run",
-        lastRunId: "old-run",
-      },
+      { ...freshEntry, startedAt: 900, lifecycleRunId: "old-run", lastRunId: "old-run" },
       startEvent(2_000),
     );
 
@@ -405,6 +429,32 @@ describe("session lifecycle state", () => {
   });
 
   it.each([
+    terminalCase("error", goalFailure.data),
+    terminalCase("error final", { ...goalFailure.data, phase: "end", stopReason: "error" }),
+    terminalCase(
+      "timeout final",
+      { ...goalFailure.data, phase: "end", stopReason: "timeout" },
+      "timeout",
+    ),
+    // operator-run-cancellation also uses rpc: chat-abort publishes this shape
+    // without the private authority-revoked diagnostic, so it cannot prove Stop.
+    terminalCase(
+      "RPC authority revocation or Stop",
+      {
+        phase: "end",
+        status: "cancelled",
+        aborted: true,
+        stopReason: "rpc",
+        startedAt: 1_050,
+      },
+      "killed",
+      true,
+    ),
+    terminalCase(
+      "end_turn without yield metadata",
+      { phase: "end", livenessState: "paused", stopReason: "end_turn" },
+      "done",
+    ),
     terminalCase(
       "hook-handled turn without provider dispatch",
       { phase: "end", providerStarted: false },
@@ -412,6 +462,12 @@ describe("session lifecycle state", () => {
     ),
     terminalCase("aborted", { phase: "end", stopReason: "aborted" }, "killed", true),
     terminalCase("signal-only cancellation", { phase: "end", aborted: true }, "killed", true),
+    terminalCase(
+      "unattributed cancellation",
+      { phase: "end", status: "cancelled" },
+      "killed",
+      true,
+    ),
     terminalCase(
       "provider timeout",
       {
@@ -437,8 +493,11 @@ describe("session lifecycle state", () => {
       livenessState: "paused",
       stopReason: "end_turn",
     }),
-  ])("persists $name terminal state", async ({ data, status, abortedLastRun }) => {
-    const persisted = await persistLifecycle(runningEntry, lifecycleEvent(data));
+  ])("persists $name terminal state and Goal status", async ({ data, status, abortedLastRun }) => {
+    const persisted = await persistLifecycle(
+      goalEntry,
+      lifecycleEvent(data, { runId: "goal-run" }),
+    );
 
     expect(persisted).toMatchObject({
       status,
@@ -447,22 +506,37 @@ describe("session lifecycle state", () => {
       runtimeMs: 750,
       abortedLastRun,
     });
+    expect(persisted.goal).toMatchObject(
+      status === "done"
+        ? goalEntry.goal
+        : {
+            ...goalEntry.goal,
+            status: "paused",
+            pausedAt: 1_800,
+            updatedAt: 1_800,
+            lastStatusNote:
+              status === "killed"
+                ? "Paused after an interruption. Resume to continue."
+                : expect.stringContaining("Paused after an error."),
+          },
+    );
+    if (status !== "killed" && data.error) {
+      expect(persisted.goal?.lastStatusNote).toContain(data.error);
+    }
+    const next = await persistLifecycle(persisted, startEvent(2_100, "next-run"));
+    expect(next.goal).toEqual(persisted.goal);
   });
 
-  it.each([
-    { name: "visible run", controlUiVisible: true, lastActivityAt: 1_800 },
-    { name: "hidden run", controlUiVisible: false, lastActivityAt: 1_000 },
-  ])(
-    "records unread-worthy completion activity for a $name",
-    async ({ controlUiVisible, lastActivityAt }) => {
-      const persisted = await persistLifecycle(
-        { ...runningEntry, lastActivityAt: 1_000 },
-        lifecycleEvent({ phase: "end", endedAt: 1_800 }, { controlUiVisible }),
-      );
+  it("leaves unread activity alone when a visible run ends without a new visible reply", async () => {
+    // A run that ended in NO_REPLY added nothing to read; its transcript has no visible reply.
+    const visibleRun = { ts: 2_000, controlUiVisible: true };
+    const persisted = await persistLifecycle(
+      { ...runningEntry, lastActivityAt: 1_000 },
+      lifecycleEvent({ phase: "end", endedAt: 1_800 }, visibleRun),
+    );
 
-      expect(persisted.lastActivityAt).toBe(lastActivityAt);
-    },
-  );
+    expect(persisted.lastActivityAt).toBe(1_000);
+  });
 
   it("retains yielded continuation custody without recording a terminal outcome", async () => {
     const yielded = await persistLifecycle(
@@ -496,18 +570,16 @@ describe("session lifecycle state", () => {
     expect(resumed.startedAt).toBe(2_100);
   });
 
-  it("does not infer pending continuation from end_turn without explicit yield metadata", async () => {
-    const persisted = await persistLifecycle(
+  it("preserves a settled run's failure when its yield arrives late", async () => {
+    const failed = await persistLifecycle(
       runningEntry,
-      lifecycleEvent({
-        phase: "end",
-        endedAt: 1_800,
-        livenessState: "paused",
-        stopReason: "end_turn",
-      }),
+      lifecycleEvent({ phase: "error", error: "Requester finished" }, { runId: "child" }),
     );
-
-    expect(persisted.status).toBe("done");
+    const yieldEvent = lifecycleEvent(
+      { phase: "end", yielded: true, livenessState: "paused", stopReason: "end_turn" },
+      { runId: "child" },
+    );
+    expect(await persistLifecycle(failed, yieldEvent)).toEqual(failed);
   });
 
   it.each([

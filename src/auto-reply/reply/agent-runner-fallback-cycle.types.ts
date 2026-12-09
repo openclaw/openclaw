@@ -4,10 +4,9 @@ import type { RunEntryCandidateOptions } from "../../agents/embedded-agent-runne
 import type { DeferredEmbeddedRunLifecycleManager } from "../../agents/embedded-agent-runner/run/deferred-lifecycle-owner.js";
 import type { RunEmbeddedAgentParams } from "../../agents/embedded-agent-runner/run/params.js";
 import type { FastModeAutoProgressState } from "../../agents/fast-mode.js";
-import type { CompactionRequestBudget } from "../../agents/sessions/compaction/request-budget.js";
+import type { PreparedCandidateModelProfile } from "../../agents/model-profile.types.js";
 import type { SessionEntry } from "../../config/sessions.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
-import type { CronRunInference } from "../../cron/run-inference.js";
 import type { PreparedReplyTranscriptStart } from "../get-reply-options.types.js";
 import type { ThinkLevel } from "../thinking.js";
 import type { AgentLifecycleTerminalBackstop } from "./agent-lifecycle-terminal.js";
@@ -28,7 +27,6 @@ import type { DirectBlockDelivery } from "./reply-delivery.js";
 type AgentFallbackRunContext = {
   preparedRunAdmission: PreparedAgentRunAdmission;
   scheduledMessageActionTurnCapability?: string;
-  scheduledInference?: CronRunInference;
   turn: AgentTurnParams;
   runtimeConfig: OpenClawConfig;
   runId: string;
@@ -46,6 +44,7 @@ export type AgentFallbackCandidateCommonParams = RunEntryCandidateOptions &
     provider: string;
     model: string;
     candidateThinkLevel?: ThinkLevel;
+    preparedModelProfile: PreparedCandidateModelProfile;
     candidateFastMode: Pick<RunEmbeddedAgentParams, "fastMode" | "fastModeAutoOnSeconds">;
     runLane: RunEmbeddedAgentParams["lane"];
     suppressQueuedUserPersistenceForCandidate: boolean;
@@ -58,7 +57,10 @@ export type AgentFallbackCandidateCommonParams = RunEntryCandidateOptions &
     signalExecutionPhaseForTyping: NonNullable<RunEmbeddedAgentParams["onExecutionPhase"]>;
     prepareAgentRunStart: () => void | Promise<void>;
     notifyAgentRunStart: (transcriptStart?: PreparedReplyTranscriptStart | null) => void;
-    hasAgentRunStarted: () => boolean;
+    notifyScheduledExecutionStarted: (
+      lifecycleBackstop: AgentLifecycleTerminalBackstop,
+      resolveSessionKey: () => string | undefined,
+    ) => Promise<void>;
     preserveProgressCallbackStartOrder: boolean;
     onLifecycleBackstop: (backstop: AgentLifecycleTerminalBackstop) => void;
     deferredLifecycle: DeferredEmbeddedRunLifecycleManager;
@@ -67,7 +69,6 @@ export type AgentFallbackCandidateCommonParams = RunEntryCandidateOptions &
 export type AgentFallbackCycleState = {
   maintenanceAuthProfile?: CompletedAgentAuthSelection;
   sessionWriter?: Extract<AgentTurnInternalResult, { kind: "settled" }>["sessionWriter"];
-  compactionRequestBudget?: CompactionRequestBudget;
   deferredLifecycle: DeferredEmbeddedRunLifecycleManager;
   lifecycleGeneration: string;
   /** Turn admission time; terminal backstops must not stamp failure time as the start. */
@@ -107,11 +108,8 @@ export type AgentFallbackCycleParams = AgentFallbackRunContext & {
   directBlockDeliveries: DirectBlockDelivery[];
   createAgentRunStartCallbacks: () => Pick<
     AgentFallbackCandidateCommonParams,
-    | "prepareAgentRunStart"
-    | "notifyAgentRunStart"
-    | "hasAgentRunStarted"
-    | "signalExecutionPhaseForTyping"
-  > & { close: () => void };
+    "prepareAgentRunStart" | "notifyAgentRunStart" | "signalExecutionPhaseForTyping"
+  > & { hasAgentRunStarted: () => boolean; close: () => void };
   notifyUserAboutCompaction: boolean;
   modelPatch: {
     captureFallbackFailure: (attempts: RuntimeFallbackAttempt[]) => boolean | undefined;

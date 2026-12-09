@@ -1,7 +1,9 @@
 import { normalizeProviderId } from "@openclaw/model-catalog-core/provider-id";
+import { isLoopbackIpAddress } from "@openclaw/net-policy/ip";
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
+import { extractEmbeddingUsage } from "../../packages/llm-core/src/usage-cost.js";
 import { resolveAzureApiVersionRequestTarget } from "../../packages/memory-host-sdk/src/host/azure-api-version-request.js";
 import { readEmbeddingVectors } from "../../packages/memory-host-sdk/src/host/embedding-vectors.js";
 import {
@@ -9,7 +11,6 @@ import {
   debugEmbeddingsLog,
   embeddingResponseLogMeta,
 } from "../../packages/memory-host-sdk/src/host/embeddings-debug.js";
-import { extractEmbeddingUsage } from "../../packages/memory-host-sdk/src/host/embeddings-remote-fetch.js";
 import { withRemoteHttpResponse } from "../../packages/memory-host-sdk/src/host/remote-http.js";
 import {
   createProviderHttpError,
@@ -24,6 +25,7 @@ import { redactProviderResponseErrorText } from "../agents/provider-request-head
 import type { ModelProviderConfig } from "../config/types.models.js";
 import { normalizeResolvedSecretInputString } from "../config/types.secrets.js";
 import { readResponseTextPrefix } from "../infra/http-body.js";
+import { normalizeHostname } from "../infra/net/hostname.js";
 import { fetchWithRuntimeDispatcher } from "../infra/net/runtime-fetch.js";
 import type { SsrFPolicy } from "../infra/net/ssrf.js";
 import { appendConfigPathSegment } from "../shared/dot-path.js";
@@ -35,9 +37,11 @@ import {
   EMBEDDING_DEADLINE_CONTROL,
   type EmbeddingInput,
   type EmbeddingProvider,
-  type EmbeddingProviderAdapter,
   type EmbeddingProviderCallOptions,
-  type EmbeddingProviderCreateOptions,
+} from "./embedding-provider-runtime-types.js";
+import type {
+  EmbeddingProviderAdapter,
+  EmbeddingProviderCreateOptions,
 } from "./embedding-provider-types.js";
 
 const EMBEDDING_ERROR_BODY_MAX_BYTES = 8 * 1024;
@@ -289,6 +293,11 @@ function resolveConfiguredProvider(
     : undefined;
 }
 
+function isLoopbackBaseUrl(baseUrl: string): boolean {
+  const hostname = normalizeHostname(URL.parse(baseUrl)?.hostname ?? "");
+  return hostname === "localhost" || isLoopbackIpAddress(hostname);
+}
+
 function embeddingInputToText(input: EmbeddingInput): string {
   if (typeof input === "string") {
     return input;
@@ -429,9 +438,7 @@ async function postEmbeddingRequest(params: {
       },
     });
   } catch (error) {
-    throw callOptions?.signal?.aborted
-      ? error
-      : attachLocalServiceDiagnostics(error, localServiceLease);
+    throw await attachLocalServiceDiagnostics(error, localServiceLease, callOptions?.signal);
   } finally {
     localServiceLease?.release();
   }
@@ -566,6 +573,9 @@ export const openAICompatibleEmbeddingProviderAdapter: EmbeddingProviderAdapter 
       runtime: {
         id: OPENAI_COMPATIBLE_EMBEDDING_PROVIDER_ID,
         inlineBatchTimeoutMs: 10 * 60_000,
+        // Bound the indexing backlog for same-host servers that queue requests,
+        // preserving capacity for interactive query embeddings.
+        ...(isLoopbackBaseUrl(client.baseUrl) ? { inlineIndexConcurrency: 1 } : {}),
         cacheKeyData,
         ...(legacyHeaders
           ? {

@@ -36,6 +36,8 @@ export function createPluginRecord(params: {
   id: string;
   generationOverlap?: boolean;
   nativeSessionCatalog?: PluginRecord["nativeSessionCatalog"];
+  manifestModelDefaults?: PluginRecord["manifestModelDefaults"];
+  agentSkillsDir?: string;
   name?: string;
   description?: string;
   packageVersion?: string;
@@ -70,6 +72,10 @@ export function createPluginRecord(params: {
     id: params.id,
     generationOverlap: params.generationOverlap,
     nativeSessionCatalog: params.nativeSessionCatalog,
+    ...(params.manifestModelDefaults
+      ? { manifestModelDefaults: params.manifestModelDefaults }
+      : {}),
+    ...(params.agentSkillsDir ? { agentSkillsDir: params.agentSkillsDir } : {}),
     name: params.name ?? params.id,
     description: params.description,
     packageVersion: params.packageVersion,

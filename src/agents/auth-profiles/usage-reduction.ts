@@ -10,10 +10,16 @@ import type {
   ProfileUsageStats,
 } from "./types.js";
 import { computeNextProfileUsageStats, resolveUsageWindowUntil } from "./usage-failure-state.js";
-import { isBlockedWindowActiveForModel } from "./usage-state.js";
+import {
+  isActiveUnusableWindow,
+  isBlockedWindowActiveForModel,
+  isProviderManagedCooldownReason,
+} from "./usage-state.js";
 
 export type WhamCooldownProbeResult = {
   available?: true;
+  /** Ordinary capacity can recover other model-scoped blocks while this model is restricted. */
+  exceptModel?: string;
   cooldownMs: number;
   cooldownClassification?: AuthProfileCooldownClassification;
   blockedUntil?: number;
@@ -28,6 +34,7 @@ export function isSameWhamCredential(
     current?.type === "oauth" &&
     normalizeProviderId(expected.provider) === normalizeProviderId(current.provider) &&
     expected.access === current.access &&
+    expected.idToken === current.idToken &&
     expected.accountId === current.accountId
   );
 }
@@ -48,15 +55,12 @@ function applyWhamCooldownResult(params: {
     params.existing.cooldownUntil,
     params.now,
   );
-  const existingActiveBlockedUntil = resolveActiveWindowUntil(
-    params.existing.blockedUntil,
-    params.now,
-  );
   if (params.whamResult.blockedUntil) {
     return {
       ...params.computed,
       lastProbeAt: params.now,
-      blockedUntil: Math.max(existingActiveBlockedUntil, params.whamResult.blockedUntil),
+      // The authenticated quota snapshot supersedes an older reset, even if earlier.
+      blockedUntil: params.whamResult.blockedUntil,
       blockedReason: "subscription_limit",
       blockedSource: "wham",
       blockedModel: undefined,
@@ -65,14 +69,14 @@ function applyWhamCooldownResult(params: {
       cooldownReason: undefined,
       cooldownClassification: undefined,
       cooldownModel: undefined,
+      rateLimitReset: undefined,
     };
   }
   const { cooldownClassification } = params.whamResult;
   if (
     !cooldownClassification &&
     (params.reason === "rate_limit" ||
-      (!params.whamResult.available &&
-        params.computed.blockedReason === "subscription_limit" &&
+      (params.computed.blockedReason === "subscription_limit" &&
         isBlockedWindowActiveForModel(params.computed, params.now)))
   ) {
     // A probe without an exhausted window or auth evidence adds no local delay:
@@ -96,6 +100,7 @@ function applyWhamCooldownResult(params: {
       : params.computed.cooldownReason,
     cooldownClassification,
     cooldownModel: cooldownClassification ? undefined : params.computed.cooldownModel,
+    rateLimitReset: undefined,
   };
 }
 
@@ -104,6 +109,14 @@ export function reconcileWhamBlock(
   result: WhamCooldownProbeResult,
   now: number,
 ): ProfileUsageStats {
+  if (
+    result.exceptModel &&
+    (stats.blockedScope !== "model" ||
+      !stats.blockedModel ||
+      stats.blockedModel === result.exceptModel)
+  ) {
+    return stats;
+  }
   return {
     ...stats,
     blockedUntil: result.blockedUntil,
@@ -118,6 +131,7 @@ export function reconcileWhamBlock(
           cooldownReason: undefined,
           cooldownClassification: undefined,
           cooldownModel: undefined,
+          rateLimitReset: undefined,
         }
       : {}),
   };
@@ -128,9 +142,12 @@ export type AuthProfileFailureReduction = {
   observedAt: number;
   reason: AuthProfileFailureReason;
   modelId?: string;
+  sharedRateLimit?: boolean;
   retryAfterMs?: number;
   whamResult: WhamCooldownProbeResult | null;
   probeEligible: boolean;
+  /** Resolved by the caller: workers cannot read plugin metadata. */
+  providerManagesAvailability?: boolean;
 };
 
 export type PersonalAuthProfileUsageReduction =
@@ -163,11 +180,32 @@ export function reduceAuthProfileFailure(
   if (reason === "no_error_details" && !currentWhamResult) {
     return undefined;
   }
+  // Readers never enforce a provider-managed capacity window (for example one stored
+  // before the provider opted in). Treat it as already expired, so a later failure
+  // neither inherits its deadline nor escalates from its stale failure count.
+  const stored =
+    previousStats &&
+    input.providerManagesAvailability &&
+    isProviderManagedCooldownReason(previousStats.cooldownReason) &&
+    isActiveUnusableWindow(previousStats.cooldownUntil, now)
+      ? { ...previousStats, cooldownUntil: now }
+      : previousStats;
   const existing =
-    currentWhamResult?.available && previousStats?.blockedReason === "subscription_limit"
-      ? reconcileWhamBlock(previousStats, currentWhamResult, now)
-      : (previousStats ?? {});
+    currentWhamResult?.available && stored?.blockedReason === "subscription_limit"
+      ? reconcileWhamBlock(stored, currentWhamResult, now)
+      : (stored ?? {});
   const computed = computeNextProfileUsageStats({ existing, now, reason, modelId, retryAfterMs });
+  // One model's reply cannot disprove an overlapping, explicitly shared provider floor.
+  const previous = existing.rateLimitReset;
+  if (
+    input.sharedRateLimit !== undefined &&
+    computed !== existing &&
+    computed.rateLimitReset?.model &&
+    (input.sharedRateLimit || (previous && !previous.model && previous.at > now)) &&
+    resolveUsageWindowUntil(now, retryAfterMs ?? 0) > now
+  ) {
+    return { ...computed, rateLimitReset: { at: computed.rateLimitReset.at } };
+  }
   return currentWhamResult
     ? applyWhamCooldownResult({ existing, computed, now, reason, whamResult: currentWhamResult })
     : computed;

@@ -9,6 +9,7 @@ import { visibleSessionMatches } from "../../lib/sessions/navigation.ts";
 import { resolveUiConversationIdentity } from "../../lib/sessions/session-key.ts";
 import { captureChatConnectionOwner } from "./chat-connection-owner.ts";
 import {
+  getAcceptedChatHistorySession,
   getChatHistoryLoadState,
   isExpiredIncognitoSession,
   isInitialChatHistoryUnavailable,
@@ -30,7 +31,7 @@ import { resolveDisplayedLeafEntryId } from "./chat-send-request.ts";
 import {
   chatSendHoldReason,
   surfaceChatDeliveryFailure,
-  OFFLINE_QUEUE_STORAGE_ERROR,
+  chatOfflineQueueStorageError,
 } from "./chat-send-support.ts";
 import { getPendingChatPickerPatch } from "./chat-settings-patches.ts";
 import { isQueuedMessageBeingEdited } from "./queued-message-edit.ts";
@@ -61,25 +62,25 @@ export function waitForQueuedChatHistory(
   | Promise<{ item: ChatQueueItem; expectedLeafEntryId: string | null | undefined } | null>
   | undefined {
   const sessionKey = item.sessionKey ?? queuedSessionKey;
-  if (
-    !host.connected ||
-    !host.client ||
-    !visibleSessionMatches(host, sessionKey, item.agentId) ||
-    (!host.chatLoading && !isInitialChatHistoryUnavailable(host))
-  ) {
+  if (!host.connected || !host.client || !visibleSessionMatches(host, sessionKey, item.agentId)) {
+    return undefined;
+  }
+  const historyReady = !host.chatLoading && !isInitialChatHistoryUnavailable(host);
+  if (historyReady && !options?.queueModePendingHistory) {
     return undefined;
   }
   const connectionIsCurrent = captureChatConnectionOwner(host);
   const sessions = host.sessions;
   const history = getChatHistoryLoadState(host);
   // Background outbox wakeups cannot take over the transcript's visible Retry action.
-  if (history.phase === "failed") {
+  if (!historyReady && history.phase === "failed") {
     return Promise.resolve(null);
   }
   // The outbox already owns the draft. Join startup before reusing cached
   // session/branch identity, without issuing a competing history request.
-  const loading =
-    history.phase === "in-flight"
+  const loading = historyReady
+    ? Promise.resolve(true)
+    : history.phase === "in-flight"
       ? history.promise
       : loadChatHistory(host, {
           startup: isInitialChatHistoryUnavailable(host),
@@ -98,7 +99,26 @@ export function waitForQueuedChatHistory(
     ) {
       return null;
     }
-    return { item: current, expectedLeafEntryId: resolveQueuedChatLeaf(host, current, options) };
+    // The follow-up mode was captured before initial history knew whether a
+    // run existed. An idle conversation starts normally, just like a ready pane.
+    const settled = getChatHistoryLoadState(host);
+    const session =
+      settled.phase === "committed" ? settled.sessionInfo : getAcceptedChatHistorySession(host);
+    const ready =
+      current.queueMode && session?.hasActiveRun === false && !hasDirectSessionRun(host)
+        ? updateQueuedSendItem(host, options?.storageMode ?? "durable", current.id, (entry) => ({
+            ...entry,
+            queueMode: undefined,
+          }))
+        : current;
+    if (!ready) {
+      const retained = readQueuedMessageById(host, current.id);
+      if (retained && sameQueuedDeliveryVersion(retained, current)) {
+        setChatError(host, chatOfflineQueueStorageError());
+      }
+      return null;
+    }
+    return { item: ready, expectedLeafEntryId: resolveQueuedChatLeaf(host, ready, options) };
   });
 }
 
@@ -138,7 +158,8 @@ export function finishChatDeliveryAdmission(
   if (!current) {
     return "failed";
   }
-  if (current.sendState === "held") {
+  // Preparation can yield after the drain's edit check; revalidate before dispatch.
+  if (current.sendState === "held" || isQueuedMessageBeingEdited(host, current.id)) {
     return "pending";
   }
   if (isExpiredIncognitoSession(host, route)) {
@@ -168,7 +189,7 @@ export function finishChatDeliveryAdmission(
   ) {
     const parked = setState(reconnectSafeQueuedSendState(host));
     if (!parked) {
-      setChatError(host, OFFLINE_QUEUE_STORAGE_ERROR);
+      setChatError(host, chatOfflineQueueStorageError());
       return "failed";
     }
     return "pending";
@@ -199,7 +220,7 @@ export async function settleDeliverySettings(
     if (current?.sendState !== "waiting-model") {
       current = setState("waiting-model");
       if (!current) {
-        setChatError(host, OFFLINE_QUEUE_STORAGE_ERROR);
+        setChatError(host, chatOfflineQueueStorageError());
       }
     }
     const ready = await pendingSettings;
@@ -215,7 +236,7 @@ export async function settleDeliverySettings(
       const restored =
         routeVisible(current.agentId) && restoreRejectedChatDelivery(host, current, options);
       if (!restored && !setState("failed", INTERRUPTED_SETTINGS_WAIT_ERROR)) {
-        setChatError(host, OFFLINE_QUEUE_STORAGE_ERROR);
+        setChatError(host, chatOfflineQueueStorageError());
       }
       return "failed";
     }
@@ -227,7 +248,7 @@ export async function settleDeliverySettings(
     current = setState(reconnectSafeQueuedSendState(host));
   }
   if (!current) {
-    setChatError(host, OFFLINE_QUEUE_STORAGE_ERROR);
+    setChatError(host, chatOfflineQueueStorageError());
     return "failed";
   }
   return deliver(current);

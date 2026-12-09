@@ -66,7 +66,7 @@ export function SessionStatusBadge(props: { presentation: SessionStatusPresentat
       {props.presentation.visible ? (
         <span
           class={["workboard-session-badge", `workboard-session-badge--${props.presentation.tone}`]}
-          title={props.presentation.title}
+          aria-description={props.presentation.title}
         >
           {props.presentation.label}
         </span>
@@ -84,8 +84,6 @@ export function SessionStatus(props: {
   let host!: HTMLElement;
   let trigger: HTMLButtonElement | undefined;
   let panel: HTMLDivElement | undefined;
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  let pointerInside = false;
   let open = false;
   let stopEnvironment: (() => void) | undefined;
   const releaseEnvironment = () => {
@@ -113,14 +111,7 @@ export function SessionStatus(props: {
       },
     });
   };
-  const clearTimer = () => {
-    if (timer !== undefined) {
-      clearTimeout(timer);
-      timer = undefined;
-    }
-  };
   const dismiss = () => {
-    clearTimer();
     releaseEnvironment();
     if (open && panel?.isConnected) {
       panel.hidePopover();
@@ -131,11 +122,7 @@ export function SessionStatus(props: {
     }
   };
   const show = () => {
-    clearTimer();
     if (!host.isConnected || !panel || !trigger || open) {
-      if (!open) {
-        releaseEnvironment();
-      }
       return;
     }
     watchEnvironment();
@@ -147,28 +134,6 @@ export function SessionStatus(props: {
     const viewport = host.ownerDocument.documentElement;
     panel.style.left = `${Math.max(8, Math.min(anchor.left, viewport.clientWidth - bounds.width - 8))}px`;
     panel.style.top = `${Math.max(8, anchor.bottom + bounds.height + 8 < viewport.clientHeight ? anchor.bottom + 6 : anchor.top - bounds.height - 6)}px`;
-  };
-  const enter = () => {
-    pointerInside = true;
-    clearTimer();
-    if (!open) {
-      watchEnvironment();
-      timer = setTimeout(show, 350);
-    }
-  };
-  const leave = () => {
-    pointerInside = false;
-    clearTimer();
-    watchEnvironment();
-    timer = setTimeout(() => {
-      timer = undefined;
-      if (!pointerInside && !host.contains(host.ownerDocument.activeElement)) {
-        dismiss();
-      }
-      if (!open) {
-        releaseEnvironment();
-      }
-    }, 150);
   };
   const identity = createMemo(() => `${props.context.id}:${props.presentation.visible}`);
   createEffect(identity, dismiss);
@@ -190,10 +155,8 @@ export function SessionStatus(props: {
             type="button"
             aria-expanded="false"
             aria-describedby={`${props.context.id}-session-status`}
-            onPointerEnter={enter}
-            onPointerLeave={leave}
             onFocus={show}
-            onBlur={leave}
+            onBlur={dismiss}
             onKeyDown={(event: KeyboardEvent) => event.stopPropagation()}
             onClick={(event: MouseEvent) => {
               event.stopPropagation();
@@ -210,8 +173,6 @@ export function SessionStatus(props: {
             class="workboard-session-status__popover"
             popover="manual"
             role="tooltip"
-            onPointerEnter={enter}
-            onPointerLeave={leave}
             onClick={(event: MouseEvent) => event.stopPropagation()}
           >
             <strong class="workboard-session-status__name">{props.context.sessionName}</strong>

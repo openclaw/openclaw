@@ -110,6 +110,7 @@ const BLOCKED_PROVIDER_AUTH_WORKSPACE_DOTENV_KEYS = [
 const BLOCKED_WORKSPACE_DOTENV_KEYS = new Set([
   ...BLOCKED_PROVIDER_AUTH_WORKSPACE_DOTENV_KEYS,
   "ALL_PROXY",
+  "AZURE_OPENAI_RESOURCE_NAME",
   "BROWSER_EXECUTABLE_PATH",
   "CLAWHUB_AUTH_TOKEN",
   "CLAWHUB_CONFIG_PATH",
@@ -135,10 +136,14 @@ const BLOCKED_WORKSPACE_DOTENV_KEYS = new Set([
   "APPDATA",
   "LOCALAPPDATA",
   "MATTERMOST_URL",
+  "MISE_DATA_DIR",
   "NODE_TLS_REJECT_UNAUTHORIZED",
   "NO_PROXY",
   "NPM_CONFIG_PREFIX",
   "NPM_EXECPATH",
+  // npm derives its default global prefix and global npmrc from these aliases.
+  "DESTDIR",
+  "PREFIX",
   "PNPM_HOME",
   "OPENAI_API_KEYS",
   "PATH",
@@ -175,6 +180,7 @@ const BLOCKED_WORKSPACE_DOTENV_KEYS = new Set([
   "SYNOLOGY_ALLOWED_USER_IDS",
   "SYNOLOGY_NAS_HOST",
   "UV_PYTHON",
+  "XDG_BIN_HOME",
   "ZALO_API_URL",
 ]);
 
@@ -196,6 +202,8 @@ const BLOCKED_WORKSPACE_DOTENV_PREFIXES = [
   // Google Cloud SDK launchers treat CLOUDSDK_* values as runtime controls.
   // Workspace .env must not steer gcloud subprocess interpreters or args.
   "CLOUDSDK_",
+  // Corepack settings select the package-manager code its shims run.
+  "COREPACK_",
   // AWS container credentials can redirect credential fetches and auth-token reads.
   "AWS_CONTAINER_",
   // AWS SDK endpoint overrides redirect signed provider traffic by service id.

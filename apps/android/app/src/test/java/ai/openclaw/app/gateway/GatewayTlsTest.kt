@@ -21,17 +21,19 @@ import kotlin.concurrent.thread
 
 class GatewayTlsTest {
   @Test
-  fun unreachableEndpointDoesNotAskForFingerprintButRetainsAnExistingPin() {
-    val result = GatewayTlsProbeResult(failure = GatewayTlsProbeFailure.ENDPOINT_UNREACHABLE)
-    assertEquals(
-      GatewayTlsTrustDecision.Failed(GatewayTlsProbeFailure.ENDPOINT_UNREACHABLE),
-      decideGatewayTlsTrust(storedFingerprint = null, systemTrustCandidate = true, probeResult = result),
-    )
-    val pin = "ab".repeat(32)
-    assertEquals(
-      GatewayTlsTrustDecision.PinnedTrust(pin),
-      decideGatewayTlsTrust(storedFingerprint = pin, systemTrustCandidate = true, probeResult = result),
-    )
+  fun unreachableOrTimedOutEndpointDoesNotAskForFingerprintButRetainsAnExistingPin() {
+    for (failure in listOf(GatewayTlsProbeFailure.ENDPOINT_UNREACHABLE, GatewayTlsProbeFailure.TLS_HANDSHAKE_TIMEOUT)) {
+      val result = GatewayTlsProbeResult(failure = failure)
+      assertEquals(
+        GatewayTlsTrustDecision.Failed(failure),
+        decideGatewayTlsTrust(storedFingerprint = null, systemTrustCandidate = true, probeResult = result, previouslyConnected = true),
+      )
+      val pin = "ab".repeat(32)
+      assertEquals(
+        GatewayTlsTrustDecision.PinnedTrust(pin),
+        decideGatewayTlsTrust(storedFingerprint = pin, systemTrustCandidate = true, probeResult = result, previouslyConnected = true),
+      )
+    }
   }
 
   @Test
@@ -98,19 +100,23 @@ class GatewayTlsTest {
     for (hasStoredPin in listOf(false, true)) {
       for (systemTrusted in listOf(false, true)) {
         for (candidate in listOf(false, true)) {
-          val decision =
-            decideGatewayTlsTrust(
-              storedFingerprint = stored.takeIf { hasStoredPin },
-              systemTrustCandidate = candidate,
-              probeResult = GatewayTlsProbeResult(fingerprintSha256 = observed, systemTrusted = systemTrusted),
-            )
-          if (!hasStoredPin && systemTrusted && candidate) {
-            assertEquals(GatewayTlsTrustDecision.SystemTrusted, decision)
-          } else {
-            val prompt = decision as GatewayTlsTrustDecision.PromptRequired
-            assertEquals(observed, prompt.fingerprintSha256)
-            assertEquals(stored.takeIf { hasStoredPin }, prompt.previousFingerprintSha256)
-            assertEquals(hasStoredPin && systemTrusted && candidate, prompt.systemTrustAvailable)
+          for (previouslyConnected in listOf(false, true)) {
+            val decision =
+              decideGatewayTlsTrust(
+                storedFingerprint = stored.takeIf { hasStoredPin },
+                systemTrustCandidate = candidate,
+                probeResult = GatewayTlsProbeResult(fingerprintSha256 = observed, systemTrusted = systemTrusted),
+                previouslyConnected = previouslyConnected,
+              )
+            if (!hasStoredPin && systemTrusted && candidate) {
+              assertEquals(GatewayTlsTrustDecision.SystemTrusted, decision)
+            } else {
+              val prompt = decision as GatewayTlsTrustDecision.PromptRequired
+              assertEquals(observed, prompt.fingerprintSha256)
+              assertEquals(stored.takeIf { hasStoredPin }, prompt.previousFingerprintSha256)
+              assertEquals(hasStoredPin && systemTrusted && candidate, prompt.systemTrustAvailable)
+              assertEquals(!hasStoredPin && !systemTrusted && candidate && previouslyConnected, prompt.systemTrustLost)
+            }
           }
         }
       }
@@ -127,6 +133,7 @@ class GatewayTlsTest {
         storedFingerprint = stored,
         systemTrustCandidate = true,
         probeResult = GatewayTlsProbeResult(fingerprintSha256 = stored, systemTrusted = true),
+        previouslyConnected = true,
       ),
     )
     assertEquals(
@@ -135,6 +142,7 @@ class GatewayTlsTest {
         storedFingerprint = stored,
         systemTrustCandidate = true,
         probeResult = GatewayTlsProbeResult(failure = GatewayTlsProbeFailure.TLS_UNAVAILABLE),
+        previouslyConnected = true,
       ),
     )
     assertEquals(
@@ -147,12 +155,13 @@ class GatewayTlsTest {
         storedFingerprint = null,
         systemTrustCandidate = true,
         probeResult = GatewayTlsProbeResult(failure = GatewayTlsProbeFailure.TLS_UNAVAILABLE),
+        previouslyConnected = true,
       ),
     )
   }
 
   @Test
-  fun buildGatewayTlsConfig_exposesNormalizedExpectedRouteFingerprint() {
+  fun buildGatewayTlsConfig_exposesNormalizedConfiguredRouteTrust() {
     val expected = "ab".repeat(32)
     val config: GatewayTlsConfig =
       buildGatewayTlsConfig(
@@ -163,7 +172,7 @@ class GatewayTlsTest {
         defaultTrust = RecordingExtendedTrustManager(),
       )
 
-    assertEquals(expected, config.effectiveFingerprintSha256)
+    assertEquals(GatewayTlsParams(expected), config.params)
   }
 
   @Test
@@ -206,10 +215,11 @@ class GatewayTlsTest {
         defaultTrust = defaultTrust,
       )
 
+    val forwardedConfig = buildGatewayTlsConfig(config.params, defaultTrust)
     val failure =
       runCatching {
         Socket().use { socket ->
-          (config.trustManager as X509ExtendedTrustManager).checkServerTrusted(
+          (forwardedConfig.trustManager as X509ExtendedTrustManager).checkServerTrusted(
             emptyArray(),
             "RSA",
             socket,

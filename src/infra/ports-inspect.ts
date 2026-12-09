@@ -1,7 +1,11 @@
 import net from "node:net";
 import os from "node:os";
+import { safeParseJsonRecord } from "@openclaw/normalization-core/json-coercion";
 import { parseStrictPositiveInteger } from "@openclaw/normalization-core/number-coercion";
-import { normalizeLowercaseStringOrEmpty } from "@openclaw/normalization-core/string-coerce";
+import {
+  normalizeLowercaseStringOrEmpty,
+  normalizeOptionalString,
+} from "@openclaw/normalization-core/string-coerce";
 import pMap from "p-map";
 import { runCommandWithTimeout } from "../process/exec.js";
 import { buildPortHints } from "./ports-format.js";
@@ -11,7 +15,7 @@ import {
   parseTcpListenerEndpoint,
   parseWindowsNetstatListeners,
 } from "./ports-netstat.js";
-import { probePortUsage } from "./ports-probe.js";
+import { probePortUsage, probeTcpListener } from "./ports-probe.js";
 import type {
   PortConnection,
   PortConnectionDirection,
@@ -286,14 +290,11 @@ async function resolveProcessInfo(
   signal?: AbortSignal,
 ): Promise<Pick<PortListener, "command" | "commandLine" | "user" | "ppid">> {
   if (process.platform === "win32") {
-    const [command, commandLine] = await Promise.all([
+    const [command, details] = await Promise.all([
       resolveWindowsImageName(pid, signal),
-      resolveWindowsCommandLine(pid, signal),
+      resolveWindowsProcessDetails(pid, signal),
     ]);
-    return {
-      ...(command ? { command } : {}),
-      ...(commandLine ? { commandLine } : {}),
-    };
+    return { ...(command ? { command } : {}), ...details };
   }
   // Keep usernames separate: native ps pads them by bytes on macOS and display
   // columns on Linux, and directory-service names can themselves contain spaces.
@@ -423,25 +424,32 @@ async function resolveWindowsImageName(
   return undefined;
 }
 
-async function resolveWindowsCommandLine(
+async function resolveWindowsProcessDetails(
   pid: number,
   signal?: AbortSignal,
-): Promise<string | undefined> {
+): Promise<Pick<PortListener, "commandLine" | "ppid">> {
   signal?.throwIfAborted();
   const powershell = await runCommandSafe(
     [
       getWindowsPowerShellExePath(),
       "-NoProfile",
       "-Command",
-      `(Get-CimInstance Win32_Process -Filter "ProcessId = ${pid}" | Select-Object -ExpandProperty CommandLine)`,
+      [
+        `$child = Get-CimInstance Win32_Process -Filter "ProcessId = ${pid}"`,
+        // A Windows parent PID can be reused while its child is still listening.
+        "$parent = if ($child.ParentProcessId -gt 0) { Get-Process -Id $child.ParentProcessId -ErrorAction SilentlyContinue }",
+        "$ppid = if ($parent.StartTime -and $child.CreationDate -and $parent.StartTime.ToUniversalTime() -le $child.CreationDate.ToUniversalTime()) { $parent.Id }",
+        "@{ commandLine = $child.CommandLine; ppid = $ppid } | ConvertTo-Json -Compress",
+      ].join("; "),
     ],
     signal,
   );
-  if (powershell.code === 0) {
-    const value = powershell.stdout.trim();
-    if (value) {
-      return value;
-    }
+  const row = powershell.code === 0 ? safeParseJsonRecord(powershell.stdout.trim()) : undefined;
+  const commandLine = normalizeOptionalString(row?.commandLine);
+  const ppid = parseStrictPositiveInteger(row?.ppid);
+  const details = ppid ? { ppid } : {};
+  if (commandLine) {
+    return { ...details, commandLine };
   }
 
   const wmic = await runCommandSafe(
@@ -457,7 +465,7 @@ async function resolveWindowsCommandLine(
     signal,
   );
   if (wmic.code !== 0) {
-    return undefined;
+    return details;
   }
   for (const rawLine of wmic.stdout.split(/\r?\n/)) {
     const line = rawLine.trim();
@@ -465,9 +473,9 @@ async function resolveWindowsCommandLine(
       continue;
     }
     const value = line.slice("commandline=".length).trim();
-    return value || undefined;
+    return value ? { ...details, commandLine: value } : details;
   }
-  return undefined;
+  return details;
 }
 
 async function readWindowsNetstatEntries<T extends PortListener>(
@@ -492,6 +500,67 @@ async function readWindowsNetstatEntries<T extends PortListener>(
   return ports.map((port) => ({ entries: parse(res.stdout, port), errors }));
 }
 
+async function readPortListeners(port: number, signal?: AbortSignal) {
+  return process.platform === "win32"
+    ? (await readWindowsNetstatEntries([port], parseWindowsNetstatListeners, signal))[0]!
+    : await readUnixListeners(port, undefined, signal);
+}
+
+function listenerMatchesHost(listener: PortListener, port: number, probeHost: string) {
+  const endpoint = parseTcpListenerEndpoint(listener.address);
+  if (!endpoint || endpoint.port !== port) {
+    return false;
+  }
+  const host = normalizeLowercaseStringOrEmpty(probeHost);
+  if (isWildcardTcpHost(endpoint.host) || isWildcardTcpHost(host)) {
+    return isSameTcpAddressFamily(endpoint.host, host);
+  }
+  return endpoint.host === host;
+}
+
+/** Match an app-owned launch argument only on the process listening at the requested address. */
+export async function localListenerHasArgument(
+  endpoint: URL,
+  argument: { flag: string; value: string },
+  signal?: AbortSignal,
+): Promise<boolean> {
+  const host = endpoint.hostname.replace(/^\[|\]$/g, "");
+  if (
+    (process.platform !== "darwin" && process.platform !== "win32") ||
+    (host !== "127.0.0.1" && host !== "::1")
+  ) {
+    return false;
+  }
+  const port = Number(endpoint.port || (endpoint.protocol === "https:" ? 443 : 80));
+  // Most Gateways have no desktop server. A TCP connect avoids spawning process inspectors there.
+  const reachable = await probeTcpListener(port, host, signal);
+  signal?.throwIfAborted();
+  if (reachable !== "busy") {
+    return false;
+  }
+  const { entries } = await readPortListeners(port, signal);
+  signal?.throwIfAborted();
+  const { readProcessCommand } = await import("@openclaw/proc-safe/inspect");
+  return entries.some((listener) => {
+    const pid = listener.pid;
+    if (!pid || !listenerMatchesHost(listener, port, host)) {
+      return false;
+    }
+    try {
+      // Native argv retains boundaries that ps display text loses for paths containing spaces.
+      const argv = readProcessCommand(pid)?.argv;
+      return (
+        argv?.some(
+          (value, index) => value === argument.flag && argv[index + 1] === argument.value,
+        ) ?? false
+      );
+    } catch {
+      // An inaccessible or exited listener cannot establish which app owns this endpoint.
+      return false;
+    }
+  });
+}
+
 export async function inspectPortUsage(
   port: number,
   options?: {
@@ -503,10 +572,7 @@ export async function inspectPortUsage(
 ): Promise<PortUsage> {
   const signal = options?.signal;
   signal?.throwIfAborted();
-  const result =
-    process.platform === "win32"
-      ? (await readWindowsNetstatEntries([port], parseWindowsNetstatListeners, signal))[0]!
-      : await readUnixListeners(port, undefined, signal);
+  const result = await readPortListeners(port, signal);
   // Exact runtime ownership is already known; other PIDs still need parent/command attribution.
   await enrichListenerProcessInfo(
     result.entries.filter(
@@ -536,22 +602,9 @@ async function buildPortUsage(
   if (status !== "busy") {
     listeners = [];
   } else if (probeHosts) {
-    listeners = listeners.filter((listener) => {
-      const endpoint = parseTcpListenerEndpoint(listener.address);
-      if (!endpoint || endpoint.port !== port) {
-        return false;
-      }
-      return probeHosts.some((probeHost) => {
-        const normalizedProbeHost = normalizeLowercaseStringOrEmpty(probeHost);
-        if (isWildcardTcpHost(endpoint.host)) {
-          return isSameTcpAddressFamily(endpoint.host, normalizedProbeHost);
-        }
-        if (isWildcardTcpHost(normalizedProbeHost)) {
-          return isSameTcpAddressFamily(normalizedProbeHost, endpoint.host);
-        }
-        return normalizedProbeHost === endpoint.host;
-      });
-    });
+    listeners = listeners.filter((listener) =>
+      probeHosts.some((host) => listenerMatchesHost(listener, port, host)),
+    );
   }
   const hints = buildPortHints(listeners, port);
   if (status === "busy" && listeners.length === 0) {

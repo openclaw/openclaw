@@ -1,7 +1,7 @@
 import { isRecord, isStringArray } from "@openclaw/normalization-core/record-coerce";
+import { fnv1aUtf16 } from "../../../src/shared/fnv1a.js";
 import { notifyListeners, registerListener } from "../../../src/shared/listeners.js";
 import type { AgentsListResult } from "../api/types.ts";
-import { fnv1aUtf16 } from "../lib/fnv1a.ts";
 import { listen } from "../lib/reactive/listener.ts";
 import type { SessionGroupSettings } from "../lib/sessions/custom-groups.ts";
 import { getSafeLocalStorage } from "../local-storage.ts";
@@ -175,6 +175,21 @@ export function readBootRecord(
     // Invalid boot data is already rejected; storage eviction is best effort.
   }
   return null;
+}
+
+export function readBootRecordProfileId(scope: string, recoveryScope: string): string | undefined {
+  try {
+    const record = parseBootRecord(
+      getSafeLocalStorage()?.getItem(BOOT_RECORD_PREFIX + scope) ?? null,
+      scope,
+    );
+    return record?.recoveryScope === recoveryScope &&
+      Date.now() - record.savedAt <= BOOT_RECORD_MAX_AGE
+      ? (record.profileId ?? undefined)
+      : undefined;
+  } catch {
+    return undefined;
+  }
 }
 
 /** Cancel an owned publication without deleting a peer’s persisted admission. */

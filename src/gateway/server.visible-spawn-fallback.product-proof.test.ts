@@ -7,6 +7,7 @@ import { Socket } from "node:net";
 import path from "node:path";
 import { json } from "node:stream/consumers";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
+import { Type } from "typebox";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { writeRestartToolCall } from "../../test/gateway-restart.test-support.js";
 import { writeOpenAiResponsesText } from "../../test/helpers/openai-responses-sse.js";
@@ -18,6 +19,7 @@ import { upsertAuthProfileAsync } from "../agents/auth-profiles.js";
 import { buildCliMcpGrantContext } from "../agents/cli-runner/mcp-grant-context.js";
 import type { RunCliAgentParams } from "../agents/cli-runner/types.js";
 import { resetSubagentRegistryForTests } from "../agents/subagents/registry/subagent-registry.test-helpers.js";
+import { bindToolPolicyNames } from "../agents/tool-operation-identity.js";
 import {
   createAdmittedGatewayToolCallerIdentity,
   withGatewayToolCallerIdentity,
@@ -268,7 +270,7 @@ async function withProofGateway(
             "proof-backup": providerConfig(provider.baseUrl, ["backup", "child-backup"]),
           },
         },
-        tools: { profile: "coding", ...(!scenario.cli ? { toolSearch: false } : {}) },
+        tools: scenario.cli ? { profile: "full" } : { profile: "coding", toolSearch: false },
         gateway: { auth: { mode: "token", token }, ...(scenario.cli ? { port: claim.port } : {}) },
         hooks: { enabled: false },
       };
@@ -579,7 +581,11 @@ describe("sessions_spawn model fallback through the Gateway", () => {
           ).toEqual([
             expect.objectContaining({
               role: "custom",
-              openclawRunError: { runId: settledRunId, summary: expect.stringMatching(/\S/) },
+              openclawRunError: {
+                runId: settledRunId,
+                summary: expect.stringMatching(/\S/),
+                cause: { provider: "proof-primary", failoverReason: "rate_limit" },
+              },
             }),
           ]);
         }
@@ -603,13 +609,13 @@ describe("sessions_spawn model fallback through the Gateway", () => {
   );
 });
 
-describe("CLI model inheritance through MCP", () => {
+describe("CLI model and tool inheritance through MCP", () => {
   afterAll(resetGatewayTestState);
   it.each([
     { visible: false, nativeModel: "alias" },
     { visible: true, nativeModel: "primary[1m]" },
   ])(
-    "inherits the logical model with visible=$visible and native=$nativeModel",
+    "inherits the logical model and granted operations with visible=$visible and native=$nativeModel",
     ({ visible, nativeModel }) =>
       withProofGateway(
         { name: "CLI model inheritance", directAgent: true, cli: true },
@@ -658,7 +664,7 @@ describe("CLI model inheritance through MCP", () => {
                   modelProvider: "proof-primary",
                   modelId: nativeModel,
                 }),
-                toolsAllow: ["read", "sessions_spawn"],
+                toolsAllow: ["read", "sessions_spawn", "knowledge_revision"],
               },
               runtimeOwnerToken: runId,
               admittedRunContext,
@@ -680,11 +686,23 @@ describe("CLI model inheritance through MCP", () => {
               cfg,
               context,
               grantToken: grant.token,
+              admittedRunContext,
               isGrantCurrent: currentGrant.isCurrent,
+              bundledTools: [
+                bindToolPolicyNames(
+                  {
+                    name: "knowledge_history",
+                    label: "History",
+                    description: "List history or read a revision.",
+                    parameters: Type.Object({}),
+                    execute: async () => ({ content: [], details: {} }),
+                  },
+                  ["knowledge_history", "knowledge_revision"],
+                ),
+              ],
             });
             const caller = createAdmittedGatewayToolCallerIdentity({
               admittedRunContext: currentGrant.admittedRunContext,
-              receiptAuthority: currentGrant.isCurrent,
               agentId: scoped.agentId,
               sessionKey: context.sessionKey,
             });
@@ -723,7 +741,13 @@ describe("CLI model inheritance through MCP", () => {
             expect(new Set(childRequests.map((request) => request.model))).toEqual(
               new Set(["primary"]),
             );
-            expect(readEntry(spawn.childSessionKey)).toMatchObject({
+            const child = readEntry(spawn.childSessionKey);
+            expect(child?.inheritedToolAllow?.toSorted()).toEqual([
+              "knowledge_revision",
+              "read",
+              "sessions_spawn",
+            ]);
+            expect(child).toMatchObject({
               ...primaryOverride,
               modelOverrideSource: "auto",
               spawnedBy: parentKey,

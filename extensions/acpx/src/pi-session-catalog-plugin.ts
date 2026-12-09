@@ -10,6 +10,7 @@ import {
 } from "openclaw/plugin-sdk/session-catalog";
 import { isRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 import {
+  PI_LOCAL_SESSION_HOST_ID,
   PI_SESSIONS_CAPABILITY,
   PI_SESSIONS_LIST_COMMAND,
   PI_SESSION_ID_PATTERN,
@@ -90,8 +91,21 @@ export function registerPiSessionCatalog(api: OpenClawPluginApi): void {
   const provider: SessionCatalogProvider = {
     id: "pi",
     label: "Pi",
+    sessionEntryScope: { pluginOwnerId: api.id },
     supportsProcessHomeIsolation: true,
-    list: async (query) => await (await loadCatalogRuntime()).list(query),
+    automaticExportHosts: () => [PI_LOCAL_SESSION_HOST_ID],
+    list: async (query) => {
+      const source = query.exportSource;
+      if (
+        source &&
+        (source.hostId !== PI_LOCAL_SESSION_HOST_ID ||
+          (query.hostIds && !query.hostIds.includes(source.hostId)))
+      ) {
+        return [];
+      }
+      const runtime = await loadCatalogRuntime();
+      return runtime.list(source ? { ...query, hostIds: [source.hostId] } : query);
+    },
     read: async (request) => await (await loadCatalogRuntime()).read(request),
     continueSession: async (request) => await (await loadCatalogRuntime()).continueSession(request),
     checkUpstreamActivity: async (probes, policy) =>

@@ -36,6 +36,7 @@ describe("fetchZaiUsage", () => {
 
   it.each([
     [null, "API error"],
+    [{ success: true, code: "200oops" }, "API error"],
     [{ success: false, code: 500, msg: "quota endpoint disabled" }, "quota endpoint disabled"],
   ])("reports invalid API payloads: %j", async (payload, error) => {
     const result = await fetchUsage(payload);
@@ -45,7 +46,7 @@ describe("fetchZaiUsage", () => {
   it("returns empty usage for missing data", async () => {
     expect(await fetchUsage({ success: true, code: 200 })).toEqual({
       provider: "zai",
-      displayName: "z.ai",
+      displayName: "Z.AI",
       windows: [],
       plan: undefined,
     });
@@ -67,6 +68,74 @@ describe("fetchZaiUsage", () => {
       "Tokens (5h) 99% left ⏱1h",
     );
   });
+
+  it("reports credit-metered Coding Plan pools", async () => {
+    const result = await quota(
+      [
+        {
+          ...limit("CREDIT_LIMIT", 21, 3, 5, 1_795_872_076_958),
+          usage: 28_000,
+          currentValue: 5_969,
+        },
+        { ...limit("CREDIT_LIMIT", 32, 6, 1, 1_796_106_818_984), usage: 140_000 },
+      ],
+      { level: "max" },
+    );
+    expect(result.error).toBeUndefined();
+    expect(result.windows).toEqual([
+      window("Credits (5h)", 21, 1_795_872_076_958),
+      window("Credits (1w)", 32, 1_796_106_818_984),
+    ]);
+  });
+
+  it.each([200, "200"])(
+    "normalizes independently encoded quota fields with code %j",
+    async (code) => {
+      const seed = 0x5a17;
+      let state = seed;
+      const periods = [
+        [1, "d"],
+        [3, "h"],
+        [5, "mo"],
+        [6, "w"],
+      ] as const;
+      // One response can mix representations between rows and within one row.
+      const rows = periods.flatMap(([unit, suffix]) =>
+        Array.from({ length: 8 }, (_, mask) => {
+          state = (Math.imul(state, 1_664_525) + 1_013_904_223) >>> 0;
+          const number = 1 + (state % 24);
+          const percentage = (1 + ((state >>> 16) % 999)) / 10;
+          const wire = (value: number, bit: number) => (mask & bit ? String(value) : value);
+          return {
+            input: {
+              type: "TOKENS_LIMIT",
+              percentage: wire(percentage, 1),
+              unit: wire(unit, 2),
+              number: wire(number, 4),
+            },
+            expected: window(`Tokens (${number}${suffix})`, percentage),
+          };
+        }),
+      );
+      rows.push({
+        input: { type: "TIME_LIMIT", percentage: "123", unit: "5", number: "1" },
+        expected: window("Monthly", 100),
+      });
+      const result = await fetchUsage({
+        success: true,
+        code,
+        data: { limits: rows.map(({ input }) => input) },
+      });
+      expect(result.error).toBeUndefined();
+      expect(result.windows).toHaveLength(rows.length);
+      rows.forEach(({ input, expected }, index) => {
+        expect(
+          result.windows[index],
+          `seed ${seed}, row ${index}: ${JSON.stringify(input)}`,
+        ).toEqual(expected);
+      });
+    },
+  );
 
   it.each([
     undefined,
@@ -95,6 +164,7 @@ describe("fetchZaiUsage", () => {
         tokens(-5, 99),
         tokens(10, 3),
         limit("TIME_LIMIT", "40"),
+        { type: "TOKENS_LIMIT", percentage: "45.6%", unit: "3hours", number: "123days" },
       ],
       { plan: " Pro " },
     );
@@ -105,7 +175,8 @@ describe("fetchZaiUsage", () => {
       window("Monthly", 100),
       window("Tokens (Limit)", 0),
       window("Tokens (Limit)", 10),
-      window("Monthly", 0),
+      window("Monthly", 40),
+      window("Tokens (Limit)", 0),
     ]);
   });
 });

@@ -4,6 +4,7 @@ import { afterEach, expect, it, vi } from "vitest";
 import { readRequestText } from "../../test/helpers/gateway-integration-fixtures.js";
 import { startOpenAiResponsesModelServer } from "../../test/helpers/openai-responses-model-fixture.js";
 import {
+  isCompletionCheckRequest,
   writeOpenAiResponsesSse,
   writeOpenAiResponsesText,
 } from "../../test/helpers/openai-responses-sse.js";
@@ -66,7 +67,11 @@ async function startScriptedModel(handle: ModelHandler) {
       try {
         const body = await readRequestText(request);
         responseSequence += 1;
-        if (!(await handle(body, request, response, responseSequence))) {
+        // A completion check after a final reply is not a new delivery; nothing advances.
+        if (
+          isCompletionCheckRequest(body) ||
+          !(await handle(body, request, response, responseSequence))
+        ) {
           writeOpenAiResponsesText(response, {
             text: "NO_REPLY",
             messageId: `fallback_${responseSequence}`,
@@ -627,6 +632,12 @@ it("confirms a stopped child's kill without losing either of two overlapping con
         confirmations.mock.settledResults.filter((result) => result.type === "rejected"),
         "an overlapping confirmation never loses the kill it confirms",
       ).toEqual([]);
+      // Kill bookkeeping can publish before the cancelled mailbox inputs finish retiring.
+      await Promise.all(
+        children.flatMap((child) =>
+          owedControllerInputs(child.runId).map((input) => input.settlement.promise),
+        ),
+      );
       for (const child of children) {
         expect(owedControllerInputs(child.runId), "the stopped child owes nothing").toEqual([]);
       }

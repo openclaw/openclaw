@@ -1,5 +1,5 @@
 // Proves isolated cron/hook runs carry the published Gateway plugin generation
-// into embedded execution instead of rebuilding metadata per run (#125596 family).
+// into embedded execution instead of rebuilding metadata per run.
 import { describe, expect, it, vi } from "vitest";
 import { awaitGateBeforeSettlement, createDeferred } from "../../../test/helpers/promise.js";
 import {
@@ -393,6 +393,7 @@ describe("runCronIsolatedAgentTurn plugin generation carry", () => {
       },
       sync: async () => {},
       seal: async () => {},
+      recordScheduledMemoryParent: async () => {},
     });
     const release = vi.fn(async () => {});
     acquirePreparedModelRuntimeMock.mockResolvedValue({

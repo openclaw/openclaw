@@ -1,4 +1,3 @@
-import { EventEmitter } from "node:events";
 import nodeFs from "node:fs";
 import fs from "node:fs/promises";
 import path from "node:path";
@@ -6,26 +5,19 @@ import { zstdCompressSync } from "node:zlib";
 import { useAutoCleanupTempDirTracker } from "openclaw/plugin-sdk/test-env";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { reconcileCodexCatalogFiles } from "./session-catalog-index-files.js";
-import { catalogRow } from "./session-catalog-index.test-support.js";
+import {
+  catalogRow,
+  freezeCatalogDirectoryClocks,
+  watchWithControlledEvents,
+} from "./session-catalog-index.test-support.js";
 import { CODEX_CATALOG_MAX_ROWS } from "./session-catalog-limits.js";
 import { CodexCatalogRolloutScanner } from "./session-catalog-rollout-scanner.js";
 import { readCodexCatalogRollout } from "./session-catalog-rollouts.js";
 
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
 const scanners = new Set<CodexCatalogRolloutScanner>();
-class ControlledWatcher extends EventEmitter {
-  close = vi.fn();
-  ref() {
-    return this;
-  }
-  unref() {
-    return this;
-  }
-}
-afterEach(() => {
-  for (const scanner of scanners) {
-    scanner.close();
-  }
+afterEach(async () => {
+  await Promise.all(Array.from(scanners, (scanner) => scanner.close()));
   scanners.clear();
   vi.restoreAllMocks();
 });
@@ -37,16 +29,6 @@ function makeScanner(root: string) {
 const emptyScan = { files: new Map(), present: new Set() };
 const denied = (message = "permission denied", code = "EACCES") =>
   Object.assign(new Error(message), { code });
-function watchWithControlledEvents(platform: NodeJS.Platform) {
-  vi.spyOn(process, "platform", "get").mockReturnValue(platform);
-  const watchers: ControlledWatcher[] = [];
-  const watch = vi.spyOn(nodeFs, "watch").mockImplementation(() => {
-    const watcher = new ControlledWatcher();
-    watchers.push(watcher);
-    return watcher;
-  });
-  return { watchers, watch };
-}
 function expectNoReads(...methods: Array<"readFile" | "open" | "readdir">) {
   const spies = methods.map((method) => vi.spyOn(fs, method));
   return () => spies.forEach((spy) => expect(spy).not.toHaveBeenCalled());
@@ -165,23 +147,8 @@ describe("resident catalog rollout currency", () => {
   });
 
   it("scans new day folders without content reads and prefers plain rollout siblings", async () => {
-    const { watch, watchers } = watchWithControlledEvents("linux");
-    const notifyRename = (file: string) => {
-      const index = watch.mock.calls.findLastIndex(
-        ([directory]) => directory === path.dirname(file),
-      );
-      watchers[index]!.emit("change", "rename", path.basename(file));
-    };
-    const lstat = fs.lstat;
-    vi.spyOn(fs, "lstat").mockImplementation(async (...args) => {
-      const stat = await lstat(...args);
-      // Delivered events must invalidate healthy caches even on coarse directory clocks.
-      if (stat.isDirectory()) {
-        stat.ctimeMs = 0;
-        stat.mtimeMs = 0;
-      }
-      return stat;
-    });
+    const { notifyRename } = watchWithControlledEvents("linux");
+    freezeCatalogDirectoryClocks();
     const f = await fixture();
     const noReads = expectNoReads("readFile", "open");
     const tracked = [f.file];
@@ -287,9 +254,33 @@ describe("resident catalog rollout currency", () => {
     const { watch: restoredWatch } = watchWithControlledEvents("linux");
     await f.scan();
     const restoredClose = vi.spyOn(restoredWatch.mock.results[0]!.value, "close");
-    f.scanner.close();
+    const closing = f.scanner.close();
+    expect(restoredClose, "watcher closes on the retiring request stack").not.toHaveBeenCalled();
+    await closing;
     expect(restoredClose).toHaveBeenCalledOnce();
     await expect(f.scan()).rejects.toThrow("closed");
+  });
+
+  it("yields between native watcher closes even when homes retire together", async () => {
+    const homes = await Promise.all([fixture(), fixture()]);
+    const watch = vi.spyOn(nodeFs, "watch");
+    await Promise.all(homes.map((home) => home.scan()));
+    expect(watch).toHaveBeenCalledTimes(2);
+    const events: string[] = [];
+    for (const { value: watcher } of watch.mock.results) {
+      const close = watcher.close.bind(watcher);
+      vi.spyOn(watcher, "close").mockImplementation(() => {
+        if (!events.length) {
+          setImmediate(() => events.push("next turn"));
+        }
+        events.push("close");
+        close();
+      });
+    }
+    const closing = Promise.all(homes.map((home) => home.scanner.close()));
+    expect(events).toEqual([]);
+    await closing;
+    expect(events).toEqual(["close", "next turn", "close"]);
   });
 
   it("bounds a wide day-folder scan to the newest resident fingerprint budget", async () => {

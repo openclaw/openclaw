@@ -1,6 +1,6 @@
 // Provider auth runtime helpers implement OAuth loopback, token exchange, and auth persistence.
-import crypto from "node:crypto";
 import { normalizeProviderId } from "@openclaw/model-catalog-core/provider-id";
+import { extractErrorCode } from "@openclaw/normalization-core/error-coercion";
 import { resolveTimerTimeoutMs } from "@openclaw/normalization-core/number-coercion";
 import {
   ensureAuthProfileStore,
@@ -10,10 +10,17 @@ import type { AuthProfileStore } from "../agents/auth-profiles/types.js";
 import type { OpenClawConfig } from "../config/config.js";
 import {
   startOAuthLoopbackCallbackServer,
+  waitForOAuthRedirect,
   type OAuthLoopbackCallbackServer,
 } from "../infra/oauth-loopback-callback.js";
+import {
+  ProviderAuthFailure,
+  providerAuthFailureFromOAuthError,
+  type ProviderAuthFailureReason,
+} from "../plugins/provider-auth-failure.js";
 import { warnPluginSdkDeprecation } from "../plugins/sdk-deprecation.js";
 import { renderOAuthPage } from "../shared/oauth-page.js";
+import { parseOAuthAuthorizationInput } from "./provider-oauth-runtime.js";
 
 export { resolveEnvApiKey } from "../agents/model-auth-env.js";
 export { withPersonalAuthProfileStore } from "../agents/auth-profiles/personal-store.js";
@@ -54,6 +61,13 @@ export async function startProviderOAuthLoopbackCallbackServer(
 ): Promise<OAuthLoopbackCallbackServer> {
   return await startOAuthLoopbackCallbackServer(params);
 }
+
+/**
+ * Waits for the browser to return to a started loopback listener or for the person to paste the
+ * address the browser ended on; the first answer wins and the paste is cancelled. Pass
+ * `server: undefined` when the listener could not bind, so the paste alone answers.
+ */
+export { waitForOAuthRedirect };
 
 /**
  * Non-secret auth profile metadata used by provider discovery helpers.
@@ -144,45 +158,31 @@ export function buildOAuthCallbackOriginResolver(
 }
 
 /**
- * Generates a high-entropy OAuth state token for local callback validation.
+ * @deprecated Use `generateOAuthState` from `openclaw/plugin-sdk/provider-oauth-runtime`.
+ * Kept because published ClawHub plugins import it here (4 at 2026-11-21); the state is opaque.
  */
-function generateHexOAuthState(): string {
-  return crypto.randomBytes(32).toString("hex");
-}
-
-export { generateHexOAuthState as generateOAuthState };
+export { generateOAuthState } from "./provider-oauth-runtime.js";
 
 /**
- * Parses a pasted OAuth redirect URL into callback code/state fields.
+ * @deprecated Use `parseOAuthAuthorizationInput` from `openclaw/plugin-sdk/provider-oauth-runtime`.
+ * Kept because published ClawHub plugins import it here (5 at 2026-11-21). Same rules as the one
+ * paste parser, plus the old requirement that a state is present.
  */
 export function parseOAuthCallbackInput(
-  /** Full redirect URL pasted by the operator after manual OAuth completion. */
   input: string,
-  messages: {
-    /** Override for URLs that omit the state query parameter. */
-    missingState?: string;
-    /** Override for values that are not parseable redirect URLs. */
-    invalidInput?: string;
-  } = {},
+  messages: { missingState?: string; invalidInput?: string } = {},
 ): OAuthCallbackResult | { error: string } {
-  const trimmed = input.trim();
-  if (!trimmed) {
-    return { error: "No input provided" };
-  }
-
-  const url = URL.parse(trimmed);
-  if (!url) {
+  if (!URL.parse(input.trim())) {
     return { error: messages.invalidInput ?? "Paste the full redirect URL, not just the code." };
   }
-  const code = url.searchParams.get("code");
-  const state = url.searchParams.get("state");
-  if (!code) {
-    return { error: "Missing 'code' parameter in URL" };
+  try {
+    const { code, state } = parseOAuthAuthorizationInput(input, {});
+    return state
+      ? { code, state }
+      : { error: messages.missingState ?? "Missing 'state' parameter in URL" };
+  } catch (error) {
+    return { error: error instanceof Error ? error.message : String(error) };
   }
-  if (!state) {
-    return { error: messages.missingState ?? "Missing 'state' parameter in URL" };
-  }
-  return { code, state };
 }
 
 /**
@@ -205,14 +205,19 @@ export async function waitForLocalOAuthCallback(params: {
   progressMessage?: string;
   /** Extra loopback hostname to bind; the redirect URI hostname is always bound. */
   hostname?: string;
-  /** Progress callback invoked after the server begins listening. */
-  onProgress?: (message: string) => void;
+  /** Progress callback; `reason` names a provider refusal that keeps the listener open. */
+  onProgress?: (message: string, reason?: ProviderAuthFailureReason) => void;
   /** Stops and closes the callback listener when the owning login is cancelled. */
   signal?: AbortSignal;
   /**
    * IdP hosts allowed to receive CORS echo on loopback callback preflights.
    */
   corsOriginAllowlist?: readonly string[];
+  /**
+   * Asks the person to paste the address the browser ended on, racing the listener; resolves only
+   * with input that answers this sign-in. A busy port leaves the paste as the only answer.
+   */
+  paste?: (signal: AbortSignal) => Promise<string>;
 }): Promise<OAuthCallbackResult> {
   const timeoutMs = resolveTimerTimeoutMs(params.timeoutMs, 1);
   const callbackUrl = new URL(params.redirectUri);
@@ -221,38 +226,69 @@ export async function waitForLocalOAuthCallback(params: {
   const resolveOAuthCallbackOrigin = buildOAuthCallbackOriginResolver(params.corsOriginAllowlist);
   const hasCorsOriginAllowlist =
     params.corsOriginAllowlist?.some((host) => host.trim().length > 0) ?? false;
-  const callback = await startOAuthLoopbackCallbackServer({
-    redirectUrl: callbackUrl,
-    expectedState: params.expectedState,
-    timeoutMs,
-    ...(params.hostname ? { bindHostname: params.hostname } : {}),
-    ...(params.signal ? { signal: params.signal } : {}),
-    resolveCorsOrigin: hasCorsOriginAllowlist
-      ? resolveOAuthCallbackOrigin
-      : (originHeader) => {
-          const value = Array.isArray(originHeader) ? originHeader[0] : originHeader;
-          return value && isHttpOrigin(value) ? value : undefined;
-        },
-    renderSuccess: () => ({
-      body: renderOAuthPage({
-        title: params.successTitle,
-        heading: params.successTitle,
-        message: "You can close this window and return to OpenClaw.",
-      }),
-      contentType: "text/html; charset=utf-8",
-    }),
-  });
+  let callback: OAuthLoopbackCallbackServer | undefined;
+  let portBusy = false;
   try {
-    params.onProgress?.(
-      params.progressMessage ?? `Waiting for OAuth callback on ${params.redirectUri}...`,
-    );
-    const result = await callback.waitForCallback();
+    callback = await startOAuthLoopbackCallbackServer({
+      redirectUrl: callbackUrl,
+      expectedState: params.expectedState,
+      timeoutMs,
+      ...(params.hostname ? { bindHostname: params.hostname } : {}),
+      ...(params.signal ? { signal: params.signal } : {}),
+      // A refusal keeps the listener open so the user can go back and allow access.
+      ...(params.onProgress
+        ? {
+            onRefusal: (error) => {
+              const failure = providerAuthFailureFromOAuthError(error);
+              params.onProgress?.(failure.message, failure.reason);
+            },
+          }
+        : {}),
+      resolveCorsOrigin: hasCorsOriginAllowlist
+        ? resolveOAuthCallbackOrigin
+        : (originHeader) => {
+            const value = Array.isArray(originHeader) ? originHeader[0] : originHeader;
+            return value && isHttpOrigin(value) ? value : undefined;
+          },
+      renderSuccess: () => ({
+        body: renderOAuthPage({
+          title: params.successTitle,
+          heading: params.successTitle,
+          message: "You can close this window and return to OpenClaw.",
+        }),
+        contentType: "text/html; charset=utf-8",
+      }),
+    });
+  } catch (error) {
+    if (!params.paste || params.signal?.aborted) {
+      throw error;
+    }
+    portBusy = extractErrorCode(error) === "EADDRINUSE";
+  }
+  try {
+    if (callback) {
+      params.onProgress?.(
+        params.progressMessage ?? `Waiting for OAuth callback on ${params.redirectUri}...`,
+      );
+    }
+    const answer = waitForOAuthRedirect({
+      server: callback,
+      paste: params.paste,
+      expectedState: params.expectedState,
+      ...(params.signal ? { signal: params.signal } : {}),
+    });
+    if (portBusy) {
+      // Said once the paste prompt is open, so setup apps show it beside that field.
+      const failure = new ProviderAuthFailure("callback_port_busy");
+      params.onProgress?.(failure.message, failure.reason);
+    }
+    const result = await answer;
     if (result.type === "oauth_error") {
-      throw new Error(`OAuth error: ${result.error}`);
+      throw providerAuthFailureFromOAuthError(result.error);
     }
     return { code: result.code, state: result.state };
   } finally {
-    await callback.close();
+    await callback?.close();
   }
 }
 
@@ -262,21 +298,21 @@ function isHttpOrigin(value: string): boolean {
 }
 
 type ResolveApiKeyForProvider =
-  typeof import("../agents/model-auth.js").resolveApiKeyForProviderCore;
+  typeof import("../agents/model-auth-provider.js").resolveApiKeyForProviderCore;
 type GetRuntimeAuthForModel =
   typeof import("../plugins/runtime/runtime-model-auth.runtime.js").getRuntimeAuthForModelCore;
 
 /**
- * Resolves provider API-key auth through the runtime auth module.
+ * Resolves provider API-key auth without loading model-runtime preparation.
  */
 export async function resolveApiKeyForProvider(
-  /** Provider auth lookup params forwarded to the runtime auth module. */
+  /** Provider auth lookup params forwarded to the provider auth owner. */
   params: Parameters<ResolveApiKeyForProvider>[0],
 ): Promise<Awaited<ReturnType<ResolveApiKeyForProvider>>> {
   params.signal?.throwIfAborted();
-  const runtimeAuth = await import("../plugins/runtime/runtime-model-auth.runtime.js");
+  const { resolveApiKeyForProviderCore } = await import("../agents/model-auth-provider.js");
   params.signal?.throwIfAborted();
-  return runtimeAuth.resolveProviderRuntimeApiKey(params);
+  return resolveApiKeyForProviderCore(params);
 }
 
 /**

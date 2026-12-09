@@ -44,7 +44,7 @@ import {
   saveNextcloudTalkInboundMedia,
 } from "./inbound-media.js";
 import {
-  normalizeNextcloudTalkAllowEntry,
+  nextcloudTalkIngressIdentity,
   normalizeNextcloudTalkAllowlist,
   resolveNextcloudTalkGroupRequireMention,
   resolveNextcloudTalkAllowlistMatch,
@@ -139,10 +139,16 @@ export async function handleNextcloudTalkInbound(params: {
       defaultGroupPolicy: resolveDefaultGroupPolicy(config as OpenClawConfig),
     });
   const allowFrom = normalizeStringEntries(account.config.allowFrom);
-  const outerGroupAllowFrom = account.config.groupAllowFrom?.length
-    ? normalizeStringEntries(account.config.groupAllowFrom)
-    : allowFrom;
   const roomAllowFrom = normalizeStringEntries(roomConfig?.allowFrom);
+  // A room's own allowFrom narrows an open account policy to that list, as in IRC and Matrix.
+  // Account-level sender lists do not apply under "open", so the room list replaces them.
+  const roomNarrowsOpenPolicy = groupPolicy === "open" && hasAllowEntries(roomAllowFrom);
+  const senderGroupPolicy = roomNarrowsOpenPolicy ? "allowlist" : groupPolicy;
+  const outerGroupAllowFrom = roomNarrowsOpenPolicy
+    ? []
+    : account.config.groupAllowFrom?.length
+      ? normalizeStringEntries(account.config.groupAllowFrom)
+      : allowFrom;
   const resolveAccess = async (
     wasMentioned?: boolean,
     contextBinding?: ChannelIngressContextBinding,
@@ -150,12 +156,7 @@ export async function handleNextcloudTalkInbound(params: {
     await core.channel.inbound.ingress.resolveStable({
       channelId: CHANNEL_ID,
       accountId: account.accountId,
-      identity: {
-        key: "nextcloud-talk-user-id",
-        normalize: (value) => normalizeNextcloudTalkAllowEntry(value) || null,
-        sensitivity: "pii",
-        entryIdPrefix: "nextcloud-talk-entry",
-      },
+      identity: nextcloudTalkIngressIdentity,
       cfg: config as OpenClawConfig,
       readStoreAllowFrom: async () =>
         await pairing.readStoreForDmPolicy(CHANNEL_ID, account.accountId),
@@ -180,7 +181,7 @@ export async function handleNextcloudTalkInbound(params: {
               precedence: 10,
               blockReason: "room_disabled",
             },
-            groupPolicy === "allowlist" &&
+            senderGroupPolicy === "allowlist" &&
               hasAllowEntries(roomAllowFrom) && {
                 id: "nextcloud-talk:room-sender",
                 kind: "nestedAllowlist",
@@ -202,7 +203,7 @@ export async function handleNextcloudTalkInbound(params: {
           )
         : [],
       dmPolicy: account.config.dmPolicy ?? "pairing",
-      groupPolicy,
+      groupPolicy: senderGroupPolicy,
       policy: {
         groupAllowFromFallbackToAllowFrom: true,
         activation: {
@@ -506,7 +507,7 @@ export async function handleNextcloudTalkInbound(params: {
     const quote = message.quote;
     let quoteAllowFrom = hasAllowEntries(outerGroupAllowFrom) ? outerGroupAllowFrom : roomAllowFrom;
     let quoteRoomAllowFrom = roomAllowFrom;
-    const hasQuotePolicyWork = quote !== undefined && isGroup && groupPolicy === "allowlist";
+    const hasQuotePolicyWork = quote !== undefined && isGroup && senderGroupPolicy === "allowlist";
     if (hasQuotePolicyWork) {
       const expandQuoteAllowFrom = (entries: string[]) =>
         expandAllowFromWithAccessGroups({
@@ -562,7 +563,7 @@ export async function handleNextcloudTalkInbound(params: {
             sender: quote.senderName || quote.senderId,
             senderAllowed: resolveInboundSupplementalSenderAllowed({
               isGroup,
-              groupPolicy,
+              groupPolicy: senderGroupPolicy,
               allowFrom: quoteAllowFrom,
               isSenderAllowed: (candidateAllowFrom) =>
                 resolveNextcloudTalkAllowlistMatch({

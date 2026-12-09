@@ -88,13 +88,12 @@ they appeared in the initial prompt.
 
 Follow the ledger's [manager opportunity intake](hotfix-ledger-management.md#manager-opportunity-intake):
 write one shared record per canonical main commit or complete dependent fix group,
-upsert an assessment for each plausibly affected active release, then notify its
-mapped ongoing owner session. Link those records instead of maintaining a
+upsert an assessment for each plausibly affected active release where it is in
+the review set, then notify its mapped ongoing owner session. Link those records instead of maintaining a
 duplicate cross-channel decision table; use linked local evidence when access is
 unavailable. Pin a shared discovery scan so owners can reuse upstream
-investigation, while each checks its own baseline. Notify every plausibly affected
-active channel for assessment; “all channels” does not mean the same patch applies
-unchanged or must ship in every already-frozen candidate. With no active owner,
+investigation, while each checks its own baseline. Routing for assessment does not
+mean the same patch applies unchanged or must ship in every frozen candidate. With no active owner,
 leave the assessment as the durable handoff for the next owner.
 
 ```text
@@ -138,11 +137,11 @@ When the predecessor is unavailable, reconcile live state and explicitly retire
 its ownership before continuing. Do not redispatch uncertain operations.
 
 Require the [release-owner checkpoint](hotfix-ledger-management.md#enforced-release-owner-checkpoint)
-after every release-branch change and at handoff. Reject a handoff whose ledger
-head differs from the verified remote ref, whose stale assessments were only
-relabeled to the new SHA, or whose proposed, included, deferred, and blocked
-decisions are not revisioned and counted in the receipt. Preparation releases
-with `disclosure: unknown` stay in the authenticated operator view; never expose
+after every release-branch change and at handoff, using its local fallback when
+the service cannot be used. Apply that owner's synchronization and receipt rules;
+do not turn unavailable ledger access into a publication or handoff gate.
+Preparation releases with `disclosure: unknown` stay in the authenticated
+operator view; never expose
 them through the public lineage projection to make a dashboard appear complete.
 
 A credential failure routes the precise operation to an authorized capable
@@ -154,3 +153,5 @@ retro/ledger PR, repair PR disposition, cleanup, and deferred-hotfix owner.
 Deduplicate shared lessons and follow-ups; per-release retrospectives retain
 their own evidence. Do not report the campaign complete while a release is
 merely dispatched, waiting for approval, or awaiting an unacknowledged handoff.
+
+Track ledger repairs in the [per-agent tracker](retrospective.md#track-in-flight-fixes-per-agent).

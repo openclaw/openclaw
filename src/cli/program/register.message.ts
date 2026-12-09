@@ -31,6 +31,7 @@ import { monotonicDeadlineAfter, monotonicNow } from "../../shared/monotonic-tim
 import { ABSOLUTE_DEADLINE_EXPIRED, awaitWithinDeadline } from "../../utils/absolute-deadline.js";
 import { runCommandWithRuntime } from "../cli-utils.js";
 import { measureCliCommandStartup } from "../command-startup-timing.js";
+import { throwExpectedCliError } from "../expected-cli-error.js";
 import { formatHelpExamples } from "../help-format.js";
 import { resolveMessageSecretScope } from "../message-secret-scope.js";
 import { requestExitAfterOneShotOutput } from "../one-shot-exit.js";
@@ -68,7 +69,7 @@ function validateMessageNumericOptions(opts: Record<string, unknown>): void {
   ] as const) {
     for (const [key, flag] of options) {
       if (opts[key] !== undefined && parse(opts[key]) === undefined) {
-        throw new Error(`${flag} must be a ${kind} integer.`);
+        throwExpectedCliError(`${flag} must be a ${kind} integer.`);
       }
     }
   }
@@ -177,7 +178,7 @@ ${theme.muted("Docs:")} ${formatDocsLink("/cli/message", "docs.openclaw.ai/cli/m
           async () => {
             validateMessageNumericOptions(opts);
             if (action === "poll" && opts.pollAnonymous === true && opts.pollPublic === true) {
-              throw new Error("--poll-anonymous and --poll-public are mutually exclusive.");
+              throwExpectedCliError("--poll-anonymous and --poll-public are mutually exclusive.");
             }
             const { channel: scopedChannel } = resolveMessageSecretScope({
               channel: opts.channel,
@@ -416,9 +417,13 @@ ${theme.muted("Docs:")} ${formatDocsLink("/cli/message", "docs.openclaw.ai/cli/m
     });
 
   register(thread, "list", "List threads", "thread-list", ["guild"])
-    .option("--channel-id <id>", "Channel id")
-    .option("--include-archived", "Include archived threads", false)
-    .option("--before <id>", "Read/search before id")
+    .option("--channel-id <id>", "Parent channel id (required with --include-archived)")
+    .option(
+      "--include-archived",
+      "List public archived threads in the parent channel instead of active threads",
+      false,
+    )
+    .option("--before <timestamp>", "ISO 8601 nextBefore value from the previous archived page")
     .option("--limit <n>", "Result limit");
 
   register(thread, "reply", "Reply in a thread", "thread-reply", ["message", "target"])
