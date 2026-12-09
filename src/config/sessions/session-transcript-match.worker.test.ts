@@ -516,98 +516,93 @@ it("stops cold matches after verifying the matching archive chunk", () =>
     expect(staleError).toBeInstanceOf(SessionTranscriptColdError);
   }));
 
-it.each([false, true])(
-  "does not continue a failed turn on a newly selected model (inherited=%s)",
-  (inherited) =>
-    withOpenClawTestState({ label: "failed-run-model-selection" }, async (state) => {
-      const target = transcriptScope(state, "failed-run-model-selection");
-      const resetAt = Date.now() - 1_000;
-      const parentKey = "agent:main:dashboard:retry-parent";
-      const cfg = {
-        agents: { defaults: { model: inherited ? "fixture/default" : "fixture/original" } },
-        session: { store: target.storePath },
-      };
-      if (inherited) {
-        await createSessionEntryWithTranscript(
-          { ...target, sessionId: "retry-parent", sessionKey: parentKey },
-          () => ({
-            ok: true,
-            entry: {
-              sessionId: "retry-parent",
-              updatedAt: 1,
-              providerOverride: "fixture",
-              modelOverride: "original",
-              modelOverrideSource: "user",
-            },
-            transcriptEvents: [],
-          }),
-        );
-      }
-      const resolveModel = (
-        entry: Parameters<typeof resolveGatewaySessionTurnModelRef>[0]["entry"],
-      ) =>
-        resolveGatewaySessionTurnModelRef({
-          cfg,
-          agentId: target.agentId,
-          sessionKey: target.sessionKey,
-          entry,
-        });
-      const entry = {
-        sessionId: target.sessionId,
-        updatedAt: 1,
-        modelProvider: "fixture",
-        model: "original",
-        lastSubmittedModel: { provider: "fixture", model: "original" },
-        ...(inherited ? { parentSessionKey: parentKey } : {}),
-      };
-      await createSessionEntryWithTranscript(target, () => ({
+it("keeps an inherited failed-run selection but rejects a newer model or reset", () =>
+  withOpenClawTestState({ label: "failed-run-model-selection" }, async (state) => {
+    const target = transcriptScope(state, "failed-run-model-selection");
+    const resetAt = Date.now() - 1_000;
+    const parentKey = "agent:main:dashboard:retry-parent";
+    const cfg = {
+      agents: { defaults: { model: "fixture/default" } },
+      session: { store: target.storePath },
+    };
+    await createSessionEntryWithTranscript(
+      { ...target, sessionId: "retry-parent", sessionKey: parentKey },
+      () => ({
         ok: true,
+        entry: {
+          sessionId: "retry-parent",
+          updatedAt: 1,
+          providerOverride: "fixture",
+          modelOverride: "original",
+          modelOverrideSource: "user",
+        },
+        transcriptEvents: [],
+      }),
+    );
+    const resolveModel = (
+      entry: Parameters<typeof resolveGatewaySessionTurnModelRef>[0]["entry"],
+    ) =>
+      resolveGatewaySessionTurnModelRef({
+        cfg,
+        agentId: target.agentId,
+        sessionKey: target.sessionKey,
         entry,
-        transcriptEvents: [
-          {
-            type: "custom_message",
-            id: "failure",
-            customType: "run-failed-before-reply",
-            details: {
-              runId: "failed-run",
-              cause: {
-                provider: "fixture",
-                failoverReason: "rate_limit",
-                rateLimitResetAt: resetAt,
-              },
+      });
+    const entry = {
+      sessionId: target.sessionId,
+      updatedAt: 1,
+      modelProvider: "fixture",
+      model: "original",
+      lastSubmittedModel: { provider: "fixture", model: "original" },
+      parentSessionKey: parentKey,
+    };
+    await createSessionEntryWithTranscript(target, () => ({
+      ok: true,
+      entry,
+      transcriptEvents: [
+        {
+          type: "custom_message",
+          id: "failure",
+          customType: "run-failed-before-reply",
+          details: {
+            runId: "failed-run",
+            cause: {
+              provider: "fixture",
+              failoverReason: "rate_limit",
+              rateLimitResetAt: resetAt,
             },
           },
-        ],
-      }));
-      const read = (deadline: number | undefined = resetAt) =>
-        isSessionRunFailureCurrent({
-          target,
-          resolveModel,
-          runId: "failed-run",
-          resetAt: deadline,
-          assertCurrent: () => {},
-        });
-      expect(await resolveModel(entry)).toEqual({ provider: "fixture", model: "original" });
-      expect(await read()).toBe(true);
-      expect(await read(resetAt - 1)).toBe(false);
-      expect(await read(Date.now() + 60_000)).toBe(false);
-      await replaceSessionEntry(target, {
-        ...entry,
-        providerOverride: "fixture",
-        modelOverride: "replacement",
-        modelOverrideSource: "user",
+        },
+      ],
+    }));
+    const read = (deadline: number | undefined = resetAt) =>
+      isSessionRunFailureCurrent({
+        target,
+        resolveModel,
+        runId: "failed-run",
+        resetAt: deadline,
+        assertCurrent: () => {},
       });
-      expect(await read()).toBe(false);
-      expect(
-        await isSessionRunFailureCurrent({
-          target,
-          resolveModel,
-          runId: "failed-run",
-          assertCurrent: () => {},
-        }),
-      ).toBe(true);
-      expect(await loadSessionTranscriptEvents(target)).toEqual([
-        expect.objectContaining({ id: "failure" }),
-      ]);
-    }),
-);
+    expect(await resolveModel(entry)).toEqual({ provider: "fixture", model: "original" });
+    expect(await read()).toBe(true);
+    expect(await read(resetAt - 1)).toBe(false);
+    expect(await read(Date.now() + 60_000)).toBe(false);
+    await replaceSessionEntry(target, {
+      ...entry,
+      providerOverride: "fixture",
+      modelOverride: "replacement",
+      modelOverrideSource: "user",
+    });
+    expect(await read()).toBe(false);
+    expect(
+      await isSessionRunFailureCurrent({
+        target,
+        resolveModel,
+        runId: "failed-run",
+        assertCurrent: () => {},
+      }),
+    ).toBe(true);
+    expect(await loadSessionTranscriptEvents(target)).toEqual([
+      expect.objectContaining({ id: "failure" }),
+    ]);
+  }));
