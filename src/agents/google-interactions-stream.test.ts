@@ -3,7 +3,10 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { z } from "zod";
 import { configureAiTransportHost } from "../../packages/ai/src/host.js";
 import { buildGoogleInteractionsParams } from "../../packages/ai/src/providers/google-interactions-request.js";
-import { streamSimpleGoogleInteractions } from "../../packages/ai/src/providers/google-interactions.js";
+import {
+  streamGoogleInteractions,
+  streamSimpleGoogleInteractions,
+} from "../../packages/ai/src/providers/google-interactions.js";
 import { classifyFailoverSignalCore } from "./failover/classify-core.js";
 import { shouldRetryFailoverSignal } from "./failover/retry-evidence.js";
 import { makeGoogleInteractionsByteFixtures } from "./google-interactions-bytes.test-support.js";
@@ -149,7 +152,7 @@ describe("Google Interactions stream recovery", () => {
         );
       });
       vi.stubGlobal("fetch", fetch);
-      const result = await streamSimpleGoogleInteractions(
+      const result = await streamGoogleInteractions(
         model,
         { messages: [{ role: "user", content: "Hello", timestamp: 0 }] },
         { apiKey: "synthetic-token", perUserQuota },
