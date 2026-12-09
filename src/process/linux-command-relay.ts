@@ -8,7 +8,8 @@ import { createDeferredCore } from "../shared/deferred.js";
 import { createSanitizedCommandError, type SpawnResult } from "./exec-result.js";
 import type { CommandSpawnOptions, CommandSubprocess } from "./spawn-broker/execa-types.js";
 import { getInheritedProcessLineageFds } from "./supervisor/inherited-process-lineage.js";
-import type { ProcessAdapterConstruction, SpawnProcessAdapter } from "./supervisor/types.js";
+import type { CommandRelayStartup } from "./supervisor/service-child-relay-host.js";
+import type { ProcessAdapterConstruction } from "./supervisor/types.js";
 
 type RelayOptions = Pick<
   CommandSpawnOptions,
@@ -37,7 +38,9 @@ export class LinuxRelayChild extends EventEmitter {
   pid: number | undefined;
   exitCode: number | null = null;
   signalCode: NodeJS.Signals | null = null;
-  killed = false;
+  get killed() {
+    return this.owner?.killed ?? false;
+  }
   readonly stdin = null;
   readonly stdout = new PassThrough();
   readonly stderr = new PassThrough();
@@ -49,11 +52,9 @@ export class LinuxRelayChild extends EventEmitter {
   readonly cleanup: Promise<Cleanup>;
   private readonly failure = createDeferredCore<never>();
   private cleanupConfirmed = Promise.resolve(true);
-  private owner?: SpawnProcessAdapter;
-  private requested?: "SIGTERM" | "SIGKILL";
-  private delivered?: "SIGTERM" | "SIGKILL";
+  private owner?: CommandRelayStartup;
+  private pendingStop?: "SIGTERM" | "SIGKILL";
   private exited = false;
-  private disposed = false;
 
   constructor(command: string, args: string[], options: RelayOptions, requireExtinction: boolean) {
     super();
@@ -71,9 +72,6 @@ export class LinuxRelayChild extends EventEmitter {
       this.failure.promise,
     ]);
     void terminal.catch(() => {});
-    const signal = options.cancelSignal;
-    const cancel = () => this.kill(treeSignal(options.killSignal ?? "SIGTERM"));
-    signal?.addEventListener("abort", cancel, { once: true });
     this.ready = this.start(command, args, options, requireExtinction).catch((err: unknown) => {
       this.birth.resolve(undefined);
       const error =
@@ -89,19 +87,19 @@ export class LinuxRelayChild extends EventEmitter {
     this.cleanup = this.result
       .then(
         (result) =>
-          this.settle(
-            result.exitCode === 0 &&
-              !result.signal &&
-              this.stdout.readableEnded &&
-              this.stderr.readableEnded,
-          ),
-        () => this.settle(false),
+          result.exitCode === 0 &&
+          !result.signal &&
+          this.stdout.readableEnded &&
+          this.stderr.readableEnded,
+        () => false,
       )
-      .finally(() => {
-        signal?.removeEventListener("abort", cancel);
-        this.disposed = true;
-        this.owner?.dispose();
-      });
+      .then(async (cleanExit) =>
+        this.owner
+          ? this.owner.complete(cleanExit)
+          : (await this.cleanupConfirmed)
+            ? "normal"
+            : "uncertain",
+      );
   }
 
   private async start(
@@ -110,20 +108,18 @@ export class LinuxRelayChild extends EventEmitter {
     options: RelayOptions,
     requireExtinction: boolean,
   ) {
-    if (!treeSignal(options.killSignal ?? "SIGTERM")) {
+    const killSignal = treeSignal(options.killSignal ?? "SIGTERM");
+    if (!killSignal) {
       throw new TypeError("Host-bound trees support SIGTERM and SIGKILL");
     }
     const { createServiceChildRelayAdapter } =
       await import("./supervisor/service-child-relay-host.js");
-    const assertLaunch = () => {
-      options.cancelSignal?.throwIfAborted();
-      if (this.requested && !this.exited) {
-        throw new Error("Command stopped during startup");
-      }
-    };
-    assertLaunch();
+    options.cancelSignal?.throwIfAborted();
+    if (this.pendingStop) {
+      throw new Error("Command stopped during startup");
+    }
     const strict = requireExtinction || getInheritedProcessLineageFds().length > 0;
-    const { adapter, ready } = await createServiceChildRelayAdapter(
+    this.owner = await createServiceChildRelayAdapter(
       {
         command,
         args,
@@ -132,13 +128,10 @@ export class LinuxRelayChild extends EventEmitter {
         cwd: options.cwd instanceof URL ? fileURLToPath(options.cwd) : options.cwd,
         env: options.env,
         stdinMode: options.input === undefined ? "inherit" : "pipe-open",
+        input: options.input,
         ...(strict ? { retainNativeCustody: true } : { releaseOnRootExit: true }),
         terminateOnHostLoss: true,
         oomScoreWrapperSelected: false,
-        initiateSpawn(launch) {
-          assertLaunch();
-          return launch();
-        },
         onSpawnCleanup: (receipt) => {
           this.cleanupConfirmed = receipt.then(
             () => true,
@@ -153,14 +146,14 @@ export class LinuxRelayChild extends EventEmitter {
         attach: (owner) => this.attach(owner),
         forceKillAfterDelay:
           typeof options.forceKillAfterDelay === "number" ? options.forceKillAfterDelay : undefined,
-        signaled: (signal) => {
-          if (this.delivered !== "SIGKILL") {
-            this.delivered = signal;
-          }
-        },
+        signal: options.cancelSignal,
+        killSignal,
       },
     );
-    this.owner = adapter;
+    const { adapter, ready } = this.owner;
+    if (this.pendingStop) {
+      this.owner.stop(this.pendingStop);
+    }
     const publishSpawn = () => {
       if (this.pid === undefined && adapter.pid !== undefined) {
         this.pid = adapter.pid;
@@ -184,12 +177,6 @@ export class LinuxRelayChild extends EventEmitter {
     void adapter.wait().catch(this.failure.reject);
     await ready;
     publishSpawn();
-    if (this.requested && !this.delivered) {
-      adapter.kill(this.requested);
-    } else if (options.input !== undefined && !this.requested && !this.exited) {
-      adapter.stdin?.write(options.input);
-      adapter.stdin?.end();
-    }
   }
 
   private attach(owner: ChildProcess) {
@@ -210,7 +197,7 @@ export class LinuxRelayChild extends EventEmitter {
     try {
       await this.ready;
       await terminal.catch(async (error: unknown) => {
-        const known = this.exited || this.requested !== undefined;
+        const known = this.exited || this.owner?.stopping;
         this.kill("SIGKILL");
         if (!known || (await this.cleanupConfirmed)) {
           throw error;
@@ -230,43 +217,26 @@ export class LinuxRelayChild extends EventEmitter {
     }
   }
 
-  private async settle(cleanExit: boolean): Promise<Cleanup> {
-    if (!this.requested) {
-      const survivors = cleanExit
-        ? await this.owner?.release?.().catch(() => undefined)
-        : undefined;
-      if (survivors === undefined) {
-        this.kill("SIGKILL");
-      }
-    }
-    if (!(await this.cleanupConfirmed)) {
-      return "uncertain";
-    }
-    return this.delivered === "SIGKILL" ? "forced" : this.delivered ? "cooperative" : "normal";
-  }
-
   stopIfRunning() {
-    if (!this.requested) {
-      this.kill("SIGKILL");
+    if (this.owner) {
+      this.owner.stop();
+    } else {
+      this.pendingStop ??= "SIGKILL";
     }
   }
 
   kill(signal: NodeJS.Signals | number = "SIGTERM"): boolean {
-    if (this.disposed) {
-      return false;
-    }
     const requested = treeSignal(signal);
-    if (
-      !requested ||
-      this.delivered === "SIGKILL" ||
-      this.requested === "SIGKILL" ||
-      this.requested === requested
-    ) {
+    if (!requested) {
       return false;
     }
-    this.requested = requested;
-    this.killed ||= this.pid !== undefined && !this.exited;
-    this.owner?.kill(requested);
+    if (this.owner) {
+      return this.owner.stop(requested);
+    }
+    if (this.pendingStop === "SIGKILL" || this.pendingStop === requested) {
+      return false;
+    }
+    this.pendingStop = requested;
     return true;
   }
 }

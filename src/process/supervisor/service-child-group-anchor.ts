@@ -8,9 +8,14 @@ import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import type * as lineageWriter from "../../node-host/node-worker-lineage-completion.js";
 import { createDeferredCore } from "../../shared/deferred.js";
 import { monotonicNow, remainingMonotonicMs as left } from "../../shared/monotonic-time.js";
+import { getProcessInstanceStartTime } from "../../shared/pid-alive.js";
 import { enterAgentExecCgroup } from "../linux-exec-cgroup.js";
 import { spawnWithInheritedOomScore } from "../linux-oom-score-spawn.js";
 import { releaseProcessStdin } from "../release-stdin.js";
+import {
+  terminateRetainedProcessGroup,
+  type BrokerChildGroupIdentity,
+} from "../spawn-broker/cleanup.js";
 import { serializeBrokerError } from "../spawn-broker/protocol.js";
 import { GRACEFUL_CANCEL_TIMEOUT_MS, ROOT_EXIT_OUTPUT_GRACE_MS } from "./cancellation-policy.js";
 import type { acquireLinuxChildSubreaper } from "./linux-child-subreaper.js";
@@ -47,6 +52,8 @@ export function runServiceChildGroupAnchor(): void {
   let sequence = 0;
   let lastHostSequence = 0;
   let command: ChildProcess | undefined;
+  let payloadGroup: BrokerChildGroupIdentity | undefined;
+  let groupStop: ReturnType<typeof terminateRetainedProcessGroup> | undefined;
   let lineageCompletion: typeof lineageWriter | undefined;
   let inheritedLineageClosed = false;
   let workerStarted = false;
@@ -216,6 +223,7 @@ export function runServiceChildGroupAnchor(): void {
     if (state === "closing") {
       forceCleanup ||= force;
       if (forceCleanup) {
+        groupStop?.force();
         forceCleanupRequested.resolve();
       }
       return;
@@ -224,6 +232,22 @@ export function runServiceChildGroupAnchor(): void {
     forceCleanup = force;
     if (!command) {
       await reportStartupFailure("command startup cancelled before spawn", true);
+      return;
+    }
+    if (payloadGroup && !subreaper) {
+      try {
+        groupStop ??= terminateRetainedProcessGroup(payloadGroup, force ? "SIGKILL" : "SIGTERM");
+        if (force) {
+          groupStop.force();
+        }
+        await groupStop.settled;
+        await rootExited.promise;
+        await rootResultDelivery;
+        await closeAuthority(reason, forceCleanup || !lineageClosed);
+      } catch (error) {
+        await send({ type: "result-error", error: String(error) });
+        finish(1);
+      }
       return;
     }
     const deadline = monotonicNow() + GRACEFUL_CANCEL_TIMEOUT_MS;
@@ -375,26 +399,28 @@ export function runServiceChildGroupAnchor(): void {
     if (!start || start.ownedWorker || !command || state !== "active") {
       return;
     }
-    if (start.terminateOnHostLoss) {
+    if (payloadGroup) {
       if (rootExit?.code !== 0 || rootExit.signal) {
         return;
       }
       try {
         const reaped = subreaper?.drain();
+        if (!reaped && (!subreaper || start.releaseOnRootExit)) {
+          groupStop ??= terminateRetainedProcessGroup(payloadGroup, "SIGKILL");
+          await groupStop.settled;
+          forcedAtCompletion = groupStop.signaled;
+          if (state !== "active") {
+            return;
+          }
+        } else {
+          forcedAtCompletion = !reaped;
+        }
         if (reaped || !start.releaseOnRootExit) {
-          forcedAtCompletion = !(reaped ?? hasLiveOwnedProcessGroupMembers() === false);
           await requestCleanup(
             forcedAtCompletion ? "cancel" : "lineage-closed",
             forcedAtCompletion ? "SIGKILL" : "SIGTERM",
           );
           return;
-        }
-        while (killOwnedProcessGroupMembers()) {
-          forcedAtCompletion = true;
-          await delay(10, true);
-          if (state !== "active") {
-            return;
-          }
         }
       } catch {
         forcedAtCompletion = true;
@@ -617,10 +643,18 @@ export function runServiceChildGroupAnchor(): void {
         env: start.env,
         argv0: start.argv0,
         stdio,
-        detached: false,
+        detached: start.detachedPayload === true,
         windowsHide: true,
       });
       if (command.pid) {
+        if (start.detachedPayload) {
+          const root = command;
+          payloadGroup = {
+            pid: command.pid,
+            startedAt: getProcessInstanceStartTime(command.pid),
+            isLeaderAlive: () => root.exitCode === null && root.signalCode === null,
+          };
+        }
         subreaper?.retainSpawnedChild(command.pid, command);
       }
       // Failed Bun spawns have no stdio. Preserve the spawn error before checking lineage.
@@ -629,8 +663,7 @@ export function runServiceChildGroupAnchor(): void {
       await reportStartupFailure(error instanceof Error ? error : String(error));
       return;
     }
-    const cleanupOnLineageEnd =
-      !start.releaseOnRootExit && !(start.terminateOnHostLoss && start.retainNativeCustody);
+    const cleanupOnLineageEnd = !start.releaseOnRootExit && !start.detachedPayload;
     const markLineageClosed = () => {
       if (lineageClosed || lineageObservationFailed) {
         return;

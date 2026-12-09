@@ -17,6 +17,7 @@ export type ServiceChildStart = {
   stdinMode: "inherit" | "pipe-open" | "pipe-closed";
   secretFd?: number;
   terminateOnHostLoss?: true;
+  detachedPayload?: true;
   controlFd?: number;
   /** Host-owned lineage writer; absent for older hosts retained by update --no-restart. */
   lineageFd?: number;

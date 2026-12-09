@@ -438,7 +438,7 @@ When the run deadline stops a command, run history retains its captured output a
 
 If a Linux Gateway crashes during a command, its native process owner stops the command and its descendants. With a spawn broker or a build that lacks the native owner, cleanup covers the command’s original process group. The next Gateway records the interrupted run without replaying it.
 
-When an ordinary Linux command exits successfully and its output pipes close, the Gateway stops children that remain in the command’s original process group. A child that started a new session can keep running. For scheduled backups, the Gateway waits for the processes it owns to stop before allowing maintenance to proceed.
+On Linux, the command starts as the leader of its own process group. After an ordinary command exits successfully and its output pipes close, the Gateway stops children that remain in that group. A service started in a new session with `setsid` can keep running. For scheduled backups, including a backup canceled during startup, maintenance waits until the process owner confirms cleanup.
 
 ### Script payloads
 

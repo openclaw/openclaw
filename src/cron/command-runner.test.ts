@@ -1,7 +1,7 @@
 import { writeFile } from "node:fs/promises";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
-import { expect, it, vi } from "vitest";
+import { expect, it, onTestFinished, vi } from "vitest";
 import {
   fixtureReceiptClientSource,
   openFixtureReceiptChannel,
@@ -104,47 +104,42 @@ function runDeclaredBackup(argv: string[], abortSignal?: AbortSignal) {
 }
 
 it.runIf(process.platform === "linux").for([
-  {
-    name: "leaves a detached sleep running after a clean cron exit",
-    detached: true,
-    backup: false,
-  },
-  { name: "stops a same-group sleep after a clean cron exit", detached: false, backup: false },
-  {
-    name: "hands off a service launched by plain setsid",
-    detached: true,
-    backup: false,
-    setsid: true,
-  },
-  {
-    name: "stops a declared backup's detached sleep before releasing write custody",
-    detached: true,
-    backup: true,
-  },
-])("$name", async ({ backup, detached, setsid }, { signal }) => {
+  ["leaves a detached sleep running after a clean cron exit", "detached"],
+  ["stops a same-group sleep after a clean cron exit", "same-group"],
+  ["hands off a service launched by plain setsid", "setsid"],
+  ["hands off plain setsid with process-group ownership", "setsid", true],
+  ["stops a declared backup's detached sleep before releasing write custody", "backup"],
+] as const)("%s", async ([, mode, groupOnly], { signal }) => {
+  if (groupOnly) {
+    vi.stubGlobal("WORKER_DEPLOY_BUILD", true);
+    onTestFinished(() => vi.unstubAllGlobals());
+  }
+  const backup = mode === "backup";
+  const detached = mode !== "same-group";
   using execution = vi.spyOn(processExecution, "runCommandWithTimeout");
-  const argv = setsid
-    ? [
-        "setsid",
-        "/bin/sh",
-        "-c",
-        `echo "$$ $(cut -d ' ' -f 22 /proc/$$/stat)"; exec /bin/sleep 60 </dev/null >/dev/null 2>&1`,
-      ]
-    : [
-        process.execPath,
-        "-e",
-        `
+  const argv =
+    mode === "setsid"
+      ? [
+          "setsid",
+          "/bin/sh",
+          "-c",
+          `echo "$$ $(cut -d ' ' -f 22 /proc/$$/stat)"; exec /bin/sleep 60 </dev/null >/dev/null 2>&1`,
+        ]
+      : [
+          process.execPath,
+          "-e",
+          `
     const child = require("node:child_process").spawn("/bin/sleep", ["60"], {
       detached: ${detached}, stdio: "ignore",
     });
     child.unref();
     const stat = require("node:fs").readFileSync("/proc/" + child.pid + "/stat", "utf8");
     console.log(child.pid, stat.slice(stat.lastIndexOf(")") + 2).split(" ")[19]);`,
-      ];
+        ];
   const result = backup
     ? await runDeclaredBackup(argv)
     : await runCronCommandJob({
-        job: makeCommandJob({ argv, ...(setsid && { timeoutSeconds: 3 }) }),
+        job: makeCommandJob({ argv, ...(mode === "setsid" && { timeoutSeconds: 3 }) }),
       });
   const [pidText, birth] = result.summary?.split(" ") ?? [];
   const pid = Number(pidText);

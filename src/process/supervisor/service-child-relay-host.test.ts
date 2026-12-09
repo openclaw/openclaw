@@ -7,6 +7,7 @@ import { awaitGateBeforeSettlement } from "../../../test/helpers/promise.js";
 import { createDeferredCore } from "../../shared/deferred.js";
 import { mockProcessPlatform } from "../../test-utils/vitest-spies.js";
 import { runCommandWithTimeout, type CommandOptions } from "../exec-runner.js";
+import { withCommandProcessScope } from "../exec-spawn.js";
 import { closeOwnedStdioProcess } from "../owned-stdio.js";
 import * as childAdapter from "./adapters/child.js";
 import { GRACEFUL_CANCEL_TIMEOUT_MS } from "./cancellation-policy.js";
@@ -971,6 +972,35 @@ async function runRelayBackedChild(options: CommandOptions) {
   expect(sent()).toContainEqual(expect.objectContaining({ type: "launch" }));
   return { ...peer, stub, result, sent };
 }
+
+it("retains custody if cancellation after launch cannot confirm extinction", async () => {
+  clock();
+  const controller = new AbortController();
+  const reservation = { spawned: vi.fn(), settled: vi.fn() };
+  const launched = createDeferredCore();
+  const run = withCommandProcessScope(
+    async () => {
+      const { result } = await runRelayBackedChild({
+        signal: controller.signal,
+        hostBoundTree: "require-extinction",
+      });
+      launched.resolve();
+      return await result;
+    },
+    undefined,
+    { reserve: () => reservation },
+  );
+  const outcome = expect(run).rejects.toMatchObject({
+    code: "ERR_COMMAND_PROCESS_CLEANUP_UNCERTAIN",
+  });
+  await awaitGateBeforeSettlement(launched.promise, run, "command settled before launch");
+  controller.abort();
+  await vi.advanceTimersByTimeAsync(GRACEFUL_CANCEL_TIMEOUT_MS + 1);
+  await nextTurn();
+  await outcome;
+  expect(reservation.spawned).toHaveBeenCalledOnce();
+  expect(reservation.settled).not.toHaveBeenCalled();
+});
 
 it.each(["exit", "timeout"] as const)(
   "keeps the command %s and its output on relay cleanup failure",

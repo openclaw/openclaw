@@ -7,6 +7,7 @@ import { toErrorObject } from "../../infra/errors.js";
 import { createDeferredCore } from "../../shared/deferred.js";
 import { sleep } from "../../utils/sleep.js";
 import { joinProcessCompletionAndOutput } from "../decoded-output.js";
+import type { SpawnResult } from "../exec-result.js";
 import { pipeProcessOutput } from "../pipe-output.js";
 import {
   createServiceChildControlSender,
@@ -41,9 +42,19 @@ import {
 } from "./service-child-relay-retirement.js";
 import type { AwaitedStdoutConsumer, ProcessAdapterStartup } from "./types.js";
 
-type RelayObservations = {
+type TreeSignal = "SIGTERM" | "SIGKILL";
+type CommandCleanup = NonNullable<SpawnResult["cleanup"]>;
+export type CommandRelayStartup = ProcessAdapterStartup<ServiceChildRelayAdapter> & {
+  readonly killed: boolean;
+  readonly stopping: boolean;
+  stop: (signal?: TreeSignal) => boolean;
+  complete: (cleanExit: boolean) => Promise<CommandCleanup>;
+};
+
+type CommandRelayOptions = {
   attach: (owner: ChildProcess) => void;
-  signaled: (signal: "SIGTERM" | "SIGKILL") => void;
+  signal?: AbortSignal;
+  killSignal: TreeSignal;
   forceKillAfterDelay?: number;
 };
 
@@ -52,12 +63,15 @@ export function createServiceChildRelayAdapter(
 ): Promise<ProcessAdapterStartup<ServiceChildRelayAdapter & AwaitedStdoutConsumer>>;
 export function createServiceChildRelayAdapter(
   params: ServiceChildRelayParams,
-  observations?: RelayObservations,
+  commandOptions: CommandRelayOptions,
+): Promise<CommandRelayStartup>;
+export function createServiceChildRelayAdapter(
+  params: ServiceChildRelayParams,
 ): Promise<ProcessAdapterStartup<ServiceChildRelayAdapter>>;
 export async function createServiceChildRelayAdapter(
   params: ServiceChildRelayParams,
-  observations?: RelayObservations,
-): Promise<ProcessAdapterStartup<ServiceChildRelayAdapter>> {
+  commandOptions?: CommandRelayOptions,
+) {
   const generation = randomUUID();
   using preparation = prepareServiceChildRelay(params);
   const { useWindowsJobAnchor, useLinuxSubreaper, retainNativeCustody, controlFd, lineageFd } =
@@ -97,7 +111,7 @@ export async function createServiceChildRelayAdapter(
   };
   const stdoutRelay = createOutputRelay(
     child.stdout ?? undefined,
-    Boolean(observations),
+    Boolean(commandOptions),
     params.stdoutConsumption === "awaited"
       ? () => requestedSignal !== "SIGKILL" && kill("SIGKILL")
       : undefined,
@@ -105,11 +119,11 @@ export async function createServiceChildRelayAdapter(
   );
   const stderrRelay = createOutputRelay(
     child.stderr ?? undefined,
-    Boolean(params.stderrDestination || observations),
+    Boolean(params.stderrDestination || commandOptions),
     undefined,
     (error) => outputFailure("stderr", error),
   );
-  observations?.attach(child);
+  commandOptions?.attach(child);
   const unpipeStderr =
     child.stderr && params.stderrDestination
       ? pipeProcessOutput(child.stderr, params.stderrDestination, (error) =>
@@ -142,7 +156,10 @@ export async function createServiceChildRelayAdapter(
     : undefined;
   const relayExit = createDeferredCore();
   const lineageEnd = createDeferredCore();
-  let requestedSignal: "SIGTERM" | "SIGKILL" | undefined;
+  let requestedSignal: TreeSignal | undefined;
+  let deliveredSignal: TreeSignal | undefined;
+  let killed = false;
+  const abortCommand = () => kill(commandOptions?.killSignal);
   let waitError: Error | undefined;
   const startup = createDeferredCore();
   const resultCompletion = createDeferredCore<{
@@ -158,6 +175,7 @@ export async function createServiceChildRelayAdapter(
   void Promise.allSettled([resultCompletion.promise, cleanup.outcome]).then(() => {
     completionSettled = true;
     cleanupDeadline.clear();
+    commandOptions?.signal?.removeEventListener("abort", abortCommand);
   });
 
   const settleWait = () => {
@@ -204,6 +222,9 @@ export async function createServiceChildRelayAdapter(
     }
     if (!commandPid) {
       startup.reject(waitError);
+      if (commandOptions) {
+        constructionAbort.reject(waitError);
+      }
     }
     settleWait();
     cleanup.completion.reject(waitError);
@@ -243,6 +264,9 @@ export async function createServiceChildRelayAdapter(
     // Reject pending results before destroy can turn that missing tail into success.
     resultError ??= error;
     startup.reject(error);
+    if (commandOptions) {
+      constructionAbort.reject(error);
+    }
     resultCompletion.reject(error);
     cleanup.completion.reject(error);
     try {
@@ -350,6 +374,11 @@ export async function createServiceChildRelayAdapter(
       return;
     }
     state = "closed";
+    if (!commandPid && requestedSignal) {
+      const error = new Error("Command stopped during startup");
+      startup.reject(error);
+      constructionAbort.reject(error);
+    }
     if (!rootResult && !resultError && !waitError) {
       rootResult = { code: null, signal: requestedSignal ?? null };
       events.emitExit(rootResult.code, rootResult.signal);
@@ -465,11 +494,11 @@ export async function createServiceChildRelayAdapter(
     if (
       message.type === "prepared" &&
       state === "starting" &&
-      (params.initiateSpawn || params.prepareTargetSpawn)
+      (params.initiateSpawn || params.prepareTargetSpawn || commandOptions)
     ) {
       grantServiceChildLaunch({
         params,
-        isStarting: () => state === "starting",
+        isStarting: () => state === "starting" && !(commandOptions && requestedSignal),
         sendControlMessage,
         onError: (error) => loseIdentity(String(error)),
         onRefused: (cause) => {
@@ -519,7 +548,7 @@ export async function createServiceChildRelayAdapter(
       settleWait();
     } else if (message.type === "released" && preparation.releaseOnRootExit && state === "active") {
       if (message.forced) {
-        observations?.signaled("SIGKILL");
+        deliveredSignal = "SIGKILL";
       }
       // Any other hand-off leaves the channel without a closing receipt, which loses identity.
       state = "closed";
@@ -532,7 +561,7 @@ export async function createServiceChildRelayAdapter(
       }
       closingReceipt = message.descendantsReaped === true ? "linux-subreaper" : "process-group";
       if (message.forced) {
-        observations?.signaled("SIGKILL");
+        deliveredSignal = "SIGKILL";
       }
       state = "closing";
       cleanupDeadline.begin();
@@ -662,6 +691,10 @@ export async function createServiceChildRelayAdapter(
   });
 
   const start = createServiceChildStart(params, preparation, generation, Boolean(control));
+  if (commandOptions) {
+    start.type = "prepare";
+    start.detachedPayload = true;
+  }
   const { stdin, ready } = startServiceChildRelayInput({
     params,
     preparation,
@@ -688,27 +721,41 @@ export async function createServiceChildRelayAdapter(
 
   function kill(signal: NodeJS.Signals = "SIGKILL") {
     if (handOff.receipt) {
-      // Released processes are no longer ours to stop.
-      return;
+      return false;
     }
     const normalized = signal === "SIGTERM" ? "SIGTERM" : "SIGKILL";
-    const active = state === "active" && !custody?.confirmed;
-    cleanupDeadline.cancel(normalized, active ? observations?.forceKillAfterDelay : undefined);
+    const starting = commandOptions && state === "starting";
+    const active = (state === "active" || starting) && !custody?.confirmed;
+    if (starting) {
+      cleanupDeadline.begin();
+    }
+    cleanupDeadline.cancel(normalized, active ? commandOptions?.forceKillAfterDelay : undefined);
     if (normalized === "SIGKILL") {
       retirement.request();
     }
     // A closing receipt retires group cancellation, not the retained relay handle.
     // Remember force requests until closure events permit anchor reaping and relay retirement.
-    if (!active) {
-      return;
+    if (
+      !active ||
+      (commandOptions && (requestedSignal === normalized || requestedSignal === "SIGKILL"))
+    ) {
+      return false;
     }
     requestedSignal = normalized;
-    const sent = () => observations?.signaled(normalized);
+    if (commandOptions) {
+      killed ||= commandPid !== undefined && !rootResult;
+      stdin?.destroy?.();
+    }
+    const sent = () => {
+      if (deliveredSignal !== "SIGKILL") {
+        deliveredSignal = normalized;
+      }
+    };
     if (custody && normalized === "SIGKILL") {
       // Kill only the retained inner anchor. The outside owner must survive
       // long enough to adopt, terminate and reap its descendants.
       void custody.force().then(sent, recordControlError);
-      return;
+      return true;
     }
     // The host never converts the diagnostic command PID into group authority.
     void sendControlMessage({
@@ -716,10 +763,11 @@ export async function createServiceChildRelayAdapter(
       signal: normalized,
     }).then(sent, (error: unknown) => {
       // Delivery can fail after the anchor has already sent its closing receipt.
-      if (state === "active") {
+      if (state === "active" || (commandOptions && state === "starting")) {
         recordAuthorityError(error, "service child cancellation failed");
       }
     });
+    return true;
   }
 
   let startGate: Promise<void> | undefined;
@@ -758,10 +806,8 @@ export async function createServiceChildRelayAdapter(
     },
     ...(useLinuxSubreaper ? { treeOwnership: "linux-subreaper" as const } : {}),
     waitForExtinction: () => cleanup.promise.then(() => handOff.receipt),
-    ...((preparation.releaseOnRootExit || observations) && {
-      release: async () =>
-        (await handOff.request(state === "active", cleanup.outcome)) ??
-        (observations && state === "closed" ? [] : undefined),
+    ...(preparation.releaseOnRootExit && {
+      release: () => handOff.request(state === "active", cleanup.outcome),
     }),
     confirmExtinction: () =>
       state === "closed" ||
@@ -800,5 +846,44 @@ export async function createServiceChildRelayAdapter(
       events.clear();
     },
   };
-  return { adapter, ready };
+  if (!commandOptions) {
+    return { adapter, ready };
+  }
+  commandOptions.signal?.addEventListener("abort", abortCommand, { once: true });
+  if (commandOptions.signal?.aborted) {
+    abortCommand();
+  }
+  return {
+    adapter,
+    ready,
+    get killed() {
+      return killed;
+    },
+    get stopping() {
+      return requestedSignal !== undefined;
+    },
+    stop: (signal?: TreeSignal) => (!signal && requestedSignal ? false : kill(signal ?? "SIGKILL")),
+    async complete(cleanExit: boolean): Promise<CommandCleanup> {
+      try {
+        if (!requestedSignal && state !== "closed") {
+          if (cleanExit) {
+            await handOff.request(state === "active", cleanup.outcome);
+          }
+          if (!handOff.receipt && !closingReceipt && !custody?.confirmed) {
+            kill("SIGKILL");
+          }
+        }
+        await cleanup.promise;
+        return deliveredSignal === "SIGKILL"
+          ? "forced"
+          : deliveredSignal
+            ? "cooperative"
+            : "normal";
+      } catch {
+        return "uncertain";
+      } finally {
+        adapter.dispose();
+      }
+    },
+  };
 }

@@ -712,7 +712,11 @@ export function spawnCommandWithInvocation<
       limited.command,
       limited.args,
       {
-        ...commandOptions,
+        cwd: commandOptions.cwd,
+        env: commandOptions.env,
+        cancelSignal: commandOptions.cancelSignal,
+        killSignal: commandOptions.killSignal,
+        forceKillAfterDelay: commandOptions.forceKillAfterDelay,
         executionIntent,
         executionScopeKey,
         input: typeof input === "string" ? input : undefined,
