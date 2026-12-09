@@ -38,6 +38,7 @@ export type DaemonActionResponse = {
   definitionBackup?: GatewayServiceDefinitionBackupReceipt;
   service?: ReturnType<typeof buildDaemonServiceSnapshot>;
   readiness?: GatewayRestartSnapshot;
+  gatewayRelease?: { version: string | null; buildId?: string | null; hint?: string };
 };
 
 const DAEMON_HINT_PREFIXES: readonly (readonly [string, DaemonHintKind])[] = [

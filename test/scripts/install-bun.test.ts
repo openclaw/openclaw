@@ -90,8 +90,9 @@ case "$1" in
               exit 1
             fi
             if [[ "$*" == *' --stage-only --json' ]]; then
-              echo "{\\"ok\\":true,\\"result\\":\\"\${STAGE_RESULT:-installed}\\"}"
+              printf '{"ok":true,"result":"%s","gatewayRelease":%s}\\n' "\${STAGE_RESULT:-installed}" "$STAGE_RELEASE"
             fi ;;
+          'gateway status --deep --require-rpc --json') printf '{"rpc":{"ok":true,"server":{"version":"${version}","buildId":"%s"}}}' "\${SERVING_BUILD:-candidate}" ;;
           'gateway status --deep --require-rpc') [[ "\${UNHEALTHY_GATEWAY:-0}" == 0 ]] || exit 1 ;;
         esac
         printf '%s' "\${TMPDIR-unset}" > "$FIXTURE_ROOT/service-tmpdir" ;;
@@ -188,6 +189,7 @@ exec "$REAL_NODE" -e 'const fs = require("node:fs"); const { createHash } = requ
         OPENCLAW_INSTALL_BUN_PIN_URL: "https://pin.test/v{version}/pin.json",
         OPENCLAW_INSTALL_BUN_RELEASE_BASE_URL: "https://release.test",
         FIXTURE_ROOT: root,
+        STAGE_RELEASE: JSON.stringify({ version, buildId: "candidate" }),
         REAL_NODE: node,
         LAUNCHER_SOURCE: join(process.cwd(), "scripts/lib/bun-cli-launcher.mjs"),
         ...env,
@@ -417,6 +419,8 @@ describe("install.sh Bun runtime", () => {
 
   it.each([
     ["running", "running", "yes", "installed", "restart --preserve-definition"],
+    ["running", "running", "yes", "installed", "restart --preserve-definition", "stale"],
+    ["running", "running", "yes", "installed", "restart --preserve-definition", "version-only"],
     ["running", "unloaded", "yes", "installed", "start"],
     ["running", "disabled", "yes", "installed", ""],
     ["running", "unreadable", "no", "", ""],
@@ -428,7 +432,7 @@ describe("install.sh Bun runtime", () => {
     ["missing", "unloaded", "yes", "installed", ""],
   ])(
     "refreshes the Gateway observed %s, then %s, with %s support (%s)",
-    (before, after, support, result, resume) => {
+    (before, after, support, result, resume, servingBuild = "candidate") => {
       const f = fixture();
       if (before !== "missing") {
         executable(
@@ -449,8 +453,18 @@ describe("install.sh Bun runtime", () => {
         SERVICE_LOADED: String(!unloaded),
         STAGE_SUPPORTED: support,
         STAGE_RESULT: result,
+        SERVING_BUILD: servingBuild,
+        STAGE_RELEASE: JSON.stringify({
+          version,
+          buildId: servingBuild === "version-only" ? null : "candidate",
+        }),
       });
-      expect(run.status, output(run)).toBe(policy === "unreadable" ? 1 : 0);
+      expect(run.status, output(run)).toBe(
+        policy === "unreadable" || servingBuild === "stale" ? 1 : 0,
+      );
+      if (servingBuild === "version-only") {
+        expect(output(run)).toContain("Verification checks the Gateway version only.");
+      }
       const calls = readFileSync(join(f.root, "effects"), "utf8")
         .split("\n")
         .filter(
@@ -464,7 +478,11 @@ describe("install.sh Bun runtime", () => {
           : []),
         ...(resume ? [`cli:gateway ${resume}`] : []),
         ...(before === "running" && policy === "enabled"
-          ? ["cli:gateway status --deep --require-rpc"]
+          ? [
+              result === "installed"
+                ? "cli:gateway status --deep --require-rpc --json"
+                : "cli:gateway status --deep --require-rpc",
+            ]
           : []),
       ]);
     },

@@ -642,11 +642,10 @@ export async function stageLaunchAgentBunRuntime({
       "The saved Gateway uses a different config or state directory. Check it with openclaw gateway status --deep.",
     );
   }
+  const packageRoot = await resolveOpenClawPackageRoot({ moduleUrl: import.meta.url });
   const entry = resident
     ? oldEntry
-    : await resolveGatewayInstallEntrypoint(
-        (await resolveOpenClawPackageRoot({ moduleUrl: import.meta.url })) ?? undefined,
-      );
+    : await resolveGatewayInstallEntrypoint(packageRoot ?? undefined);
   const { isDisposableEntrypoint } = await import("./durable-service-entrypoint.js");
   if (!entry || (await isDisposableEntrypoint(entry))) {
     throw new Error("A persistent OpenClaw installation is required.");
@@ -715,7 +714,7 @@ export async function stageLaunchAgentBunRuntime({
         { ...command, programArguments },
       ),
   );
-  return true;
+  return { packageRoot, resident };
 }
 
 async function repairMissingLaunchAgentPaths(

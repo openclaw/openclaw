@@ -1075,7 +1075,7 @@ CLI
       expect(result.status, result.stderr + result.stdout).toBe(0);
       expect(result.stdout).toMatch(/^2\.0\.0$/m);
       expect(result.stdout + result.stderr).toContain(
-        "Could not verify that the Gateway is running the installed OpenClaw release",
+        "Could not verify that the Gateway is running the expected OpenClaw release",
       );
     },
   );
@@ -1103,7 +1103,7 @@ CLI
     const result = runInstallShell(
       `
       source "${SCRIPT_PATH}"
-      VERIFY_INSTALL=1; OPENCLAW_BIN=claw; NPM_GATEWAY_RELEASE="$EXPECTED"
+      VERIFY_INSTALL=1; OPENCLAW_BIN=claw; EXPECTED_GATEWAY_RELEASE="$EXPECTED"
       claw() { if [[ "$1" == --version ]]; then echo 2.0.0; else echo "$ANSWER"; fi; }
       if ANSWER="$FOREIGN" verify_installation true; then exit 9; fi
       ANSWER="$MANAGED" verify_installation true
@@ -3300,7 +3300,7 @@ SH
       mode="$(gateway_service_refresh_plan fixture)"
       echo "$mode"
       if [[ "$mode" == disabled ]]; then
-        VERIFY_INSTALL=1 OPENCLAW_BIN=fixture NPM_GATEWAY_RELEASE='{"buildId":"new"}' verify_installation true "$mode" >&2
+        VERIFY_INSTALL=1 OPENCLAW_BIN=fixture EXPECTED_GATEWAY_RELEASE='{"buildId":"new"}' verify_installation true "$mode" >&2
       fi
     `);
       expect(result.status, result.stderr).toBe(0);

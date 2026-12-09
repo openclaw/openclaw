@@ -930,20 +930,22 @@ it("prepares locally when the local Gateway has no usable credentials", async ()
 });
 
 it.each([
-  { version: "2026.11.10", target: true, action: undefined, pending: false },
-  { version: "2026.11.7", target: false, action: undefined, pending: false },
-  { version: "2026.11.10", target: true, action: "restart", pending: false },
-  { version: "2026.11.10", target: false, action: "start", pending: true },
+  { manager: "npm", version: "2026.11.10", target: true, action: undefined, pending: false },
+  { manager: "npm", version: "2026.11.7", target: false, action: undefined, pending: false },
+  { manager: "npm", version: "2026.11.10", target: true, action: "restart", pending: false },
+  { manager: "bun", version: "2026.11.10", target: true, action: "restart", pending: false },
+  { manager: "npm", version: "2026.11.10", target: false, action: "start", pending: true },
 ] as const)(
-  "lets the resident update from npm $version without an implicit downgrade ($action, pending=$pending)",
-  async ({ version, target, action, pending }) => {
+  "lets the resident update from $manager $version without an implicit downgrade ($action, pending=$pending)",
+  async ({ manager, version, target, action, pending }) => {
     const npmPrefix = path.join(home.home, "npm");
-    const frontend = path.join(
-      npmPrefix,
-      ...(process.platform === "win32" ? [] : ["lib"]),
-      "node_modules",
-      "openclaw",
-    );
+    const globalPrefix =
+      manager === "bun"
+        ? path.join(home.home, ".bun", "install", "global")
+        : process.platform === "win32"
+          ? npmPrefix
+          : path.join(npmPrefix, "lib");
+    const frontend = path.join(globalPrefix, "node_modules", "openclaw");
     const npmBin = process.platform === "win32" ? npmPrefix : path.join(npmPrefix, "bin");
     const resident = path.join(resolvePrefix(), "releases", "resident", "openclaw");
     await fs.mkdir(frontend, { recursive: true });
@@ -973,6 +975,11 @@ it.each([
         version,
       });
     }
+    expect(
+      await installationIdentity.resolveBunGatewayRestartRelease(frontend, true),
+    ).toMatchObject({
+      version: pending || target ? version : "2026.11.8",
+    });
     if (action) {
       vi.spyOn(openclawRoot, "resolveOpenClawPackageRoot").mockResolvedValue(frontend);
       const stdout = vi.spyOn(process.stdout, "write").mockImplementation(() => true);
@@ -1008,6 +1015,22 @@ it.each([
     }
   },
 );
+
+it("uses a normalized build ID or the package version to verify a direct Bun Gateway", async () => {
+  const info = path.join(root, "dist", "build-info.json");
+  await fs.mkdir(path.dirname(info));
+  await fs.writeFile(path.join(root, "package.json"), JSON.stringify({ version: "1.2.3" }));
+  for (const [fields, buildId] of [
+    [{ buildId: "  distinct  " }, "distinct"],
+    [{ commit: "fixture" }, null],
+  ] as const) {
+    await fs.writeFile(info, JSON.stringify(fields));
+    expect(await installationIdentity.resolveBunGatewayRestartRelease(root, false)).toEqual({
+      version: "1.2.3",
+      buildId,
+    });
+  }
+});
 
 it.each([
   { phase: "committed", status: "succeeded", expected: undefined },

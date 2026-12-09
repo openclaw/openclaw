@@ -172,8 +172,15 @@ export async function runDaemonInstall(opts: DaemonInstallOptions) {
         env: process.env,
         runtimePath: opts.runtimePath,
       });
+      let gatewayRelease;
+      if (json && staged && staged.packageRoot) {
+        const { resolveBunGatewayRestartRelease } =
+          await import("../../update/installation-identity.js");
+        gatewayRelease = await resolveBunGatewayRestartRelease(staged.packageRoot, staged.resident);
+      }
       emitMessage({
         ok: true,
+        gatewayRelease,
         result: staged ? "installed" : "already-installed",
         message: staged
           ? "Gateway service files refreshed."

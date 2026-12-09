@@ -90,7 +90,7 @@ OPENCLAW_BIN_BACKUP_TARGET=""
 OPENCLAW_BIN_BACKUP_PATH=""
 OPENCLAW_BIN_BACKUP_CANDIDATE=""
 OPENCLAW_BIN_BACKUP_DISCARD=0
-NPM_GATEWAY_RELEASE=""
+EXPECTED_GATEWAY_RELEASE=""
 cleanup_tmpfiles() {
     if [[ "$(type -t restore_openclaw_bin_backup 2>/dev/null || true)" == "function" ]]; then
         restore_openclaw_bin_backup || true
@@ -1125,7 +1125,7 @@ if (service?.loaded && service.targetRole !== "diagnostic-only" && service.runti
     ensure_openclaw_bin_link "$candidate/openclaw.mjs" || return 1
     publish_macos_npm_package "$candidate" "$live" || return 1
     if [[ -n "$release" ]]; then
-        NPM_GATEWAY_RELEASE="$release"
+        EXPECTED_GATEWAY_RELEASE="$release"
         VERIFY_INSTALL=1
     fi
 }
@@ -3501,8 +3501,10 @@ refresh_gateway_service_if_loaded() {
     fi
 }
 
-verify_npm_gateway_release() {
-    "$1" gateway status --deep --require-rpc --json | node -e '
+verify_gateway_release() {
+    local runtime=node
+    [[ "$INSTALL_RUNTIME" != bun ]] || runtime="$BUN_PATH"
+    "$1" gateway status --deep --require-rpc --json | "$runtime" -e '
 const fs = require("node:fs");
 const {execFileSync} = require("node:child_process");
 const {rpc, service, port, gateway} = JSON.parse(fs.readFileSync(0, "utf8"));
@@ -3548,12 +3550,13 @@ function servingLegacyRelease() {
 }
 let matches = false;
 try {
-  matches = rpc?.ok && service?.targetRole !== "diagnostic-only" && (expected.buildId ? rpc.server?.buildId === expected.buildId : servingLegacyRelease());
+  matches = rpc?.ok && service?.targetRole !== "diagnostic-only" && (expected.buildId ? rpc.server?.buildId === expected.buildId :
+    expected.version ? rpc.server?.version === expected.version : servingLegacyRelease());
 } catch {}
 if (!matches) {
-  console.error("Could not verify that the Gateway is running the installed OpenClaw release.");
+  console.error("Could not verify that the Gateway is running the expected OpenClaw release.");
   process.exitCode = 1;
-}' "$NPM_GATEWAY_RELEASE"
+}' "$EXPECTED_GATEWAY_RELEASE"
 }
 
 verify_installation() {
@@ -3577,7 +3580,7 @@ verify_installation() {
 
     if [[ "$verify_gateway" != "true" ]]; then
         ui_info "Setup not complete; skipping gateway service check"
-    elif [[ -n "$NPM_GATEWAY_RELEASE" && "$mode" != disabled ]] || {
+    elif [[ -n "$EXPECTED_GATEWAY_RELEASE" && "$mode" != disabled ]] || {
         if [[ -z "$mode" ]]; then read -r mode _ < <(gateway_service_refresh_plan "$claw") || mode=unknown; fi
         [[ "$mode" == restart || "$mode" == resume || "$mode" == verify ]]
     }; then
@@ -3585,11 +3588,11 @@ verify_installation() {
             run_quiet_step "Waiting for gateway service" "$claw" gateway start || return 1
         fi
         local -a probe=("$claw" gateway status --deep --require-rpc)
-        if [[ -n "$NPM_GATEWAY_RELEASE" ]]; then probe=(verify_npm_gateway_release "$claw"); fi
+        if [[ -n "$EXPECTED_GATEWAY_RELEASE" ]]; then probe=(verify_gateway_release "$claw"); fi
         run_quiet_step "Checking gateway service" "${probe[@]}" || {
             local user_claw
             user_claw="$(openclaw_command_for_user "$claw")"
-            ui_error "Install verify failed: gateway service unhealthy"
+            ui_error "Could not verify the running Gateway. See the check above."
             ui_info "Run: ${user_claw} gateway status --deep --require-rpc"
             return 1
         }
@@ -4110,11 +4113,20 @@ install_with_bun() {
                 if (reply?.ok) {
                     if (reply.message) console.error(reply.message);
                     console.log(reply.result);
+                    if (reply.result === "installed" && reply.gatewayRelease && process.argv[1] === "resume") {
+                        if (!reply.gatewayRelease.buildId && !reply.gatewayRelease.version) {
+                            console.error("The selected Gateway release has no version or build ID to verify.");
+                            process.exit(1);
+                        }
+                        if (reply.gatewayRelease.hint) console.error(reply.gatewayRelease.hint);
+                        if (!reply.gatewayRelease.buildId) console.error("The selected package has no build ID. Verification checks the Gateway version only.");
+                        console.log(JSON.stringify(reply.gatewayRelease));
+                    }
                 } else {
                     if (reply?.error?.includes("service management skipped: non-default state dir or config path")) console.log("service-management-skipped");
                     process.exitCode = 1;
                 }
-            ')"; then
+            ' "$mode")"; then
                 if [[ "$result" == service-management-skipped ]]; then
                     report_unmanaged_gateway_service
                     mode=skipped
@@ -4127,6 +4139,12 @@ install_with_bun() {
             printf "Leaving the saved Gateway service files unchanged. Check them with: %q gateway status --deep\n" "$OPENCLAW_BIN" >&2
         fi
         if [[ "$mode" == resume ]]; then
+            if [[ "$result" == installed$'\n'* ]]; then
+                EXPECTED_GATEWAY_RELEASE="${result#*$'\n'}"
+                result=installed
+            elif [[ "$result" == installed ]]; then
+                ui_info "This CLI can verify Gateway health only."
+            fi
             if [[ "$result" == installed || "$detail" != running ]]; then
                 resume_macos_gateway "$OPENCLAW_BIN" "$detail" || return 1
             fi

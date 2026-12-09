@@ -202,9 +202,7 @@ async function delegateInstalledPackageUpdate(
     installKind: "package",
     timeoutMs: opts.timeoutMs ?? 10_000,
   });
-  const order = compareSemverStrings(frontend.version, frontend.selectedVersion);
-  const sameBuild =
-    order === 0 && Boolean(frontend.buildId) && frontend.buildId === frontend.selectedBuildId;
+  const { order, sameBuild, restartRelease } = frontend;
   const installedTarget =
     !opts.tag &&
     !opts.channel &&
@@ -212,31 +210,24 @@ async function delegateInstalledPackageUpdate(
     (order === 1 || (order === 0 && !sameBuild && !action));
   const notice = (message: string) =>
     opts.json ? defaultRuntime.error(message) : defaultRuntime.log(message);
-  if (order === -1) {
-    notice(
-      `The managed Gateway is newer than this npm package. It was not downgraded. To use ${frontend.version}, run: ${formatCliCommand(`openclaw update --tag ${frontend.version}`)}`,
-    );
+  if (restartRelease.hint && (order === -1 || action)) {
+    notice(restartRelease.hint);
   }
   if (sameBuild || order === -1) {
     await markForwarding(opts.runningRoot, launcher, prefix).catch((error: unknown) =>
       notice(
-        `The npm entry could not be attached to the resident launcher: ${formatErrorMessage(error)}. It remains a separate CLI.`,
+        `The installed CLI could not be attached to the resident launcher: ${formatErrorMessage(error)}. It remains a separate CLI.`,
       ),
     );
   }
   if (action && !installedTarget) {
-    if (!sameBuild && order !== -1) {
-      notice(
-        `CLI and active release have different or unknown builds. Run: ${formatCliCommand("openclaw update")}`,
-      );
-    }
     return false;
   }
   if (installedTarget) {
     notice(
       action
-        ? `Applying the npm-installed OpenClaw ${frontend.version} before starting the Gateway.`
-        : `Applying the npm-installed OpenClaw ${frontend.version}. The selected Gateway release is ${frontend.selectedVersion} while checks run.`,
+        ? `Applying the installed OpenClaw ${frontend.version} before starting the Gateway.`
+        : `Applying the installed OpenClaw ${frontend.version}. The selected Gateway release is ${frontend.selectedVersion} while checks run.`,
     );
   }
   // Profile/state selection already ran. The resident owns VERSION, before and trial.previous.

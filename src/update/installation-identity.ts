@@ -1,6 +1,7 @@
 import fs from "node:fs/promises";
 import path from "node:path";
 import type { UpdateRunParams } from "../../packages/gateway-protocol/src/index.js";
+import { formatCliCommand } from "../cli/command-format.js";
 import { resolveStateDir } from "../config/paths.js";
 import { resolveNodeService } from "../daemon/node-service.js";
 import { mergeGatewayServiceEnv } from "../daemon/service-env-merge.js";
@@ -11,6 +12,7 @@ import { hasErrnoCode, ignoreMissingPath } from "../infra/errno.js";
 import { readGatewayLockProcessCmdline } from "../infra/gateway-lock-process.js";
 import { readActiveGatewayLockIdentity } from "../infra/gateway-lock.js";
 import { classifyOpenClawArgv } from "../infra/gateway-process-argv.js";
+import { compareSemverStrings } from "../infra/npm-registry-spec.js";
 import { readPackageVersion } from "../infra/package-json.js";
 import { sameFsObject } from "../infra/path-case.js";
 import { resolveUpdateInstallKind } from "../infra/update-check.js";
@@ -26,7 +28,7 @@ import { resolveLegacyGatewayManagedUpdateLeaseDatabasePath } from "../infra/upd
 import { readPackageForwardingLauncher } from "../infra/update-npm-frontend.js";
 import { ignoreNonCleanupCommandError } from "../process/exec-result.js";
 import { runCommandWithTimeout } from "../process/exec.js";
-import { resolvePrefix } from "./store.js";
+import { readTrial, resolvePrefix } from "./store.js";
 
 type CheckoutIdentity = NonNullable<UpdateRunParams["checkout"]>;
 
@@ -250,6 +252,14 @@ export async function checkUpdateInstallationSlot(
   }
 }
 
+async function readGatewayPackageRelease(root: string) {
+  const [version, buildId] = await Promise.all([
+    readPackageVersion(root),
+    readBuiltGatewayBuildId(root),
+  ]);
+  return { version, buildId };
+}
+
 /** Explicit local package adoption is not installation identity and never admits an RPC caller. */
 export async function resolveInstalledPackageFrontend(root: string) {
   const prefix = resolvePrefix();
@@ -274,18 +284,54 @@ export async function resolveInstalledPackageFrontend(root: string) {
     !("packageRoot" in resident) ||
     frontend.packageRoot === resident.packageRoot ||
     !selected.startsWith(path.join(await fs.realpath(prefix), "releases") + path.sep) ||
-    (await resolveUpdateInstallKind(root)) !== "package" ||
-    (await detectGlobalInstallManagerForRoot(runCommandWithTimeout, root, 10_000)) !== "npm"
+    (await resolveUpdateInstallKind(root)) !== "package"
   ) {
     return undefined;
   }
-  const [version, selectedVersion, buildId, selectedBuildId] = await Promise.all([
-    readPackageVersion(root),
-    readPackageVersion(selected),
-    readBuiltGatewayBuildId(root),
-    readBuiltGatewayBuildId(selected),
+  const manager = await detectGlobalInstallManagerForRoot(runCommandWithTimeout, root, 10_000);
+  if (manager !== "npm" && manager !== "bun") {
+    return undefined;
+  }
+  const [installedRelease, selectedRelease] = await Promise.all([
+    readGatewayPackageRelease(root),
+    readGatewayPackageRelease(selected),
   ]);
-  return version && selectedVersion
-    ? { root, selected, version, selectedVersion, buildId, selectedBuildId }
-    : undefined;
+  const { version, buildId } = installedRelease;
+  const { version: selectedVersion, buildId: selectedBuildId } = selectedRelease;
+  if (!version || !selectedVersion) {
+    return undefined;
+  }
+  const order = compareSemverStrings(version, selectedVersion);
+  const sameBuild = order === 0 && Boolean(buildId) && buildId === selectedBuildId;
+  let keepHint: string | undefined;
+  if (order === -1) {
+    keepHint = `The managed Gateway is newer than this installed package. It was not downgraded. To use ${version}, run: ${formatCliCommand(`openclaw update --tag ${version}`)}`;
+  } else if (order !== 1 && !sameBuild) {
+    keepHint = `CLI and active release have different or unknown builds. Run: ${formatCliCommand("openclaw update")}`;
+  }
+  const restartRelease = order === 1 ? installedRelease : selectedRelease;
+  return {
+    root,
+    version,
+    selectedVersion,
+    order,
+    sameBuild,
+    restartRelease: { ...restartRelease, hint: keepHint },
+  };
+}
+
+export async function resolveBunGatewayRestartRelease(root: string, resident: boolean) {
+  let expectedRoot = root;
+  if (resident) {
+    const pending = await readTrial();
+    if (pending?.phase === "pending") {
+      return { version: pending.version, buildId: pending.buildId };
+    }
+    const frontend = await resolveInstalledPackageFrontend(root);
+    if (frontend) {
+      return frontend.restartRelease;
+    }
+    expectedRoot = path.join(resolvePrefix(), "openclaw");
+  }
+  return await readGatewayPackageRelease(expectedRoot);
 }
