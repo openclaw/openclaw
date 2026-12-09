@@ -50,6 +50,7 @@ import {
 } from "./delivery-commit-hooks.js";
 import {
   completeDurableDelivery,
+  hasCompleteDeliveryBatchEvidence,
   markDurableDeliveryQueued,
   settleDurableDelivery,
 } from "./delivery-completion.js";
@@ -554,6 +555,11 @@ async function drainQueuedEntry(
     if (reconciliation?.status === "sent") {
       try {
         const result = buildReconciledSentResult(entry, reconciliation);
+        const batch = {
+          results: [result],
+          payloadCount: entry.preparedBatch.sourcePayloadCount,
+          payloadOutcomes: [{ index: 0, status: "sent" as const, results: [result] }],
+        };
         if (entry.deliveryCompletion) {
           await completeDurableDelivery(
             entry.deliveryCompletion,
@@ -561,15 +567,12 @@ async function drainQueuedEntry(
             opts.stateDir,
             stateContext,
             undefined,
-            {
-              results: [result],
-              payloadCount: entry.preparedBatch.sourcePayloadCount,
-              // Reconciliation supplies no per-payload completion outcomes.
-              payloadOutcomes: [{ index: 0, status: "sent", results: [result] }],
-            },
+            batch,
           );
         }
-        await owner.ack();
+        await owner.ack(
+          hasCompleteDeliveryBatchEvidence(batch) ? { confirmedDelivery: true } : undefined,
+        );
         await commitRecoveredVisibleMessages(opts, stateContext);
         emitRecoveredTerminalEvents(entry, { result });
         await runReconciledSentCommitHooks({
@@ -845,9 +848,18 @@ async function drainQueuedEntry(
     }
     if (postSendState !== "acked") {
       try {
-        await (results.length === 0 && typeof entry.completionRetention === "object"
-          ? owner.ack({ suppressCompletionReceipt: true })
-          : owner.ack());
+        await owner.ack(
+          results.length === 0 && typeof entry.completionRetention === "object"
+            ? { suppressCompletionReceipt: true }
+            : results.length > 0 &&
+                hasCompleteDeliveryBatchEvidence({
+                  results,
+                  payloadCount: entry.preparedBatch.sourcePayloadCount,
+                  payloadOutcomes,
+                })
+              ? { confirmedDelivery: true }
+              : undefined,
+        );
         postSendState = "acked";
       } catch (ackErr) {
         const ackError = `failed to ack recovered delivery: ${formatErrorMessage(ackErr)}`;

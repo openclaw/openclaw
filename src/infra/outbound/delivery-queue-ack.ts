@@ -53,18 +53,29 @@ export async function ackDelivery(
   const capturedOptions: AckDeliveryOptions | undefined = options
     ? {
         retainSpoolArtifacts: options.retainSpoolArtifacts,
+        confirmedDelivery: options.confirmedDelivery,
         suppressCompletionReceipt: options.suppressCompletionReceipt,
         ...("expectedPlatformSendAttemptId" in options
           ? { expectedPlatformSendAttemptId: options.expectedPlatformSendAttemptId }
           : {}),
       }
     : undefined;
-  const spoolPaths = await executeDeliveryQueueOperation(captured, stateDir, {
+  const result = await executeDeliveryQueueOperation(captured, stateDir, {
     type: "deliveryQueue.ack",
     input: { id, stateDir, options: capturedOptions },
+  }).catch(async (error: unknown) => {
+    if (capturedOptions?.confirmedDelivery) {
+      const { noteCronJobsStoreCommit } = await import("../../cron/store.js");
+      noteCronJobsStoreCommit();
+    }
+    throw error;
   });
+  if (result.cronStoreKey) {
+    const { noteCronJobsStoreCommit } = await import("../../cron/store.js");
+    noteCronJobsStoreCommit(result.cronStoreKey);
+  }
   if (!capturedOptions?.retainSpoolArtifacts) {
-    await releaseSpoolArtifacts(spoolPaths, stateDir);
+    await releaseSpoolArtifacts(result.spoolPaths, stateDir);
   }
 }
 

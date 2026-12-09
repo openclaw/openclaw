@@ -1,7 +1,10 @@
+import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createChannelMessageAdapterFromOutbound } from "../channels/message/outbound-bridge.js";
 import type { ChannelOutboundAdapter } from "../channels/plugins/types.public.js";
 import { PlatformMessageNotDispatchedError } from "../infra/outbound/deliver-types.js";
+import { deliverOutboundPayloadsInternal } from "../infra/outbound/deliver.js";
+import { recoverPendingDeliveries } from "../infra/outbound/delivery-queue-recovery.js";
 import {
   installDeliveryQueueTmpDirHooks,
   loadPendingDeliveries,
@@ -9,9 +12,20 @@ import {
 import { createEmptyPluginRegistry } from "../plugins/registry-empty.js";
 import { resetPluginRuntimeStateForTest, setActivePluginRegistry } from "../plugins/runtime.js";
 import { closeOpenClawAgentDatabasesForTest } from "../state/openclaw-agent-db.js";
+import { openOpenClawStateDatabase } from "../state/openclaw-state-db.js";
+import { captureOpenClawStateWorkerContext } from "../state/openclaw-state-worker-context.js";
 import { createOutboundTestPlugin, createTestRegistry } from "../test-utils/channel-plugins.js";
+import type { CronCompletionDeliveryFence } from "./delivery-attempt-fence.js";
 import { sendCronAnnouncePayloadStrict } from "./delivery.js";
 import { makeJob } from "./isolated-agent.test-harness.js";
+import { cronTestDeps } from "./service.fixture-builders.test-support.js";
+import { CronService } from "./service.js";
+import { loadCronStore, saveCronStore } from "./store.js";
+import { readCronRunRecordsInDatabase } from "./store/run-history.kernel.js";
+import {
+  claimCronRunReceiptForTest,
+  finishCronRunReceiptAsync,
+} from "./store/run-receipt-store.test-support.js";
 
 // Telegram received the request, then the socket closed before its response arrived.
 function connectionResetAfterWrite() {
@@ -34,18 +48,27 @@ describe("automation results after an ambiguous transport failure", () => {
     setActivePluginRegistry(createEmptyPluginRegistry());
   });
 
-  function register(cutOffSends = 1, sendError: () => Error = connectionResetAfterWrite) {
+  function register(
+    cutOffSends = 1,
+    sendError: () => Error = connectionResetAfterWrite,
+    incomplete = false,
+  ) {
     const visible: string[] = [];
     let attempts = 0;
     const outbound: ChannelOutboundAdapter = {
       deliveryMode: "direct",
-      sendText: async ({ text, onPlatformSendDispatch }) => {
+      sendText: async ({ text, onPlatformSendDispatch, onDeliveryResult }) => {
         await onPlatformSendDispatch?.();
         if (attempts++ < cutOffSends) {
           throw sendError();
         }
         visible.push(text);
-        return { channel: "matrix", messageId: `sent-${attempts}` };
+        const result = { channel: "matrix", messageId: `sent-${attempts}` };
+        if (incomplete) {
+          await onDeliveryResult?.(result);
+          return { channel: "matrix", messageId: "" };
+        }
+        return result;
       },
     };
     const message = createChannelMessageAdapterFromOutbound({ id: "matrix", outbound });
@@ -56,7 +79,11 @@ describe("automation results after an ambiguous transport failure", () => {
 
   const job = makeJob({ kind: "agentTurn", message: "Summarize the overnight backups" });
   const onDeliveryReceipt = vi.fn();
-  const send = (completion: boolean) =>
+  const send = (
+    completion: boolean,
+    deliveryAttemptFence: CronCompletionDeliveryFence | null = null,
+    abortSignal = new AbortController().signal,
+  ) =>
     sendCronAnnouncePayloadStrict({
       deps: {},
       cfg: {},
@@ -64,10 +91,19 @@ describe("automation results after an ambiguous transport failure", () => {
       jobId: job.id,
       target: { channel: "matrix", to: "!room:example" },
       payload: { text: "Backups finished: 3 of 3 hosts, 41 GB." },
-      abortSignal: new AbortController().signal,
+      abortSignal,
       onDeliveryReceipt,
       ...(completion
-        ? { completion: { job, runStartedAt: 1000, deliveryAttemptFence: null } }
+        ? {
+            completion: {
+              job,
+              runStartedAt:
+                deliveryAttemptFence?.standingGrantAuthority?.handle.startedAtMs ??
+                job.state.lastRunAtMs ??
+                1000,
+              deliveryAttemptFence,
+            },
+          }
         : {}),
     });
 
@@ -111,5 +147,135 @@ describe("automation results after an ambiguous transport failure", () => {
       expect.objectContaining({ messageId: "sent-4" }),
     );
     expect(await loadPendingDeliveries(fixtures.tmpDir())).toEqual([]);
+  });
+
+  it.each([
+    "matching",
+    "newer",
+    "removed",
+    "incomplete",
+    "cancelled",
+    "ack-before-startup",
+    "startup-before-ack",
+    "incomplete-before-startup",
+  ] as const)("settles recovered delivery only for its own live run: %s", async (current) => {
+    const storePath = path.join(fixtures.tmpDir(), "cron", "jobs.json");
+    const startedAt = Date.now();
+    const startup = current.includes("startup");
+    const ackFirst = current.endsWith("before-startup");
+    const incomplete = current.startsWith("incomplete");
+    job.agentId = "main";
+    job.enabled = false;
+    job.delivery = { mode: "announce", channel: "matrix", to: "!room:example" };
+    job.state = {
+      lastRunAtMs: startedAt,
+      lastRunStatus: "error",
+      lastStatus: "error",
+      lastError: "cron: job interrupted by gateway restart",
+      lastDelivered: false,
+      lastDeliveryStatus: "unknown",
+      lastDeliveryError: "cron: job interrupted by gateway restart",
+    };
+    if (startup) {
+      job.state = { runningAtMs: startedAt };
+    }
+    await saveCronStore(storePath, { version: 1, jobs: [job] });
+    const handle = claimCronRunReceiptForTest(storePath, job, startedAt);
+    if (startup) {
+      job.state.runningReceiptId = handle.receiptId;
+      await saveCronStore(storePath, { version: 1, jobs: [job] }, { stateOnly: true });
+    }
+    const fence: CronCompletionDeliveryFence = {
+      assertCurrent() {},
+      async beforeAttempt() {},
+      standingGrantAuthority: {
+        context: captureOpenClawStateWorkerContext(),
+        handle,
+        assertCurrent() {},
+      },
+    };
+    const controller = new AbortController();
+    const channel = register(
+      4,
+      () => {
+        const error = new PlatformMessageNotDispatchedError("connect ECONNREFUSED", {
+          cause: undefined,
+        });
+        if (current === "cancelled") {
+          controller.abort(error);
+        }
+        return error;
+      },
+      incomplete,
+    );
+    await expect(withoutWaiting(send(true, fence, controller.signal))).rejects.toThrow(
+      "connect ECONNREFUSED",
+    );
+    if (!startup) {
+      await finishCronRunReceiptAsync({
+        handle,
+        status: "interrupted",
+        finishedAtMs: startedAt + 1,
+        error: "cron: job interrupted by gateway restart",
+      });
+    }
+    if (current === "newer") {
+      job.state.lastRunAtMs = startedAt + 1000;
+      job.state.lastDeliveryError = "newer run failed";
+      await saveCronStore(storePath, { version: 1, jobs: [job] }, { stateOnly: true });
+    } else if (current === "removed") {
+      await saveCronStore(storePath, { version: 1, jobs: [] });
+    }
+    const cron = new CronService(cronTestDeps({ storePath }));
+    if (!ackFirst) {
+      await cron.start();
+    }
+    try {
+      const before = ackFirst ? undefined : await cron.readJob(job.id);
+      vi.setSystemTime(Date.now() + 600_001);
+      const recovered = await recoverPendingDeliveries({
+        cfg: {},
+        stateDir: fixtures.tmpDir(),
+        deliver: deliverOutboundPayloadsInternal,
+        log: { info() {}, warn() {}, error() {} },
+      });
+      expect(recovered.recovered).toBe(current === "cancelled" ? 0 : 1);
+      expect(channel.visible).toEqual(
+        current === "cancelled" ? [] : ["Backups finished: 3 of 3 hosts, 41 GB."],
+      );
+      expect(await loadPendingDeliveries(fixtures.tmpDir())).toEqual([]);
+      if (ackFirst) {
+        await cron.start();
+      }
+      const after = await cron.readJob(job.id);
+      if (current === "matching" || (startup && !incomplete)) {
+        expect(after?.state).toMatchObject({
+          lastRunAtMs: startedAt,
+          lastRunStatus: "error",
+          lastError: "cron: job interrupted by gateway restart",
+          lastDelivered: true,
+          lastDeliveryStatus: "delivered",
+        });
+        expect(after?.enabled).toBe(false);
+        expect(after?.state.lastDeliveryError).toBeUndefined();
+        expect((await loadCronStore(storePath)).jobs[0]?.state).toEqual(after?.state);
+      } else if (startup) {
+        expect(after?.state).toMatchObject({ lastDelivered: false, lastDeliveryStatus: "unknown" });
+      } else {
+        expect(after).toEqual(before);
+      }
+      if (startup) {
+        const history = readCronRunRecordsInDatabase(openOpenClawStateDatabase().db, job.id);
+        expect(history).toHaveLength(1);
+        expect(history[0]).toMatchObject({
+          status: "failed",
+          error: "cron: job interrupted by gateway restart",
+        });
+        expect(history[0]?.detail).toMatchObject({ delivered: false, deliveryStatus: "unknown" });
+      }
+    } finally {
+      cron.stop();
+      await cron.waitForIdle();
+    }
   });
 });

@@ -1,4 +1,5 @@
 // Canonical outbound settlement returns cleanup facts only after custody commits.
+import { settleCronDeliveryInDatabase } from "../../cron/store/run-receipt-delivery.js";
 import type { OpenClawStateDatabase } from "../../state/openclaw-state-db-contract.js";
 import { transitionOwnedDeliveryQueueEntryInDatabase } from "../delivery-queue-sqlite-claim.kernel.js";
 import {
@@ -97,13 +98,14 @@ export function ackDeliveryInDatabase(
   id: string,
   requestedStateDir?: string,
   options?: AckDeliveryOptions,
-): string[] {
+): { spoolPaths: string[]; cronStoreKey?: string } {
   const stateDir = requestedStateDir;
   const queueName = resolveOutboundDeliveryQueueNameInDatabase(database, id);
   // Read the media references before the row goes, then unlink only after the
   // delete commits. A crash in between leaves an orphan for the retention sweep;
   // unlinking first could strip media from a row that still has to replay.
   let spoolPaths: string[] = [];
+  let cronStoreKey: string | undefined;
   // A claimless caller has no owner to assert, so an unclaimed row settles and an
   // already-missing row is a no-op; either way it must never touch a live claim.
   const hasExpectedClaim = Boolean(options && "expectedPlatformSendAttemptId" in options);
@@ -122,17 +124,39 @@ export function ackDeliveryInDatabase(
         preparedOutboundPayloads(current.preparedBatch),
         stateDir,
       );
-      if (current.completionRetention && options?.suppressCompletionReceipt !== true) {
+      if (
+        current.transcriptProvenance?.kind === "cron" &&
+        current.completionRetention &&
+        options?.confirmedDelivery !== true &&
+        options?.suppressCompletionReceipt !== true
+      ) {
+        terminalizePendingDeliveryQueueEntryInDatabase(
+          database,
+          prepareDeliveryQueueTerminalEntry({
+            queueName,
+            id,
+            entry: current,
+            expectedStatus: "pending",
+          }),
+        );
+      } else if (current.completionRetention && options?.suppressCompletionReceipt !== true) {
         completeLoadedDeliveryQueueEntryInDatabase(database, queueName, id, current);
       } else {
         deleteDeliveryQueueEntryInDatabase(database, queueName, id);
+      }
+      if (
+        options?.confirmedDelivery === true &&
+        options.suppressCompletionReceipt !== true &&
+        current.transcriptProvenance?.kind === "cron"
+      ) {
+        cronStoreKey = settleCronDeliveryInDatabase(database.db, current.transcriptProvenance);
       }
     },
   );
   if (!settled) {
     throw new Error(`Delivery platform claim was lost: ${id}`);
   }
-  return spoolPaths;
+  return { spoolPaths, cronStoreKey };
 }
 
 /** Conditionally dead-letter a freshly re-read pending entry without a claimed state. */

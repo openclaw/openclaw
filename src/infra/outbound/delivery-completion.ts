@@ -263,6 +263,23 @@ export async function settlePendingFinalDelivery(
   return { state: settled };
 }
 
+export function hasCompleteDeliveryBatchEvidence(batch: DeliveryEvidenceBatch): boolean {
+  const indices = new Set(batch.payloadOutcomes.map((outcome) => outcome.index));
+  return (
+    batch.payloadCount > 0 &&
+    batch.payloadOutcomes.length === batch.payloadCount &&
+    indices.size === batch.payloadCount &&
+    batch.payloadOutcomes.every(
+      (outcome) =>
+        outcome.index >= 0 &&
+        outcome.index < batch.payloadCount &&
+        outcome.status === "sent" &&
+        outcome.incompleteReason === undefined &&
+        outcome.results.length > 0,
+    )
+  );
+}
+
 /** Keep contradictions until every physical send has been checked against captured routing. */
 function resolvePendingFinalResultEvidence(
   options: { identifiedResult?: OutboundDeliveryResult; batch?: DeliveryEvidenceBatch },
@@ -282,19 +299,12 @@ function resolvePendingFinalResultEvidence(
   const batch = options.batch;
   const results = batch?.results ?? [options.identifiedResult];
   if (batch) {
-    const indices = new Set(batch.payloadOutcomes.map((outcome) => outcome.index));
     if (
-      batch.payloadCount < 1 ||
-      batch.payloadOutcomes.length !== batch.payloadCount ||
-      indices.size !== batch.payloadCount ||
+      !hasCompleteDeliveryBatchEvidence(batch) ||
       batch.payloadOutcomes.some(
         (outcome) =>
-          outcome.index < 0 ||
-          outcome.index >= batch.payloadCount ||
           outcome.status !== "sent" ||
-          outcome.incompleteReason !== undefined ||
           !matchesPlacement(outcome.reportedPlacement) ||
-          !outcome.results.length ||
           !outcome.results.every(matches),
       )
     ) {

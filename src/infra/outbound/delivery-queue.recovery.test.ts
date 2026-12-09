@@ -48,6 +48,7 @@ import {
   readQueueStatus as readOutboundQueueStatus,
   setQueuedEntryState,
 } from "./delivery-queue.test-helpers.js";
+import { createUnmodifiedPreparedOutboundBatch } from "./prepared-batch.js";
 const MAX_RETRIES = 5;
 const COMPLETION_RETENTION = {
   idPrefix: "cron-direct-delivery:v1:",
@@ -736,42 +737,58 @@ describe("delivery-queue recovery", () => {
     expect(replay).not.toHaveBeenCalled();
     expect(readOutboundQueueStatus(tmpDir(), id)).toBeUndefined();
   });
-  it("reconciles an unknown stable send after restart recovery waits for its lease expiry", async () => {
-    vi.useFakeTimers();
-    vi.setSystemTime(new Date("2026-08-02T10:00:00.000Z"));
-    try {
-      const id = "cron-direct-delivery:v1:restart-before-producer-lease-expiry";
-      const originalClaimId = await enqueueClaimed(id, {
-        completionRetention: COMPLETION_RETENTION,
-        requiresProducerClaim: true,
-      });
-      await markDeliveryPlatformOutcomeUnknown(id, tmpDir(), originalClaimId);
-      const leaseExpiry = (await loadPendingDeliveries(tmpDir()))[0]?.availableAt;
-      if (leaseExpiry === undefined) {
-        throw new Error("test invariant: the stable producer claim must have an expiry");
+  it.each([1, 2])(
+    "reconciles an unknown stable send without overstating its %i source payloads",
+    async (sourcePayloadCount) => {
+      vi.useFakeTimers();
+      vi.setSystemTime(new Date("2026-08-02T10:00:00.000Z"));
+      try {
+        const id = "cron-direct-delivery:v1:restart-before-producer-lease-expiry";
+        const preparedBatch = createUnmodifiedPreparedOutboundBatch([{ text: "accepted" }]);
+        if (sourcePayloadCount === 2) {
+          preparedBatch.sourcePayloadCount = 2;
+          preparedBatch.entries.push({
+            sourceIndex: 1,
+            status: "suppressed",
+            reason: "adapter_returned_no_send",
+          });
+        }
+        const originalClaimId = await enqueueClaimed(id, {
+          completionRetention: COMPLETION_RETENTION,
+          requiresProducerClaim: true,
+          transcriptProvenance: { kind: "cron", jobId: "reconciled", runId: "cron:reconciled:1" },
+          preparedBatch,
+        });
+        await markDeliveryPlatformOutcomeUnknown(id, tmpDir(), originalClaimId);
+        const leaseExpiry = (await loadPendingDeliveries(tmpDir()))[0]?.availableAt;
+        if (leaseExpiry === undefined) {
+          throw new Error("test invariant: the stable producer claim must have an expiry");
+        }
+        const reconcileUnknownSend = reconcileAs(
+          reconciledSent("reconciled-after-expiry", leaseExpiry),
+        );
+        deliver = vi.fn();
+        const firstRun = await recover({ deliver });
+        expect(firstRun.result).toMatchObject({
+          recovered: 0,
+          failed: 0,
+        });
+        expect(reconcileUnknownSend).not.toHaveBeenCalled();
+        expect(deliver).not.toHaveBeenCalled();
+        vi.setSystemTime(leaseExpiry + 1);
+        const secondRun = await recover({ deliver });
+        expect(secondRun.result).toMatchObject({ recovered: 1, failed: 0 });
+        expect(reconcileUnknownSend).toHaveBeenCalledOnce();
+        expect(deliver).not.toHaveBeenCalled();
+        expect(readOutboundQueueStatus(tmpDir(), id)).toBe(
+          sourcePayloadCount === 1 ? "completed" : "failed",
+        );
+        expect(await loadPendingDeliveries(tmpDir())).toHaveLength(0);
+      } finally {
+        vi.useRealTimers();
       }
-      const reconcileUnknownSend = reconcileAs(
-        reconciledSent("reconciled-after-expiry", leaseExpiry),
-      );
-      deliver = vi.fn();
-      const firstRun = await recover({ deliver });
-      expect(firstRun.result).toMatchObject({
-        recovered: 0,
-        failed: 0,
-      });
-      expect(reconcileUnknownSend).not.toHaveBeenCalled();
-      expect(deliver).not.toHaveBeenCalled();
-      vi.setSystemTime(leaseExpiry + 1);
-      const secondRun = await recover({ deliver });
-      expect(secondRun.result).toMatchObject({ recovered: 1, failed: 0 });
-      expect(reconcileUnknownSend).toHaveBeenCalledOnce();
-      expect(deliver).not.toHaveBeenCalled();
-      expect(readOutboundQueueStatus(tmpDir(), id)).toBe("completed");
-      expect(await loadPendingDeliveries(tmpDir())).toHaveLength(0);
-    } finally {
-      vi.useRealTimers();
-    }
-  });
+    },
+  );
   it("atomically fences stable recovery after an adapter proves an ambiguous send was not sent", async () => {
     const id = "cron-direct-delivery:v1:reconciled-stable-recovery";
     await enqueueClaimed(

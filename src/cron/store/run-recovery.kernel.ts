@@ -24,6 +24,7 @@ import {
   recordCronRunInDatabase,
   recordSkippedCronRequestInDatabase,
 } from "./run-history.kernel.js";
+import { restoreCompletedCronDeliveryInDatabase } from "./run-receipt-delivery.js";
 import { finishCronRunReceiptInDatabase } from "./run-receipt-store.js";
 import { isCronRunTriggerStateRetiredInDatabase } from "./run-receipt-trigger-state.js";
 import type { CronRunReceiptWriteSchema } from "./run-receipt-write-admission.js";
@@ -248,6 +249,7 @@ export function recoverCronJobInDatabase(
     deleteCronJobRowInDatabase(database.db, storeKey, job.id);
     return { removed: true, skipStartupCatchup: true };
   }
+  restoreCompletedCronDeliveryInDatabase(database, storeKey, job, runningAtMs);
   updateCronRuntimeRow(database.db, storeKey, job, previousEnabled);
   return {
     ...(interrupted ? { interrupted } : {}),
