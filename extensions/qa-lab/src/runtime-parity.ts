@@ -1138,10 +1138,7 @@ export async function captureRuntimeParityCell(
     agentId,
     poll: params.pendingToolResultPoll,
     preferredSessionKeys,
-    waitMs:
-      params.runtime === "codex" && params.scenarioResult.status === "pass"
-        ? (params.pendingToolResultWaitMs ?? 0)
-        : 0,
+    waitMs: params.scenarioResult.status === "pass" ? (params.pendingToolResultWaitMs ?? 0) : 0,
   });
   const transcriptRecords = buildTranscriptRecords(transcriptBytes);
   // Runtime-tool fixtures split happy and failure paths across root sessions.

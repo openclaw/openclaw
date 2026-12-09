@@ -1,7 +1,8 @@
 #if Talk && canImport(ElevenLabsKit) && (os(iOS) || os(macOS))
+import AVFAudio
 import Foundation
-import OpenClawKit
 import Testing
+@testable import OpenClawKit
 
 @Suite(.serialized) struct TalkBufferedAudioPlayerTests {
     @MainActor
@@ -13,6 +14,22 @@ import Testing
             seconds: 10.0,
             onTimeout: { TimeoutError() },
             operation: { await TalkBufferedAudioPlayer.shared.play(data: wav) })
+    }
+
+    @MainActor
+    @Test(arguments: [nil, 0.25] as [Double?])
+    func `stalled playback reports only the audio already played`(_ playedThrough: Double?) async throws {
+        defer { _ = TalkBufferedAudioPlayer.shared.stop() }
+        let result = try await AsyncTimeout.withTimeout(
+            seconds: 10,
+            onTimeout: { TimeoutError() },
+            operation: { @MainActor in
+                let clip = try StalledAudioPlayer(data: makeWav16Mono(sampleRate: 8000, samples: 8000))
+                clip.currentTime = playedThrough ?? 0
+                return await TalkBufferedAudioPlayer.shared.play(clip)
+            })
+        #expect(!result.finished)
+        #expect(result.interruptedAt == playedThrough)
     }
 
     @MainActor
@@ -32,6 +49,12 @@ import Testing
                 _ = await TalkBufferedAudioPlayer.shared.play(data: wav)
                 return await first.value
             })
+    }
+}
+
+private final class StalledAudioPlayer: AVAudioPlayer {
+    override func play() -> Bool {
+        true // Playback stopped advancing without a delegate callback.
     }
 }
 

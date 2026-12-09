@@ -189,12 +189,7 @@ describe("WorkboardView", () => {
     expect(state.bulkDialog?.cardIds).toEqual([second.id]);
     expect(state.bulkResult).toEqual({ completed: 1, total: 2 });
     renderView();
-    await waitForFast(() => {
-      const errorToast = container.querySelector("openclaw-workboard-toast:not([hidden])");
-      expect(errorToast?.querySelector('[role="alert"]')?.textContent).toContain(
-        "Applied to 1 of 2 cards. Second card update rejected",
-      );
-    });
+    expect(state.error).toContain("Applied to 1 of 2 cards. Second card update rejected");
     requireButton(container, "Apply changes").click();
     await vi.waitFor(() => expect(state.bulkSaving).toBe(false));
     expect(request.mock.calls).toEqual(

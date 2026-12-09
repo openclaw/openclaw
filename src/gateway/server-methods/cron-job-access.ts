@@ -21,6 +21,7 @@ import {
 } from "./cron-caller-scope.js";
 import {
   canHumanManageCronJob,
+  cronTransferRecipient,
   isHumanCronJobOwner,
   isHumanCronMutation,
 } from "./cron-human-owner.js";
@@ -238,6 +239,7 @@ export function scopedCronJobHandler<P extends CronJobIdParams>(
       (isHumanCronMutation(method) && !canHumanManageCronJob(client, job)) ||
       (scope.checkVisibility &&
         !personalRead &&
+        !(method === "cron.get" && cronTransferRecipient(client, job)) &&
         !(
           (method === "cron.get" || method === "cron.acknowledgeFailure") &&
           isHumanCronJobOwner(client, job)

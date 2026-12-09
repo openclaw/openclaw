@@ -21,6 +21,8 @@ import {
   canonicalizeCodexResponsesBaseUrl,
   isOpenAICodexBaseUrl,
   OPENAI_CODEX_RESPONSES_BASE_URL,
+  resolveConfiguredOpenAIImageBaseUrl,
+  resolveConfiguredOpenAIImageModel,
 } from "./base-url.js";
 import { OPENAI_CODEX_DEFAULT_MODEL } from "./default-models.js";
 import {
@@ -38,7 +40,6 @@ import {
 } from "./image-generation-request-options.js";
 import { OPENAI_CHATGPT_MODERN_MODEL_IDS } from "./model-route-contract.js";
 import { resolveModelAuthPolicy } from "./provider-policy-api.js";
-import { resolveConfiguredOpenAIBaseUrl } from "./shared.js";
 
 const DEFAULT_OPENAI_IMAGE_BASE_URL = "https://api.openai.com/v1";
 const DEFAULT_OPENAI_CODEX_IMAGE_BASE_URL = OPENAI_CODEX_RESPONSES_BASE_URL;
@@ -109,14 +110,6 @@ function buildAzureImageUrl(
     .replace(/\/openai\/v1$/, "")
     .replace(/\/v1$/, "");
   return `${cleanBase}/openai/deployments/${model}/images/${action}?api-version=${resolveAzureApiVersion()}`;
-}
-
-function resolveConfiguredOpenAIImageBaseUrl(cfg: OpenClawConfig | undefined, model: string) {
-  const modelId = model.trim().replace(/^openai\//u, "");
-  const modelBaseUrl = cfg?.models?.providers?.openai?.models
-    ?.find((candidate) => candidate.id.trim().replace(/^openai\//u, "") === modelId)
-    ?.baseUrl?.trim();
-  return modelBaseUrl || resolveConfiguredOpenAIBaseUrl(cfg);
 }
 
 function shouldAllowPrivateImageEndpoint(req: ImageGenerationRequest) {
@@ -191,7 +184,7 @@ function hasExplicitOpenAIImageApiKeyConfig(cfg: OpenClawConfig | undefined): bo
 
 function hasDirectOpenAIImageRoute(cfg: OpenClawConfig | undefined): boolean {
   return (
-    isPublicOpenAIImageBaseUrl(resolveConfiguredOpenAIBaseUrl(cfg)) ||
+    isPublicOpenAIImageBaseUrl(resolveConfiguredOpenAIImageBaseUrl(cfg)) ||
     hasExplicitOpenAIImageApiKeyConfig(cfg) ||
     Boolean(process.env.OPENAI_API_KEY?.trim())
   );
@@ -226,7 +219,7 @@ function hasExplicitDirectOpenAIImageConfig(cfg: OpenClawConfig | undefined): bo
 function hasChatGPTImageRouteConfig(cfg: OpenClawConfig | undefined): boolean {
   const providerConfig = cfg?.models?.providers?.openai;
   return (
-    isOpenAICodexBaseUrl(resolveConfiguredOpenAIBaseUrl(cfg)) ||
+    isOpenAICodexBaseUrl(resolveConfiguredOpenAIImageBaseUrl(cfg)) ||
     providerConfig?.api === "openai-chatgpt-responses"
   );
 }
@@ -295,12 +288,15 @@ async function resolveOptionalImageAuth(req: ImageGenerationRequest, apiKeyOnly 
 // ChatGPT plans do not all offer the Codex default model. The default stays first so
 // working installs keep their route; configured OpenAI models are the recovery order
 // when the account rejects the model that hosts the image_generation tool.
-async function resolveCodexImageRetryModels(cfg: OpenClawConfig = {}): Promise<string[]> {
+async function resolveCodexImageRetryModels({
+  cfg,
+  agent,
+}: ImageGenerationRequest): Promise<string[]> {
   const { buildModelAliasIndex, resolveModelRefFromString } =
     await import("openclaw/plugin-sdk/agent-runtime");
-  const selection = { cfg, defaultProvider: "openai" };
+  const selection = { cfg, agentId: agent?.id, defaultProvider: "openai" };
   const aliasIndex = buildModelAliasIndex(selection);
-  const agentModel = cfg.agents?.defaults?.model;
+  const agentModel = agent ?? cfg.agents?.defaults?.model;
   const retryModels = new Set<string>();
   for (const ref of [
     resolveAgentModelPrimaryValue(agentModel),
@@ -477,7 +473,7 @@ async function generateOpenAICodexImage(params: {
         ) {
           throw error;
         }
-        retryResponsesModels ??= await resolveCodexImageRetryModels(req.cfg);
+        retryResponsesModels ??= await resolveCodexImageRetryModels(req);
         const nextResponsesModel = retryResponsesModels.shift();
         if (!nextResponsesModel) {
           throw error;
@@ -609,13 +605,22 @@ export function buildOpenAIImageGenerationRuntime(
       ]);
       const isAzure = isAzureOpenAIBaseUrl(rawBaseUrl);
       const openAIProviderConfig = req.cfg?.models?.providers?.openai;
+      const configuredHeaders = new Headers();
+      for (const source of [
+        filterStringRecord(openAIProviderConfig?.headers),
+        resolveConfiguredOpenAIImageModel(req.cfg, req.model)?.headers,
+      ]) {
+        for (const [name, value] of Object.entries(source ?? {})) {
+          configuredHeaders.set(name, value);
+        }
+      }
 
       const { baseUrl, allowPrivateNetwork, headers, dispatcherPolicy } =
         resolveProviderHttpRequestConfig({
           baseUrl: rawBaseUrl,
           defaultBaseUrl: DEFAULT_OPENAI_IMAGE_BASE_URL,
           allowPrivateNetwork: shouldAllowPrivateImageEndpoint(req),
-          headers: filterStringRecord(openAIProviderConfig?.headers),
+          headers: configuredHeaders,
           request: sanitizeConfiguredModelProviderRequest(openAIProviderConfig?.request),
           api: openAIProviderConfig?.api,
           defaultHeaders: isAzure

@@ -15,7 +15,7 @@ export const chatPaneProperties = {
   agentId: { default: undefined },
   inputRegion: { default: "page" as const },
   compact: { default: false },
-  onBackToSubagents: { default: undefined },
+  subagentReader: { default: undefined },
   workContext: { default: undefined },
   workContextAttachment: { default: undefined, attribute: false },
   visuallyPresented: { default: true },

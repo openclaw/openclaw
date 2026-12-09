@@ -6,6 +6,7 @@ import type { ResolvedCliBackend } from "../cli-backends.js";
 import { prepareConversationCapabilityProfile } from "../conversation-capability-profile.js";
 import { resolveExecConfigState } from "../exec-defaults.js";
 import { resolveSandboxRuntimeStatusAsync } from "../sandbox/runtime-status.js";
+import { toolPolicyNames } from "../tool-operation-identity.js";
 import { normalizeToolPolicyName } from "../tool-policy.js";
 import { finalizeCliMcpGrant } from "./mcp-grant-context.js";
 import { projectNativeMcpRunContext } from "./native-mcp-context.js";
@@ -136,6 +137,7 @@ export function resolveCliMcpToolOwnership(
       : undefined;
   return {
     hostOwnedTools,
+    nodeExec,
     bridgeConfiguredMcp: nodeExec && options.backend.id === "claude-cli",
     nodeWorkshopEnabled:
       options.nodePlacement &&
@@ -161,7 +163,7 @@ export function prepareCliMcpGrant(
   const toolsAllow =
     run.cliToolAvailability?.openClaw ??
     (exclusiveTools || options.hostOwnedTools !== undefined
-      ? options.tools.map((tool) => tool.name)
+      ? options.tools.flatMap(toolPolicyNames)
       : undefined);
   const projectNativeToolAuthority =
     options.nativeAuthorityAllowed && run.disableTools !== true

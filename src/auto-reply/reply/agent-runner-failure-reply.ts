@@ -1,5 +1,4 @@
 import { expectDefined } from "@openclaw/normalization-core";
-import { normalizeLowercaseStringOrEmpty } from "@openclaw/normalization-core/string-coerce";
 import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
 import {
   buildOAuthRefreshFailureLoginCommand,
@@ -75,6 +74,11 @@ import {
 import type { TemplateContext } from "../templating.js";
 import type { VerboseLevel } from "../thinking.js";
 import type { ReplyPayload } from "../types.js";
+import {
+  isNonDirectConversationContext,
+  resolveSharedProviderFailureText,
+  type ReplyFailureAudience,
+} from "./agent-runner-failure-audience.js";
 
 type ReplyFailoverFacts = ReturnType<typeof resolveReplyFailoverFacts>;
 
@@ -165,16 +169,6 @@ type ExternalRunFailureReply = Pick<ReplyPayload, "text" | "presentation"> & {
 };
 
 type ExternalRunFailureInput = string | { message: string; error?: unknown };
-
-type ExternalFailureConversationContext = Pick<
-  TemplateContext,
-  "ChatType" | "Provider" | "SessionKey" | "Surface"
->;
-
-export function isNonDirectConversationContext(ctx: ExternalFailureConversationContext): boolean {
-  const chatType = normalizeLowercaseStringOrEmpty(ctx.ChatType);
-  return chatType === "group" || chatType === "channel";
-}
 
 export function isVerboseFailureDetailEnabled(level: VerboseLevel | undefined): boolean {
   return level === "on" || level === "full";
@@ -577,6 +571,7 @@ export function buildKnownAgentRunFailureReplyPayload(params: {
   sessionCtx: TemplateContext;
   resolvedVerboseLevel: VerboseLevel | undefined;
   config?: OpenClawConfig;
+  audience?: ReplyFailureAudience;
 }): ReplyPayload | undefined {
   // Preflight diagnostics are not provider failures. Only explicit public copy
   // can bypass the caller's diagnostic disclosure policy.
@@ -591,11 +586,21 @@ export function buildKnownAgentRunFailureReplyPayload(params: {
       : markAgentRunFailureReplyPayload({ text: reply.text });
   }
   const failoverFacts = resolveReplyFailoverFacts(params.err, message, params.config);
+  const attempts = readFallbackAttempts(params.err);
+  const sharedText = resolveSharedProviderFailureText({
+    ...params,
+    attempts,
+    error: params.err,
+    facts: failoverFacts,
+  });
+  if (sharedText) {
+    return markAgentRunFailureReplyPayload({ text: sharedText });
+  }
   const failureSummary = resolveReplyFailureSummary({
     error: params.err,
     message,
     facts: failoverFacts,
-    attempts: readFallbackAttempts(params.err),
+    attempts,
     config: params.config,
   });
   const knownFailureText =

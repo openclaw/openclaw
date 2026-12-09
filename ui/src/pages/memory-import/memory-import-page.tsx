@@ -1,3 +1,4 @@
+import { ErrorCodes, isGatewayProtocolResponseError } from "@openclaw/gateway-client/browser";
 import { action, createMemo, createOptimistic, onSettled } from "solid-js";
 import type {
   MigrationsMemoryApplyResult,
@@ -18,6 +19,7 @@ import { useApplication } from "../../lib/reactive/context.ts";
 import { projectAgents } from "../../lib/reactive/domain-capabilities.ts";
 import { t } from "../../lib/reactive/i18n.ts";
 import { projectMutableSource } from "../../lib/reactive/projection.ts";
+import { showToast } from "../../lib/toast.ts";
 import { generateUUID } from "../../lib/uuid.ts";
 import { memoryImportDestination } from "./destination.ts";
 import type { MemoryImportClient, MemoryImportState } from "./memory-import-state.ts";
@@ -33,6 +35,72 @@ registerRouteSubtitlesEnglish();
 const SESSION_BACKFILL_BATCH_DAYS = 14;
 const MEMORY_IMPORT_DOCS_URL = "https://docs.openclaw.ai/install/migrating";
 
+function showMemoryWriteError(
+  operation: "import" | "apply" | "rollback",
+  error: unknown,
+  earlierBatch = false,
+) {
+  const code = isGatewayProtocolResponseError(error) ? error.gatewayCode : null;
+  if (code === ErrorCodes.FORBIDDEN) {
+    showToast({
+      severity: "error",
+      message: t(
+        earlierBatch
+          ? "memoryImport.actionToast.backfillStopped"
+          : operation === "rollback"
+            ? "memoryImport.actionToast.rollbackForbidden"
+            : "memoryImport.actionToast.importForbidden",
+      ),
+      description: t(
+        earlierBatch
+          ? "memoryImport.actionToast.backfillPartialAccess"
+          : "memoryImport.actionToast.checkAccess",
+      ),
+    });
+    return;
+  }
+  if (code === ErrorCodes.INVALID_REQUEST) {
+    showToast({
+      severity: "error",
+      message: t(
+        earlierBatch
+          ? "memoryImport.actionToast.backfillStopped"
+          : operation === "import"
+            ? "memoryImport.actionToast.importRejected"
+            : operation === "apply"
+              ? "memoryImport.actionToast.backfillRejected"
+              : "memoryImport.actionToast.rollbackRejected",
+      ),
+      description: t(
+        earlierBatch
+          ? "memoryImport.actionToast.backfillPartialReview"
+          : operation === "import"
+            ? "memoryImport.actionToast.reviewImportPlan"
+            : operation === "apply"
+              ? "memoryImport.actionToast.reviewBackfillRange"
+              : "memoryImport.actionToast.reviewRollbackAgent",
+      ),
+    });
+    return;
+  }
+  // UNAVAILABLE can also follow a write whose result the Gateway couldn't return.
+  showToast({
+    severity: "error",
+    message: t(
+      operation === "import"
+        ? "memoryImport.actionToast.importUnconfirmed"
+        : operation === "apply"
+          ? "memoryImport.actionToast.backfillUnconfirmed"
+          : "memoryImport.actionToast.rollbackUnconfirmed",
+    ),
+    description: t(
+      operation === "import"
+        ? "memoryImport.actionToast.checkImportDestination"
+        : "memoryImport.actionToast.checkShortTermMemory",
+    ),
+  });
+}
+
 export function MemoryImportPage() {
   const context = useApplication();
   const gateway = projectGateway(context.gateway);
@@ -46,12 +114,11 @@ export function MemoryImportPage() {
     selectedByProvider: {},
     applyingProviderId: null,
     pendingImport: null,
-    applyError: null,
     lastResults: {},
     backfillFrom: "",
     backfillTo: "",
     backfillBusy: null,
-    backfillError: null,
+    backfillPreviewError: null,
     backfillPreview: null,
     backfillProgress: null,
     backfillRollbackResult: null,
@@ -256,7 +323,6 @@ export function MemoryImportPage() {
     state.selectedByProvider = {};
     state.applyingProviderId = null;
     state.pendingImport = pendingImport;
-    state.applyError = null;
     state.lastResults = {};
     publish();
   }
@@ -306,7 +372,6 @@ export function MemoryImportPage() {
     ) {
       return;
     }
-    state.applyError = null;
     state.pendingImport = {
       providerId,
       agentId,
@@ -344,8 +409,8 @@ export function MemoryImportPage() {
     const client = snapshot.client;
     state.pendingImport = attemptedImport;
     const epoch = ++applyEpoch;
+    const presentation = presentationLifetime;
     state.applyingProviderId = attemptedImport.providerId;
-    state.applyError = null;
     publish();
     try {
       const result = await client.request<MigrationsMemoryApplyResult>("migrations.memory.apply", {
@@ -368,8 +433,12 @@ export function MemoryImportPage() {
       state.pendingImport = null;
       await refresh();
     } catch (error) {
-      if (epoch === applyEpoch) {
-        state.applyError = formatUiError(error, t("memoryImport.errorDetailsUnavailable"));
+      if (
+        epoch === applyEpoch &&
+        presentation === presentationLifetime &&
+        state.pendingImport === attemptedImport
+      ) {
+        showMemoryWriteError("import", error);
       }
     } finally {
       if (epoch === applyEpoch) {
@@ -385,7 +454,6 @@ export function MemoryImportPage() {
     state.backfillFrom = "";
     state.backfillTo = "";
     state.backfillBusy = null;
-    state.backfillError = null;
     clearBackfillResults();
     state.backfillRollbackTarget = null;
     publish();
@@ -394,6 +462,7 @@ export function MemoryImportPage() {
   function clearBackfillResults() {
     previewReceipt = null;
     state.backfillPreview = null;
+    state.backfillPreviewError = null;
     state.backfillProgress = null;
     state.backfillRollbackResult = null;
   }
@@ -401,7 +470,6 @@ export function MemoryImportPage() {
   function setBackfillDate(field: "backfillFrom" | "backfillTo", value: string) {
     state[field] = value;
     clearBackfillResults();
-    state.backfillError = null;
     publish();
   }
 
@@ -424,6 +492,7 @@ export function MemoryImportPage() {
       return;
     }
     const epoch = ++backfillEpoch;
+    const presentation = presentationLifetime;
     const isCurrent = () =>
       epoch === backfillEpoch &&
       scopeKey === gatewayPresentationScope(context.gateway).key &&
@@ -431,7 +500,7 @@ export function MemoryImportPage() {
       context.gateway.snapshot.client === client &&
       currentAgentId() === agentId;
     state.backfillBusy = operation;
-    state.backfillError = null;
+    state.backfillPreviewError = null;
     if (operation !== "rollback") {
       clearBackfillResults();
     }
@@ -467,35 +536,44 @@ export function MemoryImportPage() {
           staged: 0,
           complete: false,
         };
-        state.backfillProgress = progress;
         const processedDays = new Set<string>();
         while (true) {
           const chunk = await requestBackfill("apply");
           if (!isCurrent()) {
             return;
           }
-          if (chunk.candidates > 0 && chunk.cursor?.advanced !== true) {
-            throw new Error(
-              `${t("memoryImport.backfillNotAdvancing")}\nServer cursor did not advance.`,
-            );
+          const cursorUnverified =
+            (chunk.candidates > 0 && chunk.cursor?.advanced !== true) ||
+            (chunk.candidates === 0 && chunk.cursor?.exhausted !== true);
+          // Report acknowledged writes even if the cursor cannot prove it's safe to continue.
+          if (chunk.candidates > 0 || !cursorUnverified) {
+            for (const day of chunk.perDay) {
+              processedDays.add(day.day);
+            }
+            progress = {
+              days: processedDays.size,
+              candidates: progress.candidates + chunk.candidates,
+              staged: progress.staged + chunk.staged,
+              complete: chunk.candidates === 0,
+              hasLegacyMatches: progress.hasLegacyMatches || Boolean(chunk.legacyProgress?.length),
+            };
+            state.backfillProgress = progress;
+            publish();
           }
-          if (chunk.candidates === 0 && chunk.cursor?.exhausted !== true) {
-            throw new Error(
-              `${t("memoryImport.backfillIncomplete")}\nServer cursor was not exhausted.`,
-            );
+          if (cursorUnverified) {
+            if (presentation === presentationLifetime) {
+              showToast({
+                severity: "error",
+                message: t(
+                  chunk.candidates > 0
+                    ? "memoryImport.actionToast.backfillStalled"
+                    : "memoryImport.actionToast.backfillCompletionUnverified",
+                ),
+                description: t("memoryImport.actionToast.checkShortTermMemory"),
+              });
+            }
+            return;
           }
-          for (const day of chunk.perDay) {
-            processedDays.add(day.day);
-          }
-          progress = {
-            days: processedDays.size,
-            candidates: progress.candidates + chunk.candidates,
-            staged: progress.staged + chunk.staged,
-            complete: chunk.candidates === 0,
-            hasLegacyMatches: progress.hasLegacyMatches || Boolean(chunk.legacyProgress?.length),
-          };
-          state.backfillProgress = progress;
-          publish();
           // A zero-candidate call is the idempotent completion sentinel; cursor metadata proves
           // that the server's persisted scan agrees before the client stops driving chunks.
           if (chunk.candidates === 0) {
@@ -505,7 +583,18 @@ export function MemoryImportPage() {
       }
     } catch (error) {
       if (isCurrent()) {
-        state.backfillError = formatUiError(error, t("memoryImport.errorDetailsUnavailable"));
+        if (operation === "preview") {
+          state.backfillPreviewError = formatUiError(
+            error,
+            t("memoryImport.errorDetailsUnavailable"),
+          );
+        } else if (presentation === presentationLifetime) {
+          showMemoryWriteError(
+            operation,
+            error,
+            operation === "apply" && Boolean(state.backfillProgress?.candidates),
+          );
+        }
       }
     } finally {
       if (isCurrent()) {
@@ -557,7 +646,7 @@ export function MemoryImportPage() {
     return previewReceipt;
   });
   const previewValue = createMemo(() => read("backfillPreview"));
-  const previewError = createMemo(() => read("backfillError"));
+  const previewError = createMemo(() => read("backfillPreviewError"));
   const previewRead = createMemo(() => {
     const pending = admittedPreview()?.promise;
     const value = previewValue();
@@ -571,8 +660,8 @@ export function MemoryImportPage() {
     }
     return pending
       ? Promise.race([pending, retired]).then(() => {
-          if (!state.backfillPreview && state.backfillError) {
-            throw new Error(state.backfillError);
+          if (!state.backfillPreview && state.backfillPreviewError) {
+            throw new Error(state.backfillPreviewError);
           }
           return state.backfillPreview;
         })
@@ -644,7 +733,6 @@ export function MemoryImportPage() {
           error={
             (currentAgentId() ? null : agents.read().agentsError) ?? (plan() ? planFailure() : null)
           }
-          applyError={read("applyError")}
           replaceExisting={read("replaceExisting")}
           selectedByProvider={read("selectedByProvider")}
           applyingProviderId={presentation().importing() ?? read("applyingProviderId")}
@@ -661,9 +749,6 @@ export function MemoryImportPage() {
           backfillFrom={read("backfillFrom")}
           backfillTo={read("backfillTo")}
           backfillBusy={presentation().backfilling() ?? read("backfillBusy")}
-          backfillError={
-            admittedPreview() && !read("backfillPreview") ? null : read("backfillError")
-          }
           backfillProgress={read("backfillProgress")}
           backfillRollbackResult={read("backfillRollbackResult")}
           backfillRollbackPending={read("backfillRollbackTarget") !== null}
@@ -680,7 +765,6 @@ export function MemoryImportPage() {
           onCancelImport={() => {
             if (state.applyingProviderId === null) {
               state.pendingImport = null;
-              state.applyError = null;
               publish();
             }
           }}
@@ -698,7 +782,7 @@ export function MemoryImportPage() {
               agentId
             ) {
               state.backfillRollbackTarget = { client: snapshot.client, agentId };
-              state.backfillError = null;
+              state.backfillPreviewError = null;
               publish();
             }
           }}

@@ -353,7 +353,35 @@ suite.define(() => {
       await expect(gateway.waitForRequest("agent.wait")).resolves.toMatchObject({
         params: { runId, timeoutMs: 30_000 },
       });
-      await gateway.resolveDeferred("agent.wait", { endedAt: Date.now(), runId, status: "ok" });
+      if (label === "desktop") {
+        await gateway.resolveDeferred("agent.wait", {
+          endedAt: Date.now(),
+          runId,
+          status: "ok",
+          yielded: true,
+          stopReason: "end_turn",
+        });
+        await gateway.emitGatewayEvent("sessions.changed", { sessionKey, reason: "patch" });
+        expect(
+          await page.locator(".app-toast").getByRole("link", { name: "Open session" }).count(),
+        ).toBe(0);
+        await gateway.waitForRequest("sessions.describe", { match: { key: sessionKey } });
+        await gateway.deferNext("agent.wait", { runId: "continued-run" });
+        await gateway.emitGatewayEvent("sessions.changed", {
+          sessionKey,
+          agentId: "main",
+          phase: "end",
+          runId: "continued-run",
+        });
+        await gateway.waitForRequest("agent.wait", { match: { runId: "continued-run" } });
+        await gateway.resolveDeferred("agent.wait", {
+          runId: "continued-run",
+          status: "ok",
+          endedAt: Date.now(),
+        });
+      } else {
+        await gateway.resolveDeferred("agent.wait", { endedAt: Date.now(), runId, status: "ok" });
+      }
       const toast = page.locator(".app-toast");
       // A finished run shows only the session name and Open session.
       await toast
@@ -369,6 +397,89 @@ suite.define(() => {
       await context.close();
     }
   });
+
+  it.each(["offline", "after reconnect"])(
+    "notifies once when a resumed background run ends %s",
+    async (timing) => {
+      const page = await openPage(createControlUiE2eContextOptions());
+      const sessionKey = "agent:main:dashboard:background-reconnect";
+      const runId = "initial-run";
+      const successor = "resumed-run";
+      const completions: string[] = [];
+      await page.exposeFunction(
+        "captureNativeNotice",
+        (message: { type: string; runId: string }) => {
+          if (message.type === "background-session-completed") {
+            completions.push(message.runId);
+          }
+        },
+      );
+      await page.addInitScript(() => {
+        Object.defineProperty(window, "webkit", {
+          value: {
+            messageHandlers: {
+              openclawNotifications: { postMessage: Reflect.get(window, "captureNativeNotice") },
+            },
+          },
+        });
+      });
+      const gateway = await installMockGateway(page, {
+        methodResponses: {
+          "sessions.create": {
+            key: sessionKey,
+            entry: { sessionId: "reconnect-session", updatedAt: Date.now() },
+            runId,
+            runStarted: true,
+          },
+          "sessions.describe": { session: { key: sessionKey, lastRunId: runId } },
+        },
+      });
+      await page.goto(`${suite.server.baseUrl}new`);
+      await gateway.deferNext("agent.wait", { runId });
+      const composer = page.locator(".new-session-page__message");
+      await composer.fill("start a background task");
+      await composer.press("Control+Enter");
+      await gateway.waitForRequest("agent.wait", { match: { runId } });
+      await gateway.resolveDeferred("agent.wait", {
+        runId,
+        status: "ok",
+        yielded: true,
+        endedAt: Date.now(),
+      });
+      await gateway.waitForRequest("sessions.describe", { match: { key: sessionKey } });
+      const completion = page
+        .locator(".app-toast")
+        .getByRole("link", { name: "Open session", exact: true });
+      const phase = () => page.evaluate(() => window.openclawControlUi?.snapshot().gatewayPhase);
+      await gateway.setOnline(false);
+      await expect.poll(phase).toBe("reconnecting");
+      expect(await completion.count()).toBe(0);
+      if (timing === "offline") {
+        await gateway.setMethodResponse("sessions.describe", {
+          session: { key: sessionKey, lastRunId: successor, endedAt: Date.now() },
+        });
+      }
+      const end = { sessionKey, agentId: "main", phase: "end", runId: successor };
+      await gateway.deferNext("agent.wait", { runId: successor });
+      await gateway.setOnline(true);
+      await expect.poll(phase).toBe("connected");
+      if (timing === "after reconnect") {
+        await gateway.emitGatewayEvent("sessions.changed", end);
+      }
+      await gateway.waitForRequest("agent.wait", { match: { runId: successor } });
+      expect(await completion.count()).toBe(0);
+      expect(completions).toEqual([]);
+      await gateway.resolveDeferred("agent.wait", {
+        runId: successor,
+        status: "ok",
+        endedAt: Date.now(),
+      });
+      await completion.waitFor();
+      await gateway.emitGatewayEvent("sessions.changed", end);
+      expect(await completion.count()).toBe(1);
+      expect(completions).toEqual([successor]);
+    },
+  );
 
   it("creates sessions after deliberate Enter and retains them across reconnect", async () => {
     const page = await openPage(createControlUiE2eContextOptions());

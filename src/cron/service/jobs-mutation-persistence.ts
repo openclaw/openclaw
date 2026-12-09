@@ -49,11 +49,16 @@ export async function persistUpdatedJob(params: {
   resolveCronJobEffectiveAgentId(nextJob, defaultAgentId);
 
   const triggerStateChanged =
-    !isDeepStrictEqual(previousJob.trigger, nextJob.trigger) ||
+    previousJob.trigger?.script !== nextJob.trigger?.script ||
     !isDeepStrictEqual(previousJob.state.triggerState, nextJob.state.triggerState) ||
     ((previousJob.payload.kind === "script" || nextJob.payload.kind === "script") &&
       !isDeepStrictEqual(previousJob.payload, nextJob.payload));
-  const scheduleChanged = !cronSchedulingInputsEqual(previousJob, nextJob);
+  const ownerChanged = previousJob.ownerProfileId !== nextJob.ownerProfileId;
+  // A condition edit can replace the first check without changing the polling interval.
+  const scheduleChanged =
+    (previousJob.trigger?.once === true) !== (nextJob.trigger?.once === true) ||
+    !cronSchedulingInputsEqual(previousJob, nextJob) ||
+    previousJob.state.scheduleActivatedAtMs !== nextJob.state.scheduleActivatedAtMs;
   const messageSourceAuthorityChanged =
     !isDeepStrictEqual(previousJob.operatorSource, nextJob.operatorSource) ||
     !cronJobMessageActionAuthorityInputsEqual(previousJob, nextJob) ||
@@ -91,17 +96,18 @@ export async function persistUpdatedJob(params: {
     receiptMutation: {
       jobId: nextJob.id,
       triggerStateChanged,
-      scheduleChanged,
+      scheduleChanged: scheduleChanged || ownerChanged,
     },
     afterCommit: () => {
       if (messageSourceAuthorityChanged) {
         noteActiveCronJobMessageSourceAuthorityMutation(nextJob.id);
       }
-      if (scheduleChanged) {
+      if (scheduleChanged || ownerChanged) {
         const patch = params.jobMutation.kind === "update" ? params.jobMutation.patch : undefined;
         const oldSource = previousJob.operatorSource?.source;
         const newSource = nextJob.operatorSource?.source;
         const intervalOnly =
+          !ownerChanged &&
           previousJob.trigger?.once &&
           previousJob.schedule.kind === "every" &&
           patch?.schedule?.kind === "every" &&
@@ -132,7 +138,7 @@ export async function persistUpdatedJob(params: {
         );
       }
       try {
-        if (previousJob.ownerProfileId !== nextJob.ownerProfileId) {
+        if (ownerChanged) {
           requestActiveCronJobCancellation(nextJob.id, "Cron job ownership transferred.");
         } else if (
           params.jobMutation.kind === "update"
@@ -159,7 +165,7 @@ export async function persistUpdatedJob(params: {
   });
   const committedJob = findJobOrThrow(state, nextJob.id);
   const toMs = committedJob.state.nextRunAtMs;
-  if (!isJobEnabled(committedJob)) {
+  if (ownerChanged || !isJobEnabled(committedJob)) {
     await discardCommittedJobNotices(state, committedJob.id);
   } else if (
     isTimeScheduledJob(previousJob) &&
@@ -173,7 +179,7 @@ export async function persistUpdatedJob(params: {
         params.jobMutationSnapshot.nowMs,
         params.jobMutationSnapshot.scheduler?.config.userTimezone,
       ) ?? previousJob.state.nextRunAtMs;
-    if (fromMs !== undefined && fromMs !== toMs) {
+    if (fromMs !== undefined) {
       await state.deps.rescheduleDeferredSessionEvents?.(committedJob.id, fromMs, toMs);
     }
   }

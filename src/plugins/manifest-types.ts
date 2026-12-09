@@ -665,6 +665,8 @@ export type PluginManifestToolMetadata = PluginManifestCapabilityProviderMetadat
   sideEffecting?: boolean;
   /** `always` asks Tool Search and Code Mode to keep the schema loaded, within a shared budget. */
   loading?: "always" | "deferred";
+  /** Additional plugin-local operation IDs on a multi-operation tool. */
+  policyOperations?: string[];
   readOnlyActions?: string[];
 };
 

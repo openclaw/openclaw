@@ -124,7 +124,7 @@ export function decodeUsageCostRollupFacts(
 /**
  * Column values of the facts written with rollup update `updatedAt`, for SQL validity and
  * freshness checks; `undefined` when the facts do not describe that update. Only SQLite
- * checkpoints carry a mutation time and generation; JSONL sources leave them `null`.
+ * checkpoints carry a mutation time, generation and applied `seq`; JSONL sources leave them `null`.
  */
 export function usageCostRollupFactColumns(
   text: string | null,
@@ -133,6 +133,7 @@ export function usageCostRollupFactColumns(
   | {
       checkpointMtimeMs: number | null;
       checkpointGeneration: string | null;
+      appliedSeq: number | null;
       timed: number;
       scannedAt: number;
     }
@@ -145,6 +146,7 @@ export function usageCostRollupFactColumns(
   return {
     checkpointMtimeMs: checkpoint.kind === "sqlite" ? checkpoint.mtimeMs : null,
     checkpointGeneration: checkpoint.kind === "sqlite" ? (checkpoint.generation ?? null) : null,
+    appliedSeq: checkpoint.kind === "sqlite" ? checkpoint.maxSeq : null,
     timed: facts.includesTimedUsage ? 1 : 0,
     scannedAt: facts.scannedAt,
   };

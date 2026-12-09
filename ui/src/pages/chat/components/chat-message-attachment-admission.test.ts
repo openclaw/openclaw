@@ -190,11 +190,12 @@ describe("nonimage attachment source admission", () => {
     subscribers.add(sidebarUpdate);
     const runtime = { authToken: "current-sidebar-token" };
     expect(content.resolveSource?.(sidebarUpdate, runtime)).toEqual({ status: "pending" });
-    await settle();
-    expect(content.resolveSource?.(sidebarUpdate, runtime)).toMatchObject({
-      status: "ready",
-      src: expect.stringContaining("mediaTicket=current-authority"),
-    });
+    await waitForSolid(() =>
+      expect(content.resolveSource?.(sidebarUpdate, runtime)).toMatchObject({
+        status: "ready",
+        src: expect.stringContaining("mediaTicket=current-authority"),
+      }),
+    );
     expect(fetchMock).toHaveBeenCalledOnce();
     expect(new Headers(fetchMock.mock.calls[0]?.[1]?.headers).get("Authorization")).toBe(
       "Bearer current-sidebar-token",

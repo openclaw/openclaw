@@ -297,7 +297,7 @@ it.each(
             childProcess[method] = function(file, ...args) {
               if (kind === "managed" && process.platform === "win32" &&
                   (String(file).endsWith("wmic.exe") || String(args[0]).includes("GetProcessById("))) {
-                throw new Error("Creation-time commands are unavailable");
+                file = path.join(process.cwd(), "missing-creation-time-command.exe");
               }
               if (String(file).endsWith("windows-security-helper.exe")) helperCalls.push(String(file));
               return Reflect.apply(original, this, [file, ...args]);

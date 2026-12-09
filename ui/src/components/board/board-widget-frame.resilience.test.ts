@@ -174,6 +174,9 @@ it("keeps a stalled inner document mounted, offers retry, and accepts only the c
   expect(frame.style.opacity).toBe("0");
   expect(root.querySelector("iframe")).toBe(frame);
   expect(root.querySelector('[role="alert"]')).toBeNull();
+  expect(root.querySelector('[role="status"]')?.textContent).toContain(
+    "Couldn’t load this widget.",
+  );
   const retry = root.querySelector<HTMLButtonElement>('[role="status"] button');
   expect(retry?.textContent).toContain("Retry");
   retry!.click();
@@ -215,6 +218,33 @@ it.each([
     }
   },
 );
+
+it("names the Gateway admin in the waiting widget disclosure", () => {
+  const widget = boardWidget({ name: "weather" });
+  const noop = () => {};
+  const owner: BoardWidgetFrameOwner = {
+    ...createFrameOwner(() => widget),
+    bindFrame: noop,
+    frameConnected: () => noop,
+    postBoardHostState: noop,
+    prepareView: () => ({
+      src: "",
+      sandboxSrc: "about:blank",
+      visible: false,
+      painting: false,
+      waiting: true,
+      sandboxUnreachable: true,
+      stalled: false,
+      covered: undefined,
+      linkFailed: false,
+    }),
+  };
+  const root = document.body.appendChild(document.createElement("div"));
+  mountBoardWidgetFrame(owner, widget, root, disposers);
+  expect(root.querySelector('[role="status"] details p')?.textContent).toContain(
+    "If a proxy or tunnel doesn’t forward sandbox requests, a Gateway admin can",
+  );
+});
 
 it.each(["current", "revision", "replacement", "reconnect"] as const)(
   "publishes a failed refresh only for its admitted frame lifecycle (%s)",

@@ -193,6 +193,19 @@ type ControlUiInlineView = {
   >;
 };
 
+type ControlUiNoticeView = {
+  /** The posting plugin's notice type; also the backend inline descriptor ID. */
+  id: string;
+  version: number;
+  mount: ControlUiView<{
+    agentId: string;
+    sessionKey: string;
+    messageId: string;
+    noticeType: string;
+    data: Record<string, unknown>;
+  }>;
+};
+
 export type ControlUiPanel = {
   id: string;
   label: string;
@@ -335,6 +348,16 @@ export type ControlUiReplacement<S extends ControlUiSurface = ControlUiSurface> 
   };
 }[S];
 
+/** A transient, plain-text notice presented by the Control UI. */
+type ControlUiToast = {
+  message: string;
+  severity: "info" | "error";
+  /** Action results are centered; unsolicited background notices use the arrivals lane. */
+  placement: "action" | "background";
+  /** Optionally retire the notice when its result is superseded or recovered. */
+  signal?: AbortSignal;
+};
+
 export type ControlUiHost = {
   readonly apiVersion: 1;
   readonly pluginId: string;
@@ -417,6 +440,8 @@ export type ControlUiHost = {
     ) => string;
   };
   ui: {
+    /** Uses the host's announcement, placement, dismissal and timing policy. */
+    showToast: (toast: ControlUiToast) => void;
     /** Refresh contributions whose presentation depends on plugin-owned state. */
     invalidate: () => void;
     registerPage: (page: ControlUiPage) => ControlUiDisposer;
@@ -434,6 +459,8 @@ export type ControlUiHost = {
     registerAccessory: (accessory: ControlUiAccessory) => ControlUiDisposer;
     registerWidget: (widget: ControlUiWidget) => ControlUiDisposer;
     registerInlineView: (view: ControlUiInlineView) => ControlUiDisposer;
+    /** Register a renderer that mounts only when a viewer expands its own notice row. */
+    registerNoticeView: (view: ControlUiNoticeView) => ControlUiDisposer;
     registerReplacement: (replacement: ControlUiReplacement) => ControlUiDisposer;
     /** Select an owned replacement, or restore the built-in view for this surface. */
     selectReplacement: (surface: ControlUiSurface, id: string | null) => void;

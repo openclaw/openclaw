@@ -33,6 +33,10 @@ openclaw devices approve <requestId>
 
 The printed approval commands preserve the active profile or container context.
 
+The QR image and setup code are short-lived bearer credentials. OpenClaw writes
+them directly to stdout, outside its file logs. Share them only with the device
+you intend to pair.
+
 ## Options
 
 - `--remote`: prefer `gateway.remote.url` and remote credentials; fall back to Tailscale Serve/Funnel when the remote URL is unset. Ignores `device-pair` plugin `publicUrl`; explicit `--url` or `--public-url` still takes precedence.
@@ -100,7 +104,10 @@ selections take precedence.
 
 Otherwise, local QR setup checks `plugins.entries.device-pair.config.publicUrl`,
 Tailscale Serve/Funnel, `gateway.remote.url`, and bind-derived addresses in order.
-It uses `gateway.publicOrigin` as the final fallback.
+It uses `gateway.publicOrigin` as the final fallback. For a bind-derived address,
+the QR command uses the running local Gateway's port (including a foreground
+`--port` override), or the configured port if the Gateway is stopped. An explicit
+`OPENCLAW_GATEWAY_PORT` in the QR shell still takes precedence.
 
 QR setup, join codes, and cloud enrollment preserve context paths in fully
 qualified URLs. The device-pair plugin's `/pair` command retains its historical

@@ -63,7 +63,6 @@ import type {
   GatewayRequestContext,
   GatewayRequestHandler,
   GatewayRequestHandlers,
-  GatewayRequestHandlerOptions,
   RespondFn,
 } from "./types.js";
 import { assertValidParams } from "./validation.js";
@@ -351,12 +350,13 @@ function authorizePairingDecision(
   requestId: string,
   pending: Awaited<ReturnType<typeof getPendingDevicePairing>>,
   authz: DeviceSessionAuthz,
-  { respond, context }: Pick<GatewayRequestHandlerOptions, "respond" | "context">,
+  { respond, context }: Pick<ManualDevicePairingDecision<never>, "respond" | "context">,
+  allowNonOperatorRoles = false,
 ): boolean {
   const reason = pending
     ? authz.callerDeviceId && pending.deviceId.trim() !== authz.callerDeviceId
       ? "device-ownership-mismatch"
-      : operation === "approve" && requestsNonOperatorDeviceRole(pending)
+      : operation === "approve" && !allowNonOperatorRoles && requestsNonOperatorDeviceRole(pending)
         ? "role-management-requires-admin"
         : undefined
     : undefined;
@@ -419,35 +419,188 @@ function emitDeviceTokenLifecycleSecurityEvent(params: {
   });
 }
 
+export type ManualDevicePairingDecision<Result> = {
+  context: GatewayRequestContext;
+  respond: (ok: boolean, payload?: Result, error?: Parameters<RespondFn>[2]) => void;
+  requestId: string;
+  authz: DeviceSessionAuthz;
+  /** The existing verified channel-owner flow may manage node roles without delegating admin scopes. */
+  allowNonOperatorRoles?: boolean;
+  assertCurrent?: () => void;
+};
+
+export async function listManualDevicePairing(
+  authz: DeviceSessionAuthz,
+  context: GatewayRequestContext,
+): Promise<DevicePairingList> {
+  const list = await listDevicePairing();
+  let visibleList = list;
+  if (authz.callerDeviceId && !authz.isAdminCaller) {
+    visibleList = {
+      pending: list.pending.filter((request) => request.deviceId.trim() === authz.callerDeviceId),
+      paired: list.paired.filter((device) => device.deviceId.trim() === authz.callerDeviceId),
+    };
+  }
+  return {
+    pending: visibleList.pending,
+    // Live-connection state lets clients distinguish active pairings from
+    // stale ones; node-role links alone do not cover operator clients.
+    paired: visibleList.paired.map((device) =>
+      redactPairedDevice(
+        device,
+        context.hasConnectedClientsForDevice?.(device.deviceId.trim()) ?? false,
+        isManagedByOpenClawId(context, device),
+      ),
+    ),
+  } satisfies DevicePairingList;
+}
+
+export async function approveManualDevicePairing({
+  requestId,
+  authz,
+  context,
+  respond,
+  allowNonOperatorRoles,
+  assertCurrent,
+}: ManualDevicePairingDecision<{
+  requestId: string;
+  device: RedactedPairedDevice;
+}>): Promise<void> {
+  if (!authz.isAdminCaller) {
+    const pending = await getPendingDevicePairing(requestId);
+    if (
+      !authorizePairingDecision(
+        "approve",
+        requestId,
+        pending,
+        authz,
+        { respond, context },
+        allowNonOperatorRoles,
+      )
+    ) {
+      return;
+    }
+  }
+  const approved = await approveDevicePairing(requestId, {
+    callerScopes: authz.callerScopes,
+    ...(assertCurrent
+      ? {
+          isApprovalCurrent: () => {
+            assertCurrent();
+            return true;
+          },
+        }
+      : {}),
+  });
+  if (!approved) {
+    respond(false, undefined, errorShape(ErrorCodes.INVALID_REQUEST, "unknown requestId"));
+    return;
+  }
+  if (approved.status === "forbidden") {
+    emitDevicePairingDeniedSecurityEvent({
+      authz,
+      controlId: "device.pair.approve",
+      reason: approved.reason,
+    });
+    respond(
+      false,
+      undefined,
+      errorShape(ErrorCodes.INVALID_REQUEST, formatDevicePairingForbiddenMessage(approved)),
+    );
+    return;
+  }
+  const normalizedDeviceId = approved.device.deviceId.trim();
+  // Operator reapproval leaves the narrow requester live. Wake its identity-bound waiter only
+  // after durable token rotation, before any node-generation teardown can run.
+  context.scopeUpgradeCoordinator?.notify(requestId, "approved");
+  if (approved.nodePairingGenerationChanged) {
+    invalidateNodeWakeState(normalizedDeviceId);
+    // Mark the retired node generation before publishing success so buffered
+    // node RPCs cannot retain authority while transport teardown is deferred.
+    context.invalidateClientsForDevice?.(normalizedDeviceId, {
+      role: "node",
+      reason: "device-pairing-reapproved",
+    });
+  }
+  context.logGateway.info(
+    `device pairing approved device=${approved.device.deviceId} role=${approved.device.role ?? "unknown"}`,
+  );
+  emitDevicePairingLifecycleSecurityEvent({
+    action: "device.pairing.approved",
+    severity: "low",
+    authz,
+    targetDeviceId: approved.device.deviceId,
+    controlId: "device.pair.approve",
+    attributes: {
+      role_count: approved.device.roles?.length ?? (approved.device.role ? 1 : 0),
+      scope_count: approved.device.approvedScopes?.length ?? approved.device.scopes?.length ?? 0,
+    },
+  });
+  context.broadcast(
+    "device.pair.resolved",
+    {
+      requestId,
+      deviceId: approved.device.deviceId,
+      decision: "approved",
+      ts: Date.now(),
+    },
+    { dropIfSlow: true },
+  );
+  respond(true, { requestId, device: redactPairedDevice(approved.device) }, undefined);
+  if (approved.nodePairingGenerationChanged) {
+    queueMicrotask(() => {
+      context.disconnectClientsForDevice?.(normalizedDeviceId, { role: "node" });
+    });
+  }
+}
+
+export async function rejectManualDevicePairing({
+  requestId,
+  authz,
+  context,
+  respond,
+  assertCurrent,
+}: ManualDevicePairingDecision<{
+  requestId: string;
+  deviceId: string;
+}>): Promise<void> {
+  if (authz.callerDeviceId && !authz.isAdminCaller) {
+    const pending = await getPendingDevicePairing(requestId);
+    if (!authorizePairingDecision("reject", requestId, pending, authz, { respond, context })) {
+      return;
+    }
+  }
+  assertCurrent?.();
+  const rejected = await rejectDevicePairing(requestId);
+  if (!rejected) {
+    respond(false, undefined, errorShape(ErrorCodes.INVALID_REQUEST, "unknown requestId"));
+    return;
+  }
+  context.scopeUpgradeCoordinator?.notify(requestId, "rejected");
+  emitDevicePairingLifecycleSecurityEvent({
+    action: "device.pairing.rejected",
+    authz,
+    targetDeviceId: rejected.deviceId,
+    controlId: "device.pair.reject",
+    severity: "low",
+  });
+  broadcastRejectedDevicePairing(
+    context.broadcast,
+    { requestId, deviceId: rejected.deviceId },
+    Date.now(),
+  );
+  respond(true, rejected, undefined);
+}
+
 export const deviceHandlers: GatewayRequestHandlers = {
   ...scopeUpgradeHandlers,
   "device.pair.list": async ({ params, respond, context, client }) => {
     if (!assertValidParams(params, validateDevicePairListParams, "device.pair.list", respond)) {
       return;
     }
-    const list = await listDevicePairing();
-    const authz = resolveDeviceSessionAuthz(client);
-    let visibleList = list;
-    if (authz.callerDeviceId && !authz.isAdminCaller) {
-      visibleList = {
-        pending: list.pending.filter((request) => request.deviceId.trim() === authz.callerDeviceId),
-        paired: list.paired.filter((device) => device.deviceId.trim() === authz.callerDeviceId),
-      };
-    }
     respond(
       true,
-      {
-        pending: visibleList.pending,
-        // Live-connection state lets clients distinguish active pairings from
-        // stale ones; node-role links alone do not cover operator clients.
-        paired: visibleList.paired.map((device) =>
-          redactPairedDevice(
-            device,
-            context.hasConnectedClientsForDevice?.(device.deviceId.trim()) ?? false,
-            isManagedByOpenClawId(context, device),
-          ),
-        ),
-      } satisfies DevicePairingList,
+      await listManualDevicePairing(resolveDeviceSessionAuthz(client), context),
       undefined,
     );
   },
@@ -457,107 +610,23 @@ export const deviceHandlers: GatewayRequestHandlers = {
     ) {
       return;
     }
-    const requestId = params.requestId.trim();
-    const authz = resolveDeviceSessionAuthz(client);
-    if (!authz.isAdminCaller) {
-      const pending = await getPendingDevicePairing(requestId);
-      if (!authorizePairingDecision("approve", requestId, pending, authz, { respond, context })) {
-        return;
-      }
-    }
-    const approved = await approveDevicePairing(requestId, { callerScopes: authz.callerScopes });
-    if (!approved) {
-      respond(false, undefined, errorShape(ErrorCodes.INVALID_REQUEST, "unknown requestId"));
-      return;
-    }
-    if (approved.status === "forbidden") {
-      emitDevicePairingDeniedSecurityEvent({
-        authz,
-        controlId: "device.pair.approve",
-        reason: approved.reason,
-      });
-      respond(
-        false,
-        undefined,
-        errorShape(ErrorCodes.INVALID_REQUEST, formatDevicePairingForbiddenMessage(approved)),
-      );
-      return;
-    }
-    const normalizedDeviceId = approved.device.deviceId.trim();
-    // Operator reapproval leaves the narrow requester live. Wake its identity-bound waiter only
-    // after durable token rotation, before any node-generation teardown can run.
-    context.scopeUpgradeCoordinator?.notify(requestId, "approved");
-    if (approved.nodePairingGenerationChanged) {
-      invalidateNodeWakeState(normalizedDeviceId);
-      // Mark the retired node generation before publishing success so buffered
-      // node RPCs cannot retain authority while transport teardown is deferred.
-      context.invalidateClientsForDevice?.(normalizedDeviceId, {
-        role: "node",
-        reason: "device-pairing-reapproved",
-      });
-    }
-    context.logGateway.info(
-      `device pairing approved device=${approved.device.deviceId} role=${approved.device.role ?? "unknown"}`,
-    );
-    emitDevicePairingLifecycleSecurityEvent({
-      action: "device.pairing.approved",
-      severity: "low",
-      authz,
-      targetDeviceId: approved.device.deviceId,
-      controlId: "device.pair.approve",
-      attributes: {
-        role_count: approved.device.roles?.length ?? (approved.device.role ? 1 : 0),
-        scope_count: approved.device.approvedScopes?.length ?? approved.device.scopes?.length ?? 0,
-      },
+    await approveManualDevicePairing({
+      requestId: params.requestId.trim(),
+      authz: resolveDeviceSessionAuthz(client),
+      context,
+      respond,
     });
-    context.broadcast(
-      "device.pair.resolved",
-      {
-        requestId,
-        deviceId: approved.device.deviceId,
-        decision: "approved",
-        ts: Date.now(),
-      },
-      { dropIfSlow: true },
-    );
-    respond(true, { requestId, device: redactPairedDevice(approved.device) }, undefined);
-    if (approved.nodePairingGenerationChanged) {
-      queueMicrotask(() => {
-        context.disconnectClientsForDevice?.(normalizedDeviceId, { role: "node" });
-      });
-    }
   },
   "device.pair.reject": async ({ params, respond, context, client }) => {
     if (!assertValidParams(params, validateDevicePairRejectParams, "device.pair.reject", respond)) {
       return;
     }
-    const requestId = params.requestId.trim();
-    const authz = resolveDeviceSessionAuthz(client);
-    if (authz.callerDeviceId && !authz.isAdminCaller) {
-      const pending = await getPendingDevicePairing(requestId);
-      if (!authorizePairingDecision("reject", requestId, pending, authz, { respond, context })) {
-        return;
-      }
-    }
-    const rejected = await rejectDevicePairing(requestId);
-    if (!rejected) {
-      respond(false, undefined, errorShape(ErrorCodes.INVALID_REQUEST, "unknown requestId"));
-      return;
-    }
-    context.scopeUpgradeCoordinator?.notify(requestId, "rejected");
-    emitDevicePairingLifecycleSecurityEvent({
-      action: "device.pairing.rejected",
-      authz,
-      targetDeviceId: rejected.deviceId,
-      controlId: "device.pair.reject",
-      severity: "low",
+    await rejectManualDevicePairing({
+      requestId: params.requestId.trim(),
+      authz: resolveDeviceSessionAuthz(client),
+      context,
+      respond,
     });
-    broadcastRejectedDevicePairing(
-      context.broadcast,
-      { requestId, deviceId: rejected.deviceId },
-      Date.now(),
-    );
-    respond(true, rejected, undefined);
   },
   "device.pair.remove": async ({ params, respond, context, client }) => {
     if (!assertValidParams(params, validateDevicePairRemoveParams, "device.pair.remove", respond)) {

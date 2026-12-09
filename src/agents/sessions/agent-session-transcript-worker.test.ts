@@ -224,7 +224,7 @@ it("commits streamed and custom messages off the host thread and adopts the comm
       const before = loadTranscriptEventsSync(target);
       await expect(
         handleEvent({ type: "message_end", message: assistantText("stale reply") }),
-      ).rejects.toThrow("SQLite transcript changed");
+      ).rejects.toThrow("Transcript changed");
       expect(loadTranscriptEventsSync(target)).toEqual(before);
       expect(committed).toEqual(["assistant", "toolResult", "assistant"]);
     } finally {
