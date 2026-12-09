@@ -81,6 +81,8 @@ type ActiveRecallParams = {
   storePath: string;
   messageProvider?: string;
   channelId?: string;
+  accountId?: string;
+  senderId?: string;
   query: string;
   /** Undefined uses legacy query identity; null disables request-local reuse. */
   requestKey?: string | null;
@@ -145,6 +147,8 @@ async function resolveActiveRecall(
         agentId: params.agentId,
         sessionKey: params.sessionKey,
         sessionId: params.sessionId,
+        accountId: params.accountId,
+        senderId: params.senderId,
         query: params.query,
         authorityFingerprint: params.authorityFingerprint,
         memoryAudience: params.memoryAudience,
@@ -444,6 +448,8 @@ export async function maybeResolveActiveRecall(
     agentId: params.agentId,
     sessionKey: params.sessionKey,
     sessionId: params.sessionId,
+    accountId: params.accountId,
+    senderId: params.senderId,
     // Run-local reuse follows request identity; the cross-turn content cache stays query-based.
     query: params.requestKey ?? params.query,
     authorityFingerprint: params.authorityFingerprint,

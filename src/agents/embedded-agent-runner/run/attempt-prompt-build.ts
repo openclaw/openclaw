@@ -11,6 +11,7 @@ import {
 } from "../../../infra/diagnostic-trace-context.js";
 import type { PluginHookToolRoute } from "../../../plugins/hook-agent-context.types.js";
 import type { getGlobalHookRunner } from "../../../plugins/hook-runner-global.js";
+import { withPluginPromptBuildAttemptRequesterContext } from "../../../plugins/runtime/prompt-build-requester-context.js";
 import {
   buildInterSessionPromptContext,
   readInterSessionPromptEnvelope,
@@ -66,6 +67,7 @@ import {
   buildSystemUpdateMessage,
   resolveRuntimeContextPromptParts,
 } from "./runtime-context-prompt.js";
+import { captureAttemptPromptBuildRequesterContext } from "./shared-run-context.js";
 import type { EmbeddedRunAttemptParams } from "./types.js";
 
 type HookRunner = ReturnType<typeof getGlobalHookRunner>;
@@ -235,30 +237,35 @@ export async function prepareEmbeddedAttemptPromptAssembly(input: {
     }
   }
   const hookRunner = input.hookRunner;
+  const toolAuthorityFingerprint = attempt.toolAuthorityFingerprint;
   const authorizedHookResult =
-    preserveExactPrompt || !hookRunner || !attempt.toolAuthorityFingerprint || !assertHostActive
+    preserveExactPrompt || !hookRunner || !toolAuthorityFingerprint || !assertHostActive
       ? undefined
-      : await hookRunner.runAuthorizedPromptBuild(
-          {
-            ...promptEvent,
-            // The embedded runner owns its transcript; there is no native binding to invalidate.
-            continuity:
-              promptBuildMessages.length > 0
-                ? { state: "resumed", history: "included" }
-                : { state: "fresh", history: "none" },
-          },
-          {
-            ...hookCtx,
-            workspaceMemoryPath: hookResult?.systemPrompt?.trim()
-              ? undefined
-              : input.workspaceMemoryPath,
-          },
-          {
-            toolAuthorityFingerprint: attempt.toolAuthorityFingerprint,
-            activeToolNames: callableToolNames,
-            pluginToolRoutes: hasAuthorizedHooks ? input.getPluginToolRoutes?.() : undefined,
-            assertHostActive,
-          },
+      : await withPluginPromptBuildAttemptRequesterContext(
+          captureAttemptPromptBuildRequesterContext(attempt),
+          () =>
+            hookRunner.runAuthorizedPromptBuild(
+              {
+                ...promptEvent,
+                // The embedded runner owns its transcript; there is no native binding to invalidate.
+                continuity:
+                  promptBuildMessages.length > 0
+                    ? { state: "resumed", history: "included" }
+                    : { state: "fresh", history: "none" },
+              },
+              {
+                ...hookCtx,
+                workspaceMemoryPath: hookResult?.systemPrompt?.trim()
+                  ? undefined
+                  : input.workspaceMemoryPath,
+              },
+              {
+                toolAuthorityFingerprint,
+                activeToolNames: callableToolNames,
+                pluginToolRoutes: hasAuthorizedHooks ? input.getPluginToolRoutes?.() : undefined,
+                assertHostActive,
+              },
+            ),
         );
   const promptBeforeResolvedToolFinalization = effectivePrompt;
   effectivePrompt = applyResolvedToolPromptFinalizer({

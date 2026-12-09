@@ -771,6 +771,43 @@ describe("runEmbeddedAgentViaCliBackendIfEligible execution", () => {
     const result = await runDispatch();
     expect(result?.meta.agentMeta?.cliSessionBinding).toBeUndefined();
   });
+
+  it("forwards requesterOrigin and requester conversation policy to the CLI runner", async () => {
+    const requesterOrigin = {
+      sessionKey: "agent:main:discord:direct:alice",
+      operatorProfileId: "profile-alice",
+      messageProvider: "discord",
+      accountId: "work",
+      chatType: "direct" as const,
+      conversationId: "dm-alice",
+      senderId: "alice",
+      senderE164: "+15551234567",
+    };
+    const conversationToolPolicy = { allow: ["memory_search", "memory_get"] };
+    await runDispatch({
+      requesterOrigin,
+      operatorProfileId: "profile-alice",
+      conversationId: "dm-alice",
+      conversationToolPolicy,
+      senderId: "alice",
+      senderE164: "+15551234567",
+      senderIsOwner: false,
+      agentAccountId: "work",
+    });
+
+    expect(runCliAgent).toHaveBeenCalledWith(
+      expect.objectContaining({
+        requesterOrigin,
+        operatorProfileId: "profile-alice",
+        conversationId: "dm-alice",
+        conversationToolPolicy,
+        senderId: "alice",
+        senderE164: "+15551234567",
+        senderIsOwner: false,
+        agentAccountId: "work",
+      }),
+    );
+  });
 });
 
 describe("detached CLI transcript ownership", () => {

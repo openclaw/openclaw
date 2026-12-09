@@ -1,3 +1,10 @@
+import type { SessionEntry } from "../../../config/sessions/types.js";
+import {
+  capturePluginPromptBuildRequesterContext,
+  type PluginPromptBuildRequesterCaptureInput,
+  type PluginPromptBuildRequesterContext,
+} from "../../../plugins/runtime/prompt-build-requester-context.js";
+import { resolveTrustedGroupId } from "../../agent-tools.policy.js";
 import type { EmbeddedForegroundPromptContext } from "./params.js";
 import type { EmbeddedRunAttemptParams } from "./types.js";
 
@@ -39,4 +46,29 @@ export function projectTrajectorySessionTarget(
         }
       : undefined;
   return omitMissing && !sessionTarget ? {} : { sessionTarget };
+}
+
+export function captureAttemptPromptBuildRequesterContext(
+  params: PluginPromptBuildRequesterCaptureInput & {
+    runtimePolicySessionKey?: string | null;
+    sandboxSessionKey?: string | null;
+    spawnedBy?: string | null;
+    sessionEntry?: Pick<SessionEntry, "chatType">;
+  },
+): PluginPromptBuildRequesterContext {
+  const baseSessionKey =
+    params.runtimePolicySessionKey ?? params.sandboxSessionKey ?? params.sessionKey;
+  const sessionKey =
+    !params.requesterOrigin &&
+    params.groupId &&
+    params.spawnedBy &&
+    resolveTrustedGroupId({ groupId: params.groupId, sessionKey: baseSessionKey }).dropped &&
+    !resolveTrustedGroupId({ groupId: params.groupId, sessionKey: params.spawnedBy }).dropped
+      ? params.spawnedBy
+      : baseSessionKey;
+  return capturePluginPromptBuildRequesterContext({
+    ...params,
+    sessionKey,
+    chatType: params.chatType ?? params.sessionEntry?.chatType,
+  });
 }

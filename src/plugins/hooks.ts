@@ -80,6 +80,10 @@ import type {
 } from "./hook-types.js";
 import { getPluginValueInstance, runPluginCleanup } from "./plugin-instance-scope.js";
 import {
+  readAmbientPluginPromptBuildAttemptRequesterContext,
+  withPluginPromptBuildRequesterContext,
+} from "./runtime/prompt-build-requester-context.js";
+import {
   type PluginSubagentRequesterContext,
   withPluginSubagentRequesterContext,
 } from "./runtime/subagent-requester-context.js";
@@ -553,14 +557,19 @@ export function createHookRunner(
               }
             : ctx;
           let outcome: HookResult<K> | typeof HOOK_REPLACED | undefined;
-          try {
+          const invokeHandler = () => {
             const promise = selection.invoke(current, () =>
               (current.handler as (event: unknown, ctx: unknown) => Promise<HookResult<K>>)(
                 handlerEvent,
                 projectHookTurnTaint(hookName, handlerContext),
               ),
             );
-            outcome = await awaitHook(current, promise, modifyingHookTimeoutMsByHook[hookName]);
+            return awaitHook(current, promise, modifyingHookTimeoutMsByHook[hookName]);
+          };
+          try {
+            outcome = policy.runHandler
+              ? await policy.runHandler(invokeHandler)
+              : await invokeHandler();
           } finally {
             // Expiry closes this handler even while its work or a later handler continues.
             if (invocation) {
@@ -771,6 +780,7 @@ export function createHookRunner(
       },
       assertActive,
     });
+    const hookRequester = readAmbientPluginPromptBuildAttemptRequesterContext();
     try {
       const result = await runModifyingHook(
         "before_prompt_build",
@@ -780,6 +790,9 @@ export function createHookRunner(
           mergeResults: mergeAgentTurnPrepare,
           includeRegistration: (registration) => Boolean(registration.requiresToolAuthority),
           assertHandlerBoundaryActive: assertActive,
+          ...(hookRequester
+            ? { runHandler: (run) => withPluginPromptBuildRequesterContext(hookRequester, run) }
+            : {}),
         },
       );
       if (!result) {

@@ -2753,6 +2753,8 @@ describe("active-memory plugin", () => {
     };
     const original = buildCacheKey(base);
     for (const scope of [
+      { accountId: "account-b" },
+      { senderId: "alice" },
       { authorityFingerprint: "authority-b" },
       { activeProjectKeys: ["project-b"] },
       { modelId: "gpt-5-mini" },

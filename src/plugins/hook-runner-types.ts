@@ -25,6 +25,7 @@ export type ModifyingHookPolicy<K extends PluginHookName> = {
   terminalLabel?: string;
   includeRegistration?: (registration: PluginHookRegistration<K>) => boolean;
   assertHandlerBoundaryActive?: () => void;
+  runHandler?: <T>(run: () => Promise<T>) => Promise<T>;
   onHandlerResult?: (params: {
     hook: PluginHookRegistration<K>;
     result: HookResult<K> | undefined;

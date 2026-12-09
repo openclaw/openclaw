@@ -2,6 +2,7 @@ import * as sourceTurn from "../../../auto-reply/reply/source-turn-id.js";
 import { captureSessionTranscriptTargetBinding } from "../../../config/sessions/transcript-target-binding.js";
 import { attachModelProviderRuntimePluginHandle } from "../../../plugins/provider-hook-runtime.js";
 import { getGatewayContextResolver } from "../../../plugins/runtime/gateway-request-scope.js";
+import { withPluginPromptBuildAttemptRequesterContext } from "../../../plugins/runtime/prompt-build-requester-context.js";
 import { copyExplicitSkillSelectionFileHost } from "../../../skills/discovery/skill-command-provenance.js";
 import * as runAdmission from "../../admitted-run-context.js";
 import { createAgentHarnessCompletionScope } from "../../agent-harness-completion-scope.js";
@@ -42,7 +43,10 @@ import type { PreparedEmbeddedAttemptDispatchInput } from "./execution-context.j
 import { resolveEmbeddedAttemptBasePrompt } from "./helpers.js";
 import type { EmbeddedRunAttemptInternalParams } from "./internal-params.js";
 import { prepareEmbeddedAttemptPromptExecution } from "./prompt-image-preparation.js";
-import { projectEmbeddedMessageContext } from "./shared-run-context.js";
+import {
+  captureAttemptPromptBuildRequesterContext,
+  projectEmbeddedMessageContext,
+} from "./shared-run-context.js";
 import { MAX_BEFORE_AGENT_FINALIZE_REVISIONS } from "./terminal-retry-state.js";
 import type {
   EmbeddedRunAttemptParams,
@@ -729,11 +733,16 @@ export async function prepareAndDispatchEmbeddedRunAttempt(
   sourceTurn.copyChannelSourceTurnContext(attemptParams, params);
   let rawAttempt: EmbeddedRunAttemptResult;
   try {
-    rawAttempt = await withPreparedEmbeddedGatewayTools(attemptParams, () => {
-      assertActiveRun();
-      placement?.assertCurrent();
-      return runEmbeddedAttemptWithBackend(attemptParams, nativeSessionRuntime, params.media);
-    });
+    rawAttempt = await withPreparedEmbeddedGatewayTools(attemptParams, () =>
+      withPluginPromptBuildAttemptRequesterContext(
+        captureAttemptPromptBuildRequesterContext(attemptParams),
+        () => {
+          assertActiveRun();
+          placement?.assertCurrent();
+          return runEmbeddedAttemptWithBackend(attemptParams, nativeSessionRuntime, params.media);
+        },
+      ),
+    );
   } finally {
     attemptControls.close();
     try {

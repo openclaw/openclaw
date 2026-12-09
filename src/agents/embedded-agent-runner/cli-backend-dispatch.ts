@@ -295,6 +295,10 @@ export async function runEmbeddedAgentViaCliBackendIfEligible(
       // The requester and policy the embedded run would check its tools against.
       ...(policySessionKey ? { runtimePolicySessionKey: policySessionKey } : {}),
       ...(policySessionEntry ? { sessionEntry: policySessionEntry } : {}),
+      requesterOrigin: params.requesterOrigin,
+      operatorProfileId: params.operatorProfileId,
+      conversationId: params.conversationId,
+      conversationToolPolicy: params.conversationToolPolicy,
       agentAccountId: params.agentAccountId,
       groupId: params.groupId,
       groupChannel: params.groupChannel,

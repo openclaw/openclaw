@@ -19,6 +19,12 @@ import { resolveSendableOutboundReplyParts } from "../../infra/outbound/reply-pa
 import { runWithGatewayDetachedWorkContinuation } from "../../process/gateway-work-admission.js";
 import { delegateMemoryAudience, isHostMemoryAudience } from "../memory-audience.js";
 import { getPluginRuntimeGatewayRequestScope } from "./gateway-request-scope.js";
+import {
+  type PluginPromptBuildRequesterContext,
+  projectDelegatedPromptBuildRequesterRunParams,
+  readActivePluginPromptBuildRequesterContext,
+  withoutPluginPromptBuildRequesterContext,
+} from "./prompt-build-requester-context.js";
 import type { PluginRuntime } from "./types.js";
 
 export const runPluginEmbeddedAgent: PluginRuntime["agent"]["runEmbeddedAgent"] = async (
@@ -46,9 +52,13 @@ export const runPluginEmbeddedAgent: PluginRuntime["agent"]["runEmbeddedAgent"] 
     throw new Error("Plugin embedded-agent memory audience must be host-minted.");
   }
   params.abortSignal?.throwIfAborted();
+  const delegatedRequester = readActivePluginPromptBuildRequesterContext();
   // Plugin turns can outlive both the triggering request root and its async work scope.
   return runWithGatewayDetachedWorkContinuation(
-    () => runPluginEmbeddedAgentTurn(pluginId, params),
+    () =>
+      withoutPluginPromptBuildRequesterContext(() =>
+        runPluginEmbeddedAgentTurn(pluginId, params, delegatedRequester),
+      ),
     `plugin:${pluginId}:run-embedded-agent`,
     params.abortSignal,
   );
@@ -57,6 +67,7 @@ export const runPluginEmbeddedAgent: PluginRuntime["agent"]["runEmbeddedAgent"] 
 async function runPluginEmbeddedAgentTurn(
   pluginId: string,
   params: Parameters<PluginRuntime["agent"]["runEmbeddedAgent"]>[0],
+  delegatedRequester: PluginPromptBuildRequesterContext | undefined,
 ) {
   const config = params.config ?? getRuntimeConfig();
   // The child run owns its delegated grant: it binds the child's current incarnation
@@ -164,6 +175,9 @@ async function runPluginEmbeddedAgentTurn(
     }
     const result = await runEmbeddedAgentCore({
       ...runParams,
+      ...(delegatedRequester
+        ? projectDelegatedPromptBuildRequesterRunParams(delegatedRequester)
+        : undefined),
       memoryAudience: delegated?.audience,
       config,
       preparedRunAdmission,

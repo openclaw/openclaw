@@ -150,6 +150,8 @@ export function buildCacheKey(params: {
   agentId: string;
   sessionKey?: string;
   sessionId?: string;
+  accountId?: string;
+  senderId?: string;
   query: string;
   authorityFingerprint: string;
   memoryAudience?: MemoryAudience;
@@ -165,6 +167,8 @@ export function buildCacheKey(params: {
     .update(
       JSON.stringify({
         query: params.query,
+        ...(params.accountId ? { accountId: params.accountId } : {}),
+        ...(params.senderId ? { senderId: params.senderId } : {}),
         authorityFingerprint: params.authorityFingerprint,
         memoryAudience: buildMemoryAudienceCacheIdentity(params.memoryAudience),
         memorySlot: params.memorySlot,

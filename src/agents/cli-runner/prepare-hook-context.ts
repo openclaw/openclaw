@@ -5,7 +5,9 @@ import {
 import type { PluginHookAgentContext } from "../../plugins/hook-agent-context.types.js";
 import type { getGlobalHookRunner } from "../../plugins/hook-runner-global.js";
 import type { MemoryAudience } from "../../plugins/memory-provider-types.js";
+import { withPluginPromptBuildAttemptRequesterContext } from "../../plugins/runtime/prompt-build-requester-context.js";
 import { resolveAdmittedRunActiveAssertion } from "../admitted-run-context.js";
+import { captureAttemptPromptBuildRequesterContext } from "../embedded-agent-runner/run/shared-run-context.js";
 import { buildAgentHookMemoryAudienceFields } from "../harness/hook-context.js";
 import { cliBackendLog } from "./log.js";
 import { resolveCliMcpMemoryAudience } from "./mcp-memory-audience.js";
@@ -112,22 +114,31 @@ export async function runCliAuthorizedPromptBuild(params: {
   }
   const { invalidatedReason } = params;
   try {
-    return await hookRunner.runAuthorizedPromptBuild(
-      {
-        prompt: admitted.prompt,
-        messages: await params.messages(),
-        continuity: {
-          state: invalidatedReason ? "invalidated" : params.nativeSessionId ? "resumed" : "fresh",
-          ...(invalidatedReason ? { invalidatedReason } : {}),
-          history: params.history.replayed
-            ? "included"
-            : params.history.gapNotice
-              ? "withheld"
-              : "none",
-        },
-      },
-      params.hookCtx,
-      { toolAuthorityFingerprint, activeToolNames: params.activeToolNames, assertHostActive },
+    const messages = await params.messages();
+    return await withPluginPromptBuildAttemptRequesterContext(
+      captureAttemptPromptBuildRequesterContext(admitted),
+      () =>
+        hookRunner.runAuthorizedPromptBuild(
+          {
+            prompt: admitted.prompt,
+            messages,
+            continuity: {
+              state: invalidatedReason
+                ? "invalidated"
+                : params.nativeSessionId
+                  ? "resumed"
+                  : "fresh",
+              ...(invalidatedReason ? { invalidatedReason } : {}),
+              history: params.history.replayed
+                ? "included"
+                : params.history.gapNotice
+                  ? "withheld"
+                  : "none",
+            },
+          },
+          params.hookCtx,
+          { toolAuthorityFingerprint, activeToolNames: params.activeToolNames, assertHostActive },
+        ),
     );
   } catch (error) {
     cliBackendLog.warn(`authorized CLI prompt-build hook failed: ${String(error)}`);
