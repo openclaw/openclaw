@@ -1,5 +1,6 @@
 import { afterEach, expect, it, vi } from "vitest";
 import * as tokens from "../../../infra/device-pairing-tokens.js";
+import { captureGatewayAuthPolicy } from "../../auth-policy.js";
 import {
   completeGatewayConnectDeviceTokens,
   createGatewayConnectDeviceTokenPreparation,
@@ -15,6 +16,11 @@ it("fences person-bound credential publication when the profile row ends", async
     Parameters<typeof completeGatewayConnectDeviceTokens>[0] = {
     role: "operator",
     authResult: { ok: true, user: "person@example.test" },
+    authMethod: "tailscale",
+    authPolicy: captureGatewayAuthPolicy(
+      {},
+      { role: "operator", authMethod: "tailscale", verifiedIdentity: "person@example.test" },
+    ),
     device: {
       id: "device",
       publicKey: "key",
@@ -23,7 +29,7 @@ it("fences person-bound credential publication when the profile row ends", async
       nonce: "nonce",
     },
     isControlUi: false,
-    isBrowserOperatorUi: false,
+    isBrowserOperatorUi: true,
     isWebchat: false,
     trustedProxyAuthOk: false,
     sessionUsesSharedGatewayAuth: false,

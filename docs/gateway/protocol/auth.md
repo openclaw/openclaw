@@ -34,6 +34,14 @@ Owner page: [Gateway authentication](/gateway/authentication) — auth modes, to
   role + approved grant, returned in `hello-ok.auth.deviceToken`. Clients should
   persist it with `hello-ok.auth.scopes` after a successful connect when the token
   is new or different from the stored token.
+- A verified person's operator credential is bound to that canonical profile and
+  paired device. Its grant is the final sign-in decision, including approved
+  device scopes, verified identity grants, and the person's role ceiling. HTTP
+  and WebSocket requests use the same person and cannot expand that grant.
+  Changing the sign-in policy requires a fresh identity sign-in; committed role
+  and access removals also apply to saved media links and plugin read cookies.
+  The credential is opaque to clients. Older Gateways reject its wire form, so
+  downgrading requires signing in again instead of treating it as an owner token.
 - `hello-ok.auth.scopes` is the current socket's live authority and matches the
   scopes enforced by RPC dispatch.
 - When `hello-ok.auth.deviceToken` exactly matches the token already stored for

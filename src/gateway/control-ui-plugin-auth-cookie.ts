@@ -80,11 +80,13 @@ type PluginAuthCookiePayload = {
   generation: string;
   exp: number;
   profileId?: string;
+  personDeviceAccess?: ControlUiPluginTabAuthGrant["personDeviceAccess"];
 };
 
 type PluginAuthCookieOptions = {
   generation: string | undefined;
   profileId?: string;
+  personDeviceAccess?: ControlUiPluginTabAuthGrant["personDeviceAccess"];
   nowMs?: number;
   basePath?: string;
   request?: IncomingMessage;
@@ -158,6 +160,7 @@ function createControlUiPluginAuthCookie(
     generation: requestCookieGeneration(params.generation, params.request),
     exp,
     ...(params.profileId ? { profileId: params.profileId } : {}),
+    ...(params.personDeviceAccess ? { personDeviceAccess: params.personDeviceAccess } : {}),
   };
   const encodedPayload = Buffer.from(JSON.stringify(payload), "utf8").toString("base64url");
   const sig = signPayload(encodedPayload);
@@ -333,6 +336,7 @@ export function resolveControlUiPluginAuthCookieGrants(
           ? intersectOperatorScopes(scopes, principal.scopes).filter(isOperatorScope)
           : scopes,
         ...(payload.profileId ? { profileId: payload.profileId } : {}),
+        ...(payload.personDeviceAccess ? { personDeviceAccess: payload.personDeviceAccess } : {}),
       };
       grants.push(grant);
     } catch {

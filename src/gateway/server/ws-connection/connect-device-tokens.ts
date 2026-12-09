@@ -1,6 +1,8 @@
 import { GATEWAY_CLIENT_IDS } from "../../../../packages/gateway-protocol/src/client-info.js";
-import { ensureDeviceToken } from "../../../infra/device-pairing-tokens.js";
+import { deviceAuthTokenForWire } from "../../../infra/device-pairing-token-utils.js";
+import { ensureDeviceToken, revokeDeviceToken } from "../../../infra/device-pairing-tokens.js";
 import { getPairedDevice } from "../../../infra/device-pairing.js";
+import type { DeviceAuthToken } from "../../../infra/device-pairing.types.js";
 import { resolveBootstrapProfileScopesForRole } from "../../../shared/device-bootstrap-profile.js";
 import {
   openclawIdPeerKeyOf,
@@ -31,6 +33,8 @@ type DeviceTokenInputs = Pick<
   | "deviceTokenSharedGatewaySessionGeneration"
   | "handoffBootstrapProfile"
   | "authResult"
+  | "authMethod"
+  | "authPolicy"
   | "remoteIngressPrincipal"
   | "scopes"
 >;
@@ -44,6 +48,7 @@ type DeviceTokenContext = Pick<
 async function issueGatewayConnectDeviceTokens(params: {
   state: DeviceTokenInputs;
   scopes: string[];
+  person?: DeviceAuthToken["person"];
   hasApprovedDeviceBaseline: boolean;
   /** Opt-in: a non-browser operator UI (the TUI) behind the trusted proxy keeps a device token. */
   issueToTrustedProxyCliUi: boolean;
@@ -74,11 +79,14 @@ async function issueGatewayConnectDeviceTokens(params: {
   // Manual re-pairing stays manual, but its issued role still belongs to this live listing.
   const trustedProxyCliUi = params.issueToTrustedProxyCliUi && !isBrowserOperatorUi && !isWebchat;
   const issuedDeviceGrant =
-    (!trustedProxyAuthOk || trustedProxyCliUi) && device && hasApprovedDeviceBaseline
+    (!trustedProxyAuthOk || trustedProxyCliUi || params.person) &&
+    device &&
+    hasApprovedDeviceBaseline
       ? await ensureDeviceToken({
           deviceId: device.id,
           role,
           scopes,
+          person: params.person,
           issuer: sharedGatewayAuthIssuer,
           approval:
             nodePrincipal?.kind === "node" && nodePrincipal.authority
@@ -94,7 +102,7 @@ async function issueGatewayConnectDeviceTokens(params: {
   const bootstrapDeviceTokens: DeviceAuthorizedGatewayConnect["bootstrapDeviceTokens"] = [];
   if (issuedDeviceGrant) {
     bootstrapDeviceTokens.push({
-      deviceToken: issuedDeviceGrant.token,
+      deviceToken: deviceAuthTokenForWire(issuedDeviceGrant),
       role: issuedDeviceGrant.role,
       scopes: issuedDeviceGrant.scopes,
       issuedAtMs: issuedDeviceGrant.rotatedAtMs ?? issuedDeviceGrant.createdAtMs,
@@ -133,7 +141,13 @@ async function issueGatewayConnectDeviceTokens(params: {
       });
     }
   }
-  return { deviceToken: issuedDeviceGrant, bootstrapDeviceTokens };
+  return {
+    deviceToken: issuedDeviceGrant && {
+      ...issuedDeviceGrant,
+      token: deviceAuthTokenForWire(issuedDeviceGrant),
+    },
+    bootstrapDeviceTokens,
+  };
 }
 
 /** Complete person-bound token policy only after canonical profile preparation. */
@@ -146,18 +160,56 @@ export function createGatewayConnectDeviceTokenPreparation(
   const { configSnapshot } = context;
   // Ingress authenticates exclusively from its live principal grant and signed
   // device proof. Never mint a reusable credential that can outlive that grant.
-  return async (subject: OperatorRoleSubject, isSubjectCurrent: () => boolean = () => true) => {
+  return async (
+    subject: OperatorRoleSubject,
+    isSubjectCurrent: () => boolean = () => true,
+    finalScopes: string[] = scopes,
+  ) => {
     const tokensStartedAt = performance.now();
-    const { deviceToken, bootstrapDeviceTokens } =
+    const personal =
+      role === "operator" &&
+      authResult.openclawId?.kind !== "owner" &&
+      Boolean(
+        authResult.deviceTokenPerson ||
+        ((state.isBrowserOperatorUi || state.isWebchat) && authResult.user?.trim()),
+      );
+    const tokenless = Boolean(
       state.remoteIngressPrincipal ||
-      (role === "operator" &&
+      authResult.delegation ||
+      authResult.openclawId?.kind === "member" ||
+      (!personal &&
+        role === "operator" &&
         authResult.openclawId?.kind !== "owner" &&
         (isOperatorRoleEnforcedFor(configSnapshot, subject) || subject.openclawIdMember) &&
-        authResult.user?.trim())
+        authResult.user?.trim()),
+    );
+    if (personal && tokenless && state.device) {
+      await revokeDeviceToken({ deviceId: state.device.id, role });
+    }
+    const { generation, grantGeneration, authMethod, authModeOverride, verifiedIdentity } =
+      state.authPolicy;
+    const person =
+      personal && !tokenless && subject.profileId
+        ? {
+            profileId: subject.profileId,
+            authPolicy: authResult.deviceTokenPerson?.authPolicy ?? {
+              generation,
+              grantGeneration,
+              role,
+              authMethod,
+              authModeOverride,
+              verifiedIdentity,
+            },
+            deviceScopes: authResult.deviceTokenPerson?.deviceScopes ?? scopes,
+          }
+        : undefined;
+    const { deviceToken, bootstrapDeviceTokens } =
+      tokenless || (personal && !person)
         ? { deviceToken: null, bootstrapDeviceTokens: [] }
         : await issueGatewayConnectDeviceTokens({
             state: { ...state, scopes, handoffBootstrapProfile },
-            scopes,
+            scopes: finalScopes,
+            person,
             hasApprovedDeviceBaseline: hasServerApprovedDeviceTokenBaseline,
             issueToTrustedProxyCliUi:
               configSnapshot.gateway?.auth?.trustedProxy?.narrowToDeviceGrant === true &&
@@ -206,6 +258,7 @@ export async function completeGatewayConnectDeviceTokens(
   profile:
     | { profileId: string; openclawIdAccountIds?: readonly string[]; isCurrent: () => boolean }
     | undefined,
+  finalScopes?: string[],
 ): Promise<void> {
   if (!state.prepareDeviceTokens) {
     return;
@@ -216,7 +269,7 @@ export async function completeGatewayConnectDeviceTokens(
   const isSubjectCurrent = () =>
     state.authResult.openclawId?.kind === "owner" || profile?.isCurrent() !== false;
   state.isDeviceTokenSubjectCurrent = isSubjectCurrent;
-  const tokens = await prepare(subject, isSubjectCurrent);
+  const tokens = await prepare(subject, isSubjectCurrent, finalScopes);
   if (!isSubjectCurrent()) {
     throw new Error("Device token issuance ended. Reconnect to retry.");
   }

@@ -27,6 +27,7 @@ import {
   prepareOpenClawIdTunnelPrincipal,
 } from "./openclaw-id/tunnel-principal.js";
 import { isNamedOperatorRoleEnforcementEnabled } from "./operator-role-enforcement.js";
+import { isPersonDeviceAccessCurrent, preparePersonDeviceAccess } from "./person-device-token.js";
 import { resolveRequestedSessionAgentId } from "./session-request-agent.js";
 import { prepareSessionSharingRead } from "./session-sharing-target-read.js";
 import { createProfileSessionEntryFilter } from "./session-sharing.js";
@@ -89,6 +90,7 @@ type AssistantMediaReader = Pick<
   "authMethod" | "operatorScopes" | "openclawIdPrincipal"
 > & {
   profileId?: string;
+  personDeviceAccess?: AuthorizedControlUiReadRequest["personDeviceAccess"];
 };
 
 function resolveAssistantMediaReaderAuth(
@@ -98,6 +100,7 @@ function resolveAssistantMediaReaderAuth(
 ): AuthorizedControlUiReadRequest | undefined {
   try {
     if (
+      (reader.personDeviceAccess && !isPersonDeviceAccessCurrent(reader.personDeviceAccess)) ||
       (reader.openclawIdPrincipal &&
         !isOpenClawIdTunnelPrincipalCurrent(reader.openclawIdPrincipal)) ||
       // Member session visibility and access policies require a durable person.
@@ -261,6 +264,7 @@ function resolvePreparedAssistantMediaPolicy(
       ? {
           authMethod: params.requestAuth.authMethod,
           operatorScopes: params.requestAuth.operatorScopes,
+          personDeviceAccess: params.requestAuth.personDeviceAccess,
           // Tickets retain the device's membership ceiling independently of its linked profile.
           openclawIdPrincipal: params.requestAuth.openclawIdPrincipal,
           ...(params.requestAuth.authenticatedUserProfile
@@ -389,6 +393,12 @@ function resolvePreparedAssistantMediaPolicy(
 }
 
 export async function resolveAssistantMediaPolicy(params: AssistantMediaPolicyParams) {
+  if (
+    params.reader?.personDeviceAccess &&
+    !(await preparePersonDeviceAccess(params.reader.personDeviceAccess))
+  ) {
+    return undefined;
+  }
   if (params.reader?.openclawIdPrincipal) {
     try {
       await prepareOpenClawIdTunnelPrincipal(params.reader.openclawIdPrincipal);

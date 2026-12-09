@@ -269,7 +269,16 @@ async function checkHttpOperatorCredentials(
         if (verified) {
           deviceToken = verified;
           limiter?.reset(clientIp, AUTH_RATE_LIMIT_SCOPE_DEVICE_TOKEN);
-          resolvedAuthResult = { ok: true, method: "device-token" };
+          resolvedAuthResult = {
+            ok: true,
+            method: "device-token",
+            ...(verified.person
+              ? {
+                  user: verified.person.authPolicy.verifiedIdentity,
+                  deviceTokenPerson: verified.person,
+                }
+              : {}),
+          };
         } else {
           await recordSharedSecretFailure();
           await recordCredentialFailure(AUTH_RATE_LIMIT_SCOPE_DEVICE_TOKEN);
@@ -421,7 +430,14 @@ export async function authorizeControlUiReadRequestOrReply(
     return null;
   }
   acknowledgeGatewayHttpAuthorization(params.res, selected.dedicated, authMethod);
-  const requestAuth = { authMethod, operatorScopes, ...authenticatedProfile };
+  const requestAuth = {
+    authMethod,
+    operatorScopes,
+    ...authenticatedProfile,
+    ...(deviceToken?.personDeviceAccess
+      ? { personDeviceAccess: deviceToken.personDeviceAccess }
+      : {}),
+  };
   params.onPluginFrameGrants?.(
     setControlUiPluginAuthCookieForRequest(
       params.req,
@@ -430,6 +446,7 @@ export async function authorizeControlUiReadRequestOrReply(
       cfg,
       operatorScopes,
       authenticatedProfile.authenticatedUserProfile?.profileId,
+      deviceToken?.personDeviceAccess,
     ),
   );
   return requestAuth;
@@ -510,6 +527,7 @@ export function setControlUiPluginAuthCookieForRequest(
   cfg: OpenClawConfig,
   authenticatedScopes: readonly string[],
   authenticatedProfileId?: string,
+  personDeviceAccess?: import("./person-device-token.js").PersonDeviceAccess,
 ): ControlUiPluginTabAuthGrant[] {
   if (hasGatewayDelegationClaim(req, cfg.gateway?.auth?.trustedProxy?.userHeader)) {
     // OCE must authorize every request; do not export an ambient native grant.
@@ -522,6 +540,7 @@ export function setControlUiPluginAuthCookieForRequest(
       basePath: cfg.gateway?.controlUi?.basePath,
       request: req,
       ...(authenticatedProfileId ? { profileId: authenticatedProfileId } : {}),
+      ...(personDeviceAccess ? { personDeviceAccess } : {}),
     });
   }
   return [];
@@ -621,6 +640,9 @@ export async function checkGatewayHttpRequestAuth(
               authenticatedProfile,
             ),
             operatorDeviceTokenIdentity: deviceToken.identity,
+            ...(deviceToken.personDeviceAccess
+              ? { personDeviceAccess: deviceToken.personDeviceAccess }
+              : {}),
           }
         : {}),
       // Shared-secret authority belongs to authentication, independently of profile attribution.

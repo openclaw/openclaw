@@ -1,5 +1,5 @@
 import { normalizeDeviceAuthScopes } from "../shared/device-auth.js";
-import { resolveMissingRequestedScope } from "../shared/operator-scope-compat.js";
+import { resolveMissingRequestedScope, roleScopesAllow } from "../shared/operator-scope-compat.js";
 import type {
   RotateDeviceTokenResult,
   RevokeDeviceTokenResult,
@@ -59,6 +59,7 @@ export function ensureDeviceTokenInWorker(params: {
   role: string;
   scopes: string[];
   issuer?: DeviceAuthToken["issuer"];
+  person?: DeviceAuthToken["person"];
   approval?: DeviceAuthToken["approval"];
   nowMs: number;
 }): DeviceAuthToken | null {
@@ -78,7 +79,7 @@ export function ensureDeviceTokenInWorker(params: {
     if (
       !scopesWithinApprovedDeviceBaseline({
         role,
-        scopes: requestedScopes,
+        scopes: params.person?.deviceScopes ?? requestedScopes,
         approvedScopes,
       })
     ) {
@@ -93,6 +94,7 @@ export function ensureDeviceTokenInWorker(params: {
       role,
       scopes: requestedScopes,
       issuer: params.issuer,
+      person: params.person,
       approval: params.approval,
       existing,
       now,
@@ -158,9 +160,11 @@ export function rotateDeviceTokenInWorker(
     return { ok: false, reason: "missing-approved-scope-baseline" };
   }
   if (
+    (existing?.person &&
+      !roleScopesAllow({ role, requestedScopes, allowedScopes: existing.scopes })) ||
     !scopesWithinApprovedDeviceBaseline({
       role,
-      scopes: requestedScopes,
+      scopes: existing?.person?.deviceScopes ?? requestedScopes,
       approvedScopes,
     })
   ) {

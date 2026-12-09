@@ -296,7 +296,14 @@ async function resolveConnectAuthDecisionCore(
   if (tokenCheck.ok) {
     authOk = true;
     authMethod = "device-token";
-    authResult = (await params.state.verifyTailscaleIdentity?.()) ?? authResult;
+    authResult = tokenCheck.person
+      ? {
+          ok: true,
+          method: "device-token",
+          user: tokenCheck.person.authPolicy.verifiedIdentity,
+          deviceTokenPerson: tokenCheck.person,
+        }
+      : ((await params.state.verifyTailscaleIdentity?.()) ?? authResult);
     if (tokenCheck.issuer?.kind === "shared-gateway-auth") {
       deviceTokenSharedGatewaySessionGeneration = tokenCheck.issuer.generation;
     }

@@ -12,7 +12,6 @@ import {
   deriveDeviceIdFromPublicKey,
   normalizeDevicePublicKeyBase64Url,
 } from "../../../infra/device-identity.js";
-import { verifyDeviceToken } from "../../../infra/device-pairing-tokens.js";
 import {
   CLOUD_WORKER_PAIRING_SETUP_BOOTSTRAP_PROFILE,
   deviceBootstrapProfilesEqual,
@@ -27,6 +26,7 @@ import {
   checkDeviceTokenPeer,
   openclawIdPeerKeyOf,
 } from "../../openclaw-id/device-token-binding.js";
+import { verifyGatewayDeviceToken } from "../../person-device-token.js";
 import { isPublicationTransportScope } from "../../publication-reader.js";
 import { withSerializedCredentialFallbackAttempt } from "../../rate-limit-attempt-serialization.js";
 import {
@@ -449,7 +449,7 @@ async function authenticateGatewayConnectCore(
         clientIp: browserRateLimitClientIp,
         verifyBootstrapToken: verifyDeviceBootstrapToken,
         async verifyDeviceToken(paramsLocal) {
-          const verified = await verifyDeviceToken({
+          const verified = await verifyGatewayDeviceToken({
             ...paramsLocal,
             requiredSharedGatewaySessionGeneration: getRequiredSharedGatewaySessionGeneration?.(),
           });
@@ -629,7 +629,7 @@ async function authenticateGatewayConnectCore(
     remoteIngressPrincipal,
     authPolicy: captureGatewayAuthPolicy(context.configSnapshot, {
       role,
-      authMethod,
+      authMethod: authResult.deviceTokenPerson?.authPolicy.authMethod ?? authMethod,
       authModeOverride: resolvedAuth.modeSource === "override" ? resolvedAuth.mode : undefined,
       verifiedIdentity: authResult.user,
       delegation: authResult.delegation,

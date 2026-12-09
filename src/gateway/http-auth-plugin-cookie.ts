@@ -22,6 +22,7 @@ import {
   readGatewayIngressTransport,
 } from "./ingress-attribution.js";
 import { normalizeOperatorScopeList } from "./operator-scopes.js";
+import { isPersonDeviceAccessCurrent, preparePersonDeviceAccess } from "./person-device-token.js";
 import { hasGatewayDelegationClaim } from "./trusted-proxy-delegation.js";
 
 export function resolveControlUiPluginAuthCookieGeneration(
@@ -78,6 +79,11 @@ export async function prepareControlUiPluginCookieRequest(
   params: { requestPath: string; authGeneration: string | undefined; res: ServerResponse },
 ) {
   const selected = readControlUiPluginCookieRequest(req, params);
+  for (const grant of selected?.grants ?? []) {
+    if (grant.personDeviceAccess && !(await preparePersonDeviceAccess(grant.personDeviceAccess))) {
+      return null;
+    }
+  }
   if (
     !getRemoteControlUiIngressContext(req) &&
     selected?.profileId &&
@@ -97,6 +103,13 @@ export function authorizeControlUiPluginCookieRequest(
     return null;
   }
   const { cfg, grants, profileId } = selected;
+  if (
+    grants.some(
+      (grant) => grant.personDeviceAccess && !isPersonDeviceAccessCurrent(grant.personDeviceAccess),
+    )
+  ) {
+    return null;
+  }
   const ingress = getRemoteControlUiIngressContext(req);
   const principal = ingress?.resolvePrincipal();
   const profileAuth = principal

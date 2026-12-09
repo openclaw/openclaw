@@ -34,7 +34,12 @@ export async function verifyDeviceToken(params: {
   scopes: string[];
   requiredSharedGatewaySessionGeneration?: string;
   baseDir?: string;
-}): Promise<{ ok: boolean; reason?: string; issuer?: DeviceAuthToken["issuer"] }> {
+}): Promise<{
+  ok: boolean;
+  reason?: string;
+  issuer?: DeviceAuthToken["issuer"];
+  person?: DeviceAuthToken["person"];
+}> {
   const { baseDir, ...input } = params;
   return readCurrentPairedDevice(
     input.deviceId,
@@ -54,6 +59,7 @@ export async function ensureDeviceToken(params: {
   role: string;
   scopes: string[];
   issuer?: DeviceAuthToken["issuer"];
+  person?: DeviceAuthToken["person"];
   approval?: DeviceAuthToken["approval"];
   isIssuanceCurrent?: () => boolean;
 }): Promise<DeviceAuthToken | null> {

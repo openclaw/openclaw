@@ -1,11 +1,33 @@
+import assert from "node:assert/strict";
 import { ServerResponse } from "node:http";
 import { afterEach, expect, it, vi } from "vitest";
+import { setRuntimeConfigSnapshot } from "../config/runtime-snapshot.js";
+import type { OpenClawConfig } from "../config/types.openclaw.js";
+import { verifyDeviceBootstrapToken } from "../infra/device-bootstrap.js";
 import { approveDevicePairing } from "../infra/device-pairing-approval.js";
 import * as deviceTokens from "../infra/device-pairing-tokens.js";
-import { requestDevicePairing } from "../infra/device-pairing.js";
+import { getPairedDevice, requestDevicePairing } from "../infra/device-pairing.js";
+import { verifyPairingToken } from "../infra/pairing-token.js";
 import { createSubsystemLogger } from "../logging/subsystem.js";
 import { getPluginRuntimeGatewayRequestScope } from "../plugins/runtime/gateway-request-scope.js";
+import {
+  ensureCanonicalUserProfileForEmail,
+  setCanonicalUserProfileRole,
+} from "../state/user-profile-writes.js";
+import { closeStateDatabaseForTest } from "../test-utils/database-cleanup.js";
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
+import {
+  createAssistantMediaTicket,
+  resolveAssistantMediaPolicy,
+  verifyAssistantMediaTicket,
+} from "./assistant-media-policy.js";
+import { captureGatewayAuthPolicy } from "./auth-policy.js";
+import { setControlUiPluginAuthCookie } from "./control-ui-plugin-auth-cookie.js";
+import {
+  authorizeControlUiPluginCookieRequest,
+  prepareControlUiPluginCookieRequest,
+  resolveControlUiPluginAuthCookieGeneration,
+} from "./http-auth-plugin-cookie.js";
 import { authorizeControlUiReadRequestOrReply } from "./http-auth-utils.js";
 import { markGatewayIngressTransport } from "./ingress-attribution.js";
 import { authorizeOperatorScopesForMethod } from "./method-scopes.js";
@@ -29,6 +51,14 @@ import { deviceHandlers } from "./server-methods/devices.js";
 import type { GatewayRequestHandlerOptions } from "./server-methods/types.js";
 import { createGatewayTestRegistry } from "./server/__tests__/test-utils.js";
 import { createGatewayPluginRequestHandler } from "./server/plugins-http.js";
+import {
+  resolveConnectAuthDecision,
+  resolveConnectAuthState,
+} from "./server/ws-connection/auth-context.js";
+import {
+  completeGatewayConnectDeviceTokens,
+  createGatewayConnectDeviceTokenPreparation,
+} from "./server/ws-connection/connect-device-tokens.js";
 import { resolveSharedGatewaySessionGeneration } from "./server/ws-shared-generation.js";
 
 function profileRequest(token: string, method = "PUT", headers: Record<string, string> = {}) {
@@ -337,5 +367,371 @@ it("retains the original read-only ceiling when config.set is requested", async 
       res.destroy();
       req.destroy();
     }
+  });
+});
+
+it("keeps a person's browser grant and saved reads personal and capped", async () => {
+  await withOpenClawTestState({ label: "person-device-token" }, async () => {
+    const user = "person@example.test";
+    const cfg: OpenClawConfig = {
+      gateway: {
+        auth: {
+          mode: "token",
+          token: AUTH_TOKEN.token,
+          allowTailscale: true,
+          identityScopes: { [user]: ["operator.read"] },
+        },
+        roles: {
+          default: "reader",
+          definitions: {
+            reader: { sessions: { others: "view" }, agents: "*", scopes: ["operator.read"] },
+            denied: { sessions: { others: "invited" }, agents: "*", scopes: [] },
+          },
+        },
+      },
+    };
+    setRuntimeConfigSnapshot(cfg);
+    const profile = await ensureCanonicalUserProfileForEmail(user);
+    const identity = { deviceId: "browser", role: "operator", scopes: ["operator.admin"] };
+    const requested = await requestDevicePairing({
+      ...identity,
+      publicKey: "key",
+      clientId: "openclaw-control-ui",
+      clientMode: "webchat",
+    });
+    await approveDevicePairing(requested.request.requestId, { callerScopes: identity.scopes });
+    const generation = resolveSharedGatewaySessionGeneration(AUTH_TOKEN, [])!;
+    const old = await deviceTokens.ensureDeviceToken({
+      ...identity,
+      issuer: { kind: "shared-gateway-auth", generation },
+    });
+    assert(old);
+    const pairedBefore = await getPairedDevice(identity.deviceId);
+    const state: Parameters<typeof createGatewayConnectDeviceTokenPreparation>[1] &
+      Parameters<typeof completeGatewayConnectDeviceTokens>[0] = {
+      role: "operator",
+      authMethod: "tailscale",
+      authResult: { ok: true, method: "tailscale", user },
+      authPolicy: captureGatewayAuthPolicy(cfg, {
+        role: "operator",
+        authMethod: "tailscale",
+        verifiedIdentity: user,
+      }),
+      device: {
+        id: identity.deviceId,
+        publicKey: "key",
+        signature: "signature",
+        signedAt: 1,
+        nonce: "nonce",
+      },
+      isControlUi: true,
+      isBrowserOperatorUi: true,
+      isWebchat: true,
+      trustedProxyAuthOk: false,
+      sessionUsesSharedGatewayAuth: false,
+      handoffBootstrapProfile: null,
+      scopes: identity.scopes,
+      deviceToken: null,
+      bootstrapDeviceTokens: [],
+    };
+    state.prepareDeviceTokens = createGatewayConnectDeviceTokenPreparation(
+      {
+        configSnapshot: cfg,
+        hasBrowserOriginHeader: true,
+        handler: { ingressAttribution: { kind: "direct" } },
+      },
+      state,
+      true,
+    );
+    await completeGatewayConnectDeviceTokens(
+      state,
+      { profileId: profile.id, isCurrent: () => true },
+      ["operator.read"],
+    );
+    const token = state.deviceToken?.token;
+    expect(token).toBeTruthy();
+    assert(token);
+    const { deviceAuthTokenForWire } = await import("../infra/device-pairing-token-utils.js");
+    const { verifyGatewayDeviceToken } = await import("./person-device-token.js");
+    const { verifyHistoricalPairedDeviceToken } =
+      await import("../infra/device-pairing-older-reader.test-support.js");
+    expect(
+      verifyHistoricalPairedDeviceToken(pairedBefore, {
+        ...identity,
+        token: old.token,
+        requiredSharedGatewaySessionGeneration: generation,
+      }),
+    ).toMatchObject({ ok: true });
+    assert(pairedBefore);
+    const unknownIssuer = {
+      ...pairedBefore,
+      tokens: { operator: { ...old, issuer: { kind: "person-device", generation: "synthetic" } } },
+    };
+    expect(
+      verifyHistoricalPairedDeviceToken(unknownIssuer, { ...identity, token: old.token }),
+    ).toMatchObject({ ok: true });
+    expect(verifyHistoricalPairedDeviceToken(unknownIssuer, { ...identity, token })).toMatchObject({
+      ok: false,
+      reason: "token-mismatch",
+    });
+    const stored = (await getPairedDevice(identity.deviceId))?.tokens?.operator;
+    assert(stored?.person);
+    expect(stored.scopes).toEqual(["operator.read"]);
+    expect(stored.person.profileId).toBe(profile.id);
+    expect(verifyPairingToken(token, stored.token)).toBe(false);
+    expect(
+      verifyHistoricalPairedDeviceToken(await getPairedDevice(identity.deviceId), {
+        ...identity,
+        token,
+        scopes: ["operator.read"],
+      }),
+    ).toMatchObject({ ok: false, reason: "token-mismatch" });
+    expect(
+      await deviceTokens.verifyDeviceToken({
+        ...identity,
+        token: old.token,
+        requiredSharedGatewaySessionGeneration: generation,
+      }),
+    ).toMatchObject({ ok: false });
+    expect(await verifyGatewayDeviceToken({ ...identity, token })).toMatchObject({ ok: false });
+    const req = createRequest({
+      path: "/__openclaw__/assistant-media?meta=1",
+      authorization: `Bearer ${token}`,
+    });
+    const decision = await resolveConnectAuthDecision({
+      state: await resolveConnectAuthState({
+        resolvedAuth: AUTH_TOKEN,
+        connectAuth: { deviceToken: token },
+        hasDeviceIdentity: true,
+        req,
+        trustedProxies: [],
+        allowRealIpFallback: false,
+      }),
+      hasDeviceIdentity: true,
+      deviceId: identity.deviceId,
+      publicKey: "key",
+      role: "operator",
+      scopes: ["operator.read"],
+      verifyBootstrapToken: verifyDeviceBootstrapToken,
+      verifyDeviceToken: verifyGatewayDeviceToken,
+    });
+    expect(decision).toMatchObject({
+      authOk: true,
+      authMethod: "device-token",
+      authResult: { deviceTokenPerson: { profileId: profile.id } },
+    });
+    const requestAuth = await authorizeControlUiReadRequestOrReply({
+      req,
+      res: createResponse(req).res,
+      auth: AUTH_TOKEN,
+      cfg,
+      getRuntimeConfig: () => cfg,
+    });
+    expect(requestAuth).toMatchObject({
+      operatorScopes: ["operator.read"],
+      authenticatedUserProfile: { profileId: profile.id },
+    });
+    assert(requestAuth);
+    const policy = await resolveAssistantMediaPolicy({ config: cfg, requestAuth });
+    assert(policy);
+    const { mediaTicket } = createAssistantMediaTicket({
+      source: "fixture.png",
+      reader: policy.reader,
+    });
+    policy.release();
+    const saved = verifyAssistantMediaTicket(mediaTicket ?? null, "fixture.png", undefined);
+    assert(saved);
+    const makeCookieRequest = (
+      personDeviceAccess: Parameters<typeof setControlUiPluginAuthCookie>[2]["personDeviceAccess"],
+    ) => {
+      const cookieResponse = createResponse();
+      setControlUiPluginAuthCookie(
+        cookieResponse.res,
+        [
+          {
+            pluginId: "example",
+            path: "/plugins/example",
+            match: "prefix",
+            scopes: ["operator.read"],
+          },
+        ],
+        {
+          generation: resolveControlUiPluginAuthCookieGeneration(generation, cfg),
+          profileId: profile.id,
+          personDeviceAccess,
+        },
+      );
+      const cookie = cookieResponse.setHeader.mock.calls.find(
+        ([name]) => name === "Set-Cookie",
+      )?.[1];
+      const header = Array.isArray(cookie) ? cookie[0] : cookie;
+      assert(typeof header === "string");
+      return createRequest({
+        path: "/plugins/example",
+        headers: { cookie: header.split(";", 1)[0]! },
+      });
+    };
+    const cookieReq = makeCookieRequest(requestAuth.personDeviceAccess);
+    expect(
+      await prepareControlUiPluginCookieRequest(cookieReq, {
+        requestPath: "/plugins/example",
+        authGeneration: generation,
+        res: createResponse(cookieReq).res,
+      }),
+    ).not.toBeNull();
+    await setCanonicalUserProfileRole(profile.id, "denied");
+    expect(
+      await resolveAssistantMediaPolicy({ config: cfg, reader: saved.reader }),
+    ).toBeUndefined();
+    expect(
+      authorizeControlUiPluginCookieRequest(cookieReq, {
+        requestPath: "/plugins/example",
+        authGeneration: generation,
+      })?.requestAuth.controlUiPluginGrants.every((grant) => grant.scopes.length === 0),
+    ).toBe(true);
+    await setCanonicalUserProfileRole(profile.id, "reader");
+    const rotated = await deviceTokens.rotateDeviceToken({
+      deviceId: identity.deviceId,
+      role: "operator",
+    });
+    assert(rotated.ok);
+    expect(
+      await resolveAssistantMediaPolicy({ config: cfg, reader: saved.reader }),
+    ).toBeUndefined();
+    expect(
+      authorizeControlUiPluginCookieRequest(cookieReq, {
+        requestPath: "/plugins/example",
+        authGeneration: generation,
+      }),
+    ).toBeNull();
+    expect(
+      await verifyGatewayDeviceToken({
+        ...identity,
+        token: deviceAuthTokenForWire(rotated.entry),
+        scopes: ["operator.read"],
+      }),
+    ).toMatchObject({ ok: true, person: { profileId: profile.id } });
+    expect(await deviceTokens.rotateDeviceToken({ ...identity })).toMatchObject({ ok: false });
+    const narrow = {
+      deviceId: "narrow-browser",
+      role: "operator",
+      scopes: ["operator.sessions.read"],
+    };
+    const narrowRequest = await requestDevicePairing({
+      ...narrow,
+      publicKey: "narrow-key",
+      clientId: "openclaw-control-ui",
+      clientMode: "webchat",
+    });
+    await approveDevicePairing(narrowRequest.request.requestId, {
+      callerScopes: ["operator.admin"],
+    });
+    const identityGrant = await deviceTokens.ensureDeviceToken({
+      ...narrow,
+      scopes: ["operator.read"],
+      person: { ...stored.person, deviceScopes: narrow.scopes },
+    });
+    assert(identityGrant);
+    expect(
+      await verifyGatewayDeviceToken({
+        ...narrow,
+        token: deviceAuthTokenForWire(identityGrant),
+        scopes: ["operator.read"],
+        requiredSharedGatewaySessionGeneration: generation,
+      }),
+    ).toMatchObject({ ok: true });
+    const narrowReq = createRequest({
+      path: "/__openclaw__/assistant-media?meta=1",
+      authorization: `Bearer ${deviceAuthTokenForWire(identityGrant)}`,
+    });
+    const narrowAuth = await authorizeControlUiReadRequestOrReply({
+      req: narrowReq,
+      res: createResponse(narrowReq).res,
+      auth: AUTH_TOKEN,
+      cfg,
+      getRuntimeConfig: () => cfg,
+    });
+    assert(narrowAuth?.personDeviceAccess);
+    const narrowReader = { ...saved.reader, personDeviceAccess: narrowAuth.personDeviceAccess };
+    const narrowPolicy = await resolveAssistantMediaPolicy({ config: cfg, reader: narrowReader });
+    assert(narrowPolicy);
+    narrowPolicy.release();
+    const narrowCookie = makeCookieRequest(narrowAuth.personDeviceAccess);
+    expect(
+      await prepareControlUiPluginCookieRequest(narrowCookie, {
+        requestPath: "/plugins/example",
+        authGeneration: generation,
+        res: createResponse(narrowCookie).res,
+      }),
+    ).not.toBeNull();
+    const memberState = {
+      ...state,
+      authMethod: "trusted-proxy" as const,
+      authResult: {
+        ok: true,
+        method: "trusted-proxy" as const,
+        user,
+        openclawId: {
+          kind: "member" as const,
+          peerKey: "iroh:fixture",
+          accountId: "member",
+          role: "viewer" as const,
+        },
+      },
+      deviceToken: null,
+      bootstrapDeviceTokens: [],
+    };
+    memberState.prepareDeviceTokens = createGatewayConnectDeviceTokenPreparation(
+      {
+        configSnapshot: cfg,
+        hasBrowserOriginHeader: true,
+        handler: { ingressAttribution: { kind: "direct" } },
+      },
+      memberState,
+      true,
+    );
+    await completeGatewayConnectDeviceTokens(
+      memberState,
+      { profileId: profile.id, isCurrent: () => true },
+      ["operator.read"],
+    );
+    expect(memberState.deviceToken).toBeNull();
+    expect(
+      await verifyGatewayDeviceToken({
+        ...identity,
+        token: deviceAuthTokenForWire(rotated.entry),
+        scopes: ["operator.read"],
+      }),
+    ).toMatchObject({ ok: false, reason: "token-revoked" });
+    setRuntimeConfigSnapshot({
+      ...cfg,
+      gateway: { ...cfg.gateway, auth: { ...cfg.gateway?.auth, identityScopes: {} } },
+    });
+    expect(
+      await verifyGatewayDeviceToken({
+        ...narrow,
+        token: deviceAuthTokenForWire(identityGrant),
+        scopes: ["operator.read"],
+      }),
+    ).toMatchObject({ ok: false, reason: "person-policy-changed" });
+    expect(
+      await resolveAssistantMediaPolicy({ config: cfg, reader: narrowReader }),
+    ).toBeUndefined();
+    expect(
+      authorizeControlUiPluginCookieRequest(narrowCookie, {
+        requestPath: "/plugins/example",
+        authGeneration: generation,
+      }),
+    ).toBeNull();
+    await closeStateDatabaseForTest();
+    const reopened = await getPairedDevice(narrow.deviceId);
+    expect(reopened?.tokens?.operator?.person).toEqual(identityGrant.person);
+    expect(
+      verifyHistoricalPairedDeviceToken(reopened, {
+        ...narrow,
+        token: deviceAuthTokenForWire(identityGrant),
+        scopes: ["operator.read"],
+      }),
+    ).toMatchObject({ ok: false, reason: "token-mismatch" });
   });
 });

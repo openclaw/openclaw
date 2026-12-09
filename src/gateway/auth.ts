@@ -59,6 +59,7 @@ export type GatewayAuthResult = {
   ok: boolean;
   method?: GatewayAuthMethod;
   user?: string;
+  deviceTokenPerson?: import("../infra/device-pairing.types.js").DeviceAuthToken["person"];
   delegation?: GatewayDelegation;
   /** Full verified Tailscale identity; present only after header + WhoIs agreement. */
   tailscaleIdentity?: VerifiedTailscaleIngressIdentity;

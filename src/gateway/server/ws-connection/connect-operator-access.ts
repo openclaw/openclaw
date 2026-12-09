@@ -129,7 +129,7 @@ export async function prepareGatewayConnectOperatorDeviceSource(
 ) {
   const { device, devicePublicKey, deviceToken, authMethod } = state;
   const token =
-    authMethod === "device-token"
+    authMethod === "device-token" && !state.authResult.deviceTokenPerson
       ? normalizeOptionalString(
           context.connectParams.auth?.deviceToken ?? context.connectParams.auth?.token,
         )

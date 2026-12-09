@@ -2,11 +2,13 @@
 // device's Control UI operator token instead of the shared Gateway credential.
 import type { PairedDeviceTokenIdentity } from "../infra/device-pairing-core.types.js";
 import { resolveAuthenticatedDeviceTokenIdentity } from "../infra/device-pairing-identity.js";
-import { verifyDeviceToken } from "../infra/device-pairing-tokens.js";
+import { deviceAuthTokenForWire } from "../infra/device-pairing-token-utils.js";
 import { listDevicePairing } from "../infra/device-pairing.js";
+import type { DeviceAuthToken } from "../infra/device-pairing.types.js";
 import { verifyPairingToken } from "../infra/pairing-token.js";
 import { operatorScopeSatisfied } from "../shared/operator-scope-compat.js";
 import { checkDeviceTokenPeer } from "./openclaw-id/device-token-binding.js";
+import { verifyGatewayDeviceToken, type PersonDeviceAccess } from "./person-device-token.js";
 
 const CONTROL_UI_OPERATOR_READ_SCOPE = "operator.read";
 const CONTROL_UI_OPERATOR_ROLE = "operator";
@@ -15,6 +17,8 @@ const CONTROL_UI_OPERATOR_ROLE = "operator";
 export type HttpOperatorDeviceToken = {
   identity: Readonly<PairedDeviceTokenIdentity>;
   scopes: string[];
+  person?: DeviceAuthToken["person"];
+  personDeviceAccess?: PersonDeviceAccess;
 };
 
 /**
@@ -33,14 +37,14 @@ export async function verifyHttpOperatorDeviceToken(
     if (
       !operatorToken ||
       operatorToken.revokedAtMs ||
-      !verifyPairingToken(token, operatorToken.token)
+      !verifyPairingToken(token, deviceAuthTokenForWire(operatorToken))
     ) {
       continue;
     }
     const readScope = operatorScopeSatisfied(CONTROL_UI_OPERATOR_READ_SCOPE, operatorToken.scopes)
       ? CONTROL_UI_OPERATOR_READ_SCOPE
       : "operator.sessions.read";
-    const verified = await verifyDeviceToken({
+    const verified = await verifyGatewayDeviceToken({
       deviceId: device.deviceId,
       token,
       role: CONTROL_UI_OPERATOR_ROLE,
@@ -60,7 +64,20 @@ export async function verifyHttpOperatorDeviceToken(
       scopes: operatorToken.scopes,
     });
     return verified.ok && peer.ok && accepted
-      ? { identity: accepted, scopes: [...operatorToken.scopes] }
+      ? {
+          identity: accepted,
+          scopes: [...operatorToken.scopes],
+          ...(verified.person ? { person: verified.person } : {}),
+          ...(verified.person
+            ? {
+                personDeviceAccess: {
+                  authPolicy: verified.person.authPolicy,
+                  identity: accepted,
+                  scopes: [...operatorToken.scopes],
+                },
+              }
+            : {}),
+        }
       : null;
   }
   return null;

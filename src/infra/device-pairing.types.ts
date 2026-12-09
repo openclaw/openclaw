@@ -42,6 +42,19 @@ export type DeviceAuthToken = {
   approval?: OpenClawIdNodePairingProvenance;
   role: string;
   scopes: string[];
+  person?: {
+    profileId: string;
+    authPolicy: Pick<
+      import("../gateway/auth-policy.types.js").GatewayAuthPolicy,
+      | "generation"
+      | "grantGeneration"
+      | "role"
+      | "authMethod"
+      | "authModeOverride"
+      | "verifiedIdentity"
+    >;
+    deviceScopes: string[];
+  };
   issuer?: {
     kind: "shared-gateway-auth";
     generation: string;
