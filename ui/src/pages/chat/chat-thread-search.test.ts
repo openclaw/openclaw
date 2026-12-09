@@ -181,7 +181,6 @@ it("bounds unmatched title searches instead of rescanning unchanged prose", () =
   const source =
     "Start " + "unchanged ".repeat(200) + "see agent:main:design-notes. " + "tail ".repeat(200);
   const lengths: number[] = [];
-  const nativeSearch = String.prototype.search;
   const search = vi.spyOn(String.prototype, "search").mockImplementation(function (
     this: string,
     pattern,
@@ -189,7 +188,7 @@ it("bounds unmatched title searches instead of rescanning unchanged prose", () =
     if (pattern instanceof RegExp && pattern.source === "quiet\\s+cobalt\\s+release") {
       lengths.push(this.length);
     }
-    return nativeSearch.call(this, pattern);
+    return (typeof pattern === "string" ? new RegExp(pattern) : pattern)[Symbol.search](this);
   });
   try {
     expect(
