@@ -93,7 +93,6 @@ export async function discoverChutesModels(
           input: (entry.input_modalities || ["text"]).filter(
             (item): item is "text" | "image" => item === "text" || item === "image",
           ),
-          // Runtime requires a cost object; unknown pricing must not retain partial paid rates.
           cost: normalizeChutesModelPricing(entry.pricing) ?? {
             input: 0,
             output: 0,

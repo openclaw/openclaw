@@ -3,6 +3,7 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { buildChutesProvider } from "./api.js";
 import { CHUTES_MODEL_CATALOG as chutesCatalog, discoverChutesModels } from "./models.js";
 import { applyChutesConfig, applyChutesProviderConfig } from "./onboard.js";
+import { parseChutesPricingCatalog } from "./pricing-api.js";
 
 const primary = "chutes/zai-org/GLM-5.2-TEE";
 const pro = "chutes/deepseek-ai/DeepSeek-V3.2-TEE";
@@ -84,6 +85,19 @@ it("preserves native per-million prices and exact zero rates during discovery", 
     compat: { supportsUsageInStreaming: false },
   });
 });
+
+it.each(["prompt", "completion", "input_cache_read"] as const)(
+  "drops partial prices when %s is a numeric string",
+  async (field) => {
+    const pricing = { prompt: 0.1, completion: 0.2, input_cache_read: 0.05 };
+    const rows = [
+      { id: "fixture/partial", pricing: { ...pricing, [field]: String(pricing[field]) } },
+    ];
+    expect(parseChutesPricingCatalog({ data: rows })).toBeUndefined();
+    const [model] = await discoverRows(rows);
+    expect(model?.cost).toEqual({ input: 0, output: 0, cacheRead: 0, cacheWrite: 0 });
+  },
+);
 
 it("scopes discovery cache by access token", async () => {
   const modelIds: Record<string, string> = {
