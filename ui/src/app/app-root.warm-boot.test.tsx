@@ -363,7 +363,12 @@ describe("warm boot app root", () => {
     expect(container.textContent).toContain(
       "Your account can’t view anything on this Gateway. Ask an admin for access.",
     );
-    await draw({ hello: hello(["operator.sessions.read"]) });
+    const navigation = vi.spyOn(runtime!.router, "navigate");
+    host!.querySelector<HTMLButtonElement>(".connect-splash button")!.click();
+    await expectDefined(navigation.mock.results[0], "Gateway settings navigation").value;
+    navigation.mockRestore();
+    expect(runtime!.context.router.getState().matches[0]?.routeId).toBe("connection");
+    await draw();
     expectSurface(["openclaw-app-shell"], [".connect-splash"]);
   });
 

@@ -126,8 +126,10 @@ function OpenClawApp(host: HTMLElement, runtime: ApplicationRuntime): SolidJSX.E
   const connected = () => snapshot().phase === "connected";
   const noShellAccess = () => {
     const auth = snapshot().hello?.auth ?? null;
+    const route = router.read();
     return (
       connected() &&
+      (route.pendingMatches[0] ?? route.matches[0])?.routeId !== "connection" &&
       !hasOperatorSelfReadAccess(auth) &&
       !hasOperatorApprovalsAccess(auth) &&
       !hasOperatorPairingAccess(auth)
@@ -575,7 +577,16 @@ function OpenClawApp(host: HTMLElement, runtime: ApplicationRuntime): SolidJSX.E
     onSettled(() => finishBootFrame());
     return (
       <main class="connect-splash" role="alert">
-        <span class="connect-splash__status">{t("common.noGatewayAccess")}</span>
+        <div class="stack">
+          <span class="connect-splash__status">{t("common.noGatewayAccess")}</span>
+          <button
+            class="btn btn--ghost"
+            type="button"
+            onClick={() => context.navigate("connection")}
+          >
+            {t("common.gatewaySettings")}
+          </button>
+        </div>
       </main>
     );
   }
