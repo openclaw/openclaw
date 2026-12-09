@@ -75,6 +75,12 @@ export const MODEL_FIELD_HELP: Record<string, string> = {
     "Milliseconds to keep an OpenClaw-started local model server alive after the last request finishes. Set 0 to keep it alive until OpenClaw exits. When set, it replaces models.localModels.unloadAfterMs for this provider; when omitted, that setting applies (default: never unload).",
   "models.localModels":
     "Loading and unloading of the local models that OpenClaw manages on this computer (providers with localService). Each setting has one value for plugged in and one for on battery.",
+  "models.localModels.preloadOnChatOpen":
+    "Whether to load a chat's local model when you open the chat, before your first message. Applies only to ordinary chats on this Gateway whose provider sets localService.healthUrl and sends no API key or headers.",
+  "models.localModels.preloadOnChatOpen.pluggedIn":
+    "Whether to load a chat's local model when you open the chat, before your first message. Applies while the computer is plugged in (default: true).",
+  "models.localModels.preloadOnChatOpen.onBattery":
+    "Whether to load a chat's local model when you open the chat, before your first message. Applies while the computer is on battery (default: true).",
   "models.localModels.unloadAfterMs":
     "Unload the model when this much time has passed since the last reply.",
   "models.localModels.unloadAfterMs.pluggedIn":

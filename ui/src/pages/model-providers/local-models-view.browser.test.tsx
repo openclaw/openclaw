@@ -17,6 +17,7 @@ it.each([320, 360, 1280])(
     const { container } = mountSolid(() => (
       <LocalModels
         settings={{
+          preloadOnChatOpen: { pluggedIn: true, onBattery: true },
           unloadAfterMs: { pluggedIn: 0, onBattery: 0 },
         }}
         saving={null}
@@ -33,7 +34,7 @@ it.each([320, 360, 1280])(
     ];
     const rows = [...container.querySelectorAll(".settings-row")];
     expect(headings).toHaveLength(2);
-    expect(rows).toHaveLength(1);
+    expect(rows).toHaveLength(2);
     for (const row of rows) {
       const cells = [...row.querySelectorAll(".model-providers__local-cell")].map(box);
       expect(cells.map((cell) => Math.round(cell.right))).toEqual(

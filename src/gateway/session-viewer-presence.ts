@@ -17,7 +17,11 @@ export function createSessionViewerPresenceDeclarations(
 ) {
   let stopped = false;
 
-  const replace = (connId: string, sessionKeys: readonly string[]): readonly string[] => {
+  const replace = (
+    connId: string,
+    sessionKeys: readonly string[],
+    onShown?: (shownKeys: readonly string[]) => void,
+  ): readonly string[] => {
     if (stopped) {
       return [];
     }
@@ -32,6 +36,7 @@ export function createSessionViewerPresenceDeclarations(
       return next;
     }
     client.watchedSessions = next.length > 0 ? next : undefined;
+    onShown?.(next.filter((key) => !previous.includes(key)));
     if (client.presenceKey) {
       upsertPresence(client.presenceKey, buildClientPresence(client));
       if (next.length > 0) {

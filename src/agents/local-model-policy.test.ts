@@ -9,19 +9,21 @@ vi.mock("../infra/host-power.js", async (importOriginal) => ({
 }));
 
 describe("resolveLocalModelPolicy", () => {
-  it.each(["ac", "battery"] as const)("never unloads by default on %s", (source) => {
+  it.each(["ac", "battery"] as const)("preloads and never unloads by default on %s", (source) => {
     expect(resolveLocalModelPolicy({}, source)).toEqual({
+      preloadOnChatOpen: true,
       unloadAfterMs: 0,
     });
   });
 
   it.each([
-    ["ac", { unloadAfterMs: 1_800_000 }],
-    ["battery", { unloadAfterMs: 300_000 }],
+    ["ac", { preloadOnChatOpen: true, unloadAfterMs: 1_800_000 }],
+    ["battery", { preloadOnChatOpen: false, unloadAfterMs: 300_000 }],
   ] as const)("reads the %s column", (source, expected) => {
     const config = {
       models: {
         localModels: {
+          preloadOnChatOpen: { pluggedIn: true, onBattery: false },
           unloadAfterMs: { pluggedIn: 1_800_000, onBattery: 300_000 },
         },
       },
@@ -41,19 +43,38 @@ describe("resolveLocalModelPolicy", () => {
       models: { localModels: { unloadAfterMs: { pluggedIn: 900_000, onBattery: 900_000 } } },
     };
     expect(resolveLocalModelPolicy(same)).toEqual({
+      preloadOnChatOpen: true,
       unloadAfterMs: 900_000,
     });
     expect(power.read).not.toHaveBeenCalled();
     const differing = {
       models: {
         localModels: {
+          preloadOnChatOpen: { onBattery: false },
           unloadAfterMs: { pluggedIn: 0, onBattery: 300_000 },
         },
       },
     };
     expect(resolveLocalModelPolicy(differing)).toEqual({
+      preloadOnChatOpen: false,
       unloadAfterMs: 300_000,
     });
     expect(power.read).toHaveBeenCalledOnce();
+  });
+
+  it("reads the power source only for the value whose own columns differ", () => {
+    power.read.mockClear();
+    const preloadDiffers = {
+      models: {
+        localModels: {
+          preloadOnChatOpen: { pluggedIn: true, onBattery: false },
+          unloadAfterMs: { pluggedIn: 0, onBattery: 0 },
+        },
+      },
+    };
+    expect(resolveLocalModelPolicy(preloadDiffers).unloadAfterMs).toBe(0);
+    const unloadDiffers = { models: { localModels: { unloadAfterMs: { onBattery: 300_000 } } } };
+    expect(resolveLocalModelPolicy(unloadDiffers).preloadOnChatOpen).toBe(true);
+    expect(power.read).not.toHaveBeenCalled();
   });
 });

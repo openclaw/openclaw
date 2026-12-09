@@ -233,6 +233,7 @@ describe("provider local service unload timer", () => {
     setRuntimeConfigSnapshot({
       models: {
         localModels: {
+          preloadOnChatOpen: { pluggedIn: true, onBattery: false },
           unloadAfterMs: { pluggedIn: 0, onBattery: 0 },
         },
       },

@@ -21,5 +21,14 @@ export const SessionsViewerPresenceSetResultSchema = closedObject({
   }),
 });
 
+export const SessionsNewChatShownParamsSchema = closedObject({
+  agentId: NonEmptyString,
+  model: Type.Optional(NonEmptyString),
+});
+
+export const SessionsNewChatShownResultSchema = closedObject({});
+
 export type SessionsViewerPresenceSetParams = Static<typeof SessionsViewerPresenceSetParamsSchema>;
 export type SessionsViewerPresenceSetResult = Static<typeof SessionsViewerPresenceSetResultSchema>;
+export type SessionsNewChatShownParams = Static<typeof SessionsNewChatShownParamsSchema>;
+export type SessionsNewChatShownResult = Static<typeof SessionsNewChatShownResultSchema>;

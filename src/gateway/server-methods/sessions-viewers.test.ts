@@ -11,6 +11,12 @@ const sessionsListHandler = vi.hoisted(() =>
 
 vi.mock("./sessions-read.js", () => ({ sessionsListHandler }));
 
+const preloadShownChatModel = vi.hoisted(() => vi.fn(async () => {}));
+vi.mock("../chat-open-preload.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../chat-open-preload.js")>()),
+  preloadShownChatModel,
+}));
+
 import { callAgentHandler } from "./agents-mutate.test-support.js";
 import { sessionSubscriptionHandlers } from "./sessions-subscriptions.js";
 import type { GatewayRequestContext, GatewayRequestHandlerOptions } from "./types.js";
@@ -19,7 +25,7 @@ const subscribeSessionEvents = vi.fn();
 beforeEach(() => vi.clearAllMocks());
 
 function request(
-  method: "sessions.viewers.set" | "sessions.subscribe",
+  method: "sessions.viewers.set" | "sessions.subscribe" | "sessions.newChat.shown",
   params: Record<string, unknown>,
   context: Partial<GatewayRequestContext> = { subscribeSessionEvents },
   connId: string | null = "control-ui-1",
@@ -40,17 +46,28 @@ function expectReply(respond: ReturnType<typeof vi.fn>, ...args: unknown[]) {
 
 function createContext(cfg?: OpenClawConfig) {
   const config = cfg ?? { agents: { entries: { work: {} } }, session: { mainKey: "home" } };
-  const replace = vi.fn((_connId: string, sessionKeys: readonly string[]) =>
-    [...new Set(sessionKeys)].toSorted(),
+  const replace = vi.fn(
+    (
+      _connId: string,
+      sessionKeys: readonly string[],
+      _onShown?: (shownKeys: readonly string[]) => void,
+    ): readonly string[] => [...new Set(sessionKeys)].toSorted(),
   );
+  // Aborts when the Gateway starts to close.
+  const closing = new AbortController().signal;
   const context = {
     getRuntimeConfig: () => config,
     sessionViewerPresence: { replace },
+    requestEntryLifetime: { signal: closing },
   } as unknown as GatewayRequestContext;
   return {
+    config,
+    closing,
     replace,
     declare: (body: Record<string, unknown>, connId = "conn-viewer") =>
       request("sessions.viewers.set", body, context, connId),
+    show: (body: Record<string, unknown>) =>
+      request("sessions.newChat.shown", body, context, "conn-viewer"),
   };
 }
 
@@ -101,6 +118,46 @@ describe("sessions.viewers.set", () => {
     const ambiguous = await declare({ sessionKeys: ["global"] });
     expect(replace).not.toHaveBeenCalled();
     expectError(ambiguous, "INVALID_REQUEST");
+  });
+
+  it("preloads only the chats a declaration newly shows, after answering", async () => {
+    const { config, closing, declare, replace } = createContext();
+    await declare({ sessionKeys: ["main", "agent:work:other"] });
+    expect(preloadShownChatModel).not.toHaveBeenCalled();
+
+    replace.mockImplementationOnce((_connId, sessionKeys, onShown) => {
+      onShown?.(["agent:work:other"]);
+      return sessionKeys;
+    });
+    const shown = await declare({ sessionKeys: ["main", "agent:work:other"] });
+
+    expect(preloadShownChatModel.mock.calls).toEqual([
+      [{ cfg: config, agentId: "work", sessionKey: "agent:work:other", signal: closing }],
+    ]);
+    expect(shown.mock.invocationCallOrder[0]).toBeLessThan(
+      preloadShownChatModel.mock.invocationCallOrder[0]!,
+    );
+  });
+});
+
+describe("sessions.newChat.shown", () => {
+  it("preloads the agent's default model after answering, and ignores a model the client names", async () => {
+    const { config, closing, show } = createContext();
+    const respond = await show({ agentId: "work", model: "local/other" });
+
+    expectReply(respond, true, {}, undefined);
+    expect(preloadShownChatModel.mock.calls).toEqual([
+      [{ cfg: config, agentId: "work", signal: closing }],
+    ]);
+    expect(respond.mock.invocationCallOrder[0]).toBeLessThan(
+      preloadShownChatModel.mock.invocationCallOrder[0]!,
+    );
+  });
+
+  it("refuses an unknown agent without preloading", async () => {
+    const { show } = createContext();
+    expectError(await show({ agentId: "ghost" }), "INVALID_REQUEST");
+    expect(preloadShownChatModel).not.toHaveBeenCalled();
   });
 });
 

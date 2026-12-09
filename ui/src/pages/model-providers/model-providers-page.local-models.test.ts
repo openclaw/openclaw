@@ -24,6 +24,9 @@ const localModelsPatch = (localModels: Record<string, unknown>) => ({
 
 const row = (page: ModelProvidersPageTestElement, setting: string) =>
   page.querySelector<HTMLElement>(`[id="models.localModels.${setting}"]`);
+const switches = (page: ModelProvidersPageTestElement) => [
+  ...row(page, "preloadOnChatOpen")!.querySelectorAll<HTMLInputElement>('input[role="switch"]'),
+];
 const pickers = (page: ModelProvidersPageTestElement) => [
   ...row(page, "unloadAfterMs")!.querySelectorAll<HTMLButtonElement>(".picker-select__trigger"),
 ];
@@ -51,7 +54,7 @@ function serveUsableProvider(request: ReturnType<typeof createHarness>["request"
 
 async function openSection(page: ModelProvidersPageTestElement) {
   await waitForProviders(page);
-  await waitForSolid(() => expect(pickers(page)).toHaveLength(2));
+  await waitForSolid(() => expect(switches(page)).toHaveLength(2));
   await updatePickers(page.renderRoot);
 }
 
@@ -82,7 +85,7 @@ afterEach(() => {
 });
 
 describe("ModelProvidersPage local models", () => {
-  it("shows Never for both power sources when nothing is set", async () => {
+  it("shows preload on and Never for both power sources when nothing is set", async () => {
     const { context, runtimeConfig } = createHarness("main");
     const page = appendPage(context);
     await openSection(page);
@@ -95,11 +98,20 @@ describe("ModelProvidersPage local models", () => {
     expect(
       section.querySelector(".settings-section__header .settings-section__desc")?.textContent,
     ).toBe("Applies to local models that OpenClaw manages on this computer.");
+    expect(row(page, "preloadOnChatOpen")!.querySelector(".settings-row__desc")?.textContent).toBe(
+      "Loads a chat’s local model when you open the chat, before your first message.",
+    );
     expect(
       [...section.querySelectorAll(".model-providers__local-columns > *")].map((column) =>
         column.textContent?.trim(),
       ),
     ).toEqual(["Plugged in", "On battery"]);
+    expect(
+      switches(page).map((input) => [input.checked, input.getAttribute("aria-label")]),
+    ).toEqual([
+      [true, "Preload when a chat opens (Plugged in)"],
+      [true, "Preload when a chat opens (On battery)"],
+    ]);
     expect(pickerLabels(page)).toEqual([
       "Unload after (Plugged in): Never",
       "Unload after (On battery): Never",
@@ -124,10 +136,10 @@ describe("ModelProvidersPage local models", () => {
       await openSection(page);
       // The provider sections still wait for the agent list.
       expect(page.querySelector(".model-providers__loading")).not.toBeNull();
-      await choosePickerValue(pickers(page)[0]!, "300000");
+      switches(page)[0]!.click();
       await waitForSolid(() =>
         expect(harness.runtimeConfig.patch).toHaveBeenCalledExactlyOnceWith(
-          localModelsPatch({ unloadAfterMs: { pluggedIn: 300_000 } }),
+          localModelsPatch({ preloadOnChatOpen: { pluggedIn: false } }),
         ),
       );
     } finally {
@@ -143,6 +155,20 @@ describe("ModelProvidersPage local models", () => {
     await openSection(page);
     const { patch } = harness.runtimeConfig;
 
+    switches(page)[0]!.click();
+    await waitForSolid(() => {
+      expect(patch).toHaveBeenLastCalledWith(
+        localModelsPatch({ preloadOnChatOpen: { pluggedIn: false } }),
+      );
+      expect(page.view.localModels.saving).toBeNull();
+    });
+    switches(page)[1]!.click();
+    await waitForSolid(() => {
+      expect(patch).toHaveBeenLastCalledWith(
+        localModelsPatch({ preloadOnChatOpen: { onBattery: false } }),
+      );
+      expect(page.view.localModels.saving).toBeNull();
+    });
     await choosePickerValue(pickers(page)[0]!, "900000");
     await waitForSolid(() => {
       expect(patch).toHaveBeenLastCalledWith(
@@ -160,7 +186,8 @@ describe("ModelProvidersPage local models", () => {
 
     // The controls read the adopted config, and choosing the value already shown writes nothing.
     await choosePickerValue(pickers(page)[1]!, "3600000");
-    expect(patch).toHaveBeenCalledTimes(2);
+    expect(patch).toHaveBeenCalledTimes(4);
+    expect(switches(page).map((input) => input.checked)).toEqual([false, false]);
     expect(pickerLabels(page)).toEqual([
       "Unload after (Plugged in): 15 minutes",
       "Unload after (On battery): 60 minutes",
@@ -269,12 +296,12 @@ describe("ModelProvidersPage local models", () => {
       ["10 minutes", "true"],
     ]);
 
-    // Neither choosing the value as written nor changing the other power source rewrites it.
+    // Neither choosing the value as written nor changing another setting rewrites it.
     await choosePickerValue(pluggedIn, "600000");
-    await choosePickerValue(pickers(page)[1]!, "300000");
+    switches(page)[0]!.click();
     await waitForSolid(() => expect(page.view.localModels.saving).toBeNull());
     expect(patch).toHaveBeenCalledExactlyOnceWith(
-      localModelsPatch({ unloadAfterMs: { onBattery: 300_000 } }),
+      localModelsPatch({ preloadOnChatOpen: { pluggedIn: false } }),
     );
     expect(pickerLabels(page)[0]).toBe("Unload after (Plugged in): 10 minutes");
 
@@ -283,7 +310,7 @@ describe("ModelProvidersPage local models", () => {
       expect(patch).toHaveBeenLastCalledWith(localModelsPatch({ unloadAfterMs: { pluggedIn: 0 } }));
       expect(pickerLabels(page)).toEqual([
         "Unload after (Plugged in): Never",
-        "Unload after (On battery): 5 minutes",
+        "Unload after (On battery): 90 seconds",
       ]);
     });
   });
@@ -294,6 +321,7 @@ describe("ModelProvidersPage local models", () => {
     await openSection(page);
     const pending = deferred<boolean>();
     runtimeConfig.patch.mockImplementationOnce(() => pending.promise);
+    const [pluggedIn, onBattery] = switches(page);
     // The effort and speed "Default" choices are only disabled while the defaults save.
     const defaultChoices = () => [
       ...page.querySelectorAll<HTMLInputElement>(
@@ -302,32 +330,38 @@ describe("ModelProvidersPage local models", () => {
     ];
     expect(defaultChoices()).toHaveLength(2);
 
-    await choosePickerValue(pickers(page)[0]!, "900000");
+    pluggedIn!.focus();
+    pluggedIn!.click();
     await waitForSolid(() => {
       expect(runtimeConfig.patch).toHaveBeenCalledOnce();
-      expect(pickerLabels(page)[0]).toBe("Unload after (Plugged in): 15 minutes");
+      expect(pluggedIn!.checked).toBe(false);
+      expect(pluggedIn!.getAttribute("aria-disabled")).toBe("true");
+      expect(onBattery!.disabled).toBe(true);
       expect(pickers(page).every((trigger) => trigger.disabled)).toBe(true);
     });
+    expect(document.activeElement).toBe(pluggedIn);
     // One write at a time, also for a change that does not come from these controls.
+    pluggedIn!.click();
+    onBattery!.click();
     page.view.localModels.onChange({ field: "unloadAfterMs", source: "onBattery", value: 300_000 });
     await drainPageUpdates(page);
     expect(runtimeConfig.patch).toHaveBeenCalledOnce();
     expect(page.view.localModels.saving).toEqual({
-      field: "unloadAfterMs",
+      field: "preloadOnChatOpen",
       source: "pluggedIn",
-      value: 900_000,
+      value: false,
     });
-    expect(pickerLabels(page)).toEqual([
-      "Unload after (Plugged in): 15 minutes",
-      "Unload after (On battery): Never",
-    ]);
+    expect(pluggedIn!.checked).toBe(false);
+    expect(pickerLabels(page)[1]).toBe("Unload after (On battery): Never");
     // The defaults keep their own controls.
     expect(defaultChoices().map((input) => input.disabled)).toEqual([false, false]);
 
     pending.reject(new Error("Synthetic local model rejection"));
     await waitForSolid(() => {
       expect(page.renderRoot.textContent).toContain("Synthetic local model rejection");
-      expect(pickerLabels(page)[0]).toBe("Unload after (Plugged in): Never");
+      expect(pluggedIn!.checked).toBe(true);
+      expect(pluggedIn!.getAttribute("aria-disabled")).toBeNull();
+      expect(onBattery!.disabled).toBe(false);
       expect(pickers(page).some((trigger) => trigger.disabled)).toBe(false);
     });
   });
@@ -340,10 +374,8 @@ describe("ModelProvidersPage local models", () => {
     await openSection(page);
     const write = deferred<boolean>();
     harness.runtimeConfig.patch.mockImplementationOnce(() => write.promise);
-    await choosePickerValue(pickers(page)[1]!, "300000");
-    await waitForSolid(() =>
-      expect(pickerLabels(page)[1]).toBe("Unload after (On battery): 5 minutes"),
-    );
+    switches(page)[1]!.click();
+    await waitForSolid(() => expect(switches(page)[1]!.checked).toBe(false));
 
     const reload = deferred<unknown>();
     const original = harness.request.getMockImplementation()!;
@@ -352,7 +384,7 @@ describe("ModelProvidersPage local models", () => {
     );
     harness.snapshot.client = { request: harness.request } as unknown as GatewayBrowserClient;
     harness.gatewaySource.publish({ ...harness.snapshot });
-    const control = () => row(page, "unloadAfterMs")!.querySelector(".settings-row__control");
+    const control = () => row(page, "preloadOnChatOpen")!.querySelector(".settings-row__control");
     await waitForSolid(() => {
       expect(page.view.localModels.saving).toBeNull();
       expect(control()?.getAttribute("aria-busy")).toBe("true");
@@ -361,20 +393,15 @@ describe("ModelProvidersPage local models", () => {
     reload.resolve({ config: {}, hash: "reloaded", valid: true });
     await waitForSolid(() => {
       expect(control()?.getAttribute("aria-busy")).toBeNull();
-      expect(
-        pickers(page).map((trigger) => [trigger.getAttribute("aria-label"), trigger.disabled]),
-      ).toEqual([
-        ["Unload after (Plugged in): Never", false],
-        ["Unload after (On battery): Never", false],
+      expect(switches(page).map((input) => [input.checked, input.disabled])).toEqual([
+        [true, false],
+        [true, false],
       ]);
     });
     write.resolve(true);
     await drainPageUpdates(page);
     expect(page.view.localModels.saving).toBeNull();
-    expect(pickerLabels(page)).toEqual([
-      "Unload after (Plugged in): Never",
-      "Unload after (On battery): Never",
-    ]);
+    expect(switches(page).map((input) => input.checked)).toEqual([true, true]);
   });
 
   it("keeps the new Gateway's pending choice when the old Gateway's write settles", async () => {
@@ -383,11 +410,11 @@ describe("ModelProvidersPage local models", () => {
     await openSection(page);
     const previous = deferred<boolean>();
     harness.runtimeConfig.patch.mockImplementationOnce(() => previous.promise);
-    await choosePickerValue(pickers(page)[0]!, "300000");
+    switches(page)[0]!.click();
     await waitForSolid(() => expect(page.view.localModels.saving).not.toBeNull());
     harness.snapshot.client = { request: harness.request } as unknown as GatewayBrowserClient;
     harness.gatewaySource.publish({ ...harness.snapshot });
-    await waitForSolid(() => expect(pickers(page)[1]!.disabled).toBe(false));
+    await waitForSolid(() => expect(switches(page)[1]!.disabled).toBe(false));
 
     const current = deferred<boolean>();
     harness.runtimeConfig.patch.mockImplementationOnce(() => current.promise);
@@ -410,10 +437,8 @@ describe("ModelProvidersPage local models", () => {
     await openSection(page);
     const write = deferred<boolean>();
     harness.runtimeConfig.patch.mockImplementationOnce(() => write.promise);
-    await choosePickerValue(pickers(page)[0]!, "300000");
-    await waitForSolid(() =>
-      expect(pickerLabels(page)[0]).toBe("Unload after (Plugged in): 5 minutes"),
-    );
+    switches(page)[0]!.click();
+    await waitForSolid(() => expect(switches(page)[0]!.checked).toBe(false));
     harness.settingsAgentSelection.state.selectedId = "writer";
     harness.notifySelection();
     await waitForSolid(() => expect(page.view.props.credentialAgentLabel).toBe("Writer"));
@@ -421,7 +446,7 @@ describe("ModelProvidersPage local models", () => {
     write.reject(new Error("Synthetic local model rejection"));
     await waitForSolid(() => {
       expect(page.renderRoot.textContent).toContain("Synthetic local model rejection");
-      expect(pickerLabels(page)[0]).toBe("Unload after (Plugged in): Never");
+      expect(switches(page)[0]!.checked).toBe(true);
     });
   });
 
@@ -435,7 +460,7 @@ describe("ModelProvidersPage local models", () => {
     await openSection(page);
     const first = deferred<boolean>();
     harness.runtimeConfig.patch.mockImplementationOnce(() => first.promise);
-    await choosePickerValue(pickers(page)[0]!, "300000");
+    switches(page)[0]!.click();
     await waitForSolid(() => expect(page.view.localModels.saving).not.toBeNull());
     if (end === "a reconnect of the same client") {
       harness.gatewaySource.publish({ ...harness.snapshot, phase: "reconnecting" });
@@ -459,9 +484,9 @@ describe("ModelProvidersPage local models", () => {
     await waitForSolid(() => expect(page.view.localModels.saving).toBeNull());
     if (end !== "lost write access") {
       // The controls save again on the new connection.
-      await waitForSolid(() => expect(pickers(page)[1]!.disabled).toBe(false));
-      expect(pickerLabels(page)[0]).toBe("Unload after (Plugged in): Never");
-      await choosePickerValue(pickers(page)[1]!, "900000");
+      await waitForSolid(() => expect(switches(page)[1]!.disabled).toBe(false));
+      expect(switches(page)[0]!.checked).toBe(true);
+      switches(page)[1]!.click();
       await waitForSolid(() => expect(harness.runtimeConfig.patch).toHaveBeenCalledTimes(2));
     }
     first.reject(new Error("Synthetic retired write failure"));
@@ -470,19 +495,20 @@ describe("ModelProvidersPage local models", () => {
     expect(page.renderRoot.textContent).not.toContain("Synthetic retired write failure");
   });
 
-  it("disables both menus while another config save is pending and refuses a write", async () => {
+  it("disables both rows while another config save is pending and refuses a write", async () => {
     const harness = createHarness("main");
     const page = appendPage(harness.context);
     await openSection(page);
     harness.runtimeConfig.state.configSaving = true;
     harness.notifyRuntimeConfig();
     await waitForSolid(() => {
+      expect(switches(page).every((control) => control.disabled)).toBe(true);
       expect(pickers(page).every((control) => control.disabled)).toBe(true);
     });
     page.view.localModels.onChange({
-      field: "unloadAfterMs",
+      field: "preloadOnChatOpen",
       source: "pluggedIn",
-      value: 300_000,
+      value: false,
     });
     await drainPageUpdates(page);
     expect(harness.runtimeConfig.patch).not.toHaveBeenCalled();

@@ -88,6 +88,8 @@ battery:
 {
   models: {
     localModels: {
+      // Whether to load a chat's local model when you open the chat.
+      preloadOnChatOpen: { pluggedIn: true, onBattery: true },
       // Unload this many milliseconds after the last reply; 0 never unloads.
       unloadAfterMs: { pluggedIn: 0, onBattery: 900000 },
     },
@@ -129,6 +131,35 @@ macOS, and from the Windows AC line status. A computer without a battery, or
 one whose power source cannot be read, counts as plugged in. While a loaded
 server waits to unload and the two values differ, OpenClaw checks the power
 source once a minute, and once more right before it unloads the model.
+
+With `preloadOnChatOpen` on, opening a chat (or a New chat page, in apps that
+report it) loads that chat's model before your first message. When its two
+values differ, OpenClaw reads the power source as the chat opens. OpenClaw
+starts the model's server and sends it no chat request. A server that loads its
+model at start, such as `llama-server -m`, is then ready. When the server is the
+managed llama.cpp router (`--models-preset`, as llama.cpp setup writes it) on
+this computer's loopback address, OpenClaw also asks it to load the chat's
+model (`POST /models/load`). A message you send while that model loads waits
+for the same load. A model that the router's preset does not list yet, such as
+one added to the provider after setup that no chat has used, is not preloaded:
+llama.cpp adds it to the preset when you send the chat's first message. Other
+servers that load a model only when a request names it start without the
+model. The unload countdown starts once the server is ready, and for the router
+once it has started loading the model.
+
+OpenClaw preloads only the agent's main chat or a chat opened in the Control UI
+or an app, when its model is the agent's default or one you picked and
+OpenClaw's own harness runs its replies. The provider must set
+`localService.healthUrl` to this computer's loopback address, send no API key,
+other credentials or headers, and set no `request` option but
+`allowPrivateNetwork` (no `auth`, `tls` or `proxy`), and the model must use the
+provider's `baseUrl`, not one of its own. The preload's health checks follow no redirect. A running server
+that fails its health check keeps running, and the preload loads nothing into it. It skips ACP chats, chats
+routed to a channel or running in a device folder or repository workspace, and
+Gateways with `cloudWorkers` or `channels.modelByChannel` configured. One
+preload runs at a time, and it stops when the Gateway starts to close. A server
+that is already running restarts its unload countdown, and the router is asked
+for the model again.
 
 ## Config shape
 

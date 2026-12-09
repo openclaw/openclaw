@@ -3,16 +3,19 @@ import {
   errorShape,
   validateSessionsMessagesSubscribeParams,
   validateSessionsMessagesUnsubscribeParams,
+  validateSessionsNewChatShownParams,
   validateSessionsSubscribeParams,
   validateSessionsViewerPresenceSetParams,
 } from "../../../packages/gateway-protocol/src/index.js";
 import { parseAgentSessionKey } from "../../routing/session-key.js";
+import { preloadShownChatModel } from "../chat-open-preload.js";
 import { canSubscribeOperatorApprovals } from "../exec-approval-delivery.js";
 import { APPROVALS_SCOPE } from "../operator-scopes.js";
 import { SessionMutationAuthorizationChangedError } from "../session-mutation-authorization-error.js";
 import { sessionObserverScopeKey } from "../session-observer-model.js";
 import { resolveRequestedSessionStoreTarget } from "../session-store-key.js";
 import { resolveSessionSubscriptionKey } from "../session-subscription-keys.js";
+import { resolveConfiguredAgentIdOrRespondError } from "./agent-id-shared.js";
 import { respondError } from "./response.js";
 import { readGatewayRequestMutationAuthority } from "./session-mutation-guards.js";
 import { retainSessionScopedRead } from "./session-scoped-read.js";
@@ -63,6 +66,7 @@ export const sessionSubscriptionHandlers: GatewayRequestHandlers = {
       }
       const cfg = context.getRuntimeConfig();
       const canonicalKeys: string[] = [];
+      const chats = new Map<string, { agentId: string; sessionKey: string }>();
       for (const rawKey of params.sessionKeys) {
         const trimmed = rawKey.trim();
         if (!trimmed) {
@@ -78,12 +82,39 @@ export const sessionSubscriptionHandlers: GatewayRequestHandlers = {
           respond(false, undefined, requested.error);
           return;
         }
-        canonicalKeys.push(
-          sessionObserverScopeKey(requested.value.sessionKey, requested.value.agentId),
-        );
+        const { agentId, sessionKey } = requested.value;
+        const canonicalKey = sessionObserverScopeKey(sessionKey, agentId);
+        canonicalKeys.push(canonicalKey);
+        chats.set(canonicalKey, { agentId, sessionKey });
       }
-      const sessionKeys = declarations.replace(connId, canonicalKeys);
+      let shownKeys: readonly string[] = [];
+      const sessionKeys = declarations.replace(connId, canonicalKeys, (keys) => {
+        shownKeys = keys;
+      });
       respond(true, { sessionKeys }, undefined);
+      for (const key of shownKeys) {
+        const chat = chats.get(key);
+        if (chat) {
+          void preloadShownChatModel({
+            cfg,
+            ...chat,
+            signal: context.requestEntryLifetime?.signal,
+          });
+        }
+      }
+    },
+  ),
+  "sessions.newChat.shown": defineValidatedGatewayHandler(
+    "sessions.newChat.shown",
+    validateSessionsNewChatShownParams,
+    ({ params, client, context, respond }) => {
+      const cfg = context.getRuntimeConfig();
+      const agentId = resolveConfiguredAgentIdOrRespondError(params.agentId, cfg, respond, client);
+      if (!agentId) {
+        return;
+      }
+      respond(true, {}, undefined);
+      void preloadShownChatModel({ cfg, agentId, signal: context.requestEntryLifetime?.signal });
     },
   ),
   "sessions.messages.subscribe": defineValidatedGatewayHandler(

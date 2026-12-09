@@ -55,6 +55,7 @@ export {
   isSessionsMessagesSubscribeParams,
   isSessionsMessagesUnsubscribeParams,
   isSessionsViewerPresenceSetParams,
+  isSessionsNewChatShownParams,
   isSessionsAbortParams,
   isSessionsPatchParams,
   isSessionsGoalUpdateParams,

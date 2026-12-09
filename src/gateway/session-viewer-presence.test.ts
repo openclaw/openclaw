@@ -70,6 +70,20 @@ describe("session viewer presence declarations", () => {
     expect(publishPresence).toHaveBeenCalledTimes(calls);
   });
 
+  it("reports only the sessions a changed declaration adds", () => {
+    const { declarations, client } = createDeclarations();
+    const shown = vi.fn();
+
+    declarations.replace("conn-a", ["alpha"], shown);
+    declarations.replace("conn-a", ["alpha", "beta"], shown);
+    declarations.replace("conn-a", ["beta", "alpha"], shown);
+    declarations.replace("conn-a", [], shown);
+    client.invalidated = true;
+    declarations.replace("conn-a", ["gamma"], shown);
+
+    expect(shown.mock.calls).toEqual([[["alpha"]], [["beta"]], [[]]]);
+  });
+
   it("publishes an empty declaration and forgets state on disconnect", () => {
     const { declarations, client, publishPresence, row } = createDeclarations();
     client.connect.device = {

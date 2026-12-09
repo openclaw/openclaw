@@ -8,22 +8,24 @@ export type LocalModelPowerSource = (typeof LOCAL_MODEL_POWER_SOURCES)[number];
 export const LOCAL_MODEL_UNLOAD_AFTER_MS = [300_000, 900_000, 1_800_000, 3_600_000, 0];
 
 export type LocalModelSettings = {
+  preloadOnChatOpen: Record<LocalModelPowerSource, boolean>;
   unloadAfterMs: Record<LocalModelPowerSource, number>;
 };
 
 /** One value written from Settings; a row edits one power source at a time. */
-export type LocalModelChange = {
-  field: "unloadAfterMs";
-  source: LocalModelPowerSource;
-  value: number;
-};
+export type LocalModelChange =
+  | { field: "preloadOnChatOpen"; source: LocalModelPowerSource; value: boolean }
+  | { field: "unloadAfterMs"; source: LocalModelPowerSource; value: number };
 
-/** Configured values, with the default for unset keys: never unload. */
+/** Configured values, with the defaults for unset keys: preload on, never unload. */
 export function readLocalModelSettings(config: Record<string, unknown> | null): LocalModelSettings {
   const localModels = asNullableRecord(asNullableRecord(config?.models)?.localModels);
+  const preload = asNullableRecord(localModels?.preloadOnChatOpen);
   const unload = asNullableRecord(localModels?.unloadAfterMs);
+  const flag = (value: unknown) => (typeof value === "boolean" ? value : true);
   const delay = (value: unknown) => (typeof value === "number" ? value : 0);
   return {
+    preloadOnChatOpen: { pluggedIn: flag(preload?.pluggedIn), onBattery: flag(preload?.onBattery) },
     unloadAfterMs: { pluggedIn: delay(unload?.pluggedIn), onBattery: delay(unload?.onBattery) },
   };
 }

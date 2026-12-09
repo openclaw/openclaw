@@ -1470,6 +1470,8 @@ const enSettings = {
       pluggedIn: "Plugged in",
       onBattery: "On battery",
       control: "{setting} ({power})",
+      preload: "Preload when a chat opens",
+      preloadHelp: "Loads a chat’s local model when you open the chat, before your first message.",
       unloadAfter: "Unload after",
       unloadAfterHelp: "Unload the model when this much time has passed since the last reply.",
       never: "Never",

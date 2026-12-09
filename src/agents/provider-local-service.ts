@@ -71,7 +71,7 @@ import { setManagedProviderLocalServicesStop } from "./provider-runtime-lifecycl
 import { unwrapHeadersInitSentinelsForProviderEgress } from "./provider-secret-egress.js";
 
 const log = createSubsystemLogger("provider-local-service");
-const DEFAULT_READY_TIMEOUT_MS = 120_000;
+export const DEFAULT_READY_TIMEOUT_MS = 120_000;
 const DEFAULT_PROBE_TIMEOUT_MS = 2_000;
 const PROBE_INTERVAL_MS = 250;
 // Longest wait between two checks of an idle service's wall-clock unload deadline.
@@ -109,6 +109,8 @@ type ManagedLocalService = {
   stopping?: { promise?: Promise<void> };
   starting?: Promise<void>;
   startupAbort?: AbortController;
+  /** The start's health checks are a chat-open preload's until a request joins the start. */
+  startupForChatPreload?: boolean;
   active: number;
   idleTimer?: NodeJS.Timeout;
   /** Wall-clock time the last lease was released; unset while a lease is held. */
@@ -130,9 +132,14 @@ let stopWatchingPowerSource: (() => void) | undefined;
 /** Bind local-service acquisition to a host-owned config snapshot. */
 export function createConfiguredProviderLocalServiceAcquirer(
   getConfig: () => OpenClawConfig,
+  { forChatPreload }: Pick<ProviderLocalServiceTarget, "forChatPreload"> = {},
 ): AcquireConfiguredProviderLocalService {
   return async (target, signal) => {
-    const resolved = resolveConfiguredProviderLocalServiceTarget(getConfig(), target);
+    const resolved = resolveConfiguredProviderLocalServiceTarget(
+      getConfig(),
+      target,
+      forChatPreload,
+    );
     return resolved ? await ensureProviderLocalService(resolved, signal) : undefined;
   };
 }
@@ -359,7 +366,13 @@ async function acquireProviderLocalService(
         currentProcess &&
         !managed.processStop &&
         !hasLocalServiceProcessExited(currentProcess.child)
-          ? await probeHealth(healthUrl, healthHeaders, signal, assertAuthCurrent)
+          ? await probeHealth(
+              healthUrl,
+              healthHeaders,
+              signal,
+              assertAuthCurrent,
+              target.forChatPreload,
+            )
           : false;
       assertCurrentServiceAcquisition(key, managed, signal);
       assertAuthCurrent?.();
@@ -367,15 +380,22 @@ async function acquireProviderLocalService(
       if (
         !managed.starting &&
         currentProcess &&
-        (healthy || currentProcess.issuedLeases > 0) &&
+        (healthy || currentProcess.issuedLeases > 0 || target.forChatPreload) &&
         managed.process === currentProcess &&
         !managed.processStop &&
         !hasLocalServiceProcessExited(currentProcess.child)
       ) {
+        // Another caller's lease keeps an unhealthy child running. A preload neither loads
+        // anything into nor restarts a running child that fails its check.
+        if (target.forChatPreload && !healthy) {
+          release();
+          return undefined;
+        }
         return leaseFor(currentProcess);
       }
       if (!managed.starting) {
         ownsStartup = true;
+        managed.startupForChatPreload = target.forChatPreload;
         // Concurrent callers share one startup promise for the same service key.
         const startup = {
           key,
@@ -399,9 +419,20 @@ async function acquireProviderLocalService(
             },
           );
         });
+      } else if (!target.forChatPreload) {
+        // A request joined a preload's start: its remaining checks are the request's.
+        managed.startupForChatPreload = undefined;
       }
       await waitForAbort(managed.starting, signal);
       ownsStartup = false;
+      // A request's checks may have passed this start; a preload needs its own check to pass.
+      if (
+        target.forChatPreload &&
+        !(await probeHealth(healthUrl, healthHeaders, signal, assertAuthCurrent, true))
+      ) {
+        release();
+        return undefined;
+      }
       assertCurrentServiceAcquisition(key, managed, signal);
       assertAuthCurrent?.();
       return leaseFor(
@@ -458,6 +489,7 @@ async function probeHealth(
   headers: HeadersInit | undefined,
   signal?: AbortSignal | null,
   assertAuthCurrent?: () => void,
+  forChatPreload = false,
 ): Promise<boolean> {
   throwIfAborted(signal);
   // Only the actual health request may materialize retained sentinel headers.
@@ -475,9 +507,12 @@ async function probeHealth(
       signal: signal ?? undefined,
       timeoutMs: DEFAULT_PROBE_TIMEOUT_MS,
       // Operator-configured health endpoints retain private-network access and
-      // Fetch's 20-hop limit; the guard owns admission on every redirect.
-      policy: { allowPrivateNetwork: true },
-      maxRedirects: 20,
+      // Fetch's 20-hop limit; the guard owns admission on every redirect. A chat-open
+      // preload, which no request asked for, checks the health URL itself and nothing else.
+      policy: forChatPreload
+        ? { allowedOrigins: [new URL(url).origin] }
+        : { allowPrivateNetwork: true },
+      maxRedirects: forChatPreload ? 0 : 20,
       capture: false,
       beforeRequest: () => {
         try {
@@ -516,7 +551,13 @@ async function startAndWaitForLocalService(params: {
 }): Promise<void> {
   const { key, provider, service, healthUrl, healthHeaders, managed, signal, assertAuthCurrent } =
     params;
-  const healthy = await probeHealth(healthUrl, healthHeaders, signal, assertAuthCurrent);
+  const healthy = await probeHealth(
+    healthUrl,
+    healthHeaders,
+    signal,
+    assertAuthCurrent,
+    managed.startupForChatPreload,
+  );
   assertCurrentServiceAcquisition(key, managed, signal);
   if (healthy) {
     return;
@@ -598,7 +639,15 @@ async function startAndWaitForLocalService(params: {
   // configured readiness bound. Spawn/ready timestamps stay wall-clock facts.
   const deadline = monotonicNow() + readyTimeoutMs;
   for (;;) {
-    if (await probeHealth(healthUrl, healthHeaders, signal, assertAuthCurrent)) {
+    if (
+      await probeHealth(
+        healthUrl,
+        healthHeaders,
+        signal,
+        assertAuthCurrent,
+        managed.startupForChatPreload,
+      )
+    ) {
       diagnostics.readyAt = Date.now();
       // Retain bounded stderr without letting diagnostic pipes pin one-shot hosts.
       unrefLocalServiceOutput(child);

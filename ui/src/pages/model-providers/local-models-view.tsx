@@ -7,6 +7,7 @@ import {
   SettingsRow,
   SettingsSectionHeader,
 } from "../../components/solid/settings-ui.tsx";
+import { Switch } from "../../components/solid/switch.tsx";
 import { formatUnit } from "../../lib/format.ts";
 import { getLocale, t } from "../../lib/reactive/i18n.ts";
 import type { ModelProviderRowMessage } from "./config-mutation.ts";
@@ -22,7 +23,7 @@ import { renderMutationMessage } from "./view-status.tsx";
 
 export type LocalModelsViewProps = {
   settings: LocalModelSettings;
-  /** The value being written; every control waits until it settles. */
+  /** The value being written; its switch keeps focus while the other controls wait. */
   saving: LocalModelChange | null;
   /** The config has not been read yet: keep each control's place without a value. */
   pending: boolean;
@@ -121,6 +122,8 @@ function providerOverrideNote(overrides: readonly ProviderUnloadOverride[]): str
 export function LocalModels(props: LocalModelsViewProps) {
   const controlLabel = (setting: string, source: LocalModelPowerSource) =>
     t("modelProviders.localModels.control", { setting, power: powerLabel(source) });
+  const saving = (field: LocalModelChange["field"], source: LocalModelPowerSource) =>
+    props.saving?.field === field && props.saving.source === source;
   // The parts of SettingsSection carapace, as Providers uses it: that component has no place after
   // its card for the provider line, which refers to the times above.
   return (
@@ -141,6 +144,31 @@ export function LocalModels(props: LocalModelsViewProps) {
             )}
           </For>
         </div>
+        <SettingsRow
+          setting="models.localModels.preloadOnChatOpen"
+          title={t("modelProviders.localModels.preload")}
+          description={t("modelProviders.localModels.preloadHelp")}
+          controlPending={props.pending}
+          control={
+            <PowerCells>
+              {(source) => (
+                <Switch
+                  checked={props.settings.preloadOnChatOpen[source]}
+                  pending={props.pending}
+                  ariaLabel={controlLabel(t("modelProviders.localModels.preload"), source)}
+                  saving={saving("preloadOnChatOpen", source)}
+                  disabled={
+                    props.disabled ||
+                    (props.saving !== null && !saving("preloadOnChatOpen", source))
+                  }
+                  onChange={(value) =>
+                    props.onChange({ field: "preloadOnChatOpen", source, value })
+                  }
+                />
+              )}
+            </PowerCells>
+          }
+        />
         <SettingsRow
           setting="models.localModels.unloadAfterMs"
           title={t("modelProviders.localModels.unloadAfter")}

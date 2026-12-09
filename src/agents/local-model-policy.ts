@@ -3,12 +3,13 @@ import { getHostPowerSource, type HostPowerSource } from "../infra/host-power.js
 
 /** Loading and unloading of OpenClaw-managed local models for one power source. */
 export type LocalModelPolicy = {
+  preloadOnChatOpen: boolean;
   unloadAfterMs: number /* 0 = never */;
 };
 
 /**
- * Reads models.localModels for the given power source, or the current one when omitted. The
- * value is read when accessed, so resolving the policy alone never reads the power source.
+ * Reads models.localModels for the given power source, or the current one when omitted. Each
+ * value is read when accessed, so reading one value never reads the power source for the other.
  */
 export function resolveLocalModelPolicy(
   config: OpenClawConfig,
@@ -27,6 +28,9 @@ export function resolveLocalModelPolicy(
     return powerSource === "battery" ? onBattery : pluggedIn;
   };
   return {
+    get preloadOnChatOpen() {
+      return pick(settings?.preloadOnChatOpen, true);
+    },
     get unloadAfterMs() {
       return pick(settings?.unloadAfterMs, 0);
     },

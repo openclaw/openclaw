@@ -323,6 +323,10 @@ const ModelProviderLocalServiceSchema = z
 /** Loading and unloading of every local model OpenClaw manages, per power source. */
 const LocalModelsConfigSchema = z
   .strictObject({
+    /** Whether to load a chat's local model when the chat opens. Default: true. */
+    preloadOnChatOpen: z
+      .strictObject({ pluggedIn: z.boolean().optional(), onBattery: z.boolean().optional() })
+      .optional(),
     /** Milliseconds after the last reply before the model unloads; 0 never unloads. Default: 0. */
     unloadAfterMs: z
       .strictObject({

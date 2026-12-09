@@ -20,10 +20,19 @@ export type ProviderLocalServiceTarget = {
   reconcile?: ProviderLocalServiceReconciler | undefined;
   /** Reports readiness waits only; reconciliation and request work stay outside. */
   onReadinessWait?: (waiting: boolean) => void;
+  /**
+   * A chat-open preload: its health checks follow no redirect and leave the health URL's origin
+   * for nothing. It takes no server that fails its own check and restarts no running one. A
+   * request that joins its start makes the start's remaining checks the request's.
+   */
+  forChatPreload?: boolean;
 };
 
 /** Configured provider endpoint whose host-owned local service may be leased. */
-export type ConfiguredProviderLocalServiceTarget = Omit<ProviderLocalServiceTarget, "service">;
+export type ConfiguredProviderLocalServiceTarget = Omit<
+  ProviderLocalServiceTarget,
+  "service" | "forChatPreload"
+>;
 
 /** Lease returned for a started or already-running local provider service. */
 export type ProviderLocalServiceLease = { release: () => void };
@@ -56,6 +65,7 @@ const admittingRoutes = new WeakMap<ProviderLocalServiceTarget, string | undefin
 export function resolveConfiguredProviderLocalServiceTarget(
   config: OpenClawConfig,
   target: ConfiguredProviderLocalServiceTarget,
+  forChatPreload?: boolean,
 ): ProviderLocalServiceTarget | undefined {
   const provider = config.models?.providers?.[target.providerId];
   if (!provider?.localService) {
@@ -68,7 +78,8 @@ export function resolveConfiguredProviderLocalServiceTarget(
   if (service) {
     markConfiguredLocalService(service);
   }
-  const resolved = { ...target, service };
+  // Only the host sets forChatPreload; a plugin's target never carries it.
+  const resolved = { ...target, service, forChatPreload };
   admittingRoutes.set(resolved, readConfiguredProviderBaseUrl(provider));
   return resolved;
 }
