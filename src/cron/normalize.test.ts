@@ -383,6 +383,21 @@ it.each([-5, "30", "-5"])(
   },
 );
 
+it("resolves implicit create payload kinds before validating agent timeouts", () => {
+  expect(() => createDefaulted({ message: "hi", timeoutSeconds: -5 })).toThrow(
+    expect.objectContaining({
+      name: "RangeError",
+      message: expect.stringContaining("at least 120 seconds"),
+    }),
+  );
+});
+
+it("strips an invalid timeout from an implicit systemEvent create payload", () => {
+  const created = createDefaulted({ text: "hi", timeoutSeconds: -1 });
+  expect(created.payload).toStrictEqual({ kind: "systemEvent", text: "hi" });
+  expect(validateCronAddParams(created)).toBe(true);
+});
+
 it("promotes implicit text payloads with agentTurn hints to agentTurn create jobs", () => {
   const options = {
     timeoutSeconds: 145,
