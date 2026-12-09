@@ -393,6 +393,11 @@ it("repairs usage rows behind their transcript even when the rollup row is curre
       storePath: database.path,
     }),
   );
+  const appendUsage = (target: (typeof targets)[number], events: unknown[]) =>
+    write((owner) => append(owner, target, events, { scheduleProjectionReconcile: false }), {
+      ...scope,
+      path: database.path,
+    });
   for (const target of targets) {
     replaceSessionEntrySync(target, { sessionId: target.sessionId, updatedAt: Date.now() });
     write({ ...scope, path: database.path });
