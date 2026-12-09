@@ -113,7 +113,7 @@ function resolveExecApprovalsStateDir(env: NodeJS.ProcessEnv = process.env): {
   const stateDir = resolveStateDir(env);
   return {
     path: stateDir,
-    displayPath: `~/${path.basename(stateDir)}`,
+    displayPath: env.OPENCLAW_HOME?.trim() ? stateDir : `~/${path.basename(stateDir)}`,
   };
 }
 

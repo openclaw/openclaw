@@ -89,10 +89,9 @@ describe("exec approvals state directory", () => {
     { name: "only HOME", overrides: {} },
     { name: "the default profile", overrides: { OPENCLAW_PROFILE: "default" } },
     { name: "an invalid profile", overrides: { OPENCLAW_PROFILE: "../invalid" } },
-    { name: "OPENCLAW_HOME", overrides: { OPENCLAW_HOME: path.join(pathTestHome, "custom-home") } },
   ])("uses the default exec approvals paths with $name", ({ overrides }) => {
     const env: NodeJS.ProcessEnv = { HOME: pathTestHome, ...overrides };
-    const expectedRoot = path.join(env.OPENCLAW_HOME ?? pathTestHome, ".openclaw");
+    const expectedRoot = path.join(pathTestHome, ".openclaw");
 
     expect(resolveExecApprovalsPath(env)).toBe(path.join(expectedRoot, "exec-approvals.json"));
     expect(resolveExecApprovalsSocketPath(env)).toBe(
@@ -100,6 +99,19 @@ describe("exec approvals state directory", () => {
     );
     expect(resolveExecApprovalsDisplayPath(env)).toBe(
       `~/.openclaw/${path.join("state", "openclaw.sqlite#exec_approvals_config")}`,
+    );
+  });
+
+  it("displays the absolute exec approvals path with OPENCLAW_HOME", () => {
+    const env = { HOME: pathTestHome, OPENCLAW_HOME: path.join(pathTestHome, "custom-home") };
+    const expectedRoot = path.join(env.OPENCLAW_HOME, ".openclaw");
+
+    expect(resolveExecApprovalsPath(env)).toBe(path.join(expectedRoot, "exec-approvals.json"));
+    expect(resolveExecApprovalsSocketPath(env)).toBe(
+      path.join(expectedRoot, "exec-approvals.sock"),
+    );
+    expect(resolveExecApprovalsDisplayPath(env)).toBe(
+      path.join(expectedRoot, "state", "openclaw.sqlite#exec_approvals_config"),
     );
   });
 
