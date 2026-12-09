@@ -283,7 +283,7 @@ const AGENT_SESSION_NOTICE: ResolvedFailureAlert = {
 };
 
 /** The run could not sign in to its provider: no usable account, or one that needs a new login. */
-function isSignInFailure(reason: FailoverReason | undefined): boolean {
+export function isSignInFailure(reason: FailoverReason | undefined): boolean {
   return reason === "auth" || reason === "auth_permanent";
 }
 

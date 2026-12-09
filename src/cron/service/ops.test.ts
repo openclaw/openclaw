@@ -492,6 +492,44 @@ describe("cron service operations", () => {
     });
   });
 
+  it.each(["force", "enable", "schedule-disabled"] as const)(
+    "%s on a stored disabled job only resumes the auth pause",
+    async (action) => {
+      const now = Date.parse("2026-04-09T08:00:00Z");
+      const job = createDueIsolatedJob(now);
+      job.enabled = false;
+      job.authFailurePause = {};
+      job.schedule = { kind: "every", everyMs: 60_000, anchorMs: now };
+      job.state = {
+        consecutiveErrors: 2,
+        consecutiveAuthErrors: action === "schedule-disabled" ? undefined : 2,
+        autoDisabled: {
+          reason: action === "schedule-disabled" ? "schedule-errors" : "auth-failures",
+          atMs: now - 1000,
+          consecutiveErrors: 2,
+        },
+      };
+      await writeCronStoreSnapshot({ storePath, jobs: [job] });
+      const state = createOkIsolatedCronState({ storePath, now });
+      if (action === "enable") {
+        await update(state, job.id, { enabled: true });
+      } else {
+        await expect(run(state, job.id, "force")).resolves.toMatchObject({ ran: true });
+      }
+      const [stored] = (await loadCronStore(storePath)).jobs;
+      expect(stored.authFailurePause).toEqual({});
+      expect(stored.enabled).toBe(action !== "schedule-disabled");
+      expect(stored.state.consecutiveAuthErrors).toBeUndefined();
+      if (action === "schedule-disabled") {
+        expect(stored.state.autoDisabled?.reason).toBe("schedule-errors");
+        expect(stored.state.nextRunAtMs).toBeUndefined();
+      } else {
+        expect(stored.state.autoDisabled).toBeUndefined();
+        expect(stored.state.nextRunAtMs).toBeGreaterThan(now);
+      }
+    },
+  );
+
   it("repairs nextRunAtMs=0 on non-schedule edit (#63499)", async () => {
     const now = Date.parse("2026-04-09T08:00:00.000Z");
 

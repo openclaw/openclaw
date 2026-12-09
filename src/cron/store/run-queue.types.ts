@@ -40,6 +40,7 @@ export type CronRunQueueOperations = {
           configRevision: string;
           scheduledSlotMs?: number;
           preserveSchedule?: boolean;
+          manualRunNow?: boolean;
           scheduleOwnershipAtMs?: number;
           requestRunId?: string;
         }

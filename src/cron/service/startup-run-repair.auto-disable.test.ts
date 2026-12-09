@@ -46,6 +46,18 @@ function repairFixture(overrides: Partial<CronJob> = {}) {
   };
 }
 
+it("restores an auth pause from the prior streak and a finalized failure without notifying twice", () => {
+  const { job, deferredNotifications, restore } = repairFixture({
+    authFailurePause: {},
+    state: { runningAtMs, consecutiveAuthErrors: 1 },
+  });
+  restore({ status: "error", error: "denied", errorReason: "auth_permanent" });
+  expect(job.enabled).toBe(false);
+  expect(job.state.autoDisabled).toMatchObject({ reason: "auth-failures", consecutiveErrors: 2 });
+  expect(job.state.nextRunAtMs).toBeUndefined();
+  expect(deferredNotifications).toEqual([]);
+});
+
 it("disables a job instead of restoring an invalid finalized next run", () => {
   const { state, job, deferredNotifications, restore } = repairFixture();
   restore({ nextRunAtMs: MAX_DATE_TIMESTAMP_MS + 1 });

@@ -34,6 +34,13 @@ export function createCronRunRequests(
           : ("if-enabled" as const),
       onExitSchedule: options.onExit?.schedule,
       event: options.event,
+      manualRunNow:
+        options.source === "manual" &&
+        options.mode === "force" &&
+        !options.onExit &&
+        !options.event &&
+        options.streamScheduleKey === undefined &&
+        options.streamBatch === undefined,
       preserveSchedule: isImmediateCronRunMode(options.mode),
       scheduleOwnershipAtMs: options.scheduleOwnershipAtMs ?? nowMs,
       requestRunId: options.runId ?? receiptId,

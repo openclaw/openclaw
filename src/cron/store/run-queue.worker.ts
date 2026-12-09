@@ -24,6 +24,7 @@ import {
   readDefaultProactiveJobReceiptInDatabase,
 } from "../proactive-job-receipt.kernel.js";
 import { CRON_ADMISSION_DEFERRED_RECEIPT_ERROR } from "../service/admission-deferred.js";
+import { finalizeUpdatedJob } from "../service/jobs-mutation.js";
 import { isJobEnabled, recomputeJobNextRunAtMs } from "../service/jobs-scheduling.js";
 import { retainManualOneShotOccurrence } from "../service/one-shot-schedule.js";
 import type { CronJob, CronStoredJob } from "../types.js";
@@ -292,6 +293,24 @@ function requestCronRunsInDatabase(
       continue;
     }
     const previousEnabled = job.enabled ?? true;
+    if (request.manualRunNow && request.mode === "force") {
+      if (!job.enabled && job.state.autoDisabled?.reason === "auth-failures") {
+        // The accepted manual request releases only this pause. Use the enable
+        // transition so cadence, catch-up and external source identity resume together.
+        const paused = { ...job, state: { ...job.state } };
+        job.enabled = true;
+        delete job.state.autoDisabled;
+        job.state.consecutiveErrors = 0;
+        finalizeUpdatedJob({
+          job: paused,
+          nextJob: job,
+          now: input.nowMs,
+          scheduleChanged: false,
+          schedulingInputsRequested: true,
+        });
+      }
+      delete job.state.consecutiveAuthErrors;
+    }
     if (request.mode === "on-exit") {
       job.enabled = false;
       job.updatedAtMs = input.nowMs;

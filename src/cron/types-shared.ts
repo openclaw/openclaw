@@ -52,4 +52,5 @@ export type CronJobBase<TSchedule, TSessionTarget, TWakeMode, TPayload, TDeliver
     payload: TPayload;
     delivery?: TDelivery;
     failureAlert?: TFailureAlert;
+    authFailurePause?: CronJob["authFailurePause"];
   };

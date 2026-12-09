@@ -536,6 +536,7 @@ type CronJobStateInput = Partial<
     | "lastMeaningfulResult"
     | "scriptOffer"
     | "autoDisabled"
+    | "consecutiveAuthErrors"
     | "admissionDeferred"
     | "scheduleActivatedAtMs"
     | "oneShotEnded"

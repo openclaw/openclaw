@@ -56,6 +56,7 @@ type DeliveryValidationOptions = { configuredChannels?: readonly string[] };
 
 function resetJobFailureState(job: CronStoredJob): void {
   delete job.state.autoDisabled;
+  delete job.state.consecutiveAuthErrors;
   job.state.consecutiveErrors = 0;
   job.state.scheduleErrorCount = 0;
   if (job.schedule.kind === "stream") {
@@ -238,6 +239,7 @@ export function createJob(
   delete initialState.oneShotEnded;
   delete initialState.runningScheduleChangeId;
   delete initialState.autoDisabled;
+  delete initialState.consecutiveAuthErrors;
   delete initialState.admissionDeferred;
   delete initialState.lastMeaningfulResult;
   delete initialState.scriptOffer;
@@ -284,6 +286,7 @@ export function createJob(
         : structuredClone(input.payload),
     delivery: resolveInitialCronDelivery(input),
     failureAlert: input.failureAlert,
+    ...(input.authFailurePause !== undefined ? { authFailurePause: input.authFailurePause } : {}),
     ...(input.trigger ? { trigger: structuredClone(input.trigger) } : {}),
     state: {
       ...initialState,
@@ -451,6 +454,17 @@ export function applyJobPatch(
     const implicitMode = patch.delivery.mode ?? resolveCronDeliveryMode(job);
     job.delivery = mergeCronDelivery(job.delivery, patch.delivery, implicitMode);
   }
+  if (patch.authFailurePause !== undefined) {
+    job.authFailurePause = patch.authFailurePause;
+    if (!patch.authFailurePause) {
+      delete job.state.consecutiveAuthErrors;
+    }
+  }
+  // A deliberate disable supersedes an automatic pause, including its run-now resume.
+  if (patch.enabled === false && job.state.autoDisabled?.reason === "auth-failures") {
+    delete job.state.autoDisabled;
+    delete job.state.consecutiveAuthErrors;
+  }
   if ("failureAlert" in patch) {
     job.failureAlert = mergeCronFailureAlert(job.failureAlert, patch.failureAlert);
   }
@@ -498,6 +512,7 @@ export function applyJobPatch(
     delete statePatch.oneShotEnded;
     delete statePatch.runningScheduleChangeId;
     delete statePatch.autoDisabled;
+    delete statePatch.consecutiveAuthErrors;
     delete statePatch.admissionDeferred;
     delete statePatch.lastMeaningfulResult;
     delete statePatch.scriptOffer;
@@ -604,6 +619,14 @@ export function applyDeclarativeJobSpec(
     job.pacing = structuredClone(input.pacing);
   } else {
     delete job.pacing;
+  }
+  if (input.authFailurePause !== undefined) {
+    job.authFailurePause = input.authFailurePause;
+  } else {
+    delete job.authFailurePause;
+  }
+  if (!job.authFailurePause) {
+    delete job.state.consecutiveAuthErrors;
   }
   if (input.activeHours !== undefined) {
     job.activeHours = structuredClone(input.activeHours);

@@ -143,6 +143,28 @@ describe("cron protocol validators", () => {
     },
   );
 
+  it.each([
+    [{}, true],
+    [{ after: 1 }, true],
+    [false, true],
+    [true, false],
+    [{ after: 0 }, false],
+    [{ after: 1.5 }, false],
+    [{ after: "2" }, false],
+  ] as const)("validates authFailurePause %j on add and update", (authFailurePause, accepted) => {
+    checkAdd({ authFailurePause }).toBe(accepted);
+    checkUpdate({ authFailurePause }).toBe(accepted);
+  });
+
+  it("reports the auth pause streak but does not let a caller seed it", () => {
+    const state = {
+      consecutiveAuthErrors: 2,
+      autoDisabled: { reason: "auth-failures", consecutiveErrors: 2, atMs: 123 },
+    };
+    expect(Value.Check(CronJobSchema, jobWithState(state))).toBe(true);
+    checkUpdate({ state: { consecutiveAuthErrors: 1 } }).toBe(false);
+  });
+
   const failureAlert = cleared(
     "after",
     "channel",

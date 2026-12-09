@@ -8,8 +8,10 @@ import { normalizeCronRunDiagnostics, summarizeCronRunDiagnostics } from "../run
 import { cronSchedulingInputsEqual } from "../schedule-identity.js";
 import type { CronRunFinalizationOutcome } from "../store/runtime-worker.types.js";
 import type { CronJob, CronStoredJob, CronTriggerEvalOutcome } from "../types.js";
+import { autoDisableCronJob } from "./auto-disable.js";
 import {
   finalizeCronFailureNotifications,
+  isSignInFailure,
   resolveFailureIncident,
   resolveFailureAlert,
 } from "./failure-alerts.js";
@@ -229,6 +231,25 @@ export function applyJobResult(
   // force, but their terminal callback owns and must retire the watched job.
   const preserveOneShotSchedule = oneShotOccurrenceAtMs !== undefined;
   const ownsSchedule = opts.scheduleOwnership !== "stale";
+  let pausedForAuth = false;
+  if (job.authFailurePause && ownsSchedule && isJobEnabled(job)) {
+    if (runFailed && isSignInFailure(result.errorReason)) {
+      const count = normalizeConsecutiveErrors(job.state.consecutiveAuthErrors) + 1;
+      job.state.consecutiveAuthErrors = count;
+      if (count >= (job.authFailurePause.after ?? 2)) {
+        autoDisableCronJob({
+          job,
+          atMs: result.endedAt,
+          consecutiveErrors: count,
+          reason: "auth-failures",
+          deferredNotifications: opts.replay ? undefined : opts.deferredNotifications,
+        });
+        pausedForAuth = true;
+      }
+    } else if (runFailed || result.status !== "error") {
+      delete job.state.consecutiveAuthErrors;
+    }
+  }
   const isOneShotSchedule = job.schedule.kind === "at" || job.schedule.kind === "on-exit";
   const oneShotNextCheck =
     ownsSchedule &&
@@ -277,7 +298,7 @@ export function applyJobResult(
       job.state.pacedNextRunAtMs = job.state.nextRunAtMs;
     }
     // A parent pause is not a failure: its own notice below replaces the skipped-run alert.
-    if (!result.parentUnavailable) {
+    if (!result.parentUnavailable && !pausedForAuth) {
       finalizeCronFailureNotifications(state, {
         job,
         alertConfig,
@@ -338,7 +359,7 @@ export function applyJobResult(
     job.state.nextRunAtMs = previousScheduleState.nextRunAtMs;
     job.state.pacedNextRunAtMs = previousScheduleState.pacedNextRunAtMs;
     job.state.forcePreservedNextRunAtMs = previousScheduleState.forcePreservedNextRunAtMs;
-  } else if (!shouldDelete) {
+  } else if (!shouldDelete && !pausedForAuth) {
     if (
       result.status === "error" &&
       result.errorClassification?.kind === "permanent" &&
@@ -678,6 +699,7 @@ export function applyTriggerNoFireResult(
     // A non-firing evaluation is successful scheduler work, not a payload run;
     // reset error streaks, but preserve delivery history and its alert cooldown.
     job.state.consecutiveErrors = 0;
+    delete job.state.consecutiveAuthErrors;
     job.state.scheduleErrorCount = 0;
     applyTriggerEvaluationState(job, result.triggerEval, result.endedAt);
     resolveFailureIncident(job, { triggerOnly: true });

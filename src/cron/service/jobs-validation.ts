@@ -16,6 +16,7 @@ import {
 } from "../delivery-defaults.js";
 import { parseCronPacingBounds } from "../pacing.js";
 import { parseAbsoluteTimeMs } from "../parse.js";
+import { isValidCronAuthFailurePause } from "../persisted-shape.js";
 import { findCronScriptDefect } from "../script-lint.js";
 import { assertSafeCronSessionTargetId } from "../session-target.js";
 import { isCronEventSchedule } from "../source-schedule.js";
@@ -27,8 +28,16 @@ import { computeJobNextRunAtMs } from "./jobs-scheduling.js";
 import type { CronServiceState } from "./state.js";
 
 export function assertExecutionPolicy(
-  job: Pick<CronJob, "activeHours" | "idleOnly" | "delivery" | "cyberAccessProgram" | "payload">,
+  job: Pick<
+    CronJob,
+    "activeHours" | "authFailurePause" | "idleOnly" | "delivery" | "cyberAccessProgram" | "payload"
+  >,
 ) {
+  if (!isValidCronAuthFailurePause(job.authFailurePause)) {
+    throw new TypeError(
+      "authFailurePause must be false or an object with an optional positive integer after",
+    );
+  }
   if (job.cyberAccessProgram !== undefined) {
     if (!Value.Check(CyberAccessProgramSchema, job.cyberAccessProgram)) {
       throw new Error("cron cyberAccessProgram must be standard, daybreak_blue, or daybreak_red");

@@ -3,7 +3,7 @@ import {
   asSafeIntegerInRange,
   MAX_DATE_TIMESTAMP_MS,
 } from "@openclaw/normalization-core/number-coercion";
-import { asRecord } from "@openclaw/normalization-core/record-coerce";
+import { asRecord, isRecord } from "@openclaw/normalization-core/record-coerce";
 import { compileSafeRegex } from "../security/safe-regex.js";
 import { assertCronActiveHours } from "./active-hours.js";
 import { parseAbsoluteTimeMs } from "./parse.js";
@@ -83,6 +83,18 @@ type InvalidPersistedCronJobReason =
   | "missing-payload"
   | "invalid-payload";
 
+/** Optional job policy; zero, fractions, and malformed values must not pause a job. */
+export function isValidCronAuthFailurePause(value: unknown): boolean {
+  return (
+    value === undefined ||
+    value === false ||
+    (isRecord(value) &&
+      Object.keys(value).every((key) => key === "after") &&
+      (value.after === undefined ||
+        asSafeIntegerInRange(value.after, { min: 1, max: Number.MAX_SAFE_INTEGER }) !== undefined))
+  );
+}
+
 /** Returns the first structural reason a persisted cron job cannot be loaded safely. */
 export function getInvalidPersistedCronJobReason(
   candidate: Record<string, unknown>,
@@ -114,6 +126,9 @@ export function getInvalidPersistedCronJobReason(
       (asRecord(candidate.payload).kind !== "agentTurn" &&
         asRecord(candidate.payload).kind !== "accessAgentTurn"))
   ) {
+    return "invalid-execution-policy";
+  }
+  if (!isValidCronAuthFailurePause(candidate.authFailurePause)) {
     return "invalid-execution-policy";
   }
   if (candidate.idleOnly !== undefined && typeof candidate.idleOnly !== "boolean") {
