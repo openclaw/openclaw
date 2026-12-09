@@ -32,6 +32,7 @@ import {
 } from "../state/openclaw-state-worker-error.js";
 import { getDatabaseEngineInput } from "./database-engine/context.js";
 import { ignoreMissingPath } from "./errno.js";
+import { boundedJsonUtf16Length } from "./json-utf8-bytes.js";
 import { prepareSessionCostUsageRefreshLock } from "./session-cost-usage-cache.sqlite.js";
 import { runSessionActorUsage } from "./session-cost-usage-memory.js";
 import {
@@ -366,8 +367,10 @@ async function runPreparedUsageCostWorker(
           beforeDispatch: assertCurrent,
           inputBytes:
             2 *
-            JSON.stringify({ location, operation: workerOperation, archiveStorePaths, stores })
-              .length,
+            boundedJsonUtf16Length(
+              { location, operation: workerOperation, archiveStorePaths, stores },
+              Number.MAX_SAFE_INTEGER,
+            ),
           timeoutMs: USAGE_COST_WORKER_TIMEOUT_MS,
           onRequest: async (value, context) => {
             try {
