@@ -7,7 +7,10 @@ import {
   normalizeLowercaseStringOrEmpty,
 } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { redactCdpUrl, resolveBrowserConfig, resolveProfile } from "./browser/config.js";
-import { resolveBrowserControlAuth } from "./browser/control-auth.js";
+import {
+  resolveBrowserControlAuth,
+  shouldAutoGenerateBrowserAuth,
+} from "./browser/control-auth.js";
 
 const BLOCKED_HOSTNAMES = new Set([
   "localhost",
@@ -61,16 +64,16 @@ export function collectBrowserSecurityAuditFindings(ctx: OpenClawPluginSecurityA
 
   const browserAuth = resolveBrowserControlAuth(ctx.config, ctx.env);
   const explicitAuthMode = ctx.config.gateway?.auth?.mode;
+  const tokenCanWin = explicitAuthMode !== "password" && explicitAuthMode !== "trusted-proxy";
   const tokenConfigured =
     Boolean(browserAuth.token) ||
-    hasNonEmptyString(ctx.env.OPENCLAW_GATEWAY_TOKEN) ||
-    hasConfiguredSecretInput(ctx.config.gateway?.auth?.token, ctx.config.secrets?.defaults);
+    (tokenCanWin &&
+      (hasNonEmptyString(ctx.env.OPENCLAW_GATEWAY_TOKEN) ||
+        hasConfiguredSecretInput(ctx.config.gateway?.auth?.token, ctx.config.secrets?.defaults)));
   const passwordCanWin =
     explicitAuthMode === "password" ||
-    (explicitAuthMode !== "token" &&
-      explicitAuthMode !== "none" &&
-      explicitAuthMode !== "trusted-proxy" &&
-      !tokenConfigured);
+    explicitAuthMode === "trusted-proxy" ||
+    (explicitAuthMode !== "token" && explicitAuthMode !== "none" && !tokenConfigured);
   const passwordConfigured =
     Boolean(browserAuth.password) ||
     (passwordCanWin &&
@@ -79,16 +82,42 @@ export function collectBrowserSecurityAuditFindings(ctx: OpenClawPluginSecurityA
           ctx.config.gateway?.auth?.password,
           ctx.config.secrets?.defaults,
         )));
-  if (!tokenConfigured && !passwordConfigured) {
+  // Under trusted-proxy auth, ensureBrowserControlAuth generates a process-local
+  // browser-only password without writing gateway.auth.password (which would also
+  // enable direct password login) or gateway.auth.token (ignored in this mode),
+  // except when auto-generation is suppressed (test env) or password is a non-string SecretRef.
+  const rawPassword = ctx.config.gateway?.auth?.password;
+  const trustedProxyAutoAuth =
+    explicitAuthMode === "trusted-proxy" &&
+    shouldAutoGenerateBrowserAuth(ctx.env) &&
+    (rawPassword == null || typeof rawPassword === "string");
+  if (!tokenConfigured && !passwordConfigured && !trustedProxyAutoAuth) {
+    const detail =
+      explicitAuthMode === "password"
+        ? 'Browser control HTTP routes are enabled under gateway.auth.mode="password", but no gateway.auth.password is configured. ' +
+          "Any local process (or SSRF to loopback) can call browser control endpoints."
+        : explicitAuthMode === "token" || explicitAuthMode === "none"
+          ? `Browser control HTTP routes are enabled under gateway.auth.mode="${explicitAuthMode}", but no gateway.auth.token is configured. ` +
+            "Any local process (or SSRF to loopback) can call browser control endpoints."
+          : explicitAuthMode === "trusted-proxy"
+            ? 'Browser control HTTP routes are enabled under gateway.auth.mode="trusted-proxy", but no browser control password is configured and process-local auto-generation will not run. ' +
+              "Any local process (or SSRF to loopback) can call browser control endpoints."
+            : "Browser control HTTP routes are enabled but no gateway.auth token/password is configured. " +
+              "Any local process (or SSRF to loopback) can call browser control endpoints.";
+    const remediation =
+      explicitAuthMode === "password"
+        ? 'Set gateway.auth.password (or OPENCLAW_GATEWAY_PASSWORD) so browser control HTTP routes require authentication under gateway.auth.mode="password".'
+        : explicitAuthMode === "token" || explicitAuthMode === "none"
+          ? "Set gateway.auth.token (or OPENCLAW_GATEWAY_TOKEN) so browser control HTTP routes require authentication. Restarting the gateway will auto-generate gateway.auth.token when browser control is enabled."
+          : explicitAuthMode === "trusted-proxy"
+            ? "Ensure process-local browser auth auto-generation is enabled (not suppressed by test env or an unresolved gateway.auth.password input), or configure gateway.auth.password (or OPENCLAW_GATEWAY_PASSWORD)."
+            : "Set gateway.auth.token (recommended) or gateway.auth.password so browser control HTTP routes require authentication. Restarting the gateway will auto-generate gateway.auth.token when browser control is enabled.";
     findings.push({
       checkId: "browser.control_no_auth",
       severity: "critical" as const,
       title: "Browser control has no auth",
-      detail:
-        "Browser control HTTP routes are enabled but no gateway.auth token/password is configured. " +
-        "Any local process (or SSRF to loopback) can call browser control endpoints.",
-      remediation:
-        "Set gateway.auth.token (recommended) or gateway.auth.password so browser control HTTP routes require authentication. Restarting the gateway will auto-generate gateway.auth.token when browser control is enabled.",
+      detail,
+      remediation,
     });
   }
 
