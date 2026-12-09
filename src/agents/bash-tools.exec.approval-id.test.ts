@@ -54,7 +54,7 @@ vi.mock("../infra/exec-approval-surface.js", () => ({
   }) => {
     const channel = params.channel ?? undefined;
     return {
-      kind: "enabled",
+      kind: channel === "discord-voice" ? "unsupported" : "enabled",
       channel,
       channelLabel:
         channel === "tui" ? "terminal UI" : channel === "webchat" ? "Web UI" : "this platform",
@@ -410,30 +410,44 @@ it("reuses gateway allow-always approvals for repeated exact commands", async ()
   expect(calls).not.toContain(waitDecision);
 });
 
-it("waits inline for native Discord approval and resumes the same session without a second user turn", async () => {
-  const decision = createDeferredCore<{ decision: string }>();
-  mockApproval("allow-once", {
-    [waitDecision]: () => decision.promise,
-    agent: () => ({ status: "ok" }),
-  });
-  const tool = approvalTool(externalRoute("discord"));
-  let settled = false;
-  const resultPromise = tool.execute("discord", {
-    command: "printf delayed-ok",
-    workdir: process.cwd(),
-  });
-  void resultPromise.then(() => {
-    settled = true;
-  });
-  await Promise.resolve();
-  expect(settled).toBe(false);
-  expect(gatewayParams("agent")).toHaveLength(0);
-  decision.resolve({ decision: "allow-once" });
-  const result = await resultPromise;
-  expectCompleted(result, "delayed-ok");
-  expect(gatewayParams("agent")).toHaveLength(0);
-  expect(sendMessage).not.toHaveBeenCalled();
-});
+it.each([
+  { channel: "discord", deliveryRoute: "turn-source" },
+  { channel: "discord-voice", deliveryRoute: "approval-client" },
+  { channel: "discord-voice", deliveryRoute: "forwarder" },
+])(
+  "retains the original $channel turn for a $deliveryRoute approval",
+  async ({ channel, deliveryRoute }) => {
+    const decision = createDeferredCore<{ decision: string }>();
+    const waiting = createDeferredCore();
+    mockApproval("allow-once", {
+      [requestApproval]: (params) => ({
+        status: "accepted",
+        id: requireRecord(params, "request").id,
+        deliveryRoute,
+      }),
+      [waitDecision]: () => {
+        waiting.resolve();
+        return decision.promise;
+      },
+      agent: () => ({ status: "ok" }),
+    });
+    const tool = approvalTool(externalRoute(channel));
+    const controller = new AbortController();
+    const resultPromise = tool.execute(
+      "discord",
+      { command: "printf delayed-ok", workdir: process.cwd() },
+      controller.signal,
+    );
+    await waiting.promise;
+    expect(gatewayParams("agent")).toHaveLength(0);
+    decision.resolve({ decision: "allow-once" });
+    const result = await resultPromise;
+    controller.abort();
+    expectCompleted(result, "delayed-ok");
+    expect(gatewayParams("agent")).toHaveLength(0);
+    expect(sendMessage).not.toHaveBeenCalled();
+  },
+);
 
 it("requires a separate approval for each elevated command after allow-once", async () => {
   mockApproval("allow-once");
