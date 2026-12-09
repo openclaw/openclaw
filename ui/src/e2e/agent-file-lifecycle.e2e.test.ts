@@ -165,6 +165,167 @@ suite.define(() => {
     );
   });
 
+  it("keeps keyboard retries on the same file action after a refusal", async () => {
+    const name = "BOOTSTRAP.md";
+    const original = "Violet baseline";
+    const draft = "Violet draft";
+    const canonical = "Violet canonical revision";
+    const originalHash = "a".repeat(64);
+    const { workspace, files } = fileList("main");
+    const file = { name, path: `${workspace}/${name}`, missing: false };
+    const match = { agentId: "main", name };
+    await withFilePage(
+      original,
+      async ({ page, gateway, editor }) => {
+        const save = page.locator(".agent-file-header .primary");
+        const reload = page.getByRole("button", { name: "Reload", exact: true });
+        const overwrite = page.getByRole("button", { name: "Overwrite", exact: true });
+        const alert = page.locator("openclaw-agents-page").getByRole("alert");
+        const focused = (control: typeof save) =>
+          control.evaluate((element) => element === document.activeElement);
+        const traverseBack = async (control: typeof save) => {
+          for (let i = 0; i < 12 && !(await focused(control)); i++) {
+            await page.keyboard.press("Shift+Tab");
+          }
+          expect(await focused(control)).toBe(true);
+        };
+        const write = async (expectedHash: string) => {
+          const after = await gateway.deferNext("agents.files.set", match);
+          await page.keyboard.press("Enter");
+          expect(
+            (await gateway.waitForRequest("agents.files.set", { after, match })).params,
+          ).toEqual({
+            ...match,
+            content: draft,
+            expectedWorkspace: workspace,
+            expectedHash,
+          });
+          await expect.poll(() => save.textContent()).toBe("Saving…");
+          expect(await focused(save)).toBe(true);
+        };
+        const conflict = {
+          message: "Synthetic stale file",
+          code: "INVALID_REQUEST",
+          details: { type: "agent_file_conflict", name },
+        };
+        await page.getByRole("tab", { name: "BOOTSTRAP", exact: true }).click();
+        await expect.poll(() => editor.inputValue()).toBe(original);
+        await editor.click();
+        await page.keyboard.press("ControlOrMeta+a");
+        await page.keyboard.insertText(draft);
+        await page.keyboard.press("Shift+Tab");
+        expect(await focused(save)).toBe(true);
+        await write(originalHash);
+        await page.keyboard.press("Enter");
+        expect(await gateway.getRequests("agents.files.set")).toHaveLength(1);
+        await gateway.rejectDeferred("agents.files.set", {
+          message: "Synthetic write refused",
+          code: "UNAVAILABLE",
+        });
+        await expect.poll(() => alert.textContent()).toContain("Synthetic write refused");
+        expect(await editor.inputValue()).toBe(draft);
+        await write(originalHash);
+        await gateway.rejectDeferred("agents.files.set", conflict);
+        await expect.poll(() => alert.textContent()).toContain(conflict.message);
+        await traverseBack(reload);
+        for (const accepted of [false, true]) {
+          const after = await gateway.deferNext("agents.files.get", match);
+          await page.keyboard.press("Enter");
+          expect(
+            (await gateway.waitForRequest("agents.files.get", { after, match })).params,
+          ).toEqual(match);
+          expect(await reload.evaluate((element) => element === document.activeElement)).toBe(true);
+          if (accepted) {
+            await gateway.resolveDeferred("agents.files.get", {
+              agentId: "main",
+              workspace,
+              file: { ...file, content: canonical, hash: "b".repeat(64) },
+            });
+          } else {
+            await gateway.rejectDeferred("agents.files.get", {
+              code: "UNAVAILABLE",
+              message: "Synthetic reload refused",
+            });
+            await expect.poll(() => alert.textContent()).toContain("Synthetic reload refused");
+            expect(await editor.inputValue()).toBe(draft);
+            expect(await reload.evaluate((element) => element === document.activeElement)).toBe(
+              true,
+            );
+          }
+        }
+        await expect.poll(() => editor.inputValue()).toBe(canonical);
+        await expect
+          .poll(() => editor.evaluate((element) => element === document.activeElement))
+          .toBe(true);
+        expect(await reload.count()).toBe(0);
+
+        await page.keyboard.press("ControlOrMeta+a");
+        await page.keyboard.insertText(draft);
+        await page.keyboard.press("Shift+Tab");
+        await write("b".repeat(64));
+        await gateway.rejectDeferred("agents.files.set", conflict);
+        await traverseBack(overwrite);
+        const readAfter = await gateway.deferNext("agents.files.get", match);
+        const writeAfter = await gateway.deferNext("agents.files.set", match);
+        await page.keyboard.press("Enter");
+        expect(
+          (await gateway.waitForRequest("agents.files.get", { after: readAfter, match })).params,
+        ).toEqual(match);
+        expect(await gateway.getRequests("agents.files.set")).toHaveLength(writeAfter);
+        const newHash = "c".repeat(64);
+        await gateway.resolveDeferred("agents.files.get", {
+          agentId: "main",
+          workspace,
+          file: { ...file, content: canonical, hash: newHash },
+        });
+        expect(
+          (await gateway.waitForRequest("agents.files.set", { after: writeAfter, match })).params,
+        ).toEqual({
+          ...match,
+          content: draft,
+          expectedWorkspace: workspace,
+          expectedHash: newHash,
+        });
+        await gateway.rejectDeferred("agents.files.set", {
+          code: "UNAVAILABLE",
+          message: "Synthetic overwrite refused",
+        });
+        await expect.poll(() => alert.textContent()).toContain("Synthetic overwrite refused");
+        expect(await focused(save)).toBe(true);
+        expect(await editor.inputValue()).toBe(draft);
+        await write(newHash);
+        await gateway.resolveDeferred("agents.files.set", {
+          agentId: "main",
+          workspace,
+          file: { ...file, content: draft, hash: "d".repeat(64) },
+        });
+        await expect
+          .poll(() => save.evaluate((element) => element.matches(":disabled")))
+          .toBe(true);
+        await page.keyboard.press("Tab");
+        expect(await focused(editor)).toBe(true);
+      },
+      {
+        methodResponses: {
+          "agents.files.list": { agentId: "main", workspace, files: [...files, file] },
+          "agents.files.get": {
+            cases: [
+              {
+                match,
+                response: {
+                  agentId: "main",
+                  workspace,
+                  file: { ...file, content: original, hash: originalHash },
+                },
+              },
+              { response: fileGet("main", original) },
+            ],
+          },
+        },
+      },
+    );
+  });
+
   it("does not ask users to load agent files while the inventory read is already running", async () => {
     await withFilePage(
       "# Synthetic agent instructions",
