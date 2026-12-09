@@ -48,7 +48,36 @@ export type UsageOverviewSqlSummary = {
   /** Transcripts queued in the usage refresh of the summed agents. */
   queued: number;
   refreshedAt: number;
+  /** Session keys of the table page (`offset` to `offset + limit`), in table order. */
+  pageKeys: string[];
 };
+
+/**
+ * The table page over every agent's page candidates, in table order (`usageOverviewPage`):
+ * the row metric, then `updatedAt`, then the session key, in one direction.
+ */
+function usageOverviewSqlPageKeys(
+  agents: readonly AgentOverview[],
+  page: UsageOverviewSqlPageOrder & { offset: number; limit: number },
+): string[] {
+  const rows = new Map<string, { metric: number; updatedAt: number }>();
+  for (const agent of agents) {
+    for (const row of agent.report.page) {
+      rows.set(row.sessionKey, row);
+    }
+  }
+  const direction = page.ascending ? -1 : 1;
+  return [...rows]
+    .toSorted(
+      ([leftKey, left], [rightKey, right]) =>
+        direction *
+        (right.metric - left.metric ||
+          right.updatedAt - left.updatedAt ||
+          (leftKey < rightKey ? -1 : leftKey > rightKey ? 1 : 0)),
+    )
+    .slice(page.offset, page.offset + page.limit)
+    .map(([key]) => key);
+}
 
 /**
  * Every requested agent's overview summed in SQL, with the newest sessions for the page,
@@ -128,6 +157,7 @@ const totalsOf = (
 export function summarizeUsageOverviewSql(params: {
   agents: readonly AgentOverview[];
   config: OpenClawConfig;
+  page: UsageOverviewSqlPageOrder & { offset: number; limit: number };
 }): UsageOverviewSqlSummary {
   const profiles: Parameters<typeof projectSessionActor>[1] = new Map();
   // Maps, so option names such as `constructor` never meet inherited properties.
@@ -163,6 +193,7 @@ export function summarizeUsageOverviewSql(params: {
     pending: 0,
     queued: 0,
     refreshedAt: 0,
+    pageKeys: usageOverviewSqlPageKeys(params.agents, params.page),
   };
   const { attribution } = summary;
   let longest = 0;

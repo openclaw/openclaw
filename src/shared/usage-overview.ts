@@ -685,6 +685,8 @@ export function buildSummedUsageOverview(params: {
   durationMs: number;
   durationCount: number;
   filterOptionCounts: UsageFilterOptionCounts;
+  /** Session keys of the table page, in table order. */
+  pageKeys: readonly string[];
   rows: SessionUsageEntry[];
   options: UsageOverviewOptions;
   dayBucket: UsageDailyBucket;
@@ -730,9 +732,11 @@ export function buildSummedUsageOverview(params: {
   const aggregates = accumulator.finish();
   overview.selectedSessionCount = aggregates.sessionCount ?? 0;
   const days = new Set<string>();
-  const sessions = usageOverviewPage(params.rows, options).map((row) =>
-    compactUsageOverviewSession(row, days),
-  );
+  const rowsByKey = new Map(params.rows.map((row) => [row.key, row]));
+  const sessions = params.pageKeys.flatMap((key) => {
+    const row = rowsByKey.get(key);
+    return row ? [compactUsageOverviewSession(row, days)] : [];
+  });
   const selected = new Set(options.selectedSessions);
   if (!selected.size) {
     return { sessions, totals: accumulator.totals, aggregates, overview };

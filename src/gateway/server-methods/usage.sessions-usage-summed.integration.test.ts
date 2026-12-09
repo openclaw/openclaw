@@ -280,15 +280,22 @@ it("sums the unfiltered overview in SQL exactly like per-session rows", async ()
         ]) {
           const params = { ...request, groupBy, ...order };
           const worker = vi.spyOn(usageWorkerRuntime, "runUsageCostWorker");
+          const selection = vi.spyOn(usageSessionSelection, "selectUsageSessions");
           const summed = await readUsage(params);
           const results = await Promise.all(worker.mock.results.map((result) => result.value));
+          const loaded = await Promise.all(selection.mock.results.map((result) => result.value));
           worker.mockRestore();
+          selection.mockRestore();
           const label = JSON.stringify({ groupBy, ...order });
           // Both groupings sum in SQL; instance rows include unowned history as its own rows.
           expect(
             results.filter((result) => result.kind === "overview-sql" && "report" in result),
             label,
           ).toHaveLength(2);
+          // Rows load for the table page and the selection only, whatever the offset.
+          expect(loaded.flat().length, label).toBeLessThanOrEqual(
+            summed.sessions.length + (order.selectedSessions?.length ?? 0),
+          );
           expect(comparable(summed), label).toEqual(comparable(await perSession(params)));
         }
       }

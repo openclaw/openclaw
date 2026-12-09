@@ -816,8 +816,9 @@ UNION ALL SELECT ${columns({
     k2: sql`pop.row_id`,
     k3: sql`pop.file_idx`,
     num: sql`pop.mtime_ms`,
+    rest: sql`count(*) AS sessions, 0 AS cached, 0 AS counted, 0 AS pending, max(pg.updated_at) AS latest, 0 AS messages, 0 AS errors, max(pg.metric) AS longest, 0 AS duration, 0 AS duration_count`,
   })} FROM pop JOIN (
-    SELECT ps.row_id FROM ps JOIN tie t ON t.row_id = ps.row_id LEFT JOIN bound ON 1
+    SELECT ps.row_id, ${pageMetric} AS metric, ps.updated_at FROM ps JOIN tie t ON t.row_id = ps.row_id LEFT JOIN bound ON 1
     WHERE ${live} AND (bound.metric IS NULL
       OR (${pageMetric}, ps.updated_at, t.tie) ${pageThrough} (bound.metric, bound.updated_at, bound.tie)
       OR ps.row_id IN ${sqliteStringSet(selectedRows)})
@@ -920,6 +921,8 @@ UNION ALL SELECT ${columns({ kind: "source", num: sql`pop.source_id` })}
         mtimeMs: Number(row.num),
         sessionFile: file?.sessionFile ?? (unowned && params.sessionFileOf(unowned.sessionId)),
         historyOwnerKey: unowned?.historyOwnerKey,
+        metric: row.longest ?? 0,
+        updatedAt: row.latest ?? 0,
       };
     }),
     pageHistoryElsewhere: [],
@@ -1045,7 +1048,7 @@ export type UsageOverviewSqlPageOrder = {
 
 /**
  * A transcript of a page row: the row's owner key and the transcript's last mutation, with
- * the file a retained or ownerless transcript is read from.
+ * the file a retained or ownerless transcript is read from, and the row's table order keys.
  */
 type UsageOverviewSqlPageRow = {
   sessionId: string;
@@ -1053,6 +1056,9 @@ type UsageOverviewSqlPageRow = {
   mtimeMs: number;
   sessionFile?: string;
   historyOwnerKey?: string;
+  /** The row's value of the page sort metric, and its `updatedAt`. */
+  metric: number;
+  updatedAt: number;
 };
 
 /**

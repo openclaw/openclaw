@@ -292,7 +292,21 @@ export const usageHandlers: GatewayRequestHandlers = {
                 )
               : undefined;
           const summed =
-            summedAgents && summarizeUsageOverviewSql({ agents: summedAgents, config });
+            summedAgents &&
+            summarizeUsageOverviewSql({
+              agents: summedAgents,
+              config,
+              page: { ...sqlOverview!, offset: Math.max(0, p.offset ?? 0), limit },
+            });
+          // Rows load for the table page and the selected sessions only.
+          const rowKeys = new Set([...(summed?.pageKeys ?? []), ...(p.selectedSessions ?? [])]);
+          const pageAgents = summedAgents?.map((agent) => ({
+            agentId: agent.agentId,
+            page: agent.report.page.filter((row) => rowKeys.has(row.sessionKey)),
+            historyElsewhere: agent.report.pageHistoryElsewhere.filter((row) =>
+              rowKeys.has(row.sessionKey),
+            ),
+          }));
           const visibleEntries = await budget.read(
             () =>
               selectUsageSessions({
@@ -304,11 +318,11 @@ export const usageHandlers: GatewayRequestHandlers = {
                 startMs,
                 endMs,
                 visibilityFilter,
-                ...(summedAgents
+                ...(pageAgents
                   ? {
                       page: {
-                        sessions: summedAgents.flatMap((agent) =>
-                          agent.report.page.map((row) => ({
+                        sessions: pageAgents.flatMap((agent) =>
+                          agent.page.map((row) => ({
                             agentId: agent.agentId,
                             sessionId: row.sessionId,
                             mtime: row.mtimeMs,
@@ -317,8 +331,8 @@ export const usageHandlers: GatewayRequestHandlers = {
                           })),
                         ),
                         keys: new Set(
-                          summedAgents.flatMap((agent) =>
-                            agent.report.page.flatMap((row) =>
+                          pageAgents.flatMap((agent) =>
+                            agent.page.flatMap((row) =>
                               row.historyOwnerKey
                                 ? [row.sessionKey, row.historyOwnerKey]
                                 : [row.sessionKey],
@@ -326,8 +340,8 @@ export const usageHandlers: GatewayRequestHandlers = {
                           ),
                         ),
                         historyElsewhere: new Set(
-                          summedAgents.flatMap((agent) =>
-                            agent.report.pageHistoryElsewhere.map(
+                          pageAgents.flatMap((agent) =>
+                            agent.historyElsewhere.map(
                               (row) => `${row.sessionKey}\0${row.sessionId}`,
                             ),
                           ),
