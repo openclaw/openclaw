@@ -129,10 +129,13 @@ it("does not route ordinary model names through Flux", () => {
 });
 
 it.each([
-  ["flux-general-multi", undefined, "en"],
-  ["flux-general-multi", "fr", "fr"],
-  [" Flux-General-En ", "fr", null],
-] as const)("sends %s protocol (hint=%s)", async (model, hint, expected) => {
+  ["flux-general-multi", " en ", undefined, "en"],
+  ["flux-general-multi", " en ", "fr", "fr"],
+  ["flux-general-multi", " auto ", undefined, null],
+  ["flux-general-multi", " auto ", "fr", "fr"],
+  ["flux-general-multi", " multi ", undefined, "multi"],
+  [" Flux-General-En ", " en ", "fr", null],
+] as const)("sends %s protocol (language=%s, hint=%s)", async (model, language, hint, expected) => {
   const pcm = Buffer.alloc(6000, 1);
   runCommandBuffered.mockReset().mockImplementationOnce((argv) => writeDecodedPcm(argv, pcm));
   const server = await createFluxServer((socket) => {
@@ -145,7 +148,7 @@ it.each([
   const formatting = { numerals: true, profanity_filter: true, smart_format: true };
   const result = await server.transcribe({
     model,
-    language: " en ",
+    language,
     query: { ...(hint ? { language_hint: hint } : {}), eot_threshold: 0.7, keyterm, ...formatting },
     request: {
       allowPrivateNetwork: true,
