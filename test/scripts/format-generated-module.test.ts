@@ -1,4 +1,4 @@
-import { writeFileSync } from "node:fs";
+import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
 import {
@@ -26,15 +26,18 @@ function failureMessage(spawnSync: Parameters<typeof format>[0]) {
 describe("formatGeneratedModule", () => {
   it("runs generated module formatting with bounded child execution", () => {
     const calls: unknown[] = [];
+    let temporaryDirectory = "";
 
     const formatted = format((command, args, options) => {
       calls.push({ args, command, options });
+      temporaryDirectory = path.dirname(args[2] ?? "");
       writeFileSync(args[2] ?? "", "export const value = 1;\n", "utf8");
       return { status: 0, stderr: "", stdout: "" };
     });
 
     expect(formatted).toBe("export const value = 1;\n");
     expect(calls).toHaveLength(1);
+    expect(existsSync(temporaryDirectory)).toBe(false);
     expect(calls[0]).toMatchObject({
       args: [
         path.join(repoRoot, "node_modules", "oxfmt", "bin", "oxfmt"),
@@ -70,6 +73,43 @@ describe("formatGeneratedModule", () => {
     expect(message).not.toContain("DO_NOT_DUMP_OLD_STDERR");
     expect(message).not.toContain("DO_NOT_DUMP_OLD_STDOUT");
   });
+
+  it.each(["stderr", "stdout"] as const)(
+    "reports a full buffer with an exact UTF-8 %s tail and removes the temporary directory",
+    (exactStream) => {
+      const fullTail = `🐾${"x".repeat(16_380)}`;
+      const partialTail = "y".repeat(16_382);
+      const aligned = { input: `old${fullTail}\n`, tail: fullTail };
+      const split = { input: `old🐾${partialTail}\n`, tail: partialTail };
+      const { stderr, stdout } =
+        exactStream === "stderr"
+          ? { stderr: aligned, stdout: split }
+          : { stderr: split, stdout: aligned };
+      let temporaryDirectory = "";
+      const message = failureMessage((_command, args) => {
+        const outputPath = args[2] ?? "";
+        temporaryDirectory = path.dirname(outputPath);
+        expect(readFileSync(outputPath, "utf8")).toBe("export const value=1;");
+        return {
+          error: Object.assign(new Error("spawnSync oxfmt ENOBUFS"), { code: "ENOBUFS" }),
+          status: null,
+          stderr: Buffer.from(stderr.input),
+          stdout: stdout.input,
+        };
+      });
+
+      expect(message).toBe(
+        [
+          "failed to format generated test module: formatter output exceeded 1048576 bytes",
+          "stderr tail:",
+          stderr.tail,
+          "stdout tail:",
+          stdout.tail,
+        ].join("\n"),
+      );
+      expect(existsSync(temporaryDirectory)).toBe(false);
+    },
+  );
 
   it("keeps truncated formatter diagnostics UTF-8 safe", () => {
     const message = failureMessage(() => ({
