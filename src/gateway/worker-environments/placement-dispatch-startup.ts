@@ -292,7 +292,7 @@ export function createWorkerPlacementDispatchStartup(options: {
           return undefined;
         }
       } else {
-        reportSkipped(environment.environmentId, "reserve was claimed or changed before binding");
+        reportSkipped(environment.environmentId, "reserve binding was declined");
       }
     }
     return undefined;
