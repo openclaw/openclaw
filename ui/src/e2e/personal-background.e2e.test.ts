@@ -476,7 +476,8 @@ suite.define(() => {
       const image = await imageFixture(page);
       await uploadImage(page, section, "replacement.png", image.png);
       await gateway.waitForRequest("users.background.upload");
-      await section
+      await page
+        .locator("openclaw-toast-host")
         .getByRole("alert")
         .filter({ hasText: "Your background changed elsewhere." })
         .waitFor();
