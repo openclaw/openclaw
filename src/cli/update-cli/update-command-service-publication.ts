@@ -12,10 +12,14 @@ import {
   readWindowsStartupFallbackRuntimeForUpdate,
 } from "../../daemon/schtasks-runtime.js";
 import { ServiceInspectionError } from "../../daemon/service-inspection-error.js";
-import { summarizeGatewayServiceLayout } from "../../daemon/service-layout.js";
+import {
+  gatewayServiceCommandOverlapsPhysicalInstallation,
+  summarizeGatewayServiceLayout,
+} from "../../daemon/service-layout.js";
 import { withGatewayServiceOperationLock } from "../../daemon/service-operation-lock.js";
 import { isGatewayServiceStateLive } from "../../daemon/service-runtime.js";
 import type { GatewayServiceState } from "../../daemon/service-types.js";
+import { assertGatewayServiceUpdateCurrent } from "../../daemon/service-update-authority.js";
 import { readGatewayServiceState, resolveGatewayService } from "../../daemon/service.js";
 import { readSystemdServiceCommandLocation } from "../../daemon/systemd-service-files.js";
 import { ignoreMissingPath } from "../../infra/errno.js";
@@ -23,6 +27,7 @@ import { readActiveGatewayLockIdentity } from "../../infra/gateway-lock.js";
 import { acquireGatewayStateOwner } from "../../infra/gateway-state-owner.js";
 import { isPathInside } from "../../infra/path-guards.js";
 import { probePortUsage } from "../../infra/ports-probe.js";
+import { withRuntimePublicationExclusion } from "../../infra/runtime-publication-exclusion.js";
 import { throwSqliteLifecycleErrors } from "../../infra/sqlite-lifecycle-errors.js";
 import { hasCommandProcessCleanupError } from "../../process/exec-result.js";
 import {
@@ -53,21 +58,66 @@ export async function isManagedGatewayServiceOffline(state: GatewayServiceState)
   );
 }
 
+type RuntimeArtifactPublicationParams = {
+  root: string;
+  env: NodeJS.ProcessEnv;
+  timeoutMs: number;
+  assertCurrent: () => void;
+  outputPaths?: readonly string[];
+};
+
+/** The unlocked inspection turned out to be service-affecting; only the lifecycle lock may run it. */
+class GatewayServicePublicationRequiresOperationLock extends Error {}
+
+/** Physical relevance decides whether a rebuild must queue behind the profile's
+ * machine-wide service lifecycle lock. A checkout the installed Gateway does not
+ * resolve inside cannot change what that Gateway runs, and uncertain facts keep the
+ * lock. A definitively absent service is not evidence of independence: such a
+ * publication still takes exclusive custody of the profile's state database, which
+ * is exactly what the profile lock serializes, so it keeps queueing. */
+async function gatewayServicePublicationMayAffectService(
+  params: RuntimeArtifactPublicationParams,
+): Promise<boolean> {
+  try {
+    if (process.platform === "linux") {
+      // Loaded artifact locations only: an isolated source build must decide physical
+      // relevance without reading the installed service's protected environment.
+      const location = await readSystemdServiceCommandLocation(params.env);
+      return location.kind === "not-loaded"
+        ? true
+        : (await gatewayServiceCommandOverlapsPhysicalInstallation(
+            params.root,
+            location.command,
+          )) !== false;
+    }
+    const state = await readGatewayServiceState(resolveGatewayService(), {
+      env: params.env,
+      requireEffective: true,
+      requireLoadedCommand: true,
+      timeoutMs: params.timeoutMs,
+    });
+    // Only a positively disjoint installation proves this publication independent.
+    return state.command
+      ? (await gatewayServiceCommandOverlapsPhysicalInstallation(params.root, state.command)) !==
+          false
+      : true;
+  } catch {
+    return true;
+  }
+}
+
 /** Changed runtime artifacts require an offline physical target, not logical
  * ownership of a deployment's current/releases namespace. No service is stopped here. */
 export async function withGatewayRuntimeArtifactPublication<T>(
-  params: {
-    root: string;
-    env: NodeJS.ProcessEnv;
-    timeoutMs: number;
-    assertCurrent: () => void;
-    outputPaths?: readonly string[];
-  },
+  params: RuntimeArtifactPublicationParams,
   publish: (assertPublicationCurrent: () => Promise<void>) => Promise<T>,
 ): Promise<T> {
   const assertCaller = params.assertCurrent;
   assertCaller();
-  return await withGatewayServiceOperationLock(params.env, async (assertNative) => {
+  const runPublication = async (
+    assertNative: () => void,
+    requireServiceIrrelevance: boolean,
+  ): Promise<T> => {
     let processOwner: ReturnType<typeof acquireGatewayStateOwner> | undefined;
     let maintenance: OpenClawDatabaseMaintenanceScope | undefined;
     const assertCurrent = () => {
@@ -332,11 +382,18 @@ export async function withGatewayRuntimeArtifactPublication<T>(
           },
         });
       }
-      return { disjoint, database, serving, root: target.real, destinations };
+      return { disjoint, absent, database, serving, root: target.real, destinations };
     };
     const inspect = () => readInspection().catch(inspectionFailed);
     const before = await inspect();
     assertCurrent();
+    if (requireServiceIrrelevance && !before.disjoint) {
+      // Inspection replaced the probe's facts: this publication can reach the
+      // installed Gateway — or cannot prove it does not — so it re-runs under the
+      // service lifecycle lock. Shared state-database custody stays serialized here
+      // too, since only a disjoint publication skips that acquisition.
+      throw new GatewayServicePublicationRequiresOperationLock();
+    }
     if (before.serving && !before.serving.entrypoint.stat) {
       refuse();
     }
@@ -401,5 +458,34 @@ export async function withGatewayRuntimeArtifactPublication<T>(
       "Runtime publication and maintenance cleanup failed.",
     );
     return publicationResult;
-  });
+  };
+  if (!(await gatewayServicePublicationMayAffectService(params))) {
+    // Independent checkouts sharing one profile must not serialize their builds
+    // behind a lock keyed on the profile's service identity. The checkout's own
+    // publication exclusion still covers this writer interval, so a service
+    // retarget or start aimed at these outputs waits instead of consuming them.
+    try {
+      return await withRuntimePublicationExclusion(
+        params.root,
+        () =>
+          runPublication(() => {
+            assertGatewayServiceUpdateCurrent();
+          }, true),
+        params.outputPaths,
+      );
+    } catch (error) {
+      if (!(error instanceof GatewayServicePublicationRequiresOperationLock)) {
+        throw error;
+      }
+    }
+  }
+  // Lock ordering is profile lifecycle lock, then checkout publication exclusion;
+  // service mutations take them in the same order.
+  return await withGatewayServiceOperationLock(params.env, (assertNative) =>
+    withRuntimePublicationExclusion(
+      params.root,
+      () => runPublication(assertNative, false),
+      params.outputPaths,
+    ),
+  );
 }
