@@ -1,6 +1,6 @@
 import { getEventListeners } from "node:events";
 import { describe, expect, it } from "vitest";
-import { createDeferred, nextEventLoopTurn } from "../../test/helpers/promise.js";
+import { createDeferred, nextEventLoopTurn, withinTest } from "../../test/helpers/promise.js";
 import {
   createAbortError,
   isAbortError,
@@ -57,6 +57,28 @@ describe("waitForAbortSignal", () => {
     await expect(waitForAbortSignal(abort.signal)).resolves.toBeUndefined();
   });
 
+  it.for(["fulfilled", "rejected"] as const)(
+    "settles when the source is %s on a live signal",
+    async (outcome, { signal }) => {
+      const controller = new AbortController();
+      const source = createDeferred<string>();
+      const wait = withinTest(waitForAbortSignal(controller.signal, source.promise), signal);
+      try {
+        if (outcome === "fulfilled") {
+          source.resolve("completed");
+          await expect(wait).resolves.toBeUndefined();
+        } else {
+          const failure = new Error("source failed");
+          source.reject(failure);
+          await expect(wait).rejects.toBe(failure);
+        }
+        expect(getEventListeners(controller.signal, "abort")).toHaveLength(0);
+      } finally {
+        controller.abort();
+      }
+    },
+  );
+
   it.each([false, true])("waits until abort fires (competing source: %s)", async (competing) => {
     const abort = new AbortController();
     let resolved = false;
@@ -98,8 +120,6 @@ describe("abandoned abort waits", () => {
         for (let index = 0; index < 12; index++) {
           const source = outcome === "fulfilled" ? Promise.resolve() : Promise.reject(failure);
           const wait = waitForAbortSignal(controller.signal, source);
-          // Observe the source independently so the original implementation can
-          // finish this reproduction even though its abandoned wait never settles.
           await Promise.race([source, wait]).catch((error: unknown) => expect(error).toBe(failure));
         }
         await nextEventLoopTurn();
@@ -188,7 +208,6 @@ describe("racePromiseWithAbortSignal", () => {
       if (state === "pending") {
         deferred.reject(sourceError);
       }
-      // Let Node report an unobserved rejection before this regression finishes.
       await nextEventLoopTurn();
       expect(getEventListeners(controller.signal, "abort")).toHaveLength(0);
     },
