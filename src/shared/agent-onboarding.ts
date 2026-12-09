@@ -35,6 +35,7 @@ const introductions = {
   ],
   sv: ["Hej, jag heter {name}. Jag hjälper gärna till.", "Hej! Jag hjälper gärna till."],
   ca: ["Hola, soc {name}. Soc aquí per ajudar-te.", "Hola! Soc aquí per ajudar-te."],
+  sl: ["Živjo, sem {name}. Z veseljem pomagam.", "Živjo! Z veseljem pomagam."],
 } satisfies Record<Locale, [string, string]>;
 
 export function buildAgentOnboardingGreeting(

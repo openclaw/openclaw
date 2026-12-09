@@ -77,6 +77,11 @@ suite.define(() => {
     await expect.poll(() => page.evaluate(() => document.documentElement.lang)).toBe("ca");
     expect(await picker.locator(".picker-select__trigger").textContent()).toContain("Català");
 
+    await selectPickerValue(picker, "sl");
+    await expect.poll(() => page.evaluate(() => document.documentElement.lang)).toBe("sl");
+    await expect.poll(() => heading.textContent()).toBe("Appearance");
+    expect(await picker.locator(".picker-select__trigger").textContent()).toContain("Slovenščina");
+
     await selectPickerValue(picker, "en");
     await expect.poll(() => heading.textContent()).toBe("Appearance");
     expect(new URL(page.url()).pathname).toBe("/settings/appearance");
