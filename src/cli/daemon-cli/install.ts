@@ -210,9 +210,16 @@ export async function runDaemonInstall(opts: DaemonInstallOptions) {
     }
     loaded = false;
   }
-  if (opts.stageOnly && (process.platform !== "linux" || !loaded || !opts.force)) {
+  const stageWindows = opts.stageOnly && process.platform === "win32";
+  if (
+    opts.stageOnly &&
+    ((process.platform !== "linux" && !stageWindows) ||
+      !loaded ||
+      !opts.force ||
+      (stageWindows && !existingServiceCommand?.sourcePath))
+  ) {
     fail(
-      "File-only refresh requires --force and an enabled Linux Gateway or a saved macOS Gateway with an explicit Bun runtime path.",
+      "File-only refresh requires --force and an enabled Linux Gateway, a registered Windows Gateway with a saved launcher, or a saved macOS Gateway with an explicit Bun runtime path.",
     );
     return;
   }
@@ -222,6 +229,9 @@ export async function runDaemonInstall(opts: DaemonInstallOptions) {
     env: process.env,
     existingServiceEnv,
   });
+  if (stageWindows && existingServiceCommand?.sourcePath) {
+    installEnv.OPENCLAW_TASK_SCRIPT = existingServiceCommand.sourcePath;
+  }
   const readForInstall = async <T extends object>(
     read: () => Promise<T>,
     snapshotOf?: (value: T) => ConfigFileSnapshot,

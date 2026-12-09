@@ -2324,17 +2324,18 @@ function Run-Doctor {
 
 function Refresh-GatewayServiceIfLoaded {
     if (-not (Get-OpenClawCommandPath)) {
-        return
+        return $false
     }
     try {
         $status = (Invoke-OpenClawCommand daemon status --json 2>$null) | ConvertFrom-Json
     } catch {
-        return
+        return $false
     }
     if (-not $status.service.loaded) {
-        return
+        return ($status.service.loadState.status -ne "unknown")
     }
 
+    $taskEnabled = $true
     if (-not $status.service.command.startupEntryPaths) {
         $taskName = ([string]$env:OPENCLAW_WINDOWS_TASK_NAME).Trim()
         if (-not $taskName) {
@@ -2351,12 +2352,9 @@ function Refresh-GatewayServiceIfLoaded {
             if ($taskEnabled -isnot [bool]) {
                 throw "Scheduled Task enabled policy is unavailable."
             }
-            if (-not $taskEnabled) {
-                return
-            }
         } catch {
             Write-Host "[!] Could not check whether the Gateway task is enabled; leaving it unchanged. $($_.Exception.Message)" -ForegroundColor Yellow
-            return
+            return $false
         }
     }
 
@@ -2366,18 +2364,27 @@ function Refresh-GatewayServiceIfLoaded {
         if ($status.gateway.portSource -eq "service args") {
             $installArgs += @("--port", [string]$status.gateway.port)
         }
+        if (-not $taskEnabled) {
+            $installArgs += "--stage-only"
+        }
         Invoke-OpenClawCommand @installArgs | Out-Null
     } catch {
-        Write-Host "[!] Gateway service refresh failed; continuing." -ForegroundColor Yellow
-        return
+        Write-Host "[!] Gateway service refresh failed." -ForegroundColor Yellow
+        return $false
+    }
+
+    if (-not $taskEnabled) {
+        return $true
     }
 
     try {
         Invoke-OpenClawCommand gateway start | Out-Null
         Invoke-OpenClawCommand gateway status --json | Out-Null
         Write-Host "[OK] Gateway service refreshed" -ForegroundColor Green
+        return $true
     } catch {
-        Write-Host "[!] Gateway service start failed; continuing. Run: openclaw gateway start" -ForegroundColor Yellow
+        Write-Host "[!] Gateway service start failed. Run: openclaw gateway start" -ForegroundColor Yellow
+        return $false
     }
 }
 
@@ -2526,6 +2533,7 @@ function Main {
     }
 
     $finalGitDir = $null
+    $hadNpmOwner = $false
 
     # Step 2: OpenClaw
     if ($InstallMethod -eq "git") {
@@ -2535,7 +2543,6 @@ function Main {
             Fail-Install
             return
         }
-        $hadNpmOwner = $false
         try {
             $npmCommand = Get-NpmCommandPath
             if ($npmCommand) {
@@ -2544,7 +2551,8 @@ function Main {
             }
         } catch { }
         if ($hadNpmOwner) {
-            Remove-PreviousNpmOwner -GitWrapper (Join-Path (Join-Path $env:USERPROFILE ".local\bin") "openclaw.cmd")
+            $gitBin = Join-Path $env:USERPROFILE ".local\bin"
+            $env:Path = (@($gitBin) + @($env:Path -split ";" | Where-Object { $_ -ine $gitBin })) -join ";"
         }
     } else {
         $hadGitWrapper = Test-PreviousGitWrapper
@@ -2612,7 +2620,15 @@ function Main {
         return
     }
 
-    Refresh-GatewayServiceIfLoaded
+    $refreshResults = @(Refresh-GatewayServiceIfLoaded)
+    if ($hadNpmOwner) {
+        if (-not (Test-BooleanSuccessResult -Results $refreshResults)) {
+            Write-Host "[!] Gateway service could not be refreshed; keeping the previous npm install." -ForegroundColor Yellow
+            Fail-Install
+            return
+        }
+        Remove-PreviousNpmOwner -GitWrapper (Join-Path (Join-Path $env:USERPROFILE ".local\bin") "openclaw.cmd")
+    }
 
     # Step 3: Run doctor for migrations if upgrading or git install
     if ($isUpgrade -or $InstallMethod -eq "git") {

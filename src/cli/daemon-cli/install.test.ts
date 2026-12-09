@@ -8,6 +8,7 @@ import { withGatewayServiceUpdateAuthority } from "../../daemon/service-update-a
 import type { GatewayServiceCommandConfig } from "../../daemon/service.js";
 import { resolveNpmGlobalPrefixLayoutFromPrefix } from "../../infra/update-npm-prefix.js";
 import { resolveTestNodeExecPath } from "../../test-utils/node-process.js";
+import { mockProcessPlatform } from "../../test-utils/vitest-spies.js";
 import { nodeProbeOutput } from "./install.test-helpers.js";
 import { expectNoCalls, expectPartialCall } from "./lifecycle-assertions.test-support.js";
 import type { DaemonInstallOptions } from "./types.js";
@@ -101,6 +102,33 @@ describe("runDaemonInstall", () => {
     expect(runtimeLogs.at(-1)).toContain(
       "Runtime readiness has not been checked; startup may still be in progress. Run openclaw gateway start to wait until it is ready.",
     );
+  });
+
+  it("refreshes the registered Windows launcher without activation", async () => {
+    mockProcessPlatform("win32");
+    const registered = "C:\\registered\\gateway.cmd";
+    process.env.OPENCLAW_TASK_SCRIPT = "C:\\configured\\gateway.cmd";
+    loadedService({ sourcePath: registered });
+    performServiceInstall();
+
+    await runDaemonInstall({ json: true, force: true, stageOnly: true });
+
+    expect(actionState.failed).toEqual([]);
+    expectPartialCall(service.stage, {
+      env: expect.objectContaining({ OPENCLAW_TASK_SCRIPT: registered }),
+    });
+    expectNoCalls(service.install);
+  });
+
+  it("refuses file-only Windows refresh without a registered launcher", async () => {
+    mockProcessPlatform("win32");
+    loadedService();
+
+    await runDaemonInstall({ json: true, force: true, stageOnly: true });
+
+    expect(actionState.failed).toHaveLength(1);
+    expectNoPreparation();
+    expectNoCalls(service.stage);
   });
 
   it("runs pin admission before planning and preserves the service on refusal", async () => {
