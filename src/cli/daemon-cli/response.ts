@@ -9,7 +9,6 @@ import { classifySystemdUnavailableDetail } from "../../daemon/systemd-unavailab
 import { isWSL } from "../../infra/wsl.js";
 import { defaultRuntime } from "../../runtime.js";
 import { createNullWriter } from "../../shared/null-writer.js";
-import type { GatewayReleaseChoice } from "../../update/cli.js";
 import type { GatewayRestartSnapshot } from "./restart-health.types.js";
 
 type DaemonAction = "install" | "uninstall" | "start" | "stop" | "restart";
@@ -39,7 +38,6 @@ export type DaemonActionResponse = {
   definitionBackup?: GatewayServiceDefinitionBackupReceipt;
   service?: ReturnType<typeof buildDaemonServiceSnapshot>;
   readiness?: GatewayRestartSnapshot;
-  gatewayRelease?: GatewayReleaseChoice;
 };
 
 const DAEMON_HINT_PREFIXES: readonly (readonly [string, DaemonHintKind])[] = [

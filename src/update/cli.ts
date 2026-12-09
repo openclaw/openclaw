@@ -29,7 +29,6 @@ import { compareSemverStrings } from "../infra/npm-registry-spec.js";
 import { resolveOpenClawPackageRoot } from "../infra/openclaw-root.js";
 import { resolveEffectiveUpdateChannel, type UpdateChannel } from "../infra/update-channels.js";
 import type { DevUpdateTarget } from "../infra/update-dev-target.js";
-import { readBuiltGatewayBuildId } from "../infra/update-git-runtime.js";
 import { resolveStartupInstallStatus } from "../infra/update-install-status.js";
 import { renderUpdateRunSummary } from "../infra/update-run-notice.js";
 import { getUpdateRunAsync } from "../infra/update-run-reader.js";
@@ -51,7 +50,7 @@ import {
 } from "./installation-identity.js";
 import { TRIAL_BUDGET_MS } from "./launcher.js";
 import { PREPARE_DEADLINE_MS, prepareUpdate } from "./run.js";
-import { readTrial, resolvePrefix, type Trial } from "./store.js";
+import { readTrial, resolvePrefix } from "./store.js";
 import { resolveTarget, resolveTargetKind } from "./target.js";
 
 const POLL_MS = 2_000;
@@ -136,39 +135,31 @@ export type ReleaseUpdateOptions = {
   yes?: boolean;
 };
 
-export type GatewayReleaseChoice = {
-  reason: "installed" | "selected" | "pending" | "rolled-back";
-  buildId?: string | null;
-  hint?: string;
-  runId?: string;
-};
-
+/** Prepare for an admitted managed action; its native owner still activates the release. */
 export async function tryAdoptInstalledPackageForGateway(opts: {
   json: boolean;
   action: "start" | "restart";
-}): Promise<GatewayReleaseChoice | false> {
-  const trial = await readTrial();
-  if (trial?.phase === "pending") {
-    const hint = `The pending OpenClaw ${trial.version}${trial.buildId ? ` (build ${trial.buildId})` : ""} takes precedence on the next Gateway start.`;
-    if (!opts.json) {
-      defaultRuntime.log(hint);
-    }
-    return { reason: "pending", runId: trial.runId, buildId: trial.buildId, hint };
+}): Promise<string | false | undefined> {
+  const pending = await readTrial();
+  if (pending?.phase === "pending") {
+    return pending.runId;
   }
   const runningRoot = await resolveOpenClawPackageRoot({ moduleUrl: import.meta.url });
-  const frontend = runningRoot && (await resolveInstalledPackageFrontend(runningRoot, trial));
-  if (frontend) {
-    return await delegateInstalledPackageUpdate(
-      { json: opts.json, runningRoot: frontend.root, restart: false },
-      frontend,
-      opts.action,
-      trial,
-    );
+  if (!runningRoot) {
+    return undefined;
   }
-  return {
-    reason: "selected",
-    buildId: await readBuiltGatewayBuildId(path.join(resolvePrefix(), "openclaw")),
-  };
+  const delegated = await delegateInstalledPackageUpdate(
+    { json: opts.json, runningRoot, restart: false },
+    opts.action,
+  );
+  if (!delegated) {
+    return undefined;
+  }
+  if (process.exitCode !== 0) {
+    return false;
+  }
+  const prepared = await readTrial();
+  return prepared?.phase === "pending" ? prepared.runId : undefined;
 }
 
 /** Preparation serializes one trial; its launcher-owned outcome is observed without opening state. */
@@ -198,10 +189,12 @@ export async function waitForReleaseUpdateFailure(): Promise<string | undefined>
 
 async function delegateInstalledPackageUpdate(
   opts: ReleaseUpdateOptions,
-  frontend: NonNullable<Awaited<ReturnType<typeof resolveInstalledPackageFrontend>>>,
   action?: "start" | "restart",
-  trial?: Trial | null,
-): Promise<GatewayReleaseChoice | false> {
+): Promise<boolean> {
+  const frontend = await resolveInstalledPackageFrontend(opts.runningRoot);
+  if (!frontend) {
+    return false;
+  }
   const prefix = resolvePrefix();
   const launcher = path.join(prefix, "openclaw-launcher.mjs");
   await assertGlobalUpdateOwner({
@@ -219,25 +212,10 @@ async function delegateInstalledPackageUpdate(
     (order === 1 || (order === 0 && !sameBuild && !action));
   const notice = (message: string) =>
     opts.json ? defaultRuntime.error(message) : defaultRuntime.log(message);
-  if (
-    action &&
-    installedTarget &&
-    trial?.phase === "rolled-back" &&
-    trial.version === frontend.version &&
-    (!trial.buildId || !frontend.buildId || trial.buildId === frontend.buildId)
-  ) {
-    const hint = `OpenClaw ${trial.version} rolled back. Keeping ${frontend.selectedVersion}. To retry the installed package, run: ${formatCliCommand("openclaw update")}`;
-    notice(hint);
-    return { reason: "rolled-back", buildId: frontend.selectedBuildId, hint };
-  }
-  let hint: string | undefined;
   if (order === -1) {
-    hint = `The managed Gateway is newer than this installed package. It was not downgraded. To use ${frontend.version}, run: ${formatCliCommand(`openclaw update --tag ${frontend.version}`)}`;
-  } else if (action && !installedTarget && !sameBuild) {
-    hint = `CLI and active release have different or unknown builds. Run: ${formatCliCommand("openclaw update")}`;
-  }
-  if (hint) {
-    notice(hint);
+    notice(
+      `The managed Gateway is newer than this installed package. It was not downgraded. To use ${frontend.version}, run: ${formatCliCommand(`openclaw update --tag ${frontend.version}`)}`,
+    );
   }
   if (sameBuild || order === -1) {
     await markForwarding(opts.runningRoot, launcher, prefix).catch((error: unknown) =>
@@ -247,7 +225,12 @@ async function delegateInstalledPackageUpdate(
     );
   }
   if (action && !installedTarget) {
-    return { reason: "selected", buildId: frontend.selectedBuildId, hint };
+    if (!sameBuild && order !== -1) {
+      notice(
+        `CLI and active release have different or unknown builds. Run: ${formatCliCommand("openclaw update")}`,
+      );
+    }
+    return false;
   }
   if (installedTarget) {
     notice(
@@ -289,15 +272,7 @@ async function delegateInstalledPackageUpdate(
   if (preparationJson && process.exitCode !== 0) {
     process.stdout.write(result.stdout);
   }
-  if (!action || process.exitCode !== 0) {
-    return false;
-  }
-  const prepared = await readTrial();
-  return {
-    reason: "installed",
-    buildId: frontend.buildId,
-    runId: prepared?.phase === "pending" ? prepared.runId : undefined,
-  };
+  return true;
 }
 
 /** Root owns the package, never the state of a system unit's User=. */
@@ -329,10 +304,7 @@ export async function tryRunSystemServicePackageUpdate(
 
 export async function runReleaseUpdateCli(opts: ReleaseUpdateOptions): Promise<void> {
   const startedAt = Date.now();
-  const frontend =
-    !opts.firstDevSwitch && (await resolveInstalledPackageFrontend(opts.runningRoot));
-  if (frontend) {
-    await delegateInstalledPackageUpdate(opts, frontend);
+  if (!opts.firstDevSwitch && (await delegateInstalledPackageUpdate(opts))) {
     return;
   }
   const deadline: ReleaseUpdateDeadline = {

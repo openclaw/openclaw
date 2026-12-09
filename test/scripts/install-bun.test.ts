@@ -53,7 +53,8 @@ case "$1" in
     if command -v node >/dev/null; then echo 'Node visible during Bun install' >&2; exit 77; fi
     if [[ -f "$HOME/.bun/bin/openclaw" && ! -L "$HOME/.bun/bin/openclaw" ]]; then echo 'error: failed to link openclaw: EEXIST' >&2; exit 1; fi
     if [[ "\${FAIL_BUN_ADD:-0}" == 1 ]]; then exit 79; fi
-    mkdir -p "$HOME/.bun/bin" "$HOME/package/scripts/lib"
+    mkdir -p "$HOME/.bun/bin" "$HOME/package/scripts/lib" "$HOME/package/dist"
+    printf '{"buildId":"candidate"}' > "$HOME/package/dist/build-info.json"
     if [[ "\${OMIT_PACKAGE_PIN:-0}" != 1 ]]; then
       cp "$FIXTURE_ROOT/\${PACKAGE_PIN:-pin.json}" "$HOME/package/scripts/lib/openclaw-bun.json"
     fi
@@ -90,11 +91,9 @@ case "$1" in
               exit 1
             fi
             if [[ "$*" == *' --stage-only --json' ]]; then
-              printf '{"ok":true,"result":"%s"}\\n' "\${STAGE_RESULT:-installed}"
+              echo "{\\"ok\\":true,\\"result\\":\\"\${STAGE_RESULT:-installed}\\"}"
             fi ;;
-          'gateway restart --preserve-definition --json'|'gateway start --json')
-            printf '{"ok":true,"gatewayRelease":%s}\\n' "$LIFECYCLE_RELEASE" ;;
-          'gateway status --deep --require-rpc --json') printf '{"rpc":{"ok":true,"server":{"version":"${version}","buildId":"%s"}}}' "\${SERVING_BUILD:-candidate}" ;;
+          'gateway status --deep --require-rpc --json') printf '{"rpc":{"ok":true,"server":{"buildId":"%s"}}}' "\${SERVING_BUILD:-candidate}" ;;
           'gateway status --deep --require-rpc') [[ "\${UNHEALTHY_GATEWAY:-0}" == 0 ]] || exit 1 ;;
         esac
         printf '%s' "\${TMPDIR-unset}" > "$FIXTURE_ROOT/service-tmpdir" ;;
@@ -191,7 +190,6 @@ exec "$REAL_NODE" -e 'const fs = require("node:fs"); const { createHash } = requ
         OPENCLAW_INSTALL_BUN_PIN_URL: "https://pin.test/v{version}/pin.json",
         OPENCLAW_INSTALL_BUN_RELEASE_BASE_URL: "https://release.test",
         FIXTURE_ROOT: root,
-        LIFECYCLE_RELEASE: JSON.stringify({ version, buildId: "candidate" }),
         REAL_NODE: node,
         LAUNCHER_SOURCE: join(process.cwd(), "scripts/lib/bun-cli-launcher.mjs"),
         ...env,
@@ -421,8 +419,7 @@ describe("install.sh Bun runtime", () => {
 
   it.each([
     ["running", "running", "yes", "installed", "restart --preserve-definition"],
-    ["running", "running", "yes", "installed", "restart --preserve-definition", "stale"],
-    ["running", "running", "yes", "installed", "restart --preserve-definition", "no-build-id"],
+    ["running", "running", "yes", "installed", "restart --preserve-definition", "previous"],
     ["running", "unloaded", "yes", "installed", "start"],
     ["running", "disabled", "yes", "installed", ""],
     ["running", "unreadable", "no", "", ""],
@@ -433,7 +430,7 @@ describe("install.sh Bun runtime", () => {
     ["stopped", "stopped", "linux", "", ""],
     ["missing", "unloaded", "yes", "installed", ""],
   ])(
-    "refreshes the Gateway observed %s, then %s, with %s support (%s)",
+    "refreshes the Gateway observed %s, then %s, with %s support (%s, %s, serving=%s)",
     (before, after, support, result, resume, servingBuild = "candidate") => {
       const f = fixture();
       if (before !== "missing") {
@@ -456,17 +453,13 @@ describe("install.sh Bun runtime", () => {
         STAGE_SUPPORTED: support,
         STAGE_RESULT: result,
         SERVING_BUILD: servingBuild,
-        LIFECYCLE_RELEASE: JSON.stringify({
-          version,
-          buildId: servingBuild === "no-build-id" ? null : "candidate",
-        }),
       });
-      expect(run.status, output(run)).toBe(
-        policy === "unreadable" || servingBuild === "stale" ? 1 : 0,
-      );
-      if (servingBuild === "no-build-id") {
-        expect(output(run)).toContain("Checking Gateway health only.");
+      if (servingBuild === "previous") {
+        expect(run.status, output(run)).toBe(1);
+        expect(output(run)).toContain("Installed build: candidate\nServing build: previous");
+        return;
       }
+      expect(run.status, output(run)).toBe(policy === "unreadable" ? 1 : 0);
       const calls = readFileSync(join(f.root, "effects"), "utf8")
         .split("\n")
         .filter(
@@ -478,13 +471,9 @@ describe("install.sh Bun runtime", () => {
               `cli:gateway install --runtime bun --runtime-path ${join(f.home, ".openclaw/tools", `bun-${tag}`, "bun")} --force --stage-only --json`,
             ]
           : []),
-        ...(resume ? [`cli:gateway ${resume}${result === "installed" ? " --json" : ""}`] : []),
+        ...(resume ? [`cli:gateway ${resume}`] : []),
         ...(before === "running" && policy === "enabled"
-          ? [
-              result === "installed" && servingBuild !== "no-build-id"
-                ? "cli:gateway status --deep --require-rpc --json"
-                : "cli:gateway status --deep --require-rpc",
-            ]
+          ? [`cli:gateway status --deep --require-rpc${result === "installed" ? " --json" : ""}`]
           : []),
       ]);
     },

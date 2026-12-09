@@ -1075,33 +1075,10 @@ CLI
       expect(result.status, result.stderr + result.stdout).toBe(0);
       expect(result.stdout).toMatch(/^2\.0\.0$/m);
       expect(result.stdout + result.stderr).toContain(
-        "Could not verify that the Gateway is running the expected OpenClaw release",
+        "Could not verify that the Gateway is running the installed OpenClaw release",
       );
     },
   );
-
-  it("shows startup diagnostics and recovery commands when a Bun restart fails", () => {
-    const result = runInstallShell(`
-      source "${SCRIPT_PATH}"
-      BUN_PATH="${nodeExecutable}"
-      failed_cli() { echo '{"ok":false,"error":"restart failed","warnings":["port still busy"],"hints":["openclaw gateway status --deep"]}'; return 1; }
-      resume_macos_gateway failed_cli running installed
-    `);
-    expect(result.status).toBe(1);
-    expect(result.stderr).toContain("port still busy");
-    expect(result.stderr).toContain("openclaw gateway status --deep");
-  });
-
-  it("cannot verify a queued restart that supplies no expected build", () => {
-    const result = runInstallShell(`
-      source "${SCRIPT_PATH}"
-      BUN_PATH="${nodeExecutable}"
-      queued_cli() { echo '{"ok":true,"result":"scheduled"}'; }
-      resume_macos_gateway queued_cli running installed
-    `);
-    expect(result.status).toBe(1);
-    expect(result.stderr).toContain("Gateway restart is scheduled");
-  });
 
   it("requires a legacy Gateway listener to belong to the replacement service", () => {
     const root = tempDirs.make("openclaw-legacy-listener-");
@@ -1126,7 +1103,7 @@ CLI
     const result = runInstallShell(
       `
       source "${SCRIPT_PATH}"
-      VERIFY_INSTALL=1; OPENCLAW_BIN=claw; EXPECTED_GATEWAY_RELEASE="$EXPECTED"
+      VERIFY_INSTALL=1; OPENCLAW_BIN=claw; NPM_GATEWAY_RELEASE="$EXPECTED"
       claw() { if [[ "$1" == --version ]]; then echo 2.0.0; else echo "$ANSWER"; fi; }
       if ANSWER="$FOREIGN" verify_installation true; then exit 9; fi
       ANSWER="$MANAGED" verify_installation true
@@ -3323,7 +3300,7 @@ SH
       mode="$(gateway_service_refresh_plan fixture)"
       echo "$mode"
       if [[ "$mode" == disabled ]]; then
-        VERIFY_INSTALL=1 OPENCLAW_BIN=fixture EXPECTED_GATEWAY_RELEASE='{"buildId":"new"}' verify_installation true "$mode" >&2
+        VERIFY_INSTALL=1 OPENCLAW_BIN=fixture NPM_GATEWAY_RELEASE='{"buildId":"new"}' verify_installation true "$mode" >&2
       fi
     `);
       expect(result.status, result.stderr).toBe(0);

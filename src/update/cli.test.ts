@@ -930,29 +930,22 @@ it("prepares locally when the local Gateway has no usable credentials", async ()
 });
 
 it.each([
-  ["npm", "2026.11.10", true, undefined, "none"],
-  ["npm", "2026.11.7", false, undefined, "none"],
-  ["npm", "2026.11.10", true, "restart", "none"],
-  ["bun", "2026.11.10", true, "restart", "none"],
-  ["npm", "2026.11.10", false, "start", "pending"],
-  ["bun", "2026.11.10", false, "restart", "failed Bun build"],
-  ["bun", "2026.11.10", true, "restart", "restored global npm"],
-  ["bun", "2026.11.10", false, "restart", "different pending release"],
+  { manager: "npm", version: "2026.11.10", target: true, action: undefined, pending: false },
+  { manager: "npm", version: "2026.11.7", target: false, action: undefined, pending: false },
+  { manager: "npm", version: "2026.11.10", target: true, action: "restart", pending: false },
+  { manager: "npm", version: "2026.11.10", target: false, action: "start", pending: true },
+  { manager: "bun", version: "2026.11.10", target: true, action: "restart", pending: false },
 ] as const)(
-  "selects a release for %s %s (adopt=%s, action=%s, %s)",
-  async (manager, version, target, action, trial) => {
-    const pending = trial === "pending" || trial === "different pending release";
+  "lets the resident update from $manager $version without an implicit downgrade ($action, pending=$pending)",
+  async ({ manager, version, target, action, pending }) => {
     const npmPrefix = path.join(home.home, "npm");
-    const npmGlobal = process.platform === "win32" ? npmPrefix : path.join(npmPrefix, "lib");
-    const globalPrefix =
-      manager === "bun" ? path.join(home.home, ".bun", "install", "global") : npmGlobal;
-    const frontend = path.join(globalPrefix, "node_modules", "openclaw");
+    const globalDir =
+      manager === "bun"
+        ? path.join(home.home, ".bun", "install", "global")
+        : path.join(npmPrefix, ...(process.platform === "win32" ? [] : ["lib"]));
+    const frontend = path.join(globalDir, "node_modules", "openclaw");
     const npmBin = process.platform === "win32" ? npmPrefix : path.join(npmPrefix, "bin");
-    const resident =
-      trial === "restored global npm"
-        ? path.join(npmGlobal, "node_modules", "openclaw")
-        : path.join(resolvePrefix(), "releases", "resident", "openclaw");
-    await fs.mkdir(path.join(resolvePrefix(), "releases"), { recursive: true });
+    const resident = path.join(resolvePrefix(), "releases", "resident", "openclaw");
     await fs.mkdir(frontend, { recursive: true });
     await fs.mkdir(resident, { recursive: true });
     await fs.mkdir(npmBin, { recursive: true });
@@ -965,13 +958,6 @@ it.each([
       path.join(resident, "package.json"),
       JSON.stringify({ name: "openclaw", version: "2026.11.8" }),
     );
-    for (const [dir, buildId] of [
-      [frontend, "installed-build"],
-      [resident, "resident-build"],
-    ] as const) {
-      await fs.mkdir(path.join(dir, "dist"));
-      await fs.writeFile(path.join(dir, "dist", "build-info.json"), JSON.stringify({ buildId }));
-    }
     await switchLink(resident);
     const receipt = path.join(home.home, "resident-update.json");
     await fs.writeFile(
@@ -979,30 +965,9 @@ it.each([
       `import fs from "node:fs"; fs.writeFileSync(${JSON.stringify(receipt)}, JSON.stringify(process.argv.slice(2))); if (process.argv.includes("--json")) console.log(JSON.stringify({status:"running",runId:"fixture",phase:"activating"}));`,
     );
     const log = vi.spyOn(defaultRuntime, "log").mockImplementation(() => {});
-    if (trial === "restored global npm" || trial === "failed Bun build") {
-      if (trial === "restored global npm") {
-        await fs.writeFile(
-          path.join(resident, ".openclaw-launcher"),
-          path.join(resolvePrefix(), "openclaw-launcher.mjs"),
-        );
-      }
-      const rejected = await createTrialPending({
-        runId: "rolled-back-run",
-        target: "releases/rejected/openclaw",
-        previous: resident,
-        version,
-        buildId: trial === "failed Bun build" ? "installed-build" : "another-build",
-      });
-      await writeTrial({
-        ...rejected,
-        phase: "rolled-back",
-        outcome: { status: "rolled-back", reason: "trial refused", at: Date.now() },
-      });
-    }
     if (pending) {
       await createTrialPending({
         runId: "prepared-without-forwarding",
-        buildId: "pending-build",
         target: "releases/prepared/openclaw",
         previous: resident,
         version,
@@ -1010,30 +975,20 @@ it.each([
     }
     if (action) {
       vi.spyOn(openclawRoot, "resolveOpenClawPackageRoot").mockResolvedValue(frontend);
-      const json = trial !== "different pending release" && trial !== "failed Bun build";
       const stdout = vi.spyOn(process.stdout, "write").mockImplementation(() => true);
-      const choice = await tryAdoptInstalledPackageForGateway({ json, action });
-      if (pending || trial === "failed Bun build") {
-        await expect(fs.stat(receipt)).rejects.toMatchObject({ code: "ENOENT" });
-        const reason = pending ? "pending" : "rolled-back";
-        expect(choice).toMatchObject({
-          reason,
-          buildId: pending ? "pending-build" : "resident-build",
-        });
-        if (!json) {
-          expect(log).toHaveBeenCalledWith(
-            expect.stringMatching(pending ? /pending.*pending-build/i : /rolled back/i),
-          );
-        }
-        await expect(fs.stat(path.join(frontend, ".openclaw-launcher"))).rejects.toMatchObject({
-          code: "ENOENT",
-        });
-        return;
-      }
-      expect(choice).toMatchObject({ reason: "installed", buildId: "installed-build" });
+      expect(await tryAdoptInstalledPackageForGateway({ json: true, action })).toBe(
+        pending ? "prepared-without-forwarding" : undefined,
+      );
       expect(stdout).not.toHaveBeenCalled();
     } else {
       await runReleaseUpdateCli({ json: false, restart: true, runningRoot: frontend });
+    }
+    if (pending) {
+      await expect(fs.stat(receipt)).rejects.toMatchObject({ code: "ENOENT" });
+      await expect(fs.stat(path.join(frontend, ".openclaw-launcher"))).rejects.toMatchObject({
+        code: "ENOENT",
+      });
+      return;
     }
     const args: string[] = JSON.parse(await fs.readFile(receipt, "utf8"));
     expect(args).toEqual([

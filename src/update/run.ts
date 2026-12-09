@@ -580,7 +580,7 @@ export async function prepareUpdate(params: {
           await recordStep({
             step: "forwarding",
             status: "failed",
-            detail: `The installed CLI could not be attached to the resident launcher: ${formatErrorMessage(error)}. It remains a separate CLI.`,
+            detail: `The npm entry could not be attached to the resident launcher: ${formatErrorMessage(error)}. It remains a separate CLI.`,
           });
         }
       }

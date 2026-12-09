@@ -27,7 +27,6 @@ import { GatewayRestartPreparationError } from "../../infra/restart-intent-error
 import { isWSL } from "../../infra/wsl.js";
 import { defaultRuntime, ExitError } from "../../runtime.js";
 import { getAsyncWorkSignal } from "../../shared/async-work-scope.js";
-import type { GatewayReleaseChoice } from "../../update/cli.js";
 import { formatCliCommand } from "../command-format.js";
 import { formatInvalidConfigRecoveryHint } from "../config-recovery-hints.js";
 import { resolveGatewayTokenForDriftCheck } from "./gateway-token-drift.js";
@@ -203,7 +202,6 @@ export async function runServiceUninstall(params: {
 }
 
 export async function runServiceStart(params: {
-  getGatewayRelease?: () => Promise<GatewayReleaseChoice | undefined>;
   serviceNoun: string;
   service: GatewayService;
   renderStartHints: () => string[];
@@ -251,7 +249,6 @@ export async function runServiceStart(params: {
     emitMessage({
       ok: true,
       result: "started",
-      gatewayRelease: await params.getGatewayRelease?.(),
       message: result.message,
       warnings: mergeWarnings(warnings, result.reportedWarnings),
       service: buildDaemonServiceSnapshot(params.service, result.loaded),
@@ -380,7 +377,6 @@ export async function runServiceStart(params: {
       emitMessage({
         ok: true,
         result: "already-running",
-        gatewayRelease: await params.getGatewayRelease?.(),
         message: `${params.serviceNoun} service already running${pid === undefined ? "" : ` (pid ${pid})`}.`,
         service: buildDaemonServiceSnapshot(params.service, true),
         warnings: warnings.length ? warnings : undefined,
@@ -502,9 +498,6 @@ export async function runServiceStop(params: {
 }
 
 export async function runServiceRestart(params: {
-  getGatewayRelease?: (
-    outcome: GatewayServiceRestartResult["outcome"],
-  ) => Promise<GatewayReleaseChoice | undefined>;
   serviceNoun: string;
   service: GatewayService;
   renderStartHints: () => string[];
@@ -565,14 +558,13 @@ export async function runServiceRestart(params: {
     await params.beforeServiceMutation?.();
     await prepareIntent();
   };
-  const emitScheduledRestart = async (
+  const emitScheduledRestart = (
     restartStatus: ReturnType<typeof describeGatewayServiceRestart>,
     serviceLoaded: boolean,
-  ): Promise<true> => {
+  ): true => {
     emitMessage({
       ok: true,
       result: restartStatus.daemonActionResult,
-      gatewayRelease: await params.getGatewayRelease?.("scheduled"),
       message: restartStatus.message,
       service: buildDaemonServiceSnapshot(params.service, serviceLoaded),
       warnings: warnings.length ? warnings : undefined,
@@ -771,7 +763,6 @@ export async function runServiceRestart(params: {
     emitMessage({
       ok: true,
       result: "restarted",
-      gatewayRelease: await params.getGatewayRelease?.("completed"),
       readiness: postRestartResult ? postRestartResult.readiness : undefined,
       message: handledRecovery?.message ?? handledRepair?.message,
       service: buildDaemonServiceSnapshot(params.service, loaded || recoveredLoadedState === true),

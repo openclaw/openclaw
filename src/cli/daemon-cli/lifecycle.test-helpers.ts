@@ -23,7 +23,7 @@ type CoreRestartParams = Parameters<typeof import("./lifecycle-core.js").runServ
 type RestartPostCheckContext = Parameters<NonNullable<CoreRestartParams["postRestartCheck"]>>[0];
 export type RestartParams = Pick<
   CoreRestartParams,
-  "opts" | "beforeServiceMutation" | "readDriftContext" | "getGatewayRelease"
+  "opts" | "beforeServiceMutation" | "readDriftContext"
 > & {
   repairLoadedService?: (ctx: {
     json: boolean;

@@ -26,7 +26,7 @@ import { resolveLegacyGatewayManagedUpdateLeaseDatabasePath } from "../infra/upd
 import { readPackageForwardingLauncher } from "../infra/update-npm-frontend.js";
 import { ignoreNonCleanupCommandError } from "../process/exec-result.js";
 import { runCommandWithTimeout } from "../process/exec.js";
-import { readTrial, resolvePrefix, type Trial } from "./store.js";
+import { resolvePrefix } from "./store.js";
 
 type CheckoutIdentity = NonNullable<UpdateRunParams["checkout"]>;
 
@@ -251,7 +251,7 @@ export async function checkUpdateInstallationSlot(
 }
 
 /** Explicit local package adoption is not installation identity and never admits an RPC caller. */
-export async function resolveInstalledPackageFrontend(root: string, trial?: Trial | null) {
+export async function resolveInstalledPackageFrontend(root: string) {
   const prefix = resolvePrefix();
   const selected = await fs.realpath(path.join(prefix, "openclaw")).catch((error: unknown) => {
     if (!hasErrnoCode(error, "ENOENT")) {
@@ -273,19 +273,10 @@ export async function resolveInstalledPackageFrontend(root: string, trial?: Tria
     !("packageRoot" in frontend) ||
     !("packageRoot" in resident) ||
     frontend.packageRoot === resident.packageRoot ||
+    !selected.startsWith(path.join(await fs.realpath(prefix), "releases") + path.sep) ||
     (await resolveUpdateInstallKind(root)) !== "package"
   ) {
     return undefined;
-  }
-  if (!selected.startsWith(path.join(await fs.realpath(prefix), "releases") + path.sep)) {
-    const lastTrial = trial === undefined ? await readTrial(prefix) : trial;
-    if (
-      lastTrial?.phase !== "rolled-back" ||
-      (await fs.realpath(path.resolve(prefix, lastTrial.previous)).catch(ignoreMissingPath)) !==
-        selected
-    ) {
-      return undefined;
-    }
   }
   const manager = await detectGlobalInstallManagerForRoot(runCommandWithTimeout, root, 10_000);
   if (manager !== "npm" && manager !== "bun") {
@@ -298,6 +289,6 @@ export async function resolveInstalledPackageFrontend(root: string, trial?: Tria
     readBuiltGatewayBuildId(selected),
   ]);
   return version && selectedVersion
-    ? { root, version, selectedVersion, buildId, selectedBuildId }
+    ? { root, selected, version, selectedVersion, buildId, selectedBuildId }
     : undefined;
 }
