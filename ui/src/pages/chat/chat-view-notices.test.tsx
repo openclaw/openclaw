@@ -396,7 +396,7 @@ describe("chat view notice integration", () => {
       },
     );
 
-    it("keeps request errors in the shared toast with raw diagnostic copy", async () => {
+    it("keeps diagnostic disclosure and copy in the persistent request error", async () => {
       const writeText = vi.fn().mockResolvedValue(undefined);
       vi.stubGlobal("navigator", { clipboard: { writeText } });
       const diagnostic =
@@ -412,6 +412,7 @@ describe("chat view notice integration", () => {
       });
       const alert = await waitForElement(container, ".chat-error.app-toast");
       expect(alert.getAttribute("role")).toBe("alert");
+      expect(alert.classList.contains("app-toast--single-row")).toBe(false);
       const details = requireElement(alert, "details", "request disclosure");
       expect(details.hasAttribute("open")).toBe(false);
       const fullDiagnostic = requireElement(

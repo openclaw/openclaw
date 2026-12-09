@@ -19,6 +19,7 @@ const enDreaming = {
         "The nightly dreaming sweep will stop for every agent, not only this agent. Existing memories stay; nothing new gets promoted. This applies right away.",
       disableConfirm: "Turn off dreaming",
       saving: "Saving…",
+      validationRejected: "OpenClaw rejected the Dreaming settings change.",
       failed:
         "OpenClaw couldn’t confirm the change to dreaming. Select Cancel, then Refresh to check the current setting.",
     },

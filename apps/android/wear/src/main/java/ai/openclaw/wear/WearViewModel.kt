@@ -559,6 +559,16 @@ internal class WearViewModel(
     loadSessions()
   }
 
+  fun refreshFromControls() {
+    mutableState.update { state ->
+      state.copy(
+        selectedSession = state.selectedSession?.copy(phoneAgentIdAtNotificationOpen = null),
+        sessionToRestore = state.sessionToRestore?.copy(phoneAgentIdAtNotificationOpen = null),
+      )
+    }
+    refresh()
+  }
+
   fun setAgentPulseVisible(visible: Boolean) {
     if (agentPulseVisible == visible) {
       if (visible && agentPulsePollJob?.isActive != true) {
@@ -1233,11 +1243,14 @@ internal class WearViewModel(
           }
           val remembered = mutableState.value.sessionToRestore?.takeIf { it.phoneNodeId == status.phoneNodeId }
           val preferredSession = requestedSession ?: previousSession ?: remembered
+          val restoreAgentId = preferredSession?.phoneAgentIdAtNotificationOpen?.takeIf { it == status.activeAgentId }
+          val fromNotification = requestedSession != null || restoreAgentId != null
           val sessionList =
             if (status.connected) {
               repository.sessions(
                 expectedNodeId = status.phoneNodeId,
                 selectedSession = preferredSession,
+                fromNotification = fromNotification,
                 expectedGatewayRoute = status.gatewayRoute,
                 capabilities = status.capabilities,
               )
@@ -1263,13 +1276,22 @@ internal class WearViewModel(
               statusSessionKey = status.activeSessionKey,
               sessionListAgentId = sessionList.activeAgentId,
             )
+          val rosterAgentId = sessionList.activeAgentId ?: status.activeAgentId
           val retainedSession =
-            preferredSession?.takeIf { previous ->
-              sessionList.selectedSessionValid &&
-                previous.gatewayRoute == sessionList.gatewayRoute &&
-                previous.phoneNodeId == sessionList.phoneNodeId &&
-                sessionList.sessions.none { session -> session.key == previous.key }
-            }
+            preferredSession
+              ?.takeIf { previous ->
+                sessionList.selectedSessionValid &&
+                  (restoreAgentId == null || restoreAgentId == rosterAgentId) &&
+                  previous.gatewayRoute == sessionList.gatewayRoute &&
+                  previous.phoneNodeId == sessionList.phoneNodeId &&
+                  sessionList.sessions.none { session -> session.key == previous.key }
+              }?.let { session ->
+                val agentId = sessionList.selectedSessionAgentId ?: session.agentId
+                session.copy(
+                  agentId = agentId,
+                  phoneAgentIdAtNotificationOpen = rosterAgentId.takeIf { fromNotification && agentId != null && it != agentId },
+                )
+              }
           val listedSessions = retainedSession?.let { listOf(it) + sessionList.sessions } ?: sessionList.sessions
           val projectedSessions =
             phoneActiveKey
@@ -1359,10 +1381,7 @@ internal class WearViewModel(
               phoneNodeId = status.phoneNodeId,
               gatewayRoute = status.gatewayRoute,
               agents = agents,
-              activeAgentId =
-                sessionList.activeAgentId
-                  ?: status.activeAgentId
-                  ?: agents.firstOrNull(WearAgent::selected)?.id,
+              activeAgentId = rosterAgentId ?: agents.firstOrNull(WearAgent::selected)?.id,
               selectedModelRef = selectedModelRef,
               models = modelList.models,
               modelCatalogRefreshFailed = modelList.refreshFailed,

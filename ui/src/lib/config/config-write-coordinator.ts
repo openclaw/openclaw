@@ -631,9 +631,9 @@ export function createConfigWriteCoordinator({
     },
     // Patches share suspension/drain ownership but do not submit the form draft;
     // flush its debounce before patching and re-arm it afterward if still dirty.
-    patch: (options) =>
+    patch: (options, onFailureReported) =>
       canDispatchConfigMutation("config.patch") && (options.canDispatch?.() ?? true)
-        ? patches.queue(() => ({ options }))
+        ? patches.queue(() => ({ options }), onFailureReported)
         : Promise.resolve(false),
     patchFromSnapshot: (build) =>
       canDispatchConfigMutation("config.patch")

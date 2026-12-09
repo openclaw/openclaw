@@ -525,8 +525,6 @@ export function prepareProjectedSessionSharing(params: {
     roleProfile:
       actor?.kind === "operator" && retained?.aliases.has(actor.profileId) ? retained : undefined,
   };
-  const retainedSnapshot = params.owner ? projectedSharingKeys.get(params.owner) : undefined;
-  const publication = runtimeConfigPublication.current;
   const principal = client?.internal?.openclawIdPrincipal;
   const subject = operatorRoleSubject(roleProfile);
   const rolesEnforced = isOperatorRoleEnforcedFor(cfg, subject) || subject.openclawIdMember;
@@ -535,16 +533,20 @@ export function prepareProjectedSessionSharing(params: {
       ? client?.internal?.scheduledRequesterCeiling?.role
       : actor?.kind === "operator" && client?.internal?.operatorRunAuthority
         ? resolveOperatorRolePolicy(client, cfg)
-        : openclawIdSubjectRolePolicy(principal, () =>
-            retainedSnapshot?.sharing &&
-            publication?.config === cfg &&
-            retainedSnapshot.facts[0] === cfg &&
-            retainedSnapshot.facts[1] === publication.revision &&
-            retainedSnapshot.facts[11] === rolesEnforced &&
-            retainedSnapshot.facts[16] === roleProfile &&
-            retainedSnapshot.facts[17] === roleProfile?.role &&
-            retainedSnapshot.facts[18] === roleProfile?.githubLogin &&
-            retainedSnapshot.facts[19] === roleProfile?.profileId
+        : openclawIdSubjectRolePolicy(principal, () => {
+            const retainedSnapshot = params.owner
+              ? projectedSharingKeys.get(params.owner)
+              : undefined;
+            const publication = runtimeConfigPublication.current;
+            return retainedSnapshot?.sharing &&
+              publication?.config === cfg &&
+              retainedSnapshot.facts[0] === cfg &&
+              retainedSnapshot.facts[1] === publication.revision &&
+              retainedSnapshot.facts[11] === rolesEnforced &&
+              retainedSnapshot.facts[16] === roleProfile &&
+              retainedSnapshot.facts[17] === roleProfile?.role &&
+              retainedSnapshot.facts[18] === roleProfile?.githubLogin &&
+              retainedSnapshot.facts[19] === roleProfile?.profileId
               ? retainedSnapshot.sharing.policy
               : resolveOperatorRolePolicyForAssignment(
                   roleProfile?.profileId,
@@ -552,8 +554,8 @@ export function prepareProjectedSessionSharing(params: {
                   cfg,
                   roleProfile?.githubLogin ?? null,
                   operatorRoleSubject(roleProfile),
-                ),
-          );
+                );
+          });
   const ownerEquivalent =
     !identity && rolesEnforced && isSessionSharingOwnerEquivalent(client, actor);
   const scopes = client?.connect?.scopes;
