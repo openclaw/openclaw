@@ -90,7 +90,13 @@ describe("renderPresentationForDelivery", () => {
         renderPresentation: () => null,
       };
 
-      expect(await renderPresentationForDelivery(handler, { ...fallbackPayload, text })).toEqual({
+      expect(
+        await renderPresentationForDelivery(handler, {
+          ...fallbackPayload,
+          text,
+          presentation: { title: "Status", blocks: [tableBlock] },
+        }),
+      ).toEqual({
         text: "Status\n\nSession status (table)\n- Item: Model; Value: anthropic/claude-haiku-4-5",
       });
     },
