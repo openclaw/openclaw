@@ -117,7 +117,8 @@ Drag a row above or below another pin to change that order. Personal pinning,
 reordering, and rail shortcuts do not require shared-group write access.
 To add an icon to the rail, drag the session onto the rail explicitly. Sidebar
 pins and rail shortcuts are independent: removing one leaves the other intact.
-Archived pins leave Pinned until restored.
+Archived pins leave Pinned until restored. On the **Sessions** page, select the
+**Pinned** heading to collapse or reopen the list without changing your pins.
 
 A person shortcut opens that person's accessible work. Going offline does not
 remove a saved shortcut. A pin does not grant access: destinations still apply
