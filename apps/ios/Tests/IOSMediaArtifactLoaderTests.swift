@@ -3,6 +3,7 @@ import OpenClawChatUI
 import OpenClawKit
 import OpenClawProtocol
 import Testing
+import UIKit
 import XCTest
 @testable import OpenClaw
 
@@ -363,7 +364,12 @@ struct IOSMediaArtifactLoaderTests {
         }
     }
 
-    @Test @MainActor func `tile preview uses only the ticketed thumbnail and the small byte limit`() async throws {
+    @Test(arguments: ["image/webp", "image/jpeg", "application/octet-stream", "image/png"])
+    @MainActor func `tile preview preserves ticketed rendition`(mimeType: String) async throws {
+        let pixel = try #require(Data(base64Encoded: "UklGRiIAAABXRUJQVlA4TBUAAAAvAUAAEA8Q8x/zHwyFAAKgoInofzQA"))
+        let expectedType = mimeType == "image/webp" ? "image/webp" : "image/jpeg"
+        let bytes = try expectedType == "image/webp" ? pixel :
+            #require(UIImage(data: pixel)?.jpegData(compressionQuality: 0.8))
         let config = try Self.config(url: #require(URL(string: "wss://gateway.example/mounted%20gateway")))
         let loader = IOSMediaArtifactLoader(connectionProvider: {
             .init(config: config, gatewayID: "test", customHeaders: ["X-Proxy-Token": "proxy"])
@@ -375,7 +381,7 @@ struct IOSMediaArtifactLoaderTests {
                     request.url?.absoluteString == "https://gateway.example/mounted%20gateway" +
                     "/api/chat/media/outgoing/agent%3Amain%3Amain/abc/thumbnail?mediaTicket=grant/ticket&width=480")
                 #expect(request.value(forHTTPHeaderField: "X-Proxy-Token") == "proxy")
-                return try Self.response(for: request, mimeType: "image/webp", data: Data([1, 2]))
+                return try Self.response(for: request, mimeType: mimeType, data: bytes)
             }
         })
         let item = ArtifactSummary(
@@ -387,7 +393,9 @@ struct IOSMediaArtifactLoaderTests {
         let response = ArtifactsDownloadResult(
             artifact: item,
             url: "/api/chat/media/outgoing/agent%3Amain%3Amain/abc/full?mediaTicket=grant%2Fticket")
-        #expect(try await loader.tileThumbnail(from: response, expectedGatewayID: "test") == Data([1, 2]))
+        let media = try await loader.tileThumbnail(from: response, expectedGatewayID: "test")
+        #expect(media.data == bytes)
+        #expect(media.mimeType == expectedType)
         for url in ["https://external.test/full", "/api/chat/media/outgoing/main/abc/full", "/arbitrary/full"] {
             await #expect(throws: IOSMediaArtifactLoader.LoadError.invalidSource) {
                 try await loader.tileThumbnail(from: .init(artifact: item, url: url), expectedGatewayID: "test")
@@ -395,7 +403,23 @@ struct IOSMediaArtifactLoaderTests {
         }
     }
 
-    @Test func `tile preview rejects inline originals and oversized renditions without HTTP`() async throws {
+    @Test @MainActor func `tile preview rejects unreadable image`() async throws {
+        let config = Self.config()
+        let loader = IOSMediaArtifactLoader(connectionProvider: {
+            .init(config: config, gatewayID: "test", customHeaders: [:])
+        }, requestFactory: { _, _ in
+            { request in try Self.response(for: request, mimeType: "image/webp", data: Data("not an image".utf8)) }
+        })
+        let response = ArtifactsDownloadResult(
+            artifact: .init(
+                id: "abc", type: "image", title: "Tile", mimetype: "image/png", download: ["mode": AnyCodable("url")]),
+            url: "/api/chat/media/outgoing/agent%3Amain%3Amain/abc/full?mediaTicket=ticket")
+        await #expect(throws: IOSMediaArtifactLoader.LoadError.unsupportedMediaType) {
+            try await loader.tileThumbnail(from: response, expectedGatewayID: "test")
+        }
+    }
+
+    @Test func `tile preview rejects inline originals and oversized renditions`() async throws {
         let loader = IOSMediaArtifactLoader(connectionProvider: { nil }, requestFactory: { _, _ in
             Issue.record("Inline preview must never request the original")
             return { _ in throw CancellationError() }
@@ -411,7 +435,9 @@ struct IOSMediaArtifactLoaderTests {
                 encoding: "base64",
                 data: Data(repeating: 1, count: bytes).base64EncodedString())
         }
-        #expect(try await loader.tileThumbnail(from: inline("image/webp", 2), expectedGatewayID: "g") == Data([1, 1]))
+        let webp = try await loader.tileThumbnail(from: inline("image/webp", 2), expectedGatewayID: "g")
+        #expect(webp.data == Data([1, 1]))
+        #expect(webp.mimeType == "image/webp")
         await #expect(throws: IOSMediaArtifactLoader.LoadError.invalidResponse) {
             try await loader.tileThumbnail(from: inline("image/png", 2), expectedGatewayID: "g")
         }

@@ -1,3 +1,4 @@
+import { Buffer } from "node:buffer";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { Type } from "typebox";
 import {
@@ -7,6 +8,7 @@ import {
 import { getAgentToolAssistantTurnId } from "../../packages/agent-core/src/tool-execution-context.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { pruneMapToMaxSize } from "../infra/map-size.js";
+import { truncateUtf8Prefix, truncateUtf8Suffix } from "../utils/utf8-truncate.js";
 import { finalizeAgentToolAvailability } from "./agent-tool-availability.js";
 import type { HookContext } from "./agent-tools.before-tool-call.js";
 import { CODE_MODE_NODES_TOOL_ID, isCodeModeSwarmAvailable } from "./code-mode-bridge.js";
@@ -24,7 +26,7 @@ import {
 } from "./code-mode-errors.js";
 import { runCodeModeExec, runWait } from "./code-mode-execution.js";
 import { runCodeModeScriptHeadless } from "./code-mode-headless.js";
-import { isCodeModeTruncationMarker } from "./code-mode-json.js";
+import { isCodeModeTruncationMarker, takeRetainedCodeModeValue } from "./code-mode-json.js";
 import { describeCodeModeNamespacesForPrompt } from "./code-mode-namespaces.js";
 import { markCodeModePermissionChangeResult } from "./code-mode-permission-change.js";
 import { getPreparedCodeModeCatalogBindings } from "./code-mode-prepared-catalog.js";
@@ -287,6 +289,21 @@ function renderCompletedText(
   const render = (value: unknown) => {
     if (isCodeModeTruncationMarker(value)) {
       return `${value.prefix}\n… ${value.omittedBytes} bytes cut; ${value.guidance} …\n${value.suffix}`;
+    }
+    const retained = takeRetainedCodeModeValue(value);
+    if (retained) {
+      const full = runtime?.ownToolText(retained.json) ?? retained.json;
+      const budget = Buffer.byteLength(JSON.stringify(retained.marker));
+      const fullBytes = Buffer.byteLength(full);
+      if (fullBytes <= budget) {
+        return full;
+      }
+      const cut = (bytes: number) =>
+        `\n… ${bytes} bytes cut; full result: results.load(${JSON.stringify(retained.marker.reference.id)}) in a later exec …\n`;
+      const half = Math.floor((budget - Buffer.byteLength(cut(fullBytes))) / 2);
+      const head = truncateUtf8Prefix(full, half);
+      const tail = truncateUtf8Suffix(full.slice(head.length), half);
+      return `${head}${cut(fullBytes - Buffer.byteLength(head) - Buffer.byteLength(tail))}${tail}`;
     }
     const text = typeof value === "string" ? value : JSON.stringify(value);
     return runtime?.ownToolText(text) ?? text;
