@@ -147,6 +147,11 @@ after you install one. **Choose another AI** returns to the list. **More
 providers** lists the other supported sign-in options. OpenClaw runs a live AI
 test and finishes setup automatically once the connection is verified.
 
+For ChatGPT, finish sign-in and approve the connection in your browser. The Mac
+app picks up the result without another click. If the browser cannot return to
+OpenClaw automatically, paste the final browser address into the ChatGPT card
+for that same sign-in attempt. If the attempt has expired, start a new one.
+
 See [AI connection options](/start/onboarding#ai-connection-options) below for login reuse,
 local models, and custom endpoints.
 </Step>
