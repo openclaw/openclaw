@@ -8,10 +8,18 @@ export function installModelPickerLayout() {
     return;
   }
   installed = true;
-  const height = Object.getOwnPropertyDescriptor(HTMLElement.prototype, "offsetHeight")!.get!;
-  const width = Object.getOwnPropertyDescriptor(HTMLElement.prototype, "offsetWidth")!.get!;
-  const readHeight = vi.isMockFunction(height) ? height.getMockImplementation()! : height;
-  const readWidth = vi.isMockFunction(width) ? width.getMockImplementation()! : width;
+  const height = Object.getOwnPropertyDescriptor(HTMLElement.prototype, "offsetHeight")!;
+  const width = Object.getOwnPropertyDescriptor(HTMLElement.prototype, "offsetWidth")!;
+  const readHeight = vi.isMockFunction(height.get)
+    ? height.get.getMockImplementation()!
+    : function (this: HTMLElement) {
+        return height.get!.call(this);
+      };
+  const readWidth = vi.isMockFunction(width.get)
+    ? width.get.getMockImplementation()!
+    : function (this: HTMLElement) {
+        return width.get!.call(this);
+      };
   const heightMock = vi
     .spyOn(HTMLElement.prototype, "offsetHeight", "get")
     .mockImplementation(function (this: HTMLElement) {
