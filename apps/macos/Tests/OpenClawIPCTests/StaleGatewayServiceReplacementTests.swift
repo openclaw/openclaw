@@ -42,11 +42,20 @@ struct StaleGatewayServiceReplacementTests {
         defer { try? FileManager.default.removeItem(at: releases) }
         let trial = releases.appendingPathComponent(".trial")
         try Data(#"{"phase":"\#(phase)"}"#.utf8).write(to: trial)
+        let started = Date()
+        let startGrace: TimeInterval = fails ? 0.1 : 0
         var committed = false
         let settle = {
             try await StaleGatewayServiceReplacement.awaitTrial(
-                releases: releases, restartError: "restart refused", deadline: .distantFuture, startGrace: -.infinity)
+                releases: releases,
+                restartError: "restart refused",
+                deadline: started.addingTimeInterval(30),
+                startGrace: startGrace)
             { @MainActor in
+                if fails {
+                    try await Task.sleep(for: .milliseconds(100))
+                    return
+                }
                 try #require(!committed)
                 try Data(#"{"phase":"committed"}"#.utf8).write(to: trial)
                 committed = true
@@ -55,6 +64,7 @@ struct StaleGatewayServiceReplacementTests {
         if fails {
             let error = await #expect(throws: StaleGatewayServiceReplacement.Failure.self) { try await settle() }
             #expect(error?.message == "restart refused")
+            #expect(Date().timeIntervalSince(started) >= startGrace)
         } else {
             try await settle()
             #expect(committed)
