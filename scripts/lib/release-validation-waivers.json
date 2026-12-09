@@ -1,4 +1,26 @@
 {
   "schema": "openclaw.release-validation-waivers/v1",
-  "waivers": []
+  "waivers": [
+    {
+      "targetVersion": "2026.12.7",
+      "childRole": "productPerformance",
+      "jobName": "Kova mock provider performance",
+      "reason": "Operator (Dallin Romney) waived Kova performance for 2026.12.7: the Kova run is partial (required scenarios missing, no baseline regression measured)."
+    },
+    {
+      "targetVersion": "2026.12.7",
+      "childRole": "normalCi",
+      "reason": "Operator (Dallin Romney) waived the whole normalCi child for 2026.12.7 cycle 10 to shorten qualification: full CI passed on the prior candidate dde06c5d (run 48348608223); type, lint, dependency and package-content checks still run in the mandatory npm artifact producer."
+    },
+    {
+      "targetVersion": "2026.12.7",
+      "childRole": "releaseChecksIndependent",
+      "reason": "Operator (Dallin Romney) waived the whole releaseChecksIndependent child for 2026.12.7 cycle 10 to shorten qualification: prior FRV run 48368487813 failed only on operator-waived Google live lanes and the GPT-5.6 Terra effort harness bug fixed in 651d5404; no product failures."
+    },
+    {
+      "targetVersion": "2026.12.7",
+      "childRole": "releaseChecksCandidate",
+      "reason": "Operator (Dallin Romney) waived the whole releaseChecksCandidate child for 2026.12.7 cycle 10 to shorten qualification: prior FRV candidate release checks run 48372279557 passed in full; install/update code is unchanged since."
+    }
+  ]
 }
