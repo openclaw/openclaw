@@ -1,6 +1,9 @@
+import { AgentHarnessPreflightError } from "openclaw/plugin-sdk/agent-harness-registration";
+import { CodexAppServerUnsafeSubscriptionError } from "./attempt-client-cleanup.js";
 import type { CodexRunAttemptParams } from "./attempt-params.js";
 import { createCodexAttemptPreparationTiming } from "./attempt-preparation-timing.js";
 import { attemptTerminal, type EmbeddedRunAttemptResult } from "./attempt-terminal.js";
+import { CodexSelectedHistoryOverflowError } from "./context-engine-history-items.js";
 import { CODEX_TURN_START_TEXT_INPUT_MAX_CHARS } from "./context-engine-projection.js";
 import { codexPrewriteRejectionCause } from "./rpc-error.js";
 import { activateCodexAttemptTurn } from "./run-attempt-active-turn.js";
@@ -218,7 +221,16 @@ export async function runCodexAppServerAttempt(
       runtime.nativeExecutionPolicy.release();
     }
   } catch (error) {
-    throw codexPrewriteRejectionCause(error);
+    const rejection = codexPrewriteRejectionCause(error);
+    const historyError =
+      rejection instanceof CodexAppServerUnsafeSubscriptionError ? rejection.cause : rejection;
+    if (historyError instanceof CodexSelectedHistoryOverflowError) {
+      throw new AgentHarnessPreflightError(historyError.message, {
+        cause: rejection,
+        userMessage: historyError.message,
+      });
+    }
+    throw rejection;
   } finally {
     // Preparation can fail before the active turn installs its terminal freeze.
     try {

@@ -22,6 +22,8 @@ const FRAME_BYTES = Buffer.byteLength(FRAGMENT_PREFIX + FRAGMENT_SUFFIX);
 const PAYLOAD_BYTES = 8192 - FRAME_BYTES;
 const HISTORY_OVERFLOW =
   "Selected history or restored attachments exceed their rendered allowance. Start a new conversation with a smaller attachment.";
+
+export class CodexSelectedHistoryOverflowError extends CodexContextAttachmentError {}
 type ProjectionParams = Parameters<typeof projectContextEngineAssemblyForCodex>[0];
 type PromptBudget = NonNullable<
   Parameters<typeof assembleHarnessContextEngine>[0]["promptBudget"]
@@ -120,7 +122,7 @@ export async function buildCodexSelectedHistoryItems(params: {
     const separator = hasMessage ? "\n\n" : "";
     const remaining = maxChars - used - separator.length - label.length - body.length;
     if (body && remaining < 0) {
-      throw new CodexContextAttachmentError(HISTORY_OVERFLOW);
+      throw new CodexSelectedHistoryOverflowError(HISTORY_OVERFLOW);
     }
     const files =
       message.role === "user"
@@ -133,7 +135,7 @@ export async function buildCodexSelectedHistoryItems(params: {
     const quoted = neutralizeCodexExplicitMentionSigils(separator + label + text);
     used += quoted.length + measureCodexContextImageChars(files?.images ?? []);
     if (used > maxChars) {
-      throw new CodexContextAttachmentError(HISTORY_OVERFLOW);
+      throw new CodexSelectedHistoryOverflowError(HISTORY_OVERFLOW);
     }
     pending.push(quoted);
     hasMessage = true;

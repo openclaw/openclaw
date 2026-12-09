@@ -197,10 +197,12 @@ engine must fully control the model's history and compaction.
 
 Selected saved attachments are restored under the same finite remaining history
 allowance used for assembly. Complete restored text, file wrappers, sender
-labels, separators, and image estimates consume that allowance together. An
-expansion that exceeds it stops before native history or inference is dispatched,
-instead of silently clipping the selected quote. Existing file-extraction limits
-and visible extraction dispositions remain the host media owner's policy.
+labels, separators, and image estimates consume that allowance together. If the
+selected history exceeds it, OpenClaw stops before sending history or starting
+inference and skips model fallback. Start a new session with a smaller
+attachment. The existing session keeps its chat history. Existing
+file-extraction limits and visible extraction dispositions remain the host media
+owner's policy.
 
 Ordinary assembly failures retain the existing prompt fallback. Saved attachment
 failures, continuations, and runtime refreshes retain their stricter handling.

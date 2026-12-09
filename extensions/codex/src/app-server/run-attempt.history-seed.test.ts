@@ -6,7 +6,7 @@ import { openFileBackedSessionManagerForTest } from "openclaw/plugin-sdk/agent-r
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
 import { initializeGlobalHookRunner } from "openclaw/plugin-sdk/hook-runtime";
 import { createMockPluginRegistry } from "openclaw/plugin-sdk/plugin-test-runtime";
-import { expect, it, vi } from "vitest";
+import { assert, expect, it, vi } from "vitest";
 import { readAttemptTerminal } from "./attempt-terminal.test-helper.js";
 import { buildCodexSelectedHistoryItems } from "./context-engine-history-items.js";
 import { isJsonObject, type JsonValue } from "./protocol.js";
@@ -359,6 +359,83 @@ it("rejects restored media that exceeds selected-history bytes despite fitting i
     }),
   ).rejects.toThrow("Selected history or restored attachments exceed their rendered allowance");
 });
+
+it.for(["selected text", "restored attachment"] as const)(
+  "surfaces the local allowance error for %s without attempting another model",
+  async (source, { codexHistoryFallback }) => {
+    if (!codexHistoryFallback) {
+      throw new Error("Expected the Codex history fallback fixture");
+    }
+    const { params, assemble } = seedParams();
+    params.authoredContextTokenCap = 40_000;
+    params.contextTokenBudget = 40_000;
+    const oversizedText = "h".repeat(180_000);
+    const message = userMessage(source === "selected text" ? oversizedText : original, 1);
+    await openFileBackedSessionManagerForTest(params.sessionFile, {
+      sessionId: params.sessionId,
+    }).appendMessageAsync(message);
+    const transcript = await fs.readFile(params.sessionFile);
+    assemble.mockResolvedValue({ messages: [message], estimatedTokens: 20 });
+    const attachmentPath = path.join(tempDir, "saved-image.png");
+    const attachmentBytes = Buffer.alloc(135_000, 0xa5);
+    if (source === "restored attachment") {
+      await fs.writeFile(attachmentPath, attachmentBytes);
+      params.hostCapabilities = {
+        ...params.hostCapabilities,
+        prepareBoundedSeed: async () => [message],
+        prepareContextMedia: async () => ({
+          images: [
+            {
+              type: "image",
+              mimeType: "image/png",
+              data: await fs.readFile(attachmentPath, "base64"),
+            },
+          ],
+        }),
+      };
+    }
+    const harness = createStartedThreadHarness(
+      async (method) => {
+        if (source === "restored attachment" && method === "thread/delete") {
+          throw new Error("Synthetic provisional thread cleanup failure");
+        }
+        return undefined;
+      },
+      { persistedThreads: [] },
+    );
+    const secondary = vi.fn(async () => {
+      throw Object.assign(new Error("Synthetic provider billing failure"), { status: 402 });
+    });
+    const guidance =
+      "Selected history or restored attachments exceed their rendered allowance. Start a new conversation with a smaller attachment.";
+    const run = codexHistoryFallback.runWithModelFallback({
+      cfg: undefined,
+      provider: "openai",
+      model: params.modelId,
+      manifestPlugins: [],
+      fallbacksOverride: ["anthropic/fixture-model"],
+      run: async (provider) =>
+        provider === "openai" ? await runCodexAppServerAttempt(params) : await secondary(),
+    });
+    await expect(run).rejects.toMatchObject({ message: guidance, userMessage: guidance });
+    await run.catch(async (error: unknown) => {
+      assert.instanceOf(error, Error);
+      expect(
+        await codexHistoryFallback.buildExternalRunFailureReply({ message: error.message, error }),
+      ).toEqual({ text: guidance, isGenericRunnerFailure: false });
+    });
+    expect(secondary).not.toHaveBeenCalled();
+    expect(harness.requests.some(({ method }) => method === "thread/delete")).toBe(
+      source === "restored attachment",
+    );
+    expect(harness.requests.some(({ method }) => method === "turn/start")).toBe(false);
+    expect(selectedHistoryRequests(harness.requests)).toEqual([]);
+    expect((await fs.readFile(params.sessionFile)).equals(transcript)).toBe(true);
+    if (source === "restored attachment") {
+      expect((await fs.readFile(attachmentPath)).equals(attachmentBytes)).toBe(true);
+    }
+  },
+);
 
 it("installs >1,048,576 characters in UTF-8-bounded quotes with ordered media before readiness", async () => {
   const { params, assemble } = seedParams();

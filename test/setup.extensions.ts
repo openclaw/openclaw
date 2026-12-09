@@ -19,6 +19,17 @@ beforeEach(async (context) => {
       typeof import("../src/infra/worker-cpu.js")
     >("../src/infra/worker-cpu.js");
     let stop: (() => Promise<void>) | undefined;
+    context.codexHistoryFallback = {
+      buildExternalRunFailureReply: async (...args) => {
+        const { buildExternalRunFailureReply } =
+          await import("../src/auto-reply/reply/agent-runner-failure-reply.js");
+        return buildExternalRunFailureReply(...args);
+      },
+      runWithModelFallback: async (params) => {
+        const { runWithModelFallback } = await import("../src/agents/model-fallback-runner.js");
+        return await runWithModelFallback(params);
+      },
+    };
     context.codexAttemptRuntime = {
       readWorkerPools: getTrackedWorkerPoolSnapshot,
       start: async () => {
