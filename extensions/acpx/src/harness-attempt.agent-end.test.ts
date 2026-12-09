@@ -487,3 +487,69 @@ describe("runAcpHarnessAttempt assistant segments", () => {
     expect(lateText).toEqual([]);
   });
 });
+
+describe("runAcpHarnessAttempt transcript continuations", () => {
+  it.each([undefined, "saved-user-1:acp:stalled"])(
+    "continues from the saved user turn when no transcript recorder is attached (last request %s)",
+    async (lastRequestId) => {
+      sessionMock.openModelContext.mockImplementation(async () => ({
+        getBranch: () => [
+          {
+            type: "message",
+            id: "saved-user-1",
+            message: { role: "user", content: "SAVED_QUESTION", timestamp: 1 },
+          },
+          ...(lastRequestId
+            ? [
+                {
+                  type: "message",
+                  id: "newer-user-2",
+                  parentId: "saved-user-1",
+                  message: { role: "user", content: "NEWER_QUESTION", timestamp: 2 },
+                },
+              ]
+            : []),
+        ],
+        buildSessionContext: () => ({ messages: snapshotMessages }),
+      }));
+      let requestId: string | undefined;
+      let text: string | undefined;
+      streamMock.consume.mockImplementation(
+        async (params: {
+          turn: { requestId: string; text: string };
+          onPromptStarted?: () => Promise<void>;
+          onOutputEvent?: (event: Record<string, unknown>) => Promise<void>;
+        }) => {
+          requestId = params.turn.requestId;
+          text = params.turn.text;
+          await params.onPromptStarted?.();
+          await params.onOutputEvent?.({
+            type: "text_delta",
+            stream: "assistant",
+            text: "Resumed",
+          });
+          return { sawOutput: true, terminalStatus: "completed" };
+        },
+      );
+
+      const runtime = makeRuntime();
+      vi.mocked(runtime.getStatus).mockResolvedValue({
+        models: { currentModelId: "test-model", availableModelIds: ["test-model"] },
+        lastRequestId,
+      });
+      const result = await runAttempt(
+        makeInput({
+          userTurnTranscriptRecorder: undefined,
+          suppressNextUserMessagePersistence: true,
+        }),
+        runtime,
+      );
+
+      expect(result.terminal).toEqual({ kind: "ok" });
+      expect(result.assistantTexts).toEqual(["Resumed"]);
+      expect(requestId).toMatch(/^saved-user-1:acp:/);
+      expect(text).toContain("SAVED_QUESTION");
+      expect(text).toContain(lastRequestId ? "NEWER_QUESTION" : "SAVED_QUESTION");
+    },
+  );
+});

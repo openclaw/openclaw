@@ -89,7 +89,7 @@ export async function runAcpHarnessAttempt(params: {
     storePath: resolveStorePath(input.config?.session?.store, { agentId }),
   };
   const recorder = input.userTurnTranscriptRecorder;
-  if (!recorder) {
+  if (!recorder && input.suppressNextUserMessagePersistence !== true) {
     throw new Error("ACP chat requires its admitted transcript recorder");
   }
   let handle: AcpRuntimeHandle | undefined;
@@ -236,20 +236,33 @@ export async function runAcpHarnessAttempt(params: {
         "ACP conversation history cannot be reconciled; reset this session before continuing",
       );
     }
-    await recorder.persistApproved({ expectedSessionId: input.sessionId });
+    await recorder?.persistApproved({ expectedSessionId: input.sessionId });
     assertActive();
-    const admission = recorder.getAdmissionReceipt();
-    if (recorder.isBlocked() || !recorder.hasPersisted() || !admission) {
+    const savedUser = recorder
+      ? undefined
+      : (entries[previousUserIndex] ??
+        entries.findLast((entry) => entry.type === "message" && entry.message.role === "user"));
+    const admission: { entryId: string; idempotencyKey?: string } | undefined = recorder
+      ? recorder.getAdmissionReceipt()
+      : savedUser && { entryId: savedUser.id };
+    if (!admission || (recorder && (recorder.isBlocked() || !recorder.hasPersisted()))) {
       throw new Error("ACP input was not admitted to its transcript");
     }
     // A provider attempt can lose authority before committing its assistant row.
     // Correlate its admitted user without replaying that possibly cancelled request.
-    const previousIndex = previousAssistantIndex >= 0 ? previousAssistantIndex : previousUserIndex;
+    const previousIndex =
+      previousAssistantIndex >= 0
+        ? previousAssistantIndex
+        : recorder || previousUserIndex < 0
+          ? previousUserIndex
+          : previousUserIndex - 1;
     const previous = (
       !lastRequestId && input.hostCapabilities.prepareBoundedSeed
         ? await input.hostCapabilities.prepareBoundedSeed({ assertCurrent: assertActive, signal })
         : buildSessionContext(
-            entries.slice(previousIndex + 1).filter((entry) => entry.id !== admission.entryId),
+            entries
+              .slice(previousIndex + 1)
+              .filter((entry) => !recorder || entry.id !== admission.entryId),
           ).messages
     ).filter(
       (message) =>
@@ -433,7 +446,7 @@ export async function runAcpHarnessAttempt(params: {
       onBeforePrompt: assertActive,
       onPromptStarted: () => {
         started = true;
-        recorder.markSentToProvider?.();
+        recorder?.markSentToProvider?.();
         input.onExecutionStarted?.();
       },
       onOutputEvent: async (
