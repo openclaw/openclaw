@@ -7,13 +7,22 @@ import {
 } from "./chat-flow.test-support.ts";
 
 const suite = createChatFlowE2eSuite();
-const fixture = (id: string) => ({
-  label:
-    "Reading-room evening handoff checklist for the December planning session - " + id + ".txt",
+const fixture = (
+  id: string,
+  label = "Reading-room evening handoff checklist for the December planning session - " +
+    id +
+    ".txt",
+) => ({
+  label,
   url: "/__openclaw__/assistant-media?source=" + id + ".txt&mediaTicket=fixture-" + id,
   text: (id + " reading notes. Café, 雪 and 🦞.\n").repeat(55),
 });
 const files = [fixture("Amber"), fixture("Violet")] as const;
+const labelChecks = [
+  fixture("short", "Notes.txt"),
+  fixture("north", "North shared neighborhood meeting agenda for the quarterly handoff.txt"),
+  fixture("south", "South shared neighborhood meeting agenda for the quarterly handoff.txt"),
+];
 
 async function focusByTab(page: Page, control: Locator, direction = "Tab") {
   const original = await control.elementHandle();
@@ -58,7 +67,7 @@ suite.define(() => {
                 role: "user",
                 content: [
                   { type: "text", text: "Review the two handoffs." },
-                  ...files.map(({ label, url }) => ({
+                  ...[...files, ...labelChecks].map(({ label, url }) => ({
                     type: "attachment",
                     attachment: { kind: "document", label, url, mimeType: "text/plain" },
                   })),
@@ -80,30 +89,59 @@ suite.define(() => {
           const downloads: string[] = [];
           page.on("download", (download) => downloads.push(download.suggestedFilename()));
           await focusByTab(page, open(amber.label));
-          const visibleTitles = page.locator(
-            ".chat-assistant-attachment-card--compact .chat-assistant-attachment-card__title",
-          );
-          expect
-            .soft(
-              await visibleTitles.evaluateAll((titles) =>
-                titles.map((title) => {
-                  const text = title.firstChild;
-                  const length = text?.textContent?.length;
-                  if (!text || !length) {
-                    return false;
+          const cards = page.locator(".chat-assistant-attachment-card--compact");
+          const visibleTitles = cards.locator(".chat-assistant-attachment-card__title");
+          const tokens = ["Amber.txt", "Violet.txt", "Notes.txt", "North", "South"];
+          await expect.poll(() => visibleTitles.count()).toBe(tokens.length);
+          const compact = await visibleTitles.evaluateAll(
+            (titles, markers) =>
+              titles.map((title, index) => {
+                const marker = markers[index];
+                const card = title.closest(".chat-assistant-attachment-card--compact");
+                const walker = document.createTreeWalker(title, NodeFilter.SHOW_TEXT);
+                let visible = false;
+                for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+                  if (!marker) {
+                    break;
+                  }
+                  const offset = node.textContent?.indexOf(marker) ?? -1;
+                  if (offset < 0) {
+                    continue;
                   }
                   const range = document.createRange();
-                  range.setStart(text, Math.max(0, length - 10));
-                  range.setEnd(text, length);
-                  const bounds = title.getBoundingClientRect();
-                  return [...range.getClientRects()].every(
-                    (rect) =>
-                      rect.right <= bounds.right + 0.5 && rect.bottom <= bounds.bottom + 0.5,
+                  range.setStart(node, offset);
+                  range.setEnd(node, offset + marker.length);
+                  const bounds = node.parentElement?.getBoundingClientRect();
+                  const rects = [...range.getClientRects()];
+                  visible = Boolean(
+                    bounds &&
+                    rects.length &&
+                    rects.every(
+                      (rect) =>
+                        rect.left >= bounds.left - 0.5 &&
+                        rect.right <= bounds.right + 0.5 &&
+                        rect.top >= bounds.top - 0.5 &&
+                        rect.bottom <= bounds.bottom + 0.5,
+                    ),
                   );
-                }),
-              ),
-            )
-            .toEqual([true, true]);
+                }
+                return {
+                  visible,
+                  height: card?.getBoundingClientRect().height ?? 0,
+                  label: title.textContent,
+                };
+              }),
+            tokens,
+          );
+          const shortHeight = expectDefined(compact[2]).height;
+          expect(shortHeight).toBeGreaterThan(0);
+          expect(compact.map((value) => value.label)).toEqual(
+            [...files, ...labelChecks].map((file) => file.label),
+          );
+          expect(compact.map((value) => value.visible)).toEqual([true, true, true, true, true]);
+          expect(compact.every((value) => value.height <= shortHeight + (narrow ? 21 : 1))).toBe(
+            true,
+          );
           const first = await open(amber.label).elementHandle();
           await page.keyboard.press("Enter");
           await reader.waitFor();
@@ -112,6 +150,23 @@ suite.define(() => {
             await expect
               .poll(() => page.evaluate(() => document.activeElement?.getAttribute("aria-label")))
               .toBe(amber.label);
+          }
+          if (narrow) {
+            const name = panel.getByRole("button", { name: amber.label, exact: true });
+            const fullName = page.getByRole("dialog", { name: amber.label, exact: true });
+            await name.tap();
+            await fullName.waitFor();
+            expect(await fullName.textContent()).toBe(amber.label);
+            await page.keyboard.press("Escape");
+            await fullName.waitFor({ state: "hidden" });
+            expect(await reader.isVisible()).toBe(true);
+            await focusByTab(page, name);
+            await page.keyboard.press("Enter");
+            await fullName.waitFor();
+            expect(await fullName.textContent()).toBe(amber.label);
+            await page.keyboard.press("Escape");
+            await fullName.waitFor({ state: "hidden" });
+            expect(await reader.isVisible()).toBe(true);
           }
           const downloadAction = panel.getByRole("link", {
             name: "Download " + amber.label,
@@ -124,10 +179,7 @@ suite.define(() => {
             const filesButton = panel
               .locator(".sidebar-file-mobile__rail")
               .getByRole("button", { name: "Files", exact: true });
-            await page.keyboard.press("Shift+Tab");
-            await expect
-              .poll(() => filesButton.evaluate((element) => element === document.activeElement))
-              .toBe(true);
+            await focusByTab(page, filesButton, "Shift+Tab");
             await page.keyboard.press("Enter");
             await panel.waitFor({ state: "hidden" });
             await focusByTab(page, close(amber.label), "Shift+Tab");

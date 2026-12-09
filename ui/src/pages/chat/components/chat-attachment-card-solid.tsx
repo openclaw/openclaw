@@ -27,12 +27,36 @@ export function AttachmentPreviewSkeleton() {
   );
 }
 
+const filenameSegmenter = new Intl.Segmenter();
+
+function CompactAttachmentFilename(props: { label: string }) {
+  const split = createMemo(() => {
+    if (props.label.length <= 11) {
+      return 0;
+    }
+    const parts = [...filenameSegmenter.segment(props.label)];
+    return parts.at(-11)?.index ?? 0;
+  });
+  return (
+    <span
+      class="chat-assistant-attachment-card__filename"
+      data-split={split() > 0 ? "" : undefined}
+      title={props.label}
+    >
+      <span class="chat-assistant-attachment-card__filename-start">
+        {props.label.slice(0, split())}
+      </span>
+      <span class="chat-assistant-attachment-card__filename-end">{props.label.slice(split())}</span>
+    </span>
+  );
+}
+
 export function CompactAttachmentCard(
   props: AttachmentCardHeaderOptions & {
     elementRef?: (element: Element | undefined) => void;
     onFocus?: () => void;
     downloadRef?: (element: HTMLAnchorElement) => void;
-    showFullName?: boolean;
+    compactFilename?: boolean;
   },
 ) {
   let expandButton: HTMLButtonElement | undefined;
@@ -45,10 +69,7 @@ export function CompactAttachmentCard(
     <div
       ref={[ref, copyRef]}
       onFocusIn={() => props.onFocus?.()}
-      class={[
-        "chat-assistant-attachment-card chat-assistant-attachment-card--compact",
-        { "chat-assistant-attachment-card--full-name": props.showFullName },
-      ]}
+      class="chat-assistant-attachment-card chat-assistant-attachment-card--compact"
       data-openable={props.onPlay || props.onExpand ? "" : undefined}
       onClick={(event) =>
         openAttachmentCardFromClick(
@@ -135,6 +156,7 @@ export function AttachmentCardHeader(
   props: AttachmentCardHeaderOptions & {
     expandRef?: (element: HTMLButtonElement) => void;
     downloadRef?: (element: HTMLAnchorElement) => void;
+    compactFilename?: boolean;
   },
 ) {
   const view = createMemo(() => prepareAttachmentCardHeader(props, t));
@@ -172,10 +194,18 @@ export function AttachmentCardHeader(
           ]}
         >
           <span
-            class={["chat-assistant-attachment-card__title", { skeleton: props.loading }]}
-            title={props.label}
+            class={[
+              "chat-assistant-attachment-card__title",
+              {
+                skeleton: props.loading,
+                "chat-assistant-attachment-card__title--compact-filename": props.compactFilename,
+              },
+            ]}
+            title={props.compactFilename ? undefined : props.label}
           >
-            {props.label}
+            <Show when={props.compactFilename} fallback={props.label}>
+              <CompactAttachmentFilename label={props.label} />
+            </Show>
           </span>
           {view().compactPreview ? (
             view().formattedSize ? (

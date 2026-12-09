@@ -400,7 +400,7 @@ function AttachmentContent(
       downloadPending={Boolean(props.admission && !model().media)}
       downloadPendingFocusable={Boolean(props.admission)}
       onExpand={props.onPlay ? undefined : model().openAttachmentSidebar}
-      showFullName={model().ordinaryText}
+      compactFilename={model().ordinaryText}
       voiceNote={attachment().isVoiceNote === true}
       elementRef={props.admission?.observeElement}
       onFocus={props.admission?.onAdmit}

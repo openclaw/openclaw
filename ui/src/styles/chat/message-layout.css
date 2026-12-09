@@ -976,11 +976,45 @@
   font-weight: 600;
 }
 
-.chat-assistant-attachment-card--full-name .chat-assistant-attachment-card__title {
+.chat-assistant-attachment-card__title.chat-assistant-attachment-card__title--compact-filename {
   display: block;
-  overflow: visible;
-  white-space: normal;
-  overflow-wrap: anywhere;
+}
+
+.chat-assistant-attachment-card__filename {
+  display: flex;
+  overflow: hidden;
+  white-space: nowrap;
+}
+
+.chat-assistant-attachment-card__filename-start {
+  min-width: 0;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.chat-assistant-attachment-card__filename-end {
+  display: flex;
+  flex: 0 0 auto;
+  justify-content: flex-end;
+  max-width: 100%;
+  overflow: hidden;
+}
+
+.chat-assistant-attachment-card__filename[data-split]
+  .chat-assistant-attachment-card__filename-end {
+  max-width: 68%;
+}
+
+@media (max-width: 768px), (max-width: 932px) and (max-height: 500px) and (orientation: landscape) {
+  .chat-assistant-attachment-card__filename {
+    flex-wrap: wrap;
+  }
+
+  .chat-assistant-attachment-card__filename[data-split]
+    .chat-assistant-attachment-card__filename-end {
+    max-width: 100%;
+  }
 }
 
 .chat-assistant-attachment-card__meta {

@@ -296,6 +296,11 @@ function AttachmentPreview(props: SidebarAttachmentProps) {
         <SidebarFileMobileRail
           name={props.content.title}
           identity={props.content.sourceIdentity ?? props.content.title}
+          inspectName={
+            model().kind === "document" &&
+            model().mimeType === "text/plain" &&
+            !props.content.plainText
+          }
           back={props.back}
           attachment={props.attachment}
           actions={

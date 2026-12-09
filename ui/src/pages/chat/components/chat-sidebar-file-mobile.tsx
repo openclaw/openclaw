@@ -1,7 +1,8 @@
 import type { JSX } from "@solidjs/web";
-import { Show, createUniqueId, onSettled } from "solid-js";
+import { Show, createSignal, createUniqueId, onSettled } from "solid-js";
 import { Icon, type IconName } from "../../../components/solid/icon.tsx";
 import { Menu } from "../../../components/solid/menu.tsx";
+import { Popover } from "../../../components/solid/popover.tsx";
 import { registerChatMediaEnglish } from "../../../i18n/locales/en-chat-media.ts";
 import { registerChatSessionOptionalEnglish } from "../../../i18n/locales/en-chat-session-optional.ts";
 import "../../../components/tooltip.ts";
@@ -9,6 +10,7 @@ import { registerCodeBlocksEnglish } from "../../../i18n/locales/en-code-blocks.
 import { registerFilePreviewEnglish } from "../../../i18n/locales/en-file-preview.ts";
 import { clearCompositionEnd, recordCompositionEnd } from "../../../lib/ime.ts";
 import { registerEnglishCatalog, t } from "../../../lib/reactive/i18n.ts";
+import { createLayoutMeasurement } from "../../../lib/reactive/layout-measurement.ts";
 import { listen } from "../../../lib/reactive/listener.ts";
 import type { FileCopyFeedback } from "./chat-file-copy.ts";
 import type { MobileFileFindCloseReason, FileViewControls } from "./chat-file-reader-controls.ts";
@@ -59,10 +61,51 @@ function MobileFileButton(props: {
 }
 
 /** Mount separately from the document so changing chrome never replaces its editor/player. */
+function InspectableFileName(props: { name: string }) {
+  const id = createUniqueId();
+  const [clipped, setClipped] = createSignal(false);
+  let name: HTMLSpanElement | undefined;
+  createLayoutMeasurement(
+    () => props.name,
+    () => {
+      if (!name || name.clientWidth === 0) {
+        return undefined;
+      }
+      const overflow = name.scrollWidth > name.clientWidth + 1;
+      return () => {
+        setClipped(overflow);
+      };
+    },
+    { targets: () => (name ? [name] : []), fonts: true },
+  );
+  const label = () => (
+    <span ref={(element) => (name = element)} class="sidebar-file-mobile__name">
+      {props.name}
+    </span>
+  );
+  return (
+    <Show when={clipped()} fallback={<span class="sidebar-file-mobile__identity">{label()}</span>}>
+      <Popover
+        id={id}
+        label={props.name}
+        triggerClass="sidebar-file-mobile__identity sidebar-file-mobile__name-trigger"
+        trigger={label()}
+        class="sidebar-file-mobile__name-popover"
+        placement="bottom-start"
+        dismissOutsideFocus
+        lazy="while-open"
+      >
+        {props.name}
+      </Popover>
+    </Show>
+  );
+}
+
 export function SidebarFileMobileRail(props: {
   name: string;
   /** Full identity for the tooltip; never derive a local path from an artifact URL. */
   identity: string;
+  inspectName?: boolean;
   back?: MobileFileBack;
   menuActions?: readonly MobileFileMenuAction[];
   attachment?: import("./chat-file-session-attachment.ts").FileSessionAttachment;
@@ -95,9 +138,16 @@ export function SidebarFileMobileRail(props: {
           />
         )}
       </Show>
-      <span class="sidebar-file-mobile__identity" aria-label={props.identity}>
-        <span class="sidebar-file-mobile__name">{props.name}</span>
-      </span>
+      <Show
+        when={props.inspectName}
+        fallback={
+          <span class="sidebar-file-mobile__identity" aria-label={props.identity}>
+            <span class="sidebar-file-mobile__name">{props.name}</span>
+          </span>
+        }
+      >
+        <InspectableFileName name={props.name} />
+      </Show>
       <div class="sidebar-file-mobile__rail-actions">
         {props.actions}
         <Show when={actions().length}>

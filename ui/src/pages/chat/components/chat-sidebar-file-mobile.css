@@ -29,6 +29,25 @@
   white-space: nowrap;
 }
 
+.sidebar-file-mobile__name-trigger {
+  min-height: 32px;
+  padding: 0;
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: inherit;
+  text-align: start;
+  cursor: pointer;
+  text-decoration: underline dotted;
+  text-underline-offset: 3px;
+}
+
+.sidebar-file-mobile__name-popover {
+  max-inline-size: min(28rem, calc(100dvw - 2 * var(--space-3)));
+  padding: var(--space-3);
+  overflow-wrap: anywhere;
+}
+
 .sidebar-file-mobile__rail-actions {
   display: flex;
   flex: 0 0 auto;
