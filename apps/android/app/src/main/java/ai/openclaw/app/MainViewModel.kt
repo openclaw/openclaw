@@ -144,6 +144,16 @@ data class ChatShareDraft(
   val droppedAttachmentCount: Int,
 )
 
+/** Current gateway connection details offered for reuse in the Manual Gateway form. */
+internal data class GatewayReuseConfig(
+  val host: String,
+  val port: String,
+  val tls: Boolean,
+  val token: String,
+  val bootstrapToken: String,
+  val password: String,
+)
+
 internal const val MAX_PENDING_CHAT_SHARES = 16
 private const val CHAT_COMPOSER_DRAFTS_STATE_KEY = "chat-composer-text-drafts"
 
@@ -822,6 +832,23 @@ class MainViewModel internal constructor(
   internal fun hasGatewayProxyCredentials(stableId: String): Boolean = prefs.hasGatewayProxyCredentials(stableId)
 
   internal fun gatewayProxyPrincipal(stableId: String): GatewayProxyPrincipal? = prefs.gatewayProxyPrincipal(stableId)
+
+  /** Snapshot of the currently active gateway for the Manual Gateway "reuse" confirmation. */
+  internal fun gatewayReuseConfig(): GatewayReuseConfig? {
+    val stableId = prefs.gatewayRegistry.activeStableId.value ?: return null
+    val entry =
+      prefs.gatewayRegistry.entries.value
+        .firstOrNull { it.stableId == stableId } ?: return null
+    val credentials = prefs.loadGatewayCredentials(stableId)
+    return GatewayReuseConfig(
+      host = entry.host.orEmpty(),
+      port = entry.port?.toString().orEmpty(),
+      tls = entry.tls,
+      token = credentials.token.orEmpty(),
+      bootstrapToken = credentials.bootstrapToken.orEmpty(),
+      password = credentials.password.orEmpty(),
+    )
+  }
 
   internal suspend fun saveGatewayProxyCredentials(
     endpoint: GatewayEndpoint,

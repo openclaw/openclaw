@@ -15,6 +15,7 @@ import ai.openclaw.app.GatewayCronJobDetailState
 import ai.openclaw.app.GatewayCronJobSummary
 import ai.openclaw.app.GatewayExecApprovalNotice
 import ai.openclaw.app.GatewayExecApprovalSummary
+import ai.openclaw.app.GatewayReuseConfig
 import ai.openclaw.app.GatewaySummaryState
 import ai.openclaw.app.GatewayTalkSetupReadiness
 import ai.openclaw.app.GatewayTalkSetupState
@@ -1619,6 +1620,7 @@ private fun GatewaySettingsScreen(
   var showDiagnostics by rememberSaveable { mutableStateOf(false) }
   var showDiscovery by rememberSaveable { mutableStateOf(false) }
   var showManual by rememberSaveable { mutableStateOf(false) }
+  var pendingReuseConfirm by remember { mutableStateOf<GatewayReuseConfig?>(null) }
   var showSetupCodeHelp by remember { mutableStateOf(false) }
   var pendingGatewayReview by remember { mutableStateOf<GatewayConnectPlan?>(null) }
   var pendingSetupResetPlan by remember { mutableStateOf<GatewayConnectPlan?>(null) }
@@ -2011,7 +2013,60 @@ private fun GatewaySettingsScreen(
         modifier = Modifier.fillMaxWidth(),
       )
     }
-    SettingsDisclosureButton(text = nativeString("Manual Gateway"), expanded = showManual, onClick = { showManual = !showManual })
+    SettingsDisclosureButton(
+      text = nativeString("Manual Gateway"),
+      expanded = showManual,
+      onClick = {
+        if (!showManual) {
+          // Offering to reuse the active gateway's address and credentials lets the user
+          // edit an existing setup through the normal first-time-connect path (no forced
+          // re-pairing), instead of a separate editing transaction.
+          pendingReuseConfirm = viewModel.gatewayReuseConfig()
+        }
+        showManual = !showManual
+      },
+    )
+    pendingReuseConfirm?.let { reuse ->
+      FoldAwarePrompt(
+        onDismissRequest = { pendingReuseConfirm = null },
+        title = nativeString("Reuse current gateway?"),
+        text = {
+          Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Text(
+              text = nativeString("Fill the manual setup with the current gateway's address and credentials so you can edit them in place."),
+              style = ClawTheme.type.body,
+              color = ClawTheme.colors.text,
+            )
+            val address =
+              buildString {
+                append(if (reuse.tls) "wss://" else "ws://")
+                append(reuse.host)
+                if (reuse.port.isNotBlank()) append(":${reuse.port}")
+              }
+            Text(text = address, style = ClawTheme.type.caption, color = ClawTheme.colors.textMuted)
+            Text(
+              text = nativeString("Credentials stay on this device. Leave a field blank to keep its current value."),
+              style = ClawTheme.type.caption,
+              color = ClawTheme.colors.textMuted,
+            )
+          }
+        },
+        actions = {
+          TextButton(onClick = { pendingReuseConfirm = null }) { Text(nativeString("Cancel")) }
+          TextButton(onClick = {
+            hostInput = reuse.host.ifBlank { hostInput }
+            portInput = reuse.port.ifBlank { portInput }
+            tlsInput = reuse.tls
+            tokenInput = reuse.token
+            bootstrapTokenInput = reuse.bootstrapToken
+            passwordInput = reuse.password
+            manualValidationText = null
+            pendingReuseConfirm = null
+          }) { Text(nativeString("Reuse")) }
+        },
+        containerColor = ClawTheme.colors.surface,
+      )
+    }
     if (showManual) {
       // Adding an already saved gateway intentionally retains its credentials.
       // Manage Gateway keeps the explicit, confirmed setup-replacement path here.
