@@ -44,22 +44,14 @@ describe("Claude CLI assistant snapshots", () => {
     parser.push(
       joinJsonlFrames(
         { type: "system", subtype: "init", session_id: "native" },
-        { ...claudePartialSnapshot("msg-1", [{ type: "text", text: "Hello " }]), uuid: "a-1" },
+        { ...claudePartialSnapshot("msg-1", [{ type: "text", text: "Hello" }]), uuid: "a-1" },
         "",
       ),
     );
     parser.finish();
     // The snapshot's own text belongs to its native row, not to the cut-off tail.
     expect(replies).toEqual([
-      {
-        text: "Hello",
-        sourceText: "Hello ",
-        line: 2,
-        cliSessionId: "native",
-        externalId: "a-1",
-        messageId: "msg-1",
-        timestamp: expect.any(Number),
-      },
+      { text: "Hello", cliSessionId: "native", externalId: "a-1", timestamp: expect.any(Number) },
     ]);
     expect(parser.getOutput()?.pendingNativeText).toBeUndefined();
 

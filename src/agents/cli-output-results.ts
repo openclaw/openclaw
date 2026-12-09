@@ -54,10 +54,10 @@ function replaceNarrationText(
   return result;
 }
 
-export function transformCliResultText(
-  output: CliOutput,
-  replacements?: PluginTextReplacement[],
-): CliOutput {
+function mapPreToolText(
+  observations: NonNullable<CliOutput["preToolText"]>,
+  replacements: PluginTextReplacement[],
+) {
   let sourceOffset = 0;
   let outputOffset = 0;
   let index = 0;
@@ -65,19 +65,13 @@ export function transformCliResultText(
   const transformPart = (part: string) => {
     const ranges = [];
     const sourceEnd = sourceOffset + part.length;
-    while (output.preToolText && index < output.preToolText.length) {
-      const entry = output.preToolText[index]!;
-      if (entry.offset >= sourceEnd) {
-        break;
-      }
-      index++;
+    while (index < observations.length && observations[index]!.offset < sourceEnd) {
+      const entry = observations[index++]!;
       const start = entry.offset - sourceOffset;
-      if (start >= 0 && start + entry.text.length <= part.length) {
-        ranges.push({ start, end: start + entry.text.length, entry });
-      }
+      ranges.push({ start, end: start + entry.text.length, entry });
     }
     let rendered = part;
-    for (const replacement of replacements ?? []) {
+    for (const replacement of replacements) {
       rendered = replaceNarrationText(rendered, replacement, ranges);
     }
     for (const { start, end, entry } of ranges) {
@@ -92,17 +86,27 @@ export function transformCliResultText(
     outputOffset += rendered.length + 2;
     return rendered;
   };
-  const mapRanges = Boolean(output.preToolText?.length && replacements?.length);
-  const transform = mapRanges
-    ? transformPart
-    : (value: string) => applyPluginTextReplacements(value, replacements);
-  const textParts = output.textParts?.map(transform);
-  const text = textParts
-    ? applyPluginTextReplacements(output.text, replacements)
-    : transform(output.text);
+  return { mapped, transformPart };
+}
+
+export function transformCliResultText(
+  output: CliOutput,
+  replacements?: PluginTextReplacement[],
+): CliOutput {
+  const mapping =
+    output.preToolText?.length && replacements?.length
+      ? mapPreToolText(output.preToolText, replacements)
+      : undefined;
+  const textParts = output.textParts?.map(
+    mapping?.transformPart ?? ((part) => applyPluginTextReplacements(part, replacements)),
+  );
+  const text =
+    mapping && !textParts
+      ? mapping.transformPart(output.text)
+      : applyPluginTextReplacements(output.text, replacements);
   return {
     ...output,
-    ...(mapRanges && { preToolText: mapped }),
+    ...(mapping && { preToolText: mapping.mapped }),
     rawText: output.text,
     ...(output.pendingNativeText
       ? { pendingNativeText: applyPluginTextReplacements(output.pendingNativeText, replacements) }

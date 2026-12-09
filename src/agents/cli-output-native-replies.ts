@@ -1,5 +1,5 @@
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
-import type { CliNativeReply, CliNativeReplyCallbacks } from "./cli-output-contracts.js";
+import type { CliNativeReplyCallbacks } from "./cli-output-contracts.js";
 import { claudeVisibleText } from "./cli-output-events.js";
 import {
   isClaudeStopHookEligibleReason,
@@ -8,45 +8,6 @@ import {
   isClaudeSubagentRecord,
   isClaudeSyntheticNoResponse,
 } from "./cli-output-records.js";
-
-/**
- * One completed Claude assistant record as a native reply. Thinking, tool blocks and the
- * synthetic no-response record are excluded. The record's own time keeps its canonical copy
- * at the native position between the tool records around it.
- */
-function claudeNativeReply(
-  record: Record<string, unknown>,
-  cliSessionId: string,
-  externalId: string,
-  line: number,
-): CliNativeReply | undefined {
-  const message = isRecord(record.message) ? record.message : undefined;
-  const content = message?.content;
-  const raw =
-    Array.isArray(content) && !isClaudeSyntheticNoResponse(record)
-      ? content
-          .flatMap((block) =>
-            isRecord(block) && block.type === "text" && typeof block.text === "string"
-              ? [block.text]
-              : [],
-          )
-          .join("")
-      : "";
-  const text = claudeVisibleText(raw);
-  const recordedAt =
-    typeof record.timestamp === "string" ? Date.parse(record.timestamp) : Number.NaN;
-  return text
-    ? {
-        text,
-        sourceText: text + raw.slice(raw.trimEnd().length),
-        line,
-        cliSessionId,
-        externalId,
-        ...(typeof message?.id === "string" && { messageId: message.id }),
-        timestamp: Number.isFinite(recordedAt) ? recordedAt : Date.now(),
-      }
-    : undefined;
-}
 
 export function createClaudeNativeReplies(
   callbacks: CliNativeReplyCallbacks,
@@ -103,7 +64,7 @@ export function createClaudeNativeReplies(
       record: Record<string, unknown>,
       sessionId: string | undefined,
       externalId: string | undefined,
-      line: number,
+      line?: number,
     ) {
       if (!isRecord(record.message)) {
         return false;
@@ -118,15 +79,38 @@ export function createClaudeNativeReplies(
       if (!sessionId || !externalId) {
         return false;
       }
-      const reply = claudeNativeReply(record, sessionId, externalId, line);
-      if (!reply) {
+      const { content, id } = record.message;
+      const raw =
+        Array.isArray(content) && !isClaudeSyntheticNoResponse(record)
+          ? content
+              .flatMap((block) =>
+                isRecord(block) && block.type === "text" && typeof block.text === "string"
+                  ? [block.text]
+                  : [],
+              )
+              .join("")
+          : "";
+      const text = claudeVisibleText(raw);
+      if (!text) {
         return false;
       }
-      callbacks.onNativeReply?.(reply);
+      const recordedAt =
+        typeof record.timestamp === "string" ? Date.parse(record.timestamp) : Number.NaN;
+      callbacks.onNativeReply?.({
+        text,
+        cliSessionId: sessionId,
+        externalId,
+        timestamp: Number.isFinite(recordedAt) ? recordedAt : Date.now(),
+        ...(line !== undefined && {
+          line,
+          sourceText: text + raw.slice(raw.trimEnd().length),
+          ...(typeof id === "string" && { messageId: id }),
+        }),
+      });
       if (callbacks.onNativeReplyRejected) {
         ids.add(externalId);
       }
-      return true;
+      return raw;
     },
     reject(text: string) {
       rejectedAt = textStart;

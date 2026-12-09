@@ -99,8 +99,9 @@ export function collectCliNativeReplies(
     callbacks: {
       onNativeReply: (reply: CliNativeReply) => {
         const report = formatReport?.(reply.text);
-        const line = replies.get(reply.externalId)?.line ?? reply.line;
-        replies.set(reply.externalId, { ...reply, line, text: report || reply.text });
+        const earlier = reply.line !== undefined && replies.get(reply.externalId);
+        const retained = earlier ? { ...reply, line: earlier.line ?? 0 } : reply;
+        replies.set(reply.externalId, report ? { ...retained, text: report } : retained);
       },
       onNativeReplyRejected: (externalId: string) => replies.delete(externalId),
     },
@@ -367,6 +368,8 @@ export async function persistCliAssistantTranscript(params: {
       : params.interim && params.nativeIdentity
         ? cliInterimAssistantItemId(runParams.runId, params.nativeIdentity)
         : cliAssistantItemId(runParams.runId);
+  const narration =
+    params.narrationOffset === undefined ? undefined : { endTurn: false, excludeFromContext: true };
   const receipt = usageOnly
     ? { ...noReply, cliUsageWrite: "recorded" as const }
     : { owned: true, idempotencyKey };
@@ -384,7 +387,7 @@ export async function persistCliAssistantTranscript(params: {
         committed = true;
       },
       beforeMessageWrite: (write) => {
-        const message = runAgentHarnessBeforeMessageWriteHook({
+        let message = runAgentHarnessBeforeMessageWriteHook({
           ...write,
           message: projectAgentHarnessTranscriptMessageForDisplay({
             runId: runParams.runId,
@@ -394,39 +397,31 @@ export async function persistCliAssistantTranscript(params: {
           }),
           prepareAssistantTranscriptMessage: runParams.prepareAssistantTranscriptMessage,
         });
-        if (!message) {
-          return null;
+        if (message && narration) {
+          const replacementText = extractAssistantTranscriptSourceText(message);
+          const fallback =
+            replacementText && replacementText !== params.text
+              ? { source: "segment", itemId: idempotencyKey, replacementText }
+              : undefined;
+          message = Object.assign(
+            {},
+            message,
+            narration,
+            fallback && { openclawStreamFallback: fallback },
+          );
         }
-        let approved = message;
-        if (params.narrationOffset !== undefined) {
-          const rendered = extractAssistantTranscriptSourceText(message);
-          approved = Object.assign({}, message, {
-            endTurn: false,
-            excludeFromContext: true,
-            ...(rendered && rendered !== params.text
-              ? {
-                  openclawStreamFallback: {
-                    source: "segment",
-                    itemId: idempotencyKey,
-                    replacementText: rendered,
-                  },
-                }
-              : {}),
-          });
-        }
-        return projectAgentHarnessTranscriptMessageForDisplay({
-          runId: runParams.runId,
-          hidden,
-          inputProvenance: runParams.inputProvenance,
-          message: approved,
-        });
+        return message
+          ? projectAgentHarnessTranscriptMessageForDisplay({
+              runId: runParams.runId,
+              hidden,
+              inputProvenance: runParams.inputProvenance,
+              message,
+            })
+          : null;
       },
       message: {
         ...(nativeMetadata ? { __openclaw: nativeMetadata } : {}),
-        ...(params.narrationOffset !== undefined && {
-          endTurn: false,
-          excludeFromContext: true,
-        }),
+        ...narration,
         ...buildAssistantMessage({
           model: {
             api: "cli",
