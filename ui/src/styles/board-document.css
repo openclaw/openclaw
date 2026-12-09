@@ -30,7 +30,7 @@ openclaw-board-document > .board-document {
 }
 
 @media (pointer: coarse) {
-  .board-document__close {
+  .board-document__action {
     min-height: 44px;
   }
 }
@@ -104,16 +104,7 @@ openclaw-board-document > .board-document {
   color: var(--danger);
 }
 
-.board-document__recovery {
-  justify-items: center;
-}
-
-.board-document__recovery > .btn {
+.board-document__retry {
+  justify-self: center;
   color: var(--text);
-}
-
-@media (pointer: coarse) {
-  .board-document__recovery > .btn {
-    min-height: 44px;
-  }
 }

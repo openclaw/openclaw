@@ -441,7 +441,7 @@ function BoardDocumentContent(
     >
       {props.onDocumentClose ? (
         <button
-          class="btn btn--ghost board-document__close"
+          class="btn btn--ghost board-document__close board-document__action"
           type="button"
           onClick={() => props.onDocumentClose?.()}
         >
@@ -455,7 +455,7 @@ function BoardDocumentContent(
         </Show>
         <Show when={state().kind === "error"}>
           <div class="board-document__state board-document__state--error">
-            <div class="board-document__recovery stack">
+            <div class="stack">
               <span role="alert">
                 {props.passive
                   ? state().error
@@ -464,7 +464,7 @@ function BoardDocumentContent(
               <Show when={state().canRetry}>
                 <button
                   type="button"
-                  class="btn"
+                  class="btn board-document__action board-document__retry"
                   onClick={(event) => {
                     const button = event.currentTarget;
                     const focused = button.matches(":focus");
