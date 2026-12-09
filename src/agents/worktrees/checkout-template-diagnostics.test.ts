@@ -225,9 +225,34 @@ describe("managed template rejection diagnostics", () => {
         "template.refreshRejectReason": "validation-failed",
         "template.validationFailure":
           change === "HEAD" ? "head-mismatch" : change === "ignored" ? "dirty" : "checkout-policy",
+        ...(sparse
+          ? { "template.checkoutPolicyComponent": "core.sparsecheckout" }
+          : change === "worktree-config"
+            ? { "template.checkoutPolicyComponent": "git-config" }
+            : {}),
       });
     },
   );
+
+  it("reuses the same template after Git maintenance registration", async () => {
+    vi.stubEnv("GIT_CONFIG_GLOBAL", path.join(path.dirname(repo), "global.gitconfig"));
+    const baseRef = await git(repo, "rev-parse", "HEAD");
+    const create = (ownerId: string) =>
+      service.create({ repoRoot: repo, name: ownerId, ownerKind: "session", ownerId, baseRef });
+    await create("first-session");
+    const [original] = await templateRegistry.listTemplatesAsync(env);
+    assert(original);
+
+    await git(repo, "maintenance", "register");
+    const created = await create("second-session");
+
+    expect(preparationEvent.mock.lastCall?.[0].details).toMatchObject({ template: "warm" });
+    expect((await templateRegistry.listTemplatesAsync(env)).map(({ id }) => id)).toEqual([
+      original.id,
+    ]);
+    expect(await git(created.path, "rev-parse", "HEAD")).toBe(baseRef);
+    expect(await fs.readFile(path.join(created.path, "README.md"), "utf8")).toBe("base\n");
+  });
 
   it("refreshes after a fetch remote is added without changing checkout policy", async () => {
     await git(repo, "config", "core.autocrlf", "true");
@@ -349,6 +374,7 @@ describe("managed template rejection diagnostics", () => {
                   cause === "status" ? "status-probe" : "status-malformed",
               }
             : {}),
+          ...(cause === "policy" ? { "template.checkoutPolicyComponent": "git-config" } : {}),
           ...(cause.startsWith("diff-") || cause === "status"
             ? {
                 "template.refreshErrorClass": cause === "diff-timeout" ? "timeout" : "exit-nonzero",
