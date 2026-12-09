@@ -458,6 +458,19 @@ describe("exec approvals CLI", () => {
     expect(localSnapshot.file.agents).toEqual({ main: { mcpTools: [grant] } });
   });
 
+  it("rejects agents.default before saving local exec approvals", async () => {
+    const filePath = policyFile({ version: 1, agents: { default: {} } });
+    const updateExecApprovals = vi.mocked(execApprovals.updateExecApprovals).mockClear();
+
+    await expect(runApprovalsCommand(["approvals", "set", "--file", filePath])).rejects.toThrow(
+      "__exit__:1",
+    );
+
+    expect(runtimeErrors.join("\n")).toContain("Use agents.main");
+    expect(loggedOutput()).not.toContain("Writing approvals for this state root.");
+    expect(updateExecApprovals).not.toHaveBeenCalled();
+  });
+
   it("revokes one MCP tool grant through approvals set while preserving the others", async () => {
     const retainedGrant = createMcpToolGrant("read_page");
     localSnapshot.file = {

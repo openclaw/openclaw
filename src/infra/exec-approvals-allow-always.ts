@@ -5,6 +5,7 @@ import {
 } from "./exec-approval-policy-snapshot.js";
 import type { ExecApprovalPolicySnapshot } from "./exec-approval-policy-snapshot.js";
 import { resolveAllowAlwaysPatternEntries } from "./exec-approvals-allowlist.js";
+import { LEGACY_DEFAULT_EXEC_APPROVALS_AGENT_ERROR } from "./exec-approvals-config.js";
 import type {
   AllowAlwaysPersistenceDecision,
   AllowAlwaysPersistenceReason,
@@ -318,6 +319,9 @@ export function applyAllowAlwaysDecision(params: {
   }
   if (!params.agentId) {
     throw new Error("Exec allowlist update requires an explicit agent id.");
+  }
+  if (params.agentId === "default") {
+    throw new Error(LEGACY_DEFAULT_EXEC_APPROVALS_AGENT_ERROR);
   }
   const generatedPatterns = new Set(
     entries

@@ -34,6 +34,7 @@ import {
   SESSION_EXEC_OVERRIDES_NOTE,
 } from "../infra/exec-approvals-effective.js";
 import {
+  getLegacyExecApprovalsAgentError,
   redactExecApprovals,
   type ExecApprovalsAgent,
   type ExecApprovalsDefaults,
@@ -1163,6 +1164,10 @@ export function registerExecApprovalsCli(program: Command) {
           throw new Error("Exec approvals JSON must be an object.");
         }
         const file = input as ExecApprovalsFile;
+        const legacyAgentError = getLegacyExecApprovalsAgentError(file);
+        if (legacyAgentError) {
+          throw new Error(legacyAgentError);
+        }
         file.version = 1;
         await saveSnapshotTargeted({ opts, source, nodeId, file, baseHash, targetLabel });
       });

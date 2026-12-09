@@ -40,7 +40,11 @@ import {
   type ExecApprovalsPublicationValue,
 } from "./exec-approvals-publication.js";
 import * as execApprovalsSocket from "./exec-approvals-socket.js";
-import { serializeExecApprovals, writeExecApprovalsConfigRow } from "./exec-approvals-sqlite.js";
+import {
+  mintMcpToolGrantLocked,
+  serializeExecApprovals,
+  writeExecApprovalsConfigRow,
+} from "./exec-approvals-sqlite.js";
 import {
   commitExecAuthorizations,
   ensureExecApprovalsSnapshot,
@@ -232,6 +236,20 @@ describe("exec approvals SQLite store", () => {
     makeStateDatabaseUnavailable();
     expect(loadExecApprovalsReadOnly().defaults).toMatchObject({ security: "deny", ask: "off" });
     expect(loggerWarn).toHaveBeenCalledTimes(1);
+  });
+
+  it("rejects MCP grants for the legacy default agent and preserves the stored policy", () => {
+    saveExecApprovals(policy({ security: "deny" }));
+    const before = readExecApprovalsSnapshot();
+    const db = openOpenClawStateDatabase().db;
+
+    expect(() =>
+      runSqliteImmediateTransactionSync(db, () =>
+        mintMcpToolGrantLocked(db, { agentId: "default", server: "fixture", tool: "read" }, 42),
+      ),
+    ).toThrow("Exec approvals no longer accept agents.default. Use agents.main.");
+    expect(row()?.raw_json).toBe(before.raw);
+    expect(readExecApprovalsSnapshot()).toEqual(before);
   });
 
   it("keeps malformed writes fail-closed instead of discarding invalid policy fields", async () => {
@@ -645,6 +663,34 @@ describe("exec approvals SQLite store", () => {
       sql.restore();
     }
     expect(loadExecApprovals().agents?.main?.allowlist?.[0]?.lastUsedCommand).toBe("echo before");
+  });
+
+  it("rejects a default-agent permanent grant without aborting a coalesced authorization", async () => {
+    const input = authorizeEcho("echo current");
+    const [legacy, current] = await Promise.allSettled([
+      commitExecAuthorizations({
+        ...input,
+        agentId: "default",
+        matches: [],
+        authorization: {
+          ...input.authorization,
+          source: "explicit-approval",
+          policySnapshot: createExecApprovalPolicySnapshot({
+            file: loadExecApprovals(),
+            agentId: "default",
+          }),
+        },
+        allowAlwaysDecision: { kind: "exact-command", commandText: input.command },
+      }),
+      commitExecAuthorizations(input),
+    ]);
+
+    expect(current.status).toBe("fulfilled");
+    expect(legacy).toMatchObject({
+      status: "rejected",
+      reason: expect.objectContaining({ message: expect.stringContaining("Use agents.main") }),
+    });
+    expect(loadExecApprovals().agents?.main?.allowlist?.[0]?.lastUsedCommand).toBe("echo current");
   });
 
   it("settles authorizations with independent request lifetimes separately", async () => {
