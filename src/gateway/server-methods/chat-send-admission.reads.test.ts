@@ -658,3 +658,20 @@ it("names the changed store key when refusing a send prepared against stale stor
     });
     expect(getRpcSource(f.runId)).toBeUndefined();
   }));
+
+it("reports why a send was refused when the session was replaced after preparation", () =>
+  withAdmissionTest("chat-admission-session-replaced", async (f) => {
+    f.seed();
+    const admission = await f.prepare();
+    replaceSessionEntrySync(
+      { agentId: "main", sessionKey: admission.session.sessionKey },
+      { sessionId: "replacement-session", updatedAt: Date.now() },
+    );
+    const respond = vi.fn();
+    const outcome = await admitChatSend({ ...admission, respond });
+    expect(outcome.ok).toBe(false);
+    expectAdmissionError(respond, {
+      message: expect.stringMatching(/changed while starting work\. Retry\.$/),
+      details: { reason: "session_replaced" },
+    });
+  }));
