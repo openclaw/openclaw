@@ -1,5 +1,5 @@
 {
-  "commit": "6a27c358fd6ccffdaa274b0760eb99085835b588",
+  "commit": "7dea2a3e6a26f18ffb892546843155b42ca26fb5",
   "entrypoints": {
     "account-core": [
       "DEFAULT_ACCOUNT_ID",
@@ -4182,6 +4182,6 @@
       "isCompleteHtmlDocument"
     ]
   },
-  "release": "v2026.12.1",
+  "release": "v2026.12.5",
   "schema": "openclaw.plugin-sdk-shipped-surface/v1"
 }

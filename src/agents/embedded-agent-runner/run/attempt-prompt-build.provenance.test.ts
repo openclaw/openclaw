@@ -9,15 +9,21 @@ import * as decisionDiagnostics from "../../../decisions/diagnostics.js";
 import type { PluginHookBeforePromptBuildResult } from "../../../plugins/hook-before-agent-start.types.js";
 import type { PluginHookAgentContext } from "../../../plugins/hook-types.js";
 import { createHookRunner } from "../../../plugins/hooks.js";
+import { annotateInterSessionPromptText } from "../../../sessions/input-provenance.js";
 import { prepareSystemAgentRunAdmission } from "../../admitted-run-context.js";
 import { forgetPromptBuildDrainCacheForRun } from "../../plugin-turn-context.js";
+import type { AgentMessage } from "../../runtime/index.js";
 import {
   createTestSession,
   registerAgentSessionLoopTestLifecycle,
   testModel,
 } from "../../sessions/agent-session-loop-correctness.test-support.js";
 import { createStubTool } from "../../test-helpers/agent-tool-stubs.js";
-import { prepareEmbeddedAttemptPromptAssembly } from "./attempt-prompt-build.js";
+import { normalizeMessagesForLlmBoundary } from "./attempt-llm-boundary.js";
+import {
+  prepareEmbeddedAttemptPromptAssembly,
+  prepareEmbeddedAttemptPromptContext,
+} from "./attempt-prompt-build.js";
 import type { EmbeddedRunAttemptParams } from "./types.js";
 
 type PromptAssemblyInput = Parameters<typeof prepareEmbeddedAttemptPromptAssembly>[0];
@@ -97,7 +103,7 @@ async function assembleWithCapturedHookCtx({
   });
   let systemPrompt = "";
   const priorMessages = structuredClone(session.messages);
-  await prepareEmbeddedAttemptPromptAssembly({
+  const assembly = await prepareEmbeddedAttemptPromptAssembly({
     attempt,
     activeSession: session,
     sessionManager,
@@ -117,7 +123,7 @@ async function assembleWithCapturedHookCtx({
     },
   });
   expect(session.messages).toEqual(priorMessages);
-  return { captured, prompts, continuities, systemPrompt };
+  return { attempt, assembly, captured, prompts, continuities, systemPrompt };
 }
 
 describe("prompt-build hook context input provenance", () => {
@@ -216,4 +222,107 @@ describe("prompt-build hook context input provenance", () => {
     });
     expect(captured).toMatchObject([{ trigger: "user", inputProvenance }]);
   });
+
+  const ENVELOPE_HEADER = /\[(Inter-session message|Spawning-parent assignment)\]/g;
+  const ENVELOPE_EXPLANATION = /This content was routed by OpenClaw|OpenClaw verified this sender/g;
+
+  async function prepareRelay(
+    sessionVersion: number | undefined,
+    provenance: NonNullable<EmbeddedRunAttemptParams["inputProvenance"]>,
+    prompt: string,
+  ) {
+    const { attempt, assembly, prompts } = await assembleWithCapturedHookCtx({
+      attempt: { prompt, transcriptPrompt: prompt, inputProvenance: provenance },
+    });
+    const context = await prepareEmbeddedAttemptPromptContext({
+      sessionVersion,
+      attempt,
+      capabilityToolNames: new Set(),
+      includeBoundaryTimestamp: false,
+      isRawModelRun: false,
+      messages: [],
+      prompt: assembly,
+      replaceSessionMessages: () => {},
+      sessionAgentId: "main",
+      systemPromptText: "Base system prompt",
+      toolResultPromptProjectionState: {
+        replacements: new Map(),
+        frozen: new Set(),
+        ambiguousBaseKeys: new Set(),
+        restoredCacheTtl: new Map(),
+        sourceHashByKey: new Map(),
+      },
+    });
+    const runtimeContext = context.promptSubmission.runtimeContext ?? "";
+    return {
+      context,
+      prompts,
+      runtimeContext,
+      // Worker turns send the boundary prompt plus the same runtime context.
+      worker: [context.llmBoundaryPromptForPrecheck, runtimeContext].join("\n"),
+    };
+  }
+
+  function expectOneEnvelope(sent: string) {
+    expect(sent.match(ENVELOPE_HEADER)).toHaveLength(1);
+    expect(sent.match(ENVELOPE_EXPLANATION)).toHaveLength(1);
+    expect(sent).toContain("Reply with RECEIVED.");
+  }
+
+  it.each([
+    { sessionVersion: undefined, sourceTool: "sessions_send" },
+    { sessionVersion: 4, sourceTool: "sessions_send" },
+    { sessionVersion: undefined, sourceTool: "sessions_spawn", sourceRelation: "parent" },
+    { sessionVersion: 4, sourceTool: "sessions_spawn", sourceRelation: "parent" },
+  ] as const)(
+    "sends one envelope for an annotated relay: $sourceTool (session version $sessionVersion)",
+    async ({ sessionVersion, ...source }) => {
+      const provenance = {
+        kind: "inter_session",
+        sourceSessionKey: "agent:main:a",
+        ...source,
+      } as const;
+      const prompt = annotateInterSessionPromptText("Reply with RECEIVED.", provenance);
+      const { context, prompts, runtimeContext, worker } = await prepareRelay(
+        sessionVersion,
+        provenance,
+        prompt,
+      );
+      expect(prompts).toEqual(["Reply with RECEIVED."]);
+      // Embedded: the provider sees the stored user turn (replay restores its envelope).
+      const [userTurn] = normalizeMessagesForLlmBoundary([
+        {
+          role: "user",
+          content: context.promptForSession,
+          timestamp: 1,
+          provenance,
+        } as AgentMessage,
+      ]);
+      const content =
+        userTurn?.role === "user" && typeof userTurn.content === "string" ? userTurn.content : "";
+      expectOneEnvelope([content, runtimeContext].join("\n"));
+      expectOneEnvelope(worker);
+    },
+  );
+
+  it.each([undefined, 4])(
+    "adds the envelope for an unannotated relay (session version %s)",
+    async (sessionVersion) => {
+      const provenance = {
+        kind: "inter_session",
+        sourceSessionKey: "agent:main:a",
+        sourceTool: "sessions_send",
+      } as const;
+      const { context, prompts, runtimeContext, worker } = await prepareRelay(
+        sessionVersion,
+        provenance,
+        "Reply with RECEIVED.",
+      );
+      expect(prompts).toEqual(["Reply with RECEIVED."]);
+      // The stored turn keeps the bare text; the model gets the envelope as runtime context.
+      expect(context.promptForSession).toBe("Reply with RECEIVED.");
+      expectOneEnvelope([context.promptForModel, runtimeContext].join("\n"));
+      expectOneEnvelope(worker);
+    },
+  );
 });

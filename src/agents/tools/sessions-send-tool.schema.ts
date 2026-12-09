@@ -20,7 +20,6 @@ export const SessionsSendToolSchema = Type.Object({
     }),
   ),
   timeoutSeconds: Type.Optional(Type.Integer({ minimum: 0 })),
-  watch: Type.Optional(Type.Boolean()),
   mode: Type.Optional(
     Type.Union([
       Type.Literal("notify"),
@@ -99,7 +98,6 @@ export const SessionsSendOutputSchema = Type.Union([
       ),
       sessionKey: Type.Optional(Type.String()),
       sentBeforeError: Type.Optional(Type.Literal(true)),
-      watched: Type.Optional(Type.Boolean()),
     },
     { additionalProperties: false },
   ),
@@ -110,7 +108,12 @@ export const SessionsSendOutputSchema = Type.Union([
       sessionKey: Type.String(),
       targetDisposition: Type.Union([Type.Literal("queued"), Type.Literal("steered")]),
       delivery: SessionsSendDeliverySchema,
-      watched: Type.Optional(Type.Boolean()),
+      replyWait: Type.Optional(
+        Type.Object(
+          { status: Type.Literal("unavailable"), reason: Type.String() },
+          { additionalProperties: false },
+        ),
+      ),
     },
     { additionalProperties: false },
   ),
@@ -122,7 +125,6 @@ export const SessionsSendOutputSchema = Type.Union([
       sentBeforeError: Type.Literal(true),
       sessionKey: Type.String(),
       delivery: Type.Optional(SessionsSendDeliverySchema),
-      watched: Type.Optional(Type.Boolean()),
     },
     { additionalProperties: false },
   ),
@@ -132,7 +134,6 @@ export const SessionsSendOutputSchema = Type.Union([
       status: Type.Literal("no_reply"),
       sessionKey: Type.String(),
       message: Type.String(),
-      watched: Type.Optional(Type.Boolean()),
     },
     { additionalProperties: false },
   ),
@@ -145,7 +146,6 @@ export const SessionsSendOutputSchema = Type.Union([
       reply: Type.String(),
       replyTruncated: Type.Optional(Type.Literal(true)),
       note: Type.Optional(Type.String()),
-      watched: Type.Optional(Type.Boolean()),
     },
     { additionalProperties: false },
   ),

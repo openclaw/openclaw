@@ -10,20 +10,17 @@ import {
   setupPrompt,
 } from "./scribes-catalog.js";
 import type { PluginReadiness } from "./scribes-state.js";
-import { buttonNamed, fixture, reviewJob } from "./scribes-view.test-support.js";
+import {
+  buttonNamed,
+  fixture,
+  installScribeDialogStub,
+  reviewJob,
+} from "./scribes-view.test-support.js";
 
 const mail = scribeById("mail")!;
 const timezone = Intl.DateTimeFormat().resolvedOptions().timeZone;
 
-// HTMLDialogElement is incomplete in jsdom.
-Object.assign(HTMLDialogElement.prototype, {
-  showModal(this: HTMLDialogElement) {
-    this.open = true;
-  },
-  close(this: HTMLDialogElement) {
-    this.open = false;
-  },
-});
+installScribeDialogStub();
 afterEach(() => {
   document.body.replaceChildren();
   vi.unstubAllGlobals();
@@ -39,8 +36,6 @@ const open = (readiness: PluginReadiness = "ready") =>
     basePath: "/ui",
     start: async () => {},
   });
-const startButton = (dialog: HTMLDialogElement) =>
-  [...dialog.querySelectorAll("button")].find((button) => button.textContent === "Start")!;
 
 it("says the Composio sign-in and Gmail link are checked by each run, and follows the choices", () => {
   const dialog = open();
@@ -62,13 +57,13 @@ it("says the Composio sign-in and Gmail link are checked by each run, and follow
   expect(prompt.value).toBe(
     setupPrompt(scribeSetup("mail", "once", { since: "30d", sent: false }, timezone)),
   );
-  expect(startButton(dialog).disabled).toBe(false);
+  expect(buttonNamed(dialog, "Start").disabled).toBe(false);
 });
 
 it("blocks starting until the Composio plugin is installed and on", () => {
   const dialog = open("missing");
   expect(dialog.textContent).toContain("Needs the Composio plugin, which isn’t installed");
-  expect(startButton(dialog).disabled).toBe(true);
+  expect(buttonNamed(dialog, "Start").disabled).toBe(true);
   const assign = vi.fn();
   vi.stubGlobal("location", { assign });
   pluginButton("/ui", mail.plugin!, "missing").click();

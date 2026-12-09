@@ -257,6 +257,27 @@ describe("openrouter video generation provider", () => {
     ]);
   });
 
+  it("drops the -1 any-duration sentinel the runtime filter also drops", async () => {
+    mockCatalog([
+      {
+        id: "bytedance/seedance-2.5",
+        supported_durations: [-1, 4, 5],
+        supported_frame_images: ["first_frame"],
+      },
+    ]);
+
+    const rows = await listOpenRouterVideoModelCatalog(catalogContext(customConfig()));
+
+    expect(rows).toEqual([
+      expect.objectContaining({
+        model: "bytedance/seedance-2.5",
+        capabilities: expect.objectContaining({
+          generate: expect.objectContaining({ supportedDurationSeconds: [4, 5] }),
+        }),
+      }),
+    ]);
+  });
+
   it("does not cache malformed catalog envelopes", async () => {
     fetchMock.mockResolvedValueOnce(releasedJson({}));
     mockCatalog([{ id: "google/veo-3.1", name: "Veo 3.1" }]);

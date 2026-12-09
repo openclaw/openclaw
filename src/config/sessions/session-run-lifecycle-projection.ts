@@ -15,6 +15,7 @@ import type { ProviderReviewTerminalFact } from "../../sessions/provider-review-
 import { buildUpdatedSessionGoalStatus } from "./goals-transitions.js";
 import {
   createLiveRestartResumeMarker,
+  createRestartResumeMarker,
   isRestartResumeEntryOutOfScope,
   resolveRestartResumeScope,
 } from "./session-restart-resume-scope.js";
@@ -425,14 +426,12 @@ export function projectSessionLifecyclePatch(
   const eventRunId = normalizeLifecycleRunId(params.event.runId);
   const eventClientRunId = normalizeLifecycleRunId(params.event.clientRunId);
   const terminalRunId = normalizeLifecycleRunId(entry.lastRunId);
+  const terminal = resolveSettledLifecycleTerminalOutcome(params.event);
   if (
-    phase === "start" &&
+    !terminal &&
     terminalRunId !== undefined &&
     (eventRunId === terminalRunId || eventClientRunId === terminalRunId)
   ) {
-    // A delayed start from a terminalized run must not reopen the row after
-    // its end write commits; lifecycle events are delivered in order, but
-    // their async persistence can settle out of order.
     return { patch: null };
   }
   const patch: Partial<PersistedLifecycleSessionShape> &
@@ -447,10 +446,34 @@ export function projectSessionLifecyclePatch(
     patch.providerReview = providerReview.review;
   }
   const endedAt = patch.endedAt ?? params.event.ts;
-  const terminal = resolveSettledLifecycleTerminalOutcome(params.event);
   if (terminal && (params.visibleActivityAt ?? 0) > (entry.lastActivityAt ?? 0)) {
     // Unread follows the chat: a run that appended no visible reply leaves activity alone.
     patch.lastActivityAt = params.visibleActivityAt;
+  }
+  if (
+    params.gatewayShutdown &&
+    patch.lifecycleRunId &&
+    entry.lifecycleRunId &&
+    patch.lifecycleRunId !== entry.lifecycleRunId &&
+    entry.activeWriterRunId === patch.lifecycleRunId &&
+    entry.resumeAfterRestart &&
+    !restartResumeSkipReason(params.canonicalKey, entry)
+  ) {
+    // Shutdown marked the predecessor during preparation. Transfer custody only with
+    // the successor's actual lifecycle start, while its own requester is still live.
+    patch.resumeAfterRestart = createRestartResumeMarker({
+      sourceRunId: patch.lifecycleRunId,
+      operatorSource: params.restartOperatorSource ?? { kind: "unavailable", reason: "no-source" },
+    });
+  } else if (
+    params.gatewayShutdown &&
+    patch.status === "done" &&
+    eventRunId &&
+    entry.lifecycleRunId === eventRunId &&
+    entry.resumeAfterRestart?.sourceRunId === eventRunId
+  ) {
+    // The marked run finished before cancellation. Startup has nothing to continue.
+    patch.resumeAfterRestart = undefined;
   }
   if (
     params.gatewayShutdown &&

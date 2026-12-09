@@ -819,11 +819,11 @@ suite.define(() => {
           lane = lane.parentElement;
         }
         return {
-          computedTop: lane ? Math.round(Number.parseFloat(getComputedStyle(lane).top)) : null,
+          bottomGap: lane ? window.innerHeight - lane.getBoundingClientRect().bottom : null,
           placement: node.dataset.toastPlacement,
         };
       });
-      expect(drawerToastGeometry).toEqual({ placement: "overlay", computedTop: 20 });
+      expect(drawerToastGeometry).toEqual({ placement: "overlay", bottomGap: 20 });
       const dismiss = toast.getByRole("button", { name: "Dismiss" });
       await dismiss.click({ trial: true });
 

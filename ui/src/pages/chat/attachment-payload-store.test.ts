@@ -20,6 +20,7 @@ import {
   replaceChatAttachmentsFromEditor,
 } from "./attachment-payload-store.ts";
 import { makeChatHost } from "./chat-host.test-support.ts";
+import type { ChatWorkContext } from "./chat-work-context.ts";
 import { AssistantAttachments } from "./components/chat-message-attachments-solid.tsx";
 import { projectMessageMedia } from "./components/chat-message-media-projection.ts";
 import { stubObjectUrls } from "./components/chat-message-media.test-helpers.ts";
@@ -135,6 +136,24 @@ it("retains document Open and Download after complete outbox hydration", async (
   expect(revoked.filter((value) => value === href)).toHaveLength(1);
 });
 
+it("drops a saved plugin reference that no longer validates instead of restoring it as a file", async () => {
+  // Saved drafts come back from IndexedDB untyped, so these stand in for tampered records.
+  const reference = (workContext: object) => ({
+    blob: new browserBlob(["reference"]),
+    mimeType: "text/plain",
+    fileName: "Welcome email",
+    workContext: workContext as ChatWorkContext,
+  });
+  const valid = { page: "workboard", title: "Welcome email" };
+  const restored = await hydrateDurableComposerAttachments([
+    reference(valid),
+    reference({ page: 5 }),
+    reference({ page: "workboard", title: "x".repeat(97) }),
+  ]);
+  owned.push(...restored);
+  expect(restored.map((attachment) => attachment.workContext)).toEqual([valid]);
+});
+
 it("keeps restored and independently cloned preview ownership separate", async () => {
   const [restored] = await hydrateDurableComposerAttachments([
     { blob: new browserBlob(["%PDF-1.4\n"]), ...pdfMetadata },
@@ -191,14 +210,23 @@ it("retains a pending video poster when a local message projects the same payloa
   expect(new Set(revoked)).toEqual(new Set(created.keys()));
 });
 
-it.each([0, 1])("restores images only within the 5 MiB cap (extra bytes: %i)", (extra) => {
+it.each([
+  ["image/png", 0],
+  ["image/png", 1],
+  ["application/pdf", 0],
+  ["application/pdf", 1],
+] as const)("restores %s within the 5 MiB cap (extra bytes: %i)", (mimeType, extra) => {
   const data = Buffer.alloc(5 * 1024 * 1024 + extra, 0xab).toString("base64");
-  const restored = replaceChatAttachmentsFromEditor([], [{ mimeType: "image/png", data }]);
+  const restored = replaceChatAttachmentsFromEditor(
+    [],
+    [{ mimeType, data, fileName: "attachment.bin" }],
+  );
   owned.push(...restored);
   if (extra) {
     expect(restored).toEqual([]);
   } else {
     expect(restored).toHaveLength(1);
-    expect(getChatAttachmentDataUrl(restored[0]!)).toBe(`data:image/png;base64,${data}`);
+    expect(restored[0]!.fileName).toBe("attachment.bin");
+    expect(getChatAttachmentDataUrl(restored[0]!)).toBe(`data:${mimeType};base64,${data}`);
   }
 });

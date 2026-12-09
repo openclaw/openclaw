@@ -17,6 +17,7 @@ import { settleSubagentCompletionInHistory } from "./subagent-completion-admissi
 import {
   armRequesterWake,
   seedSubagentCompletionOwner,
+  requesterWakeDriver,
   settleRequesterCompletionBatch,
 } from "./subagent-completion-admission.test-helpers.js";
 
@@ -85,12 +86,15 @@ async function customRows(scope: RequesterScope, customType: string) {
 const refusal =
   "This Daybreak program is not advertised for the current account, model, and runtime.";
 
-async function expectIdleParentNotice(scope: RequesterScope) {
+const usageLimit =
+  '429 {"type":"error","error":{"type":"rate_limit_error","message":"This request would exceed your account\'s rate limit. Please try again later."},"request_id":"req_synthetic"}';
+
+async function expectIdleParentNotice(scope: RequesterScope, reason = "") {
   const [notice, ...extra] = await customRows(scope, "subagent-completion-notice");
   expect(extra).toEqual([]);
   expect(notice).toMatchObject({ display: true, excludeFromContext: true });
   expect(notice?.content).toBe(
-    `Child "Fix the parser" finished, but its result couldn't reach this chat: ${refusal}. Send a message to continue.`,
+    `Task "Fix the parser" finished, but its result couldn't reach this chat${reason}. Send a message to continue.`,
   );
   // The result stays only in the hidden, model-visible status entry; no displayed row carries it.
   const [status] = await customRows(scope, "subagent-completion");
@@ -102,7 +106,7 @@ async function expectIdleParentNotice(scope: RequesterScope) {
   expect(JSON.stringify(displayed)).not.toContain("PARSER FIXED");
 }
 
-it("tells an idle parent's chat why a refused child result missed it", () =>
+it("tells an idle parent's chat that a refused child result missed it, without the refusal text", () =>
   withOpenClawTestState({ label: "child-status-notice-settle" }, async (state) => {
     const scope = await seedRequester(state);
     await SessionManager.openAsync(scope);
@@ -115,15 +119,56 @@ it("tells an idle parent's chat why a refused child result missed it", () =>
     await expectIdleParentNotice(scope);
   }));
 
-it("names the announce give-up's recorded delivery error in the idle parent's chat", () =>
+it("gives the announce give-up's provider failure as a plain reason, never the raw error", () =>
   withOpenClawTestState({ label: "child-status-notice-announce" }, async (state) => {
     const scope = await seedRequester(state);
     await SessionManager.openAsync(scope);
     const child = completedChild(scope);
-    child.delivery = { ...child.delivery, status: "pending", lastError: refusal };
+    child.delivery = { ...child.delivery, status: "pending", lastError: usageLimit };
     seedSubagentCompletionOwner({ subagent: child });
     await settleSubagentCompletionInHistory({ subagent: child });
-    await expectIdleParentNotice(scope);
+    await expectIdleParentNotice(scope, " because the AI service reached its usage limit");
+  }));
+
+it("keeps a refused pause request once without finishing the waiting child", () =>
+  withOpenClawTestState({ label: "child-status-paused" }, async (state) => {
+    const scope = await seedRequester(state);
+    await SessionManager.openAsync(scope);
+    const input = armRequesterWake({ subagent: failedChild(scope) });
+    const child = input.subagent;
+    child.pauseReason = "sessions_yield";
+    child.execution.outcome = undefined;
+    child.delivery = { ...child.delivery, status: "pending" };
+    child.requesterSettleWake!.pauseNotice = { acknowledgment: "Which grammar should I use?" };
+    seedSubagentCompletionOwner(input);
+    using driver = requesterWakeDriver([input]);
+    driver.wake.mockImplementation(async (params) => {
+      await params.completeBatch([params.settledEntry], 1, {
+        delivered: false,
+        path: "direct",
+        error: refusal,
+      });
+      return false;
+    });
+    await driver.run();
+    await driver.sweep();
+    await driver.sweep();
+
+    const context = (await SessionManager.openModelContextAsync(scope)).buildSessionContext();
+    const statuses = statusTexts(convertToLlm(context.messages));
+    expect(statuses).toHaveLength(1);
+    expect(JSON.stringify(statuses[0])).toContain("Which grammar should I use?");
+    expect(JSON.stringify(statuses[0])).toContain("waiting for instructions");
+    const notices = await customRows(scope, "subagent-completion-notice");
+    expect(notices).toHaveLength(1);
+    expect(notices[0]).toMatchObject({ display: true, excludeFromContext: true });
+    expect(String(notices[0]?.content)).not.toContain("finished");
+    expect(String(notices[0]?.content)).not.toContain(refusal);
+    const current = subagentRuns.get(child.runId)!;
+    expect(current.pauseReason).toBe("sessions_yield");
+    expect(current.execution.outcome).toBeUndefined();
+    expect(current.delivery?.status).toBe("pending");
+    expect(current.requesterSettleWake?.pauseNotice).toBeUndefined();
   }));
 
 it("leaves a running parent's chat alone; its turn reads the status entry", () =>

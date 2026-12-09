@@ -4,16 +4,22 @@ import { en } from "./en.ts";
 // Native and notification details are optional; keep their copy out of startup.
 const enLocalErrors = {
   runtimeErrors: {
-    nativeCredential: "The app returned an invalid Gateway credential. Reconnect in the app.",
-    nativeAuthorization: "The app returned an invalid Gateway authorization. Reconnect in the app.",
+    nativeCredential:
+      "The app sent Gateway sign-in details OpenClaw couldn’t use. Reconnect in the app.",
+    nativeAuthorization:
+      "OpenClaw couldn’t use the app’s response to authorize this window. Reconnect in the app.",
     nativeGateway: "This window belongs to a different Gateway. Select the Gateway in the app.",
     nativeUnavailable:
       "Native Gateway authorization is unavailable. Reopen this window in the app.",
-    nativeChallenge: "The Gateway did not provide a valid native authentication challenge.",
+    nativeChallenge: "OpenClaw couldn’t use the Gateway’s request to verify this connection.",
     nativeTimeout: "The app did not authorize this window in time. Reconnect in the app.",
     nativeClosed: "Native dashboard document closed",
   },
   notificationErrors: {
+    testFailed: "Couldn’t send the test notification. Try again.",
+    changeFailed: "Couldn’t start the notification change. Try again.",
+    changeUnconfirmed:
+      "Couldn’t confirm the notification change. Check your settings before trying again.",
     gatewayChanged: "Gateway changed before the notification change could be saved.",
     manageDenied: "Your Gateway access does not allow managing browser notifications.",
     readDenied: "Your Gateway access does not allow reading notification preferences.",
@@ -26,6 +32,8 @@ const enLocalErrors = {
     vapidMismatch:
       "This browser push subscription belongs to another Gateway. Open OpenClaw on this Gateway’s own address, or configure every mutually trusted Gateway behind this PWA with the same VAPID keypair.",
     permission: "Notification permission {permission}",
+    permissionDenied:
+      "Notifications are blocked. Allow notifications in this site’s browser permissions.",
   },
   nativeDeviceEditError: "Native settings returned an invalid edit result",
 } satisfies TranslationMap;

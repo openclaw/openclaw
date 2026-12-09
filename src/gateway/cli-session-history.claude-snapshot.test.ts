@@ -170,7 +170,12 @@ it("bounds oversized Claude messages and continues after malformed records", () 
     expect(await readMessages()).toMatchObject([
       messageShape("oversized-user-0", omitted),
       messageShape("oversized-tool-result", [
-        { type: "tool_result", tool_use_id: "tool-1", content: omitted },
+        {
+          type: "tool_result",
+          tool_use_id: "tool-1",
+          content: omitted,
+          __openclaw: { truncated: true, reason: "oversized" },
+        },
       ]),
       messageShape("visible-after-oversized", "visible"),
     ]);

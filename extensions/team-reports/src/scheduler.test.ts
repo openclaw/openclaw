@@ -27,17 +27,8 @@ const workerReads = vi.hoisted(() => ({ enabled: false, calls: 0, bytes: 0 }));
 vi.mock("openclaw/plugin-sdk/database-engine-runtime", async (importOriginal) => {
   const actual =
     await importOriginal<typeof import("openclaw/plugin-sdk/database-engine-runtime")>();
-  return {
-    ...actual,
-    runEngineStoreOperation: async (...args: Parameters<typeof actual.runEngineStoreOperation>) => {
-      const result = await actual.runEngineStoreOperation(...args);
-      if (workerReads.enabled) {
-        workerReads.calls += 1;
-        workerReads.bytes += Buffer.byteLength(JSON.stringify(result) ?? "");
-      }
-      return result;
-    },
-  };
+  const { trackWorkerReads } = await import("./reports-data.test-support.js");
+  return { ...actual, runEngineStoreOperation: trackWorkerReads(actual, workerReads) };
 });
 
 const resources: Array<{

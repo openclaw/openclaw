@@ -606,7 +606,12 @@ describe("configured file transcription through Talk RPCs", () => {
       });
       const sessionId = await open({}, { sessionId: expect.any(String) });
       await append(sessionId);
+      const discovery = vi.spyOn(capabilityProviders, "resolvePluginCapabilityProviders");
+      onTestFinished(() => discovery.mockRestore());
       expectRespondOk(await call("talk.session.close", { sessionId }));
+      expect(discovery).not.toHaveBeenCalledWith(
+        expect.objectContaining({ key: "mediaUnderstandingProviders" }),
+      );
       expect(requests).toHaveLength(1);
       expect(requests[0]?.model).toBe("whisper");
     });

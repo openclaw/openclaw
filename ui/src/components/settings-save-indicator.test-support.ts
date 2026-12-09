@@ -17,6 +17,7 @@ export function saveIndicatorProps(overrides: Partial<Props> = {}): Props {
     onRetry: vi.fn(async () => false),
     onSave: vi.fn(async () => false),
     onReload: vi.fn(async () => undefined),
+    onRefresh: vi.fn(async () => undefined),
     onApply: vi.fn(async () => false),
     ...overrides,
   };

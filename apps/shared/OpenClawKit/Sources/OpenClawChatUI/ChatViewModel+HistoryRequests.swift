@@ -24,7 +24,7 @@ extension OpenClawChatViewModel {
         let hasInFlightRun: Bool
         let sessionHasActiveRun: Bool
         var retryAfterMs: Int?
-        var errorDescription: String?
+        var error: (any Error)?
         var cancelled = false
 
         static let failed = RunHistoryRefreshResult(
@@ -182,7 +182,7 @@ extension OpenClawChatViewModel {
             hasInFlightRun: result.hasInFlightRun,
             sessionHasActiveRun: result.sessionHasActiveRun,
             retryAfterMs: result.retryAfterMs,
-            errorDescription: result.errorDescription,
+            error: result.error,
             cancelled: result.cancelled)
     }
 
@@ -323,7 +323,7 @@ extension OpenClawChatViewModel {
         } catch {
             chatUILogger.error("refresh history failed \(error.localizedDescription, privacy: .public)")
             var failure = RunHistoryRefreshResult.failed
-            failure.errorDescription = error.localizedDescription
+            failure.error = error
             failure.cancelled = error is CancellationError
             if let response = error as? GatewayResponseError,
                response.method == "chat.history", response.code == "UNAVAILABLE",

@@ -388,7 +388,13 @@ export function requiresSessionParticipation(
   }
   if (
     isParticipantPublicationMethod(method, params) ||
-    ["chat.send", "chat.abort", "session.typing", "session.suggestions.add"].includes(method)
+    [
+      "chat.send",
+      "chat.abort",
+      "chat.videoUpload",
+      "session.typing",
+      "session.suggestions.add",
+    ].includes(method)
   ) {
     return true;
   }

@@ -5,6 +5,7 @@ import {
   createConfiguredProviderModelResolver,
   resolveMergedModelProviderConfig,
 } from "../config/model-provider-config.js";
+import { projectOmlxModelDefaults } from "../config/omlx-model-defaults.js";
 import type { ModelDefinitionConfig } from "../config/types.models.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import type { ProviderModelRouteCandidate } from "../plugin-sdk/provider-model-types.js";
@@ -71,7 +72,7 @@ export function createConfiguredModelCatalogOverridesResolver(params: {
         resolveProviderModelCatalogId({ provider, modelId, surface }) ??
         modelId.trim();
       const resolveModel = createConfiguredProviderModelResolver(
-        providerConfig,
+        projectOmlxModelDefaults(provider, providerConfig, params.cfg.models?.mode !== "replace"),
         provider,
         normalizeConfiguredModelId,
       );

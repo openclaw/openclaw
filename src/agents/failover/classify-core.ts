@@ -20,6 +20,7 @@ import {
 } from "../embedded-agent-helpers/image-errors.js";
 import { isModelNotFoundErrorMessage } from "../live-model-errors.js";
 import {
+  classifyAuthWrappedTransientHttpStatusReason,
   classifyCoreFailoverReasonFromErrorType,
   classifyFailoverClassificationFromHttpStatus,
   classifyFailoverReasonFrom402Text,
@@ -128,6 +129,7 @@ function classifyFailoverClassificationFromMessage(
   raw: string,
   provider?: string,
   errorType?: string,
+  status?: number,
 ): FailoverClassification | null {
   if (isImageDimensionErrorMessage(raw) || isImageSizeError(raw)) {
     return null;
@@ -138,7 +140,7 @@ function classifyFailoverClassificationFromMessage(
   if (priorityReason) {
     return toReasonClassification(priorityReason);
   }
-  if (isContextOverflowErrorFromTables(raw)) {
+  if (isContextOverflowErrorFromTables(raw, status)) {
     return { kind: "context_overflow" };
   }
   if (isReplayInvalidErrorMessage(raw)) {
@@ -151,6 +153,10 @@ function classifyFailoverClassificationFromMessage(
   const leadingStatus = extractLeadingHttpStatus(raw.trim());
   if (leadingStatus?.code !== 429 && isBillingErrorMessage(raw)) {
     return toReasonClassification("billing");
+  }
+  const authWrappedTransientReason = classifyAuthWrappedTransientHttpStatusReason(raw);
+  if (authWrappedTransientReason) {
+    return toReasonClassification(authWrappedTransientReason);
   }
   if (isPeriodicUsageLimitErrorMessage(raw)) {
     return toReasonClassification(isBillingErrorMessage(raw) ? "billing" : "rate_limit");
@@ -178,9 +184,15 @@ function classifyFailoverClassificationFromMessage(
 function classifyFailoverDetailCandidates(
   details: readonly string[] | undefined,
   provider: string | undefined,
+  status: number | undefined,
 ): FailoverClassification | null {
   for (const detail of details ?? []) {
-    const classification = classifyFailoverClassificationFromMessage(detail, provider);
+    const classification = classifyFailoverClassificationFromMessage(
+      detail,
+      provider,
+      undefined,
+      status,
+    );
     if (classification) {
       return classification;
     }
@@ -244,9 +256,18 @@ export function classifyFailoverSignalCore(
   const inferredStatus = inferSignalStatus(signal);
   const explicitStatus = Number.isFinite(signal.status) ? signal.status : undefined;
   const messageClassification = signal.message
-    ? classifyFailoverClassificationFromMessage(signal.message, signal.provider, signal.errorType)
+    ? classifyFailoverClassificationFromMessage(
+        signal.message,
+        signal.provider,
+        signal.errorType,
+        inferredStatus,
+      )
     : null;
-  const detailClassification = classifyFailoverDetailCandidates(signal.details, signal.provider);
+  const detailClassification = classifyFailoverDetailCandidates(
+    signal.details,
+    signal.provider,
+    inferredStatus,
+  );
   const messageOrDetailClassification = mergeMessageAndDetailClassification(
     messageClassification,
     detailClassification,
@@ -356,7 +377,10 @@ export function classifyFailoverSignalCore(
     effectiveMessageClassification,
     signal.status,
     signal.provider,
-    { preserveProviderSignalClassification: providerPluginReason !== null },
+    {
+      preserveProviderSignalClassification: providerPluginReason !== null,
+      details: signal.details,
+    },
   );
   const classification =
     statusClassification ??
