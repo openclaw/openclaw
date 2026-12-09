@@ -14,6 +14,7 @@ import * as execSpawn from "../process/exec-spawn.js";
 import * as processExecution from "../process/exec.js";
 import { resetGatewayWorkAdmission } from "../process/gateway-work-admission.js";
 import * as relayTransport from "../process/spawn-broker/relay-integration.js";
+import { captureChildProcessSpawnDiagnostics } from "../process/spawn-diagnostics.test-support.js";
 import { isPidAlive, readLinuxProcessStat } from "../shared/pid-alive.js";
 import { runCronCommandJob } from "./command-runner.js";
 import { buildCronCommandShellArgv } from "./command-shell.js";
@@ -81,6 +82,7 @@ it.runIf(process.platform === "linux").for([
   { name: "leaves a detached sleep running after a clean cron exit", backup: false },
   { name: "stops a declared backup's detached sleep before releasing write custody", backup: true },
 ])("$name", async ({ backup }, { signal }) => {
+  using execution = vi.spyOn(processExecution, "runCommandWithTimeout");
   const argv = [
     process.execPath,
     "-e",
@@ -113,7 +115,29 @@ it.runIf(process.platform === "linux").for([
   expect(result.status).toBe("ok");
   expect(result.summary).toMatch(/^[1-9]\d* \d+$/);
   expect(survived).toBe(!backup);
+  expect(await execution.mock.results[0]?.value).toMatchObject({
+    cleanup: backup ? "forced" : "normal",
+  });
 });
+
+it.runIf(process.platform === "linux")(
+  "records the scheduled payload spawn once and delivers stdin",
+  async () => {
+    const sample = captureChildProcessSpawnDiagnostics();
+    try {
+      const job = makeCommandJob({ argv: ["git", "stripspace"], input: "\nrelay input  \n\n" });
+      expect(await runCronCommandJob({ job })).toMatchObject({
+        status: "ok",
+        summary: "relay input",
+      });
+      sample.sampleAt(90_000);
+      expect(sample.events.filter((event) => event.family === "git")).toMatchObject([{ count: 1 }]);
+    } finally {
+      sample.stop();
+      vi.restoreAllMocks();
+    }
+  },
+);
 
 it.runIf(process.platform === "linux")(
   "retains late inherited output after a successful root exit",
@@ -289,8 +313,8 @@ it.each<
   "preserves deliverable command output %#",
   async (output, summary, outputMaxBytes, truncated = false) => {
     const result = await runNode(
-      "process.stdin.pipe(process.stdout)",
-      { timeoutSeconds: 5, outputMaxBytes, input: output },
+      `process.stdout.write(${JSON.stringify(output)})`,
+      { timeoutSeconds: 5, outputMaxBytes },
       123,
     );
     expectOutcome(result, { status: "ok", errorClassification: undefined, summary });
