@@ -9,7 +9,6 @@ import {
 import type { ChatQueueItem } from "../../lib/chat/chat-types.ts";
 import { storedChatOutboxScopeKey } from "../../lib/chat/outbox-store-scope.ts";
 import { captureChatOutboxAdmission } from "../../lib/chat/outbox-store.ts";
-import { formatUiError } from "../../lib/format-error.ts";
 import { visibleSessionMatches } from "../../lib/sessions/navigation.ts";
 import { generateUUID } from "../../lib/uuid.ts";
 import { captureChatConnectionOwner } from "./chat-connection-owner.ts";
@@ -77,22 +76,18 @@ export async function steerQueuedChatMessage(host: ChatHost, id: string): Promis
   const { currentSessionId } = host;
   const { sameView } = captureChatHistoryView(host);
   const current = () => sameView() && host.currentSessionId === currentSessionId;
-  try {
-    const runtime = await retryControlUiImport(
-      () => import("./chat-pending-inputs.runtime.ts"),
-    ).catch(() => {
+  await retryControlUiImport(() => import("./chat-pending-inputs.runtime.ts")).then(
+    (runtime) => {
+      if (current()) {
+        return runtime.steerQueuedChatMessage(host, id, current);
+      }
+    },
+    () => {
       if (current()) {
         setChatError(host, t("chat.queue.steerLoadFailed"));
       }
-    });
-    if (runtime && current()) {
-      await runtime.steerQueuedChatMessage(host, id);
-    }
-  } catch (error) {
-    if (current()) {
-      setChatError(host, formatUiError(error));
-    }
-  }
+    },
+  );
 }
 
 /**

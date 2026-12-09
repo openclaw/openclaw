@@ -9,7 +9,7 @@ import { retryControlUiImport } from "../../app/stale-chunk-reload.ts";
 import { t } from "../../i18n/index.ts";
 import { registerChatGoalsEnglish } from "../../i18n/locales/en-chat-goals.ts";
 import { copyToClipboard } from "../../lib/clipboard.ts";
-import { UserFacingError } from "../../lib/format-error.ts";
+import { formatUiError, UserFacingError } from "../../lib/format-error.ts";
 import { resolveUiSelectedSessionAgentId } from "../../lib/sessions/session-key.ts";
 import { isInitialChatHistoryUnavailable, setChatError } from "./chat-history-state.ts";
 import {
@@ -46,30 +46,40 @@ import {
 
 registerChatGoalsEnglish();
 
-export async function steerQueuedChatMessage(host: ChatHost, id: string): Promise<void> {
-  if (chatProviderReviewRow(host)?.providerReview || isInitialChatHistoryUnavailable(host)) {
-    return;
+export async function steerQueuedChatMessage(
+  host: ChatHost,
+  id: string,
+  current: () => boolean,
+): Promise<void> {
+  try {
+    if (chatProviderReviewRow(host)?.providerReview || isInitialChatHistoryUnavailable(host)) {
+      return;
+    }
+    if (id.startsWith("pending-input:")) {
+      return await mutateChatPendingInput(host, {
+        kind: "steer-queued",
+        inputId: id.slice("pending-input:".length),
+      });
+    }
+    if (readQueuedMessageById(host, id)?.intent) {
+      setChatError(host, t("chat.goals.admissionImmutable"));
+      return;
+    }
+    if (isQueuedMessageBeingEdited(host, id)) {
+      setChatError(host, QUEUED_MESSAGE_STEER_CONFLICT_ERROR);
+      return;
+    }
+    const item = updateQueuedMessage(host, id, (entry) => ({ ...entry, queueMode: "steer" }));
+    if (!item) {
+      setChatError(host, chatOfflineQueueStorageError());
+      return;
+    }
+    await retryQueuedChatMessage(host, id);
+  } catch (error) {
+    if (current()) {
+      setChatError(host, formatUiError(error));
+    }
   }
-  if (id.startsWith("pending-input:")) {
-    return mutateChatPendingInput(host, {
-      kind: "steer-queued",
-      inputId: id.slice("pending-input:".length),
-    });
-  }
-  if (readQueuedMessageById(host, id)?.intent) {
-    setChatError(host, t("chat.goals.admissionImmutable"));
-    return;
-  }
-  if (isQueuedMessageBeingEdited(host, id)) {
-    setChatError(host, QUEUED_MESSAGE_STEER_CONFLICT_ERROR);
-    return;
-  }
-  const item = updateQueuedMessage(host, id, (entry) => ({ ...entry, queueMode: "steer" }));
-  if (!item) {
-    setChatError(host, chatOfflineQueueStorageError());
-    return;
-  }
-  await retryQueuedChatMessage(host, id);
 }
 
 export async function executePendingInputAction(

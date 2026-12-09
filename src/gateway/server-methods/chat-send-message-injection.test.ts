@@ -216,6 +216,7 @@ function makeStarterParams(params?: { entry?: unknown; sessionKey?: string; stor
 
 beforeEach(() => {
   vi.clearAllMocks();
+  vi.mocked(finalizeReplyMessageInjectionAttempt).mockReset();
   vi.mocked(beginReplyMessageInjectionTarget).mockImplementation(async (target, _text, options) => {
     const admitted = options?.canAdmit?.() !== false;
     return {

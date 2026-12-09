@@ -21,6 +21,7 @@ import { MessageInjectionTargetUnavailableError } from "../../auto-reply/reply/m
 import { emitMessageReceivedHooks } from "../../auto-reply/reply/message-received-hooks.js";
 import { refuseCollaborativeSteering } from "../../auto-reply/reply/queue/lifecycle.js";
 import { resolveQueueSettings } from "../../auto-reply/reply/queue/settings-runtime.js";
+import type { InternalFollowupRun } from "../../auto-reply/reply/queue/types.js";
 import type { ReplyOperationRunState } from "../../auto-reply/reply/reply-operation-run-state.js";
 import { resolveInboundReplyToolAuthorityOverlay } from "../../auto-reply/reply/reply-tool-authority.js";
 import { prepareSteeringDelivery } from "../../auto-reply/reply/steering-delivery-preparation.js";
@@ -147,7 +148,7 @@ export function createChatSendMessageInjectionStarter(params: {
   async function start(
     assertRetryCurrent?: () => void,
     target = params.target,
-    followup?: RpcSourceRef["input"]["source"],
+    followup?: InternalFollowupRun,
   ): Promise<ReplyMessageInjectionAttempt | undefined> {
     const assertCurrent = () => {
       params.abortSignal.throwIfAborted();
