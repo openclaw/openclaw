@@ -1,6 +1,7 @@
 import { safeParseJsonRecord } from "@openclaw/normalization-core/json-coercion";
 import { Cron } from "croner";
 import { resolveCronTriggerMinIntervalMs } from "../../../../src/config/cron-limits.js";
+import { MIN_CRON_AGENT_TIMEOUT_SECONDS } from "../../../../src/cron/agent-timeout.js";
 import { hasCanonicalCronDeliveryMode } from "../../../../src/cron/store/delivery-codec.js";
 import type { CronJob, CronPayload } from "../../api/types.ts";
 import { toNumber } from "../format.ts";
@@ -171,7 +172,13 @@ export function validateCronForm(
     const timeoutRaw = form.timeoutSeconds.trim();
     if (timeoutRaw) {
       const timeout = toNumber(timeoutRaw, Number.NaN);
-      if (!Number.isFinite(timeout) || timeout < 0) {
+      const savedTimeout =
+        editingJob?.payload.kind === "agentTurn" ? editingJob.payload.timeoutSeconds : undefined;
+      if (
+        !Number.isFinite(timeout) ||
+        timeout < 0 ||
+        (timeout !== savedTimeout && timeout < MIN_CRON_AGENT_TIMEOUT_SECONDS)
+      ) {
         errors.timeoutSeconds = "cron.errors.timeoutInvalid";
       }
     }

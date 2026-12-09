@@ -482,6 +482,10 @@ suite.define(() => {
         expect(await timeout.evaluate((el) => (el as HTMLInputElement).reportValidity())).toBe(
           true,
         );
+        await timeout.fill("119");
+        await expect.poll(() => timeout.getAttribute("aria-invalid")).toBe("true");
+        await timeout.fill(String(timeoutSeconds));
+        await expect.poll(() => timeout.getAttribute("aria-invalid")).toBe("false");
         await page.locator("#cron-payload-text").fill("Edited prompt");
         await page.locator('[data-test-id="cron-submit"]').click();
         const update = requestParams(await gateway.waitForRequest("cron.update"));
