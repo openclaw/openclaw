@@ -1,5 +1,11 @@
 import { describe, expect, it } from "vitest";
-import { formatErrorMessageWithCauses } from "../../scripts/lib/error-format.mts";
+import {
+  coerceErrorMessage,
+  formatErrorMessage,
+  formatErrorMessageWithCauses,
+  toErrorObject,
+  toStringifiedError,
+} from "../../scripts/lib/error-format.mts";
 
 describe("formatErrorMessageWithCauses", () => {
   it("renders the nested transport cause attached by a read owner", () => {
@@ -17,10 +23,42 @@ describe("formatErrorMessageWithCauses", () => {
     );
   });
 
+  it("renders the first eight causes even when distinct errors share a message", () => {
+    const messages = ["request", "retry", "retry", "four", "five", "six", "seven", "eight", "nine"];
+    const failure = messages.reduceRight<unknown>(
+      (cause, message) => new Error(message, { cause }),
+      "transport",
+    );
+
+    expect(formatErrorMessageWithCauses(failure)).toBe(messages.slice(0, 8).join("\nCaused by: "));
+  });
+
   it("bounds cyclic cause chains", () => {
     const failure = new Error("outer");
     failure.cause = failure;
 
     expect(formatErrorMessageWithCauses(failure)).toBe("outer");
+  });
+});
+
+describe("script error coercion", () => {
+  it("keeps an existing Error and distinguishes its raw and display messages", () => {
+    const failure = new TypeError("", { cause: 0 });
+
+    expect(coerceErrorMessage(failure)).toBe("");
+    expect(formatErrorMessage(failure)).toBe("TypeError");
+    expect(formatErrorMessageWithCauses(failure)).toBe("TypeError\nCaused by: 0");
+    expect(toStringifiedError(failure)).toBe(failure);
+    expect(toErrorObject(failure, "fallback")).toBe(failure);
+  });
+
+  it("preserves a structured failure's fields and cause for its caller", () => {
+    const detail = { code: "EPIPE", status: 7 };
+    const wrapped = toErrorObject(detail, "pipe closed");
+
+    expect(wrapped).toBeInstanceOf(Error);
+    expect(wrapped).toMatchObject({ message: "pipe closed", code: "EPIPE", status: 7 });
+    expect(wrapped.cause).toBe(detail);
+    expect(toStringifiedError(detail).message).toBe("[object Object]");
   });
 });
