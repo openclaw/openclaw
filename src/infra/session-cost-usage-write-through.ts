@@ -266,34 +266,30 @@ const usageWriteQueries = createSqliteQueryCache((db: EngineConnection) => {
         })
         .returning("source_id"),
     ),
+    // `current`: the source's rows count the transcript's current rewrite generation.
     source: prepareSqliteQuerySync<
       { sourceId: number },
-      {
-        session_id: string | null;
-        applied_seq: number | null;
-        checkpoint_generation: string | null;
-      }
+      { session_id: string | null; applied_seq: number | null; current: number }
     >(db, (parameter) =>
       kysely
-        .selectFrom("session_usage_sources")
-        .select(["session_id", "applied_seq", "checkpoint_generation"])
+        .selectFrom("session_usage_sources as source")
+        .leftJoin(
+          "transcript_rewrite_watermarks as rewrite",
+          "rewrite.session_id",
+          "source.session_id",
+        )
+        .select((eb) => [
+          "source.session_id",
+          "source.applied_seq",
+          eb("source.checkpoint_generation", "is", eb.ref("rewrite.generation"))
+            .$castTo<number>()
+            .as("current"),
+        ])
         .where(
-          "source_id",
+          "source.source_id",
           "=",
           parameter((params) => params.sourceId),
         ),
-    ),
-    generation: prepareSqliteQuerySync<{ sessionId: string }, { generation: string }>(
-      db,
-      (parameter) =>
-        kysely
-          .selectFrom("transcript_rewrite_watermarks")
-          .select("generation")
-          .where(
-            "session_id",
-            "=",
-            parameter((params) => params.sessionId),
-          ),
     ),
     firstSeq: prepareSqliteQuerySync<{ sessionId: string }, { seq: number }>(db, (parameter) =>
       kysely
@@ -400,7 +396,6 @@ function readCurrentSource(
   const prefix = `sqlite:${agentId}:${scope.sessionId}:`;
   const queries = usageWriteQueries(db);
   const sources = queries.sources({ from: prefix, to: `${prefix.slice(0, -1)};` }).rows;
-  const generation = readGeneration() ?? null;
   if (sources.length === 0) {
     const first = queries.firstSeq({ sessionId: scope.sessionId }).rows[0]?.seq ?? seq;
     const created = queries.createSource({
@@ -410,7 +405,7 @@ function readCurrentSource(
         storePath: scope.storePath,
       }),
       sessionId: scope.sessionId,
-      generation,
+      generation: readGeneration() ?? null,
       appliedSeq: first - 1,
       now: Date.now(),
     }).rows[0]!.source_id;
@@ -421,7 +416,7 @@ function readCurrentSource(
   if (!source || source.applied_seq !== seq - 1) {
     return null;
   }
-  return generation === source.checkpoint_generation ? source.source_id : null;
+  return (readGeneration() ?? null) === source.checkpoint_generation ? source.source_id : null;
 }
 
 /**
@@ -551,14 +546,10 @@ export function repairTranscriptUsageTailInTransaction(db: EngineConnection, sou
   }
   const queries = usageWriteQueries(db);
   const source = queries.source({ sourceId }).rows[0];
-  if (!source?.session_id || source.applied_seq === null) {
+  if (!source?.session_id || source.applied_seq === null || !source.current) {
     return;
   }
   const sessionId = source.session_id;
-  const generation = queries.generation({ sessionId }).rows[0]?.generation ?? null;
-  if (generation !== source.checkpoint_generation) {
-    return;
-  }
   const cursor: TranscriptUsageCursor = { sourceId };
   let after = source.applied_seq;
   try {
