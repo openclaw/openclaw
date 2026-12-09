@@ -218,6 +218,12 @@ describe("buildElevenLabsRealtimeTranscriptionProvider", () => {
     ["timestamp-only repeats", [[timestamped, timestamped]], [["yes", "yes"]], []],
     ["differing timestamp text", [[committed, timestampedNo]], [["yes", "no"]], []],
     [
+      "timestamp after a differing final",
+      [[committed, timestampedNo, timestamped]],
+      [["yes", "no", "yes"]],
+      [],
+    ],
+    [
       "delayed echoes across partials",
       [[committed, partial("next turn"), timestamped, ...pair]],
       [["yes", "yes"]],

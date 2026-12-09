@@ -261,7 +261,6 @@ export function buildElevenLabsRealtimeTranscriptionProvider({
               return;
             case "committed_transcript":
             case "committed_transcript_with_timestamps": {
-              // A committed segment can have one matching timestamp companion, never another turn.
               const hasTimestamps = event.message_type !== "committed_transcript";
               const isEcho = hasTimestamps && pendingTimestampEcho === event.text;
               pendingTimestampEcho = hasTimestamps ? undefined : event.text;
