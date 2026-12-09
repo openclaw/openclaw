@@ -589,7 +589,10 @@ export class ChatPaneRuntime extends ChatPaneLayoutRender {
       get showNewMessages() {
         return state.chatNewMessagesBelow;
       },
-      onScrollToBottom: state.scrollToBottom,
+      onScrollToBottom: (options) => {
+        this.cancelReplyNavigation();
+        state.scrollToBottom(options);
+      },
       ...this.chatState.attachmentInputProps(state),
       cameraActive: this.conversationPresented,
       onRemoveAttachment: this.removeBrowserAnnotation,

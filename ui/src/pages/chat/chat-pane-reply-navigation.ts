@@ -94,6 +94,30 @@ export abstract class ChatPaneReplyNavigation extends ChatPaneSession {
     this.replyNavigationId = null;
   }
 
+  protected cancelReplyNavigation(): void {
+    const hadNavigation =
+      this.activeReplyNavigation !== null ||
+      this.replyNavigationId !== null ||
+      this.routeMessageId !== undefined;
+    this.resetReplyNavigation();
+    if (!hadNavigation || !this.active || !this.presented || !this.routeFace) {
+      return;
+    }
+    const destination = new URL(window.location.href);
+    const hasMessage = destination.searchParams.has("message");
+    const hasTranscript = destination.searchParams.has("transcript");
+    const hasHit = destination.hash.startsWith("#hit=");
+    if (!hasMessage && !hasTranscript && !hasHit) {
+      return;
+    }
+    destination.searchParams.delete("message");
+    destination.searchParams.delete("transcript");
+    if (hasHit) {
+      destination.hash = "";
+    }
+    this.context.replace(this.routeFace, destination);
+  }
+
   revealHistoryRetry(): void {
     this.transcript.scrollToOffset(0, ({ scrollTop }) => {
       this.transcriptScrollTop = scrollTop;
