@@ -3271,6 +3271,71 @@ esac
     expect(existsSync(`${openclawBin}.diagnostic-only`)).toBe(false);
   });
 
+  it("keeps a stopped Gateway idle across Git release and checkout bindings", () => {
+    const result = runInstallShell(`
+      source "${SCRIPT_PATH}"
+      cd -P "$HOME"
+      git init -q checkout
+      mkdir -p checkout/dist
+      touch checkout/dist/index.js
+      git -C checkout add dist/index.js
+      git -C checkout -c user.name=test -c user.email=test@example.invalid commit -qm base
+      release="$PWD/git-install/releases/selected/openclaw"
+      git -C checkout worktree add -q --detach "$release"
+      git init -q other
+      gateway_install_root="$PWD/checkout"
+      status() { printf '{"service":{"loaded":true,"runtime":{"status":"%s"},"command":{},"layout":{"packageRootReal":"%s","entrypointReal":"%s/dist/index.js"}}}' "$state" "$root" "$root"; }
+      state=stopped; root="$release"
+      gateway_before_install="$(status | macos_gateway_runtime_from_status node "$gateway_install_root" git)"
+      gateway_service_refresh_plan status
+      root="$gateway_install_root"
+      gateway_service_refresh_plan status
+      root="$release"
+      status | macos_gateway_runtime_from_status node "$PWD/other" git
+      state=running
+      status | macos_gateway_runtime_from_status node "$gateway_install_root" git
+    `);
+    expect(result.status, result.stderr).toBe(0);
+    expect(result.stdout.trim().split("\n")).toEqual(["stopped", "stopped", "unknown", "unknown"]);
+  });
+
+  it.each([
+    ["stopped", true, "enabled", "stopped"],
+    ["running", true, "enabled", "resume 28789"],
+    ["running", false, "enabled", "load"],
+    ["running", false, "disabled", "disabled"],
+    ["running", false, "unreadable", "policy-unknown"],
+  ] as const)(
+    "plans a same-install rerun after %s with registration %s and launchd policy %s",
+    (before, loaded, policy, expected) => {
+      const root = process.cwd();
+      const service = {
+        loaded,
+        targetRole: "target",
+        command: { sourcePath: "/Library/LaunchAgents/ai.openclaw.work.plist" },
+        runtime: { status: "stopped", state: "not running" },
+        layout: { packageRootReal: root, entrypointReal: join(root, "openclaw.mjs") },
+      };
+      const result = runInstallShell(`
+      source "${SCRIPT_PATH}"
+      gateway_before_install="${before}"; gateway_install_root="$PWD"
+      cat > "$HOME/launchctl" <<'SH'
+#!/bin/sh
+${policy === "unreadable" ? "exit 1" : `echo '"ai.openclaw.work" => ${policy}'`}
+SH
+      chmod +x "$HOME/launchctl"; export PATH="$HOME:$PATH"
+      fixture() { echo '${JSON.stringify({ service, gateway: { portSource: "service args", port: 28789 } })}'; }
+      mode="$(gateway_service_refresh_plan fixture)"
+      echo "$mode"
+      if [[ "$mode" == disabled ]]; then
+        VERIFY_INSTALL=1 OPENCLAW_BIN=fixture NPM_GATEWAY_RELEASE='{"buildId":"new"}' verify_installation true "$mode" >&2
+      fi
+    `);
+      expect(result.status, result.stderr).toBe(0);
+      expect(result.stdout.trim()).toBe(expected);
+    },
+  );
+
   it.runIf(process.platform === "linux").each([
     { loaded: false, runtime: { state: "active" } },
     { loaded: false, runtime: { state: "failed", subState: "failed" } },
@@ -3288,7 +3353,7 @@ esac
         esac
       }
       refresh_gateway_service_if_loaded
-      if [[ -e "$HOME/activated" ]] || gateway_service_should_restart "$OPENCLAW_BIN"; then exit 2; fi
+      if [[ -e "$HOME/activated" ]] || [[ "$(gateway_service_refresh_plan "$OPENCLAW_BIN")" == restart ]]; then exit 2; fi
       verify_installation true
     `);
     expect(result.status, result.stderr || result.stdout).toBe(1);

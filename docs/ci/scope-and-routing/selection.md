@@ -197,6 +197,10 @@ journal in the shared-state database using the published 2026.10.1 schema, witho
 the later lazy boot-identity table. The update must preserve that launch alongside
 the existing session, transcript, search, and SQLite reclamation assertions. This
 is persisted-state upgrade proof; it does not exercise a running remote node.
+Only the candidate's Doctor converts reclamation. A driver that bridges through
+that Doctor must convert during the update. After a resident activation, which runs
+no Doctor, the stores must stay unchanged until the candidate's own Doctor converts
+them, and the candidate must then serve them again.
 
 `OPENCLAW_PUBLISHED_DRIVER_LINKED_ROOT=1` moves the installed driver into
 `releases/<version>/` under the prefix and leaves a relative link at the package

@@ -23,6 +23,15 @@ that are starting, on, disabled, failing, or whose session is not found are list
 **On**. The rest are under **Available**, including a once scribe that is done,
 which can be started again.
 
+Before starting Learn from Memory, Learn from chat history, or Knowledge
+Consolidation, the page checks the viewed agent's configured tool policy against
+the tools that scribe requires. If a required tool is excluded, setup stays open,
+names the missing tools, and starts no session or automation. Choose an agent
+with the required tools, or ask an administrator to review its tool policy.
+Private writable Knowledge access alone does not make those tools available.
+This check does not grant tools or replace the run's session, sandbox, and access
+checks.
+
 ## The scribes
 
 | Scribe                  | Runs            | Options                                                                          | Skill                           |
@@ -90,6 +99,8 @@ which can be started again.
   start it again with the same files selected. In an OpenClaw model session, the
   reply reports what this run checked and processed, not earlier import counts.
   Your original Memory files stay intact.
+  The import checks private write access before reading the workspace. It saves facts cited
+  from a selected file before marking that file complete.
 - **Learn from Slack** reads Slack channels through the
   [Slack plugin](#the-slack-plugin) and saves the decisions, commitments, and
   project news discussed there, updating the people, companies, and projects
@@ -261,6 +272,8 @@ workspace and model settings, but not earlier runs' history, so it reads the
 skills that ship with the installed Knowledge rather than copies from earlier
 runs. Open a run from **Recent runs** to read what it did. Ongoing scribes also
 appear on the Automations page.
+
+<a id="example-prompt" />
 
 ### Example run message
 

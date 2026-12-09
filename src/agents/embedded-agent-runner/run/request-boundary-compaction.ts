@@ -3,11 +3,13 @@ import { resolveCompletionTokenReservation } from "@openclaw/ai/transports";
 import { hasRuntimeContextMarker, type Context, type Model } from "@openclaw/llm-core";
 import { estimateStringTokenPressure } from "@openclaw/normalization-core/cjk-chars";
 import { consumeAgentCoreStream } from "../../../../packages/agent-core/src/runtime-deps.js";
+import type { ContextEngine } from "../../../context-engine/types.js";
 import { CONTEXT_OVERFLOW_ERROR_MESSAGE } from "../../../shared/assistant-error-format.js";
 import {
   deferBoundaryMaintenanceOnce,
   isEngineCompactionDeclined,
 } from "../../context-pressure.js";
+import { matchesIdleCompactionHistory } from "../../prompt-cache-idle-compaction.js";
 import {
   promptCacheKeepWarmCandidateKey,
   promptCacheKeepWarmState,
@@ -42,9 +44,9 @@ import { RequestBoundaryCompactedSignal } from "./request-boundary-signal.js";
  */
 export function createEngineRequestedCompactionBoundary(params: {
   session: AgentSession;
-  runId: string;
+  runId?: string;
   contextTokenBudget: number;
-  isToolBoundarySafe: () => boolean;
+  isToolBoundarySafe?: () => boolean;
   compactionRequested: () => boolean;
   onRequested: () => void;
 }) {
@@ -64,7 +66,7 @@ export function createEngineRequestedCompactionBoundary(params: {
       params.session.agent.state.messages.findLast((message) => !hasRuntimeContextMarker(message))
         ?.role === "toolResult" &&
       params.session.agent.state.pendingToolCalls.size === 0 &&
-      params.isToolBoundarySafe()
+      params.isToolBoundarySafe?.()
     ) {
       params.onRequested();
       throw new RequestBoundaryCompactedSignal();
@@ -85,29 +87,16 @@ export function createEngineRequestedCompactionBoundary(params: {
   };
 }
 
-/**
- * The boundary compacts with a warm text summary: the session's next request plus one
- * summarize instruction. Context engines and memory-flush runs keep their own owners.
- */
-export function requestBoundaryOwnsCompaction(params: {
-  compactionEnabled: boolean;
-  contextEngineOwnsCompaction?: boolean;
-  operation?: string;
-  trigger?: string;
-}): boolean {
-  return (
-    params.compactionEnabled &&
-    !params.contextEngineOwnsCompaction &&
-    params.operation !== "settled-tool-finalization" &&
-    params.trigger !== "memory"
-  );
-}
-
 /** One attempt-local boundary, called only after the normal prompt projections have settled. */
 export function createRequestBoundaryCompaction(params: {
   session: AgentSession;
   contextTokenBudget: number;
   reserveTokens: number;
+  engineRequest?: {
+    owner: Pick<ContextEngine, "info">;
+    compactionRequested: () => boolean;
+    onRequested: () => void;
+  };
   maxOutputTokens?: number;
   runId?: string;
   /** Soft fallbacks and text commits may stop only where the tool batch can continue. */
@@ -141,7 +130,13 @@ export function createRequestBoundaryCompaction(params: {
   fixedTokenPressure?: FixedRequestTokenPressure,
 ) => Promise<void> {
   let failed = false;
+  const engineBoundary =
+    params.engineRequest &&
+    createEngineRequestedCompactionBoundary({ ...params, ...params.engineRequest });
   return async (streamFn, model, context, options, requestAnchor, fixedTokenPressure) => {
+    if (engineBoundary && params.engineRequest?.owner.info.ownsCompaction) {
+      return engineBoundary(streamFn, model, context, options, requestAnchor, fixedTokenPressure);
+    }
     if (params.session.isCompacting) {
       return undefined;
     }
@@ -229,7 +224,7 @@ export function createRequestBoundaryCompaction(params: {
       const compacted = await params.session[agentSessionRunWarmCompaction](summary, {
         timeoutMs: params.timeoutMs,
         hooksHandled: Boolean(params.hookContext),
-        ...(idle ? { precomputed: idle.result } : {}),
+        ...(idle ? { precomputed: idle } : {}),
       });
       assertActive();
       if (!compacted) {
@@ -272,27 +267,23 @@ export function createRequestBoundaryCompaction(params: {
     const idle = idleKey ? promptCacheKeepWarmState.held.get(idleKey) : undefined;
     if (idleKey && idle) {
       promptCacheKeepWarmState.held.delete(idleKey);
-      const branch = params.session.sessionManager.getBranch();
-      const anchorIndex = branch.findIndex((entry) => entry.id === idle.anchorEntryId);
+      const manager = params.session.sessionManager;
       const stale =
-        anchorIndex < 0 ||
-        !branch.some((entry) => entry.id === idle.result.firstKeptEntryId) ||
-        branch
-          .slice(anchorIndex + 1)
-          .some(
-            (entry) =>
-              entry.type === "compaction" ||
-              entry.type === "reset" ||
-              entry.type === "model_change" ||
-              (entry.type === "message" && entry.message.role === "assistant"),
-          ) ||
+        !matchesIdleCompactionHistory(
+          idle,
+          manager.getSessionTarget(),
+          manager,
+          manager.getBranch(),
+        ) ||
         model.provider !== idle.route.provider ||
         model.id !== idle.route.model ||
+        params.authProfileId !== idle.route.authProfileId ||
+        params.postCompaction?.config?.agents?.defaults?.compaction?.enabled === false ||
         params.isToolBoundarySafe?.() !== true ||
         // Turning keep-warm or idle compaction off also drops a summary held before the change.
         params.postCompaction?.config?.agents?.defaults?.promptCacheKeepWarm === false ||
         params.postCompaction?.config?.agents?.defaults?.compaction?.idle !== true;
-      if (stale || Date.now() <= idle.endedAt + idle.ttlMs) {
+      if (stale || Date.now() <= idle.expiresAt) {
         log.debug(
           `Discarded the idle summary for ${sessionKey}: ${stale ? "the history or route changed" : "the cache is still warm"}`,
         );

@@ -386,7 +386,7 @@ export const contract = defineFeatureContract({
     memory_import_progress: {
       kind: "action",
       description:
-        "Learn from Memory only. Check up to 100 selected workspace-relative paths and get available SHA-256 hashes and completed paths. Supply an observed hash when the host cannot read the workspace. After all saves for one file finish, or it has nothing new to save, complete it using the path and hash from check. Sources are left unchanged.",
+        "Learn from Memory. Start with check for the selected workspace files. Follow nextAction and nextCursor. Complete saves cited items and checkpoints the source. Use save for partial batches.",
       input: MemoryImportProgressInput,
       output: MemoryImportProgressOutput,
       tool: {
@@ -637,6 +637,13 @@ export const contract = defineFeatureContract({
         "Read current authorized-scope validation findings and merge candidates. mergeCandidates groups current pages of one type that share an identity-key alias such as discord:<id> (strong) or a title (weak); confirm identity before calling knowledge_merge. Not a mutation or ingestion history. Files are never repaired or rewritten.",
       input: empty,
       output: DiagnosticsOutput,
+    },
+    scribe_preflight: {
+      kind: "query",
+      description:
+        "Check the selected agent's required Scribe tools without starting work or changing policy.",
+      input: Type.Object({ agent: text(64), scribe: text(64) }, { additionalProperties: false }),
+      output: Type.Object({ missing: Type.Array(text(128)) }, { additionalProperties: false }),
     },
     maintenance_status: {
       kind: "query",

@@ -7,6 +7,7 @@ import {
   handleChatScroll,
   handleChatScrollTakeover,
 } from "../scroll.ts";
+import { contact } from "../test-helpers/chat-transcript-native.tsx";
 import { TranscriptEndAnchor } from "./chat-transcript-end-anchor.ts";
 import { TranscriptLayoutOwner } from "./chat-transcript-layout-owner.ts";
 import {
@@ -147,8 +148,33 @@ function createWheelForecastObserver() {
   );
   onWheel.mockClear();
   onOffset.mockClear();
-  return { element, virtualizer, onWheel, onOffset };
+  return { element, state, virtualizer, onWheel, onOffset };
 }
+
+it("releases detached contacts without losing another contact on the same target", () => {
+  const { element, state } = createWheelForecastObserver();
+  document.body.append(element);
+  onTestFinished(() => element.remove());
+  const target = element.appendChild(document.createElement("p"));
+  const first = contact(1, target);
+  const last = contact(2, target);
+  target.dispatchEvent(
+    new TouchEvent("touchstart", {
+      touches: [first, last],
+      changedTouches: [first, last],
+      bubbles: true,
+    }),
+  );
+  target.remove();
+  target.dispatchEvent(
+    new TouchEvent("touchend", { touches: [last], changedTouches: [first], bubbles: true }),
+  );
+  expect(state.touchActive).toBe(true);
+  target.dispatchEvent(
+    new TouchEvent("touchcancel", { touches: [], changedTouches: [last], bubbles: true }),
+  );
+  expect(state.touchActive).toBe(false);
+});
 
 it.each([
   { name: "pixel", options: {}, expected: true },

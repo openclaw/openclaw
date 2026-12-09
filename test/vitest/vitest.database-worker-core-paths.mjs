@@ -1,5 +1,7 @@
 // These consumers need the host-owned SQLite broker, which runs in forked processes.
 export const databaseWorkerCoreTestFiles = [
+  "src/agents/embedded-agent-runner/run/request-boundary-compaction.test.ts",
+  "src/agents/tools/agents-wait-tool.results.test.ts",
   "src/agents/tools/openclaw-delegate-tool.approval-policy.test.ts",
   "src/agents/tools/web-search.clawrouter.test.ts",
   "src/gateway/talk/client-agent-runtime-dispatch.test.ts",
@@ -947,6 +949,7 @@ export const databaseWorkerCoreTestFiles = [
   "src/agents/tools/sessions-history-tool.embedded.test.ts",
   "src/agents/tools/sessions-send-policy.test.ts",
   "src/agents/sessions/agent-session-compaction-bounded-view.test.ts",
+  "src/agents/sessions/agent-session-compaction-concurrent.test.ts",
   "src/agents/sessions/agent-session-code-mode-source.test.ts",
   "src/agents/sessions/agent-session-runtime-projection.test.ts",
   "src/agents/sessions/agent-session.reclamation-admission.test.ts",
@@ -1331,6 +1334,7 @@ export const databaseWorkerCoreTestFiles = [
   "src/tts/tts-summary.resources.test.ts",
   "src/agents/simple-completion-runtime.plugin-scope.test.ts",
   "src/agents/prepared-model-catalog-worker.agent-database.integration.test.ts",
+  "src/agents/prepared-model-catalog-worker.augment-scope.integration.test.ts",
   "src/agents/prepared-model-catalog-worker.custody.integration.test.ts",
   "src/agents/prepared-model-catalog-worker.registration-facts.integration.test.ts",
   "src/agents/prepared-model-catalog-worker.restart.integration.test.ts",
