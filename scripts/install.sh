@@ -3173,10 +3173,7 @@ install_openclaw_from_git() {
         ui_error "Node.js runtime not found after build"
         return 1
     fi
-    if ! "$node_bin" "${repo_dir}/dist/entry.js" --version >/dev/null 2>&1; then
-        ui_error "Git replacement failed CLI verification"
-        return 1
-    fi
+    activate_git_checkout_cli "$node_bin" "$repo_dir"
     printf -v node_bin_quoted "%q" "$node_bin"
     printf -v entry_path_quoted "%q" "${repo_dir}/dist/entry.js"
 

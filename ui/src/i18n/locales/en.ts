@@ -1300,7 +1300,7 @@ const startupEnglish = {
     browserSignIn: {
       title: "Sign in to continue loading content",
       description:
-        "Your website sign-in has expired. Images and files cannot load until you sign in again. Your conversation and draft will stay open.",
+        "The website blocked access. Sign in again so images and files can load. Your chat and draft stay open.",
       action: "Sign in",
       dismiss: "Not now",
       returnHint: {},
@@ -1363,9 +1363,9 @@ const startupEnglish = {
       },
     },
     queued: "{count} queued",
-    offlineChangesDiscarded: "Offline changes discarded: {count}",
+    offlineChangesDiscarded: "OpenClaw discarded unsent changes ({count}).",
     offlineChangesReloadBlocked:
-      "Offline changes are waiting to reconnect. Reloading would discard them.",
+      "Reload blocked to keep your unsent changes. Wait for them to be sent, then reload.",
     sessionMoveRefreshFailed:
       "Couldn’t refresh sessions after the move. The move was saved. Try again. {error}",
     sessionMoveUncertain:

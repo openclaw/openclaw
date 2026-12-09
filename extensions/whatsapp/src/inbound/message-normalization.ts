@@ -75,10 +75,9 @@ export function createWhatsAppInboundMessageNormalizer(options: {
     // access control on actual user content to avoid unsolicited pairing replies.
     let groupEdit: { id: string; message: proto.IMessage } | undefined;
     if (!hasInboundUserContent(msg.message ?? undefined)) {
-      const protocol =
-        group && !msg.key.fromMe
-          ? normalizeMessageContent(msg.message ?? undefined)?.protocolMessage
-          : undefined;
+      const protocol = group
+        ? normalizeMessageContent(msg.message ?? undefined)?.protocolMessage
+        : undefined;
       if (
         !protocol ||
         protocol.type !== proto.Message.ProtocolMessage.Type.MESSAGE_EDIT ||

@@ -178,6 +178,7 @@ export function mergeProviderConfigWithPersona(params: {
   providerConfig: SpeechProviderConfig;
   persona?: ResolvedTtsPersona;
   providerId: string;
+  isModelFallback?: boolean;
 }): {
   providerConfig: SpeechProviderConfig;
   personaProviderConfig?: SpeechProviderConfig;
@@ -194,6 +195,9 @@ export function mergeProviderConfigWithPersona(params: {
     providerConfig: {
       ...params.providerConfig,
       ...personaProviderConfig,
+      ...(params.isModelFallback
+        ? { model: params.providerConfig.model, modelId: params.providerConfig.modelId }
+        : {}),
     },
     personaProviderConfig,
     personaBinding: "applied",

@@ -500,6 +500,8 @@ The Gateway keeps one prepared checkout per active repository, destination root,
 
 Preparation logs include `templateDetails` with the backend, selection or failure reason, clone-byte estimate, and an error code when available. Reasons distinguish disabled acceleration, empty or profiled checkouts, native probing, ACL rejection, checkout policy, missing or stale templates, template creation, and disk admission.
 
+Git remote URLs and fetch or push refspecs do not affect template reuse.
+
 When a managed or sandbox refresh selects a cold rebuild, `refreshRejectReason`
 distinguishes a missing template directory, failed old-generation validation,
 changed `.gitattributes`, incompatible checkout policy, or a failed Git diff probe.
