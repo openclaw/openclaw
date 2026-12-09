@@ -1,4 +1,3 @@
-// Parse JSON compat tests cover strict-then-JSON5 fallback parsing.
 import JSON5 from "json5";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { parseJsonWithJson5Fallback } from "./parse-json-compat.js";
@@ -22,6 +21,17 @@ describe("parseJsonWithJson5Fallback", () => {
 
     expect(parseJsonWithJson5Fallback('{"a":1,}')).toEqual({ a: 1 });
     expect(json5ParseSpy).toHaveBeenCalled();
+  });
+
+  it("uses the supplied parser only after strict JSON fails", () => {
+    const parsed = { port: 3000 };
+    const parser = { parse: vi.fn(() => parsed) };
+    expect(parseJsonWithJson5Fallback("null", parser)).toBeNull();
+    expect(parser.parse).not.toHaveBeenCalled();
+
+    const raw = "{ port: 3000, }";
+    expect(parseJsonWithJson5Fallback(raw, parser)).toBe(parsed);
+    expect(parser.parse).toHaveBeenCalledExactlyOnceWith(raw);
   });
 
   it("throws when both JSON and JSON5 parsing fail", () => {
