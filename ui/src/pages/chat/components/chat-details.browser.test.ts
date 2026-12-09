@@ -218,27 +218,39 @@ describe("chat Details presentation", () => {
 
   it("starts discovery without rendering an error in empty desktop Details", async () => {
     const visibility = vi.spyOn(document, "visibilityState", "get").mockReturnValue("visible");
-    const idle = vi.spyOn(window, "requestIdleCallback").mockReturnValue(1);
-    const cancelIdle = vi.spyOn(window, "cancelIdleCallback").mockImplementation(() => {});
     onTestFinished(() => {
       visibility.mockRestore();
-      idle.mockRestore();
-      cancelIdle.mockRestore();
     });
-    const observe = vi.fn();
+    const idle =
+      typeof window.requestIdleCallback === "function"
+        ? vi.spyOn(window, "requestIdleCallback").mockReturnValue(1)
+        : undefined;
+    if (idle) {
+      const cancelIdle = vi.spyOn(window, "cancelIdleCallback").mockImplementation(() => {});
+      onTestFinished(() => {
+        idle.mockRestore();
+        cancelIdle.mockRestore();
+      });
+    }
+    const started = Promise.withResolvers<void>();
+    const observe = vi.fn(() => started.resolve());
     const { element } = await fixture(
       props({ progressCard: undefined, environment: { onRequestUncommitted: observe } }),
       600,
       false,
       "desktop",
     );
-    const start = idle.mock.calls[0]?.[0];
-    if (!start) {
-      throw new Error("Expected Chat Details discovery to schedule an idle callback");
+    if (idle) {
+      const start = idle.mock.calls[0]?.[0];
+      if (!start) {
+        throw new Error("Expected Chat Details discovery to schedule an idle callback");
+      }
+      expect(observe).not.toHaveBeenCalled();
+      start({ didTimeout: false, timeRemaining: () => 10 });
     }
-    expect(observe).not.toHaveBeenCalled();
-    start({ didTimeout: false, timeRemaining: () => 10 });
-    await expect.poll(() => observe.mock.calls.length).toBe(1);
+    await started.promise;
+    flush();
+    expect(observe).toHaveBeenCalledTimes(1);
     expect(element.querySelector(".lazy-view-error")).toBeNull();
   });
 
