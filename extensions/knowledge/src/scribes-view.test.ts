@@ -1031,3 +1031,23 @@ it("asks for the upgrade before changing a turn-created scribe's settings", asyn
     false,
   );
 });
+
+it.each([
+  ["Learn from Memory", "Import…", "Start import", "knowledge_memory_import_progress"],
+  ["Learn from chat history", "Set up…", "Start", "skills_read"],
+  ["Knowledge Consolidation", "Turn on…", "Turn on", "skills_read"],
+])("does not start %s without its required tools", async (title, setup, start, missing) => {
+  const { render, page, calls, create } = fixture({ missingTools: [missing] });
+  const view = await render();
+  const row = [...view.querySelectorAll(".scribe-row")].find((node) =>
+    node.textContent?.includes(title),
+  )!;
+  buttonNamed(row, setup).click();
+  const dialog = page.querySelector("dialog")!;
+  buttonNamed(dialog, start).click();
+  await flush();
+  expect(calls.filter(([method]) => method === "chat.send" || method === "cron.add")).toEqual([]);
+  expect(create).not.toHaveBeenCalled();
+  expect(dialog.open).toBe(true);
+  expect(dialog.textContent).toContain(missing);
+});
