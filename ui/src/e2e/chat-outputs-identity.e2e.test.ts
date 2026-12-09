@@ -6,14 +6,24 @@ import { createControlUiE2eSuite } from "./control-ui-e2e-suite.test-support.ts"
 const suite = createControlUiE2eSuite({ name: "Chat Details output identity" });
 
 suite.define(() => {
-  it("shows the distinguishing part of output filenames before opening them on a phone", () =>
+  it("keeps output filenames on one line with their distinguishing endings visible", () =>
     suite.withPage(
       { viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true },
       async ({ page }) => {
-        const suffixes = ["Amber.md", "Violet.md"];
+        const suffixes = [
+          "Amber.md",
+          "Violet.md",
+          "Violet.tar.gz",
+          "Violet",
+          "Violet.longextension",
+          "notes.md",
+        ];
         const artifacts = suffixes.map((suffix, index) => ({
           id: `observatory-${index}`,
-          title: `Observatory calibration verification results for the eastern collecting station — ${suffix}`,
+          title:
+            suffix === "notes.md"
+              ? suffix
+              : `Observatory calibration verification results for the eastern collecting station — ${suffix}`,
           mimeType: "text/markdown",
           sizeBytes: 512,
           type: "document",
@@ -31,27 +41,47 @@ suite.define(() => {
         for (const [index, artifact] of artifacts.entries()) {
           const row = outputs.getByRole("button", { name: artifact.title, exact: true });
           await row.scrollIntoViewIfNeeded();
-          const fits = await row.locator(".chat-outputs__name").evaluate((label, suffix) => {
-            const text = (label.querySelector("span") ?? label).firstChild!;
-            const value = text.textContent ?? "";
+          const fits = await row.locator(".chat-outputs__name--file").evaluate((label, suffix) => {
+            const clip = label.getBoundingClientRect();
+            if (clip.height > Number.parseFloat(getComputedStyle(label).lineHeight) + 1) {
+              return false;
+            }
+            const head = label.firstElementChild?.firstElementChild;
+            if (suffix !== label.textContent) {
+              if (
+                !head?.firstChild ||
+                head.scrollWidth <= head.clientWidth ||
+                getComputedStyle(head).textOverflow !== "ellipsis"
+              ) {
+                return false;
+              }
+              const start = document.createRange();
+              start.setStart(head.firstChild, 0);
+              start.setEnd(head.firstChild, 1);
+              const first = start.getBoundingClientRect();
+              if (
+                first.width === 0 ||
+                first.left < clip.left - 1 ||
+                first.right > head.getBoundingClientRect().right + 1
+              ) {
+                return false;
+              }
+            }
+            const text = label.firstElementChild?.lastElementChild?.lastChild ?? label.lastChild;
+            const value = text?.textContent ?? "";
+            if (!text || text.nodeType !== Node.TEXT_NODE || !value.endsWith(suffix)) {
+              return false;
+            }
             const range = document.createRange();
             range.setStart(text, value.length - suffix.length);
             range.setEnd(text, value.length);
-            const clip = label.getBoundingClientRect();
-            const rowBounds = label.closest("button")!.getBoundingClientRect();
-            const fragments = [...range.getClientRects()];
-            return (
-              fragments.length > 0 &&
-              fragments.every(
-                (part) =>
-                  part.left >= Math.max(clip.left, rowBounds.left) - 1 &&
-                  part.right <= Math.min(clip.right, rowBounds.right) + 1 &&
-                  part.top >= Math.max(clip.top, rowBounds.top, 0) - 1 &&
-                  part.bottom <= Math.min(clip.bottom, rowBounds.bottom, innerHeight) + 1,
-              )
-            );
+            const end = range.getBoundingClientRect();
+            return end.width > 0 && end.left >= clip.left - 1 && end.right <= clip.right + 1;
           }, suffixes[index]!);
-          expect(fits).toBe(true);
+          expect(fits, artifact.title).toBe(true);
+          expect(await row.locator(".chat-outputs__name--file [title]").getAttribute("title")).toBe(
+            artifact.title,
+          );
         }
       },
     ));

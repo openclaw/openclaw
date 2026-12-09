@@ -66,8 +66,19 @@
 }
 
 .chat-outputs__name--file {
-  white-space: normal;
-  overflow-wrap: anywhere;
+  flex: 1;
+  min-width: 0;
+}
+
+.chat-outputs__name--file > span > span {
+  white-space: pre;
+}
+
+.chat-outputs__name--file > span > span:last-child {
+  display: flex;
+  justify-content: flex-end;
+  max-width: 100%;
+  overflow: hidden;
 }
 
 .chat-outputs__name > span {

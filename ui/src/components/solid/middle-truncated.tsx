@@ -1,3 +1,5 @@
+import "./middle-truncated.css";
+
 /** One line that keeps its end: the start gives way when the value does not fit. */
 export function MiddleTruncated(props: { head: string; tail: string }) {
   return (
