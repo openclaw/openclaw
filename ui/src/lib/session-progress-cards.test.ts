@@ -220,6 +220,48 @@ describe("session progress card read recovery", () => {
     },
   );
 
+  it.each(["during", "after"])(
+    "recovers when sharing changes %s a rejected read",
+    async (timing) => {
+      const sharingRead = createDeferred<{ card: ProgressCard }>();
+      const { gateway, request, emit } = createGateway();
+      const restored = progress();
+      request.mockReturnValueOnce(sharingRead.promise).mockResolvedValue({ card: restored });
+      const { store } = watchCards(gateway);
+      const pending = store.load(target);
+      const share = (key?: string) =>
+        emit(
+          createGatewayEvent("sessions.changed", {
+            reason: "sharing",
+            sessionKey: key,
+            agentId: "main",
+          }),
+        );
+      share();
+      share("agent:main:other");
+      if (timing === "during") {
+        share(sessionKey);
+        share(sessionKey);
+      }
+      const failure = new GatewayRequestError({
+        code: "INVALID_REQUEST",
+        message: "Session was not found.",
+      });
+      sharingRead.reject(failure);
+      await expect(pending).rejects.toBe(failure);
+      if (timing === "after") {
+        expect(request).toHaveBeenCalledTimes(1);
+        expect(store.getError(target)).toBe("unavailable");
+        share(sessionKey);
+        share(sessionKey);
+      }
+      await store.getReadCompletion(target);
+      expect(store.get(target)).toEqual(restored);
+      expect(store.getError(target)).toBeUndefined();
+      expect(request).toHaveBeenCalledTimes(2);
+    },
+  );
+
   it.each([false, true])("honors an invalid read's retryable flag (%s)", async (retryable) => {
     vi.useFakeTimers();
     const { gateway, request, emitChange } = createGateway();

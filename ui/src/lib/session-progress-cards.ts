@@ -43,7 +43,7 @@ type ProgressCardEntry = {
   wireKey: string;
   dirty: boolean;
   hydratedScope?: object;
-  refreshPending?: boolean;
+  refreshPending?: "card" | "sharing";
   clearingRevision?: number;
   card?: ProgressCard | null;
   error?: SessionProgressCardLoadError;
@@ -298,7 +298,7 @@ export function sessionProgressCardsForGateway(
         entry.card = card;
         delete entry.hydratedScope;
         acceptLifetime(resolved.key, entry.target, card);
-        entry.dirty = entry.refreshPending === true;
+        entry.dirty = entry.refreshPending === "card";
         delete entry.error;
         reconcileRefresh(entry);
         notify();
@@ -315,7 +315,9 @@ export function sessionProgressCardsForGateway(
           delete entry.load;
           if (entries.get(resolved.key) === entry) {
             remember(resolved.key, entry);
-            const needsRefresh = entry.refreshPending;
+            const needsRefresh =
+              entry.refreshPending === "card" ||
+              (entry.refreshPending === "sharing" && entry.error === "unavailable");
             delete entry.refreshPending;
             if (needsRefresh && watchedTargets(true).has(resolved.key)) {
               void load(entry.target).catch(() => undefined);
@@ -383,7 +385,8 @@ export function sessionProgressCardsForGateway(
   };
   const handleGatewayEvent: Parameters<ApplicationGateway["subscribeEvents"]>[0] = (event) => {
     if (event.event === "sessions.changed" && isRecord(event.payload)) {
-      if (event.payload.reason !== "reset" && event.payload.reason !== "delete") {
+      const reason = event.payload.reason;
+      if (reason !== "reset" && reason !== "delete" && reason !== "sharing") {
         return;
       }
       const changed = readSessionChangedEvent(event.payload);
@@ -400,6 +403,21 @@ export function sessionProgressCardsForGateway(
           changed.key,
           changed.agentId,
         );
+      if (reason === "sharing") {
+        // A sharing change can retire an in-flight read while leaving the card readable.
+        for (const [key, target] of watchedTargets(true)) {
+          if (!matchesTarget(target)) {
+            continue;
+          }
+          const entry = entries.get(key);
+          if (entry?.load) {
+            entry.refreshPending ??= "sharing";
+          } else if (entry?.error === "unavailable") {
+            void load(target).catch(() => undefined);
+          }
+        }
+        return;
+      }
       for (const [key, { target }] of lifetimes) {
         if (matchesTarget(target)) {
           lifetimes.delete(key);
@@ -448,7 +466,7 @@ export function sessionProgressCardsForGateway(
       entry.dirty = true;
       delete entry.error;
       if (entry.load) {
-        entry.refreshPending = true;
+        entry.refreshPending = "card";
         continue;
       }
       if (watched.has(key)) {
