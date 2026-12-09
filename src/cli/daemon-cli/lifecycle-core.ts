@@ -39,7 +39,6 @@ import {
 import { createServiceRestartIntent } from "./lifecycle-restart-intent.js";
 import {
   buildDaemonServiceSnapshot,
-  type DaemonActionResponse,
   createDaemonActionContext,
   mergeWarnings,
 } from "./response.js";
@@ -203,7 +202,6 @@ export async function runServiceUninstall(params: {
 }
 
 export async function runServiceStart(params: {
-  retainedNewerRelease?: DaemonActionResponse["retainedNewerRelease"];
   serviceNoun: string;
   service: GatewayService;
   renderStartHints: () => string[];
@@ -251,7 +249,6 @@ export async function runServiceStart(params: {
     emitMessage({
       ok: true,
       result: "started",
-      retainedNewerRelease: result.loaded ? params.retainedNewerRelease : undefined,
       message: result.message,
       warnings: mergeWarnings(warnings, result.reportedWarnings),
       service: buildDaemonServiceSnapshot(params.service, result.loaded),
@@ -501,7 +498,6 @@ export async function runServiceStop(params: {
 }
 
 export async function runServiceRestart(params: {
-  retainedNewerRelease?: DaemonActionResponse["retainedNewerRelease"];
   serviceNoun: string;
   service: GatewayService;
   renderStartHints: () => string[];
@@ -767,10 +763,6 @@ export async function runServiceRestart(params: {
     emitMessage({
       ok: true,
       result: "restarted",
-      retainedNewerRelease:
-        (loaded && !handledRecovery) || recoveredLoadedState === true
-          ? params.retainedNewerRelease
-          : undefined,
       readiness: postRestartResult ? postRestartResult.readiness : undefined,
       message: handledRecovery?.message ?? handledRepair?.message,
       service: buildDaemonServiceSnapshot(params.service, loaded || recoveredLoadedState === true),

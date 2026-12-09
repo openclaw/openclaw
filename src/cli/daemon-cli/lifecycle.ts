@@ -251,8 +251,8 @@ async function tryAdoptManagedGatewayPackage(
 export async function runDaemonStart(opts: DaemonLifecycleOptions = {}) {
   assertGatewayServiceActionAllowed("start", "start the gateway");
   const service = resolveGatewayService();
-  const adoption = await tryAdoptManagedGatewayPackage(service, "start", Boolean(opts.json));
-  if (typeof adoption === "boolean") {
+  const preparedRunId = await tryAdoptManagedGatewayPackage(service, "start", Boolean(opts.json));
+  if (typeof preparedRunId === "boolean") {
     return false;
   }
   const expectedPort = (await resolveGatewayConfigPorts()).explicit;
@@ -264,7 +264,6 @@ export async function runDaemonStart(opts: DaemonLifecycleOptions = {}) {
   await beforeServiceMutation();
   return await runServiceStart({
     serviceNoun: "Gateway",
-    retainedNewerRelease: typeof adoption === "object" ? adoption : undefined,
     service,
     beforeServiceMutation,
     renderStartHints: renderGatewayServiceStartHints,
@@ -351,7 +350,7 @@ export async function runDaemonStart(opts: DaemonLifecycleOptions = {}) {
         if (health.operatorScopeWarning) {
           warnings.push(health.operatorScopeWarning);
         }
-        if (typeof adoption === "string") {
+        if (preparedRunId) {
           const trial = await readTrial();
           if (trial?.phase === "pending") {
             warnings.push(`OpenClaw ${trial.version} is prepared. Run: openclaw gateway restart`);
@@ -467,8 +466,8 @@ export async function runDaemonRestart(opts: DaemonLifecycleOptions = {}): Promi
   let callerConfig = configPorts.config;
   const { explicit: configuredPort } = configPorts;
   let restartContext = await resolveGatewayLifecycleContext(service, preserveDefinition);
-  const adoption = await tryAdoptManagedGatewayPackage(service, "restart", jsonOutput);
-  if (typeof adoption === "boolean") {
+  const preparedRunId = await tryAdoptManagedGatewayPackage(service, "restart", jsonOutput);
+  if (typeof preparedRunId === "boolean") {
     return false;
   }
   // An unmanaged run loop keeps its lock port across in-process restarts, even
@@ -489,7 +488,6 @@ export async function runDaemonRestart(opts: DaemonLifecycleOptions = {}): Promi
 
   return runServiceRestart({
     serviceNoun: "Gateway",
-    retainedNewerRelease: typeof adoption === "object" ? adoption : undefined,
     service,
     renderStartHints: renderGatewayServiceStartHints,
     opts: {
@@ -657,7 +655,7 @@ export async function runDaemonRestart(opts: DaemonLifecycleOptions = {}): Promi
         throw new Error("unreachable after gateway restart health failure");
       }
 
-      if (typeof adoption === "string") {
+      if (preparedRunId) {
         const failure = await waitForReleaseUpdateFailure();
         if (failure) {
           fail(failure);

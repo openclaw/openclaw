@@ -433,14 +433,10 @@ it("skips restart health checks when restart is only scheduled", async () => {
   const postRestartCheck = vi.fn(async () => {});
   service.restart.mockResolvedValue({ outcome: "scheduled" });
 
-  const result = await restart({
-    postRestartCheck,
-    retainedNewerRelease: { installedBuildId: "installed", buildId: "resident", version: "2.0.0" },
-  });
+  const result = await restart({ postRestartCheck });
 
   expect(result).toBe(true);
   expect(postRestartCheck).not.toHaveBeenCalled();
-  expect(readJsonLog()).not.toHaveProperty("retainedNewerRelease");
   expect(readJsonLog()).toMatchObject({
     result: "scheduled",
     message: scheduledMessage,

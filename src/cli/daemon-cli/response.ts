@@ -9,7 +9,6 @@ import { classifySystemdUnavailableDetail } from "../../daemon/systemd-unavailab
 import { isWSL } from "../../infra/wsl.js";
 import { defaultRuntime } from "../../runtime.js";
 import { createNullWriter } from "../../shared/null-writer.js";
-import type { RetainedNewerRelease } from "../../update/cli.js";
 import type { GatewayRestartSnapshot } from "./restart-health.types.js";
 
 type DaemonAction = "install" | "uninstall" | "start" | "stop" | "restart";
@@ -36,7 +35,6 @@ export type DaemonActionResponse = {
     text: string;
   }[];
   warnings?: string[];
-  retainedNewerRelease?: RetainedNewerRelease;
   definitionBackup?: GatewayServiceDefinitionBackupReceipt;
   service?: ReturnType<typeof buildDaemonServiceSnapshot>;
   readiness?: GatewayRestartSnapshot;

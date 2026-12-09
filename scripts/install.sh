@@ -3436,20 +3436,12 @@ try {
 ' "${gateway_before_install:-}" "${gateway_install_root:-}" "${OPENCLAW_INSTALL_PROBE_TIMEOUT_SECONDS:-5}" "${OS:-}/$INSTALL_RUNTIME"
 }
 
-capture_step_output() {
-    local output="$1"
-    shift
-    "$@" >"$output"
-}
-
 resume_macos_gateway() {
-    local -a command=("$1" gateway restart --preserve-definition)
-    if [[ "$2" == unloaded ]]; then command=("$1" gateway start); fi
-    if [[ -n "${3:-}" ]]; then command=(capture_step_output "$3" "${command[@]}" --json); fi
-    run_quiet_step "Resuming gateway service" "${command[@]}" || {
-        [[ -z "${3:-}" ]] || cat "$3" >&2
-        return 1
-    }
+    if [[ "$2" == unloaded ]]; then
+        run_quiet_step "Resuming gateway service" "$1" gateway start
+    else
+        run_quiet_step "Resuming gateway service" "$1" gateway restart --preserve-definition
+    fi
 }
 
 report_unmanaged_gateway_service() {
@@ -3517,7 +3509,7 @@ verify_gateway_release() {
     local runtime=node status
     if [[ "$INSTALL_RUNTIME" == bun ]]; then runtime="$BUN_PATH"; fi
     if ! status="$("$1" gateway status --deep --require-rpc --json)"; then
-        [[ -z "$status" ]] || printf '%s\n' "$status"
+        [[ -z "$status" ]] || printf '%s\n' "$status" >&2
         return 1
     fi
     printf '%s\n' "$status" | "$runtime" -e '
@@ -3568,31 +3560,24 @@ let matches = false;
 try {
   matches = rpc?.ok && service?.targetRole !== "diagnostic-only" && (expected.buildId ? rpc.server?.buildId === expected.buildId : servingLegacyRelease());
 } catch {}
-const cli = process.argv[2];
-const statusHint = "Run " + cli + " update status to check for a pending update.";
-const switchHint = expected.version && rpc?.server?.version ? "Run " + cli + " update --tag " + expected.version + " to try switching." : statusHint;
-if (!matches && expected.buildId && rpc?.ok && rpc.server?.buildId && service?.targetRole !== "diagnostic-only" && process.argv[3]) {
-  let reply;
-  try { reply = JSON.parse(fs.readFileSync(process.argv[3], "utf8")); } catch {}
-  const retained = reply?.retainedNewerRelease;
-  if (reply?.ok === true && (reply.result === "started" || reply.result === "restarted") &&
-      retained?.installedBuildId === expected.buildId && retained.buildId === rpc.server.buildId &&
-      retained.version && retained.version === rpc.server.version) {
-    console.log("The Gateway kept its newer release %s. %s", retained.version, switchHint);
-    matches = true;
-  }
-}
 if (!matches) {
   console.error("Could not verify that the Gateway is running the installed OpenClaw release.");
-  if (rpc?.ok && expected.buildId) {
+  if (rpc?.ok && expected.buildId && rpc.server?.buildId !== expected.buildId) {
     const serving = rpc.server?.buildId;
     console.error("Installed build: %s\nServing build: %s", expected.buildId, serving || "unknown");
-    if (!serving) {
-      console.error("The Gateway did not report its build ID. " + statusHint);
-    } else if (serving !== expected.buildId) {
-      const next = expected.version && rpc.server.version === expected.version ? "Run " + cli + " update to switch." : switchHint;
-      console.error("The Gateway is running a different release. " + next);
-    }
+    const args = service?.command?.programArguments;
+    const runtime = args?.[0];
+    const launcher = Array.isArray(args) ? args[args.indexOf("gateway") - 1] : undefined;
+    const path = require("node:path");
+    const target = process.argv[3];
+    const quote = arg => "\"" + arg.replace(/["\\$\x60]/g, "\\$&") + "\"";
+    const hasResidentLauncher = target && serving && service?.loaded && service.targetRole !== "diagnostic-only" &&
+      typeof runtime === "string" && path.isAbsolute(runtime) && ["node", "bun"].includes(path.basename(runtime)) &&
+      typeof launcher === "string" && path.isAbsolute(launcher) && path.basename(launcher) === "openclaw-launcher.mjs";
+    const next = hasResidentLauncher
+      ? "Run " + quote(runtime) + " " + quote(launcher) + " update --tag " + quote("file:" + target) + " to try switching."
+      : "Run " + process.argv[2] + " update status to see which installation manages the Gateway.";
+    console.error((serving ? "The Gateway is running a different build. " : "The Gateway did not report its build ID. ") + next);
   }
   process.exitCode = 1;
 }' "$2" "$(printf '%q' "$1")" "${3:-}"
@@ -3602,7 +3587,7 @@ verify_installation() {
     if [[ "${VERIFY_INSTALL}" != "1" ]]; then
         return 0
     fi
-    local verify_gateway="${1:-true}" mode="${2:-}" bun_package_root="${3:-}" bun_version="${4:-}" resume_reply="${5:-}"
+    local verify_gateway="${1:-true}" mode="${2:-}" bun_package_root="${3:-}"
     local expected_release="$NPM_GATEWAY_RELEASE"
 
     ui_stage "Verifying installation"
@@ -3631,26 +3616,22 @@ verify_installation() {
             expected_release="$("$BUN_PATH" -e '
                 try {
                     const buildId = require(process.argv[1]).buildId.trim();
-                    if (buildId && buildId.length <= 96) process.stdout.write(JSON.stringify({buildId, version: process.argv[2]}));
+                    if (buildId && buildId.length <= 96) process.stdout.write(JSON.stringify({buildId}));
                 } catch {}
-            ' "$bun_package_root/dist/build-info.json" "$bun_version")" || return 1
+            ' "$bun_package_root/dist/build-info.json")" || return 1
             [[ -n "$expected_release" ]] || ui_info "The installed package has no build ID. Checking Gateway health only."
         fi
         local -a probe=("$claw" gateway status --deep --require-rpc)
-        local output=""
         if [[ -n "$expected_release" ]]; then
-            mktempfile output
-            probe=(capture_step_output "$output" verify_gateway_release "$claw" "$expected_release" "$resume_reply")
+            probe=(verify_gateway_release "$claw" "$expected_release" "$bun_package_root")
         fi
         run_quiet_step "Checking gateway service" "${probe[@]}" || {
-            [[ -z "$output" ]] || cat "$output" >&2
             local user_claw
             user_claw="$(openclaw_command_for_user "$claw")"
             ui_error "Could not verify the running Gateway"
             ui_info "Run: ${user_claw} gateway status --deep --require-rpc"
             return 1
         }
-        [[ -z "$output" ]] || cat "$output"
     else
         ui_info "Skipping gateway health check"
     fi
@@ -4004,7 +3985,7 @@ install_with_bun() {
         return 1
     fi
     BUN_PLATFORM="${OS/macos/darwin}-$arch"
-    local registry pin version target installed_pin package_root old_claw resume_reply=""
+    local registry pin version target installed_pin package_root old_claw
     local custom_spec=false
     registry="${OPENCLAW_INSTALL_NPM_REGISTRY:-https://registry.npmjs.org}"
     mktempfile pin
@@ -4198,8 +4179,7 @@ install_with_bun() {
         if [[ "$mode" == resume ]]; then
             if [[ "$result" == already-installed ]]; then verify_package_root=""; fi
             if [[ "$result" == installed || "$detail" != running ]]; then
-                if [[ "$result" == installed ]]; then mktempfile resume_reply; fi
-                resume_macos_gateway "$OPENCLAW_BIN" "$detail" "$resume_reply" || return 1
+                resume_macos_gateway "$OPENCLAW_BIN" "$detail" || return 1
             fi
             VERIFY_INSTALL=1
         elif [[ "$mode" == policy-unknown ]]; then
@@ -4227,7 +4207,7 @@ install_with_bun() {
         report_unmanaged_gateway_service
     fi
     ui_success "OpenClaw installed with Bun: ${output}"
-    [[ "$VERIFY_INSTALL" != 1 ]] || verify_installation "$([[ "$mode" == resume ]] || has_openclaw_config && echo true || echo false)" "${gateway_before_install:+$mode}" "$verify_package_root" "$resolved" "$resume_reply"
+    [[ "$VERIFY_INSTALL" != 1 ]] || verify_installation "$([[ "$mode" == resume ]] || has_openclaw_config && echo true || echo false)" "${gateway_before_install:+$mode}" "$verify_package_root"
 }
 
 # Main installation flow

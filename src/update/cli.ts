@@ -6,6 +6,7 @@ import type { UpdateRunParams } from "../../packages/gateway-protocol/src/index.
 import { GATEWAY_SERVER_CAPS } from "../../packages/gateway-protocol/src/server-capabilities.js";
 import { formatCliCommand } from "../cli/command-format.js";
 import { recordCliGatewayRunFailure } from "../cli/failure-output.js";
+import { quoteCliArg, quotePowerShellArg } from "../cli/quote-cli-arg.js";
 import { isTerminalInteractive } from "../cli/terminal-interactivity.js";
 import {
   assertGlobalUpdateOwner,
@@ -29,6 +30,7 @@ import { compareSemverStrings } from "../infra/npm-registry-spec.js";
 import { resolveOpenClawPackageRoot } from "../infra/openclaw-root.js";
 import { resolveEffectiveUpdateChannel, type UpdateChannel } from "../infra/update-channels.js";
 import type { DevUpdateTarget } from "../infra/update-dev-target.js";
+import { readBuiltGatewayBuildId } from "../infra/update-git-runtime.js";
 import { resolveStartupInstallStatus } from "../infra/update-install-status.js";
 import { renderUpdateRunSummary } from "../infra/update-run-notice.js";
 import { getUpdateRunAsync } from "../infra/update-run-reader.js";
@@ -135,17 +137,16 @@ export type ReleaseUpdateOptions = {
   yes?: boolean;
 };
 
-export type RetainedNewerRelease = {
-  installedBuildId: string;
-  version: string;
-  buildId: string;
-};
+function installedPackageRetry(root: string): string {
+  const quote = process.platform === "win32" ? quotePowerShellArg : quoteCliArg;
+  return formatCliCommand(`openclaw update --tag ${quote(`file:${path.resolve(root)}`)}`);
+}
 
 /** Prepare for an admitted managed action; its native owner still activates the release. */
 export async function tryAdoptInstalledPackageForGateway(opts: {
   json: boolean;
   action: "start" | "restart";
-}): Promise<string | false | RetainedNewerRelease | undefined> {
+}): Promise<string | false | undefined> {
   const trial = await readTrial();
   if (trial?.phase === "pending") {
     return trial.runId;
@@ -159,9 +160,6 @@ export async function tryAdoptInstalledPackageForGateway(opts: {
     opts.action,
     trial?.phase === "rolled-back" ? trial.buildId : undefined,
   );
-  if (typeof delegated === "object") {
-    return delegated;
-  }
   if (!delegated) {
     return undefined;
   }
@@ -184,7 +182,14 @@ export async function waitForReleaseUpdateFailure(): Promise<string | undefined>
       return undefined;
     }
     if (trial.phase === "rolled-back") {
-      return `Update failed: ${trial.outcome?.reason ?? "new build failed to start"}`;
+      const failure = `Update failed: ${trial.outcome?.reason ?? "new build failed to start"}`;
+      if (trial.buildId) {
+        const root = await resolveOpenClawPackageRoot({ moduleUrl: import.meta.url });
+        if (root && (await readBuiltGatewayBuildId(root)) === trial.buildId) {
+          return `${failure}\nRun ${installedPackageRetry(root)} to retry this build.`;
+        }
+      }
+      return failure;
     }
     if (trial.phase !== "pending" && trial.createdAt > 0) {
       deadline = Math.min(deadline, trial.createdAt + TRIAL_BUDGET_MS);
@@ -201,7 +206,7 @@ async function delegateInstalledPackageUpdate(
   opts: ReleaseUpdateOptions,
   action?: "start" | "restart",
   rolledBackBuildId?: string,
-): Promise<boolean | RetainedNewerRelease> {
+): Promise<boolean> {
   const frontend = await resolveInstalledPackageFrontend(opts.runningRoot);
   if (!frontend) {
     return false;
@@ -236,13 +241,6 @@ async function delegateInstalledPackageUpdate(
     );
   }
   if (action && !installedTarget) {
-    if (opts.json && order === -1 && frontend.buildId && frontend.selectedBuildId) {
-      return {
-        installedBuildId: frontend.buildId,
-        version: frontend.selectedVersion,
-        buildId: frontend.selectedBuildId,
-      };
-    }
     if (!sameBuild && order !== -1) {
       notice(
         `CLI and active release have different or unknown builds. Run: ${formatCliCommand("openclaw update")}`,
@@ -253,7 +251,7 @@ async function delegateInstalledPackageUpdate(
   if (installedTarget) {
     if (rolledBackBuildId && rolledBackBuildId === frontend.buildId) {
       notice(
-        `OpenClaw ${frontend.version} rolled back. Run ${formatCliCommand("openclaw update")} to retry this build.`,
+        `OpenClaw ${frontend.version} rolled back. Run ${installedPackageRetry(frontend.root)} to retry this build.`,
       );
       return false;
     }

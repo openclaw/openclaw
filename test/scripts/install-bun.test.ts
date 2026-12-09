@@ -12,6 +12,7 @@ import {
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { readStandaloneInstaller } from "../../scripts/lib/standalone-installers.mjs";
+import { splitShellArgs } from "../../src/utils/shell-argv.js";
 import { requireNodeTool } from "../helpers/node-toolchain.js";
 import { useAutoCleanupTempDirTracker } from "../helpers/temp-dir.js";
 import { makeStoredZip } from "./actions-artifact-zip.test-support.js";
@@ -93,12 +94,6 @@ case "$1" in
             if [[ "$*" == *' --stage-only --json' ]]; then
               echo "{\\"ok\\":true,\\"result\\":\\"\${STAGE_RESULT:-installed}\\"}"
             fi ;;
-          'gateway restart --preserve-definition --json'|'gateway start --json')
-            if [[ "\${RETAINED_NEWER:-0}" == 1 ]]; then
-              printf '{"ok":true,"result":"%s","retainedNewerRelease":{"installedBuildId":"candidate","version":"2026.11.1","buildId":"retained"}}' "\${RESTART_RESULT:-restarted}"
-            else
-              echo '{"ok":true}'
-            fi ;;
           'gateway status --deep --require-rpc --json')
             if [[ "\${UNHEALTHY_GATEWAY:-0}" == 1 ]]; then
               echo '{"rpc":{"ok":false,"error":"Gateway unavailable"}}'
@@ -107,7 +102,7 @@ case "$1" in
             if [[ "\${SERVING_BUILD:-}" == missing ]]; then
               echo '{"rpc":{"ok":true,"server":{"version":"2026.9.9"}}}'
             else
-              printf '{"rpc":{"ok":true,"server":{"version":"%s","buildId":"%s"}}}' "\${SERVING_VERSION:-${version}}" "\${SERVING_BUILD:-candidate}"
+              printf '{"service":{"loaded":true,"targetRole":"target","command":%s},"rpc":{"ok":true,"server":{"version":"%s","buildId":"%s"}}}' "\${SERVICE_COMMAND:-null}" "\${SERVING_VERSION:-${version}}" "\${SERVING_BUILD:-candidate}"
             fi ;;
           'gateway status --deep --require-rpc') [[ "\${UNHEALTHY_GATEWAY:-0}" == 0 ]] || exit 1 ;;
         esac
@@ -436,11 +431,8 @@ describe("install.sh Bun runtime", () => {
     ["running", "running", "yes", "installed", "restart --preserve-definition"],
     ["running", "running", "yes", "installed", "restart --preserve-definition", "previous"],
     ["running", "running", "linux", "", "", "previous"],
-    ["running", "running", "yes", "installed", "restart --preserve-definition", "rebuilt"],
     ["running", "running", "yes", "installed", "restart --preserve-definition", "retained"],
-    ["running", "running", "yes", "installed", "restart --preserve-definition", "scheduled"],
-    ["running", "running", "yes", "installed", "restart --preserve-definition", "other"],
-    ["running", "running", "yes", "installed", "restart --preserve-definition", "pending"],
+    ["running", "running", "yes", "installed", "restart --preserve-definition", "unknown-owner"],
     ["running", "running", "yes", "installed", "restart --preserve-definition", "missing"],
     ["running", "unloaded", "yes", "installed", "start"],
     ["running", "disabled", "yes", "installed", ""],
@@ -466,43 +458,37 @@ describe("install.sh Bun runtime", () => {
       const printDisabled =
         policy === "unreadable" ? "exit 1" : `echo '"ai.openclaw.work" => ${policy}'`;
       executable(join(f.root, "bin/launchctl"), `#!/bin/sh\n${printDisabled}\n`);
-      const rpcBuild = servingBuild === "scheduled" ? "retained" : servingBuild;
+      const resident = join(f.home, "git-install", "openclaw-launcher.mjs");
       const run = f.run(["--runtime", "bun", "--no-onboard"], {
         OSTYPE: "darwin",
         OPENCLAW_SQLITE_LIBRARY: join(f.root, "bun.zip"),
-        SERVICE_COMMAND: '{"sourcePath":"/Library/LaunchAgents/ai.openclaw.work.plist"}',
+        SERVICE_COMMAND: JSON.stringify({
+          sourcePath: "/Library/LaunchAgents/ai.openclaw.work.plist",
+          programArguments:
+            servingBuild === "unknown-owner"
+              ? undefined
+              : ["/usr/bin/node", resident, "gateway", "run"],
+        }),
         SERVICE_STATUS: unloaded ? "stopped" : after,
         SERVICE_LOADED: String(!unloaded),
         STAGE_SUPPORTED: support,
         STAGE_RESULT: result,
-        SERVING_BUILD: rpcBuild,
-        RESTART_RESULT: servingBuild === "scheduled" ? "scheduled" : "restarted",
-        SERVING_VERSION: ["retained", "other", "pending"].includes(rpcBuild)
-          ? "2026.11.1"
-          : servingBuild === "previous"
-            ? "2026.9.9"
-            : version,
-        RETAINED_NEWER: ["retained", "other", "missing"].includes(rpcBuild) ? "1" : "0",
+        SERVING_BUILD: servingBuild,
+        SERVING_VERSION: servingBuild === "retained" ? "2026.11.1" : "2026.9.9",
       });
-      const cli = join(f.home, ".bun/bin/openclaw").replaceAll(" ", "\\ ");
-      if (servingBuild === "retained") {
-        expect(run.status, output(run)).toBe(0);
-        expect(output(run)).toContain("The Gateway kept its newer release 2026.11.1.");
-        expect(output(run)).toContain(`Run ${cli} update --tag ${version} to try switching.`);
-        return;
-      }
       if (servingBuild !== "candidate") {
         expect(run.status, output(run)).toBe(1);
         expect(output(run)).toContain(
-          `Installed build: candidate\nServing build: ${servingBuild === "missing" ? "unknown" : rpcBuild}`,
+          `Installed build: candidate\nServing build: ${servingBuild === "missing" ? "unknown" : servingBuild}`,
         );
-        const hint =
-          servingBuild === "missing"
-            ? `Run ${cli} update status`
-            : servingBuild === "rebuilt"
-              ? `Run ${cli} update to switch.`
-              : `Run ${cli} update --tag ${version} to try switching.`;
-        expect(output(run)).toContain(hint);
+        const hint = output(run).match(
+          /Run (.+) to (?:try switching|see which installation manages the Gateway)\./u,
+        )?.[1];
+        expect(splitShellArgs(hint ?? "")).toEqual(
+          servingBuild === "missing" || servingBuild === "unknown-owner"
+            ? [join(f.home, ".bun/bin/openclaw"), "update", "status"]
+            : ["/usr/bin/node", resident, "update", "--tag", `file:${join(f.home, "package")}`],
+        );
         return;
       }
       expect(run.status, output(run)).toBe(policy === "unreadable" ? 1 : 0);
@@ -517,7 +503,7 @@ describe("install.sh Bun runtime", () => {
               `cli:gateway install --runtime bun --runtime-path ${join(f.home, ".openclaw/tools", `bun-${tag}`, "bun")} --force --stage-only --json`,
             ]
           : []),
-        ...(resume ? [`cli:gateway ${resume}${result === "installed" ? " --json" : ""}`] : []),
+        ...(resume ? [`cli:gateway ${resume}`] : []),
         ...(before === "running" && policy === "enabled"
           ? [
               `cli:gateway status --deep --require-rpc${result === "already-installed" ? "" : " --json"}`,

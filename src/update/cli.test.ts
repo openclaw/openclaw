@@ -17,7 +17,9 @@ import { runCommandWithTimeout } from "../process/exec.js";
 import { defaultRuntime } from "../runtime.js";
 import * as stateDatabaseCache from "../state/openclaw-state-db-cache.js";
 import { createTempHomeEnv, type TempHomeEnv } from "../test-utils/temp-home.js";
+import { splitShellArgs } from "../utils/shell-argv.js";
 import { VERSION } from "../version.js";
+import { markForwarding } from "./attach-launcher.js";
 import { registerReleaseUpdateGatewayTests } from "./cli.gateway.test-support.js";
 import {
   runReleaseUpdateCli,
@@ -25,7 +27,7 @@ import {
   waitForReleaseUpdateFailure,
 } from "./cli.js";
 import * as installationIdentity from "./installation-identity.js";
-import { TRIAL_BUDGET_MS } from "./launcher.js";
+import { TRIAL_BUDGET_MS, writeLauncher } from "./launcher.js";
 import type { prepareUpdate } from "./run.js";
 import { createTrialPending, resolvePrefix, switchLink, writeTrial } from "./store.js";
 import * as releaseStore from "./store.js";
@@ -970,8 +972,10 @@ it.each([
     );
     await switchLink(resident);
     const receipt = path.join(home.home, "resident-update.json");
+    const launcher = await writeLauncher(resolvePrefix());
+    await fs.mkdir(path.join(resident, "dist"));
     await fs.writeFile(
-      path.join(resolvePrefix(), "openclaw-launcher.mjs"),
+      path.join(resident, "dist", "entry.js"),
       `import fs from "node:fs"; fs.writeFileSync(${JSON.stringify(receipt)}, JSON.stringify(process.argv.slice(2))); if (process.argv.includes("--json")) console.log(JSON.stringify({status:"running",runId:"fixture",phase:"activating"}));`,
     );
     const log = vi.spyOn(defaultRuntime, "log").mockImplementation(() => {});
@@ -997,30 +1001,45 @@ it.each([
         fs.stat(receipt),
         "ordinary restart must leave the rolled-back build alone",
       ).rejects.toMatchObject({ code: "ENOENT" });
+      await markForwarding(frontend, launcher, resolvePrefix());
+      const failure = await waitForReleaseUpdateFailure();
+      const retry = failure?.match(/Run (.+) to retry this build\./u)?.[1];
+      expect(log).toHaveBeenCalledWith(
+        expect.stringContaining(`Run ${retry} to retry this build.`),
+      );
+      const [command, ...args] = splitShellArgs(retry ?? "") ?? [];
+      expect(command).toBe("openclaw");
+      const entry = path.join(frontend, "openclaw.mjs");
+      const forwarder = new URL("../../release-launcher-forward.mjs", import.meta.url).href;
+      await fs.writeFile(
+        entry,
+        `import {forwardToReleaseLauncher} from ${JSON.stringify(forwarder)}; await forwardToReleaseLauncher(new URL("./", import.meta.url));`,
+      );
+      const forwarded = await runCommandWithTimeout([process.execPath, entry, ...args], {
+        timeoutMs: 10_000,
+      });
+      expect(forwarded.code, forwarded.stderr).toBe(0);
+      expect(JSON.parse(await fs.readFile(receipt, "utf8"))).toEqual([
+        "update",
+        "--tag",
+        `file:${frontend}`,
+      ]);
+      return;
     }
     if (action) {
       vi.spyOn(openclawRoot, "resolveOpenClawPackageRoot").mockResolvedValue(frontend);
       const stdout = vi.spyOn(process.stdout, "write").mockImplementation(() => true);
-      if (!target && !pending) {
-        for (const [dir, buildId] of [
-          [frontend, "installed"],
-          [resident, "selected"],
-        ] as const) {
-          await fs.mkdir(path.join(dir, "dist"), { recursive: true });
-          await fs.writeFile(path.join(dir, "dist/build-info.json"), JSON.stringify({ buildId }));
-        }
-        expect(await tryAdoptInstalledPackageForGateway({ json: true, action })).toEqual({
-          installedBuildId: "installed",
-          version: "2026.11.8",
-          buildId: "selected",
-        });
-        await expect(fs.stat(receipt)).rejects.toMatchObject({ code: "ENOENT" });
-        return;
-      }
       expect(await tryAdoptInstalledPackageForGateway({ json: true, action })).toBe(
         pending ? "prepared-without-forwarding" : undefined,
       );
       expect(stdout).not.toHaveBeenCalled();
+      if (!target && !pending) {
+        await expect(fs.stat(receipt)).rejects.toMatchObject({ code: "ENOENT" });
+        expect(await fs.readFile(path.join(frontend, ".openclaw-launcher"), "utf8")).toBe(
+          `${launcher}\n`,
+        );
+        return;
+      }
     } else {
       await runReleaseUpdateCli({ json: false, restart: true, runningRoot: frontend });
     }
