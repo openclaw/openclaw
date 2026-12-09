@@ -56,7 +56,7 @@ type QueuedSlackMessageOptions = Parameters<SlackMessageHandler>[1] & {
 };
 
 const RETRYABLE_FLUSH_MAX_ATTEMPTS = 3;
-const QUEUED_MESSAGE_READ_TIMEOUT_MS = 30_000;
+const QUEUED_MESSAGE_REFRESH_TIMEOUT_MS = 30_000;
 
 function shouldDebounceSlackMessage(message: SlackMessageEvent, cfg: SlackMonitorContext["cfg"]) {
   const text = message.text ?? "";
@@ -356,103 +356,119 @@ export function createSlackMessageHandler(params: {
                     lastOpts.source !== "block_action" &&
                     renderMessageBody
                       ? async (input) => {
-                          input.abortSignal.throwIfAborted();
-                          const { readSlackMessages } = await import("../actions.js");
-                          const { renderSlackMessageText } =
-                            await import("./message-handler/prepare-content.js");
-                          const messages: SlackMessageEvent[] = [];
-                          for (const { message, opts } of surviving) {
-                            input.abortSignal.throwIfAborted();
-                            if (!message.ts) {
-                              messages.push(message);
-                              continue;
-                            }
-                            const result = await raceWithTimeout(
-                              () =>
-                                readSlackMessages(message.channel, {
-                                  messageId: message.ts,
-                                  threadId:
-                                    message.thread_ts !== message.ts
-                                      ? message.thread_ts
-                                      : undefined,
-                                  accountId: ctx.accountId,
-                                  token: runtimeContext.botToken,
-                                  client: opts.eventScope?.client ?? runtimeContext.app.client,
-                                }),
-                              QUEUED_MESSAGE_READ_TIMEOUT_MS,
+                          const preparationAbort = new AbortController();
+                          const abortSignal = AbortSignal.any([
+                            input.abortSignal,
+                            preparationAbort.signal,
+                          ]);
+                          try {
+                            return await raceWithTimeout(
+                              async () => {
+                                abortSignal.throwIfAborted();
+                                const { readSlackMessages } = await import("../actions.js");
+                                const { renderSlackMessageText } =
+                                  await import("./message-handler/prepare-content.js");
+                                const messages: SlackMessageEvent[] = [];
+                                for (const { message, opts } of surviving) {
+                                  abortSignal.throwIfAborted();
+                                  if (!message.ts) {
+                                    messages.push(message);
+                                    continue;
+                                  }
+                                  const result = await readSlackMessages(message.channel, {
+                                    messageId: message.ts,
+                                    threadId:
+                                      message.thread_ts !== message.ts
+                                        ? message.thread_ts
+                                        : undefined,
+                                    accountId: ctx.accountId,
+                                    token: runtimeContext.botToken,
+                                    client: opts.eventScope?.client ?? runtimeContext.app.client,
+                                  });
+                                  abortSignal.throwIfAborted();
+                                  const current = result.messages[0];
+                                  if (!current) {
+                                    throw new Error("Slack queued message is no longer available");
+                                  }
+                                  messages.push({
+                                    ...message,
+                                    text: resolveSlackMessageText(current, {
+                                      preserveMessageTextWhitespace: true,
+                                    }),
+                                    blocks: undefined,
+                                    attachments: undefined,
+                                  });
+                                }
+                                const latest =
+                                  resolveSlackMessageText({
+                                    ...syntheticMessage,
+                                    text: combineText(messages),
+                                    blocks: undefined,
+                                    attachments: undefined,
+                                  }) ?? "";
+                                if (latest === queuedPrimaryText) {
+                                  return undefined;
+                                }
+                                const resolveUserName = (userId: string) => {
+                                  abortSignal.throwIfAborted();
+                                  return runtimeContext.resolveUserName(
+                                    userId,
+                                    lastOpts.eventScope,
+                                  );
+                                };
+                                const originalText = (
+                                  await renderSlackMessageText(queuedPrimaryText, resolveUserName)
+                                ).replace(/\r\n?/g, "\n");
+                                const latestText = (
+                                  await renderSlackMessageText(latest, resolveUserName)
+                                ).replace(/\r\n?/g, "\n");
+                                const originalBody = queuedBody;
+                                if (!originalBody) {
+                                  throw new Error("Slack queued message has no prepared body");
+                                }
+                                const updatedBody = (
+                                  await renderMessageBody(latest, abortSignal)
+                                ).replace(/\r\n?/g, "\n");
+                                abortSignal.throwIfAborted();
+                                if (updatedBody === originalBody) {
+                                  return undefined;
+                                }
+                                const replaceBody = (text: string) => {
+                                  if (text.includes(originalBody)) {
+                                    return text.replace(originalBody, () => updatedBody);
+                                  }
+                                  const index = text.indexOf(originalText);
+                                  if (
+                                    !originalText ||
+                                    index < 0 ||
+                                    index !== text.lastIndexOf(originalText)
+                                  ) {
+                                    throw new Error(
+                                      "Slack queued message text could not be refreshed",
+                                    );
+                                  }
+                                  return text.replace(originalText, () => latestText);
+                                };
+                                const refreshed = {
+                                  prompt: replaceBody(input.prompt),
+                                  transcriptPrompt:
+                                    input.transcriptPrompt === undefined
+                                      ? undefined
+                                      : replaceBody(input.transcriptPrompt),
+                                };
+                                queuedPrimaryText = latest;
+                                queuedBody = updatedBody;
+                                return refreshed;
+                              },
+                              QUEUED_MESSAGE_REFRESH_TIMEOUT_MS,
                               () => {
                                 throw new Error("Slack queued message refresh timed out");
                               },
-                              { signal: input.abortSignal },
+                              { signal: abortSignal },
                             );
-                            input.abortSignal.throwIfAborted();
-                            const current = result.messages[0];
-                            if (!current) {
-                              throw new Error("Slack queued message is no longer available");
-                            }
-                            messages.push({
-                              ...message,
-                              text: resolveSlackMessageText(current, {
-                                preserveMessageTextWhitespace: true,
-                              }),
-                              blocks: undefined,
-                              attachments: undefined,
-                            });
+                          } finally {
+                            preparationAbort.abort();
                           }
-                          const latest =
-                            resolveSlackMessageText({
-                              ...syntheticMessage,
-                              text: combineText(messages),
-                              blocks: undefined,
-                              attachments: undefined,
-                            }) ?? "";
-                          if (latest === queuedPrimaryText) {
-                            return undefined;
-                          }
-                          const resolveUserName = (userId: string) => {
-                            input.abortSignal.throwIfAborted();
-                            return runtimeContext.resolveUserName(userId, lastOpts.eventScope);
-                          };
-                          const originalText = (
-                            await renderSlackMessageText(queuedPrimaryText, resolveUserName)
-                          ).replace(/\r\n?/g, "\n");
-                          const latestText = (
-                            await renderSlackMessageText(latest, resolveUserName)
-                          ).replace(/\r\n?/g, "\n");
-                          const originalBody = queuedBody;
-                          if (!originalBody) {
-                            throw new Error("Slack queued message has no prepared body");
-                          }
-                          const updatedBody = (
-                            await renderMessageBody(latest, input.abortSignal)
-                          ).replace(/\r\n?/g, "\n");
-                          if (updatedBody === originalBody) {
-                            return undefined;
-                          }
-                          const replaceBody = (text: string) => {
-                            if (text.includes(originalBody)) {
-                              return text.replace(originalBody, () => updatedBody);
-                            }
-                            const index = text.indexOf(originalText);
-                            if (
-                              !originalText ||
-                              index < 0 ||
-                              index !== text.lastIndexOf(originalText)
-                            ) {
-                              throw new Error("Slack queued message text could not be refreshed");
-                            }
-                            return text.replace(originalText, () => latestText);
-                          };
-                          const refreshed = {
-                            prompt: replaceBody(input.prompt),
-                            transcriptPrompt:
-                              input.transcriptPrompt === undefined
-                                ? undefined
-                                : replaceBody(input.transcriptPrompt),
-                          };
-                          queuedPrimaryText = latest;
-                          queuedBody = updatedBody;
-                          return refreshed;
                         }
                       : undefined,
                   onAdopted: async () => {

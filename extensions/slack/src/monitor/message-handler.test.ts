@@ -517,13 +517,27 @@ describe("createSlackMessageHandler", () => {
     expect(enqueueMock).toHaveBeenCalledOnce();
   });
 
-  it.each(["abort", "deadline"])("stops waiting for a queued source read on %s", async (mode) => {
+  it.each([
+    ["read", "abort"],
+    ["read", "deadline"],
+    ["mention", "abort"],
+    ["mention", "deadline"],
+  ])("stops waiting for queued %s preparation on %s", async (stage, mode) => {
     const actions = await import("../actions.js");
     const reading = createDeferred();
     const blocked = createDeferred<Awaited<ReturnType<typeof actions.readSlackMessages>>>();
-    vi.spyOn(actions, "readSlackMessages").mockImplementationOnce(() => {
+    const mention = createDeferred<{ name?: string }>();
+    const ctx = createContext();
+    ctx.resolveUserName = async () => {
       reading.resolve();
-      return blocked.promise;
+      return mention.promise;
+    };
+    vi.spyOn(actions, "readSlackMessages").mockImplementationOnce(async () => {
+      if (stage === "read") {
+        reading.resolve();
+        return blocked.promise;
+      }
+      return { messages: [{ ts: "1.200", text: "GREEN <@UCONTEXT>" }], hasMore: false };
     });
     const prepared = {
       ctxPayload: { agentText: "BLUE" },
@@ -531,7 +545,9 @@ describe("createSlackMessageHandler", () => {
       renderMessageBody: async (text: string) => text,
     };
     prepareMock.mockResolvedValueOnce(prepared);
-    await testHandler()(makeMessage("1.200", "BLUE", { channel: "D111", channel_type: "im" }));
+    await testHandler({ ctx })(
+      makeMessage("1.200", "BLUE", { channel: "D111", channel_type: "im" }),
+    );
     await runOnFlush();
     const refresh = dispatchMock.mock.calls[0]?.[0].turnAdoptionLifecycle?.prepareQueuedInput;
     if (!refresh) {
@@ -560,6 +576,7 @@ describe("createSlackMessageHandler", () => {
       );
     } finally {
       blocked.resolve({ messages: [{ ts: "1.200", text: "GREEN" }], hasMore: false });
+      mention.resolve({ name: "Synthetic sender" });
       await pending.catch(() => undefined);
       vi.useRealTimers();
     }
