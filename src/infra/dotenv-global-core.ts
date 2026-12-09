@@ -5,6 +5,7 @@ import path from "node:path";
 import { readRegularFile, readRegularFileSync } from "@openclaw/fs-safe/advanced";
 import { parse as parseDotEnv } from "dotenv";
 import { resolveConfigDir } from "./config-dir.js";
+import { deriveGlobalDotEnvPaths } from "./dotenv-global-paths.js";
 import { clearFsSafeEnvFallback, normalizeFsSafeNativeEnv } from "./fs-safe-env.js";
 import { resolveRequiredHomeDir } from "./home-dir.js";
 import { normalizeEnvVarKey } from "./host-env-security.js";
@@ -167,20 +168,19 @@ function loadParsedDotEnvFiles(
 
 function resolveGlobalDotEnvFiles(opts: GlobalRuntimeDotEnvOptions, env: NodeJS.ProcessEnv) {
   const stateEnvPath = opts.stateEnvPath ?? path.join(resolveConfigDir(env), ".env");
-  const globalEnvPaths = [...new Set([stateEnvPath, ...(opts.additionalEnvPaths ?? [])])];
   const home = resolveRequiredHomeDir(env, os.homedir);
-  const defaultStateEnvPath = path.join(home, ".openclaw", ".env");
-  const hasExplicitNonDefaultStateDir =
-    env.OPENCLAW_STATE_DIR?.trim() !== undefined &&
-    path.resolve(stateEnvPath) !== path.resolve(defaultStateEnvPath);
+  const { globalEnvPaths, gatewayEnvPath } = deriveGlobalDotEnvPaths({
+    stateEnvPath,
+    home,
+    env,
+    additionalEnvPaths: opts.additionalEnvPaths,
+  });
   const readOptions = {
     entryFilter: opts.entryFilter,
   };
   return {
     globalFiles: globalEnvPaths.map((filePath) => Object.assign({}, readOptions, { filePath })),
-    gatewayFile: hasExplicitNonDefaultStateDir
-      ? undefined
-      : { ...readOptions, filePath: path.join(home, ".config", "openclaw", "gateway.env") },
+    gatewayFile: gatewayEnvPath ? { ...readOptions, filePath: gatewayEnvPath } : undefined,
   };
 }
 

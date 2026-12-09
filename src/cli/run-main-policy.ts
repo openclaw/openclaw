@@ -8,7 +8,9 @@ import {
 import { resolveStateDir } from "../config/paths.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { getCommandPositionalsWithRootOptions } from "../infra/cli-root-options.js";
+import { deriveGlobalDotEnvPaths } from "../infra/dotenv-global-paths.js";
 import { isTruthyEnvValue } from "../infra/env.js";
+import { resolveRequiredHomeDir } from "../infra/home-dir.js";
 import { PROXY_ENV_KEYS as CLI_PROXY_ENV_KEYS } from "../infra/net/proxy-env.js";
 import { tryProcessCwd } from "../infra/safe-cwd.js";
 import type {
@@ -71,7 +73,21 @@ export function shouldLoadCliDotEnv(loadGlobalEnv: boolean): boolean {
   if (cwd && existsSync(path.join(cwd, ".env"))) {
     return true;
   }
-  return loadGlobalEnv && existsSync(path.join(resolveStateDir(), ".env"));
+  if (!loadGlobalEnv) {
+    return false;
+  }
+  // Gate on the same file set the global loader reads, including the
+  // ~/.config/openclaw/gateway.env compatibility fallback. Otherwise a CLI
+  // whose password lives only in gateway.env skips the loader entirely.
+  const stateEnvPath = path.join(resolveStateDir(), ".env");
+  const { globalEnvPaths, gatewayEnvPath } = deriveGlobalDotEnvPaths({
+    stateEnvPath,
+    home: resolveRequiredHomeDir(),
+    env: process.env,
+  });
+  return [...globalEnvPaths, ...(gatewayEnvPath ? [gatewayEnvPath] : [])].some((filePath) =>
+    existsSync(filePath),
+  );
 }
 
 export function isGatewayRunFastPathArgv(argv: string[]): boolean {
