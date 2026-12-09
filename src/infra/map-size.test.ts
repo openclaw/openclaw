@@ -17,7 +17,8 @@ describe("pruneMapToMaxSize", () => {
   ] as const;
 
   it("prunes excess entries without restarting iteration for each deletion", () => {
-    const map = new Map(Array.from({ length: 64 }, (_, key) => [key, `value-${key}`] as const));
+    const rows = Array.from({ length: 64 }, (_, key) => [key, `value-${key}`] as const);
+    const map = new Map(rows.toReversed());
     const traversals = [
       vi.spyOn(map, "keys"),
       vi.spyOn(map, "entries"),
@@ -29,7 +30,7 @@ describe("pruneMapToMaxSize", () => {
       pruneMapToMaxSize(map, 2);
       const starts = traversals.reduce((count, spy) => count + spy.mock.calls.length, 0);
       expect(starts).toBeLessThanOrEqual(1);
-      expect([...map.keys()]).toEqual([62, 63]);
+      expect([...map.keys()]).toEqual([1, 0]);
     } finally {
       for (const spy of traversals) {
         spy.mockRestore();
