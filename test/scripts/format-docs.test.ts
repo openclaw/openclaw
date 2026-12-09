@@ -91,6 +91,26 @@ describe("format-docs", () => {
     ]);
   });
 
+  it.each([
+    { caller: "docs", prefix: ["--write", "--threads=1", "--config", "repo/.oxfmtrc.jsonc"] },
+    { caller: "changed files", prefix: ["format:check", "--no-error-on-unmatched-pattern", "--"] },
+  ])("uses the 24 KiB default boundary for $caller", ({ prefix }) => {
+    const files = Array.from(
+      { length: 1_020 },
+      (_, index) => `docs/${String(index).padStart(4, "0")}/examples.md`,
+    );
+    const usedBytes = [...prefix, ...files].reduce(
+      (bytes, arg) => bytes + Buffer.byteLength(arg) + 3,
+      0,
+    );
+    const last = "last.md".padStart(24 * 1024 - usedBytes - 3, "x");
+    const exact = [...files, last];
+    expect(chunkFormatFilesForCommand(exact, prefix)).toEqual([exact]);
+
+    const longer = `x${last}`;
+    expect(chunkFormatFilesForCommand([...files, longer], prefix)).toEqual([files, [longer]]);
+  });
+
   it("reports git and oxfmt spawn diagnostics", () => {
     vi.mocked(spawnSync).mockReturnValue(commandResult("", "fatal: not a git repository", 128));
     expect(() => formatDocs({ root })).toThrow(
