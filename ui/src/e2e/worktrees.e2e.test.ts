@@ -27,7 +27,7 @@ const restorableWorktree = {
 };
 
 suite.define(() => {
-  it.each([1440, 390])("keeps the Worktrees title above left-aligned hub tabs at %ipx", (width) =>
+  it.each([1440, 390])("keeps the Worktrees title above the hub tabs at %ipx", (width) =>
     suite.withPage({ viewport: { width, height: 900 } }, async ({ page }) => {
       await installMockGateway(page, {
         methodResponses: { "worktrees.list": { worktrees: [] } },
@@ -41,7 +41,7 @@ suite.define(() => {
       const tabs = await page.getByRole("tablist", { name: "Session sections" }).boundingBox();
       expect(title).not.toBeNull();
       expect(tabs).not.toBeNull();
-      expect(tabs!.y).toBeGreaterThan(title!.y + title!.height);
+      expect(tabs!.y).toBeGreaterThanOrEqual(title!.y + title!.height);
       const firstTab = await page
         .getByRole("tab", { name: "Sessions", exact: true })
         .evaluate((tab) => {
@@ -55,11 +55,18 @@ suite.define(() => {
             ),
           };
         });
-      const readingEdge = await page
-        .locator(".page-subtitle")
-        .evaluate((text) => text.getBoundingClientRect().left);
-      expect(Math.abs(firstTab.labelLeft - readingEdge)).toBeLessThanOrEqual(1);
       expect(firstTab.leadingEdgeClickable).toBe(true);
+      if (width > 640) {
+        const readingEdge = await page
+          .locator(".page-subtitle")
+          .evaluate((text) => text.getBoundingClientRect().left);
+        expect(Math.abs(firstTab.labelLeft - readingEdge)).toBeLessThanOrEqual(1);
+      } else {
+        const widths = await page
+          .getByRole("tab")
+          .evaluateAll((items) => items.map((tab) => tab.getBoundingClientRect().width));
+        expect(Math.max(...widths) - Math.min(...widths)).toBeLessThanOrEqual(1);
+      }
       for (const [name, heading, subtitle] of [
         ["Sessions", "Sessions", "Active sessions and defaults."],
         [
@@ -104,36 +111,49 @@ suite.define(() => {
             methodResponses: { "worktrees.list": { worktrees: records } },
           });
           await page.goto(suite.server.baseUrl + "worktrees");
-          const buttons = page.getByRole("button", { name: "Delete: " + name, exact: true });
-          await buttons.last().waitFor();
-          expect(await buttons.count()).toBe(2);
+          const triggers = page.getByRole("button", {
+            name: "Worktree actions: " + name,
+            exact: true,
+          });
+          await triggers.last().waitFor();
+          expect(await triggers.count()).toBe(2);
           for (const [index, record] of records.entries()) {
-            const row = page.locator("openclaw-worktrees-page .settings-row").filter({
-              has: page.locator(`[aria-describedby="worktree-repository-${record.id}"]`),
-            });
-            const button = row.getByRole("button", { name: "Delete: " + name, exact: true });
-            const details = row.locator(".worktree-row__details");
-            const summary = details.locator("summary");
-            expect(await summary.textContent()).toBe(
+            const row = page
+              .locator("openclaw-worktrees-page .session-row")
+              .filter({ has: page.locator(`#worktree-facts-${record.id}`) });
+            const repository = row.locator(".session-row__fact").nth(1);
+            expect(await repository.textContent()).toBe(
               index === 0 ? "team/project" : "archive/project",
             );
-            expect(await row.locator(".worktree-row__name").getAttribute("title")).toBe(name);
-            await summary.press("Enter");
-            // oxlint-disable-next-line unicorn/prefer-dom-node-text-content -- innerText proves the opened text is rendered, not just present.
-            expect(await details.innerText()).toContain(record.repoRoot);
-            // oxlint-disable-next-line unicorn/prefer-dom-node-text-content -- innerText proves the opened text is rendered, not just present.
-            expect(await details.innerText()).toContain(record.branch);
-            await summary.press("Enter");
+            expect(await repository.getAttribute("title")).toBe(record.repoRoot);
+            const title = row.locator(".worktree-row__name");
+            expect(await title.getAttribute("title")).toBe(name);
+            const ending = await title.evaluate((node) => {
+              const tail = node.lastElementChild!;
+              return {
+                text: tail.textContent,
+                inside:
+                  tail.getBoundingClientRect().right <= node.getBoundingClientRect().right + 1,
+              };
+            });
+            expect(ending).toEqual({ text: name.slice(-10), inside: true });
             expect
               .soft(
-                await button.evaluate((node) => {
-                  const id = node.getAttribute("aria-describedby");
-                  return id ? document.getElementById(id)?.textContent : null;
-                }),
+                await row.locator(`button[aria-label="Delete: ${name}"]`).evaluate((node) =>
+                  (node.getAttribute("aria-describedby") ?? "")
+                    .split(" ")
+                    .map((id) => document.getElementById(id)?.textContent ?? "")
+                    .join(" "),
+                ),
               )
-              .toBe(record.repoRoot);
-            await button.focus();
-            await button.press("Enter");
+              .toContain(index === 0 ? "team/project" : "archive/project");
+            const trigger = row.getByRole("button", {
+              name: "Worktree actions: " + name,
+              exact: true,
+            });
+            await trigger.focus();
+            await trigger.press("Enter");
+            await page.getByRole("menuitem", { name: "Delete", exact: true }).click();
             const dialog = page.getByRole("dialog", { name: /Snapshot and delete/ });
             await dialog.waitFor();
             // oxlint-disable-next-line unicorn/prefer-dom-node-text-content -- innerText proves the opened text is rendered, not just present.
@@ -149,7 +169,7 @@ suite.define(() => {
               await page.keyboard.press("Escape");
             }
             await dialog.waitFor({ state: "hidden" });
-            expect.soft(await button.evaluate((node) => node.matches(":focus"))).toBe(true);
+            expect.soft(await trigger.evaluate((node) => node.matches(":focus"))).toBe(true);
           }
           expect(await gateway.getRequests("worktrees.remove")).toHaveLength(0);
         },
