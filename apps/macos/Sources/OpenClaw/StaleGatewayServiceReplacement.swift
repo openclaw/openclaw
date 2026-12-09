@@ -126,7 +126,7 @@ struct StaleGatewayServiceReplacement {
         restartError: String? = nil,
         deadline: Date = Date().addingTimeInterval(21 * 60),
         startGrace: TimeInterval = 15,
-        poll: Duration = .seconds(2)) async throws
+        waitForNextPoll: @Sendable () async throws -> Void = { try await Task.sleep(for: .seconds(2)) }) async throws
     {
         let started = Date()
         struct Trial: Decodable {
@@ -143,7 +143,7 @@ struct StaleGatewayServiceReplacement {
                     "The updated Gateway couldn’t start, so OpenClaw switched back to the previous version. Quit and reopen OpenClaw to try again."))
             case "pending" where restartError != nil && Date().timeIntervalSince(started) > startGrace:
                 throw Failure(message: restartError ?? "")
-            default: try await Task.sleep(for: poll)
+            default: try await waitForNextPoll()
             }
         }
         throw Failure(message: "The updated Gateway did not report a result in time. Reopen OpenClaw to check again.")
