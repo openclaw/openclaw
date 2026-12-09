@@ -41,6 +41,7 @@ import type {
 import { advanceSessionEntryMaintenanceAgeFact } from "./session-accessor.sqlite-maintenance-age.js";
 import { clearSessionCollaborationForKey } from "./session-accessor.sqlite-node-artifacts.js";
 import { prepareSessionEntryWindowRow } from "./session-accessor.sqlite-provenance.js";
+import { getSessionKysely } from "./session-accessor.sqlite-scope.js";
 import {
   bindSessionNode,
   bindSessionRoot,
@@ -139,6 +140,19 @@ function prepareSessionEntryWrite(
       : options.allowStoredAliases && options.previousEntry !== undefined
         ? (options.previousEntry ?? undefined)
         : canonicalRead?.entry;
+  const retireSource =
+    !canonicalPreviousEntry ||
+    options.retireLegacyAssignment ||
+    normalizedEntry.archivedAt !== undefined ||
+    canonicalPreviousEntry.sessionId !== normalizedEntry.sessionId ||
+    canonicalPreviousEntry.lifecycleRevision !== normalizedEntry.lifecycleRevision;
+  const legacy = retireSource ? undefined : canonicalPreviousEntry.legacySourceProfileId;
+  const previousOwner = canonicalPreviousEntry?.owner;
+  const owner =
+    retireSource && previousOwner?.sourceProfileId
+      ? { actor: previousOwner.actor, assignedAt: previousOwner.assignedAt }
+      : previousOwner;
+  normalizedEntry = { ...normalizedEntry, legacySourceProfileId: legacy };
   const canonicalPreviousRow =
     options.canonicalPreviousRow ?? actor?.entryRows.get(sessionKey)?.row ?? canonicalRead?.row;
   const canonicalFacts = canonicalRead && captureSessionEntrySnapshot(canonicalRead);
@@ -333,7 +347,11 @@ function prepareSessionEntryWrite(
           ? queries.postgres?.nodeWithWindow
           : undefined;
       const changed =
-        nodeChanged || persisted.snapshotsChanged || window.changed || conversation !== null;
+        nodeChanged ||
+        persisted.snapshotsChanged ||
+        window.changed ||
+        conversation !== null ||
+        Boolean(options.retireLegacyAssignment);
       const write = () =>
         withSqliteDatabaseWriteScope(
           database.db,
@@ -377,6 +395,14 @@ function prepareSessionEntryWrite(
                       : queries.node;
                     writeNode(sessionNode);
                   }
+                  if (retireSource && canonicalPreviousEntry)
+                    executeSqliteQuerySync(
+                      database.db,
+                      getSessionKysely(database.db)
+                        .updateTable("session_nodes")
+                        .set({ authority_source: "none" })
+                        .where("session_key", "=", sessionKey),
+                    );
                   if (persisted.snapshotsChanged && !writeNodeWithSnapshots) {
                     writeSessionEntrySnapshots(
                       database,
@@ -441,7 +467,8 @@ function prepareSessionEntryWrite(
         const sideMetadata =
           changed || actor || options.postimages
             ? structuredClone({
-                owner: canonicalPreviousEntry?.owner,
+                owner,
+                legacySourceProfileId: normalizedEntry.legacySourceProfileId,
                 participants: canonicalPreviousEntry?.participants,
                 participantCount: canonicalPreviousEntry?.participantCount,
               })
@@ -458,7 +485,7 @@ function prepareSessionEntryWrite(
                 !options.allowStoredAliases &&
                 sessionSharingEntriesEqual(canonicalPreviousEntry, {
                   ...normalizedEntry,
-                  owner: canonicalPreviousEntry?.owner,
+                  owner,
                 }),
               entryJson: persisted.entryJson,
               snapshotEntry: canonicalEntry,

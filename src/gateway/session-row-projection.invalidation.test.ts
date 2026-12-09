@@ -527,7 +527,6 @@ it("refreshes projected row identities after owner and config changes", async ()
       expect((await list()).sessions[0]?.communication).toEqual({ send: "never" });
       assignSessionOwner(scope, {
         owner: { type: "agent", id: "missing" },
-        assignedBy: { type: "system", id: "test" },
       });
       const unassigned = await list();
       expect(unassigned.owners).toEqual([]);
@@ -539,7 +538,6 @@ it("refreshes projected row identities after owner and config changes", async ()
       expect((await list()).sessions[0]?.owner?.actor.label).toBe("New agent");
       assignSessionOwner(scope, {
         owner: { type: "agent", id: "main" },
-        assignedBy: { type: "system", id: "test" },
       });
       expect((await list()).sessions[0]?.owner?.actor.label).toBe("Renamed agent");
     } finally {

@@ -69,9 +69,15 @@ export function buildSessionEntryNodeUpsert(
 ) {
   return getSessionKysely(database)
     .insertInto("session_nodes")
-    .values(rows)
+    .values(rows.map((row) => ({ ...row, authority_source: "none" })))
     .onConflict((conflict) =>
       conflict.column("session_key").doUpdateSet((eb) => ({
+        authority_source: eb
+          .case()
+          .when("session_nodes.entry_valid", "=", -1)
+          .then("none")
+          .else(eb.ref("session_nodes.authority_source"))
+          .end(),
         current_session_id: eb.ref("excluded.current_session_id"),
         entry_json: eb.ref("excluded.entry_json"),
         session_started_at: eb.ref("excluded.session_started_at"),

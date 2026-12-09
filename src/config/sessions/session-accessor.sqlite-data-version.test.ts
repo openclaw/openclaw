@@ -232,7 +232,7 @@ it.each(["owner", "participant"] as const)(
     parseSessionEntryCalls.mockClear();
     const actor = { type: "agent" as const, id: "research" };
     if (kind === "owner") {
-      expect(assignSessionOwner(scope, { owner: actor, assignedBy: actor })).not.toBeNull();
+      expect(assignSessionOwner(scope, { owner: actor })).not.toBeNull();
     } else {
       expect(recordSessionParticipant(scope, { identity: actor })).toBe("inserted");
     }
@@ -502,7 +502,6 @@ it("omits saved prompts from metadata reads and transcript batches", async () =>
   });
   assignSessionOwner(scope, {
     owner: { type: "agent", id: "owner" },
-    assignedBy: { type: "human", id: "assigner" },
     assignedAt: 10,
   });
   recordSessionParticipant(scope, { identity: { type: "profile", id: "person" }, promptedAt: 10 });

@@ -248,7 +248,6 @@ it("filters immutable creator and effective owner separately while preserving pr
     "agent:main:assigned-owner": ownedSession("session-assigned-owner", 1, "profile-ada", {
       owner: {
         actor: { type: "human", id: "profile-bob" },
-        assignedBy: { type: "human", id: "profile-ada" },
         assignedAt: 10,
       },
     }),
@@ -269,7 +268,6 @@ it("filters immutable creator and effective owner separately while preserving pr
     ...assigned,
     owner: {
       ...assigned.owner,
-      assignedBy: ada,
       assignedAt: 10,
     },
   });

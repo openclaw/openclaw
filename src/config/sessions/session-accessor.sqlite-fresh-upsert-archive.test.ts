@@ -102,7 +102,6 @@ it("creates a fresh session without retrying an unrelated failed export, which d
   const pendingArchive = readArchive();
   const owner = {
     actor: { type: "human" as const, id: "profile-owner" },
-    assignedBy: { type: "agent" as const, id: "main" },
     assignedAt: 42,
   };
 

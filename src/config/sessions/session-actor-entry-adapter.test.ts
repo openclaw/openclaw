@@ -296,7 +296,6 @@ describe("generic session entry APIs with actor memory storage", () => {
     const { actor, binding, scope, creationScope } = await fixture("creation");
     const owner: SessionOwnerAssignment = {
       actor: { type: "human", id: "synthetic-owner" },
-      assignedBy: { type: "system" },
       assignedAt: 20,
     };
     const events = [

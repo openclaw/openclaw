@@ -262,6 +262,7 @@ async function runScenario(params: {
   workspaceDir: string;
   config: OpenClawConfig;
   runId: string;
+  operatorAuthority?: Parameters<typeof createModelRoutingTestAdmission>[0]["operatorAuthority"];
 }) {
   const { replaceSessionEntry } = await import("../config/sessions/session-accessor.js");
   const sessionTarget = {
@@ -276,6 +277,7 @@ async function runScenario(params: {
     runId: params.runId,
     agentId: sessionTarget.agentId,
     boundary: "provider-fault-sequence",
+    operatorAuthority: params.operatorAuthority,
   });
   const maintenance = createOpenClawDatabaseMaintenanceScope();
   try {
@@ -710,6 +712,13 @@ it("continues recorded writes after provider overflow", async () => {
       readVisibleSessionTranscriptMessageEntries: readMessages,
     } = await import("../plugin-sdk/session-transcript-runtime.js");
     const runId = "provider-overflow-after-write";
+    const { createTestOperatorAuthority } = await import("./admitted-run-context.test-support.js");
+    const { readAdmittedRunOperatorAuthority } = await import("./admitted-run-context.js");
+    const operatorAuthority = createTestOperatorAuthority({
+      profileId: "retry-owner",
+      scopes: ["operator.admin"],
+    });
+    expect(operatorAuthority.grant.owner).toBe(true);
     const target = {
       agentId: "test",
       sessionId: `session:${runId}`,
@@ -759,6 +768,7 @@ it("continues recorded writes after provider overflow", async () => {
     });
     writeProfiles(agentDir, { openai: 2, groq: true });
     runEmbeddedAttemptMock.mockImplementationOnce(async (params) => {
+      expect(readAdmittedRunOperatorAuthority(params.admittedRunContext)).toBe(operatorAuthority);
       for (const message of messages) {
         await appendMessage({ ...target, message });
       }
@@ -773,6 +783,7 @@ it("continues recorded writes after provider overflow", async () => {
       });
     });
     runEmbeddedAttemptMock.mockImplementationOnce(async (params) => {
+      expect(readAdmittedRunOperatorAuthority(params.admittedRunContext)).toBe(operatorAuthority);
       expect(params.prompt).not.toBe(user.content);
       expect(params.suppressNextUserMessagePersistence).toBe(true);
       expect(params.initialReplayState).toMatchObject({
@@ -798,6 +809,7 @@ it("continues recorded writes after provider overflow", async () => {
         agentDir,
         workspaceDir,
         config: makeProviderConfig(["groq/mock-2"]),
+        operatorAuthority,
         runId,
       }),
     );

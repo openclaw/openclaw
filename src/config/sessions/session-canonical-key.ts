@@ -499,6 +499,7 @@ export function canonicalSessionValidationQuery(
       "session_nodes.current_session_id",
       "session_nodes.entry_valid",
       "session_nodes.entry_json",
+      "session_nodes.authority_source",
       "session_nodes.fork_source_session_key",
       "session_nodes.parent_session_key",
       "session_nodes.spawned_by",

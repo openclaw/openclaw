@@ -112,7 +112,6 @@ export function registerParticipantSpawnCases(
           { agentId: "main", storePath: bound.storePath, sessionKey: parentSessionKey },
           {
             owner: { type: "human", id: "alice" },
-            assignedBy: { type: "system", id: "fixture" },
           },
         );
         bound.cfg.tools = { ...bound.cfg.tools, sessions: { visibility: "all" } };

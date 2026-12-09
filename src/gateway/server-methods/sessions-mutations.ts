@@ -13,6 +13,9 @@ import {
   validateSessionsResetParams,
 } from "../../../packages/gateway-protocol/src/index.js";
 import { readAcpSessionMetaForEntries } from "../../acp/runtime/session-meta-readonly.js";
+import { readRoleHandoffSource } from "../../agents/admitted-run-context.js";
+import { listAgentIds } from "../../agents/agent-scope-config.js";
+import { resolveRequesterSpawnTargetPolicy } from "../../agents/subagents/spawn/subagent-target-policy.js";
 import { updateSessionProfileInvolvementAsync } from "../../config/sessions/session-accessor.js";
 import { assignSessionOwnerInWorker } from "../../config/sessions/session-metadata-write.async.js";
 import { patchPluginSessionExtension } from "../../plugins/host-hook-state.js";
@@ -29,7 +32,7 @@ import { resolveOperatorSessionCreation } from "../session-creation-provenance.j
 import { prepareSessionFastModePresentation } from "../session-fast-mode-presentation.js";
 import {
   projectAssignableSessionOwner,
-  projectSessionActor,
+  projectSessionOwner,
 } from "../session-identity-projection.js";
 import { loadSessionLifecycleRuntime } from "../session-lifecycle-runtime-loader.js";
 import { sessionMutationForbiddenError } from "../session-mutation-authorization-error.js";
@@ -45,7 +48,10 @@ import { resolveStoredSessionKeyForAgentStore } from "../session-store-key.js";
 import type { SessionActorProfileIdentity } from "../session-utils-contracts.js";
 import { projectSessionPatchResult } from "../session-utils-model.js";
 import { gatewayClientSessionCreator } from "./gateway-client-identity.js";
-import { isSyntheticGatewayCaller } from "./gateway-personal-caller.js";
+import {
+  isSyntheticGatewayCaller,
+  resolveAuthenticatedGatewayOperatorProfileId,
+} from "./gateway-personal-caller.js";
 import { respondError } from "./response.js";
 import { emitSessionsChanged } from "./session-change-event.js";
 import { readGatewayRequestMutationAuthority } from "./session-mutation-guards.js";
@@ -382,13 +388,7 @@ export const sessionMutationHandlers: GatewayRequestHandlers = {
           ? normalizeOptionalString(client.internal.agentToolCaller?.agentId)
           : undefined;
       const trustedAgentId = runtimeAgentId ?? agentToolCallerId;
-      const humanActor = gatewayClientSessionCreator(client);
-      const assignedBy = trustedAgentId
-        ? ({ type: "agent", id: trustedAgentId } as const)
-        : humanActor
-          ? ({ type: "human", id: humanActor.id } as const)
-          : null;
-      if (!assignedBy) {
+      if (!trustedAgentId && !gatewayClientSessionCreator(client)) {
         respondError(
           respond,
           ErrorCodes.FORBIDDEN,
@@ -446,6 +446,35 @@ export const sessionMutationHandlers: GatewayRequestHandlers = {
           return;
         }
         const owner = { type: projectedOwner.type, id: projectedOwner.id };
+        const sourceProfileId =
+          owner.type !== "agent"
+            ? undefined
+            : !trustedAgentId
+              ? resolveAuthenticatedGatewayOperatorProfileId(client)
+              : readRoleHandoffSource(
+                  client?.internal?.operatorRunAuthority,
+                  client?.internal?.agentRuntimeIdentity?.sessionKey ??
+                    client?.internal?.agentToolCaller?.sessionKey,
+                );
+        if (
+          sourceProfileId &&
+          trustedAgentId &&
+          (owner.id !== target.agentId ||
+            !resolveRequesterSpawnTargetPolicy({
+              cfg,
+              requesterAgentId: trustedAgentId,
+              targetAgentId: owner.id,
+              requestedAgentId: owner.id,
+              configuredAgentIds: listAgentIds(cfg),
+            }).ok)
+        ) {
+          respondError(
+            respond,
+            ErrorCodes.FORBIDDEN,
+            "The delegated handoff requires a permitted session of the receiving role.",
+          );
+          return;
+        }
         const expectedSessionId = target.entry.sessionId;
         const assertCurrent = () => {
           signal?.throwIfAborted();
@@ -498,7 +527,7 @@ export const sessionMutationHandlers: GatewayRequestHandlers = {
               { agentId: target.agentId, sessionKey: target.storeKey, storePath: target.storePath },
               {
                 owner,
-                assignedBy,
+                sourceProfileId,
                 // Re-assigning the current owner keeps when they became owner; spawned
                 // children compare it with their creation to detect a re-owned parent.
                 ...(target.entry.owner?.actor.type === owner.type &&
@@ -514,22 +543,8 @@ export const sessionMutationHandlers: GatewayRequestHandlers = {
               assertCurrent,
             ),
         });
-        const projectedActor = assignment
-          ? projectAssignableSessionOwner(assignment.actor, ownerIdentityById, cfg)
-          : null;
-        const projectedAssignedBy = assignment?.assignedBy
-          ? projectSessionActor(assignment.assignedBy, new Map(), cfg)
-          : undefined;
         const projected =
-          assignment && projectedActor
-            ? {
-                actor: projectedActor,
-                ...(projectedAssignedBy ? { assignedBy: projectedAssignedBy } : {}),
-                ...(assignment.assignedAt !== undefined
-                  ? { assignedAt: assignment.assignedAt }
-                  : {}),
-              }
-            : undefined;
+          assignment && projectSessionOwner({ owner: assignment }, ownerIdentityById, cfg);
         if (!projected) {
           respondUnknownSession();
           return;

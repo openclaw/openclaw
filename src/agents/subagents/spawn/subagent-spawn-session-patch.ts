@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
+import { createSessionEntryWithTranscript } from "../../../config/sessions/session-accessor.entry-mutation.js";
 import { acquireSessionActorStorage } from "../../../config/sessions/session-actor-storage-acquisition.js";
 import {
   runWithSessionActorStorage,
@@ -46,7 +47,10 @@ import {
   normalizeSessionDeliveryState,
   type DeliveryContext,
 } from "../../../utils/delivery-context.shared.js";
-import type { AdmittedRunOperatorAuthority } from "../../admitted-run-context.js";
+import {
+  childRoleAssignment,
+  type AdmittedRunOperatorAuthority,
+} from "../../admitted-run-context.js";
 import { captureDelegatedToolPolicyAssertion } from "../../delegated-tool-policy.js";
 import { getSessionToolUsageRanking } from "../../embedded-agent-runner/session-prompt-state.js";
 import { inheritedToolAllowPatch, inheritedToolDenyPatch } from "../../inherited-tool-deny.js";
@@ -73,6 +77,7 @@ type InitialSubagentSession = {
 
 export async function createInitialSubagentSession(input: {
   cfg: OpenClawConfig;
+  spawnMode?: SpawnSubagentParams["mode"];
   /** Operator (or creator role) the spawn acts for; bounds projectId and inherited sources. */
   projectRequester: ProjectRequester;
   requesterAgentId: string;
@@ -312,69 +317,82 @@ export async function createInitialSubagentSession(input: {
             initialChildSessionPatch.pendingWorktree = preparedWorktree.pendingWorktree;
           }
           const commit = async (assertSourceCurrent?: SessionSourceAssertion) => {
-            const write = () =>
-              upsertSessionEntryCore(
-                {
-                  storePath: physicalStorePath,
-                  sessionKey: params.childSessionKey,
-                },
-                {
-                  ...initialChildSessionPatch,
-                  // Native spawn keeps agent RPC label semantics, not sessions.patch's uniqueness policy.
-                  ...(params.label ? { label: params.label } : {}),
-                  ...(params.sessionPermissionPolicy
+            const write = async () => {
+              const scope = { storePath: physicalStorePath, sessionKey: params.childSessionKey };
+              const patch = {
+                ...initialChildSessionPatch,
+                // Native spawn keeps agent RPC label semantics, not sessions.patch's uniqueness policy.
+                ...(params.label ? { label: params.label } : {}),
+                ...(params.sessionPermissionPolicy
+                  ? {
+                      permissionMode: params.sessionPermissionPolicy.mode,
+                      ...(!params.worktree
+                        ? {
+                            sessionRoot: resolveUserPath(
+                              params.operatorAuthority?.participationCeiling?.source.root ??
+                                (params.inheritedToolPolicySource === "sender"
+                                  ? params.sessionPermissionPolicy.root
+                                  : (params.spawnedWorkspaceDir ??
+                                    params.sessionPermissionPolicy.root)),
+                            ),
+                          }
+                        : {}),
+                    }
+                  : {}),
+                ...childSessionIdentity,
+                ...(toolUsageRankingSeed ? { toolUsageRankingSeed } : {}),
+                // Stamp after all request patches so model input cannot create a grant.
+                ...parentLineage,
+                ...(parentEntry?.visibility === "draft" ? { visibility: "draft" as const } : {}),
+                ...(parentEntry?.skillLibrarySelections
+                  ? {
+                      // Committed pins belong to the admitted turn, even if the parent refreshes.
+                      skillLibrarySelections: parentEntry.skillLibrarySelections,
+                    }
+                  : {}),
+                ...buildSessionCreationStamp({
+                  via: "spawn",
+                  ...params.creationPolicy,
+                  ...(!params.incognito
                     ? {
-                        permissionMode: params.sessionPermissionPolicy.mode,
-                        ...(!params.worktree
-                          ? {
-                              sessionRoot: resolveUserPath(
-                                params.operatorAuthority?.participationCeiling?.source.root ??
-                                  (params.inheritedToolPolicySource === "sender"
-                                    ? params.sessionPermissionPolicy.root
-                                    : (params.spawnedWorkspaceDir ??
-                                      params.sessionPermissionPolicy.root)),
-                              ),
-                            }
-                          : {}),
+                        inheritedGitContributorProfileIds: inheritSessionGitContributorProfileIds(
+                          parentEntry,
+                          {
+                            config: params.cfg,
+                            agentId: params.requesterAgentId,
+                            sessionKey: params.requesterInternalKey,
+                            requesterProfileId: params.gitContributorProfileId,
+                          },
+                        ),
                       }
                     : {}),
-                  ...childSessionIdentity,
-                  ...(toolUsageRankingSeed ? { toolUsageRankingSeed } : {}),
-                  // Stamp after all request patches so model input cannot create a grant.
-                  ...parentLineage,
-                  ...(parentEntry?.visibility === "draft" ? { visibility: "draft" as const } : {}),
-                  ...(parentEntry?.skillLibrarySelections
-                    ? {
-                        // Committed pins belong to the admitted turn, even if the parent refreshes.
-                        skillLibrarySelections: parentEntry.skillLibrarySelections,
-                      }
-                    : {}),
-                  ...buildSessionCreationStamp({
-                    via: "spawn",
-                    ...params.creationPolicy,
-                    ...(!params.incognito
-                      ? {
-                          inheritedGitContributorProfileIds: inheritSessionGitContributorProfileIds(
-                            parentEntry,
-                            {
-                              config: params.cfg,
-                              agentId: params.requesterAgentId,
-                              sessionKey: params.requesterInternalKey,
-                              requesterProfileId: params.gitContributorProfileId,
-                            },
-                          ),
-                        }
-                      : {}),
-                  }),
-                },
-                sessionEntryCommitGuardOptions(
-                  composeSessionSourceAssertion([
-                    params.assertActive,
-                    assertSourceCurrent,
-                    assertDraftCreationAllowed,
-                  ]),
-                ),
+                }),
+              } satisfies Partial<InternalSessionEntry>;
+              const guard = composeSessionSourceAssertion([
+                params.assertActive,
+                assertSourceCurrent,
+                assertDraftCreationAllowed,
+              ]);
+              const owner =
+                params.spawnMode === "session" &&
+                childRoleAssignment(
+                  params.operatorAuthority,
+                  params.requesterInternalKey,
+                  params.targetAgentId,
+                );
+              if (!owner)
+                return upsertSessionEntryCore(scope, patch, sessionEntryCommitGuardOptions(guard));
+              const created = await createSessionEntryWithTranscript(
+                scope,
+                ({ existingEntry }) =>
+                  existingEntry
+                    ? { ok: false, error: "Child session already exists." }
+                    : { ok: true, entry: { ...patch, updatedAt: Date.now() } },
+                { commitGuard: guard, resolveOwnerAssignment: () => owner },
               );
+              if (!created.ok) throw new Error(created.error);
+              return created.entry;
+            };
             const entry = childMemory
               ? await runWithSessionActorStorage(childMemory, write)
               : await write();

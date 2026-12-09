@@ -5,7 +5,10 @@ import {
   resolveGatewayOwnerOnlyToolDenylist,
   resolveOperatorScopedToolDenylist,
 } from "../../security/dangerous-tools.js";
-import type { AdmittedRunOperatorAuthority } from "../admitted-run-context.js";
+import {
+  hasCaseAutomationAuthority,
+  type AdmittedRunOperatorAuthority,
+} from "../admitted-run-context.js";
 import {
   bindActiveCronCreatorAuthorityResolver,
   bindCronManagementGrant,
@@ -38,6 +41,7 @@ export function prepareSessionPortalToolAccess(input: {
   // The tool action scope and Gateway admission still validate the current job.
   const hasAutomationGrant = Boolean(
     input.cronSelfRemoveOnlyJobId ||
+    hasCaseAutomationAuthority(input.pluginExecutionAuthority, input.sessionKey) ||
     cronCreatorAuthorityResolver ||
     bindCronRequesterGrant(input.runId) ||
     bindCronManagementGrant(input.runId),
@@ -59,11 +63,14 @@ export function prepareSessionPortalToolAccess(input: {
     (name === AUTOMATIONS_TOOL_NAME && hasAutomationGrant);
   const ownerOnlyCoreToolDenylist = [
     ...resolveGatewayOwnerOnlyToolDenylist(
-      input.senderIsOwner,
+      operatorAuthority ? input.senderIsOwner : false,
       operatorAuthority,
       input.isTurnTainted?.(),
     ),
-    ...resolveOperatorScopedToolDenylist(input.senderIsOwner, operatorAuthority),
+    ...resolveOperatorScopedToolDenylist(
+      operatorAuthority ? input.senderIsOwner : false,
+      operatorAuthority,
+    ),
   ].filter((name) => !hasIndependentAuthority(name));
   return {
     sessionPortalTarget,

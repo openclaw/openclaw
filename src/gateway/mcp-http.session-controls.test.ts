@@ -66,7 +66,6 @@ it.each(["allowed", "assigned-noncreator", "reassigned", "profile-revoked", "rep
       const assignOwner = (id: string) =>
         assignSessionOwner(target, {
           owner: { type: "human", id },
-          assignedBy: { type: "human", id: profile.profileId },
         });
       assignOwner(profile.profileId);
       const archive = async () => {

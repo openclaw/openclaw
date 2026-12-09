@@ -773,14 +773,12 @@ it.each(["agent", "profile"] as const)(
         updatedAt: 1,
       };
       replaceSessionEntrySync(scope, entry);
-      const assignedBy = { type: "human" as const, id: "assigner" };
       const ownerRecord = (id: string, assignedAt: number) => ({
         actor: { type: "human" as const, id },
-        assignedBy,
         assignedAt,
       });
       const previousOwner = ownerRecord("previous-owner", 1);
-      assignSessionOwner(scope, { owner: previousOwner.actor, assignedBy, assignedAt: 1 });
+      assignSessionOwner(scope, { owner: previousOwner.actor, assignedAt: 1 });
       const source = readOpenClawAgentDatabaseIdentity(database);
       if (typeof source.identity !== "string") {
         throw new Error("Expected durable owner fixture");
@@ -834,7 +832,6 @@ it.each(["agent", "profile"] as const)(
         await expect(
           assignSessionOwnerInWorker(scope, {
             owner: nextOwner.actor,
-            assignedBy,
             assignedAt: 2,
             expectedSessionId: entry.sessionId,
           }),

@@ -7,7 +7,6 @@ import {
   prepareAgentRunUserTurn,
   releasePreparedAgentRunUserTurn,
 } from "../../../gateway/agent-turn/agent-run-user-turn.js";
-import { decideTurnGrant } from "../../../gateway/operator-admission.js";
 import * as operatorCapture from "../../../gateway/operator-run-authority.js";
 import {
   resolveGatewayChatCronCreatorAuthorityAdmission,
@@ -30,6 +29,7 @@ import {
   withPluginRuntimeGatewayRequestScope,
 } from "../../../plugins/runtime/gateway-request-scope.js";
 import { withOpenClawTestState } from "../../../test-utils/openclaw-test-state.js";
+import { createTestOperatorAuthority } from "../../admitted-run-context.test-support.js";
 import { createTestAdmittedRunContext } from "../../admitted-run-context.test-support.js";
 import {
   createCronCreatorAuthorityCapability,
@@ -163,15 +163,17 @@ export function registerRequesterAutomationCustodyTests({
         expect(
           resolveGatewayChatCronCreatorAuthorityAdmission({
             runId: "same-human-next-message",
-            resolvedSessionKey: requesterSessionKey,
+            sessionKey: requesterSessionKey,
             client: freshClient,
-            grant: decideTurnGrant(freshClient.connect.scopes ?? []),
+            operatorAuthority: createTestOperatorAuthority({
+              profileId: source.authority.profileId,
+              scopes: freshClient.connect.scopes ?? [],
+            }),
             hasExplicitOrigin: false,
             hasRestoredCronContinuation: false,
-            isIncognito: false,
+            isIncognitoEntry: false,
             isSystemGenerated: false,
             turnKind: "main",
-            isDirectExternalUser: true,
           }),
         ).toMatchObject({ managementEntitlement: { source: "operator" } });
         const resultText = "Original child result";

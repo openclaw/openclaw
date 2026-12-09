@@ -9,6 +9,7 @@ import { readSessionEntryReadOnlyInWorker } from "../config/sessions/session-ent
 import type { InternalSessionEntry } from "../config/sessions/types.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { registerInternalHook, unregisterInternalHook } from "../hooks/internal-hooks.js";
+import { runOpenClawAgentWriteTransaction } from "../state/openclaw-agent-db.js";
 import { linkOpenClawIdUserProfile } from "../state/user-profile-openclaw-id.worker.js";
 import { setUserProfileRole } from "../state/user-profile-writes.worker.js";
 import { ensureProfileForEmail } from "../state/user-profiles.js";
@@ -24,7 +25,7 @@ import { prepareGatewayOperatorRunAuthority } from "./operator-run-authority.js"
 import {
   pairedOperator,
   persistDevices,
-  recoveryFixture,
+  recoveryFixture as createFixture,
 } from "./operator-run-recovery.test-support.js";
 import { createOperatorClient } from "./server-plugin-in-process-dispatch.test-support.js";
 import { recordSessionOperatorSource } from "./session-operator-sources.js";
@@ -32,6 +33,19 @@ import { triggerSessionPatchHook } from "./session-patch-hooks.js";
 import { prepareSessionPrincipalRunAuthority } from "./session-sharing-authorization-async.js";
 
 const log = { warn: (message: string) => expect.fail(message) };
+
+async function recoveryFixture(...args: Parameters<typeof createFixture>) {
+  const f = await createFixture(...args);
+  runOpenClawAgentWriteTransaction(
+    (db) =>
+      db.db
+        .prepare("UPDATE session_nodes SET authority_source=NULL WHERE session_key=?")
+        .run(f.target.sessionKey),
+    { agentId: f.target.agentId },
+  );
+  expect((await readSessionEntryReadOnlyInWorker(f.target))?.legacySourceProfileId).toBe(args[1]);
+  return f;
+}
 
 async function recordedFixture(stateDir: string, scopes: string[]) {
   setRuntimeConfigSnapshot({});

@@ -244,7 +244,6 @@ function writeMetadata(storePath: string, kind: "participant" | "owner", sequenc
       })
     : assignSessionOwner(scope, {
         owner: { type: "agent", id: `worker-${sequence}` },
-        assignedBy: { type: "agent", id: "main" },
         assignedAt: sequence,
       });
 }
@@ -300,7 +299,6 @@ it.each(["participant", "owner"] as const)(
       } else {
         expect(loadSessionEntry({ storePath, sessionKey: key(0) })?.owner).toEqual({
           actor: { type: "agent", id: "worker-3" },
-          assignedBy: { type: "agent", id: "main" },
           assignedAt: 3,
         });
       }

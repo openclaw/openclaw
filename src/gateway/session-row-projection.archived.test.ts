@@ -458,13 +458,11 @@ it.each(["native", "worker"] as const)(
       replaceSessionEntrySync(scope, original);
       const assignment = {
         actor: { type: "human" as const, id: owner.id },
-        assignedBy: { type: "human" as const, id: creator.id },
         assignedAt: 1,
       };
       expect(
         assignSessionOwner(scope, {
           owner: assignment.actor,
-          assignedBy: assignment.assignedBy,
           assignedAt: assignment.assignedAt,
         }),
       ).toEqual(assignment);

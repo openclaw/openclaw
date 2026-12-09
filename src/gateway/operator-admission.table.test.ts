@@ -75,7 +75,6 @@ const rows: Record<Kind, Row> = {
   "openai-compatible": { credential: "openai-compatible", ingress: "live" },
   "plugin-in-process": { credential: "plugin-in-process", ingress: "live" },
   "recorded-person": { credential: "recorded-person", ingress: "live" },
-  "recorded-system-turn": { credential: "recorded-system-turn", ingress: "live" },
   "cron-standing-grant": { credential: "cron-standing-grant", ingress: "live" },
   "cron-management-grant": { credential: "cron-management-grant", ingress: "live" },
   "cron-operator-source": { credential: "cron-operator-source", ingress: "live" },

@@ -2,6 +2,11 @@ import { beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { buildChannelInboundEventContext } from "../../channels/inbound-event/context.js";
 import { inspectRuntimeConversationBindingRoute } from "../../channels/plugins/binding-routing.js";
 import type { SessionBindingRecord } from "../../infra/outbound/session-binding-service.js";
+import {
+  getPluginRuntimeGatewayRequestScope,
+  withPluginRuntimeGatewayRequestScope,
+} from "../../plugins/runtime/gateway-request-scope.js";
+import { createSessionEventEnqueuer } from "../../plugins/runtime/runtime-session-events.js";
 import { createPluginBindingRecord } from "./conversation-binding.test-fixtures.js";
 import {
   acpMocks,
@@ -11,6 +16,7 @@ import {
   mockPluginBindingClaim,
   mocks,
   sessionBindingMocks,
+  sessionStoreMocks,
 } from "./dispatch-from-config.shared.test-harness.js";
 import {
   createAcpRuntime,
@@ -20,7 +26,7 @@ import {
   globalBeforeAll0,
   setNoAbort,
 } from "./dispatch-from-config.test-support.js";
-import { buildTestCtx } from "./test-ctx.js";
+import { buildTestCtx, createDiscordPluginBindingCtx } from "./test-ctx.js";
 
 beforeAll(globalBeforeAll0);
 
@@ -28,6 +34,58 @@ describe("dispatch binding activity settlement", () => {
   beforeEach(() => {
     describe0BeforeEach0();
     mocks.tryFastAbortFromMessage.mockClear();
+  });
+
+  it("binds an accepted plugin wake to its actual sender, session and input handler", async () => {
+    setNoAbort();
+    mockPluginBindingClaim();
+    const sessionKey = "agent:main:discord:channel:activity";
+    const binding = createPluginBindingRecord({
+      bindingId: "intake",
+      targetSessionKey: sessionKey,
+      conversation: {
+        channel: "discord",
+        accountId: "default",
+        conversationId: "channel:activity",
+      },
+      pluginRoot: "/test/intake",
+    });
+    sessionBindingMocks.resolveByConversationAsync.mockResolvedValue(binding);
+    sessionStoreMocks.currentEntry = { sessionId: "case-1", updatedAt: Date.now() };
+    const enqueue = vi.fn();
+    const emit = createSessionEventEnqueuer(enqueue);
+    hookMocks.runner.runInboundClaimForPluginOutcome.mockImplementationOnce(async () => {
+      const scope = getPluginRuntimeGatewayRequestScope()!;
+      withPluginRuntimeGatewayRequestScope(
+        { ...scope, pluginId: "openclaw-codex-app-server" },
+        () => emit("matter received", { agentId: "main", sessionKey }),
+      );
+      return { status: "handled", result: { handled: true } };
+    });
+    await dispatchReplyFromConfig({
+      ctx: createDiscordPluginBindingCtx({
+        SessionKey: sessionKey,
+        SenderId: "supplier",
+        InboundAccessAuthorized: true,
+      }),
+      cfg: emptyConfig,
+      dispatcher: createDispatcher(),
+      replyResolver: vi.fn(),
+    });
+    expect(enqueue).toHaveBeenCalledWith(
+      "matter received",
+      expect.objectContaining({
+        source: "plugin",
+        assignedInput: expect.objectContaining({
+          senderId: "supplier",
+          sessionKey,
+          sessionId: "case-1",
+        }),
+      }),
+    );
+    const input = enqueue.mock.calls[0]?.[1].assignedInput;
+    sessionBindingMocks.resolveByConversationAsync.mockResolvedValue(null);
+    await expect(input.prepare()).rejects.toThrow("binding changed");
   });
 
   it.each([

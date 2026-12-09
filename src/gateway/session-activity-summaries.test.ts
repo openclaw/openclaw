@@ -271,7 +271,6 @@ describe("Activity recap lifecycle with the canonical session store", () => {
     await assignSessionOwnerInWorker(scope, {
       expectedSessionId: scope.sessionId,
       owner: { type: "human", id: alias.id },
-      assignedBy: { type: "system", id: "gateway" },
     });
     await mergeCanonicalUserProfiles(alias.id, profile.id);
     expect(read()?.owner?.actor.id).toBe(alias.id);
@@ -322,7 +321,6 @@ describe("Activity recap lifecycle with the canonical session store", () => {
     await assignSessionOwnerInWorker(operatorSession.scope, {
       expectedSessionId: operatorSession.scope.sessionId,
       owner: { type: "agent", id: "main" },
-      assignedBy: { type: "human", id: profile.id },
     });
     // A nonhuman assignee cannot erase the creator's operator model restriction.
     expect(read(operatorSession.scope)?.owner?.actor.type).toBe("agent");
@@ -333,7 +331,6 @@ describe("Activity recap lifecycle with the canonical session store", () => {
     await assignSessionOwnerInWorker(serviceSession.scope, {
       expectedSessionId: serviceSession.scope.sessionId,
       owner: { type: "system", id: "gateway" },
-      assignedBy: { type: "system", id: "gateway" },
     });
     const work = new AsyncWorkScope();
     await work.track(() =>

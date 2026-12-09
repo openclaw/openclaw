@@ -229,10 +229,10 @@ export async function loadAgentPortDescriptor(
     // Pin the remaining shared layout so future DDL gets its own descriptor.
     if (
       backup ||
-      OPENCLAW_AGENT_SCHEMA_VERSION !== 47 ||
-      ![27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46].includes(
-        sourceVersion,
-      )
+      OPENCLAW_AGENT_SCHEMA_VERSION !== 48 ||
+      ![
+        27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47,
+      ].includes(sourceVersion)
     ) {
       throw new DatabasePortDataError(
         `Missing agent PostgreSQL backup descriptor for version ${sourceVersion}`,
@@ -255,6 +255,12 @@ export async function loadAgentPortDescriptor(
     .map((fact) => ({ ...fact }))
     .filter(
       (fact) =>
+        !(
+          historical &&
+          fact.table === "session_nodes" &&
+          isColumn(fact) &&
+          fact.value.name === "authority_source"
+        ) &&
         !(
           legacyArchiveUndo &&
           fact.table === "session_nodes" &&

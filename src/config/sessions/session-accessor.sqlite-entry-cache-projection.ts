@@ -12,7 +12,7 @@ import type {
 } from "./session-accessor.sqlite-entry-cache.types.js";
 import {
   hasSqliteSessionOwnerColumns,
-  readSqliteSessionOwner,
+  readSqliteSessionOwnerFields,
 } from "./session-accessor.sqlite-owner-projection.js";
 import {
   projectSqliteSessionParticipantsBatch,
@@ -65,33 +65,27 @@ export function loadSessionEntrySnapshot(
 
 export type SessionEntrySideMetadata = Pick<
   SessionEntry,
-  "owner" | "participants" | "participantCount"
+  "owner" | "participants" | "participantCount" | "legacySourceProfileId"
 >;
 
 export function readSessionEntrySideMetadata(
   database: SessionEntryCacheDatabase,
   sessionKey: string,
+  entry: SessionEntry | undefined,
   participants?: Pick<SessionEntry, "participants" | "participantCount">,
 ): SessionEntrySideMetadata {
-  const ownerRow = hasSqliteSessionOwnerColumns(database.db)
-    ? executeSqliteQuerySync(
-        database.db,
-        getNodeSqliteKysely<SessionEntryCacheTables>(database.db)
-          .selectFrom("session_nodes")
-          .select([
-            "owner_actor_type",
-            "owner_actor_id",
-            "owner_assigned_by_type",
-            "owner_assigned_by_id",
-            "owner_assigned_at",
-          ])
-          .where("session_key", "=", sessionKey)
-          .limit(1),
-      ).rows[0]
-    : undefined;
-  const owner = ownerRow ? readSqliteSessionOwner(ownerRow) : undefined;
+  const ownerRow = executeSqliteQuerySync(
+    database.db,
+    getNodeSqliteKysely<SessionEntryCacheTables>(database.db)
+      .selectFrom("session_nodes")
+      .select("authority_source")
+      .$if(hasSqliteSessionOwnerColumns(database.db), (q) =>
+        q.select(["owner_actor_type", "owner_actor_id", "owner_assigned_at"]),
+      )
+      .where("session_key", "=", sessionKey),
+  ).rows[0];
   return {
-    ...(owner ? { owner } : {}),
+    ...(ownerRow ? readSqliteSessionOwnerFields(ownerRow, entry) : {}),
     ...(participants ?? readSqliteSessionParticipantProjection(database.db, sessionKey)),
   };
 }
@@ -101,7 +95,12 @@ export function projectSessionEntryCacheMetadata(
   sideMetadata: SessionEntrySideMetadata,
 ): SessionEntry {
   const projected = { ...entry, ...sideMetadata };
-  for (const field of ["owner", "participants", "participantCount"] as const) {
+  for (const field of [
+    "owner",
+    "participants",
+    "participantCount",
+    "legacySourceProfileId",
+  ] as const) {
     if (sideMetadata[field] === undefined) {
       delete projected[field];
     }

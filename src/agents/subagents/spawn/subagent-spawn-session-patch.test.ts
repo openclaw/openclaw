@@ -21,6 +21,7 @@ import { registerProjectRegistry } from "../../../projects/project-registry.js";
 import { openOpenClawAgentDatabase } from "../../../state/openclaw-agent-db.js";
 import { resolveOpenClawAgentSqlitePath } from "../../../state/openclaw-agent-db.paths.js";
 import { withOpenClawTestState } from "../../../test-utils/openclaw-test-state.js";
+import { createTestOperatorAuthority } from "../../admitted-run-context.test-support.js";
 import { resolveAgentWorkspaceDir } from "../../agent-scope-config.js";
 import * as cliBackends from "../../cli-backends.js";
 import { readLiveCliForkRequester } from "../../cli-fork-requester.js";
@@ -494,6 +495,12 @@ it("commits group and delivery facts with creation for one host-bound admission"
       { sessionId: "parent", ...group },
     );
     const result = await spawn({
+      operatorAuthority: createTestOperatorAuthority({
+        profileId: "procurement-owner",
+        scopes: ["operator.admin"],
+        authenticatedHuman: true,
+      }),
+      spawnMode: "session",
       requesterInternalKey: groupSessionKey,
       completionOwnerSessionKey: groupSessionKey,
       senderIsOwner: true,
@@ -511,6 +518,7 @@ it("commits group and delivery facts with creation for one host-bound admission"
       sessionId: entry.sessionId,
       createdVia: "spawn",
       parentSessionKey: groupSessionKey,
+      owner: { actor: { type: "agent", id: "main" }, sourceProfileId: "procurement-owner" },
       ...group,
       sessionStartedAt: expect.any(Number),
       lastInteractionAt: expect.any(Number),
@@ -566,6 +574,7 @@ it("persists the entire admitted delegated source and keeps ordinary children un
       kind: "gateway",
       snapshot,
     });
+    expect(readEntry(storePath, childSessionKey)?.owner?.sourceProfileId).toBeUndefined();
     const ordinaryKey = "agent:main:subagent:ordinary";
     expect(await spawn({ childSessionKey: ordinaryKey })).toMatchObject({ status: "ok" });
     expect(readEntry(storePath, ordinaryKey)?.delegatedOperatorSource).toBeUndefined();

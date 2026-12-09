@@ -29,7 +29,7 @@ export function selectSessionEntryRows(
 ) {
   return getNodeSqliteKysely<OpenClawAgentKyselyDatabase>(database.db)
     .selectFrom("session_nodes")
-    .select("session_key")
+    .select(["session_key", "authority_source"])
     .select(entryJson?.as("entry_json") ?? "entry_json")
     .$if(projection !== "list" || fullEntryKeys.length > 0, (query) =>
       query.select(

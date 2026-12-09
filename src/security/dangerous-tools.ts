@@ -140,11 +140,26 @@ export function hasGatewayOwnerToolAuthority(
   operatorAuthority?: AdmittedRunOperatorAuthority,
   turnTainted = false,
 ): boolean {
-  // Network content limits inherited custody, not an explicit owner's live authority.
-  if (turnTainted && senderIsOwner !== true) {
-    return false;
-  }
-  return operatorAuthority ? operatorAuthority.grant.owner : senderIsOwner === true;
+  const attended = isAttendedOwner(senderIsOwner, operatorAuthority);
+  return (
+    (!turnTainted || attended) && (operatorAuthority ? operatorAuthority.grant.owner : attended)
+  );
+}
+
+function isAttendedOwner(sender: boolean | undefined, authority?: AdmittedRunOperatorAuthority) {
+  return sender === true && !authority?.roleSessionKey && !authority?.participationCeiling;
+}
+
+function deniesOwnerTool(
+  name: string,
+  sender: boolean | undefined,
+  source: AdmittedRunOperatorAuthority,
+  tainted: boolean,
+) {
+  return (
+    !hasGatewayOwnerToolAuthority(sender, source, tainted) ||
+    (!isAttendedOwner(sender, source) && !retainedOperatorToolNames.has(name))
+  );
 }
 
 export function assertGatewayOwnerToolAuthority(
@@ -156,10 +171,7 @@ export function assertGatewayOwnerToolAuthority(
   if (!isGatewayOwnerOnlyCoreTool(toolName)) {
     return;
   }
-  if (
-    !hasGatewayOwnerToolAuthority(senderIsOwner, operatorAuthority, turnTainted) ||
-    (senderIsOwner !== true && !retainedOperatorToolNames.has(toolName))
-  ) {
+  if (deniesOwnerTool(toolName, senderIsOwner, operatorAuthority, turnTainted)) {
     throw new Error(
       turnTainted && senderIsOwner !== true
         ? "Owner-level tools cannot run on a tainted turn."
@@ -174,9 +186,8 @@ export function resolveGatewayOwnerOnlyToolDenylist(
   turnTainted = false,
 ): string[] {
   if (operatorAuthority) {
-    const eligible = hasGatewayOwnerToolAuthority(senderIsOwner, operatorAuthority, turnTainted);
-    return GATEWAY_OWNER_ONLY_CORE_TOOLS.filter(
-      (name) => !eligible || (senderIsOwner !== true && !retainedOperatorToolNames.has(name)),
+    return GATEWAY_OWNER_ONLY_CORE_TOOLS.filter((name) =>
+      deniesOwnerTool(name, senderIsOwner, operatorAuthority, turnTainted),
     );
   }
   // Standing intents always require explicit owner identity, including on internal turns.

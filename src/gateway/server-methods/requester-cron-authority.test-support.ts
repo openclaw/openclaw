@@ -3,7 +3,8 @@ import { expectDefined } from "@openclaw/normalization-core";
 import { afterEach, beforeEach, expect, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js";
 import * as runContext from "../../agents/admitted-run-context.js";
-import { createOpenClawCodingTools } from "../../agents/agent-tools.js";
+import { createTestOperatorAuthority } from "../../agents/admitted-run-context.test-support.js";
+import { createOpenClawCodingToolsInternalAsync } from "../../agents/agent-tools.async.js";
 import * as cliGrants from "../../agents/cli-runner/mcp-grant-context.js";
 import * as cronAuthority from "../../agents/cron-creator-authority-context.js";
 import { withPreparedEmbeddedGatewayTools } from "../../agents/embedded-agent-runner/run/attempt-gateway-tools.js";
@@ -36,7 +37,6 @@ import type { CronCreatorAuthorityCapability } from "../cron-creator-authority-g
 import * as mcpGrants from "../mcp-grant-store.js";
 import { json, prepareAdmission, request } from "../mcp-http-request.test-support.js";
 import { getActiveMcpLoopbackRuntime } from "../mcp-http.loopback-runtime.js";
-import { decideTurnGrant } from "../operator-admission.js";
 import { createDirectChatContext } from "../server-chat.agent-events.test-helpers.js";
 import { createRequestGatewayMethodRegistry } from "../server-methods.js";
 import type { GatewayUiCommandTarget } from "../ui-command-target.types.js";
@@ -92,14 +92,48 @@ export function installRequesterCronAuthorityTestHooks(
   });
 }
 
-export function admission(runId: string, client: GatewayClient, childSessionKey?: string) {
+export function fixtureCronSource(client: GatewayClient) {
+  return createTestOperatorAuthority({
+    profileId: client.authenticatedUserProfile?.profileId ?? "fixture-operator",
+    scopes: client.connect.scopes ?? [],
+  });
+}
+export function admitChatCron(
+  runId: string,
+  client: GatewayClient,
+  overrides: Partial<
+    Parameters<typeof cronAdmission.resolveGatewayChatCronCreatorAuthorityAdmission>[0]
+  > = {},
+  template = false,
+) {
+  return cronAdmission.resolveGatewayChatCronCreatorAuthorityAdmission(
+    {
+      runId,
+      sessionKey: SESSION,
+      client,
+      operatorAuthority: fixtureCronSource(client),
+      hasExplicitOrigin: false,
+      hasRestoredCronContinuation: false,
+      isIncognitoEntry: false,
+      isSystemGenerated: template,
+      turnKind: "main",
+      ...overrides,
+    },
+    template,
+  );
+}
+export function admission(
+  runId: string,
+  client: GatewayClient,
+  childSessionKey?: string,
+  source = childSessionKey ? undefined : fixtureCronSource(client),
+) {
   return cronAdmission.resolveGatewayCronCreatorAuthorityAdmission({
     runId,
     resolvedSessionKey: SESSION,
     sessionId: SESSION_ID,
     client,
-    // The grant admission gives this client's connect scopes.
-    grant: decideTurnGrant(client.connect.scopes ?? []),
+    operatorAuthority: source,
     request: { message: "Update the maintenance automation", idempotencyKey: runId },
     inputProvenance: childSessionKey
       ? {
@@ -332,10 +366,11 @@ export async function createCreatorTransportTools(params: {
   const creatorTools: cronTools.CronCreatorToolAllowlistEntry[] = [];
   const creatorCapture: cronTools.CronToolsAllowCaptureRef = {};
   const tools = await gatewayCaller.withGatewayToolCallerIdentity(callerIdentity, () =>
-    createOpenClawCodingTools({
+    createOpenClawCodingToolsInternalAsync({
       config,
       agentId,
       ...toolContext,
+      pluginExecutionAuthority: runContext.readAdmittedRunOperatorAuthority(admitted),
       trigger: params.trigger,
       inputProvenance: params.inputProvenance,
       sessionPermissionPolicy: params.sessionPermissionPolicy,

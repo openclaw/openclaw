@@ -60,12 +60,12 @@ describe("SQLite session owner assignment", () => {
       const sql = observeHostDataSql();
       const assignment = {
         actor: { type: "agent" as const, id: "research" },
-        assignedBy: { type: "human" as const, id: "creator" },
+        sourceProfileId: "creator",
         assignedAt: 1234,
       };
       const params = {
         owner: assignment.actor,
-        assignedBy: assignment.assignedBy,
+        sourceProfileId: assignment.sourceProfileId,
         assignedAt: assignment.assignedAt,
         expectedSessionId: entry.sessionId,
         expectedEntry: entry,
@@ -98,9 +98,10 @@ describe("SQLite session owner assignment", () => {
         createdActor: { type: "human", source: "profile", id: "profile-creator" },
       });
       const expectedEntry = loadSessionEntry(scope)!;
+      expect(expectedEntry.legacySourceProfileId).toBeUndefined();
       const assignment = {
         owner: { type: "agent" as const, id: "research" },
-        assignedBy: { type: "human" as const, id: "profile-assigner" },
+        sourceProfileId: "profile-assigner",
       };
       expect(() =>
         assignSessionOwner(scope, { ...assignment, expectedSessionId: "session-replaced" }),
@@ -153,7 +154,7 @@ describe("SQLite session owner assignment", () => {
             expect(
               assignSessionOwner(scope, {
                 owner: { type: "agent", id: "rolled-back-owner" },
-                assignedBy: { type: "human", id: "profile-assigner" },
+                sourceProfileId: "profile-assigner",
                 assignedAt: 1233,
               }),
             ).not.toBeNull();
@@ -166,7 +167,7 @@ describe("SQLite session owner assignment", () => {
 
       const assignment = {
         actor: { type: "agent" as const, id: "research" },
-        assignedBy: { type: "human" as const, id: "profile-assigner" },
+        sourceProfileId: "profile-assigner",
         assignedAt: 1234,
       };
       const database = openOpenClawAgentDatabase({ agentId: "main", env: state.env });
@@ -185,7 +186,7 @@ describe("SQLite session owner assignment", () => {
         expect(
           assignSessionOwner(scope, {
             owner: assignment.actor,
-            assignedBy: assignment.assignedBy,
+            sourceProfileId: assignment.sourceProfileId,
             assignedAt: assignment.assignedAt,
           }),
         ).toEqual(assignment);

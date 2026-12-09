@@ -94,7 +94,6 @@ export async function withSessionEntriesAsync<T>(
               // Only the target's canonical equivalence class is needed; all other IDs stay unrelated.
               const ids = [
                 entry.owner?.actor.id,
-                entry.owner?.assignedBy?.id,
                 sessionCreatorProfileId(entry.createdActor),
                 ...(entry.participants ?? []).flatMap(({ identity }) =>
                   identity.type === "profile" ? [identity.id] : [],

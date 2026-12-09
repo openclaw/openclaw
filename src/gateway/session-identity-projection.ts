@@ -43,7 +43,10 @@ export type SessionIdentityProjection = ReturnType<typeof createSessionIdentityP
 /** The row owner invalidates these facts on profile/config publication; entry replacement is exact. */
 export function createSessionIdentityProjection() {
   let revision = {};
-  let owners = new WeakMap<SessionEntry, ReturnType<typeof projectSessionOwner> | null>();
+  let owners = new WeakMap<
+    NonNullable<Parameters<typeof projectSessionOwner>[0]>,
+    ReturnType<typeof projectSessionOwner> | null
+  >();
   let participants = new WeakMap<SessionEntry, ReadonlyMap<string, SessionParticipant>>();
   let people = new WeakMap<SessionEntry, readonly SessionPerson[]>();
   let involvement = new WeakMap<SessionEntry, Map<string, SessionProfileInvolvement>>();
@@ -267,7 +270,7 @@ export function projectAssignableSessionOwner(
 }
 
 export function projectSessionOwner(
-  entry: SessionEntry | undefined,
+  entry: Pick<SessionEntry, "owner" | "createdActor"> | undefined,
   userProfileIdentityById: Map<string, SessionActorProfileIdentity | undefined> | undefined,
   cfg: OpenClawConfig,
   configuredAgentIds?: ReadonlySet<string>,
@@ -284,10 +287,8 @@ export function projectSessionOwner(
   if (!actor) {
     return undefined;
   }
-  const assignedBy = projectSessionActor(persisted?.assignedBy, identities, cfg);
   return {
     actor,
-    ...(assignedBy ? { assignedBy } : {}),
     ...(persisted?.assignedAt !== undefined ? { assignedAt: persisted.assignedAt } : {}),
   };
 }

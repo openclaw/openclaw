@@ -99,7 +99,6 @@ it.each(cases)("metadata read across $write", ({ write, allowed }) =>
       // Prepare side tables before capturing the selected metadata read.
       assignSessionOwner(sibling, {
         owner: { type: "agent", id: "main" },
-        assignedBy: { type: "agent", id: "main" },
         assignedAt: 1,
       });
       recordSessionParticipant(sibling, {
@@ -125,7 +124,6 @@ it.each(cases)("metadata read across $write", ({ write, allowed }) =>
         expect(
           assignSessionOwner(sibling, {
             owner: { type: "agent", id: "other" },
-            assignedBy: { type: "agent", id: "main" },
             assignedAt: 2,
           }),
         ).not.toBeNull();

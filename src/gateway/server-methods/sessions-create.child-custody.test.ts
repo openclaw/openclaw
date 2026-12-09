@@ -4,7 +4,10 @@ import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { awaitGateBeforeSettlement, createDeferred } from "../../../test/helpers/promise.js";
 import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js";
-import { prepareSystemAgentRunAdmission } from "../../agents/admitted-run-context.js";
+import {
+  createAdmittedRunOperatorAuthority,
+  prepareSystemAgentRunAdmission,
+} from "../../agents/admitted-run-context.js";
 import { resolveGitCoauthorAttribution } from "../../agents/git-coauthor-attribution.js";
 import { SANDBOX_DEFAULT_TOOL_ALLOW } from "../../agents/sandbox/types.js";
 import { registerAgentSessionLoopTestLifecycle } from "../../agents/sessions/agent-session-loop-correctness.test-support.js";
@@ -52,6 +55,7 @@ import { createGatewayMethodRegistry } from "../methods/registry.js";
 import { prepareGatewayOperatorRunAuthority } from "../operator-run-authority.js";
 import { createDirectChatContext } from "../server-chat.agent-events.test-helpers.js";
 import { withOperatorToolGatewayAuthority } from "../server-plugin-in-process-dispatch.js";
+import { prepareSessionSystemTurnAuthority } from "../session-sharing-authorization-async.js";
 import {
   dispatchInboundMessageMock,
   installGatewayTestHooks,
@@ -86,6 +90,9 @@ async function createHostedChildFixture({
   sandboxRequired = false,
   mergedParentCreator = false,
   channelParent = false,
+  roleWork = false,
+  ownerChat = false,
+  oneShot = false,
 }: {
   system?: boolean;
   toolInvocation?: boolean;
@@ -95,6 +102,9 @@ async function createHostedChildFixture({
   sandboxRequired?: boolean;
   mergedParentCreator?: boolean;
   channelParent?: boolean;
+  roleWork?: boolean;
+  ownerChat?: boolean;
+  oneShot?: boolean;
 } = {}) {
   const storePath = path.join(temporaryDirs.make("openclaw-child-custody-"), "sessions.json");
   testState.sessionStorePath = storePath;
@@ -141,7 +151,7 @@ async function createHostedChildFixture({
     }
     assignSessionOwner(
       { agentId: "main", sessionKey, storePath },
-      { owner: { type: "human", id }, assignedBy: { type: "system", id: "fixture" } },
+      { owner: { type: "human", id } },
     );
   }
   const releaseDispatch = createDeferred();
@@ -218,13 +228,22 @@ async function createHostedChildFixture({
       ],
       registry,
     );
+  const sourceClient = identifiedClient(profile.id);
+  if (ownerChat) {
+    sourceClient.connect.scopes = ["operator.admin"];
+    sourceClient.internal = { ...sourceClient.internal, authenticatedOperator: true };
+  }
   const captured = system
     ? undefined
     : await prepareGatewayOperatorRunAuthority({
-        client: identifiedClient(profile.id),
+        client: sourceClient,
         context,
-        sourceAuthority: { assertCurrent: guard("source", "original operator source revoked") },
+        sourceAuthority: {
+          assertCurrent: guard("source", "original operator source revoked"),
+          gatewayAccessGrant: null,
+        },
       });
+  if (ownerChat) expect(captured?.authority.grant.owner).toBe(true);
   const prepareParent = (
     runId: string,
     authority: Parameters<typeof prepareSystemAgentRunAdmission>[5],
@@ -237,7 +256,15 @@ async function createHostedChildFixture({
       undefined,
       authority,
     );
-  const parent = prepareParent("parent-run", captured?.authority);
+  const parent = prepareParent(
+    "parent-run",
+    roleWork && captured
+      ? createAdmittedRunOperatorAuthority({
+          ...captured.authority,
+          roleSessionKey: parentKey,
+        })
+      : captured?.authority,
+  );
   const admitted = await parent.admit("embedded");
   // Only the parent, and later the accepted child, retain the issued source.
   captured?.release();
@@ -274,7 +301,9 @@ async function createHostedChildFixture({
         key: targetKey,
         parentSessionKey: requesterSessionKey,
         spawnDepth,
-        task: "Continue independently.",
+        task: ownerChat
+          ? "You own procurement. Open the case for this order."
+          : "Continue independently.",
         // Automatic naming has its own lifecycle tests; custody must not await a title model.
         displayName: "Custody fixture",
       },
@@ -282,6 +311,7 @@ async function createHostedChildFixture({
         via: "spawn",
         actor: { type: "agent", id: "main" },
         requesterSessionKey,
+        ...(oneShot ? { completionOwnerSessionKey: parentKey } : {}),
         ...(requesterSessionKey === parentKey
           ? {
               childSessionPublication: readChildSessionPublication(admitted.operationalRunInstance),
@@ -371,6 +401,7 @@ async function createHostedChildFixture({
     },
     send,
     sendNested,
+    context,
     scope,
     parentScope: { agentId: "main", sessionKey: parentKey, storePath },
     profileId: profile.id,
@@ -502,6 +533,82 @@ describe("hosted creation transfers accepted child input", () => {
     expect(fixture.provider).not.toHaveBeenCalled();
   });
 
+  it("does not restore the owner's authority on a plugin wake after a supervised one-shot finishes", async () => {
+    await using f = await createHostedChildFixture({ ownerChat: true, oneShot: true });
+    await f.send();
+    await f.finish();
+    f.closeParent();
+    const target = f.scope();
+    const entry = expectDefined(loadSessionEntry(target), "retained completed child");
+    expect(entry.owner?.sourceProfileId).toBeUndefined();
+    const prepare = vi.fn(async () => {});
+    expect(
+      await prepareSessionSystemTurnAuthority({
+        ...target,
+        context: f.context,
+        pluginInput: {
+          ...target,
+          lifecycleRevision: entry.lifecycleRevision,
+          senderId: "supplier",
+          prepare,
+        },
+      }),
+    ).toBeUndefined();
+    expect(prepare).toHaveBeenCalledOnce();
+  });
+
+  it.each(["human", "role", "system"] as const)(
+    "opens a procurement case under its admitted %s source without assigning its parent",
+    async (source) => {
+      await using fixture = await createHostedChildFixture({
+        roleWork: source === "role",
+        system: source === "system",
+        ownerChat: source === "human",
+      });
+      const accepted = await fixture.send();
+      expect(accepted.entry.owner).not.toHaveProperty("sourceProfileId");
+      await fixture.finish();
+      fixture.closeParent();
+      const target = fixture.scope();
+      const entry = expectDefined(loadSessionEntry(target), "committed case");
+      const expected = source === "system" ? undefined : fixture.profileId;
+      expect(entry.owner?.sourceProfileId).toBe(expected);
+      const wake = () =>
+        prepareSessionSystemTurnAuthority({
+          ...target,
+          context: fixture.context,
+          pluginInput: {
+            ...target,
+            lifecycleRevision: entry.lifecycleRevision,
+            senderId: "supplier",
+            prepare: async () => {},
+          },
+        });
+      if (expected) await expect(wake()).rejects.toMatchObject({ refusal: "role-denies" });
+      const cfg = getRuntimeConfig();
+      setRuntimeConfigSnapshot({
+        ...cfg,
+        gateway: {
+          ...cfg.gateway,
+          roles: {
+            default: "writer",
+            definitions: {
+              writer: { scopes: ["operator.write"], agents: "*", sessions: { others: "write" } },
+            },
+          },
+        },
+      });
+      const next = await wake();
+      try {
+        expect(next?.authority.profileId).toBe(expected);
+        expect(next?.authority.scopes).toEqual(expected ? ["operator.write"] : undefined);
+      } finally {
+        next?.release();
+      }
+      expect(loadSessionEntry(fixture.parentScope)?.owner?.sourceProfileId).toBeUndefined();
+    },
+  );
+
   it("retains delegated human Git credit without inventing child participation", async () => {
     await using fixture = await createHostedChildFixture();
     const addContributor = async (
@@ -525,7 +632,6 @@ describe("hosted creation transfers accepted child input", () => {
     expect(accepted.runStarted).toBe(true);
     expect(loadSessionEntry(fixture.scope())?.owner).toMatchObject({
       actor: { type: "human", id: fixture.profileId },
-      assignedBy: { type: "agent", id: "main" },
     });
     expect(accepted.entry).not.toHaveProperty("inheritedGitContributorProfileIds");
     expect(fixture.provider).not.toHaveBeenCalled();

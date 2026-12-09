@@ -265,7 +265,7 @@ it("publishes confirmed removals before identity and row observers without archi
   const scope = { sessionId: "session-1", sessionKey: "agent:main:preserve", storePath };
   await upsertSessionEntryCore(scope, { sessionId: scope.sessionId, updatedAt: 10 });
   const owner = { id: "lifecycle-owner", type: "human" as const };
-  assignSessionOwner(scope, { assignedBy: owner, owner });
+  assignSessionOwner(scope, { owner });
   await replaceTranscriptEvents(scope, transcript);
 
   const target = resolveSqliteTargetFromSessionStorePath(storePath, { agentId: "main" });

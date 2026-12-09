@@ -154,7 +154,6 @@ async function createHostedCreation(
   if (source === "channel") {
     assignSessionOwner(parentScope, {
       owner: { type: "human", id: profileId },
-      assignedBy: { type: "system", id: "fixture" },
     });
   }
   expect(loadSessionEntry(parentScope)?.sessionId).toBe("scope-parent-session");

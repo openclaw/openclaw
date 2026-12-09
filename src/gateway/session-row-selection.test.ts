@@ -363,13 +363,13 @@ it("refreshes agent owner facets when the sidebar roster changes", async () => {
     replaceSessionEntrySync({ agentId: "main", sessionKey: key }, entry);
     assignSessionOwner(
       { agentId: "main", sessionKey: key },
-      { owner: { type: "agent", id: "owner" }, assignedBy: { type: "system", id: "test" } },
+      { owner: { type: "agent", id: "owner" } },
     );
     const acpKey = "agent:main:acp-owner";
     writeMain(acpKey, { sessionId: "acp-owner", updatedAt: 2, archivedAt: 3 });
     assignSessionOwner(
       { agentId: "main", sessionKey: acpKey },
-      { owner: { type: "agent", id: "transport" }, assignedBy: { type: "system", id: "test" } },
+      { owner: { type: "agent", id: "transport" } },
     );
     const projection = await createSessionRowProjection({
       cfg,

@@ -1,5 +1,4 @@
 import { isPromiseLike } from "@openclaw/normalization-core/promise-like";
-import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import type { CronScheduledToolCallerOrigin } from "../cron/scheduled-tool-policy.js";
 import {
@@ -268,25 +267,6 @@ export function bindCronRequesterGrant(runId: string | undefined) {
     : undefined;
 }
 
-export function isFreshChannelCronAuthorityTurn(params: {
-  messageProvider?: string;
-  senderId?: string;
-  scheduledAutomation?: boolean;
-  isRoomEvent: boolean;
-  inputProvenance?: unknown;
-  spawnedBy?: string;
-  suppressNextUserMessagePersistence?: boolean;
-}): boolean {
-  return (
-    Boolean(params.messageProvider) &&
-    Boolean(normalizeOptionalString(params.senderId)) &&
-    !params.scheduledAutomation &&
-    !params.isRoomEvent &&
-    params.inputProvenance === undefined &&
-    params.spawnedBy === undefined &&
-    params.suppressNextUserMessagePersistence !== true
-  );
-}
 /** Owns one explicitly transported creator-authority capability until run settlement. */
 export function runWithCronCreatorAuthorityCapability<T>(
   scope: CronCreatorAuthorityCapability,

@@ -10,6 +10,39 @@ const connection = typeof configured === "string" ? configured : undefined;
 const dirs = useAutoCleanupTempDirTracker(afterEach);
 
 describe.skipIf(!connection)("PostgreSQL active event facts migration", () => {
+  it("opens the additive assignment column with the v47 reader after a v48 write", () =>
+    withEngineStoreAdmission(() => {
+      const step = agentEngineSchema.postgresMigrations!.find((s) => s.version === 48)!;
+      const source = {
+        ...agentEngineSchema,
+        ...step.fromSchema,
+        version: 47,
+        postgresMigrations: [],
+      };
+      using f = createPostgresEngineTestFixture({
+        directory: dirs.make("assignment-source-upgrade-"),
+        connection: connection!,
+        schemaPrefix: "assignment_source",
+        schema: source,
+      });
+      f.open().exec(
+        "INSERT INTO schema_meta(meta_key,role,schema_version,agent_id,created_at,updated_at) VALUES ('primary','agent',47,'main',1,1); INSERT INTO session_nodes(session_key,current_session_id,entry_json,updated_at) VALUES ('old','old','{}',1)",
+      );
+      f.invalidate();
+      const upgraded = f.open(agentEngineSchema);
+      expect(
+        upgraded
+          .prepare("SELECT authority_source FROM session_nodes WHERE session_key='old'")
+          .get(),
+      ).toEqual({ authority_source: null });
+      upgraded.exec(
+        "INSERT INTO session_nodes(session_key,current_session_id,entry_json,updated_at,authority_source) VALUES ('new','new','{}',1,'none')",
+      );
+      f.invalidate();
+      expect(
+        f.open(source).prepare("SELECT session_key FROM session_nodes ORDER BY session_key").all(),
+      ).toEqual([{ session_key: "new" }, { session_key: "old" }]);
+    }));
   it("preserves agent40 rows, refuses the old reader, and follows active-row deletion", () => {
     withEngineStoreAdmission(() => {
       const migration = agentEngineSchema.postgresMigrations?.find((step) => step.version === 41);

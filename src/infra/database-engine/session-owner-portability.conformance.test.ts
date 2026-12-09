@@ -39,13 +39,13 @@ for (const engine of ["sqlite", "postgres"] as const) {
           });
           const assignment = {
             actor: { type: "agent", id: "research" },
-            assignedBy: { type: "human", id: "synthetic-creator" },
+            sourceProfileId: "synthetic-creator",
             assignedAt: 200,
           } as const;
           expect(
             assignSessionOwner(scope, {
               owner: assignment.actor,
-              assignedBy: assignment.assignedBy,
+              sourceProfileId: assignment.sourceProfileId,
               assignedAt: assignment.assignedAt,
               expectedSessionId: "portable-owner",
             }),
@@ -53,22 +53,25 @@ for (const engine of ["sqlite", "postgres"] as const) {
           const persisted = () =>
             database.db
               .prepare(
-                "SELECT current_session_id, owner_actor_type, owner_actor_id, owner_assigned_by_type, owner_assigned_by_id, owner_assigned_at FROM session_nodes WHERE session_key = ?",
+                "SELECT current_session_id, owner_actor_type, owner_actor_id, authority_source, owner_assigned_by_type, owner_assigned_by_id, owner_assigned_at FROM session_nodes WHERE session_key = ?",
               )
               .get(scope.sessionKey);
           expect(persisted()).toEqual({
             current_session_id: "portable-owner",
             owner_actor_type: "agent",
             owner_actor_id: "research",
-            owner_assigned_by_type: "human",
-            owner_assigned_by_id: "synthetic-creator",
+            authority_source:
+              JSON.stringify(["portable-owner", "owner-revision", "agent", "research"]) +
+              ":synthetic-creator",
+            owner_assigned_by_type: null,
+            owner_assigned_by_id: null,
             owner_assigned_at: 200,
           });
           const before = persisted();
           expect(() =>
             assignSessionOwner(scope, {
               owner: { type: "agent", id: "stale-replacement" },
-              assignedBy: assignment.assignedBy,
+              sourceProfileId: assignment.sourceProfileId,
               expectedSessionId: "replaced-session",
             }),
           ).toThrow("session changed before owner assignment");

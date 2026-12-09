@@ -63,7 +63,7 @@ it("retains independent nested lifecycle records after the source entry changes"
       agentConfig: { name: "Original" },
       workspaceIdentity: "synthetic-workspace",
     },
-    owner: { actor: { type: "system" }, assignedBy: { type: "system", label: "Original" } },
+    owner: { actor: { type: "system" }, sourceProfileId: "Original" },
   };
   const expected = structuredClone(entry);
   const retained = projectSessionSharingEntry(entry);
@@ -71,7 +71,7 @@ it("retains independent nested lifecycle records after the source entry changes"
   review.review.continuation.message = "Changed continuation";
   pendingWorktree.source.id = "replacement-project";
   entry.templateInitialization!.agentConfig.name = "Changed";
-  entry.owner!.assignedBy!.label = "Changed";
+  entry.owner!.sourceProfileId = "Changed";
 
   for (const key of [
     "providerReview",

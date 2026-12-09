@@ -204,7 +204,6 @@ describe("Activity recap admission, refresh, and provider recovery", () => {
     await assignSessionOwnerInWorker(scope(target), {
       expectedSessionId: scope(target).sessionId,
       owner: { type: "human", id: profile.id },
-      assignedBy: { type: "system", id: "gateway" },
     });
     let armed = 0;
     const time = await restartWithClock(() => (armed += 1));
@@ -249,7 +248,6 @@ describe("Activity recap admission, refresh, and provider recovery", () => {
           type: "human",
           id: refusal === "profile gone" ? "missing-recap-owner" : profile.id,
         },
-        assignedBy: { type: "system", id: "gateway" },
       });
       let armed = 0;
       const time = await restartWithClock(() => (armed += 1));

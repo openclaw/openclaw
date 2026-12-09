@@ -36,20 +36,48 @@ function actorFromColumns(type: unknown, id: unknown): SessionActor | undefined 
   return normalizedType && normalizedId ? { type: normalizedType, id: normalizedId } : undefined;
 }
 
-export function readSqliteSessionOwner(row: SqliteSessionOwnerRow): SessionEntry["owner"] {
+export function assignmentSourcePrefix(
+  entry: Pick<SessionEntry, "sessionId" | "lifecycleRevision">,
+  actor: SessionActor,
+) {
+  return (
+    JSON.stringify([entry.sessionId, entry.lifecycleRevision ?? null, actor.type, actor.id]) + ":"
+  );
+}
+
+export function readSqliteSessionOwnerFields(row: SqliteSessionOwnerRow, entry?: SessionEntry) {
   const actor = actorFromColumns(row.owner_actor_type, row.owner_actor_id);
-  if (!actor) {
-    return undefined;
-  }
-  const assignedBy = actorFromColumns(row.owner_assigned_by_type, row.owner_assigned_by_id);
+  const creator = entry?.createdActor;
+  const legacySourceProfileId =
+    row.authority_source === null
+      ? actor
+        ? actor.type === "human"
+          ? actor.id
+          : undefined
+        : creator?.type === "human" && creator.source === "profile"
+          ? creator.id
+          : undefined
+      : undefined;
+  const prefix = actor && entry && assignmentSourcePrefix(entry, actor);
+  const sourceProfileId =
+    prefix && row.authority_source?.startsWith(prefix)
+      ? normalizeOptionalString(row.authority_source.slice(prefix.length))
+      : undefined;
   const assignedAt =
     typeof row.owner_assigned_at === "number" && Number.isFinite(row.owner_assigned_at)
       ? row.owner_assigned_at
       : undefined;
   return {
-    actor,
-    ...(assignedBy ? { assignedBy } : {}),
-    ...(assignedAt !== undefined ? { assignedAt } : {}),
+    ...(actor
+      ? {
+          owner: {
+            actor,
+            ...(sourceProfileId ? { sourceProfileId } : {}),
+            ...(assignedAt !== undefined ? { assignedAt } : {}),
+          },
+        }
+      : {}),
+    ...(legacySourceProfileId ? { legacySourceProfileId } : {}),
   };
 }
 
@@ -57,8 +85,7 @@ export function projectSqliteSessionOwner(
   entry: SessionEntry,
   row: SqliteSessionOwnerRow,
 ): SessionEntry {
-  const owner = readSqliteSessionOwner(row);
-  return owner ? { ...entry, owner } : entry;
+  return { ...entry, ...readSqliteSessionOwnerFields(row, entry) };
 }
 
 export function hasSqliteSessionOwnerColumns(database: EngineConnection): boolean {

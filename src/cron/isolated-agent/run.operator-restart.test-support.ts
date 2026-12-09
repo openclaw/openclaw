@@ -5,17 +5,16 @@ import {
   type AdmittedRunOperatorAuthority,
 } from "../../agents/admitted-run-context.js";
 import { setRuntimeConfigSnapshot } from "../../config/runtime-snapshot.js";
-import { readSessionEntryReadOnlyInWorker } from "../../config/sessions/session-entry-read-runtime.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { captureGatewayAuthPolicy } from "../../gateway/auth-policy.js";
 import { resolveGatewayAuthForConfig } from "../../gateway/auth-resolve.js";
 import * as cronSourceRuntime from "../../gateway/cron-operator-source.js";
 import * as operatorCapture from "../../gateway/operator-run-authority.js";
+import { captureQueuedOperatorRecoverySource } from "../../gateway/operator-run-recovery-source.js";
 import { createGatewayControlUiIngressFactory } from "../../gateway/remote-control-ui-ingress.js";
 import { registerIngressPrincipalRecovery } from "../../gateway/remote-ingress-principal-recovery.js";
 import type { GatewayRequestContext } from "../../gateway/server-methods/types.js";
 import { createOperatorClient } from "../../gateway/server-plugin-in-process-dispatch.test-support.js";
-import { recordSessionOperatorSource } from "../../gateway/session-operator-sources.js";
 import { prepareSessionSystemTurnAuthority } from "../../gateway/session-sharing-authorization-async.js";
 import type { GatewayIngressPrincipalBindingV1 } from "../../plugins/gateway-ingress.types.js";
 import type { CronStoredJob } from "../types.js";
@@ -53,41 +52,29 @@ export async function prepareRestartBeforeScheduling(params: {
           }
         : undefined,
   });
-  if (!sourceLess) {
-    await recordSessionOperatorSource({
-      ...target,
-      authority: initiating.authority,
-      log: { warn() {} },
-    });
-    expect(
-      (await readSessionEntryReadOnlyInWorker(target))?.operatorSources?.[profile.id]
-        ?.sourceIngress,
-    ).toBe("principal");
-  }
-  // The initiating request is gone before restart admission reconstructs the
-  // next model turn. No schedule exists yet and no human follow-up is supplied.
+  const operatorSource = sourceLess
+    ? undefined
+    : captureQueuedOperatorRecoverySource(initiating.authority);
   initiating.release();
-  if (revoked) {
-    ingressPermitted = false;
-    await expect(
-      prepareSessionSystemTurnAuthority({ ...target, context, preserveRecordedSource: true }),
-    ).rejects.toThrow("The sign-in it was started with is no longer valid.");
+  if (revoked) ingressPermitted = false;
+  const admission = prepareSessionSystemTurnAuthority({
+    ...target,
+    context,
+    preserveRecordedSource: true,
+    operatorSource,
+  });
+  if (revoked || sourceLess) {
+    if (revoked)
+      await expect(admission).rejects.toThrow(
+        "The sign-in it was started with is no longer valid.",
+      );
+    else expect(await admission).toBeUndefined();
     expect(await readJobs()).toEqual([]);
     service.abort();
     return false;
   }
-  const resumed = expectDefined(
-    await prepareSessionSystemTurnAuthority({ ...target, context, preserveRecordedSource: true }),
-    "reconstructed system turn",
-  );
-  expect(resumed.authority?.scopes).toContain("operator.write");
-  if (sourceLess) {
-    expect(resumed.authority?.recoverySnapshot).toBeUndefined();
-    expect(await readJobs()).toEqual([]);
-    resumed.release();
-    service.abort();
-    return false;
-  }
+  const resumed = expectDefined(await admission, "retained original operator");
+  expect(resumed.authority.scopes).toContain("operator.write");
   expect(resumed.authority?.recoverySnapshot?.sourceIngress).toBe("principal");
   initiating.authority = expectDefined(resumed.authority, "resumed operator authority");
   initiating.release = () => {

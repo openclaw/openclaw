@@ -17,7 +17,6 @@ import type { prepareGatewayOperatorRunAuthority } from "./operator-run-authorit
 import { captureGatewayOperatorContinuation } from "./operator-run-recovery.js";
 import { resolveAuthenticatedPersonalGatewayProfileId } from "./server-methods/gateway-personal-caller.js";
 import type { GatewayRequestContext } from "./server-methods/types.js";
-import { prepareSessionSystemTurnAuthority } from "./session-sharing-authorization-async.js";
 import { formatForLog } from "./ws-log.js";
 
 type OperatorRunCancellationContext = Pick<
@@ -30,27 +29,25 @@ export async function retainGatewayOperatorRun(
   params: Parameters<typeof prepareGatewayOperatorRunAuthority>[0] & {
     context: OperatorRunCancellationContext;
     runId: string;
+    parentSourceOnly?: boolean;
     entry?: RpcSourceRef;
-    /** Present only for a trusted host-originated input with no explicit human requester. */
-    systemTurn?: Parameters<typeof prepareSessionSystemTurnAuthority>[0];
   },
 ) {
-  const captured = params.systemTurn
-    ? await prepareSessionSystemTurnAuthority(params.systemTurn)
-    : // The requester's turn ending or chat edit does not revoke accepted work.
-      await captureGatewayOperatorContinuation(params);
+  const captured =
+    params.parentSourceOnly && !params.client?.internal?.operatorRunAuthority
+      ? undefined
+      : await captureGatewayOperatorContinuation(params);
   const releaseSource =
     captured?.release ?? retainGatewayDeviceRevocation(params.hasCurrentClientAuthority);
   const authority = captured?.authority;
   const signal = authority?.signal;
   try {
-    if (!params.systemTurn && authority && params.entry && isRpcSourceRegistered(params.entry)) {
+    if (authority && params.entry && isRpcSourceRegistered(params.entry)) {
       // Direct agent inputs can reach model preparation before binding tool participants.
       // Their existing source owner retains the actual caller, never a session-owner fallback.
       params.entry.adapter.admittedOperatorAuthority = authority;
     }
     if (
-      !params.systemTurn &&
       authority &&
       params.entry &&
       isRpcSourceRegistered(params.entry) &&

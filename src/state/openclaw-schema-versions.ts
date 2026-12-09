@@ -24,7 +24,7 @@ export const AGENT_SEARCH_CASE_SCHEMA_VERSION = 47;
 // v34 aligns non-null PostgreSQL index keys with default query ordering.
 // v33 adds a stored PostgreSQL binary vector candidate projection.
 // v32 replaces the PostgreSQL vector decoder without rewriting canonical rows.
-export const OPENCLAW_AGENT_SCHEMA_VERSION = 47;
+export const OPENCLAW_AGENT_SCHEMA_VERSION = 48;
 
 // Agent reader floor (`schema_meta.min_reader`): the oldest agent schema whose builds may open a
 // store. Every agent floor publisher calls `agentReaderFloor`; `check:schema-reader-floor` fails

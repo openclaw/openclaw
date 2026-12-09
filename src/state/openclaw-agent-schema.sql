@@ -48,7 +48,8 @@ CREATE TABLE IF NOT EXISTS session_nodes (
   last_read_at INTEGER,
   last_interaction_at INTEGER,
   last_activity_at INTEGER,
-  archive_undo_marker TEXT
+  archive_undo_marker TEXT,
+  authority_source TEXT
 ) STRICT;
 
 CREATE TABLE IF NOT EXISTS session_entry_snapshots (

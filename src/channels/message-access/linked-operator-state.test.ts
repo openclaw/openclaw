@@ -1,7 +1,7 @@
 import { expectDefined } from "@openclaw/normalization-core";
 import { expect, it } from "vitest";
 import {
-  createReplyCronAuthorityFactory,
+  bindQueuedPersonalCronEditor,
   resolveReplyPersonalCronProfileId,
 } from "../../auto-reply/reply/get-reply-run.cron-requester.js";
 import { prepareInternalGetReplyOptions } from "../../auto-reply/reply/get-reply.types.js";
@@ -160,13 +160,7 @@ it.each(["discord", "slack"] as const)(
           expect(authority.grant.automations).toBe("self");
           const id = resolveReplyPersonalCronProfileId(ctx, authority);
           expect(id).toBe(person.profile.id);
-          const factory = createReplyCronAuthorityFactory(ctx, {
-            channel,
-            accountId: "team",
-            senderId: sender,
-            personalProfileId: id,
-          });
-          const capability = factory?.("native-owner-edit");
+          const capability = bindQueuedPersonalCronEditor(id)?.("native-owner-edit", authority);
           expect(capability).toMatchObject({
             personalProfileId: person.profile.id,
             personalEditsOnly: true,

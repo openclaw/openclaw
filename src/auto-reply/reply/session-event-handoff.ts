@@ -20,7 +20,6 @@ import { isOperatorAuthorityUnavailable } from "../../infra/operator-authority-e
 import type { SourceDeliveryOutcome } from "../../infra/outbound/source-delivery-plan.types.js";
 import { createSubsystemLogger } from "../../logging/subsystem.js";
 import { runWithGatewayDetachedWorkContinuation } from "../../process/gateway-work-admission.js";
-import { isCronSessionKey } from "../../routing/session-key.js";
 import { chatRef } from "../../sessions/chat-ref.js";
 import type { ReplyOperation } from "../../sessions/session-controller.contracts.js";
 import { isCurrentSessionControllerOperation } from "../../sessions/session-controller.identity.js";
@@ -55,7 +54,6 @@ import {
   assertSessionEventSettingsCurrent,
   captureSessionEventTargetForHost,
   getSessionEventRuntimeConfig,
-  hasSessionEventOriginatingCaller,
   readSessionEventTargetOperatorAuthority,
   readSessionEventTargetScheduledOrigin,
   readSessionEventTargetProducingRunModel,
@@ -524,13 +522,6 @@ export function enqueueSessionEventForHost(
               assertEffectCurrent();
             }
           : undefined,
-        // Only host-authored, unattributed events may borrow the session person's grant. A device
-        // event carries text its phone's third parties wrote, so it never acts as the owner.
-        sessionPrincipalTurn:
-          !options.scheduledAutomation &&
-          !isCronSessionKey(sessionKey) &&
-          options.source !== "device" &&
-          !hasSessionEventOriginatingCaller(target),
         scheduledAutomation: withScheduledSessionProviderAdmission(
           options.scheduledAutomation,
           (provider) => {
@@ -559,6 +550,7 @@ export function enqueueSessionEventForHost(
           operation = owned;
         },
         internalEventExecution: {
+          ...(options.source === "plugin" ? { pluginInput: options.assignedInput ?? null } : {}),
           execSourceRunId:
             options.source === "exec" && options.execResultStored !== undefined
               ? options.sourceRunId

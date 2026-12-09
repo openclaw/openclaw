@@ -50,6 +50,7 @@ import {
 import { sourceRolePolicy } from "./operator-role-source-policy.js";
 import { retainGatewayOperatorInvocation } from "./operator-run-invocation.js";
 import { captureGatewayOperatorRecoverySnapshot } from "./operator-run-recovery-source.js";
+import { resolveAuthenticatedGatewayOperatorProfileId } from "./server-methods/gateway-personal-caller.js";
 import type { GatewayClient, GatewayRequestContext } from "./server-methods/shared-types.js";
 
 type OperatorSource = {
@@ -143,6 +144,7 @@ export function captureChannelOperatorRunAuthority(input: {
   canonicalIdentity: AdmittedRunOperatorAuthority["canonicalIdentity"];
   openclawIdAccountIds?: readonly string[];
   recoveryReference?: UserChannelAuthorizationReference;
+  authenticatedHuman?: true;
   channelOwner?: UserChannelIdentity;
   openclawIdPrincipal?: OpenClawIdTunnelPrincipal;
   assignedRole: string | null;
@@ -174,6 +176,7 @@ export function captureChannelOperatorRunAuthority(input: {
   return createAdmittedRunOperatorAuthority({
     profileId: params.profileId,
     canonicalIdentity: params.canonicalIdentity,
+    authenticatedHuman: params.authenticatedHuman,
     openclawIdPrincipal: params.openclawIdPrincipal,
     channelRecoverySource: params.recoveryReference
       ? { reference: params.recoveryReference, modelPolicy }
@@ -236,6 +239,7 @@ export async function prepareGatewayOperatorRunAuthority(
       ? inherited
       : createAdmittedRunOperatorAuthority({
           ...inherited,
+          authenticatedHuman: undefined,
           scopes,
           grant: decideTurnGrant(scopes),
           get modelPolicy() {
@@ -503,6 +507,20 @@ export async function prepareGatewayOperatorRunAuthority(
       ...admission,
       grant: decideTurnGrant(scopes),
       canonicalIdentity: { profileId: capturedProfile.profileId },
+      authenticatedHuman:
+        resolveAuthenticatedGatewayOperatorProfileId(client) === profileId &&
+        admission.gatewayAccessGrant === null &&
+        !client.internal?.remoteIngressPrincipal &&
+        client.internal?.openclawIdPrincipal?.kind !== "member" &&
+        roleScopesAllow({
+          role: "operator",
+          requestedScopes:
+            capturedSourcePolicy?.scopes ??
+            (profileId === GATEWAY_OWNER_PROFILE_ID ? ["operator.admin"] : scopes),
+          allowedScopes: scopes,
+        })
+          ? true
+          : undefined,
       clientId: client.internal?.syntheticClient ? undefined : client.connect.client.id,
       recoverySnapshot,
       recoverySnapshotUnavailableReason,

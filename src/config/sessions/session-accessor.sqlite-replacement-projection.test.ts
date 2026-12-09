@@ -335,9 +335,7 @@ describe("session entry replacement compare-and-swap", () => {
   });
 
   it("rejects a replacement prepared under a session owner that changes before commit", async () => {
-    const assignedBy = { id: "assigner", type: "human" as const };
     assignSessionOwner(scope, {
-      assignedBy,
       owner: { id: "owner-a", type: "human" },
     });
 
@@ -348,7 +346,6 @@ describe("session entry replacement compare-and-swap", () => {
         update: (entries) => {
           expect(entries[0]?.entry.owner?.actor.id).toBe("owner-a");
           assignSessionOwner(scope, {
-            assignedBy,
             owner: { id: "owner-b", type: "human" },
           });
           return {

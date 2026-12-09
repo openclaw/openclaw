@@ -66,6 +66,56 @@ const operatorAuthorityIssuers = resolveGlobalSingleton(
   () => new WeakSet<object>(),
 );
 
+export function readRoleHandoffSource(
+  authority: AdmittedRunOperatorAuthority | undefined,
+  requesterSessionKey: string | undefined,
+) {
+  if (
+    !requesterSessionKey ||
+    authority?.roleSessionKey !== requesterSessionKey ||
+    authority.participationCeiling
+  )
+    return undefined;
+  assertAdmittedRunOperatorAuthority(authority);
+  authority.signal?.throwIfAborted();
+  return authority.profileId;
+}
+
+export function childRoleAssignment(
+  authority: AdmittedRunOperatorAuthority | undefined,
+  parentKey: string | undefined,
+  agentId: string,
+) {
+  const sourceProfileId =
+    readRoleHandoffSource(authority, parentKey) ??
+    (parentKey &&
+    !authority?.roleSessionKey &&
+    authority?.authenticatedHuman &&
+    !authority.participationCeiling
+      ? authority.profileId
+      : undefined);
+  if (!sourceProfileId) return undefined;
+  assertAdmittedRunOperatorAuthority(authority);
+  authority.signal?.throwIfAborted();
+  return {
+    actor: { type: "agent" as const, id: agentId },
+    sourceProfileId,
+    assignedAt: Date.now(),
+  };
+}
+
+/** An assigned role has caller-scoped automations only for its own live case. */
+export function hasCaseAutomationAuthority(
+  authority: AdmittedRunOperatorAuthority | undefined,
+  sessionKey: string | undefined,
+) {
+  return Boolean(
+    authority &&
+    authority.grant.automations !== "none" &&
+    readRoleHandoffSource(authority, sessionKey),
+  );
+}
+
 /** Host-only construction; public reply options cannot manufacture a source capability. */
 export function createAdmittedRunOperatorAuthority(
   source: AdmittedRunOperatorAuthority,
@@ -120,6 +170,8 @@ export function createAdmittedRunOperatorAuthority(
     scopes: Object.freeze([...source.scopes]),
     grant: source.grant,
     originStartGrant: source.originStartGrant,
+    roleSessionKey: source.roleSessionKey,
+    authenticatedHuman: source.authenticatedHuman,
     participationCeiling: source.participationCeiling
       ? freezeJsonSnapshot(structuredClone(source.participationCeiling))
       : undefined,

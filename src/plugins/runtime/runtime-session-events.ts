@@ -78,7 +78,12 @@ function enqueueSessionEvent(
     }
     sourceTurnId = `plugin-event:${sha256Hex(JSON.stringify([pluginId, options.idempotencyKey]))}`;
   }
+  const assignedInput =
+    scope?.pluginId && !options.deliveryContext && !options.createIfMissing
+      ? scope.captureRoleInput?.(scope.pluginId, options.agentId, options.sessionKey)
+      : undefined;
   return enqueueForHost(text, {
+    ...(assignedInput ? { assignedInput } : {}),
     agentId: options.agentId,
     sessionKey: options.sessionKey,
     source: "plugin",

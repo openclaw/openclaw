@@ -233,7 +233,12 @@ export function buildSessionEventContext(params: {
   text: string;
   options: Pick<
     SessionEventOptions,
-    "source" | "sourceTurnId" | "sourceRunId" | "completedToolCall" | "scheduledAutomation"
+    | "source"
+    | "sourceTurnId"
+    | "sourceRunId"
+    | "completedToolCall"
+    | "scheduledAutomation"
+    | "assignedInput"
   >;
   readmissionAttempt?: number;
   occurrenceId: string;
@@ -277,6 +282,7 @@ export function buildSessionEventContext(params: {
           ? { runId: options.sourceRunId }
           : {}),
     },
+    SenderId: options.assignedInput?.senderId,
     ChatType: sessionRoute ? target.chatType : undefined,
     Surface: deliveryContext?.channel ?? INTERNAL_MESSAGE_CHANNEL,
     Provider: deliveryContext?.channel ?? INTERNAL_MESSAGE_CHANNEL,
@@ -307,17 +313,6 @@ export function buildSessionEventContext(params: {
         : {}),
     };
   }
-  const operatorAuthority = automation
-    ? automation.operatorAuthority
-    : options.source === "plugin" ||
-        options.source === "exec" ||
-        options.source === "tool_handoff" ||
-        options.source === "restart" ||
-        // A scheduler turn about a job (not its run) acts for the job's restored operator source.
-        options.source === "cron" ||
-        options.source === "cron_failure_repair"
-      ? readSessionEventTargetOperatorAuthority(target)
-      : undefined;
   const scheduled = readSessionEventTargetScheduledRequester(target);
   const requesterPrincipal =
     scheduled?.requester.kind === "channel"
@@ -327,22 +322,7 @@ export function buildSessionEventContext(params: {
           senderId: scheduled.requester.requester.senderId,
         }
       : undefined;
-  if (operatorAuthority?.grant.owner) {
-    // The admitted grant is the turn's owner decision for every entry kind (restart, exec
-    // wake, tool handoff, scheduler turn); the internal event text stays unauthorized as a command.
-    bindCommandOwnerAuthority(ctx, {
-      operatorAuthority,
-      isCurrent: () => {
-        params.assertCurrent();
-        return true;
-      },
-      // Work that outlives this occurrence keeps the operator source admitted at its start.
-      successor: {
-        operatorAuthority,
-        isCurrent: () => true,
-      },
-    });
-  } else if (scheduled?.grant?.owner) {
+  if (scheduled?.grant?.owner && requesterPrincipal) {
     bindCommandOwnerAuthority(ctx, {
       channelPrincipal: requesterPrincipal,
       isCurrent: () => {

@@ -7,6 +7,7 @@ import {
   normalizeSessionColorValue,
 } from "../../packages/gateway-protocol/src/index.js";
 import type { AdmittedRunOperatorAuthority } from "../agents/admitted-run-context.js";
+import { childRoleAssignment } from "../agents/admitted-run-context.js";
 import { normalizeOptionalAgentRuntimeId } from "../agents/agent-runtime-id.js";
 import { resolveAgentWorkspaceDir } from "../agents/agent-scope.js";
 import type { ModelCatalogSnapshot } from "../agents/model-catalog.types.js";
@@ -516,10 +517,17 @@ async function createGatewaySessionInScope(
 
     // The locked parent owns delegated isolation, including signed remote callers whose
     // transport context carries only agent identity and cannot carry creator authority.
-    const { creation, ownerAssignment: inheritedSpawnOwner } = resolveSessionCreateInheritance({
+    const { creation, ownerAssignment } = resolveSessionCreateInheritance({
       request: params,
       parent: { entry: currentParentSessionEntry, target: parentSessionTarget },
     });
+    const inheritedSpawnOwner =
+      (creation?.via === "spawn" &&
+      spawnToolPolicy &&
+      !spawnToolPolicy.completionOwnerSessionKey &&
+      creation.requesterSessionKey === canonicalParentSessionKey
+        ? childRoleAssignment(operatorAuthority, canonicalParentSessionKey, agentId)
+        : undefined) ?? ownerAssignment;
     const targetRead = await readSessionCreateTarget(
       { ...params, commitGuard },
       target,

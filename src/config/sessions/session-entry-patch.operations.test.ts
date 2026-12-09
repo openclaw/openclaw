@@ -122,7 +122,6 @@ it("accepts hydrated owner ordering but rejects a changed owner during callback 
   await withFixture(async (f) => {
     const owner = assignSessionOwner(f.scope, {
       owner: { type: "human", id: "synthetic-owner" },
-      assignedBy: { type: "system", id: "synthetic-system" },
       assignedAt: 20,
     });
     await readSessionEntryInWorker(f.scope);
@@ -144,7 +143,6 @@ it("accepts hydrated owner ordering but rejects a changed owner during callback 
       delivery.beforeCommit = undefined;
       assignSessionOwner(f.scope, {
         owner: { type: "human", id: "replacement-owner" },
-        assignedBy: { type: "system", id: "synthetic-system" },
         assignedAt: 40,
       });
     };

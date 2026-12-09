@@ -237,7 +237,6 @@ describe("gateway method authorization", () => {
             { agentId: "main", sessionKey },
             {
               owner: { type: "human", id: "owner" },
-              assignedBy: { type: "system", id: "fixture" },
               assignedAt: 2,
               expectedSessionId: sessionId,
             },

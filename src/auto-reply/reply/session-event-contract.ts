@@ -35,6 +35,14 @@ import type { UserTurnTranscriptRecorder } from "../../sessions/user-turn-transc
 import type { DeliveryContext } from "../../utils/delivery-context.types.js";
 import type { NormalizeReplySkipReason } from "./normalize-reply-skip-reason.js";
 
+export type AssignedPluginInput = Readonly<{
+  sessionKey: string;
+  sessionId: string;
+  lifecycleRevision?: string;
+  senderId: string;
+  prepare: () => Promise<void>;
+}>;
+
 export type SessionEventOutcome = {
   status: "completed" | "failed" | "cancelled";
   executionStarted: boolean;
@@ -125,6 +133,7 @@ export type SessionEventOptions = {
   sourceTurnId?: string;
   /** Run that started the producer's work; a provenance fact for this turn, never authority. */
   sourceRunId?: string;
+  assignedInput?: AssignedPluginInput;
   execResultStored?: boolean;
   completedToolCall?: InputProvenance["completedToolCall"];
   deliveryContext?: DeliveryContext;
@@ -214,6 +223,7 @@ export type ScheduledSessionAutomation = {
 
 /** Producer callbacks stay bound to the queued occurrence, not a later dispatcher. */
 export type SessionEventExecution = {
+  pluginInput?: AssignedPluginInput | null;
   execSourceRunId?: string;
   requiredQueuedStartScope?: SessionEventTarget["requiredQueuedStartScope"];
   /** Live completion originated in a scheduled run; never confers its authority. */

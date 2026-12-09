@@ -49,6 +49,7 @@ const PRIVATE_SESSION_ENTRY_KEYS = [
   "resumeAfterRestart",
   "pendingShellCalls",
   "operatorSources",
+  "legacySourceProfileId",
   "mainRestartRecovery",
   "pendingProjectGitUrl",
   "pendingWorktree",
@@ -84,6 +85,10 @@ function stripPrivateSessionEntryFields(
     ) {
       Reflect.deleteProperty(projected, key);
     }
+  }
+  if (projected.owner?.sourceProfileId) {
+    const { sourceProfileId: _source, ...owner } = projected.owner;
+    projected.owner = owner;
   }
   if (identity === "public") {
     delete projected.delegatedOperatorSource;

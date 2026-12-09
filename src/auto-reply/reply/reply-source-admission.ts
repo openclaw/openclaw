@@ -6,7 +6,6 @@ import type { GatewayContextResolver } from "../../gateway/server-methods/types.
 import { prepareSessionSystemTurnAuthority } from "../../gateway/session-sharing-authorization-async.js";
 import { assertAgentRunLifecycleGenerationCurrent } from "../../infra/agent-events.js";
 import { getInProcessGatewayRequestContext } from "../../plugins/runtime/gateway-request-scope.js";
-import { normalizeAccountId } from "../../routing/account-id.js";
 import type { ReplyOperation } from "../../sessions/session-controller.contracts.js";
 import { assertSessionControllerOperation } from "../../sessions/session-controller.identity.js";
 import type { SessionControllerInput } from "../../sessions/session-controller.mailbox.js";
@@ -16,8 +15,7 @@ import {
 } from "../../sessions/session-controller.session-reader.js";
 import { settleUserTurnPendingInput } from "../../sessions/user-turn-transcript-processing.js";
 import type { UserTurnTranscriptRecorder } from "../../sessions/user-turn-transcript.types.js";
-import { INTERNAL_MESSAGE_CHANNEL } from "../../utils/message-channel-constants.js";
-import { bindCommandOwnerAuthority, getCommandOwnerAuthority } from "../command-owner-authority.js";
+import { getCommandOwnerAuthority } from "../command-owner-authority.js";
 import { prepareCommandOwnerAuthority } from "../command-owner-facts.js";
 import type { InternalGetReplyOptions } from "./get-reply.types.js";
 import { completeFollowupRunLifecycle } from "./queue/lifecycle.js";
@@ -146,116 +144,40 @@ export async function prepareReplySystemPrincipalAuthority(params: {
   assertCurrent: () => void;
 }) {
   const { followupRun, sessionKey } = params;
-  if (!followupRun.sessionPrincipalTurn || followupRun.operatorAuthority) {
+  if (followupRun.operatorAuthority || !followupRun.run.internalEventExecution) {
     return undefined;
   }
   const context = getInProcessGatewayRequestContext(params.resolveGatewayContext);
   if (!context || !sessionKey) {
     return undefined;
   }
-  const principal = await prepareSessionSystemTurnAuthority({
+  return prepareSessionSystemTurnAuthority({
     context,
     agentId: followupRun.run.agentId,
     sessionKey,
     sessionId: params.sessionId,
     storePath: params.storePath,
+    pluginInput: followupRun.run.internalEventExecution?.pluginInput,
     assertCurrent: params.assertCurrent,
   });
-  if (principal) {
-    const { authority } = principal;
-    const run = followupRun.run;
-    run.senderIsOwner = authority.grant.owner;
-    run.traceAuthorized = run.senderIsOwner;
-    run.senderId = undefined;
-    run.senderName = undefined;
-    bindCommandOwnerAuthority(run, {
-      operatorAuthority: authority,
-      isCurrent: () => true,
-    });
-  }
-  return principal;
 }
 
-/** Admit a queued command-owner source once, retaining only the execution's lifetime afterward. */
-export async function prepareReplyCommandOwnerAuthority(params: {
-  run: FollowupRun["run"];
-  config: OpenClawConfig;
-  operation: ReplyOperation;
-  hasOperatorAuthority: boolean;
-  assertCurrent: () => void;
-}): Promise<void> {
-  const { run, operation } = params;
-  // Command-owner policy belongs to the host, not the model's scoped execution config.
-  const config = getRuntimeConfigSnapshot() ?? params.config;
-  const origin = run.requesterOrigin;
-  const retainedOwner = getCommandOwnerAuthority(run);
-  const ownerReference = retainedOwner?.recoveryReference;
-  const channelPrincipal =
-    retainedOwner?.channelPrincipal ??
-    (!run.internalEventExecution &&
-    !run.sessionEventOrigin &&
-    origin?.messageProvider &&
-    !origin.operatorProfileId &&
-    origin.messageProvider !== INTERNAL_MESSAGE_CHANNEL &&
-    origin.senderId
-      ? {
-          channelId: origin.messageProvider,
-          accountId: normalizeAccountId(origin.accountId),
-          senderId: origin.senderId,
-        }
-      : undefined);
-  const nativeOwner =
-    channelPrincipal && ownerReference?.version !== 1
-      ? {
-          channel: channelPrincipal.channelId,
-          accountId: channelPrincipal.accountId,
-          senderId: channelPrincipal.senderId,
-          senderE164:
-            origin?.messageProvider === channelPrincipal.channelId &&
-            normalizeAccountId(origin.accountId) === channelPrincipal.accountId &&
-            origin.senderId === channelPrincipal.senderId
-              ? (origin.senderE164 ?? undefined)
-              : undefined,
-        }
-      : undefined;
-  if (
-    ownerReference ||
-    nativeOwner ||
-    (origin?.messageProvider &&
-      !origin.operatorProfileId &&
-      origin.messageProvider !== INTERNAL_MESSAGE_CHANNEL &&
-      !run.internalEventExecution &&
-      !run.sessionEventOrigin)
-  ) {
-    const owner = await prepareCommandOwnerAuthority(
-      config,
-      nativeOwner ??
-        ownerReference ?? {
-          channel: origin?.messageProvider ?? undefined,
-          accountId: origin?.accountId ?? undefined,
-          senderId: origin?.senderId ?? undefined,
-          senderE164: origin?.senderE164 ?? undefined,
-        },
-    );
-    params.assertCurrent();
-    const senderIsOwner = owner.isCurrent(config);
-    run.senderIsOwner = senderIsOwner;
-    run.traceAuthorized = senderIsOwner;
-    bindCommandOwnerAuthority(run, {
-      recoveryReference: owner.recoveryReference,
-      channelPrincipal,
-      isCurrent: () => senderIsOwner && !operation.abortSignal.aborted && !operation.result,
-      // A successor re-admits these native source facts, not this operation's lifetime.
-      successor: {
-        recoveryReference: owner.recoveryReference,
-        channelPrincipal,
-        isCurrent: () => senderIsOwner,
-      },
-    });
-  } else if (!params.hasOperatorAuthority && retainedOwner) {
-    // A profile-only or legacy owner has no authenticated source for another owner turn.
-    run.senderIsOwner = false;
-    run.traceAuthorized = false;
-    bindCommandOwnerAuthority(run, { isCurrent: () => false });
-  }
+export async function assertQueuedNativeOwnerCurrent(
+  run: FollowupRun["run"],
+  config: OpenClawConfig,
+) {
+  const owner = getCommandOwnerAuthority(run);
+  const person = owner?.operatorAuthority?.channelOwner;
+  if (!owner || !person) return;
+  const cfg = getRuntimeConfigSnapshot() ?? config;
+  const current = await prepareCommandOwnerAuthority(
+    cfg,
+    owner.recoveryReference ?? {
+      channel: person.channelId,
+      accountId: person.accountId,
+      senderId: person.senderId,
+    },
+  );
+  if (!owner.isCurrent() || !current.isCurrent(cfg))
+    throw new Error("Original channel-owner authority is no longer current.");
 }

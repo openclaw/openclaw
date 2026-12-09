@@ -15,7 +15,10 @@ import {
   trackSessionEntryCacheWrite,
 } from "./session-accessor.sqlite-entry-cache.js";
 import { readExactSessionEntryRow } from "./session-accessor.sqlite-entry-read.js";
-import { hasSqliteSessionOwnerColumns } from "./session-accessor.sqlite-owner-projection.js";
+import {
+  assignmentSourcePrefix,
+  hasSqliteSessionOwnerColumns,
+} from "./session-accessor.sqlite-owner-projection.js";
 import {
   getSessionKysely,
   resolveSqliteScope,
@@ -66,6 +69,9 @@ export function replaceSessionOwnerInTransaction(
       ensureColumn(database.db, tableName, `${columnName} ${dataType}`);
     }
   }
+  const current = owner?.sourceProfileId
+    ? readExactSessionEntryRow(database, sessionKey, "list")?.entry
+    : undefined;
   let updated: { current_session_id: string; metadata_json: string } | undefined;
   const writeGeneration = trackSessionEntryCacheWrite(database, () =>
     withSqliteDatabaseWriteScope(database.db, [sessionKey], () => {
@@ -74,8 +80,12 @@ export function replaceSessionOwnerInTransaction(
         .set({
           owner_actor_type: owner?.actor.type ?? null,
           owner_actor_id: owner?.actor.id ?? null,
-          owner_assigned_by_type: owner?.assignedBy?.type ?? null,
-          owner_assigned_by_id: owner?.assignedBy?.id ?? null,
+          owner_assigned_by_type: null,
+          owner_assigned_by_id: null,
+          authority_source:
+            current && current.archivedAt === undefined && owner?.sourceProfileId
+              ? assignmentSourcePrefix(current, owner.actor) + owner.sourceProfileId
+              : "none",
           owner_assigned_at: owner?.assignedAt ?? null,
         })
         .where("session_key", "=", sessionKey)
@@ -103,6 +113,7 @@ export function replaceSessionOwnerInTransaction(
   const postimage = postimages?.get(sessionKey);
   if (postimage) {
     postimage.entry = { ...postimage.entry, owner };
+    delete postimage.entry.legacySourceProfileId;
     postimage.changed = true;
   }
   publishSessionEntryCacheInvalidation(
@@ -131,7 +142,7 @@ export function assignSessionOwner(
   const options = toDatabaseOptions(resolved);
   const owner: SessionOwnerAssignment = {
     actor: params.owner,
-    assignedBy: params.assignedBy,
+    ...(params.sourceProfileId ? { sourceProfileId: params.sourceProfileId } : {}),
     assignedAt: params.assignedAt ?? Date.now(),
   };
   const updated = runOpenClawAgentWriteTransaction(

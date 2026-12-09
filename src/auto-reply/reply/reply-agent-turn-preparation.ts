@@ -45,7 +45,7 @@ import {
 import {
   prepareReplySourceAdmission,
   prepareReplySystemPrincipalAuthority,
-  prepareReplyCommandOwnerAuthority,
+  assertQueuedNativeOwnerCurrent,
 } from "./reply-source-admission.js";
 import { admitReplyTurn } from "./reply-turn-admission.js";
 import type {
@@ -254,13 +254,12 @@ export async function prepareReplyAgentTurn<TConfigured>(
       operatorAuthority = principalAuthority?.authority ?? operatorAuthority;
       assertAdmissionCurrent();
       if (!principalAuthority && !params.providedReplyOperation) {
-        await prepareReplyCommandOwnerAuthority({
-          run,
-          config,
-          operation,
-          hasOperatorAuthority: operatorAuthority !== undefined,
-          assertCurrent: assertAdmissionCurrent,
-        });
+        if (!operatorAuthority) {
+          run.senderIsOwner = false;
+          run.traceAuthorized = false;
+        }
+        await assertQueuedNativeOwnerCurrent(run, config);
+        assertAdmissionCurrent();
       }
       const configured = await params.configure?.(config);
       assertAdmissionCurrent();

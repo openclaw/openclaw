@@ -35,7 +35,6 @@ import {
 import { runReplyAgent } from "./agent-runner-run.js";
 import { prepareChannelRunAdmission } from "./channel-run-admission.js";
 import type { runPreparedReply } from "./get-reply-run.js";
-import { registerTelegramRequesterAuthorityCases } from "./get-reply-run.telegram-requester.test-support.js";
 import {
   baseParams,
   createProviderSurface,
@@ -55,7 +54,6 @@ export function registerPendingRequesterAuthorityCases({
   requireRunReplyAgentCall: () => Parameters<typeof runReplyAgent>[0];
   turn: typeof createPreparedReplyTurn;
 }): void {
-  registerTelegramRequesterAuthorityCases(runPrepared);
   it.each([
     { internal: false, revokeSource: false },
     { internal: false, revokeSource: true },
@@ -269,18 +267,21 @@ export function registerPendingRequesterAuthorityCases({
             ? { kind: "inter_session" as const, sourceTool: "sessions_send" }
             : undefined;
         params.command.senderIsOwner = kind === "fresh-owner";
+        const inbound = turn("new request", {
+          ...createProviderSurface("discord"),
+          ChatType: "group",
+          SenderId: "sender",
+          InputProvenance: provenance,
+        });
+        if (kind === "fresh-owner" || kind === "fresh-non-owner")
+          bindUnlinkedChannelRequester(inbound.ctx, () => true);
         await runPrepared({
           ...params,
           conversation: undefined,
           sessionKey,
           sessionId,
           sessionEntry,
-          ...turn("new request", {
-            ...createProviderSurface("discord"),
-            ChatType: "group",
-            SenderId: "sender",
-            InputProvenance: provenance,
-          }),
+          ...inbound,
           opts: { suppressNextUserMessagePersistence: kind === "replay" },
         });
         expect(runReplyAgent).toHaveBeenCalledOnce();

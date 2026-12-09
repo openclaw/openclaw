@@ -18,6 +18,7 @@ export type ChatSendPreAdmissionParams = {
 
 export type ChatSendAdmissionParams = ChatSendPreAdmissionParams & {
   sessionCreate?: boolean;
+  parentSourceOnly?: boolean;
   diagnostics?: ChatSendDiagnostics;
   session: PreparedChatSendSession;
   withPreparedCurrent?: SessionMutationAuthorization["withPreparedCurrent"];

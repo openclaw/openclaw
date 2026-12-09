@@ -60,11 +60,6 @@ export type FollowupRunPayload = ReplyCallbackCustodyBinding & {
   prompt: string;
   /** Original admitted source; queued execution must not replace it with a backend run ID. */
   sourceTurnId?: string;
-  /** Fresh channel ingress only; queued execution supplies its admitted owner check. */
-  createChannelCronAuthority?: (
-    runId: string,
-    isCurrentOwner?: () => boolean,
-  ) => CronCreatorAuthorityCapability | undefined;
   /** Fresh personal input only; the queue must retain the matching admitted human. */
   createPersonalCronEditor?: (
     runId: string,

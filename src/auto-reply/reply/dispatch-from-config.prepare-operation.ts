@@ -16,6 +16,10 @@ import {
 } from "../../plugins/conversation-binding.js";
 import { withClaimingHookAdmission } from "../../plugins/hook-claim-admission.js";
 import { getGlobalPluginRegistry } from "../../plugins/hook-runner-global.js";
+import {
+  getPluginRuntimeGatewayRequestScope,
+  withPluginRuntimeGatewayRequestScope,
+} from "../../plugins/runtime/gateway-request-scope.js";
 import { waitForReplyBarrierSettlement } from "../../sessions/session-controller.js";
 import { createDeferredCore } from "../../shared/deferred.js";
 import { resolveCommandAuthorizationAsync } from "../command-auth.js";
@@ -300,6 +304,25 @@ export async function prepareDispatchOperation(state: PrepareDispatchOperationCo
     }
   };
   await assertCurrentBindingRoute();
+  const bound = pluginOwnedBinding && { ...pluginOwnedBinding };
+  const prepareCurrentPluginBinding = async () => {
+    if (!bound) throw new Error("No configured plugin intake");
+    const currentBinding = await getSessionBindingService().resolveByConversationAsync(bound);
+    if (
+      currentBinding?.status !== "active" ||
+      currentBinding.bindingId !== bound.bindingId ||
+      currentBinding.boundAt !== bound.boundAt ||
+      currentBinding.targetSessionKey !== state.pluginBindingSessionKey ||
+      currentBinding.targetKind !== state.pluginBindingTargetKind ||
+      currentBinding.metadata?.pluginBindingOwner !== "plugin" ||
+      currentBinding.metadata?.pluginId !== bound.pluginId ||
+      currentBinding.metadata?.pluginRoot !== bound.pluginRoot
+    ) {
+      throw new DispatchSessionRefreshRequiredError(
+        new Error("conversation binding changed while recording activity"),
+      );
+    }
+  };
   if (pluginOwnedBinding) {
     // Keep the reserved source in preparation while a changed binding can still
     // retry. A turn claim would terminalize that source when this attempt exits.
@@ -312,21 +335,7 @@ export async function prepareDispatchOperation(state: PrepareDispatchOperationCo
           undefined,
           pluginOwnedBinding,
         );
-        const currentBinding =
-          await getSessionBindingService().resolveByConversationAsync(pluginOwnedBinding);
-        if (
-          currentBinding?.bindingId !== pluginOwnedBinding.bindingId ||
-          currentBinding.boundAt !== pluginOwnedBinding.boundAt ||
-          currentBinding.targetSessionKey !== state.pluginBindingSessionKey ||
-          currentBinding.targetKind !== state.pluginBindingTargetKind ||
-          currentBinding.metadata?.pluginBindingOwner !== "plugin" ||
-          currentBinding.metadata?.pluginId !== pluginOwnedBinding.pluginId ||
-          currentBinding.metadata?.pluginRoot !== pluginOwnedBinding.pluginRoot
-        ) {
-          throw new DispatchSessionRefreshRequiredError(
-            new Error("conversation binding changed while recording activity"),
-          );
-        }
+        await prepareCurrentPluginBinding();
       },
       state.trackDispatchLifecycleWork,
     );
@@ -409,17 +418,62 @@ export async function prepareDispatchOperation(state: PrepareDispatchOperationCo
               ...state.hookState.inboundClaimEvent,
               senderIsOwner: bindingAuthorization.senderIsOwner,
             };
-            const claim = state.runWithDispatchLifecycleAdmission(
-              async () =>
-                await hookRunner.runInboundClaimForPluginOutcome(
-                  pluginOwnedBinding.pluginId,
-                  authorizedInboundClaimEvent,
-                  withClaimingHookAdmission(
-                    { ...state.hookState.inboundClaimContext, pluginBinding: pluginOwnedBinding },
-                    { prepare: assertCurrentBindingRoute },
-                  ),
-                ),
-            );
+            const claim = state.runWithDispatchLifecycleAdmission(async () => {
+              const source = sessionStoreEntry.sessionKey;
+              const entry = sessionStoreEntry.entry;
+              const senderId = state.hookState.inboundClaimContext.senderId;
+              let input =
+                source &&
+                source === state.pluginBindingSessionKey &&
+                entry?.sessionId &&
+                entry.archivedAt === undefined &&
+                senderId &&
+                !ctx.InternalTurnSource &&
+                !ctx.InputProvenance &&
+                ctx.InboundAccessAuthorized === true &&
+                !params.replyOptions?.operatorAuthority
+                  ? {
+                      sessionKey: source,
+                      sessionId: entry.sessionId,
+                      lifecycleRevision: entry.lifecycleRevision,
+                      senderId,
+                      prepare: prepareCurrentPluginBinding,
+                    }
+                  : undefined;
+              try {
+                return await withPluginRuntimeGatewayRequestScope(
+                  {
+                    isWebchatConnect: () => false,
+                    ...getPluginRuntimeGatewayRequestScope(),
+                    captureRoleInput(pluginId, agentId, key) {
+                      if (
+                        pluginId !== bound?.pluginId ||
+                        agentId !== sessionAgentId ||
+                        key !== source
+                      )
+                        return undefined;
+                      const accepted = input;
+                      input = undefined;
+                      return accepted;
+                    },
+                  },
+                  () =>
+                    hookRunner.runInboundClaimForPluginOutcome(
+                      pluginOwnedBinding.pluginId,
+                      authorizedInboundClaimEvent,
+                      withClaimingHookAdmission(
+                        {
+                          ...state.hookState.inboundClaimContext,
+                          pluginBinding: pluginOwnedBinding,
+                        },
+                        { prepare: assertCurrentBindingRoute },
+                      ),
+                    ),
+                );
+              } finally {
+                input = undefined;
+              }
+            });
             state.trackDispatchLifecycleWork(claim);
             return await claim;
           })()

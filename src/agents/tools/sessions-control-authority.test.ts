@@ -141,7 +141,6 @@ describe("prepared session control target", () => {
     expect(
       assignSessionOwner(scope, {
         owner: { type, id },
-        assignedBy: { type: "human", id: otherId },
         assignedAt: 1,
       }),
     ).not.toBeNull();

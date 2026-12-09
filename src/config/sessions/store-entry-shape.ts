@@ -57,6 +57,7 @@ export function projectCanonicalSessionEntryShape(
     conversationLink: _retiredConversationLink,
     titleRefinement: _retiredTitleRefinement,
     owner: _projectedOwner,
+    legacySourceProfileId: _projectedLegacySource,
     participants: _projectedParticipants,
     participantCount: _projectedParticipantCount,
     ...canonicalValue

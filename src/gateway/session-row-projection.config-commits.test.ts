@@ -173,7 +173,6 @@ it("retains resident rows across projection-neutral commits and unchanged admiss
     });
     assignSessionOwner(scope, {
       owner: { type: "agent", id: "main" },
-      assignedBy: { type: "system", id: "test" },
     });
     const residentRows = (await list("all")).sessions.map(
       ({ snapshotAt: _snapshotAt, ...row }) => row,

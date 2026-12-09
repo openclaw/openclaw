@@ -199,6 +199,7 @@ export function commitProjectedSessionEntryLifecycleMutationInDatabase(
     // A manual context clear ends publication even when the transcript id stays.
     const nextEntry = resetBoundary?.context === "clear" ? clearSessionPublicShare(entry) : entry;
     writeSessionEntry(database, sessionKey, nextEntry, {
+      retireLegacyAssignment: resetBoundary?.context === "clear",
       // Inbound initialization observes activity even without authoritative route facts.
       observeConversation: true,
       publishConversationBinding: relatedRemovalKeys.length > 0,

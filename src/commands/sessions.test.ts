@@ -361,7 +361,6 @@ describe("sessionsCommand", () => {
     const scope = { agentId: "main", sessionKey, storePath: store };
     assignSessionOwner(scope, {
       owner: { type: "human", id: "profile-owner", label: "Grace" },
-      assignedBy: { type: "human", id: "profile-admin", label: "Admin" },
       assignedAt: Date.now() - 30_000,
     });
     for (const id of ids) {
@@ -380,7 +379,6 @@ describe("sessionsCommand", () => {
       visibility: "suggest",
       owner: {
         actor: { type: "human", id: "profile-owner" },
-        assignedBy: { type: "human", id: "profile-admin" },
         assignedAt: Date.now() - 30_000,
       },
       participantCount: 5,

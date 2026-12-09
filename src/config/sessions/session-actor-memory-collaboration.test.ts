@@ -194,7 +194,6 @@ describe("memory collaboration through the public adapters", () => {
       ),
       assignSessionOwnerInWorker(scope, {
         owner: { type: "human", id: "owner" },
-        assignedBy: { type: "human", id: "admin" },
         assignedAt: 5,
         expectedSessionId: "first",
       }),

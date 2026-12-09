@@ -86,7 +86,7 @@ describe("session-store-runtime", () => {
 
   function assignOwner(sessionKey: string): void {
     const actor = { id: "profile-owner", type: "human" as const };
-    assignSessionOwner({ sessionKey, storePath }, { assignedBy: actor, owner: actor });
+    assignSessionOwner({ sessionKey, storePath }, { owner: actor });
   }
 
   function expectResumeMarkerCleared(params: {

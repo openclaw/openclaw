@@ -137,7 +137,7 @@ export function inheritSessionGitContributorProfileIds(
 
 export type SessionOwnerAssignment = {
   actor: SessionActor;
-  assignedBy?: SessionActor;
+  sourceProfileId?: string;
   assignedAt?: number;
 };
 /** Personal preferences follow the assigned human, otherwise the authenticated human creator. */
@@ -187,15 +187,6 @@ export function inheritSpawnSessionOwner(
   }
   return {
     actor: assignmentActor,
-    ...(assignedBy?.id
-      ? {
-          assignedBy: {
-            type: assignedBy.type,
-            id: assignedBy.id,
-            ...(assignedBy.label ? { label: assignedBy.label } : {}),
-          },
-        }
-      : {}),
     assignedAt: now,
   };
 }

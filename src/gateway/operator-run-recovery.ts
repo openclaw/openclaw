@@ -271,6 +271,7 @@ export async function captureGatewayOperatorContinuation(
     ...restored.authority,
     // One origin keeps one comparable source identity, as completion batches require.
     source: inherited.source,
+    roleSessionKey: inherited.roleSessionKey,
     scopes,
     grant: decideTurnGrant(scopes),
   });

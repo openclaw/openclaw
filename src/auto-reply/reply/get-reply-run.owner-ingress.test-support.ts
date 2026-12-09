@@ -1,3 +1,4 @@
+import { createTestOperatorAuthority } from "../../agents/admitted-run-context.test-support.js";
 import { getRuntimeConfig } from "../../config/config.js";
 import { bindCommandOwnerAuthority } from "../command-owner-authority.js";
 import { isConfiguredCommandOwner } from "../command-owner-facts.js";
@@ -40,15 +41,21 @@ export function bindOwnerIngress(
   kind: string,
   isCurrent = () => isConfiguredCommandOwner(getRuntimeConfig(), { channel, senderId: "owner-1" }),
 ) {
-  if (kind === "configured-owner" || kind === "configured-owner-revoked") {
+  if (kind === "non-owner" || kind === "configured-owner" || kind === "configured-owner-revoked") {
     return;
   }
+  const channelPrincipal = {
+    channelId: channel,
+    accountId: kind === "telegram-named-account" ? "work" : "default",
+    senderId: "owner-1",
+  };
   bindCommandOwnerAuthority(params.sessionCtx, {
-    channelPrincipal: {
-      channelId: channel,
-      accountId: kind === "telegram-named-account" ? "work" : "default",
-      senderId: "owner-1",
-    },
+    channelPrincipal,
+    operatorAuthority: createTestOperatorAuthority({
+      profileId: "native-owner",
+      scopes: ["operator.admin"],
+      channelOwner: channelPrincipal,
+    }),
     isCurrent,
   });
 }

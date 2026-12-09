@@ -26,6 +26,7 @@ export async function prepareAndAdmitChatSend(
   options?: {
     sessionCreate?: boolean;
     trustedSystemInput?: boolean;
+    templateSetup?: boolean;
     activeSteer?: { runId: string; profileId: string };
     isDirectExternalUser?: boolean;
     goalResume?: SessionGoalOperation & { action: "resume" };
@@ -171,6 +172,18 @@ export async function prepareAndAdmitChatSend(
       ...preparation,
       session,
       sessionCreate: options?.sessionCreate,
+      parentSourceOnly:
+        !options?.templateSetup &&
+        !options?.goalResume &&
+        !options?.providerReviewAcknowledgment &&
+        Boolean(
+          options?.trustedSystemInput ||
+          request.systemProvenanceReceipt ||
+          request.systemInputProvenance ||
+          request.explicitOrigin ||
+          request.p.widgetPrompt ||
+          request.p.suppressCommandInterpretation,
+        ),
       onAdmissionOwned,
       hasCurrentClientAuthority,
       sessionMutationAuthorization,

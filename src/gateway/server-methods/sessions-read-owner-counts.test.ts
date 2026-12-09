@@ -76,7 +76,6 @@ it("counts caller-visible conversations once through direct and delegated work b
       if (owner && ownerId) {
         assignSessionOwner(scope, {
           owner: { type: owner.actor.type, id: ownerId },
-          assignedBy: actor(ada),
         });
       }
       for (const participant of participants ?? []) {
@@ -230,10 +229,7 @@ it("counts caller-visible conversations once through direct and delegated work b
       // A sharing/ownership change during readiness must affect the whole facet.
       const ensure = projection.prepareSelection;
       vi.spyOn(projection, "prepareSelection").mockImplementationOnce(async () => {
-        assignSessionOwner(
-          { agentId: "main", sessionKey: running },
-          { owner: actor(bob), assignedBy: actor(ada) },
-        );
+        assignSessionOwner({ agentId: "main", sessionKey: running }, { owner: actor(bob) });
         await patchSessionEntryCore(
           { agentId: "main", sessionKey: running },
           () => ({ visibility: "draft" }),
@@ -736,7 +732,7 @@ it("updates personal membership after owner, participant, and archive publicatio
     expect(initial.owners?.map((owner) => owner.identity?.id).toSorted()).toEqual(
       [ada, bob].toSorted(),
     );
-    assignSessionOwner(mainScope("reassigned"), { owner: actor(ada), assignedBy: actor(bob) });
+    assignSessionOwner(mainScope("reassigned"), { owner: actor(ada) });
     recordSessionParticipant(mainScope("participant"), {
       identity: { type: "profile", id: ada },
       promptedAt: 10,

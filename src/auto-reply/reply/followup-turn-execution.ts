@@ -1,7 +1,4 @@
-import {
-  isFreshChannelCronAuthorityTurn,
-  runWithCronCreatorAuthorityCapability,
-} from "../../agents/cron-creator-authority-context.js";
+import { runWithCronCreatorAuthorityCapability } from "../../agents/cron-creator-authority-context.js";
 import { appendCurrentInboundContext } from "../../agents/embedded-agent-runner/run/runtime-context-prompt.js";
 import { isRequiredReplyExpectation } from "../../agents/reply-completion.js";
 import { isAgentRunDirectAbortReason } from "../../agents/run-termination.js";
@@ -13,7 +10,6 @@ import { formatErrorMessage } from "../../infra/errors.js";
 import { captureReplyOperationSessionReader } from "../../sessions/session-controller.state.js";
 import { resolveTurnPersonalProfiles } from "../../sessions/session-participant-input.js";
 import { withCurrentUserTurnInput } from "../../sessions/user-turn-transcript-runtime-context.js";
-import { getCommandOwnerAuthority } from "../command-owner-authority.js";
 import { isFastModeAutoProgressPayload } from "../reply-payload.js";
 import type { TemplateContext } from "../templating.js";
 import type { VerboseLevel } from "../thinking.js";
@@ -25,6 +21,7 @@ import { buildTerminalAgentRunFailureReplyPayload } from "./agent-runner-failure
 import { resolveFollowupCurrentMessageId } from "./agent-runner-utils.js";
 import { resolveTurnCommentaryProgressOwner } from "./commentary-progress-owner.js";
 import { requiresDurableToolResultDelivery } from "./dispatch-from-config.payloads.js";
+import { admitNativeOwnerCron } from "./get-reply-run.cron-requester.js";
 import type { InternalGetReplyOptions } from "./get-reply.types.js";
 import { drainPendingToolTasks } from "./pending-tool-task-drain.js";
 import { admitFollowupRunLifecycle } from "./queue/lifecycle.js";
@@ -471,32 +468,9 @@ export async function executeFollowupTurn(params: {
       // Queued execution outlives its ingress scope. Re-enter the exact source
       // custody after lazy collection binds it, so runtime appends consume all sources.
       turn.operation.abortSignal.throwIfAborted();
-      // Only the original fresh ingress can recreate authority for this new run.
-      // Maintenance copies and synthetic turns must not reuse the source factory.
-      const run = turn.queued.run;
-      const channelOwner =
-        run.senderIsOwner &&
-        isFreshChannelCronAuthorityTurn({
-          messageProvider: run.messageProvider,
-          senderId: run.senderId,
-          isRoomEvent: roomEvent,
-          inputProvenance: run.inputProvenance,
-          spawnedBy: run.spawnedBy,
-          suppressNextUserMessagePersistence: run.suppressNextUserMessagePersistence,
-        })
-          ? turn.queued.createChannelCronAuthority?.(
-              turn.runId,
-              getCommandOwnerAuthority(run)?.isCurrent,
-            )
-          : undefined;
       const capability =
-        channelOwner ??
-        (!roomEvent &&
-        !run.scheduledAutomation &&
-        !run.inputProvenance &&
-        !run.suppressNextUserMessagePersistence
-          ? turn.queued.createPersonalCronEditor?.(turn.runId, turn.queued.operatorAuthority)
-          : undefined);
+        admitNativeOwnerCron(turn.runId, turn.queued.run, turn.queued.operatorAuthority) ??
+        turn.queued.createPersonalCronEditor?.(turn.runId, turn.queued.operatorAuthority);
       progressOpts.cronCreatorAuthorityCapability = capability;
       const runWithInput = () => withCurrentUserTurnInput(recorder, execute);
       execution = capability

@@ -49,7 +49,6 @@ const findTool = (tools: ReturnType<typeof createOpenClawCodingTools>, name = "s
 const assign = (profileId: string) =>
   assignSessionOwner(session(TARGET), {
     owner: { type: "human", id: profileId },
-    assignedBy: { type: "human", id: profileId },
   });
 const requestScope = () => {
   const request = expectDefined(getPluginRuntimeGatewayRequestScope(), "local Gateway scope");

@@ -64,6 +64,7 @@ export function retainGatewayOperatorInvocation(
   );
   const authority = createAdmittedRunOperatorAuthority({
     ...source,
+    authenticatedHuman: invocation.participationAuthority ? undefined : source.authenticatedHuman,
     invocation,
     scopes,
     participationCeiling,

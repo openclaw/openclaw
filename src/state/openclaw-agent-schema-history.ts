@@ -328,7 +328,8 @@ function withLegacyAgentWriteLayout(schema: string): string {
     );
 }
 
-const AGENT_SCHEMA_BEFORE_ARCHIVE_UNDO = OPENCLAW_AGENT_SCHEMA_SQL.replace(
+const beforeAssignmentSource = OPENCLAW_AGENT_SCHEMA_SQL.replace(",\n  authority_source TEXT\n", "\n");
+const AGENT_SCHEMA_BEFORE_ARCHIVE_UNDO = beforeAssignmentSource.replace(
   ",\n  archive_undo_marker TEXT\n",
   "\n",
 );
@@ -372,7 +373,9 @@ export function getOpenClawAgentMigrationSchema(targetVersion: number): string {
                 ? AGENT_SCHEMA_BEFORE_MEMBER_ACCESS
                 : targetVersion < AGENT_ARCHIVE_UNDO_SCHEMA_VERSION
                   ? AGENT_SCHEMA_BEFORE_ARCHIVE_UNDO
-                  : OPENCLAW_AGENT_SCHEMA_SQL;
+                  : targetVersion < 48
+                    ? beforeAssignmentSource
+                    : OPENCLAW_AGENT_SCHEMA_SQL;
   const navigationSchemaSql =
     targetVersion < AGENT_COLD_NAVIGATION_SCHEMA_VERSION
       ? withoutAgentColdNavigation(schemaSql)

@@ -327,7 +327,6 @@ it.for([
           type: "human",
           id: caller === "guest" ? ensureGatewayOwnerProfile("Gateway owner").id : principal.id,
         },
-        assignedBy: { type: "system", id: "exec-completion-fixture" },
       });
       const effects: string[] = [];
       spawn.mockReset().mockImplementation(async (_request, context) => {
@@ -419,7 +418,6 @@ it.for(["disconnected", "revoked", "opaque", "narrowed"] as const)(
       const owner = ensureGatewayOwnerProfile("Gateway owner");
       assignSessionOwner(scope, {
         owner: { type: "human", id: owner.id },
-        assignedBy: { type: "system", id: "fixture" },
       });
       await prepareUserProfileCatalog();
       const client = createOperatorClient({ profileId: profile.id, scopes: ["operator.write"] });
@@ -793,7 +791,6 @@ it.for([
       const { profile: principal } = fixture(cfg);
       assignSessionOwner(scope, {
         owner: { type: "human", id: principal.id },
-        assignedBy: { type: "system", id: "device-authority-fixture" },
       });
       const observed: Array<{ senderIsOwner?: boolean; gated?: unknown }> = [];
       vi.mocked(runEmbeddedAgent)
@@ -935,7 +932,6 @@ it.for([
       await setCanonicalUserProfileRole(controlTarget.id, "writer");
       assignSessionOwner(scope, {
         owner: { type: "human", id: owner.id },
-        assignedBy: { type: "system", id: "fixture" },
       });
       await prepareUserProfileCatalog();
       const client = createOperatorClient({

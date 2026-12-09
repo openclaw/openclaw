@@ -262,7 +262,7 @@ it("keeps deltas inside the authorized owner, personal and paginated list owners
     for (const [index, id] of ["a", "b", "c", "d", "e"].entries()) {
       write(id, now - index);
     }
-    assignSessionOwner(scope("e"), { owner: { type: "human", id: viewer }, assignedBy: creator });
+    assignSessionOwner(scope("e"), { owner: { type: "human", id: viewer } });
     for (const id of ["a", "c"]) {
       recordSessionParticipant(scope(id), {
         identity: { type: "profile", id: viewer },
@@ -357,7 +357,7 @@ it("keeps deltas inside the authorized owner, personal and paginated list owners
       expect(getSessionListBaseMiss(differentLimit)).toBe("unknown-base");
       expect(differentLimit.count).toBe(2);
 
-      assignSessionOwner(scope("a"), { owner: { type: "human", id: viewer }, assignedBy: creator });
+      assignSessionOwner(scope("a"), { owner: { type: "human", id: viewer } });
       const ownerChanged = await read(owned, initialOwned);
       expectDelta(ownerChanged, initialOwned, [1, 0], ["a"]);
       // Revoke a formerly visible row; current selection must omit it before encoding a delta.
