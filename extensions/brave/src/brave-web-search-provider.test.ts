@@ -183,7 +183,7 @@ it.each([
 });
 
 it.each(["web", "llm-context"] as const)("maps and caches %s", async (mode) => {
-  const urls = [0, 1, 2, 3].map((i) => `https://example.com/${i}`);
+  const urls = [0, 1, 2, 3, 4].map((i) => `https://example.com/${i}`);
   const timestamp = "2024-01-15T13:45:02Z";
   const day = "2024-01-15";
   const content = { title: "Source", description: "text", snippets: ["text", ""] };
@@ -202,6 +202,7 @@ it.each(["web", "llm-context"] as const)("maps and caches %s", async (mode) => {
     ["Monday", day, "380 days ago", timestamp],
     ["Monday", day, "380 days ago", ""],
     ["Monday", "", "380 days ago", ""],
+    ["Monday", day, "380 days ago"],
   ];
   respond(
     mode === "web"
@@ -223,13 +224,14 @@ it.each(["web", "llm-context"] as const)("maps and caches %s", async (mode) => {
   ]);
   expect(new Headers(fetchCall()[1]?.headers).get("X-Subscription-Token")).toBe(apiKey);
   expectResults(first, urls.slice(0, 1));
-  const larger = await tool.execute({ ...args, count: 3 });
-  expectResults(larger, mode === "web" ? [...urls.slice(0, 2), ""] : urls.slice(0, 3));
+  const larger = await tool.execute({ ...args, count: 4 });
+  expectResults(larger, mode === "web" ? [...urls.slice(0, 2), "", ""] : urls.slice(0, 4));
   const rows = larger.results as Result[];
   expect(rows.map((row) => row.published)).toEqual([
     timestamp,
     mode === "web" ? undefined : day,
     undefined,
+    mode === "web" ? undefined : day,
   ]);
   if (mode === "llm-context") {
     expect(rows[0]).toMatchObject({
@@ -238,7 +240,7 @@ it.each(["web", "llm-context"] as const)("maps and caches %s", async (mode) => {
       title: expect.stringContaining("Source"),
     });
   }
-  await expectCached(() => tool.execute({ ...args, count: 3 }), larger, 2);
+  await expectCached(() => tool.execute({ ...args, count: 4 }), larger, 2);
 });
 
 it.each(["web", "llm-context"] as const)("keeps %s results credential-scoped", async (mode) => {
