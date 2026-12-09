@@ -27,6 +27,7 @@ import {
   normalizeConfiguredSafeBins,
   normalizeConfiguredTrustedSafeBinDirs,
 } from "../infra/exec-safe-bin-config.js";
+import { normalizeSafeBinProfileFixtures } from "../infra/exec-safe-bin-policy.js";
 import {
   listInterpreterLikeSafeBins,
   resolveMergedSafeBinProfileFixtures,
@@ -642,12 +643,20 @@ function collectExecRuntimeFindings(
 
   const interpreterHits: string[] = [];
   const riskySemanticSafeBinHits: string[] = [];
+  const unboundedSafeBinProfileHits: string[] = [];
   const collectSafeBinHits = (
     scopePath: string,
-    configuredBins: unknown,
+    exec: typeof globalExec,
     profiles: Parameters<typeof resolveMergedSafeBinProfileFixtures>[0],
   ) => {
-    const safeBins = normalizeConfiguredSafeBins(configuredBins);
+    for (const [bin, profile] of Object.entries(
+      normalizeSafeBinProfileFixtures(exec?.safeBinProfiles),
+    )) {
+      if (profile.maxPositional === undefined) {
+        unboundedSafeBinProfileHits.push(`- ${scopePath}.safeBinProfiles.${bin}`);
+      }
+    }
+    const safeBins = normalizeConfiguredSafeBins(exec?.safeBins);
     if (safeBins.length === 0) {
       return;
     }
@@ -660,10 +669,10 @@ function collectExecRuntimeFindings(
       riskySemanticSafeBinHits.push(`- ${scopePath}.safeBins: ${hit.bin} (${hit.warning})`);
     }
   };
-  collectSafeBinHits("tools.exec", globalExec?.safeBins, { global: globalExec });
+  collectSafeBinHits("tools.exec", globalExec, { global: globalExec });
   for (const entry of agents) {
     const agentExec = entry.tools?.exec;
-    collectSafeBinHits(`agents.entries.${entry.id}.tools.exec`, agentExec?.safeBins, {
+    collectSafeBinHits(`agents.entries.${entry.id}.tools.exec`, agentExec, {
       global: globalExec,
       local: agentExec,
     });
@@ -679,6 +688,19 @@ function collectExecRuntimeFindings(
         "These entries can turn safeBins into a broad execution surface when used with permissive argv profiles.",
       remediation:
         "Remove interpreter/runtime bins from safeBins (prefer allowlist entries) or define hardened tools.exec.safeBinProfiles.<bin> rules.",
+    });
+  }
+
+  if (unboundedSafeBinProfileHits.length > 0) {
+    findings.push({
+      checkId: "tools.exec.safe_bin_profiles_unbounded",
+      severity: "warn",
+      title: "Custom safe-bin profiles have no positional argument limit",
+      detail:
+        `Detected safeBinProfiles entries without maxPositional:\n${unboundedSafeBinProfileHits.join("\n")}\n` +
+        "When enabled in safeBins, these profiles can accept file operands without an approval prompt.",
+      remediation:
+        "Set tools.exec.safeBinProfiles.<bin>.maxPositional (or the per-agent equivalent); use { maxPositional: 0 } for stdin-only bins. Prefer explicit allowlist entries or approval-gated execution for file-oriented commands.",
     });
   }
 
