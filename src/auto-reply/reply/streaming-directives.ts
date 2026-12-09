@@ -18,6 +18,7 @@ type ConsumeOptions = {
 
 export type StreamingDirectiveAccumulator = {
   readonly sourceText: string;
+  readonly sourceAppend: string | undefined;
   consume(raw: string, options?: ConsumeOptions): ReplyDirectiveParseResult | null;
   reset(): void;
 };
@@ -79,6 +80,7 @@ export function createStreamingDirectiveAccumulator(): StreamingDirectiveAccumul
   let probeTail = "";
   let insideFinalEnvelope = false;
   let sourceText = "";
+  let sourceAppend: string | undefined;
 
   const reset = () => {
     pendingTail = "";
@@ -96,9 +98,11 @@ export function createStreamingDirectiveAccumulator(): StreamingDirectiveAccumul
     probeTail = "";
     insideFinalEnvelope = false;
     sourceText = "";
+    sourceAppend = undefined;
   };
 
   const consume = (raw: string, options?: ConsumeOptions): ReplyDirectiveParseResult | null => {
+    sourceAppend = "";
     let prepared = raw ?? "";
     if (probeEnvelope && (envelopeParser || prepared.trimStart())) {
       if (!envelopeParser && !prepared.trimStart().startsWith("<")) {
@@ -130,6 +134,7 @@ export function createStreamingDirectiveAccumulator(): StreamingDirectiveAccumul
             const source = sourceText + pendingProtocol + prepared;
             const start = findReplyEnvelopeStart(source);
             if (start !== undefined) {
+              sourceAppend = undefined;
               sourceText = source.slice(0, start);
               prepared = source.slice(start);
               pendingProtocol = "";
@@ -163,6 +168,7 @@ export function createStreamingDirectiveAccumulator(): StreamingDirectiveAccumul
           (!insideFinalEnvelope || closingTail === "</final>")
         ) {
           if (close >= 0) {
+            sourceAppend = undefined;
             sourceText += pendingProtocol.slice(close);
           }
           pendingProtocol = "";
@@ -185,6 +191,7 @@ export function createStreamingDirectiveAccumulator(): StreamingDirectiveAccumul
       }
       pendingProtocol = "";
     }
+    sourceAppend = sourceAppend === "" && prepared === raw ? raw : undefined;
     sourceText += prepared;
     const hadPendingTail = pendingTail.length > 0;
     const heldSeparator = pendingSeparator;
@@ -252,6 +259,9 @@ export function createStreamingDirectiveAccumulator(): StreamingDirectiveAccumul
   return {
     get sourceText() {
       return sourceText;
+    },
+    get sourceAppend() {
+      return sourceAppend;
     },
     consume,
     reset,

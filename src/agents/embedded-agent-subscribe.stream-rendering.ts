@@ -704,6 +704,7 @@ export function createStreamRendering({
   return {
     consumePartialReplyDirectives,
     getPartialReplySourceText: () => partialReplyDirectiveAccumulator.sourceText,
+    getPartialReplySourceAppend: () => partialReplyDirectiveAccumulator.sourceAppend,
     resetPartialReplyDirectives,
     emitBlockChunk,
     emitReasoningStream,
