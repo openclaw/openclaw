@@ -68,8 +68,6 @@ import { ToolSearchRuntime } from "./tool-search-runtime.js";
 import type { ToolSearchToolContext } from "./tool-search-types.js";
 import { ToolInputError } from "./tools/common.js";
 
-const handoffRows = new WeakMap<CodeModeRunOwner, { toolCallId: string }>();
-
 export async function runCodeModeExec(params: {
   toolCallId: string;
   ctx: ToolSearchToolContext;
@@ -111,7 +109,7 @@ export async function runCodeModeExec(params: {
       swarmEnabled,
     }));
   const owner = createCodeModeRunOwner(params.ctx, config, params.awaitResults, true);
-  handoffRows.set(owner, { toolCallId: params.toolCallId });
+  owner.handoffRow.toolCallId = params.toolCallId;
   const { approvalWait } = owner;
   const signal = owner.bindCall(params.signal);
   const output = new CodeModeOutputState(config.maxOutputBytes, params.resultBudget);
@@ -260,29 +258,24 @@ function dispatchCodeModeRequests(
     throw new Error("interrupted");
   }
   pending.push(
-    ...runWithToolTurnHandoffContext(
-      {
-        owner: params.owner,
-        toolCallId: () => handoffRows.get(params.owner)?.toolCallId ?? params.toolCallId,
-      },
-      () =>
-        createPendingBridgeStates(newPendingRequests, {
-          inbox: params.owner.inbox,
-          results: params.owner.results,
-          sessionStore: params.owner.sessionStore,
-          runtime: params.runtime,
-          catalogProjection: params.catalogProjection,
-          namespaceRuntime: params.namespaceRuntime,
-          parentToolCallId: params.parentToolCallId,
-          codeModeRunId: params.codeModeReplayId,
-          remainingMs: params.budget.deadlineMs - performance.now(),
-          completionRequired: params.owner.completionRequired,
-          activeRunId: params.owner.runId,
-          ctx: params.ctx,
-          signal: params.signal,
-          onUpdate: params.onUpdate,
-          bridgeDispatch: params.bridgeDispatch,
-        }),
+    ...runWithToolTurnHandoffContext(params.owner.handoffRow, () =>
+      createPendingBridgeStates(newPendingRequests, {
+        inbox: params.owner.inbox,
+        results: params.owner.results,
+        sessionStore: params.owner.sessionStore,
+        runtime: params.runtime,
+        catalogProjection: params.catalogProjection,
+        namespaceRuntime: params.namespaceRuntime,
+        parentToolCallId: params.parentToolCallId,
+        codeModeRunId: params.codeModeReplayId,
+        remainingMs: params.budget.deadlineMs - performance.now(),
+        completionRequired: params.owner.completionRequired,
+        activeRunId: params.owner.runId,
+        ctx: params.ctx,
+        signal: params.signal,
+        onUpdate: params.onUpdate,
+        bridgeDispatch: params.bridgeDispatch,
+      }),
     ),
   );
 }
@@ -637,7 +630,7 @@ export async function runWait(params: {
 }) {
   removeExpiredRuns();
   const state = resolveCodeModeWaitRun(params.runId, params.ctx);
-  handoffRows.set(state.owner, { toolCallId: params.toolCallId });
+  state.owner.handoffRow.toolCallId = params.toolCallId;
   params.onRuntime?.(state.runtime);
   const retainedHandoff = state.owner.takeHandoff(params.toolCallId);
   if (retainedHandoff) {

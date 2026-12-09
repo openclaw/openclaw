@@ -107,8 +107,11 @@ Unmarked crash recovery has no requester source captured by graceful shutdown.
 A running sub-agent uses the requester source its run record saved at spawn. Without
 an exact recorded source, recovery records a visible refusal. It does not
 reconstruct authority from the session owner or queued-input provenance.
-If writing the refusal fails, the Gateway keeps the recovery marker and tries again
-at the next startup.
+After saving the refusal in the conversation, the Gateway ends any remaining run
+and clears its recovery marker. Later startups leave the saved notice in place.
+If writing the refusal fails, the Gateway keeps the marker and tries again at the
+next startup. A marker that names a successfully completed run is cleared without
+starting a turn or adding a notice.
 
 The restart-loop breaker (three unclean boots within five minutes) is the crash
 resume budget. While it is tripped, crashed runs are recorded as stopped and their

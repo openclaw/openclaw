@@ -18,6 +18,7 @@ import { resolveCronDeliveryPlan } from "../delivery-plan.js";
 import { normalizeCronRunJobId } from "../run-history.js";
 import { removeCronJobBaseSession } from "../session-reaper.js";
 import { removeStaleCronJobFamilyRowsByKey } from "../store.js";
+import { hasCanonicalCronDeliveryMode } from "../store/delivery-codec.js";
 import type { CronJobMutation } from "../store/job-mutations.types.js";
 import { systemOwnedDeclarationKeyNamespace } from "../system-owned-declaration.js";
 import type { CronJobCreate, CronJobPatch } from "../types.js";
@@ -330,7 +331,9 @@ async function updateLoadedJob(params: {
         clearRetargetedCronDeliveryAccount(
           nextJob.delivery,
           patch.delivery,
-          resolveCronDeliveryPlan(previousJob),
+          hasCanonicalCronDeliveryMode(previousJob.delivery)
+            ? resolveCronDeliveryPlan(previousJob)
+            : null,
           resolveCronDeliveryPlan(nextJob),
         )
       ) {

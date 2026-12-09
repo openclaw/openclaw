@@ -16,9 +16,9 @@ import {
 import { registerSettingsSidebarEnglish } from "../i18n/locales/en-settings-sidebar.ts";
 import {
   isConfigSaveFailureStatus,
+  type ConfigAutoSaveStatus,
   type ConfigSaveFailureStatus,
-} from "../lib/config/config-save-failure.ts";
-import type { ConfigAutoSaveStatus } from "../lib/config/config-state-model.ts";
+} from "../lib/config/config-state-model.ts";
 import { formatUiError } from "../lib/format-error.ts";
 import { t } from "../lib/reactive/i18n.ts";
 import { ConfigError } from "./config-error.tsx";
@@ -37,6 +37,7 @@ export type SettingsSaveIndicatorProps = {
   applying: boolean;
   applyDisabled: boolean;
   presentationRetired: () => Promise<void>;
+  retryBlockedByGateway: boolean;
   onRetry: () => Promise<unknown>;
   onSave: () => Promise<unknown>;
   onReload: () => Promise<unknown>;
@@ -221,7 +222,12 @@ export function SettingsSaveIndicator(props: SettingsSaveIndicatorProps) {
           {(reason) => <p class="settings-save-indicator__reason">{reason()}</p>}
         </Show>
         <div class="settings-save-indicator__actions">
-          <Show when={card.failure.kind !== "recovery"}>
+          <Show
+            when={
+              card.failure.kind !== "recovery" &&
+              (card.failure.kind !== "error" || !props.retryBlockedByGateway)
+            }
+          >
             <button
               class="btn btn--sm primary settings-save-indicator__action"
               type="button"
