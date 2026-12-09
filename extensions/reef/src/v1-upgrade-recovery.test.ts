@@ -3,8 +3,14 @@ import { mkdir, readFile, realpath, writeFile } from "node:fs/promises";
 import path from "node:path";
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import { validateJsonSchemaValue, type JsonSchemaObject } from "openclaw/plugin-sdk/json-schema-runtime";
-import { createPluginStateKeyedStoreForTests, resetPluginStateStoreForTests } from "openclaw/plugin-sdk/plugin-state-test-runtime";
-import type { PluginDoctorStateMigrationContext } from "openclaw/plugin-sdk/runtime-doctor-migrations";
+import {
+  createPluginStateKeyedStoreForTests,
+  resetPluginStateStoreForTests,
+} from "openclaw/plugin-sdk/plugin-state-test-runtime";
+import type {
+  OpenKeyedStoreOptions,
+  PluginDoctorStateMigrationContext,
+} from "openclaw/plugin-sdk/runtime-doctor-migrations";
 import { closeOpenClawStateDatabaseAsync } from "openclaw/plugin-sdk/sqlite-runtime-testing";
 import { afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { stateMigrations } from "../doctor-contract-api.js";
@@ -70,7 +76,9 @@ function digest(bytes: Uint8Array): string {
 }
 
 async function readRecoveryFixture() {
-  if (!fixturePath || !/^[0-9a-f]{64}$/.test(fixtureDigest ?? "")) throw new Error("An independently admitted fixture path and SHA256 are required");
+  if (!fixturePath || !/^[0-9a-f]{64}$/.test(fixtureDigest ?? "")) {
+    throw new Error("An independently admitted fixture path and SHA256 are required");
+  }
   const manifest = await readFile(fixturePath);
   expect(digest(manifest)).toBe(fixtureDigest);
   const schema = JSON.parse(
@@ -84,16 +92,24 @@ async function readRecoveryFixture() {
     value: JSON.parse(manifest.toString("utf8")) as unknown,
     applyDefaults: false,
   });
-  if (!validation.ok) throw new Error(JSON.stringify(validation.errors));
+  if (!validation.ok) {
+    throw new Error(JSON.stringify(validation.errors));
+  }
   const selected = validation.value as RecoveryFixture;
-  if (!selected.recovery) throw new Error("Authentic released-state and installed recovery receipts are required");
+  if (!selected.recovery) {
+    throw new Error("Authentic released-state and installed recovery receipts are required");
+  }
   const root = await realpath(path.dirname(fixturePath));
   const files = new Map<string, Buffer>();
   const identities = new Map<string, FileIdentity>();
   for (const entry of selected.files) {
-    if (files.has(entry.path)) throw new Error("Duplicate fixture file");
+    if (files.has(entry.path)) {
+      throw new Error("Duplicate fixture file");
+    }
     const resolved = await realpath(path.resolve(root, entry.path));
-    if (!resolved.startsWith(root + path.sep)) throw new Error("Fixture file escapes custody");
+    if (!resolved.startsWith(root + path.sep)) {
+      throw new Error("Fixture file escapes custody");
+    }
     const bytes = await readFile(resolved);
     expect(bytes.length, entry.path).toBe(entry.bytes);
     expect(digest(bytes), entry.path).toBe(entry.sha256);
@@ -104,16 +120,38 @@ async function readRecoveryFixture() {
     expect(identities.get(entry.path)).toEqual(entry);
     return files.get(entry.path)!;
   };
-  for (const receipt of [selected.recovery.producerReceipt, selected.recovery.baselinePackage, selected.recovery.candidatePackage, selected.recovery.rollbackPackage, selected.recovery.installedSetupReceipt]) requireFile(receipt);
+  for (const receipt of [
+    selected.recovery.producerReceipt,
+    selected.recovery.baselinePackage,
+    selected.recovery.candidatePackage,
+    selected.recovery.rollbackPackage,
+    selected.recovery.installedSetupReceipt,
+  ]) {
+    requireFile(receipt);
+  }
   const expectedValue: unknown = JSON.parse(requireFile(selected.recovery.expected).toString("utf8"));
   const expectedValidation = validateJsonSchemaValue({
-    schema: { $defs: schema.$defs, $ref: "#/$defs/recoveryExpected" },
+    schema: { $defs: schema.$defs, $ref: "#/$defs/recoveryExpected" } as JsonSchemaObject,
     value: expectedValue,
     applyDefaults: false,
   });
-  if (!expectedValidation.ok) throw new Error(JSON.stringify(expectedValidation.errors));
-  expect(selected.recovery.legacyFiles.map((entry) => entry.destination).toSorted()).toEqual(["audit.jsonl", "delivered.json", "identity.json", "keys.json", "replay.jsonl", "reviews.json", "setup-session.json"]);
-  for (const entry of selected.recovery.legacyFiles) if (!files.has(entry.source)) throw new Error("Missing authentic legacy file");
+  if (!expectedValidation.ok) {
+    throw new Error(JSON.stringify(expectedValidation.errors));
+  }
+  expect(selected.recovery.legacyFiles.map((entry) => entry.destination).toSorted()).toEqual([
+    "audit.jsonl",
+    "delivered.json",
+    "identity.json",
+    "keys.json",
+    "replay.jsonl",
+    "reviews.json",
+    "setup-session.json",
+  ]);
+  for (const entry of selected.recovery.legacyFiles) {
+    if (!files.has(entry.source)) {
+      throw new Error("Missing authentic legacy file");
+    }
+  }
   return {
     fixture: selected,
     expected: expectedValidation.value as Expected,
@@ -127,7 +165,9 @@ async function readRecoveryFixture() {
 function params() {
   const env = { OPENCLAW_STATE_DIR: stateDir };
   const context: PluginDoctorStateMigrationContext = {
-    openPluginStateKeyedStore: (options) => createPluginStateKeyedStoreForTests("reef", { ...options, env }),
+    openPluginStateKeyedStore<T>(options: OpenKeyedStoreOptions) {
+      return createPluginStateKeyedStoreForTests<T>("reef", { ...options, env });
+    },
   };
   return { config, env, stateDir, oauthDir: path.join(stateDir, "oauth"), context };
 }
@@ -158,18 +198,29 @@ async function expectPreserved() {
   expect(verifyReceipt(completed.receipt, keys.signing.publicKey)).toBe(true);
   expect(completed.receipt.bodyHash).toBe(bodyHash(completed.body));
   expect(await stores.replay.claim(completed.peer, completed.id, completed.envelopeHash)).toBe("duplicate");
-  expect(await stores.replay.completed(completed.peer, completed.id)).toEqual({ receipt: completed.receipt, body: completed.body });
+  expect(await stores.replay.completed(completed.peer, completed.id)).toEqual({
+    receipt: completed.receipt,
+    body: completed.body,
+  });
   expect(await stores.reviews.list()).toEqual(expected.reviews);
-  for (const review of expected.reviews) expect((await stores.reviews.observeDecision(review.approvalDigest)).value).toBe("pending");
-  for (const id of expected.delivered) expect(await stores.delivered.status(id)).toBe("delivered");
+  for (const review of expected.reviews) {
+    expect((await stores.reviews.observeDecision(review.approvalDigest)).value).toBe("pending");
+  }
+  for (const id of expected.delivered) {
+    expect(await stores.delivered.status(id)).toBe("delivered");
+  }
   const reef = ReefChannelConfigSchema.parse(expected.binding);
   const trust = openReefTrustStore(runtime, reef);
-  for (const [peer, value] of Object.entries(expected.trust)) expect(await trust.get(peer)).toEqual(value);
+  for (const [peer, value] of Object.entries(expected.trust)) {
+    expect(await trust.get(peer)).toEqual(value);
+  }
   return { runtime, stores };
 }
 
 describe.skipIf(!fixturePath && !fixtureDigest)("Reef v1 authentic durable recovery", () => {
-  beforeAll(async () => { ({ fixture, expected, sourceConfig, custody } = await readRecoveryFixture()); });
+  beforeAll(async () => {
+    ({ fixture, expected, sourceConfig, custody } = await readRecoveryFixture());
+  });
   beforeEach(async () => {
     stateDir = createStateTestDirectory();
     legacyDir = path.join(stateDir, "data", "reef");
@@ -181,9 +232,19 @@ describe.skipIf(!fixturePath && !fixtureDigest)("Reef v1 authentic durable recov
         reef: { ...sourceConfig.channels?.reef, stateDir: legacyDir },
       },
     } as OpenClawConfig;
-    for (const entry of fixture.recovery!.legacyFiles) await writeFile(path.join(legacyDir, entry.destination), custody.get(entry.source)!, { mode: 0o600, flag: "wx" });
+    for (const entry of fixture.recovery!.legacyFiles) {
+      await writeFile(path.join(legacyDir, entry.destination), custody.get(entry.source)!, {
+        mode: 0o600,
+        flag: "wx",
+      });
+    }
   });
-  afterEach(async () => { if (stateDir) await cleanupStateTestDirectory(stateDir); stateDir = ""; });
+  afterEach(async () => {
+    if (stateDir) {
+      await cleanupStateTestDirectory(stateDir);
+    }
+    stateDir = "";
+  });
 
   it("V1-06 imports authentic durable state and retains it across physical close/reopen", async () => {
     await migrate();
@@ -199,12 +260,18 @@ describe.skipIf(!fixturePath && !fixtureDigest)("Reef v1 authentic durable recov
     expect(await new ReefInboxCursorStore(createRuntime(stateDir), expected.binding).load()).toBe(17);
     await migrate();
     await expectPreserved();
-    for (const entry of fixture.recovery!.legacyFiles) expect(await readFile(path.join(legacyDir, entry.destination + ".migrated"))).toEqual(custody.get(entry.source));
+    for (const entry of fixture.recovery!.legacyFiles) {
+      expect(await readFile(path.join(legacyDir, entry.destination + ".migrated"))).toEqual(
+        custody.get(entry.source),
+      );
+    }
   });
 
   it("V1-07 retains the migration barrier after interruption and resumes from actual archived bytes", async () => {
     const first = stateMigrations.find((entry) => entry.id === "reef-keys-json-to-plugin-state");
-    if (!first) throw new Error("Maintained identity migration is missing");
+    if (!first) {
+      throw new Error("Maintained identity migration is missing");
+    }
     expect((await first.migrateLegacyState(params())).warnings).toEqual([]);
     await reopen();
     await expect(loadKeys(createRuntime(stateDir))).rejects.toThrow();
@@ -212,8 +279,23 @@ describe.skipIf(!fixturePath && !fixtureDigest)("Reef v1 authentic durable recov
     await reopen();
     await expectPreserved();
     const vector = fixture.vectors.find((entry) => entry.envelope.id === expected.completedReplay.id);
-    if (!vector) throw new Error("Missing authentic completed envelope");
+    if (!vector) {
+      throw new Error("Missing authentic completed envelope");
+    }
     const { stores } = await expectPreserved();
-    await expect(openClaimed({ envelope: vector.envelope, self: vector.envelope.to, recipientEncryptionSecretKey: expected.keys.encryption.secretKey, senderSigningPublicKey: vector.sender.signing.publicKey, replayStore: stores.replay, now: vector.envelope.ts })).resolves.toEqual({ claim: "duplicate", receipt: expected.completedReplay.receipt, body: vector.body });
+    await expect(
+      openClaimed({
+        envelope: vector.envelope,
+        self: vector.envelope.to,
+        recipientEncryptionSecretKey: expected.keys.encryption.secretKey,
+        senderSigningPublicKey: vector.sender.signing.publicKey,
+        replayStore: stores.replay,
+        now: vector.envelope.ts,
+      }),
+    ).resolves.toEqual({
+      claim: "duplicate",
+      receipt: expected.completedReplay.receipt,
+      body: vector.body,
+    });
   });
 });

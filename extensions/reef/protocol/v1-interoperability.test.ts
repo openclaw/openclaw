@@ -7,7 +7,14 @@ import { validateJsonSchemaValue, type JsonSchemaObject } from "openclaw/plugin-
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import type { AuditStore } from "./audit.js";
 import { canonicalBytes, sha256Hex } from "./canonical.js";
-import { bodyHash, openClaimed, seal, type Envelope, type MessageBody, type ReplayStore } from "./envelope.js";
+import {
+  bodyHash,
+  openClaimed,
+  seal,
+  type Envelope,
+  type MessageBody,
+  type ReplayStore,
+} from "./envelope.js";
 import type { IdentityKeyPair } from "./identity.js";
 import { confirmDelivery, signReceipt, verifyReceipt, type SignedReceipt } from "./receipts.js";
 
@@ -59,7 +66,10 @@ type Protocol = {
   verifyReceipt: typeof verifyReceipt;
   confirmDelivery: typeof confirmDelivery;
 };
-type DurableReplay = ReplayStore & { consume(peer: string, id: string): Promise<void> };
+type DurableReplay = ReplayStore & {
+  readonly path: string;
+  consume(peer: string, id: string): Promise<void>;
+};
 type NodeProtocol = {
   FileReplayStore: new (file: string, key: Uint8Array) => DurableReplay;
   JsonlAuditStore: new (file: string, key: Uint8Array) => AuditStore;
@@ -99,14 +109,20 @@ async function admittedFixture() {
   ) as JsonSchemaObject;
   const value: unknown = JSON.parse(manifest.toString("utf8"));
   const validation = validateJsonSchemaValue({ schema, value, applyDefaults: false });
-  if (!validation.ok) throw new Error(JSON.stringify(validation.errors));
+  if (!validation.ok) {
+    throw new Error(JSON.stringify(validation.errors));
+  }
   const selected = validation.value as Fixture;
   const root = await realpath(path.dirname(fixturePath));
   const files = new Map<string, FileIdentity>();
   for (const entry of selected.files) {
-    if (files.has(entry.path)) throw new Error("Duplicate fixture file: " + entry.path);
+    if (files.has(entry.path)) {
+      throw new Error("Duplicate fixture file: " + entry.path);
+    }
     const resolved = await realpath(path.resolve(root, entry.path));
-    if (!resolved.startsWith(root + path.sep)) throw new Error("Fixture file escapes custody");
+    if (!resolved.startsWith(root + path.sep)) {
+      throw new Error("Fixture file escapes custody");
+    }
     const bytes = await readFile(resolved);
     expect(bytes.length, entry.path).toBe(entry.bytes);
     expect(digest(bytes), entry.path).toBe(entry.sha256);
@@ -114,30 +130,61 @@ async function admittedFixture() {
   }
   const requireFile = (entry: FileIdentity) => expect(files.get(entry.path)).toEqual(entry);
   for (const source of [selected.standalone, selected.bundled]) {
-    for (const entry of [source.sourceManifest, source.compilerReceipt, source.buildReceipt, source.installedManifest]) requireFile(entry);
+    for (const entry of [
+      source.sourceManifest,
+      source.compilerReceipt,
+      source.buildReceipt,
+      source.installedManifest,
+    ]) {
+      requireFile(entry);
+    }
   }
   expect(selected.standalone.repository).toBe("openclaw/reef");
   expect(selected.bundled.repository).toBe("openclaw/openclaw");
   expect(selected.vectors.map((entry) => entry.producer).toSorted()).toEqual(["bundled", "standalone"]);
   expect(selected.baselines.map((entry) => entry.case).toSorted()).toEqual(["B01", "B02", "B03", "B04"]);
   for (const baseline of selected.baselines) {
-    expect(baseline.sourceCommit).toBe(baseline.case === "B04" ? selected.bundled.baselineCommit : selected.standalone.baselineCommit);
-    for (const entry of [baseline.commandReceipt, baseline.stdout, baseline.stderr, baseline.independentAcceptance]) requireFile(entry);
+    expect(baseline.sourceCommit).toBe(
+      baseline.case === "B04"
+        ? selected.bundled.baselineCommit
+        : selected.standalone.baselineCommit,
+    );
+    for (const entry of [
+      baseline.commandReceipt,
+      baseline.stdout,
+      baseline.stderr,
+      baseline.independentAcceptance,
+    ]) {
+      requireFile(entry);
+    }
   }
-  for (const vector of selected.vectors) requireFile(vector.producerReceipt);
+  for (const vector of selected.vectors) {
+    requireFile(vector.producerReceipt);
+  }
   for (const entrypoint of Object.values(selected.entrypoints)) {
-    if (!files.has(entrypoint) || !entrypoint.endsWith(".js")) throw new Error("Unadmitted emitted entrypoint");
+    if (!files.has(entrypoint) || !entrypoint.endsWith(".js")) {
+      throw new Error("Unadmitted emitted entrypoint");
+    }
   }
-  const protocol: Protocol = await import(pathToFileURL(path.resolve(root, selected.entrypoints.protocol)).href);
-  const node: NodeProtocol = await import(pathToFileURL(path.resolve(root, selected.entrypoints.node)).href);
-  for (const name of Object.keys(bundled) as Array<keyof Protocol>) expect(typeof protocol[name], name).toBe("function");
+  const protocol: Protocol = await import(
+    pathToFileURL(path.resolve(root, selected.entrypoints.protocol)).href
+  );
+  const node: NodeProtocol = await import(
+    pathToFileURL(path.resolve(root, selected.entrypoints.node)).href
+  );
+  for (const name of Object.keys(bundled) as Array<keyof Protocol>) {
+    expect(typeof protocol[name], name).toBe("function");
+  }
   expect(typeof node.FileReplayStore).toBe("function");
   expect(typeof node.JsonlAuditStore).toBe("function");
   return { fixture: selected, standalone: protocol, durable: node };
 }
 
 function replay() {
-  return new durable.FileReplayStore(path.join(temporary, String(sequence++) + ".jsonl"), new Uint8Array(32).fill(19));
+  return new durable.FileReplayStore(
+    path.join(temporary, String(sequence++) + ".jsonl"),
+    new Uint8Array(32).fill(19),
+  );
 }
 
 function options(vector: Vector, store: ReplayStore, envelope = vector.envelope) {
@@ -161,34 +208,72 @@ describe.skipIf(!fixturePath && !fixtureDigest)("Reef v1 admitted interoperabili
     temporary = await mkdtemp(path.join(os.tmpdir(), "openclaw-reef-v1-"));
   });
   afterAll(async () => {
-    if (temporary) await rm(temporary, { recursive: true, force: true });
+    if (temporary) {
+      await rm(temporary, { recursive: true, force: true });
+    }
   });
 
   it("V1-01 and V1-02 open authentic opposite-implementation bytes and receipts", async () => {
     for (const vector of fixture.vectors) {
       const consumer = vector.producer === "standalone" ? bundled : standalone;
-      expect(Buffer.from(consumer.canonicalBytes(vector.envelope)).toString("base64")).toBe(vector.canonicalEnvelopeBase64);
+      expect(Buffer.from(consumer.canonicalBytes(vector.envelope)).toString("base64")).toBe(
+        vector.canonicalEnvelopeBase64,
+      );
       expect(consumer.bodyHash(vector.body)).toBe(vector.bodyHash);
       const store = replay();
-      await expect(consumer.openClaimed(options(vector, store))).resolves.toEqual({ claim: "new", body: vector.body, envelopeHash: sha256Hex(canonicalBytes(vector.envelope)) });
+      await expect(consumer.openClaimed(options(vector, store))).resolves.toEqual({
+        claim: "new",
+        body: vector.body,
+        envelopeHash: sha256Hex(canonicalBytes(vector.envelope)),
+      });
       expect(consumer.verifyReceipt(vector.receipt, vector.recipient.signing.publicKey)).toBe(true);
-      expect(Buffer.from(consumer.canonicalBytes(vector.receipt)).toString("base64")).toBe(vector.canonicalReceiptBase64);
+      expect(Buffer.from(consumer.canonicalBytes(vector.receipt)).toString("base64")).toBe(
+        vector.canonicalReceiptBase64,
+      );
       const { signature: _signature, ...receiptBody } = vector.receipt;
       expect(consumer.signReceipt(receiptBody, vector.recipient.signing.secretKey)).toEqual(vector.receipt);
       expect(vector.receipt.id).toBe(vector.envelope.id);
       expect(vector.receipt.bodyHash).toBe(vector.bodyHash);
       expect(vector.receipt.status).toBe("accepted");
-      await store.complete(vector.envelope.from.split("#")[0]!, vector.envelope.id, vector.receipt, vector.body);
-      await expect(consumer.openClaimed(options(vector, store))).resolves.toEqual({ claim: "duplicate", receipt: vector.receipt, body: vector.body });
+      await store.complete(
+        vector.envelope.from.split("#")[0]!,
+        vector.envelope.id,
+        vector.receipt,
+        vector.body,
+      );
+      await expect(consumer.openClaimed(options(vector, store))).resolves.toEqual({
+        claim: "duplicate",
+        receipt: vector.receipt,
+        body: vector.body,
+      });
     }
   });
 
   it("V1-02 crosses both real writers and opposite receivers with fresh ciphertext", async () => {
     for (const [producer, consumer] of [[bundled, standalone], [standalone, bundled]] as const) {
       const vector = fixture.vectors[0]!;
-      const envelope = producer.seal({ id: vector.envelope.id, from: vector.envelope.from, to: vector.envelope.to, ts: vector.envelope.ts, body: vector.body, senderSigningSecretKey: vector.sender.signing.secretKey, recipientEncryptionPublicKey: vector.recipient.encryption.publicKey });
-      await expect(consumer.openClaimed(options(vector, replay(), envelope))).resolves.toMatchObject({ claim: "new", body: vector.body });
-      const receipt = consumer.signReceipt({ id: envelope.id, bodyHash: consumer.bodyHash(vector.body), auditHead: vector.receipt.auditHead, status: "accepted" }, vector.recipient.signing.secretKey);
+      const envelope = producer.seal({
+        id: vector.envelope.id,
+        from: vector.envelope.from,
+        to: vector.envelope.to,
+        ts: vector.envelope.ts,
+        body: vector.body,
+        senderSigningSecretKey: vector.sender.signing.secretKey,
+        recipientEncryptionPublicKey: vector.recipient.encryption.publicKey,
+      });
+      await expect(consumer.openClaimed(options(vector, replay(), envelope))).resolves.toMatchObject({
+        claim: "new",
+        body: vector.body,
+      });
+      const receipt = consumer.signReceipt(
+        {
+          id: envelope.id,
+          bodyHash: consumer.bodyHash(vector.body),
+          auditHead: vector.receipt.auditHead,
+          status: "accepted",
+        },
+        vector.recipient.signing.secretKey,
+      );
       expect(producer.verifyReceipt(receipt, vector.recipient.signing.publicKey)).toBe(true);
       expect(producer.verifyReceipt(receipt, vector.wrongRecipient.signing.publicKey)).toBe(false);
     }
@@ -211,8 +296,17 @@ describe.skipIf(!fixturePath && !fixtureDigest)("Reef v1 admitted interoperabili
       ];
       for (const change of changes) {
         const store = replay();
-        await expect(consumer.openClaimed({ ...options(vector, store), envelope: { ...envelope, ...change } })).rejects.toMatchObject({ code: "bad_signature" });
-        await expect(consumer.openClaimed(options(vector, store))).resolves.toMatchObject({ claim: "new", body: vector.body });
+        await expect(
+          consumer.openClaimed({
+            ...options(vector, store),
+            envelope: { ...envelope, ...change },
+          }),
+        ).rejects.toMatchObject({ code: "bad_signature" });
+        await expect(readFile(store.path)).rejects.toMatchObject({ code: "ENOENT" });
+        await expect(consumer.openClaimed(options(vector, store))).resolves.toMatchObject({
+          claim: "new",
+          body: vector.body,
+        });
       }
       const rejectedOptions = [
         [{ senderSigningPublicKey: undefined }, "not_pinned"],
@@ -223,10 +317,22 @@ describe.skipIf(!fixturePath && !fixtureDigest)("Reef v1 admitted interoperabili
       ] as const;
       for (const [change, code] of rejectedOptions) {
         const store = replay();
-        await expect(consumer.openClaimed({ ...options(vector, store), ...change })).rejects.toMatchObject({ code });
-        await expect(consumer.openClaimed(options(vector, store))).resolves.toMatchObject({ claim: "new", body: vector.body });
+        await expect(
+          consumer.openClaimed({ ...options(vector, store), ...change }),
+        ).rejects.toMatchObject({ code });
+        await expect(consumer.openClaimed(options(vector, store))).resolves.toMatchObject({
+          claim: "new",
+          body: vector.body,
+        });
       }
-      await expect(consumer.openClaimed({ ...options(vector, replay()), envelope: Object.assign({}, envelope, { extra: true }) })).rejects.toMatchObject({ code: "malformed" });
+      const malformedStore = replay();
+      await expect(
+        consumer.openClaimed({
+          ...options(vector, malformedStore),
+          envelope: Object.assign({}, envelope, { extra: true }),
+        }),
+      ).rejects.toMatchObject({ code: "malformed" });
+      await expect(readFile(malformedStore.path)).rejects.toMatchObject({ code: "ENOENT" });
     }
   });
 
@@ -300,14 +406,19 @@ describe.skipIf(!fixturePath && !fixtureDigest)("Reef v1 admitted interoperabili
     await appendFile(replayFile, '{"op":');
     const recovered = new durable.FileReplayStore(replayFile, bodyKey);
     expect(await recovered.claim(peer, vector.envelope.id, envelopeHash)).toBe("duplicate");
-    expect(await recovered.completed(peer, vector.envelope.id)).toEqual({ receipt: vector.receipt, body: vector.body });
+    expect(await recovered.completed(peer, vector.envelope.id)).toEqual({
+      receipt: vector.receipt,
+      body: vector.body,
+    });
     expect(await readFile(replayFile)).toEqual(completeBytes);
     expect(await recovered.claim(peer, vector.envelope.id, "0".repeat(64))).toBe("mismatch");
     const wrongKey = new durable.FileReplayStore(replayFile, new Uint8Array(32).fill(30));
     await expect(wrongKey.completed(peer, vector.envelope.id)).rejects.toThrow();
     const corruptFile = path.join(temporary, String(sequence++) + ".corrupt.jsonl");
     await writeFile(corruptFile, Buffer.concat([completeBytes, Buffer.from('{"op":\n')]));
-    await expect(new durable.FileReplayStore(corruptFile, bodyKey).completed(peer, vector.envelope.id)).rejects.toThrow();
+    await expect(
+      new durable.FileReplayStore(corruptFile, bodyKey).completed(peer, vector.envelope.id),
+    ).rejects.toThrow();
     const auditFile = path.join(temporary, String(sequence++) + ".recovery.audit.jsonl");
     const auditKey = new Uint8Array(32).fill(31);
     const audit = new durable.JsonlAuditStore(auditFile, auditKey);
@@ -318,5 +429,4 @@ describe.skipIf(!fixturePath && !fixtureDigest)("Reef v1 admitted interoperabili
     expect(await new durable.JsonlAuditStore(auditFile, auditKey).entries()).toEqual(entries);
     expect(await readFile(auditFile)).toEqual(auditBytes);
   });
-
 });
