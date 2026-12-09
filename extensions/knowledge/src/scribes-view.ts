@@ -743,9 +743,7 @@ function detail(
   }
 
   root.append(crumb, head, feedback);
-  if (scribe.unavailable) {
-    root.append(el("div", t("knowledge.scribes.supplied.unavailable"), "knowledge-notice"));
-  } else if (job && needsUpgrade(snapshot)) {
+  if (job && needsUpgrade(snapshot)) {
     root.append(upgradeNotice(ui, snapshot, job, agentId));
   } else if (job && snapshot.runMessage?.state === "differs") {
     root.append(updateNotice(ui, snapshot, job, agentId, snapshot.runMessage.current));
