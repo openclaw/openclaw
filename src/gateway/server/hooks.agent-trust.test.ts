@@ -220,6 +220,7 @@ describe("dispatchAgentHook trust handling", () => {
     );
 
     expect(deferHookWakeMock).toHaveBeenCalledExactlyOnceWith({
+      hookAction: "wake",
       text: "Mapped wake",
       agentId: "hooks",
       expectedTarget: {

@@ -45,7 +45,7 @@ describe("device placement projection", () => {
     [
       "missing live capacity",
       { workerSlots: undefined },
-      "Device capacity is unavailable. Restart its session hosting and try again.",
+      "Session capacity unknown. Pick another device.",
     ],
     [
       "offline durable host",

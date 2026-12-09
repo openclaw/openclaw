@@ -142,9 +142,11 @@ suite.define(() => {
         if (!restored) {
           const recoverySummary =
             rollbackStatus === "unknown"
-              ? "OpenClaw couldn’t confirm that it restored the previous settings."
-              : "OpenClaw couldn’t restore the previous settings.";
-          expect(await indicator.textContent()).toContain(recoverySummary);
+              ? "OpenClaw can’t confirm whether settings were restored."
+              : "Settings weren’t restored.";
+          const recoveryText = await indicator.textContent();
+          expect(recoveryText).toContain(recoverySummary);
+          expect(recoveryText).toContain("Any unsaved edits are still here.");
           expect(await prefix.inputValue()).toBe("retained draft");
           const secondPage = await context.newPage();
           const secondGateway = await installMockGateway(secondPage, {

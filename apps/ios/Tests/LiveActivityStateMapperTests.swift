@@ -339,6 +339,11 @@ struct LiveActivityStateMapperTests {
 
     @MainActor
     @Test func `voice meter drops samples during busy turns`() async throws {
+        let defaults = UserDefaults.standard
+        let previous = defaults.object(forKey: LiveActivityPreference.key)
+        defaults.set(true, forKey: LiveActivityPreference.key)
+        defer { defaults.set(previous, forKey: LiveActivityPreference.key) }
+
         let manager = LiveActivityManager(restoreExistingActivity: false)
         defer { manager.endActivity(reason: "test") }
         let voice = LiveActivityVoiceInput(isListening: true, isSpeaking: false, isMuted: false, samples: nil)
