@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { pruneMapToMaxSize, touchBoundedSet } from "./map-size.js";
 
 it("refreshes repeated set keys and prunes all excess oldest entries", () => {
@@ -15,6 +15,27 @@ describe("pruneMapToMaxSize", () => {
     ["b", 2],
     ["c", 3],
   ] as const;
+
+  it("prunes excess entries without restarting iteration for each deletion", () => {
+    const map = new Map(Array.from({ length: 64 }, (_, key) => [key, `value-${key}`] as const));
+    const traversals = [
+      vi.spyOn(map, "keys"),
+      vi.spyOn(map, "entries"),
+      vi.spyOn(map, "values"),
+      vi.spyOn(map, Symbol.iterator),
+      vi.spyOn(map, "forEach"),
+    ];
+    try {
+      pruneMapToMaxSize(map, 2);
+      const starts = traversals.reduce((count, spy) => count + spy.mock.calls.length, 0);
+      expect(starts).toBeLessThanOrEqual(1);
+      expect([...map.keys()]).toEqual([62, 63]);
+    } finally {
+      for (const spy of traversals) {
+        spy.mockRestore();
+      }
+    }
+  });
 
   it.each([
     {
