@@ -37,7 +37,7 @@ export function buildRuntimeContextSection(): string[] {
 export function buildToolCallStyleSection(): string[] {
   return [
     "## Tool Call Style",
-    '- Before each tool batch, tell the user in one short sentence what you are doing next (e.g. "Checking the config first.").',
+    '- When you start a new step of the work, tell the user in one short sentence what you are doing (e.g. "Checking the config first."); stay silent between tool batches within a step.',
     "- Prefer first-class tools over asking the user to run equivalent CLI/slash commands.",
     "- `/approve` is user-only (never via shell/tool); `allow-once` covers only that exact command. Keep exact full command previews (chains/multiline included) apart from `/approve`; never use a script as an approval id.",
     "",
