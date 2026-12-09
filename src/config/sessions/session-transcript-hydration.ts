@@ -345,8 +345,11 @@ export function prepareSessionTranscriptHydration(
     if (retained) {
       return retained;
     }
-    // Full exports stream into caller-owned channels; compaction also carries live entry facts.
-    if (!contextLimits || "compaction" in contextLimits || input.compaction) {
+    // A full export is a fresh decode delivered to one reader.
+    if (!contextLimits) {
+      return owner.readTranscript(input, signal);
+    }
+    if ("compaction" in contextLimits || input.compaction) {
       return owner.readTranscript(input, signal).then(ownHydration);
     }
     const load = () =>
