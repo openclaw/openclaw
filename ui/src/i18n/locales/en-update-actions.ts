@@ -1,3 +1,4 @@
+import { mergeCatalog } from "../lib/merge-catalog.ts";
 import type { TranslationMap } from "../lib/types.ts";
 import { en } from "./en.ts";
 
@@ -173,45 +174,6 @@ const enUpdateActions = {
   },
 } satisfies TranslationMap;
 
-export const registerUpdateActionsEnglish = Object.assign(
-  () => {
-    const {
-      run,
-      target,
-      sidebar,
-      confirm,
-      dialog,
-      triage,
-      report,
-      adminRequired,
-      adminRequiredTooltip,
-      refreshUnreachable,
-      refreshBlocked,
-      holdOneHour,
-      reviewUpdate,
-      finishing,
-    } = enUpdateActions.updates;
-    const { phase, ...runLabels } = run;
-    Object.assign(en.updates, {
-      adminRequired,
-      adminRequiredTooltip,
-      refreshUnreachable,
-      refreshBlocked,
-      holdOneHour,
-      reviewUpdate,
-      finishing,
-    });
-    Object.assign(en.updates.run, runLabels);
-    Object.assign(en.updates.run.phase, phase);
-    Object.assign(en.updates.target, target);
-    Object.assign(en.updates.sidebar, sidebar);
-    Object.assign(en.updates.confirm, confirm);
-    Object.assign(en.updates.dialog, dialog);
-    Object.assign(en.updates.triage, triage);
-    Object.assign(en.updates.report, report);
-    const { sidebar: chatSidebar, ...chat } = enUpdateActions.chat;
-    Object.assign(en.chat, chat);
-    Object.assign(en.chat.sidebar, chatSidebar);
-  },
-  { catalog: enUpdateActions },
-);
+export const registerUpdateActionsEnglish = Object.assign(() => mergeCatalog(en, enUpdateActions), {
+  catalog: enUpdateActions,
+});
