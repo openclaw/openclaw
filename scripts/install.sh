@@ -3554,7 +3554,15 @@ try {
 } catch {}
 if (!matches) {
   console.error("Could not verify that the Gateway is running the installed OpenClaw release.");
-  if (rpc?.ok && expected.buildId) console.error("Installed build: %s\nServing build: %s", expected.buildId, rpc.server?.buildId ?? "unknown");
+  if (rpc?.ok && expected.buildId) {
+    const serving = rpc.server?.buildId;
+    console.error("Installed build: %s\nServing build: %s", expected.buildId, serving ?? "unknown");
+    if (serving && serving !== expected.buildId) {
+      const next = expected.version ? "To switch, run `openclaw update --tag " + expected.version + "`." :
+        "Check for a pending update with `openclaw update status`.";
+      console.error("The Gateway is running a different release. " + next);
+    }
+  }
   process.exitCode = 1;
 }' "$2"
 }
@@ -4134,9 +4142,9 @@ install_with_bun() {
                 expected_release="$("$BUN_PATH" -e '
                     try {
                         const buildId = require(process.argv[1]).buildId.trim();
-                        if (buildId && buildId.length <= 96) process.stdout.write(JSON.stringify({buildId}));
+                        if (buildId && buildId.length <= 96) process.stdout.write(JSON.stringify({buildId, version: process.argv[2]}));
                     } catch {}
-                ' "$package_root/dist/build-info.json")" || return 1
+                ' "$package_root/dist/build-info.json" "$resolved")" || return 1
                 [[ -n "$expected_release" ]] || ui_info "The installed package has no build ID. Checking Gateway health only."
             fi
             if [[ "$result" == installed || "$detail" != running ]]; then

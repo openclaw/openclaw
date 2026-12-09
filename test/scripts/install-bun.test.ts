@@ -457,6 +457,9 @@ describe("install.sh Bun runtime", () => {
       if (servingBuild === "previous") {
         expect(run.status, output(run)).toBe(1);
         expect(output(run)).toContain("Installed build: candidate\nServing build: previous");
+        expect(output(run)).toContain(
+          "The Gateway is running a different release. To switch, run `openclaw update --tag 2026.10.1`.",
+        );
         return;
       }
       expect(run.status, output(run)).toBe(policy === "unreadable" ? 1 : 0);
