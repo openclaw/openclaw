@@ -2318,6 +2318,94 @@ struct OnboardingAISetupTests {
             "provider-auto:vendor%2Flocal%3Av1%25beta%3Fx%23y")
     }
 
+    @Test(arguments: ["callback", "paste", "cancel"])
+    func browserSignInWaitsForConsentAndAcceptsEitherReturn(_ outcome: String) async throws {
+        let defaults = try #require(isolatedAISetupDefaults(prefix: "BrowserSignInReturn"))
+        let detects = AISetupSocketGeneration()
+        let read = AISetupRequestGate()
+        let url = try #require(URL(string: "ws://example.invalid"))
+        let signInURL = "https://provider.example/sign-in"
+        let harness = AISetupHarness(url: url) { _, request, _ in
+            switch request.method {
+            case "openclaw.setup.detect":
+                if detects.claim() > 0 { return persistedDetectedSetupResponse(id: request.id) }
+                return actionableDetectedSetupResponse(id: request.id)
+            case "openclaw.setup.auth.start":
+                let session = try #require(request.params["sessionId"] as? String)
+                return Data("""
+                {"type":"res","id":"\(request.id)","ok":true,"payload":{"sessionId":"\(session)","done":false,
+                "status":"running","step":{"id":"consent","type":"confirm","executor":"client","externalUrl":"\(signInURL)"}}}
+                """.utf8)
+            case "wizard.next":
+                if let answer = request.params["answer"] as? [String: Any] {
+                    if answer["stepId"] as? String == "consent" {
+                        #expect(answer["value"] as? Bool == true)
+                        return Data("""
+                        {"type":"res","id":"\(request.id)","ok":true,"payload":{"done":false,"status":"running",
+                        "step":{"id":"info","type":"note","executor":"client","externalUrl":"\(signInURL)"}}}
+                        """.utf8)
+                    }
+                    if answer["stepId"] as? String == "paste" {
+                        #expect(outcome == "paste")
+                        #expect(answer["value"] as? String == "fixture-return")
+                        return wizardDoneResponse(id: request.id, sessionID: "fixture")
+                    }
+                    #expect(answer["stepId"] as? String == "info")
+                    #expect(answer["value"] == nil)
+                    return Data("""
+                    {"type":"res","id":"\(request.id)","ok":true,"payload":{"done":false,"status":"running",
+                    "step":{"id":"paste","type":"text","executor":"client","externalUrl":"\(signInURL)"}}}
+                    """.utf8)
+                }
+                await read.wait()
+                if outcome == "callback" { return wizardDoneResponse(id: request.id, sessionID: "fixture") }
+                return Data("""
+                {"type":"res","id":"\(request.id)","ok":true,"payload":{"done":false,"status":"running",
+                "step":{"id":"paste","type":"text","executor":"client","externalUrl":"\(signInURL)"}}}
+                """.utf8)
+            case "wizard.cancel":
+                #expect(outcome == "cancel")
+                return Data(#"{"type":"res","id":"\#(request.id)","ok":true,"payload":{"status":"cancelled"}}"#.utf8)
+            default:
+                Issue.record("Unexpected setup request: \(request.method)")
+                return successfulEmptyResponse(id: request.id)
+            }
+        }
+        let model = harness.model(defaults: defaults)
+        await model.detectConnections()
+        let option = OnboardingAISetupModel.AuthOption(
+            id: "openai-token-sharing", brandId: "openai", label: "ChatGPT", hint: nil, groupLabel: nil,
+            icon: nil, website: nil, kind: "oauth", featured: true, modelTarget: nil)
+        await model.startProviderWizard(option, kind: .auth)?.value
+        await model.followBrowserSignInStep(try #require(model.authStep))
+        #expect(model.authStep?.id == "consent")
+        model.authConfirmation = true
+        await model.continueProviderAuth()?.value
+        await model.followBrowserSignInStep(try #require(model.authStep))
+        let paste = try #require(model.authStep)
+        #expect(wizardStepType(paste) == "text")
+        let observer = Task { await model.followBrowserSignInStep(paste) }
+        await read.waitUntilStarted()
+        #expect(!model.authBusy)
+        model.authText = "fixture-return"
+        let submission = switch outcome {
+        case "paste": model.continueProviderAuth()
+        case "cancel": model.cancelProviderAuth()
+        default: nil as Task<Void, Never>?
+        }
+        await read.release()
+        await submission?.value
+        await observer.value
+        if outcome == "cancel" {
+            #expect(model.activeAuthOption == nil)
+            #expect(!model.connected)
+        } else {
+            try await TestWait.observed("native sign-in completion") { model.connected }
+        }
+        #expect(model.authError == nil)
+        await harness.gateway.shutdown()
+    }
+
     @Test func `provider auth opens only safe external links`() {
         let safe = OnboardingProviderAuthLink.safeURL(
             "https://auth.openai.com/oauth/authorize?client_id=test"
