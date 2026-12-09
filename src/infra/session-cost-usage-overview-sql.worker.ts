@@ -35,17 +35,13 @@ import {
   QUARTER_MS,
   type UsageQuarterRange,
 } from "./session-cost-usage-quarters.js";
-import {
-  USAGE_COST_ROLLUP_FACTS_PREFIXES,
-  USAGE_COST_UNPRICED_FINGERPRINT,
-} from "./session-cost-usage-rollup-codec.js";
+import { USAGE_COST_ROLLUP_FACTS_PREFIXES } from "./session-cost-usage-rollup-codec.js";
 import { TOTAL_COLUMNS, type UsageTotalsColumns } from "./session-cost-usage-rows.js";
 import type { UsageDailyBucket } from "./session-cost-usage.types.js";
 import type { EngineConnection } from "./sql-connection.js";
 import { runSqliteReadSnapshotSync } from "./sqlite-transaction.js";
 
-type OverviewDatabase = UsageTablesDatabase &
-  Pick<DB, "session_windows" | "session_nodes" | "transcript_rewrite_watermarks">;
+type OverviewDatabase = UsageTablesDatabase & Pick<DB, "session_windows" | "session_nodes">;
 
 /** Raw creator inputs: the created actor JSON and the external delivery channel and account. */
 export type UsageOverviewSqlCreator = {
@@ -106,10 +102,8 @@ type UsageOverviewSqlReport = {
   population: number;
   /** Transcripts the rows fold. */
   instances: number;
-  /** Sessions without usage rows of this build's counting rules yet (refresh pending). */
+  /** Sessions without usage rows yet (refresh pending). */
   pending: number;
-  /** Sessions whose usage rows lag their transcript; their stored rows count. */
-  stale: number;
   refreshedAt: number;
   /** Cached sessions with timed activity in the range or any message. */
   counted: number;
@@ -154,9 +148,9 @@ type UsageOverviewSqlReport = {
    * to none: the page selection sees only page keys and cannot decide that itself.
    */
   pageHistoryElsewhere: Array<{ sessionKey: string; sessionId: string }>;
-  /** Sessions in `pending` or `stale`, for the usage refresh. */
+  /** Sessions without usage rows, for the usage refresh. */
   refresh: string[];
-  /** Transcript files in `pending` or `stale`, for the usage refresh. */
+  /** Transcript files without usage rows, for the usage refresh. */
   refreshFiles: string[];
 };
 
@@ -184,7 +178,6 @@ type ReportRow = {
   cached: number | null;
   counted: number | null;
   pending: number | null;
-  stale: number | null;
   latest: number | null;
   messages: number | null;
   errors: number | null;
@@ -274,7 +267,6 @@ function readUsageOverviewSqlInDatabase(
     /** Ascending start of each report day; a quarter belongs to the last day starting at or before it. */
     dayStarts: readonly number[];
     grouping: "instance" | "family";
-    pricingFingerprint: string;
     page: UsageOverviewSqlPageOrder;
     /** Retained transcript files beside the store since the range start, from usage discovery. */
     files: readonly UsageOverviewSqlFile[];
@@ -297,8 +289,6 @@ function readUsageOverviewSqlInDatabase(
   const one = (query: RawBuilder<{ count: number }>) => run(query)[0]?.count ?? 0;
   const internal = internalKey();
   const windows = sql`session_windows w WHERE w.transcript_updated_at >= ${params.startMs} AND NOT ${internal}`;
-  // Rows a build with other counting rules wrote are rebuilt by the refresh, never summed.
-  const currentVersion = currentRollupVersion();
   const agentPrefix = `agent:${params.agentId}:`;
   /* kysely-allow-raw: eligibility counts over the usage discovery population. */
   const refusals: Array<[UsageOverviewSqlRefusal, RawBuilder<{ count: number }>]> = [
@@ -539,8 +529,8 @@ function readUsageOverviewSqlInDatabase(
     totals?: RawBuilder<unknown>;
     rest?: RawBuilder<unknown>;
   }) =>
-    sql`${parts.kind} AS kind, ${parts.k1 ?? sql`NULL`} AS k1, ${parts.k2 ?? sql`NULL`} AS k2, ${parts.k3 ?? sql`NULL`} AS k3, ${parts.k4 ?? sql`NULL`} AS k4, ${parts.num ?? sql`NULL`} AS num, ${parts.rest ?? sql`count(*) AS sessions, 0 AS cached, 0 AS counted, 0 AS pending, 0 AS stale, NULL AS latest, 0 AS messages, 0 AS errors, NULL AS longest, 0 AS duration, 0 AS duration_count`}, ${parts.totals ?? sql.join(TOTAL_COLUMNS.map((name) => sql`0 AS ${ref(name)}`))}`;
-  const missingCount = sql`sum(miss.n) AS sessions, 0 AS cached, 0 AS counted, 0 AS pending, 0 AS stale, NULL AS latest, 0 AS messages, 0 AS errors, NULL AS longest, 0 AS duration, 0 AS duration_count`;
+    sql`${parts.kind} AS kind, ${parts.k1 ?? sql`NULL`} AS k1, ${parts.k2 ?? sql`NULL`} AS k2, ${parts.k3 ?? sql`NULL`} AS k3, ${parts.k4 ?? sql`NULL`} AS k4, ${parts.num ?? sql`NULL`} AS num, ${parts.rest ?? sql`count(*) AS sessions, 0 AS cached, 0 AS counted, 0 AS pending, NULL AS latest, 0 AS messages, 0 AS errors, NULL AS longest, 0 AS duration, 0 AS duration_count`}, ${parts.totals ?? sql.join(TOTAL_COLUMNS.map((name) => sql`0 AS ${ref(name)}`))}`;
+  const missingCount = sql`sum(miss.n) AS sessions, 0 AS cached, 0 AS counted, 0 AS pending, NULL AS latest, 0 AS messages, 0 AS errors, NULL AS longest, 0 AS duration, 0 AS duration_count`;
   const creator = sql`ps.creator_id`;
   const counted = sql`(ps.state < 2 AND (ps.first_at IS NOT NULL OR ps.messages > 0))`;
   const duration = sql`(ps.last_at - ps.first_at)`;
@@ -618,42 +608,27 @@ filt AS MATERIALIZED (
     substr(value, instr(value, ':') + 1) AS value
   FROM ${entries(filters)}
 ),
--- session_usage_sources has no session_id index; the member set is estimated small, so a
--- direct join scans every source per window. A materialized copy gets an automatic index.
+-- session_usage_sources has no session_id index, and a session's source may be keyed by its
+-- SQLite transcript or by an archive file; a materialized copy gets an automatic index.
 srcs AS MATERIALIZED (
-  SELECT session_id, source_id, checkpoint_generation, applied_seq, timed, scanned_at,
-    facts_updated_at IS rollup_updated_at AS stamped, ${currentVersion} AS current_version,
-    pricing_fingerprint IN (${params.pricingFingerprint}, ${USAGE_COST_UNPRICED_FINGERPRINT}) AS current_prices
+  SELECT session_id, source_id, scanned_at, ${countedRules("session_usage_sources")} AS counted
   FROM session_usage_sources WHERE session_id IS NOT NULL
 ),
--- The member set drives the join: its estimated size is small, so SQLite indexes the windows.
--- State 0: the rows hold every event of the current transcript generation at current prices;
--- 1: they lag it or were priced from another catalog, count as stored and are refreshed;
--- 2: no rows of this build's counting rules, nothing to count. Kept sources of deleted
--- sessions count as stored. A file counts as current when its rows were written after its
--- last change.
+-- Every source of this build's counting rules counts with its stored rows, whatever its
+-- refresh state: appends add to them in their transaction, and the refresh repairs a broken
+-- chain from its tail. State 2: no such rows yet, nothing to count.
 pop AS MATERIALIZED (
   SELECT a.row_id, w.session_id, w.transcript_updated_at AS mtime_ms, s.source_id,
-    CASE WHEN s.source_id IS NULL OR NOT s.current_version THEN 2
-      WHEN s.stamped AND s.timed = 1 AND s.current_prices
-        AND s.checkpoint_generation IS rw.generation
-        AND s.applied_seq IS (SELECT max(e.seq) FROM transcript_events e WHERE e.session_id = w.session_id)
-        THEN 0
-      ELSE 1 END AS state,
+    CASE WHEN s.source_id IS NULL OR NOT s.counted THEN 2 ELSE 0 END AS state,
     coalesce(s.scanned_at, 0) AS scanned_at, NULL AS file_idx
   FROM attr a CROSS JOIN session_windows w ON w.session_id = a.session_id
   LEFT JOIN srcs s ON s.session_id = w.session_id
-  LEFT JOIN transcript_rewrite_watermarks rw ON rw.session_id = w.session_id
   UNION ALL
   SELECT k.row_id, s.session_id, NULL, k.source_id, 0, coalesce(s.scanned_at, 0), NULL
   FROM kmem k JOIN session_usage_sources s ON s.source_id = k.source_id
   UNION ALL
   SELECT f.row_id, NULL, f.mtime_ms, s.source_id,
-    CASE WHEN s.source_id IS NULL OR NOT ${currentVersion} THEN 2
-      WHEN s.facts_updated_at IS s.rollup_updated_at AND s.rollup_updated_at >= f.mtime_ms
-        AND s.pricing_fingerprint IN (${params.pricingFingerprint}, ${USAGE_COST_UNPRICED_FINGERPRINT})
-        THEN 0
-      ELSE 1 END,
+    CASE WHEN s.source_id IS NULL OR NOT ${countedRules("s")} THEN 2 ELSE 0 END,
     coalesce(s.scanned_at, 0), f.file_idx
   FROM fmem f LEFT JOIN session_usage_sources s ON s.rollup_key = f.rollup_key
 ),
@@ -694,16 +669,19 @@ bound AS MATERIALIZED (
   WHERE ${live} ORDER BY 1 ${pageOrder}, 2 ${pageOrder}, 3 ${pageOrder}
   LIMIT 1 OFFSET ${Math.max(0, params.page.size - 1)}
 ),
+-- CROSS JOIN keeps the population outer: each source seeks its model rows by primary key,
+-- never a scan of every stored model row.
 models AS MATERIALIZED (
   SELECT DISTINCT pop.row_id, m.provider, m.model
-  FROM session_usage_models m JOIN pop ON pop.source_id = m.source_id AND pop.state < 2
-  WHERE ${reported(sql`m.quarter_time`)}
+  FROM pop CROSS JOIN session_usage_models m ON m.source_id = pop.source_id
+  WHERE pop.state < 2 AND ${reported(sql`m.quarter_time`)}
 ),
 mq AS MATERIALIZED (
   SELECT m.source_id, m.quarter_time,
     coalesce(nullif(m.provider, ''), 'unknown') || '/' || coalesce(nullif(m.model, ''), 'unknown') AS label,
     sum(m.missing_cost_entries) AS n
-  FROM session_usage_models m JOIN pop ON pop.source_id = m.source_id AND pop.state < 2
+  FROM (SELECT DISTINCT source_id FROM pop WHERE state < 2) p
+    CROSS JOIN session_usage_models m ON m.source_id = p.source_id
   WHERE m.missing_cost_entries > 0 AND ${reported(sql`m.quarter_time`)}
   GROUP BY m.source_id, m.quarter_time, label
 ),
@@ -725,7 +703,6 @@ SELECT ${columns({
     num: sql`(SELECT count(*) FROM pop)`,
     rest: sql`count(*) AS sessions, sum(ps.state < 2) AS cached, sum(${counted}) AS counted,
       (SELECT coalesce(sum(state = 2), 0) FROM ps) AS pending,
-      (SELECT coalesce(sum(state = 1), 0) FROM ps) AS stale,
       max(CASE WHEN ps.state < 2 THEN ps.scanned_at END) AS latest,
       sum(CASE WHEN ps.state < 2 THEN ps.messages END) AS messages,
       sum(CASE WHEN ps.state < 2 THEN ps.errors END) AS errors,
@@ -737,13 +714,13 @@ SELECT ${columns({
 UNION ALL SELECT ${columns({
     kind: "channel",
     k1: sql`ps.channel`,
-    rest: sql`count(*) AS sessions, sum(ps.state < 2) AS cached, 0 AS counted, 0 AS pending, 0 AS stale, max(ps.updated_at) AS latest, 0 AS messages, 0 AS errors, NULL AS longest, 0 AS duration, 0 AS duration_count`,
+    rest: sql`count(*) AS sessions, sum(ps.state < 2) AS cached, 0 AS counted, 0 AS pending, max(ps.updated_at) AS latest, 0 AS messages, 0 AS errors, NULL AS longest, 0 AS duration, 0 AS duration_count`,
     totals: totals("ps"),
   })} FROM ps WHERE ps.channel IS NOT NULL GROUP BY ps.channel
 UNION ALL SELECT ${columns({
     kind: "creator",
     k1: creator,
-    rest: sql`count(*) AS sessions, sum(ps.state < 2) AS cached, sum(${counted}) AS counted, 0 AS pending, 0 AS stale, max(ps.updated_at) AS latest, 0 AS messages, 0 AS errors, NULL AS longest, 0 AS duration, 0 AS duration_count`,
+    rest: sql`count(*) AS sessions, sum(ps.state < 2) AS cached, sum(${counted}) AS counted, 0 AS pending, max(ps.updated_at) AS latest, 0 AS messages, 0 AS errors, NULL AS longest, 0 AS duration, 0 AS duration_count`,
     totals: totals("ps"),
   })} FROM ps GROUP BY ${creator}
 UNION ALL SELECT ${columns({
@@ -838,7 +815,6 @@ UNION ALL SELECT ${columns({ kind: "source", num: sql`pop.source_id` })}
     population: summary?.sessions ?? 0,
     instances: Number(summary?.num ?? 0),
     pending: summary?.pending ?? 0,
-    stale: summary?.stale ?? 0,
     refreshedAt: summary?.latest ?? 0,
     counted: summary?.counted ?? 0,
     longestDurationMs: Math.max(0, summary?.longest ?? 0),
@@ -918,14 +894,13 @@ UNION ALL SELECT ${columns({ kind: "source", num: sql`pop.source_id` })}
       sources: { include: of("source").map((row) => Number(row.num)) },
     };
   }
-  // The sums cover every stored source but internal effect sessions, rows of other counting
-  // rules, and archives whose session's SQLite rows count instead. Sources of deleted
-  // sessions keep their rows (and count).
+  // The sums cover every stored source but internal effect sessions and archives whose
+  // session's SQLite rows count instead. Sources of deleted sessions keep their rows (and count).
   const coveredFiles = params.files.flatMap((file) =>
     file.sessionId && covered.has(file.sessionId) ? [file.rollupKey] : [],
   );
   const excluded = run<{ source_id: number }>(
-    sql`SELECT source_id FROM session_usage_sources WHERE NOT ${currentVersion}
+    sql`SELECT source_id FROM session_usage_sources s WHERE NOT ${countedRules("s")}
       OR session_id IN (SELECT w.session_id FROM session_windows w WHERE ${internal})
       OR rollup_key IN ${sqliteStringSet(coveredFiles)}`,
   ).map((row) => row.source_id);
@@ -951,9 +926,15 @@ function runStatement<T>(db: EngineConnection, query: RawBuilder<T>): T[] {
   ).rows as T[];
 }
 
-/** Rows a build with other counting rules wrote are rebuilt by the refresh, never summed. */
-function currentRollupVersion() {
-  return sql`coalesce(substr(rollup_facts, 1, ${USAGE_COST_ROLLUP_FACTS_PREFIXES[0].length}) IN (${sql.join(USAGE_COST_ROLLUP_FACTS_PREFIXES)}), 0)`;
+/**
+ * Whether a source's rows follow this build's counting rules: its facts carry a read
+ * version, or the append write-through created it (`applied_seq` without facts yet). Rows
+ * of other rules are rebuilt by the refresh, never summed.
+ */
+function countedRules(source: string) {
+  const ref = sql.ref(source);
+  return sql`((${ref}.rollup_facts IS NULL AND ${ref}.applied_seq IS NOT NULL)
+    OR coalesce(substr(${ref}.rollup_facts, 1, ${USAGE_COST_ROLLUP_FACTS_PREFIXES[0].length}) IN (${sql.join(USAGE_COST_ROLLUP_FACTS_PREFIXES)}), 0))`;
 }
 
 /**
@@ -981,7 +962,7 @@ export function readKeptUsageSourcesInDatabase(
   }
   return runStatement(
     db,
-    /* kysely-allow-raw: one anti-join over the usage sources. */ sql<
+    /* kysely-allow-raw: sources with rows in the range, read from the quarter time index. */ sql<
       KeptFacts & {
         source_id: number;
         session_id: string;
@@ -990,11 +971,11 @@ export function readKeptUsageSourcesInDatabase(
       }
     >`SELECT s.source_id, s.session_id, s.rollup_key, s.rollup_updated_at,
         s.created_actor_type, s.created_actor_id, s.private
-      FROM session_usage_sources s
-      WHERE s.session_id IS NOT NULL AND s.rollup_key LIKE 'sqlite:%' AND ${currentRollupVersion()}
-        AND NOT EXISTS (SELECT 1 FROM session_windows w WHERE w.session_id = s.session_id)
-        AND EXISTS (SELECT 1 FROM session_usage_quarters q WHERE q.source_id = s.source_id
-          AND q.quarter_time > ${range.startMs - QUARTER_MS} AND q.quarter_time <= ${range.endMs})`,
+      FROM (SELECT DISTINCT q.source_id FROM session_usage_quarters q
+        WHERE q.quarter_time > ${range.startMs - QUARTER_MS} AND q.quarter_time <= ${range.endMs}) r
+      JOIN session_usage_sources s ON s.source_id = r.source_id
+      WHERE s.session_id IS NOT NULL AND s.rollup_key LIKE 'sqlite:%' AND ${countedRules("s")}
+        AND NOT EXISTS (SELECT 1 FROM session_windows w WHERE w.session_id = s.session_id)`,
   ).filter((source) => {
     const marker = parseSqliteSessionFileMarker(source.rollup_key);
     return marker !== undefined && isCacheStore(marker);
@@ -1062,8 +1043,6 @@ export type UsageOverviewSqlOperation = {
   /** One row per current session, or per session family with its recorded history. */
   grouping: "instance" | "family";
   page: UsageOverviewSqlPageOrder;
-  /** Sources priced from another catalog keep counting and are refreshed. */
-  pricingFingerprint: string;
   /** The operator's view when a session boundary limits it. */
   viewer?: UsageOverviewSqlViewer;
 };
@@ -1077,7 +1056,7 @@ export type UsageOverviewSqlResult =
       aggregate?: UsageOverviewBatch;
       /** Report day dates by day index. */
       dates: string[];
-      /** Transcripts of pending and stale sessions, for the usage refresh. */
+      /** Transcripts of sessions without usage rows, for the usage refresh. */
       staleSessionFiles: string[];
     };
 
@@ -1118,7 +1097,6 @@ export async function readUsageOverviewSqlInWorker(params: {
           endMs: operation.endMs,
           dayStarts,
           grouping: operation.grouping,
-          pricingFingerprint: operation.pricingFingerprint,
           page: operation.page,
           files,
           ...(operation.viewer ? { viewer: operation.viewer } : {}),

@@ -11,9 +11,9 @@ import {
   addCostUsageTotals,
   createEmptyCostUsageTotals,
 } from "../../infra/session-cost-usage-totals.js";
-import type { UsageCostWorkerResult } from "../../infra/session-cost-usage-worker.types.js";
 import {
   loadUsageOverviewSqlFromCache,
+  type UsageOverviewSqlLoad,
   type CostUsageTotals,
   type UsageDailyBucket,
 } from "../../infra/session-cost-usage.js";
@@ -30,9 +30,7 @@ import type { projectSessionActor } from "../session-identity-projection.js";
 import { runUsageAgentTasks } from "./usage-session-loading.js";
 import { projectUsageCreator } from "./usage-session-selection.js";
 
-type AgentOverview = Extract<UsageCostWorkerResult, { kind: "overview-sql"; report: unknown }> & {
-  agentId: string;
-};
+type AgentOverview = Extract<UsageOverviewSqlLoad, { report: unknown }> & { agentId: string };
 
 /** Sums and groups of the unfiltered overview, decided in SQL per agent. */
 export type UsageOverviewSqlSummary = {
@@ -45,10 +43,10 @@ export type UsageOverviewSqlSummary = {
   filterOptionCounts: UsageFilterOptionCounts;
   creatorOptions: Array<SessionUsageCreator & { sessionCount: number }>;
   cachedFiles: number;
-  /** Report rows without rows of this build's counting rules; their usage is not in the sums. */
+  /** Report rows without usage rows yet; their usage is not in the sums. */
   pending: number;
-  /** Report rows whose stored rows lag their transcript; the stored rows count. */
-  stale: number;
+  /** Transcripts queued in the usage refresh of the summed agents. */
+  queued: number;
   refreshedAt: number;
 };
 
@@ -163,7 +161,7 @@ export function summarizeUsageOverviewSql(params: {
     creatorOptions: [],
     cachedFiles: 0,
     pending: 0,
-    stale: 0,
+    queued: 0,
     refreshedAt: 0,
   };
   const { attribution } = summary;
@@ -187,7 +185,7 @@ export function summarizeUsageOverviewSql(params: {
     summary.population += report.population;
     summary.cachedFiles += report.instances;
     summary.pending += report.pending;
-    summary.stale += report.stale;
+    summary.queued += agent.queued;
     summary.refreshedAt = Math.max(summary.refreshedAt, report.refreshedAt);
     summary.tableTotals.tokens += report.tableTotals.tokens;
     summary.tableTotals.cost += report.tableTotals.cost;

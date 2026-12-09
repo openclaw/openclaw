@@ -8,7 +8,6 @@ import { openOpenClawAgentDatabase } from "../state/openclaw-agent-db.js";
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
 import { readUsageOverviewSqlInWorker } from "./session-cost-usage-overview-sql.worker.js";
 import { QUARTER_MS } from "./session-cost-usage-quarters.js";
-import { USAGE_COST_UNPRICED_FINGERPRINT } from "./session-cost-usage-rollup-codec.js";
 import { discoverAllSessions, loadSessionCostSummary } from "./session-cost-usage.js";
 
 it("decodes only the window's sessions, and only the fields the overview reads", async () => {
@@ -61,7 +60,6 @@ it("decodes only the window's sessions, and only the fields the overview reads",
           dayBucket: { mode: "utc-offset", utcOffsetMinutes: 0 },
           grouping: "family",
           page: { size: 50, sort: "recent", ascending: false, selected: [] },
-          pricingFingerprint: USAGE_COST_UNPRICED_FINGERPRINT,
         },
         agentId: "main",
         listFiles: async () => [],
@@ -116,7 +114,6 @@ it("sums a store whose cron job and run keys share a session id in SQL", async (
         dayBucket: { mode: "utc-offset", utcOffsetMinutes: 0 },
         grouping: "family",
         page: { size: 50, sort: "recent", ascending: false, selected: [] },
-        pricingFingerprint: USAGE_COST_UNPRICED_FINGERPRINT,
       },
       agentId: "main",
       listFiles: async () => [],
@@ -165,7 +162,6 @@ it("pages exactly the page size of sessions tied in table order, in session key 
           dayBucket: { mode: "utc-offset", utcOffsetMinutes: 0 },
           grouping: "instance",
           page: { size, sort, ascending, selected: [] },
-          pricingFingerprint: USAGE_COST_UNPRICED_FINGERPRINT,
         },
         agentId: "main",
         listFiles: async () => [],

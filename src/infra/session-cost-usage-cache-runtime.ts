@@ -101,6 +101,29 @@ function isUsageCostRefreshQueued(databasePath: string): boolean {
   return usageCostRefreshes.get(getAsyncWorkSignal())?.has(databasePath) === true;
 }
 
+/**
+ * Transcripts this database's usage refresh still owes rows for; a full refresh counts once.
+ * Coalesced append publications are left out: the append transaction already counted them.
+ */
+function usageCostRefreshQueueSize(databasePath: string): number {
+  const files = new Set<string>();
+  let full = false;
+  for (const refreshes of usageCostRefreshes.values()) {
+    const state = refreshes.get(databasePath);
+    if (!state) {
+      continue;
+    }
+    full ||= state.fullRefreshRequested || state.runningSessionFiles === "all";
+    const running = state.runningSessionFiles === "all" ? [] : state.runningSessionFiles;
+    for (const file of [...state.pendingSessionFiles.keys(), ...running]) {
+      if (!state.dirtySessionFiles.has(file)) {
+        files.add(file);
+      }
+    }
+  }
+  return files.size + (full && files.size === 0 ? 1 : 0);
+}
+
 async function flushPendingUsageCostRefresh(
   prepared: PreparedUsageCostWorker,
   sessionFiles?: string[],
@@ -463,11 +486,17 @@ export async function loadSessionUsageOverviewFromCache(params: {
   return { ...status, usage: { kind: "packed", batch, refreshing } };
 }
 
+/** The SQL overview of one agent and its usage refresh queue after the request. */
+export type UsageOverviewSqlLoad =
+  | Extract<UsageCostWorkerResult, { kind: "overview-sql"; refusal: unknown }>
+  | (Extract<UsageCostWorkerResult, { kind: "overview-sql"; report: unknown }> & {
+      queued: number;
+    });
+
 /**
  * The overview of one agent summed in SQL, or why its sessions need per-session rows:
- * private stores and the refusals of
- * `readUsageOverviewSqlInDatabase`. Pending and stale sessions refresh in the background;
- * their stored rows already count.
+ * private stores and the refusals of `readUsageOverviewSqlInDatabase`. Sessions without rows
+ * refresh in the background.
  */
 export async function loadUsageOverviewSqlFromCache(params: {
   config?: OpenClawConfig;
@@ -478,17 +507,13 @@ export async function loadUsageOverviewSqlFromCache(params: {
   grouping: "instance" | "family";
   page: UsageOverviewSqlPageOrder;
   viewer?: UsageOverviewSqlViewer;
-}): Promise<Extract<UsageCostWorkerResult, { kind: "overview-sql" }>> {
+}): Promise<UsageOverviewSqlLoad> {
   const prepared = prepareUsageCostWorker(params);
   if (prepared.memory) {
     return { kind: "overview-sql", refusal: "private-sessions" };
   }
   const result = await runUsageCostWorker(prepared, {
     kind: "overview-sql",
-    pricingFingerprint: await resolveUsageCostPricingFingerprint(
-      prepared.config,
-      prepared.agentDir,
-    ),
     startMs: params.startMs,
     endMs: params.endMs,
     dayBucket: resolveUsageCostWorkerDayBucket(params.dayBucket),
@@ -499,7 +524,10 @@ export async function loadUsageOverviewSqlFromCache(params: {
   if (result.kind !== "overview-sql") {
     throw new Error("Usage worker returned an invalid overview");
   }
-  if ("report" in result && result.staleSessionFiles.length > 0) {
+  if ("refusal" in result) {
+    return result;
+  }
+  if (result.staleSessionFiles.length > 0) {
     requestCostUsageCacheRefresh({
       config: params.config,
       agentId: params.agentId,
@@ -510,7 +538,7 @@ export async function loadUsageOverviewSqlFromCache(params: {
       rebuildRows: [],
     });
   }
-  return result;
+  return { ...result, queued: usageCostRefreshQueueSize(prepared.location.databasePath) };
 }
 
 /**

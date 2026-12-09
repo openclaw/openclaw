@@ -356,7 +356,8 @@ it("sums the unfiltered overview in SQL exactly like per-session rows", async ()
         expect(rebuilt.partial).toBeUndefined();
         expect(settled(rebuilt.totals)).toEqual(settled(families.totals));
         expect(rebuilt.aggregates.tools.tools).toEqual(families.aggregates.tools.tools);
-        // Rows priced from another catalog keep counting at their price and are refreshed.
+        // Rows priced from another catalog keep counting at their stored price; the refresh
+        // queue, not a per-session staleness check, decides whether the reply is refreshing.
         for (const agentId of ["main", "opus"]) {
           openOpenClawAgentDatabase({ agentId }).db.exec(`
             UPDATE session_usage_sources SET pricing_fingerprint = 'older-catalog',
@@ -366,13 +367,17 @@ it("sums the unfiltered overview in SQL exactly like per-session rows", async ()
               WHERE scope = 'session-cost-usage-rollup-v3';`);
         }
         const repriced = await readUsage({ ...request, groupBy: "family" });
-        expect(repriced.cacheStatus?.status).toBe("refreshing");
         expect(settled(repriced.totals)).toEqual(settled(families.totals));
         for (const agentId of ["main", "opus"]) {
           await refreshUsage({ config: getRuntimeConfig(), agentId, waitForRefresh: true });
         }
-        expect((await readUsage({ ...request, groupBy: "family" })).cacheStatus?.status).toBe(
-          "fresh",
+        // The refreshes queued by earlier reads drain; then the reply reads fresh.
+        await vi.waitFor(
+          async () =>
+            expect((await readUsage({ ...request, groupBy: "family" })).cacheStatus?.status).toBe(
+              "fresh",
+            ),
+          { timeout: 10_000, interval: 100 },
         );
       } finally {
         uncached.mockRestore();
@@ -628,7 +633,14 @@ it("reports archives the refresh has not summarized yet as pending", async () =>
         await refresh();
         const complete = await readUsage(request);
         expect(complete.totals.totalTokens).toBe(100 + 120 * 7);
-        expect(complete.cacheStatus).toMatchObject({ pendingFiles: 0, status: "fresh" });
+        await vi.waitFor(
+          async () =>
+            expect((await readUsage(request)).cacheStatus).toMatchObject({
+              pendingFiles: 0,
+              status: "fresh",
+            }),
+          { timeout: 10_000, interval: 100 },
+        );
         expect(complete.partial).toBeUndefined();
       } finally {
         uncached.mockRestore();

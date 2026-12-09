@@ -395,13 +395,13 @@ export const usageHandlers: GatewayRequestHandlers = {
               }
             }
           }
-          // Pending and stale sessions refresh in the background; stale rows already count.
+          // Sessions without rows and broken chains refresh in the background; stored rows count.
           const cacheStatus: UsageCacheStatus | undefined = summed
             ? {
-                status: summed.pending + summed.stale > 0 ? "refreshing" : "fresh",
+                status: summed.queued > 0 ? "refreshing" : "fresh",
                 cachedFiles: summed.cachedFiles - summed.pending,
-                pendingFiles: summed.pending + summed.stale,
-                staleFiles: summed.stale,
+                pendingFiles: summed.queued,
+                staleFiles: 0,
                 ...(summed.refreshedAt > 0 ? { refreshedAt: summed.refreshedAt } : {}),
               }
             : loadedSummaries.cacheStatus;

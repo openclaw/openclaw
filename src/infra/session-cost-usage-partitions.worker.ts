@@ -45,6 +45,7 @@ import {
   type SessionUsageRows,
   type UsageTotalsColumns,
 } from "./session-cost-usage-rows.js";
+import { repairTranscriptUsageTailInTransaction } from "./session-cost-usage-write-through.js";
 import { isPostgresSqlConnection, type EngineConnection } from "./sql-connection.js";
 
 type CacheDatabase = Pick<DB, "cache_entries">;
@@ -93,7 +94,7 @@ function sourceFactColumns(rollupKey: string, facts: string | null, updatedAt: n
  * (`bindSessionUsageSourceFacts`), a page of sources at a time. Sources whose session or entry
  * is gone keep none; the entry writer keeps the facts current after this.
  */
-function fillSessionUsageSourceFacts(db: EngineConnection, sourceIds?: readonly number[]) {
+export function fillSessionUsageSourceFacts(db: EngineConnection, sourceIds?: readonly number[]) {
   const kysely = getNodeSqliteKysely<
     UsageTablesDatabase & Pick<DB, "session_windows" | "session_nodes">
   >(db);
@@ -259,6 +260,7 @@ export function writeSessionUsageRowsInDatabase(
     ).rows[0]!.source_id;
     sourceIds.push(sourceId);
     if (ownedAppliedSeq !== undefined) {
+      repairTranscriptUsageTailInTransaction(db, sourceId);
       continue;
     }
     const ranges: Array<[number, number]> = write.replace
@@ -301,6 +303,10 @@ export function writeSessionUsageRowsInDatabase(
       100,
     )) {
       executeSqliteQuerySync(db, kysely.insertInto("session_usage_tools").values(owned(batch)));
+    }
+    if (factColumns.applied_seq !== null) {
+      // Appends committed while this refresh scanned rejoin the chain in the same transaction.
+      repairTranscriptUsageTailInTransaction(db, sourceId);
     }
   }
   fillSessionUsageSourceFacts(db, sourceIds);
@@ -497,6 +503,14 @@ export function readSessionUsageGroupedRowsInDatabase(
       eb("quarter_time", "<=", params.endMs),
       ...(filter ? [eb(eb.cast<string>("source_id", "text"), filter.op, filter.ids)] : []),
     ]);
+  // Models and tools have no time index: the sources with quarters in range drive seeks of
+  // their primary keys, so neither table is scanned whole.
+  const sources = kysely
+    .selectFrom("session_usage_quarters")
+    .select("source_id")
+    .distinct()
+    .where(selected)
+    .as("r");
   return {
     quarters: executeSqliteQuerySync(
       db,
@@ -524,24 +538,28 @@ export function readSessionUsageGroupedRowsInDatabase(
     models: executeSqliteQuerySync(
       db,
       kysely
-        .selectFrom("session_usage_models")
+        .selectFrom(sources)
+        .innerJoin("session_usage_models as m", "m.source_id", "r.source_id")
         .select((eb) => [
-          "quarter_time",
-          "provider",
-          "model",
-          eb.fn.sum<number>("calls").as("calls"),
-          ...TOTAL_COLUMNS.map((column) => eb.fn.sum<number>(column).as(column)),
+          "m.quarter_time",
+          "m.provider",
+          "m.model",
+          eb.fn.sum<number>("m.calls").as("calls"),
+          ...TOTAL_COLUMNS.map((column) => eb.fn.sum<number>(`m.${column}`).as(column)),
         ])
-        .where(selected)
-        .groupBy(["quarter_time", "provider", "model"]),
+        .where("m.quarter_time", ">=", params.startMs)
+        .where("m.quarter_time", "<=", params.endMs)
+        .groupBy(["m.quarter_time", "m.provider", "m.model"]),
     ).rows,
     tools: executeSqliteQuerySync(
       db,
       kysely
-        .selectFrom("session_usage_tools")
-        .select((eb) => ["quarter_time", "tool", eb.fn.sum<number>("calls").as("calls")])
-        .where(selected)
-        .groupBy(["quarter_time", "tool"]),
+        .selectFrom(sources)
+        .innerJoin("session_usage_tools as t", "t.source_id", "r.source_id")
+        .select((eb) => ["t.quarter_time", "t.tool", eb.fn.sum<number>("t.calls").as("calls")])
+        .where("t.quarter_time", ">=", params.startMs)
+        .where("t.quarter_time", "<=", params.endMs)
+        .groupBy(["t.quarter_time", "t.tool"]),
     ).rows,
   };
 }
