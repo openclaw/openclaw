@@ -363,8 +363,6 @@ export function resolveAgentRuntimePluginSelectionOwners(params: {
     });
     pluginIds.push(...providerOwnerPluginIds);
     forceActivatedPluginIds.push(...providerOwnerPluginIds);
-    // Harness selection also picks a harness whose id is the provider (autoSelection), as for an
-    // ACP agent's own models; load that owner when nothing else owns the provider.
     const harnessRuntime = requiresAgentHarnessPluginSelection(selection, config)
       ? runtime
       : (isDefaultAgentRuntimeId(runtime) || runtime === OPENCLAW_AGENT_RUNTIME_ID) &&

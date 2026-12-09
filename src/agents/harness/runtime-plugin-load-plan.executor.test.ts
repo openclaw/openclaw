@@ -156,7 +156,6 @@ it.each(["unowned", "configured", "unknown"] as const)(
     ]);
     const metadataSnapshot = createPluginMetadataSnapshot({ config, manifestRegistry });
     const provider = scenario === "unknown" ? "nosuch" : "acp-fixture";
-    // Prepared runtimes key an "auto" runtime as "openclaw".
     for (const runtime of [undefined, "openclaw"]) {
       expect(
         pluginIds(config, metadataSnapshot, [{ provider, modelId: "model", runtime }]),
