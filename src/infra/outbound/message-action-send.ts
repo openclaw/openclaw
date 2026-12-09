@@ -676,15 +676,6 @@ export async function executeMessageSend(ctx: ResolvedActionContext): Promise<Me
     threadId: resolvedThreadId ?? undefined,
   });
 
-  // Local plugin acceptance commits through onSendAccepted. Local core sends
-  // may return no identified platform result; their successful return still
-  // commits the route unless the payload proves non-delivery. A core send the
-  // Gateway delivered for this process (`via: "gateway"` without Gateway-owned
-  // delivery) was committed by the Gateway's send handler before it answered;
-  // committing it again here reopens the agent database from this process for
-  // a route that already exists (#187355). A directory-resolved display name
-  // never reaches the Gateway (the send RPC carries only the canonical target),
-  // so a labelled route is still committed here to keep the conversation label.
   const relayedThroughGateway =
     send.sendResult?.via === "gateway" &&
     input.gatewayOwnedDelivery !== true &&
