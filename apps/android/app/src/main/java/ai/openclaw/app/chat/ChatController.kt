@@ -3990,10 +3990,14 @@ class ChatController internal constructor(
 
   /** Stops the captured selection's active runs, even if navigation happens during a request. */
   fun abort() {
+    val queuedCollectorRunIds: List<String>
     val (snapshot, runIds) =
       synchronized(gatewayScopeApplyLock) {
         val snapshot = currentSessionActionSnapshot(_sessionKey.value) ?: return
-        val knownRunIds = synchronized(pendingRuns) { pendingRuns.toSet() } + advertisedRunIds()
+        val session = currentSelectedSession()
+        val advertised = advertisedRunIds(session)
+        queuedCollectorRunIds = if (session?.swarmGroupId != null && session.status == "queued") advertised else emptyList()
+        val knownRunIds = synchronized(pendingRuns) { pendingRuns.toSet() } + advertised
         snapshot to
           when {
             knownRunIds.isNotEmpty() -> knownRunIds.toList()
@@ -4004,11 +4008,15 @@ class ChatController internal constructor(
     scope.launch {
       for (runId in runIds) {
         runCatchingCancellable {
+          val stopQueuedCollector = runId in queuedCollectorRunIds
           val params =
-            sessionRequestParams(snapshot.sessionKey, snapshot.ownerAgentId) {
+            buildJsonObject {
+              put(if (stopQueuedCollector) "key" else "sessionKey", JsonPrimitive(snapshot.sessionKey))
+              put("agentId", JsonPrimitive(snapshot.ownerAgentId))
               if (runId != null) put("runId", JsonPrimitive(runId))
             }
-          requestGatewayBound(snapshot.gatewayScope?.gatewayId, "chat.abort", params.toString())
+          val method = if (stopQueuedCollector) "sessions.abort" else "chat.abort"
+          requestGatewayBound(snapshot.gatewayScope?.gatewayId, method, params.toString())
         }.onFailure { err ->
           synchronized(gatewayScopeApplyLock) {
             if (isCurrentSessionAction(snapshot)) {
