@@ -1,11 +1,6 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# The approved artwork is the pair of 1024 px PNGs in each iOS icon set:
-# 1024.png (Default) and 1024-dark.png (Dark). They are flattened bitmaps with
-# no vector source. To change an icon, replace those two files and run
-# `generate`, which redraws every smaller size and the Watch icon sets from
-# 1024.png. The Tinted slot has no file, so the system derives it.
 
 repo_root="$(cd "$(dirname "$0")/../../.." && pwd)"
 ios_catalog="$repo_root/apps/ios/Sources/Assets.xcassets"
@@ -24,7 +19,6 @@ preflight() {
   fi
 }
 
-# Prints "<filename> <pixels>" for every resized image an icon set declares.
 resized_images() {
   node - "$1/Contents.json" <<'NODE'
 const fs = require("node:fs");
@@ -117,8 +111,6 @@ NODE
   done
 }
 
-# iOS draws these full-bleed and applies its own mask, so both appearances are
-# opaque squares. sRGB is declared so the colors do not depend on the reader.
 check_artwork() {
   local name
   for name in "${icon_sets[@]}"; do
