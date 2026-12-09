@@ -104,18 +104,20 @@ describe("Telegram media acquisition through grammY and the media store", () => 
     ["keeps one attempt after a header timeout", "UND_ERR_HEADERS_TIMEOUT", 1],
   ] as const)("download %s", async (_name, code, expectedDownloads) => {
     const bytes = await readFile(fixture.photoPath);
+    const firstDownload = createDeferred<void>();
     let downloads = 0;
     const sourceFetch = async () => {
       downloads++;
       if (downloads === 1) {
+        firstDownload.resolve();
         throw new TypeError("fetch failed", {
           cause: Object.assign(new Error(`read ${code}`), { code }),
         });
       }
       return new Response(bytes, { headers: { "content-type": "image/png" } });
     };
-    // The reset retry waits about half a second in real time.
-    const result = await resolveMedia({
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+    const outcome = resolveMedia({
       budget: new AbortController().signal,
       ctx: context(),
       token: "fixture",
@@ -126,6 +128,9 @@ describe("Telegram media acquisition through grammY and the media store", () => 
       (media) => ({ media }),
       (error: unknown) => ({ error }),
     );
+    await firstDownload.promise;
+    await vi.advanceTimersByTimeAsync(1000);
+    const result = await outcome;
     expect(downloads).toBe(expectedDownloads);
     if (expectedDownloads === 2) {
       expect("media" in result && (await readFile(result.media!.path))).toEqual(bytes);
