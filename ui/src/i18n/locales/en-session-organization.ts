@@ -15,10 +15,10 @@ const enSessionOrganization = {
     actionRequiresOwnership: en.sessionsView.actionRequiresOwnership,
     removePreservedWorktreeTitle: "Remove worktree {branch}?",
     deletePreservedReasons: {
-      "owner-mismatch": "owned elsewhere",
-      busy: "live run or cleanup active",
+      "owner-mismatch": "couldn’t verify that the workspace belongs to this session",
+      busy: "workspace is busy",
       "foreign-lock": "foreign Git lock",
-      "snapshot-failed": "OpenClaw could not create a safety snapshot",
+      "snapshot-failed": "couldn’t save a recovery snapshot of the workspace",
       "cleanup-failed": "cleanup failed",
     },
     draftCleanupFailed: en.sessionsView.draftCleanupFailed,
@@ -151,6 +151,7 @@ const enSessionOrganization = {
     sessionId: "Session ID",
     activeRun: en.sessionsView.activeRun,
     waitingForBackgroundProcess: en.sessionsView.waitingForBackgroundProcess,
+    waitingForSubagents: en.sessionsView.waitingForSubagents,
     subagentsWorking: en.sessionsView.subagentsWorking,
     showChildSessions: en.sessionsView.showChildSessions,
     hideChildSessions: en.sessionsView.hideChildSessions,
@@ -198,7 +199,7 @@ const enSessionOrganization = {
     renameGroupFailed: "Couldn’t rename the group. Try again.",
     renameSessionStale:
       "Connection changed before the rename was confirmed. Review the current name before trying again.",
-    sessionNameInUse: "A session with this name already exists.",
+    sessionNameInUse: "A session already uses this name. Enter a different name.",
     newGroupMoveSkipped:
       "Group created, but the move was skipped because the list changed. Move from the row menu.",
     stopCloudWorkerConfirm: sharedSessions.stopCloudWorkerConfirm,
@@ -207,7 +208,7 @@ const enSessionOrganization = {
     lifecycleIdentityRequired: sharedSessions.lifecycleIdentityRequired,
     stopCloudWorkerConfirmAction: sharedSessions.stopCloudWorkerConfirmAction,
     stopCloudWorkerStale:
-      "The connection changed before work stopped on the cloud device for “{session}”. Try again.",
+      "The connection changed, so OpenClaw didn’t send the stop request for “{session}”. Try again if the stop option is still available.",
     archiveSessionTitle: "Also archive nested sessions?",
     archiveSessionNestedOne:
       "“{session}” has 1 directly nested session. If you archive only this session, that nested session moves to the top level.",
@@ -221,7 +222,8 @@ const enSessionOrganization = {
     archiveGroupSessionOne: "1 session",
     archiveGroupSessionOther: "{count} sessions",
     archiveGroupEmpty: "There are no unarchived sessions in this group.",
-    archiveGroupListFailed: "Couldn’t load all sessions in the group. Try again.",
+    archiveGroupListFailed:
+      "OpenClaw couldn’t load every session in this group, so it didn’t archive any. Choose Archive all again.",
     automationPauseArchiveOne: "This session’s automations will pause.",
     automationPauseArchiveOther:
       "Automations are bound to {count} of these conversations. Archiving a conversation pauses its automations.",
@@ -242,7 +244,7 @@ const enSessionOrganization = {
     archiveRunningSessionConfirm:
       "Active work in this session stops. Other sessions aren’t archived.",
     archiveTreeChanged:
-      "The session tree changed. Nothing was archived. Open the menu and try again.",
+      "OpenClaw couldn’t verify which sessions to archive. This attempt didn’t archive any. Open the menu and try again.",
     sessionMovedToTopLevel: "Session moved to top level",
     moveFrom: "From",
     moveServerCloud: "Server & cloud",
@@ -309,12 +311,34 @@ const enSessionOrganization = {
     dateNoActivity: "No activity",
     groupRowCount: "{count} sessions",
     groupRowCountOne: "{count} session",
+    sessionList: "Sessions",
+    select: "Select",
+    selectAll: "Select all",
+    stopSelecting: "Stop selecting",
+    archive: "Archive",
+    deleteSelectedEllipsis: "Delete…",
+    loadMore: "Load more",
+    filtersActive: "Filters, {count} active",
+    person: "Person",
+    allGroups: "All groups",
+    allPeople: "Everyone",
+    sort: "Sort",
+    subagentCountOne: "1 subagent",
+    subagentCountOther: "{count} subagents",
+    viaChannel: "via {channel}",
+    viaAutomation: "via automation",
+    alsoShow: "Also show",
+    alsoShowHint: "Global: the conversation all senders share. Unknown: no identifiable sender.",
+    globalSession: "Global session",
+    unknownSender: "Unknown sender",
+    view: "View",
+    moreFilters: "More",
   },
   worktrees: {
-    adminRequired: "You can view managed worktrees, but only admins can change them.",
+    adminRequired:
+      "You need write access to view worktrees and admin access to change them on this page.",
     adminRequiredTooltip: "Admin access required to change worktrees.",
     newWorktree: "New worktree",
-    ownerManual: "Manual",
     ownerSession: "Session",
     ownerWorkboard: "Workboard",
     title: sharedWorktrees.title,
@@ -400,6 +424,28 @@ const enSessionOrganization = {
     accessSaveFailed: "Couldn’t save access for {role}. Try again.",
     accessRoleMissing: "The role {role} is no longer configured.",
     accessAllProjects: "The role {role} already uses all projects.",
+    actionErrors: {
+      adminRequired: "The Gateway denied access. Ask a Gateway admin to make this change.",
+      projectMissing:
+        "The Gateway couldn’t find this project. Reload this page to see the current list.",
+      checkoutInUse:
+        "A session, worktree, or agent workspace still uses this checkout. Choose Remove to keep it on disk, or remove the references before deleting it.",
+      renameRejected: "Couldn’t rename {name}.",
+      removeRejected: "Couldn’t remove {name}.",
+      deleteCheckoutRejected: "Couldn’t delete the checkout for {name}.",
+      writeUnconfirmed: "Couldn’t confirm changes to {name}.",
+      checkProject: "Reload this page and check the project before trying again.",
+      checkCheckout: "Check the project and its checkout on the Gateway before trying again.",
+      refreshFailed: "Change saved, but the project list didn’t refresh.",
+      reloadList: "Reload this page to see the current project list.",
+      dialogFailed: "Couldn’t open the project dialog.",
+      reloadDialog: "Reload this page, then open the dialog again.",
+      accessUnconfirmed: "Couldn’t confirm project access for {role}.",
+      checkAccess: "Check the role’s access in Settings before trying again.",
+      accessConflict:
+        "Reload this page to get the latest Gateway settings, then check the role’s access before trying again.",
+      accessDeferred: "Project access for {role} was saved but hasn’t taken effect yet.",
+    },
   },
 } satisfies TranslationMap;
 

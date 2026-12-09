@@ -38,6 +38,7 @@ import { createWorkerGatewayToolRuntime } from "./worker-gateway-tool-runtime.js
 import { bindWorkerGitHubTurn } from "./worker-github-binding.js";
 import { createWorkerModelObserver } from "./worker-model-observer.js";
 import { createWorkerReplyMedia } from "./worker-reply-media.js";
+import { bindWorkerTurnPlacementToolAdmission } from "./worker-tool-admission.js";
 import { resolveWorkerToolAuthority } from "./worker-tool-authority.js";
 import { releaseClaimIfOwned, waitForTurnOperation } from "./worker-turn-admission.js";
 import {
@@ -494,6 +495,9 @@ export async function executeWorkerTurn(
           contextEngineAdmission.contextEngineLogicalTurnLease.effectiveEnginePluginId,
         assertCurrent: assertActive,
       };
+      // Stale-worker recovery may retry preparation. Check compatibility before running prompt
+      // hooks, even when a later prompt restriction could remove the last matching tool.
+      bindWorkerTurnPlacementToolAdmission(params, promptPreparation, runPrepared, signal);
       const promptContext = await runPrepared(() => prepareWorkerTurnPrompt(promptPreparation));
       using mcpQuestions = new DisposableStack();
       // Prompt hooks may refuse more tools after construction; launch only what stays callable.

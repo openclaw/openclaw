@@ -50,9 +50,10 @@ const enTemplates = {
     checkSetupStatus: "Check setup status",
     checkingSetup: "Checking setup with the Gateway…",
     setupRunning: "Setup is still running. This chat will update when it finishes.",
-    setupUnconfirmed: "The Gateway couldn’t confirm the setup outcome. No setup was repeated.",
+    setupUnconfirmed:
+      "OpenClaw couldn’t confirm whether setup finished. Select Check setup status to look for the result without running setup again.",
     addFailed: "Couldn’t add the agent. Try again.",
-    openChatFailed: "The agent was added. Couldn’t open its session. Try again.",
+    openChatFailed: "The agent was added, but its chat didn’t open. Select Retry opening chat.",
     retryOpenChat: "Retry opening chat",
     installed: "Installed",
     back: "Back to templates",

@@ -58,7 +58,7 @@ import {
   prepareCrabboxRetention,
 } from "./crabbox-worker-retention.js";
 import {
-  assertCrabboxSetupEgressSupport,
+  assertCrabboxSetupEgressTarget,
   createCrabboxSetupCommandRunner,
 } from "./crabbox-worker-setup-egress.js";
 import {
@@ -235,18 +235,15 @@ export function createCrabboxWorkerProvider(
     ]);
     const allocation = await resolveAllocation(profile, operationId);
     signal?.throwIfAborted();
-    const { binary, version: cliVersion } = await resolveBinary(parsed.binary, preparationSignal);
+    const { binary } = await resolveBinary(parsed.binary, preparationSignal);
     preparationSignal.throwIfAborted();
     if (retention) {
       await assertCrabboxRetentionSupport({ binary, signal: preparationSignal });
       assertCurrent();
     }
     if (protectedSetup) {
-      await assertCrabboxSetupEgressSupport({
-        binary,
+      assertCrabboxSetupEgressTarget({
         target: parsed.target,
-        assertCurrent,
-        signal: preparationSignal,
         projectPrepared: project ? Boolean(project.preparation) : undefined,
       });
     }
@@ -536,7 +533,6 @@ export function createCrabboxWorkerProvider(
                         ...context,
                         id: leaseId,
                         profile: parsed,
-                        cliVersion,
                         signal: workSignal,
                         assertCurrent,
                         projectCaptureRequired:

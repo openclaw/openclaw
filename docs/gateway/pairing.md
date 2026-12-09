@@ -483,6 +483,9 @@ removal event is broadcast.
 
 Boundaries:
 
+- Each browser profile and each macOS or Linux desktop install keeps its own
+  pairing, even on a shared computer. If you stop using one, remove its pairing
+  with `openclaw devices remove <deviceId>`.
 - Only records whose latest approval was same-host local (`silent`) are
   eligible, as trigger and as target. Trusted-CIDR and SSH-verified pairings
   cross hosts where display metadata is not a machine identity, so they are
