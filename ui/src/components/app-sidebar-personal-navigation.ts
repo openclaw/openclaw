@@ -134,7 +134,6 @@ export function createSidebarPinnedSessions(
 ) {
   let source: ApplicationContext["sessions"] | undefined;
   let scope: SessionConnectionScope | null = null;
-  let lastInvolvingMe: boolean | undefined;
   type Read = {
     observation?: ReturnType<ApplicationContext["sessions"]["observeRow"]>;
     settled: boolean;
@@ -187,7 +186,6 @@ export function createSidebarPinnedSessions(
     projectionScope = undefined;
     source = undefined;
     scope = null;
-    lastInvolvingMe = undefined;
   }
   function synchronizeSource() {
     const nextSource = host.sessionDataContext?.sessions;
@@ -198,10 +196,8 @@ export function createSidebarPinnedSessions(
     }
     return source;
   }
-  function synchronize() {
+  function synchronize(retryFailedChildren = false) {
     synchronizeSource();
-    const filterChanged = lastInvolvingMe !== host.sessionInvolvingMeFilterActive;
-    lastInvolvingMe = host.sessionInvolvingMeFilterActive;
     const pins = savedSessionReferences(host.sidebarEntries);
     for (const key of reads.keys()) {
       if (!pins.has(key)) {
@@ -223,7 +219,7 @@ export function createSidebarPinnedSessions(
       // including while another owner filter is displayed.
       if (!pins.get(key)) {
         retireBranch(key, branch);
-      } else if (filterChanged) {
+      } else if (retryFailedChildren) {
         for (const [parentKey, read] of branch) {
           const snapshot = source?.listSnapshot(read.query);
           if (snapshot?.error && !snapshot.result) {
