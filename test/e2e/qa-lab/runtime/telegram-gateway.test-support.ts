@@ -142,6 +142,8 @@ export function createTelegramApi(options: {
   chatDetails?: Record<string, unknown>;
   messageId?: (callCount: number) => number;
   now?: () => number;
+  /** Returns a Bot API 400 description to refuse a call the way Telegram would. */
+  refuse?: (method: string, body: Record<string, unknown>) => string | undefined;
 }) {
   const calls: Array<{ method: string; body: Record<string, unknown> }> = [];
   const updates = createTelegramUpdateQueue();
@@ -154,8 +156,11 @@ export function createTelegramApi(options: {
       const raw = await readTelegramRequest(req);
       const body = raw ? (JSON.parse(raw) as Record<string, unknown>) : {};
       calls.push({ method, body });
+      const refusal = token === options.token ? options.refuse?.(method, body) : undefined;
       if (token !== options.token) {
         writeJson(res, 401, { ok: false, error_code: 401, description: "Unexpected bot token" });
+      } else if (refusal) {
+        writeJson(res, 400, { ok: false, error_code: 400, description: refusal });
       } else if (method === "getMe") {
         succeedTelegram(res, options.bot);
       } else if (method === "getUpdates") {
