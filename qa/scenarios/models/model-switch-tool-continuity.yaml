@@ -13,7 +13,8 @@ scenario:
   successCriteria:
     - Alternate model is actually requested.
     - A tool call still happens after the model switch.
-    - Final answer acknowledges the handoff and reread QA mission.
+    - The alternate model recalls the previous answer's read code, which the rewritten file no longer contains.
+    - Final answer reports both read codes in a concise reply.
   docsRefs:
     - docs/help/testing.md
     - docs/concepts/model-failover.md
@@ -25,7 +26,7 @@ scenario:
     summary: Verify switching models preserves session context and tool use instead of dropping into plain-text only behavior.
     config:
       initialPrompt: "Read `QA_MODEL_SWITCH.md` with the read tool, or use a native command if the read tool is unavailable. Summarize the QA mission in one clause and include the exact read code from the file."
-      followupPrompt: "The harness has already requested the alternate model for this turn. Do not call session_status or change models yourself. Tool continuity check: reread `QA_MODEL_SWITCH.md` with the read tool, or use a native command if the read tool is unavailable. In one short sentence, mention the model handoff and QA mission and include the new read code from the file."
+      followupPrompt: "The harness has already requested the alternate model for this turn. Do not call session_status or change models yourself. Tool continuity check: reread `QA_MODEL_SWITCH.md` with the read tool, or use a native command if the read tool is unavailable. In one sentence of at most 280 characters, mention the model handoff and QA mission, include the previous read code from your last answer, and include the new read code from the file."
       promptSnippet: "Tool continuity check"
 
 flow:
@@ -101,8 +102,11 @@ flow:
             expr: "(() => { const receipt = alternateRun?.waited?.terminalReceipt; return receipt?.runId === alternateRun?.started?.runId && Boolean(receipt.sessionId) && Boolean(receipt.turnId) && normalizeLowercaseStringOrEmpty(receipt.requested?.provider) === expectedAlternate.provider && receipt.requested?.model === expectedAlternate.model && Boolean(receipt.effective?.provider) && Boolean(receipt.effective?.model) && Boolean(receipt.effective?.responseModel) && (receipt.effective.provider !== receipt.requested.provider || receipt.effective.model !== receipt.requested.model ? receipt.rerouted === true : receipt.effective.responseModel === receipt.requested.model ? receipt.rerouted === false : typeof receipt.rerouted === 'boolean') && hasModelSwitchRead(alternateRun.waited, alternateCode) && receipt.terminalDisposition === 'visible' && `${receipt.effective.provider}/${receipt.effective.responseModel}` !== `${primaryRun.waited.terminalReceipt.effective.provider}/${primaryRun.waited.terminalReceipt.effective.responseModel}`; })()"
             message: alternate-model run did not return exact owned successful read evidence
         - assert:
-            expr: "alternateRun?.waited?.terminalReply?.disposition === 'visible' && hasModelSwitchContinuitySignal(alternateRun.waited.terminalReply.text)"
-            message: alternate-model terminal reply missed kickoff continuity
+            expr: "alternateRun.waited.terminalReply.text.includes(primaryCode)"
+            message: alternate-model terminal reply lost the previous answer's read code
+        - assert:
+            expr: "alternateRun?.waited?.terminalReply?.disposition === 'visible' && hasModelSwitchReplyShape(alternateRun.waited.terminalReply.text)"
+            message: alternate-model terminal reply exceeded the concise reply format
         - assert:
             expr: "alternateRun?.waited?.terminalDelivery?.status === 'sent' && typeof alternateRun.waited.terminalDelivery.resultCount === 'number' && alternateRun.waited.terminalDelivery.resultCount > 0"
             message: alternate-model run did not return owned sent delivery evidence

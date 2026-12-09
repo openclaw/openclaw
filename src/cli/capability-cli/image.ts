@@ -338,7 +338,7 @@ export function registerImageCapabilityCommands(capabilityCommand: Command): voi
                             agentDir,
                             provider,
                             model,
-                            prompt: prompt ?? "Describe the image.",
+                            prompt,
                             timeoutMs,
                           },
                           execution,

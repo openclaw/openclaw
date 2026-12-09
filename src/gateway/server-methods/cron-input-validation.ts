@@ -36,6 +36,7 @@ import {
   assertCronScriptToolScopes,
   authorizeCronScriptTools,
 } from "../../cron/script-activation.js";
+import { clearRetargetedCronDeliveryAccount } from "../../cron/service/delivery-merge.js";
 import { resolveFailureAlert } from "../../cron/service/failure-alerts.js";
 import { applyJobPatch } from "../../cron/service/jobs.js";
 import type { CronUpdateOptions } from "../../cron/service/state.js";
@@ -170,6 +171,14 @@ export async function assertValidCronUpdatePatch(params: {
     defaultAgentId: params.defaultAgentId,
     cronConfig: params.cfg.cron,
   });
+  if (params.patch.delivery) {
+    clearRetargetedCronDeliveryAccount(
+      nextJob.delivery,
+      params.patch.delivery,
+      resolveCronDeliveryPlan(params.currentJob),
+      resolveCronDeliveryPlan(nextJob),
+    );
+  }
   if (
     "agentId" in params.patch ||
     "sessionTarget" in params.patch ||
@@ -222,6 +231,12 @@ export async function assertValidCronUpdatePatch(params: {
     alertNewlyEnabled ||
     (alertRouteChanged && (params.patch.delivery !== undefined || failureAlertPatch === null))
   ) {
+    clearRetargetedCronDeliveryAccount(
+      nextJob.failureAlert,
+      failureAlertPatch,
+      currentAlert,
+      nextAlert,
+    );
     await assertValidCronFailureAlert({
       cfg: params.cfg,
       failureAlert: nextJob.failureAlert,
@@ -363,17 +378,21 @@ export async function captureCronCreatorSession(
         callerScope.agentId,
       )
     : legacyActor;
-  const directControlUi =
-    caller.client?.internal?.authenticatedControlUi === true &&
+  const directOperator =
+    (caller.client?.internal?.authenticatedOperator === true ||
+      caller.client?.internal?.authenticatedControlUi === true) &&
     !caller.client.internal.syntheticClient &&
     !caller.client.internal.agentRuntimeIdentity &&
     !caller.client.internal.agentToolCaller &&
     Boolean(caller.client.connId) &&
     readGatewayDeviceSourceAuthority(caller.hasCurrentClientAuthority) !== undefined;
+  const directControlUi =
+    directOperator && caller.client?.internal?.authenticatedControlUi === true;
   const independent =
     !caller.retainExecutionSource &&
     Boolean(
       directControlUi ||
+      (directOperator && (job.payload.kind === "script" || job.trigger !== undefined)) ||
       caller.captureIndependentOperatorSource ||
       inheritedAuthority?.openclawIdPrincipal ||
       caller.client?.internal?.openclawIdPrincipal ||

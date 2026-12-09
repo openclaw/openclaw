@@ -263,7 +263,7 @@ describe("Tool Search terminal results", () => {
 });
 
 describe("Tool Search input schemas", () => {
-  it("keeps canonical Gemini read arguments through deferred publication and wrappers", async () => {
+  it("keeps canonical Gemini read arguments through publication and wrappers", async () => {
     const readTool = fakeTool("read", readToolInputSchema);
     const finalized = finalizeAgentTools({
       tools: [readTool],
@@ -271,7 +271,6 @@ describe("Tool Search input schemas", () => {
       modelProvider: "google",
       modelId: "gemini-4-argon",
       wrapBeforeToolCallHook: false,
-      registerRunCleanup: vi.fn(),
     });
     const wrapped = finalized.map((tool) => copyAgentToolMetadata(tool, { ...tool }));
     const { catalogRef, runtime } = createRuntime(wrapped);

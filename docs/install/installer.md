@@ -28,6 +28,13 @@ redacted. Missing refs and authentication failures stop without retrying.
 Release-tag fetches stay depth-limited when the existing checkout is shallow;
 full-history checkouts retain their history.
 
+After a successful Git rebuild, the shell installers verify the rebuilt CLI
+and remove that checkout's previous release-forwarding marker. An explicit
+reinstall then runs the selected checkout. Failed builds or CLI verification
+keep the marker; the resident launcher and retained releases are left intact.
+The next `openclaw update` reattaches the source checkout to that launcher before
+publishing its trial, while preserving the selected release as the rollback target.
+
 | Script                             | Platform                      | What it does                                                                                                                   |
 | ---------------------------------- | ----------------------------- | ------------------------------------------------------------------------------------------------------------------------------ |
 | [`install.sh`](#installsh)         | macOS / Linux / WSL           | Installs Node if needed, installs OpenClaw via npm (default) or git, can run onboarding.                                       |
@@ -152,9 +159,11 @@ checks also default to five minutes.
 
 On macOS, rerunning the installer for the same npm installation or Git checkout
 keeps a manually stopped Gateway idle. If the Gateway was running when the
-rerun began, the installer resumes it using its saved service port and checks
-that it answers before reporting success. An older version’s Doctor can still
-start a stopped Gateway.
+rerun began and remains enabled, the installer resumes it on its saved port
+and checks that it responds before reporting success. If you run
+`openclaw gateway stop --disable` while npm prepares the replacement package,
+the installer leaves the Gateway disabled in launchd. An older version's Doctor
+can still start a stopped Gateway.
 
 <Steps>
   <Step title="Detect OS">
@@ -592,7 +601,8 @@ its existing service-refresh behavior.
   </Step>
   <Step title="Post-install tasks">
     - Adds needed bin directory to user PATH when possible
-    - Refreshes a loaded Gateway service, then waits for readiness with `openclaw gateway start`, keeping the `--port` recorded in the Scheduled Task
+    - If you disable the Gateway task in Task Scheduler, the installer leaves it disabled, even if the Gateway is still running.
+    - If the task is enabled, the installer keeps its recorded `--port`, refreshes the Gateway, and runs `openclaw gateway start` to wait until it is ready.
     - Runs `openclaw doctor --fix --non-interactive` on upgrades and git installs; failure prevents an upgrade-success result
 
   </Step>

@@ -1018,6 +1018,7 @@ describe("capability cli", () => {
 
   it.each<[string, string[], string?, string?, number?]>([
     ["describe", ["https://cdn.example.com/clip%2Emp4?download=1#preview"]],
+    ["describe", ["https://example.com/photo.png"], "ollama/qwen2.5vl:7b"],
     [
       "describe",
       ["https://example.com/photo.png"],
