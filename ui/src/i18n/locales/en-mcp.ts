@@ -21,7 +21,7 @@ export const mcpRuntimeCopy = {
     sessionUnavailable: "Couldn’t open the active session. Refresh and try again.",
     nameTaken: "An MCP server named “{name}” already exists.",
     missing: "Couldn’t find MCP server “{name}” in the configuration. Refresh and try again.",
-    configUnavailable: "Couldn’t load settings. Refresh and try again.",
+    configUnavailable: "Couldn’t confirm the MCP server change.",
   },
   mcpPage: {
     servers: "Servers",
