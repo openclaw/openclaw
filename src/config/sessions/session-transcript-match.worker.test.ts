@@ -552,7 +552,7 @@ it("does not continue a failed turn on a newly selected model", () =>
       modelOverrideSource: "user",
     });
     expect(await read()).toBe(false);
-    expect((await loadSessionTranscriptEvents(target)).map((event) => event.id)).toEqual([
-      "failure",
+    expect(await loadSessionTranscriptEvents(target)).toEqual([
+      expect.objectContaining({ id: "failure" }),
     ]);
   }));
