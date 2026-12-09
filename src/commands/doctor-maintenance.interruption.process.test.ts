@@ -22,8 +22,6 @@ type InterruptionOptions = {
   closedChildStdin?: boolean;
 };
 
-// Keep the CLI command scope and the maintenance, restoration, signal, console and Linux foreground
-// recovery owners real. Native service and database adapters record effects only in this fixture.
 function interruptionScript(eventsPath: string, options: InterruptionOptions) {
   const { pendingApproval, restoringApproval, progress, archiveSignal, closedChildStdin } = options;
   return `

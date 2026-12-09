@@ -329,8 +329,6 @@ export async function beginDoctorMaintenance(params: DoctorMaintenanceParams) {
           restoreGateway(cfg, assertCurrent, writeConfig, assertRestoreAdmission),
         isCleanupUncertain: () => cleanupFailure !== undefined,
       });
-    // A signal cancels the CLI's command work before Doctor's exit gate restores;
-    // restoration is the cleanup that exit waits for, so it must not inherit that cancellation.
     const resources = getCliPluginInvocationResources();
     await (resources ? resources.runCleanup(restore) : restore());
   };
