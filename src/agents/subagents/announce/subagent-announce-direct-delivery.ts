@@ -397,8 +397,15 @@ async function sendSubagentAnnounceDirectlyBound(
       : isSubagentCompletion
         ? requesterSessionId
         : undefined;
+    // A requester-owned settlement has the same retained caller as an announcement,
+    // but carries a batch receipt instead of a single-child completion event.
+    const requesterSettleBatch =
+      sourceToolId === "subagent_settle" &&
+      params.sourceReceiptAdmission !== undefined &&
+      params.settleWakeSourceSessionKeys?.length &&
+      params.isSourceSessionEffectsAllowed?.() === true;
     const completionAuthority =
-      isSubagentCompletion &&
+      (isSubagentCompletion || requesterSettleBatch) &&
       requesterToolCaller?.sessionKey === canonicalRequesterSessionKey &&
       requesterToolCaller.agentId === requesterAgentId
         ? resolveGatewayToolOperatorSelection().operatorAuthority

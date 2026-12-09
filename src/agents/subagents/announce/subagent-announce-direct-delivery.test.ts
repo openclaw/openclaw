@@ -3,6 +3,7 @@ import { expect, it, onTestFinished, vi } from "vitest";
 import { awaitGateBeforeSettlement, withinTest } from "../../../../test/helpers/promise.js";
 import type { SessionEntry } from "../../../config/sessions/types.js";
 import type { OpenClawConfig } from "../../../config/types.openclaw.js";
+import { isInProcessDelegatedSessionRun } from "../../../gateway/in-process-session-run.js";
 import { createLifecycleTypingManager } from "../../../gateway/lifecycle-typing.js";
 import { registerGatewayLifecycleRuntime } from "../../../gateway/server-lifecycle-runtime-context.js";
 import type { dispatchGatewayMethodInProcess } from "../../../gateway/server-plugin-in-process-dispatch.js";
@@ -412,6 +413,60 @@ it.for(["subagent_settle", "subagent_announce"] as const)(
     });
     fixture.dispatchDone.resolve(response([{ text: "Completed" }], sentDeliveryStatus));
     await withinTest(delivery, signal);
+  },
+);
+
+it.for([true, false])(
+  "binds a retained requester only for an owned settle batch (receipt=%s)",
+  async (hasReceipt, { signal }) => {
+    const fixture = setup();
+    const authority = createTestOperatorAuthority({
+      profileId: "settle-staff",
+      scopes: ["operator.write"],
+      source: {},
+    });
+    const requesterOrigin = { sessionKey, messageProvider: "telegram", senderId: "staff-fixture" };
+    const sourceSessionKey = "agent:main:subagent:settle-child";
+    const delivery = withGatewayToolCallerIdentity(
+      {
+        agentId: "main",
+        sessionKey,
+        operatorAuthority: authority,
+        requesterOrigin,
+        personalToolIdentityScoped: true,
+        personalToolSelection: {
+          operatorAuthority: authority,
+          requesterOrigin,
+          assertCurrent: vi.fn(),
+        },
+      },
+      () =>
+        deliverSubagentAnnouncement({
+          ...fixture.params,
+          sourceSessionKey,
+          settleWakeSourceSessionKeys: [sourceSessionKey],
+          ...(hasReceipt ? { sourceReceiptAdmission: { prepare: vi.fn() } } : {}),
+        }),
+    );
+    try {
+      await withinTest(
+        awaitGateBeforeSettlement(
+          fixture.dispatchEntered.promise,
+          delivery,
+          "settle dispatch not reached",
+        ),
+        signal,
+      );
+      expect(
+        isInProcessDelegatedSessionRun("agent", fixture.dispatch.mock.calls[0]?.[1], authority, {
+          canonicalKey: sessionKey,
+          entry: fixture.state.entry,
+        }),
+      ).toBe(hasReceipt);
+    } finally {
+      fixture.dispatchDone.resolve(response([{ text: "Completed" }], sentDeliveryStatus));
+      await withinTest(delivery, signal);
+    }
   },
 );
 
