@@ -1,4 +1,6 @@
 import { DatabaseSync } from "node:sqlite";
+import { setImmediate as nextTurn } from "node:timers/promises";
+import { queryObjects } from "node:v8";
 import { afterEach, expect, it, vi } from "vitest";
 import { setRuntimeConfigSnapshot } from "../config/runtime-snapshot.js";
 import { onUserProfilesChanged } from "../state/user-profile-events.js";
@@ -22,6 +24,19 @@ import {
 } from "./session-sharing.test-utils.js";
 
 afterEach(() => vi.restoreAllMocks());
+
+it("releases superseded sharing policies while the session viewer stays connected", async () => {
+  const cfg = rolePolicyConfig();
+  const client = sharingPolicyClient({ scopes: ["operator.read"] });
+  const previous = new WeakRef(prepareSessionRowSharing(cfg, client));
+  client.connect.scopes!.push("operator.admin");
+  const current = prepareSessionRowSharing(cfg, client);
+
+  await nextTurn();
+  queryObjects(WeakRef);
+  expect(previous.deref()).toBeUndefined();
+  expect(prepareSessionRowSharing(cfg, client)).toBe(current);
+});
 
 it("keeps retained policies isolated across memberships and current across authority changes", async () => {
   await withOpenClawTestState({ scenario: "minimal", prepareProfileCatalog: true }, async () => {

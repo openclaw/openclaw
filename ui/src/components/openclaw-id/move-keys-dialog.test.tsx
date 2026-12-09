@@ -106,7 +106,6 @@ it.each(["success", "follow-up-failed", "retired-follow-up-failed"])(
             message: "This claw now uses new keys.",
             description:
               "Follow-up setup failed. Run openclaw id status to check remote access. Do not move to new keys again.",
-            detail: "tunnel restart failed",
           },
     );
   },

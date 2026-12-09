@@ -131,7 +131,7 @@ const enNewSessionSetup = {
     browserNoMatches: "No folders match your search.",
     browserLoadFailed: "Couldn’t list that folder. Try again.",
     hiddenFolder: "Hidden folder",
-    worktreeUnavailable: "The selected folder isn’t a Git checkout",
+    worktreeUnavailable: "A new worktree isn’t available for this workspace.",
     worktreeBaseRef: "From",
     worktreeBranchesUnavailable: "Branch suggestions are unavailable. Enter a branch or commit.",
     worktreeName: "Name",
@@ -163,14 +163,14 @@ const enNewSessionSetup = {
     createOutcomeUnknown:
       "The Gateway changed while this session was starting. Check recent sessions before starting this task again.",
     cliAgentsGroup: "CLI agents",
-    cliAgentsUnavailable: "CLI agents unavailable",
+    cliAgentsUnavailable: "Couldn’t load CLI agents.",
     placementSetupInterrupted:
       "This session’s device setup was interrupted. Check recent sessions before starting this task again.",
     catalogUnavailable: "Couldn’t use this device or workspace. Refresh and try again.",
     placementNotReady: "The selected runner isn't ready yet. Try again in a moment.",
     nodeUnavailable: "The selected device is unavailable. Pick another place.",
     terminalCapabilityOverridesUnsupported:
-      "Clear session capability overrides before starting in a terminal.",
+      "You can’t start in a terminal with custom tool settings. Select Reset to clear them.",
     checkout: "Checkout",
     checkoutCurrent: "Current checkout",
     checkoutWorktree: "New worktree",
