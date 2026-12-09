@@ -160,13 +160,18 @@ describe("Code Mode output provenance", () => {
   });
 
   it("renders an equal value as JSON when a later call's text is not substitutable", async () => {
-    const texts = ["Saved", "Already saved; no changes were needed"];
-    const h = createCatalogCodeModeHarness([
-      pluginToolWithExecute("save", "Save", async () => textResult(texts.shift()!, { ok: true })),
-    ]);
-    const response = await h.execute(`await save({}); return await save({});`, "render");
-    expect(resultText(response)).toBe('{"ok":true}');
-    clearToolSearchCatalog(h.ctx);
+    for (const order of [
+      ["Saved", "Already saved; no changes were needed"],
+      ["Already saved; no changes were needed", "Saved"],
+    ]) {
+      const texts = [...order];
+      const h = createCatalogCodeModeHarness([
+        pluginToolWithExecute("save", "Save", async () => textResult(texts.shift()!, { ok: true })),
+      ]);
+      const response = await h.execute(`json(await save({})); json(await save({}));`, "render");
+      expect(resultText(response)).toBe('{"ok":true}\n{"ok":true}');
+      clearToolSearchCatalog(h.ctx);
+    }
   });
 
   it("keeps the JSON when a tool's own text is larger", async () => {

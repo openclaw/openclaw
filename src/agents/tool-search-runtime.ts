@@ -333,7 +333,7 @@ export class ToolSearchRuntime {
   callExactValue = async (id: string, input?: unknown, options?: ToolSearchExactCallOptions) =>
     this.projectValue((await this.callEntry(id, input, options, "value", "exact-id")).result);
 
-  /** Values this cell's guest received whose own tool text is smaller than their JSON; null when calls disagree. */
+  /** Values this cell's guest received, with their own tool text when it is smaller than their JSON; null otherwise or when calls disagree. */
   readonly toolResultText = new Map<string, string | null>();
 
   private projectValue(result: AgentToolResult<unknown>) {
@@ -352,9 +352,7 @@ export class ToolSearchRuntime {
         ? text
         : null;
     const known = this.toolResultText.get(key);
-    if (own !== null || known !== undefined) {
-      this.toolResultText.set(key, known === undefined || known === own ? own : null);
-    }
+    this.toolResultText.set(key, known === undefined || known === own ? own : null);
     return value;
   }
 
