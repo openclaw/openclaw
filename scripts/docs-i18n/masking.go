@@ -15,8 +15,7 @@ var (
 	placeholderRe         = regexp.MustCompile(`__OC_I18N_\d+__`)
 	listMarkerRe          = regexp.MustCompile(`^([ \t]*(?:>[ \t]*)*)([-+*]|[0-9]+[.)])([ \t]+)`)
 	listContainerPrefixRe = regexp.MustCompile(`^[ \t]*(?:(?:>[ \t]*)|(?:(?:[-+*]|[0-9]+[.)])[ \t]+))*$`)
-	// Hard validation stays limited to low-ambiguity composite literals. Plain numbers remain
-	// model-visible so target-language plurals and ordinals can change grammar without false failures.
+
 	numericValueRe = regexp.MustCompile(`(?:0[xX][0-9A-Za-z_]+|0[bB][0-9A-Za-z_]+|0[oO][0-9A-Za-z_]+|[0-9]+(?:\.[0-9]+)?(?::[0-9]+(?:\.[0-9]+)?)+|[0-9]+(?:\.[0-9]+)?(?:/[0-9]+(?:\.[0-9]+)?)+|(?:[0-9]+(?:\.[0-9]+)?|\.[0-9]+)[eE][+-]?[0-9]+)`)
 )
 
@@ -241,8 +240,6 @@ func protectedMarkdownLinkRanges(text string) [][2]int {
 		label := text[match[2]:match[3]]
 		destination := markdownInlineLinkDestination(text[match[4]:match[5]])
 		if isProtectedProductLinkLabel(label, destination) {
-			// Keep the protected label attached to its original destination even when
-			// recursive chunk retries isolate or recombine the surrounding prose.
 			ranges = append(ranges, [2]int{match[0], match[1]})
 		}
 	}
@@ -412,8 +409,6 @@ func maskLinkURLs(text string, state *PlaceholderState) string {
 
 func unmaskMarkdown(text string, placeholders []string, mapping map[string]string) string {
 	out := text
-	// Later masking passes can capture placeholders emitted by earlier passes.
-	// Restore in stack order so nested placeholders are expanded completely.
 	for index := len(placeholders) - 1; index >= 0; index-- {
 		placeholder := placeholders[index]
 		original := mapping[placeholder]
