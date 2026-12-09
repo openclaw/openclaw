@@ -677,7 +677,8 @@
             "other": "已保存至少 {count} 条记录"
           }
         },
-        "reported": "Scribe 报告：{summary}"
+        "reported": "Scribe 报告：{summary}",
+        "missingTools": "此智能体无法运行此记录任务。所需工具不可用：{tools}。请选择已启用这些工具的智能体，或请管理员检查其工具策略。未启动任何任务。"
       },
       "scribeDialog": {
         "plugin": {
@@ -1738,7 +1739,8 @@
             "other": "已儲存至少 {count} 筆記錄"
           }
         },
-        "reported": "Scribe 回報：{summary}"
+        "reported": "Scribe 回報：{summary}",
+        "missingTools": "此代理無法執行這個記錄器。所需工具無法使用：{tools}。請選擇已啟用這些工具的代理，或請管理員檢查其工具政策。尚未啟動任何作業。"
       },
       "scribeDialog": {
         "plugin": {
@@ -2799,7 +2801,8 @@
             "other": "Pelo menos {count} registros salvos"
           }
         },
-        "reported": "Scribe informou: {summary}"
+        "reported": "Scribe informou: {summary}",
+        "missingTools": "Este agente não pode executar este scribe. As ferramentas necessárias não estão disponíveis: {tools}. Escolha um agente com essas ferramentas habilitadas ou peça a um administrador para revisar a política de ferramentas do agente. Nada foi iniciado."
       },
       "scribeDialog": {
         "plugin": {
@@ -3860,7 +3863,8 @@
             "other": "Mindestens {count} Datensätze gespeichert"
           }
         },
-        "reported": "Scribe meldete: {summary}"
+        "reported": "Scribe meldete: {summary}",
+        "missingTools": "Dieser Agent kann diesen Scribe nicht ausführen. Erforderliche Tools sind nicht verfügbar: {tools}. Wählen Sie einen Agenten, bei dem diese Tools aktiviert sind, oder bitten Sie einen Administrator, die Tool-Richtlinie des Agenten zu überprüfen. Es wurde nichts gestartet."
       },
       "scribeDialog": {
         "plugin": {
@@ -4921,7 +4925,8 @@
             "other": "Al menos {count} registros guardados"
           }
         },
-        "reported": "Scribe informó: {summary}"
+        "reported": "Scribe informó: {summary}",
+        "missingTools": "Este agente no puede ejecutar este escriba. Las herramientas necesarias no están disponibles: {tools}. Elige un agente que tenga estas herramientas habilitadas o pide a un administrador que revise su política de herramientas. No se inició nada."
       },
       "scribeDialog": {
         "plugin": {
@@ -5982,7 +5987,8 @@
             "other": "少なくとも{count}件のレコードを保存しました"
           }
         },
-        "reported": "Scribeからの報告：{summary}"
+        "reported": "Scribeからの報告：{summary}",
+        "missingTools": "このエージェントはこのスクライブを実行できません。必要なツールが利用できません: {tools}。これらのツールが有効になっているエージェントを選択するか、管理者にツールポリシーの確認を依頼してください。何も開始されていません。"
       },
       "scribeDialog": {
         "plugin": {
@@ -7043,7 +7049,8 @@
             "other": "기록 최소 {count}개 저장됨"
           }
         },
-        "reported": "Scribe 보고: {summary}"
+        "reported": "Scribe 보고: {summary}",
+        "missingTools": "이 에이전트는 이 스크라이브를 실행할 수 없습니다. 필요한 도구를 사용할 수 없습니다: {tools}. 해당 도구가 활성화된 에이전트를 선택하거나 관리자에게 도구 정책 검토를 요청하세요. 아무 작업도 시작되지 않았습니다."
       },
       "scribeDialog": {
         "plugin": {
@@ -8104,7 +8111,8 @@
             "other": "Au moins {count} entrées enregistrées"
           }
         },
-        "reported": "Scribe a indiqué : {summary}"
+        "reported": "Scribe a indiqué : {summary}",
+        "missingTools": "Cet agent ne peut pas exécuter ce scribe. Les outils requis ne sont pas disponibles : {tools}. Choisissez un agent pour lequel ces outils sont activés ou demandez à un administrateur de vérifier sa politique d’utilisation des outils. Rien n’a été lancé."
       },
       "scribeDialog": {
         "plugin": {
@@ -9165,7 +9173,8 @@
             "other": "कम से कम {count} रिकॉर्ड सहेजे गए"
           }
         },
-        "reported": "Scribe ने बताया: {summary}"
+        "reported": "Scribe ने बताया: {summary}",
+        "missingTools": "यह एजेंट इस स्क्राइब को नहीं चला सकता। ज़रूरी टूल उपलब्ध नहीं हैं: {tools}। ऐसा एजेंट चुनें जिसमें ये टूल सक्षम हों, या किसी व्यवस्थापक से इसकी टूल नीति की समीक्षा करने के लिए कहें। कुछ भी शुरू नहीं किया गया।"
       },
       "scribeDialog": {
         "plugin": {
@@ -10226,7 +10235,8 @@
             "other": "تم حفظ {count} سجلات على الأقل"
           }
         },
-        "reported": "أفاد المدوّن: {summary}"
+        "reported": "أفاد المدوّن: {summary}",
+        "missingTools": "لا يمكن لهذا الوكيل تشغيل هذا المدوّن. الأدوات المطلوبة غير متاحة: {tools}. اختر وكيلاً تتوفر لديه هذه الأدوات مفعّلة، أو اطلب من المسؤول مراجعة سياسة الأدوات الخاصة به. لم يبدأ أي إجراء."
       },
       "scribeDialog": {
         "plugin": {
@@ -11287,7 +11297,8 @@
             "other": "Almeno {count} record salvati"
           }
         },
-        "reported": "Scribe ha segnalato: {summary}"
+        "reported": "Scribe ha segnalato: {summary}",
+        "missingTools": "Questo agente non può eseguire questo scribe. Gli strumenti richiesti non sono disponibili: {tools}. Scegli un agente con questi strumenti abilitati oppure chiedi a un amministratore di verificarne i criteri di utilizzo degli strumenti. Non è stato avviato nulla."
       },
       "scribeDialog": {
         "plugin": {
@@ -12348,7 +12359,8 @@
             "other": "En az {count} kayıt kaydedildi"
           }
         },
-        "reported": "Scribe bildirdi: {summary}"
+        "reported": "Scribe bildirdi: {summary}",
+        "missingTools": "Bu ajan, bu scribe'ı çalıştıramaz. Gerekli araçlar kullanılamıyor: {tools}. Bu araçların etkin olduğu bir ajan seçin veya bir yöneticiden ajanın araç politikasını incelemesini isteyin. Hiçbir işlem başlatılmadı."
       },
       "scribeDialog": {
         "plugin": {
@@ -13409,7 +13421,8 @@
             "other": "Збережено записів: щонайменше {count}"
           }
         },
-        "reported": "Звіт писаря: {summary}"
+        "reported": "Звіт писаря: {summary}",
+        "missingTools": "Цей агент не може запустити цього писаря. Необхідні інструменти недоступні: {tools}. Виберіть агента, у якого ввімкнено ці інструменти, або попросіть адміністратора переглянути його політику використання інструментів. Нічого не було запущено."
       },
       "scribeDialog": {
         "plugin": {
@@ -14470,7 +14483,8 @@
             "other": "Setidaknya {count} catatan disimpan"
           }
         },
-        "reported": "Scribe melaporkan: {summary}"
+        "reported": "Scribe melaporkan: {summary}",
+        "missingTools": "Agen ini tidak dapat menjalankan scribe ini. Alat yang diperlukan tidak tersedia: {tools}. Pilih agen dengan alat-alat ini diaktifkan, atau minta administrator meninjau kebijakan alatnya. Tidak ada proses yang dimulai."
       },
       "scribeDialog": {
         "plugin": {
@@ -15531,7 +15545,8 @@
             "other": "Zapisane rekordy: co najmniej {count}"
           }
         },
-        "reported": "Skryba zgłosił: {summary}"
+        "reported": "Skryba zgłosił: {summary}",
+        "missingTools": "Ten agent nie może uruchomić tego skryby. Wymagane narzędzia są niedostępne: {tools}. Wybierz agenta z włączonymi wymaganymi narzędziami lub poproś administratora o sprawdzenie zasad dostępu tego agenta do narzędzi. Nic nie zostało uruchomione."
       },
       "scribeDialog": {
         "plugin": {
@@ -16592,7 +16607,8 @@
             "other": "บันทึกข้อมูลแล้วอย่างน้อย {count} รายการ"
           }
         },
-        "reported": "Scribe รายงานว่า: {summary}"
+        "reported": "Scribe รายงานว่า: {summary}",
+        "missingTools": "เอเจนต์นี้ไม่สามารถเรียกใช้สไครบ์นี้ได้ เนื่องจากเครื่องมือที่จำเป็นไม่พร้อมใช้งาน: {tools} โปรดเลือกเอเจนต์ที่เปิดใช้งานเครื่องมือเหล่านี้ หรือขอให้ผู้ดูแลระบบตรวจสอบนโยบายการใช้เครื่องมือของเอเจนต์ ยังไม่มีการเริ่มดำเนินการใด ๆ"
       },
       "scribeDialog": {
         "plugin": {
@@ -17653,7 +17669,8 @@
             "other": "Đã lưu ít nhất {count} bản ghi"
           }
         },
-        "reported": "Scribe đã báo cáo: {summary}"
+        "reported": "Scribe đã báo cáo: {summary}",
+        "missingTools": "Tác nhân này không thể chạy trình ghi chép này. Các công cụ bắt buộc hiện không khả dụng: {tools}. Hãy chọn một tác nhân đã bật các công cụ này hoặc yêu cầu quản trị viên xem xét chính sách công cụ của tác nhân. Chưa có tác vụ nào được khởi chạy."
       },
       "scribeDialog": {
         "plugin": {
@@ -18714,7 +18731,8 @@
             "other": "Minstens {count} records opgeslagen"
           }
         },
-        "reported": "Scribe meldde: {summary}"
+        "reported": "Scribe meldde: {summary}",
+        "missingTools": "Deze agent kan deze scribe niet uitvoeren. Vereiste tools zijn niet beschikbaar: {tools}. Kies een agent waarvoor deze tools zijn ingeschakeld, of vraag een beheerder het toolbeleid van de agent te controleren. Er is niets gestart."
       },
       "scribeDialog": {
         "plugin": {
@@ -19775,7 +19793,8 @@
             "other": "حداقل {count} رکورد ذخیره شد"
           }
         },
-        "reported": "گزارش Scribe: {summary}"
+        "reported": "گزارش Scribe: {summary}",
+        "missingTools": "این عامل نمی‌تواند این کاتب را اجرا کند. ابزارهای موردنیاز در دسترس نیستند: {tools}. عاملی را انتخاب کنید که این ابزارها برایش فعال باشند، یا از مدیر بخواهید خط‌مشی ابزارهای آن را بررسی کند. هیچ کاری شروع نشده است."
       },
       "scribeDialog": {
         "plugin": {
@@ -20836,7 +20855,8 @@
             "other": "Сохранено записей: не менее {count}"
           }
         },
-        "reported": "Отчёт Scribe: {summary}"
+        "reported": "Отчёт Scribe: {summary}",
+        "missingTools": "Этот агент не может запустить этот скрайб. Необходимые инструменты недоступны: {tools}. Выберите агента, у которого включены эти инструменты, или попросите администратора проверить политику использования инструментов для этого агента. Ничего не было запущено."
       },
       "scribeDialog": {
         "plugin": {
@@ -21897,7 +21917,8 @@
             "other": "Minst {count} poster sparade"
           }
         },
-        "reported": "Scribe rapporterade: {summary}"
+        "reported": "Scribe rapporterade: {summary}",
+        "missingTools": "Den här agenten kan inte köra den här skribenten. Nödvändiga verktyg är inte tillgängliga: {tools}. Välj en agent som har dessa verktyg aktiverade, eller be en administratör att granska agentens verktygspolicy. Ingenting startades."
       },
       "scribeDialog": {
         "plugin": {
@@ -22958,7 +22979,8 @@
             "other": "Com a mínim {count} registres desats"
           }
         },
-        "reported": "Scribe ha informat: {summary}"
+        "reported": "Scribe ha informat: {summary}",
+        "missingTools": "Aquest agent no pot executar aquest escriba. Les eines necessàries no estan disponibles: {tools}. Trieu un agent que tingui aquestes eines habilitades o demaneu a un administrador que revisi la seva política d'eines. No s'ha iniciat res."
       },
       "scribeDialog": {
         "plugin": {
