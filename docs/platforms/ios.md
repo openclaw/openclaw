@@ -558,10 +558,12 @@ The phone retains hash-only import markers after Discard or Forget so an older
 app's saved queue cannot restore identical deleted text on a later upgrade.
 If an older copy conflicts with a saved message, iPhone keeps the saved text
 and delivery status. A line on that message explains why the older copy was
-skipped. Other messages can send. If an unknown message ID belongs to a
-previously forgotten Gateway, iPhone keeps the original queue for recovery
-and shows a recovery error, even after re-pairing. Contact support to recover
-that queue. **Reset Onboarding** deliberately erases all local
+skipped. Other messages can send. If the saved message is gone and the older
+app supplies different text under its ID with no record of retirement, iPhone
+keeps the original queue for recovery. It also keeps the queue when an unseen
+message belongs to a previously forgotten Gateway, even after re-pairing.
+In either case, Message Delivery shows a recovery error. Contact support to
+recover that queue. **Reset Onboarding** deliberately erases all local
 client state, including the old queue and its import markers; it is not a
 targeted message deletion.
 

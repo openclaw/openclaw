@@ -75,6 +75,7 @@ extension OpenClawWatchMessageJournal {
             for message in prepared.messages {
                 let idHash = Self.legacyIDHash(message.id)
                 let contentHash = Self.legacyContentHash(message)
+                let retired = retiredIDs.contains(Data(message.id.utf8))
                 if let receipt = try Row.fetchOne(
                     db,
                     sql: "SELECT content_hash FROM watch_message_legacy_imports WHERE command_id_hash = ?",
@@ -83,13 +84,13 @@ extension OpenClawWatchMessageJournal {
                     // NULL records the old recent-ID suppression policy, not a body match.
                     let previousHash: String? = receipt["content_hash"]
                     if let previousHash, previousHash != contentHash {
-                        try Self.markConflictingCopySkipped(db, id: message.id)
+                        try Self.markConflictingCopySkipped(db, id: message.id, retired: retired)
                     }
                     continue
                 }
-                let retired = retiredIDs.contains(Data(message.id.utf8))
-                var savedHash: String? = contentHash
-                if let existing = try Self.fetch(db, id: message.id) {
+                let existing = try Self.fetch(db, id: message.id)
+                var existingLegacyHash: String?
+                if let existing {
                     if existing.phase == .needsReview {
                         let original = try OpenClawWatchMessageLegacyImport.Message(
                             id: existing.commandId,
@@ -99,12 +100,10 @@ extension OpenClawWatchMessageJournal {
                                 db,
                                 sql: "SELECT submitted_at_ms FROM watch_message_journal WHERE command_id = ?",
                                 arguments: [message.id]))
-                        savedHash = Self.legacyContentHash(original)
-                    } else {
-                        savedHash = nil
+                        existingLegacyHash = Self.legacyContentHash(original)
                     }
-                    if savedHash != contentHash {
-                        try Self.markConflictingCopySkipped(db, id: message.id)
+                    if existing.phase != .tombstone, existingLegacyHash != contentHash {
+                        try Self.markConflictingCopySkipped(db, id: message.id, retired: retired)
                     }
                 } else if !retired {
                     if let gatewayID = message.gatewayStableID,
@@ -128,7 +127,7 @@ extension OpenClawWatchMessageJournal {
                 }
                 try db.execute(
                     sql: "INSERT INTO watch_message_legacy_imports(command_id_hash, content_hash) VALUES (?, ?)",
-                    arguments: [idHash, savedHash])
+                    arguments: [idHash, existing?.phase == .tombstone ? nil : existingLegacyHash ?? contentHash])
                 importedIDs.insert(Data(message.id.utf8))
             }
             // A legacy recent ID has no route or execution proof. It can only
@@ -178,13 +177,14 @@ extension OpenClawWatchMessageJournal {
         return SHA256.hash(data: bytes).map { String(format: "%02x", $0) }.joined()
     }
 
-    private static func markConflictingCopySkipped(_ db: Database, id: String) throws {
+    private static func markConflictingCopySkipped(_ db: Database, id: String, retired: Bool) throws {
         try db.execute(
             sql: """
             UPDATE watch_message_journal SET skipped_conflicting_copy = 1
-            WHERE command_id = ? AND phase != 'tombstone'
+            WHERE command_id = ? AND (legacy_text IS NOT NULL OR command_json IS NOT NULL)
             """,
             arguments: [id])
+        if db.changesCount == 0, !retired { throw self.legacyImportConflict() }
     }
 
     private static func legacyImportConflict() -> OpenClawWatchChatDeliveryError {

@@ -2649,7 +2649,10 @@ final class WatchMessageJournalStoreTests: ClientDatabaseTestSuite, @unchecked S
         let saved = try #require(try await self.journal.entries().first)
         #expect(saved.skippedConflictingCopy)
         #expect(try await self.journal.discard(id: saved.commandId, exactOwner: saved.owner) == .applied)
-        try await self.journal.importLegacy(snapshot, nowMs: self.now)
+        try await self.journal.importLegacy(.init(messages: [original], recentMessageIDs: []), nowMs: self.now)
+        await #expect(throws: OpenClawWatchChatDeliveryError.self) {
+            try await self.journal.importLegacy(snapshot, nowMs: self.now)
+        }
         #expect(try await self.journal.entries().isEmpty)
     }
 
@@ -2680,6 +2683,29 @@ final class WatchMessageJournalStoreTests: ClientDatabaseTestSuite, @unchecked S
         let retired = try #require(try await self.journal.entries().first { $0.commandId == original.id })
         #expect(retired.phase == (hasModernCommand ? .queued : .tombstone))
         #expect(retired.displayText == (hasModernCommand ? "modern command" : nil))
+    }
+
+    @Test func `a modern collision suppresses only the skipped legacy body after dismissal and expiry`() async throws {
+        let command = try await self.command()
+        let claim = try await self.claim(command)
+        func legacy(_ text: String) -> OpenClawWatchMessageLegacyImport {
+            .init(
+                messages: [.init(id: command.commandId, gatewayStableID: "gw-a", text: text, submittedAtMs: nil)],
+                recentMessageIDs: [])
+        }
+        try await self.journal.importLegacy(legacy("skipped"), nowMs: self.now)
+        _ = try await self.journal.recordTerminal(claim, outcome: .uncertain(message: "Disconnected"), nowMs: self.now)
+        try #require(try await self.journal.dismiss(id: command.commandId, exactOwner: claim.owner) == .applied)
+        for now in [self.now, command.expiresAtMs] {
+            _ = try await self.journal.pruneExpired(nowMs: now)
+            try await self.journal.importLegacy(legacy("skipped"), nowMs: now)
+            await #expect(throws: OpenClawWatchChatDeliveryError.self) {
+                try await self.journal.importLegacy(legacy("different"), nowMs: now)
+            }
+        }
+        try await self.journal.importLegacy(
+            .init(messages: legacy("different").messages, recentMessageIDs: [command.commandId]),
+            nowMs: command.expiresAtMs)
     }
 
     @Test func `unseen legacy IDs from a forgotten Gateway remain recoverable across re-pair`() async throws {
