@@ -153,6 +153,7 @@ export function registerPreparationSteeringTests() {
           activeSession: session,
           attempt: { runId: "receiver", sessionId: session.sessionId },
           error: new Error("aborted", { cause: run.signal.reason }),
+          handleMidTurnPrecheckRequest: vi.fn(),
           markYieldAborted() {},
           withOwnedTranscriptWrite: async (write) => write(),
           yieldAbortSettled: null,
