@@ -110,7 +110,7 @@ const enChatSession = {
         action: "Continue in terminal…",
         disconnected: "Reconnect to continue in a terminal.",
         queryRouted:
-          "This Gateway address can’t open a terminal. Use the CLI or a Gateway address without a query string.",
+          "OpenClaw can’t create a terminal command for a Gateway address with a query string. Use the CLI or a Gateway address without one.",
         unavailable:
           "This session can’t continue in a terminal. Check the session and Gateway address.",
       },
@@ -126,7 +126,7 @@ const enChatSession = {
         "Saved copies of this conversation from rewinds or repairs. You can return to an earlier version here.",
       versionsEmptyTitle: "No earlier versions yet.",
       versionsEmptyDescription: "Saved versions appear after a rewind or repair.",
-      branchSwitchUnavailable: "Versions cannot be switched while the agent is working.",
+      branchSwitchUnavailable: "Wait for the agent to finish before switching versions.",
       untitledBranch: "Untitled version",
       oneMessage: "{count} message",
       messages: "{count} messages",
@@ -221,7 +221,7 @@ const enChatSession = {
       requiresWriteAccess: "Operator write access is required to open this discussion.",
       openExternal: "Open discussion in a new tab",
       frameTitle: "Session discussion",
-      unavailable: "This discussion cannot be embedded.",
+      unavailable: "OpenClaw can’t show this discussion here.",
     },
     workspaceFiles: {
       collapse: "Collapse session workspace",

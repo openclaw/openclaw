@@ -398,7 +398,8 @@ describe("ModelProvidersPage profile actions", () => {
       );
 
       ({ modal } = await openConfirmation());
-      expectAbsent(modal, '[role="alert"]');
+      // A live shared toast can follow the active dialog; it is not a new form error.
+      expectAbsent(modal, '[role="alert"]:not(openclaw-toast-host *)');
       click(modal, "button.danger");
       await waitForSolid(() => expect(requestCount(request, "models.authLogout")).toBe(2));
       await page.updateComplete;
