@@ -606,6 +606,8 @@ MCP tool on a server configured in `mcp.servers`. The Gateway writes the grant
 to `agents.<agentId>.mcpTools` in this same approvals document. It covers the
 exact agent, configured server name, and tool name, **with any arguments**.
 It does not grant access to other agents, servers, or tools.
+For an agent literally named `default`, OpenClaw offers only `allow-once` or
+`deny` on approval prompts and saves no durable allowlist or MCP grants.
 
 Each entry has `server`, `tool`, `source: "allow-always"`, and `addedAt`
 (Unix milliseconds). `lastUsedAt` is optional. Codex apps, native plugin

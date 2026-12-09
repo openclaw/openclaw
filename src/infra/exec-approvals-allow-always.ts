@@ -255,12 +255,16 @@ function resolvePlanPersistenceState(plan: ExecAuthorizationPlan | undefined): {
 
 export async function resolveAllowAlwaysPersistenceDecision(
   params: Parameters<typeof resolveAllowAlwaysPatternCoverage>[0] & {
+    agentId?: string | null;
     commandText?: string | null;
     authorizationPlan?: ExecAuthorizationPlan;
     runtimePayload?: boolean;
     preparedCoverage?: Awaited<ReturnType<typeof resolveAllowAlwaysPatternCoverage>> | null;
   },
 ): Promise<AllowAlwaysPersistenceDecision> {
+  if (params.agentId === "default") {
+    return { kind: "one-shot", reasons: ["prompt-only"] };
+  }
   const planPersistence = resolvePlanPersistenceState(params.authorizationPlan);
   const reasons = new Set<AllowAlwaysPersistenceReason>(planPersistence.reasons);
   if (params.runtimePayload === true) {

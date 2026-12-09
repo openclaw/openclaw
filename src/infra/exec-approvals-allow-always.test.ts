@@ -15,9 +15,24 @@ import {
   evaluateShellAllowlistWithAuthorization,
   requiresExecApproval,
   resolveAllowAlwaysPersistenceDecision,
+  resolveExecApprovalAllowedDecisions,
   resolveSafeBins,
 } from "./exec-approvals.js";
 import { buildCwdBoundHashedArgPattern, matchAllowlist } from "./exec-command-resolution.js";
+
+it("offers only one-shot approval for an agent literally named default", async () => {
+  const decision = await resolveAllowAlwaysPersistenceDecision({
+    agentId: "default",
+    segments: [],
+    preparedCoverage: { complete: true, patterns: [{ pattern: "/usr/bin/uname" }] },
+  });
+
+  expect(decision).toEqual({ kind: "one-shot", reasons: ["prompt-only"] });
+  expect(resolveExecApprovalAllowedDecisions({ allowAlwaysPersistence: decision })).toEqual([
+    "allow-once",
+    "deny",
+  ]);
+});
 
 type Analysis = Awaited<ReturnType<typeof analyzeArgvCommand>>;
 type Allowlist = Parameters<typeof evaluateExecAllowlist>[0]["allowlist"];

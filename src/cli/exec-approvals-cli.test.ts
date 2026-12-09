@@ -401,6 +401,26 @@ describe("exec approvals CLI", () => {
     expect(loggedOutput()).not.toContain("Writing approvals for this state root.");
   });
 
+  it("rejects adding an allowlist entry for a configured default agent before announcing a write", async () => {
+    readBestEffortConfig.mockResolvedValue({ agents: { entries: { default: {} } } });
+    const updateExecApprovals = vi.mocked(execApprovals.updateExecApprovals).mockClear();
+
+    await expect(
+      runApprovalsCommand([
+        "approvals",
+        "allowlist",
+        "add",
+        "--agent",
+        "default",
+        "/usr/bin/uname",
+      ]),
+    ).rejects.toThrow("__exit__:1");
+
+    expect(runtimeErrors.join("\n")).toContain("Use agents.main");
+    expect(loggedOutput()).not.toContain("Writing approvals for this state root.");
+    expect(updateExecApprovals).not.toHaveBeenCalled();
+  });
+
   it("rejects a blank agent before allowlist remove persistence", async () => {
     const updateExecApprovals = vi.mocked(execApprovals.updateExecApprovals);
     updateExecApprovals.mockClear();
