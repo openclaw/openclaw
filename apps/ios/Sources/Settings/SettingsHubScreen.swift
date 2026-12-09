@@ -189,6 +189,7 @@ struct SettingsHubScreen: View {
         if let memo = self.appModel.settingsAccountDiskMemo, memo.request == request { return memo.profile }
         // When connected, a missing viewer is not evidence that the last signed-in user is still here.
         guard !request.isConnected || request.profileID != nil else { return nil }
+        guard self.appModel.hasPreparedClientDatabases else { return nil }
         let profile: SettingsAccount.Profile? = self.appModel.sidebarCredentialBinding.flatMap { binding in
             try? self.appModel.makeChatOfflineStore()?.settingsProfile(binding: binding, profileID: request.profileID)
         }
@@ -213,8 +214,9 @@ struct SettingsHubScreen: View {
         if let current = profile, current.id == known?.id, current.avatarRevision == known?.avatarRevision {
             profile?.avatar = known?.avatar
         }
+        let store = await self.appModel.prepareChatOfflineStore()
+        guard !Task.isCancelled, request == self.accountRequest else { return }
         let binding = self.appModel.sidebarCredentialBinding
-        let store = self.appModel.makeChatOfflineStore()
         self.appModel.liveSettingsAccount = SettingsAccount(request: request, profile: profile)
         SettingsAccount.remember(answer, gatewayID: request.gatewayID)
         if let binding, profile != known || profile == nil {

@@ -149,7 +149,7 @@ extension NodeAppModel {
         guard let agentID = self.chatDeliveryAgentId,
               !self.isOperatorGatewayConnected || self.sidebarProfileID != nil,
               let binding = self.sidebarCredentialBinding,
-              let store = self.makeChatOfflineStore(),
+              let store = await self.prepareChatOfflineStore(),
               let cached = await store.loadSidebarSessions(
                   agentID: agentID, credentialBinding: binding, profileID: self.sidebarProfileID),
               !Task.isCancelled, self.operatorAuthorityGeneration == generation,
@@ -165,8 +165,9 @@ extension NodeAppModel {
         pins: IOSSidebarPins,
         owner: IOSSidebarOwner) async
     {
-        guard self.sidebarOwner == owner, self.sidebarProfileID == owner.profileID,
-              let binding = self.sidebarCredentialBinding, let store = self.makeChatOfflineStore() else { return }
+        guard let store = await self.prepareChatOfflineStore(),
+              self.sidebarOwner == owner, self.sidebarProfileID == owner.profileID,
+              let binding = self.sidebarCredentialBinding else { return }
         let roster = OpenClawChatSQLiteTranscriptCache.SidebarRoster(
             profileID: owner.profileID, credentialBinding: binding, pinKeys: pins.orderedKeys)
         if let rows {
