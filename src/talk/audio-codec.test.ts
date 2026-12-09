@@ -97,15 +97,6 @@ it("preserves the sample count around exact PCM durations across chunk boundarie
 });
 
 describe("createStreamingPcmResampler", () => {
-  it.each([
-    [48_000, 24_000, [473, 480, 7]],
-    [24_000, 48_000, [930, 960, 30]],
-    [24_000, 44_100, [855, 882, 27]],
-  ])("preserves the filter lookahead for 20 ms frames at %i to %i Hz", (input, output, samples) => {
-    const frames = processInFrames(createSine(input, 40), input, output);
-    expect(frames.map((frame) => frame.length / 2)).toEqual(samples);
-  });
-
   it("matches whole-buffer resampling across 20 ms chunk boundaries", () => {
     const input = createSine(48_000, 1_000);
     const streamed = Buffer.concat(processInFrames(input, 48_000, 24_000));

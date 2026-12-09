@@ -265,14 +265,15 @@ export function createStreamingPcmResampler(
   let flushed = false;
 
   const renderAvailable = (includeRightEdge: boolean): Buffer => {
-    const availableSamples = Math.max(
-      0,
-      totalInputSamples - (includeRightEdge ? 0 : RESAMPLE_HALF_TAPS),
-    );
-    const endOutputIndex = Math.min(
-      countResampledSamples(totalInputSamples, plan),
-      Math.ceil((availableSamples * plan.outputSampleRate) / plan.inputSampleRate),
-    );
+    const targetOutputCount = countResampledSamples(totalInputSamples, plan);
+    let endOutputIndex = nextOutputIndex;
+    while (endOutputIndex < targetOutputCount) {
+      const center = Math.floor((endOutputIndex * plan.inputSampleRate) / plan.outputSampleRate);
+      if (!includeRightEdge && center + RESAMPLE_HALF_TAPS >= totalInputSamples) {
+        break;
+      }
+      endOutputIndex += 1;
+    }
 
     const output = renderResampledPcm(
       bufferedInput,

@@ -375,16 +375,6 @@ export function createDiscordPcmToRealtimeConverter() {
   };
 }
 
-function duplicateMonoChannels(mono: Buffer): Buffer {
-  const stereo = new DataView(new ArrayBuffer(mono.length * 2));
-  const source = new DataView(mono.buffer, mono.byteOffset, mono.byteLength);
-  for (let offset = 0; offset < mono.length; offset += 2) {
-    const sample = source.getUint16(offset, true);
-    stereo.setUint32(offset * 2, sample | (sample << 16), true);
-  }
-  return Buffer.from(stereo.buffer);
-}
-
 export function createRealtimePcmToDiscordConverter() {
   let resampler = createStreamingPcmResampler(24_000, SAMPLE_RATE);
   let history = Buffer.alloc(0);
@@ -394,7 +384,14 @@ export function createRealtimePcmToDiscordConverter() {
   const takeOutput = (pcm: Buffer): Buffer => {
     const skippedBytes = Math.min(replayBytes, pcm.length);
     replayBytes -= skippedBytes;
-    return duplicateMonoChannels(pcm.subarray(skippedBytes));
+    const mono = pcm.subarray(skippedBytes);
+    const stereo = new DataView(new ArrayBuffer(mono.length * 2));
+    const source = new DataView(mono.buffer, mono.byteOffset, mono.byteLength);
+    for (let offset = 0; offset < mono.length; offset += 2) {
+      const sample = source.getUint16(offset, true);
+      stereo.setUint32(offset * 2, sample | (sample << 16), true);
+    }
+    return Buffer.from(stereo.buffer);
   };
   return {
     process(pcm: Buffer): Buffer {
