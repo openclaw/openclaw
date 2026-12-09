@@ -940,6 +940,56 @@ it.each(["disconnected pin", "available host"] as const)(
   },
 );
 
+describe("browser tool session-scoped routing", () => {
+  const sessionScopes = ["operator.cron", "operator.sessions.write"];
+  const missingRead = new Error("missing scope: operator.read");
+
+  beforeEach(() => {
+    gateway.readGatewayToolOperatorScopes.mockReturnValue(sessionScopes);
+    nodes.listNodes.mockRejectedValue(missingRead);
+  });
+
+  it.each([
+    { action: "tabs", input: {} },
+    { action: "open", input: { url: "https://example.com" } },
+  ])("uses the host for $action without node discovery", async ({ action, input }) => {
+    const hostCall = action === "tabs" ? client.browserTabs : client.browserOpenTab;
+    if (action === "tabs") {
+      client.browserTabs.mockResolvedValueOnce({ running: true, tabs: [] });
+    } else {
+      client.browserOpenTab.mockResolvedValueOnce({
+        targetId: "SCOPED-TAB",
+        title: "Example",
+        url: "https://example.com",
+      });
+    }
+
+    await execute({ action, ...input }, { agentSessionKey: "agent:main:scoped" });
+
+    expect(nodes.listNodes).not.toHaveBeenCalled();
+    expect(gateway.callGatewayTool).not.toHaveBeenCalled();
+    expect(hostCall).toHaveBeenCalledTimes(1);
+    expect(lastMockCallArg(hostCall, 0)).toBeUndefined();
+  });
+
+  it("keeps an explicit node request on the node route", async () => {
+    await expect(execute({ action: "tabs", target: "node" })).rejects.toBe(missingRead);
+    expect(nodes.listNodes).toHaveBeenCalledTimes(1);
+    expect(client.browserTabs).not.toHaveBeenCalled();
+  });
+
+  it("still discovers nodes for an administrator", async () => {
+    gateway.readGatewayToolOperatorScopes.mockReturnValue(["operator.admin"]);
+    nodes.listNodes.mockResolvedValue([]);
+    client.browserTabs.mockResolvedValueOnce({ running: true, tabs: [] });
+
+    await execute({ action: "tabs" });
+
+    expect(nodes.listNodes).toHaveBeenCalledTimes(1);
+    expect(client.browserTabs).toHaveBeenCalledTimes(1);
+  });
+});
+
 describe("browser tool standalone routing", () => {
   beforeEach(() => {
     gateway.hasGatewayToolRoutingContext.mockReturnValue(false);
