@@ -2,10 +2,10 @@ import fsSync from "node:fs";
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
+import { WorkerTaskPoolCore } from "@openclaw/worker-runtime";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { createDeferred, withinTest } from "../../../test/helpers/promise.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
-import { WorkerTaskPool } from "../../infra/worker-task-pool.js";
 import { resetLogger, setLoggerOverride } from "../../logging/logger.js";
 import { loggingState } from "../../logging/state.js";
 import { resolveInstalledPluginIndexPolicyHash } from "../../plugins/installed-plugin-index-policy.js";
@@ -428,7 +428,7 @@ describe("loadWorkspaceSkills", () => {
       pluginSkillsDir: path.join(workspaceDir, ".plugin-skills"),
     };
     const scoped = (executionWorkspaceDir: string) => ({ ...options, executionWorkspaceDir });
-    const tasks = vi.spyOn(WorkerTaskPool.prototype, "run");
+    const tasks = vi.spyOn(WorkerTaskPoolCore.prototype, "run");
     const accesses = vi.spyOn(fs, "access");
     const completePassiveScan = async () => {
       tasks.mockClear();

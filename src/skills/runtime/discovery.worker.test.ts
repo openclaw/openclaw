@@ -1,5 +1,6 @@
 import fs from "node:fs/promises";
 import path from "node:path";
+import { WorkerTaskPoolCore } from "@openclaw/worker-runtime";
 import { afterEach, expect, it, vi } from "vitest";
 import { runNodeScript } from "../../../test/helpers/run-node-script.js";
 import { observeSqliteReadSql } from "../../../test/helpers/sqlite-statement-execution-counter.js";
@@ -10,7 +11,6 @@ import * as boundaryFileRead from "../../infra/boundary-file-read.js";
 import { sha256Hex } from "../../infra/crypto-digest.js";
 import { requireNodeSqlite } from "../../infra/node-sqlite.js";
 import { resolveRuntimeWorkerUrl } from "../../infra/runtime-worker-url.js";
-import { WorkerTaskPool } from "../../infra/worker-task-pool.js";
 import { setGatewayPluginMetadataSnapshot } from "../../plugins/current-plugin-metadata-snapshot.js";
 import { clearCurrentPluginMetadataSnapshot } from "../../plugins/current-plugin-metadata-state.js";
 import { writePersistedInstalledPluginIndex } from "../../plugins/installed-plugin-index-store-write.js";
@@ -124,7 +124,7 @@ it("refreshes every agent from admitted metadata without inventory fallback in a
     });
   }
   // Only replace the thread transport; refresh and the worker execute their real owners.
-  vi.spyOn(WorkerTaskPool.prototype, "run").mockImplementation(async (input) =>
+  vi.spyOn(WorkerTaskPoolCore.prototype, "run").mockImplementation(async (input) =>
     worker(structuredClone(input)),
   );
   const fallback = vi.spyOn(pluginSkills, "resolvePluginSkillRoots");
