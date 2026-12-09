@@ -132,6 +132,24 @@ it("keeps the unified model for image requests and lowercases resolution", async
   });
 });
 
+it.each([
+  { resolution: "720P", draft: true, expected: { resolution: "720p" } },
+  { resolution: " ", draft: true, expected: { resolution: "480p" } },
+  { resolution: undefined, draft: false, expected: {} },
+])(
+  "applies the draft fallback to resolution $resolution with draft=$draft",
+  async ({ resolution, draft, expected }) => {
+    const prompt = "A paper boat floats downstream";
+    await completeVideo({ prompt, resolution, providerOptions: { draft } });
+
+    expect(postRequest().body).toStrictEqual({
+      model,
+      content: [{ type: "text", text: prompt }],
+      ...expected,
+    });
+  },
+);
+
 it("maps declared providerOptions into the request body", async () => {
   await completeVideo({ providerOptions: { seed: 42, draft: true, camera_fixed: false } });
 
