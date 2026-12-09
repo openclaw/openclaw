@@ -181,6 +181,7 @@ export function createReadonlySessionHistoryReader(
       readSnapshot((projection) => ({
         database: projection.database.db,
         generation: projection.generation,
+        updatedAt: projection.version.updatedAt,
         indexedSeq: projection.state.indexedSeq,
         leafEventId: projection.state.leafEventId,
       })),
@@ -226,8 +227,10 @@ export function createReadonlySessionHistoryReader(
         const { channel, accountId, target: address, threadId, nativeChannelId } = conversation;
         return { channel, accountId, target: address, threadId, nativeChannelId };
       }),
-    readTranscriptBinding: () =>
-      readSnapshot((projection) => readSessionTranscriptBindingFromProjection(projection)),
+    readTranscriptBinding: (ancestorOfSessionId?: string) =>
+      readSnapshot((projection) =>
+        readSessionTranscriptBindingFromProjection(projection, ancestorOfSessionId),
+      ),
     readTranscriptDisplayDelta: (limits: SessionTranscriptRawDeltaLimits) =>
       readSnapshot((projection) => readTranscriptDisplayDeltaFromProjection(projection, limits)),
     ...createSessionTranscriptReader({

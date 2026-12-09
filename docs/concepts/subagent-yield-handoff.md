@@ -44,6 +44,11 @@ when its announcing turn produces no reply; they are not recorded as failed chil
 deliveries or replayed. Results not yet consumed remain owed to the requester.
 A descendant whose delivery has settled cannot hold a later completion behind
 unfinished cleanup. Session deletion still waits for that cleanup.
+Committed child-row removal also retires its accepted completion receipt, so a
+later requester yield transfers the remaining cohort without requiring deleted
+rows. An unknown missing child still fails the complete-cohort check. Tracking
+the spawning turn for receipt cleanup does not claim a session-bound message wait;
+only an explicit watched continuation binds that wait to requester completion.
 This does not claim that a channel received an answer: ambiguous outbound delivery
 keeps its separate outcome, and private child input stays private.
 
@@ -80,6 +85,8 @@ yield awaits every wake-armed command that is still running in the session,
 including commands that an earlier run started. A command exit becomes an
 ordinary exec wake turn in the child session. Like a tool handoff result, the
 wake continues the task that is paused in that session, whichever run paused it.
+A hidden child's wake reply is not sent to the requester's chat; it reaches the
+requester through the child's completion.
 Without a paused task, the wake stays a separate follow-up, and a hidden child
 that did not yield gets only a passive notice.
 
@@ -91,9 +98,10 @@ then receives its own execution fence, so completing it leaves later user input
 admissible without discarding pending child results.
 
 An explicit `waitFor: "message"` counts as continuation evidence after the
-registry accepts the wait. The attempt carries that fact into terminal reply
-presentation, so a registered message wait does not produce a missing-continuation
-warning. Refused or unregistered waits do not provide that evidence.
+registry accepts the wait. Refused or unregistered waits do not count. A yielded
+turn with no visible output does not generate a fallback chat reply. In an
+automation, the scheduler can deliver child output without resuming the session.
+If a recorded wait becomes unreachable, the Gateway records the failure on that run.
 
 `resolveYieldedRunContinuation` owns whether a paused run can still be continued.
 A collector without a recorded result never can, because an explicit wait reads a

@@ -143,6 +143,7 @@ For the full key index and the other top-level config domains, see [Configuratio
   into the Control UI also use this origin. It supplies the browser-origin
   allowlist when `gateway.controlUi.allowedOrigins` is omitted. Set `gateway.controlUi.basePath`
   separately when the Control UI is served below a reverse-proxy path prefix.
+- `portals.ingress`: optional private wildcard HTTPS ingress for portals; `portals.permanent`: apps on the Gateway host that the Gateway keeps open as portals across restarts, keyed by stable name (`port`, optional `title`, `description`, `path`). Both restart the Gateway when changed. See [Portals](/gateway/portals#permanent-portals).
 - `bind`: `auto`, `loopback` (default on regular hosts), `lan` (`0.0.0.0`), `tailnet` (Tailscale IPv4 when available, otherwise loopback), or `custom` (one IPv4 address). With `gateway.bind` unset, a detected container defaults to `auto`, which resolves to `0.0.0.0`; Tailscale Serve/Funnel still forces loopback. A resolved `tailnet` address and any `custom` address other than `127.0.0.1` or `0.0.0.0` require `127.0.0.1` on the same port for same-host clients; startup fails if either listener cannot bind. Non-loopback exposure remains limited to the selected interface.
 - **Legacy bind aliases**: use bind mode values in `gateway.bind` (`auto`, `loopback`, `lan`, `tailnet`, `custom`), not host aliases (`0.0.0.0`, `127.0.0.1`, `localhost`, `::`, `::1`).
 - **Docker note**: with Tailscale off, the standalone image leaves `gateway.bind` unset, so detected-container startup uses `auto` and listens on `0.0.0.0`; Tailscale Serve/Funnel instead forces loopback. Non-loopback startup still requires configured auth. The image defines no host port publication; actual reachability depends on the runtime and network topology. Peers on the same container network and hosts with a route to the container address can reach the wildcard listener. Set `bind: "loopback"` explicitly for a loopback-only listener; host networking changes what that interface represents.
@@ -154,6 +155,7 @@ For the full key index and the other top-level config domains, see [Configuratio
 - `gateway.auth.identityScopes`: maps a verified trusted-proxy user or Tailscale WhoIs login to connection-only operator scopes. Email keys match case-insensitively; other identities match exactly. For trusted-proxy Control UI connections, `x-openclaw-scopes` caps device enrollment or upgrade requests and the final device-plus-identity session scopes. Grants do not create or modify pairing records. Token, password, and no-auth connections have no verified identity and receive no grant.
 - `gateway.roles`: a catalog of named operator roles. Setting `default` enables named-role enforcement for authenticated user profiles on team Gateways. Every definition specifies `sessions.others` (`none`, `view`, `suggest`, or `write`), allowed session-creation and agent-run `agents` (`"*"` or an array of agent IDs), and a closed `scopes` ceiling that also applies to identity-authenticated HTTP requests and signed Control UI plugin grants. Optional `sandbox` is `"inherit"` by default or `"required"` to sandbox the exec and file tools of sessions created under that role even when the agent's sandbox mode is `"off"`. This requirement is recorded once from the authenticated creator, cannot be changed through role updates or session mutation, and does not affect existing sessions. A sandbox-required person cannot start a host-execution session, including through an invitation; unavailable sandbox backends block session execution, and elevated or host-target exec overrides cannot escape that tool policy. This is not whole-host isolation; review the [sandbox exclusions](/gateway/operator-scopes#sandbox-exclusions). The administrator-scoped `users.setRole` Gateway method assigns or clears a profile's role and immediately disconnects its active clients so they reconnect with current authority. Identity-authenticated operator sessions do not receive reusable, person-unbound device/bootstrap tokens when their profile is role-enforced, and setting `gateway.roles.default` rejects identity-less device-token or bootstrap-token operator authentication; reconnect through trusted-proxy or other supported verified identity instead. `assignments.byGithubLogin` maps case-insensitive GitHub logins to defined roles before a person first signs in; a valid explicit profile assignment wins, then a matching cached GitHub identity, then `default`. Invalid or duplicate normalized logins and unknown role names are rejected; profiles without a cached GitHub identity do not match. `default` is optional and must name a configured definition when set. `assignments.byGithubLogin` requires a default, even for an empty mapping. Without a default, definitions enforce roles only for current OpenClaw ID members through their canonical linked profile, including ordinary trusted-proxy, HTTP, channel, and background access by that same person. A stored identity link without current membership is insufficient. Nonmembers retain device-token and setup-code sign-in, browser-code pairing, owner ingress, identity scopes, profile requirements, and session access as if `gateway.roles` were absent. In that state `users.setRole` accepts named member assignments but rejects named nonmember assignments; clearing with `role: null` remains allowed. Nonmembers have no effective role. `users.list` preserves the explicit `role` and adds `effectiveRole` and `roleSource` (`assigned`, `githubLogin`, or `default`). `sessions.others: "none"` also denies Gateway-wide `usage.cost`; audit diagnostics and other `operator.write` control-plane capabilities remain shared-domain surfaces, not hostile-tenant isolation. Omitting `roles` leaves existing solo and shared-secret deployments unchanged. See [Operator scopes](/gateway/operator-scopes#named-operator-roles).
 - OpenClaw ID members use their canonical linked profile's effective role from `gateway.roles.definitions` with or without `default`, independently of sign-in transport. Invite approval assigns that profile role; the membership role is a display label, not a separate grant. Enabling OpenClaw ID installs missing `operator`, `viewer`, and sandbox-required `guest` presets without changing existing definitions, `default`, or `assignments`. Manage membership roles on **Access**; definitions are config-only. Missing definitions block member connections. See [Member roles](/gateway/operator-scopes#openclaw-id-member-roles) for preset scopes and Doctor checks.
+- `gateway.roles.definitions.<role>.projects`: optional registry project IDs, or `"*"` for every registered project, that a role without `operator.write` may discover and open in addition to public GitHub repositories. Sessions and spawns reach a project granted only this way through an isolated managed worktree. Unknown IDs are ignored; omitting the field leaves project access unchanged. Grant edits apply to the next request without reconnecting clients or stopping runs. See [Project grants](/gateway/operator-scopes#project-grants).
 - `gateway.roles.definitions.<role>.accessPolicyPlugin`: optional exact plugin ID whose registered Gateway access policy must authorize people governed by this role. For example, a default visitor role can require `"visitor-access"`, while an independently assigned staff role omits the field. The Gateway denies this role's access when the plugin is missing or disabled, its manifest is missing or malformed, loading fails, or the policy supplies no current authority. The reference remains valid configuration while the plugin is unavailable, so independent staff and the Gateway owner can repair it. Omitting the field adds no plugin dependency.
 
 Access denials include a bounded `accessCause` in handshake error details and an
@@ -168,7 +170,7 @@ Ingress and unknown-owner failures remain fail closed; the non-Gateway owner
 isolation rules in [Secrets runtime model](/gateway/secrets/runtime-model) do
 not grant access during a policy failure.
 
-- `gateway.roles.definitions.<name>.modelPolicy`: optional model ceiling for a role's requests, queued work, and children. With `{}`, permitted models follow the designated source agent's primary and fallbacks. `sourceAgent` chooses that agent; `allow` replaces membership and `deny` excludes resolved model references, aliases, or trailing family patterns such as `provider/restricted-*`. An empty `allow` denies all models. With config reload enabled, edits confined to existing roles' model policies apply when committed without restarting the Gateway: requests using removed models are canceled while permitted models and unrelated work continue. Other role changes hot-apply and reconnect clients with current authority, including when combined with a model-policy edit. Existing manual model rules still apply; omitted role model policy and System access are unchanged. See [Named operator roles](/gateway/operator-scopes#named-operator-roles).
+- `gateway.roles.definitions.<name>.modelPolicy`: optional model ceiling for a role's requests, queued work, and children. With `{}`, permitted models follow the designated source agent's primary and fallbacks. `sourceAgent` chooses that agent; `allow` replaces membership and `deny` excludes resolved model references, aliases, or trailing family patterns such as `provider/restricted-*`. An empty `allow` denies all models. With config reload enabled, edits confined to existing roles' model policies or project grants apply when committed without restarting the Gateway: requests using removed models are canceled while permitted models and unrelated work continue. Other role changes hot-apply and reconnect clients with current authority, including when combined with a model-policy edit. Existing manual model rules still apply; omitted role model policy and System access are unchanged. See [Named operator roles](/gateway/operator-scopes#named-operator-roles).
 - `gateway.roles.definitions.<name>.accessPrograms.cyber`: optional Access ceiling: `"daybreak_blue"`, `"daybreak_red"`, both, or `[]` for Standard only. An explicit list binds every operator, including administrators. When omitted, admitted `operator.admin` authority includes all eligible programs; restricted operators receive Standard only. Model wildcards and retired model aliases do not grant programs. The selected model must independently be permitted, and the account/runtime must advertise the program. Changes retire current source authority and require fresh admission, including queued work and restart recovery. System/shared-secret use and Gateways without named-role enforcement keep their existing behavior. See [Access program grants](/gateway/operator-scopes#access-program-grants).
 - Role definitions, proxy trust, identity scopes, Tailscale authentication, and trusted-proxy policy hot-apply. Changes beyond model policy reconnect existing clients with current authority, except that verified WebSocket logins retain their connections and accepted runs when only another login’s identity grants change or their own scope set is merely reordered. Changes to their own resolved grants revoke retained and delegated work; restoring a grant does not revive that authority. Pending handshakes and writes cannot keep revoked access. Auth mode changes still require a Gateway restart.
 - `gateway.auth.rateLimit`: optional failed-auth limiter. Applies per client IP and per auth scope (shared-secret and device-token are tracked independently). Blocked attempts return `429` + `Retry-After`. Changes hot-apply to the existing limiters: recorded failures, earned lockout deadlines, and pending loopback delays survive. New limits and exemptions apply to subsequent attempts; deleting the section restores defaults.
@@ -218,7 +220,7 @@ not grant access during a policy failure.
 - `terminal.enabled`: the admin-scoped operator terminal. Default: `true`; set `false` to opt out. The terminal starts a host PTY in the selected agent workspace, inherits the Gateway process environment, and is refused for agents with `sandbox.mode: "all"`. Changes hot-apply: disabling closes attached, detached, and conversation-owned sessions and cancels pending opens; re-enabling allows fresh sessions. Reload open Control UI pages to pick up the updated content security policy.
 - `terminal.shell`: optional shell executable. When unset, OpenClaw uses `$SHELL` on Unix and `%ComSpec%` on Windows. Changes hot-apply to newly opened terminals; existing terminals keep running their original shell.
 - `terminal.detachedSessionTimeoutSeconds`: how long a terminal session survives after its connection drops (page reload, laptop sleep), staying reattachable via `terminal.attach` with its recent output replayed. Default: `300`. Set `0` to kill sessions the moment their connection drops. Changes hot-apply to existing detached sessions using their original disconnect time; expired sessions close immediately, while attached terminals keep running. Detached sessions keep running their commands, so shorten this on shared or exposed hosts.
-- `openclawId`: experimental [OpenClaw ID remote access](/concepts/experimental-features#openclaw-id-remote-access). `enabled` is the Labs switch (default `false`); `relayUrl` is the only iroh relay the tunnel uses; `issuerUrl`, `discoveryUrl` and `loaderDomain` are needed to turn on remote access for a claw; `clientId` (a public PKCE client) enables Sign in with OpenClaw ID in the Control UI account menu; `ownerDeviceInactivityDays` (default 90) and `memberDeviceInactivityDays` (default 30) set how long an owner device or a member's browser may go unused before the claw removes it. Off means inert: no tunnel child, no tunnel sockets and no calls to OpenClaw ID, Discovery or relays. Changes hot-apply.
+- `openclawId`: experimental [OpenClaw ID remote access](/concepts/experimental-features#openclaw-id-remote-access). `enabled` is the Labs switch (default `false`); `relayUrl` selects one iroh relay; optional nonempty `relayUrls` overrides it with a list from which iroh selects its home relay. Discovery advertises the first entry until the home is known, then follows home changes. Existing `relayUrl`-only configurations are unchanged; `issuerUrl`, `discoveryUrl` and `loaderDomain` are needed to turn on remote access for a claw; `clientId` (a public PKCE client) enables Sign in with OpenClaw ID in the Control UI account menu; `ownerDeviceInactivityDays` (default 90) and `memberDeviceInactivityDays` (default 30) set how long an owner device or a member's browser may go unused before the claw removes it. Off means inert: no tunnel child, no tunnel sockets and no calls to OpenClaw ID, Discovery or relays. Changes hot-apply.
 - `remote.transport`: `ssh` (default) or `direct` (ws/wss). For `direct`, `remote.url` must be `wss://` for public hosts; plaintext `ws://` is accepted only for loopback, LAN, link-local, `.local`, `.ts.net`, and Tailscale CGNAT hosts.
 - `remote.url`: remote client endpoint. In macOS SSH mode, its loopback port selects the local tunnel port independently of `gateway.port`.
 - `remote.remotePort`: Gateway port on the remote SSH host. The macOS tunnel falls back to the port in `remote.url`, then `18789`; set this explicitly when the tunnel and destination ports differ.
@@ -248,6 +250,67 @@ not grant access during a policy failure.
   unavailable to non-owner callers even when allowlisted.
 
 </Accordion>
+
+### HTTP authentication behind a proxy
+
+An HTTPS reverse proxy can require HTTP Basic login while the Gateway separately
+requires a token, password, or paired-device credential. On Gateway-owned HTTP
+routes, send the proxy credential in `Authorization: Basic …` and the Gateway
+credential in `X-OpenClaw-Gateway-Authorization: Bearer …`. Ordinary
+`Authorization: Bearer …` remains supported. Supplying two different Gateway
+Bearer credentials is rejected.
+
+Forward the separate header unchanged on every Gateway-owned route and method,
+including upload routes and APIs outside the Control UI mount path. Caddy and
+nginx normally forward it. Include it in every applicable request-header
+allowlist before updating the Gateway or clients. A route that strips this
+header may reject a request that previously worked with ordinary Bearer
+authentication. The Control UI reports the failure without automatically
+replaying a write.
+
+Preserve the response headers `X-OpenClaw-Gateway-Authorization-Accepted` and
+`X-OpenClaw-Gateway-Authorization-Rejected`, both with value `v1`. The first
+confirms that the Gateway accepted the dedicated credential. The second appears
+on an authentication rejection before the route runs. The Control UI can try a
+saved credential after that rejection. A missing receipt leaves a failed write's
+outcome uncertain, so the Control UI reports the failure without replaying it.
+Older Gateways retain ordinary Bearer authentication and its existing recovery
+behavior. Keep their authentication responses intact, and use the same auth
+configuration across backends during a rolling deployment.
+
+These receipts prevent authentication fallback from replaying an accepted write.
+They do not guarantee exactly-once execution if a browser or network transport
+retries a request after losing its response. Operations that need that guarantee
+must provide their own idempotency contract.
+
+The authenticated Gateway connection advertises whether it supports the separate
+header. The Control UI uses that capability for its actual reads and writes,
+including the first request after reconnect. It sends no preliminary transport
+qualification request. Older Gateways retain ordinary Bearer authentication.
+Before the connection finishes, safe reads may try both transports.
+
+A write retries another saved credential only when the response confirms rejection
+before execution. On older Gateways, an ambiguous authentication failure may
+require signing in or reconnecting before trying the action again. In a mixed-version
+backend pool, a request routed to an older backend can fail visibly until reconnect
+selects that backend's transport. Keep backend versions and forwarding rules
+consistent; missing response receipts never establish that a write did not run.
+
+Requests carrying the dedicated Gateway credential do not follow redirects.
+Use the final Gateway-owned HTTP route; a proxy sign-in redirect must not send
+the Gateway credential to its destination. If that redirect blocks a request,
+the browser sign-in recovery flow checks the proxy without a Gateway credential.
+
+This does not change the configured Gateway auth mode, operator scopes, origin checks, rate
+limits, or [trusted-proxy identity rules](/gateway/trusted-proxy-auth). Proxy
+login alone does not establish a Gateway user identity. Upload endpoints that
+require an upload ticket still require that ticket, rather than a Gateway token.
+
+Current mobile clients use the accepted WebSocket hello to detect this feature.
+They preserve working connections to older Gateways. An older Gateway behind
+independent Basic and Gateway authentication may still connect chat while HTTP
+images or source previews fail; update the Gateway to enable those resources.
+No credential migration or re-pairing is required.
 
 ### Disable file and image uploads
 
@@ -335,7 +398,7 @@ See [Multiple Gateways](/gateway/multiple-gateways).
 
 - `enabled`: enables TLS termination at the gateway listener (HTTPS/WSS) (default: `false`).
 - `autoGenerate`: defaults to `true`. Gateway startup generates a local self-signed cert/key pair only when both files are missing, including at configured paths; for local/dev use only. An existing partial pair is left untouched and startup fails. Generated files are published without overwriting existing paths and their parent directories are synchronized when the filesystem supports it; unsupported directory flushing emits a structured degraded-durability warning.
-- `certPath`: filesystem path to the TLS certificate file.
+- `certPath`: path to the server certificate. If the file includes intermediates, put the server certificate first, followed by each certificate’s issuing CA. The root does not need to be included.
 - `keyPath`: filesystem path to the TLS private key file; keep permission-restricted.
 - `caPath`: optional CA bundle path for client verification or custom trust chains.
 
@@ -343,7 +406,11 @@ With automatic reload enabled, the Gateway watches the certificate, key, and CA
 files at their accepted paths. Replacing their contents renews all Gateway HTTPS
 listeners without disconnecting existing connections. The complete material is
 validated first; a missing, unreadable, or mismatched pair keeps the previous
-certificate serving and logs the failure. Renewal never generates missing files.
+certificate serving and logs the failure. If the renewed certificate chain is not
+yet valid, the Gateway keeps serving the current certificate. `openclaw doctor`
+and `openclaw health` show the local time when the new certificate takes effect
+and how long remains. The Gateway retries automatically at that time. Renewal
+never generates missing files.
 Background observation follows atomic symlink and projected-directory replacements too.
 Changing TLS configuration or file paths still requires a Gateway restart.
 
@@ -397,20 +464,26 @@ Reload debounce and in-flight operation deferral are no longer configurable and 
   and ancestors, bounded by total host RAM. Without a finite readable limit,
   total host RAM is used. Cgroup v1 limits are not detected and fall back to host RAM.
   `memory.high`, swap and current free memory do not select
-  the profile. CPU affinity, not a CPU quota conversion, supplies the CPU count.
+  the profile. The Gateway reports the runtime's available parallelism as the CPU count.
+  On Linux, Node.js can account for both CPU affinity and the cgroup CPU quota.
 - Changing the setting requires a Gateway restart.
 
-`standard` keeps the existing worker layout. `lean` runs the first worker of each core
-kind (SQLite store per carrier class, session transcript, state reader and plugin model
-catalog reader) as a logical endpoint inside one shared host worker. The endpoints load
-their common code once but keep their own ports, queues and task state; extra workers of
-the same kind, CPU-heavy kinds, external databases, Postgres-engine installs and plugins
-such as Knowledge keep their own workers. Runtimes where closing a SQLite database is not
-qualified to release its native resources (such as Bun on Windows) also keep dedicated
-workers, because their cleanup relies on worker exit. A failed, cancelled or timed-out hosted task
-replaces the whole shared host: every hosted endpoint's in-flight work fails with an
-explicit error, and the next request starts a new host. Neither profile is a memory cap or
-OOM guarantee.
+`standard` keeps the existing worker layout. `lean` runs the workers of each core kind
+(SQLite store, session transcript, state reader and plugin model catalog reader) as logical
+endpoints inside one shared host worker. The endpoints load their common code once but keep
+their own ports, queues and task state. Every lane of a hosted worker pool is an endpoint;
+SQLite store carriers get one endpoint per carrier class, and further carriers of a class
+keep their own workers. CPU-heavy kinds, external databases, Postgres-engine installs and
+plugins such as Knowledge also keep their own workers. Runtimes where closing a SQLite
+database is not qualified to release its native resources (such as Bun on Windows) keep
+dedicated workers too, because their cleanup relies on worker exit.
+
+Hosted endpoints share one thread and one failure boundary. Their work runs in turn, so a
+long transcript read delays other hosted work until it finishes. A failed, cancelled or
+timed-out hosted task replaces the whole shared host: every hosted endpoint's in-flight work
+fails with an explicit error, and the next request starts a new host. Neither profile is a
+memory cap or OOM guarantee. One-shot CLI commands outside the Gateway, such as
+`openclaw agent --local`, use the shared host the same way, whatever this setting is.
 
 ### Lean startup
 
@@ -427,6 +500,23 @@ Lean also lowers memory use while the Gateway starts:
   same as hosts with 1 GiB or less. Commands and SQLite readers spawn from the
   Gateway, trading some fork latency for the broker's memory. The plugin
   native-resource broker still starts when plugins first need it.
+
+### Lean worker heap
+
+In `lean`, worker threads that start after the profile resolves use a smaller V8 young
+generation: 4 MiB semi-spaces instead of V8's default, which lets each worker's young
+generation grow to 64 MiB under load. Workers collect short-lived objects more often and
+hold less memory between collections. The main thread and workers that started earlier
+keep V8's default. `standard` doesn't change it.
+
+The setting is process-wide and takes precedence over a worker's own young-generation
+limit, including a smaller one: the Code Mode worker's young generation can reach 12 MiB
+instead of 6 MiB. Old-generation limits are unchanged.
+
+If you start the Gateway with your own `--max-semi-space-size` (on the command line or in
+`NODE_OPTIONS`), lean leaves that value in place for the main thread and all workers. Lean
+also leaves the setting alone on Bun and when V8 flags are frozen
+(`--freeze-flags-after-init` or the contradictory-flags modes).
 
 ### Lean worker memory admission
 
@@ -461,6 +551,11 @@ restart.
   budget. Otherwise the task waits in the same pool queue for an existing worker. It
   is never dropped; existing deadlines and cancellation still apply.
 - **Nested pools** created inside worker threads stay at their floor in lean.
+- **Hosted lanes are not charged.** A lane of a pool that runs in the shared host adds an
+  endpoint, not a worker thread, so it reserves no memory of its own. The shared host is
+  charged once. Hosted lanes still stop growing while memory use is at the budget. While a
+  failed shared host is being replaced, new lanes get their own workers and are charged
+  like any other worker until they retire.
 - **Measurement.** Inside a cgroup v2 limit, memory use is the limiting cgroup's
   `memory.current` minus `inactive_file`. Active file cache still counts, so this can
   overstate process memory. Without a cgroup limit, it is the Gateway process RSS,

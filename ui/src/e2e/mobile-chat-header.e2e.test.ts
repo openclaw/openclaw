@@ -251,10 +251,23 @@ suite.define(() => {
       await header.getByRole("button", { name: "Panels", exact: true }).waitFor();
       expect(await header.getByRole("button", { name: "People", exact: true }).count()).toBe(0);
       expect(await header.locator(".chat-pane__workspace-chip").count()).toBe(0);
+      const menu = header.locator(".chat-header-session-menu__trigger");
+      await menu.focus();
       await page.setViewportSize({ width: 1280, height: 900 });
       const desktop = pane.locator(".chat-pane__header");
       await desktop.getByRole("button", { name: "Details", exact: true }).waitFor();
       expect(await desktop.locator(".chat-pane__workspace-chip").count()).toBe(0);
+      expect(
+        await desktop
+          .locator(".chat-header-session-menu__trigger")
+          .evaluate((trigger) => trigger === document.activeElement),
+      ).toBe(true);
+      await page.keyboard.press("Enter");
+      await expect
+        .poll(() =>
+          desktop.locator(".chat-header-session-menu__trigger").getAttribute("aria-expanded"),
+        )
+        .toBe("true");
     });
   });
 });

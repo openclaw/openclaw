@@ -7,6 +7,7 @@ import {
 import type { ImageContent } from "openclaw/plugin-sdk/llm";
 import { asFiniteNumber, asOptionalObjectRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { sliceUtf16Safe, truncateUtf16Safe } from "openclaw/plugin-sdk/text-utility-runtime";
+import { confirmedSourceReplyTexts } from "./confirmed-source-reply-history.js";
 
 type CodexContextProjection = {
   developerInstructionAddition?: string;
@@ -51,6 +52,19 @@ const DEFAULT_CODEX_PROJECTION_RESERVE_TOKENS = 20_000;
 const MIN_PROMPT_BUDGET_RATIO = 0.5;
 const MIN_PROMPT_BUDGET_TOKENS = 8_000;
 const CODEX_CONTEXT_SENDER_FIELD_MAX_CHARS = 256;
+
+/** Delivery must fit encoded image bytes, not only their fixed token estimate. */
+export function measureCodexContextImageChars(images: readonly ImageContent[]): number {
+  return images.reduce(
+    (chars, image) =>
+      chars +
+      Math.max(
+        IMAGE_BLOCK_TOKENS * APPROX_RENDERED_CHARS_PER_TOKEN,
+        Buffer.byteLength(JSON.stringify(image), "utf8"),
+      ),
+    0,
+  );
+}
 
 // Match compaction attribution: stable IDs establish identity; display labels do not.
 export function formatCodexContextSenderSuffix(message: AgentMessage): string {
@@ -119,6 +133,7 @@ export async function projectContextEngineAssemblyForCodex(params: {
       Math.max(DEFAULT_TEXT_PART_CHARS, Math.floor(maxRenderedContextChars / 4)),
     ),
     toolPayloadMode: params.toolPayloadMode ?? "elide",
+    confirmedSends: confirmedSourceReplyTexts(messages),
   };
   const tail: Array<{ text: string; separatorLength: number; images?: ImageContent[] }> = [];
   let retainedImageChars = 0;
@@ -159,9 +174,7 @@ export async function projectContextEngineAssemblyForCodex(params: {
       }
       seenImageTurn = true;
     }
-    // Use the shared image estimate; native image payloads consume context too.
-    const imageChars =
-      (files?.images.length ?? 0) * IMAGE_BLOCK_TOKENS * APPROX_RENDERED_CHARS_PER_TOKEN;
+    const imageChars = measureCodexContextImageChars(files?.images ?? []);
     const imagesFit = imageChars < remaining;
     const acceptedImageChars = imagesFit ? imageChars : 0;
     const text = [
@@ -463,6 +476,7 @@ export function resolveProjectionPromptBudgetTokens(params: {
 }
 
 type MessageRenderOptions = {
+  confirmedSends?: ReadonlyMap<object, string>;
   maxTextPartChars: number;
   toolPayloadMode: "elide" | "preserve";
   mediaPrepared?: boolean;
@@ -525,12 +539,17 @@ function renderMessagePart(
       : typeof record.toolUseId === "string"
         ? `tool result: ${record.toolUseId}`
         : "tool result";
+    const deliveredText = toolCall ? options.confirmedSends?.get(part) : undefined;
     if (options.toolPayloadMode !== "preserve") {
-      return "";
+      return deliveredText ?? "";
     }
     const renderPayload = toolCall ? renderToolCallPayload : renderToolResultPayload;
     const prefix = !toolCall && toolResultBody ? "" : `${label}\n`;
-    return truncateText(`${prefix}${stableJson(renderPayload(record))}`, options.maxTextPartChars);
+    const payload = truncateText(
+      `${prefix}${stableJson(renderPayload(record))}`,
+      options.maxTextPartChars,
+    );
+    return deliveredText ? `${payload}\n${deliveredText}` : payload;
   }
   return `[${type ?? "non-text"} content omitted]`;
 }

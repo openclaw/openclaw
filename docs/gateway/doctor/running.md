@@ -12,7 +12,7 @@ command, its automation flags, and the read-only lint mode.
 You can run Doctor after an update without first starting the Gateway. Plugin
 health checks use the runtime config prepared by Doctor.
 
-Database migrations use the [efficient integrity-check default](/install/updating#migration-integrity-checks):
+Database migrations use the [efficient integrity-check default](/install/updating/implementation-background#migration-integrity-checks):
 whole-database `quick_check`, full checks of tables the migration rewrites or
 re-indexes, and foreign-key checks. Use `openclaw doctor --fix --full-integrity-check`
 to check all tables and indexes during migration. Explicit verification,
@@ -162,6 +162,11 @@ are advisory, environment-sensitive, live-service dependent, account/workspace
 inventory, or historical cleanup. Use `doctor --lint --all` when you want the
 full registered lint audit, including those opt-in checks, or `--only <id>` for
 a targeted check.
+
+Doctor reads shared SQLite state directly when it verifies that a running
+Gateway owns the database. Offline reads preserve SQLite recovery files using
+private snapshots. Checks that initialize plugin runtime state still use a
+private copy so they can write safely during inspection.
 
 Heartbeat migration checks use the configured heartbeat agents and their real
 workspaces, including with `--all`. A `heartbeat-file-migration-blocked` error

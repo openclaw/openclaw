@@ -1,12 +1,15 @@
 import "../src/test-utils/prepare-compiled-subprocesses.js";
+import fs from "node:fs/promises";
 import path from "node:path";
 import { expect, it } from "vitest";
+import { acquireTestPortBlock } from "../src/test-utils/port-claims.js";
 import {
   withCliHome,
   isolatedEnv,
   expectCleanOutput,
   expectCliError,
   expectMissing,
+  expectOnlyLoggingState,
   runIsolatedCli,
   cliCase,
 } from "./cli-json-stdout-contract.test-support.js";
@@ -27,6 +30,27 @@ function queryCases(
     Object.assign({ name: `${name} ${mode}`, args: [...args, ...flags], message }, options, extra),
   );
 }
+
+it("points blocked startup at a diagnostic that can read malformed config", async () => {
+  await withCliHome(async (home) => {
+    const env = isolatedEnv(home);
+    await fs.writeFile(env.OPENCLAW_CONFIG_PATH, '{gateway: {mode: "local"}');
+    const run = (args: string[]) => runBuiltCli(home, args, env, { inheritEnvironment: false });
+    await using resources = new AsyncDisposableStack();
+    const portClaim = await acquireTestPortBlock({ offsets: [0] });
+    resources.defer(portClaim.release);
+    const startup = run(["gateway", "run", "--port", String(portClaim.port)]);
+    expect(startup.status, startup.stderr).toBe(78);
+    expect(startup.stderr).toContain("Inspect: openclaw config validate");
+    expect(startup.stderr).not.toMatch(/status.*still run/i);
+    const diagnostic = run(["config", "validate", "--json"]);
+    expect(diagnostic.status, diagnostic.stderr).toBe(1);
+    expect(JSON.parse(diagnostic.stdout)).toMatchObject({
+      valid: false,
+      issues: [{ path: "<root>", message: expect.stringContaining("JSON5") }],
+    });
+  });
+});
 
 const invalidDuration = "Invalid --last-connected: Invalid duration";
 const missingInvocation = "--node and --command required";
@@ -121,7 +145,8 @@ it.each([
     if ("tty" in testCase) {
       expect(result.stderr).toContain("\u001B[?25h");
     }
-    await expectMissing(path.join(tempHome, "isolated-state"), configPath);
+    await expectOnlyLoggingState(path.join(tempHome, "isolated-state"));
+    await expectMissing(configPath);
   });
 });
 

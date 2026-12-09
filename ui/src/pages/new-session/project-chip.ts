@@ -2,6 +2,7 @@ import type {
   ProjectRecord,
   ProjectRecent,
 } from "../../../../packages/gateway-protocol/src/index.js";
+import { foldSearchCase } from "../../../../src/shared/search-case.js";
 import { t } from "../../i18n/index.ts";
 import { registerNewSessionSetupEnglish } from "../../i18n/locales/en-new-session-setup.ts";
 import { pathDisplayName } from "../../lib/path-display.ts";
@@ -27,9 +28,8 @@ export type DraftRemoteProject = Readonly<{
 export function resolveProjectChip(params: {
   folder: string;
   workspace: string;
-  projectId: string;
+  selectedProject?: ProjectRecord;
   selectedRemoteProject: DraftRemoteProject | null;
-  projects: readonly ProjectRecord[];
   recents: readonly ProjectRecent[];
   projectQuery: string;
   freshWorkspace?: boolean;
@@ -39,8 +39,8 @@ export function resolveProjectChip(params: {
   showWorkspace: boolean;
 }> {
   const folder = params.folder.trim();
-  const selectedProject = params.projects.find((project) => project.id === params.projectId);
-  const normalizedQuery = params.projectQuery.trim().toLowerCase().normalize("NFC");
+  const selectedProject = params.selectedProject;
+  const normalizedQuery = foldSearchCase(params.projectQuery.trim()).normalize("NFC");
   // Recent holds five rows; the workspace row takes one when present.
   const recentLimit = params.workspace ? 4 : 5;
   return {
@@ -58,6 +58,6 @@ export function resolveProjectChip(params: {
       : params.recents.filter((recent) => recent.kind !== "project").slice(0, recentLimit),
     showWorkspace:
       !normalizedQuery ||
-      pathDisplayName(params.workspace).toLowerCase().normalize("NFC").includes(normalizedQuery),
+      foldSearchCase(pathDisplayName(params.workspace)).normalize("NFC").includes(normalizedQuery),
   };
 }

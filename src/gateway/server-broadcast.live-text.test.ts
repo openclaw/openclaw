@@ -465,6 +465,23 @@ it.each([false, true])("budgets sibling bytes (droppable=%s)", (dropIfSlow) => {
   vi.useRealTimers();
 });
 
+it("keeps history deliverable when a queued sibling fills the socket budget", () => {
+  const reader = createBufferedPeer("history-reader", 0);
+  const { broadcast, captureChatHistoryEventSeq } = broadcaster([reader]);
+  const group = new AbortController().signal;
+  broadcast("tick", {});
+  broadcast("agent", text("Covered"), coalesced(group));
+  broadcast("chat", text("S".repeat(2048)), coalesced(new AbortController().signal));
+  // RPC replies consume socket bytes independently of the live-text reservations.
+  reader.socket.bufferedAmount = MAX_BUFFERED_BYTES - 1024;
+  expect(captureChatHistoryEventSeq(reader.client, group)).toBeUndefined();
+  expect(reader.socket.close).not.toHaveBeenCalled();
+  expect(reader.frames).toHaveLength(1);
+  reader.socket.bufferedAmount = 0;
+  expect(captureChatHistoryEventSeq(reader.client, group)).toBe(2);
+  expect(reader.frames.at(-1)).toMatchObject({ event: "agent", payload: { text: "Covered" } });
+});
+
 it("preserves slow-consumer closure after flushing coalesced output", () => {
   vi.useFakeTimers();
   const { peer, broadcast, owner } = harness(

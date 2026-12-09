@@ -150,7 +150,7 @@ beforeEach(() => {
 
 afterEach(() => {
   for (const mailbox of sessionControllerMailboxes()) {
-    clearSessionControllerMailbox(mailbox, () => {});
+    clearSessionControllerMailbox(mailbox, () => {}, "reset");
   }
   vi.mocked(announceOutput.readChildCompletionFindings).mockRestore();
   vi.mocked(deliveryRuntime.captureRequesterSessionEntryCurrent).mockRestore();

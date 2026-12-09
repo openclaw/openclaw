@@ -18,12 +18,32 @@ const immutableMapMethods = {
   clear: { value: rejectTranscriptMapMutation },
 };
 
+/** Seal decoded transcript rows and retain ownership of their message payloads. */
+export function freezeTranscriptEvents<T extends readonly unknown[]>(events: T): T {
+  for (const event of events) {
+    if (!event || typeof event !== "object" || isOwnedTranscriptPayload(event)) {
+      continue;
+    }
+    freezeTrustedJsonSnapshot(event);
+    retainOwnedTranscriptPayload(event);
+    if (isRecord(event) && event.type === "message" && isRecord(event.message)) {
+      retainOwnedTranscriptPayload(event.message);
+    }
+  }
+  retainOwnedTranscriptPayload(events);
+  return Object.freeze(events);
+}
+
 /** Admit decoded history roots independently of the generic freezer's rotating memo. */
 export function freezeTranscriptSnapshot<T extends SessionTranscriptReadSnapshot>(snapshot: T): T {
   if (isOwnedTranscriptPayload(snapshot)) {
     return snapshot;
   }
+  freezeTranscriptEvents(snapshot.events);
   for (const value of Object.values(snapshot)) {
+    if (value === snapshot.events) {
+      continue;
+    }
     if (value instanceof Map) {
       for (const member of value.values()) {
         freezeTrustedJsonSnapshot(member);
@@ -35,12 +55,6 @@ export function freezeTranscriptSnapshot<T extends SessionTranscriptReadSnapshot
       freezeTrustedJsonSnapshot(value);
     }
   }
-  for (const event of snapshot.events) {
-    if (isRecord(event) && event.type === "message" && isRecord(event.message)) {
-      retainOwnedTranscriptPayload(event.message);
-    }
-  }
-  retainOwnedTranscriptPayload(snapshot.events);
   retainOwnedTranscriptPayload(snapshot);
   return Object.freeze(snapshot);
 }

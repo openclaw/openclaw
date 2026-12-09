@@ -9,9 +9,26 @@ import {
   pruneEmptyConfigForm,
   setPathValue,
 } from "./config-form-utils.ts";
+import { configSettingId, configSettingSection } from "./config-setting-id.ts";
+
+describe("configSettingId", () => {
+  it("uses the config path, which is unique for every setting", () => {
+    expect(configSettingId(["gateway", "publicOrigin"])).toBe("gateway.publicOrigin");
+    expect(configSettingSection("gateway.publicOrigin")).toBe("gateway");
+    expect(configSettingId(["mcp", "servers", "123", "enabled"])).toBe("mcp.servers.123.enabled");
+    expect(configSettingSection('env["A.B"]')).toBe("env");
+  });
+
+  it("names no section root, list item or block anchor", () => {
+    expect(configSettingId(["gateway"])).toBeUndefined();
+    expect(configSettingId(["hooks", "mappings", 0, "match"])).toBeUndefined();
+    expect(configSettingSection("config-section-gateway")).toBeNull();
+    expect(configSettingSection(null)).toBeNull();
+  });
+});
 
 describe("hintForPath", () => {
-  it("localizes the matched wildcard while preserving direct precedence and metadata", async () => {
+  it("localizes the first matching wildcard across interleaved lengths with direct precedence", async () => {
     const wildcard = {
       label: "Plugin Enabled",
       help: "Enable this plugin",
@@ -20,8 +37,13 @@ describe("hintForPath", () => {
     };
     const path = ["plugins", "entries", "demo", "enabled"];
     const direct = { label: "Specific plugin", sensitive: true };
+    const parent = { label: "Plugin" };
+    const nested = { label: "Display label" };
     const hints = {
+      "plugins.*": parent,
       "plugins.entries.*.enabled": wildcard,
+      "plugins.entries.*.display.label": nested,
+      "plugins.*.*.enabled": { label: "Later overlapping hint" },
       "plugins.entries.specific.enabled": direct,
     };
     const key = configHintTranslationKey("plugins.entries.*.enabled", "label", wildcard.label);
@@ -40,6 +62,9 @@ describe("hintForPath", () => {
         direct,
       );
       expect(hintForPath(path, hints)).toBe(wildcard);
+      expect(hintForPath(["plugins", "entries", 0, "enabled"], hints)).toBe(wildcard);
+      expect(hintForPath(["plugins", "demo"], hints)).toBe(parent);
+      expect(hintForPath(["plugins", "entries", "demo", "display", "label"], hints)).toBe(nested);
       expect(localizedHintForPath(["missing"], hints)).toBeUndefined();
       expect(
         localizedHintForPath(path, {

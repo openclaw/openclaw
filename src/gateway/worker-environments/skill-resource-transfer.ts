@@ -5,7 +5,7 @@ import {
   SKILL_LIBRARY_MAX_PATH_COMPONENTS,
 } from "../../skills/library/bundle.js";
 import { createSyntheticSourceInfo } from "../../skills/loading/skill-contract.js";
-import { formatSkillsForPromptBounded } from "../../skills/loading/skill-prompt-limits.js";
+import { projectSkillsPromptCatalog } from "../../skills/loading/skill-prompt-catalog.js";
 import { prepareSkillResourceDelivery } from "../../skills/runtime/resources.js";
 import { prepareSkillReadIndex } from "../../skills/runtime/skill-read-index.js";
 import { clearSkillFileHost } from "../../skills/skill-file-host.js";
@@ -294,6 +294,8 @@ export async function transferSkillResources(params: {
     }
     await flush();
     check();
+    // Keep the producer's bounded catalog: node skills stay, delivered ones move, skipped ones go.
+    const prompt = projectSkillsPromptCatalog(params.snapshot.prompt, resolvedSkills);
     const snapshot = {
       ...params.snapshot,
       skills,
@@ -304,7 +306,7 @@ export async function transferSkillResources(params: {
           (skill) => skill.filePath.startsWith("node://") && !skill.disableModelInvocation,
         ),
       ],
-      prompt: formatSkillsForPromptBounded({ skills: resolvedSkills, preserveOrder: true }),
+      prompt,
     };
     prepareSkillReadIndex(snapshot);
     return {

@@ -270,7 +270,7 @@ it.for(["failure", "cancel"] as const)(
       expect(acknowledged).toEqual({
         claim: {
           sessionId: fixture.scope.sessionId,
-          // #165733: admission clears the prior outcome; the run registry owns liveness.
+          // Admission clears the prior outcome; the run registry owns liveness.
           status: null,
           lastInteractionAt: expect.any(Number),
           lifecycleRunId: runId,

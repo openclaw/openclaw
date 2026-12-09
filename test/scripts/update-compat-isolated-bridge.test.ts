@@ -161,7 +161,9 @@ it("keeps recovery bridges thin and refuses unisolated recovery imports", () => 
     ]);
   }
 
-  const release = structuredClone(previousReleaseInventory.releases.at(-1)!);
+  const release = structuredClone(
+    previousReleaseInventory.releases.findLast((entry) => entry.chunks.length > 0)!,
+  );
   const chunk = release.chunks.find((entry) => entry.path.startsWith("update-run-ledger-"))!;
   chunk.imports.push({
     importer: "fixture.mjs",

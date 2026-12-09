@@ -121,6 +121,7 @@ const records = Array.from({ length: count }, (_, n): LoadedRecord => {
 const data: ScanResult = {
   records,
   recall: new Map(),
+  verifiedOccurrenceExcerpts: new Map(),
   ontology: null,
   sources: [],
   issues: [],

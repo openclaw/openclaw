@@ -18,6 +18,8 @@ on:
       - "scripts/lib/ci-test-timings.mts"
       - "scripts/lib/ci-test-timings-schema.mts"
       - "scripts/lib/ci-test-timings-refit.mts"
+      - "scripts/lib/ci-test-timings-capture.mts"
+      - "scripts/lib/ci-test-observations.mjs"
       - "scripts/lib/ci-node-test-groups-codec.mts"
       - "scripts/lib/ci-node-test-evidence.mjs"
       - "scripts/lib/ci-test-output.mts"

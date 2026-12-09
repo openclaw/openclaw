@@ -7,6 +7,56 @@ import UIKit
 @MainActor
 @Observable
 final class IOSChatViewModelOwner {
+    struct ActiveSessionPresentation: Equatable {
+        struct Header: Equatable {
+            let isMain: Bool
+            let title: String?
+            let project: String?
+
+            init(_ entry: OpenClawChatSessionEntry) {
+                self.isMain = entry.isMain == true
+                self.title = SessionPresentation.title(entry, includesRoutingFallback: false)
+                self.project = ChatSessionSidebarModel.projectName(for: entry)
+            }
+        }
+
+        /// A checkout may exist without a branch name.
+        struct Checkout: Equatable {
+            let branch: String?
+        }
+
+        let target: OpenClawChatSessionTarget
+        let isMain: Bool
+        let reasoningVisible: Bool
+        let header: Header?
+        let checkout: Checkout?
+
+        @MainActor
+        init(_ model: OpenClawChatViewModel) {
+            let current = model.currentSessionEntry()
+            let active = current ?? model.activeSessionEntry()
+            self.target = model.currentSessionTarget
+            self.isMain = current?.isMain == true
+            self.reasoningVisible = active?.reasoningLevel == "on"
+            self.header = active.map(Header.init)
+            if let current, current.worktree != nil || current.repository != nil {
+                self
+                    .checkout = Checkout(branch: current.worktree?.branch ?? current.repository?["branch"]?
+                        .value as? String)
+            } else {
+                self.checkout = nil
+            }
+        }
+    }
+
+    private var activeSessionFacts: ActiveSessionPresentation?
+
+    var activeSessionPresentation: ActiveSessionPresentation? {
+        guard let facts = self.activeSessionFacts,
+              facts.target == self.viewModel?.currentSessionTarget else { return nil }
+        return facts
+    }
+
     private(set) var viewModel: OpenClawChatViewModel?
     private(set) var presentationID = UUID()
     private(set) var ownerID = ""
@@ -17,6 +67,23 @@ final class IOSChatViewModelOwner {
     private(set) var hasVerifiedOfflineRoutingIdentity = false
     private var transportAgentID = ""
     private var routingContract = ""
+    @ObservationIgnored private var infoCatalogs: [ChatInfoCatalog] = []
+
+    func infoCatalog(for visit: ChatInfoVisit, profileID: String?) -> ChatInfoCatalog {
+        let scope = ChatInfoCatalog.Scope(
+            target: visit.catalogTarget,
+            isProfile: visit.isProfile,
+            sessionID: visit.model.sessionId ?? visit.model.activeSessionEntry()?
+                .sessionId,
+            profileID: profileID,
+            gatewayID: visit.catalogGatewayID)
+        if let existing = self.infoCatalogs.first(where: { $0.scope == scope }) { return existing }
+        let catalog = ChatInfoCatalog(scope: scope)
+        if self.infoCatalogs.count == 8 { self.infoCatalogs.removeFirst() }
+        self.infoCatalogs.append(catalog)
+        return catalog
+    }
+
     private var wasConnected = false
     @ObservationIgnored private var hydratedComposerModel: (@MainActor () -> OpenClawChatViewModel?)?
     @ObservationIgnored private var controlUIInputs: GatewayConnectConfig.ControlUIInputs?
@@ -72,11 +139,12 @@ final class IOSChatViewModelOwner {
             return
         }
         // Resolving the default agent replaces its transport without changing the draft's owner.
-        let draft = isDefaultAgentHydration ? self.viewModel?.input : nil
+        let previousComposer = isDefaultAgentHydration ? self.viewModel : nil
         let previousPresentation = self.ownerID == ownerID && controlUIInputs != nil &&
             self.controlUIInputs == controlUIInputs ? self.viewModel : nil
         // Initial route hydration changes transport, but the same draft keeps its native editor.
-        if draft == nil { self.presentationID = UUID() }
+        if previousComposer == nil { self.presentationID = UUID() }
+        self.infoCatalogs.removeAll()
         self.viewModel?.detachTransport()
         self.ownerID = ownerID
         self.transportAgentID = agentID
@@ -85,8 +153,6 @@ final class IOSChatViewModelOwner {
         self.capturePresentationIdentity(appModel: appModel)
         let offlineStore = appModel.makeChatOfflineStore()
         let voiceNoteRecorder = appModel.voiceNoteRecorder
-        let agentName = self.presentationAgentName
-        let agentBadge = self.presentationAgentBadge
         let viewModel = OpenClawChatViewModel(
             sessionKey: appModel.chatSessionKey,
             transport: appModel.makeChatTransport(outboxGatewayID: offlineStore?.gatewayID),
@@ -96,28 +162,34 @@ final class IOSChatViewModelOwner {
                 voiceNoteRecorder?.ownsPendingChatAttachment == true
             },
             transcriptCache: offlineStore,
-            outbox: offlineStore,
+            loadCachedSessions: { [weak appModel] agentID in
+                await appModel?.loadCachedChatSessions(gatewayID: offlineStore?.gatewayID, agentID: agentID) ?? []
+            },
+            outbox: appModel.isScreenshotFixtureModeEnabled ? ScreenshotFixtureMode.queueMenuOutbox : offlineStore,
             onSessionChanged: { [weak appModel] sessionKey in
                 appModel?.focusChatSession(sessionKey)
             },
-            onToolActivity: { [weak self] id, name, isActive, toolSessionKey in
-                if isActive {
-                    LiveActivityManager.shared.showTool(
-                        id: id,
-                        name: name,
-                        agentName: self?.presentationAgentName ?? agentName,
-                        agentBadge: self?.presentationAgentBadge ?? agentBadge,
-                        sessionKey: toolSessionKey)
-                } else {
-                    LiveActivityManager.shared.endTool(id: id, sessionKey: toolSessionKey)
-                }
-            },
             diagnosticsLog: { message in GatewayDiagnostics.log(message) })
         if let previousPresentation { viewModel.inheritTranscriptPresentation(from: previousPresentation) }
+        viewModel.statusStrip.toasts = appModel.toasts
         self.viewModel = viewModel
-        if let draft { viewModel.input = draft }
-        self.hydratedComposerModel = draft != nil ? viewModel.composerModelResolver() : nil
+        self.observeActiveSessionPresentation(viewModel)
+        self.hydratedComposerModel = previousComposer?.handOffComposerDraft(to: viewModel)
         viewModel.load()
+    }
+
+    /// Keep roster changes out of the view's observation dependencies. One-shot tracking reads the
+    /// settled session state after each change without keeping the old model or owner alive.
+    private func observeActiveSessionPresentation(_ model: OpenClawChatViewModel) {
+        let next = withObservationTracking {
+            ActiveSessionPresentation(model)
+        } onChange: { [weak self, weak model] in
+            Task { @MainActor [weak self, weak model] in
+                guard let self, let model, self.viewModel === model else { return }
+                self.observeActiveSessionPresentation(model)
+            }
+        }
+        if self.activeSessionFacts != next { self.activeSessionFacts = next }
     }
 
     private func observePendingSend(appModel: NodeAppModel) {
@@ -165,7 +237,7 @@ final class IOSChatViewModelOwner {
     /// A pinned presentation keeps its agent and route, but its name follows that agent's identity
     /// as it resolves, so the header, composer and Live Activity never keep a stale name.
     private func refreshPresentationName(appModel: NodeAppModel) {
-        let agent = appModel.gatewayAgents.first { $0.id == self.presentationAgentID }
+        let agent = appModel.displayAgents.first { $0.id == self.presentationAgentID }
         self.presentationAgentName = appModel.chatAgentDisplayName(for: self.presentationAgentID)
         self.presentationAgentBadge = AgentIdentityPresentation.badge(
             avatarText: agent?.identity?["emoji"]?.value as? String,

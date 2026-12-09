@@ -35,6 +35,30 @@ function providerDoesNotSupportHeartbeat(result: SpawnResult): boolean {
   );
 }
 
+function coordinatorEndedHeartbeat(result: SpawnResult, leaseId: string): boolean {
+  if (result.termination !== "exit" || result.code === 0) {
+    return false;
+  }
+  const prefix = `coordinator POST /v1/leases/${leaseId}/heartbeat: http 409: `;
+  const diagnostic = result.stderr.trim();
+  if (!diagnostic.startsWith(prefix)) {
+    return false;
+  }
+  try {
+    const response: unknown = JSON.parse(diagnostic.slice(prefix.length));
+    return (
+      typeof response === "object" &&
+      response !== null &&
+      "error" in response &&
+      typeof response.error === "string" &&
+      // Cleanup has already claimed the lease; heartbeat cannot cancel it.
+      ["lease_ended", "lease_expired", "cleanup_in_progress"].includes(response.error)
+    );
+  } catch {
+    return false;
+  }
+}
+
 export function createCrabboxHeartbeatManager(dependencies: { warn: (message: string) => void }) {
   const entries = new Map<string, HeartbeatEntry>();
   let disposed = false;
@@ -72,7 +96,11 @@ export function createCrabboxHeartbeatManager(dependencies: { warn: (message: st
       entry.timer = undefined;
       // Join physical command cleanup before retrying, without giving the next timer a closed scope.
       entry.pending = withCommandProcessScope(() => heartbeat(entry)).then((retry) => {
-        if (retry) {
+        if (retry === "ended") {
+          if (isCurrent(entry)) {
+            entries.delete(entry.id);
+          }
+        } else if (retry) {
           schedule(entry);
         }
       });
@@ -90,7 +118,7 @@ export function createCrabboxHeartbeatManager(dependencies: { warn: (message: st
     entry.timer.unref?.();
   };
 
-  const heartbeat = async (entry: HeartbeatEntry): Promise<boolean> => {
+  const heartbeat = async (entry: HeartbeatEntry): Promise<boolean | "ended"> => {
     if (!isCurrent(entry)) {
       return false;
     }
@@ -148,6 +176,12 @@ export function createCrabboxHeartbeatManager(dependencies: { warn: (message: st
       }
       entry.failureWarned = false;
       return true;
+    }
+    if (coordinatorEndedHeartbeat(result, entry.id)) {
+      dependencies.warn(
+        `Crabbox worker lease ${entry.id} can no longer be renewed. OpenClaw stopped its heartbeat. Start a new cloud session if you still need a device. ${crabboxCommandError("heartbeat", result).message}`,
+      );
+      return "ended";
     }
     if (providerDoesNotSupportHeartbeat(result)) {
       warn(

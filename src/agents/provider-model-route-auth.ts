@@ -52,9 +52,10 @@ type ProviderModelAuthSourceDecision =
       reason: "all-cooldown" | "explicit-order";
       message: string;
       source?: ProviderModelAuthProfileSource;
+      cooldownProfiles?: readonly ProviderModelAuthProfileSource[];
     };
 
-type ProviderModelRouteAuthDecision =
+export type ProviderModelRouteAuthDecision =
   | {
       kind: "selected";
       selection: ProviderModelAuthSourceSelection & { route: ProviderModelRouteCandidate };
@@ -73,9 +74,11 @@ type ProviderModelRouteAuthDecision =
       reason: "all-cooldown" | "configured-auth" | "explicit-order" | "required-profile";
       message: string;
       source?: ProviderModelAuthProfileSource;
+      cooldownProfiles?: readonly ProviderModelAuthProfileSource[];
       route?: ProviderModelRouteCandidate;
       /** Credential contracts cannot serve this route, independently of readiness. */
       authModeIncompatible?: true;
+      userMessage?: string;
     };
 
 export type ProviderModelRouteMaterializationAuthMode = "api_key" | "aws-sdk" | "oauth" | "token";
@@ -170,6 +173,7 @@ export function selectProviderModelAuthSources(params: {
       reason: "all-cooldown",
       message: `Auth profile "${profiles.first.profileId}" is temporarily unavailable for ${params.provider}.`,
       source: profiles.first,
+      cooldownProfiles: profiles.profiles,
     };
   }
   if (
@@ -227,13 +231,20 @@ export function selectProviderModelAuthSources(params: {
   };
 }
 
+const IDENTITY_ONLY_ACCOUNT_MESSAGE = "This account can't run models. Choose another account.";
+
 function reject(
-  reason: Extract<ProviderModelRouteAuthDecision, { kind: "rejected" }>["reason"],
+  reason: Exclude<
+    Extract<ProviderModelRouteAuthDecision, { kind: "rejected" }>["reason"],
+    "required-profile"
+  >,
   message: string,
   facts: {
     source?: ProviderModelAuthProfileSource;
+    cooldownProfiles?: readonly ProviderModelAuthProfileSource[];
     route?: ProviderModelRouteCandidate;
     authModeIncompatible?: boolean;
+    userMessage?: string;
   } = {},
 ): ProviderModelRouteAuthDecision {
   return {
@@ -241,8 +252,11 @@ function reject(
     reason,
     message,
     ...(facts.source ? { source: facts.source } : {}),
+    ...(facts.cooldownProfiles ? { cooldownProfiles: facts.cooldownProfiles } : {}),
     ...(facts.route ? { route: facts.route } : {}),
-    ...(facts.authModeIncompatible ? { authModeIncompatible: true } : {}),
+    ...(facts.authModeIncompatible
+      ? { authModeIncompatible: true, userMessage: facts.userMessage ?? message }
+      : {}),
   };
 }
 
@@ -326,13 +340,31 @@ export function selectProviderModelRouteAuth(params: {
     (params.resolution.routes.length === 1
       ? params.resolution.routes[0]?.authRequirement
       : undefined);
+  const preference = params.resolution.preferredAuthRequirement;
+  const keepAuthRequirement =
+    params.resolution.keepAuthRequirement === true &&
+    !configuredRequirement &&
+    params.sourcePlan.kind === "automatic" &&
+    !params.sourcePlan.profiles.explicitOrder;
+  const preferredRequirement =
+    keepAuthRequirement &&
+    preference &&
+    params.sourcePlan.kind === "automatic" &&
+    params.sourcePlan.orderedProfiles.some(
+      (profile) =>
+        routeForMode(params.resolution, profile.mode, profile.authRequirement)?.authRequirement ===
+        preference,
+    )
+      ? preference
+      : undefined;
+  const sourceRequirement = configuredRequirement ?? preferredRequirement;
   const effectiveSourcePlan =
-    params.sourcePlan.kind === "automatic" && configuredRequirement
+    params.sourcePlan.kind === "automatic" && sourceRequirement
       ? buildProviderModelAuthSourcePlan({
           profiles: params.sourcePlan.orderedProfiles.filter(
             (profile) =>
               resolveProviderModelRouteAuthRequirement(profile.mode, profile.authRequirement) ===
-              configuredRequirement,
+              sourceRequirement,
           ),
           explicitOrder: params.sourcePlan.profiles.explicitOrder,
           preserveProfilePriority: params.sourcePlan.preserveProfilePriority,
@@ -341,7 +373,12 @@ export function selectProviderModelRouteAuth(params: {
           // route-compatible subset must not make a configured provider look
           // zero-config and thereby re-admit an ambient credential.
           declaredProfileCount: params.sourcePlan.declaredProfileCount,
-          ...(params.sourcePlan.fallback ? { fallback: params.sourcePlan.fallback } : {}),
+          ...(params.sourcePlan.fallback &&
+          (!preferredRequirement ||
+            routeForMode(params.resolution, params.sourcePlan.fallback.mode)?.authRequirement ===
+              preferredRequirement)
+            ? { fallback: params.sourcePlan.fallback }
+            : {}),
         })
       : params.sourcePlan;
   const sourceDecision = selectProviderModelAuthSources({
@@ -366,6 +403,15 @@ export function selectProviderModelRouteAuth(params: {
           (configuredRequirement !== undefined && requirement !== configuredRequirement))
       );
     });
+  const profileMismatch = {
+    authModeIncompatible: onlyIncompatibleProfiles,
+    userMessage:
+      params.sourcePlan.kind === "automatic" &&
+      params.sourcePlan.orderedProfiles.length === 1 &&
+      params.sourcePlan.orderedProfiles[0]?.authRequirement === null
+        ? IDENTITY_ONLY_ACCOUNT_MESSAGE
+        : undefined,
+  };
   const explainProfileMismatch = (message: string): string => {
     if (!onlyIncompatibleProfiles || params.sourcePlan.kind !== "automatic") {
       return message;
@@ -383,25 +429,19 @@ export function selectProviderModelRouteAuth(params: {
     const apis = [...new Set(routes.map((route) => route.api))].join(" or ");
     return `${message} Selected model route requires ${required} authentication (${apis}); configured profiles support ${[...offered].join(" or ")} authentication. Select a model route compatible with the configured account, or select a compatible account.`;
   };
-  if (sourceDecision.kind === "rejected") {
-    return reject(sourceDecision.reason, explainProfileMismatch(sourceDecision.message), {
-      source: sourceDecision.source,
-      route: configuredRoute,
-      authModeIncompatible: onlyIncompatibleProfiles,
-    });
-  }
-
-  const logicalProfiles = sourceDecision.attempts.flatMap((attempt) =>
-    attempt.kind === "profile" ? [attempt.source] : [],
-  );
+  const logicalProfiles =
+    sourceDecision.kind === "selected"
+      ? sourceDecision.attempts.flatMap((attempt) =>
+          attempt.kind === "profile" ? [attempt.source] : [],
+        )
+      : (sourceDecision.cooldownProfiles ?? []);
   let routeProfileAttempts = logicalProfiles.flatMap((source) => {
     const route = routeForMode(params.resolution, source.mode, source.authRequirement);
-    if (!route || (configuredRequirement && route.authRequirement !== configuredRequirement)) {
+    if (!route || (sourceRequirement && route.authRequirement !== sourceRequirement)) {
       return [];
     }
     return [{ source, route }];
   });
-  const preference = params.resolution.preferredAuthRequirement;
   if (
     preference &&
     !configuredRequirement &&
@@ -420,20 +460,51 @@ export function selectProviderModelRouteAuth(params: {
       ...routeProfileAttempts.filter(({ route }) => route.authRequirement !== preference),
     ];
   }
+  const winner = routeProfileAttempts[0];
+  const orderedProfileAttempts = [
+    ...routeProfileAttempts.filter(
+      (attempt) => attempt.route.authRequirement === winner?.route.authRequirement,
+    ),
+    ...(!keepAuthRequirement
+      ? routeProfileAttempts.filter(
+          (attempt) => attempt.route.authRequirement !== winner?.route.authRequirement,
+        )
+      : []),
+  ];
+  if (sourceDecision.kind === "rejected") {
+    return reject(sourceDecision.reason, explainProfileMismatch(sourceDecision.message), {
+      source: sourceDecision.source,
+      route:
+        configuredRoute ??
+        (preferredRequirement
+          ? params.resolution.routes.find((route) => route.authRequirement === preferredRequirement)
+          : undefined),
+      ...(sourceDecision.cooldownProfiles
+        ? { cooldownProfiles: orderedProfileAttempts.map(({ source }) => source) }
+        : {}),
+      ...profileMismatch,
+    });
+  }
+
   if (requiredProfile && routeProfileAttempts.length === 0) {
-    const accepted = params.resolution.routes
-      .map((candidate) => candidate.authRequirement)
-      .filter((value, index, values) => values.indexOf(value) === index)
-      .join(" or ");
-    return reject(
-      "required-profile",
-      `Auth profile "${requiredProfile.profileId}" is not compatible with ${params.provider}; the selected model route requires ${accepted} authentication.`,
-      {
-        source: requiredProfile,
-        authModeIncompatible:
-          resolveProviderModelRouteAuthRequirement(requiredProfile.mode) !== undefined,
-      },
+    const accepted = [...new Set(params.resolution.routes.map((route) => route.authRequirement))];
+    const offered = resolveProviderModelRouteAuthRequirement(
+      requiredProfile.mode,
+      requiredProfile.authRequirement,
     );
+    const account = { "api-key": "an API key", subscription: "a subscription account" };
+    const userMessage = offered
+      ? `This model route requires ${accepted.map((mode) => account[mode]).join(" or ")}, but this run requires ${account[offered]}. Choose a compatible model route or change the account for this run.`
+      : requiredProfile.authRequirement === null
+        ? IDENTITY_ONLY_ACCOUNT_MESSAGE
+        : undefined;
+    return {
+      kind: "rejected",
+      reason: "required-profile",
+      source: requiredProfile,
+      message: `Auth profile "${requiredProfile.profileId}" is not compatible with ${params.provider}; the selected model route requires ${accepted.join(" or ")} authentication.`,
+      ...(userMessage ? { authModeIncompatible: true, userMessage } : {}),
+    };
   }
   if (
     effectiveSourcePlan.kind === "automatic" &&
@@ -446,11 +517,10 @@ export function selectProviderModelRouteAuth(params: {
       explainProfileMismatch(
         `Explicit auth order has no route-compatible profiles for ${params.provider}.`,
       ),
-      { authModeIncompatible: onlyIncompatibleProfiles },
+      profileMismatch,
     );
   }
 
-  const winner = routeProfileAttempts[0];
   const directSource = sourceDecision.attempts.find(
     (attempt): attempt is Extract<ProviderModelAuthLogicalAttempt, { kind: "direct" }> =>
       attempt.kind === "direct",
@@ -460,7 +530,7 @@ export function selectProviderModelRouteAuth(params: {
     : undefined;
   const directRoute =
     directSourceRoute &&
-    (!configuredRequirement || directSourceRoute.authRequirement === configuredRequirement)
+    (!sourceRequirement || directSourceRoute.authRequirement === sourceRequirement)
       ? directSourceRoute
       : undefined;
   if (directSource && directSource.mode && !directRoute && !winner) {
@@ -517,18 +587,10 @@ export function selectProviderModelRouteAuth(params: {
       {
         source: rejectedProfile,
         route: configuredRoute,
-        authModeIncompatible: onlyIncompatibleProfiles,
+        ...profileMismatch,
       },
     );
   }
-  const orderedProfileAttempts = [
-    ...routeProfileAttempts.filter(
-      (attempt) => attempt.route.authRequirement === winner?.route.authRequirement,
-    ),
-    ...routeProfileAttempts.filter(
-      (attempt) => attempt.route.authRequirement !== winner?.route.authRequirement,
-    ),
-  ];
   const attempts: ProviderModelRouteAuthAttempt[] = orderedProfileAttempts.map(
     (attempt, index) => ({
       kind: "profile",
@@ -540,7 +602,14 @@ export function selectProviderModelRouteAuth(params: {
         .map((candidate) => candidate.source.profileId),
     }),
   );
-  if (directSource && directRoute) {
+  // A direct key may follow an ordered key profile, but cannot add a billing class to the order.
+  if (
+    directSource &&
+    directRoute &&
+    (!params.resolution.keepAuthRequirement ||
+      attempts.length === 0 ||
+      attempts.some(({ route }) => route.authRequirement === directRoute.authRequirement))
+  ) {
     attempts.push({
       kind: "direct",
       source: directSource,

@@ -74,6 +74,16 @@ export function modelDefaultsActions(
       });
     },
     onDecisionChange: (model: string | null) => stageDefaults({ decisionModel: model }),
+    // The picker edits only the primary; a saved fallback chain is kept exactly as written.
+    onSubagentChange: (model: string | null) => {
+      const current = getDefaults().subagentModel;
+      const fallbacks = typeof current === "object" ? current?.fallbacks : undefined;
+      stageDefaults({
+        subagentModel: fallbacks
+          ? { ...(model !== null ? { primary: model } : {}), fallbacks }
+          : model,
+      });
+    },
     onThinkingChange: (level: string) =>
       stageDefaults({ thinkingLevel: level, thinkingOverridden: true }, "thinking"),
     onThinkingReset: () =>
@@ -229,6 +239,10 @@ export function runModelProviderDefaultsMutation(
               : {}),
             utilityModel: modelSettingPatch(params.utilityModel),
             ...(params.decisionModel !== undefined ? { decisionModel: params.decisionModel } : {}),
+            // Untouched and unset stays out of the patch, so no empty subagents object is written.
+            ...(params.subagentModel !== undefined
+              ? { subagents: { model: modelSettingPatch(params.subagentModel) } }
+              : {}),
             thinkingDefault:
               params.thinkingOverridden && params.thinkingLevel ? params.thinkingLevel : null,
             fastModeDefault:
@@ -377,10 +391,11 @@ export async function runModelProviderApiKeyMutation(
           throw new Error(t("modelProviders.requestFailed"));
         }
         const target = { provider: params.provider, agentId: params.agentId };
-        const receipt = await client.request<{ warning?: string; profileId?: string }>(
-          "models.authSetApiKey",
-          { ...target, apiKey: params.apiKey },
-        );
+        const receipt = await client.request<{
+          warning?: string;
+          billingRouteWarnings?: string[];
+          profileId?: string;
+        }>("models.authSetApiKey", { ...target, apiKey: params.apiKey });
         invalidateModelAuthStatusRequests(client);
         return receipt;
       },
@@ -402,7 +417,9 @@ export async function runModelProviderApiKeyMutation(
       return { ok: false };
     }
     const message = checked ?? { kind: "success" as const, text: params.success };
-    const warnings = [message.warning, warning].filter(Boolean).join(" ");
+    // Billing notices describe a successful save, so they are shown without holding the form open.
+    const billing = result.value.billingRouteWarnings ?? [];
+    const warnings = [message.warning, warning, ...billing].filter(Boolean).join(" ");
     owner.setMessage({ ...message, ...(warnings ? { warning: warnings } : {}) });
     return { ok: true, warning, rejected: message.kind === "error" };
   } finally {

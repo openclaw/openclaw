@@ -4,7 +4,7 @@ import "./system-agent-transcript.mocks.test-support.js";
 import fs from "node:fs";
 import path from "node:path";
 import { expectDefined } from "@openclaw/normalization-core";
-import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { createDeferred, awaitGateBeforeSettlement } from "../../../test/helpers/promise.js";
 import { createTempDirTracker } from "../../../test/helpers/temp-dir.js";
 import { createOperationalRunInstanceRef } from "../../agents/admitted-run-context.js";
@@ -32,6 +32,7 @@ import { writeArtifacts } from "../../plugins/public-surface.test-support.js";
 import { resetCommandQueueStateForTest } from "../../process/command-queue.test-support.js";
 import { AsyncWorkScope } from "../../shared/async-work-scope.js";
 import { closeOpenClawStateDatabaseByPathAsync } from "../../state/openclaw-state-db-cache.js";
+import { listSystemAgentAuditEntriesForTests } from "../../system-agent/audit.test-support.js";
 import { SystemAgentChatEngine } from "../../system-agent/chat-engine.js";
 import {
   createSystemAgentVerifiedInferenceTestFixture,
@@ -90,11 +91,7 @@ describe("Full Access delegated chat", () => {
     manager: ExecApprovalManager<SystemAgentApprovalRequestPayload>;
     databasePath: string;
   }> = [];
-  let pluginMetadataSnapshot: SystemAgentPluginMetadataTestSnapshot | undefined;
-
-  beforeAll(() => {
-    pluginMetadataSnapshot = createSystemAgentPluginMetadataTestSnapshot(verifiedConfig);
-  });
+  let preparedInventory: SystemAgentPluginMetadataTestSnapshot | undefined;
 
   afterEach(async () => {
     for (const { manager, databasePath } of approvalManagers.splice(0)) {
@@ -120,7 +117,10 @@ describe("Full Access delegated chat", () => {
     vi.stubEnv("OPENCLAW_CONFIG_PATH", path.join(stateDir, "openclaw.json"));
     fs.writeFileSync(path.join(stateDir, "openclaw.json"), JSON.stringify(verifiedConfig));
 
-    const fixture = await pluginMetadataSnapshot!.run(() =>
+    // Discover plugins once, under fixture state rather than the shared worker home.
+    const metadata = (preparedInventory ??=
+      createSystemAgentPluginMetadataTestSnapshot(verifiedConfig));
+    const fixture = await metadata.run(() =>
       createSystemAgentVerifiedInferenceTestFixture(verifiedConfig),
     );
     setupInferenceMocks.resolvePersistentApplyInference.mockResolvedValue(
@@ -214,7 +214,7 @@ describe("Full Access delegated chat", () => {
     const invokeChat = async (message: string) => {
       const respond = vi.fn<(ok: boolean, payload?: unknown, error?: unknown) => void>();
       const handler = expectDefined(systemAgentHandlers["openclaw.chat"], "chat handler");
-      await pluginMetadataSnapshot!.run(() =>
+      await metadata.run(() =>
         handler({
           params: { sessionId: "delegate-full", message, delegation },
           respond,
@@ -256,21 +256,57 @@ describe("Full Access delegated chat", () => {
     };
   }
 
+  it("uses explicit session consent for the requested standing-policy edit", async () => {
+    const fixture = await createDelegatedChatFixture(createTestGatewayScheduler(), "typed");
+    const pending = fixture.callChat("config set tools.openclaw.autoApproveChanges true", {
+      fullPermission: true,
+      sessionFullAccessConsent: true,
+      assertAutoApproveChangesCurrent: () => {},
+    });
+    try {
+      expect(
+        await Promise.race([
+          fixture.requested.promise.then(() => "requested"),
+          pending.then(() => "completed"),
+        ]),
+      ).toBe("completed");
+      expectReplyParts((await pending).payload, "[openclaw] done: config.set");
+      expect(fixture.runConfigSet).toHaveBeenCalledOnce();
+      expect(fixture.runConfigSet).toHaveBeenCalledWith(
+        expect.objectContaining({ path: "tools.openclaw.autoApproveChanges", value: "true" }),
+      );
+      fixture.expectRequests(0);
+    } finally {
+      for (const record of await fixture.manager.listPendingRecords()) {
+        await fixture.manager.resolve(record.id, "deny", "cleanup");
+      }
+      await pending;
+    }
+  });
+
   it.each([
     "apply",
+    "explicit-full",
+    "explicit-full-standing-capability",
+    "inferred-full",
     "source-denied",
     "capabilities-denied",
     "cancelled",
     "changed-surface",
   ] as const)(
-    "keeps delegated Git installation behind exact source and capability approval: %s",
+    "keeps delegated Git installation behind admitted source and capability consent decisions: %s",
     async (outcome) => {
       const fixture = await createDelegatedChatFixture(createTestGatewayScheduler(), "plugin");
       const stage = systemAgentTempDirs.make("openclaw-delegated-plugin-stage-");
       const manifest = {
         id: "consent-fixture",
         configSchema: {},
-        contracts: { tools: ["fixture_read"] },
+        contracts: {
+          tools: ["fixture_read"],
+          ...(outcome === "explicit-full-standing-capability"
+            ? { conversationAccess: ["read"] }
+            : {}),
+        },
       };
       writeArtifacts(stage, {
         "package.json": { name: "consent-fixture", openclaw: { extensions: ["./index.js"] } },
@@ -311,8 +347,43 @@ describe("Full Access delegated chat", () => {
       const controller = new AbortController();
       const pending = fixture.callChat("Please install the requested Git plugin", {
         approvalSignals: [controller.signal],
+        ...(outcome.startsWith("explicit-full") || outcome === "inferred-full"
+          ? {
+              fullPermission: true,
+              sessionFullAccessConsent: outcome.startsWith("explicit-full"),
+              assertAutoApproveChangesCurrent: () => {},
+            }
+          : {}),
       });
       try {
+        if (outcome.startsWith("explicit-full")) {
+          expect(
+            await Promise.race([
+              fixture.requested.promise.then(() => "requested"),
+              pending.then(() => "completed"),
+            ]),
+          ).toBe("completed");
+          const result = await pending;
+          expectReplyParts(
+            result.payload,
+            'Installed plugin "consent-fixture"',
+            "Applied in Gateway generation 7",
+          );
+          expect(JSON.stringify(result.payload)).not.toContain("Review these capabilities");
+          expect(committed).toHaveBeenCalledOnce();
+          expect(fixture.applyPluginRuntime).toHaveBeenCalledOnce();
+          fixture.expectRequests(0);
+          const automatic = listSystemAgentAuditEntriesForTests()
+            .map(({ value }) => value)
+            .filter((entry) => entry.operation === "approval.automatic");
+          expect(automatic).toHaveLength(2);
+          for (const entry of automatic) {
+            expect(entry.details).toMatchObject({ source: "session-full", decision: "allow-once" });
+            expect(entry.details).not.toHaveProperty("resolvedBy");
+          }
+          expect(await fixture.manager.listPendingRecords()).toEqual([]);
+          return;
+        }
         expect(
           await Promise.race([
             fixture.requested.promise.then(() => "requested"),
@@ -405,7 +476,7 @@ describe("Full Access delegated chat", () => {
           );
         }
         const result = await pending;
-        if (outcome === "apply") {
+        if (outcome === "apply" || outcome === "inferred-full") {
           await sourceApplied.promise;
           expectReplyParts(
             result.payload,

@@ -605,8 +605,9 @@ describe("openclaw.setup provider resolution", () => {
       return {
         ok: false,
         status: "auth",
-        error: "Provider rejected sign-in",
+        error: "Claude Code sign-in expired",
         disposition: "rejected-before-promotion",
+        activationRecovery: "claude-code-sign-in",
       };
     });
     await startActivation(context, sessionId);
@@ -617,7 +618,8 @@ describe("openclaw.setup provider resolution", () => {
     expect(done).toEqual({
       done: true,
       status: "error",
-      error: "Provider rejected sign-in",
+      error: "Claude Code sign-in expired",
+      activationRecovery: "claude-code-sign-in",
       activationRejection: { disposition: "rejected-before-promotion", status: "auth" },
     });
     expect(done).not.toHaveProperty("step");

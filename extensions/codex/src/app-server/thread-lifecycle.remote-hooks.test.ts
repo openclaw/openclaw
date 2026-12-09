@@ -5,6 +5,7 @@ import { ensureCodexAppServerClientRuntime } from "./client-runtime.js";
 import { createFakeCodexAppServerClient } from "./codex-app-server.test-fixtures.js";
 import { createCodexNativeHookRemoteCredential } from "./native-hook-relay-remote.js";
 import { buildCodexNativeHookRelayConfig } from "./native-hook-relay.js";
+import { buildCodexNativeToolNames } from "./native-model-input-tools.js";
 import {
   createParams,
   setupRunAttemptTestHooks,
@@ -86,6 +87,7 @@ it.each([false, true])(
               generation,
               executionAdmissionToolNames: ["exec"],
             }),
+            nativeToolNames: buildCodexNativeToolNames(),
             events: ["pre_tool_use"],
             remoteCredentialPath: projection.path,
           }),

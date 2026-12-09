@@ -1,4 +1,6 @@
+import { createServer } from "node:http";
 import { setImmediate as yieldImmediate } from "node:timers/promises";
+import { gzipSync } from "node:zlib";
 import { afterEach, expect, it, vi } from "vitest";
 import { recordGatewayWsEvent } from "../gateway/server/ws-connection-diagnostics.js";
 import { hasInternalDiagnosticEventInterest } from "../infra/diagnostic-event-listener-presence.js";
@@ -12,8 +14,13 @@ import {
   hasGatewayWorkMetricsListeners,
   publishGatewayWorkMetrics,
 } from "../infra/gateway-work-metrics.js";
+import { fetchWithSsrFGuard } from "../infra/net/fetch-guard.js";
+import { fetchWithRuntimeDispatcher } from "../infra/net/runtime-fetch.js";
+import { ssrfPolicyFromHttpBaseUrlAllowedOrigin } from "../infra/net/ssrf.js";
 import { trackWorkerRequest } from "../infra/worker-request-diagnostics.js";
+import { reserveTestPortListener } from "../test-utils/port-claims.js";
 import { createPluginRuntimeCapabilityLease } from "./capability-lease.js";
+import { withPluginRuntimePluginScope } from "./runtime/gateway-request-scope.js";
 import { createPluginServiceDiagnostics } from "./service-diagnostics.js";
 
 afterEach(() => {
@@ -36,6 +43,89 @@ function createExporterDiagnostics() {
   )!;
   return { lease, diagnostics };
 }
+
+it("counts guarded and ambient wire bodies by family through redirects and exporter retirement", async ({
+  signal,
+}) => {
+  const payload = "synthetic stream body ".repeat(20);
+  const compressed = gzipSync(payload);
+  const listener = await reserveTestPortListener({
+    offsets: [0],
+    signal,
+    createListener: () =>
+      createServer((request, response) => {
+        if (request.url === "/redirect") {
+          response.writeHead(302, { location: "/gzip" }).end();
+        } else if (request.url === "/gzip") {
+          response.writeHead(200, { "content-encoding": "gzip" }).end(compressed);
+        } else {
+          response.end("done");
+        }
+      }),
+  });
+  const origin = `http://127.0.0.1:${listener.claim.port}`;
+  const policy = ssrfPolicyFromHttpBaseUrlAllowedOrigin(origin);
+  const { lease, diagnostics } = createExporterDiagnostics();
+  const read = diagnostics.collectOutboundHttpBodyMetrics?.().read;
+  const snapshot = () => structuredClone(read?.() ?? []);
+  const before = snapshot();
+  try {
+    const provider = async () => {
+      const { response, release } = await fetchWithSsrFGuard({
+        url: `${origin}/redirect`,
+        outboundHttpFamily: "provider",
+        policy,
+      });
+      try {
+        return await response.text();
+      } finally {
+        await release();
+      }
+    };
+    const plugin = () =>
+      withPluginRuntimePluginScope({ pluginId: "synthetic" }, async () => {
+        const { response, release } = await fetchWithSsrFGuard({ url: origin, policy });
+        try {
+          return await response.text();
+        } finally {
+          await release();
+        }
+      });
+    expect(
+      await Promise.all([
+        provider(),
+        plugin(),
+        fetchWithRuntimeDispatcher(origin).then((response) => response.text()),
+      ]),
+    ).toEqual([payload, "done", "done"]);
+    const after = snapshot();
+    expect(
+      after.map(({ family, requests, chunks, bytes }, index) => ({
+        family,
+        requests: requests - before[index]!.requests,
+        chunks: chunks - before[index]!.chunks,
+        bytes: bytes - before[index]!.bytes,
+      })),
+    ).toEqual([
+      { family: "provider", requests: 2, chunks: 1, bytes: compressed.byteLength },
+      { family: "web-fetch", requests: 0, chunks: 0, bytes: 0 },
+      { family: "media", requests: 0, chunks: 0, bytes: 0 },
+      { family: "mcp", requests: 0, chunks: 0, bytes: 0 },
+      { family: "plugin", requests: 1, chunks: 1, bytes: 4 },
+      { family: "other", requests: 1, chunks: 1, bytes: 4 },
+    ]);
+    lease.revoke();
+    expect(await plugin()).toBe("done");
+    expect(snapshot()).toEqual(after);
+  } finally {
+    lease.revoke();
+    try {
+      await listener.releaseListener();
+    } finally {
+      await listener.claim.release();
+    }
+  }
+});
 
 it("replays owner work and revokes its subscription with the exporter capability", () => {
   const { lease, diagnostics } = createExporterDiagnostics();

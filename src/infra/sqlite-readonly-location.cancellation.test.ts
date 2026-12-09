@@ -18,6 +18,7 @@ import { SQLITE_READONLY_CHILD_ARG } from "./runtime-process-entrypoints.js";
 import { resolveRuntimeProcessEntrypointUrl } from "./runtime-process-url.js";
 import * as workerUrls from "./runtime-worker-url.js";
 import { resolvePrivateSqliteSnapshotStagingRoot } from "./sqlite-private-directory.js";
+import { SQLITE_READONLY_SESSION_READY_ARG } from "./sqlite-readonly-worker-protocol.js";
 import { withSqliteReadOnlyWorkerScope } from "./sqlite-readonly-worker.js";
 import {
   prepareSqliteReadOnlyLocation,
@@ -104,6 +105,9 @@ function installWorker(
           process.on("message", (message) => {
           if (reply !== "valid" || typeof message === "object") block(message.args[2], message.id);
           });
+          if (process.argv[4] === ${JSON.stringify(SQLITE_READONLY_SESSION_READY_ARG)}) {
+            process.send("ready");
+          }
         } else {
           block(process.argv[5]);
         }

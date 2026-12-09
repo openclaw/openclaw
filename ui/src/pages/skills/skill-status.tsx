@@ -93,6 +93,7 @@ export const SKILL_INVENTORY_STATUS = {
   "needs-setup": { labelKey: "skillsPage.tabs.needsSetup", tone: "warn" },
   excluded: { labelKey: "skillsPage.tabs.excluded", tone: "muted" },
   disabled: { labelKey: "skillsPage.tabs.disabled", tone: "muted" },
+  "missing-files": { labelKey: "skillsPage.missingFiles", tone: "warn" },
 } as const;
 
 export function classifySkillInventoryStatus(
@@ -108,7 +109,10 @@ export function classifySkillInventoryStatus(
   if (!skill.eligible) {
     return "needs-setup";
   }
-  return skill.blockedByAgentFilter ? "excluded" : "ready";
+  if (skill.blockedByAgentFilter) {
+    return "excluded";
+  }
+  return skill.missingFiles ? "missing-files" : "ready";
 }
 
 type SkillStateProps = {
@@ -168,7 +172,7 @@ export function SkillStateStatus(props: SkillStateProps & { showLabel?: boolean 
       title={status().tooltip}
     >
       <span class="settings-status__dot" aria-hidden="true" />
-      {props.showLabel ? (
+      {props.showLabel || status().tone === "warn" || status().tone === "danger" ? (
         status().label
       ) : (
         <span class="plugin-catalog-card__status-label">{status().label}</span>

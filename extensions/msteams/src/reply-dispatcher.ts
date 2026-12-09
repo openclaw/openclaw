@@ -10,6 +10,8 @@ import {
 import { PlatformMessageNotDispatchedError } from "openclaw/plugin-sdk/error-runtime";
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
 import { renderPresentationForDelivery } from "openclaw/plugin-sdk/interactive-runtime";
+import { getAgentScopedMediaLocalRoots } from "openclaw/plugin-sdk/media-runtime";
+import { resolveOutboundMediaAccessForConfig } from "openclaw/plugin-sdk/outbound-media";
 import { getGlobalHookRunner } from "openclaw/plugin-sdk/plugin-runtime";
 import type { GetReplyOptions } from "openclaw/plugin-sdk/reply-runtime";
 import { normalizeOptionalLowercaseString } from "openclaw/plugin-sdk/string-coerce-runtime";
@@ -64,6 +66,8 @@ export function createMSTeamsReplyDispatcher(params: {
     cfg: params.cfg,
     resolveChannelLimitMb: () => msteamsCfg.mediaMaxMb,
   });
+  const mediaLocalRoots = getAgentScopedMediaLocalRoots(params.cfg, params.agentId);
+  const mediaAccess = resolveOutboundMediaAccessForConfig(params.cfg);
   const feedbackLoopEnabled = msteamsCfg.feedbackEnabled !== false;
   const conversationType = normalizeOptionalLowercaseString(
     params.conversationRef.conversation?.conversationType,
@@ -72,7 +76,7 @@ export function createMSTeamsReplyDispatcher(params: {
 
   const TYPING_KEEPALIVE_INTERVAL_MS = 8_000;
 
-  // Teams tool chains can exceed the shared typing callback's 60s default (#59731).
+  // Teams tool chains can exceed the shared typing callback's 60s default.
   const TYPING_KEEPALIVE_MAX_DURATION_MS = 10 * 60_000;
 
   const sendTypingIndicator = async () => {
@@ -275,6 +279,8 @@ export function createMSTeamsReplyDispatcher(params: {
             tokenProvider: params.tokenProvider,
             sharePointSiteId: params.sharePointSiteId,
             mediaMaxBytes,
+            mediaAccess,
+            mediaLocalRoots,
             feedbackLoopEnabled,
             serviceUrlBoundary: resolveMSTeamsSdkCloudOptions(msteamsCfg),
           });

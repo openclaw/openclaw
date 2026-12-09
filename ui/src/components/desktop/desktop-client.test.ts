@@ -80,6 +80,21 @@ afterEach(() => {
 });
 
 describe("DesktopClient", () => {
+  it("does not retain or receive clipboard text when the viewer is hidden", async () => {
+    const { connect, instances } = setupClient();
+    const handle = await connect();
+    const rfb = instances[0]!;
+    rfb.dispatchEvent(new Event("connect"));
+    const clipboard = () =>
+      rfb.dispatchEvent(new CustomEvent("clipboard", { detail: { text: "from guest" } }));
+    clipboard();
+    expect(handle.clipboardText).toBe("from guest");
+    handle.setPresented(false);
+    clipboard();
+    handle.setPresented(true);
+    expect(handle.clipboardText).toBeUndefined();
+  });
+
   it("retires noVNC callbacks after its permanent disconnect", async () => {
     const { instances, connect } = setupClient();
     const onConnect = vi.fn();

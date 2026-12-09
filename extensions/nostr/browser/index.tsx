@@ -14,9 +14,6 @@ export const settingsViews: readonly ControlUiChannelSettingsView[] = [
     mount(container, context) {
       void loadMessages(context.props.locale);
       // The controller is synchronous; this projection stops publishing while the modal is hidden.
-      const [state, setState] = createSignal<
-        ReturnType<ReturnType<typeof createProfileController>["read"]>
-      >({ snapshot: context.props, form: null, accountId: null }, { ownedWrite: true });
       const controller = createProfileController(
         context,
         () => {
@@ -27,6 +24,7 @@ export const settingsViews: readonly ControlUiChannelSettingsView[] = [
         },
         createTranslator(() => controller.read().snapshot.locale),
       );
+      const [state, setState] = createSignal(controller.read(), { ownedWrite: true });
       const Profile = createProfileCard(context, state, controller);
       const stop = render(() => <Profile />, container);
       return {

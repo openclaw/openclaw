@@ -6,6 +6,7 @@ import { PreparedModelRuntimePublicationSupersededError } from "../agents/prepar
 import { registerAgentWorkspaceAccess } from "../agents/workspace-access.js";
 import { setRuntimeConfigSnapshot } from "../config/runtime-snapshot.js";
 import * as sessions from "../config/sessions/session-accessor.js";
+import { addSessionMember, removeSessionMember } from "../config/sessions/session-sharing-store.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import * as sessionDiff from "../sessions/session-diff.js";
 import { sessionChanges } from "../sessions/session-row-changes.js";
@@ -23,6 +24,7 @@ import { handleGatewayRequest } from "./server-methods.js";
 import { chatHistoryHandlers } from "./server-methods/chat-history-handler.js";
 import { createHistoryReadContext } from "./server-methods/chat-history.test-helpers.js";
 import { createLazyCoreHandlers } from "./server-methods/lazy-core-handlers.js";
+import { retainSessionScopedRead } from "./server-methods/session-scoped-read.js";
 import { sessionsDiffHandlers } from "./server-methods/sessions-diff.js";
 import * as fileAssets from "./server-methods/sessions-file-assets.js";
 import { sessionsFilesHandlers } from "./server-methods/sessions-files.js";
@@ -142,6 +144,116 @@ function prepareRead(method: (typeof methods)[number], beforeReturn: () => Promi
 }
 
 describe("narrow session read owners", () => {
+  it("keeps an admitted invited workspace target after membership removal", async () => {
+    await withScopedReader(
+      "invited-workspace-reader",
+      async ({ reader, context }) => {
+        const entry = { sessionId: "invited-workspace", updatedAt: 1 };
+        await seed(entry);
+        await addSessionMember(scope, {
+          identityId: reader.authenticatedUserProfile!.profileId,
+          addedBy: "owner",
+          addedAt: 1,
+        });
+        const read = await retainSessionScopedRead(
+          {
+            req: gatewayRequest("workspace", "sessions.files.list", { sessionKey: key }),
+            params: {},
+            client: reader,
+            context,
+            respond: vi.fn(),
+            isWebchatConnect: () => false,
+          },
+          key,
+          "main",
+          { retain: true },
+        );
+        try {
+          await removeSessionMember(scope, reader.authenticatedUserProfile!.profileId);
+          expect(
+            read!.isInvitedWorkspaceTarget({ agentId: "main", canonicalKey: key, entry }),
+          ).toBe(true);
+          expect(
+            read!.isInvitedWorkspaceTarget({
+              agentId: "main",
+              canonicalKey: key,
+              entry: { sessionId: "replacement" },
+            }),
+          ).toBe(false);
+        } finally {
+          read?.release();
+        }
+      },
+      { role: "invited" },
+    );
+  });
+
+  it("treats a member session of a view role with an invitation ceiling as its workspace target", async () => {
+    const cfg = rolePolicyConfig();
+    cfg.gateway!.roles!.definitions.view!.sessions.maxInvitedAccess = "send";
+    await withScopedReader(
+      "view-workspace-reader",
+      async ({ reader, context }) => {
+        const entry = { sessionId: "view-workspace", updatedAt: 1 };
+        await seed(entry);
+        const target = { agentId: "main", canonicalKey: key, entry };
+        const isTarget = async () => {
+          const read = await retainSessionScopedRead(
+            {
+              req: gatewayRequest("workspace", "sessions.files.list", { sessionKey: key }),
+              params: {},
+              client: reader,
+              context,
+              respond: vi.fn(),
+              isWebchatConnect: () => false,
+            },
+            key,
+            "main",
+            { retain: true },
+          );
+          try {
+            return read!.isInvitedWorkspaceTarget(target);
+          } finally {
+            read?.release();
+          }
+        };
+        expect(await isTarget()).toBe(false);
+        await addSessionMember(scope, {
+          identityId: reader.authenticatedUserProfile!.profileId,
+          addedBy: "owner",
+          addedAt: 1,
+        });
+        expect(await isTarget()).toBe(true);
+      },
+      { role: "view", cfg },
+    );
+  });
+
+  it("finishes an admitted invited read after membership removal", async () => {
+    await withScopedReader(
+      "invited-reader",
+      async ({ reader, context }) => {
+        const profileId = reader.authenticatedUserProfile!.profileId;
+        const owner = roleClient("view", "invited-owner");
+        await seed({ sessionId: "invited-read", updatedAt: 1, createdActor: createdActor(owner) });
+        await addSessionMember(scope, { identityId: profileId, addedBy: "owner", addedAt: 1 });
+        const io = prepareRead("sessions.files.get", async () => {
+          await removeSessionMember(scope, profileId);
+        });
+        const respond = vi.fn();
+        await dispatchRead("sessions.files.get", { client: reader, context, respond });
+        expect(io).toHaveBeenCalledOnce();
+        expect(respond.mock.calls[0]?.[0], JSON.stringify(respond.mock.calls)).toBe(true);
+        // The next read is admitted after the removal and refused.
+        respond.mockClear();
+        await dispatchRead("sessions.files.get", { client: reader, context, respond });
+        expect(io).toHaveBeenCalledOnce();
+        expect(respond.mock.calls[0]?.[0]).toBe(false);
+      },
+      { role: "invited" },
+    );
+  });
+
   it("admits CSP previews for session-only readers and revokes resources when sharing ends", async () => {
     await withScopedReader("preview-reader", async ({ state, reader, context }) => {
       reader.connId = "narrow-preview";
@@ -533,32 +645,15 @@ describe("narrow session read owners", () => {
         updatedAt: 1,
         createdActor: { type: "human", source: "profile", id: GATEWAY_OWNER_PROFILE_ID },
       });
-      for (const changed of [false, true]) {
-        client.internal.operatorRoleActor = {
-          kind: "operator",
-          profileId: GATEWAY_OWNER_PROFILE_ID,
-        };
-        const io = prepareRead(method, async () => {
-          if (changed) {
-            client.internal!.operatorRoleActor = {
-              kind: "operator",
-              profileId: "another-person",
-            };
-          }
-        });
-        const respond = vi.fn();
-        await dispatchRead(method, {
-          client,
-          context: createDirectChatContext(),
-          respond,
-        });
-        expect(io).toHaveBeenCalledOnce();
-        expect(respond.mock.calls[0]?.[0]).toBe(!changed);
-        if (changed) {
-          expect(respond.mock.calls[0]?.[1]).toBeUndefined();
-        }
-        io.mockRestore();
-      }
+      const io = prepareRead(method, async () => {});
+      const respond = vi.fn();
+      await dispatchRead(method, {
+        client,
+        context: createDirectChatContext(),
+        respond,
+      });
+      expect(io).toHaveBeenCalledOnce();
+      expect(respond.mock.calls[0]?.[0]).toBe(true);
     });
   });
 

@@ -98,6 +98,7 @@ export {
   recordManagedHandoffSentinelOutcomeRowSync,
 } from "./restart-sentinel-store.js";
 export { extractSqliteTableSchema } from "./sqlite-schema-sql.js";
+export { readStagedWindowsProcessBirth } from "./update-managed-service-handoff-native-loader.js";
 export {
   createManagedHandoffLeaseStore,
   prepareManagedHandoffLeaseStore,

@@ -1,7 +1,7 @@
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
 import { afterAll, afterEach, describe, it, expect, vi, beforeEach } from "vitest";
 import { feishuGroupNameCache } from "./bot-group-name-state.js";
-import { resolveGroupName } from "./bot-group-name.js";
+import { resolveGroupMetadata } from "./bot-group-name.js";
 import { FeishuConfigSchema } from "./config-schema.js";
 import type { ResolvedFeishuAccount } from "./types.js";
 
@@ -23,11 +23,11 @@ function makeAccount(id = "test-account"): ResolvedFeishuAccount {
   };
 }
 
-describe("resolveGroupName", () => {
+describe("resolveGroupMetadata", () => {
   const account = makeAccount();
   const log = vi.fn();
   const lookup = (chatId: string, selectedAccount = account) =>
-    resolveGroupName({ account: selectedAccount, chatId, log });
+    resolveGroupMetadata({ account: selectedAccount, chatId, log }).then((group) => group.name);
 
   afterAll(() => {
     vi.doUnmock("./chat.js");
@@ -45,23 +45,27 @@ describe("resolveGroupName", () => {
     feishuGroupNameCache.clear();
   });
 
-  it("returns undefined for whitespace-only name", async () => {
-    mockGetChatInfo.mockResolvedValue({ name: "   " });
-    await expect(lookup("oc_test3")).resolves.toBeUndefined();
+  it("keeps chat mode and drops a whitespace-only name", async () => {
+    mockGetChatInfo.mockResolvedValue({ name: "   ", chat_mode: "topic" });
+    await expect(resolveGroupMetadata({ account, chatId: "oc_test3", log })).resolves.toEqual({
+      chatMode: "topic",
+    });
   });
 
-  it("shares a cold lookup and blocks for a fresh name after expiry", async () => {
+  it("shares a cold lookup and refetches after expiry, keeping a verified chat mode", async () => {
     vi.useFakeTimers();
-    const first = createDeferred<{ name: string }>();
+    const first = createDeferred<{ name: string; chat_mode: string }>();
     mockGetChatInfo.mockReturnValue(first.promise);
     const initial = [lookup("oc_shared"), lookup("oc_shared")];
-    first.resolve({ name: "Original name" });
+    first.resolve({ name: "Original name", chat_mode: "topic" });
     await expect(Promise.all(initial)).resolves.toEqual(["Original name", "Original name"]);
     expect(mockGetChatInfo).toHaveBeenCalledOnce();
 
     vi.advanceTimersByTime(30 * 60_000);
-    mockGetChatInfo.mockResolvedValueOnce({ name: "Updated name" });
-    await expect(lookup("oc_shared")).resolves.toBe("Updated name");
+    mockGetChatInfo.mockRejectedValueOnce(new Error("outage"));
+    await expect(resolveGroupMetadata({ account, chatId: "oc_shared", log })).resolves.toEqual({
+      chatMode: "topic",
+    });
     expect(mockGetChatInfo).toHaveBeenCalledTimes(2);
   });
 

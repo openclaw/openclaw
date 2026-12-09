@@ -8,9 +8,15 @@ import type { CronConfig } from "../../config/types.cron.js";
 import { compileSafeRegexDetailed } from "../../security/safe-regex.js";
 import { normalizeMessageChannel } from "../../utils/message-channel-core.js";
 import { assertCronActiveHours } from "../active-hours.js";
-import { resolveCronDeliveryMode } from "../delivery-defaults.js";
+import {
+  type CronDeliveryDefaultsScope,
+  cronDeliveryUsesDefaultDestination,
+  resolveCronDefaultDeliveryDestination,
+  resolveCronDeliveryMode,
+} from "../delivery-defaults.js";
 import { parseCronPacingBounds } from "../pacing.js";
 import { parseAbsoluteTimeMs } from "../parse.js";
+import { findCronScriptDefect } from "../script-lint.js";
 import { assertSafeCronSessionTargetId } from "../session-target.js";
 import { isCronEventSchedule } from "../source-schedule.js";
 import { assertCanonicalCronDeliveryMode } from "../store/delivery-codec.js";
@@ -77,7 +83,12 @@ export async function resolveConfiguredChannelsForValidation(
   }
 }
 
-function assertCronScriptSyntax(script: string, subject: "script payload" | "trigger script") {
+function assertCronScriptSyntax(
+  script: string,
+  subject: "script payload" | "trigger script",
+  // Authored scripts also refuse defects that fail every run; declarations keep their old check.
+  lint?: { toolsAllow?: readonly string[] },
+) {
   if (!script.trim()) {
     throw new Error(`cron ${subject} must not be empty`);
   }
@@ -86,6 +97,15 @@ function assertCronScriptSyntax(script: string, subject: "script payload" | "tri
     throw new Error(
       `cron ${subject} has a syntax error: ${parsed.message} (line ${parsed.line}, column ${parsed.column})`,
     );
+  }
+  const defect =
+    lint &&
+    findCronScriptDefect(parsed.program, {
+      trigger: subject === "trigger script",
+      toolsAllow: lint.toolsAllow,
+    });
+  if (defect) {
+    throw new Error(`cron ${subject} would fail on every run: it ${defect}`);
   }
 }
 
@@ -141,13 +161,22 @@ export function assertSupportedJobSpec(
 
 export function assertScriptPayloadSupport(
   job: Pick<CronJob, "payload" | "trigger">,
-  opts?: { cronConfig?: CronConfig; requireEnabled?: boolean; validateSyntax?: boolean },
+  opts?: {
+    cronConfig?: CronConfig;
+    requireEnabled?: boolean;
+    validateSyntax?: boolean;
+    lint?: boolean;
+  },
 ) {
   if (job.payload.kind !== "script") {
     return;
   }
   if (opts?.validateSyntax !== false) {
-    assertCronScriptSyntax(job.payload.script, "script payload");
+    assertCronScriptSyntax(
+      job.payload.script,
+      "script payload",
+      opts?.lint ? { toolsAllow: job.payload.toolsAllow } : undefined,
+    );
   } else if (!job.payload.script.trim()) {
     throw new Error("cron script payload must not be empty");
   }
@@ -164,8 +193,8 @@ export function assertScriptPayloadSupport(
 }
 
 export function assertTriggerSupport(
-  job: Pick<CronJob, "schedule" | "trigger">,
-  opts?: { cronConfig?: CronConfig; validateAuthoredTrigger?: boolean },
+  job: Pick<CronJob, "schedule" | "trigger" | "payload">,
+  opts?: { cronConfig?: CronConfig; validateAuthoredTrigger?: boolean; lint?: boolean },
 ) {
   if (!job.trigger) {
     return;
@@ -189,7 +218,13 @@ export function assertTriggerSupport(
     throw new Error(`cron trigger every interval must be at least ${minIntervalMs}ms`);
   }
   if (opts?.validateAuthoredTrigger) {
-    assertCronScriptSyntax(job.trigger.script, "trigger script");
+    assertCronScriptSyntax(
+      job.trigger.script,
+      "trigger script",
+      opts.lint
+        ? { toolsAllow: "toolsAllow" in job.payload ? job.payload.toolsAllow : undefined }
+        : undefined,
+    );
   }
 }
 
@@ -321,10 +356,20 @@ export function assertDeliverySupport(
   }
 }
 
+// Provider-prefix recognition is plugin-backed and may not be loaded at this
+// seam. A prefixed target can still select its channel at runtime, so accept.
+function routeMaySelectChannel(channel: string | undefined, to: string | undefined): boolean {
+  const normalized = normalizeMessageChannel(channel);
+  return (
+    (normalized !== undefined && normalized !== "last") || /^[a-z][a-z0-9_-]*:/i.test(to ?? "")
+  );
+}
+
 export function assertAnnounceDeliveryChannelSupport(
   job: CronJob,
   configuredChannels?: readonly string[],
   patch?: CronJobPatch,
+  defaults?: CronDeliveryDefaultsScope,
 ) {
   if (patch && !cronPatchTouchesDeliveryResolution(patch)) {
     return;
@@ -333,9 +378,7 @@ export function assertAnnounceDeliveryChannelSupport(
   const channel = normalizeMessageChannel(job.delivery?.channel);
   const to = normalizeOptionalString(job.delivery?.to);
   const channels = [...new Set(configuredChannels ?? [])].toSorted();
-  // Provider-prefix recognition is plugin-backed and may not be loaded at this
-  // seam. A prefixed target can still select its channel at runtime, so accept.
-  const targetMaySelectChannel = /^[a-z][a-z0-9_-]*:/i.test(to ?? "");
+  const targetMaySelectChannel = routeMaySelectChannel(undefined, to);
   if (
     job.sessionTarget !== "isolated" ||
     job.sessionKey?.trim() ||
@@ -346,6 +389,15 @@ export function assertAnnounceDeliveryChannelSupport(
     job.delivery?.target === "owner" ||
     channels.length < 2
   ) {
+    return;
+  }
+  // A configured default destination (creator, agent, or Gateway) replaces this
+  // job's route at run time. Demanding --channel here would make callers name a
+  // route, which opts the job out of that default.
+  const fallback = cronDeliveryUsesDefaultDestination(job, mode)
+    ? resolveCronDefaultDeliveryDestination(defaults)
+    : undefined;
+  if (fallback && routeMaySelectChannel(fallback.channel, normalizeOptionalString(fallback.to))) {
     return;
   }
   throw new Error(

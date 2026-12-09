@@ -30,6 +30,9 @@ import type {
   RemoteModelCatalogPricing,
   RemoteModelCatalogPricingV2,
 } from "../packages/model-catalog-core/src/remote-catalog-bundle.js";
+import { projectModelProfileDefaultValue } from "../src/plugins/provider-manifest-defaults-values.js";
+import { PROVIDER_MANIFEST_MODEL_DEFAULTS } from "../src/plugins/provider-manifest-defaults.generated.js";
+import type { ProfileDefaultSource } from "../src/plugins/provider-manifest-defaults.types.js";
 import { sortJsonValueKeys } from "./lib/canonical-json.mjs";
 import { catalogRowCount, catalogSchemaVersion } from "./lib/catalog-compare-released-gate.mts";
 import { importToolingTypeScript } from "./lib/import-tooling-typescript.mts";
@@ -40,6 +43,8 @@ type ModelCatalogManifestInput = {
   pluginId: string;
   manifestPath: string;
   manifest: {
+    id?: string;
+    providerCatalogEntry?: string;
     providers?: string[];
     modelCatalog?: {
       providers?: Record<string, unknown>;
@@ -83,7 +88,7 @@ type StandalonePricing = {
   provider: Map<string, SourcedPricing>;
 };
 const MODEL_CATALOG_MIN_VERSION = "2026.7.0";
-export const MODEL_CATALOG_MIN_MODELS = 200;
+const MODEL_CATALOG_MIN_MODELS = 200;
 
 const SCRIPT_LABEL = "publish-model-catalog";
 const PRICING_FETCH_TIMEOUT_MS = 60_000;
@@ -377,6 +382,32 @@ export async function assembleModelCatalogBundle(options: {
     }
   }
   assertModelCatalogCompleteness(validated);
+  // Validate raw authoring first. Published values share the runtime projection,
+  // but only the admitted runtime producer can attach profile ownership.
+  const defaults: readonly ProfileDefaultSource[] = PROVIDER_MANIFEST_MODEL_DEFAULTS;
+  if (defaults.length === 0) {
+    return validated;
+  }
+  for (const { manifest } of options.manifests) {
+    for (const providerId of Object.keys(manifest.modelCatalog?.providers ?? {})) {
+      const provider = validated.providers[providerId];
+      if (provider) {
+        provider.models = provider.models.map((model) => {
+          // Match the runtime producer's first association for the same target.
+          const source = defaults.find(
+            (entry) =>
+              entry.pluginId === manifest.id &&
+              entry.providerCatalogEntry === manifest.providerCatalogEntry &&
+              entry.provider === providerId &&
+              entry.model === model.id,
+          );
+          return source
+            ? projectModelProfileDefaultValue(model, source.defaultThinkingLevel)
+            : model;
+        });
+      }
+    }
+  }
   return validated;
 }
 
@@ -1812,7 +1843,7 @@ export async function runPublishModelCatalog(
       ? [{ file: path.resolve(rootDir, args.outV3), content: serializedV3 }]
       : []),
   ];
-  // The v1-only run keeps its direct writer (#160157). Versioned outputs, including a
+  // The v1-only run keeps its direct writer. Versioned outputs, including a
   // lone v2/v3 left by --skip-oversized-v1, replace the previous file through the
   // temp-file publisher so an interrupted write never destroys it.
   if (outputs.length > 1 || skipV1) {

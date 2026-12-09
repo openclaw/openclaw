@@ -2,10 +2,12 @@ import type { ControlUiPanel } from "../../../../src/plugin-sdk/control-ui.js";
 import { isIconName } from "../../components/icon-data.ts";
 import type { IconName } from "../../components/solid/icon.tsx";
 import { t } from "../../i18n/index.ts";
+import { registerChatDetailsEnglish } from "../../i18n/locales/en-chat-details.ts";
 import { registerChatSessionEnglish } from "../../i18n/locales/en-chat-session.ts";
 import { registerFilePreviewEnglish } from "../../i18n/locales/en-file-preview.ts";
 import { canCallGatewayMethod } from "../../lib/gateway-methods.ts";
 import type { ControlUiRegistration } from "../../plugins/control-ui-capability.ts";
+import { prepareChatBrowserPanel } from "./chat-browser-panel-load.ts";
 import type { SidebarPanelDefinitionParams, SidebarPanelData } from "./chat-pane-embedded-types.ts";
 import { SIDEBAR_PANEL_SHORTCUTS } from "./chat-pane-panel-shortcuts.ts";
 import { getSessionWorkspace } from "./components/chat-session-workspace-state.ts";
@@ -14,6 +16,7 @@ import type { SidebarPanelDefinition } from "./components/chat-sidebar-region-ty
 import { sidebarMainPanel } from "./sidebar-layout-geometry.ts";
 import type { SidebarSlotId } from "./sidebar-layout-types.ts";
 
+registerChatDetailsEnglish();
 registerChatSessionEnglish();
 
 registerFilePreviewEnglish();
@@ -105,6 +108,12 @@ export function sidebarPanelDefinitions(
     definePanel("terminal", "terminal", Boolean(state?.terminalAvailable)),
     {
       ...definePanel("browser", "globe", Boolean(state?.browserPanelAvailable)),
+      prepare:
+        data &&
+        state?.browserPanelAvailable &&
+        !layoutPanels.some((panel) => panel.slot === "browser")
+          ? () => prepareChatBrowserPanel(data)
+          : undefined,
       unavailableReason: state?.browserPanelUnavailableReason
         ? t(`chat.sidePanel.browserUnavailableReason.${state.browserPanelUnavailableReason}`)
         : undefined,

@@ -31,6 +31,21 @@ function selectSegment(group: Element, value: string) {
 }
 
 describe("renderModelProviders", () => {
+  it("keeps the focused catalog search when a configured provider appears", () => {
+    const initial = props({ cards: [], providerQuery: "openai" });
+    const container = mount(initial);
+    const search = container.querySelector<HTMLInputElement>("[data-models-catalog-search]")!;
+    search.focus();
+    search.value = "Anthropic";
+    search.dispatchEvent(new Event("input", { bubbles: true }));
+
+    mount({ ...initial, cards: [card()] }, container);
+
+    const current = container.querySelector<HTMLInputElement>("[data-models-catalog-search]");
+    expect(current?.value).toBe("Anthropic");
+    expect(document.activeElement).toBe(current);
+  });
+
   it("keeps the request summary separate from supplied error detail", () => {
     const container = mount(props({ error: "Synthetic provider refusal" }));
     const alert = container.querySelector('[role="alert"]')!;
@@ -223,7 +238,7 @@ describe("renderModelProviders", () => {
 
   it.each([
     ["unavailable", "Models unavailable"],
-    ["auth-rejected", "Credentials rejected"],
+    ["auth-rejected", "Can’t access the provider’s model list"],
   ] as const)("shows %s discovery on an unconnected provider", (catalogStatus, label) => {
     const container = mount(
       props({
@@ -636,7 +651,13 @@ describe("renderModelProviders", () => {
 
   it("leads a new user with the provider catalog and holds defaults until a model exists", () => {
     const onCatalogConnect = vi.fn();
-    const openai = { id: "openai", label: "OpenAI", choices: [], authProviders: ["openai"] };
+    const openai = {
+      id: "openai",
+      label: "OpenAI",
+      choices: [],
+      authProviders: ["openai"],
+      apiKeyProviders: ["openai"],
+    };
     const container = mount(
       props({
         cards: [],
@@ -644,7 +665,7 @@ describe("renderModelProviders", () => {
         defaultModels: { primary: "", fallbacks: [], utilityModel: null },
         thinkingOverridden: false,
         fastModeOverridden: false,
-        catalogProviders: [{ ...openai, apiKeyProvider: "openai" }],
+        catalogProviders: [openai],
         onCatalogConnect,
       }),
     );
@@ -683,7 +704,7 @@ describe("renderModelProviders", () => {
       );
 
       const provider = container.querySelector('[data-provider-id="openai"]');
-      expect(text(provider)).toContain("Credentials rejected");
+      expect(text(provider)).toContain("Can’t access the provider’s model list");
       expect(text(provider)).not.toContain("Signed in");
       // The outcome is card-wide, so no single account takes the blame or the credit.
       expect(text(container.querySelector(".model-providers__profile-status"))).toBe("");
@@ -713,7 +734,7 @@ describe("renderModelProviders", () => {
     summary("anthropic").click();
     flush();
     expect(detail("anthropic")).toBeNull();
-    expect(text(summary("anthropic"))).toContain("Credentials rejected");
+    expect(text(summary("anthropic"))).toContain("Can’t access the provider’s model list");
   });
 
   it("does not invent config key provenance when auth status is unavailable", () => {
@@ -826,14 +847,11 @@ describe("renderModelProviders", () => {
           .querySelector('[role="option"][data-value="opus"]')
           ?.getAttribute("aria-selected") === "true",
       ).toBe(true);
-      await openPicker(
-        automatic.querySelectorAll<HTMLElement>(
-          ".model-providers__defaults openclaw-select-picker",
-        )[2]!,
-      );
-      const automaticOption = automatic
-        .querySelectorAll(".model-providers__defaults openclaw-select-picker")[2]
-        ?.querySelector('[role="option"][aria-selected="true"]');
+      const utilityPicker = automatic
+        .querySelector("#model-providers-utility-model")!
+        .closest<HTMLElement>("openclaw-select-picker")!;
+      await openPicker(utilityPicker);
+      const automaticOption = utilityPicker.querySelector('[role="option"][aria-selected="true"]');
       expect(text(automaticOption?.querySelector(".picker-select__label") ?? null)).toBe("Auto");
       expect(text(automaticOption?.querySelector(".picker-select__description") ?? null)).toBe(
         automaticUtilityModel === null ? "No recommended small model" : "",
@@ -846,30 +864,22 @@ describe("renderModelProviders", () => {
         }),
       );
       await updatePickers(disabled);
-      await openPicker(
-        disabled.querySelectorAll<HTMLElement>(
-          ".model-providers__defaults openclaw-select-picker",
-        )[2]!,
+      const disabledPicker = disabled
+        .querySelector("#model-providers-utility-model")!
+        .closest<HTMLElement>("openclaw-select-picker")!;
+      await openPicker(disabledPicker);
+      expect(text(disabledPicker.querySelector('[role="option"][aria-selected="true"]'))).toBe(
+        "Disabled",
       );
-      expect(
-        text(
-          disabled
-            .querySelectorAll(".model-providers__defaults openclaw-select-picker")[2]
-            ?.querySelector('[role="option"][aria-selected="true"]') ?? null,
-        ),
-      ).toBe("Disabled");
     },
   );
 
   async function utilityOption(container: HTMLElement, value: string) {
-    await openPicker(
-      container.querySelectorAll<HTMLElement>(
-        ".model-providers__defaults openclaw-select-picker",
-      )[2]!,
-    );
-    const option = container
-      .querySelectorAll(".model-providers__defaults openclaw-select-picker")[2]
-      ?.querySelector(`[role="option"][data-value="${value}"]`);
+    const picker = container
+      .querySelector("#model-providers-utility-model")!
+      .closest<HTMLElement>("openclaw-select-picker")!;
+    await openPicker(picker);
+    const option = picker.querySelector(`[role="option"][data-value="${value}"]`);
     return {
       label: text(option?.querySelector(".picker-select__label") ?? null),
       detail: text(option?.querySelector(".picker-select__description") ?? null),
@@ -921,7 +931,7 @@ describe("renderModelProviders", () => {
       }),
     );
     button(expand(container), "Test access")!.click();
-    expect(onProbe).toHaveBeenCalledWith("openai", ["anthropic", "claude-cli"]);
+    expect(onProbe).toHaveBeenCalledWith("openai", "OpenAI", ["anthropic", "claude-cli"]);
   });
 
   it("keeps the key editor focused while typing and uses the original config key for mutations", () => {
@@ -1022,7 +1032,7 @@ describe("renderModelProviders", () => {
     );
     const setKey = button(expand(container), "Replace");
     expect(setKey?.disabled).toBe(true);
-    expect(setKey?.title).toContain("current sign-in method");
+    expect(setKey?.title).toBe("This provider isn’t set up to use an API key.");
   });
 });
 
@@ -1049,23 +1059,4 @@ it("filters provider access without hiding global defaults and exposes an empty 
   expect(text(container)).toContain("No providers match your search.");
   expect(container.querySelectorAll("[data-provider-id]")).toHaveLength(0);
   expect(container.querySelector("#settings-model-behavior")).not.toBeNull();
-});
-
-it("lists usable providers first, each group alphabetical", () => {
-  const unusable = { apiKey: undefined, modelCount: 0, availableModelCount: 0 };
-  const container = mount(
-    props({
-      cards: [
-        card({ id: "zeta", displayName: "Zeta", ...unusable }),
-        card({ id: "xai", displayName: "xAI" }),
-        card({ id: "alpha", displayName: "Alpha", ...unusable }),
-        card({ id: "anthropic", displayName: "Anthropic" }),
-      ],
-    }),
-  );
-  expect(
-    [...container.querySelectorAll("[data-provider-id]")].map((row) =>
-      row.getAttribute("data-provider-id"),
-    ),
-  ).toEqual(["anthropic", "xai", "alpha", "zeta"]);
 });

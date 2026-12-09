@@ -26,6 +26,7 @@ import { registerSkillLibraryEnglish } from "../../i18n/locales/en-skill-library
 import { registerSkillsBrowserEnglish } from "../../i18n/locales/en-skills-browser.ts";
 import { formatUiError } from "../../lib/format-error.ts";
 import { clampText } from "../../lib/format.ts";
+import { handleNavigationClick } from "../../lib/navigation-click.ts";
 import { t } from "../../lib/reactive/i18n.ts";
 import { createProgressiveList } from "../../lib/reactive/progressive-list.ts";
 import "../../styles/carapace-control-ui.css";
@@ -62,6 +63,7 @@ const STATUS_TABS: Array<{ id: SkillsStatusFilter; labelKey: string }> = [
   { id: "needs-setup", labelKey: SKILL_INVENTORY_STATUS["needs-setup"].labelKey },
   { id: "excluded", labelKey: SKILL_INVENTORY_STATUS.excluded.labelKey },
   { id: "disabled", labelKey: SKILL_INVENTORY_STATUS.disabled.labelKey },
+  { id: "missing-files", labelKey: SKILL_INVENTORY_STATUS["missing-files"].labelKey },
 ];
 
 function skillControlsLocked(view: SkillsProps): boolean {
@@ -105,6 +107,7 @@ export function Skills(props: SkillsProps) {
       "needs-setup": 0,
       excluded: 0,
       disabled: 0,
+      "missing-files": 0,
     };
     for (const skill of skills()) {
       counts[classifySkillInventoryStatus(skill)]++;
@@ -128,7 +131,6 @@ export function Skills(props: SkillsProps) {
       : afterStatus;
   };
   const acceptedFiltered = createMemo(() => filterSkills(skills()));
-  const groups = createMemo(() => groupSkills(acceptedFiltered()));
   const detailSkill = createMemo(() =>
     props.state.skillsDetailKey
       ? (skills().find((skill) => skill.skillKey === props.state.skillsDetailKey) ?? null)
@@ -187,7 +189,7 @@ export function Skills(props: SkillsProps) {
                       </Show>
                     }
                   >
-                    <SkillsInventory groups={groups()} view={props} />
+                    <SkillsInventory skills={acceptedFiltered()} view={props} />
                   </Show>
                 </Show>
               </>
@@ -281,13 +283,13 @@ function SkillPageFocus(props: {
   );
 }
 
-function SkillsInventory(props: { groups: SkillGroup[]; view: SkillsProps }) {
-  const skills = createMemo(() => props.groups.flatMap((group) => group.skills));
-  const visible = createProgressiveList(skills, { initial: 1, batch: 500 });
-  const groups = createMemo(() => {
+function SkillsInventory(props: { skills: SkillStatusEntry[]; view: SkillsProps }) {
+  const groups = createMemo(() => groupSkills(props.skills));
+  const visible = createProgressiveList(() => props.skills, { initial: 1, batch: 500 });
+  const visibleGroups = createMemo(() => {
     let remaining = visible.items().length;
     // Reveal one grouped prefix so adding earlier rows never moves a later heading.
-    return props.groups.flatMap((group) => {
+    return groups().flatMap((group) => {
       const count = Math.min(remaining, group.skills.length);
       remaining -= count;
       return count > 0
@@ -301,7 +303,7 @@ function SkillsInventory(props: { groups: SkillGroup[]; view: SkillsProps }) {
     });
   });
   return (
-    <For each={groups()} keyed={(entry) => entry.group.id}>
+    <For each={visibleGroups()} keyed={(entry) => entry.group.id}>
       {(entry) => (
         <SkillGroupView
           group={entry().group}
@@ -403,13 +405,18 @@ function SkillRow(props: { skill: SkillStatusEntry; view: SkillsProps }) {
     return verdictStatus(verdict(), isPending(props.view.readClawHubVerdicts));
   };
   return (
-    <div class="settings-row plugins-item plugins-item--clickable skill-inventory-row">
+    <div
+      class="settings-row plugins-item plugins-item--clickable skill-inventory-row"
+      id={`skills.entries.${props.skill.skillKey}`}
+    >
       <SkillTile emoji={props.skill.emoji} />
-      <button
-        type="button"
+      <a
         class="settings-row__text plugins-item__detail-button"
         aria-label={t("skillsPage.openDetails", { name: props.skill.name })}
-        onClick={() => props.view.onDetailOpen(props.skill.skillKey)}
+        href={props.view.installedHref(props.skill.skillKey)}
+        onClick={(event) =>
+          handleNavigationClick(event, () => props.view.onDetailOpen(props.skill.skillKey))
+        }
       >
         <span class="settings-row__title">
           <span class="skill-inventory-row__name">{props.skill.name}</span>
@@ -418,7 +425,7 @@ function SkillRow(props: { skill: SkillStatusEntry; view: SkillsProps }) {
           </Show>
         </span>
         <span class="settings-row__desc">{clampText(props.skill.description, 140)}</span>
-      </button>
+      </a>
       <div class="settings-row__control">
         <SkillStateStatus skill={props.skill} verdict={verdict()} showLabel />
         <Show
