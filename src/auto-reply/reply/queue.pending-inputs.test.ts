@@ -5,6 +5,7 @@ import { useSqliteWorkerFault } from "../../../test/helpers/sqlite-worker-fault.
 import {
   createAgentRunDirectAbortError,
   createAgentRunRestartAbortError,
+  isAgentRunRestartAbortReason,
 } from "../../agents/run-termination.js";
 import {
   clearRuntimeConfigSnapshot,
@@ -369,10 +370,19 @@ describe("followup queue durable input consumption", () => {
         defaultModel: "gpt-test",
       });
       const completed = createDeferred();
-      scheduleFollowupDrain(sessionKey, (queued) => {
-        const execution = runFollowup(queued);
-        void execution.then(completed.resolve, completed.reject);
-        return execution;
+      const failures: unknown[] = [];
+      scheduleFollowupDrain(sessionKey, async (queued) => {
+        const observeRelease = captureGatewayRootWorkReleaseObserver();
+        assert(observeRelease, "followup execution must own root admission");
+        observeRelease(completed.resolve);
+        try {
+          await runFollowup(queued);
+        } catch (error) {
+          if (mode !== "restart" || !isAgentRunRestartAbortReason(error)) {
+            failures.push(error);
+          }
+          throw error;
+        }
       });
       if (mode !== "execute") {
         await withinTest(preparing.promise, signal);
@@ -388,6 +398,7 @@ describe("followup queue durable input consumption", () => {
         release.resolve();
       }
       await withinTest(completed.promise, signal);
+      expect(failures).toEqual([]);
       expect(adopted).toHaveBeenCalledTimes(mode === "restart" ? 0 : 1);
       expect(abandoned).toHaveBeenCalledTimes(mode === "restart" ? 1 : 0);
       if (mode !== "execute") {
