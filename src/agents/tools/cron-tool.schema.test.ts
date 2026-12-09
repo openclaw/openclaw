@@ -8,6 +8,7 @@ import { describe, expect, it } from "vitest";
 import { getToolTerminalPresentation } from "../tool-terminal-presentation.js";
 import { createCronToolSchema } from "./cron-tool-schema.js";
 import { createCronTool } from "./cron-tool.js";
+import { withCronManagementCaller } from "./cron-tool.management.test-support.js";
 import { callGatewayMock, installCronToolTestFixture } from "./cron-tool.test-support.js";
 import { wrapToolWithGatewayCallerIdentity } from "./gateway-caller-context.js";
 
@@ -346,6 +347,27 @@ describe("cron shorthand and schedule recovery", () => {
   }
 
   describe.each(["add", "update"] as const)("%s timeout validation", (action) => {
+    it.each([0, 30])("command payload with %is timeout", async (timeoutSeconds) => {
+      const payload = { kind: "command", argv: ["echo", "hello"], timeoutSeconds };
+      if (action === "add") {
+        await expect(execute({ action, job: { ...job, payload } })).rejects.toThrow(
+          "command payloads cannot be created",
+        );
+        expect(callGatewayMock).not.toHaveBeenCalled();
+        return;
+      }
+      await withCronManagementCaller(
+        "command-timeout",
+        async (identity) => {
+          await createCronTool({
+            runId: "command-timeout",
+            agentSessionKey: identity.sessionKey,
+          }).execute("command-timeout", { action, jobId: "job", job: { payload } });
+          expectUpdate("job", { payload });
+        },
+        "channel-owner",
+      );
+    });
     it.each(["agentTurn", "systemEvent"] as const)("%s payload", async (kind) => {
       for (const timeoutSeconds of [undefined, 0, 119, 120, 121]) {
         callGatewayMock.mockClear();

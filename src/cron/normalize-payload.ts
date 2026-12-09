@@ -5,7 +5,7 @@ import {
 } from "@openclaw/normalization-core/string-coerce";
 import { normalizeTrimmedStringList } from "@openclaw/normalization-core/string-normalization";
 import { isRecord } from "../utils.js";
-import { MIN_CRON_AGENT_TIMEOUT_SECONDS } from "./agent-timeout.js";
+import { assertCronAgentTimeout } from "./agent-timeout.js";
 import {
   TimeoutSecondsFieldSchema,
   TrimmedNonEmptyStringFieldSchema,
@@ -98,7 +98,6 @@ export function normalizeCronPayload(
       }
     }
   }
-  const authoredTimeout = next.timeoutSeconds;
   for (const field of [
     "timeoutSeconds",
     "noOutputTimeoutSeconds",
@@ -109,6 +108,18 @@ export function normalizeCronPayload(
       continue;
     }
     const value = parseOptionalField(TimeoutSecondsFieldSchema, next[field]);
+    if (
+      validateAuthoredTimeout &&
+      field === "timeoutSeconds" &&
+      next.kind !== "systemEvent" &&
+      next[field] !== undefined &&
+      value === undefined
+    ) {
+      assertCronAgentTimeout(next.kind, next[field]);
+      throw new TypeError(
+        "payload.timeoutSeconds must be a finite, non-negative number of seconds",
+      );
+    }
     const positiveInteger = field === "outputMaxBytes" || field === "toolBudget";
     if (value !== undefined && (!positiveInteger || value > 0)) {
       next[field] = positiveInteger ? Math.floor(value) : value;
@@ -159,19 +170,8 @@ export function normalizeCronPayload(
     next.message = next.text;
   }
   const kind = next.kind;
-  if (
-    validateAuthoredTimeout &&
-    typeof authoredTimeout === "number" &&
-    authoredTimeout < MIN_CRON_AGENT_TIMEOUT_SECONDS
-  ) {
-    if (kind === "agentTurn") {
-      throw new Error(
-        `agentTurn payload.timeoutSeconds must be at least ${MIN_CRON_AGENT_TIMEOUT_SECONDS} seconds. Omit the override to use the default on creation or preserve the saved timeout on edit.`,
-      );
-    }
-    if (kind === undefined) {
-      next.timeoutSeconds = authoredTimeout;
-    }
+  if (validateAuthoredTimeout) {
+    assertCronAgentTimeout(kind, next.timeoutSeconds);
   }
   if (kind === "systemEvent" || kind === "agentTurn" || kind === "command" || kind === "script") {
     if (kind !== "systemEvent") {

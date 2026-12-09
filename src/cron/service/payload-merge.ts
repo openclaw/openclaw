@@ -1,4 +1,5 @@
 // Cron payload merge rules applied when cron.update patches an existing job.
+import { assertCronAgentTimeout } from "../agent-timeout.js";
 import type { CronPayload, CronPayloadPatch } from "../types.js";
 
 type CronPayloadToolAllow = Pick<CronPayload, "toolsAllow" | "toolsAllowIsDefault">;
@@ -38,7 +39,29 @@ function applyToolsAllowPatch(
   }
 }
 
-export function mergeCronPayload(existing: CronPayload, patch: CronPayloadPatch): CronPayload {
+type TimeoutOnlyPatch = { timeoutSeconds: number | null };
+
+export function resolveCronPayloadPatch(
+  kind: CronPayload["kind"],
+  patch: CronPayloadPatch | TimeoutOnlyPatch,
+): CronPayloadPatch {
+  if ("kind" in patch) {
+    return patch;
+  }
+  if (kind !== "agentTurn" && kind !== "command") {
+    throw new TypeError(
+      "A timeout-only payload patch requires an existing agentTurn or command job.",
+    );
+  }
+  assertCronAgentTimeout(kind, patch.timeoutSeconds);
+  return { kind, timeoutSeconds: patch.timeoutSeconds };
+}
+
+export function mergeCronPayload(
+  existing: CronPayload,
+  input: CronPayloadPatch | TimeoutOnlyPatch,
+): CronPayload {
+  const patch = resolveCronPayloadPatch(existing.kind, input);
   if (patch.kind !== existing.kind) {
     const next = mergePayloadFields(buildPayloadFromPatch(patch), patch);
     // toolsAllow is shared security state. Kind changes must not silently

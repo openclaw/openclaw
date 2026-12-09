@@ -243,6 +243,7 @@ const CronPayloadSchema = Type.Union([
 
 /** Partial cron payload for job updates. */
 const CronPayloadPatchSchema = Type.Union([
+  closedObject({ timeoutSeconds: Type.Union([Type.Number({ minimum: 0 }), Type.Null()]) }),
   closedObject({
     kind: Type.Literal("systemEvent"),
     text: Type.Optional(NonEmptyString),

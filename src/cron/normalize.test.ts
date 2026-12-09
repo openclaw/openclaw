@@ -353,6 +353,36 @@ it("rejects negative agentTurn timeouts without treating a top-level field as a 
   );
 });
 
+it.each([0, 30])("resolves a kindless %is timeout against the stored payload", (timeoutSeconds) => {
+  const patch = normalizeCronJobPatch({ payload: { timeoutSeconds } });
+  if (!patch?.payload) {
+    throw new Error("expected a timeout patch");
+  }
+  expect(() => mergeCronPayload({ kind: "agentTurn", message: "run" }, patch.payload!)).toThrow(
+    "at least 120 seconds",
+  );
+  expect(mergeCronPayload({ kind: "command", argv: ["echo"] }, patch.payload)).toEqual({
+    kind: "command",
+    argv: ["echo"],
+    timeoutSeconds,
+  });
+});
+
+it.each([-5, "30", "-5"])(
+  "rejects invalid authored timeout %j rather than stripping or restoring it",
+  (timeoutSeconds) => {
+    expect(() => normalizeCronJobPatch({ payload: { timeoutSeconds } })).toThrow(
+      "non-negative number",
+    );
+    expect(() => normalizeCronJobPatch({ payload: { kind: "agentTurn", timeoutSeconds } })).toThrow(
+      "payload.timeoutSeconds",
+    );
+    expect(() => createDefaulted({ ...AGENT_TURN, timeoutSeconds })).toThrow(
+      "payload.timeoutSeconds",
+    );
+  },
+);
+
 it("promotes implicit text payloads with agentTurn hints to agentTurn create jobs", () => {
   const options = {
     timeoutSeconds: 145,

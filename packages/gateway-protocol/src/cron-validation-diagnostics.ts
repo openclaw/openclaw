@@ -11,9 +11,15 @@ type CronTaggedSchema =
 
 function taggedVariants(schema: CronTaggedSchema, instancePath: string) {
   const variants = new Map<string, TSchema>();
+  let untagged: TSchema | undefined;
   for (const branch of schema.anyOf) {
-    const kind = branch.properties?.kind?.const;
-    if (typeof kind !== "string" || !branch.required?.includes("kind") || variants.has(kind)) {
+    if (!("kind" in branch.properties)) {
+      untagged = branch;
+      continue;
+    }
+    const kind = branch.properties.kind.const;
+    const required: readonly string[] | undefined = branch.required;
+    if (typeof kind !== "string" || !required?.includes("kind") || variants.has(kind)) {
       return (_value: unknown) => ({ schema, invalidKind: undefined });
     }
     variants.set(kind, branch);
@@ -26,6 +32,9 @@ function taggedVariants(schema: CronTaggedSchema, instancePath: string) {
   return (value: unknown): { schema: TSchema; invalidKind?: ValidationError } => {
     if (!isRecord(value) || kinds.length === 0) {
       return { schema };
+    }
+    if (untagged && !Object.hasOwn(value, "kind") && Object.hasOwn(value, "timeoutSeconds")) {
+      return { schema: untagged };
     }
     const selected = typeof value.kind === "string" ? variants.get(value.kind) : undefined;
     return selected
