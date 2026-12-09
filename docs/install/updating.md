@@ -49,9 +49,10 @@ The new release checks its own configuration and plugin surfaces with
 Before those checks, the new release compares its bundled dependencies with
 the hashes in `dist/bundled-content-inventory.json`. Updaters through 2026.12.2
 let npm replace those packages with registry copies. The release then restores
-the changed files from its own package archive (`npm pack --prefer-offline`,
-usually served from npm's cache) within half of the check budget. If it cannot,
-the update is refused and the current version keeps running.
+the changed files from `dist/bundled-content-repair.json.gz` in the staged package,
+verifying their original hashes before replacing them. This does not fetch the
+release again or require it to be published. If restoration fails, the update is
+refused and the current version keeps running.
 Release checks share the remaining overall update budget set by `--timeout`.
 Standalone `update check-release` uses a three-minute budget unless the parent
 `update --timeout <seconds>` option is supplied before `check-release`.
@@ -474,7 +475,9 @@ keep these invariants. Implementation details and rationale are
   and check it at its serving path with its own loader; candidate checks must
   not write live state the running build still reads.
   Do no update work in the stopped-Gateway window: work needing the new build
-  runs in that release. Owners: `src/update/run.ts`,
+  runs in that release. If an older updater replaced bundled files during staging,
+  the new release restores them from its own package without fetching that
+  release from a registry again. Owners: `src/update/run.ts`,
   `src/update/check-release.ts`, `src/update/check-release.test.ts`.
 - **Keep service ownership.** Revalidate the selected installation and native
   service before activation, keep a resident-launcher-owned service on that

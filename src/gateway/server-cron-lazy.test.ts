@@ -205,6 +205,7 @@ describe("createLazyGatewayCronState", () => {
       return { ok: true, eventOutcome: "queued" };
     };
     const request = lazy.deferHookWake!({
+      hookAction: "wake",
       text: "Scheduled notice",
       agentId: "main",
       commitGuard() {},
