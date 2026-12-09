@@ -537,6 +537,25 @@ describe("Code Mode agent-loop error recovery", () => {
     });
   });
 
+  it("shows a background command's nonzero exit after a process poll", async ({
+    onTestFinished,
+  }) => {
+    const { scopeKey, shell } = await nativeExecFixture("poll-exit", onTestFinished);
+    const command = nodeCommand(`process.stdout.write("bg-done"); process.exit(7)`);
+    const { agent } = await runCodeModeAgent({
+      hiddenTools: [shell, createProcessTool({ scopeKey })],
+      programs: [
+        `let result = await exec({command:${JSON.stringify(command)}, background:true});
+         while (result.status === "running") {
+           result = await process({action:"poll", sessionId: result.sessionId, timeout:1000});
+         }
+         text(result);`,
+      ],
+    });
+    const last = agent.state.messages.findLast((message) => message.role === "toolResult");
+    expect(last?.content).toEqual([{ type: "text", text: "bg-done\nexit 7" }]);
+  });
+
   it.for([false, true])(
     "recovers a wrong shell wait without relaunching (warning=%s)",
     async (withWarning, { onTestFinished, signal }) => {

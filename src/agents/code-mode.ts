@@ -284,7 +284,7 @@ function renderModelValue(value: unknown): string {
     return value;
   }
   if (isRecord(value) && value.truncated === true && typeof value.prefix === "string") {
-    return `${value.prefix}\n… ${String(value.omittedBytes)} bytes cut …\n${String(value.suffix ?? "")}`;
+    return `${value.prefix}\n… ${String(value.omittedBytes)} bytes cut; ${String(value.guidance)} …\n${String(value.suffix ?? "")}`;
   }
   if (
     isRecord(value) &&
@@ -293,13 +293,15 @@ function renderModelValue(value: unknown): string {
     "exitCode" in value
   ) {
     const lines = [
-      (value.aggregated || "(no output)").replace(
-        /\n\n\(Command exited with code (-?\d+)\)$/,
-        "\nexit $1",
-      ),
+      value.aggregated.replace(/\n*\(Command exited with code -?\d+\)$/, "") || "(no output)",
     ];
+    if (typeof value.exitCode === "number" && value.exitCode !== 0) {
+      lines.push(`exit ${value.exitCode}`);
+    } else if (value.exitSignal != null) {
+      lines.push(`signal ${String(value.exitSignal)}`);
+    }
     if (value.status === "failed") {
-      lines.push(String(value.message ?? value.failureKind ?? "failed"));
+      lines.push(String(value.message ?? value.exitReason ?? value.failureKind ?? "failed"));
     }
     if (typeof value.warningText === "string") {
       lines.push(value.warningText);
