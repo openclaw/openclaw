@@ -612,7 +612,6 @@ export function createConfigWriteCoordinator({
         () => canDispatchConfigMutation("config.set") && (options.canDispatch?.() ?? true),
       ),
     get retryBlockedByGateway() {
-      // Independent mutations keep their own Retry; only the form draft is pinned.
       return (
         reconciliation.draftWriteTargetsDifferentGateway &&
         !externalSaves.hasRetry &&
