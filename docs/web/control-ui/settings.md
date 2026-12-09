@@ -447,9 +447,10 @@ in the default hybrid reload mode. See
 for application failures, cleanup warnings, and source-edit reloads.
 Plugins that declare OAuth-backed MCP servers list them under **Accounts** on
 the plugin's page; an administrator selects **Sign in** to sign in once after
-the plugin is added. Until then, the plugin page and the chat install card show
-**Sign in** where the Install button was, and the plugin page shows it instead
-of the **Enabled** switch, which returns after sign-in. `openclaw mcp login <name>` signs in only to servers
+the plugin is added. Until then, the plugin page, the plugin's catalog card, and
+the chat install card show **Sign in** where the Install button was. The catalog
+card shows it instead of its installed status, and the plugin page shows it instead
+of the **Enabled** switch; both return after sign-in. `openclaw mcp login <name>` signs in only to servers
 defined under `mcp.servers`, not to servers a plugin declares.
 
 The page intentionally focuses on inventory, discovery, install, enablement,

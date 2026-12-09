@@ -141,6 +141,11 @@ export function createPluginsPage(options: {
   const skillPreview = createPluginPreview(gateway);
   const mcpLogin = createPluginMcpLogin(gateway, {
     getDetail: () => state.detail,
+    list: {
+      accounts: (pluginId) =>
+        state.result?.plugins.find((plugin) => plugin.id === pluginId)?.mcpAuth,
+      refresh: () => refreshCatalog(),
+    },
     getName: (pluginId) => state.result?.plugins.find((plugin) => plugin.id === pluginId)?.name,
     refresh: showDetails,
     setMessage,
