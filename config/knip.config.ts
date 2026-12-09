@@ -1312,6 +1312,8 @@ const config = {
     "src/gateway/worker-environments/worker-exec-approval.ts": ["exports"],
     // The full-tree companion config makes tests entrypoints; these contracts
     // are intentionally test-only in the production graph.
+    "src/gateway/session-projection-work.ts": ["exports"],
+    "src/gateway/session-row-transcript-backfill.ts": ["exports"],
     // Native-command tests exercise requester authorization and cancellation at this runtime gate.
     "src/auto-reply/reply/request-native-subagent.ts": ["exports"],
     // Scheduled-command tests exercise registry replacement and persisted-job validation at the owner.

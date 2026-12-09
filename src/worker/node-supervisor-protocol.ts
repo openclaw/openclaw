@@ -130,7 +130,7 @@ export function parseNodeWorkerLaunchInput(raw?: string | null): NodeWorkerLaunc
   return validateNodeWorkerLaunchInput(decodeRequest(raw));
 }
 
-export function validateNodeWorkerLaunchInput(value: unknown): NodeWorkerLaunchInput {
+function validateNodeWorkerLaunchInput(value: unknown): NodeWorkerLaunchInput {
   const input = parseRequest(LaunchInput, value, "launch");
   if (input.descriptor.assignment.turnId !== input.launchId) {
     throw new Error("INVALID_REQUEST: launchId must match descriptor assignment turnId");

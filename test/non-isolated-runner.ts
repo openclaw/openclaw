@@ -491,8 +491,8 @@ export default class OpenClawNonIsolatedRunner extends TestRunner {
     if (!this.config.isolate) {
       trackNativeSdkTestGraph(this.config.root);
       installCustomElementTracking();
-      installDomResourceTracking();
     }
+    installDomResourceTracking();
     return super.importFile(...args);
   }
 
