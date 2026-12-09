@@ -369,7 +369,7 @@ describe("followup queue durable input consumption", () => {
         typingMode: "never",
         defaultModel: "gpt-test",
       });
-      const completed = createDeferred();
+      const completed = createDeferred<"settled" | "reset">();
       const failures: unknown[] = [];
       scheduleFollowupDrain(sessionKey, async (queued) => {
         const observeRelease = captureGatewayRootWorkReleaseObserver();
