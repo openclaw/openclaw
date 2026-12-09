@@ -9,10 +9,12 @@ struct CameraDeviceResolverTests {
         let formats = try [
             Self.format(width: 1920, height: 1080, subtype: kCVPixelFormatType_422YpCbCr8_yuvs),
             Self.format(width: 3840, height: 2160),
+            Self.format(width: 1440, height: 1080),
+            Self.format(width: 1920, height: 1200),
             Self.format(width: 1920, height: 1080),
         ]
         #expect(CameraDeviceResolver.landscapePhotoFormatIndex(
-            deviceType: .external, activeFormat: portrait, formats: formats) == 2)
+            deviceType: .external, activeFormat: portrait, formats: formats) == 4)
     }
 
     @Test(arguments: [AVCaptureDevice.DeviceType.builtInWideAngleCamera, .continuityCamera])
@@ -21,6 +23,14 @@ struct CameraDeviceResolverTests {
             deviceType: deviceType,
             activeFormat: Self.format(width: 1080, height: 1920),
             formats: [Self.format(width: 1920, height: 1080)]) == nil)
+    }
+
+    @Test(arguments: [(1920, 1080), (1552, 1552)])
+    func `landscape and square external formats ignore an exact transpose`(width: Int32, height: Int32) throws {
+        #expect(try CameraDeviceResolver.landscapePhotoFormatIndex(
+            deviceType: .external,
+            activeFormat: Self.format(width: width, height: height),
+            formats: [Self.format(width: height, height: width)]) == nil)
     }
 
     @Test(arguments: [(1920, 1080), (1552, 1552), (1088, 1920)])
