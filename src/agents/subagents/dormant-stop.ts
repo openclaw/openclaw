@@ -4,6 +4,7 @@ import { ensureSubagentControllerOwnsRun } from "./registry/subagent-control-sco
 import {
   SUBAGENT_KILL_TASK_ERROR,
   type SubagentAdminKillResult,
+  type SubagentAdminKillParams,
 } from "./registry/subagent-control.types.js";
 import { getCurrentSubagentRunOwner, subagentRuns } from "./registry/subagent-registry-memory.js";
 import {
@@ -33,6 +34,7 @@ export function captureDormantSubagentStop(params: {
   sessionKey: string;
   agentId?: string;
   runId?: string;
+  cancelInput?: SubagentAdminKillParams["cancelInput"];
 }) {
   const entry = getLatestLiveSubagentRunByChildSessionKey(
     params.sessionKey,
@@ -49,7 +51,7 @@ export function captureDormantSubagentStop(params: {
     return undefined;
   }
   const parentSessionKey = entry.controllerSessionKey?.trim() || entry.requesterSessionKey;
-  const reservationOnly = queued && params.runId === entry.runId;
+  const reservationOnly = queued && Boolean(params.runId);
   return {
     runId: entry.runId,
     reservationOnly,
@@ -91,6 +93,7 @@ export function captureDormantSubagentStop(params: {
           sessionKey: params.sessionKey,
           agentId: params.agentId,
           expectedRunId: entry.runId,
+          cancelInput: reservationOnly ? params.cancelInput : undefined,
           expectedGeneration: entry.generation,
           expectedOwnerKey: entry.requesterSessionKey,
           onResult: (result) => onResult(projectDormantStopResult(result)),

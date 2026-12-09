@@ -393,6 +393,7 @@ export async function mutateSubagentRunForKill(
       // Withdraw exact queued inputs and unbound preparation before draining admission;
       // active execution still follows the admission-then-abort sequence below.
       const preparationStop = cancelCapturedSessionControllerSource(capturedPreparation, {
+        cancelInput: params.cancelInput,
         assertCurrent: killSettlement.assertClaimCurrent,
         reason: createAgentRunDirectAbortError("subagent-kill"),
         cause: "subagent-kill",
@@ -409,38 +410,34 @@ export async function mutateSubagentRunForKill(
       captureExecution();
       commands?.observe(currentEntry());
       // Exact cancellation must not interrupt another run's admission or queued input.
+      let interruption: Promise<void>;
       if (exactRun) {
         for (const owned of captured.admissions) {
           killSettlement.assertClaimCurrent();
           acceptance.accept(owned.interrupt(createAgentRunDirectAbortError("subagent-kill")));
         }
-        const drained = await observeWait(
-          "admission-drain",
-          acceptance.drain(
-            Promise.all(captured.admissions.map((owned) => owned.released)).then(() => undefined),
-            () => stopAcceptance.accepted,
-          ),
+        interruption = Promise.all(captured.admissions.map((owned) => owned.released)).then(
+          () => undefined,
         );
-        admission = drained ? "ready" : "busy";
-        return;
+      } else {
+        interruption = Promise.allSettled(
+          capturedEffects.map(async (owned) => {
+            killSettlement.assertClaimCurrent();
+            // Capture registry ownership before the interrupt callback can retire its row.
+            const ownsSelectedRun =
+              owned.run !== undefined &&
+              isSameSubagentRunOwner(subagentRuns.get(owned.run.runId), params.entry);
+            try {
+              const interruptedRun = owned.interrupt(
+                createAgentRunDirectAbortError("subagent-kill"),
+              )?.run;
+              acceptance.accept(interruptedRun !== undefined && ownsSelectedRun);
+            } finally {
+              await owned.released;
+            }
+          }),
+        ).then((results) => throwIfSettledRejected(results, "Subagent admission cleanup failed"));
       }
-      const interruption = Promise.allSettled(
-        capturedEffects.map(async (owned) => {
-          killSettlement.assertClaimCurrent();
-          // Capture registry ownership before the interrupt callback can retire its row.
-          const ownsSelectedRun =
-            owned.run !== undefined &&
-            isSameSubagentRunOwner(subagentRuns.get(owned.run.runId), params.entry);
-          try {
-            const interruptedRun = owned.interrupt(
-              createAgentRunDirectAbortError("subagent-kill"),
-            )?.run;
-            acceptance.accept(interruptedRun !== undefined && ownsSelectedRun);
-          } finally {
-            await owned.released;
-          }
-        }),
-      ).then((results) => throwIfSettledRejected(results, "Subagent admission cleanup failed"));
       const released = await observeWait(
         "admission-drain",
         acceptance.drain(interruption, () => stopAcceptance.accepted),
@@ -451,7 +448,7 @@ export async function mutateSubagentRunForKill(
       const afterInterruption = currentEntry();
       if (
         released &&
-        params.beforeSessionKill &&
+        (params.beforeSessionKill || params.cancelInput) &&
         afterInterruption?.swarmLaunchPending === true &&
         !resolveSubagentKillTargetState(afterInterruption) &&
         isCurrent()
@@ -561,6 +558,7 @@ export async function mutateSubagentRunForKill(
         commands?.observe(currentEntry());
         const stopped = capturedStop
           ? cancelCapturedSessionControllerSource(capturedStop, {
+              cancelInput: params.cancelInput,
               assertCurrent: killSettlement.assertClaimCurrent,
               reason: createAgentRunDirectAbortError("subagent-kill"),
               cause: "subagent-kill",

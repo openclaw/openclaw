@@ -36,6 +36,8 @@ import {
 } from "../../sessions/session-controller.stop.js";
 import { captureAgentJobSession, setGatewayDedupeEntry } from "../agent-turn/agent-job.js";
 import { waitForChatAbortTerminalPersistence } from "../chat-abort-lifecycle-internal.js";
+import { createChatAbortOps } from "../chat-abort-ops.js";
+import { abortChatRunById } from "../chat-abort.js";
 import { resolveChatRunOwnerAgentId } from "../chat-run-owner.js";
 import { formatStopRequest } from "../control-plane-audit.js";
 import { resolveSessionForRun } from "../server-session-key.js";
@@ -467,6 +469,22 @@ export const sessionAbortHandlers: GatewayRequestHandlers = {
       sessionKey: canonicalKey,
       agentId: targetAgentId,
       runId: requestedRunId,
+      cancelInput: (input, cancel) => {
+        const runId = input.protocolRunId;
+        if (!runId) {
+          return cancel();
+        }
+        const source = getRpcSourceForGateway(runId, context.resolveGatewayContext, input.target);
+        return source?.input === input
+          ? abortChatRunById(createChatAbortOps(context), {
+              runId,
+              expectedEntry: source,
+              stopReason: "rpc",
+              diagnosticReason: p.userInitiated ? "user-stop" : "rpc",
+              cancel,
+            }).aborted
+          : cancel();
+      },
     });
     if (dormant) {
       const result = await abortDormantSubagentSession(

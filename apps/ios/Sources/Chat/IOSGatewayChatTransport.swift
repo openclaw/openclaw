@@ -137,12 +137,20 @@ ChatPRReaderTransport {
             owner: self.subscriptionOwner, target: self.sessionTarget(for: sessionKey), gateway: self.gateway)
     }
 
+    func subscribeWithOpeningPage(sessionKey: String) async throws -> OpenClawChatOpeningPage? {
+        try await self.subscriptions.update(
+            owner: self.subscriptionOwner,
+            target: self.sessionTarget(for: sessionKey),
+            gateway: self.gateway,
+            requestingOpeningPage: true)
+    }
+
     func setViewedSession(_ target: OpenClawChatSessionTarget?, owner: UUID) async {
         await self.viewers.update(owner: owner, target: target, gateway: self.gateway)
     }
 
     func releaseActiveSessionSubscription() async {
-        try? await self.subscriptions.update(owner: self.subscriptionOwner, target: nil, gateway: self.gateway)
+        _ = try? await self.subscriptions.update(owner: self.subscriptionOwner, target: nil, gateway: self.gateway)
     }
 
     func acquireOutboxRouteLease() async -> OpenClawChatTransportRouteLeaseResult {

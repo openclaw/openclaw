@@ -244,7 +244,10 @@ suite.define(() => {
         operatorScopes: ["operator.read"],
       });
       // A read-scope config.get carries no session maintenance config: no form of defaults.
-      await page.getByText("These settings are managed by Gateway operators.").first().waitFor();
+      await page
+        .getByText("These settings require Gateway admin access. Ask an admin for help.")
+        .first()
+        .waitFor();
       expect(await ageInput(page).count()).toBe(0);
       expect(await archiveSwitch(page).count()).toBe(0);
       for (const method of ["sessions.storage.status", "config.set"]) {
