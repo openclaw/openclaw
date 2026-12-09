@@ -8,7 +8,10 @@ import {
 } from "openclaw/plugin-sdk/string-coerce-runtime";
 import type { OpenClawPluginApi } from "../api.js";
 import { redactClaimToken, redactDispatchResult } from "./card-redaction.js";
-import { dispatchAndStartWorkboardCards } from "./dispatcher.js";
+import {
+  dispatchAndStartWorkboardCards,
+  resolveWorkboardMaxDispatchStartFailures,
+} from "./dispatcher.js";
 import { WorkboardCardConflictError, type WorkboardStore } from "./store.js";
 import {
   assertWorkboardWorkspaceMutationAccess,
@@ -155,6 +158,7 @@ export function createWorkboardDispatchHandler(params: {
         ...(provider ? { provider } : {}),
         ...(model ? { model } : {}),
         materializeWorktree: true,
+        maxStartFailures: resolveWorkboardMaxDispatchStartFailures(params.api.pluginConfig),
         assertOwnerCurrent: sessionMutationCommitGuard,
         resolveAgentWorkspace: (agentId) =>
           resolveWorkboardAgentWorkspace(context.getRuntimeConfig(), agentId),

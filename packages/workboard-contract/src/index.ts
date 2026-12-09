@@ -494,6 +494,18 @@ export type WorkboardAutomation = {
    */
   danglingSession?: { sessionKey: string; runId?: string; detectedAt: number; misses: number };
   /**
+   * Consecutive scheduled dispatch passes that could not start this card before it was
+   * claimed (for example an archived worker session). The dispatcher blocks the card
+   * once `count` reaches its configured limit and keeps the marker for diagnosis.
+   * Cleared by a successful launch or when the card leaves `blocked`.
+   */
+  dispatchStartFailures?: {
+    count: number;
+    lastError: string;
+    firstFailedAt: number;
+    lastFailedAt: number;
+  };
+  /**
    * Choices a blocked decision card offers the operator as a numbered picker. The
    * number is the list index; at most one `recommended` takes effect (the first).
    */

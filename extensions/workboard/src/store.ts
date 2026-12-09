@@ -11,6 +11,7 @@ import type {
   WorkboardStatus,
   WorkboardWorkspace,
 } from "@openclaw/workboard-contract";
+import { isFutureDateTimestampMs } from "openclaw/plugin-sdk/number-runtime";
 import { createSubsystemLogger } from "openclaw/plugin-sdk/runtime-env";
 import { asNonArrayRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { isCurrentAttemptIdentity } from "./session-link.js";
@@ -207,6 +208,8 @@ export class WorkboardStore extends WorkboardNotificationStore {
           return undefined;
         }
         const provisionalRunId = `workboard:${card.id}:${card.updatedAt}`;
+        // A start that reaches launch ends the run of failed preflight passes.
+        const startFailures = card.metadata?.automation?.dispatchStartFailures;
         workspaceBefore = input.workspace ? card : undefined;
         const launch: WorkboardPreparedLaunch = {
           phase: "prepared",
@@ -217,6 +220,14 @@ export class WorkboardStore extends WorkboardNotificationStore {
         return {
           ...(input.workspace
             ? { workspace: input.workspace, workspaceAccess: input.workspaceAccess }
+            : {}),
+          ...(startFailures
+            ? {
+                metadata: {
+                  ...card.metadata,
+                  automation: { ...card.metadata?.automation, dispatchStartFailures: undefined },
+                },
+              }
             : {}),
           sessionKey: input.requestedSessionKey,
           runId: provisionalRunId,
@@ -487,6 +498,63 @@ export class WorkboardStore extends WorkboardNotificationStore {
       });
       return result.updated;
     });
+  }
+
+  /**
+   * A scheduled dispatch pass could not start this card before claiming it. Count the
+   * consecutive failure on the card and, once the count reaches `maxStartFailures`,
+   * block it through the normal block path so later passes stop retrying it. A card
+   * that changed status, is archived, or is claimed meanwhile is left alone.
+   */
+  async recordDispatchStartFailure(
+    id: string,
+    input: {
+      error: string;
+      expectedStatus: WorkboardStatus;
+      maxStartFailures: number;
+      now: number;
+      assertOwnerCurrent?: () => void;
+    },
+  ): Promise<{ count: number; blocked: boolean } | undefined> {
+    return await this.enqueueMutation(async () => {
+      let outcome: { count: number; blocked: boolean } | undefined;
+      await this.updateLatestCard(id, (card) => {
+        if (
+          card.metadata?.archivedAt ||
+          card.status !== input.expectedStatus ||
+          isFutureDateTimestampMs(card.metadata?.claim?.expiresAt, { nowMs: input.now })
+        ) {
+          return undefined;
+        }
+        const previous = card.metadata?.automation?.dispatchStartFailures;
+        const dispatchStartFailures = {
+          count: (previous?.count ?? 0) + 1,
+          lastError: input.error,
+          firstFailedAt: previous?.firstFailedAt ?? input.now,
+          lastFailedAt: input.now,
+        };
+        const blocked = dispatchStartFailures.count >= Math.max(1, input.maxStartFailures);
+        outcome = { count: dispatchStartFailures.count, blocked };
+        if (!blocked) {
+          return {
+            metadata: {
+              ...card.metadata,
+              automation: { ...card.metadata?.automation, dispatchStartFailures },
+            },
+          };
+        }
+        const reason = `Dispatcher stopped after ${dispatchStartFailures.count} failed start attempts; last error: ${input.error}`;
+        const patch = this.buildBlockedCardPatch(card, reason, input.now);
+        return {
+          ...patch,
+          metadata: {
+            ...patch.metadata,
+            automation: { ...patch.metadata.automation, dispatchStartFailures },
+          },
+        };
+      });
+      return outcome;
+    }, input.assertOwnerCurrent);
   }
 
   async prepareStart(

@@ -131,6 +131,17 @@ const STATUS_WRITERS: Record<string, StatusWriter> = {
     reporter: "no-scope",
     othersLeaveTo: "review",
   },
+  recordDispatchStartFailure: {
+    call: (store, id) =>
+      store.recordDispatchStartFailure(id, {
+        error: "Worker session archived.",
+        expectedStatus: "ready",
+        maxStartFailures: 1,
+        now: Date.now(),
+      }),
+    reporter: "no-scope",
+    othersLeaveTo: "review",
+  },
   blockRestartTombstonedSession: {
     call: (store, id) =>
       store.blockRestartTombstonedSession(id, {

@@ -258,6 +258,11 @@
     "type": "object",
     "additionalProperties": false,
     "properties": {
+      "maxDispatchStartFailures": {
+        "type": "integer",
+        "minimum": 1,
+        "description": "Consecutive scheduled dispatch passes that may fail to start a card before it is claimed (for example because its worker session is archived) before the dispatcher blocks the card with the last error. Default 3. Unblocking the card grants a fresh budget."
+      },
       "fileRoots": {
         "type": "array",
         "description": "Operator-configured host directories whose card artifacts may be opened or downloaded from the Control UI. Each entry needs an absolute root; baseUrl (an http(s) origin plus optional path prefix) additionally allows Open links through that file server. Files are always downloaded through the Gateway with an attachment disposition.",
