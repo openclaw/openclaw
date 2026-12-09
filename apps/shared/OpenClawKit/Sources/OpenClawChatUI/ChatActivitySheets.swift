@@ -1106,10 +1106,7 @@ private struct ChatActivityChildRow: View {
 
     /// The model's provider mark, as the composer's model control shows it. Nil without a shipped mark.
     private var markAsset: String? {
-        guard let provider = self.child.modelProvider,
-              let mark = ChatProviderMarks.markProviderID(provider: provider, modelID: self.child.model ?? "")
-        else { return nil }
-        return ChatProviderMarks.assetName(for: mark)
+        self.child.modelProvider.flatMap(ChatProviderMarks.assetName(for:))
     }
 
     @ViewBuilder
