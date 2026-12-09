@@ -3602,7 +3602,8 @@ verify_installation() {
     if [[ "${VERIFY_INSTALL}" != "1" ]]; then
         return 0
     fi
-    local verify_gateway="${1:-true}" mode="${2:-}" expected_release="${3:-$NPM_GATEWAY_RELEASE}"
+    local verify_gateway="${1:-true}" mode="${2:-}" bun_package_root="${3:-}" bun_version="${4:-}" resume_reply="${5:-}"
+    local expected_release="$NPM_GATEWAY_RELEASE"
 
     ui_stage "Verifying installation"
     local claw="${OPENCLAW_BIN:-}"
@@ -3626,11 +3627,20 @@ verify_installation() {
         if [[ "$mode" == restart ]]; then
             run_quiet_step "Waiting for gateway service" "$claw" gateway start || return 1
         fi
+        if [[ -n "$bun_package_root" ]]; then
+            expected_release="$("$BUN_PATH" -e '
+                try {
+                    const buildId = require(process.argv[1]).buildId.trim();
+                    if (buildId && buildId.length <= 96) process.stdout.write(JSON.stringify({buildId, version: process.argv[2]}));
+                } catch {}
+            ' "$bun_package_root/dist/build-info.json" "$bun_version")" || return 1
+            [[ -n "$expected_release" ]] || ui_info "The installed package has no build ID. Checking Gateway health only."
+        fi
         local -a probe=("$claw" gateway status --deep --require-rpc)
         local output=""
         if [[ -n "$expected_release" ]]; then
             mktempfile output
-            probe=(capture_step_output "$output" verify_gateway_release "$claw" "$expected_release" "${4:-}")
+            probe=(capture_step_output "$output" verify_gateway_release "$claw" "$expected_release" "$resume_reply")
         fi
         run_quiet_step "Checking gateway service" "${probe[@]}" || {
             [[ -z "$output" ]] || cat "$output" >&2
@@ -3994,7 +4004,7 @@ install_with_bun() {
         return 1
     fi
     BUN_PLATFORM="${OS/macos/darwin}-$arch"
-    local registry pin version target installed_pin package_root old_claw expected_release="" resume_reply=""
+    local registry pin version target installed_pin package_root old_claw resume_reply=""
     local custom_spec=false
     registry="${OPENCLAW_INSTALL_NPM_REGISTRY:-https://registry.npmjs.org}"
     mktempfile pin
@@ -4154,6 +4164,7 @@ install_with_bun() {
     else
         unset TMPDIR
     fi
+    local verify_package_root="$package_root"
     local -a pin_args=(gateway install --runtime bun --runtime-path "$BUN_PATH" --force)
     if [[ -n "$detail" && "$mode" != resume ]]; then pin_args+=(--port "$detail"); fi
     if [[ "$mode" == stage && "$OS" == linux ]]; then
@@ -4185,17 +4196,9 @@ install_with_bun() {
             printf "Leaving the saved Gateway service files unchanged. Check them with: %q gateway status --deep\n" "$OPENCLAW_BIN" >&2
         fi
         if [[ "$mode" == resume ]]; then
-            if [[ "$result" == installed ]]; then
-                expected_release="$("$BUN_PATH" -e '
-                    try {
-                        const buildId = require(process.argv[1]).buildId.trim();
-                        if (buildId && buildId.length <= 96) process.stdout.write(JSON.stringify({buildId, version: process.argv[2]}));
-                    } catch {}
-                ' "$package_root/dist/build-info.json" "$resolved")" || return 1
-                [[ -n "$expected_release" ]] || ui_info "The installed package has no build ID. Checking Gateway health only."
-            fi
+            if [[ "$result" == already-installed ]]; then verify_package_root=""; fi
             if [[ "$result" == installed || "$detail" != running ]]; then
-                if [[ -n "$expected_release" ]]; then mktempfile resume_reply; fi
+                if [[ "$result" == installed ]]; then mktempfile resume_reply; fi
                 resume_macos_gateway "$OPENCLAW_BIN" "$detail" "$resume_reply" || return 1
             fi
             VERIFY_INSTALL=1
@@ -4224,7 +4227,7 @@ install_with_bun() {
         report_unmanaged_gateway_service
     fi
     ui_success "OpenClaw installed with Bun: ${output}"
-    [[ "$VERIFY_INSTALL" != 1 ]] || verify_installation "$([[ "$mode" == resume ]] || has_openclaw_config && echo true || echo false)" "${gateway_before_install:+$mode}" "$expected_release" "$resume_reply"
+    [[ "$VERIFY_INSTALL" != 1 ]] || verify_installation "$([[ "$mode" == resume ]] || has_openclaw_config && echo true || echo false)" "${gateway_before_install:+$mode}" "$verify_package_root" "$resolved" "$resume_reply"
 }
 
 # Main installation flow

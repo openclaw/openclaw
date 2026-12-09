@@ -929,16 +929,25 @@ it("prepares locally when the local Gateway has no usable credentials", async ()
   expect(process.exitCode).toBe(0);
 });
 
+const newerBunPackage = {
+  manager: "bun",
+  version: "2026.11.10",
+  target: true,
+  pending: false,
+} as const;
+
 it.each([
   { manager: "npm", version: "2026.11.10", target: true, action: undefined, pending: false },
   { manager: "npm", version: "2026.11.7", target: false, action: undefined, pending: false },
   { manager: "npm", version: "2026.11.10", target: true, action: "restart", pending: false },
   { manager: "npm", version: "2026.11.10", target: false, action: "start", pending: true },
-  { manager: "bun", version: "2026.11.10", target: true, action: "restart", pending: false },
+  { ...newerBunPackage, action: "restart", failedBuild: "different-build" },
+  { ...newerBunPackage, action: undefined, failedBuild: "installed" },
   { manager: "bun", version: "2026.11.7", target: false, action: "restart", pending: false },
 ] as const)(
   "lets the resident update from $manager $version without an implicit downgrade ($action, pending=$pending)",
-  async ({ manager, version, target, action, pending }) => {
+  async (scenario) => {
+    const { manager, version, target, action, pending } = scenario;
     const npmPrefix = path.join(home.home, "npm");
     const globalDir =
       manager === "bun"
@@ -966,13 +975,28 @@ it.each([
       `import fs from "node:fs"; fs.writeFileSync(${JSON.stringify(receipt)}, JSON.stringify(process.argv.slice(2))); if (process.argv.includes("--json")) console.log(JSON.stringify({status:"running",runId:"fixture",phase:"activating"}));`,
     );
     const log = vi.spyOn(defaultRuntime, "log").mockImplementation(() => {});
-    if (pending) {
-      await createTrialPending({
+    const failedBuild = "failedBuild" in scenario ? scenario.failedBuild : undefined;
+    if (pending || failedBuild) {
+      const trial = await createTrialPending({
         runId: "prepared-without-forwarding",
         target: "releases/prepared/openclaw",
         previous: resident,
         version,
+        buildId: failedBuild,
       });
+      if (failedBuild) {
+        await fs.mkdir(path.join(frontend, "dist"));
+        await fs.writeFile(path.join(frontend, "dist/build-info.json"), '{"buildId":"installed"}');
+        await writeTrial({ ...trial, phase: "rolled-back" });
+      }
+    }
+    if (failedBuild === "installed") {
+      vi.spyOn(openclawRoot, "resolveOpenClawPackageRoot").mockResolvedValue(frontend);
+      await tryAdoptInstalledPackageForGateway({ json: false, action: "restart" });
+      await expect(
+        fs.stat(receipt),
+        "ordinary restart must leave the rolled-back build alone",
+      ).rejects.toMatchObject({ code: "ENOENT" });
     }
     if (action) {
       vi.spyOn(openclawRoot, "resolveOpenClawPackageRoot").mockResolvedValue(frontend);

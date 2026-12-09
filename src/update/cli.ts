@@ -146,9 +146,9 @@ export async function tryAdoptInstalledPackageForGateway(opts: {
   json: boolean;
   action: "start" | "restart";
 }): Promise<string | false | RetainedNewerRelease | undefined> {
-  const pending = await readTrial();
-  if (pending?.phase === "pending") {
-    return pending.runId;
+  const trial = await readTrial();
+  if (trial?.phase === "pending") {
+    return trial.runId;
   }
   const runningRoot = await resolveOpenClawPackageRoot({ moduleUrl: import.meta.url });
   if (!runningRoot) {
@@ -157,6 +157,7 @@ export async function tryAdoptInstalledPackageForGateway(opts: {
   const delegated = await delegateInstalledPackageUpdate(
     { json: opts.json, runningRoot, restart: false },
     opts.action,
+    trial?.phase === "rolled-back" ? trial.buildId : undefined,
   );
   if (typeof delegated === "object") {
     return delegated;
@@ -199,6 +200,7 @@ export async function waitForReleaseUpdateFailure(): Promise<string | undefined>
 async function delegateInstalledPackageUpdate(
   opts: ReleaseUpdateOptions,
   action?: "start" | "restart",
+  rolledBackBuildId?: string,
 ): Promise<boolean | RetainedNewerRelease> {
   const frontend = await resolveInstalledPackageFrontend(opts.runningRoot);
   if (!frontend) {
@@ -249,6 +251,12 @@ async function delegateInstalledPackageUpdate(
     return false;
   }
   if (installedTarget) {
+    if (rolledBackBuildId && rolledBackBuildId === frontend.buildId) {
+      notice(
+        `OpenClaw ${frontend.version} rolled back. Run ${formatCliCommand("openclaw update")} to retry this build.`,
+      );
+      return false;
+    }
     notice(
       action
         ? `Applying the installed OpenClaw ${frontend.version} before starting the Gateway.`

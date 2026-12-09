@@ -230,6 +230,11 @@ A Gateway that was already stopped stays stopped. Custom launchers are left in p
 With an older CLI that cannot refresh a LaunchAgent offline, the installer keeps its saved runtime.
 It starts and checks that service only if it was running before replacement. On Linux, refreshing a
 stopped service also requires a CLI that supports file-only refresh.
+When the installed package has a build ID, the installer checks it against the running managed
+Gateway, even if the saved runtime stays in place. A completed start or restart can keep a newer
+release if the updater declines a downgrade and RPC confirms that exact build.
+A normal Gateway start or restart skips the exact build that rolled back. To retry it, run
+`openclaw update` from the installed CLI.
 These service re-pins leave state and configuration untouched; run Doctor
 separately when you need repairs or migrations.
 If a shell profile cannot be safely updated, installation continues and prints

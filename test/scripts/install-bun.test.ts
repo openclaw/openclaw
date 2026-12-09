@@ -99,7 +99,16 @@ case "$1" in
             else
               echo '{"ok":true}'
             fi ;;
-          'gateway status --deep --require-rpc --json') if [[ "\${SERVING_BUILD:-}" == missing ]]; then echo '{"rpc":{"ok":true,"server":{"version":"2026.9.9"}}}'; else printf '{"rpc":{"ok":true,"server":{"version":"%s","buildId":"%s"}}}' "\${SERVING_VERSION:-${version}}" "\${SERVING_BUILD:-candidate}"; fi ;;
+          'gateway status --deep --require-rpc --json')
+            if [[ "\${UNHEALTHY_GATEWAY:-0}" == 1 ]]; then
+              echo '{"rpc":{"ok":false,"error":"Gateway unavailable"}}'
+              exit 1
+            fi
+            if [[ "\${SERVING_BUILD:-}" == missing ]]; then
+              echo '{"rpc":{"ok":true,"server":{"version":"2026.9.9"}}}'
+            else
+              printf '{"rpc":{"ok":true,"server":{"version":"%s","buildId":"%s"}}}' "\${SERVING_VERSION:-${version}}" "\${SERVING_BUILD:-candidate}"
+            fi ;;
           'gateway status --deep --require-rpc') [[ "\${UNHEALTHY_GATEWAY:-0}" == 0 ]] || exit 1 ;;
         esac
         printf '%s' "\${TMPDIR-unset}" > "$FIXTURE_ROOT/service-tmpdir" ;;
@@ -426,6 +435,7 @@ describe("install.sh Bun runtime", () => {
   it.each([
     ["running", "running", "yes", "installed", "restart --preserve-definition"],
     ["running", "running", "yes", "installed", "restart --preserve-definition", "previous"],
+    ["running", "running", "linux", "", "", "previous"],
     ["running", "running", "yes", "installed", "restart --preserve-definition", "rebuilt"],
     ["running", "running", "yes", "installed", "restart --preserve-definition", "retained"],
     ["running", "running", "yes", "installed", "restart --preserve-definition", "scheduled"],
@@ -509,7 +519,9 @@ describe("install.sh Bun runtime", () => {
           : []),
         ...(resume ? [`cli:gateway ${resume}${result === "installed" ? " --json" : ""}`] : []),
         ...(before === "running" && policy === "enabled"
-          ? [`cli:gateway status --deep --require-rpc${result === "installed" ? " --json" : ""}`]
+          ? [
+              `cli:gateway status --deep --require-rpc${result === "already-installed" ? "" : " --json"}`,
+            ]
           : []),
       ]);
     },

@@ -1094,7 +1094,7 @@ CLI
         fi
         echo '{"rpc":{"ok":true,"server":{"buildId":"installed"}}}'
       }
-      verify_installation true resume '{"buildId":"installed"}'
+      NPM_GATEWAY_RELEASE='{"buildId":"installed"}' verify_installation true resume
     `,
       { OPENCLAW_RUNTIME: runtime, OPENCLAW_BUN_PATH: process.execPath },
     );
