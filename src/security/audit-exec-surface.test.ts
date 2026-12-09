@@ -132,6 +132,44 @@ describe("security audit exec surface findings", () => {
     );
   });
 
+  it.each([
+    ["global legacy policy", { tools: { exec: { security: "full", ask: "off" } } }, true],
+    [
+      "agent legacy override",
+      {
+        tools: { exec: { mode: "ask" } },
+        agents: { entries: { worker: { tools: { exec: { security: "full", ask: "off" } } } } },
+      },
+      true,
+    ],
+    ["partial legacy policy", { tools: { exec: { ask: "off" } } }, true],
+    [
+      "modern policy with an unrelated legacy agent",
+      {
+        tools: { exec: { mode: "full" } },
+        agents: {
+          entries: {
+            main: {},
+            restricted: { tools: { exec: { security: "deny", ask: "off" } } },
+          },
+        },
+      },
+      false,
+    ],
+  ] as const)("gives actionable full-trust remediation for %s", async (_name, cfg, legacy) => {
+    const finding = requireFinding(
+      await collectSecurityAuditFindings(cfg),
+      "tools.exec.security_full_configured",
+      { severity: "warn" },
+    );
+    expect(finding.remediation).toContain('tools.exec.mode="ask" or "allowlist"');
+    if (legacy) {
+      expect(finding.remediation).toMatch(/openclaw doctor --fix.*migrate.*then/i);
+    } else {
+      expect(finding.remediation).not.toContain("doctor --fix");
+    }
+  });
+
   it.each([undefined, { mode: "non-main" }] as const)(
     "reports host exec with disabled approvals (sandbox=%j)",
     async (sandbox) => {
