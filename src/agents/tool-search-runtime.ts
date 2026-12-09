@@ -340,16 +340,20 @@ export class ToolSearchRuntime {
     const value = projectToolResultValue(result);
     const text = collectTextContentBlocks(result.content).join("\n");
     const key = JSON.stringify(value);
+    if (typeof key !== "string") {
+      return value;
+    }
     const aggregated = isRecord(value) ? value.aggregated : undefined;
     // A process poll's text shows only output no earlier poll returned; its value keeps all of it.
-    if (
+    const own =
       text &&
-      typeof key === "string" &&
       Buffer.byteLength(text) < Buffer.byteLength(key) &&
       (typeof aggregated !== "string" || text.includes(aggregated))
-    ) {
-      const known = this.toolResultText.get(key);
-      this.toolResultText.set(key, known === undefined || known === text ? text : null);
+        ? text
+        : null;
+    const known = this.toolResultText.get(key);
+    if (own !== null || known !== undefined) {
+      this.toolResultText.set(key, known === undefined || known === own ? own : null);
     }
     return value;
   }
