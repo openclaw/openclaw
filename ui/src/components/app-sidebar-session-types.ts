@@ -144,7 +144,7 @@ export type SidebarRecentSession = Readonly<{
   visuallyActive: boolean;
   hasActiveRun: boolean;
   backgroundProcessCount?: number;
-  waitingForBackgroundProcess?: boolean;
+  yieldWaitReasons?: GatewaySessionRow["yieldWaitReasons"];
   subagentRunState?: GatewaySessionRow["subagentRunState"];
   /** Defaults to logical activity for rows without a live activity projection. */
   isRunVisuallyActive?: boolean;
@@ -299,6 +299,7 @@ export function rowDemandsVisibility(
       ? row.attention.kind !== "none"
       : row.visuallyActive ||
         row.containsActiveDescendant ||
+        (row.yieldWaitReasons?.length ?? 0) > 0 ||
         row.hasActiveRun ||
         row.runningChildCount > 0 ||
         (row.workspaceConflictCount ?? 0) > 0 ||

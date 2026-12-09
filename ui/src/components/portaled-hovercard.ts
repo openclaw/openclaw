@@ -3,6 +3,7 @@ import { composedAncestors, composedParent } from "../lib/navigation-click.ts";
 import { listen } from "../lib/reactive/listener.ts";
 import { promoteToPopoverTopLayer } from "./menu-surface.ts";
 import { controlsForHovercard } from "./portaled-hovercard-focus.ts";
+import "./portaled-hovercard.css";
 import type { TooltipElement } from "./tooltip.ts";
 import { resolveTransientContainer } from "./transient-container.ts";
 

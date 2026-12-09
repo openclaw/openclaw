@@ -14,7 +14,11 @@ import {
   Switch,
 } from "solid-js";
 import { registerSettingsSidebarEnglish } from "../i18n/locales/en-settings-sidebar.ts";
-import type { ConfigAutoSaveStatus } from "../lib/config/config-state-model.ts";
+import {
+  isConfigSaveFailureStatus,
+  type ConfigAutoSaveStatus,
+  type ConfigSaveFailureStatus,
+} from "../lib/config/config-state-model.ts";
 import { formatUiError } from "../lib/format-error.ts";
 import { t } from "../lib/reactive/i18n.ts";
 import { ConfigError } from "./config-error.tsx";
@@ -36,6 +40,7 @@ export type SettingsSaveIndicatorProps = {
   onRetry: () => Promise<unknown>;
   onSave: () => Promise<unknown>;
   onReload: () => Promise<unknown>;
+  onRefresh: () => Promise<unknown>;
   onApply: () => Promise<unknown>;
 };
 
@@ -52,14 +57,10 @@ function IndicatorAction(props: { label: string; busy: boolean; onClick: () => v
   );
 }
 
-type FailureKind = "error" | "rejected" | "recovery" | "deferred";
-type Failure = { kind: FailureKind; reason: string | null };
-
-const isFailure = (state: string | undefined): state is FailureKind =>
-  state === "error" || state === "rejected" || state === "recovery" || state === "deferred";
+type Failure = { kind: ConfigSaveFailureStatus; reason: string | null };
 
 export function SettingsSaveIndicator(props: SettingsSaveIndicatorProps) {
-  type Command = "retry" | "save" | "reload" | "apply";
+  type Command = "retry" | "save" | "reload" | "refresh" | "apply";
   const lifetime = createMemo(() => ({ retired: props.presentationRetired() }), {
     equals: (previous, next) => previous.retired === next.retired,
   });
@@ -120,11 +121,13 @@ export function SettingsSaveIndicator(props: SettingsSaveIndicatorProps) {
           ? props.onSave()
           : command === "reload"
             ? props.onReload()
-            : props.onApply();
+            : command === "refresh"
+              ? props.onRefresh()
+              : props.onApply();
     // Reload publishes its editor lock after draining writes. Keep that read
     // outside the write action so the lock can land before the read finishes.
     void setCompletion(
-      command === "reload"
+      command === "reload" || command === "refresh"
         ? Promise.race([pending, retired]).catch((error: unknown) => {
             if (current(view)) {
               throw error;
@@ -144,7 +147,11 @@ export function SettingsSaveIndicator(props: SettingsSaveIndicatorProps) {
     if (saving() || status() === "saving") {
       return "saving";
     }
-    if (["recovery", "rejected", "error", "deferred", "paused", "conflict"].includes(status())) {
+    if (
+      ["recovery", "rejected", "error", "unconfirmed", "deferred", "paused", "conflict"].includes(
+        status(),
+      )
+    ) {
       return status();
     }
     if (props.pending) {
@@ -164,7 +171,7 @@ export function SettingsSaveIndicator(props: SettingsSaveIndicatorProps) {
         return presentation().command()?.failure;
       }
       const shown = state();
-      if (isFailure(shown)) {
+      if (isConfigSaveFailureStatus(shown)) {
         return { kind: shown, reason: props.lastError?.trim() || null };
       }
       return undefined;
@@ -279,6 +286,20 @@ export function SettingsSaveIndicator(props: SettingsSaveIndicatorProps) {
                   {t("configView.autoSaveConflict")}
                 </span>
                 <IndicatorAction label={t("common.reload")} busy={busy()} onClick={discard} />
+              </Match>
+              <Match when={state() === "unconfirmed"}>
+                <div class="settings-save-indicator__actions">
+                  <IndicatorAction
+                    label={t("common.reload")}
+                    busy={busy()}
+                    onClick={() => submit("refresh")}
+                  />
+                  <IndicatorAction
+                    label={t("configView.discardChanges")}
+                    busy={busy()}
+                    onClick={discard}
+                  />
+                </div>
               </Match>
               <Match when={state() === "apply"}>
                 <button

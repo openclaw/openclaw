@@ -181,7 +181,9 @@ suite.define(() => {
       await actions
         .getByRole("button", { name: "Ask OpenClaw", exact: true })
         .waitFor({ timeout: 3000 });
-      await actions.getByRole("switch", { name: "Linear" }).waitFor();
+      // Until the account connects, Sign in stands in for the Enabled switch.
+      await actions.getByRole("button", { name: "Sign in to linear-mcp", exact: true }).waitFor();
+      expect(await actions.getByRole("switch", { name: "Linear" }).count()).toBe(0);
       if (captureUiProof) {
         await page.screenshot({
           animations: "disabled",

@@ -38,6 +38,7 @@ appearance.hiddenSessionSections.*
 appearance.lobsterdex
 appearance.sessionObserverModel
 appearance.sessionSources.*
+appearance.tabIconShape
 browser.enabled
 channelsPage.browseAll
 channelsPage.channel.*

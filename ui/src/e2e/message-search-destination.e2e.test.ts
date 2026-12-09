@@ -298,7 +298,7 @@ suite.define(() => {
           }),
         )
         .toBe(true);
-      expect(await pane.getByText("The original message is unavailable.").count()).toBe(0);
+      expect(await pane.getByText("Couldn’t open the original message.").count()).toBe(0);
       const expected = source === "replacement" ? later[1]! : selected;
       if (source === "replacement") {
         await pane
@@ -466,7 +466,7 @@ suite.define(() => {
       const match = (await results(page, "sessions")).filter({ hasText: matched.snippet });
       await match.click();
       await page
-        .getByText("The original message is unavailable.", { exact: false })
+        .getByText("Couldn’t open the original message.", { exact: false })
         .first()
         .waitFor();
       expect(await page.locator(".chat-bubble--reply-target").count()).toBe(0);

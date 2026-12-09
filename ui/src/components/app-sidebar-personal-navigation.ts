@@ -44,7 +44,7 @@ import {
 } from "./app-sidebar-session-types.ts";
 import type { SessionDataOwner } from "./session-data.ts";
 import type { SessionOwnerFilter } from "./session-owner-filter.ts";
-import { SidebarProjectionMemo } from "./sidebar-projection-cache.ts";
+import { sidebarInitialChildLoading, SidebarProjectionMemo } from "./sidebar-projection-cache.ts";
 import type { SidebarSnapshotModel } from "./sidebar-snapshot-model.ts";
 
 type PersonalNavigationHost = {
@@ -610,7 +610,7 @@ function resolvePinnedSession(
       host.sessionOwnerFilterId,
       host.gatewayPinTime,
       data.childSessionRowsByParent,
-      data.loadingChildSessionKeys,
+      sidebarInitialChildLoading(data),
       data.loadedChildSessionKeys,
       data.childSessionErrorsByParent,
       host.resolveSessionAttention,

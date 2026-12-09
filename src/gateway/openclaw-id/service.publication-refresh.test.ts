@@ -18,16 +18,28 @@ import { resolveOpenClawIdClawOrigin, resolveOpenClawIdLinkOrigin } from "./claw
 import { memoryStore, nowSeconds, TEST_K_SRV } from "./openclaw-id.test-support.js";
 import { PUBLICATION_REFRESH_MS } from "./publication-retry.js";
 import { createOpenClawIdService, type OpenClawIdService } from "./service.js";
+import type { TunnelSupervisorStatus } from "./tunnel-supervisor.js";
+
+const tunnelEvents = vi.hoisted(() => ({
+  status: (_status: TunnelSupervisorStatus) => {},
+  stop: () => {},
+}));
 
 // Replace the native tunnel and mailbox loop, not the service's publication owner.
 // mock-isolation: the native tunnel runtime and Discovery mailbox loop stay out of these service tests.
 vi.mock("./tunnel-runtime.js", () => ({
-  startTunnelRuntime: async (params: { settings: unknown }) => ({
-    settings: params.settings,
-    supervisor: { status: () => ({ state: "running", endpointKey: TEST_K_SRV }) },
-    pushMembership: vi.fn(),
-    stop: async () => {},
-  }),
+  startTunnelRuntime: async (params: {
+    settings: unknown;
+    onStatus: (status: TunnelSupervisorStatus) => void;
+  }) => {
+    tunnelEvents.status = params.onStatus;
+    return {
+      settings: params.settings,
+      supervisor: { status: () => ({ state: "running", endpointKey: TEST_K_SRV }) },
+      pushMembership: vi.fn(),
+      stop: async () => tunnelEvents.stop(),
+    };
+  },
 }));
 // mock-isolation: the native tunnel runtime and Discovery mailbox loop stay out of these service tests.
 vi.mock("./mailbox-reader.js", async (importOriginal) => ({
@@ -36,12 +48,15 @@ vi.mock("./mailbox-reader.js", async (importOriginal) => ({
 }));
 
 let enabled = true;
+let relayUrls: string[] | undefined;
 let stateDir: string;
 let service: OpenClawIdService;
 let authority: ReturnType<typeof createOpenClawIdAuthority>;
 
 beforeEach(() => {
   enabled = true;
+  relayUrls = undefined;
+  tunnelEvents.stop = () => {};
   vi.useFakeTimers();
   stateDir = mkdtempSync(path.join(tmpdir(), "ocid-publication-refresh-"));
   // Fixed external Discovery answers; signing, authority and publication are real.
@@ -74,6 +89,7 @@ function startService(): OpenClawIdService {
       loaderDomain: "claws.test",
       discoveryUrl: "https://discovery.test",
       relayUrl: "https://relay.test/",
+      relayUrls,
     }),
     getStateDir: () => stateDir,
     getGatewayServer: () => undefined,
@@ -152,6 +168,58 @@ async function expectArmed() {
 }
 
 describe("service publication refresh scheduling", () => {
+  it("does not publish a retiring runtime's final connection state", async () => {
+    await commitLink();
+    using recordDiscovery = vi.spyOn(authority, "recordDiscovery");
+    vi.mocked(fetch).mockClear();
+    tunnelEvents.stop = () =>
+      tunnelEvents.status({
+        state: "running",
+        endpointKey: TEST_K_SRV,
+        relayUrl: "https://relay.test/",
+        relayOnline: true,
+        relayDenied: null,
+        connections: 0,
+        restarts: 0,
+      });
+    await service.stop();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(recordDiscovery).not.toHaveBeenCalled();
+    expect(fetch).not.toHaveBeenCalled();
+  });
+
+  it("publishes the first configured relay, then republishes when the home changes", async () => {
+    relayUrls = ["https://relay-a.test/", "https://relay-b.test/"];
+    const descriptors: { relay_url: string }[] = [];
+    const discovery = vi.mocked(fetch).getMockImplementation()!;
+    vi.mocked(fetch).mockImplementation(async (input, init) => {
+      const request = new Request(input, init);
+      if (request.url.endsWith("/descriptor") || request.url.endsWith("/v1/claws")) {
+        const body: { descriptor: { relay_url: string } } = await request.json();
+        descriptors.push(body.descriptor);
+      }
+      return discovery(input, init);
+    });
+    await commitLink();
+    expect(descriptors.at(-1)?.relay_url).toBe(relayUrls[0]);
+    const next: TunnelSupervisorStatus = {
+      state: "running",
+      endpointKey: TEST_K_SRV,
+      relayUrl: relayUrls[1]!,
+      relayOnline: false,
+      relayDenied: null,
+      connections: 0,
+      restarts: 0,
+    };
+    tunnelEvents.status(next);
+    await vi.waitFor(() => expect(descriptors.at(-1)?.relay_url).toBe(relayUrls![1]));
+    await vi.waitFor(() => expect(authority.current()?.discovery.publish_pending).toBe(false));
+    const count = descriptors.length;
+    tunnelEvents.status({ ...next, relayOnline: true, connections: 1 });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(descriptors).toHaveLength(count);
+  });
+
   it.each(["startup", "toggle"])("publishes role labels after enabling from %s", async (mode) => {
     if (mode === "toggle") {
       await commitLink();

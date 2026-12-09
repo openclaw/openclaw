@@ -65,6 +65,40 @@ it("reports a pursuing goal only after execution is confirmed and opens its curr
   expect(view.queryByRole("button", { name: /Pursuing goal/ })).toBeNull();
 });
 
+it("keeps an unconfirmed goal resume openable", () => {
+  const onOpen = vi.fn();
+  const view = mountPills({
+    goal: {
+      value: goal,
+      executionConfirmed: false,
+      recovery: { pending: false, goalId: goal.id, action: "resume", onCheck: async () => false },
+      onOpen,
+    },
+  });
+  const button = view.button("Couldn’t confirm the goal resumed: Verify the release");
+  button.click();
+  expect(onOpen).toHaveBeenCalledExactlyOnceWith(button);
+});
+
+it("opens a retained pull request when the update fails", () => {
+  const pr = {
+    number: 42,
+    owner: "example",
+    repo: "test",
+    branch: "release",
+    title: "Verify the release",
+    url: "https://github.com/example/test/pull/42",
+    state: "open" as const,
+  };
+  const onOpen = vi.fn();
+  const view = mountPills({ pullRequests: { items: [pr], status: "unavailable", onOpen } });
+  const button = view.button(
+    /example\/test #42, Verify the release, .*showing the last known details because the update failed/,
+  );
+  button.click();
+  expect(onOpen).toHaveBeenCalledExactlyOnceWith(pr, button);
+});
+
 it("preserves Markdown-only progress refresh outcomes and clears them after recovery", () => {
   const onOpen = vi.fn();
   const progress: NonNullable<ChatActivityPillsProps["progress"]> = {
@@ -85,7 +119,7 @@ it("preserves Markdown-only progress refresh outcomes and clears them after reco
     const status =
       refresh === "pending"
         ? "Updating saved progress"
-        : "Couldn’t update progress. Try again; your last plan is saved.";
+        : "Couldn’t update progress. Your last plan is saved. Try again.";
     expect(view.button(`Task progress, ${status}`)).toBeTruthy();
   }
   view.update({ progress });

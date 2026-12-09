@@ -21,6 +21,7 @@ import {
   isMissingOperatorReadScopeError,
 } from "../gateway-errors.ts";
 import { listen } from "../reactive/listener.ts";
+import { showToast } from "../toast.ts";
 import type {
   ChannelConfigBase,
   ChannelConfigEdit,
@@ -179,7 +180,6 @@ export function createChannelCapability(gateway: {
     pairingLoading: false,
     pairingRefreshSeq: 0,
     pairingSnapshot: null,
-    pairingRead: null,
     pairingError: null,
     pairingLastSuccess: null,
     pairingBusy: null,
@@ -191,18 +191,17 @@ export function createChannelCapability(gateway: {
     whatsappBusy: false,
   };
   let pairingGeneration = 0;
-  let settlePairingRead: ((error: string | null) => void) | undefined;
 
   function invalidatePairingRefresh(): void {
-    settlePairingRead?.(null);
-    settlePairingRead = undefined;
     // A mutation must supersede any list that started before it; otherwise that
     // stale list can put the resolved request back until the next poll.
     state.pairingRefreshSeq += 1;
     state.pairingLoading = false;
   }
 
-  async function loadChannelPairing(options: { duringMutation?: boolean } = {}): Promise<void> {
+  async function loadChannelPairing(
+    options: { duringMutation?: boolean; background?: boolean } = {},
+  ): Promise<void> {
     const client = state.client;
     if (
       !client ||
@@ -217,11 +216,6 @@ export function createChannelCapability(gateway: {
       state.connected && state.client === client && state.pairingRefreshSeq === refreshSeq;
     state.pairingRefreshSeq = refreshSeq;
     state.pairingLoading = true;
-    state.pairingError = null;
-    const { promise, resolve } = Promise.withResolvers<string | null>();
-    settlePairingRead = resolve;
-    state.pairingRead = { completion: promise };
-    let failure: string | null = null;
     try {
       const snapshot = await client.request<ChannelsPairingListResult>("channels.pairing.list", {});
       if (!isCurrent()) {
@@ -229,12 +223,24 @@ export function createChannelCapability(gateway: {
       }
       state.pairingSnapshot = snapshot;
       state.pairingLastSuccess = Date.now();
-    } catch (error) {
-      failure = formatUiError(error);
+    } catch {
+      if (isCurrent() && !options.background) {
+        showToast({
+          severity: "error",
+          message: t(
+            state.pairingSnapshot
+              ? "channels.pairing.refreshFailed"
+              : "channels.pairing.loadFailed",
+          ),
+          description: t(
+            options.duringMutation
+              ? "channels.pairing.refreshAfterChangeFailed"
+              : "channels.pairing.refreshNextStep",
+          ),
+        });
+      }
     } finally {
       if (isCurrent()) {
-        resolve(failure);
-        settlePairingRead = undefined;
         state.pairingLoading = false;
       }
     }
@@ -257,7 +263,6 @@ export function createChannelCapability(gateway: {
       state.pairingBusy?.requestId === requestId;
     invalidatePairingRefresh();
     state.pairingBusy = { requestId, action };
-    state.pairingRead = null;
     state.pairingError = null;
     try {
       const result = await request(client);
@@ -278,7 +283,9 @@ export function createChannelCapability(gateway: {
       if (isCurrent()) {
         state.pairingError = formatUiError(error);
       }
-      return null;
+      // The caller owns the prompt lifetime. A connection loss retires state writes,
+      // not the result needed to tell the current prompt that the action is unconfirmed.
+      throw error;
     } finally {
       if (isCurrent()) {
         state.pairingBusy = null;
@@ -451,7 +458,6 @@ export function createChannelCapability(gateway: {
       pairingGeneration += 1;
       if (clientChanged || pairingAuthChanged) {
         state.pairingSnapshot = null;
-        state.pairingRead = null;
         state.pairingError = null;
         state.pairingLastSuccess = null;
       }
@@ -541,7 +547,8 @@ export function createChannelCapability(gateway: {
     discardConfigEdits(channelId: string) {
       drafts.replace(channelId);
     },
-    refreshPairing: (): Promise<void> => run(() => loadChannelPairing()),
+    refreshPairing: (options?: { background: boolean }): Promise<void> =>
+      run(() => loadChannelPairing(options)),
     approvePairing: (params: Extract<ChannelsPairingApproveParams, { requestId: string }>) =>
       run(() =>
         mutateChannelPairing(params.requestId, "approve", (client) =>

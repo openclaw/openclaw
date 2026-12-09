@@ -13,11 +13,13 @@ import {
   isUiGlobalSessionKey,
   normalizeAgentId,
   normalizeDefaultMainSessionAliasForUi,
+  parseAgentSessionKey,
   resolveUiConversationIdentity,
   resolveUiSessionNavigationParentKey,
   uiConversationMatches,
   type UiSessionDefaultsHost,
 } from "../lib/sessions/session-key.ts";
+import { isShallowEqualSessionRow } from "../lib/sessions/session-row-equality.ts";
 import {
   collectKnownSessionRows,
   evictArchivedSessionLineage,
@@ -411,10 +413,32 @@ export class SessionLineageOwner {
       return Promise.resolve();
     }
     const globalBinding = identity.sessionKey === "global" ? binding : null;
+    const heldRoot = () => {
+      const row = binding?.observation?.row;
+      if (!row || resolveUiSessionNavigationParentKey(row)) {
+        return undefined;
+      }
+      const { key: rowKey, sessionId, snapshotAt } = row;
+      const qualified = parseAgentSessionKey(rowKey) !== null;
+      const matches = (candidate: GatewaySessionRow) =>
+        candidate === row ||
+        (qualified &&
+          candidate.key === rowKey &&
+          candidate.sessionId === sessionId &&
+          candidate.snapshotAt === snapshotAt &&
+          Object.keys(row).every((field) => Object.hasOwn(candidate, field)) &&
+          isShallowEqualSessionRow(candidate, row));
+      return sessions.state.result?.sessions.some(matches) &&
+        this.owner.sessionsResult?.sessions.some(matches)
+        ? row
+        : undefined;
+    };
     // Reuse a held descriptor; an empty retained observation still needs the initial lookup.
     const descriptorBinding =
       globalBinding ??
-      ((binding === retainedBinding && binding?.observation?.row) || binding?.refreshRequested
+      ((binding === retainedBinding && binding?.observation?.row) ||
+      binding?.refreshRequested ||
+      heldRoot()
         ? binding
         : null);
     const childScope = this.childScope();
@@ -517,6 +541,10 @@ export class SessionLineageOwner {
           this.#clearPresentation();
         }
       } else {
+        const row = heldRoot();
+        if (row) {
+          lineage.selectedObservation = { source: "observed", row };
+        }
         publishActiveSessionLineage(this.owner, key, lineage, sessions.inheritRow, isCurrent);
       }
       if (!isCurrent()) {

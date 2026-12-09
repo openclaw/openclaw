@@ -28,6 +28,17 @@ redacted. Missing refs and authentication failures stop without retrying.
 Release-tag fetches stay depth-limited when the existing checkout is shallow;
 full-history checkouts retain their history.
 
+The checkout's untracked root-level `.openclaw-launcher` forwarding marker is
+installer metadata, not a local edit. Tracked changes and other non-ignored
+untracked files still prevent installation of an exact commit.
+
+After a successful Git rebuild, the shell installers verify the rebuilt CLI
+and remove that checkout's previous release-forwarding marker. An explicit
+reinstall then runs the selected checkout. Failed builds or CLI verification
+keep the marker; the resident launcher and retained releases are left intact.
+The next `openclaw update` reattaches the source checkout to that launcher before
+publishing its trial, while preserving the selected release as the rollback target.
+
 | Script                             | Platform                      | What it does                                                                                                                   |
 | ---------------------------------- | ----------------------------- | ------------------------------------------------------------------------------------------------------------------------------ |
 | [`install.sh`](#installsh)         | macOS / Linux / WSL           | Installs Node if needed, installs OpenClaw via npm (default) or git, can run onboarding.                                       |
@@ -150,6 +161,14 @@ transfer. Installer-managed downloads can take longer while data continues
 arriving; they do not have a fixed total download deadline. Registry metadata
 checks also default to five minutes.
 
+On macOS, rerunning the installer for the same npm installation or Git checkout
+keeps a manually stopped Gateway idle. If the Gateway was running when the
+rerun began and remains enabled, the installer resumes it on its saved port
+and checks that it responds before reporting success. If you run
+`openclaw gateway stop --disable` while npm or Bun prepares the replacement package,
+the installer leaves the Gateway disabled in launchd. An older version's Doctor
+can still start a stopped Gateway.
+
 <Steps>
   <Step title="Detect OS">
     Supports macOS and Linux (including WSL).
@@ -178,7 +197,7 @@ checks also default to five minutes.
     - For a configured install, runs repair Doctor and refreshes the Gateway service when the install owns it, keeping its recorded `--port`. On Linux, an enabled but inactive service stays stopped. If the installed CLI supports refreshing its files without starting, the installer refreshes them; otherwise it leaves them unchanged. An enabled, running service still restarts, and an enabled, failed service can still start after repair. Upgrade repair failures are fatal; plugin update failures remain warnings.
     - On macOS, refreshing a loaded Gateway keeps its settings for starting at login and restarting after exit (`RunAtLoad` and `KeepAlive`).
     - After refreshing a running macOS or Linux service, the installer uses `openclaw gateway start` to wait for readiness before Doctor. This does not add another restart. Doctor and the final restart keep their normal maintenance waits.
-    - When `--verify` runs, it checks the installed version and checks Gateway health only after configuration exists. On Linux this includes running and failed services, and services waiting for systemd to restart them, even if they are disabled. The check does not enable or restart the service.
+    - When `--verify` runs, it checks the installed version. If a config exists, it checks Gateway health only when that config selects the service. On Linux this includes running and failed services, and services waiting for systemd to restart them, even if they are disabled. The check does not enable or restart the service.
 
   </Step>
 </Steps>
@@ -203,26 +222,30 @@ Bun launcher, and gives Bun's global bin directory priority in the shell PATH.
 A mismatched packaged pin fails verification. Published releases that omit
 that file, including `2026.10.1`, use the verified pin from their exact release
 tag and must report the requested version through the generated launcher.
-Custom package specs still require a bundled pin. Re-running with a newer release stages its new pin and re-pins an
-existing Gateway service without resetting configuration. On macOS, it updates the saved launch
-command, keeping the port and launchd settings. It resumes and checks a Gateway that was running
-before package replacement. A stopped Gateway stays stopped. Custom launchers are left in place.
+Custom package specs still require a bundled pin. Re-running with a newer release stages its new pin and re-pins the
+existing Gateway service selected by the active config without resetting configuration. On macOS, it updates the saved launch
+command, keeping the port and launchd settings. If the Gateway was running when installation began,
+the installer resumes and checks it unless you disabled it while Bun was replacing the package.
+A Gateway that was already stopped stays stopped. Custom launchers are left in place.
 With an older CLI that cannot refresh a LaunchAgent offline, the installer keeps its saved runtime.
 It starts and checks that service only if it was running before replacement. On Linux, refreshing a
 stopped service also requires a CLI that supports file-only refresh.
 These service re-pins leave state and configuration untouched; run Doctor
 separately when you need repairs or migrations.
 If a shell profile cannot be safely updated, installation continues and prints
-manual PATH setup commands; existing Gateway services are still re-pinned.
+manual PATH setup commands. The selected service is still re-pinned.
 Service setup receives the caller's original temporary-directory environment,
 so the service never retains the installer's disposable scratch directory.
 
 On macOS, the installer uses `OPENCLAW_SQLITE_LIBRARY` when set; otherwise it
 ensures Homebrew SQLite is installed and exports `HOMEBREW_PREFIX`. It validates
-SQLite before installing OpenClaw. Fresh interactive onboarding receives
-`--install-daemon --daemon-runtime bun`, followed by a Gateway install with the
-exact Bun runtime path. `--no-onboard` leaves a fresh installation without a
-service; existing installed services are still re-pinned.
+SQLite before installing OpenClaw. When a fresh interactive install sets up the
+Gateway service, onboarding uses `--install-daemon --daemon-runtime bun` and the
+installer pins the service to the exact Bun runtime path. If onboarding is enabled
+and `OPENCLAW_CONFIG_PATH` points to a missing custom config, the macOS installer prints
+`openclaw onboard --skip-daemon` so you can finish setup for that config.
+`--no-onboard` skips service setup on a fresh install and
+still allows the installer to re-pin the selected service on an upgrade.
 
 `--bun-path` accepts an absolute, executable OpenClaw fork path whose filename is
 `bun` or `bun.exe` (case-insensitive), matching the Gateway runtime-pin contract.
@@ -282,10 +305,10 @@ The script exits with code `2` for invalid method selection or invalid `--instal
 Existing checkout roots may use a `.git` directory or a `.git` file, including
 linked Git worktrees. All three installers validate the checkout's own commit before
 updating it and refuse incomplete checkouts or nonempty non-repository paths.
-When another worktree owns a requested branch, `install.sh` and `install-cli.sh`
-check out its selected commit detached. For `main`, they begin at the local branch
-and rebase onto `origin/main` only when Git updates are enabled; other branch
-selectors use the fetched `origin` branch.
+For `main`, `install.sh` and `install-cli.sh` begin at the local branch (detached
+if another worktree owns it) and rebase onto `origin/main` only when Git updates
+are enabled. For other branch selectors, they check out the fetched `origin`
+commit detached, leaving local branch refs and any unpushed commits intact.
 These remain moving-branch installs even when `HEAD` is detached.
 
 With `--install-method git`, `install.sh` and `install-cli.sh` accept a full
@@ -583,7 +606,8 @@ its existing service-refresh behavior.
   </Step>
   <Step title="Post-install tasks">
     - Adds needed bin directory to user PATH when possible
-    - Refreshes a loaded Gateway service, then waits for readiness with `openclaw gateway start`, keeping the `--port` recorded in the Scheduled Task
+    - If you disable the Gateway task in Task Scheduler, the installer leaves it disabled, even if the Gateway is still running.
+    - If the task is enabled, the installer keeps its recorded `--port`, refreshes the Gateway, and runs `openclaw gateway start` to wait until it is ready.
     - Runs `openclaw doctor --fix --non-interactive` on upgrades and git installs; failure prevents an upgrade-success result
 
   </Step>
