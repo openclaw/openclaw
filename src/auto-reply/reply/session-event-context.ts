@@ -339,23 +339,21 @@ export function buildSessionEventContext(params: {
         }
       : undefined);
   if (operatorAuthority || channelPrincipal) {
-    const binding = {
-      operatorAuthority,
-      channelPrincipal,
-      recoveryReference:
-        !operatorAuthority && !scheduledChannel
-          ? commandOwner?.authority.recoveryReference
-          : undefined,
-    };
+    const nativeOwner =
+      !operatorAuthority && !scheduledChannel ? commandOwner?.authority : undefined;
     const isCurrent = () => {
       params.assertCurrent();
       return true;
     };
-    bindCommandOwnerAuthority(ctx, {
-      ...binding,
-      isCurrent,
-      successor: { ...binding, isCurrent: operatorAuthority ? () => true : isCurrent },
-    });
+    const successor = {
+      operatorAuthority,
+      channelPrincipal,
+      recoveryReference: nativeOwner?.recoveryReference,
+      isCurrent: () =>
+        nativeOwner?.isCurrent(getSessionEventRuntimeConfig()) ??
+        (Boolean(operatorAuthority) || isCurrent()),
+    };
+    bindCommandOwnerAuthority(ctx, { ...successor, isCurrent, successor });
     if (
       !automation &&
       !scheduledChannel &&
