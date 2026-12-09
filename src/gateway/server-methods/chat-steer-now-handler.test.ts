@@ -40,10 +40,13 @@ import {
   sendSessionControllerSteerNow,
 } from "../../sessions/session-controller.steer.js";
 import { captureSessionTarget } from "../../sessions/session-controller.target.js";
+import { createUserTurnTranscriptRecorder } from "../../sessions/user-turn-transcript.js";
+import { createTestUserTurnTranscriptTarget } from "../../sessions/user-turn-transcript.test-support.js";
 import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
 import { roleClient, rolePolicyConfig } from "../session-sharing.test-utils.js";
 import { createHistoryReadContext } from "./chat-history.test-helpers.js";
 import { chatRpc } from "./chat-rpc-fixture.test-support.js";
+import { createChatSendMessageInjectionStarter } from "./chat-send-message-injection.js";
 import { disposeSessionReadContexts } from "./sessions-read-cache.test-support.js";
 
 async function fixture(
@@ -503,16 +506,41 @@ it("settles stale Send now after queued retry accepts the original input into a 
         },
       },
     });
-    f.input.steer = {
-      retry: (retryTarget, assertCurrent) =>
-        beginSessionControllerSteer({
-          input: f.input,
-          target: retryTarget,
-          text: "Use the correction.",
-          retryWithdrawnSteer: true,
-          options: { assertCurrent, waitForTranscriptCommit: true },
-        }),
-    };
+    const runId = expectDefined(f.input.protocolRunId, "original input run");
+    const start = createChatSendMessageInjectionStarter({
+      target: undefined,
+      sourceRef: { input: f.input, adapter: { kind: "chat-send" } },
+      abortSignal: signal,
+      request: {
+        p: {
+          sessionKey: f.scope.sessionKey,
+          message: "Use the correction.",
+          idempotencyKey: runId,
+        },
+        rawMessage: "Use the correction.",
+        supportsTaskSuggestions: false,
+      },
+      session: {
+        ...f.scope,
+        cfg: rolePolicyConfig(),
+        entry: { sessionId: f.scope.sessionId, updatedAt: 1 },
+        clientRunId: runId,
+        resolvedSessionModel: { provider: "openai", model: "test-model" },
+      },
+      turn: {
+        ctx: { Provider: "webchat", Body: "Use the correction." },
+        isInternalTextSlashCommandTurn: false,
+        replyOptionImages: [],
+        replyOptionMedia: [],
+      },
+      imageOrder: undefined,
+      userTurnTranscriptRecorder: createUserTurnTranscriptRecorder({
+        input: { text: "Use the correction." },
+        target: createTestUserTurnTranscriptTarget(f.scope),
+      }),
+      logGateway: f.context.logGateway,
+    });
+    expect(await start()).toBeUndefined();
     try {
       expect(await f.send(f.client, { retryQueued: true })).toEqual([true, { status: "accepted" }]);
       expect(await f.send()).toEqual([true, { status: "settled", tools: [] }]);

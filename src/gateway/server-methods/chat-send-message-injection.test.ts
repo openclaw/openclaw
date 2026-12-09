@@ -12,6 +12,7 @@ import {
 import { createTestOperatorAuthority } from "../../agents/admitted-run-context.test-support.js";
 import { bindReplyInputChannel } from "../../agents/harness/host-private-capabilities.js";
 import { resolveRequesterPrincipalKey } from "../../agents/requester-origin.js";
+import { resolveCurrentTurnImages } from "../../auto-reply/reply/current-turn-images.js";
 import { emitInboundMessageAuditTerminal } from "../../auto-reply/reply/dispatch-from-config.audit.js";
 import { createQueueTestRun } from "../../auto-reply/reply/queue.test-helpers.js";
 import { enqueueFollowupRun } from "../../auto-reply/reply/queue/enqueue.js";
@@ -27,6 +28,7 @@ import {
 } from "../../config/sessions/session-accessor.js";
 import { upsertSessionEntryCore } from "../../config/sessions/session-accessor.sqlite-entry.js";
 import { logMessageProcessed } from "../../logging/diagnostic.js";
+import { applyMediaUnderstanding } from "../../media-understanding/apply.js";
 import {
   replyMessageInjectionTargetOwner,
   type ReplyBackendMessageInjectionV2,
@@ -402,12 +404,44 @@ describe("createChatSendMessageInjectionStarter admission fence", () => {
             expect(params.documentContext).toBeUndefined();
           }
           expect(await createChatSendMessageInjectionStarter(params)()).toBeUndefined();
+          const preparedMedia = document
+            ? await applyMediaUnderstanding({
+                ctx: params.turn.ctx,
+                cfg: params.session.cfg,
+                processingMode: "files-only",
+              })
+            : undefined;
+          const preparedImages = document
+            ? await resolveCurrentTurnImages({
+                ctx: params.turn.ctx,
+                cfg: params.session.cfg,
+                images: params.turn.replyOptionImages,
+                extractedFileImages: preparedMedia?.extractedFileImages,
+              })
+            : undefined;
+          if (document) {
+            expect(preparedMedia?.extractedFileImages).toHaveLength(2);
+            expect(preparedImages?.images).toHaveLength(3);
+          }
           for (const [source, prompt] of [
             [input, "steer"],
             [pending.successor, "later input"],
           ] as const) {
             const followup = createQueueTestRun(
-              { prompt, turnAdoptionLifecycle: { onAdopted: pending.adopted } },
+              {
+                prompt:
+                  document && source === input
+                    ? (params.turn.ctx.BodyForAgent ?? params.turn.ctx.Body ?? prompt)
+                    : prompt,
+                ...(document && source === input
+                  ? {
+                      images: preparedImages?.images,
+                      imageOrder: preparedImages?.imageOrder,
+                      media: params.turn.ctx.media,
+                    }
+                  : {}),
+                turnAdoptionLifecycle: { onAdopted: pending.adopted },
+              },
               { agentId: "main", sessionKey, sessionId: entry.sessionId },
             );
             bindSessionControllerSource(source, followup);
@@ -436,7 +470,9 @@ describe("createChatSendMessageInjectionStarter admission fence", () => {
             assertCurrent();
             if (pending) {
               if (document) {
-                expect(text).toContain("Original document correction");
+                expect(text.split("Original document correction")).toHaveLength(2);
+                expect(options?.media).toEqual(params.turn.ctx.media);
+                expect(options?.imageOrder).toEqual(["inline", "inline", "inline"]);
                 expect(text.indexOf("steer")).toBeLessThan(
                   text.indexOf("Original document correction"),
                 );
