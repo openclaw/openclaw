@@ -211,7 +211,7 @@ describe("BrowserPanel tab and lifecycle ownership", () => {
     expect(controller.activeTargetId).toBe("stable-tab");
     expect(controller.view).toBe(previousView);
     expect(controller.errorText).toBe(
-      "Couldn’t complete the browser action. Try again.\nThe current browser navigation rules block this address. Select another tab or enter an allowed address.",
+      "Couldn’t complete the browser action. Try again.\nBrowser rules block this address. Select another tab or enter an allowed address.",
     );
     expect(controller.loading).toBe(false);
   });

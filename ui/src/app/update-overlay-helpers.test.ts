@@ -277,6 +277,13 @@ describe("update status localization", () => {
     });
   });
 
+  it("names the Control UI build in the reason-only update fallback", () => {
+    expect(resolveUpdateStatusBanner({ status: "error", reason: "ui-build-failed" })).toEqual({
+      tone: "danger",
+      text: "Couldn’t update OpenClaw. ui-build-failed. OpenClaw couldn’t rebuild the Control UI. Fix the build error before trying the update again.",
+    });
+  });
+
   it("names the recorded cause instead of the reason slug when a retained step failed", () => {
     expect(
       projectUpdateSentinel({
