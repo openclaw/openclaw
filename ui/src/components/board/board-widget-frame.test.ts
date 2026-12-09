@@ -224,18 +224,19 @@ describe("board widget frame", () => {
   }
   it("points at mcp.apps.sandboxOrigin when a derived remote sandbox origin fails", () => {
     const message = terminalFailureError("https://team.example.com:18790");
-    expect(message).toContain("mcp.apps.sandboxOrigin");
+    expect(message).toBe(
+      "The widget still couldn’t load after OpenClaw tried to renew access. If a proxy or tunnel doesn’t forward sandbox requests, a Gateway admin can route a separate public address to the sandbox port and set mcp.apps.sandboxOrigin to that address.",
+    );
   });
 
-  it("keeps the authorization message when a sandbox origin is explicitly configured", () => {
+  it("keeps the generic load message when a sandbox origin is explicitly configured", () => {
     const message = terminalFailureError("https://widgets.example.com", {
       sandboxOrigin: "https://widgets.example.com",
     });
-    expect(message).toContain("authorization failed");
-    expect(message).not.toContain("mcp.apps.sandboxOrigin");
+    expect(message).toBe("The widget still couldn’t load after OpenClaw tried to renew access.");
   });
 
-  it("keeps the authorization message for loopback sandbox hosts", () => {
+  it("keeps the generic load message for loopback sandbox hosts", () => {
     for (const origin of [
       "http://localhost:18790",
       "http://127.0.0.1:18790",
@@ -243,8 +244,7 @@ describe("board widget frame", () => {
       "http://[::1]:18790",
     ]) {
       const message = terminalFailureError(origin);
-      expect(message).toContain("authorization failed");
-      expect(message).not.toContain("mcp.apps.sandboxOrigin");
+      expect(message).toBe("The widget still couldn’t load after OpenClaw tried to renew access.");
     }
   });
   it.each(["light", "dark"] as const)(

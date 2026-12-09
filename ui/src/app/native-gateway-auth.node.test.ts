@@ -435,7 +435,11 @@ describe("native authenticated Control UI", () => {
     );
     await expectRejected(socket);
     if (scenario.kind === "credential") {
-      expect(gateway!.snapshot.lastError).toContain("invalid Gateway credential");
+      const expected =
+        scenario.auth !== null && typeof scenario.auth === "object" && !Array.isArray(scenario.auth)
+          ? "The app sent Gateway sign-in details OpenClaw couldn’t use. Reconnect in the app."
+          : "The app returned an invalid Gateway credential. Reconnect in the app.";
+      expect(gateway!.snapshot.lastError).toBe(expected);
     } else if (scenario.kind === "target") {
       expect(bridge.postMessage).not.toHaveBeenCalled();
       expect(gateway!.snapshot.lastError).toContain("different Gateway");
@@ -445,8 +449,14 @@ describe("native authenticated Control UI", () => {
       expect(wsInstances).toHaveLength(1);
       if (scenario.kind === "challenge") {
         expect(bridge.postMessage).not.toHaveBeenCalled();
-        expect(gateway!.snapshot.lastError).toContain("valid native authentication challenge");
+        expect(gateway!.snapshot.lastError).toBe(
+          "OpenClaw couldn’t use the Gateway’s request to verify this connection.",
+        );
         expect(vi.getTimerCount()).toBe(0);
+      } else if (scenario.failure === "wrong challenge") {
+        expect(gateway!.snapshot.lastError).toBe(
+          "OpenClaw couldn’t use the app’s response to authorize this window. Reconnect in the app.",
+        );
       }
     }
     expect(socket.sent).toEqual([]);
