@@ -150,7 +150,7 @@ suite.define(() => {
         await gateway.setMethodResponse("update.runs.get", { run: failed });
         await gateway.setMethodResponse("update.status", { lastRun: failed });
         await gateway.closeLatest();
-        await toast.getByText("OpenClaw update failed").waitFor();
+        await toast.getByText("OpenClaw couldn’t finish the update.").waitFor();
         await page.screenshot({
           path: path.join(suite.artifactDir, "update-toast-failed.png"),
           animations: "disabled",
@@ -217,7 +217,7 @@ suite.define(() => {
         });
         await gateway.waitForRequest("update.runs.get", { after });
         await gateway.resolveDeferred("update.runs.get", { run: failed });
-        const error = toast.getByText("OpenClaw update failed");
+        const error = toast.getByText("OpenClaw couldn’t finish the update.");
         await error.waitFor();
         await page.clock.fastForward(4_000);
         await toast.hover();
