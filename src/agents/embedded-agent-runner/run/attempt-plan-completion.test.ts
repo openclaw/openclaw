@@ -7,6 +7,7 @@ import { createMockPluginRegistry } from "../../../plugins/hooks.test-helpers.js
 import { createReplyOperation, type ReplyOperation } from "../../../sessions/session-controller.js";
 import { createOpenClawCodingToolsInternal } from "../../agent-tools.js";
 import { ConversationScribeWork } from "../../knowledge-conversation-scribe.js";
+import { MemoryScribeWork } from "../../knowledge-memory-scribe.js";
 import {
   createAssistant,
   createAssistantResultStream,
@@ -482,4 +483,28 @@ it("rejects repeated Scribe success with an unread planned source", async () => 
   expect(requests()).toBe(3);
   expect(work.failure).toMatch(/^Scribe status: failed/);
   expect(prepared.getBeforeAgentFinalizeRevisionReason()).toBe(work.failure);
+});
+
+it("returns the unread daily note to the same Memory scribe turn once", async () => {
+  const work = new MemoryScribeWork(["daily-notes"]);
+  const note = { path: "memory/2026-10-04.md", sha256: "a".repeat(64) };
+  await work.observe({ files: [note], completed: [] }, undefined, [note.path], async () => [
+    note.path,
+  ]);
+  const { session } = await createTestSession();
+  const prepared = prepare({
+    activeSession: session,
+    attempt: { completionCheck: { unfinishedPlan: false, memoryScribe: work } },
+  });
+  const premature = work.formatReport("Scribe status: done")!;
+  const requests = mockTurns(premature, (model, context) => {
+    const followUp = JSON.stringify(context.messages.at(-1));
+    expect(followUp).toContain(note.path);
+    expect(followUp).toContain(note.sha256);
+    return respond(model, premature);
+  });
+  await session.prompt("Import my daily notes.");
+  await prepared.subscription.waitForPendingEvents();
+  expect(requests()).toBe(2);
+  expect(work.report()).toMatch(/^Scribe status: needs attention/);
 });

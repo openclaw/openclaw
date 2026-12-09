@@ -208,6 +208,15 @@ Export `defineControlUiPlugin({ id, activate(host) })` from the browser entry.
 Its id must match the plugin manifest. Register contributions through
 `host.ui`; each registration returns a disposer.
 
+Use `host.ui.showToast({ message, severity, placement })` for a transient
+plain-text outcome. Choose `severity: "error"` for failures or `"info"` for
+informational results, and `placement: "action"` for a user action or
+`"background"` for an unsolicited notice. The host owns placement (including
+inside host dialogs), announcements, dismissal, and timing. Report each outcome
+once; don't report it again when a view redraws or a dialog closes. Supply an
+optional `signal` to remove a notice on recovery. Keep field validation and
+recovery for unusable views in the view itself.
+
 | Registration                            | Host placement                                                                                                                          |
 | --------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------- |
 | `registerPage` and `registerNavigation` | Plugin-owned routes and sidebar destinations.                                                                                           |

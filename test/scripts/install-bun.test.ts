@@ -418,6 +418,8 @@ describe("install.sh Bun runtime", () => {
   it.each([
     ["running", "running", "yes", "installed", "restart --preserve-definition"],
     ["running", "unloaded", "yes", "installed", "start"],
+    ["running", "disabled", "yes", "installed", ""],
+    ["running", "unreadable", "no", "", ""],
     ["running", "running", "yes", "already-installed", ""],
     ["running", "unloaded", "linux", "", "start"],
     ["stopped", "stopped", "yes", "installed", ""],
@@ -434,16 +436,21 @@ describe("install.sh Bun runtime", () => {
           `#!/bin/sh\necho '{"service":{"loaded":${before === "running"},"runtime":{"status":"${before}"}}}'\n`,
         );
       }
+      const policy = after === "disabled" || after === "unreadable" ? after : "enabled";
+      const unloaded = after === "unloaded" || policy !== "enabled";
+      const printDisabled =
+        policy === "unreadable" ? "exit 1" : `echo '"ai.openclaw.work" => ${policy}'`;
+      executable(join(f.root, "bin/launchctl"), `#!/bin/sh\n${printDisabled}\n`);
       const run = f.run(["--runtime", "bun", "--no-onboard"], {
         OSTYPE: "darwin",
         OPENCLAW_SQLITE_LIBRARY: join(f.root, "bun.zip"),
-        SERVICE_COMMAND: '{"programArguments":["node"]}',
-        SERVICE_STATUS: after === "unloaded" ? "stopped" : after,
-        SERVICE_LOADED: String(after !== "unloaded"),
+        SERVICE_COMMAND: '{"sourcePath":"/Library/LaunchAgents/ai.openclaw.work.plist"}',
+        SERVICE_STATUS: unloaded ? "stopped" : after,
+        SERVICE_LOADED: String(!unloaded),
         STAGE_SUPPORTED: support,
         STAGE_RESULT: result,
       });
-      expect(run.status, output(run)).toBe(0);
+      expect(run.status, output(run)).toBe(policy === "unreadable" ? 1 : 0);
       const calls = readFileSync(join(f.root, "effects"), "utf8")
         .split("\n")
         .filter(
@@ -456,7 +463,9 @@ describe("install.sh Bun runtime", () => {
             ]
           : []),
         ...(resume ? [`cli:gateway ${resume}`] : []),
-        ...(before === "running" ? ["cli:gateway status --deep --require-rpc"] : []),
+        ...(before === "running" && policy === "enabled"
+          ? ["cli:gateway status --deep --require-rpc"]
+          : []),
       ]);
     },
   );

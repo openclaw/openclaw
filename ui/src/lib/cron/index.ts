@@ -1,3 +1,4 @@
+import { GatewayProtocolRequestError } from "@openclaw/gateway-client/browser";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { normalizeLowercaseStringOrEmpty } from "@openclaw/normalization-core/string-coerce";
 import type { CronAddResult } from "../../../../packages/gateway-protocol/src/schema/cron.types.js";
@@ -103,7 +104,23 @@ async function withCronBusy(
   try {
     await run(client, reportFeedback, isCurrent);
   } catch (err) {
-    return reportFeedback(formatUiError(err));
+    const message = formatUiError(err);
+    if (
+      state.onActionError &&
+      err instanceof GatewayProtocolRequestError &&
+      err.gatewayCode !== "INVALID_REQUEST"
+    ) {
+      if (!isCurrent()) {
+        return undefined;
+      }
+      const feedback =
+        target && state.cronEditingJob?.id !== target.id
+          ? `${target.displayName ?? target.name}: ${message}`
+          : message;
+      state.onActionError(feedback);
+      return feedback;
+    }
+    return reportFeedback(message);
   } finally {
     if (isCurrent()) {
       pending.delete(pendingKey);

@@ -163,7 +163,7 @@ extensions/mcp-relay/src/grant-bindings.ts	1
 extensions/memory-core/src/memory-forget.ts	1
 extensions/memory-core/src/memory/manager-embedding-cache-ops.ts	7
 extensions/memory-core/src/memory/manager-embedding-ops.ts	3
-extensions/memory-core/src/memory/manager-reindex-ops.ts	2
+extensions/memory-core/src/memory/manager-reindex-ops.ts	1
 extensions/memory-core/src/memory/manager-session-sync-ops.ts	2
 extensions/memory-core/src/memory/manager-source-sync-ops.ts	1
 extensions/memory-core/src/memory/manager-sync-base.ts	1

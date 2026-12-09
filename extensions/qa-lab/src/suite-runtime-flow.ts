@@ -99,7 +99,7 @@ const qaSuiteScenarioIdentityDeps = {
   hasDiscoveryLabels: discoveryEval.hasDiscoveryLabels,
   reportsDiscoveryScopeLeak: discoveryEval.reportsDiscoveryScopeLeak,
   reportsMissingDiscoveryFiles: discoveryEval.reportsMissingDiscoveryFiles,
-  hasModelSwitchContinuitySignal: modelSwitchEval.hasModelSwitchContinuitySignal,
+  hasModelSwitchReplyShape: modelSwitchEval.hasModelSwitchReplyShape,
   hasModelSwitchRead: modelSwitchEval.hasModelSwitchRead,
   seedModelSwitchMission: modelSwitchEval.seedModelSwitchMission,
   formatMemoryDay,
