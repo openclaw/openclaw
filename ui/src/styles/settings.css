@@ -2523,6 +2523,15 @@ openclaw-settings-save-indicator:empty {
   }
 }
 
+.cfg-array__item--row.cfg-binding-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+}
+
+.cfg-binding-row__identity {
+  grid-column: 1 / -1;
+}
+
 /* A collection's head and entry rows hold one small action, which stays beside its text. */
 @media (max-width: 640px) {
   .cfg-collection-row {
