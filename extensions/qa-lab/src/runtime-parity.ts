@@ -156,6 +156,7 @@ type RuntimeParityObservedToolCall = RuntimeParityToolCall & {
 };
 
 type RuntimeParityCaptureSources = {
+  incompleteSelectedTranscript: boolean;
   sessions: Array<{
     sessionId: string;
     transcriptBytes: string;
@@ -1022,6 +1023,7 @@ async function loadRuntimeParityCaptureSources(params: {
       : {}),
   });
   const sessions: RuntimeParityCaptureSources["sessions"] = [];
+  let incompleteSelectedTranscript = false;
   for (const { entry, sessionKey } of sessionEntries) {
     const sessionId = readNonEmptyString(entry.sessionId);
     if (!sessionId) {
@@ -1045,6 +1047,10 @@ async function loadRuntimeParityCaptureSources(params: {
     } catch {
       // Ignore missing transcript files so failed cells still render.
     }
+    incompleteSelectedTranscript ||=
+      !transcriptBytes &&
+      params.preferredSessionKeys?.includes(sessionKey) === true &&
+      isRuntimeParityRootSession(entry);
     let trajectoryToolCalls: RuntimeParityObservedToolCall[] = [];
     try {
       const trajectoryEvents = await loadSqliteTrajectoryRuntimeEvents({
@@ -1062,6 +1068,7 @@ async function loadRuntimeParityCaptureSources(params: {
     }
   }
   return {
+    incompleteSelectedTranscript,
     sessions,
     transcriptBytes: sessions
       .map((session) => session.transcriptBytes)
@@ -1138,13 +1145,14 @@ export async function captureRuntimeParityCell(
 ): Promise<RuntimeParityCell> {
   const agentId = params.agentId ?? DEFAULT_AGENT_ID;
   const preferredSessionKeys = params.scenarioResult.runtimeParitySessionKeys ?? [];
-  const { sessions, transcriptBytes } = await loadSettledRuntimeParityCaptureSources({
-    gateway: params.gateway,
-    agentId,
-    poll: params.pendingToolResultPoll,
-    preferredSessionKeys,
-    waitMs: params.scenarioResult.status === "pass" ? (params.pendingToolResultWaitMs ?? 0) : 0,
-  });
+  const { sessions, transcriptBytes, incompleteSelectedTranscript } =
+    await loadSettledRuntimeParityCaptureSources({
+      gateway: params.gateway,
+      agentId,
+      poll: params.pendingToolResultPoll,
+      preferredSessionKeys,
+      waitMs: params.scenarioResult.status === "pass" ? (params.pendingToolResultWaitMs ?? 0) : 0,
+    });
   const transcriptRecords = buildTranscriptRecords(transcriptBytes);
   // Runtime-tool fixtures split happy and failure paths across root sessions.
   // Resolve each session separately so repeated tool-call ids cannot cross-link.
@@ -1180,12 +1188,17 @@ export async function captureRuntimeParityCell(
       hasForcedCodexOpenClawResponsesRecord(transcriptRecords));
   const terminalImageResultProven = hasProvenTerminalImageResult(params.scenarioResult);
   const usage = aggregateUsage(transcriptRecords);
-  const cacheContinuity = await captureQaCacheContinuity({
+  let cacheContinuity = await captureQaCacheContinuity({
     sessionIds: sessions.map((session) => session.sessionId),
     runtime: params.runtime,
     expectedUsage: usage.usage,
     evidencePath: params.cacheEvidencePath,
   });
+  if (incompleteSelectedTranscript) {
+    cacheContinuity ??= { comparisons: 0, failures: [], evidenceComplete: false };
+    cacheContinuity.evidenceComplete = false;
+    cacheContinuity.failures.push("Selected session transcript evidence is missing or unreadable.");
+  }
   return {
     runtime: params.runtime,
     transcriptBytes,

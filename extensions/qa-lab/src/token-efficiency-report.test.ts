@@ -3,6 +3,7 @@ import { once, on } from "node:events";
 import fs from "node:fs/promises";
 import { createServer } from "node:http";
 import path from "node:path";
+import { closeQaRuntimeStores } from "openclaw/plugin-sdk/qa-runtime";
 import { afterAll, describe, expect, it } from "vitest";
 import { WebSocket } from "ws";
 import { listenOnLoopback } from "../../test-support/hanging-loopback-server.js";
@@ -19,6 +20,8 @@ import {
   buildRuntimeParityCacheDiagnostics,
   type QaCacheObservation,
 } from "./runtime-parity-cache-diagnostics.js";
+import { captureRuntimeParityCell } from "./runtime-parity.js";
+import { createRuntimeParityTranscriptHarness } from "./runtime-parity.test-helper.js";
 import type {
   RuntimeParityCell,
   RuntimeParityResult,
@@ -411,21 +414,33 @@ async function captureCache(runtime = "openclaw") {
   const file = path.join(dir, "wire.jsonl");
   const stop = recorder.startQaCacheObserver(file);
   const publish = (event: object) => channel("openclaw.provider.responses").publish(event);
-  const request = (id: string, input: unknown[], extra = {}, generation?: string) =>
+  const request = (
+    id: string,
+    input: unknown[],
+    extra = {},
+    generation?: string,
+    affinity = "same",
+  ) =>
     publish({
       kind: "request",
       id,
       runtime,
       ...(generation ? { generation } : { sessionId: "session" }),
-      affinity: "same",
+      affinity,
       body: JSON.stringify({ model: "model", input, ...extra }),
     });
-  const response = (id: string, output: unknown[] = [], read = 90, extra = {}) =>
+  const response = (
+    id: string,
+    output: unknown[] = [],
+    read = 90,
+    extra = {},
+    type = "response.completed",
+  ) =>
     publish({
       kind: "response",
       id,
       body: JSON.stringify({
-        type: "response.completed",
+        type,
         response: {
           id,
           output,
@@ -834,36 +849,62 @@ it("keeps cost arithmetic diagnostic while the real CLI blocks continuity loss",
   }
 });
 
-it.each(["missing", "incoherent", "zero"] as const)(
-  "requires coherent referenced warmup evidence without billing it (%s)",
-  async (measurement) => {
-    const c = await captureCache();
+it.each([
+  [true, "missing"],
+  [true, "incoherent"],
+  [true, "zero"],
+  [false, "missing"],
+  [false, "incoherent"],
+  [false, "failed"],
+  [false, "incomplete"],
+  [false, "unrelated"],
+] as const)(
+  "qualifies required response ancestry without billing it (%s/%s)",
+  async (warmup, state) => {
+    const c = await captureCache(warmup ? "openclaw" : "codex");
     try {
-      c.request("warm", [{ role: "user", content: "retained history" }], { generate: false });
-      c.response("warm", [], 0, {
-        usage:
-          measurement === "missing"
-            ? undefined
-            : {
-                input_tokens: 0,
-                output_tokens: 0,
-                total_tokens: measurement === "incoherent" ? 1 : 0,
-                input_tokens_details: { cached_tokens: 0 },
-              },
-      });
-      c.request("first", [], { previous_response_id: "warm" });
-      c.response("first", [], 0);
+      c.publish({ kind: "binding", id: "background", sessionId: "other-session" });
+      const user = { role: "user", content: "retained history" };
+      c.request("ancestor", [user], { generate: !warmup }, warmup ? undefined : "background");
+      c.response(
+        "ancestor",
+        [],
+        90,
+        {
+          usage:
+            state === "missing"
+              ? undefined
+              : {
+                  input_tokens: warmup ? 0 : 100,
+                  output_tokens: warmup ? 0 : 5,
+                  total_tokens: state === "incoherent" ? 1 : warmup ? 0 : 105,
+                  input_tokens_details: { cached_tokens: warmup ? 0 : 90 },
+                },
+        },
+        state === "incomplete"
+          ? "response.incomplete"
+          : state === "failed" || state === "unrelated"
+            ? "response.failed"
+            : "response.completed",
+      );
+      c.request(
+        "first",
+        state === "unrelated" ? [user] : [],
+        state === "unrelated" ? {} : { previous_response_id: "ancestor" },
+      );
+      c.response("first", [], warmup ? 0 : 90);
       c.request("next", [], { previous_response_id: "first" });
-      c.response("next", [], 0);
+      c.response("next", [], warmup ? 0 : 90);
       const proof = buildQaCacheContinuity({
         observations: await c.read(),
         sessionHashes: [cacheEvidenceHash("session")],
-        runtime: "openclaw",
-        expectedUsage: usage(200, 10, 210, 0, 0),
+        runtime: warmup ? "openclaw" : "codex",
+        expectedUsage: usage(warmup ? 200 : 20, 10, 210, warmup ? 0 : 180, 0),
       });
-      expect(proof.evidenceComplete).toBe(measurement === "zero");
-      if (measurement === "zero") {
-        expect(proof).toMatchObject({ comparisons: 1, failures: [] });
+      const valid = state === "zero" || state === "incomplete" || state === "unrelated";
+      expect(proof.evidenceComplete).toBe(valid);
+      if (valid) {
+        expect(proof).toMatchObject({ comparisons: warmup ? 2 : 1, failures: [] });
       } else {
         expect(proof.failures).not.toEqual([]);
       }
@@ -972,5 +1013,134 @@ it("does not reset a lineage when an old compaction checkpoint returns", async (
     expect((await c.inspect()).failures).toContain("Previous provider history was rewritten.");
   } finally {
     c.stop();
+  }
+});
+
+it.each([
+  [0, "tools"],
+  [90, "tools"],
+  [90, "instructions"],
+  [90, "affinity"],
+  [90, "model"],
+  [90, "compaction"],
+] as const)("qualifies referenced warmup continuity (%s/%s)", async (read, change) => {
+  const c = await captureCache("codex");
+  try {
+    const user = { role: "user", content: "retained warmup prompt" };
+    const declarations = { tools: [{ type: "function", name: "probe" }], instructions: "stable" };
+    c.request("warmup", [user], { ...declarations, generate: false });
+    c.response("warmup", [], read, {
+      usage: {
+        input_tokens: read ? 100 : 0,
+        output_tokens: 0,
+        total_tokens: read ? 100 : 0,
+        input_tokens_details: { cached_tokens: read },
+      },
+    });
+    const next = {
+      tools: change === "tools" ? [] : declarations.tools,
+      instructions: change === "instructions" ? "changed" : declarations.instructions,
+      model: change === "model" ? "other" : "model",
+    };
+    const affinity = change === "affinity" ? "changed" : "same";
+    c.request(
+      "first",
+      change === "compaction" ? [{ type: "compaction", encrypted_content: "checkpoint" }] : [],
+      { ...next, previous_response_id: "warmup" },
+      undefined,
+      affinity,
+    );
+    c.response("first", [], 0);
+    c.request("next", [], { ...next, previous_response_id: "first" }, undefined, affinity);
+    c.response("next", [], 0);
+    const proof = buildQaCacheContinuity({
+      observations: await c.read(),
+      sessionHashes: [cacheEvidenceHash("session")],
+      runtime: "codex",
+      expectedUsage: usage(200, 10, 210, 0, 0),
+    });
+    expect(proof.evidenceComplete).toBe(true);
+    expect(proof.failures).toEqual(
+      change === "model" || change === "compaction"
+        ? []
+        : [change === "affinity" ? "Cache affinity changed." : change + " changed"],
+    );
+  } finally {
+    c.stop();
+  }
+});
+
+it("keeps explicitly selected missing transcripts incomplete while rendering cells", async () => {
+  const c = await captureCache();
+  const { seedRuntimeParityTranscript } = createRuntimeParityTranscriptHarness();
+  try {
+    const user = { role: "user", content: "retained" };
+    c.request("first", [user]);
+    c.response("first");
+    c.request("next", [], { previous_response_id: "first" });
+    c.response("next");
+    await seedRuntimeParityTranscript({
+      tempRoot: c.dir,
+      sessionId: "session",
+      sessionKey: "agent:qa:healthy",
+      messages: [1, 2].flatMap(() => [
+        user,
+        {
+          role: "assistant",
+          provider: "openai",
+          api: "openai-responses",
+          content: "done",
+          usage: { input: 10, output: 5, totalTokens: 105, cacheRead: 90, cacheWrite: 0 },
+        },
+      ]),
+    });
+    const missing = {
+      tempRoot: c.dir,
+      sessionId: "missing",
+      sessionKey: "agent:qa:missing",
+      messages: [],
+    };
+    await seedRuntimeParityTranscript(missing);
+    await seedRuntimeParityTranscript({
+      ...missing,
+      sessionId: "heartbeat",
+      sessionKey: "agent:qa:heartbeat",
+      heartbeatIsolatedBaseSessionKey: "agent:qa:healthy",
+    });
+    const capture = (keys: string[], status: "pass" | "fail" = "pass") =>
+      captureRuntimeParityCell({
+        runtime: "openclaw",
+        runtimeSelection: "configured",
+        gateway: { tempRoot: c.dir },
+        scenarioResult: { status, runtimeParitySessionKeys: keys },
+        wallClockMs: 1,
+        cacheEvidencePath: path.join(c.dir, "wire.jsonl"),
+      });
+    const healthy = await capture(["agent:qa:healthy", "agent:qa:heartbeat"]);
+    expect(healthy.cacheDiagnostics?.continuity).toEqual({
+      comparisons: 1,
+      evidenceComplete: true,
+      failures: [],
+    });
+    expect((await capture([])).cacheDiagnostics?.continuity).toEqual(
+      healthy.cacheDiagnostics?.continuity,
+    );
+    for (const status of ["pass", "fail"] as const) {
+      const incomplete = await capture(["agent:qa:healthy", missing.sessionKey], status);
+      expect(incomplete.usage).toEqual(healthy.usage);
+      expect(incomplete.finalText).toBe("done");
+      expect(incomplete.cacheDiagnostics?.continuity).toEqual({
+        comparisons: 1,
+        evidenceComplete: false,
+        failures: ["Selected session transcript evidence is missing or unreadable."],
+      });
+    }
+    await seedRuntimeParityTranscript({ ...missing, messages: [{ role: "user", content: [] }] });
+    const readable = await capture(["agent:qa:healthy", missing.sessionKey]);
+    expect(readable.usage).toEqual(healthy.usage);
+    expect(readable.cacheDiagnostics?.continuity).toEqual(healthy.cacheDiagnostics?.continuity);
+  } finally {
+    c.stop();
+    await closeQaRuntimeStores(c.dir);
   }
 });

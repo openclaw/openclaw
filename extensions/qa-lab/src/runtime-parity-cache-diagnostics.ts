@@ -445,17 +445,14 @@ export function buildQaCacheContinuity(params: {
           Object.keys({ ...before.parameters, ...request.parameters }).find(
             (key) => before.parameters[key] !== request.parameters[key],
           );
-        const warmedPrevious =
+        const referencedWarmup =
           previous &&
           previous.request.warmup &&
-          previous.warmRead !== null &&
           previous.request.model === request.model &&
-          previous.request.affinity === request.affinity &&
-          !changedParameter(previous.request) &&
           !request.compaction.some((item) => !previous.request.compaction.includes(item))
             ? previous
             : undefined;
-        const prior = tracked ? (sessions.get(sessionId!) ?? warmedPrevious) : undefined;
+        const prior = tracked ? (sessions.get(sessionId!) ?? referencedWarmup) : undefined;
         const checkpoints =
           prior && prior.request.model === request.model ? prior.checkpoints : new Set<string>();
         const sameLineage =
@@ -465,16 +462,24 @@ export function buildQaCacheContinuity(params: {
         if (tracked && !request.model) {
           throw new Error("Missing model identity.");
         }
-        if (sameLineage) {
-          if (prior.request.affinity !== request.affinity) {
+        for (const baseline of [
+          sameLineage ? prior : undefined,
+          tracked && prior !== referencedWarmup ? referencedWarmup : undefined,
+        ]) {
+          if (!baseline) {
+            continue;
+          }
+          if (baseline.request.affinity !== request.affinity) {
             continuityFailure ??= "Cache affinity changed.";
           }
-          const changed = changedParameter(prior.request);
+          const changed = changedParameter(baseline.request);
           if (changed) {
             continuityFailure ??= changed + " changed";
           }
+        }
+        if (sameLineage) {
           const comparedRequest =
-            warmedPrevious && prior !== warmedPrevious ? warmedPrevious.request : request;
+            referencedWarmup && prior !== referencedWarmup ? referencedWarmup.request : request;
           const retryInput = !comparedRequest.previousResponseId && prior.retryInput;
           const histories = retryInput ? [retryInput] : [[...prior.request.input, ...prior.output]];
           if (!retryInput && !comparedRequest.previousResponseId && entry.runtime === "openclaw") {
@@ -500,9 +505,9 @@ export function buildQaCacheContinuity(params: {
         }
         if (
           tracked &&
-          warmedPrevious &&
+          referencedWarmup &&
           !sameLineage &&
-          warmedPrevious.request.input.length + warmedPrevious.output.length > 0
+          referencedWarmup.request.input.length + referencedWarmup.output.length > 0
         ) {
           proof.comparisons++;
         }
@@ -524,11 +529,12 @@ export function buildQaCacheContinuity(params: {
             : entry.input,
           replayOutput: [],
           tracked,
-          warmRead: warmedPrevious
-            ? Math.max(sameLineage ? (prior.warmRead ?? 0) : 0, warmedPrevious.warmRead ?? 0)
-            : sameLineage
-              ? prior.warmRead
-              : null,
+          warmRead:
+            referencedWarmup && referencedWarmup.warmRead !== null
+              ? Math.max(sameLineage ? (prior.warmRead ?? 0) : 0, referencedWarmup.warmRead)
+              : sameLineage
+                ? prior.warmRead
+                : null,
         };
         if (tracked) {
           sessions.set(sessionId!, attempt);
@@ -554,16 +560,19 @@ export function buildQaCacheContinuity(params: {
       if (attempt.request.warmup && (entry.status !== "completed" || !usage)) {
         continue;
       }
+      if (
+        required.has(entry.id) &&
+        ((entry.status !== "completed" && entry.status !== "incomplete") || !usage)
+      ) {
+        throw new Error("Missing or incoherent provider usage.");
+      }
       responses.set(entry.responseId, attempt);
-      if (!attempt.tracked) {
+      if (!attempt.tracked || !usage) {
         if (attempt.request.warmup && usage) {
           const warmed = usage.cacheRead + (usage.cacheWrite ?? 0);
           attempt.warmRead = warmed > 0 ? warmed : null;
         }
         continue;
-      }
-      if ((entry.status !== "completed" && entry.status !== "incomplete") || !usage) {
-        throw new Error("Missing or incoherent provider usage.");
       }
       totals.totalTokens += usage.totalTokens;
       totals.outputTokens += usage.outputTokens;
