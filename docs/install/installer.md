@@ -304,8 +304,11 @@ updating it and refuse incomplete checkouts or nonempty non-repository paths.
 When another worktree owns a requested branch, `install.sh` and `install-cli.sh`
 check out its selected commit detached. For `main`, they begin at the local branch
 and rebase onto `origin/main` only when Git updates are enabled; other branch
-selectors use the fetched `origin` branch.
-These remain moving-branch installs even when `HEAD` is detached.
+selectors use the fetched `origin` branch. If a local non-`main` branch contains
+commits absent from that remote branch, the installers leave the local branch
+unchanged and install the remote commit detached. Switch back to the local branch
+to continue your work. Branches without local-only commits still advance to the
+remote tip. These remain moving-branch installs even when `HEAD` is detached.
 
 With `--install-method git`, `install.sh` and `install-cli.sh` accept a full
 40-character commit SHA through `--version`. The installer uses the existing

@@ -124,6 +124,33 @@ export function createInstallGitBranchFallbackFixtureScript(scriptPath: string, 
       selected="$(git -C "$repo" rev-parse HEAD)"
       printf 'selected=%s branch=%s kind=%s\\n' "$selected" "$branch_head" "$GIT_REF_KIND"
       [[ "$selected" == "$branch_head" && "$GIT_REF_KIND" == "moving" ]]
+      git -C "$repo" config user.email test@example.invalid
+      git -C "$repo" config user.name test
+      for state in behind ahead diverged; do
+        git -C "$repo" checkout -q "$ref"
+        if [[ "$state" != behind ]]; then
+          printf 'local work %s\\n' "$state" > "$repo/local.txt"
+          git -C "$repo" add local.txt
+          git -C "$repo" commit -qm local
+        fi
+        local_head="$(git -C "$repo" rev-parse HEAD)"
+        if [[ "$state" != ahead ]]; then
+          printf '%s\\n' "$state" > "$seed/state.txt"
+          git -C "$seed" commit -qam "$state"
+          git -C "$seed" push -q origin "refs/heads/$ref"
+          branch_head="$(git -C "$seed" rev-parse HEAD)"
+        fi
+        checkout_git_openclaw_ref "$repo" "$ref"
+        [[ "$(git -C "$repo" rev-parse HEAD)" == "$branch_head" ]]
+        [[ -z "$(git -C "$repo" status --porcelain)" ]]
+        if [[ "$state" == behind ]]; then
+          [[ "$(git -C "$repo" rev-parse "refs/heads/$ref")" == "$branch_head" ]]
+        else
+          [[ "$(git -C "$repo" rev-parse "refs/heads/$ref")" == "$local_head" ]]
+          [[ "$(git -C "$repo" show "$ref:local.txt")" == "local work $state" ]]
+        fi
+        printf 'preserved=%s\\n' "$state"
+      done
     `;
 }
 

@@ -471,7 +471,11 @@ checkout_git_openclaw_ref() {
             if [[ "$namespace" == "heads" ]]; then
                 installer_step "Fetching requested version" git -C "$repo_dir" fetch --no-tags origin "refs/heads/${ref}:refs/remotes/origin/${ref}"
                 local checkout_args=(-B "$ref")
-                [[ -z "$branch_worktree" ]] || checkout_args=(--detach)
+                if [[ -n "$branch_worktree" ]] ||
+                    { git -C "$repo_dir" show-ref --verify --quiet "refs/heads/${ref}" &&
+                      ! git -C "$repo_dir" merge-base --is-ancestor "refs/heads/${ref}" "refs/remotes/origin/${ref}"; }; then
+                    checkout_args=(--detach)
+                fi
                 installer_step "Checking out ${ref}" git -C "$repo_dir" checkout "${checkout_args[@]}" "origin/$ref"
                 GIT_REF_KIND="moving"
             else
