@@ -39,6 +39,7 @@ import {
 import { createServiceRestartIntent } from "./lifecycle-restart-intent.js";
 import {
   buildDaemonServiceSnapshot,
+  type DaemonActionResponse,
   createDaemonActionContext,
   mergeWarnings,
 } from "./response.js";
@@ -202,6 +203,7 @@ export async function runServiceUninstall(params: {
 }
 
 export async function runServiceStart(params: {
+  retainedNewerRelease?: DaemonActionResponse["retainedNewerRelease"];
   serviceNoun: string;
   service: GatewayService;
   renderStartHints: () => string[];
@@ -222,6 +224,7 @@ export async function runServiceStart(params: {
   const { stdout, warnings, emitMessage, fail } = createDaemonActionContext({
     action: "start",
     json,
+    retainedNewerRelease: params.retainedNewerRelease,
   });
   const warn = json ? (message: string) => warnings.push(message) : undefined;
   let postCheckFailed = false;
@@ -498,6 +501,7 @@ export async function runServiceStop(params: {
 }
 
 export async function runServiceRestart(params: {
+  retainedNewerRelease?: DaemonActionResponse["retainedNewerRelease"];
   serviceNoun: string;
   service: GatewayService;
   renderStartHints: () => string[];
@@ -523,6 +527,7 @@ export async function runServiceRestart(params: {
   const { stdout, warnings, emitMessage, fail } = createDaemonActionContext({
     action: "restart",
     json,
+    retainedNewerRelease: params.retainedNewerRelease,
   });
   const warn = json ? (message: string) => warnings.push(message) : undefined;
   const renderRestartFailureHints = (error: unknown) => {

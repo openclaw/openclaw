@@ -9,6 +9,7 @@ import { classifySystemdUnavailableDetail } from "../../daemon/systemd-unavailab
 import { isWSL } from "../../infra/wsl.js";
 import { defaultRuntime } from "../../runtime.js";
 import { createNullWriter } from "../../shared/null-writer.js";
+import type { RetainedNewerRelease } from "../../update/cli.js";
 import type { GatewayRestartSnapshot } from "./restart-health.types.js";
 
 type DaemonAction = "install" | "uninstall" | "start" | "stop" | "restart";
@@ -35,6 +36,7 @@ export type DaemonActionResponse = {
     text: string;
   }[];
   warnings?: string[];
+  retainedNewerRelease?: RetainedNewerRelease;
   definitionBackup?: GatewayServiceDefinitionBackupReceipt;
   service?: ReturnType<typeof buildDaemonServiceSnapshot>;
   readiness?: GatewayRestartSnapshot;
@@ -82,6 +84,7 @@ export function mergeWarnings(
 export function createDaemonActionContext(params: {
   action: DaemonAction;
   json: boolean;
+  retainedNewerRelease?: RetainedNewerRelease;
   definitionBackup?: () => GatewayServiceDefinitionBackupReceipt | undefined;
 }) {
   const warnings: string[] = [];
@@ -93,6 +96,9 @@ export function createDaemonActionContext(params: {
     const definitionBackup = params.definitionBackup?.();
     const payloadWithContext: DaemonActionResponse = {
       action: params.action,
+      ...(payload.ok && params.retainedNewerRelease
+        ? { retainedNewerRelease: params.retainedNewerRelease }
+        : {}),
       ...(definitionBackup ? { definitionBackup } : {}),
       ...payload,
       hintItems:

@@ -935,6 +935,7 @@ it.each([
   { manager: "npm", version: "2026.11.10", target: true, action: "restart", pending: false },
   { manager: "npm", version: "2026.11.10", target: false, action: "start", pending: true },
   { manager: "bun", version: "2026.11.10", target: true, action: "restart", pending: false },
+  { manager: "bun", version: "2026.11.7", target: false, action: "restart", pending: false },
 ] as const)(
   "lets the resident update from $manager $version without an implicit downgrade ($action, pending=$pending)",
   async ({ manager, version, target, action, pending }) => {
@@ -976,6 +977,22 @@ it.each([
     if (action) {
       vi.spyOn(openclawRoot, "resolveOpenClawPackageRoot").mockResolvedValue(frontend);
       const stdout = vi.spyOn(process.stdout, "write").mockImplementation(() => true);
+      if (!target && !pending) {
+        for (const [dir, buildId] of [
+          [frontend, "installed"],
+          [resident, "selected"],
+        ] as const) {
+          await fs.mkdir(path.join(dir, "dist"), { recursive: true });
+          await fs.writeFile(path.join(dir, "dist/build-info.json"), JSON.stringify({ buildId }));
+        }
+        expect(await tryAdoptInstalledPackageForGateway({ json: true, action })).toEqual({
+          installedBuildId: "installed",
+          version: "2026.11.8",
+          buildId: "selected",
+        });
+        await expect(fs.stat(receipt)).rejects.toMatchObject({ code: "ENOENT" });
+        return;
+      }
       expect(await tryAdoptInstalledPackageForGateway({ json: true, action })).toBe(
         pending ? "prepared-without-forwarding" : undefined,
       );

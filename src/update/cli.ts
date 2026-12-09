@@ -135,11 +135,17 @@ export type ReleaseUpdateOptions = {
   yes?: boolean;
 };
 
+export type RetainedNewerRelease = {
+  installedBuildId: string;
+  version: string;
+  buildId: string;
+};
+
 /** Prepare for an admitted managed action; its native owner still activates the release. */
 export async function tryAdoptInstalledPackageForGateway(opts: {
   json: boolean;
   action: "start" | "restart";
-}): Promise<string | false | undefined> {
+}): Promise<string | false | RetainedNewerRelease | undefined> {
   const pending = await readTrial();
   if (pending?.phase === "pending") {
     return pending.runId;
@@ -152,6 +158,9 @@ export async function tryAdoptInstalledPackageForGateway(opts: {
     { json: opts.json, runningRoot, restart: false },
     opts.action,
   );
+  if (typeof delegated === "object") {
+    return delegated;
+  }
   if (!delegated) {
     return undefined;
   }
@@ -190,7 +199,7 @@ export async function waitForReleaseUpdateFailure(): Promise<string | undefined>
 async function delegateInstalledPackageUpdate(
   opts: ReleaseUpdateOptions,
   action?: "start" | "restart",
-): Promise<boolean> {
+): Promise<boolean | RetainedNewerRelease> {
   const frontend = await resolveInstalledPackageFrontend(opts.runningRoot);
   if (!frontend) {
     return false;
@@ -214,7 +223,7 @@ async function delegateInstalledPackageUpdate(
     opts.json ? defaultRuntime.error(message) : defaultRuntime.log(message);
   if (order === -1) {
     notice(
-      `The managed Gateway is newer than this installed package. It was not downgraded. To use ${frontend.version}, run: ${formatCliCommand(`openclaw update --tag ${frontend.version}`)}`,
+      `The managed Gateway is newer than this installed package. It was not downgraded. To try switching to ${frontend.version}, run: ${formatCliCommand(`openclaw update --tag ${frontend.version}`)}`,
     );
   }
   if (sameBuild || order === -1) {
@@ -225,6 +234,13 @@ async function delegateInstalledPackageUpdate(
     );
   }
   if (action && !installedTarget) {
+    if (opts.json && order === -1 && frontend.buildId && frontend.selectedBuildId) {
+      return {
+        installedBuildId: frontend.buildId,
+        version: frontend.selectedVersion,
+        buildId: frontend.selectedBuildId,
+      };
+    }
     if (!sameBuild && order !== -1) {
       notice(
         `CLI and active release have different or unknown builds. Run: ${formatCliCommand("openclaw update")}`,
