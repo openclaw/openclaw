@@ -575,7 +575,11 @@ Gemini 3.1 Live accepts conversational text through realtime input and uses
 sequential function calling. OpenClaw omits the older `NON_BLOCKING`, function
 response scheduling, and affective-dialog fields for this model. Prefer
 `thinkingLevel`; configured positive `thinkingBudget` values are mapped to the
-nearest supported level, while `-1` leaves Google's default in place. See the
+nearest supported level, while `-1` leaves Google's default in place. When the
+session has a language, such as a Voice Call brief language, every Gemini Live
+model gets a reply-language instruction, and Gemini 3.1 Live also gets it as
+`speechConfig.languageCode`. Gemini 3.8 and 4 Live ignore that field and Gemini
+2.5 native audio rejects it, so OpenClaw sends it only to 3.1. See the
 [Gemini Live capability comparison](https://ai.google.dev/gemini-api/docs/live-api/capabilities).
 </Note>
 

@@ -3,6 +3,7 @@ import {
   buildCallBriefInstructions,
   buildCallVoicemailSpeechInstructions,
   CallBriefSchema,
+  resolveCallTranscriptionLanguage,
   resolveCallVoicemailMessage,
 } from "./call-brief.js";
 import { buildCallbackMetadata } from "./manager/callbacks.js";
@@ -143,4 +144,22 @@ it("rejects oversized and unknown brief fields while keeping all fields optional
     }).success,
   ).toBe(false);
   expect(CallBriefSchema.safeParse({ allowPayments: true }).success).toBe(false);
+});
+
+it.each([
+  ["he", "he"],
+  ["he-IL", "he"],
+  ["he_IL", "he"],
+  ["iw", "he"],
+  ["Hebrew", "he"],
+  ["עברית", "he"],
+  ["Русский", "ru"],
+  ["Akan", "ak"],
+  ["Hebrew, informal", undefined],
+  ["Русский или иврит", undefined],
+  ["Cantonese or English", undefined],
+  ["Klingon", undefined],
+  [undefined, undefined],
+] as const)("resolves brief language %s to %s", (language, expected) => {
+  expect(resolveCallTranscriptionLanguage(call({ language }))).toBe(expected);
 });

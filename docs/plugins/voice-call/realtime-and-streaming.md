@@ -129,10 +129,11 @@ Every brief field is optional:
 | `successCriteria`    | What counts as completing the task.                                                |
 | `maxDurationSeconds` | Positive integer override, capped by plugin `maxDurationSeconds`.                  |
 
-For realtime transcription, a recognized two-letter language code such as `cs`
-also supplies the input-language hint. Regional tags such as `cs-CZ` use their
-base language. Free-form descriptions remain voice instructions only; they are
-not sent as transcription language codes.
+A recognized language tag or language name, such as `cs`, `cs-CZ`, `Czech`, or
+`čeština`, becomes the session language as its two-letter base code. Realtime
+transcription uses it as the input language, and Google Gemini Live also gets a
+reply-language instruction. Other descriptions, such as `Czech, informal`,
+remain voice instructions only.
 
 The encoded brief is limited to 8,000 characters. See the plugin README for
 individual field limits and a plumber booking example. Treat both the brief

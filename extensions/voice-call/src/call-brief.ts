@@ -9,21 +9,45 @@ function readBrief(call: CallRecord): CallBrief | undefined {
   return parsed.success ? parsed.data : undefined;
 }
 
+const englishLanguageNames = new Intl.DisplayNames(["en"], { type: "language", fallback: "none" });
+let languageCodesByName: Map<string, string> | undefined;
+
 export function resolveCallTranscriptionLanguage(call: CallRecord): string | undefined {
-  const hint = readBrief(call)?.language;
+  const hint = readBrief(call)?.language?.trim().toLocaleLowerCase();
   if (!hint) {
     return undefined;
   }
+  let language: string;
   try {
-    const language = new Intl.Locale(hint).language;
-    // Transcription expects ISO 639-1, not the brief's free-form voice instructions.
-    return /^[a-z]{2}$/.test(language) &&
-      new Intl.DisplayNames(["en"], { type: "language", fallback: "none" }).of(language)
-      ? language
-      : undefined;
+    const [tag] = Intl.getCanonicalLocales(hint.replaceAll("_", "-"));
+    language = tag ? new Intl.Locale(tag).language : "";
   } catch {
-    return undefined;
+    language = "";
   }
+  if (language.length === 2 && englishLanguageNames.of(language)) {
+    return language;
+  }
+  if (!languageCodesByName) {
+    languageCodesByName = new Map();
+    const letters = "abcdefghijklmnopqrstuvwxyz".split("");
+    for (const code of letters.flatMap((first) => letters.map((next) => first + next))) {
+      const english = englishLanguageNames.of(code);
+      if (
+        !english ||
+        Intl.getCanonicalLocales(code)[0] !== code ||
+        new Intl.Locale(code).language !== code
+      ) {
+        continue;
+      }
+      const native = new Intl.DisplayNames([code], { type: "language", fallback: "none" }).of(code);
+      for (const name of [english, native]) {
+        if (name && !languageCodesByName.has(name.toLocaleLowerCase())) {
+          languageCodesByName.set(name.toLocaleLowerCase(), code);
+        }
+      }
+    }
+  }
+  return languageCodesByName.get(hint);
 }
 
 // Carrier speech cannot translate arbitrary language descriptions; realtime speech can.
