@@ -205,6 +205,24 @@ describe("personal navigation rail", () => {
     }
   });
 
+  it("presses rail Home while the Home dock is open", async () => {
+    const { context, dom } = await fixture();
+    const pressed = () => dom.query(".sidebar-footer-bar__home")!.getAttribute("aria-pressed");
+    let homeOpen = true;
+    context.assistantDock.attach({
+      get homeOpen() {
+        return homeOpen;
+      },
+      openSessionKey: null,
+      openSession: vi.fn(),
+      closeSession: vi.fn(),
+    });
+    await waitForSolid(() => expect(pressed()).toBe("true"));
+    homeOpen = false;
+    context.assistantDock.notify();
+    await waitForSolid(() => expect(pressed()).toBe("false"));
+  });
+
   it("spins rail Home only after a child is confirmed running", async () => {
     const { sidebar, sessions, result, dom } = await fixture();
     const key = "agent:main:main";
