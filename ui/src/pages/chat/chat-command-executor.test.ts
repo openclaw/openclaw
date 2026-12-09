@@ -609,6 +609,97 @@ describe("executeSlashCommand directives", () => {
     }
   });
 
+  it("keeps the partial card when a retry read fails", async () => {
+    vi.useFakeTimers();
+    try {
+      let windowReads = 0;
+      const request = vi.fn(async (method: string, params?: unknown) => {
+        if (method === "sessions.describe") {
+          return { session: row("agent:main:main", { model: "gpt-4.1-mini" }) };
+        }
+        if (method === "sessions.usage") {
+          const range = (params as { range?: unknown } | undefined)?.range;
+          if (range === "all") {
+            return {
+              sessions: [{ key: "agent:main:main", usage: defaultSessionUsage }],
+              totals: { totalCost: 0.0041, missingCostEntries: 0 },
+              aggregates: {},
+            };
+          }
+          windowReads += 1;
+          if (windowReads > 1) {
+            throw new Error("overview read timed out");
+          }
+          return usageCostWindow({
+            cacheStatus: { status: "partial", cachedFiles: 0, pendingFiles: 2, staleFiles: 2 },
+          });
+        }
+        throw new Error(`unexpected method: ${method}`);
+      });
+      const pending = runCommand(request, "usage", "cost");
+      await vi.runAllTimersAsync();
+      const result = await pending;
+      // The successful initial pair survives with its incomplete-data warning.
+      expect(result.failed).toBeUndefined();
+      expect(
+        result.content?.endsWith(resultText("usage.costCacheNote", { status: "partial" })),
+      ).toBe(true);
+      const windowCalls = request.mock.calls.filter(
+        ([method, params]) =>
+          method === "sessions.usage" && (params as { range?: string })?.range === "30d",
+      );
+      expect(windowCalls).toHaveLength(2);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("surfaces a retry read failure when the command was cancelled", async () => {
+    vi.useFakeTimers();
+    try {
+      let current = true;
+      let windowReads = 0;
+      const request = vi.fn(async (method: string, params?: unknown) => {
+        if (method === "sessions.describe") {
+          return { session: row("agent:main:main", { model: "gpt-4.1-mini" }) };
+        }
+        if (method === "sessions.usage") {
+          const range = (params as { range?: unknown } | undefined)?.range;
+          if (range === "all") {
+            return {
+              sessions: [{ key: "agent:main:main", usage: defaultSessionUsage }],
+              totals: { totalCost: 0.0041, missingCostEntries: 0 },
+              aggregates: {},
+            };
+          }
+          windowReads += 1;
+          if (windowReads > 1) {
+            current = false;
+            throw new Error("connection lost");
+          }
+          return usageCostWindow({
+            cacheStatus: { status: "partial", cachedFiles: 0, pendingFiles: 2, staleFiles: 2 },
+          });
+        }
+        throw new Error(`unexpected method: ${method}`);
+      });
+      const pending = executeSlashCommand(
+        createTestGatewayClient(request),
+        "agent:main:main",
+        "usage",
+        "cost",
+        { isCurrent: () => current },
+      );
+      await vi.advanceTimersByTimeAsync(250);
+      await vi.runAllTimersAsync();
+      const result = await pending;
+      // Cancellation still surfaces: the retry error is not swallowed.
+      expect(result.failed).toBe(true);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("stops retrying a partial cost read when the command loses currentness", async () => {
     vi.useFakeTimers();
     try {

@@ -614,7 +614,16 @@ async function executeUsageCost(
         break; // Cancelled mid-wait; the assert below surfaces the cancelled state.
       }
       assertCurrentSlashCommand(context);
-      [lifetime, usageWindow] = await requestUsageCostReads(client, sessionKey, agentQuery);
+      try {
+        [lifetime, usageWindow] = await requestUsageCostReads(client, sessionKey, agentQuery);
+      } catch (err) {
+        // The refresh is optional: a failed retry must not discard the successful
+        // partial card. Only a cancelled command should surface the error.
+        if (context.runRequest?.signal.aborted || context.isCurrent?.() === false) {
+          throw err;
+        }
+        break;
+      }
       assertCurrentSlashCommand(context);
     }
     assertCurrentSlashCommand(context);
