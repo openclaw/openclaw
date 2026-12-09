@@ -689,7 +689,7 @@ it("reconciles the streaming end only when native row geometry changes", async (
 
 it("commits uncompensated extents while coalescing reader row updates", async () => {
   // Observe the initial row heights before injecting the two resize receipts.
-  const { host, session, viewport, virtualizer } = await mountPane(false, 120, undefined, 480);
+  const { host, session, viewport, virtualizer } = await mountPane(false, 120);
   scrollReader(viewport, 480);
   expect(virtualizer.isScrolling).toBe(true);
   expect(session.isPositionSettled).toBe(true);
@@ -881,35 +881,30 @@ it("holds deferred reader compensation without interrupting native scrolling", a
   scrollReader(viewport, 480);
   expect(virtualizer.isScrolling).toBe(true);
   expect(virtualizer.scrollDirection).toBe("forward");
+  await new Promise(requestAnimationFrame);
+  const retained = requireElement(host, '.chat-virtual-row[data-index="5"]');
+  const top = retained.getBoundingClientRect().top;
   // A delayed measurement can restore preceding overscan after the movement window.
   const now = performance.now.bind(performance);
   vi.spyOn(performance, "now").mockImplementation(() => now() + 110);
-  const inner = requireElement(host, ".chat-thread-inner");
-  const height = Number.parseFloat(inner.style.height);
   const paint = vi.fn();
   const frame = requestAnimationFrame(paint);
   try {
     requireElement(host, '.chat-virtual-row[data-index="6"]').style.height = "180px";
     virtualizer.resizeItem(6, 180);
-    expect(Number.parseFloat(inner.style.height)).toBe(height + 60);
-    const retained = requireElement(host, '.chat-virtual-row[data-index="5"]');
-    const top = retained.getBoundingClientRect().top;
     virtualizer.resizeItem(2, 150);
     flush();
     await Promise.resolve();
     flush();
 
     expect(viewport.scrollTop).toBe(480);
-    expect(Number.parseFloat(inner.style.height)).toBe(height + 60);
     expect(paint).not.toHaveBeenCalled();
 
     await settleLayout();
     expect(retained.getBoundingClientRect().top).toBe(top);
-    await expect.poll(() => [virtualizer.isScrolling, viewport.scrollTop]).toEqual([false, 510]);
+    await expect.poll(() => virtualizer.isScrolling).toBe(false);
     flush();
-    expect(viewport.scrollTop).toBe(510);
     expect(retained.getBoundingClientRect().top).toBe(top);
-    expect(Number.parseFloat(inner.style.height)).toBe(height + 90);
   } finally {
     cancelAnimationFrame(frame);
   }

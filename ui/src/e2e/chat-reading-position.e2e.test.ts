@@ -242,48 +242,54 @@ suite.define(() => {
     },
   );
 
-  it.each(engines.flatMap((engine) => [40, 105, 180].map((edge) => [engine, edge] as const)))(
-    "keeps the paragraph below a rendering diagram still (%s, %ipx from the top)",
-    async (engine, edge) => {
-      await withEngine(engine, async (page) => {
-        const held = await holdModuleResponse(
-          page,
-          controlUiE2eBuiltModuleRequest("ui/src/components/markdown-mermaid.tsx"),
-        );
-        await installMockGateway(page, {
-          historyMessages: [
-            ...notes(1, 8),
-            {
-              role: "assistant",
-              content: "```mermaid\n" + diagram + "\n```\n\n" + marker,
-              timestamp: 1_800_000_100_000,
-            },
-            ...notes(10, 20),
-          ],
-        });
-        try {
-          await page.goto(suite.server.baseUrl + "chat");
-          const thread = threadOf(page);
-          await thread.getByText("Field note 20.", { exact: false }).waitFor();
-          const text = thread.getByText(marker, { exact: true });
-          for (let step = 0; step < 40 && (await text.count()) === 0; step++) {
-            await scrollUp(page, thread, engine, 400);
-            await waitForTranscriptScrollIdle(thread);
-          }
-          await held.request;
-          await placeAt(thread, text, edge);
-          const before = await topIn(thread, text);
-          expect(Math.abs(before - edge)).toBeLessThan(2);
-          held.release();
-          await page.locator("openclaw-mermaid img").first().waitFor({ state: "attached" });
-          await waitForTranscriptScrollIdle(thread);
-          expect(Math.abs((await topIn(thread, text)) - before)).toBeLessThanOrEqual(1);
-        } finally {
-          held.release();
-        }
+  it.each(
+    engines.flatMap((engine) =>
+      [40, 105, 180, "just below the top third"].map((edge) => [engine, edge] as const),
+    ),
+  )("keeps the paragraph below a rendering diagram still (%s, %s)", async (engine, edge) => {
+    await withEngine(engine, async (page) => {
+      const held = await holdModuleResponse(
+        page,
+        controlUiE2eBuiltModuleRequest("ui/src/components/markdown-mermaid.tsx"),
+      );
+      await installMockGateway(page, {
+        historyMessages: [
+          ...notes(1, 8),
+          {
+            role: "assistant",
+            content: "```mermaid\n" + diagram + "\n```\n\n" + marker,
+            timestamp: 1_800_000_100_000,
+          },
+          ...notes(10, 20),
+        ],
       });
-    },
-  );
+      try {
+        await page.goto(suite.server.baseUrl + "chat");
+        const thread = threadOf(page);
+        await thread.getByText("Field note 20.", { exact: false }).waitFor();
+        const text = thread.getByText(marker, { exact: true });
+        for (let step = 0; step < 40 && (await text.count()) === 0; step++) {
+          await scrollUp(page, thread, engine, 400);
+          await waitForTranscriptScrollIdle(thread);
+        }
+        await held.request;
+        if (typeof edge === "number") {
+          await placeAt(thread, text, edge);
+          expect(Math.abs((await topIn(thread, text)) - edge)).toBeLessThan(2);
+        } else {
+          const third = await thread.evaluate((element) => element.clientHeight / 3);
+          await placeAt(thread, thread.locator(".markdown-mermaid").first(), third + 8);
+        }
+        const before = await topIn(thread, text);
+        held.release();
+        await page.locator("openclaw-mermaid img").first().waitFor({ state: "attached" });
+        await waitForTranscriptScrollIdle(thread);
+        expect(Math.abs((await topIn(thread, text)) - before)).toBeLessThanOrEqual(1);
+      } finally {
+        held.release();
+      }
+    });
+  });
 
   it.each(engines)(
     "keeps the visible message still when older history lands at rest (%s)",

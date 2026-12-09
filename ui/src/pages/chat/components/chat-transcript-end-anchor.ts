@@ -203,6 +203,17 @@ export class TranscriptEndAnchor {
     return this.lastOffset !== null && this.isRecordedEnd(this.lastOffset, tolerance);
   }
 
+  holdsEnd(element: HTMLDivElement | null): boolean {
+    const end = maxTranscriptScrollOffset(element);
+    return (
+      element !== null &&
+      end !== null &&
+      this.offset !== null &&
+      Math.abs(element.scrollTop - this.offset) <= 1 &&
+      Math.abs(end - this.offset) <= 1
+    );
+  }
+
   clear(): void {
     this.cancelComposerResize();
     this.offset = null;

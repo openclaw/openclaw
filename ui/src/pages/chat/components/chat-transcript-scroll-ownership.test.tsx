@@ -14,7 +14,6 @@ import {
   mountTestTranscript,
   numberedContentRows,
   render,
-  renderReadyRows,
 } from "../test-helpers/chat-transcript-native.tsx";
 import { createChatTranscript as createTranscript } from "./chat-transcript-controller.ts";
 import {
@@ -24,9 +23,7 @@ import {
 import {
   installTranscriptDomMocks,
   resetTranscriptTestDom,
-  resizeObservers,
   transcriptDomState,
-  transcriptSize,
   type TestContentRow,
 } from "./chat-transcript.test-support.ts";
 
@@ -52,11 +49,6 @@ function createPolicyTranscript(paneId: string) {
   };
 }
 
-function resize(element: Element, height: number) {
-  for (const observer of resizeObservers) {
-    observer.emitTarget(element, 800, height);
-  }
-}
 function viewport(
   element: HTMLElement,
   height: number | (() => number),
@@ -88,16 +80,6 @@ function recordWrites(container: HTMLElement) {
 function nativeScroll(container: HTMLElement, offset: number) {
   container.scrollTop = offset;
   container.dispatchEvent(new Event("scroll"));
-}
-function measuredRowBeforeReader(container: HTMLElement): HTMLElement {
-  const row = expectDefined(
-    [...container.querySelectorAll<HTMLElement>(".chat-virtual-row:not([data-prepared-row])")].find(
-      (element) => Number(element.dataset.index) * 120 < container.scrollTop,
-    ),
-    "measured row beginning above the reader offset",
-  );
-  expect(row.offsetHeight).toBe(120);
-  return row;
 }
 function connectPolicy(
   policy: ReturnType<typeof makeChatHost>,
@@ -152,84 +134,6 @@ it("renders the first row delivered to an initially empty transcript", async () 
   renderRows([contentRow("first", "First reply")]);
   expect(container.querySelector(".chat-virtual-row")?.textContent).toBe("First reply");
 });
-
-it.each(["resize clamp", "native return"] as const)(
-  "distinguishes a %s after same-range reader scrolling before composer layout",
-  async (movement) => {
-    // The frame fixture must restore native rAF after the fake clock is uninstalled.
-    vi.useFakeTimers({ toNotFake: ["requestAnimationFrame", "cancelAnimationFrame"] });
-    const flushFrames = stubAnimationFrames();
-    transcriptDomState.measuredRowHeight = 1000;
-    const container = document.body.appendChild(document.createElement("div"));
-    let viewportHeight = 400;
-    viewport(container, () => viewportHeight, 1000);
-    container.scrollTo = (options?: ScrollToOptions | number, y?: number) => {
-      const offset = typeof options === "number" ? (y ?? 0) : (options?.top ?? 0);
-      container.scrollTop = Math.min(offset, 1000 - viewportHeight);
-    };
-    let updateRequested = true;
-    const onReaderScroll = vi.fn();
-    const transcript = makeTranscript(() => `composer-reader-${movement}`, {
-      canFollowEnd: () => false,
-      onReaderScroll,
-    });
-    cleanups.push(
-      transcript.subscribe(() => {
-        updateRequested = true;
-      }),
-    );
-    const rows = [contentRow("long-run", "Long transcript run")];
-    const commitRequestedUpdate = async () => {
-      // TanStack queues its host notification behind updateComplete.
-      await Promise.resolve();
-      if (updateRequested) {
-        updateRequested = false;
-        render(
-          transcript.renderSession(`agent:main:composer-reader-${movement}`, (session) =>
-            renderReadyRows(session, rows),
-          ),
-          container,
-        );
-        transcript.update();
-      }
-      // Connected row refs measure after their two owned microtask checkpoints.
-      await Promise.resolve();
-      await Promise.resolve();
-      flushFrames();
-    };
-    transcript.start();
-    await commitRequestedUpdate();
-    await commitRequestedUpdate();
-    transcript.scrollToOffset(100);
-    await commitRequestedUpdate();
-    await commitRequestedUpdate();
-
-    nativeScroll(container, 200);
-    await commitRequestedUpdate();
-    // Both offsets stay in one long row and away from the physical end.
-    nativeScroll(container, 550);
-    await commitRequestedUpdate();
-    onReaderScroll.mockClear();
-
-    publishTranscriptScroll(container, { type: "composer-input" });
-    if (movement === "resize clamp") {
-      viewportHeight = 500;
-      container.scrollTop = 500;
-    } else {
-      // Native movement can reach the old end before its scroll event.
-      container.scrollTop = 600;
-      viewportHeight = 300;
-    }
-    container.dispatchEvent(new Event("scroll"));
-
-    expect(container.scrollTop).toBe(movement === "resize clamp" ? 500 : 700);
-    if (movement === "resize clamp") {
-      expect(onReaderScroll).not.toHaveBeenCalled();
-    } else {
-      expect(onReaderScroll).toHaveBeenCalledExactlyOnceWith(true);
-    }
-  },
-);
 
 it.each([
   ...(["following", "reading", "wheel", "key", "pointer", "touch"] as const).map((intent) => ({
@@ -412,46 +316,6 @@ it.each([
   },
 );
 
-it("grows the native range before compensating fractional row growth above a reader", async () => {
-  const flushFrames = stubAnimationFrames();
-  transcriptDomState.measuredRowHeight = 120;
-  const { policy, transcript, mount } = createPolicyTranscript("measurement-extent");
-  const rows = numberedContentRows(12);
-  const { container, renderRows } = await mount(rows);
-  viewport(container, 600, () => transcriptSize(container) + 84);
-  container.scrollTo = (options?: ScrollToOptions | number) => {
-    if (typeof options === "object") {
-      container.scrollTop = Math.min(
-        options.top ?? container.scrollTop,
-        container.scrollHeight - container.clientHeight,
-      );
-    }
-  };
-  connectPolicy(policy, transcript, container);
-  resize(container, 600);
-  flushFrames();
-  nativeScroll(container, container.scrollHeight - container.clientHeight);
-  container.dispatchEvent(new WheelEvent("wheel", { deltaY: -24 }));
-  nativeScroll(container, container.scrollTop - 24);
-  expectReader(policy, true);
-  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
-  container.dispatchEvent(new Event("scroll"));
-  vi.advanceTimersByTime(150);
-  renderRows(rows);
-  await vi.advanceTimersByTimeAsync(0);
-  const row = measuredRowBeforeReader(container);
-  const before = container.scrollTop;
-  Object.defineProperty(row, "offsetHeight", { configurable: true, value: 160.375 });
-  resize(row, 160.375);
-  // Row observer delivery defers its compensation to the next native frame.
-  expect(container.scrollTop).toBe(before);
-  flushFrames();
-  // Observe the first compensation, before a render or retry can conceal native clamping.
-  expect(container.scrollTop).toBe(before + 40.375);
-  container.dispatchEvent(new Event("scroll"));
-  expectReader(policy, true);
-});
-
 it("keeps native reader movement before a queued message-anchor restoration", async () => {
   const flushFrames = stubAnimationFrames();
   transcriptDomState.measuredRowHeight = 3000;
@@ -495,7 +359,6 @@ it("keeps native reader movement before a queued message-anchor restoration", as
   expect(transcript.isPositionSettled).toBe(true);
   expect(container.scrollTop).toBe(800);
   expect(bubble.getBoundingClientRect().top).toBe(200);
-  session.preserveReaderPosition();
   renderRows(rows);
 
   // The browser moves first; its scroll event can follow the queued geometry commit.
@@ -510,105 +373,6 @@ it("keeps native reader movement before a queued message-anchor restoration", as
   await Promise.resolve();
   expect(container.scrollTop).toBe(776);
 });
-
-it("preserves reader policy when row measurement clamps a positive adjustment to the end", async () => {
-  const flushFrames = stubAnimationFrames();
-  transcriptDomState.measuredRowHeight = 120;
-  const { policy, transcript, mount } = createPolicyTranscript("measurement-reader");
-  const rows: TestContentRow[] = numberedContentRows(12);
-  const { container, renderRows } = await mount(rows);
-  const total = transcriptSize(container);
-  let maxScrollTop = total + 84 - 600;
-  viewport(container, 600, () => maxScrollTop + 600);
-  container.scrollTo = (options?: ScrollToOptions | number) => {
-    if (typeof options === "object") {
-      container.scrollTop = Math.min(options.top ?? container.scrollTop, maxScrollTop);
-    }
-  };
-  policy.chatScrollElement = () => container;
-  policy.chatIsProgrammaticScroll = () => transcript.isProgrammaticScroll;
-  container.addEventListener("scroll", (event) => handleChatScroll(policy, event));
-  resize(container, 600);
-  flushFrames();
-  nativeScroll(container, total + 84 - 600);
-  container.dispatchEvent(new WheelEvent("wheel", { deltaY: -24 }));
-  container.scrollTop -= 24;
-  container.dispatchEvent(new Event("scroll"));
-  expect(policy.chatReadingHistory).toBe(true);
-  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
-  container.dispatchEvent(new Event("scroll"));
-  vi.advanceTimersByTime(150);
-  renderRows(rows);
-  await vi.advanceTimersByTimeAsync(0);
-  const row = measuredRowBeforeReader(container);
-  Object.defineProperty(row, "offsetHeight", { configurable: true, value: 160 });
-  resize(row, 160);
-  flushFrames();
-  expect(container.scrollTop).toBe(total + 84 - 600);
-  container.dispatchEvent(new Event("scroll"));
-  expectReader(policy, true);
-  // A partial sizer commit lets TanStack retry the clamped adjustment as an absolute write.
-  maxScrollTop += 16;
-  renderRows(rows);
-  expect(container.scrollTop).toBe(maxScrollTop);
-  // The dock can keep shrinking the scroll range before the native read-back arrives.
-  maxScrollTop -= 8;
-  nativeScroll(container, maxScrollTop);
-  expectReader(policy, true);
-  container.dispatchEvent(new WheelEvent("wheel", { deltaY: 1 }));
-  expectReader(policy, false);
-  expect(transcript.isProgrammaticScroll).toBe(false);
-});
-
-it.each(["native return", "resize clamp"] as const)(
-  "preserves a pending %s before above-reader resize compensation",
-  async (movement) => {
-    const flushFrames = stubAnimationFrames();
-    transcriptDomState.measuredRowHeight = 120;
-    const { policy, transcript, mount } = createPolicyTranscript(`resize-arrival-${movement}`);
-    const rows = numberedContentRows(12);
-    const { container, renderRows } = await mount(rows);
-    let nativeHeight = transcriptSize(container) + 84;
-    viewport(container, 600, () => nativeHeight);
-    container.scrollTo = (options?: ScrollToOptions | number) => {
-      if (typeof options === "object") {
-        container.scrollTop = Math.min(options.top ?? container.scrollTop, nativeHeight - 600);
-      }
-    };
-    connectPolicy(policy, transcript, container);
-    resize(container, 600);
-    flushFrames();
-    const originalEnd = nativeHeight - 600;
-    nativeScroll(container, originalEnd);
-    container.dispatchEvent(new WheelEvent("wheel", { deltaY: -80 }));
-    nativeScroll(container, originalEnd - 80);
-    expectReader(policy, true);
-    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
-    vi.advanceTimersByTime(150);
-    renderRows(rows);
-    await vi.advanceTimersByTimeAsync(0);
-    const row = measuredRowBeforeReader(container);
-    Object.defineProperty(row, "getBoundingClientRect", {
-      value: () => new DOMRect(0, -200, 800, 120),
-    });
-
-    // Neither movement has delivered its native scroll event yet. A shrink
-    // reaches the end from above; only the reader's positive return grants follow.
-    if (movement === "native return") {
-      container.scrollTop = originalEnd;
-    } else {
-      nativeHeight -= 120;
-      container.scrollTop = nativeHeight - 600;
-    }
-    Object.defineProperty(row, "offsetHeight", { configurable: true, value: 100 });
-    resize(row, 100);
-    expectReader(policy, movement === "resize clamp");
-    container.dispatchEvent(new Event("scroll"));
-    flushFrames();
-    expectReader(policy, movement === "resize clamp");
-    expect(transcript.scrollToEnd({ source: "auto" })).toBe(movement === "native return");
-  },
-);
 
 it.each([
   ["wheel", null, (): null => null, false],

@@ -18,7 +18,7 @@ type ReadingPositionHost = {
   readonly headerHeight: number;
   readonly scrollElement: HTMLDivElement | null;
   readonly contentElement: HTMLDivElement | null;
-  readonly canFollowEnd: boolean;
+  readonly followsEnd: boolean;
 };
 
 type Anchor = {
@@ -59,11 +59,12 @@ function readingContent(container: Element, edge: number): Element | null {
     ) {
       continue;
     }
-    if (rect.top >= edge - 0.5) {
+    const late = child.querySelector(LATE_CONTENT);
+    if (rect.top >= edge - 0.5 && !late) {
       return child;
     }
     const inner = readingContent(child, edge);
-    if (inner || !child.querySelector(LATE_CONTENT)) {
+    if (inner || !late) {
       return inner ?? child;
     }
   }
@@ -116,9 +117,17 @@ export class TranscriptReadingPosition {
   };
 
   extractRange(range: Range, indexes: ReadonlyMap<string, number>): number[] {
+    const { anchor } = this;
+    const element = this.host.scrollElement;
+    const current =
+      anchor?.pinned ||
+      (anchor &&
+        element &&
+        this.ownsReader &&
+        Math.abs(this.logicalOffset(element) - anchor.logical) < element.clientHeight);
     return extractTranscriptRange(range, indexes, [
       this.focusedRowKey,
-      this.anchor?.rowKey ?? null,
+      current ? anchor.rowKey : null,
     ]);
   }
 
@@ -128,7 +137,7 @@ export class TranscriptReadingPosition {
       this.host.scrollElement !== null &&
       !initialRange.pending &&
       !offsetState.hasPendingCommand &&
-      !this.host.canFollowEnd
+      !this.host.followsEnd
     );
   }
 
@@ -145,6 +154,9 @@ export class TranscriptReadingPosition {
     const element = this.host.scrollElement;
     if (!element?.clientHeight) {
       return;
+    }
+    if (!this.host.initialRange.pending) {
+      this.host.offsetState.syncNativeOffset?.(true);
     }
     for (const entry of entries) {
       const box = entry.borderBoxSize?.[0];
@@ -278,7 +290,7 @@ export class TranscriptReadingPosition {
     }
     if (!this.ownsReader) {
       if (!this.anchor?.pinned) {
-        this.anchor = null;
+        this.capture();
       }
       return;
     }
