@@ -632,7 +632,9 @@ export class GatewayBrowserClient {
     if (
       usedStoredDeviceToken &&
       plan.deviceIdentity &&
-      connectErrorCode === ConnectErrorDetailCodes.AUTH_DEVICE_TOKEN_MISMATCH
+      (connectErrorCode === ConnectErrorDetailCodes.AUTH_DEVICE_TOKEN_MISMATCH ||
+        connectErrorCode === ConnectErrorDetailCodes.AUTH_DEVICE_TOKEN_STALE ||
+        connectErrorCode === ConnectErrorDetailCodes.AUTH_DEVICE_TOKEN_LEGACY)
     ) {
       clearDeviceAuthToken({
         deviceId: plan.deviceIdentity.deviceId,

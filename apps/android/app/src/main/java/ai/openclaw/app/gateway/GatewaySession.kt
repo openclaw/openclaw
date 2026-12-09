@@ -1798,8 +1798,12 @@ class GatewaySession(
           target.pendingDeviceTokenRetry = true
           target.deviceTokenRetryBudgetUsed = true
         } else if (
-          selectedAuth.authDeviceToken != null &&
-          error.details?.code == "AUTH_DEVICE_TOKEN_MISMATCH"
+          (selectedAuth.authDeviceToken != null && error.details?.code == "AUTH_DEVICE_TOKEN_MISMATCH") ||
+          (
+            !storedToken.isNullOrEmpty() &&
+              (selectedAuth.authDeviceToken == storedToken || selectedAuth.authToken == storedToken) &&
+              error.details?.code in setOf("AUTH_DEVICE_TOKEN_STALE", "AUTH_DEVICE_TOKEN_LEGACY")
+          )
         ) {
           deviceAuthStore.clearToken(target.endpoint.stableId, identity.deviceId, target.options.role, onlyIfToken = storedToken)
         }
@@ -2609,6 +2613,8 @@ internal fun shouldPauseGatewayReconnectAfterAuthFailure(
     "AUTH_TOKEN_MISSING",
     "AUTH_TOKEN_NOT_CONFIGURED",
     "AUTH_DEVICE_TOKEN_MISMATCH",
+    "AUTH_DEVICE_TOKEN_STALE",
+    "AUTH_DEVICE_TOKEN_LEGACY",
     "AUTH_BOOTSTRAP_TOKEN_INVALID",
     "AUTH_PASSWORD_MISSING",
     "AUTH_PASSWORD_MISMATCH",
