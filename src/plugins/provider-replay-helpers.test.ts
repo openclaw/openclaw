@@ -140,8 +140,8 @@ describe("provider replay helpers", () => {
   });
 
   it("builds Gemini replay helpers and tagged reasoning mode", () => {
+    expect(buildGoogleGeminiReplayPolicy()).not.toHaveProperty("appendOnlyRuntimeContext");
     expectFields(buildGoogleGeminiReplayPolicy(), {
-      appendOnlyRuntimeContext: false,
       validateGeminiTurns: true,
       allowSyntheticToolResults: true,
     });
@@ -156,6 +156,7 @@ describe("provider replay helpers", () => {
       sanitizeThoughtSignatures: {
         allowBase64Only: true,
         includeCamelCase: true,
+        keepEncryptedReasoningDetails: true,
       },
     });
     expect(
