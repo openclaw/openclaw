@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { isStringOption, readTrimmedStringAlias } from "./string-readers.js";
+import { isStringOption, readParsedField, readTrimmedStringAlias } from "./string-readers.js";
 
 describe("string readers", () => {
   it("checks caller-owned string options from arrays and sets", () => {
@@ -24,5 +24,12 @@ describe("string readers", () => {
       "value",
     );
     expect(readTrimmedStringAlias(record, ["invalid", "empty"])).toBeUndefined();
+  });
+
+  it.each([false, 0, "", null])("keeps the first defined parsed alias when it is %j", (parsed) => {
+    const fields = { first: "raw", later: "fallback" };
+    const parse = (value: unknown) => (value === "raw" ? parsed : value);
+
+    expect(readParsedField(fields, ["missing", "first", "later"], parse)).toBe(parsed);
   });
 });
