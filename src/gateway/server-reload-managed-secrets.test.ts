@@ -238,6 +238,7 @@ async function createReload(
   const { onHotReload } = createSecretHandlers(activateRuntimeSecrets, prepare, applyHotReload);
   const ownership: GatewayConfigReloadTransactionOwnership = {
     isCurrent: () => true,
+    hasNewerSourceObservation: () => false,
     checkpoint: async () => {},
     withRestartPreparation: async () => {
       throw new Error("Unexpected restart preparation in secret publication fixture");

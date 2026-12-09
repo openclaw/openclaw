@@ -9,7 +9,7 @@ afterEach(() => {
   vi.unstubAllEnvs();
 });
 
-it("ignores provenance-only envelope changes but still detects changed prompt text", async () => {
+it("ignores persistence-only envelope changes but still detects changed prompt text", async () => {
   vi.stubEnv("OPENCLAW_PROMPT_CACHE_ASSERT", "0");
   const observer = createPromptCacheRequestObserver(
     { sessionId: "provenance-only-history", streamStrategy: "test" },
@@ -22,8 +22,13 @@ it("ignores provenance-only envelope changes but still detects changed prompt te
     { kind: "inter_session", sourceTool: "subagent_announce" },
     undefined,
   ];
-  for (const value of provenance) {
-    const message = { ...makeAgentUserMessage({ content: "Unchanged prompt" }), provenance: value };
+  for (const [index, value] of provenance.entries()) {
+    // Transcript writers assign idempotency keys; providers never receive them.
+    const message = {
+      ...makeAgentUserMessage({ content: "Unchanged prompt" }),
+      provenance: value,
+      idempotencyKey: index % 2 ? `turn-${index}` : undefined,
+    };
     const request = await observer.onModelRequest(model, {
       systemPrompt: "Stable instructions",
       messages: [message],

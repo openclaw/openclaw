@@ -515,7 +515,6 @@ it("edits the requester’s personal automations from any conversation without b
     ownerProfileId: bob,
   });
   expect(rescheduled.operatorSource?.source).toEqual(active.operatorSource?.source);
-  expect(rescheduled.inferenceBinding).toEqual(active.inferenceBinding);
   await turn(alice, byBob, async (tools) => {
     await tools.invoke(AUTOMATIONS_TOOL_NAME, {
       action: "update",

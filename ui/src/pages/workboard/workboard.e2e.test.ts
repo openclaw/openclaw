@@ -247,9 +247,12 @@ suite.define(() => {
       await installWorkboard(page, [runningCard], {
         operatorScopes: ["operator.read"],
       });
-      await page.goto(`${suite.server.baseUrl}workboard`);
-      await cardInColumn(page, "Running", runningCard.title).waitFor();
-      await cardInColumn(page, "Running", runningCard.title).click();
+      const boardUrl = `${suite.server.baseUrl}workboard?agent=main&p.filter=mine`;
+      await page.goto(boardUrl);
+      const tile = cardInColumn(page, "Running", runningCard.title);
+      await tile.click();
+      await page.waitForURL(`${boardUrl}&p.cardId=${runningCard.id}`);
+      await page.reload();
       await page.locator(".workboard-detail").getByText(runningCard.title).waitFor();
       const readOnlyDetail = page.locator(".workboard-detail");
       for (const name of [/^Status:/u, "Edit card", "Archive card", "Delete card"]) {
@@ -257,6 +260,11 @@ suite.define(() => {
       }
       expect(await page.locator(".workboard-detail__note").count()).toBe(0);
       expect(await page.getByRole("button", { name: /Add note/u }).count()).toBe(0);
+      await button(readOnlyDetail, "Close").click();
+      await page.waitForURL(boardUrl);
+      await page.reload();
+      await tile.waitFor();
+      expect(await readOnlyDetail.count()).toBe(0);
     });
   });
 

@@ -40,6 +40,7 @@ type WorkerCredentialBrokerOptions = {
   now: () => number;
   isStopping: () => boolean;
   cancelInferenceEnvironment: (environmentId: string) => Promise<void>;
+  onSessionAttached: (previous: WorkerEnvironmentRecord, attached: WorkerEnvironmentRecord) => void;
   move: (
     record: WorkerEnvironmentRecord,
     to: WorkerEnvironmentState,
@@ -261,7 +262,7 @@ export function createWorkerCredentialBroker(options: WorkerCredentialBrokerOpti
       }
       const material = credentialMaterial();
       try {
-        await store.transition({
+        const attached = await store.transition({
           environmentId: request.environmentId,
           from: current.state,
           to: "attached",
@@ -278,6 +279,7 @@ export function createWorkerCredentialBroker(options: WorkerCredentialBrokerOpti
             },
           },
         });
+        options.onSessionAttached(current, attached);
       } catch (error) {
         if (error instanceof WorkerSessionAlreadyAttachedError) {
           throw serviceError("invalid_state", error.message);

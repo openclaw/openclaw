@@ -1,4 +1,5 @@
 import type { GatewayBrowserClient } from "../../api/gateway.ts";
+import { retryControlUiImport } from "../../app/stale-chunk-reload.ts";
 import { t } from "../../i18n/index.ts";
 import { formatUiError } from "../../lib/format-error.ts";
 import { listen } from "../../lib/reactive/listener.ts";
@@ -24,11 +25,11 @@ type ComposerDictationOwnerOptions = {
   draftKey?: string;
   connected: boolean;
   enabled: boolean;
-  dictationAvailable?: boolean;
+  readDictationReady?: () => boolean | Promise<boolean | undefined>;
   realtimeTalkActive: boolean;
   onCommit: (text: string, late?: true, preservePreview?: true) => void;
   onError: (message: string, failure: ComposerDictationFailure) => void;
-  onDictationUnavailable?: () => void;
+  onOpenDictationSettings?: () => void;
 };
 
 // Session admission must remain synchronous across user and media callbacks.
@@ -170,11 +171,6 @@ export class ComposerDictationOwner extends EventTarget {
       await this.stop({ commit: false });
       return;
     }
-    if (this.options.dictationAvailable === false && !this.options.prepareSession) {
-      this.setPhase("idle");
-      this.options.onDictationUnavailable?.();
-      return;
-    }
     // Recording does not depend on window focus or page visibility; explicit controls stop it.
     const captureStart = {};
     this.captureStart = captureStart;
@@ -192,14 +188,27 @@ export class ComposerDictationOwner extends EventTarget {
       const sessionKey = this.options.prepareSession
         ? await this.options.prepareSession()
         : this.options.sessionKey;
-      const { ComposerDictationSession, ComposerDictationCommits, describeDictationStartError } =
-        await import("./composer-dictation-session.ts");
+      const ready =
+        this.options.prepareSession || !this.options.readDictationReady
+          ? true
+          : await this.options.readDictationReady();
+      const {
+        ComposerDictationSession,
+        ComposerDictationCommits,
+        describeDictationStartError,
+        showDictationUnavailable,
+      } = await retryControlUiImport(() => import("./composer-dictation-session.ts"));
       if (
         this.captureStart !== captureStart ||
         this.disposed ||
         !this.connecting ||
         !this.canStart()
       ) {
+        return;
+      }
+      if (!ready) {
+        showDictationUnavailable(ready, this.options.onOpenDictationSettings);
+        await this.stop({ commit: false });
         return;
       }
       describeStartError = describeDictationStartError;
@@ -228,7 +237,7 @@ export class ComposerDictationOwner extends EventTarget {
             }
           },
         },
-        { sessionKey },
+        { sessionKey, fastFirstFrame: true },
       );
       this.session = session;
       await session.start();

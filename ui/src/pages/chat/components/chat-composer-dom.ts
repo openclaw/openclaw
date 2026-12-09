@@ -664,6 +664,10 @@ export function restoreHistoryCaret(target: HTMLTextAreaElement, key: "ArrowUp" 
     adjustTextareaHeight(target);
     const caret = key === "ArrowUp" ? 0 : target.value.length;
     selectComposerInput(target, caret, caret);
+    if (key === "ArrowDown" && !readComposerEditor(target)) {
+      // Unlike the rich editor, setting a native selection does not reveal it.
+      target.scrollTop = target.scrollHeight;
+    }
   });
 }
 

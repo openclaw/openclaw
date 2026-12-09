@@ -8,6 +8,7 @@ import { afterEach, expect, it, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import { observeMainThreadFs } from "../test-utils/main-thread-fs-spies.test-support.js";
 import { openNodeSqliteDatabase } from "./node-sqlite.js";
+import { sqliteDatabaseAdmissionState } from "./sqlite-database-admission-context.js";
 import { runWithSqliteDatabaseAdmissionTurn } from "./sqlite-database-admission-turn.js";
 import {
   captureSqliteDatabaseAdmissions,
@@ -196,10 +197,14 @@ it("settles worker facts through admission without echoing snapshots in ordinary
     return Reflect.apply(originalEmit, this, [event, reply]);
   });
   const store = await openStore(broker, location);
+  const received = vi.spyOn(sqliteDatabaseAdmissionState.registry, "install");
   publishSqliteDatabaseAdmission(database, hostFactKey, 1);
   await store!.execute({ type: "admitted", input: { measureHostAbsence: true } });
   // The host receives the new worker fact before the broker sees the ordinary reply.
   expect(factAtReply).toBe(1);
+  expect(
+    received.mock.calls.flatMap(([rows]) => rows.flatMap((row) => [...row.facts.keys()])),
+  ).toEqual([workerFact.name]);
   await store!.close();
   for (const reply of replies) {
     expect(reply).not.toHaveProperty("databaseAdmissions");

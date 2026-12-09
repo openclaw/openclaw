@@ -4,7 +4,7 @@ import type {
   ConfiguredModelProviderRequest,
   ConfiguredProviderRequest,
 } from "../config/types.provider-request.js";
-import { assertSecretInputResolved } from "../config/types.secrets.js";
+import { assertSecretInputResolved, type SecretInput } from "../config/types.secrets.js";
 import type { PinnedDispatcherPolicy } from "../infra/net/ssrf.js";
 import type { Api, ModelRequestHeaders } from "../llm/types.js";
 import type { PluginMetadataSnapshotOwnerMaps } from "../plugins/plugin-metadata-snapshot.types.js";
@@ -71,6 +71,14 @@ function sanitizeConfiguredRequestString(value: unknown, path: string): string |
   return trimmed ? trimmed : undefined;
 }
 
+export function resolveConfiguredBearerToken(value: SecretInput): string {
+  const token = sanitizeConfiguredRequestString(value, "request.auth.token");
+  if (!token) {
+    throw new Error("request.auth.token must resolve to a non-empty value");
+  }
+  return token;
+}
+
 /** Sanitizes provider-level request overrides after secret resolution. */
 export function sanitizeConfiguredProviderRequest(
   request: ConfiguredProviderRequest | undefined,
@@ -99,11 +107,7 @@ export function sanitizeConfiguredProviderRequest(
     if (rawAuth.mode === "provider-default") {
       auth = { mode: "provider-default" };
     } else if (rawAuth.mode === "authorization-bearer") {
-      const token = sanitizeConfiguredRequestString(rawAuth.token, "request.auth.token");
-      if (!token) {
-        throw new Error("request.auth.token must resolve to a non-empty value");
-      }
-      auth = { mode: "authorization-bearer", token };
+      auth = { mode: "authorization-bearer", token: resolveConfiguredBearerToken(rawAuth.token) };
     } else if (rawAuth.mode === "header") {
       const headerName = sanitizeConfiguredRequestString(
         rawAuth.headerName,
@@ -242,17 +246,17 @@ export function normalizeBaseUrl(
 
 // Header keys are compared case-insensitively and prototype-polluting names are
 // dropped before values are attached to outbound provider requests.
-function mergeProviderRequestHeaders(
-  ...headerSets: Array<ModelRequestHeaders | undefined>
-): ModelRequestHeaders | undefined {
-  let merged: ModelRequestHeaders | undefined;
+export function mergeProviderRequestHeaders<T>(
+  ...headerSets: Array<Record<string, T> | undefined>
+): Record<string, T> | undefined {
+  let merged: Record<string, T> | undefined;
   const headerNamesByLowerKey = new Map<string, string>();
   for (const headers of headerSets) {
     if (!headers) {
       continue;
     }
     if (!merged) {
-      merged = Object.create(null) as ModelRequestHeaders;
+      merged = Object.create(null) as Record<string, T>;
     }
     for (const [key, value] of Object.entries(headers)) {
       const normalizedKey = normalizeLowercaseStringOrEmpty(key);
@@ -548,7 +552,10 @@ export function resolveProviderRequestPolicyConfig(
         ),
       )
     : undefined;
-  const mergedDefaults = mergeProviderRequestHeaders(extraHeaders, capabilities.attributionHeaders);
+  const mergedDefaults = mergeProviderRequestHeaders<ModelRequestHeaders[string]>(
+    extraHeaders,
+    capabilities.attributionHeaders,
+  );
   const headers =
     params.precedence === "caller-wins"
       ? mergeProviderRequestHeaders(mergedDefaults, unprotectedCallerHeaders)

@@ -13,6 +13,7 @@ type Refresh = {
   stillWanted?: () => boolean;
   // Set when an attempt actually stopped before another model request for this refresh.
   stopped?: boolean;
+  getSupersededRuntimeRetries?: () => number;
 };
 
 const refreshScope = new AsyncContext<Refresh>(Symbol.for("openclaw.agentPluginRuntimeRefresh"));
@@ -72,6 +73,9 @@ export function captureAgentPluginRuntimeRefresh() {
     isRequested: () => owner?.active === true && owner.requested,
     /** True when captured inside an active run's refresh scope. */
     isOwned: () => owner?.active === true,
+    /** Number of superseded prepared-runtime refreshes already consumed by this logical run. */
+    supersededRuntimeRetries: () =>
+      owner?.active === true ? (owner.getSupersededRuntimeRetries?.() ?? 0) : undefined,
     isPending: () => owner?.active === true && owner.requested && owner.holds === 0,
     hold: () => {
       if (!owner?.active) {
@@ -107,7 +111,9 @@ export function captureAgentPluginRuntimeRefresh() {
 }
 
 /** One visible run owns refresh requests across all of its prepared runtime generations. */
-export function createAgentPluginRuntimeRefresh() {
+export function createAgentPluginRuntimeRefresh(options?: {
+  getSupersededRuntimeRetries?: () => number;
+}) {
   let owner: Refresh | undefined;
   const close = () => {
     if (owner) {
@@ -117,12 +123,18 @@ export function createAgentPluginRuntimeRefresh() {
       owner.source = undefined;
       owner.stillWanted = undefined;
       owner.stopped = undefined;
+      owner.getSupersededRuntimeRetries = undefined;
     }
   };
   return {
     run: <T>(run: () => T): T => {
       close();
-      owner = { active: true, holds: 0, requested: false };
+      owner = {
+        active: true,
+        holds: 0,
+        requested: false,
+        getSupersededRuntimeRetries: options?.getSupersededRuntimeRetries,
+      };
       return refreshScope.run(owner, run);
     },
     close,

@@ -10,7 +10,9 @@ export function resolveDaybreakAccessProgram(
       ? selectedDaybreak
       : programs?.find((value) => value !== "standard");
   const locked = program !== undefined && programs?.includes("standard") === false;
-  const visible = program !== undefined;
+  const visible =
+    program !== undefined ||
+    (selectedDaybreak !== undefined && programs?.includes("standard") === true);
   const on = visible && (locked || selectedDaybreak !== undefined);
   const remap = on && program !== selected ? program : undefined;
   return {

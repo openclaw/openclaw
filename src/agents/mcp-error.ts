@@ -52,12 +52,15 @@ export class McpSessionInputRefusalError extends SdkError {
 
 /** Redacts MCP diagnostics, including response bodies the SDK includes in thrown errors. */
 export function redactMcpDiagnosticError(error: unknown): string {
+  const status = error instanceof SdkHttpError ? error.status : undefined;
   const message =
-    error instanceof SdkHttpError && error.status === 401
+    status === 401
       ? "authentication refused (401); check this MCP server's credentials or sign in again"
       : formatErrorMessage(error).replace(
           /(Error POSTing to endpoint(?: \(HTTP \d+\))?:)[\s\S]*/,
-          "$1 [redacted response body]",
+          status === undefined
+            ? "$1 [redacted response body]"
+            : `Error POSTing to endpoint (HTTP ${status}): [redacted response body]`,
         );
   return redactToolPayloadText(redactSensitiveUrlLikeString(message));
 }

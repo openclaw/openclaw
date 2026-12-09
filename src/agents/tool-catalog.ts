@@ -43,6 +43,7 @@ const CORE_TOOL_SECTION_ORDER: Array<{ id: string; label: string }> = [
   { id: "web", label: "Web" },
   { id: "memory", label: "Memory" },
   { id: "sessions", label: "Sessions" },
+  { id: "github", label: "GitHub" },
   { id: "ui", label: "UI" },
   { id: "messaging", label: "Messaging" },
   { id: "automation", label: "Automation" },

@@ -45,6 +45,34 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
+it("reuses the observed scroll offset until a resized viewport reaches the start", async () => {
+  const { pane, thread, request, setHeight, evaluate } = setup();
+  let observedScrollTop = 1500;
+  Object.defineProperty(pane.transcript, "observedScrollTop", {
+    configurable: true,
+    get: () => observedScrollTop,
+  });
+  setHeight(2000);
+  thread.addEventListener("scroll", (event) => pane.handleTranscriptScroll(event));
+  thread.scrollTop = 1500;
+  thread.dispatchEvent(new Event("scroll"));
+  const geometry = vi.spyOn(thread, "scrollHeight", "get");
+
+  await evaluate();
+  await evaluate();
+  expect(request).not.toHaveBeenCalled();
+  expect(geometry).not.toHaveBeenCalled();
+
+  // Layout can publish a native clamp without a new scroll event.
+  setHeight(400);
+  observedScrollTop = 0;
+  thread.scrollTop = 0;
+  expect(pane.transcriptScrollTop).toBe(1500);
+  await evaluate();
+  expect(request).toHaveBeenCalledOnce();
+  expect(pane.historyReaderIntent).toBe(false);
+});
+
 it("fills one page until reopened, without filling the prefetch margin", async () => {
   const { evaluate, pane, state, request, setHeight } = setup();
   for (let index = 0; index < 5; index += 1) {
@@ -171,11 +199,15 @@ it.each([
     sessionId: state.currentSessionId ?? undefined,
   });
   setHeight(height);
+  const geometryReads = vi.spyOn(thread, "scrollHeight", "get");
   vi.useFakeTimers();
   try {
     await evaluate();
     expect(request).not.toHaveBeenCalled();
     expect(state.chatHistoryPagination).toEqual(pagination);
+    if (cold) {
+      expect(geometryReads).not.toHaveBeenCalled();
+    }
     thread.addEventListener("wheel", (event) => pane.handleTranscriptHistoryIntent(event));
     thread.dispatchEvent(new WheelEvent("wheel", { deltaY: -100, shiftKey: true }));
     expect(request).not.toHaveBeenCalled();

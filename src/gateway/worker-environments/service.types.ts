@@ -58,7 +58,7 @@ export type WorkerEnvironmentServiceOptions = WorkerProviderLifecycleInputOption
     bootstrapCallTimeoutMs?: number;
     workerCredentialTtlMs?: number;
     generateWorkerCredential?: (bytes: number) => string;
-    logger?: { warn: (message: string) => void };
+    logger?: { info?: (message: string) => void; warn: (message: string) => void };
     applyTranscriptCommit?: WorkerTranscriptCommitApplication;
     liveEvents?: Pick<
       WorkerLiveEventReceiver,

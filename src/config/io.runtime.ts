@@ -394,12 +394,13 @@ export async function readSourceConfigSnapshot(
 
 export async function readConfigFileSnapshotForRuntimeTransaction(
   activeSourceConfig: OpenClawConfig,
+  options?: Pick<ConfigSnapshotReadOptions, "allowCurrentPluginMetadata">,
 ): Promise<ConfigFileSnapshot> {
   return await createConfigIO({
     env: createConfigRuntimeEnvBase(activeSourceConfig, process.env, {
       preservedKeys: GATEWAY_CONFIG_SELECTION_ENV_KEYS,
     }),
-  }).readConfigFileSnapshot();
+  }).readConfigFileSnapshot(options);
 }
 
 export async function readConfigFileSnapshotForWrite(options?: {

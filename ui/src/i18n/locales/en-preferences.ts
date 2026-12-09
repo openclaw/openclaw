@@ -19,7 +19,7 @@ const enPreferences = {
         high: "High",
         xhigh: "Extra high",
         adaptive: "Adaptive",
-        max: "Maximum",
+        max: "Max",
         ultra: "Ultra",
       },
       fastModes: {

@@ -149,7 +149,7 @@ export function noteCommandOwnerHealth(cfg: OpenClawConfig): void {
     [
       "No channel command owner is configured.",
       "A command owner is your trusted human operator account, allowed to update OpenClaw with /update, restart the Gateway, change configuration, and approve commands. Chat allowlists do not grant this authority.",
-      `Local Control UI/WebChat clients with operator.admin already have owner authority; no channel is required. Run ${formatCliCommand("openclaw dashboard")} on the Gateway host and open its link in your browser (use ${formatCliCommand("openclaw dashboard --json")} on a headless host).`,
+      `Local Control UI/WebChat clients with operator.admin already have owner authority; no channel is required. Run ${formatCliCommand("openclaw dashboard")} on the Gateway host and open its link in your browser (use ${formatCliCommand("openclaw dashboard --json --browser-only")} on a headless host).`,
       `If this browser needs administrator access, open Settings > Profile > Your access > Request admin, then run its displayed ${formatCliCommand("openclaw devices approve <requestId>")} command on the Gateway host.`,
       `For external channels, run ${formatCliCommand("openclaw channels add")} and complete a channel's setup to choose your operator account, including servers and groups without DM pairing.`,
       "CLI channel pairing approval records the first command owner. Control UI channel-sender approval has a separate owner checkbox.",

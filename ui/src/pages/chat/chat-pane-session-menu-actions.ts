@@ -6,6 +6,7 @@ import type {
 import type { GatewaySessionRow } from "../../api/types.ts";
 import { togglePinnedSession } from "../../app/bootstrap-navigation-preferences.ts";
 import { hasOperatorWriteAccess } from "../../app/operator-access.ts";
+import { retryControlUiImport } from "../../app/stale-chunk-reload.ts";
 import type {
   SidebarSessionMutationScope,
   SidebarSessionMutationResult,
@@ -334,7 +335,9 @@ export async function runHeaderSessionMutation(
     owner.isHeaderSessionActionCurrent(candidate, outcomeOwner) &&
     (admission?.isCurrent?.() ?? true);
   try {
-    const { runHeaderSessionOperation } = await import("./chat-pane-session-operations.ts");
+    const { runHeaderSessionOperation } = await retryControlUiImport(
+      () => import("./chat-pane-session-operations.ts"),
+    );
     return await runHeaderSessionOperation(action, capturedRow, scope, {
       isCurrent,
       publishError: (error) => owner.publishHeaderError(error, outcomeOwner),

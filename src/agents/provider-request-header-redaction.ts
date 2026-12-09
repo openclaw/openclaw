@@ -8,12 +8,38 @@ import { redactToolPayloadText } from "../logging/redact.js";
 export function redactProviderResponseErrorText(
   text: string,
   headers: HeadersInit,
-  options?: { sourceTruncated?: boolean },
+  options?: { sourceTruncated?: boolean; streamed?: boolean },
 ): string {
-  const exactRedacted = createExactSecretValueRedactor(collectRequestHeaderSecretValues(headers))(
-    text,
-    options?.sourceTruncated === true,
-  );
+  const credentials = collectRequestHeaderSecretValues(headers);
+  const values = new Set(credentials);
+  if (options?.streamed) {
+    for (const credential of credentials) {
+      const base64 = Buffer.from(credential).toString("base64");
+      for (const encoded of [base64, base64.replaceAll("+", "-").replaceAll("/", "_")]) {
+        values.add(encoded);
+        values.add(encoded.replace(/[=]+$/u, ""));
+      }
+      // Keep short, coincidental matches readable in complete diagnostics. For a
+      // substantial preview, mask every matching character, not just its first 12.
+      const prefix = credential.slice(0, 12);
+      if (prefix.length < 12) {
+        continue;
+      }
+      let start = text.indexOf(prefix);
+      while (start !== -1) {
+        let length = prefix.length;
+        while (length < credential.length && text[start + length] === credential[length]) {
+          length++;
+        }
+        values.add(credential.slice(0, length));
+        start = text.indexOf(prefix, start + length);
+      }
+    }
+  }
+  const exactRedacted = createExactSecretValueRedactor(
+    [...values],
+    options?.streamed ? credentials : undefined,
+  )(text, options?.sourceTruncated === true);
   return redactToolPayloadText(exactRedacted);
 }
 

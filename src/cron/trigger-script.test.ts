@@ -398,7 +398,7 @@ it.skipIf(process.platform === "win32")(
         script: `
           const result = await exec({ command: ${JSON.stringify(command)} });
           // Where the host hands a survivor off, the script can still stop it.
-          const left = /keeps running as background session (\\S+):/.exec(result.warningText ?? "");
+          const left = / as session ([^\\s,.]+)/.exec(result.warningText ?? "");
           if (left) {
             await process({ action: "kill", sessionId: left[1] });
           }
@@ -739,6 +739,7 @@ it("uses payload-grade capped budgets and exposes frozen trigger state", async (
     }),
   ).resolves.toEqual({
     kind: "completed",
+    sessionKey: "cron:test:trigger",
     notify: "queue changed",
     wake: "now",
     stateChanged: true,
@@ -761,6 +762,7 @@ it("uses payload-grade capped budgets and exposes frozen trigger state", async (
 
 it.each([
   [{ notify: 42 }, "notify must be a string"],
+  [{ result: { outcome: "needs_attention" } }, "valid automation result"],
   [{ wake: "later" }, 'wake must be "now" or "next-heartbeat"'],
   [{ nextCheck: "tomorrowish" }, "nextCheck must be a positive duration"],
   [{ state: "x".repeat(17 * 1024) }, "state exceeds the 16KB limit"],

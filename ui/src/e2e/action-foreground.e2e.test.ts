@@ -251,7 +251,7 @@ suite.define(() => {
         await send.click();
         const sent = await gateway.waitForRequest("chat.send", { after: sendCount });
         expect(sent.params, "submitted draft").toMatchObject({ message: "Review this draft." });
-        const stop = page.getByRole("button", { name: "Stop", exact: true });
+        const stop = chatInput.getByRole("button", { name: "Stop", exact: true });
         await stop.waitFor({ state: "visible" });
         const stopSamples = [];
         for (const appearance of themes) {

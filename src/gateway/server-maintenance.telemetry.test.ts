@@ -328,7 +328,10 @@ describe("gateway telemetry maintenance", () => {
     expect(checkTelemetryUpdateMock).not.toHaveBeenCalled();
 
     await vi.advanceTimersByTimeAsync(30_000);
-    expect(checkTelemetryUpdateMock).toHaveBeenCalledWith(maintenanceState.getRuntimeConfig);
+    expect(checkTelemetryUpdateMock).toHaveBeenCalledWith(
+      maintenanceState.getRuntimeConfig,
+      expect.any(AbortSignal),
+    );
     expect(maintenanceState.logHealth.error).not.toHaveBeenCalled();
     expect(generateSecureIntMock).toHaveBeenNthCalledWith(2, 5 * 60_000);
 

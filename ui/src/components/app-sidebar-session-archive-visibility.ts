@@ -108,9 +108,13 @@ function projectSidebarArchiveVisibility(input: {
   );
   const isChildSessionVisible = (parentKey: string, childKey: string, row?: GatewaySessionRow) => {
     const known = row ?? knownRows.get(childKey);
+    // A categorized child loaded on expansion must honor the same Active filter as its group root.
     if (
       known
-        ? isSessionHidden(known)
+        ? isSessionHidden(known) ||
+          (input.statusFilter === "active" &&
+            known.archived === true &&
+            Boolean(known.category?.trim()))
         : input.statusFilter === "snoozed" ||
           isLifecycleHidden(childKey) ||
           // Child windows omit publication custody rows, so their reserved key is the only evidence.

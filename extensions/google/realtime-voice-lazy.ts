@@ -91,6 +91,7 @@ function createLazyGoogleRealtimeVoiceBridge(
       return lifecycle.bridge?.supportsToolResultContinuation ?? false;
     },
     supportsToolResultSuppression: false,
+    announcesResponseStart: false,
     connect: lifecycle.connect,
     sendAudio: (audio) => {
       if (!lifecycle.isActive()) {

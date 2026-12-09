@@ -170,6 +170,8 @@ describe("runMessageAction core send routing", () => {
           message: "visible source reply",
         },
         sessionKey: "agent:main:telegram:group:telegram:-100123:topic:77",
+        // runMessageAction settles the run session before execution.
+        sourceReplySessionKey: "agent:main:telegram:group:telegram:-100123:topic:77",
       },
     );
     const result = await annotateSourceDelivery(

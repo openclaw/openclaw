@@ -113,8 +113,6 @@ export function CronPageContent(props: { page: ReturnType<typeof createCronPage>
           }}
           canManageJob={canPresentJob}
           canCreate={canPresentCreate()}
-          busy={props.page.saving() || viewProps().busy}
-          toggleSavingJobId={props.page.toggleSavingJobId()}
         />
       </SettingsWorkspace>
     </>
@@ -127,11 +125,9 @@ function CronPageBody(props: { routeSearch?: string; host: HTMLElement }) {
     () => context,
     () => props.host,
   );
-  // Route changes retarget Gateway job queries.
-  // While the next route loads its search is unknown, not empty, so nothing acts on it.
-  // Effects never compare, and route data republishes the same search, so a memo lets only a
-  // real change through; a stale repeat would otherwise re-record an automation just forgotten.
-  const routeSearch = createMemo(() => props.routeSearch);
+  // The first gateway bind publishes the state that owns the editor. Until then, or while
+  // the route loads, the search is unknown. Equal searches must not replay a dismissed link.
+  const routeSearch = createMemo(() => (page.revision() > 0 ? props.routeSearch : undefined));
   createEffect(
     () => routeSearch(),
     (search) => {

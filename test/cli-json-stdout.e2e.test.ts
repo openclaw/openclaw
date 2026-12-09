@@ -109,7 +109,8 @@ describe("cli json stdout contract", () => {
           }
           if (tty && format === "text") {
             expect(result.stdout).toContain("OpenClaw");
-            expect(result.stderr).toContain("\u001B[?25h");
+            // Stdin stays piped: no spinner may hide or restore its cursor.
+            expect(result.stderr).toBe("\r\u001B[2K");
             expect(result.stderr).not.toContain("TELEMETRY_NETWORK_FORBIDDEN");
           } else {
             expect(result.stderr).toBe("");

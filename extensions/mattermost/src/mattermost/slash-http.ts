@@ -393,7 +393,7 @@ export function createSlashCommandHttpHandler(params: SlashHttpHandlerParams) {
     const senderId = payload.user_id;
     const senderName = payload.user_name ?? senderId;
     const messageSid = payload.trigger_id ?? `slash-${Date.now()}`;
-    const { root_id: threadRootId, team_id: teamId } = payload;
+    const { root_id: threadRootId } = payload;
 
     async function authorizeSlashInvocation() {
       const core = getMattermostRuntime();
@@ -427,6 +427,7 @@ export function createSlashCommandHttpHandler(params: SlashHttpHandlerParams) {
           })
           .catch(() => []),
       );
+      // The callback team selects the registered command; the fetched channel owns the route.
       const plan = planMattermostEventRoute(
         { core, cfg, account },
         {
@@ -435,7 +436,6 @@ export function createSlashCommandHttpHandler(params: SlashHttpHandlerParams) {
           threadRootId,
           channelInfo,
           channelType: channelInfo.type ?? "",
-          teamId,
         },
       );
       const decision = await authorizeMattermostCommandInvocation({

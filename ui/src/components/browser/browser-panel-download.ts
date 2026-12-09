@@ -1,4 +1,5 @@
 import { buildAssistantMediaUrl } from "../../app/assistant-media.ts";
+import { fetchControlUiResource } from "../../app/browser-http.ts";
 import { readControlUiJsonResponse } from "../../app/control-ui-auth.ts";
 import {
   postNativeBrowserMessage,
@@ -111,7 +112,7 @@ export function createBrowserPanelDownload(panel: BrowserPanelDownloadHost, noti
           if (panel.host.authToken) {
             headers.set("Authorization", `Bearer ${panel.host.authToken}`);
           }
-          const response = await fetch(
+          const response = await fetchControlUiResource(
             buildAssistantMediaUrl(file.path, panel.host.resourceBasePath),
             {
               headers,

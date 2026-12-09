@@ -1,7 +1,13 @@
+import { spawnSync } from "node:child_process";
 import fs from "node:fs";
 import { createRequire } from "node:module";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { resolveDiagnosticProcessEnv } from "./process-env.ts";
+import {
+  readWindowsProcessStartTimeSync,
+  WINDOWS_PROCESS_START_TIMEOUT_MS,
+} from "./windows-process-start.ts";
 
 let identity: typeof import("@openclaw/proc-safe/identity") | undefined;
 
@@ -34,4 +40,49 @@ export function loadFreeBsdProcessIdentityNative(): typeof import("@openclaw/pro
   }
   // SAFETY: Staging validates this public entry and its private platform addon.
   return (identity = require(entry) as typeof import("@openclaw/proc-safe/identity"));
+}
+
+/** A short-lived reader releases the staged DLL before the helper cleans up. */
+export function readStagedWindowsProcessBirth(
+  pid: number,
+  env: NodeJS.ProcessEnv,
+): number | "dead" | null {
+  const deadline = performance.now() + WINDOWS_PROCESS_START_TIMEOUT_MS;
+  const addon = fileURLToPath(new URL("./proc-safe-native.node", import.meta.url));
+  try {
+    if (fs.realpathSync(addon) === addon) {
+      const remainingMs = Math.ceil(deadline - performance.now());
+      if (remainingMs <= 0) {
+        return null;
+      }
+      const result = spawnSync(
+        process.execPath,
+        [
+          ...(process.versions.bun ? ["--no-install"] : []),
+          "-e",
+          'const p = require(process.argv[1]).readProcessIdentity(Number(process.argv[2])); process.stdout.write(p && !p.exited ? String(Math.floor(p.startTimeMicros / 1000)) : "dead")',
+          addon,
+          String(pid),
+        ],
+        {
+          env: resolveDiagnosticProcessEnv(env, "win32"),
+          encoding: "utf8",
+          timeout: remainingMs,
+          windowsHide: true,
+        },
+      );
+      if (result.status === 0 && !result.error) {
+        if (result.stdout === "dead") {
+          return "dead";
+        }
+        const start = Number(result.stdout);
+        if (Number.isSafeInteger(start) && start > 0) {
+          return start;
+        }
+      }
+    }
+  } catch {
+    // A stage without native support retains its deadline-bounded command fallback.
+  }
+  return readWindowsProcessStartTimeSync(pid, Math.max(0, deadline - performance.now()), env);
 }

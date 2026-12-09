@@ -47,10 +47,8 @@ const toolSchemas = {
     icon: Type.Optional(Type.String({ description: "Short icon or label." })),
     color: Type.Optional(Type.String({ description: "Display color token." })),
     automationJobId: Type.Optional(
-      Type.String({
-        description: "Owning automation job id.",
-        minLength: 1,
-        maxLength: 128,
+      Type.Union([Type.String({ minLength: 1, maxLength: 128 }), Type.Null()], {
+        description: "Owning automation job id, or null to unlink the board.",
       }),
     ),
     defaultWorkspace: workspaceField(),

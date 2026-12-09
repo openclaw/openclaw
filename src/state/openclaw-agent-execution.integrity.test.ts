@@ -262,7 +262,12 @@ it.for(["valid", "invalid-row", "missing-index", "failed", "stopped", "supersede
               throw new Error("synthetic preparation failure");
             }
           },
-          publishAgent: async () => {
+          publishAgent: async ({ ifMissing }) => {
+            if (ifMissing) {
+              // The first publication is still present after migration in this fixture.
+              phases.push("publication-check");
+              return;
+            }
             if (contents !== "missing-index") {
               expect(readAgentDatabaseReadAdmissionRefusal("main", { env })).toBeUndefined();
               expect(assertWrite).toThrow("startup inspection");
@@ -370,7 +375,9 @@ it.for(["valid", "invalid-row", "missing-index", "failed", "stopped", "supersede
             ? ["open", "migration", "publication"]
             : ["stopped", "superseded"].includes(contents)
               ? ["publication", "open"]
-              : ["publication", "open", "migration"],
+              : contents === "failed"
+                ? ["publication", "open", "migration"]
+                : ["publication", "open", "migration", "publication-check"],
         );
         if (stopping) {
           // Admission stops observing cleanup; the execution owner still joins native retirement.

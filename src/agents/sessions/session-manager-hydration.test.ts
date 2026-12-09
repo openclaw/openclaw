@@ -3,7 +3,7 @@ import path from "node:path";
 import type { StatementSync } from "node:sqlite";
 import { expect, it, vi } from "vitest";
 import { makeUserMessage } from "../../../test/helpers/user-message.js";
-import * as configEnv from "../../config/config-env-vars.js";
+import { cloneEnvWithPlatformSemantics } from "../../config/config-env-vars.js";
 import { upsertSessionEntryCore } from "../../config/sessions/session-accessor.js";
 import { replaceTranscriptEvents } from "../../config/sessions/session-accessor.sqlite-transcript-write.test-support.js";
 import { memorySessionActorOwners } from "../../config/sessions/session-actor-memory-owner.js";
@@ -760,16 +760,7 @@ it.each(["canonical", "custom"])(
       }
       env.OpenClaw_State_Dir = state.stateDir;
       env.OpenClaw_Supervisor_Mode = "external";
-      const cloneEnv = configEnv.cloneEnvWithPlatformSemantics;
-      expect(withMockedPlatform("win32", () => cloneEnv(env)).OPENCLAW_STATE_DIR).toBe(
-        state.stateDir,
-      );
-      const clone = vi
-        .spyOn(configEnv, "cloneEnvWithPlatformSemantics")
-        .mockImplementation((input) =>
-          // Only environment lookup uses Windows semantics; SQLite and paths use the actual host.
-          withMockedPlatform("win32", () => cloneEnv(input)),
-        );
+      const windowsEnv = withMockedPlatform("win32", () => cloneEnvWithPlatformSemantics(env));
       let transferred: unknown;
       const gate = pauseRead(
         layout === "canonical" ? historyLane.pool : WorkerTaskPool.prototype,
@@ -778,13 +769,13 @@ it.each(["canonical", "custom"])(
           transferred = request;
         },
       );
-      const inputTarget = { ...target, env };
+      const inputTarget = { ...target, env: windowsEnv };
       const pending = SessionManager.openAsync(inputTarget);
       const result = expect(pending).resolves.toBeInstanceOf(SessionManager);
       try {
         await gate.wait(result, "Hydration settled before the intercepted environment transfer");
-        env.OpenClaw_State_Dir = state.path("later-state");
-        env.OpenClaw_Supervisor_Mode = "changed-after-capture";
+        windowsEnv.OpenClaw_State_Dir = state.path("later-state");
+        windowsEnv.OpenClaw_Supervisor_Mode = "changed-after-capture";
         expect(process.platform).toBe(hostPlatform);
         gate.release();
         await result;
@@ -799,7 +790,6 @@ it.each(["canonical", "custom"])(
         expect(fs.existsSync(state.path("later-state"))).toBe(false);
       } finally {
         gate.release();
-        clone.mockRestore();
         gate.restore();
         await Promise.allSettled([pending]);
       }

@@ -18,6 +18,7 @@ struct ChatMermaidBlockView: View {
     @State private var width = 0
     @State private var result: Result<ChatMermaidRenderedImage, ChatMermaidFailure>?
     @State private var token: UUID?
+    @State private var renderSelection = ChatMermaidRenderSelection()
     @State private var showSource = false
     @State private var isHovered = false
     /// Keep the selected preview stable while rotation re-renders the inline diagram.
@@ -59,7 +60,7 @@ struct ChatMermaidBlockView: View {
                     .disabled(self.rendered == nil)
                     if self.canRetry {
                         Button {
-                            self.render()
+                            self.render(self.request, retry: true)
                         } label: {
                             Text("Retry diagram").font(OpenClawChatTypography.body)
                         }
@@ -109,8 +110,11 @@ struct ChatMermaidBlockView: View {
         .onGeometryChange(for: Int.self) { geometry in
             Int(geometry.size.width.rounded(.up))
         } action: { self.width = $0 }
-        .onChange(of: self.request, initial: true) { _, _ in self.render() }
-        .onDisappear { self.cancel() }
+        .onChange(of: self.request, initial: true) { _, request in self.render(request) }
+        .onDisappear {
+            self.renderSelection = ChatMermaidRenderSelection()
+            self.cancel()
+        }
         .onHover { self.isHovered = $0 }
         #if os(macOS)
         .sheet(item: self.$expanded) { self.preview($0) }
@@ -188,10 +192,11 @@ struct ChatMermaidBlockView: View {
             Int(resolved.blue * 255))
     }
 
-    private func render() {
+    private func render(_ request: ChatMermaidRequest?, retry: Bool = false) {
+        guard self.renderSelection.update(request, retry: retry) else { return }
         self.cancel()
         self.result = nil
-        guard let request = self.request else { return }
+        guard let request else { return }
         self.token = ChatMermaidRenderer.shared.render(request) { result in
             self.result = result
         }

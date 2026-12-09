@@ -1,6 +1,6 @@
 import { merge } from "solid-js";
 import { currentThemeBranding } from "../../../app/theme-branding.ts";
-import { i18n } from "../../../i18n/index.ts";
+import { i18n, t } from "../../../i18n/index.ts";
 import { channelSenderAvatarMemoKey } from "../../../lib/chat/channel-sender-avatar.ts";
 import type { MessageGroup, ToolCard } from "../../../lib/chat/chat-types.ts";
 import { localParticipantIdentityKey } from "../../../lib/chat/sender-label.ts";
@@ -9,6 +9,7 @@ import { parseAgentSessionKey } from "../../../lib/sessions/session-key.ts";
 import { chatItemGroups } from "../chat-agent-run-grouping.ts";
 import { assistantGroupCanOwnActiveRunStatus } from "../chat-assistant-reply.ts";
 import type { AutomationProjection } from "../chat-automation-projection-loader.ts";
+import { indexContextGrowth } from "../chat-context-growth.ts";
 import { createPendingSteerLookup } from "../chat-pending-input-display.ts";
 import { indexQuestionPrompts } from "../chat-question-placement.ts";
 import { projectChatReasoning } from "../chat-reasoning.ts";
@@ -84,6 +85,7 @@ export function projectChatTranscript(
   const actionProps = merge(props, actions);
   const recordedStopNames = indexRecordedSubagentStopNames(props.messages);
   const recordedStopNamesKey = JSON.stringify([...recordedStopNames]);
+  const contextGrowth = indexContextGrowth(props.messages);
   const subagentActions = merge(actionProps, {
     recordedStopNames,
     onOpenSession: actions.onOpenSessionLink
@@ -98,6 +100,7 @@ export function projectChatTranscript(
   const asyncQuestionGeneration = state.asyncQuestionGeneration;
   const realtimeConversation = projectRealtimeTalkConversation(props);
   const { asyncQuestions, selectedSession: activeSession } = props;
+  const activeRunIds = activeSession?.hasActiveRun ? activeSession.activeRunIds : undefined;
   const { showOwnSenderName, replyPeople } = resolveTranscriptParticipants(props);
   const mediaPolicyKey = assistantMediaPolicyKey(activeSession, props.mediaPolicyEpoch);
   const { showReasoning, reasoning } = projectChatReasoning(props);
@@ -107,11 +110,21 @@ export function projectChatTranscript(
   const expandedAssistantMessages = transcript.expandedAssistantMessages;
   const recovery = projectTranscriptRecovery(expandedAssistantMessages, actionProps);
   const subagents = projectSubagentStatus(actionProps, searchFiltering);
+  const yieldWaitReasons =
+    activeSession &&
+    !activeSession.archived &&
+    !activeSession.hasActiveRun &&
+    !props.runActive &&
+    !props.runWorking &&
+    !searchFiltering
+      ? activeSession.yieldWaitReasons
+      : undefined;
   const chatItemsInput = {
     paneId: props.paneId,
     sessionKey: props.sessionKey,
     archiveNotice: buildChatArchiveNotice(props.transcriptMetadata ?? activeSession),
     runId: props.runId ?? null,
+    soleActiveRunId: activeRunIds?.length === 1 ? activeRunIds[0] : undefined,
     compactionStatus: props.compactionStatus,
     locale,
     messages: props.messages,
@@ -180,7 +193,7 @@ export function projectChatTranscript(
     sessionKey: props.sessionKey,
     messages: props.messages,
     activeRunId: props.runActive || props.runWorking ? props.runId : null,
-    activeRunIds: activeSession?.hasActiveRun ? activeSession.activeRunIds : undefined,
+    activeRunIds,
     runWorking: Boolean(props.runWorking),
     searchActive: searchFiltering,
     showToolCalls: props.showToolCalls,
@@ -267,6 +280,7 @@ export function projectChatTranscript(
     transcriptItems.length === 0 &&
     !props.loading &&
     !subagents.wait &&
+    !yieldWaitReasons?.length &&
     !hasTypingActors &&
     !realtimeConversation.hasEntries() &&
     (!props.historyPagination?.hasMore || search.open);
@@ -321,6 +335,7 @@ export function projectChatTranscript(
       mediaPolicyKey,
       showAssistantAvatar: avatarPlacement === "gutter",
       bubbleMode: props.chatBubbleMode === true && !searchFiltering,
+      contextGrowth,
     },
   );
   // Actionable waits take precedence over the active tool bubble.
@@ -540,6 +555,15 @@ export function projectChatTranscript(
       options: streamGroupOptions,
     });
   }
+  if (yieldWaitReasons?.includes("background-command")) {
+    appendContent("waiting-background-process", {
+      kind: "status",
+      label: t("sessionsView.waitingForBackgroundProcess"),
+    });
+  }
+  if (yieldWaitReasons?.includes("message")) {
+    appendContent("waiting-message", { kind: "status", label: t("chat.waitingForMessage") });
+  }
   if (props.typingActors?.length) {
     appendContent("presence:typing", {
       kind: "typing",
@@ -578,6 +602,17 @@ export function projectChatTranscript(
         hasTools ? sharedMessageRenderOptions.toolMessageSource : undefined,
         readsRoster ? subagents.rowsKey : undefined,
         hasTools ? recordedStopNamesKey : undefined,
+        hasTools
+          ? groups
+              .flatMap((group) =>
+                group.messages.flatMap(({ message }) =>
+                  extractToolCardsCached(message).map(
+                    (card) => contextGrowth.get(card.callId ?? "")?.tokens,
+                  ),
+                ),
+              )
+              .join(",")
+          : undefined,
       ];
     },
   );
@@ -640,6 +675,7 @@ export function projectChatTranscript(
         kind: "notice",
         item,
         modelCatalog: props.modelCatalog,
+        presented,
         onPermissionRetry: actions.onPermissionRetry,
         recovery: props,
       };
@@ -676,7 +712,9 @@ export function projectChatTranscript(
     if (searchFiltering) {
       state.search.close();
     }
-    if (loaded) {
+    if (props.replyMessageAccess) {
+      props.replyMessageAccess.open(replyToId);
+    } else if (loaded) {
       // Closing search must commit the original's row before reveal can find it.
       // Loaded originals also navigate in archived/read-only views.
       if (searchFiltering) {
@@ -684,9 +722,7 @@ export function projectChatTranscript(
       } else {
         transcript.revealMessage(replyToId);
       }
-      return;
     }
-    props.replyMessageAccess?.open(replyToId);
   };
   // Range-only renders reuse this projection; a new projection refreshes the
   // renderer for changed permissions, locale, content, or other presentation.

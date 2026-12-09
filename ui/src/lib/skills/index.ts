@@ -268,7 +268,8 @@ export async function loadSkills(
   state.skillsLoading = true;
   state.skillsError = null;
   try {
-    const res = await (options?.reportRead ?? loadSkillStatusReport(client, agentId));
+    const res = await (options?.reportRead ??
+      loadSkillStatusReport(client, agentId, options?.operation?.kind === "refresh"));
     if (!isCurrent()) {
       return;
     }

@@ -401,7 +401,8 @@ async function catalogEvidence(
     !sourceProjection &&
     facts.some(
       (fact) =>
-        fact.kind === "viewDefinition" ||
+        (fact.kind === "viewDefinition" &&
+          !descriptor.postgresDerivedViews?.includes(fact.table)) ||
         (fact.kind === "triggerDefinition" &&
           // Derived search tables carry only their generated maintenance triggers.
           !descriptor.postgresDerivedTables?.includes(fact.table) &&

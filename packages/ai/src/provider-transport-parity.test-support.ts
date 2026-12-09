@@ -138,8 +138,6 @@ export async function captureAnthropicExchange(
     thinkingOverride?: { type: "disabled" } | { type: "enabled"; budget_tokens: number };
     headers?: Record<string, string>;
     cacheTtlPruning?: { tools?: { allow?: string[]; deny?: string[] } };
-    anthropicServerCompaction?: boolean;
-    anthropicCompactThreshold?: number;
     contextManagement?: unknown;
     /** Responses for the first requests, in order, before the scripted success. */
     leadingResponses?: readonly (() => Response)[];
@@ -184,8 +182,6 @@ export async function captureAnthropicExchange(
     cacheRetention: options.cacheRetention,
     headers: options.headers,
     cacheTtlPruning: options.cacheTtlPruning,
-    anthropicServerCompaction: options.anthropicServerCompaction,
-    anthropicCompactThreshold: options.anthropicCompactThreshold,
     onClaudeCodeVersionRequired: options.onClaudeCodeVersionRequired,
     onFastModeUnsupported: options.onFastModeUnsupported,
     onPayload: (payload: unknown) => {

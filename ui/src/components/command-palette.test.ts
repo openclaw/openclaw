@@ -200,7 +200,7 @@ describe("CommandPalette search", () => {
     expect(findPaletteOption(palette, "Needle old")).toBeUndefined();
     await settlePalette(palette);
     expect(query('.cmd-palette__search [role="status"]')?.textContent).toContain(
-      "Couldn’t search models",
+      "OpenClaw couldn’t load the model list. Edit your search to try again.",
     );
     expect(findPaletteOption(palette, "Needle old")).toBeUndefined();
 
@@ -243,7 +243,9 @@ describe("CommandPalette search", () => {
       await palette.updateComplete;
       if (replacement === "connection") {
         expect(findPaletteOption(palette, "Needle old")).toBeDefined();
-        expect(palette.textContent).toContain("Reconnect to search sessions.");
+        expect(palette.textContent).toContain(
+          "Session search is unavailable without a Gateway connection.",
+        );
       } else if (replacement !== "publication") {
         expect(findPaletteOption(palette, "Needle old")).toBeUndefined();
       }
@@ -573,7 +575,7 @@ describe("CommandPalette search", () => {
       }
       expect(findPaletteOption(palette, "Needle conversation")).toBeDefined();
       expectActive(palette, findPaletteOption(palette, "Older conversation")!);
-      expect(palette.textContent).not.toContain("Couldn’t search sessions");
+      expect(palette.textContent).not.toContain("OpenClaw couldn’t finish the search.");
       expect(Boolean(findPaletteOption(palette, "Archived needle"))).toBe(outcome === "success");
       pressKey(paletteInput(palette), "Enter");
       expect(palette.onNavigate).toHaveBeenCalledWith("chat", {
@@ -584,7 +586,7 @@ describe("CommandPalette search", () => {
     },
   );
 
-  it("shows a chat search failure and retries after returning from Compose", async () => {
+  it.each([false, true])("shows session search recovery (via Compose: %s)", async (viaCompose) => {
     const query = "plugins";
     const list = vi
       .fn<ApplicationContext["sessions"]["list"]>()
@@ -594,22 +596,31 @@ describe("CommandPalette search", () => {
     await searchPalette(palette, query);
 
     expect(list).toHaveBeenCalledOnce();
-    expect(palette.textContent).toContain("Couldn’t search sessions");
+    expect(palette.textContent).toContain(
+      "OpenClaw couldn’t finish the search. Edit your search to try again.",
+    );
     expect(palette.textContent).not.toContain("No results");
     expect(findPaletteOption(palette, "Plugins")).toBeDefined();
 
     const input = paletteInput(palette);
-    pressKey(input, "Tab", { cancelable: true });
-    setInputValue(input, `${query}\nExplain what needs to be repaired in a new session.`);
-    await settlePalette(palette);
-    expectPalettePromptMode(palette);
-    expect(list).toHaveBeenCalledOnce();
+    if (viaCompose) {
+      pressKey(input, "Tab", { cancelable: true });
+      setInputValue(input, `${query}\nExplain what needs to be repaired in a new session.`);
+      await settlePalette(palette);
+      expectPalettePromptMode(palette);
+      expect(list).toHaveBeenCalledOnce();
+    }
 
-    setInputValue(input, "zz");
-    pressKey(input, "Tab", { cancelable: true });
-    await palette.updateComplete;
-    expect(palette.textContent).not.toContain("Couldn’t search sessions");
+    setInputValue(input, "zz", true);
+    if (viaCompose) {
+      pressKey(input, "Tab", { cancelable: true });
+      await palette.updateComplete;
+      expect(palette.textContent).not.toContain("OpenClaw couldn’t finish the search.");
+    }
     await settlePalette(palette);
+    expect(palette.textContent).not.toContain("OpenClaw couldn’t finish the search.");
+    expect(list).toHaveBeenCalledTimes(2);
+    expect(list).toHaveBeenLastCalledWith(expect.objectContaining({ search: "zz" }));
     expect(palette.textContent).toContain("Recovered chat");
   });
 

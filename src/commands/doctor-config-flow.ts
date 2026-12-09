@@ -27,7 +27,6 @@ import type { DoctorOptions, DoctorPrompter } from "./doctor-prompter.js";
 import { resolveDoctorRepairMode } from "./doctor-repair-mode.js";
 import { createWorkspaceAliasMigrationRepair } from "./doctor-workspace-alias.js";
 import { createDoctorChangesPanelSink } from "./doctor/changes-panel-sink.js";
-import type { CronBindingRenameProofs } from "./doctor/cron/inference-binding-rename.js";
 import { cronCodexRuntimePolicyTargetKey } from "./doctor/cron/store-migration.js";
 import * as notes from "./doctor/emit-notes.js";
 import { doctorConfigRevision, finalizeDoctorConfigFlow } from "./doctor/finalize-config-flow.js";
@@ -135,7 +134,6 @@ export async function loadAndMaybeMigrateDoctorConfig(params: {
   const explicitSetPaths: string[][] = [];
   let shouldRepairCronCodexModelRefsAfterConfigWrite = false;
   let openAICodexAuthProfileIdMap: ReadonlyMap<string, string> | undefined;
-  let cronBindingRenameProofs: CronBindingRenameProofs | undefined;
   let modelRetirementRepairRan = false;
   let modelRetirementBlockers = ["model-retirement"];
   let channelWorkObserved = false;
@@ -531,7 +529,6 @@ export async function loadAndMaybeMigrateDoctorConfig(params: {
     }
     pluginMetadataSnapshotState.current = repairSequence.pluginMetadataSnapshot;
     openAICodexAuthProfileIdMap = repairSequence.openAICodexAuthProfileIdMap;
-    cronBindingRenameProofs = repairSequence.cronBindingRenameProofs;
     retiredModelRefConfig = repairSequence.retiredModelRefConfig;
     modelRetirementRepairRan = repairSequence.modelRetirementRepairRan;
     modelRetirementBlockers = repairSequence.modelRetirementBlockers;
@@ -712,7 +709,6 @@ export async function loadAndMaybeMigrateDoctorConfig(params: {
       ? { blockedCodexModelIdentities: blockedCodexProviderPlan.blockedModelIdentities }
       : {}),
     ...(openAICodexAuthProfileIdMap ? { openAICodexAuthProfileIdMap } : {}),
-    ...(cronBindingRenameProofs?.size ? { cronBindingRenameProofs } : {}),
     ...(retiredModelRefConfig ? { retiredModelRefConfig } : {}),
     ...(providerRenames.length > 0 ? { providerRenames } : {}),
     modelRetirementRepairRan:

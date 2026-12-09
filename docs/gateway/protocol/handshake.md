@@ -322,7 +322,7 @@ unsupported capability declarations.
 | `hello-presence-self`      | Sends only the connecting client's hello presence row. The presence event stream supplies the full roster, including the initial reset for `presence-deltas` clients.           |
 | `tool-events`              | Accepts structured tool lifecycle events.                                                                                                                                       |
 | `inline-widgets`           | Renders hosted inline widget tool results.                                                                                                                                      |
-| `no-question-input`        | Cannot collect structured answers; turns omit `ask_user` and ask in ordinary text (used by the ACP bridge).                                                                     |
+| `no-question-input`        | Cannot collect structured answers; `ask_user` refuses its calls, so the agent asks in ordinary text (used by the ACP bridge).                                                   |
 | `ultrafast`                | Accepts the explicit `"ultrafast"` value. Without it, session responses/events project it as Fast (`true`) for released decoders; stored selection and execution are unchanged. |
 | `chat-only-assistant-text` | Renders assistant text from `chat`, omitting redundant assistant-text `agent` events. See [event families](/gateway/protocol/rpc-bootstrap-and-events#common-event-families).   |
 | `chat-queue-status`        | Displays authoritative pending-input receipts instead of transient successful queue acknowledgments. Refusals, drops, and errors remain visible.                                |
@@ -356,9 +356,10 @@ Capabilities do not grant authorization. For tools that require client capabilit
   and restart resumes carry no declaration and retain it, so the session's tool
   definitions stay the same when it alternates sources. Existing sessions acquire
   it on their next operator turn; reset or deletion removes it.
-- Tool listing uses that session fact. Execution still checks current client
-  capabilities and, for attached-client tools, the bound recipient's connection.
-  For example, `screen` requires its requesting Control UI to remain connected.
+- Tools that require a client capability are listed on every turn. Execution
+  checks the current client's capabilities and, for attached-client tools, the
+  bound recipient's connection. For example, `screen` requires its requesting
+  Control UI to remain connected.
 
 ### Node connect example
 
@@ -437,7 +438,9 @@ descriptors with `node.pluginTools.update` after a successful connect or
 reconnect. Headless node hosts restart to apply declarative MCP inventory
 changes. This update method is the only publication path; plugin tool descriptors are not accepted in
 `connect` params. Each descriptor must use a provider-safe tool `name` and name
-a `command` in the node's current command allowlist. The Gateway trusts descriptor
+a `command` in the node's current command allowlist. Descriptors cannot claim the
+built-in `core` plugin ID. Names that collide with core tools or tools already
+assembled for the agent receive a node-prefixed alias. The Gateway trusts descriptor
 metadata from the paired node, filters descriptors outside the approved command
 surface, removes them when the node disconnects, and rejects operator attempts
 to mutate another node's catalog. Set `gateway.nodes.pluginTools.enabled: false`

@@ -69,6 +69,7 @@ export type PendingRequest = NodeIdentityMetadata & {
 
 /** Persisted paired node entry with permission metadata. */
 export type PairedNode = NodeIdentityMetadata & {
+  commands?: string[];
   permissions?: Record<string, boolean>;
   createdAtMs?: number;
   approvedAtMs?: number;

@@ -19,6 +19,7 @@ import {
   PROVIDER_CYBER_POLICY_NOTICE,
 } from "../shared/assistant-error-format.js";
 import { HARNESS_UPDATE_REQUIRED_CODE, readRunFailureCause } from "../shared/run-failure-notice.js";
+import { isSkillReadRecoveryMessage } from "../skills/skill-read-error.js";
 import { sanitizeSessionRunError, truncateSessionRunError } from "./session-run-error-format.js";
 import { STATE_CONTENTION_SUMMARY } from "./session-run-error-presentation.js";
 
@@ -35,7 +36,7 @@ type GatewaySessionRunFailure = {
   summaryAsTitle?: true;
   /** Desktop-only presentation metadata; never replaces shared content. */
   desktopNotice?: string;
-  /** Provider error observation; only its bounded provider, failover reason and code are kept. */
+  /** Provider error observation; only its bounded cause is kept. */
   errorObservation?: unknown;
   assertCommitAllowed?: () => void;
   sessionEntryCurrent?: SessionEntryCurrentCheck;
@@ -46,12 +47,10 @@ export async function recordGatewaySessionRunFailure(
 ): Promise<void> {
   const { runId } = params;
   const storageFailure = classifyGatewayStorageFailure(params.error);
-  const observedCode = isRecord(params.errorObservation)
-    ? params.errorObservation.providerErrorCode
-    : undefined;
+  const observation = isRecord(params.errorObservation) ? params.errorObservation : undefined;
   const sanitized = sanitizeSessionRunError(params.error) || "unknown error";
   const cyberPolicyNotice =
-    formatProviderCyberPolicyText(observedCode) ??
+    formatProviderCyberPolicyText(observation?.providerErrorCode) ??
     (sanitized === PROVIDER_CYBER_POLICY_NOTICE ? sanitized : undefined);
   const error = truncateSessionRunError(sanitized, 512);
   const cause = readRunFailureCause(params.errorObservation);
@@ -68,8 +67,14 @@ export async function recordGatewaySessionRunFailure(
           ? `Your request couldn't be completed: ${sanitized}`
           : undefined) ??
         (isHostMissingReplyNoticeText(sanitized) ? sanitized : undefined) ??
+        (isSkillReadRecoveryMessage(sanitized.replace(/^⚠️ /u, "")) ? sanitized : undefined) ??
         renderRecordedAssistantFailureCopy(
-          { errorMessage: sanitized },
+          {
+            errorMessage: sanitized,
+            observedFailure: observation
+              ? { code: observation.providerErrorCode, reason: observation.failoverReason }
+              : undefined,
+          },
           { includeRawFormatDetails: false },
         ) ??
         "Your request couldn't be completed.");

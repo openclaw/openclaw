@@ -1,5 +1,4 @@
 import {
-  hasRuntimeContextMarker,
   isRuntimeContextMessage,
   runtimeContextContentToText,
   type Api,
@@ -27,19 +26,11 @@ import {
 import { shortHash } from "../utils/hash.js";
 import { prepareSystemPrompt } from "../utils/system-prompt-cache-boundary.js";
 import { parseOpenAIResponsesTextSignature } from "../utils/text-signature.js";
-import { anchorRuntimeContextCarriers } from "./openai-responses-carrier-anchoring.js";
 import {
-  buildOpenAIResponsesCompactionReplayPlan,
-  readOpenAIResponsesItemRecoveryAnchor,
   isSafeResponsesReplayItemId,
-  type OpenAIResponsesReplayMode,
-} from "./openai-responses-compaction-replay.js";
-import { tagResponsesCompactionInput } from "./openai-responses-compaction-window.js";
-import {
   OPENAI_RESPONSES_REASONING_REPLAY_BLOCK_META_KEY,
   OPENAI_RESPONSES_REASONING_REPLAY_META_KEY,
   OPENAI_RESPONSES_REPLAY_ITEM_ID_MAX_LENGTH,
-  RESPONSES_RETAINED_USER,
   RESPONSES_SYSTEM_PROMPT,
   type OpenAIResponsesReasoningReplayMetadata,
   type ReplayableResponseOutputMessage,
@@ -47,6 +38,11 @@ import {
 } from "./openai-responses-contracts.js";
 import { supportsNativeOpenAIResponsesEndpoint } from "./openai-responses-endpoint.js";
 import { createResponsesInputReplay } from "./openai-responses-input-replay.js";
+import {
+  readOpenAIResponsesItemRecoveryAnchor,
+  resolveOpenAIResponsesItemRecovery,
+  type OpenAIResponsesReplayMode,
+} from "./openai-responses-item-recovery.js";
 import {
   normalizeOpenAIResponsesReasoningReplayItem,
   replayOpenAIResponsesToolArguments,
@@ -81,9 +77,6 @@ export function stripEncryptedReasoningContentFields(value: unknown): unknown {
   }
 
   const source = value as Record<string, unknown>;
-  if (source.type === "compaction") {
-    return value;
-  }
   let changed = false;
   const next: Record<string, unknown> = {};
   for (const [key, child] of Object.entries(source)) {
@@ -229,7 +222,6 @@ export type ConvertResponsesMessagesOptions = {
   replayResponsesItemIds?: boolean;
   sessionId?: string;
   replayMode?: OpenAIResponsesReplayMode;
-  retainUserProvenance?: boolean;
   mutableInput?: boolean;
   onItemRecovery?: () => void;
 };
@@ -325,20 +317,22 @@ function convertResponsesMessagesWithStyle(
     }
     return `${normalizedCallId}|${normalizedItemId}`;
   };
-  const replayPlan = buildOpenAIResponsesCompactionReplayPlan(context.messages, model, {
+  const replayPlan = resolveOpenAIResponsesItemRecovery(context.messages, model, {
     sessionId: options?.sessionId,
     mode: options?.replayMode,
   });
-  if (replayPlan.itemRecovery) {
+  if (replayPlan.anchor) {
     options?.onItemRecovery?.();
   }
+  const host = getAiTransportHost();
+  const immutable = host.immutableData;
   const transformMessages = (source: Context["messages"]) =>
     providerStyle
-      ? transformProviderMessages(source, model, normalizeToolCallId)
-      : getAiTransportHost().transformTransportMessages(source, model, normalizeToolCallId, {
+      ? transformProviderMessages(source, model, normalizeToolCallId, undefined, "raw", immutable)
+      : host.transformTransportMessages(source, model, normalizeToolCallId, {
+          toolArgumentReplay: "raw",
           normalizeSameModelToolCallIds: shouldNormalizeSameModelToolCallIds,
-          preserveUnframedToolResults:
-            replayPlan.preserveUnframedToolResults || preparedRequestSuffix.has(context),
+          preserveUnframedToolResults: preparedRequestSuffix.has(context),
         });
   // Results are durable when jobs finish, but Responses continuation must replay
   // every output fragment before adding results to that response's input suffix.
@@ -346,27 +340,7 @@ function convertResponsesMessagesWithStyle(
     transformMessages(replayPlan.messages),
   );
   const nativeOpenAI = supportsNativeOpenAIResponsesEndpoint(model);
-  const immutable = getAiTransportHost().immutableData;
   const instructionRole = resolveResponsesInstructionRole(model);
-  // The compact endpoint's output is already canonical provider input, not
-  // internal user content to normalize or reinterpret as text/image blocks.
-  if (replayPlan.compactedWindow) {
-    const window = replayPlan.compactedWindow.map((item) => {
-      if (options?.retainUserProvenance && item.type === "message" && item.role === "user") {
-        return tagResponsesCompactionInput(item, RESPONSES_RETAINED_USER);
-      }
-      // SAFETY: Validated window; Responses accepts assistant output_text without an id.
-      return item as ResponseInputItem;
-    });
-    messages.push(...(options?.mutableInput ? cloneResponsesInputForPayloadHook(window) : window));
-  }
-  if (replayPlan.compaction) {
-    messages.push(
-      options?.mutableInput
-        ? cloneResponsesInputForPayloadHook(replayPlan.compaction)
-        : replayPlan.compaction,
-    );
-  }
   if ((options?.includeSystemPrompt ?? true) && context.systemPrompt) {
     const prompt = prepareSystemPrompt(context.systemPrompt, context.preparedSystemPrompt);
     const owner = options?.mutableInput ? undefined : immutable;
@@ -383,16 +357,11 @@ function convertResponsesMessagesWithStyle(
         publishResponsesProjection(prompt, instructionRole, input, owner);
       }
     }
-    // OpenAI drops input before its checkpoint. Compatible endpoints expect the prompt first.
-    messages.splice(nativeOpenAI ? messages.length : 0, 0, ...input);
+    messages.push(...input);
   }
-  // A checkpoint is already emitted above; it anchors an otherwise userless tail.
-  const replayMessages = anchorRuntimeContextCarriers(
-    transformedMessages,
-    Boolean(replayPlan.compactedWindow || replayPlan.compaction),
-  );
+  const replayMessages = transformedMessages;
   let msgIndex = 0;
-  let recoveryAnchor = replayPlan.itemRecovery?.anchor;
+  let recoveryAnchor = replayPlan.anchor;
   let pastRecoveryBoundary = false;
   const recoveredCalls = recoveryAnchor ? new Set<string>() : undefined;
   const replayCallId = (id: string) =>
@@ -434,17 +403,7 @@ function convertResponsesMessagesWithStyle(
                 providerStyle || model.input.includes("image") || item.type !== "input_image",
             );
       if (content.length > 0) {
-        const input = buildResponsesInputMessage(role, content, msg);
-        if (
-          options?.retainUserProvenance &&
-          role === "user" &&
-          !msg.synthetic &&
-          !msg.operatorMessage &&
-          !hasRuntimeContextMarker(msg)
-        ) {
-          Object.assign(input, { [RESPONSES_RETAINED_USER]: true });
-        }
-        converted.push(input);
+        converted.push(buildResponsesInputMessage(role, content, msg));
       }
     } else if (msg.role === "assistant") {
       const output = converted;
@@ -560,17 +519,19 @@ function convertResponsesMessagesWithStyle(
             (!itemIdRaw?.startsWith("fc_") || (seenReplayableReasoning && !isDifferentModel))
               ? itemIdRaw
               : undefined;
+          const args = replayOpenAIResponsesToolArguments(
+            block,
+            providerStyle,
+            msg.model === model.id && msg.provider === model.provider && msg.api === model.api,
+          );
           output.push({
             type: "function_call",
-            ...(itemId ? { id: itemId } : {}),
+            // A saved provider item is immutable, including its argument bytes.
+            ...(itemId && !args.rewritten ? { id: itemId } : {}),
             call_id: replayCallId(callId),
             name: block.name,
             ...(block.async ? { async: true } : {}),
-            arguments: replayOpenAIResponsesToolArguments(
-              block,
-              providerStyle,
-              msg.model === model.id && msg.provider === model.provider && msg.api === model.api,
-            ),
+            arguments: args.value,
           });
           previousReasoningHasId = false;
         }
@@ -649,20 +610,19 @@ function convertResponsesMessagesWithStyle(
     nativeOpenAI,
     instructionRole,
     model.input.includes("image"),
-    options?.retainUserProvenance === true,
   ]);
   for (const msg of replayMessages) {
     // The recovery receipt anchors only the rejected past. New output keeps its IDs.
     if (
       msg.role === "assistant" &&
-      replayPlan.itemRecovery &&
-      readOpenAIResponsesItemRecoveryAnchor(msg.providerReplay) === replayPlan.itemRecovery.anchor
+      replayPlan.anchor &&
+      readOpenAIResponsesItemRecoveryAnchor(msg.providerReplay) === replayPlan.anchor
     ) {
       pastRecoveryBoundary = true;
     }
     recoveryAnchor =
       !pastRecoveryBoundary || (msg.role === "toolResult" && recoveredCalls?.has(msg.toolCallId))
-        ? replayPlan.itemRecovery?.anchor
+        ? replayPlan.anchor
         : undefined;
     // Delayed async results keep their call's repair identity across the boundary.
     if (recoveryAnchor && msg.role === "assistant") {

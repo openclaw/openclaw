@@ -282,17 +282,17 @@ export function installMcpAuthLoginSuite() {
     });
     return client;
   }
-  async function startLogin(client = owner) {
+  async function startLogin(client = owner, origin?: { sessionKey: string; agentId: string }) {
     const sessionId = randomUUID();
-    const started = await login(client, sessionId);
+    const started = await login(client, sessionId, origin);
     expect(started, JSON.stringify(started.error)).toMatchObject({
       ok: true,
       payload: { sessionId, done: false, status: "running" },
     });
     return sessionId;
   }
-  async function begin(client = owner) {
-    const sessionId = await startLogin(client);
+  async function begin(client = owner, origin?: { sessionKey: string; agentId: string }) {
+    const sessionId = await startLogin(client, origin);
     while (true) {
       const next = await rpcReq<WizardNextResult>(client, "wizard.next", { sessionId });
       expect(next.ok, JSON.stringify(next.error)).toBe(true);

@@ -106,7 +106,7 @@ describe("MCP Gateway tool policy", () => {
       );
       const tool =
         mode === "worker-retained"
-          ? retainWorkerTurnTools([gated], { agentId: "main", runPrepared: (run) => run() })[0]!
+          ? retainWorkerTurnTools([gated], { runPrepared: (run) => run() })[0]!
           : gated;
       const onToolCallPrepared = vi.fn();
       const onToolCallResult = vi.fn();

@@ -143,7 +143,7 @@ describe("release-backport-companions", () => {
     });
   });
 
-  it("keeps mentions advisory and reopens only the affected companion decision", () => {
+  it("reports SHA and PR references without enforcing legacy companion decisions", () => {
     const repo = fixture();
     const file = "scripts/prometheus-ipc-producer.mjs";
     git(repo.root, ["switch", "-qc", "line", repo.baseline]);
@@ -159,36 +159,21 @@ describe("release-backport-companions", () => {
     const correction = commit(repo.root, "fix: reject broken output\n\nIntroduced by #101.", {
       [file]: "corrected\n",
     });
-    const guard = commit(repo.root, "guard the caller", { caller: "guarded" });
-    const scan = (exit: number) => {
-      const result = audit(repo.root, { candidate: "line", "scan-end": "main" }, "--check");
-      expect(result.status, result.stderr).toBe(exit);
-      const { followUps }: { followUps: { sha: string; disposition: string }[] } = JSON.parse(
-        result.stdout,
-      );
-      return Object.fromEntries(followUps.map(({ sha, disposition }) => [sha, disposition]));
-    };
     git(repo.root, ["switch", "-q", "line"]);
-    commit(repo.root, `chore: compared with ${correction}`, { notes: "freeze" });
-    expect(scan(0)).toMatchObject({ [reference]: "lead", [correction]: "lead" });
     commit(
       repo.root,
-      `audit\n\nBackport-companion: ${repo.selected} ${guard} not-applicable producer disabled`,
-      { notes: "decision" },
+      `audit\n\nBackport-companion: ${repo.selected} ${correction} missing old decision`,
+      {
+        [file]: "changed after review\n",
+      },
     );
-    commit(repo.root, "refresh release notes", { notes: "final" });
-    expect(scan(0)[guard]).toBe("not-applicable");
-    commit(repo.root, "enable producer", { [file]: "selected\nenabled\n" });
-    expect(scan(1)).toMatchObject({ [guard]: "unresolved", [correction]: "lead" });
-    commit(
-      repo.root,
-      `audit\n\nBackport-companion: ${repo.selected} ${guard} missing caller still unguarded\nBackport-companion: ${repo.selected} ${correction} missing producer still broken`,
-      { notes: "reassessed" },
+    const result = audit(repo.root, { candidate: "line", "scan-end": "main" });
+    expect(result.status, result.stderr).toBe(0);
+    expect(JSON.parse(result.stdout).followUps).toEqual(
+      expect.arrayContaining(
+        [reference, correction].map((sha) => expect.objectContaining({ sha })),
+      ),
     );
-    commit(repo.root, "adapt producer repair", { [file]: "corrected\n" });
-    expect(scan(1)).toMatchObject({ [guard]: "missing", [correction]: "present-equivalent" });
-    commit(repo.root, "protect release caller", { caller: "guarded" });
-    expect(scan(0)[guard]).toBe("present-equivalent");
   });
 
   it("rejects a selected commit already included in the pinned baseline", () => {

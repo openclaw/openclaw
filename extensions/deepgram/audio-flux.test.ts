@@ -171,6 +171,18 @@ it.each([
   expect(Buffer.concat(server.audioFrames)).toEqual(pcm);
 });
 
+it("omits the Flux language hint for automatic language detection", async () => {
+  const server = await createFluxServer((socket) => {
+    socket.send(turn("bonjour"));
+    socket.close();
+  });
+  await expect(server.transcribe({ language: " auto " })).resolves.toMatchObject({
+    text: "bonjour",
+  });
+  const { url } = expectDefined(server.requests[0], "Flux request");
+  expect(url.searchParams.has("language_hint")).toBe(false);
+});
+
 it("returns an empty transcript when the flushed stream has no turns", async () => {
   const server = await createFluxServer();
   await expect(server.transcribe()).resolves.toMatchObject({ text: "" });
@@ -178,6 +190,7 @@ it("returns an empty transcript when the flushed stream has no turns", async () 
 
 it.each([
   ["non-object server JSON", "[]", "malformed JSON response"],
+  ["reflected credential", '{"type":"Error","message":"default-key"}', "failed: ***"],
   ["a turn without transcript text", turn(), "missing transcript"],
   ["oversized transcript", turn("x".repeat(256 * 1024 + 1)), "transcript exceeds size limit"],
 ])("rejects %s", async (_name, payload, error) => {

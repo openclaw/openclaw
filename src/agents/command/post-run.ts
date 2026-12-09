@@ -322,10 +322,11 @@ export async function finalizeEmbeddedAgentCommand(params: {
           }
         : undefined;
     const agentMeta = result.meta.agentMeta;
+    const maintenanceProfiles = params.attempt.maintenanceProfiles;
     const embeddedMaintenance =
       transcriptPersistenceRunner === "embedded" &&
       agentMeta?.agentHarnessId === OPENCLAW_AGENT_RUNTIME_ID &&
-      params.attempt.maintenanceAuthProfile !== undefined &&
+      maintenanceProfiles !== undefined &&
       !fallbackExhausted &&
       terminal.outcome.status === "ok" &&
       !resultErrorPayload &&
@@ -353,7 +354,7 @@ export async function finalizeEmbeddedAgentCommand(params: {
               model: agentMeta?.model ?? fallbackModel,
               thinkLevel: effectiveTurnThinkLevel,
               thinkingCatalog: effectiveTurnThinkingCatalog,
-              auth: params.attempt.maintenanceAuthProfile,
+              profiles: maintenanceProfiles,
               senderIsOwner: params.opts.senderIsOwner,
             }),
             sessionId: runOwnedSessionId,
@@ -361,8 +362,6 @@ export async function finalizeEmbeddedAgentCommand(params: {
             lifecycleGeneration,
             startedAt: params.attempt.startedAt,
             oneShotCliRun: params.opts.oneShotCliRun,
-            agentHarnessId: agentMeta?.agentHarnessId,
-            compactionRequestBudget: params.attempt.compactionRequestBudget,
           })
         : undefined;
 

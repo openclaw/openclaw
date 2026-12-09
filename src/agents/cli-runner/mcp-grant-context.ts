@@ -228,8 +228,11 @@ export function buildCliMcpGrantContext(params: {
     ...(normalizeOptionalString(params.run.cwd) ? { cwd: params.run.cwd?.trim() } : {}),
     ...(params.run.toolOverrides?.webSearch === false ? { webSearchDisabled: true as const } : {}),
     ...(params.run.toolBindings ? { toolBindings: structuredClone(params.run.toolBindings) } : {}),
-    // Compaction lists the session's tools only so its request prefix matches the turns'.
-    ...(params.run.controlOperation ? { toolCallsRefused: true as const } : {}),
+    // Control operations list the session's tools so their request prefix matches the turns';
+    // only the run's own tools execute (none for compaction).
+    ...(params.run.toolExecutionAllow || params.run.controlOperation
+      ? { toolExecutionAllow: [...(params.run.toolExecutionAllow ?? [])] }
+      : {}),
     // Same enforcement point for the fallback delegation gate, so an
     // unrestricted run keeps its exact prior grant shape.
     ...(delegationCapability ? { delegationCapability } : {}),

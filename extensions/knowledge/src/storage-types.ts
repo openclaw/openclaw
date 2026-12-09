@@ -1,5 +1,4 @@
 import type { SourceIdentity } from "./ingestion-contract.js";
-import type { MergeReport } from "./merge-write.js";
 import type { LoadedRecord, Scope } from "./model.js";
 import { CorrectInput, WithdrawInput, type Receipt } from "./mutation-contract.js";
 import type { FileChange } from "./publication-files.js";
@@ -65,7 +64,12 @@ export type Prepared = {
     expectedPreviousRequestId?: string;
   };
   lifecycle?: CorrectInput | WithdrawInput;
-  merge?: { operation: "merge" | "unmerge"; targetId: string; reason: string; report: MergeReport };
+  merge?: {
+    operation: "merge" | "unmerge";
+    targetId: string;
+    reason: string;
+    report: NonNullable<Receipt["merge"]>;
+  };
   extract?: { targetId: string; reason: string };
   supersede?: {
     operation: "supersede" | "unsupersede";

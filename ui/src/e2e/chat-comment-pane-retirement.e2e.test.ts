@@ -3,6 +3,7 @@ import { expect, it } from "vitest";
 import { installMockGateway } from "../test-helpers/control-ui-e2e.ts";
 import { createControlUiSessionRow } from "../test-helpers/control-ui-session-fixtures.ts";
 import { seedChatSettings, splitColumns } from "./chat-layout-fixtures.test-support.ts";
+import { selectTextAndReleasePointer } from "./chat-presentation.test-support.ts";
 import { createControlUiE2eSuite } from "./control-ui-e2e-suite.test-support.ts";
 import { sessionsListResponse } from "./session-management.test-support.ts";
 
@@ -62,14 +63,7 @@ suite.define(() => {
             await menu.waitFor({ state: "visible" });
             expect(await containsFocus(menu)).toBe(true);
           } else {
-            await source.evaluate((element) => {
-              const range = document.createRange();
-              range.selectNodeContents(element);
-              const selection = window.getSelection();
-              selection?.removeAllRanges();
-              selection?.addRange(range);
-            });
-            await source.dispatchEvent("pointerup", { button: 0, pointerType: "mouse" });
+            await selectTextAndReleasePointer(source);
             await page
               .getByRole("toolbar", { name: "Selection actions" })
               .getByRole("button", { name: "Add to chat", exact: true })

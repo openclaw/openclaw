@@ -595,11 +595,20 @@ export function listChannelIngressRowsInDatabase(
   db: EngineConnection,
   input: ChannelIngressListInput,
 ): ChannelIngressRow[] {
-  const select = selectQueueRows(db, input.queueName).where(
+  let select = selectQueueRows(db, input.queueName).where(
     "status",
     "in",
     input.status === "unsettled" ? ["pending", "claimed"] : [input.status],
   );
+  if (input.status === "unsettled" && input.laneKey !== undefined) {
+    select = select.where((eb) =>
+      eb.or([
+        eb("lane_key", "in", [input.laneKey!, ...(input.laneKeyAliases ?? [])]),
+        eb("lane_key", "is", null),
+        ...(input.laneKeyPrefixes ?? []).map((prefix) => eb("lane_key", "like", `${prefix}%`)),
+      ]),
+    );
+  }
   if (input.status === "claimed" || input.status === "failed") {
     const ordered = (
       input.status === "claimed"

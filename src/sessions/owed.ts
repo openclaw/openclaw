@@ -18,7 +18,10 @@ import type { ChatRef } from "./chat-ref.js";
  * Who produced the result, saved as data: the requester's recorded source. Restart recovery
  * admits it again; a row without it can only be retired as display-only output.
  */
-type OwedOriginFacts = Readonly<{ operatorSource?: QueuedOperatorRecoverySource }>;
+type OwedOriginFacts = Readonly<{
+  operatorSource?: QueuedOperatorRecoverySource;
+  sourceRunId?: string;
+}>;
 
 export type Owed = {
   id: string;

@@ -11,9 +11,11 @@ import { resolveSessionStorePathForScope } from "../config/sessions/session-stor
 import { retainSessionHistoryWorkerDatabase } from "../config/sessions/session-transcript-worker-runtime.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { assertExistingDatabaseIdentity } from "../infra/sqlite-worker-identity.js";
-import { isIncognitoSessionKey } from "../routing/session-key.js";
+import { isIncognitoSessionKey, parseAgentSessionKey } from "../routing/session-key.js";
+import { getRpcSourceForGateway } from "../sessions/session-controller.rpc-sources.js";
 import { sessionChanges } from "../sessions/session-row-changes.js";
 import { getAsyncWorkSignal } from "../shared/async-work-scope.js";
+import { operatorScopeSatisfied } from "../shared/operator-scope-compat.js";
 import { readResidentUserProfileAliases } from "../state/user-profile-list.js";
 import { readGatewayAccessRevision } from "./gateway-access-revision.js";
 import {
@@ -32,15 +34,20 @@ import {
 } from "./question-manager.js";
 import type { QuestionSessionAccess } from "./question-session-access.types.js";
 import { readGatewayRequestMutationAuthority } from "./server-methods/session-mutation-guards.js";
-import type { GatewayClient, GatewayRequestHandlerOptions } from "./server-methods/types.js";
+import type {
+  GatewayClient,
+  GatewayRequestContext,
+  GatewayRequestHandlerOptions,
+} from "./server-methods/types.js";
 import { resolveRequestedSessionAgentId } from "./session-request-agent.js";
+import { getSessionRowProjection } from "./session-row-projection-access.js";
 import {
   authorizeOwnSessionMutation,
   sharingIdentity,
   type SessionSharingTarget,
 } from "./session-sharing-policy.js";
 import { prepareSessionMutationFacts } from "./session-sharing-preparation.js";
-import { canReceiveSessionEvent } from "./session-sharing-read.js";
+import { canReceiveSessionEvent, prepareProjectedSessionSharing } from "./session-sharing-read.js";
 import { isGatewayAdmin, prepareSessionSharing } from "./session-sharing.js";
 import { resolveStoredSessionKeyForAgentStore } from "./session-store-key.js";
 
@@ -232,10 +239,11 @@ export async function withPreparedQuestionSessions<T>(
               ReturnType<typeof prepareSessionSharing>
             >();
             const sharingFor = (client: GatewayClient | null) => {
+              // Access loss is pushed as `invalidated` (close 4001). An answer already in
+              // flight may finish; an assertion-only policy loss applies on the next request.
               if (client?.invalidated) {
                 throw new Error("Question recipient is no longer current");
               }
-              client?.internal?.operatorAccessAuthority?.assertCurrent();
               let sharing = recipients.get(client);
               if (!sharing) {
                 sharing = prepareQuestionSharing(
@@ -269,7 +277,6 @@ export async function withPreparedQuestionSessions<T>(
                     return false;
                   }
                   if (narrow) {
-                    client?.internal?.operatorAccessAuthority?.assertCurrent();
                     if (
                       !binding?.canSelect(client) ||
                       authorizeCurrentOperatorRoleScopes(client, cfg) ||
@@ -609,7 +616,6 @@ export async function prepareQuestionCommitAuthority(
   const assertCurrent = () => {
     authorization.assertCurrent();
     callerCommit?.assertCurrent();
-    options.client?.internal?.operatorAccessAuthority?.assertCurrent();
     const currentCfg = options.context.getRuntimeConfig();
     const accessRevision = readGatewayAccessRevision();
     let current = facts?.readCurrent(currentCfg);
@@ -656,6 +662,83 @@ export async function prepareQuestionCommitAuthority(
     facts?.release();
     throw error;
   }
+}
+
+/** A pending ordinary question can dock in the chat that actually assigned this run. */
+export function prepareQuestionRequester(
+  context: GatewayRequestContext,
+  observation: QuestionObservation | null,
+  worker?: PreparedQuestionSession,
+): ((viewer: GatewayClient) => string | null) | undefined {
+  const run = observation?.requesterRun;
+  if (
+    !run ||
+    observation.record.status !== "pending" ||
+    !observation.ordinary ||
+    observation.authorizeClient ||
+    observation.record.questions.some((q) => q.presentation === "form" || q.resource)
+  ) {
+    return undefined;
+  }
+  const source = getRpcSourceForGateway(run.runId, context.resolveGatewayContext)?.adapter;
+  const route =
+    source?.operationalRunInstance?.instanceId === run.instanceId && source.questionRequester;
+  if (!route) {
+    return undefined;
+  }
+  return (viewer) => {
+    try {
+      const projection = getSessionRowProjection(context);
+      const state = projection?.sharingTargetState({
+        key: route.sessionKey,
+        agentId: route.agentId,
+      });
+      if (!projection || state?.status !== "ready") {
+        return null;
+      }
+      const target = state.target;
+      if (
+        target.agentId !== route.agentId ||
+        target.canonicalKey !== route.sessionKey ||
+        target.entry.archivedAt !== undefined ||
+        target.entry.incognito ||
+        isIncognitoSessionKey(target.canonicalKey)
+      ) {
+        return null;
+      }
+      const cfg = projection.getPolicyConfig();
+      // Own-run reads already require answer authority; a broad question reader can be read-only.
+      if (
+        !usesOwnRunQuestionAccess(viewer) &&
+        !isGatewayAdmin(viewer) &&
+        hasOperatorBoundary(viewer, cfg) &&
+        (!worker?.target || worker.authorizeMutation(viewer))
+      ) {
+        return null;
+      }
+      const sharing = prepareProjectedSessionSharing({
+        cfg,
+        client: viewer,
+        isMember: (t, id) => projection.hasMembership(t.storePath, t.storeKey, id),
+        memberAccess: (t, id) => projection.memberAccess(t.storePath, t.storeKey, id),
+      });
+      const access = sharing.accessForTarget(target);
+      if (
+        !access.canRead ||
+        !operatorScopeSatisfied("operator.sessions.read", viewer.connect.scopes ?? []) ||
+        (access.level !== "send" && access.access !== "send") ||
+        sharing.authorizeRun(target, true)
+      ) {
+        return null;
+      }
+      return parseAgentSessionKey(route.sessionKey)
+        ? route.sessionKey
+        : `agent:${route.agentId}:${route.sessionKey}`;
+    } catch {
+      // Unavailable sharing facts conceal only the assignment, never the worker's question.
+      return null;
+    }
+  };
 }
 
 export function questionBroadcastOptions(params: {

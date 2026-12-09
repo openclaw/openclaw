@@ -68,7 +68,10 @@ export type OpenClawPluginToolOptions = Pick<
 
 /** Construction can carry plugin-only facts without lending them to core tool policy. */
 export type ToolFactoryOptions = OpenClawToolsOptions &
-  Pick<OpenClawPluginToolOptions, "recordedInputProvenance">;
+  Pick<OpenClawPluginToolOptions, "recordedInputProvenance"> & {
+    /** Names owned by tools assembled before this factory. */
+    existingToolNames?: ReadonlySet<string>;
+  };
 
 export type ListedFactoryOptions = ToolFactoryOptions & OpenClawToolsWithListing;
 

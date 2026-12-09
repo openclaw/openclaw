@@ -287,23 +287,25 @@ describe("chat transcript invalidation", () => {
     });
 
     it.each(["video", "image"])(
-      "keeps an openable gallery card when %s decoding fails",
+      "keeps inline playback and download available when %s decoding fails",
       async (stage) => {
         if (stage === "video") {
           vi.mocked(videoPoster.requestVideoPoster).mockResolvedValue(null);
         }
         await renderPreview();
-        const frame = find(container, ".chat-video-preview");
+        const frame = required(container, ".chat-video-preview");
         if (stage === "image") {
-          expectDefined(frame?.querySelector("img"), "loaded video poster").dispatchEvent(
+          expectDefined(frame.querySelector("img"), "loaded video poster").dispatchEvent(
             new Event("error"),
           );
           flush();
         }
-        expect(frame?.querySelector(".chat-assistant-attachment-card--compact")).toBeInstanceOf(
-          HTMLElement,
-        );
-        required(container, '.chat-video-preview button[aria-label^="Play:"]').click();
+        const play = required(frame, 'button[aria-label="Play: Recording.mp4"]');
+        const download = required(frame, 'a[aria-label="Download Recording.mp4"]');
+        expect(download.getAttribute("href")).toBe(videoUrl);
+        expect(download.getAttribute("download")).toBe("Recording.mp4");
+        expect(find(container, "openclaw-chat-video-player")).toBeNull();
+        play.click();
         await waitForSolid(() =>
           expect(find(container, "openclaw-chat-video-player")).not.toBeNull(),
         );

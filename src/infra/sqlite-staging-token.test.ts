@@ -28,6 +28,19 @@ it("keeps read custody after creator release and rejects late readers after reti
   acquireSqliteStagingToken(directory, "reclaim")(true);
 });
 
+it("refuses backup scratch retired between token creation and exclusive admission", () => {
+  const directory = tempDirs.make("sqlite-backup-staging-token-");
+  const write = fs.writeFileSync;
+  using creation = vi.spyOn(fs, "writeFileSync");
+  creation.mockImplementationOnce((...args) => {
+    write(...args);
+    acquireSqliteStagingToken(directory, "reclaim")(true);
+  });
+  expect(() => acquireSqliteStagingToken(directory, "create", { exclusiveCreate: true })()).toThrow(
+    SqliteStagingRetiredError,
+  );
+});
+
 it("refuses an existing WAL token even when acquired by a creator", () => {
   const directory = tempDirs.make("sqlite-staging-token-wal-");
   const database = openNodeSqliteDatabase(path.join(directory, "owner.sqlite"));

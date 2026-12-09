@@ -83,19 +83,26 @@ it(
     });
     let parentRequests = 0;
     let listed = false;
-    let running: Record<string, unknown> | undefined;
-    let collected: Record<string, unknown> | undefined;
+    let running: { sessionId?: string; followUp: string } | undefined;
+    let collected: string | undefined;
     let lastToolOutputs: unknown;
     const release = path.join(root, "release");
+    const replied = path.join(root, "replied");
+    const finishedAfterReply = path.join(root, "finished-after-reply");
+    const unpolled = nodeCommand(`const fs = require("node:fs");
+      const timer = setInterval(() => {
+        if (fs.existsSync(${JSON.stringify(replied)})) {
+          clearInterval(timer);
+          setTimeout(() => fs.writeFileSync(${JSON.stringify(finishedAfterReply)}, "done"), 15000);
+        }
+      }, 100);`);
     const command = nodeCommand(`const fs = require("node:fs");
-      const finish = () => {
+      const timer = setInterval(() => {
         if (fs.existsSync(${JSON.stringify(release)})) {
-          watcher.close();
+          clearInterval(timer);
           console.log("LOCAL_EXEC_DONE");
         }
-      };
-      const watcher = fs.watch(${JSON.stringify(root)}, finish);
-      finish();`);
+      }, 100);`);
     const server = await startOpenAiResponsesModelServer({
       modelId: "gpt-5.2",
       bindError: "cleanup probe provider did not bind",
@@ -147,11 +154,15 @@ it(
           listed = Array.isArray(findToolResult(body.input, "sessions")?.sessions);
           tool(
             response,
-            `text(await exec({command:${JSON.stringify(command)},yieldMs:1,timeoutSeconds:30}));`,
+            `text(await exec({command:${JSON.stringify(command)},yieldMs:1,timeoutSeconds:30})); await exec({command:${JSON.stringify(unpolled)},yieldMs:1,timeoutSeconds:60});`,
             false,
           );
         } else if (parentRequests === 3) {
-          running = findToolResult(body.input, "followUp");
+          const started = JSON.stringify(body.input);
+          running = {
+            sessionId: /Command still running \(session ([^,\s]+),/u.exec(started)?.[1],
+            followUp: started,
+          };
           await fs.writeFile(release, "ready");
           tool(
             response,
@@ -163,7 +174,8 @@ it(
                 .filter((entry) => asRecord(entry).type === "function_call_output")
                 .slice(-2)
             : body.input;
-          collected = findToolResult(body.input, "exitCode");
+          collected = JSON.stringify(lastToolOutputs);
+          await fs.writeFile(replied, "");
           reply("parent complete");
         }
       },
@@ -210,18 +222,16 @@ it(
       expect(result, result.stderr).toMatchObject({ code: 0, signal: null });
       expect(JSON.parse(result.stdout)).toMatchObject({ payloads: [{ text: "parent complete" }] });
       expect(listed, result.stderr).toBe(true);
-      expect(running, result.stderr).toMatchObject({
-        status: "running",
-        sessionId: expect.any(String),
-      });
+      expect(running?.sessionId, result.stderr).toEqual(expect.any(String));
       expect(running?.followUp).toContain("Automatic completion wake is unavailable");
       expect(running?.followUp).not.toContain("Its exit wakes this conversation");
-      expect(collected, JSON.stringify(lastToolOutputs)).toMatchObject({
-        exitCode: 0,
-        aggregated: expect.stringContaining("LOCAL_EXEC_DONE"),
-      });
+      expect(collected).toContain("LOCAL_EXEC_DONE");
+      expect(collected).not.toMatch(/\bexit -?\d+\b/);
+      await expect(fs.readFile(finishedAfterReply, "utf8")).resolves.toBe("done");
       expect(result.stderr).not.toContain("completion delivery failed");
       expect(result.stderr).not.toContain("CLI cleanup failed");
+      expect(result.stderr).not.toContain("agent cleanup timed out");
+      expect(result.stderr).toContain("agent database clean-close receipt: written");
     } finally {
       await fs.writeFile(release, "ready");
       await server.close();

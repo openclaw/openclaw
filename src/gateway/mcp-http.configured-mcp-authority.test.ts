@@ -471,9 +471,15 @@ it.for(["personal", "workspace"] as const)(
       library: await workshopDefinition(humanTurn, "skill_library"),
       workshop: await workshopDefinition(humanTurn),
     };
-    const completionTurn = await prepareTurn(name, true, signal);
     expect(humanDefinitions.library).toBeDefined();
-    expect(humanDefinitions.workshop !== undefined).toBe(defaultTarget === "workspace");
+    // A personal-default requester's Workshop stays listed and refuses its calls.
+    expect(humanDefinitions.workshop).toBeDefined();
+    if (defaultTarget === "personal") {
+      expect((await humanTurn.call("skill_workshop", { action: "list" })).text).toContain(
+        "authors only their personal library",
+      );
+    }
+    const completionTurn = await prepareTurn(name, true, signal);
     // Same definitions on the completion turn keep Claude's cached prefix.
     expect({
       library: await workshopDefinition(completionTurn, "skill_library"),

@@ -163,6 +163,7 @@ it("routes a command started by a conversation's completion turn back to that co
   await expectExecResponse(await request("tools/call"), "Command still running");
 
   await waitForExecScope(sessionKey);
+  await vi.waitFor(() => expect(completions()).toHaveLength(1), { timeout: 5_000 });
   const receipt = expectDefined(completions()[0], "conversation completion receipt");
   await expect(receipt.accepted).resolves.toEqual({ ok: true });
   expect(enqueue).toHaveBeenCalledExactlyOnceWith(

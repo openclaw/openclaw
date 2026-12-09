@@ -22,6 +22,7 @@ export type RunWithModelFallbackParams<T> = ModelFallbackRuntimeContext & {
   /** Keeps a rate-limit fallback first for this session's next turns so the provider prompt cache stays warm. */
   stickyRateLimitFallback?: boolean;
   userLockedAuthProfileId?: string;
+  resolveConfiguredAuthProfileId?: (provider: string, model: string) => string | undefined;
   prepareCandidateChain?: (candidates: readonly ModelFallbackCandidate[]) => Promise<void> | void;
   lane?: string;
   agentDir?: string;

@@ -1,7 +1,5 @@
 import type { ResponseCreateParamsStreaming } from "openai/resources/responses/responses.js";
 import type { BaseOpenAIStreamOptions } from "../provider-options.js";
-import type { OpenAIResponsesReplayMode } from "../transports/openai-responses-compaction-replay.js";
-import type { createResponsesV2CompactionCollector } from "../transports/openai-responses-compaction-v2.js";
 import { awaitProviderLifecycleCallback } from "../transports/transport-stream-shared.js";
 import type { Context, Model } from "../types.js";
 import { prepareSystemPrompt } from "../utils/system-prompt-cache-boundary.js";
@@ -32,8 +30,6 @@ function buildRequestBody(
   context: Context,
   allowedToolCallProviders: ReadonlySet<string>,
   options?: OpenAICodexResponsesOptions,
-  replayMode: OpenAIResponsesReplayMode = "checkpoint",
-  retainUserProvenance = false,
 ): RequestBody {
   const cachesInstructions = model.compat?.cachesInstructions !== false;
   const messages = convertResponsesMessages(model, context, allowedToolCallProviders, {
@@ -41,8 +37,6 @@ function buildRequestBody(
     replayResponsesItemIds: false,
     sessionId: options?.sessionId,
     mutableInput: Boolean(options?.onPayload),
-    replayMode,
-    retainUserProvenance,
   });
 
   const body: RequestBody = {
@@ -117,18 +111,13 @@ export async function buildHookedRequestBody(params: {
   model: Model<"openai-chatgpt-responses">;
   context: Context;
   options?: OpenAICodexResponsesOptions;
-  replayMode: OpenAIResponsesReplayMode;
-  v2Compaction?: ReturnType<typeof createResponsesV2CompactionCollector>;
 }): Promise<RequestBody> {
   let body = buildRequestBody(
     params.model,
     params.context,
     CODEX_TOOL_CALL_PROVIDERS,
     params.options,
-    params.replayMode,
-    Boolean(params.v2Compaction),
   );
-  const restoreUsers = params.v2Compaction?.preserveUsers(body.input ?? []);
   const nextBody = await awaitProviderLifecycleCallback(
     params.options?.onPayload ? () => params.options?.onPayload?.(body, params.model) : undefined,
     params.options?.signal,
@@ -136,10 +125,6 @@ export async function buildHookedRequestBody(params: {
   if (nextBody !== undefined) {
     // SAFETY: The host payload hook replaces this adapter's request body, preserving its wire shape.
     body = nextBody as RequestBody;
-  }
-  if (restoreUsers) {
-    body.input = [...restoreUsers(body.input ?? []), { type: "compaction_trigger" }];
-    params.v2Compaction?.assertReplayFits(body.input, params.model);
   }
   return body;
 }

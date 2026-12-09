@@ -38,6 +38,7 @@ import { abortActiveCronTaskRuns } from "./service/active-run-cancellation.js";
 import type { CronServiceDeps } from "./service/state.js";
 import { runCronSessionTurn } from "./session-run.js";
 import { cronStoreKey } from "./store/key.js";
+import type { CronJobExecutionResult } from "./types.js";
 
 // mock-isolation: Only model and channel I/O are synthetic; admission, delivery and receipts stay real.
 vi.mock("../agents/embedded-agent-runner/run.js", () => ({
@@ -78,7 +79,13 @@ async function resetAfterRestart() {
   resetSystemEventsForTest();
 }
 
-async function prepareCronSessionFixture(state: OpenClawTestState, onQueued?: () => void) {
+async function prepareCronSessionFixture(
+  state: OpenClawTestState,
+  hooks?: {
+    onQueued?: () => void;
+    onReplyCommitted?: (result: CronJobExecutionResult) => void;
+  },
+) {
   const config = completionConfig(state.workspaceDir);
   setRuntimeConfigSnapshot(config);
   await state.writeConfig(config);
@@ -101,8 +108,12 @@ async function prepareCronSessionFixture(state: OpenClawTestState, onQueued?: ()
         onLaneWait(info) {
           params.onLaneWait?.(info);
           if (info?.waiting) {
-            onQueued?.();
+            hooks?.onQueued?.();
           }
+        },
+        onReplyCommitted(result) {
+          params.onReplyCommitted?.(result);
+          hooks?.onReplyCommitted?.(result);
         },
       }),
     enqueueSystemEvent: () => {
@@ -137,7 +148,9 @@ it.for(["next-heartbeat", "now"] as const)(
       { label: "cron-event-restart", env: { OPENCLAW_TEST_FAST: "0" } },
       async (state) => {
         const queued = createDeferred();
-        const { createService, history } = await prepareCronSessionFixture(state, queued.resolve);
+        const { createService, history } = await prepareCronSessionFixture(state, {
+          onQueued: queued.resolve,
+        });
         const first = createService();
         const foregroundStarted = createDeferred();
         const releaseForeground = createDeferred();
@@ -223,7 +236,10 @@ it("finishes a queued Cron event only after its adopted turn and transport settl
   await withOpenClawTestState(
     { label: "cron-event-settlement", env: { OPENCLAW_TEST_FAST: "0" } },
     async (state) => {
-      const { createService, history } = await prepareCronSessionFixture(state);
+      const onReplyCommitted = vi.fn();
+      const { createService, history } = await prepareCronSessionFixture(state, {
+        onReplyCommitted,
+      });
       const gate = waitForGate(signal);
       const registry = captureActivePluginRegistrySnapshot();
       const currentRegistry = expectDefined(registry.activeRegistry, "active plugin registry");
@@ -297,6 +313,9 @@ it("finishes a queued Cron event only after its adopted turn and transport settl
         expectPending(job.id);
         releaseModel.resolve();
         await gate(sending.promise, finished.promise, "Cron reply never reached transport");
+        expect(onReplyCommitted).toHaveBeenCalledExactlyOnceWith(
+          expect.objectContaining({ status: "ok", sessionKey: scope.sessionKey }),
+        );
         expect(sendText).toHaveBeenCalledOnce();
         expect(sendText.mock.calls[0]?.[0]).toMatchObject({
           to: route.to,

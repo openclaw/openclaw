@@ -1,3 +1,4 @@
+import { normalizeProviderIdForAuth } from "@openclaw/model-catalog-core/provider-id";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import type { PluginMetadataSnapshot } from "../plugins/plugin-metadata-snapshot.types.js";
 import { resolvePluginOwnedProviderAuthWith } from "../plugins/provider-auth-scope.js";
@@ -13,11 +14,13 @@ export function createCatalogPluginAuth({
   workspaceDir,
   metadataSnapshot,
   pluginRegistry,
+  oauthRefreshProviders,
 }: {
   cfg: OpenClawConfig;
   workspaceDir: string | undefined;
   metadataSnapshot: PluginMetadataSnapshot;
   pluginRegistry: PluginRegistry | undefined;
+  oauthRefreshProviders?: readonly string[];
 }): Pick<
   CreateModelAuthAvailabilityResolverParams,
   "evaluatePluginAuth" | "canRefreshProviderOAuth"
@@ -70,8 +73,11 @@ export function createCatalogPluginAuth({
         };
       }
     },
-    // Mirrors the runtime OAuth manager, which refreshes through the loaded provider plugin.
     canRefreshProviderOAuth: (provider) => {
+      // Discovery and execution can load a provider that the picker generation does not need.
+      if (oauthRefreshProviders?.includes(normalizeProviderIdForAuth(provider))) {
+        return true;
+      }
       if (!pluginRegistry) {
         return false;
       }

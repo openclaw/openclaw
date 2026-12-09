@@ -102,12 +102,11 @@ describeLive("watched child follow-up yield", () => {
               `Call sessions_send exactly once with ${JSON.stringify({
                 sessionKey: childSessionKey,
                 mode: "followup",
-                watch: true,
                 timeoutSeconds: 0,
                 message: gateTask(followupGate.url),
               })}.`,
               "Immediately after acceptance call sessions_yield with no arguments. Do not spawn another worker, inspect files, execute commands, or fetch results yourself.",
-              "Wait for the watched follow-up result. The child's previous background job is separate work and is not the requested result.",
+              "Wait for the follow-up result. The child's previous background job is separate work and is not the requested result.",
               `When the follow-up completes, reply with ${followupMarker} on the first line and its exact result on the second line.`,
             ].join("\n"),
           );
@@ -132,7 +131,6 @@ describeLive("watched child follow-up yield", () => {
             runId: expect.any(String),
             status: "accepted",
             targetDisposition: "queued",
-            watched: true,
             delivery: { status: "pending" },
           });
           expect(

@@ -7,7 +7,6 @@ import { createShadowStyles } from "../lib/reactive/shadow-styles.ts";
 import { activeElementFor, createTabFocus, createTabList, type TabFocus } from "../lib/tabs.ts";
 import type { PanelTabStripTab } from "./panel-tab-strip-types.ts";
 import { Icon } from "./solid/icon.tsx";
-import "./tooltip.ts";
 import "../styles/tabs.css";
 import "./panel-tab-strip.css";
 import tabsStyles from "../styles/tabs.css?inline";
@@ -322,13 +321,8 @@ function TabGroupView<T extends SolidPanelTabStripTab>(
                   onDrop={handleDrag}
                   onDragEnd={finishDrag}
                 >
-                  <Show when={tab().labelTooltip} fallback={content()}>
-                    <openclaw-tooltip
-                      class="tabstrip-tab__label-tooltip"
-                      prop:content={tab().labelTooltip ?? ""}
-                    >
-                      <span class="tabstrip-tab__tooltip-trigger">{content()}</span>
-                    </openclaw-tooltip>
+                  <Show when={props.presentation} fallback={content()}>
+                    <span class="tabstrip-tab__tooltip-trigger">{content()}</span>
                   </Show>
                 </button>
                 <Show when={tab().closable !== false}>

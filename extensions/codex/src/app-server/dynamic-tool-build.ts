@@ -12,7 +12,6 @@ import {
   resolveAttemptSpawnWorkspaceDir,
   resolveSandboxContext,
   supportsModelTools,
-  type EmbeddedRunAttemptParamsV2 as EmbeddedRunAttemptParams,
   type RuntimeToolSchemaDiagnostic,
 } from "openclaw/plugin-sdk/agent-harness-runtime";
 import { applyGatewayToolPolicy } from "openclaw/plugin-sdk/agent-harness-tool-runtime";
@@ -25,6 +24,7 @@ import {
   type StageTimingSummary,
 } from "openclaw/plugin-sdk/time-runtime";
 import { CODEX_NATIVE_TOOL_REQUIREMENTS } from "../../native-tool-policy.js";
+import type { CodexRunAttemptParams } from "./attempt-params.js";
 import type { CodexComputerContextEpoch } from "./computer-context.js";
 import {
   isCodexPairedNodeRemoteExecPlacementSandbox,
@@ -37,11 +37,11 @@ import {
   resolveCodexToolConstructionPlan,
 } from "./dynamic-tool-construction-plan.js";
 import {
-  filterCodexDynamicTools,
   isForcedPrivateQaCodexRuntime,
   isSystemAgentOnlyCodexDynamicToolAllowlist,
   normalizeCodexDynamicToolName,
 } from "./dynamic-tool-profile.js";
+import { filterCodexDynamicTools } from "./filter-dynamic-tools.js";
 import {
   resolveCodexNodeExecToolOverrides,
   prepareCodexNativeExecutionPolicyForRun,
@@ -79,14 +79,12 @@ type OpenClawCodingToolsFactory =
   (typeof import("openclaw/plugin-sdk/agent-harness"))["createOpenClawCodingToolsAsync"];
 type OpenClawDynamicTool = Awaited<ReturnType<OpenClawCodingToolsFactory>>[number];
 type OpenClawSandboxContext = Awaited<ReturnType<typeof resolveSandboxContext>>;
-type CodexDynamicToolBuildEvent = Parameters<
-  NonNullable<EmbeddedRunAttemptParams["onAgentEvent"]>
->[0];
+type CodexDynamicToolBuildEvent = Parameters<NonNullable<CodexRunAttemptParams["onAgentEvent"]>>[0];
 const CODEX_MEMORY_FLUSH_DYNAMIC_TOOL_ALLOW = new Set(["read", "write"]);
 
 type DynamicToolBuildParams = {
   getToolResultMaxBytes?: OpenClawCodingToolsOptions["getToolResultMaxBytes"];
-  params: EmbeddedRunAttemptParams;
+  params: CodexRunAttemptParams;
   resolvedWorkspace: string;
   effectiveWorkspace: string;
   effectiveCwd?: string;
@@ -120,12 +118,12 @@ type DynamicToolBuildParams = {
   registerRunCleanup?: OpenClawCodingToolsOptions["registerRunCleanup"];
 };
 export function resolveCodexMessageToolProvider(
-  params: Pick<EmbeddedRunAttemptParams, "messageChannel" | "messageProvider">,
+  params: Pick<CodexRunAttemptParams, "messageChannel" | "messageProvider">,
 ): string | undefined {
   return params.messageChannel ?? params.messageProvider;
 }
 export function resolveCodexAppServerHookChannelId(
-  params: EmbeddedRunAttemptParams,
+  params: CodexRunAttemptParams,
   sandboxSessionKey: string,
 ): string | undefined {
   return buildAgentHookContextChannelFields({
@@ -415,6 +413,8 @@ export async function buildDynamicTools(
               ? ["exec", "process"]
               : [];
         },
+        // A tool the turn already refused stays listed; its executor answers.
+        onDenied: (tool) => (isCodexDynamicToolCallable(tool) ? undefined : tool),
       },
     );
     toolBuildStages.mark("allowlist-filter");
@@ -501,7 +501,7 @@ export async function buildDynamicTools(
   }
 }
 export function shouldEnableCodexAppServerNativeToolSurface(
-  params: EmbeddedRunAttemptParams,
+  params: CodexRunAttemptParams,
   sandbox: OpenClawSandboxContext | undefined,
   options: {
     agentId?: string;
@@ -556,7 +556,7 @@ function canCodexAppServerNativeToolSurfaceHonorSandbox(
   );
 }
 function isCodexMemoryFlushRun(
-  params?: Pick<EmbeddedRunAttemptParams, "trigger" | "memoryFlushWritePath">,
+  params?: Pick<CodexRunAttemptParams, "trigger" | "memoryFlushWritePath">,
 ): boolean {
   return params?.trigger === "memory" && Boolean(params.memoryFlushWritePath?.trim());
 }
@@ -589,7 +589,7 @@ export function resolveCodexSandboxEnvironmentSelection(
 export function resolveCodexAppServerExecutionCwd(params: {
   effectiveCwd: string;
   localWorkspaceRoot: string;
-  environment?: CodexSandboxExecEnvironment;
+  environment?: Pick<CodexSandboxExecEnvironment, "cwd">;
   nativeToolSurfaceEnabled: boolean;
   remoteWorkspaceRoot?: string;
 }): string {
@@ -720,7 +720,7 @@ async function addShellDynamicTools(
   }
   return additions.length ? [...filteredTools, ...additions] : filteredTools;
 }
-function shouldForceMessageTool(params: EmbeddedRunAttemptParams): boolean {
+function shouldForceMessageTool(params: CodexRunAttemptParams): boolean {
   return (
     params.disableMessageTool !== true && params.sourceReplyDeliveryMode === "message_tool_only"
   );

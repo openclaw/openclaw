@@ -189,6 +189,31 @@ async function expectProjections(
   return managed;
 }
 
+it.skipIf(originalPlatform === "win32").each(["", ".bak"])(
+  "finds legacy systemd services%s in XDG_CONFIG_HOME",
+  async (suffix) => {
+    const { home, write } = nativeFixture("linux");
+    const configHome = path.join(home, ".xdg-config");
+    const unitPath = path.join(configHome, `systemd/user/clawdbot-gateway.service${suffix}`);
+    await write(unitPath, CLAWDBOT_GATEWAY_CONTENTS);
+
+    const result = await findExtraGatewayServices(
+      { HOME: home, XDG_CONFIG_HOME: configHome },
+      { deep: true },
+    );
+
+    expect(result.errors).toEqual([]);
+    expect(result.services).toMatchObject([
+      {
+        label: "clawdbot-gateway.service",
+        detail: `${suffix ? "unit backup" : "unit"}: ${unitPath}`,
+        scope: "user",
+        legacy: true,
+      },
+    ]);
+  },
+);
+
 it("resets inline metadata for an unbranded systemd command", async () => {
   const { home, write } = nativeFixture("linux", "managed-systemd-metadata-");
   for (const unitPath of [

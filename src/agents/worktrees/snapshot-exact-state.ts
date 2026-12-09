@@ -1,9 +1,10 @@
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import fsSync, { constants } from "node:fs";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { z } from "zod";
 import { isMissingPathError } from "../../infra/errors.js";
+import { readRegularFile, root as fsRoot } from "../../infra/fs-safe.js";
 import { requestGitWorkerEffect } from "../../infra/git-worker-context.js";
 import { checkoutPathFromGitBytes, rawPathExists, rawPathStat } from "./git-path-inventory.js";
 import {
@@ -151,11 +152,7 @@ export async function captureExactState(input: {
   const head = await requireGit(cwd, ["rev-parse", "HEAD^{commit}"]);
   const branchHead = await requireGit(cwd, ["rev-parse", `refs/heads/${params.branch}^{commit}`]);
   const sourceIndex = await resolveGitMetadataPath(cwd, "index");
-  const indexStat = await fs.lstat(sourceIndex);
-  if (!indexStat.isFile()) {
-    throw new Error("Exact-state retirement requires a regular Git index");
-  }
-  const indexBytes = await fs.readFile(sourceIndex);
+  const { stat: indexStat, buffer: indexBytes } = await readRegularFile({ filePath: sourceIndex });
   const indexSha256 = sha256(indexBytes);
   if (
     head !== params.expected.head ||
@@ -205,12 +202,14 @@ export async function captureExactState(input: {
     metadataEntries.push(`100644 blob ${blob}\t${name}\0`);
     return blob;
   };
+  // Validate source metadata before publishing bytes to the shared object store.
+  const hashSize = head.length === 64 ? 32 : 20;
+  const indexObjects = exactIndexObjects(indexBytes, hashSize);
   const index = {
     blob: await putBlob("index", indexBytes),
     mode: indexStat.mode & 0o7777,
     mtimeMs: indexStat.mtimeMs,
   };
-  const indexObjects = exactIndexObjects(indexBytes, head.length === 64 ? 32 : 20);
   const sharedPath = await requireGitPath(cwd, ["rev-parse", "--shared-index-path"]);
   let sharedIndex: ExactStateSnapshot["sharedIndex"];
   if (sharedPath) {
@@ -219,9 +218,14 @@ export async function captureExactState(input: {
     if (!/^sharedindex\.[a-f0-9]{40}(?:[a-f0-9]{24})?$/u.test(name)) {
       throw new Error("Invalid split-index dependency");
     }
-    const bytes = await fs.readFile(source);
+    const { buffer: bytes } = await readRegularFile({ filePath: source });
+    const sharedObjects = exactIndexObjects(bytes, hashSize);
+    // Git skips loading a null split-index base, so verify its content identity here.
+    if (bytes.subarray(-hashSize).toString("hex") !== name.slice("sharedindex.".length)) {
+      throw new Error("Invalid split-index dependency");
+    }
     sharedIndex = { name, blob: await putBlob(name, bytes) };
-    for (const [object, kind] of exactIndexObjects(bytes, head.length === 64 ? 32 : 20)) {
+    for (const [object, kind] of sharedObjects) {
       indexObjects.set(object, kind);
     }
   }
@@ -603,20 +607,53 @@ export async function restoreExactStateMetadata(params: {
   }
   await assertExactRestorePaths(cwd, metadata, params.temporaryRoot, assertCurrent);
   const destination = await resolveGitMetadataPath(cwd, "index");
+  const [indexRoot, stagingRoot] = await Promise.all([
+    fsRoot(path.dirname(destination)),
+    fsRoot(temporaryFiles),
+  ]);
   const atomicIndexFile = async (target: string, bytes: Buffer, mode: number, mtimeMs?: number) => {
     // Keep index.lock held by the caller; publish whole files without releasing
     // native Git exclusion before the registry commits the restored lifecycle.
-    const temporary = target + ".openclaw-" + path.basename(params.temporaryRoot);
+    // The source repository's Git directory can be writable by a sandbox. Stage
+    // in the restore workspace, then let the filesystem owner publish the file.
+    const temporary = `index-${randomUUID()}`;
     assertCurrent();
-    await fs.writeFile(temporary, bytes, { mode });
-    if (process.platform !== "win32") {
-      await fs.chmod(temporary, mode);
+    await stagingRoot.create(temporary, bytes, {
+      mode: 0o600,
+      mkdir: false,
+      durable: false,
+      assertBeforeMutation: assertCurrent,
+    });
+    try {
+      if (mtimeMs !== undefined) {
+        const opened = await stagingRoot.openWritable(temporary, {
+          writeMode: "update",
+          assertBeforeMutation: assertCurrent,
+        });
+        try {
+          assertCurrent();
+          await opened.handle.utimes(mtimeMs / 1000, mtimeMs / 1000);
+        } finally {
+          await opened.handle.close();
+        }
+      }
+      await indexRoot.copyIn(
+        path.basename(target),
+        { root: stagingRoot, relativePath: temporary },
+        {
+          mode,
+          preserveMetadata: mtimeMs !== undefined,
+          maxBytes: bytes.length,
+          mkdir: false,
+          durable: false,
+          overwrite: true,
+          signal: options?.signal,
+          assertBeforeMutation: assertCurrent,
+        },
+      );
+    } finally {
+      await stagingRoot.remove(temporary, { force: true });
     }
-    if (mtimeMs !== undefined) {
-      await fs.utimes(temporary, mtimeMs / 1000, mtimeMs / 1000);
-    }
-    assertCurrent();
-    await fs.rename(temporary, target);
   };
   if (metadata.sharedIndex) {
     const bytes = await requireGitBuffer(

@@ -1,10 +1,24 @@
+import {
+  createChannelCommandSource,
+  replaceChannelCommandSource,
+  trimChannelCommandSource,
+  type ChannelCommandSource,
+} from "openclaw/plugin-sdk/channel-inbound";
 import { decodeHtmlEntities } from "openclaw/plugin-sdk/html-entity-runtime";
 
+export function htmlCommandSourceToPlainText(source: ChannelCommandSource): ChannelCommandSource {
+  let result = replaceChannelCommandSource(source, /<[^>]*>/g, () => " ");
+  result = replaceChannelCommandSource(
+    result,
+    /&(?:#[xX][\da-fA-F]+;?|#\d+;?|[A-Za-z][A-Za-z\d]*;?)/g,
+    (match) => decodeHtmlEntities(match[0]),
+  );
+  result = replaceChannelCommandSource(result, /\u00a0/g, () => " ");
+  return trimChannelCommandSource(replaceChannelCommandSource(result, /\s+/g, () => " "));
+}
+
 export function htmlToPlainText(html: string): string {
-  return decodeHtmlEntities(html.replace(/<[^>]*>/g, " "))
-    .replaceAll("\u00a0", " ")
-    .replace(/\s+/g, " ")
-    .trim();
+  return htmlCommandSourceToPlainText(createChannelCommandSource(html)).text;
 }
 
 /**
@@ -135,11 +149,11 @@ export function stripMSTeamsMentionTags(text: string): string {
   return text.replace(/<at[^>]*>.*?<\/at>/gi, "").trim();
 }
 
-export function normalizeMSTeamsMentionTags(
+export function normalizeMSTeamsCommandSource(
   text: string,
   activity: MentionableActivity,
   options: { preserveHtml?: boolean } = {},
-): string {
+): ChannelCommandSource {
   const normalizeTag = (tag: string) =>
     tag.trim().replace(/<\/?at\b/gi, (delimiter) => delimiter.toLowerCase());
   const botId = activity.recipient?.id;
@@ -152,16 +166,21 @@ export function normalizeMSTeamsMentionTags(
     const isBot = Boolean(botId && entity.mentioned?.id === botId);
     botMentions.set(tag, isBot && botMentions.get(tag) !== false);
   }
-  return text
-    .replace(/<at\b[^>]*>([\s\S]*?)<\/at\s*>/gi, (tag: string, label: string) => {
-      // Identical display spans can name different users; remove only an unambiguous bot span.
-      if (botMentions.get(normalizeTag(tag))) {
-        return options.preserveHtml ? " " : "";
-      }
-      const displayName = htmlToPlainText(label);
-      return displayName ? `@${options.preserveHtml ? label : displayName}` : "";
-    })
-    .trim();
+  return trimChannelCommandSource(
+    replaceChannelCommandSource(
+      createChannelCommandSource(text),
+      /<at\b[^>]*>([\s\S]*?)<\/at\s*>/gi,
+      (match) => {
+        const [tag, label] = match;
+        if (botMentions.get(normalizeTag(tag))) {
+          return options.preserveHtml ? " " : "";
+        }
+        const displayName = htmlToPlainText(label!);
+        const rendered = displayName ? `@${options.preserveHtml ? label : displayName}` : "";
+        return createChannelCommandSource(rendered, [{ start: 0, end: rendered.length }]);
+      },
+    ),
+  );
 }
 
 export function wasMSTeamsBotMentioned(activity: MentionableActivity): boolean {

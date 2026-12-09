@@ -1,5 +1,6 @@
 import path from "node:path";
 import { racePromiseWithAbortSignal } from "../../packages/retry/src/index.js";
+import { createSessionWorkerExecutionSource } from "../config/sessions/session-worker-execution-source.js";
 import { sleepWithAbort } from "../infra/backoff.js";
 import { materializeErrorStack } from "../infra/error-graph-internal.js";
 import { formatErrorMessage } from "../infra/errors.js";
@@ -10,9 +11,13 @@ import {
   isSqliteWorkerError,
   retainSqliteWorkerErrorCode,
 } from "../infra/sqlite-worker-contract.js";
-import type { DatabasePathIdentity } from "../infra/sqlite-worker-identity.js";
+import {
+  readDatabasePathIdentity,
+  type DatabasePathIdentity,
+} from "../infra/sqlite-worker-identity.js";
 import { createSubsystemLogger } from "../logging/subsystem.js";
 import { getGatewayShutdownCleanupSignal } from "../process/gateway-work-admission.js";
+import { assertAgentSessionWriteAdmission } from "../sessions/session-agent-work-admission.js";
 import { createDeferredCore } from "../shared/deferred.js";
 import { runInDetachedAsyncContext } from "../shared/detached-async-context.js";
 import * as creationClaims from "./agent-creation-claim.js";
@@ -22,6 +27,7 @@ import {
   retainAgentDatabaseStartupWorker,
 } from "./agent-database-admission.js";
 import {
+  assertAgentDeletionCleanupAliases,
   assertAgentDeletionExecutionCleanupAccess,
   getAgentDeletionDatabaseCleanup,
   registerAgentDeletionExecutionCleanup,
@@ -29,9 +35,13 @@ import {
 import type { OpenClawAgentDatabaseOptions } from "./openclaw-agent-db-contract.js";
 import { agentDatabaseLifecycle } from "./openclaw-agent-db-lifecycle.js";
 import {
+  closeDrainedAgentCheckpointWorker,
   drainAgentDatabaseResources,
+  discardAgentShutdownCheckpoint,
+  trackAgentShutdownCheckpoint,
   registerOpenClawAgentDatabaseAsyncResource,
 } from "./openclaw-agent-db-resources.js";
+import { isSameOpenClawAgentDatabasePath } from "./openclaw-agent-db.paths.js";
 import type { AgentDatabaseRequestExecutionSource } from "./openclaw-agent-execution-admission-contract.js";
 import { AgentDatabaseExecutionLifetime } from "./openclaw-agent-execution-authority.js";
 import type {
@@ -52,6 +62,7 @@ import {
   toAgentExecutionConstraints,
 } from "./openclaw-agent-execution-scope.js";
 import { createAgentDatabaseAcceptedWork } from "./openclaw-agent-execution-work.js";
+import { runOpenClawAgentWorkerWrite } from "./openclaw-agent-write-admission.js";
 import {
   observeOpenClawDatabaseMaintenanceResource,
   runOutsideOpenClawDatabaseMaintenanceScope,
@@ -65,6 +76,88 @@ import { captureOpenClawStateWorkerContext } from "./openclaw-state-worker-conte
 
 const log = createSubsystemLogger("state/agent-db");
 const MAX_IDLE_EXECUTORS = 4;
+
+/** Private existing-file execution. The root close fence never publishes this worker to borrowers. */
+async function finishDrainedAgentCheckpoint(
+  agentId: string,
+  env: NodeJS.ProcessEnv,
+  shared: DatabasePathIdentity,
+  identity: AgentDatabaseExecutionFileIdentity,
+) {
+  const pathname = identity.nativeLocation;
+  const options = { agentId, path: pathname, env };
+  const shutdown = getGatewayShutdownCleanupSignal();
+  const assertAdmitted = captureAgentDatabaseAdmission(agentId, options);
+  const lifetime = new AgentDatabaseExecutionLifetime();
+  const context = captureOpenClawStateWorkerContext({ env });
+  const [current, state] = await Promise.all([
+    readDatabasePathIdentity(pathname),
+    readDatabasePathIdentity(context.admission.databasePath),
+  ]);
+  if (
+    current.canonicalPath !== pathname ||
+    current.key !== `file:${identity.physicalIdentity}` ||
+    current.birthtime !== identity.birthtime ||
+    state.canonicalPath !== shared.canonicalPath ||
+    state.key !== shared.key ||
+    state.birthtime !== shared.birthtime ||
+    context.admission.identity.key !== shared.key
+  ) {
+    return; // The receipt describes the retired file, not its replacement.
+  }
+  const assertCurrent = () => {
+    if (
+      !lifetime.open ||
+      shutdown !== getGatewayShutdownCleanupSignal() ||
+      !shutdown.aborted ||
+      !supportsAgentDatabaseExecutionScope(options)
+    ) {
+      throw new AgentDatabaseExecutionAdmissionClosedError(
+        "Agent shutdown checkpoint admission closed",
+      );
+    }
+    context.admission.assertCurrent();
+    assertAdmitted();
+  };
+  assertCurrent();
+  assertAgentSessionWriteAdmission(options);
+  creationClaims.assertAgentCreationClaimAliases(options);
+  assertAgentDeletionCleanupAliases(options, isSameOpenClawAgentDatabasePath);
+  const processOwner = await captureGatewayStateOwnerAsync(context.admission);
+  await runOpenClawAgentWorkerWrite(options, async () => {
+    assertCurrent();
+    const native = createAgentDatabaseNativeGeneration(
+      agentId,
+      pathname,
+      context,
+      processOwner,
+      lifetime.state,
+      assertCurrent,
+      () => {
+        if (lifetime.open) {
+          throw new Error("Shutdown checkpoint has not entered native cleanup");
+        }
+      },
+      identity,
+      () => {},
+      () => {},
+      undefined,
+      undefined,
+      "shutdown-checkpoint",
+    );
+    await using cleanup = new AsyncDisposableStack();
+    cleanup.defer(() => {
+      lifetime.retire();
+      return closeDrainedAgentCheckpointWorker(agentId, pathname, () => native.close());
+    });
+    // Opening admits the existing writable file. The ordinary native close owns TRUNCATE,
+    // verification, seal publication and the new lease's settlement.
+    await native.run(
+      createSessionWorkerExecutionSource(assertCurrent, "Shutdown checkpoint expired"),
+      async () => undefined,
+    );
+  });
+}
 
 export function createAgentDatabaseExecution(
   options: OpenClawAgentDatabaseOptions,
@@ -141,7 +234,10 @@ export function createAgentDatabaseExecution(
     (cleanupOwner?.assertCurrentHost ?? assertAgentAdmitted)();
     creationClaim?.assertCurrent();
   };
-  const closeNative = (expected?: AgentDatabaseNativeGeneration): Promise<void> => {
+  const closeNative = (
+    expected?: AgentDatabaseNativeGeneration,
+    shutdownRelease = false,
+  ): Promise<void> => {
     if (expected && generation !== expected) {
       return Promise.resolve();
     }
@@ -150,8 +246,21 @@ export function createAgentDatabaseExecution(
     if (nativeClosing || !captured) {
       return nativeClosing ?? Promise.resolve();
     }
+    const onClose = shutdownRelease
+      ? trackAgentShutdownCheckpoint(
+          agentId,
+          identity.canonicalPath,
+          [...aliases.keys()],
+          finishDrainedAgentCheckpoint.bind(
+            undefined,
+            agentId,
+            context.environment,
+            context.admission.identity,
+          ),
+        )
+      : undefined;
     const result = captured
-      .close()
+      .close(onClose)
       .then(
         () => {
           if (generation === captured) {
@@ -180,6 +289,7 @@ export function createAgentDatabaseExecution(
     expectedIdentity?: AgentDatabaseExecutionFileIdentity,
     creatingTarget?: DatabasePathIdentity,
   ): AgentDatabaseNativeGeneration {
+    discardAgentShutdownCheckpoint({ path: identity.canonicalPath });
     const created = createAgentDatabaseNativeGeneration(
       agentId,
       identity.canonicalPath,
@@ -199,7 +309,9 @@ export function createAgentDatabaseExecution(
       creationClaim?.witness,
       retainAgentDatabaseStartupWorker(agentId, { env: context.environment }, () =>
         closeNative(created),
-      ),
+      )
+        ? "startup"
+        : undefined,
       observePreparedIntegrity,
       identity,
     );
@@ -395,8 +507,19 @@ export function createAgentDatabaseExecution(
       return;
     }
     // The completed command stays acknowledged; the resource owner retains cleanup.
-    await owner.closeIdle().catch(reportCleanupFailure);
+    await closeIdle(cleanupSignal.aborted).catch(reportCleanupFailure);
   };
+  async function closeIdle(shutdownRelease = false) {
+    // Shutdown drains retained idle owners after readers; active borrowers still join close.
+    if (getGatewayShutdownCleanupSignal().aborted && executionState.idle.has(owner)) {
+      return;
+    }
+    await closeNative(undefined, shutdownRelease);
+    // A reborrow may have retained the owner or started its next native generation.
+    if (borrowers === 0 && !generation) {
+      finishRetirement();
+    }
+  }
   const retainBorrower = (creatingTarget?: DatabasePathIdentity) => {
     assertCurrent();
     borrowers += 1;
@@ -623,17 +746,7 @@ export function createAgentDatabaseExecution(
       cleanup?.registerClose(() => borrowed.release());
       return borrowed;
     },
-    async closeIdle() {
-      // Shutdown drains retained idle owners after readers; active borrowers still join close.
-      if (getGatewayShutdownCleanupSignal().aborted && executionState.idle.has(owner)) {
-        return;
-      }
-      await closeNative();
-      // A reborrow may have retained the owner or started its next native generation.
-      if (borrowers === 0 && !generation) {
-        finishRetirement();
-      }
-    },
+    closeIdle,
     async retireForCleanup() {
       if (!cleanupOwner) {
         // Accepted writes keep their original owner through publication and settlement.

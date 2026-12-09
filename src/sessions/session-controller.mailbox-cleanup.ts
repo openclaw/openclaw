@@ -9,6 +9,7 @@ import type {
 } from "./session-controller.contracts.js";
 import {
   abortSessionControllerInput,
+  markSessionControllerInputRetiring,
   retireSessionControllerInput,
 } from "./session-controller.mailbox-source.js";
 
@@ -115,7 +116,7 @@ export function clearSessionControllerMailbox(
       if (mailbox.priority === input) {
         mailbox.priority = undefined;
       }
-      input.retirementRequested = true;
+      markSessionControllerInputRetiring(input);
       try {
         if (!input.withdrawalHolds) {
           abortSessionControllerInput(input, reason, assertCurrent);

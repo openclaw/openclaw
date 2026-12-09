@@ -343,13 +343,14 @@ export function projectSubagentStatus(
     hydrated && session && !session.archived
       ? directChildren(session, input).filter(isYieldedChild)
       : [];
-  const eligible =
-    session && !session.archived && (session.hasActiveSubagentRun === true || yielded.length > 0);
-  // Descendant activity alone is not a parent wait: plugin-owned children can
-  // belong to a session that has never executed. Every settled parent turn has
-  // a lifecycle end; a partial row must not invent that boundary from transcript text.
+  // The Gateway owns liveness. Transcript receipts only place the wait in the
+  // handoff that produced it; the sidebar roster need not contain those children.
   const parentIdle =
-    eligible && !input.runActive && !input.runWorking && !isSessionRunStateActive(session);
+    session?.yieldWaitReasons?.includes("children") &&
+    !session.archived &&
+    !input.runActive &&
+    !input.runWorking &&
+    !isSessionRunStateActive(session);
   const endedAt = session?.endedAt;
   const waitStartedAt =
     parentIdle &&
@@ -381,9 +382,8 @@ export function projectSubagentStatus(
   const pausedOnly =
     hydrated && unfinished.length === 0 && yielded.length > 0 && yielded.every(isPausedChild);
   const pausedNote = pausedOnly && !handoffRunId;
-  // A hydrated roster with no unfinished or paused children ends the wait.
   const wait: ChatSubagentWait | null =
-    handoffRunId && waitStartedAt !== null && (!hydrated || unfinished.length + yielded.length > 0)
+    waitStartedAt !== null
       ? {
           startedAt: waitStartedAt,
           ...(handoffRunId ? { runId: handoffRunId } : {}),

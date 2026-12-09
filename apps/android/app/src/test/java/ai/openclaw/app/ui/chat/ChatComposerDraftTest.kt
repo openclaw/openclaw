@@ -106,6 +106,19 @@ class ChatComposerDraftTest {
   }
 
   @Test
+  fun lateForkPreservesTheEntireDraftAlreadyStartedInTheChild() {
+    val child = ChatComposerOwner("gateway", "main", "child")
+    val image = PendingAttachment("mine", "mine.jpg", "image/jpeg", "YQ==")
+    for (textOnly in listOf(true, false)) {
+      val state = ChatComposerStateStore()
+      if (textOnly) state.textDrafts[child] = "new caption" else state.addAttachments(child, listOf(image))
+      state.seedForkDraft(child, "forked prompt", emptyList())
+      assertEquals(if (textOnly) "new caption" else "", state.textDrafts[child])
+      assertEquals(if (textOnly) emptyList() else listOf(image), state.attachments.value[child].orEmpty())
+    }
+  }
+
+  @Test
   fun restoredAttachmentsReplaceTheCurrentComposerSet() {
     val owner = ChatComposerOwner(gatewayStableId = "gateway-a", agentId = "main", sessionKey = "agent:main:first")
     val state = ChatComposerStateStore()
@@ -113,10 +126,11 @@ class ChatComposerDraftTest {
     val guard = state.textDrafts.captureForRestore(owner)
     state.addAttachments(owner, listOf(existing))
 
-    state.restoreSessionEditor(guard, "", listOf(SessionEditorAttachment("image/png", "Yg==")))
+    state.restoreSessionEditor(guard, "", listOf(SessionEditorAttachment("application/pdf", "Yg==", "report.pdf")))
 
     val restored = requireNotNull(state.attachments.value[owner]).single()
-    assertEquals("image/png", restored.mimeType)
+    assertEquals("application/pdf", restored.mimeType)
+    assertEquals("report.pdf", restored.fileName)
     assertEquals("Yg==", restored.base64)
   }
 

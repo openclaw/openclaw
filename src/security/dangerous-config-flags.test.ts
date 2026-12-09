@@ -26,6 +26,24 @@ function writeDangerousWorkspacePlugin(workspaceDir: string) {
 describe("collectEnabledInsecureOrDangerousFlags", () => {
   const tempDirs = useAutoCleanupTempDirTracker(afterEach);
 
+  it.each([true, false, undefined])(
+    "reports the bundled voice-call signature override only when enabled (%s)",
+    (skipSignatureVerification) => {
+      const flags = collectEnabledInsecureOrDangerousFlags({
+        plugins: {
+          entries: {
+            "voice-call": {
+              config: skipSignatureVerification === undefined ? {} : { skipSignatureVerification },
+            },
+          },
+        },
+      });
+      expect(
+        flags.includes("plugins.entries.voice-call.config.skipSignatureVerification=true"),
+      ).toBe(skipSignatureVerification === true);
+    },
+  );
+
   it.each(["malformed", "rosterless"])(
     "finds workspace plugin flags with a %s roster",
     (roster) => {

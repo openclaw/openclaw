@@ -246,6 +246,7 @@ export async function sendGatewayHello(
         context.configSnapshot.gateway?.controlUi?.enabled !== false
           ? [GATEWAY_SERVER_CAPS.CONTROL_UI_BROWSER_FOCUS]
           : []),
+        GATEWAY_SERVER_CAPS.GATEWAY_HTTP_AUTHORIZATION,
         GATEWAY_SERVER_CAPS.GATEWAY_RESTART_TARGET_SAFE,
         GATEWAY_SERVER_CAPS.LOCAL_STATE_OWNER_ROUTING,
         GATEWAY_SERVER_CAPS.MODELS_AUTH_SET_API_KEY_OWNER,
@@ -283,6 +284,7 @@ export async function sendGatewayHello(
         GATEWAY_SERVER_CAPS.NODE_WORKER_REQUESTER_PROCESS_STOP,
         GATEWAY_SERVER_CAPS.PROFILE_BINDING,
         GATEWAY_SERVER_CAPS.PUBLISHED_MODEL_CATALOG,
+        GATEWAY_SERVER_CAPS.SKILL_PLUGIN_CATALOG_NAMES,
         GATEWAY_SERVER_CAPS.PROGRESS_CARD_AGENT_SCOPE,
         GATEWAY_SERVER_CAPS.SESSION_SCOPED_CHAT_METADATA,
         ...(connectParams.caps?.includes(GATEWAY_CLIENT_CAPS.SESSION_SCOPED_STREAM_DELTAS)
@@ -344,7 +346,11 @@ export async function sendGatewayHello(
       maxPayload: MAX_PAYLOAD_BYTES,
       maxBufferedBytes: MAX_BUFFERED_BYTES,
       tickIntervalMs: TICK_INTERVAL_MS,
-      attachments: resolveChatAttachmentPolicy(context.configSnapshot),
+      attachments: resolveChatAttachmentPolicy(
+        context.configSnapshot,
+        connectParams.caps?.includes(GATEWAY_CLIENT_CAPS.CHAT_VIDEO_UPLOAD) &&
+          context.configSnapshot.gateway?.uploads?.enabled !== false,
+      ),
       allowedSessionVisibilities: allowedSessionVisibilities(context.configSnapshot),
       hasMultipleSessionSharingIdentities: hasMultipleResidentSessionSharingIdentities(),
     },

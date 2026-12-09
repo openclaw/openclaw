@@ -20,6 +20,7 @@ export type DurableProcessRecord = Pick<
   | "scopeKey"
   | "cwd"
   | "startedAt"
+  | "startedByRunId"
   | "cleanupMs"
   | "maxOutputChars"
   | "notifyOnExit"

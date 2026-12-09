@@ -373,7 +373,7 @@ export function publishSessionSharingEntryChange(
           update.fullEntry,
         );
       },
-      () => stageSessionSharingPublication(database, update.sessionKey),
+      () => stageSessionSharingPublication(database, update.sessionKey, undefined, sharingEntry),
       () => invalidateSessionEntryPublication(database, update.sessionKey),
     );
   }

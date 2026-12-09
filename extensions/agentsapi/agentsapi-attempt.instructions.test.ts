@@ -478,7 +478,6 @@ it("refreshes temporal, delivery, and watched-session context on resumed turns",
   });
   expect(promptFixture.turnInputs[1]).toContain("Current date: 2026-09-26");
   expect(promptFixture.turnInputs[1]).toContain("Use `message(action=send)`");
-  expect(promptFixture.turnInputs[1]).toContain("A send ends this turn only with `final=true`.");
   expect(promptFixture.turnInputs[1]).toContain("Watched fixture session: fixture-two");
   expect(watchedSessionsContextMock).toHaveBeenLastCalledWith(
     expect.objectContaining({
@@ -915,7 +914,9 @@ describe("Agents API attempt environment selection", () => {
         const request = (await requestBody(1)) as {
           events: Array<{ input: Array<{ content: Array<{ text: string }> }> }>;
         };
-        const text = request.events[0]!.input[0]!.content[0]!.text;
+        const content = request.events[0]!.input[0]!.content;
+        expect(content).toEqual([{ type: "input_text", text: expect.any(String) }]);
+        const text = content[0]!.text;
         const attachmentPaths = [...text.matchAll(/\[media attached: ([^\]]+)\]/gu)].map(
           (match) => match[1]!,
         );
@@ -924,15 +925,6 @@ describe("Agents API attempt environment selection", () => {
         for (const [index, attachmentPath] of attachmentPaths.entries()) {
           expect(attachmentPath.startsWith(`${fixture.remoteRoot}${path.sep}`)).toBe(true);
           expect(await fs.readFile(attachmentPath)).toEqual(contents[index]);
-        }
-        if (images) {
-          expect(text).toContain("The Agents API harness does not support inline image inputs.");
-          expect(text).toContain(
-            "Original attachments are available at the prepared execution paths above.",
-          );
-          expect(text).toContain(
-            "inspect those files with available tools to try another approach",
-          );
         }
         expect(media).toEqual(originalMedia);
         binding ??= submitted.bind.mock.calls[0]![0];

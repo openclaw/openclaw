@@ -25,16 +25,15 @@ type Props = {
   mode: DebugOverlayMode | "closed";
   contentKey: number;
 };
-type Methods = { open(mode: DebugOverlayMode): void; toggle(): void };
+type Methods = { open(mode: DebugOverlayMode): void; close(): void; toggle(): void };
 
 const synchronizers = new WeakMap<HTMLElement, () => void>();
+const focusOrigins = new WeakMap<HTMLElement, HTMLElement>();
 
 function Overlay(props: Props, host: SolidBridgeElement<Props, Methods>) {
   // A bridge's provider ancestry is fixed for this renderer lifetime.
   const inherited = useOptionalApplication();
-  const close = () => {
-    host.mode = "closed";
-  };
+  const close = () => host.close();
   const Content = lazy(() => import("./debug-overlay-content.ts"), {
     export: "DebugOverlayContent",
   });
@@ -201,13 +200,26 @@ export const DebugOverlay = defineSolidBridge<Props, Methods>("openclaw-debug-ov
   methods: {
     open: (host, mode) => {
       if (host.mode === "closed") {
+        const active = host.ownerDocument.activeElement;
+        if (active instanceof HTMLElement && active !== host.ownerDocument.body) {
+          focusOrigins.set(host, active);
+        }
         host.contentKey += 1;
       }
       host.mode = mode;
     },
+    close: (host) => {
+      const origin = focusOrigins.get(host);
+      focusOrigins.delete(host);
+      const restore = origin?.isConnected && host.contains(host.ownerDocument.activeElement);
+      host.mode = "closed";
+      if (restore) {
+        origin.focus({ preventScroll: true });
+      }
+    },
     toggle: (host) => {
       if (host.mode === "expanded") {
-        host.mode = "closed";
+        host.close();
       } else {
         host.open("expanded");
       }

@@ -152,6 +152,11 @@ it.each([
         expect(view.queryByRole("button", { name: "Retry setup" })).toBeNull();
         expect(composer.canAdopt()).toBe(false);
         if (outcome === "unknown") {
+          expect(
+            view.getByText(
+              "OpenClaw couldn’t confirm whether setup finished. Select Check setup status to look for the result without running setup again.",
+            ),
+          ).toBeTruthy();
           view.getByRole("button", { name: "Check setup status" }).click();
         } else {
           expect(

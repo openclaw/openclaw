@@ -13,6 +13,12 @@ import * as gatewayService from "../../daemon/service.js";
 import { createMockGatewayService } from "../../daemon/service.test-helpers.js";
 import { sha256Hex } from "../../infra/crypto-digest.js";
 import { createUpdateFailureFact } from "../../infra/update-failure-facts.js";
+import { UpdatePreMutationError } from "../../infra/update-pre-mutation-error.js";
+import {
+  isUpdateRunTerminalNoticeText,
+  renderUpdateRunSummary,
+} from "../../infra/update-run-notice.js";
+import { summarizeUpdateStepFailure } from "../../infra/update-run-record.js";
 import { CommandProcessCleanupError } from "../../process/exec-result.js";
 import * as nativeExec from "../../process/exec.js";
 import { defaultRuntime } from "../../runtime.js";
@@ -310,6 +316,107 @@ describe("service fingerprint", () => {
     };
   }
 
+  it.each(["command", "state", "loaded launchd label"])(
+    "keeps the blocking Gateway's %s and recovery action through failure normalization",
+    (profileSource) =>
+      withServiceHome(async (home) => {
+        const launchd = profileSource === "loaded launchd label";
+        mockProcessPlatform(launchd ? "darwin" : "linux");
+        const unit = "custom-sibling.service";
+        const env = {
+          HOME: home,
+          OPENCLAW_SYSTEMD_UNIT: unit,
+          OPENCLAW_LAUNCHD_LABEL: "ai.openclaw.discovered",
+        };
+        const service = mockMaintenanceService(home);
+        vi.spyOn(gatewayBindings, "discoverManagedGatewayBindings").mockResolvedValue([{ env }]);
+        const state: GatewayServiceState = {
+          installed: true,
+          loadState: { status: "loaded" },
+          running: true,
+          env: { ...env, OPENCLAW_PROFILE: profileSource === "state" ? "rescue" : undefined },
+          command: {
+            ...gatewayCommand(home),
+            environment: {
+              HOME: home,
+              ...(profileSource === "command" ? { OPENCLAW_PROFILE: "rescue" } : {}),
+            },
+          },
+          runtime: { status: "running", pid: fixtureGatewayPid, systemd: { unit } },
+        };
+        const target = "gui/501/ai.openclaw.loaded";
+        const sourcePath = path.join(home, "retained.plist");
+        if (launchd) {
+          vi.spyOn(gatewayBindings, "readManagedGatewayBindingState").mockResolvedValue({
+            ...state,
+            launchAgent: {
+              target,
+              sourcePath,
+              program: "/usr/local/bin/node",
+              programArguments: gatewayCommand(home).programArguments,
+              environment: {},
+            },
+          });
+        } else {
+          vi.spyOn(gatewayService, "readGatewayServiceState").mockResolvedValue(state);
+        }
+        const failure = await publish({ HOME: home, OPENCLAW_PROFILE: "selected" }).then(
+          () => {
+            throw new Error("Expected shared-install refusal");
+          },
+          (error: unknown) => {
+            if (!(error instanceof UpdatePreMutationError)) {
+              throw error;
+            }
+            return error;
+          },
+        );
+        const step = {
+          name: failure.reason,
+          exitCode: 1,
+          failureFacts: failure.failureFacts.map((fact) => createUpdateFailureFact(fact)),
+        };
+        const run = {
+          status: "failed" as const,
+          reason: failure.reason,
+          origin: { nextAction: "Run `openclaw triage` to diagnose and repair the failed update." },
+          steps: [
+            {
+              step: step.name,
+              status: "failed" as const,
+              exitCode: step.exitCode,
+              detail: summarizeUpdateStepFailure(step),
+              failureFacts: step.failureFacts,
+            },
+          ],
+        };
+        const summary = renderUpdateRunSummary(run);
+        expect(failure.reason).toBe("runtime-artifact-publication");
+        expect(summary).toContain(
+          launchd ? 'Gateway "ai.openclaw.loaded" still uses' : 'Gateway "rescue" still uses',
+        );
+        expect(summary).toMatch(/Stop that Gateway.*retry the update.*start it/);
+        for (const diagnostic of [
+          root,
+          unit,
+          target,
+          sourcePath,
+          env.OPENCLAW_LAUNCHD_LABEL,
+          "runtime-artifact-publication",
+          "selected",
+          "openclaw triage",
+        ]) {
+          expect(summary).not.toContain(diagnostic);
+        }
+        const manualCommand = "openclaw --profile selected update";
+        expect(renderUpdateRunSummary(run, { manualCommand })).toContain(
+          `run \`${manualCommand}\` in your terminal`,
+        );
+        expect(isUpdateRunTerminalNoticeText(summary)).toBe(true);
+        expectNoServiceCalls(service.stop, service.start, service.restart, service.install);
+      }),
+  );
+
   it.each([
     ["win32", "publication", "equivalent selected wrapper", true],
     ["win32", "publication", "unlisted wrapper", false],
@@ -460,7 +567,9 @@ describe("service fingerprint", () => {
         } else {
           await expect(admission).rejects.toMatchObject({
             reason: "runtime-artifact-publication",
-            message: expect.stringContaining("another managed Gateway (Startup entry"),
+            message: expect.stringContaining(
+              'Gateway "OpenClaw Gateway" still uses this installation',
+            ),
           });
         }
       }),

@@ -132,13 +132,18 @@ export function createAuthorityCronService(
       }),
     // Admits like the Gateway, so parent reads, pauses and child bindings are real.
     admitScheduledOccurrence: ({ job }) =>
-      admitScheduledOccurrence({ cfg: config, job, agentId: "main", trigger: "cron" }),
+      admitScheduledOccurrence({
+        cfg: config,
+        job,
+        agentId: job.agentId ?? "main",
+        trigger: "cron",
+      }),
     runIsolatedAgentJob: (request) =>
       runCron({
         ...request,
         cfg: config,
         deps: {},
-        agentId: "main",
+        agentId: request.job.agentId ?? "main",
         sessionKey: `cron:${request.job.id}`,
       }),
     ...overrides,

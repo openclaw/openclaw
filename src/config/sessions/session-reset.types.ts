@@ -23,6 +23,7 @@ export type SessionResetCommitted = {
   mutation: ResetSessionEntryLifecycleMutation;
   previousSessionKeys: string[];
   progressCardReset: boolean;
+  publicShareRevoked: boolean;
   projectionNeedsReconcile: boolean;
   publication: SessionEntryReplacementPublication;
 };

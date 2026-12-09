@@ -89,7 +89,7 @@ export function createSlackProgressRuntime(runtimeParams: {
         eventScope: prepared.eventScope,
         replyRootSessionKey:
           isProgressMode &&
-          prepared.ctxPayload.ChatType === "channel" &&
+          prepared.isRoomish &&
           prepared.replyToMode === "off" &&
           !setup.streamThreadHint
             ? prepared.ctxPayload.SessionKey
@@ -825,6 +825,7 @@ export function createSlackProgressRuntime(runtimeParams: {
           }
           if (!useDraftProgressCard) {
             progressDraft.markFinalReplyStarted();
+            await draftStream?.stop();
             await previewLifecycle.cleanup();
             return;
           }

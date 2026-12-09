@@ -196,7 +196,7 @@ async function resetSessionEntryLifecycleForMaintenance(
           const databaseIdentity = runOpenClawAgentWriteTransaction(
             (transactionDb) => {
               params.commitGuard?.();
-              applySessionResetInDatabase(transactionDb, {
+              const { nextEntry: committedEntry } = applySessionResetInDatabase(transactionDb, {
                 agentId: resolved.agentId,
                 target: params.target,
                 prepared: targetSnapshot,
@@ -204,6 +204,7 @@ async function resetSessionEntryLifecycleForMaintenance(
                 creationOperation: params.creationOperation,
                 resetBoundary: params.resetBoundary,
               });
+              mutation.nextEntry = structuredClone(committedEntry);
               recordCommit(transactionDb);
               // Reset only advances the live entry and route. Historical rows stay searchable;
               // disk-budget cleanup owns durable extraction before reclaiming them.

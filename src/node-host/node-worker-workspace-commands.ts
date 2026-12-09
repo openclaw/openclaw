@@ -1,3 +1,4 @@
+import { realpathSync } from "node:fs";
 import fs from "node:fs/promises";
 import path from "node:path";
 import {
@@ -17,6 +18,11 @@ import {
   REMOTE_WORKSPACE_MANIFEST_JS,
 } from "../gateway/worker-environments/workspace-sync-scripts.js";
 import { executeGitCommandBuffered, executeGitCommandBytes } from "../infra/git-exec.js";
+import { gitMaintenanceEnvironment } from "../infra/git-maintenance-env.js";
+import {
+  hasCommandProcessCleanupError,
+  readCommandProcessFailure,
+} from "../process/exec-result.js";
 import { runCommandWithTimeout } from "../process/exec.js";
 import {
   NODE_WORKER_WORKSPACE_STDOUT_MAX_BYTES,
@@ -24,6 +30,10 @@ import {
   type NodeWorkerWorkspaceExecInput,
   type NodeWorkerWorkspaceExecResult,
 } from "../worker/node-workspace-protocol.js";
+import {
+  BIND_PREPARED_REPOSITORY_JS,
+  runPreparedRepositoryBinding,
+} from "../worker/prepared-repository-binding.js";
 import { AUTHENTICATED_REF_REFRESH_JS } from "../worker/workspace-git-policy.js";
 import {
   withNodeWorkerFilesystemCommands,
@@ -277,6 +287,88 @@ export async function executeNodeWorkerWorkspaceCommand(params: {
     return projectWorkspaceOperationResult(workspaceDir, stdout);
   }
   assertWorkspaceArgv(workspaceDir, input.argv);
+  if (
+    !input.process &&
+    input.argv.length === 3 &&
+    input.argv[0] === "node" &&
+    input.argv[1] === "-e" &&
+    input.argv[2] === BIND_PREPARED_REPOSITORY_JS &&
+    input.input !== undefined
+  ) {
+    const bindingInput = input.input;
+    return await params.processes.executeNative(params, async (nativeSignal) => {
+      const bindingSignal = AbortSignal.any([nativeSignal, AbortSignal.timeout(timeoutMs)]);
+      const bindingEnv = { ...commandEnv };
+      for (const key of Object.keys(bindingEnv)) {
+        if (/^(GIT_|GH_TOKEN$|GITHUB_TOKEN$)/iu.test(key)) {
+          delete bindingEnv[key];
+        }
+      }
+      const nil = process.platform === "win32" ? "NUL" : "/dev/null";
+      Object.assign(bindingEnv, gitMaintenanceEnvironment(), {
+        GIT_CONFIG_NOSYSTEM: "1",
+        GIT_CONFIG_GLOBAL: nil,
+        GIT_TERMINAL_PROMPT: "0",
+        GIT_NO_LAZY_FETCH: "1",
+        GIT_NO_REPLACE_OBJECTS: "1",
+      });
+      try {
+        await withNodeWorkerFilesystemCommands(
+          { isolation, workspaceDir, homeDir, env: bindingEnv, signal: bindingSignal },
+          () =>
+            runPreparedRepositoryBinding(
+              bindingInput,
+              workspaceDir,
+              realpathSync,
+              async (args, allowAbsent) => {
+                const result = await executeGitCommandBuffered(
+                  workspaceDir,
+                  ["-c", "core.hooksPath=" + nil, "-c", "core.fsmonitor=false", ...args],
+                  {
+                    baseEnv: bindingEnv,
+                    signal: bindingSignal,
+                    timeoutMs: Math.min(30_000, timeoutMs),
+                    maxOutputBytes: 262_144,
+                    beforeRun: params.assertCurrent,
+                  },
+                );
+                if (
+                  result.error &&
+                  (hasCommandProcessCleanupError(result.error) ||
+                    readCommandProcessFailure(result.error)?.cleanup === "uncertain")
+                ) {
+                  throw result.error;
+                }
+                if (allowAbsent && result.termination === "exit" && result.code === 1) {
+                  return undefined;
+                }
+                if (result.termination !== "exit" || result.code !== 0 || result.error) {
+                  throw new Error("Prepared repository Git verification failed");
+                }
+                return result.stdout.toString("utf8").trim();
+              },
+            ),
+        );
+        return projectWorkspaceOperationResult(workspaceDir, "", input.argv);
+      } catch (error) {
+        if (
+          hasCommandProcessCleanupError(error) ||
+          readCommandProcessFailure(error)?.cleanup === "uncertain"
+        ) {
+          throw error;
+        }
+        bindingSignal.throwIfAborted();
+        return projectNodeWorkerWorkspaceExecResult(workspaceDir, {
+          stdout: "",
+          stderr: error instanceof Error ? error.message : String(error),
+          code: 1,
+          signal: null,
+          killed: false,
+          termination: "exit",
+        });
+      }
+    });
+  }
   const capture = input.process
     ? undefined
     : nodeWorkspaceManifestCapture(input.argv, workspaceDir);

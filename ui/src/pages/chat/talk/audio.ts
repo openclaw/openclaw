@@ -60,10 +60,11 @@ export class RealtimeTalkPcmInputPump {
     media: MediaStream,
     context: AudioContext,
     onSamples: (samples: Float32Array) => void,
+    bufferSize = 4096,
   ): void {
     this.stop();
     this.source = context.createMediaStreamSource(media);
-    this.processor = context.createScriptProcessor(4096, 1, 1);
+    this.processor = context.createScriptProcessor(bufferSize, 1, 1);
     this.sink = context.createGain();
     this.sink.gain.value = 0;
     this.processor.onaudioprocess = (event) => onSamples(event.inputBuffer.getChannelData(0));

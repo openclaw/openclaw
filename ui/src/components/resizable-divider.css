@@ -1,10 +1,14 @@
 resizable-divider {
+  --resize-handle-inline-origin: 0%;
   width: var(--resize-handle-size, 6px);
   cursor: col-resize;
   flex-shrink: 0;
   position: relative;
   touch-action: none;
   user-select: none;
+}
+resizable-divider:dir(rtl) {
+  --resize-handle-inline-origin: 100%;
 }
 resizable-divider::before {
   content: "";
@@ -18,6 +22,7 @@ resizable-divider::before {
    filling the host paints a fat bar that stacks with neighboring pane
    borders into a multi-line smear while dragging. */
 resizable-divider::after {
+  --resize-handle-line-scale: 1;
   content: "";
   position: absolute;
   top: 0;
@@ -25,15 +30,19 @@ resizable-divider::after {
   inset-inline-start: var(--resize-handle-line-inline, 50%);
   width: var(--resize-handle-line-size, 1px);
   transform: translateX(-50%);
+  transform-origin: var(--resize-handle-inline-origin) top;
+  scale: var(--resize-handle-line-scale) 1;
   background: var(--resize-handle-rest-color, var(--border));
   transition:
     background 150ms ease-out,
-    width 150ms ease-out;
+    scale 150ms ease-out;
 }
 resizable-divider:hover::after,
 resizable-divider.dragging::after,
 resizable-divider:focus-visible::after {
-  width: var(--resize-handle-active-line-size, 2px);
+  --resize-handle-line-scale: calc(
+    var(--resize-handle-active-line-size, 2px) / var(--resize-handle-line-size, 1px)
+  );
   background: var(--resize-handle-active-color, currentColor);
 }
 resizable-divider:focus-visible {
@@ -60,13 +69,21 @@ resizable-divider[orientation="horizontal"]::after {
   width: auto;
   height: var(--resize-handle-line-size, 1px);
   transform: translateY(-50%);
-  transition:
-    background 150ms ease-out,
-    height 150ms ease-out;
+  scale: 1 var(--resize-handle-line-scale);
 }
-resizable-divider[orientation="horizontal"]:hover::after,
-resizable-divider[orientation="horizontal"].dragging::after,
-resizable-divider[orientation="horizontal"]:focus-visible::after {
-  width: auto;
-  height: var(--resize-handle-active-line-size, 2px);
+@supports not (scale: calc(2px / 1px)) {
+  resizable-divider::after {
+    transition-property: background, width;
+  }
+  resizable-divider[orientation="horizontal"]::after {
+    transition-property: background, height;
+  }
+  resizable-divider:is(:hover, .dragging, :focus-visible)::after {
+    --resize-handle-line-scale: 1;
+    width: var(--resize-handle-active-line-size, 2px);
+  }
+  resizable-divider[orientation="horizontal"]:is(:hover, .dragging, :focus-visible)::after {
+    width: auto;
+    height: var(--resize-handle-active-line-size, 2px);
+  }
 }

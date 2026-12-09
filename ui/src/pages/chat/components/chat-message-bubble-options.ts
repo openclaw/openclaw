@@ -55,6 +55,7 @@ export type MessageRenderOptions = {
   asyncQuestions?: AsyncQuestionPresentation;
   mediaOwner?: object;
   toolMessageSource?: ChatToolMessageSource;
+  contextGrowth?: ToolRenderOptions["contextGrowth"];
   /** Saved transcript text can render before live resource admission. */
   mediaReadAllowed?: boolean;
   canvasPluginSurfaceUrl?: string | null;

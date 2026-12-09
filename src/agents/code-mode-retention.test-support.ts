@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { AsyncLocalStorage } from "node:async_hooks";
+import { AsyncLocalStorage, AsyncResource } from "node:async_hooks";
 import { promiseHooks } from "node:v8";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { Type } from "typebox";
@@ -15,6 +15,7 @@ const started = { done: createDeferredCore(), pending: createDeferredCore() };
 const release = { done: createDeferredCore(), pending: createDeferredCore() };
 const inputs = new Map<string, WeakRef<object>>();
 const calls: string[] = [];
+const descendants: AsyncResource[] = [];
 const target: AnyAgentTool = {
   name: "retain_input",
   label: "Retain input",
@@ -28,6 +29,9 @@ const target: AnyAgentTool = {
     calls.push(kind);
     if (kind === "fast") {
       return jsonResult({ kind });
+    }
+    if (kind === "done") {
+      descendants.push(new AsyncResource("child-work"));
     }
     started[kind].resolve();
     await release[kind].promise;
@@ -72,8 +76,9 @@ try {
   assert.equal(response.details.status, "waiting");
   const runId = response.details.runId;
   assert.ok(typeof runId === "string");
-  const state = codeState.activeRuns.get(runId);
+  let state = codeState.activeRuns.get(runId);
   assert.ok(state);
+  const owner = new WeakRef(state.owner);
   pending = state.pending;
   await Promise.all([started.done.promise, started.pending.promise]);
   const completed = state.pending.find(
@@ -84,6 +89,7 @@ try {
   await codeState.waitForPendingBridgeSettlement([completed], { kind: "awaiting" });
   // Closing a different cell rearms expiry, but must not lend its caller to this parked cell.
   const expiryCaller = await closeUnrelatedOwner(state.config);
+  state = undefined;
   await collectForRetentionCheck("code-mode-expiry-timer");
   assert.equal(inputs.get("done")?.deref(), undefined, "Settled input must be released");
   assert.ok(inputs.get("pending")?.deref(), "Pending input must remain usable");
@@ -124,6 +130,10 @@ try {
   assert.deepEqual(calls.slice(0, 2), ["done", "pending"]);
   assert.equal(calls.length, 2_002);
   assert.equal(codeState.activeRuns.size, 0);
+  await collectForRetentionCheck("completed-code-mode-owner");
+  assert.ok(!owner.deref(), "Descendant work must release the completed cell owner");
+  assert.ok(descendants[0]);
+  descendants[0].emitDestroy();
   process.stdout.write(
     JSON.stringify({
       completedInputReleased: true,

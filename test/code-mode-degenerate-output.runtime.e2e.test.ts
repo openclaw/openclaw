@@ -18,7 +18,7 @@ const PROMPT = "Run the synthetic Code Mode tool and reply with its result.";
 type InputItem = { type?: string; role?: string; call_id?: string; output?: string };
 
 it.for([false, true])(
-  "retries a stalled tool argument after a completed exec (repeat runaway: %s)",
+  "retries after settled exec and commentary (repeat runaway: %s)",
   { timeout: 60_000 },
   async (repeatRunaway, { signal }) => {
     const inputs: InputItem[][] = [];
@@ -46,11 +46,17 @@ it.for([false, true])(
           arguments: "",
           status: "in_progress",
         };
-        const position = { item_id: item.id, output_index: 0 };
-        const added = { type: "response.output_item.added", output_index: 0, item };
+        const commentary = step === 2;
+        const position = { item_id: item.id, output_index: commentary ? 1 : 0 };
+        const added = {
+          type: "response.output_item.added",
+          output_index: position.output_index,
+          item,
+        };
         if (step > 1) {
           // Cross the guard threshold over two deltas. There is no completed call to execute.
           writeOpenAiResponsesSse(response, [
+            ...(commentary ? commentaryEvents() : []),
             added,
             {
               type: "response.function_call_arguments.delta",
@@ -61,7 +67,14 @@ it.for([false, true])(
           ]);
           return;
         }
-        const args = JSON.stringify({ title: "Return the proof value", code: "return 42;" });
+        const args = JSON.stringify({
+          title: "Return the proof value",
+          code: [
+            'try { text(await automations({ action: "update", jobId: "synthetic-missing-job", enabled: false })); } catch (error) { text(String(error)); }',
+            'text(await write({ path: "recovery-write.txt", content: "42" }));',
+            "return 42;",
+          ].join("\n"),
+        });
         const completed = { ...item, arguments: args, status: "completed" };
         writeOpenAiResponsesSse(response, [
           added,
@@ -148,7 +161,8 @@ it.for([false, true])(
         );
         // The failed baseline already reaches the next model request with one successful tool.
         expect(tools[1]?.map((item) => item.call_id)).toEqual(["call_completed", "call_completed"]);
-        expect(JSON.parse(tools[1]?.[1]?.output ?? "null")).toMatchObject({
+        const output = JSON.parse(tools[1]?.[1]?.output ?? "null");
+        expect(output, JSON.stringify(output)).toMatchObject({
           status: "completed",
           value: 42,
         });
@@ -166,23 +180,33 @@ it.for([false, true])(
         expect(inputs).toHaveLength(3);
         expect(tools[2]).toEqual(tools[1]);
         expect(JSON.stringify(inputs[2])).not.toContain("call_runaway");
-        expect(
-          toolEvents.filter((data) => (data as { phase?: string })?.phase === "start"),
-        ).toEqual([
-          expect.objectContaining({
-            name: "exec",
-            toolCallId: expect.stringContaining("call_completed"),
-          }),
-        ]);
-        expect(
-          toolEvents.filter((data) => (data as { phase?: string })?.phase === "result"),
-        ).toEqual([
-          expect.objectContaining({
-            name: "exec",
-            toolCallId: expect.stringContaining("call_completed"),
-            isError: false,
-          }),
-        ]);
+        const starts = toolEvents.filter((data) => (data as { phase?: string })?.phase === "start");
+        expect(starts).toHaveLength(3);
+        expect(starts).toEqual(
+          expect.arrayContaining([
+            expect.objectContaining({
+              name: "exec",
+              toolCallId: expect.stringContaining("call_completed"),
+            }),
+            expect.objectContaining({ name: "automations" }),
+            expect.objectContaining({ name: "write" }),
+          ]),
+        );
+        const results = toolEvents.filter(
+          (data) => (data as { phase?: string })?.phase === "result",
+        );
+        expect(results).toHaveLength(3);
+        expect(results).toEqual(
+          expect.arrayContaining([
+            expect.objectContaining({
+              name: "exec",
+              toolCallId: expect.stringContaining("call_completed"),
+              isError: false,
+            }),
+            expect.objectContaining({ name: "automations", isError: true }),
+            expect.objectContaining({ name: "write", isError: false }),
+          ]),
+        );
       },
       () => client?.stopAndWait(),
       () => gateway?.cleanup(),
@@ -190,3 +214,26 @@ it.for([false, true])(
     );
   },
 );
+
+function commentaryEvents() {
+  const text = "I will check one more detail.";
+  const item = {
+    type: "message",
+    id: "msg_progress",
+    role: "assistant",
+    phase: "commentary",
+    status: "completed",
+    content: [{ type: "output_text", text, annotations: [] }],
+  };
+  const position = { output_index: 0, content_index: 0, item_id: item.id };
+  return [
+    {
+      type: "response.output_item.added",
+      output_index: 0,
+      item: { ...item, status: "in_progress", content: [] },
+    },
+    { type: "response.output_text.delta", ...position, delta: text },
+    { type: "response.output_text.done", ...position, text },
+    { type: "response.output_item.done", output_index: 0, item },
+  ];
+}

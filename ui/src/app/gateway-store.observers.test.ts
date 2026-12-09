@@ -4,7 +4,7 @@ import { ConnectErrorDetailCodes } from "../../../packages/gateway-protocol/src/
 import { GATEWAY_SERVER_CAPS } from "../../../packages/gateway-protocol/src/server-capabilities.js";
 import { createDeferred } from "../../../test/helpers/promise.js";
 import { buildBrowserGatewayConnectPlan } from "../api/gateway-connect-plan.ts";
-import { loadCommandPaletteCatalogItems } from "../components/command-palette-catalog-search.ts";
+import { commandPaletteCatalogReads } from "../components/command-palette-catalog-search.ts";
 import { t } from "../i18n/index.ts";
 import { readCronInventory } from "../lib/cron/inventory.ts";
 import { isGatewayConnectionAttemptPending } from "../lib/gateway-status.ts";
@@ -777,12 +777,12 @@ describe("createApplicationGateway connection ownership", () => {
         : { models: [] },
     );
     const load = () =>
-      loadCommandPaletteCatalogItems({
+      commandPaletteCatalogReads({
         client,
         agentId: "main",
         agents: async () => null,
         methodAvailable: (method) => method === "cron.list",
-      });
+      }).automations();
     const count = () =>
       current().request.mock.calls.filter(([method]) => method === "cron.list").length;
     const [first, shared] = await Promise.all([load(), load()]);

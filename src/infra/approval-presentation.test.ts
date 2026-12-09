@@ -1,12 +1,14 @@
 // Canonical durable approval presentation safety tests.
 import { describe, expect, it } from "vitest";
 import { prepareExecApprovalPresentation as prepare } from "./approval-presentation.js";
+import { escapeApprovalReviewText } from "./exec-approval-text-sanitize.js";
 import type { PluginApprovalRequestPayload } from "./plugin-approvals.js";
 
 const allowedDecisions = ["allow-once", "deny"] as const;
 const invalidPresentation = "approval cannot be persisted without a valid reviewer presentation";
 const rocket = String.fromCodePoint(0x1f680);
 const shield = String.fromCodePoint(0x1f6e1);
+const reviewMarker = "… [truncated; review full request]";
 
 function plugin(
   request: Partial<PluginApprovalRequestPayload>,
@@ -177,8 +179,44 @@ describe("prepareExecApprovalPresentation", () => {
       ).toMatchObject({
         kind: "system-agent",
         title: "a".repeat(prefix) + expectedSuffix,
-        description: "a".repeat(511),
+        description: "a".repeat(512 - reviewMarker.length) + reviewMarker,
       });
     },
   );
+
+  it.each(["x".repeat(513), "\u202E".repeat(100), "x".repeat(17_000), "x".repeat(262_145)])(
+    "marks every shortened system-agent projection and retains its proposal identity",
+    (description) => {
+      const presentation = prepare(
+        "system-agent",
+        {
+          title: "Change configuration",
+          description,
+          proposalHash: "b".repeat(64),
+        },
+        allowedDecisions,
+      );
+      expect(presentation).toMatchObject({ kind: "system-agent", proposalHash: "b".repeat(64) });
+      expect(presentation?.kind === "system-agent" && presentation.description).toEqual(
+        expect.stringMatching(/… \[truncated; review full request\]$/u),
+      );
+      expect(
+        presentation?.kind === "system-agent" && presentation.description.length,
+      ).toBeLessThanOrEqual(512);
+    },
+  );
+
+  it("preserves short summaries and losslessly displays complete reviewer-safe text", () => {
+    expect(
+      prepare(
+        "system-agent",
+        { title: "Change", description: "Short request", proposalHash: "c".repeat(64) },
+        allowedDecisions,
+      ),
+    ).toMatchObject({ description: "Short request" });
+    const full = "  " + "x".repeat(17_000) + "\\u{202E}\u202E\r\n\uD800🚀  ";
+    expect(escapeApprovalReviewText(full)).toBe(
+      "  " + "x".repeat(17_000) + "\\\\u{202E}\\u{202E}\\u{D}\n\\u{D800}🚀  ",
+    );
+  });
 });

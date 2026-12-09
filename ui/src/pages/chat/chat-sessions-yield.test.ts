@@ -324,11 +324,12 @@ const groupTexts = (items: ReturnType<typeof buildChatItems>) =>
       : [],
   );
 
-it("keeps a runtime notice for a message wait that says nothing", () => {
+it("keeps the handoff boundary without making a silent message yield an assistant reply", () => {
   const messages = messageWait(undefined, "message");
   const items = projectHistory(messages);
   expect(items.filter((item) => item.kind === "group").map((item) => item.role)).toEqual(["user"]);
-  expect(items).toContainEqual(waitingNotice);
+  expect(items).toContainEqual(expect.objectContaining({ handoffBoundary: true }));
+  expect(items).not.toContainEqual(waitingNotice);
   expect(JSON.stringify(items)).not.toContain("PRIVATE_CONTINUATION");
   const resumed = projectHistory([...messages, resumedReply]);
   expect(resumed).not.toContainEqual(waitingNotice);
@@ -363,7 +364,7 @@ it.each([
   },
 );
 
-it("does not revive a completed message wait when search hides the resumed reply", () => {
+it("does not infer a current message wait from a yield tool argument", () => {
   const messages = [
     {
       ...separateHistory[0],
@@ -378,7 +379,7 @@ it("does not revive a completed message wait when search hides the resumed reply
     searchOpen: true,
     searchQuery: compileTranscriptSearch("Waiting for the parent"),
   };
-  expect(projectHistory(messages, search)).toContainEqual(waitingNotice);
+  expect(projectHistory(messages, search)).not.toContainEqual(waitingNotice);
   expect(projectHistory([...messages, resumedReply], search)).not.toContainEqual(waitingNotice);
 });
 

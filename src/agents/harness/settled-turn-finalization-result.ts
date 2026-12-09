@@ -98,7 +98,7 @@ export function projectSettledTurnFinalizationAttemptResult(
     terminal.kind !== "ok" ||
     (result.compactionCount ?? 0) > 0 ||
     result.promptTimeoutOutcome ||
-    result.preflightRecovery ||
+    result.requestBoundaryCompacted ||
     result.beforeAgentFinalizeRevisionReason ||
     result.codexAppServerFailure ||
     result.cloudCodeAssistFormatError

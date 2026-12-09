@@ -1,6 +1,7 @@
 import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
 import { createMemo, createSignal, Loading, onSettled, Show } from "solid-js";
 import { formatChatWorkContext } from "../../../src/chat/work-context.js";
+import type { HomeSelectionTarget } from "../app/assistant-dock.ts";
 import { chatInputOwnerForContext } from "../app/chat-input-owner.ts";
 import { registerAssistantContextEnglish } from "../i18n/locales/en-assistant-context.ts";
 import { projectGateway } from "../lib/reactive/application.ts";
@@ -29,19 +30,12 @@ type Props = {
   agentId: string;
   homeDock?: boolean;
   workContext: ChatWorkContext;
+  workContextAttachment?: ChatWorkContext;
 };
 
-function HomeSelectionTargetRegistration(props: {
-  attachSelection: (text: string) => boolean;
-  canAttachSelection: (sourceNode?: Node | null) => boolean;
-}) {
+function HomeSelectionTargetRegistration(props: { resolveSelection: HomeSelectionTarget }) {
   const app = useApplication();
-  onSettled(() =>
-    app.assistantDock?.attachHomeSelectionTarget({
-      attachSelection: (text) => props.attachSelection(text),
-      canAttachSelection: (sourceNode) => props.canAttachSelection(sourceNode),
-    }),
-  );
+  onSettled(() => app.assistantDock?.attachHomeSelectionTarget(props.resolveSelection));
   return null;
 }
 
@@ -72,11 +66,16 @@ export function HomeSession(input: Partial<Props>) {
         })
       : true;
   });
-  const [includeContext, setIncludeContext] = createSignal(true);
+  // Reset the context controls when the dock switches between Home and a plugin.
+  const [includeContext, setIncludeContext] = createSignal(() => {
+    void input.homeDock;
+    return true;
+  });
   const [selectionAvailable, setSelectionAvailable] = createSignal(false);
   const scope = createMemo(() =>
     JSON.stringify([
       app.gateway.connection.gatewayUrl,
+      input.homeDock,
       sessionKey(),
       agentId(),
       workContext().page,
@@ -108,18 +107,6 @@ export function HomeSession(input: Partial<Props>) {
     updateSelectionAvailability();
     return stop;
   });
-  const attachSelectionText = (text: string, focus = false): boolean => {
-    if (!text.trim()) {
-      return false;
-    }
-    setSelection(truncateUtf16Safe(text, 640));
-    setIncludeContext(true);
-    if (focus) {
-      chatInputOwnerForContext(app).claim("dock");
-      pane?.focusComposerInput?.();
-    }
-    return true;
-  };
   const attachSelection = (event: MouseEvent) => {
     // Capture on the explicit action before focus clears the selection.
     event.preventDefault();
@@ -127,33 +114,39 @@ export function HomeSession(input: Partial<Props>) {
     if (!selected) {
       return;
     }
-    attachSelectionText(selected.toString());
+    const text = selected.toString();
+    if (text.trim()) {
+      setSelection(truncateUtf16Safe(text, 640));
+      setIncludeContext(true);
+    }
   };
   return (
     <openclaw-home-session ref={(element) => (host = element)}>
       <div class="assistant-panel-context">
-        <Show
-          when={includeContext()}
-          fallback={
-            <button type="button" class="btn btn--sm" onClick={() => setIncludeContext(true)}>
-              {t("assistantPanel.includeContext")}
-            </button>
-          }
-        >
-          <details>
-            <summary>
-              {t("assistantPanel.context", { context: context().title || context().page })}
-            </summary>
-            <pre>{formatChatWorkContext(context())}</pre>
-          </details>
-          <button
-            type="button"
-            class="oc-icon-button oc-icon-button--28 rail-header__action"
-            aria-label={t("assistantPanel.removeContext")}
-            onClick={() => setIncludeContext(false)}
+        <Show when={!input.workContextAttachment}>
+          <Show
+            when={includeContext()}
+            fallback={
+              <button type="button" class="btn btn--sm" onClick={() => setIncludeContext(true)}>
+                {t("assistantPanel.includeContext")}
+              </button>
+            }
           >
-            <Icon name="x" />
-          </button>
+            <details>
+              <summary>
+                {t("assistantPanel.context", { context: context().title || context().page })}
+              </summary>
+              <pre>{formatChatWorkContext(context())}</pre>
+            </details>
+            <button
+              type="button"
+              class="oc-icon-button oc-icon-button--28 rail-header__action"
+              aria-label={t("assistantPanel.removeContext")}
+              onClick={() => setIncludeContext(false)}
+            >
+              <Icon name="x" />
+            </button>
+          </Show>
         </Show>
         <button
           type="button"
@@ -185,11 +178,26 @@ export function HomeSession(input: Partial<Props>) {
         <Show when={available()} fallback={<HomeSessionUnavailable agentId={agentId()} />}>
           <Show when={input.homeDock}>
             <HomeSelectionTargetRegistration
-              attachSelection={(text) => attachSelectionText(text, true)}
-              canAttachSelection={(sourceNode) =>
-                pane?.composerElement?.disabled !== true &&
-                (!sourceNode || !host.contains(sourceNode))
-              }
+              resolveSelection={(sourceNode) => {
+                const target = pane;
+                if (
+                  target?.composerElement?.disabled !== false ||
+                  (sourceNode && host.contains(sourceNode))
+                ) {
+                  return undefined;
+                }
+                return (annotation) => {
+                  if (
+                    target.composerElement?.disabled !== false ||
+                    !target.stageSelectionComment(annotation)
+                  ) {
+                    return false;
+                  }
+                  chatInputOwnerForContext(app).claim("dock");
+                  target.focusComposerInput();
+                  return true;
+                };
+              }}
             />
           </Show>
           <Show when={owner()} keyed>
@@ -204,7 +212,12 @@ export function HomeSession(input: Partial<Props>) {
                 prop:active={true}
                 prop:compact={true}
                 prop:viewport={{ narrow: true }}
-                prop:workContext={includeContext() ? context() : undefined}
+                prop:workContext={
+                  includeContext() && (!input.workContextAttachment || selection())
+                    ? context()
+                    : undefined
+                }
+                prop:workContextAttachment={input.workContextAttachment}
               />
             )}
           </Show>

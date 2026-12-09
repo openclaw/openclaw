@@ -54,12 +54,15 @@ export type WhatsAppStructuredContactContext = {
   }>;
 };
 
+export type WhatsAppGroupText = { id?: string; timestamp?: number; body: string };
+
 export type WebInboundCallbackMessage = {
   admission: WhatsAppInboundAdmission;
   event: {
     id?: string;
     timestamp?: number;
     isBatched?: boolean;
+    isEdit?: boolean;
   };
   payload: {
     body: string;
@@ -111,6 +114,8 @@ export type WebInboundCallbackMessage = {
     };
   };
   group?: {
+    batchedMessages?: WhatsAppGroupText[];
+    mentionText?: string;
     subject?: string;
     participants?: string[];
     mentions?: {

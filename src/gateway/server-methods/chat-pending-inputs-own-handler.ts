@@ -11,7 +11,6 @@ import { isIncognitoSessionKey } from "../../routing/session-key.js";
 import { extractProjectedText } from "../chat-display-projection.helpers.js";
 import { MAX_PAYLOAD_BYTES } from "../payload-limits.js";
 import { resolveRequestedSessionAgentId } from "../session-request-agent.js";
-import { getSessionRowProjection } from "../session-row-projection-access.js";
 import { prepareSessionSharingRead } from "../session-sharing-target-read.js";
 import { readChatPendingInputs } from "./chat-pending-inputs.js";
 import type { GatewayRequestHandlers } from "./types.js";
@@ -49,7 +48,6 @@ export const chatPendingInputsOwnHandlers: GatewayRequestHandlers = {
         cfg,
         sessionKey: params.sessionKey,
         agentId: agent.agentId,
-        projection: getSessionRowProjection(context),
       });
       try {
         const { target } = prepared.readCurrent(context.getRuntimeConfig());

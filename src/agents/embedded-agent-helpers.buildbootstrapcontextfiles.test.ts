@@ -38,29 +38,13 @@ function renderMiddle(lines: string[], maxChars: number) {
 }
 
 describe("buildBootstrapContextFiles", () => {
-  it.each([1500, 3000])("keeps seeded workspace safety guidance within %i chars", (maxChars) => {
+  it("serves the seeded AGENTS.md whole, without truncation, within 1500 chars", () => {
     const template = fs.readFileSync(
       new URL("../../docs/reference/templates/AGENTS.md", import.meta.url),
       "utf-8",
     );
     const content = extractFrontmatterBlock(template)?.body.trimStart() ?? template;
-    const injected = renderFile({ content }, { maxChars });
-    expect(injected?.length).toBeLessThanOrEqual(maxChars);
-    for (const instruction of [
-      "Don't share private data with people or services the user didn't ask for.",
-      "Confirm destructive or irreversible actions the user didn't ask for.",
-      "Before changing config or schedulers (crontab, systemd units, nginx configs, shell rc files), inspect existing state first and preserve/merge by default.",
-      "Prefer `trash` over `rm` - recoverable beats gone forever.",
-      ...(maxChars === 3000
-        ? [
-            "**Do freely:** anything the user asked for, including sending messages, emails, or posts on their behalf; read files, explore, organize, learn; search the web, check calendars; work within this workspace.",
-            "**Ask first:** public or outbound actions the user did not request.",
-            "Recommend paid services only with explicit spend approval.",
-          ]
-        : []),
-    ]) {
-      expect(injected).toContain(instruction);
-    }
+    expect(renderFile({ content }, { maxChars: 1500 })).toBe(content.trimEnd());
   });
 
   it("skips empty or whitespace-only content", () => {

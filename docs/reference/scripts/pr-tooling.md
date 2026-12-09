@@ -116,6 +116,9 @@ The standalone CI watcher and Crabbox entrypoint resolve missing third-party
 packages from the same tooling root when their checkout has no `node_modules`,
 with the same explicit-root identity checks and exact package versions. They
 never link an installation or resolve workspace packages from another checkout.
+On Linux and macOS, lockfile drift prepares and selects a new frozen main-ancestry
+installation before launch, leaving the old donor untouched. Environment overrides
+are replaced for that launch only; changed lockfiles still need an independent install.
 The wrapper still selects and verifies code against the existing trust anchor.
 Installed package versions must exactly match the anchor manifest. On mismatch,
 the current wrapper extracts the authenticated anchor commit into a private

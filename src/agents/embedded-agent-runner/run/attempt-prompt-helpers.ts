@@ -335,6 +335,7 @@ export function resolveAttemptFsWorkspaceOnly(params: {
   config?: OpenClawConfig;
   sessionAgentId?: string;
   requireWorkspaceOnly?: boolean;
+  thinkLevel?: EmbeddedRunAttemptParams["thinkLevel"];
   admittedRunContext?: EmbeddedRunAttemptParams["admittedRunContext"];
 }): boolean {
   return (
@@ -375,7 +376,6 @@ type AfterTurnRuntimeContextAttempt = Pick<
   | "modelId"
   | "agentHarnessId"
   | "modelSelectionLocked"
-  | "thinkLevel"
   | "reasoningLevel"
   | "bashElevated"
   | "extraSystemPrompt"
@@ -385,6 +385,7 @@ type AfterTurnRuntimeContextAttempt = Pick<
   | "runtimePlan"
   | "userTurnTranscriptRecorder"
 > & {
+  thinkLevel?: EmbeddedRunAttemptParams["thinkLevel"];
   admittedRunContext?: EmbeddedRunAttemptParams["admittedRunContext"];
   sessionId?: EmbeddedRunAttemptParams["sessionId"];
 };

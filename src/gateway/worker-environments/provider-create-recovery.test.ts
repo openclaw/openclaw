@@ -25,7 +25,6 @@ describe("worker creation source recovery", () => {
     releaseCatalog = (await prepareUserProfileCatalogForTest()).release;
   };
   beforeEach(async () => {
-    vi.stubEnv("OPENCLAW_STATE_DIR", support.testState.root);
     await prepareCatalog();
     support.testState.releaseTurnOwners.push(() => releaseCatalog());
   });

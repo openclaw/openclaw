@@ -35,6 +35,7 @@ export type BrowserPanelInputs = {
   fetchFavicon?: LinkFaviconFetcher;
   presented: boolean;
   refreshOnPresentation: boolean;
+  agentId?: string | null;
   sessionKey: string;
   sessionTabs: BrowserTabTarget[];
   preferredTab: BrowserTabSelection | undefined;

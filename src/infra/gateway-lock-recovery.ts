@@ -26,7 +26,7 @@ import {
 } from "./gateway-lock-recovery-postgres.js";
 import { resolveGatewayLockPaths, resolveGatewayOwnerStatus } from "./gateway-lock.js";
 import { decodeGatewayOwnerLease } from "./gateway-owner-lease.read.js";
-import { defaultPayload } from "./gateway-state-owner-record.js";
+import { defaultPayload, gatewayStateRestorationPath } from "./gateway-state-owner-record.js";
 import { acquireGatewayStateOwner, type StateDatabaseSchemaLease } from "./gateway-state-owner.js";
 import { throwSqliteLifecycleErrors } from "./sqlite-lifecycle-errors.js";
 import { readSameNamespaceProcessOwnerStatus } from "./state-lease-process-owner.js";
@@ -74,6 +74,11 @@ export async function inspectGatewayLockRecovery(options: { env?: NodeJS.Process
     path: pathname,
     observed: readObservedFile(pathname),
   }));
+  const restorationPath = gatewayStateRestorationPath(paths.ownerLockPath);
+  const reservation = readObservedFile(restorationPath);
+  if (reservation) {
+    files.push({ path: restorationPath, observed: reservation });
+  }
   const databasePath = resolveOpenClawStateSqlitePath(env);
   const postgres = isStatePostgres()
     ? await inspectPostgresGatewayRecovery(databasePath)
@@ -85,7 +90,7 @@ export async function inspectGatewayLockRecovery(options: { env?: NodeJS.Process
   const holders = files.flatMap(({ observed }) =>
     observed
       ? [
-          `${observed.path}: ${describeGatewayLockHolder(observed.holder ?? {}, observed.path, "unknown")}`,
+          `${observed.path}: ${describeGatewayLockHolder(observed.holder ?? {}, observed === reservation ? undefined : observed.path, "unknown")}`,
         ]
       : [],
   );
@@ -96,6 +101,7 @@ export async function inspectGatewayLockRecovery(options: { env?: NodeJS.Process
   }
   return {
     databasePath,
+    reservation,
     files,
     lease,
     postgres,
@@ -110,6 +116,28 @@ const terminatedNamespaceSchema = GatewayProcessNamespaceSchema.options[0].exten
   pidNsInitStartTicks: z.number().int().nonnegative(),
 });
 
+function sharesLinuxPidNumbers(
+  placement: LockPayload["processNamespace"],
+  local = readGatewayLockProcessNamespace(),
+) {
+  return (
+    placement?.platform === "linux" &&
+    local?.platform === "linux" &&
+    placement.identity === local.identity &&
+    placement.pidNsInode === local.pidNsInode
+  );
+}
+
+function assertComparablePidStopped(pid: number, startTime?: number | null) {
+  const startedAt =
+    typeof startTime === "number" && Number.isSafeInteger(startTime) && startTime >= 0
+      ? startTime
+      : null;
+  if (readSameNamespaceProcessOwnerStatus({ pid, startedAt }) !== "dead") {
+    throw new Error(`Cannot verify that PID ${pid} stopped in the recorded namespace.`);
+  }
+}
+
 /** The supervisor verifies termination. OpenClaw verifies which holders belonged to it. */
 function assertTerminatedNamespace(
   inspection: Awaited<ReturnType<typeof inspectGatewayLockRecovery>>,
@@ -121,8 +149,7 @@ function assertTerminatedNamespace(
     throw new Error("Recovery requires the kernel identity of a terminated Linux PID namespace.");
   }
   const expected = parsed.data;
-  const sharesPidNumbers =
-    expected.identity === local.identity && expected.pidNsInode === local.pidNsInode;
+  const sharesPidNumbers = sharesLinuxPidNumbers(expected, local);
   const ownNamespace = sharesPidNumbers && getProcessStartTime(1) === expected.pidNsInitStartTicks;
   function assertHolder(
     label: string,
@@ -146,17 +173,8 @@ function assertTerminatedNamespace(
       throw new Error(`${label} does not belong to the supplied namespace.`);
     }
     // A local PID can still be live under another UTS hostname or after inode reuse.
-    if (
-      sharesPidNumbers &&
-      readSameNamespaceProcessOwnerStatus({
-        pid,
-        startedAt:
-          typeof startTime === "number" && Number.isSafeInteger(startTime) && startTime >= 0
-            ? startTime
-            : null,
-      }) !== "dead"
-    ) {
-      throw new Error(`Cannot verify that PID ${pid} stopped in the supplied namespace.`);
+    if (sharesPidNumbers) {
+      assertComparablePidStopped(pid, startTime);
     }
   }
   for (const { observed } of inspection.files) {
@@ -208,14 +226,23 @@ export async function recoverGatewayLock(
     if (!observed?.holder) {
       continue;
     }
+    const isReservation = observed === inspection.reservation;
     const status = await resolveGatewayOwnerStatus(
       observed.holder.pid,
       observed.holder,
       process.platform,
       {
-        lockPath: observed.path,
+        // Doctor's restoration reservation has no heartbeat.
+        lockPath: isReservation ? undefined : observed.path,
       },
     );
+    if (
+      isReservation &&
+      status === "unknown" &&
+      sharesLinuxPidNumbers(observed.holder.processNamespace)
+    ) {
+      assertComparablePidStopped(observed.holder.pid, observed.holder.startTime);
+    }
     if (
       status === "alive" ||
       (status !== "dead" &&
@@ -240,22 +267,26 @@ export async function recoverGatewayLock(
         return true;
       };
       unchanged();
-      held.push(
-        acquireFileLockSync(pathname, {
-          lockPath: pathname,
-          retry: { retries: 0 },
-          timeoutMs: 0,
-          staleRecovery: "remove-if-unchanged",
-          reentrantOwner: payload.ownerId,
-          payload: () => payload,
-          parsePayload: (raw) => ({ raw }),
-          shouldReclaim: unchanged,
-          shouldRemoveStaleLock: ({ raw }) => {
-            unchanged();
-            return raw === observed?.raw;
-          },
-        }),
-      );
+      const lock = acquireFileLockSync(pathname, {
+        lockPath: pathname,
+        retry: { retries: 0 },
+        timeoutMs: 0,
+        staleRecovery: "remove-if-unchanged",
+        reentrantOwner: payload.ownerId,
+        payload: () => payload,
+        parsePayload: (raw) => ({ raw }),
+        shouldReclaim: unchanged,
+        shouldRemoveStaleLock: ({ raw }) => {
+          unchanged();
+          return raw === observed?.raw;
+        },
+      });
+      held.push(lock);
+      if (pathname === inspection.reservation?.path) {
+        // The state owner lock already excludes new Doctor reservations. Release
+        // restoration priority before database admission needs to identify its holder.
+        lock.release();
+      }
     }
     const acquiredCustody = acquireGatewayStateOwner({
       databasePath: inspection.databasePath,

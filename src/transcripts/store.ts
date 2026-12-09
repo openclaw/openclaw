@@ -629,10 +629,16 @@ export class TranscriptsStore {
           }),
         });
         await this.assertExportDestinationOwned(session, sessionDir, operation, lease);
+        // Keep the last valid summary.json when its stored copy is unreadable.
+        const summaryFiles = includeSummary
+          ? (["summary.json", "summary.md"] as const).filter(
+              (name) => name === "summary.md" || !storedSummary.unreadableSummaryJson,
+            )
+          : [];
         const pendingFiles = [
           "metadata.json",
           ...(includeTranscript ? ["transcript.jsonl"] : []),
-          ...(includeSummary ? ["summary.json", "summary.md"] : []),
+          ...summaryFiles,
         ];
         await operation.writeExport(
           "transcripts.markPendingExports",
@@ -679,7 +685,8 @@ export class TranscriptsStore {
                 ? undefined
                 : normalizeExportText(storedSummary.markdown),
           };
-          for (const [fileName, content] of Object.entries(summaries)) {
+          for (const fileName of summaryFiles) {
+            const content = summaries[fileName];
             assertOwner();
             if (content === undefined) {
               await removeTranscriptArtifact(sessionDir, fileName, authority);
@@ -701,6 +708,7 @@ export class TranscriptsStore {
           transcriptPath: path.join(sessionDir, "transcript.jsonl"),
           summaryPath: path.join(sessionDir, "summary.md"),
           hasSummary: storedSummary.summary !== undefined || storedSummary.markdown !== undefined,
+          unreadableSummaryJson: storedSummary.unreadableSummaryJson,
         };
       },
     );

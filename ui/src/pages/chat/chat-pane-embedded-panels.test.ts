@@ -117,6 +117,58 @@ afterEach(() => {
   document.body.replaceChildren();
 });
 
+it("names the pane's agent in Browser and keeps a localized fallback when access is lost", async () => {
+  let name = "Sardine";
+  const context = createInitializationContext(
+    createGatewayBrowserClientFixture({
+      request: vi.fn(async () => ({
+        agents: [{ id: "writer", name }],
+        defaultId: "writer",
+        mainKey: "main",
+        scope: "per-sender",
+      })),
+    }),
+  );
+  const mount = document.body.appendChild(document.createElement("div"));
+  const state = createPageState(context, { afterCommit: () => () => {} }, mount);
+  state.sidebarLayout = openSlot({ columns: [] }, "browser");
+  state.browserPanelAvailable = true;
+  await context.agents.ensureList();
+  const render = (agentId: string | null) =>
+    renderPanelFixture(
+      mount,
+      state.sidebarLayout,
+      sidebarPanelDefinitions(sidebarPanelFixtureParams(state, { agentId })),
+      undefined,
+      context,
+    );
+  const expectDescription = (expectedAgent: string) =>
+    waitForSolid(() =>
+      expect(mount.querySelector(".empty-state__description")?.textContent).toBe(
+        `A shared browser for you and ${expectedAgent}.`,
+      ),
+    );
+  await render("writer");
+  await vi.dynamicImportSettled();
+  await expectDescription("Sardine");
+  const panel = mount.querySelector("openclaw-browser-panel");
+  name = "Scout";
+  await context.agents.refreshList();
+  await expectDescription("Scout");
+  await render(null);
+  await expectDescription("the agent");
+  expect(mount.querySelector("openclaw-browser-panel")).toBe(panel);
+  state.browserPanelAvailable = false;
+  state.browserPanelUnavailableReason = "disconnected";
+  expect(
+    sidebarPanelDefinitions(sidebarPanelFixtureParams(state)).find(({ slot }) => slot === "browser")
+      ?.unavailableReason,
+  ).toBe("This Browser panel needs a Gateway connection to open.");
+  await render("writer");
+  await expectDescription("the agent");
+  expect(mount.querySelector("openclaw-browser-panel")).toBeNull();
+});
+
 it("renders and updates the shared workspace catalog inside the Files panel", async () => {
   const { list, mount, renderPanels, sessions, state, query } = createReviewFixture();
   state.updateSidebarLayout(openSlot(state.sidebarLayout, "workspace"));
@@ -578,14 +630,16 @@ it.each(["Files", "minimized"] as const)(
     expect(state.sidebarLayout).toEqual(layout);
     expect(isSidebarSlotVisible(state.sidebarLayout, "detail")).toBe(false);
     if (presentation === "Files") {
-      expect(query<HTMLImageElement>(".sidebar-attachment-preview__image")?.alt).toBe(
-        "Attachment in Files",
+      await waitForSolid(() =>
+        expect(query<HTMLImageElement>(".sidebar-attachment-preview__image")?.alt).toBe(
+          "Attachment in Files",
+        ),
       );
     }
     state.sessionWorkspaceState!.activePreviewId = `file:${preview.file.path}`;
     state.updateSidebarLayout(openSlot(state.sidebarLayout, "workspace"));
     await renderPanels();
-    expect(previewAlt()).toBe("preview.png");
+    await waitForSolid(() => expect(previewAlt()).toBe("preview.png"));
   },
 );
 
@@ -726,7 +780,7 @@ it("shows why a file could not open instead of falling back to the session diff"
   const notice = query(".review-unavailable");
   expect(notice?.getAttribute("role")).toBe("alert");
   expect(notice?.classList.contains("danger")).toBe(true);
-  expect(notice?.querySelector("strong")?.textContent).toBe("Couldn’t open file");
+  expect(notice?.querySelector("strong")?.textContent).toBe("Couldn’t load this view");
   expect(notice?.querySelector("span")?.textContent).toBe(message);
   expect(notice?.querySelector("img")).toBeNull();
   expect(query("openclaw-session-diff")).toBeNull();

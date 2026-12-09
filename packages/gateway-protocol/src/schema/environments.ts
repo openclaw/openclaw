@@ -113,10 +113,22 @@ export const RequiredNodeCommandSchema = closedObject({
 });
 
 /** Worker-only lifecycle metadata layered onto the existing environment projection. */
+const workerStartupPhase = Type.Optional(
+  Type.Union([
+    Type.Literal("allocating"),
+    Type.Literal("booting"),
+    Type.Literal("preparing-repository"),
+    Type.Literal("enrolling"),
+    Type.Literal("starting"),
+    Type.Literal("saving"),
+  ]),
+);
+
 export const WorkerEnvironmentStartStatusSchema = Type.Union([
   closedObject({
     mode: Type.Literal("snapshot"),
     phase: Type.Optional(Type.Literal("saving")),
+    startupPhase: workerStartupPhase,
   }),
   closedObject({
     mode: Type.Literal("cold"),
@@ -136,6 +148,7 @@ export const WorkerEnvironmentStartStatusSchema = Type.Union([
       Type.Literal("preparing"),
       Type.Literal("saving"),
     ]),
+    startupPhase: workerStartupPhase,
   }),
 ]);
 

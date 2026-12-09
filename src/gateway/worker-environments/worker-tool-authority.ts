@@ -13,10 +13,8 @@ import { withSandboxRuntimeStatusInWorker } from "../../agents/sandbox/runtime-s
 import { resolveSandboxToolPolicyForAgent } from "../../agents/sandbox/tool-policy.js";
 import { projectEffectiveExecPolicy } from "../../agents/session-permission-exec-mode.js";
 import type { SessionPlacementTurnParams } from "../../agents/session-placement-admission.js";
-import {
-  prepareAgentToolSurfacePresentation,
-  type AgentToolSurfacePlanParams,
-} from "../../agents/tool-surface-plan.js";
+import { prepareAgentToolSurfacePresentation } from "../../agents/tool-surface-model-plan.js";
+import type { AgentToolSurfacePlanParams } from "../../agents/tool-surface-plan.js";
 import { messageToolOwnsVisibleReply } from "../../auto-reply/source-reply-delivery-mode.js";
 import { loadExecApprovalsReadOnlyAsync } from "../../infra/exec-approvals-store.js";
 import { normalizePathPrepend } from "../../infra/path-prepend.js";

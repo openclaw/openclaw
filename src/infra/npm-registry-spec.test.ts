@@ -4,6 +4,7 @@ import {
   compareOpenClawReleaseVersions,
   compareSemverStrings,
   formatPrereleaseResolutionError,
+  isExactRegistryVersion,
   isExactSemverVersion,
   isPrereleaseSemverVersion,
   isPrereleaseResolutionAllowed,
@@ -51,6 +52,19 @@ describe("npm registry spec validation", () => {
 });
 
 describe("npm registry spec parsing helpers", () => {
+  it.each([
+    ["2026.12.3", true],
+    ["v2026.12.3-beta.1", true],
+    ["2026.12.3+build.1", true],
+    ["2026.12.3-a.tgz", false],
+    ["2026.12.3-a.tar", false],
+    ["2026.12.3+a.TAR.GZ", false],
+    ["latest", false],
+    ["file:2026.12.3.tgz", false],
+  ])("detects exact registry versions for %s", (value, expected) => {
+    expect(isExactRegistryVersion(value)).toBe(expected);
+  });
+
   it.each([["v1.2.3", true]])("detects exact semver versions for %s", (value, expected) => {
     expect(isExactSemverVersion(value)).toBe(expected);
   });

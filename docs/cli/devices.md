@@ -114,6 +114,9 @@ openclaw devices join-code
 openclaw devices join-code --json
 ```
 
+The URL is a short-lived bearer credential. The command writes it and its
+pasteable installation commands directly to stdout, outside OpenClaw file logs.
+
 The npm version comes from the Gateway that minted the URL, not the invoking
 CLI. Source checkouts and unpublished versions use a matching npm channel tag
 when it resolves, otherwise unpinned `openclaw`, with a matching-build note.
@@ -147,8 +150,12 @@ matching `ws:`/`wss:` pairing endpoints.
 
 Join codes preserve the context path of a fully qualified `publicUrl`: for
 `https://pair.example/extra`, the join URL begins with
-`https://pair.example/extra/j/`. The device-pair plugin's `/pair` command instead
-retains its historical origin-only WebSocket endpoint, `wss://pair.example`.
+`https://pair.example/extra/j/`. The Gateway reserves bare `/j` and 22-character
+join-code paths only at the root, configured context paths, or context paths
+advertised by outstanding join codes. Other paths containing a `j` segment
+continue to hooks, plugins, canvas, or the Control UI without consuming the
+join-code rate limit. The device-pair plugin's `/pair` command instead retains its
+historical origin-only WebSocket endpoint, `wss://pair.example`.
 
 [Cloud node enrollment](/gateway/cloud-workers) uses the same resolver with an
 explicit public-ingress preference: the pairing-specific override still wins,

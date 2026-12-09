@@ -306,6 +306,79 @@ describe("unchanged local workspace reconciliation", () => {
     },
   );
 
+  it("admits worker-created paths without enrolling preexisting Gateway-only paths", async () => {
+    const root = tempDirs.make("openclaw-private-host-reconciliation-");
+    const stagingRoot = tempDirs.make("openclaw-private-host-reconciliation-payload-");
+    await requireGit(root, ["init", "--quiet"]);
+    await fs.writeFile(path.join(root, "base.txt"), "base\n");
+    await fs.writeFile(path.join(root, ".gitignore"), "*.env\nprivate-file\nprivate/\nlink\n");
+    const baseCommit = await commitFixture(root);
+    const base = await captureWorkspaceManifest({ root, baseCommit });
+    await fs.cp(root, stagingRoot, {
+      recursive: true,
+      filter: (source) => path.basename(source) !== ".git",
+    });
+    for (const [name, content] of Object.entries({
+      "private.env": "Gateway secret\n",
+      "same.env": "known value\n",
+      "staged.env": "explicit Gateway input\n",
+      "private-file": "Gateway private file\n",
+    })) {
+      await fs.writeFile(path.join(root, name), content);
+    }
+    await fs.mkdir(path.join(root, "private"));
+    await fs.writeFile(path.join(root, "private", "secret.txt"), "nested Gateway secret\n");
+    await fs.symlink("private", path.join(root, "link"));
+    await fs.mkdir(path.join(root, "ordinary"));
+    await fs.writeFile(path.join(root, "ordinary", "local.txt"), "unselected local file\n");
+    await requireGit(root, ["add", "--force", "--", "staged.env"]);
+    for (const [name, content] of Object.entries({
+      "private.env": "worker replacement\n",
+      "same.env": "known value\n",
+      "staged.env": "worker replacement\n",
+      "private-file/child.txt": "worker replacement\n",
+      "link/secret.txt": "worker replacement\n",
+      "ordinary/new.txt": "new worker output\n",
+    })) {
+      await fs.mkdir(path.dirname(path.join(stagingRoot, name)), { recursive: true });
+      await fs.writeFile(path.join(stagingRoot, name), content);
+    }
+    const current = await captureWorkspaceManifest({ root: stagingRoot, baseCommit });
+    const publishAcceptedManifest = vi.fn();
+    const reconcile = await prepare(root, base.manifestRef, {
+      journal: emptyJournal(),
+      stagedResult: { ref: workerWorkspaceResultRef("private-host-result"), record: () => {} },
+    });
+    const reconciliation = await reconcile({
+      ...manifestPair(base, current),
+      stagingRoot,
+      manifestRef: () => current.manifestRef,
+      publishAcceptedManifest,
+      verifyStable: async () => {},
+    });
+    const applied = await verifyReconciledWorkspaceFinal(reconciliation, inactiveQuiescence);
+
+    expect(applied?.manifest.entries.map((entry) => entry.path)).toEqual([
+      ".gitignore",
+      "base.txt",
+      "ordinary/new.txt",
+      "staged.env",
+    ]);
+    expect(applied?.manifest.directories).toEqual(["ordinary"]);
+    expect(publishAcceptedManifest).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ manifestRef: applied?.manifestRef, manifest: applied?.manifest }),
+    );
+    await expectWorkspaceFiles(root, {
+      "private.env": "Gateway secret\n",
+      "same.env": "known value\n",
+      "staged.env": "explicit Gateway input\n",
+      "private-file": "Gateway private file\n",
+      "private/secret.txt": "nested Gateway secret\n",
+      "ordinary/local.txt": "unselected local file\n",
+      "ordinary/new.txt": "new worker output\n",
+    });
+  });
+
   it.each([undefined, "local change\n"])(
     "retains a result ref only when local content %j needs reconciliation",
     async (localContent) => {

@@ -7,7 +7,12 @@ import { createViewContext } from "./test/host.ts";
 import { createWorkboardWidget } from "./widgets.tsx";
 import { WorkboardWidgetModel } from "./widgets/runtime.ts";
 
-function mountWidget(canMutate = true, presented = true, kind: "mini" | "card" | "board" = "card") {
+function mountWidget(
+  canMutate = true,
+  presented = true,
+  kind: "mini" | "card" | "board" = "card",
+  widgetProps?: { cardId?: string },
+) {
   const fixture = workboardTestHost();
   fixture.connection.connected = true;
   installDomComponents(fixture.host);
@@ -16,7 +21,7 @@ function mountWidget(canMutate = true, presented = true, kind: "mini" | "card" |
   const request = vi.fn(async () => ({ cards: [card] }));
   fixture.host.request = request as typeof fixture.host.request;
   const container = document.body.appendChild(document.createElement("div"));
-  const widget = { name: "Card", props: { cardId: card.id } };
+  const widget = { name: "Card", props: widgetProps ?? { cardId: card.id } };
   const props = { sessionKey: "main", widget, canMutate, canGrant: true };
   const context = createViewContext(fixture.host, props, presented);
   const mounted = createWorkboardWidget(fixture.host, kind)(container, context);
@@ -89,6 +94,22 @@ it.each([false, true])("blocks read-only/hidden mutations (canMutate=%s)", async
     w.present(true);
     await vi.waitFor(() => expect(w.request).toHaveBeenCalledTimes(2));
   }
+});
+
+it.each([
+  { cardId: undefined, role: "alert", message: "No Workboard card is linked to this widget." },
+  {
+    cardId: "unmatched-card",
+    role: null,
+    message: "The linked Workboard card isn’t available here.",
+  },
+])("distinguishes missing and unmatched card links (cardId=$cardId)", async (testCase) => {
+  const { container, title } = mountWidget(true, true, "card", { cardId: testCase.cardId });
+  await title(testCase.message);
+  expect(container.querySelector(".workboard-widget__state")?.getAttribute("role")).toBe(
+    testCase.role,
+  );
+  expect(container.querySelector("button, a")).toBeNull();
 });
 
 it("offers retry after an owner request fails, then replaces the error with cards", async () => {

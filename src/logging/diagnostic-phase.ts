@@ -32,6 +32,11 @@ export function getCurrentDiagnosticPhase(): string | undefined {
   return activePhaseStack.at(-1)?.name;
 }
 
+/** Open phases, oldest first, by their trace name when the caller gave one. */
+export function listActiveDiagnosticPhases(): string[] {
+  return activePhaseStack.map(({ name, details }) => String(details?.traceName ?? name));
+}
+
 export function getRecentDiagnosticPhases(completedAfter: number): DiagnosticPhaseSnapshot[] {
   return recentPhases
     .filter((phase) => phase.endedAt !== undefined && phase.endedAt >= completedAfter)

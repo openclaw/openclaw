@@ -8,7 +8,7 @@ const os = require("node:os");
 const path = require("node:path");
 const { setTimeout: delay } = require("node:timers/promises");
 
-/** Path of the iroh-relay 1.4.1 binary: IROH_RELAY_BIN or ~/.cargo/bin/iroh-relay, if present. */
+/** Path of the iroh-relay 1.4.2 binary: IROH_RELAY_BIN or ~/.cargo/bin/iroh-relay, if present. */
 function relayBin() {
   const bin = process.env.IROH_RELAY_BIN || path.join(os.homedir(), ".cargo/bin/iroh-relay");
   return fs.existsSync(bin) ? bin : null;

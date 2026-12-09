@@ -112,7 +112,6 @@ final class GatewayConnectionController {
             self.ingress = ingress
         }
 
-        GatewaySettingsStore.bootstrapPersistence()
         Self.migrateLegacyDeviceAuth()
         let defaults = UserDefaults.standard
         self.discovery.setDebugLoggingEnabled(defaults.bool(forKey: "gateway.discovery.debugLogs"))
@@ -434,9 +433,9 @@ final class GatewayConnectionController {
                 pendingConnect: pendingTrustConnect,
                 isSetupCodeOrigin: isSetupCodeOrigin)
             { return trustResult }
+            expectedFingerprint = GatewayTLSStore.loadFingerprint(stableID: stableID)
         }
 
-        expectedFingerprint = setupFingerprint ?? GatewayTLSStore.loadFingerprint(stableID: stableID)
         let tlsParams = resolvedUseTLS
             ? GatewayTLSParams(
                 required: true,

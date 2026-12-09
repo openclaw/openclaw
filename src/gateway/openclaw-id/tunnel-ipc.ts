@@ -30,8 +30,8 @@ type TunnelStagedMessage = { type: "staged"; endpointKey: string | null };
 /** Sent once, right after the child starts. */
 export type TunnelStartMessage = {
   type: "start";
-  /** The only relay in the endpoint's relay map. */
   relayUrl: string;
+  relayUrls?: string[];
   /** Endpoint secret key file (32 raw bytes, 0600); created by the child while unlinked. */
   keyPath: string;
   /**
@@ -81,6 +81,7 @@ type TunnelPongMessage = { type: "pong"; id: number; rssBytes: number };
 type TunnelStateMessage = {
   type: "state";
   relayOnline: boolean;
+  relayUrl?: string;
   connections: number;
   relayDenied?: string | null;
 };
@@ -125,6 +126,7 @@ export function parseTunnelToGatewayMessage(value: unknown): TunnelToGatewayMess
         ? {
             type: "state",
             relayOnline: message.relayOnline,
+            ...(typeof message.relayUrl === "string" ? { relayUrl: message.relayUrl } : {}),
             connections: message.connections,
             relayDenied: typeof message.relayDenied === "string" ? message.relayDenied : null,
           }

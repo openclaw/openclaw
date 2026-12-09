@@ -1,28 +1,11 @@
 import { AsyncLocalStorage } from "node:async_hooks";
-import {
-  resolveSqliteTranscriptScope,
-  toDatabaseOptions,
-} from "../../config/sessions/session-accessor.sqlite-scope.js";
 import type {
   CommittedCompactionAppend,
   PreparedCompactionAppend,
 } from "../../config/sessions/session-compaction-persistence.types.js";
-import { startSessionTranscriptIndexReconcile } from "../../config/sessions/session-transcript-reconcile.js";
-import { captureSessionTranscriptTargetBinding } from "../../config/sessions/transcript-target-binding.js";
-import {
-  withOwnedSessionTranscriptWriterFence,
-  getOwnedSessionTranscriptInitialWriter,
-} from "../../config/sessions/transcript-write-context.js";
-import { trackAsyncWork } from "../../shared/async-work-scope.js";
 import { resolveGlobalSingleton } from "../../shared/global-singleton.js";
-import { captureOpenClawAgentDatabaseExecution } from "../../state/openclaw-agent-execution.js";
-import { runOpenClawAgentWriteAdmission } from "../../state/openclaw-agent-write-admission.js";
 import { generateSessionEntryId } from "./session-manager-id.js";
-import {
-  receiveSessionManagerCommit,
-  SessionEntryCommittedError,
-} from "./session-manager-persistence-error.js";
-import type { CompactionEntry, SessionEntry } from "./session-manager-types.js";
+import type { CompactionEntry } from "./session-manager-types.js";
 
 export type CompactionAppendPersistence = (
   prepared: PreparedCompactionAppend,
@@ -121,75 +104,4 @@ export function createSessionCompactionEntry(
     ...(tokensAfter !== undefined ? { tokensAfter } : {}),
     ...(metadata?.runId || metadata?.itemId ? { __openclaw: metadata } : {}),
   };
-}
-
-/** Append metadata through the SDK writer, sharing active-branch rebasing and commit fences. */
-export async function appendSessionMetadataInWorker(
-  prepared: Omit<PreparedCompactionAppend, "event"> & { event: SessionEntry },
-  assertCurrent: () => void,
-): Promise<void> {
-  const scope = withOwnedSessionTranscriptWriterFence({
-    ...prepared.scope,
-    ...captureSessionTranscriptTargetBinding(prepared.scope),
-  });
-  const { withSessionMetadataWorker } = await import("./session-manager-metadata-runtime.js");
-  const options = toDatabaseOptions(resolveSqliteTranscriptScope(scope));
-  const database = captureOpenClawAgentDatabaseExecution(options);
-  const initialWriter = getOwnedSessionTranscriptInitialWriter({ sessionTarget: scope });
-  return trackAsyncWork(async () => {
-    try {
-      await runOpenClawAgentWriteAdmission(
-        options,
-        () =>
-          withSessionMetadataWorker(
-            options,
-            database,
-            assertCurrent,
-            async (worker) => {
-              const { env: _env, ...target } = scope;
-              const receipt = await receiveSessionManagerCommit("session.metadata.append", () =>
-                worker.execute({
-                  type: "session.metadata.append",
-                  input: {
-                    scope: target,
-                    event: JSON.stringify(prepared.event),
-                    options: {
-                      appendIntent: prepared.appendIntent,
-                      expectedMutationAt: prepared.expectedMutationAt,
-                    },
-                  },
-                }),
-              );
-              const { snapshot, projectionNeedsReconcile } = receipt.value;
-              if (
-                !snapshot.ok ||
-                !snapshot.value.result ||
-                !("appended" in snapshot.value.result) ||
-                !snapshot.value.result.appended
-              ) {
-                throw new Error("Session metadata was not persisted");
-              }
-              if (projectionNeedsReconcile) {
-                startSessionTranscriptIndexReconcile({
-                  ...options,
-                  preferredSessionId: scope.sessionId,
-                });
-              }
-              if (receipt.failure) {
-                throw new SessionEntryCommittedError(
-                  prepared.event.id,
-                  scope,
-                  snapshot.value.after,
-                  receipt.failure,
-                );
-              }
-            },
-            { initialWriter },
-          ),
-        true,
-      );
-    } finally {
-      await database.release();
-    }
-  });
 }

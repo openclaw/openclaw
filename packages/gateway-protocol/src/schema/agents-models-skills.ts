@@ -208,10 +208,16 @@ export const ModelsProbeResultSchema = closedObject({
 
 /** Reads installed skill status, optionally for a selected agent. */
 export const SkillsStatusParamsSchema = closedObject({
+  projection: Type.Optional(Type.Literal("names")),
   agentId: Type.Optional(NonEmptyString),
   sessionKey: Type.Optional(NonEmptyString),
   /** Refresh file-backed discovery before reporting status after an explicit local change. */
   refresh: Type.Optional(Type.Boolean()),
+});
+
+/** The ordered names from the selected workspace status report. */
+export const SkillsStatusNamesResultSchema = closedObject({
+  skills: Type.Array(closedObject({ name: Type.String() })),
 });
 
 /** Empty request payload for listing available skill bins. */

@@ -394,6 +394,7 @@ export async function dispatchGatewayMethodInProcessRaw(
     return await dispatchGatewayRequestInProcessRaw(method, params, {
       client: resolved.client,
       parentHttpRequestAuthority: resolved.parentHttpRequestAuthority,
+      sessionSendCompletionOwner: options?.sessionSendCompletionOwner,
       context: resolved.context,
       expectFinal: options?.expectFinal,
       isWebchatConnect: resolved.isWebchatConnect,

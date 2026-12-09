@@ -143,6 +143,8 @@ export type GatewayProtocolClientOptions<TPlan> = {
         timeoutMessage?: (elapsedMs: number) => string;
       };
   reconnect: { initialMs: number; multiplier: number; maxMs: number };
+  /** Fixed budget for connect preparation and hello, independent of the challenge wait. */
+  connectTimeoutMs?: number;
   requestTimeoutMs?: number;
   nowMs?: () => number;
   shouldRetrySocketFactoryError?: (error: Error) => boolean;

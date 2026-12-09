@@ -20,11 +20,10 @@ import { parseAgentSessionKey } from "../routing/session-key.js";
 import { isSessionMutationActive } from "../sessions/session-controller.lifecycle.js";
 import { onSessionIdentityMutation } from "../sessions/session-lifecycle-events.js";
 import { sessionChanges } from "../sessions/session-row-changes.js";
-import { operatorScopeSatisfied } from "../shared/operator-scope-compat.js";
 import { resolveCronSkillsSnapshot } from "../skills/runtime/cron-snapshot.js";
-import type { PreparedUserProfileIdentity } from "../state/user-profiles.types.js";
-import { decideOperatorAdmission, prepareOperatorAdmission } from "./operator-admission.js";
-import type { RestoredGatewayOperatorAuthority } from "./operator-run-recovery.js";
+import { readResidentUserProfileAliases } from "../state/user-profile-list.js";
+import type { OperatorAdmissionContext } from "./operator-admission.js";
+import { restoreScheduledAutomationOperator } from "./operator-run-recovery.js";
 import { createSyntheticPluginRuntimeClient } from "./server-plugin-runtime-client.js";
 import {
   authorizePreparedSessionMutation,
@@ -47,7 +46,7 @@ class PolicySessionReadRequired extends Error {
 /** Admit current requester policy once; retain the sandbox and session data owners. */
 export async function prepareCronStreamSandboxAuthority(params: {
   job: CronStoredJob;
-  getRuntimeConfig: () => OpenClawConfig;
+  context: OperatorAdmissionContext;
   assertCurrent: () => void;
   signal?: AbortSignal;
 }): Promise<{
@@ -61,23 +60,13 @@ export async function prepareCronStreamSandboxAuthority(params: {
     throw new Error("Persistent sandbox stream target is unavailable; recreate this automation.");
   }
   const selections = structuredClone(params.job.skillLibrarySelections);
-  let config = params.getRuntimeConfig();
-  const { operator, ...sandboxTarget } = target;
-  const principal = operator?.openclawIdPrincipal;
+  let config = (params.context.getCommittedRuntimeConfig ?? params.context.getRuntimeConfig)();
+  const { operatorSource, ...sandboxTarget } = target;
   params.assertCurrent();
   params.signal?.throwIfAborted();
-  let requester: Pick<RestoredGatewayOperatorAuthority, "authority" | "release"> | undefined;
-  const client = operator
-    ? createSyntheticPluginRuntimeClient({
-        operatorRoleActor: { kind: "operator", profileId: operator.profileId },
-        // The host-recorded requester is admitted below; scopes remain a ceiling.
-        openclawIdPrincipal: principal,
-        scopes: [...operator.scopes],
-      })
-    : undefined;
+  let requester: Awaited<ReturnType<typeof restoreScheduledAutomationOperator>> | undefined;
   const revoked = new AbortController();
   const subscriptions: Array<() => void> = [];
-  let profile: PreparedUserProfileIdentity | undefined;
   let session: PreparedSession | undefined;
   const policySessions = new Map<string, SessionFactsRead<PreparedSessionMutationFacts>>();
   let policyPrepared = false;
@@ -283,21 +272,20 @@ export async function prepareCronStreamSandboxAuthority(params: {
   subscriptions.push(() => params.signal?.removeEventListener("abort", sourceAborted));
   try {
     assertAuthorityCurrent();
-    if (operator) {
-      const source = { kind: "recorded", snapshot: operator, agentId: target.agentId } as const;
-      const preparation = await prepareOperatorAdmission(source, {
-        getRuntimeConfig: params.getRuntimeConfig,
-      });
-      requester = decideOperatorAdmission(source, preparation);
-      profile = preparation.identity;
-      config = preparation.config;
-      if (!operatorScopeSatisfied("operator.write", requester.authority.scopes)) {
-        throw unavailable();
-      }
-      if (client) {
-        client.connect.scopes = [...requester.authority.scopes];
-      }
-    }
+    requester = await restoreScheduledAutomationOperator({
+      source: operatorSource,
+      requiredStartScope: "operator.write",
+      agentId: target.agentId,
+      context: params.context,
+      assertCurrent: assertAuthorityCurrent,
+    });
+    config = requester.config;
+    const operator = requester.authority;
+    const client = createSyntheticPluginRuntimeClient({
+      operatorRoleActor: { kind: "operator", profileId: operator.profileId },
+      openclawIdPrincipal: operator.openclawIdPrincipal,
+      scopes: [...operator.scopes],
+    });
     session = await prepareSessionMutationFacts({
       cfg: config,
       agentId: target.agentId,
@@ -307,15 +295,14 @@ export async function prepareCronStreamSandboxAuthority(params: {
     if (!prepared.entry) {
       throw unavailable();
     }
-    if (client && profile && prepared.facts) {
-      const identity = profile.readCurrentFacts();
+    if (prepared.facts) {
       if (
         authorizePreparedSessionMutation(
           { cfg: config, client, agentId: target.agentId, sessionKey: target.sessionKey },
           prepared.facts,
           {
             policy: requester?.authority.readCurrentRoleFacts?.().policy,
-            aliases: identity.aliases,
+            aliases: readResidentUserProfileAliases(operator.profileId),
           },
         )
       ) {
@@ -414,8 +401,8 @@ export async function prepareCronStreamSandboxAuthority(params: {
           sessionKey: target.sessionKey,
           entry: current.entry,
         });
-        delete captured.operator;
-        if (!isDeepStrictEqual(captured, sandboxTarget)) {
+        const { operatorSource: _source, ...currentTarget } = captured;
+        if (!isDeepStrictEqual(currentTarget, sandboxTarget)) {
           throw unavailable();
         }
         assertAuthorityCurrent();

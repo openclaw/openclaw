@@ -223,8 +223,19 @@ export class RelayState {
     now: number,
     assertCommandCurrent?: () => void,
     authority: RelayGrantAuthority = OWNER_AUTHORITY,
+    issuerGrantId?: string,
   ): Promise<void> {
-    await this.#store.register(`code:${codeHash}`, authority, {
+    const issuer = issuerGrantId === undefined ? undefined : this.getGrant(issuerGrantId);
+    if (issuerGrantId !== undefined && !issuer) {
+      throw new RelayError(
+        "grant_revoked",
+        "This connection was revoked. Run openclaw mcp-relay pair and connect again.",
+      );
+    }
+    const code = issuer
+      ? { ...authority, issuer: { grantId: issuer.grantId, issuanceId: issuer.issuanceId } }
+      : authority;
+    await this.#store.register(`code:${codeHash}`, code, {
       ttlMs: expiresAt - now,
       assertCurrent: assertCommandCurrent,
     });
@@ -247,6 +258,22 @@ export class RelayState {
         throw stateError();
       }
       const code = parseAuthority(value);
+      if (value.issuer !== undefined) {
+        const issuer = value.issuer;
+        if (
+          !isRecord(issuer) ||
+          typeof issuer.grantId !== "string" ||
+          !issuer.grantId ||
+          typeof issuer.issuanceId !== "string" ||
+          !issuer.issuanceId
+        ) {
+          throw stateError();
+        }
+        // Redemption starts a new grant. The original issuance must still be live.
+        if (this.getGrant(issuer.grantId)?.issuanceId !== issuer.issuanceId) {
+          return false;
+        }
+      }
       // A crash after consuming a code requires a fresh pairing code, not recovery machinery.
       const grant: RelayGrant = {
         grantId: params.grantId,

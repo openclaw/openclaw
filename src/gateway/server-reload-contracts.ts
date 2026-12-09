@@ -42,6 +42,7 @@ type GatewayReloadLog = {
 export type GatewayHotReloadPublication = {
   publish: (commit: () => Promise<void>, isCommitted: () => boolean) => Promise<void>;
   isCurrent: () => boolean;
+  hasNewerSourceObservation?: () => boolean;
   checkpoint?: () => Promise<void>;
   assertInvokerOwned?: () => void;
   sourceConfig: OpenClawConfig;

@@ -16,6 +16,7 @@ import {
   markdownToText,
   readResponseText,
   resolvePositiveTimeoutSeconds,
+  truncateText,
   withSelfHostedWebToolsEndpoint,
   withStrictWebToolsEndpoint,
 } from "openclaw/plugin-sdk/provider-web-fetch";
@@ -505,6 +506,7 @@ export async function runFirecrawlScrape(params: {
   extractMode: "markdown" | "text";
   access?: "credential" | "keyless";
   maxChars?: number;
+  sourceMaxChars?: number;
   onlyMainContent?: boolean;
   maxAgeMs?: number;
   proxy?: "auto" | "basic" | "stealth";
@@ -597,6 +599,23 @@ export async function runFirecrawlScrape(params: {
     throw new Error("Firecrawl scrape returned no content.");
   }
   const rawText = params.extractMode === "text" ? markdownToText(markdown) : markdown;
+  const page = {
+    url: params.url,
+    finalUrl:
+      normalizeFirecrawlResultUrl(metadata?.url) ??
+      normalizeFirecrawlResultUrl(metadata?.sourceURL) ??
+      normalizeFirecrawlResultUrl(data.url) ??
+      params.url,
+    ...(status !== undefined ? { status } : {}),
+    extractor: "firecrawl",
+    extractMode: params.extractMode,
+    rawLength: rawText.length,
+  };
+  const title = typeof metadata?.title === "string" ? metadata.title : undefined;
+  const warning = typeof payload.warning === "string" ? payload.warning : undefined;
+  if (params.sourceMaxChars !== undefined) {
+    return { ...page, title, warning, ...truncateText(rawText, params.sourceMaxChars) };
+  }
   const boundedText = truncateSanitizedExternalContent(rawText, maxChars);
   let truncated = boundedText.truncated;
   let remainingMetadataChars = FIRECRAWL_SCRAPE_METADATA_MAX_CHARS;
@@ -610,34 +629,17 @@ export async function runFirecrawlScrape(params: {
     source: "web_fetch",
     includeWarning: false,
   });
-  const title =
-    typeof metadata?.title === "string" && metadata.title
-      ? wrapBoundedMetadata(metadata.title)
-      : undefined;
-  const warning =
-    typeof payload.warning === "string" && payload.warning
-      ? wrapBoundedMetadata(payload.warning)
-      : undefined;
   return {
-    url: params.url,
-    finalUrl:
-      normalizeFirecrawlResultUrl(metadata?.url) ??
-      normalizeFirecrawlResultUrl(metadata?.sourceURL) ??
-      normalizeFirecrawlResultUrl(data.url) ??
-      params.url,
-    ...(status !== undefined ? { status } : {}),
-    ...(title ? { title } : {}),
-    extractor: "firecrawl",
-    extractMode: params.extractMode,
+    ...page,
+    ...(title ? { title: wrapBoundedMetadata(title) } : {}),
+    ...(warning ? { warning: wrapBoundedMetadata(warning) } : {}),
     externalContent: {
       untrusted: true,
       source: "web_fetch",
       wrapped: true,
     },
     truncated,
-    rawLength: rawText.length,
     length: wrappedText.length,
     text: wrappedText,
-    ...(warning ? { warning } : {}),
   };
 }

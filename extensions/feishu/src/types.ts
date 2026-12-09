@@ -1,3 +1,4 @@
+import type { ChannelCommandSource } from "openclaw/plugin-sdk/channel-inbound";
 import type { MessageReceipt } from "openclaw/plugin-sdk/channel-outbound";
 import type { BaseProbeResult } from "openclaw/plugin-sdk/core";
 import type {
@@ -59,6 +60,7 @@ export type FeishuMessageContext = {
   parentId?: string;
   threadId?: string;
   content: string;
+  commandSource?: ChannelCommandSource;
   contentType: string;
   /** Mention forward targets (excluding the bot itself) */
   mentionTargets?: MentionTarget[];

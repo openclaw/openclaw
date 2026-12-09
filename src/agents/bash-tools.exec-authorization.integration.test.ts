@@ -124,6 +124,23 @@ describe.skipIf(process.platform === "win32")("gateway execution authorization b
     });
   }
 
+  it("refuses a caller's GitHub token before review or dispatch with a managed identity", async () => {
+    const review = reviewer();
+    const exec = createExecTool({
+      config: { tools: { github: { profileId: "ghp_11111111111111111111111111111111" } } },
+      host: "gateway",
+      mode: "auto",
+      safeBins: [],
+      cwd: root,
+      autoReviewer: review,
+    });
+    await expect(
+      exec.execute("caller-token", { command: "git status --short", env: { GH_TOKEN: "fixture" } }),
+    ).rejects.toThrow(/GH_TOKEN.*forbidden/);
+    expect(review).not.toHaveBeenCalled();
+    expect(boundary.spawn).not.toHaveBeenCalled();
+  });
+
   it("does not dispatch a dynamic predicate without approval", async () => {
     saveExecApprovals({
       version: 1,
@@ -215,6 +232,47 @@ describe.skipIf(process.platform === "win32")("gateway execution authorization b
       expect(boundary.spawn.mock.calls.length).toBe(0);
       expect(fs.existsSync(marker)).toBe(false);
     }
+  });
+
+  it("blocks commands hidden behind CR, VT, or FF before spawning while ordinary text still runs", async () => {
+    saveExecApprovals({
+      version: 1,
+      defaults: { security: "allowlist", ask: "off", askFallback: "deny" },
+      agents: {},
+    });
+    const exec = tool(reviewer(), "allowlist");
+    const control = await exec.execute("ordinary-whitespace", { command: "true \t# note\npwd" });
+    expect(control.details).toMatchObject({
+      status: "completed",
+      exitCode: 0,
+      aggregated: `${root}\n`,
+    });
+    boundary.spawn.mockClear();
+    const marker = path.join(root, "control-byte-marker");
+    for (const separator of ["\r", "\v", "\f"]) {
+      await expect(
+        exec.execute("control-byte", { command: `true${separator}#;touch ${marker}` }),
+      ).rejects.toThrow(/unsupported control characters/);
+      expect(boundary.spawn).not.toHaveBeenCalled();
+      expect(fs.existsSync(marker)).toBe(false);
+    }
+  });
+
+  it("preserves quoted argument bytes through an allowlisted executable", async () => {
+    const touch = fs.realpathSync("/usr/bin/touch");
+    saveExecApprovals({
+      version: 1,
+      defaults: { security: "allowlist", ask: "off", askFallback: "deny" },
+      agents: { main: { allowlist: [{ pattern: touch }] } },
+    });
+    const data = "é🦞a\rb\vc\fd";
+    const result = await tool(reviewer(), "allowlist").execute("literal-data", {
+      command: `${touch} 'single-${data}' "double-${data}"`,
+    });
+    expect(result.details).toMatchObject({ status: "completed", exitCode: 0 });
+    expect(fs.existsSync(path.join(root, `single-${data}`))).toBe(true);
+    expect(fs.existsSync(path.join(root, `double-${data}`))).toBe(true);
+    expect(boundary.spawn).toHaveBeenCalledOnce();
   });
 
   it("executes static assignments and blocks recursive assignments before process creation", async () => {

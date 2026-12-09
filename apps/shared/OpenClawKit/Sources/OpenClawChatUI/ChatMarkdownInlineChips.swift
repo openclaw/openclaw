@@ -503,6 +503,28 @@ enum ChatMarkdownInlineChips {
         intent?.contains(.code) == true
     }
 
+    /// Sets code and strong runs in the given faces. Left to the system, code falls back to the
+    /// system monospace at the prose size and strong text to 700, both louder than the line they sit in.
+    static func restyled(_ source: AttributedString, fonts: inout ChatMarkdownInlineFonts?) -> AttributedString {
+        #if os(iOS)
+        guard fonts != nil else { return source }
+        var output = source
+        for run in source.runs {
+            guard let intent = run.inlinePresentationIntent else { continue }
+            let isCode = intent.contains(.code)
+            let isStrong = intent.contains(.stronglyEmphasized)
+            guard isCode || isStrong, var font = fonts?.font(isCode: isCode, isStrong: isStrong) else { continue }
+            if intent.contains(.emphasized) { font = font.italic() }
+            output[run.range].font = font
+            // The face now carries these; left in place the system would apply its own on top.
+            output[run.range].inlinePresentationIntent = intent.subtracting([.code, .stronglyEmphasized, .emphasized])
+        }
+        return output
+        #else
+        return source
+        #endif
+    }
+
     private static func fileReference(_ target: FileTarget, reference: String) -> ChatInlineFileReference {
         ChatInlineFileReference(
             path: target.path,
@@ -598,9 +620,12 @@ enum ChatMarkdownInlineChips {
         _ attributed: AttributedString,
         fileLabels: [String: String]?,
         font: Font,
-        environment: EnvironmentValues) -> SwiftUI.Text
+        environment: EnvironmentValues,
+        inlineFonts: inout ChatMarkdownInlineFonts?) -> SwiftUI.Text
     {
-        let attributed = fileLabels.map { self.resolvingFiles(in: attributed, labels: $0) } ?? attributed
+        let resolved = fileLabels.map { self.resolvingFiles(in: attributed, labels: $0) } ?? attributed
+        // After file references resolve: a resolved path reads as code too.
+        let attributed = self.restyled(resolved, fonts: &inlineFonts)
         var text = SwiftUI.Text(verbatim: "")
         var hasChip = false
         for (link, range) in attributed.runs[\.link] {

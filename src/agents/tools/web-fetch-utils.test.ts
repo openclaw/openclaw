@@ -194,6 +194,24 @@ describe("web-fetch-utils", () => {
     expect(rendered).not.toContain("script");
   });
 
+  it.each(["\r", "\u2028", "\u2029"])(
+    "bounds list-marker scanning across line terminator %j",
+    (lineEnd) => {
+      const started = performance.now();
+      const text = markdownToText(`a${lineEnd.repeat(100_000)}b${lineEnd}  - c${lineEnd}1. d`);
+      expect(text.replaceAll(lineEnd, "")).toBe("abcd");
+      expect(performance.now() - started).toBeLessThan(2_000);
+    },
+  );
+
+  it.each([" ", "\t"])("bounds prose normalization for a long run of %j", (space) => {
+    const run = space.repeat(100_000);
+    const started = performance.now();
+    expect(markdownToText(`a${run}b  \nc`)).toBe("a b\nc");
+    expect(htmlToMarkdown(`<p>a${run}b</p>`).text).toBe("a b");
+    expect(performance.now() - started).toBeLessThan(2_000);
+  });
+
   const nulPrefix = "\0".repeat(32_768);
   it.each([
     [`${"```js\nx\n```".repeat(1_000)}after`, `${"x\n".repeat(1_000)}after`],

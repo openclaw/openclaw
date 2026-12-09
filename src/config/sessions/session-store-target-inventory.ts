@@ -46,6 +46,7 @@ import {
 import {
   captureSessionStoreTargetInventory,
   type CapturedSessionStoreTargetInventory,
+  type SessionStoreInventoryExclusions,
   type SessionStoreTargetInventoryRequest,
 } from "./session-store-target-routing.js";
 import {
@@ -488,9 +489,17 @@ export function prepareSessionStoreTargetInventory(
   inputEnv?: NodeJS.ProcessEnv,
   selection?: SessionStoreTargetInventoryRequest["selection"],
   admission: "read" | "write" = "write",
+  exclusions?: SessionStoreInventoryExclusions,
 ): Omit<SessionStoreTargetInventoryRequest, "registeredDatabases"> {
   return qualifySessionStoreTargetInventory(
-    captureSessionStoreTargetInventory(cfg, inputAgentIds, inputEnv, selection, admission),
+    captureSessionStoreTargetInventory(
+      cfg,
+      inputAgentIds,
+      inputEnv,
+      selection,
+      admission,
+      exclusions,
+    ),
   );
 }
 

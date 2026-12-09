@@ -68,7 +68,8 @@ export async function resolveLineQuestionPostback(params: {
     const result = await questionGatewayRuntime.resolveOption({
       cfg: params.cfg,
       questionId: params.callback.questionId,
-      senderId: params.senderId,
+      version: 2,
+      caller: { channelId: "line", accountId: params.accountId, senderId: params.senderId ?? null },
       clientDisplayName: `LINE question (${params.accountId})`,
       optionIndex: params.callback.optionIndex,
       authorize: params.authorize,

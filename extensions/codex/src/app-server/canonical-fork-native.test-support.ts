@@ -45,6 +45,7 @@ export async function createCanonicalForkNativeFixture(
     developerInstructions?: string;
   };
   const threads = new Map<string, NativeThread>();
+  const effectiveConfig: JsonObject = {};
   const calls: Array<{ client: number; method: string; params: Record<string, unknown> }> = [];
   const clients: CodexAppServerClient[] = [];
   const subscriptions = new Set<string>();
@@ -224,7 +225,9 @@ export async function createCanonicalForkNativeFixture(
         case "configRequirements/read":
           return { requirements: null };
         case "config/read":
-          return { config: {}, origins: {}, layers: [] };
+          return { config: effectiveConfig, origins: {}, layers: [] };
+        case "account/read":
+          return { account: { type: "apiKey" }, requiresOpenaiAuth: true };
         case "modelProvider/capabilities/read":
           return { webSearch: true };
       }
@@ -464,6 +467,7 @@ export async function createCanonicalForkNativeFixture(
   return {
     home,
     sessionsRoot,
+    effectiveConfig,
     source,
     threads,
     calls,

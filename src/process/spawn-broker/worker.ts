@@ -6,8 +6,10 @@ import type { ReadFilePage } from "../../agents/sessions/tools/read-file-page.js
 import { throwSettledAggregate } from "../../infra/error-graph-internal.js";
 import { createDeferredCore } from "../../shared/deferred.js";
 import { getProcessInstanceStartTime } from "../../shared/pid-alive.js";
+import { isProcessGroupGone } from "../child-process-tree.js";
 import { spawnInAgentExecCgroup } from "../linux-exec-cgroup.js";
 import { spawnWithInheritedOomScore } from "../linux-oom-score-spawn.js";
+import { readLiveProcessGroups } from "../supervisor/service-child-group-ownership.js";
 import { disposeFailedChild, waitForBrokerChildCompletion } from "./child-completion.js";
 import {
   drainCurrentBrokerProcessGroup,
@@ -50,7 +52,6 @@ type Owned = {
   closed: Promise<void>;
   stopping?: Promise<void>;
   groupIdentity?: BrokerChildGroupIdentity;
-  groupObservation?: Promise<void>;
   groupGone?: boolean;
   openPipes: Set<number>;
 };
@@ -60,6 +61,10 @@ type Admission =
 const owned = new Map<number, Owned>();
 // One reservation spans startup and retained custody, without counting either twice.
 const childAdmissions = new Map<number, BrokerAdmission>();
+// Finished commands whose detached group may still hold descendants.
+const retained = new Map<number, { entry: Owned; identity: BrokerChildGroupIdentity }>();
+let sweeping = false;
+let sweepWait = 50;
 const receiver = createBrokerReceiver();
 let stopping = false;
 const starting = new Map<number, { canceled?: boolean; signal?: NodeJS.Signals | number }>();
@@ -91,30 +96,57 @@ function report(
 
 function forget(id: number, entry: Owned): void {
   if (entry.announced && entry.exited && entry.resultSettled && entry.openPipes.size === 0) {
-    if (entry.groupIdentity && !entry.groupGone) {
+    // An ordinary command's group is usually already gone; release its slot now.
+    if (entry.groupIdentity && !entry.groupGone && !isProcessGroupGone(entry.groupIdentity.pid)) {
       // The command result is complete, but an inherited detached group can
       // still own descendants. Keep its original identity until group extinction.
-      const identity = entry.groupIdentity;
-      entry.groupObservation ??= (async () => {
-        for (;;) {
-          // Shutdown keeps the entry for stopChild to settle the retained group.
-          if (stopping) {
-            return;
-          }
-          if (!isBrokerChildGroupAlive(identity)) {
-            entry.groupGone = true;
-            owned.delete(id);
-            childAdmissions.delete(id);
-            return;
-          }
-          await delay(50, undefined, { ref: false });
+      if (!retained.has(id)) {
+        retained.set(id, { entry, identity: entry.groupIdentity });
+        sweepWait = 50;
+        if (!sweeping) {
+          sweeping = true;
+          void sweepRetainedGroups();
         }
-      })();
-      void entry.groupObservation.catch(() => {});
+      }
       return;
     }
     owned.delete(id);
     childAdmissions.delete(id);
+  }
+}
+
+/**
+ * One loop observes every retained group, sharing a single process census per pass,
+ * so its cost grows with the number of groups rather than with their square.
+ */
+async function sweepRetainedGroups(): Promise<void> {
+  try {
+    for (; retained.size > 0; sweepWait = Math.min(sweepWait * 2, 1_000)) {
+      await delay(sweepWait, undefined, { ref: false });
+      // Shutdown keeps the entries for stopChild to settle the retained groups.
+      if (stopping) {
+        return;
+      }
+      // Read lazily: groups whose leader still runs never need the census.
+      let census: { live: ReadonlySet<number> | undefined } | undefined;
+      const liveGroups = () => (census ??= { live: readLiveProcessGroups() }).live;
+      for (const [id, { entry, identity }] of retained) {
+        try {
+          if (isBrokerChildGroupAlive(identity, liveGroups)) {
+            continue;
+          }
+          entry.groupGone = true;
+          owned.delete(id);
+          childAdmissions.delete(id);
+        } catch {
+          // An unreadable leader identity keeps custody; stopChild still settles it.
+        }
+        retained.delete(id);
+      }
+    }
+  } finally {
+    // Cleared in the same turn the loop finds no groups, so forget() never misses a restart.
+    sweeping = false;
   }
 }
 

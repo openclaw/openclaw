@@ -1,4 +1,6 @@
+import { emitSessionLifecycleEvent } from "../../sessions/session-lifecycle-events.js";
 import type { OpenClawAgentDatabase } from "../../state/openclaw-agent-db-contract.js";
+import { deferOpenClawAgentPostCommitPublication } from "../../state/openclaw-agent-db.js";
 import {
   assertLifecycleTargetSnapshotUnchanged,
   sqliteSessionEntriesEqual,
@@ -9,6 +11,7 @@ import {
 } from "./session-accessor.sqlite-entry-store.js";
 import { appendSessionResetBoundary } from "./session-accessor.sqlite-reset-boundary.js";
 import { commitSessionCreationReceipt } from "./session-creation-receipts.js";
+import { clearSessionPublicShare, resolveSessionPublicShare } from "./session-public-share.js";
 import type { SessionResetCommit } from "./session-reset.types.js";
 
 /** Durable executor and retained native incognito/maintenance resets share this transaction. */
@@ -20,10 +23,11 @@ export function applySessionResetInDatabase(
   const snapshot = readLifecycleTargetSnapshot(database, input.target);
   assertLifecycleTargetSnapshotUnchanged(input.prepared, snapshot, "reset");
   const current = snapshot[0];
+  const replaced = !sqliteSessionEntriesEqual(current?.entry, input.nextEntry);
   const progressCardReset = Boolean(
     input.resetBoundary &&
     current?.entry.sessionId &&
-    !sqliteSessionEntriesEqual(current.entry, input.nextEntry) &&
+    replaced &&
     appendSessionResetBoundary(
       database,
       {
@@ -37,9 +41,22 @@ export function applySessionResetInDatabase(
       projection,
     ),
   );
-  const written = writeSessionEntry(database, input.target.canonicalKey, input.nextEntry, {
+  // Manual resets keep the transcript id but end its publication.
+  const clearPublication = replaced && input.resetBoundary?.context === "clear";
+  const nextEntry = clearPublication ? clearSessionPublicShare(input.nextEntry) : input.nextEntry;
+  const written = writeSessionEntry(database, input.target.canonicalKey, nextEntry, {
     previousEntry: current?.entry ?? null,
   });
+  const publicShareRevoked = clearPublication && Boolean(resolveSessionPublicShare(current?.entry));
+  if (publicShareRevoked) {
+    deferOpenClawAgentPostCommitPublication(database, () => {
+      emitSessionLifecycleEvent({
+        agentId: input.agentId,
+        sessionKey: input.target.canonicalKey,
+        reason: "sharing",
+      });
+    });
+  }
   if (input.creationOperation) {
     commitSessionCreationReceipt(
       database,
@@ -48,5 +65,5 @@ export function applySessionResetInDatabase(
       written,
     );
   }
-  return { current, written, progressCardReset };
+  return { current, nextEntry, written, progressCardReset, publicShareRevoked };
 }

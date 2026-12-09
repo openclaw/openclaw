@@ -48,7 +48,7 @@ function durableProcessUnitName(id: string): string {
   return `openclaw-proc-${createHash("sha256").update(id).digest("hex")}.service`;
 }
 
-function control(args: string[], unit: string, options?: StopOptions) {
+function control(args: string[], unit: string, options?: ControlOptions) {
   if (!/^openclaw-proc-[a-f0-9]{64}\.service$/.test(unit)) {
     throw new Error("Invalid durable process unit identity.");
   }
@@ -140,13 +140,17 @@ async function launchDurableProcess(params: DurableLaunchOptions): Promise<{ uni
   return { unitName };
 }
 
-async function readDurableProcess(unit: string): Promise<DurableProcessObservation> {
+async function readDurableProcess(
+  unit: string,
+  signal?: AbortSignal,
+): Promise<DurableProcessObservation> {
   const reply = await control(
     [
       "show",
       "--property=LoadState,ActiveState,SubState,MainPID,ControlGroup,ExecMainCode,ExecMainStatus,Result",
     ],
     unit,
+    { signal },
   );
   const fields = parseKeyValueOutput(reply.stdout, "=");
   if (fields.loadstate === "not-found") {
