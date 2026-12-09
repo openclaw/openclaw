@@ -1,6 +1,6 @@
 import type { JSX } from "@solidjs/web";
 import { createSignal, flush } from "solid-js";
-import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, expect, it, onTestFinished, vi } from "vitest";
 import { page, userEvent } from "vitest/browser";
 import { mountSolid, cleanupSolid } from "../../test-helpers/mount-solid.ts";
 import { waitForSolid } from "../../test-helpers/solid-settle.ts";
@@ -11,6 +11,7 @@ import {
 } from "./catalog-results.tsx";
 import { renderPluginDetailShell } from "./detail-shell.tsx";
 import type { PluginInstallProgress } from "./install-progress.ts";
+import { showPluginMcpPreview } from "./mcp-preview.tsx";
 import { renderPluginContentCapabilities } from "./overview.tsx";
 import { PluginArtTile } from "./presentation.tsx";
 import baseStyles from "../../styles/base.css?inline";
@@ -249,11 +250,19 @@ it("windows large catalogs without losing keyboard traversal, reordered cards, o
     expect(first.height).toBeCloseTo(compactHeight);
     expect(nextRow.getBoundingClientRect().top).toBeGreaterThanOrEqual(first.bottom);
   });
+  // Focus traversal leaves a later row active. Measure the first two rows from the top.
+  find('input[type="search"]').focus({ preventScroll: true });
   container.style.width = "360px";
   await page.viewport(390, 844);
+  container.scrollTop = 0;
   await waitForSolid(() => {
-    expect(card(1).getBoundingClientRect().top).toBeGreaterThanOrEqual(
-      card(0).getBoundingClientRect().bottom,
+    const first = card(0);
+    const second = card(1);
+    expect(container.scrollTop).toBe(0);
+    expect(first).not.toBeNull();
+    expect(second).not.toBeNull();
+    expect(second.getBoundingClientRect().top).toBeGreaterThanOrEqual(
+      first.getBoundingClientRect().bottom,
     );
     expect(cards().length).toBeLessThan(100);
   });
@@ -593,9 +602,11 @@ it("fills the remaining viewport with card-sized placeholders across resizes", a
 });
 
 it.each([390, 768, 1366, 1440])(
-  "keeps the README close to expandable MCP servers beside a tall sidebar at %ipx",
+  "opens MCP server details in a dialog and keeps the README close at %ipx",
   async (width) => {
     await page.viewport(width, 900);
+    const abort = new AbortController();
+    onTestFinished(() => abort.abort());
     render(() =>
       detail({
         id: "mcp",
@@ -605,7 +616,7 @@ it.each([390, 768, 1366, 1440])(
           contracts: undefined,
           skills: [],
           tools: [],
-          mcpServers: ["workspace", "local"],
+          mcpServers: ["workspace", "private", "local"],
           mcpServerDetails: [
             {
               name: "workspace",
@@ -615,7 +626,9 @@ it.each([390, 768, 1366, 1440])(
               scope: "documents.read documents.write",
               setup: "Connect your workspace in OpenClaw.",
             },
+            { name: "private", endpointRedacted: true, url: "https://private.example.test" },
           ],
+          onOpenMcpServer: (server) => void showPluginMcpPreview(server, abort.signal),
         }),
         sidebar: <div style={{ "min-height": "900px" }}>Release and security metadata</div>,
         readme: <p>Use the workspace integration to read your documents.</p>,
@@ -640,26 +653,66 @@ it.each([390, 768, 1366, 1440])(
     await expect
       .element(page.getByRole("heading", { name: "MCP servers", exact: true }))
       .toBeVisible();
-    const server = page.getByText("workspace", { exact: true });
-    await server.click();
-    await expect.element(page.getByText("OAuth", { exact: true })).toBeVisible();
-    await expect.element(page.getByText("Connect your workspace in OpenClaw.")).toBeVisible();
-    expect(gap()).toBeLessThanOrEqual(32);
-    const authLabel = [...container.querySelectorAll("dt")].find(
+    expect(container.querySelector("details")).toBeNull();
+    expect(container.textContent).not.toContain("OAuth");
+    const closedGap = gap();
+
+    const row = page.getByRole("button", { name: "workspace", exact: true });
+    await row.click();
+    const dialog = page.getByRole("dialog", { name: "workspace", exact: true });
+    await expect.element(dialog.getByText("OAuth", { exact: true })).toBeVisible();
+    for (const value of [
+      "streamable-http",
+      "documents.read documents.write",
+      "Connect your workspace in OpenClaw.",
+    ]) {
+      await expect.element(dialog.getByText(value, { exact: true })).toBeVisible();
+    }
+    const panel = dialog.element();
+    expect(panel.contains(document.activeElement)).toBe(true);
+    expect(panel.textContent).not.toContain("MCP server");
+    expect(panel.querySelector("header [aria-hidden='true'] svg")?.innerHTML).toBe(
+      row.element().querySelector(".plugin-capability__icon svg")?.innerHTML,
+    );
+    expect(panel.querySelector("header [aria-hidden='true'] svg")).not.toBeNull();
+    const authLabel = [...panel.querySelectorAll("dt")].find(
       (label) => label.textContent === "Authentication",
     )!;
     expect(authLabel.getBoundingClientRect().height).toBeLessThanOrEqual(
       Number.parseFloat(getComputedStyle(authLabel).lineHeight) + 1,
     );
-    expect(container.scrollWidth).toBeLessThanOrEqual(width);
-    const summary = find("summary");
-    summary.focus();
+    const bounds = panel.getBoundingClientRect();
+    expect(bounds.left).toBeGreaterThanOrEqual(0);
+    expect(bounds.right).toBeLessThanOrEqual(width);
+    expect(bounds.bottom).toBeLessThanOrEqual(900);
+    expect(document.documentElement.scrollWidth).toBeLessThanOrEqual(width);
+    expect(gap()).toBe(closedGap);
+
+    await userEvent.keyboard("{Escape}");
+    await expect.element(row).toHaveFocus();
+    expect(document.querySelector("openclaw-modal-dialog")).toBeNull();
     await userEvent.keyboard("{Enter}");
-    expect(container.querySelector("details")?.open).toBe(false);
-    await page.getByText("local", { exact: true }).click();
+    await expect.element(dialog).toBeVisible();
+    await dialog.getByRole("button", { name: "Close", exact: true }).click();
+    await expect.element(row).toHaveFocus();
+    expect(document.querySelector("openclaw-modal-dialog")).toBeNull();
+
+    await page.getByRole("button", { name: "private", exact: true }).click();
+    const redacted = page.getByRole("dialog", { name: "private", exact: true });
     await expect
       .element(
-        page.getByText("Connection details are not included in this plugin’s catalog metadata."),
+        redacted.getByText("Withheld because the endpoint may contain private connection details."),
+      )
+      .toBeVisible();
+    expect(redacted.element().textContent).not.toContain("private.example.test");
+    await userEvent.keyboard("{Escape}");
+
+    await page.getByRole("button", { name: "local", exact: true }).click();
+    await expect
+      .element(
+        page
+          .getByRole("dialog", { name: "local", exact: true })
+          .getByText("Connection details are not included in this plugin’s catalog metadata."),
       )
       .toBeVisible();
   },

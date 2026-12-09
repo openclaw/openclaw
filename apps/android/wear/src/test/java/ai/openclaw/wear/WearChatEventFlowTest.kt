@@ -260,6 +260,29 @@ class WearChatEventFlowTest {
   }
 
   @Test
+  fun notificationOpensItsAgentWithoutChangingOrdinaryRefresh() =
+    withFlow { flow ->
+      val originalKey = "agent:main:notification"
+      flow.offListSessionKey = originalKey
+      flow.phoneActiveChat = "other" to "agent:other:phone"
+      flow.sessionList = """[{"key":"agent:other:phone","agentId":"other"}]"""
+      flow.historyMessages = """[{"role":"assistant","content":"Reply from the notification's chat"}]"""
+      flow.vm.openNotificationSession(originalKey, "phone-a", "gateway-a")
+      flow.idle()
+      assertEquals(originalKey, flow.state.selectedSession?.key)
+      assertEquals("main", flow.state.draftTarget?.agentId)
+      assertEquals(
+        "Reply from the notification's chat",
+        flow.state.messages
+          .single()
+          .text,
+      )
+      flow.vm.refresh()
+      flow.idle()
+      assertEquals("agent:other:phone", flow.state.selectedSession?.key)
+    }
+
+  @Test
   fun notificationOpenedOfflineRequiresItsOriginalChatOnReconnect() =
     withFlow { flow ->
       val chatB = "agent:main:chat-b"
@@ -3969,7 +3992,10 @@ class WearChatEventFlowTest {
                   buildJsonArray {
                     if (rejectAgentSelection) add("agent-controls")
                     if (sessionSearchList != null) add("session-search-pagination")
-                    if (offListSessionKey != null) add("scoped-session-selection-lookup")
+                    if (offListSessionKey != null) {
+                      add("scoped-session-selection-lookup")
+                      add("notification-session-selection-lookup")
+                    }
                   }
                 if (capabilities.isNotEmpty()) put("capabilities", capabilities)
                 phoneActiveChat?.let { (agent, chat) ->
@@ -3993,7 +4019,11 @@ class WearChatEventFlowTest {
             val sessions = if ("search" in request.params) checkNotNull(sessionSearchList) else sessionList
             buildJsonObject {
               put("sessions", Json.parseToJsonElement(sessions))
-              lookupKey?.let { put("selectedSessionValid", it == offListSessionKey) }
+              lookupKey?.let {
+                val valid = it == offListSessionKey && (phoneActiveChat?.first != "other" || request.params["notification"]?.jsonPrimitive?.content == "true")
+                put("selectedSessionValid", valid)
+                if (valid) put("selectedSessionAgentId", "main")
+              }
               gatewayRoute?.let { put("gatewayRoute", it) }
             }.also { sessionsGate?.await() }
           }

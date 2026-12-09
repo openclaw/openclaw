@@ -12,7 +12,7 @@ import { DEFAULT_MAX_LINES } from "./truncate.js";
 export type ReadFilePageParams = Pick<
   Parameters<typeof createReadTextCapture>[0],
   "offset" | "cursor" | "limit" | "maxChars"
-> & { skillRoot?: SkillReadPath; textOnly?: true };
+> & { skillRoot?: SkillReadPath };
 export type ReadFilePage = { buffer: Buffer; text?: ReadTextCapture };
 
 /** Runs in the admitted reader process, never opening a state-file handle in the Gateway. */
@@ -39,9 +39,6 @@ export async function captureReadFilePage(
     }
     const mime = detectSupportedImageMimeType(buffer);
     const attachment = mime ? undefined : await classifyAttachmentBytes({ buffer });
-    if (params.textOnly && attachment?.class !== "text") {
-      throw new Error("The supplied file does not contain searchable text.");
-    }
     if (mime || attachment?.class === "image") {
       return { buffer: await opened.handle.readFile() };
     }

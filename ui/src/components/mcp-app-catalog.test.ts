@@ -929,7 +929,7 @@ describe("app launch catalog", () => {
     button.click();
     await waitForSolid(() =>
       expect(element.querySelector('[role="alert"]')?.textContent).toBe(
-        t("mcpApp.errors.mountUnavailable"),
+        "There was no place to display this app.",
       ),
     );
     element.addEventListener(MCP_APP_OPEN_EVENT, launch);

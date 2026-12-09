@@ -491,7 +491,7 @@ function GroupedCatalog(
   },
 ): JSX.Element {
   const sourceItems = createMemo(() => props.result?.items ?? NO_ENTRIES);
-  const itemsByCategory = createMemo(() => {
+  const itemsByCategory = createMemo<Map<string, PluginDiscoveryEntry[]>>((previous) => {
     const shelves = new Map<string, PluginDiscoveryEntry[]>();
     for (const item of sourceItems()) {
       const available = props.available(item);
@@ -509,6 +509,13 @@ function GroupedCatalog(
     }
     for (const [slug, shelf] of shelves) {
       shelf.sort((left, right) => comparePluginCatalogEntries(left, right, slug));
+      const shown = previous?.get(slug)?.slice(0, PLUGIN_PREVIEW_SIZE);
+      if (shown?.length) {
+        const current = new Map(shelf.map((item) => [item.id, item]));
+        const arrivals = shelf.filter((item) => !shown.some(({ id }) => id === item.id));
+        const slots = shown.map(({ id }) => current.get(id) ?? arrivals.shift());
+        shelves.set(slug, [...slots.filter((item) => item !== undefined), ...arrivals]);
+      }
     }
     return shelves;
   });

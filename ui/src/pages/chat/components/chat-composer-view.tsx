@@ -236,53 +236,61 @@ export function renderChatComposerView(
           }
         : null,
   );
+  // Keep the same branch while a status is visible, including its focused controls.
+  const composerStatusEntry = createMemo(() => showComposerInput() && primaryComposerStatus(), {
+    equals: (previous, next) => Boolean(previous) === Boolean(next),
+  });
   const composerStatus = (
-    <Show when={showComposerInput() && primaryComposerStatus()}>
-      {(status) => (
-        <div class="agent-chat__composer-status" data-tone={status().tone}>
-          <div
-            id={props.disabledReason ? disabledReasonId() : undefined}
-            class={[
-              "agent-chat__composer-status-band",
-              { "agent-chat__composer-status-band--wrap": status().dismissible },
-            ]}
-            role={status().tone === "danger" ? "alert" : "status"}
-            aria-live="polite"
-            aria-busy={props.disabledReasonBusy ? "true" : "false"}
-          >
-            <span class="agent-chat__composer-status-icon" aria-hidden="true">
-              {status().icon}
-            </span>
-            <span class="agent-chat__composer-status-text">{status().text}</span>
-            <Show when={status().dismissible}>
-              <IconButton
-                size={28}
-                class="agent-chat__composer-status-dismiss"
-                icon="x"
-                label={t("chat.composer.dismissVoiceInputError")}
-                tooltip={false}
-                onClick={() => context().interaction.setError(null)}
-              />
-            </Show>
-            <Show when={props.disabledReason ? props.disabledReasonAction : undefined}>
-              {(action) => (
-                <a
-                  class="btn btn--sm"
-                  href={action().href}
-                  onClick={(event: MouseEvent) => {
-                    if (shouldHandleNavigationClick(event)) {
-                      event.preventDefault();
-                      action().onNavigate();
-                    }
-                  }}
-                >
-                  {action().label}
-                </a>
-              )}
-            </Show>
+    <Show when={composerStatusEntry()} keyed>
+      {(initialStatus) => {
+        // Solid can rerun the outgoing bindings after the live status clears.
+        const status = () => primaryComposerStatus() ?? initialStatus;
+        return (
+          <div class="agent-chat__composer-status" data-tone={status().tone}>
+            <div
+              id={props.disabledReason ? disabledReasonId() : undefined}
+              class={[
+                "agent-chat__composer-status-band",
+                { "agent-chat__composer-status-band--wrap": status().dismissible },
+              ]}
+              role={status().tone === "danger" ? "alert" : "status"}
+              aria-live="polite"
+              aria-busy={props.disabledReasonBusy ? "true" : "false"}
+            >
+              <span class="agent-chat__composer-status-icon" aria-hidden="true">
+                {status().icon}
+              </span>
+              <span class="agent-chat__composer-status-text">{status().text}</span>
+              <Show when={status().dismissible}>
+                <IconButton
+                  size={28}
+                  class="agent-chat__composer-status-dismiss"
+                  icon="x"
+                  label={t("chat.composer.dismissVoiceInputError")}
+                  tooltip={false}
+                  onClick={() => context().interaction.setError(null)}
+                />
+              </Show>
+              <Show when={props.disabledReason ? props.disabledReasonAction : undefined}>
+                {(action) => (
+                  <a
+                    class="btn btn--sm"
+                    href={action().href}
+                    onClick={(event: MouseEvent) => {
+                      if (shouldHandleNavigationClick(event)) {
+                        event.preventDefault();
+                        action().onNavigate();
+                      }
+                    }}
+                  >
+                    {action().label}
+                  </a>
+                )}
+              </Show>
+            </div>
           </div>
-        </div>
-      )}
+        );
+      }}
     </Show>
   );
   const fallbackStatus = createMemo(() => renderFallbackIndicatorSolid(props.fallbackStatus));

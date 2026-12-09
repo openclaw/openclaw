@@ -385,6 +385,7 @@ export function PluginsPageView(props: { page: PluginsPageModel }) {
           }
           tools={page().state.detail?.tools}
           onOpenTool={(tool) => page().skillPreview.openTool(tool)}
+          onOpenMcpServer={(server) => page().skillPreview.openMcpServer(server)}
           skillsSection={
             skills().length
               ? renderPluginSkillsSection(skills(), (skill) =>
@@ -484,6 +485,7 @@ export function PluginsPageView(props: { page: PluginsPageModel }) {
                     promptBlockedReason={page().recommendedPrompts.blockedReason()}
                     connected={page().gateway.connected}
                     skillsSection={catalogSkillsSection()}
+                    onOpenMcpServer={(server) => page().skillPreview.openMcpServer(server)}
                     preview={page().state.catalogDetail?.preview}
                     result={page().state.catalogDetail?.result ?? null}
                     error={page().state.catalogDetail?.error}
