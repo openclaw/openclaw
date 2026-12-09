@@ -147,9 +147,9 @@ const enLogin = {
         summary:
           "Couldn’t sign in because there were too many failed attempts. Wait before trying again.",
         stepStop: "Stop retrying from this tab for a moment.",
-        stepWait: "Wait a few minutes, then reconnect with the correct token or password.",
+        stepWait: "After waiting, choose Connect to try again.",
         stepCheckClients:
-          "On a shared computer, check whether other clients are retrying with the wrong token or password.",
+          "If you manage other apps or devices that connect to this Gateway, check whether they’re also failing to sign in.",
       },
       pairing: {
         title: "Approve this browser",
@@ -218,14 +218,14 @@ const enLogin = {
           "Restart the Gateway after updating OpenClaw so it serves the current protocol.",
       },
       network: {
-        title: "Gateway unreachable",
-        summary:
-          "Couldn’t reach {host}. Check the URL and connection before trying another token or password.",
-        stepGateway: "Confirm the Gateway is running with openclaw status or openclaw gateway run.",
+        title: "Gateway connection failed",
+        summary: "Couldn’t connect to {host}. Check the Gateway URL and your network connection.",
+        stepGateway:
+          "If you manage the Gateway, run openclaw status on the computer running OpenClaw. If you normally run the Gateway in a terminal and it’s stopped, start it with openclaw gateway run.",
         stepUrl:
-          "Check the Gateway URL and use wss:// when the Gateway is behind HTTPS/Tailscale Serve.",
+          "If you reach this Gateway over HTTPS, including through Tailscale Serve, use its wss:// address in Gateway URL.",
         stepDashboard:
-          "Run openclaw dashboard --no-open on the computer running OpenClaw for the current URL and sign-in details.",
+          "If you manage the Gateway, run openclaw dashboard --no-open on the computer running OpenClaw. On success, it prints the local Control UI address and tries to copy a one-time pairing link.",
       },
     },
   },
