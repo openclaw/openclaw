@@ -8,18 +8,24 @@ import {
 import { emitAgentEvent } from "../infra/agent-events.js";
 import { readAutomationDisplayState } from "../infra/agent-run-registry.automation.js";
 import { isAgentPlanProgressToolName } from "../session-cards/progress-card-input.js";
+import {
+  isAssistantTextContentBlockType,
+  normalizeAssistantPhase,
+  parseAssistantTextSignature,
+} from "../shared/chat-message-content.js";
 import { isDeliverableMessageChannel } from "../utils/message-channel-normalize.js";
-import { resolveCompletedActivityWrappers } from "./agent-activity-presentation.js";
 import { sanitizeForConsole } from "./console-sanitize.js";
 import { runBestEffortCallback } from "./embedded-agent-subscribe.callback.js";
 import type {
   ToolCallSummary,
   ToolHandlerContext,
 } from "./embedded-agent-subscribe.handlers.types.js";
+import { type AssistantTextSource, extractAssistantVisibleText } from "./embedded-agent-utils.js";
 import type { AgentEvent } from "./runtime/index.js";
 import { inferToolMetaFromArgsCore, isCommandBearingToolCall } from "./tool-display.js";
 import { buildToolMutationState } from "./tool-mutation.js";
 import { normalizeToolPolicyName } from "./tool-policy.js";
+import { buildToolStartKey, toolStartData } from "./tool-start-data.js";
 import {
   cancelAskUserPromptDelivery,
   normalizeAskUserParams,
@@ -53,21 +59,6 @@ function reserveQuestionPromptDelivery(
     // Argument validation owns malformed calls; do not deliver an unusable prompt first.
     return undefined;
   }
-}
-
-type ToolStartRecord = {
-  startTime: number;
-  args: unknown;
-  hideFromChannelProgress?: boolean;
-  parentToolCallId?: string;
-  hasRepliedRef?: { value: boolean };
-};
-
-/** Track tool execution start data for after_tool_call hook. */
-export const toolStartData = new Map<string, ToolStartRecord>();
-
-export function buildToolStartKey(runId: string, toolCallId: string): string {
-  return `${runId}:${toolCallId}`;
 }
 
 function* iterateRunToolStarts(runId: string) {
@@ -169,38 +160,17 @@ export function emitToolActivityEvent(ctx: ToolHandlerContext, event: ActivityWi
 }
 
 export function finalizeToolActivity(ctx: ToolHandlerContext): void {
-  const runId = ctx.params.runId;
-  const active = [...iterateRunToolStarts(runId)].map(([key, start]) => ({
-    runId: ctx.params.runId,
-    callId: key.slice(runId.length + 1),
-    parentToolCallId: start.parentToolCallId,
-    activity: undefined,
-  }));
-  // Keyed active state cannot represent overlapping duplicate starts. Keep the
-  // original summaries when lifecycle accounting cannot prove a complete graph.
+  const active = ctx.state.toolMetaById.size;
+  // Overlapping duplicate starts cannot prove a complete lifecycle graph.
   if (
-    active.length !== ctx.state.itemActiveIds.size ||
-    ctx.state.itemStartedCount !== ctx.state.itemCompletedCount + active.length ||
+    active !== ctx.state.itemActiveIds.size ||
+    ctx.state.itemStartedCount !== ctx.state.itemCompletedCount + active ||
     ctx.state.toolMetas.length !== ctx.state.itemCompletedCount
   ) {
     return;
   }
-  const calls = [
-    ...ctx.state.toolMetas.map((meta) => ({
-      runId: ctx.params.runId,
-      callId: meta.toolCallId,
-      parentToolCallId: meta.parentToolCallId,
-      activity: meta.activity,
-    })),
-    ...active,
-  ];
-  for (const call of resolveCompletedActivityWrappers(calls)) {
-    if (call.activity && !call.activity.hideFromChannelProgress) {
-      emitToolActivityEvent(ctx, {
-        stream: "item",
-        data: { ...call.activity, hideFromChannelProgress: true },
-      });
-    }
+  for (const activity of ctx.state.toolActivityPresentation.drain()) {
+    emitToolActivityEvent(ctx, { stream: "item", data: activity });
   }
 }
 
@@ -215,6 +185,47 @@ function extendExecMeta(toolName: string, args: unknown, meta?: string): string 
   }
   const suffix = flags.join(" · ");
   return meta ? `${meta} · ${suffix}` : suffix;
+}
+
+/** Unphased text the issuing message wrote before its first tool call. Phased text has its own lane. */
+function readPreToolCommentary(message: AssistantTextSource | undefined): string {
+  if (!message || !Array.isArray(message.content) || normalizeAssistantPhase(message.phase)) {
+    return "";
+  }
+  const blocks: Array<{ type?: unknown; textSignature?: unknown } | null> = message.content;
+  const toolIndex = blocks.findIndex((block) => block?.type === "toolCall");
+  const content = toolIndex < 0 ? blocks : blocks.slice(0, toolIndex);
+  const phased = content.some(
+    (block) =>
+      block &&
+      isAssistantTextContentBlockType(block.type) &&
+      parseAssistantTextSignature(block)?.phase,
+  );
+  return phased ? "" : extractAssistantVisibleText({ ...message, content });
+}
+
+function emitPreToolCommentary(ctx: ToolHandlerContext): void {
+  const onCommentaryText = ctx.params.onCommentaryText;
+  const messageIndex = ctx.state.assistantMessageStartIndex;
+  if (
+    !onCommentaryText ||
+    ctx.params.silentExpected ||
+    ctx.state.commentaryMessageStartIndex === messageIndex
+  ) {
+    return;
+  }
+  // One announcement per message: a batch of calls shares the text that introduced it.
+  ctx.state.commentaryMessageStartIndex = messageIndex;
+  const text = readPreToolCommentary(ctx.state.lastAssistant);
+  if (!text) {
+    return;
+  }
+  runBestEffortCallback({
+    label: "pre-tool commentary",
+    log: ctx.log,
+    callback: () =>
+      onCommentaryText({ itemId: `commentary-${ctx.params.runId}-${messageIndex}`, text }),
+  });
 }
 
 export function handleToolExecutionStart(
@@ -304,9 +315,13 @@ export function handleToolExecutionStart(
     const startedAt = Date.now();
     toolStartData.set(buildToolStartKey(runId, toolCallId), {
       startTime: startedAt,
+      ...(ctx.params.toolUsageRecorder
+        ? { toolUsageId: ctx.params.toolUsageIdsByName?.get(rawToolName) }
+        : {}),
       args,
       hideFromChannelProgress: evt.hideFromChannelProgress,
       parentToolCallId: evt.parentToolCallId,
+      issuingAssistant: ctx.state.lastAssistant,
       ...(ctx.params.hasRepliedRef
         ? { hasRepliedRef: { value: ctx.params.hasRepliedRef.value } }
         : {}),
@@ -378,6 +393,7 @@ export function handleToolExecutionStart(
       false,
     );
     ctx.state.toolMetaById.set(toolCallId, callSummary);
+    ctx.state.toolActivityPresentation.start(toolCallId, evt.parentToolCallId);
 
     const shouldEmitToolEvents = ctx.shouldEmitToolResult();
     const hideFromChannelProgress =
@@ -393,6 +409,10 @@ export function handleToolExecutionStart(
       }),
       startedAt,
     };
+    // Commentary precedes the tool line it introduces.
+    if (!hideFromChannelProgress && evt.lifecycleProvenance !== "nested") {
+      emitPreToolCommentary(ctx);
+    }
     emitTrackedItemEvent(ctx, itemData);
     const createStartEvent = () => ({
       stream: "tool" as const,

@@ -56,7 +56,6 @@ function createProps(overrides: Partial<MemoryImportProps> = {}): MemoryImportPr
     plan: createPlan(),
     loading: false,
     error: null,
-    applyError: null,
     replaceExisting: false,
     selectedByProvider: {
       codex: ["memory:codex:MEMORY.md", "memory:codex:memory_summary.md"],
@@ -68,7 +67,6 @@ function createProps(overrides: Partial<MemoryImportProps> = {}): MemoryImportPr
     backfillFrom: "",
     backfillTo: "",
     backfillBusy: null,
-    backfillError: null,
     readPreview: () => null,
     backfillProgress: null,
     backfillRollbackResult: null,
@@ -127,15 +125,11 @@ describe("renderMemoryImport", () => {
     expect(container.textContent).not.toContain(t("memoryImport.adminRequired"));
   });
 
-  it("keeps import failure summaries separate from raw diagnostics", () => {
-    const container = renderView({
-      error: "Synthetic load detail",
-      applyError: "Synthetic import detail",
-    });
-    expect(container.textContent).toContain(t("memoryImport.loadFailed"));
-    expect(container.textContent).toContain("Synthetic load detail");
-    expect(container.textContent).toContain(t("memoryImport.importFailed"));
-    expect(container.textContent).toContain("Synthetic import detail");
+  it("keeps import plan read failures inline", () => {
+    const container = renderView({ error: "Synthetic load detail" });
+    const alert = container.querySelector("[role='alert']");
+    expect(alert?.textContent).toContain(t("memoryImport.loadFailed"));
+    expect(alert?.textContent).toContain("Synthetic load detail");
   });
 
   it("renders shared skeletons while the import plan is loading", () => {
@@ -153,6 +147,19 @@ describe("renderMemoryImport", () => {
   afterEach(() => {
     cleanupSolid();
     vi.unstubAllGlobals();
+  });
+
+  it("shows why a memory file conflicts without changing a ready row", () => {
+    const plan = createPlan();
+    Object.assign(plan.providers[0]!.items[0]!, {
+      status: "conflict",
+      reason: "target is not a regular file",
+    });
+    const rows = renderView({ plan }).querySelectorAll(".memory-import__files li");
+    expect(rows[0]?.textContent).toContain(
+      "Something else with this name is already there and can't be replaced.",
+    );
+    expect(rows[1]?.textContent).toBe("memory_summary.mdReady");
   });
 
   it("groups memory files and toggles the exact collection without an unnecessary agent picker", () => {
@@ -196,9 +203,54 @@ describe("renderMemoryImport", () => {
     expect(onSelectAgent).toHaveBeenCalledWith("writer");
   });
 
+  it.each([
+    {
+      surface: "preview",
+      expectedSummary: "Candidates: 1 · Days: 1",
+      props: {
+        readPreview: () => ({
+          days: 1,
+          candidates: 1,
+          perDay: [{ day: "2026-07-01", candidateCount: 1, sample: ["Bring a notebook."] }],
+          staged: 0,
+          legacyProgress: [{ source: "older-session", firstLine: 3, count: 1 }],
+        }),
+      },
+    },
+    {
+      surface: "progress",
+      expectedSummary: "Added to short-term memory: 1",
+      props: {
+        backfillProgress: {
+          days: 1,
+          candidates: 1,
+          staged: 1,
+          complete: true,
+          hasLegacyMatches: true,
+        },
+      },
+    },
+  ])(
+    "explains legacy omissions alongside the $surface result",
+    ({ surface, expectedSummary, props }) => {
+      const container = renderView(props);
+      const result = expectDefined(
+        container.querySelector(`.memory-import__backfill-${surface}`),
+        `backfill ${surface}`,
+      );
+      expect(result.querySelector("strong")?.textContent).toBe(expectedSummary);
+      expect(result.querySelector(".callout.warn")?.textContent).toBe(
+        "OpenClaw left out some messages to avoid duplicates. It couldn’t tell whether they’d already been imported.",
+      );
+    },
+  );
+
   it("explains the cursor reset before confirming session backfill rollback", () => {
     const onBackfillRollbackConfirm = vi.fn();
     const container = renderView({ backfillRollbackPending: true, onBackfillRollbackConfirm });
+    expect(container.textContent).toContain(
+      "session or REM backfill added to DREAMS.md in this workspace",
+    );
     expect(container.textContent).toContain("Session backfill cursors are rewound");
     expect(findButton(container, "memory-backfill-rollback-confirm").disabled).toBe(false);
     findButton(container, "memory-backfill-rollback-confirm").click();
@@ -297,6 +349,7 @@ describe("renderMemoryImport", () => {
     const result = container.querySelector(".memory-import__result--incomplete");
     expect(result?.getAttribute("role")).toBe("alert");
     expect(container.textContent).toContain("provider rescan failed");
+    expect(container.textContent).not.toContain(t("memoryImport.notFound"));
     expect(result?.textContent).toContain("Import incomplete");
     expect(result?.textContent).toContain("1 imported · 1 failed · 0 conflicts");
     expect(result?.textContent).toContain("report saved");

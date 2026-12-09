@@ -1,4 +1,5 @@
 import type { AgentIdentity } from "./identity-avatar-view.ts";
+import { acquireNativeOverlayCutouts } from "./native-overlay-occlusion.ts";
 import { listen } from "./reactive/listener.ts";
 
 type ToastDismissReason = "action" | "dismiss" | "disconnected" | "replaced" | "timeout";
@@ -10,10 +11,10 @@ export type ToastOptions = {
   /** The title. Rich content lets a message name a destination the operator can actually
    * open, instead of spelling out a settings path the toast then makes them find. */
   message: string | Node;
+  /** Distinguishes actionable notices that share copy; repeats of the same key replace each other. */
+  dedupeKey?: string;
   /** Muted second line, for the sentence that follows the title. */
   description?: string;
-  /** Raw error shown only when expanded; redacted by the shared error renderer. */
-  detail?: unknown;
   /** Positions a compact toast at the top center of the owning panel. */
   anchor?: Element;
   /** Top center answers what the operator just did; top right holds arrivals they did
@@ -29,7 +30,11 @@ export type ToastOptions = {
   actionPrimary?: boolean;
   onAction?: (event?: MouseEvent) => void;
   onDismiss?: (reason: ToastDismissReason) => void;
-  durationMs?: number;
+  /** Null keeps the toast until explicit dismissal or its owner retires it. */
+  durationMs?: number | null;
+  dismissible?: boolean;
+  /** Removes the toast once what it offers was resolved elsewhere. */
+  signal?: AbortSignal;
 };
 
 export type ToastPlacement = "top-center" | "top-right";
@@ -102,6 +107,7 @@ type LiveToast = {
   deadline: number;
   timer?: ReturnType<typeof globalThis.setTimeout>;
   exitTimer?: ReturnType<typeof globalThis.setTimeout>;
+  stopAbort?: () => void;
   leaving: boolean;
 };
 
@@ -125,6 +131,9 @@ class ToastOwner {
   private publishPending = false;
   private homeLayer: HTMLElement | undefined;
   private stopPlacementSync: (() => void) | undefined;
+  private stopModalWatch: (() => void) | undefined;
+  private stopModalHandoff: (() => void) | undefined;
+  private releaseCutouts: (() => void) | undefined;
 
   laneElement(lane: ToastLane, element: HTMLElement | undefined) {
     if (element) {
@@ -190,6 +199,18 @@ class ToastOwner {
 
   connect() {
     connectedHosts.add(this.host);
+    this.stopModalWatch ??= listen(this.host.ownerDocument, "overlay-after-show", (event) => {
+      const overlay = event.composedPath()[0];
+      if (
+        this.live.length > 0 &&
+        overlay instanceof HTMLElement &&
+        overlay.localName === "openclaw-modal-dialog"
+      ) {
+        // A notice can arrive while a native dialog is still mounting. Once
+        // open, the dialog makes the previous layer inert.
+        this.moveToActiveModal();
+      }
+    });
     this.stopPlacementSync?.();
     this.stopPlacementSync = undefined;
     const inModal = Boolean(this.host.closest("openclaw-modal-dialog"));
@@ -242,7 +263,13 @@ class ToastOwner {
     }
     this.stopPlacementSync?.();
     this.stopPlacementSync = undefined;
+    this.stopModalWatch?.();
+    this.stopModalWatch = undefined;
+    this.stopModalHandoff?.();
+    this.stopModalHandoff = undefined;
     connectedHosts.delete(this.host);
+    this.releaseCutouts?.();
+    this.releaseCutouts = undefined;
     if (this.host.closest("openclaw-modal-dialog") && this.restorePresentationLayer()) {
       return;
     }
@@ -256,11 +283,12 @@ class ToastOwner {
   }
 
   restorePresentationLayer(): boolean {
+    if (this.moveToActiveModal()) {
+      return true;
+    }
     // Native hosts can present a toast before their shell registers its layers.
     const target =
-      activeModalToastLayer()?.container ??
-      restingToastLayer() ??
-      (this.homeLayer?.isConnected ? this.homeLayer : undefined);
+      restingToastLayer() ?? (this.homeLayer?.isConnected ? this.homeLayer : undefined);
     if (!target) {
       return false;
     }
@@ -268,26 +296,66 @@ class ToastOwner {
     return true;
   }
 
+  moveToActiveModal(): boolean {
+    const modal = activeModalToastLayer();
+    if (!modal) {
+      return false;
+    }
+    if (this.host.parentElement !== modal.container) {
+      this.stopModalHandoff?.();
+      this.stopModalHandoff = listen(modal.owner, "overlay-after-hide", (event) => {
+        if (event.target === modal.owner) {
+          this.stopModalHandoff?.();
+          this.stopModalHandoff = undefined;
+          queueMicrotask(() => this.restorePresentationLayer());
+        }
+      });
+      modal.container.append(this.host);
+    }
+    return true;
+  }
+
   show(options: ToastOptions) {
+    if (options.signal?.aborted) {
+      return;
+    }
     const lane = toastLane(options);
-    // A panel holds one notice, and a repeated message restarts instead of stacking.
+    // A panel holds one notice; other lanes deduplicate by explicit identity or unkeyed copy.
     for (const toast of this.live) {
       if (
         !toast.leaving &&
         toast.lane === lane &&
         (lane === "anchored" ||
-          (typeof options.message === "string" && toast.options.message === options.message))
+          (options.dedupeKey !== undefined
+            ? toast.options.dedupeKey === options.dedupeKey
+            : toast.options.dedupeKey === undefined &&
+              typeof options.message === "string" &&
+              toast.options.message === options.message))
       ) {
+        if (
+          options.dedupeKey &&
+          options.durationMs === null &&
+          toast.options.durationMs === null &&
+          toast.options.signal === options.signal
+        ) {
+          toast.options = options;
+          this.publish();
+          return;
+        }
         this.finish(toast, "replaced");
       }
     }
+    const id = nextToastId++;
     this.live.unshift({
-      id: nextToastId++,
+      id,
       options,
       lane,
       remainingMs: options.durationMs ?? TOAST_DURATION_MS[options.severity ?? "neutral"],
       deadline: 0,
       leaving: false,
+      stopAbort:
+        options.signal &&
+        listen(options.signal, "abort", () => this.dismiss(id, "dismiss"), { once: true }),
     });
     this.publish();
   }
@@ -334,6 +402,7 @@ class ToastOwner {
     }
     this.pause(toast);
     globalThis.clearTimeout(toast.exitTimer);
+    toast.stopAbort?.();
     this.live = this.live.filter((candidate) => candidate !== toast);
     if (!this.live.some((candidate) => candidate.lane === toast.lane)) {
       this.hovered.delete(toast.lane);
@@ -366,7 +435,11 @@ class ToastOwner {
       }
       const index = depth.get(toast.lane) ?? 0;
       depth.set(toast.lane, index + 1);
-      if (this.isOpen(toast.lane) || index >= TOAST_VISIBLE_LIMIT) {
+      if (
+        toast.options.durationMs === null ||
+        this.isOpen(toast.lane) ||
+        index >= TOAST_VISIBLE_LIMIT
+      ) {
         this.pause(toast);
       } else if (toast.timer === undefined) {
         toast.deadline = performance.now() + toast.remainingMs;
@@ -400,8 +473,14 @@ class ToastOwner {
     // containing block so fixed toast coordinates still refer to the viewport.
     if (this.host.toasts.length > 0) {
       this.host.showPopover();
+      this.releaseCutouts ??= acquireNativeOverlayCutouts(() => [
+        ...this.host.getElementsByClassName("app-toast"),
+        ...this.host.getElementsByClassName("app-toast__dismiss"),
+      ]);
     } else {
       this.host.hidePopover();
+      this.releaseCutouts?.();
+      this.releaseCutouts = undefined;
     }
   }
 
@@ -453,18 +532,8 @@ export function showToast(options: ToastOptions): boolean {
     queuedToasts.push(options);
     return false;
   }
-  const modal = activeModalToastLayer();
-  if (modal && host.parentElement !== modal.container) {
-    modal.container.append(host);
-    const handoff = (event: Event) => {
-      if (event.target !== modal.owner) {
-        return;
-      }
-      stopHandoff();
-      queueMicrotask(() => toastOwnerFor(host).restorePresentationLayer());
-    };
-    const stopHandoff = listen(modal.owner, "overlay-after-hide", handoff);
-  }
-  host.show(options);
+  const owner = toastOwnerFor(host);
+  owner.moveToActiveModal();
+  owner.show(options);
   return true;
 }

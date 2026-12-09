@@ -11,7 +11,7 @@ import { parseReplyDirectives } from "./reply-directives.js";
 import { createReplyDispatcherWithTyping } from "./reply-dispatcher.js";
 import { createReplyReferencePlanner } from "./reply-reference.js";
 import {
-  extractShortModelName,
+  resolveModelResponsePrefixContext,
   resolveResponsePrefixTemplate,
 } from "./response-prefix-template.js";
 import { createStreamingDirectiveAccumulator } from "./streaming-directives.js";
@@ -340,6 +340,30 @@ it("preserves split malformed fenced code", () => {
   expect(streamed + (accumulator.consume("", { final: true })?.text ?? "")).toBe(chunks.join(""));
 });
 
+it("keeps repeated final-tag examples in reasoning without leaking or rescanning the reply", () => {
+  const stream = createStreamingDirectiveAccumulator();
+  const sample = " consider <final> again";
+  stream.consume("<think>");
+  expect(stream.sourceText).toBe("<think>");
+  const started = performance.now();
+  for (let index = 0; index < 3_000; index++) {
+    stream.consume(sample);
+  }
+  stream.consume("</think><fi");
+  stream.consume("nal>NO_");
+  expect(stream.sourceText.endsWith("NO_")).toBe(false);
+  stream.consume("REPLY</final>", { final: true });
+  expect(performance.now() - started).toBeLessThan(1_000);
+  expect(stream.sourceText).toBe("<think>" + sample.repeat(3_000) + "</think><final></final>");
+});
+
+it("streams whitespace-only chunks after visible text", () => {
+  const chunks = ["X", "\n\n", "```text", "\n", "a b", "\n", "```", " ", "done", "\n"];
+  const accumulator = createStreamingDirectiveAccumulator();
+  const streamed = chunks.map((chunk) => accumulator.consume(chunk)?.text ?? "").join("");
+  expect(streamed + (accumulator.consume("", { final: true })?.text ?? "")).toBe(chunks.join(""));
+});
+
 it("propagates explicit reply ids until the assistant message resets", () => {
   const accumulator = createStreamingDirectiveAccumulator();
   expect(accumulator.consume("[[reply_to: a]]")).toBeNull();
@@ -376,6 +400,8 @@ it("normalizes provider/date/latest suffixes while preserving other IDs", () => 
     ["gpt-5.4-latest", "gpt-5.4"],
     ["model-123456789", "model-123456789"],
   ] as const) {
-    expect(extractShortModelName(input), input).toBe(expected);
+    expect(resolveModelResponsePrefixContext({ provider: "p", model: input }).model, input).toBe(
+      expected,
+    );
   }
 });

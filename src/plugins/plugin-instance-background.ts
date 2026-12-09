@@ -3,7 +3,10 @@ import { getSpawnBroker, runWithSpawnBroker } from "../process/spawn-broker/cont
 import { runInDetachedAsyncContext } from "../shared/detached-async-context.js";
 import { getBoundLegacyPluginSdkResourceHost } from "./legacy-sdk-resource-host.js";
 import { PluginInstanceUnavailableError } from "./plugin-instance-error.js";
-import { pluginInstanceInvocation } from "./plugin-instance-invocation.js";
+import {
+  assertPluginInspectionAdmission,
+  pluginInstanceInvocation,
+} from "./plugin-instance-invocation.js";
 import type { PluginInstanceHandle } from "./plugin-instance-scope.js";
 import { getPluginRegistryRuntime } from "./registry-runtime-binding.js";
 import {
@@ -36,6 +39,7 @@ export function createPluginBackgroundRunner(
   );
   return (run) => {
     const current = pluginInstanceInvocation.getStore();
+    assertPluginInspectionAdmission(current);
     const cleanup =
       current?.instance === instance && isCleanup(current.token)
         ? { instance, token: current.token }
@@ -65,4 +69,24 @@ export function createPluginBackgroundRunner(
       ),
     );
   };
+}
+
+/** Internal wake signal: subscribing never reopens an instance's call admission. */
+export function createResumeSignal() {
+  const listeners = new Set<() => void>();
+  return Object.assign(
+    (wake: () => void) => {
+      listeners.add(wake);
+      return () => {
+        listeners.delete(wake);
+      };
+    },
+    {
+      notify: () => {
+        for (const wake of listeners) {
+          wake();
+        }
+      },
+    },
+  );
 }

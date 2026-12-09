@@ -10,10 +10,12 @@ import {
 } from "../../test/helpers/gateway/chat-display-replay.js";
 import { createDeferred, withinTest } from "../../test/helpers/promise.js";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
-import { clearConfigCache, clearRuntimeConfigSnapshot } from "../config/config.js";
+import { loadPreparedModelRuntimeSnapshot } from "../agents/prepared-model-runtime.js";
+import { clearConfigCache, clearRuntimeConfigSnapshot, loadConfig } from "../config/config.js";
 import { clearSessionStoreCacheForTest } from "../config/sessions/store-writer-state.js";
 import * as backoff from "../infra/backoff.js";
 import { getActivePluginRegistry } from "../plugins/runtime.js";
+import { readModelFallbackNotice } from "../shared/model-fallback-notice.js";
 import { captureEnv, setTestEnvValue } from "../test-utils/env.js";
 import { closeProvider, listenProvider } from "./gateway-provider-fixture.test-support.js";
 import { disconnectGatewayClient, startGatewayWithClient } from "./test-helpers.e2e.js";
@@ -82,6 +84,10 @@ const responseMessage = (id: string, text: string) => ({
   status: "completed",
   content: [{ type: "output_text", text, annotations: [] }],
 });
+
+function isAssistantReply(message: Record<string, unknown>): boolean {
+  return message.role === "assistant" && !readModelFallbackNotice(message);
+}
 
 function messageText(message: unknown): string {
   if (!isRecord(message) || !Array.isArray(message.content)) {
@@ -303,7 +309,7 @@ it(
             isRecord(event.payload) &&
             typeof event.payload.sessionKey === "string" &&
             isRecord(event.payload.message) &&
-            event.payload.message.role === "assistant"
+            isAssistantReply(event.payload.message)
           ) {
             lastPublishedMessages.set(event.payload.sessionKey, event.payload.message);
           }
@@ -322,6 +328,16 @@ it(
       );
       expect(installed?.pluginId).toBe("xai");
       expect(typeof installed?.provider.classifyFailoverReason).toBe("function");
+      // Settle catalog persistence before chat retains the initially absent session store.
+      const cfg = loadConfig();
+      for (const agentId of scenarios) {
+        const owner = await loadPreparedModelRuntimeSnapshot({
+          config: cfg,
+          agentId,
+          agentDir: path.join(state, "agents", agentId, "agent"),
+        });
+        await owner.loadFullModelCatalog?.({ refresh: true, wait: true });
+      }
       for (const selected of scenarios) {
         scenario = selected;
         const check = (actual: unknown) => expect.soft(actual, scenario);
@@ -370,7 +386,7 @@ it(
         const history = await gateway.client.request<{
           messages: Array<{ role: string; content: unknown; stopReason?: string }>;
         }>("chat.history", { sessionKey, limit: 20 });
-        const assistant = history.messages.findLast((message) => message.role === "assistant");
+        const assistant = history.messages.findLast(isAssistantReply);
         const runEvents = events.filter((event) => event.runId === started.runId);
         check(requests[0]).toBe(primaryModel);
         check(requests.filter((requested) => requested === primaryModel)).toHaveLength(

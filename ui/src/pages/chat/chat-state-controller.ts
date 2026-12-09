@@ -305,12 +305,19 @@ export function createChatState<TState extends ChatPageHost>(
       };
       const navigateInputHistory = state.handleChatInputHistoryKey;
       state.handleChatInputHistoryKey = (input) => {
-        const result = navigateInputHistory(input);
-        if (result.handled) {
-          composerPersistence.schedule();
+        const handled = navigateInputHistory(input);
+        if (handled instanceof Promise) {
+          return handled.then((recalled) => {
+            if (recalled) {
+              publishComposerDraft();
+            }
+            return recalled;
+          });
+        }
+        if (handled) {
           publishComposerDraft();
         }
-        return result;
+        return handled;
       };
     },
 
@@ -334,8 +341,7 @@ export function createChatState<TState extends ChatPageHost>(
     publishPendingRunState() {
       const state = stateValue;
       if (state?.chatStreamRenderFrame != null) {
-        chatRunPresentation(state).cancelFrame();
-        chatRunPresentation(state).publish();
+        chatRunPresentation(state).publish("immediate", false);
       }
     },
 

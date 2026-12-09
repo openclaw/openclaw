@@ -11,6 +11,7 @@ import {
 import { SettingsRow, SettingsSegmented } from "../../components/solid/settings-ui.tsx";
 import "../../components/select-picker.ts";
 import { t } from "../../lib/reactive/i18n.ts";
+import { liveValue } from "../../lib/reactive/live-value.ts";
 import { themeBrandingProjection } from "../../lib/reactive/theme-branding.ts";
 import { APPEARANCE_SETTINGS_TARGET_IDS } from "./route-data.ts";
 import { SettingsSectionHeader } from "./settings-section-header.tsx";
@@ -42,8 +43,7 @@ export function TextSection(
       labelStyle: `font-family: ${metadata.stack}`,
     })),
   );
-  // The value binding rewrites the DOM whenever it reruns. Track only the stored
-  // family so unrelated settings refreshes keep an uncommitted draft.
+  // Isolate committed values from unrelated settings and translation refreshes.
   const terminalFontFamily = createMemo(() => props.terminalFontFamily ?? "");
   return (
     <section id={APPEARANCE_SETTINGS_TARGET_IDS.typography} class="settings-section">
@@ -52,6 +52,7 @@ export function TextSection(
         <LanguageRow {...props} />
         <div id={APPEARANCE_SETTINGS_TARGET_IDS.textSize}>
           <SettingsRow
+            setting="local.textScale"
             title={t("configView.appearance.textSize")}
             description={t("quickSettings.personal.browserOnly")}
             stackedOnNarrow={true}
@@ -76,6 +77,7 @@ export function TextSection(
             const face = createMemo(() => resolveTypefaces(props.presentedTheme.id)[slot]);
             return (
               <SettingsRow
+                setting={isUi ? "local.fontUi" : "local.fontChat"}
                 title={title()}
                 stackedOnNarrow={true}
                 control={
@@ -117,6 +119,7 @@ export function TextSection(
           }}
         </For>
         <SettingsRow
+          setting="local.terminalFontFamily"
           title={t("configView.appearance.fonts.terminal")}
           description={
             <>
@@ -135,7 +138,7 @@ export function TextSection(
                 placeholder={t("configView.appearance.fonts.terminalDefault")}
                 maxlength={100}
                 spellcheck="false"
-                value={terminalFontFamily()}
+                ref={liveValue(terminalFontFamily)}
                 onInput={(event) => event.currentTarget.setCustomValidity("")}
                 onChange={(event) => {
                   const input = event.currentTarget;
@@ -161,7 +164,7 @@ export function TextSection(
             </>
           }
         />
-        <div class="settings-row settings-row--stacked">
+        <div class="settings-row settings-row--stacked" data-settings-info>
           <div class="settings-typography-preview">
             <div class="settings-typography-preview__caption">
               {t("configView.appearance.fonts.brandedPreviewCaption", {

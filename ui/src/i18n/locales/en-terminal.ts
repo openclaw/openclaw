@@ -16,13 +16,14 @@ const enTerminal = {
     toggle: en.terminal.toggle,
     open: en.terminal.open,
     openWindow: "Open terminal in new window",
+    openWindowTooltip: "Open in new window",
     hide: "Hide terminal",
     resize: "Resize terminal panel",
     newSession: "New terminal session",
     addFiles: "Add files to terminal",
     dropFiles: "Drop files to add them",
     uploadProgress: "Uploading {current} of {total}",
-    uploadFailed: "Couldn’t upload the file. Try again.",
+    uploadFailed: "Couldn’t finish adding files to the terminal.",
     retryUpload: "Retry",
     insertUploadedPaths: "Insert uploaded paths",
     uploadExpired: "Uploaded files may have expired. Cancel this batch and choose the files again.",
@@ -37,11 +38,12 @@ const enTerminal = {
     attachFailed: "Couldn’t connect to this terminal session. Try again.",
     deliveryFailed:
       "Couldn’t confirm input delivery. Check the terminal before reconnecting and trying again.",
-    inputPaused: "Couldn’t send input while disconnected. Reconnect to try again.",
+    inputPaused:
+      "Terminal input is paused. Wait for the connection to recover before sending input.",
     startCancelled: en.terminal.startCancelled,
     connecting: "Connecting to session…",
-    connectionTimedOut: "Session did not connect within 30 seconds.",
-    refreshRequired: "Control UI updated. Reload this page to continue the terminal action.",
+    connectionTimedOut: "The terminal session didn’t become ready in time.",
+    refreshRequired: "OpenClaw updated. Reload this page to continue the terminal action.",
     tabLabel: "shell {n}",
     tabHint: "{agent} · {cwd}",
     agentOwnedBadge: "agent",
@@ -55,12 +57,14 @@ const enTerminal = {
     dockMode: "Terminal panel position",
     unavailable: en.terminal.unavailable,
     unusableSession:
-      "The Gateway returned an unusable terminal session (missing {field}). The Gateway is likely older than this Control UI — update it, then retry.",
-    uploadTooLarge: "Couldn’t upload {file}. Choose a file smaller than 16 MiB.",
+      "The Gateway didn’t provide the information needed to open this terminal session.",
+    uploadTooLarge: "Couldn’t upload {file}. Choose a file no larger than 16 MiB.",
     uploadUnsafeCmdPath:
-      "Couldn’t insert the file path into cmd.exe. Rename the file without % or ! and try again.",
-    uploadUnsupportedShell: "Couldn’t insert the file path into {shell}. Use a supported shell.",
-    uploadInvalidNativePath: "Couldn’t insert the file path. Check the path and try again.",
+      "OpenClaw can’t insert this path into Command Prompt because it contains % or !. Select Cancel to clear the batch.",
+    uploadUnsupportedShell:
+      "OpenClaw can’t insert uploaded file paths into {shell}. Select Cancel to clear the batch.",
+    uploadInvalidNativePath:
+      "OpenClaw can’t use the path returned for this file. Select Cancel to clear the batch.",
   },
 } satisfies TranslationMap;
 

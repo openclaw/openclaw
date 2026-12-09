@@ -10,10 +10,10 @@ import { hasSqliteWorkerOutcomeUnknown } from "../infra/sqlite-worker-error.js";
 import { assertProviderAuthAuthority } from "../plugins/provider-auth-authority.js";
 import { runInDetachedAsyncContext } from "../shared/detached-async-context.js";
 import { createLazyPromise } from "../shared/lazy-promise.js";
+import { configureAiTransportBaseHost } from "./ai-transport-host.js";
 import { getModelLlmRuntime } from "./model-runtime-binding.js";
 import { getModelTransportContext } from "./model-transport-context.js";
 import { createProviderRateLimitRequest } from "./provider-rate-limit.js";
-import "./ai-transport-host.js";
 import type {
   Api,
   AssistantMessage,
@@ -25,13 +25,24 @@ import type {
 } from "./types.js";
 import { createAssistantMessageEventStream } from "./utils/event-stream.js";
 
-registerBuiltInApiProviders(defaultApiRegistry);
+// Loading a plugin companion can evaluate this facade again. Keep the original
+// adapters paired with the host that reads their encoded request bodies.
+const installation = configureAiTransportBaseHost();
+if (!installation.defaultProviders) {
+  registerBuiltInApiProviders(defaultApiRegistry);
+  installation.defaultProviders = true;
+}
 
 // The process host outlives requests; only provider invocation carries caller authority.
-const ensureTransportRuntimeHost = createLazyPromise(
+const loadTransportRuntimeHost = createLazyPromise(
   () => runInDetachedAsyncContext(() => import("../agents/ai-transport-runtime-host.js")),
   { cacheRejections: true },
 );
+
+async function ensureTransportRuntimeHost(): Promise<void> {
+  const runtime = await loadTransportRuntimeHost();
+  runInDetachedAsyncContext(runtime.configureAiTransportRuntimeHost);
+}
 
 function createRuntimeHostErrorMessage(model: Model, error: unknown): AssistantMessage {
   // A message cannot retain the error graph, so preserve its strongest continuation fence.
@@ -66,13 +77,13 @@ function deferUntilTransportRuntimeHost<T extends SimpleStreamOptions>(
   const output = createAssistantMessageEventStream();
   const admission = createProviderRateLimitRequest(model, options);
   const transportContext = getModelTransportContext();
-  void (async () => {
+  void admission.runWithSendLimit(async (admittedOptions) => {
     try {
       await ensureTransportRuntimeHost();
       await admission.wait(transportContext?.onRateLimitWait, transportContext?.priority);
       assertProviderAuthAuthority(model);
       options?.signal?.throwIfAborted();
-      for await (const event of start(admission.options)) {
+      for await (const event of start(admittedOptions)) {
         if (event.type === "error") {
           admission.observe?.(event.error);
         }
@@ -84,7 +95,7 @@ function deferUntilTransportRuntimeHost<T extends SimpleStreamOptions>(
     } finally {
       output.end();
     }
-  })();
+  });
   return output;
 }
 
@@ -117,7 +128,9 @@ export async function complete<TApi extends Api>(
   assertCurrent?.();
   assertProviderAuthAuthority(model);
   options?.signal?.throwIfAborted();
-  const result = await resolveRuntime(model).complete(model, context, admission.options);
+  const result = await admission.runWithSendLimit((admittedOptions) =>
+    resolveRuntime(model).complete(model, context, admittedOptions),
+  );
   admission.observe?.(result);
   return result;
 }
@@ -148,7 +161,9 @@ export async function completeSimple<TApi extends Api>(
   assertCurrent?.();
   assertProviderAuthAuthority(model);
   options?.signal?.throwIfAborted();
-  const result = await resolveRuntime(model).completeSimple(model, context, admission.options);
+  const result = await admission.runWithSendLimit((admittedOptions) =>
+    resolveRuntime(model).completeSimple(model, context, admittedOptions),
+  );
   admission.observe?.(result);
   return result;
 }

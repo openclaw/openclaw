@@ -97,7 +97,8 @@ function activeSession() {
     key: sessionKey,
     sessionId: "session-placement-move",
     kind: "direct" as const,
-    label: "Move proof",
+    label: "", // Exercise the display-name fallback without using the routing key.
+    displayName: "Move proof",
     updatedAt: 2,
     hasActiveRun: true,
     placement: {
@@ -230,6 +231,7 @@ suite.define(() => {
 
       await gateway.deferNext("sessions.move");
       await continueAction.click();
+      await page.getByRole("dialog", { name: "Continue “Move proof” on the Gateway?" }).waitFor();
       await page.getByText("Unsynced device files", { exact: false }).waitFor();
       await page.getByRole("button", { name: "Continue on Gateway", exact: true }).click();
 
@@ -649,7 +651,7 @@ suite.define(() => {
       await page.getByRole("menuitem", { name: "Move session…", exact: true }).click();
       const profile = page.locator('[data-value="cloud:aws"]');
       await profile.click();
-      await expect.poll(() => profile.getAttribute("aria-pressed")).toBe("true");
+      await expect.poll(() => profile.getAttribute("aria-checked")).toBe("true");
       if (machineId) {
         await page.getByRole("button", { name: "Device size", exact: true }).click();
         await page

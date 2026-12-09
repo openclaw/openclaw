@@ -7,6 +7,8 @@ import {
   isBrowserStateRuntimeCurrent,
   type BrowserSessionTabAuthority,
 } from "../browser-runtime-state.js";
+import { BROWSER_TAB_UNREACHABLE_RETIRE_MS } from "./constants.js";
+import { BrowserControlUnavailableError } from "./errors.js";
 import {
   type CleanupKind,
   type CloseParams,
@@ -165,6 +167,7 @@ async function performVolatileCleanup(
   candidate: VolatileTab,
   params: CloseParams,
   cleanupKind: CleanupKind,
+  now: number,
 ): Promise<number> {
   const inFlight = volatileTabCleanupByTarget();
   const targetKey = volatileSessionTabTargetKey(candidate);
@@ -244,6 +247,24 @@ async function performVolatileCleanup(
         return outcome.status === "closed" ? 1 : 0;
       }
     } catch (error) {
+      if (
+        tab.route.kind === "browser-control" &&
+        tab.route.baseUrl &&
+        error instanceof BrowserControlUnavailableError
+      ) {
+        const current = resolveCurrent();
+        if (current && now - current.lastUsedAt >= BROWSER_TAB_UNREACHABLE_RETIRE_MS) {
+          deleteVolatileRegistrations([current]);
+          params.onWarn?.(
+            `retired unreachable tracked browser tab ${tab.targetId}: browser control unavailable`,
+          );
+        } else if (current) {
+          params.onWarn?.(
+            `deferred tracked browser tab ${tab.targetId}: browser control unavailable`,
+          );
+        }
+        return 0;
+      }
       if (closeTab && tab.route.kind === "browser-control" && isIgnorableTabCloseError(error)) {
         deleteVolatileRegistrations(registrations);
         return 0;
@@ -273,7 +294,7 @@ async function closeTrackedTabs(
     closed +=
       tab.kind === "durable"
         ? await closeDurableTab(tab, params, now, params.cleanupKind)
-        : await performVolatileCleanup(tab, params, params.cleanupKind);
+        : await performVolatileCleanup(tab, params, params.cleanupKind, now);
   }
   return closed;
 }

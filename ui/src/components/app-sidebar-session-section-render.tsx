@@ -1,5 +1,7 @@
-import { createMemo, For, onSettled, Show } from "solid-js";
+import { createMemo, For, lazy, onSettled, Show } from "solid-js";
 import { presenceUserKey } from "../../../src/shared/presence-user.ts";
+import { pathForRoute } from "../app-route-paths.ts";
+import { handleNavigationClick } from "../lib/navigation-click.ts";
 import { presenceActivityLabel, presenceViewerLabel } from "../lib/presence-users.ts";
 import { t } from "../lib/reactive/i18n.ts";
 import { renderHoverMarquee } from "../lib/solid/hover-marquee.tsx";
@@ -11,13 +13,23 @@ import type {
 import { renderSessionTree as SessionTree } from "./app-sidebar-session-row-render.tsx";
 import { renderSidebarSessionSectionHeader as SessionSectionHeader } from "./app-sidebar-session-section-header.tsx";
 import {
+  canWriteSidebarGroups,
   rowDemandsVisibility,
   RowVisibilityReason,
-  SIDEBAR_SESSION_PAGE_SIZE,
+  type SidebarRecentSession,
 } from "./app-sidebar-session-types.ts";
+import {
+  createSidebarRenameScope,
+  SidebarRenameScope,
+  orderWhileRenaming,
+} from "./sidebar-rename-order.ts";
 import { createSidebarSessionWindow } from "./sidebar-session-window.tsx";
+import { SidebarViewBoundary } from "./sidebar-view-boundary.tsx";
 import { Icon } from "./solid/icon.tsx";
 import { renderNewSessionLink as NewSessionLink } from "./solid/new-session-link.tsx";
+
+// Most sections fit their first page, so Show more/Collapse load on first need.
+const SessionPagination = lazy(() => import("./app-sidebar-session-pagination.tsx"));
 export function renderSessionSection(params: {
   host: SidebarSessionListHost;
   section: RenderableSessionSection;
@@ -26,11 +38,26 @@ export function renderSessionSection(params: {
   const host = createMemo(() => params.host),
     section = createMemo(() => params.section),
     personHeaders = createMemo(() => params.personHeaders);
-  const sessionWindow = createSidebarSessionWindow(
-    () => section().rows,
-    host,
-    () => !(section().renderHeader && host().collapsedSessionSections.has(section().id)),
+  const renameScope = createSidebarRenameScope();
+  const displayRows = createMemo((previous: readonly SidebarRecentSession[] | undefined) =>
+    orderWhileRenaming(section().rows, previous, renameScope.editing),
   );
+  const collapsed = createMemo(
+    () =>
+      section().renderHeader &&
+      (section().revealOnOpen || host().collapsedSessionSections.has(section().id)),
+  );
+  const sessionWindow = createSidebarSessionWindow(displayRows, host, () => !collapsed());
+  const toggle = () => {
+    const group = section();
+    if (group.revealOnOpen) {
+      host().setVisibleSessionLimit(group.id, group.collapsedVisibleRowCount);
+      if (!host().collapsedSessionSections.has(group.id)) {
+        return;
+      }
+    }
+    host().toggleSection(group.id);
+  };
   const group = createMemo(() => section().category);
   const personOwner = createMemo(() => section().personOwner);
   const personIdentity = createMemo(() => personOwner()?.identity);
@@ -65,11 +92,6 @@ export function renderSessionSection(params: {
       ? `sidebar-person-presence-${personIdentityValue.id}`
       : undefined;
   });
-  // renderHeader records whether this list section owns collapse UI or sits
-  // directly below the global toolbar.
-  const collapsed = createMemo(
-    () => section().renderHeader && host().collapsedSessionSections.has(section().id),
-  );
   const label = createMemo(() => {
     const personOwnerValue = personOwner();
     const personIdentityValue = personIdentity();
@@ -125,12 +147,7 @@ export function renderSessionSection(params: {
       section().rows.some((row) => rowDemandsVisibility(row, RowVisibilityReason.Attention)),
   );
   const newSessionAccess = createMemo(() => host().readNewSessionAccess());
-  const groupWriteAccess = createMemo(() =>
-    host().readSessionMutationAccess({
-      method: "sessions.groups.put",
-      requiredScope: "operator.write",
-    }),
-  );
+  const canWriteGroups = createMemo(() => canWriteSidebarGroups(host()));
   // Pinned holds personal pins: it accepts session drops without group write
   // access and is never reordered among the stored sections.
   const pinned = createMemo(() => section().id === "pinned");
@@ -139,13 +156,15 @@ export function renderSessionSection(params: {
   const derivedSection = createMemo(() =>
     Boolean(pinned() || personOwner() || section().project || section().id.startsWith("agent:")),
   );
-  const sectionDropEnabled = createMemo(
-    () => pinned() || (groupWriteAccess().allowed && !derivedSection()),
-  );
+  const sectionDrag = (event: DragEvent) => {
+    if (pinned() || !derivedSection()) {
+      host().sessionOrganizer.sectionDrag(event, section().id, group(), canWriteGroups());
+    }
+  };
   const chevron = (
     <span class="sidebar-session-group-toggle__lead" aria-hidden="true">
       <span class="sidebar-session-group-toggle__icon">
-        {collapsed() ? <Icon name="chevronRight" /> : <Icon name="chevronDown" />}
+        <Icon name={collapsed() ? "chevronRight" : "chevronDown"} />
       </span>
     </span>
   );
@@ -234,43 +253,25 @@ export function renderSessionSection(params: {
       ]}
       data-session-section={section().id}
       data-zone={zone()}
-      onDragOver={(event: DragEvent) => {
-        if (sectionDropEnabled()) {
-          host().sessionOrganizer.sectionDragOver(event, section().id, group());
-        }
-      }}
-      onDragLeave={(event: DragEvent) => {
-        if (sectionDropEnabled()) {
-          host().sessionOrganizer.sectionDragLeave(event, section().id, group());
-        }
-      }}
-      onDrop={(event: DragEvent) => {
-        if (sectionDropEnabled()) {
-          host().sessionOrganizer.sectionDrop(event, section().id, group());
-        }
-      }}
+      onDragOver={sectionDrag}
+      onDragLeave={(event) => host().sessionOrganizer.sectionDragLeave(event, section().id)}
+      onDrop={sectionDrag}
     >
       {section().renderHeader ? (
         <SessionSectionHeader
           sectionId={section().id}
-          sectionHeaders={host().sessionOrganizer.sectionHeaders}
+          organizer={host().sessionOrganizer}
           status={
             headerStatus()
               ? {
                   content: headerStatus(),
                   label: label(),
                   expanded: !collapsed(),
-                  onToggle: () => host().toggleSection(section().id),
+                  onToggle: toggle,
                 }
               : undefined
           }
-          draggable={!derivedSection()}
-          disabledReason={(() => {
-            const access = groupWriteAccess();
-            return access.allowed || pinned() ? undefined : access.reason;
-          })()}
-          onStartDrag={(sectionId) => host().sessionOrganizer.startSidebarSectionDrag(sectionId)}
-          onFinishDrag={() => host().sessionOrganizer.finishSidebarSectionDrag()}
+          draggable={!derivedSection() && canWriteGroups()}
           onContextMenu={(() => {
             const currentGroup = group();
             return currentGroup
@@ -294,7 +295,7 @@ export function renderSessionSection(params: {
                     class="sidebar-session-group-toggle sidebar-session-group-toggle--lead"
                     aria-expanded={collapsed() ? "false" : "true"}
                     aria-label={label()}
-                    onClick={() => host().toggleSection(section().id)}
+                    onClick={toggle}
                   >
                     {chevron}
                   </button>
@@ -325,7 +326,7 @@ export function renderSessionSection(params: {
                   aria-expanded={collapsed() ? "false" : "true"}
                   aria-label={label()}
                   title={section().project?.path ?? undefined}
-                  onClick={() => host().toggleSection(section().id)}
+                  onClick={toggle}
                 >
                   {chevron}
                   {ownerAvatar()}
@@ -339,6 +340,7 @@ export function renderSessionSection(params: {
                   target={{ group: group() ?? "" }}
                   class="sidebar-session-group-actions sidebar-new-session"
                   label={t("sessionsView.newSessionInGroup", { group: label() })}
+                  tooltip={t("chat.runControls.newSession")}
                   disabledReason={(() => {
                     const access = newSessionAccess();
                     return access.allowed ? undefined : access.reason;
@@ -377,6 +379,21 @@ export function renderSessionSection(params: {
                   </button>
                 )}
               </Show>
+              {/* Opens the Sessions page beside this list, which stays open. Sections derived
+                  from a person keep their actions in the shared toolbar. */}
+              <Show when={!derivedSection()}>
+                <a
+                  class="sidebar-session-group-actions sidebar-session-group-open"
+                  href={pathForRoute("sessions", host().basePath)}
+                  title={t("sessionsView.openSessionsPage")}
+                  aria-label={t("sessionsView.openSessionsPage")}
+                  onClick={(event) =>
+                    handleNavigationClick(event, () => host().onNavigate?.("sessions"))
+                  }
+                >
+                  <Icon name="sessionPanelExpand" />
+                </a>
+              </Show>
             </>
           }
         />
@@ -389,77 +406,40 @@ export function renderSessionSection(params: {
                 ref={sessionWindow.bind}
                 class="sidebar-session-window"
                 role="presentation"
-                style={{ position: "relative", height: sessionWindow.height() }}
+                style={{ "padding-block-end": sessionWindow.trailingSpace() }}
               >
-                <For each={sessionWindow.rows()} keyed={(session) => session.key}>
-                  {(session) => (
-                    <SessionTree
-                      host={host()}
-                      session={session()}
-                      pinReorder={pinned()}
-                      window={sessionWindow}
-                      listPosition={{
-                        index: section().rows.indexOf(session()),
-                        count: section().rows.length,
-                      }}
-                    />
-                  )}
-                </For>
+                <SidebarRenameScope value={renameScope}>
+                  <For each={sessionWindow.rows()} keyed={(session) => session.key}>
+                    {(session) => (
+                      <SessionTree
+                        host={host()}
+                        session={session()}
+                        pinReorder={pinned()}
+                        window={sessionWindow}
+                        listPosition={{
+                          index: displayRows().indexOf(session()),
+                          count: section().rows.length,
+                        }}
+                      />
+                    )}
+                  </For>
+                </SidebarRenameScope>
               </div>
             </div>
           ) : undefined}
-          <SessionPagination host={host()} section={section()} />
+          <Show
+            when={
+              section().visibleRowCount < section().totalRowCount ||
+              section().canReadRoster ||
+              section().visibleRowCount > section().collapsedVisibleRowCount
+            }
+          >
+            <SidebarViewBoundary fallback={false}>
+              <SessionPagination host={host()} section={section()} />
+            </SidebarViewBoundary>
+          </Show>
         </>
       )}
     </div>
-  );
-}
-
-/** Section paging only reveals rows the roster already holds. Fetching the next
- *  roster page is a list-level action because it feeds every section at once --
- *  bolting it to one section left the others unable to recover missing rows. */
-function SessionPagination(params: {
-  host: SidebarSessionListHost;
-  section: RenderableSessionSection;
-}) {
-  const host = createMemo(() => params.host),
-    section = createMemo(() => params.section);
-  const canShowMore = createMemo(() => section().visibleRowCount < section().totalRowCount);
-  const canShowLess = createMemo(
-    () => section().visibleRowCount > section().collapsedVisibleRowCount,
-  );
-  return (
-    <Show when={canShowMore() || canShowLess()}>
-      <div class="sidebar-session-pagination">
-        {canShowMore() ? (
-          <button
-            type="button"
-            class="sidebar-session-pagination__button"
-            aria-label={t("chat.selectors.loadMoreSessions")}
-            onClick={() => {
-              host().setVisibleSessionLimit(
-                section().id,
-                section().visibleLimit + SIDEBAR_SESSION_PAGE_SIZE,
-              );
-            }}
-          >
-            {t("chat.selectors.loadMoreSessions")}
-          </button>
-        ) : undefined}
-        {canShowLess() ? (
-          <button
-            type="button"
-            class="sidebar-session-pagination__button"
-            aria-label={t("usage.details.collapse")}
-            onClick={() => {
-              host().clearSessionSelection();
-              host().resetVisibleSessionLimit(section().id);
-            }}
-          >
-            {t("usage.details.collapse")}
-          </button>
-        ) : undefined}
-      </div>
-    </Show>
   );
 }

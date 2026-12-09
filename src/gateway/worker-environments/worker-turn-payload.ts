@@ -1,12 +1,16 @@
 import { safeParseJsonRecord } from "@openclaw/normalization-core/json-coercion";
 import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
-import type { WorkerTranscriptMessage } from "../../../packages/gateway-protocol/src/schema/worker-admission.js";
+import {
+  WORKER_REQUESTER_PROCESS_STOP_PROTOCOL_FEATURE,
+  type WorkerTranscriptMessage,
+} from "../../../packages/gateway-protocol/src/schema/worker-admission.js";
 import {
   WORKER_INFERENCE_MAX_CONTEXT_MESSAGES,
   WORKER_PROTOCOL_MAX_INFERENCE_PAYLOAD_BYTES,
 } from "../../../packages/gateway-protocol/src/schema/worker-inference.js";
 import {
   getAdmittedRunDelegatedAuthority,
+  readRunOperatorAuthority,
   readAdmittedRunOperatorAuthority,
   resolvePreparedRunAdmission,
   resolveAdmittedRunActiveAssertion,
@@ -38,6 +42,7 @@ import {
   runHarnessContextEngineMaintenance,
 } from "../../agents/harness/context-engine-lifecycle.js";
 import { resolveDefaultModelForAgent } from "../../agents/model-selection-config.js";
+import { assertParticipationWorkerExecution } from "../../agents/participation-ceiling.js";
 import { captureRequesterOrigin } from "../../agents/requester-origin.js";
 import type { BoundAgentRunSessionTarget } from "../../agents/run-session-target.types.js";
 import type { AgentMessage } from "../../agents/runtime/index.js";
@@ -69,13 +74,14 @@ import { WorkerNodeLostError } from "../../worker/worker-node-loss.js";
 import { parseWorkerRuntimeResult } from "../../worker/worker-process-protocol.js";
 import {
   measureAgentRuntimeIdentityTokenBytes,
-  mintAgentRuntimeIdentityToken,
   type AgentRuntimeIdentityTokenParams,
 } from "../agent-runtime-identity-token.js";
+import { wasSessionSendAdmitted } from "../session-sharing-policy.js";
 import type { WorkerSessionTurnClaim } from "./placement-record.js";
 import type { WorkerSessionPlacementStore } from "./placement-store.js";
 import { bindWorkerTurnOwner } from "./placement-turn-claim-events.js";
 import type { WorkerTurnProcessResult } from "./tunnel-contract.js";
+import { workerApprovalTurnSource } from "./worker-approval-turn-source.js";
 import type { WorkerReplyMediaPreparer } from "./worker-reply-media.types.js";
 import { WorkerTurnExecutionError } from "./worker-turn-failure.js";
 import type { prepareWorkerTurnPrompt } from "./worker-turn-prompt.js";
@@ -196,10 +202,7 @@ export async function prepareWorkerAgentRuntimeIdentity(
       sessionKey: params.sessionKey,
       operationalRunInstance: admittedRunContext.operationalRunInstance,
       executionIdentityToken: admittedRunContext.executionIdentityToken,
-      turnSourceChannel: turn.messageChannel ?? turn.messageProvider,
-      turnSourceTo: turn.currentMessagingTarget ?? turn.currentChannelId,
-      turnSourceAccountId: turn.agentAccountId,
-      turnSourceThreadId: turn.currentThreadTs,
+      ...workerApprovalTurnSource(turn),
       gatewayUiCommandTarget: turn.gatewayUiCommandTarget,
       workerTurnClaim: owner.turnClaim,
       approvalAuthority: owner.delegatedAuthority,
@@ -275,6 +278,7 @@ export async function fitLaunchDescriptorWithRuntimeIdentity(params: {
   build: (identityToken: string, messages: WorkerTranscriptMessage[]) => WorkerLaunchPlan;
   messages: WorkerTranscriptMessage[];
   runtimeIdentity: AgentRuntimeIdentityTokenParams;
+  mintToken: (identity: AgentRuntimeIdentityTokenParams) => Promise<string>;
   measure: (plan: WorkerLaunchPlan) => number;
 }): Promise<WorkerLaunchFit> {
   const tokenBytes = measureAgentRuntimeIdentityTokenBytes(params.runtimeIdentity);
@@ -286,7 +290,7 @@ export async function fitLaunchDescriptorWithRuntimeIdentity(params: {
   if (plan.kind !== "launch") {
     return plan;
   }
-  const token = await mintAgentRuntimeIdentityToken(params.runtimeIdentity);
+  const token = await params.mintToken(params.runtimeIdentity);
   if (Buffer.byteLength(token, "utf8") !== tokenBytes) {
     throw new Error("Agent runtime identity changed while preparing worker launch");
   }
@@ -304,8 +308,15 @@ function fitLaunchDescriptor(
   messages: WorkerTranscriptMessage[],
   measure: (plan: WorkerLaunchPlan) => number,
 ): WorkerLaunchFit {
+  const originalPlan = build(messages);
+  const originalBytes = measure(originalPlan);
+  if (originalBytes <= WORKER_PROTOCOL_MAX_INFERENCE_PAYLOAD_BYTES) {
+    return { kind: "launch", plan: originalPlan };
+  }
   let initialMessages =
-    fitWorkerReplayImages(messages, (candidate) => measure(build(candidate))) ?? messages;
+    fitWorkerReplayImages(messages, (candidate) =>
+      candidate === messages ? originalBytes : measure(build(candidate)),
+    ) ?? messages;
   while (true) {
     const plan = build(initialMessages);
     const bytes = measure(plan);
@@ -421,6 +432,13 @@ export async function finalizeWorkerTurnResult(
     : undefined;
   if (!terminal || terminal.type !== "message" || terminal.message.role !== "assistant") {
     throw new Error("Cloud worker completed without a terminal assistant transcript message");
+  }
+  // The turn's rows, including any prompt delta on its user row, are committed: advance the series.
+  if (promptContext.commitSystemPrompt) {
+    await promptContext.commitSystemPrompt(completed, (run) =>
+      withSessionTranscriptWriteAssertion(resultTarget, assertResultCurrent, run),
+    );
+    assertResultCurrent();
   }
   // Reply accounting needs the admitted writer even when this turn did not compact.
   if (transcriptTarget.expectedWriterRunId !== undefined) {
@@ -592,6 +610,7 @@ export async function finalizeWorkerTurnResult(
 }
 
 export function assertSupportedTurn(params: SessionPlacementTurnParams) {
+  assertParticipationWorkerExecution(readRunOperatorAuthority(params)?.participationCeiling);
   if (params.clientTools?.length) {
     throw new Error("Cloud worker turns do not support client-provided tools");
   }
@@ -622,4 +641,55 @@ export function assertSupportedTurn(params: SessionPlacementTurnParams) {
     throw new Error(`Cloud worker turns require the OpenClaw runtime, not ${runtime}`);
   }
   return modelRef;
+}
+
+/** Carry the prepared execution posture and source facts required by the remote process owner. */
+export function prepareWorkerExecutionAssignment(params: {
+  operator: ReturnType<typeof readAdmittedRunOperatorAuthority>;
+  protocolFeatures: readonly string[];
+  supervisorSupportsRequesterProcessStop: boolean;
+  permissionMode: WorkerLaunchPlan["assignment"]["permissionMode"];
+  workspaceDir: string;
+  session: { agentId: string; sessionKey: string; sessionId: string };
+}) {
+  const { operator, protocolFeatures, permissionMode, workspaceDir } = params;
+  const retainRequester =
+    params.supervisorSupportsRequesterProcessStop &&
+    protocolFeatures.includes(WORKER_REQUESTER_PROCESS_STOP_PROTOCOL_FEATURE);
+  const sessions = operator?.readCurrentRoleFacts?.().policy?.sessions;
+  return {
+    workspaceDir,
+    ...(operator && retainRequester
+      ? {
+          requester: {
+            profileId: operator.profileId,
+            sessionWrite: {
+              scopes: [...operator.scopes],
+              ...(sessions
+                ? {
+                    sessions: {
+                      others: sessions.others,
+                      ...(sessions.maxInvitedAccess
+                        ? { maxInvitedAccess: sessions.maxInvitedAccess }
+                        : {}),
+                    },
+                  }
+                : {}),
+              ...(operator.openclawIdPrincipal
+                ? { principalKind: operator.openclawIdPrincipal.kind }
+                : {}),
+              admittedSend: wasSessionSendAdmitted(operator, {
+                agentId: params.session.agentId,
+                canonicalKey: params.session.sessionKey,
+                entry: { sessionId: params.session.sessionId },
+              }),
+            },
+            ...(operator.gatewayAccessGrant
+              ? { gatewayAccessGrant: operator.gatewayAccessGrant }
+              : {}),
+          },
+        }
+      : {}),
+    ...(permissionMode ? { permissionMode, workerContainmentRoot: workspaceDir } : {}),
+  };
 }

@@ -10,10 +10,10 @@ import type { CronStoredJob } from "../../../../src/cron/types.js";
 import { createTestGatewayScheduler } from "../../../../src/test-utils/gateway-scheduler-clock.js";
 import { createDeferred } from "../../../../test/helpers/promise.js";
 import type { CronJob } from "../../api/types.ts";
-import { invalidateStaleDeliveryRoute } from "../../pages/cron/delivery-conversations.ts";
 import { createCronJob, cronJobsListResponse } from "../../test-helpers/cron.ts";
 import { createMethodRequest, createStateWithRequest } from "./cron.test-support.ts";
-import { addCronJob, cancelCronEdit, startCronEdit } from "./index.ts";
+import { invalidateStaleDeliveryRoute } from "./form.ts";
+import { addCronJob, cancelCronEdit, startCronEdit, switchCronJobToScript } from "./index.ts";
 import type { CronFormState, CronState } from "./types.ts";
 
 function applyWirePatch(stored: CronStoredJob, params: unknown) {
@@ -60,7 +60,10 @@ function createSaveState(
 ) {
   return createStateWithRequest(
     createMethodRequest(
-      { "cron.status": { enabled, jobs: 1 } },
+      {
+        "cron.status": { enabled, jobs: 1 },
+        "cron.runs": { entries: [], hasMore: false, nextOffset: null },
+      },
       {
         "cron.update": (params) => {
           onPatch(applyWirePatch(stored, params));
@@ -79,6 +82,23 @@ async function saveAndReopen(state: CronState, readJob: () => CronJob) {
   cancelCronEdit(state, null);
   startCronEdit(state, readJob());
 }
+
+it.each([15, 600, 900, undefined])(
+  "Switch to script persists the deadline for saved timeout %s",
+  async (timeoutSeconds) => {
+    const stored = storedJob({
+      payload: {
+        kind: "agentTurn",
+        message: "Read the meter",
+        ...(timeoutSeconds === undefined ? {} : { timeoutSeconds }),
+      },
+    });
+    const state = createSaveState(stored);
+    await switchCronJobToScript(state, readPublicJob(stored), "return {};");
+    expect(state.cronError).toBeNull();
+    expect(stored.payload).toMatchObject({ kind: "script", timeoutSeconds: timeoutSeconds ?? 300 });
+  },
+);
 
 describe("automation save editor ownership", () => {
   it.each([true, false])("saves ordinary job policies enabled=%s", async (enabled) => {
@@ -141,6 +161,7 @@ describe("automation save editor ownership", () => {
       });
       expect(stored.delivery?.to).toBeUndefined();
       expect(stored.delivery?.threadId).toBeUndefined();
+      expect(stored.delivery?.bestEffort).toBeUndefined();
     }
   });
 
@@ -231,42 +252,41 @@ describe("automation save editor ownership", () => {
       expect(state.cronForm).toBe(reopenedForm);
       expect(state.cronForm.name).toBe("Newer unsaved edit");
       expect(state.cronError).toBe("New editor feedback");
-      expect(state.cronBusy).toBe(false);
+      expect(state.cronMutations.size).toBe(0);
       expect(state.cronJobs).toEqual([updated]);
     },
   );
 });
 
-it.each<
-  [
-    name: string,
-    patch: Partial<CronFormState>,
-    threadId: string | number,
-    expected: string | number | undefined,
-  ]
->([
-  ["recipient change", { deliveryTo: "-100new" }, 42, undefined],
-  ["account change", { deliveryAccountId: "new" }, 42, undefined],
-  ["channel change", { deliveryChannel: "last" }, 42, undefined],
+it.each<[string, Partial<CronFormState>, string | number, string | number | undefined]>([
+  ["recipient change", { deliveryTo: "-100new", failureAlertTo: "-100new" }, 42, undefined],
+  ["account change", { deliveryAccountId: "new", failureAlertAccountId: "new" }, 42, undefined],
+  ["channel change", { deliveryChannel: "last", failureAlertChannel: "last" }, 42, undefined],
   ["agent change", { agentId: "other" }, 42, undefined],
   ["cleared agent override", { clearAgent: true }, 42, undefined],
-  ["delivery disabled", { deliveryMode: "none" }, 42, undefined],
+  ["delivery disabled", { deliveryMode: "none", failureAlertMode: "disabled" }, 42, undefined],
   ["unchanged topic", { description: "Edited" }, 42, 42],
   ["zero topic", { description: "Edited" }, 0, 0],
-  ["recipient whitespace", { deliveryTo: " -100old " }, 42, 42],
-  ["account whitespace", { deliveryAccountId: " old " }, 42, 42],
+  ["recipient whitespace", { deliveryTo: " -100old ", failureAlertTo: " -100old " }, 42, 42],
+  ["account whitespace", { deliveryAccountId: " old ", failureAlertAccountId: " old " }, 42, 42],
   ["agent whitespace", { agentId: " writer " }, 42, 42],
-  ["replacement topic", { deliveryTo: "-100new", deliveryThreadId: "topic-new" }, 42, "topic-new"],
+  [
+    "replacement topic",
+    {
+      deliveryTo: "-100new",
+      deliveryThreadId: "new",
+      failureAlertTo: "-100new",
+      failureAlertThreadId: "new",
+    },
+    42,
+    "new",
+  ],
 ])("persists %s after saving and reopening", async (_name, patch, threadId, expected) => {
+  const route = { channel: "telegram", to: "-100old", accountId: "old", threadId };
   const stored = storedJob({
     agentId: "writer",
-    delivery: {
-      mode: "announce",
-      channel: "telegram",
-      to: "-100old",
-      accountId: "old",
-      threadId,
-    },
+    delivery: { mode: "announce", ...route },
+    failureAlert: route,
   });
   const readJob = () => readPublicJob(stored);
   const state = createSaveState(stored, readJob);
@@ -276,6 +296,8 @@ it.each<
   await saveAndReopen(state, readJob);
   expect(stored.delivery?.threadId).toBe(expected);
   expect(state.cronForm.deliveryThreadId).toBe(expected);
+  const alert = stored.failureAlert;
+  expect(typeof alert === "object" ? alert.threadId : undefined).toBe(expected);
 });
 
 it.each<

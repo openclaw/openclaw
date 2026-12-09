@@ -321,7 +321,9 @@ suite.define(() => {
       await page.clock.fastForward(30_001);
       await page.clock.runFor(100);
 
-      await page.getByText("Session did not connect within 30 seconds.", { exact: true }).waitFor();
+      await page
+        .getByText("The terminal session didn’t become ready in time.", { exact: true })
+        .waitFor();
       const close = await gateway.waitForRequest("terminal.close");
       expect(close.params).toEqual({ sessionId: "claude-terminal-timeout" });
       expect(await page.locator("openclaw-terminal-panel .tabstrip-tab").count()).toBe(0);
@@ -526,7 +528,7 @@ suite.define(() => {
     await expect.poll(() => thread.evaluate((element) => element.scrollTop)).toBe(0);
     await expect.poll(() => page.getByText("older question", { exact: true }).count()).toBe(1);
     await page.clock.runFor(500);
-    expect(await catalogPane.locator(".chat-history-sentinel").count()).toBe(0);
+    expect(await catalogPane.locator(".chat-history-boundary").count()).toBe(0);
     expect(await catalogPane.getByRole("button", { name: "Show earlier" }).count()).toBe(0);
     expect(await gateway.getRequests("sessions.catalog.read")).toHaveLength(exhaustedReadCount);
     await page.close();
@@ -657,7 +659,7 @@ suite.define(() => {
     await thread.evaluate((element) => {
       element.querySelector<HTMLButtonElement>(".chat-history-boundary__action")?.click();
     });
-    await expect.poll(() => page.locator(".chat-history-sentinel").count()).toBe(0);
+    await expect.poll(() => page.locator(".chat-history-boundary").count()).toBe(0);
     expect(await page.getByRole("button", { name: "Show earlier" }).count()).toBe(0);
     expect(await gateway.getRequests("chat.history")).toHaveLength(failedRequestCount + 2);
     await page.close();

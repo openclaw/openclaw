@@ -178,12 +178,26 @@ function hasConfiguredVisionModelAuthSignal(params: {
     if (
       profileIds.length > 0 ||
       hasEnv ||
-      resolveUsableCustomProviderApiKey({ cfg: params.config, provider: providerId })
+      resolveUsableCustomProviderApiKey({
+        cfg: params.config,
+        provider: providerId,
+        authStore: params.authStore,
+      })
     ) {
       return true;
     }
   }
   return false;
+}
+
+export function createBuiltInToolFactoryPolicyMatcher(params: {
+  config?: OpenClawConfig;
+  toolAllowlist?: string[];
+  toolDenylist?: string[];
+}) {
+  const allow = mergeBuiltInFactoryAllowlist(params.config?.tools?.allow, params.toolAllowlist);
+  const deny = mergeFactoryPolicyList(params.config?.tools?.deny, params.toolDenylist);
+  return createToolPolicyMatcher({ allow, deny });
 }
 
 export function resolveOptionalMediaToolFactoryPlan(params: {
@@ -195,12 +209,7 @@ export function resolveOptionalMediaToolFactoryPlan(params: {
   preparedModelRuntime?: PreparedModelRuntimeSnapshot;
 }): OptionalMediaToolFactoryPlan {
   const defaults = params.config?.agents?.defaults;
-  const toolAllowlist = mergeBuiltInFactoryAllowlist(
-    params.config?.tools?.allow,
-    params.toolAllowlist,
-  );
-  const toolDenylist = mergeFactoryPolicyList(params.config?.tools?.deny, params.toolDenylist);
-  const matches = createToolPolicyMatcher({ allow: toolAllowlist, deny: toolDenylist });
+  const matches = createBuiltInToolFactoryPolicyMatcher(params);
   const allowPdf = matches("pdf");
   const explicitPdf =
     hasExplicitToolModelConfig(defaults?.pdfModel) ||

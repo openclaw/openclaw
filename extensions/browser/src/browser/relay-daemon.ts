@@ -130,7 +130,6 @@ export async function runExtensionRelayDaemon(params: {
       finish("idle");
     }
   }, IDLE_POLL_MS);
-  idleTimer.unref?.();
 
   return {
     done: completion.promise,

@@ -14,7 +14,11 @@ import {
   Switch,
 } from "solid-js";
 import { registerSettingsSidebarEnglish } from "../i18n/locales/en-settings-sidebar.ts";
-import type { ConfigAutoSaveStatus } from "../lib/config/config-state-model.ts";
+import {
+  isConfigSaveFailureStatus,
+  type ConfigAutoSaveStatus,
+  type ConfigSaveFailureStatus,
+} from "../lib/config/config-state-model.ts";
 import { formatUiError } from "../lib/format-error.ts";
 import { t } from "../lib/reactive/i18n.ts";
 import { ConfigError } from "./config-error.tsx";
@@ -33,9 +37,11 @@ export type SettingsSaveIndicatorProps = {
   applying: boolean;
   applyDisabled: boolean;
   presentationRetired: () => Promise<void>;
+  retryBlockedByGateway: boolean;
   onRetry: () => Promise<unknown>;
   onSave: () => Promise<unknown>;
   onReload: () => Promise<unknown>;
+  onRefresh: () => Promise<unknown>;
   onApply: () => Promise<unknown>;
 };
 
@@ -52,20 +58,18 @@ function IndicatorAction(props: { label: string; busy: boolean; onClick: () => v
   );
 }
 
-type FailureKind = "error" | "rejected" | "recovery";
-type Failure = { kind: FailureKind; reason: string | null };
-
-const isFailure = (state: string | undefined): state is FailureKind =>
-  state === "error" || state === "rejected" || state === "recovery";
+type Failure = { kind: ConfigSaveFailureStatus; reason: string | null };
 
 export function SettingsSaveIndicator(props: SettingsSaveIndicatorProps) {
-  type Command = "retry" | "save" | "reload" | "apply";
+  type Command = "retry" | "save" | "reload" | "refresh" | "apply";
   const lifetime = createMemo(() => ({ retired: props.presentationRetired() }), {
     equals: (previous, next) => previous.retired === next.retired,
   });
   const presentation = createMemo(() => {
     const { retired } = lifetime();
-    const [command, setCommand] = createOptimistic<Command | null>(null);
+    const [command, setCommand] = createOptimistic<{ kind: Command; failure?: Failure } | null>(
+      null,
+    );
     const [saving, setSaving] = createOptimistic(false);
     const needsApply = createMemo(() => props.needsApply);
     return { retired, command, setCommand, saving, setSaving, needsApply };
@@ -81,7 +85,7 @@ export function SettingsSaveIndicator(props: SettingsSaveIndicatorProps) {
     view: ReturnType<typeof presentation>,
     pending: Promise<unknown>,
     retired: Promise<void>,
-    command: Command,
+    command: { kind: Command; failure?: Failure },
   ) {
     try {
       if (current(view)) {
@@ -106,6 +110,11 @@ export function SettingsSaveIndicator(props: SettingsSaveIndicatorProps) {
     if (busy() || (command === "apply" && props.applyDisabled)) {
       return;
     }
+    // Capture before the owner clears its failure while admitting the retry.
+    const presentedCommand = {
+      kind: command,
+      failure: command === "retry" ? failure() : undefined,
+    };
     const pending =
       command === "retry"
         ? props.onRetry()
@@ -113,17 +122,19 @@ export function SettingsSaveIndicator(props: SettingsSaveIndicatorProps) {
           ? props.onSave()
           : command === "reload"
             ? props.onReload()
-            : props.onApply();
+            : command === "refresh"
+              ? props.onRefresh()
+              : props.onApply();
     // Reload publishes its editor lock after draining writes. Keep that read
     // outside the write action so the lock can land before the read finishes.
     void setCompletion(
-      command === "reload"
+      command === "reload" || command === "refresh"
         ? Promise.race([pending, retired]).catch((error: unknown) => {
             if (current(view)) {
               throw error;
             }
           })
-        : Promise.resolve().then(() => present(view, pending, retired, command)),
+        : Promise.resolve().then(() => present(view, pending, retired, presentedCommand)),
     );
   }
   const saving = () => presentation().saving();
@@ -131,13 +142,17 @@ export function SettingsSaveIndicator(props: SettingsSaveIndicatorProps) {
   const status = createMemo(() => (props.saving ? "saving" : props.status));
   const state = createMemo(() => {
     const command = presentation().command();
-    if ((saving() && command === "apply") || props.applying) {
+    if ((saving() && command?.kind === "apply") || props.applying) {
       return "applying";
     }
     if (saving() || status() === "saving") {
       return "saving";
     }
-    if (["recovery", "rejected", "error", "paused", "conflict"].includes(status())) {
+    if (
+      ["recovery", "rejected", "error", "unconfirmed", "deferred", "paused", "conflict"].includes(
+        status(),
+      )
+    ) {
       return status();
     }
     if (props.pending) {
@@ -150,14 +165,17 @@ export function SettingsSaveIndicator(props: SettingsSaveIndicatorProps) {
   });
   // Retry keeps the failure in place until it has an outcome, so the card does not
   // collapse into Saving… and grow back when the same write fails again.
-  const retrying = () => saving() && presentation().command() === "retry";
+  const retrying = () => saving() && presentation().command()?.kind === "retry";
   const failure = createMemo<Failure | undefined>(
-    (previous) => {
+    () => {
+      if (retrying()) {
+        return presentation().command()?.failure;
+      }
       const shown = state();
-      if (isFailure(shown)) {
+      if (isConfigSaveFailureStatus(shown)) {
         return { kind: shown, reason: props.lastError?.trim() || null };
       }
-      return retrying() ? previous : undefined;
+      return undefined;
     },
     {
       equals: (previous, next) =>
@@ -196,13 +214,20 @@ export function SettingsSaveIndicator(props: SettingsSaveIndicatorProps) {
             ? t("configView.autoSaveSaving")
             : card.failure.kind === "rejected"
               ? t("configView.autoSaveRejected")
-              : t("configView.autoSaveFailed")}
+              : card.failure.kind === "deferred"
+                ? t("configView.autoSaveDeferred")
+                : t("configView.autoSaveFailed")}
         </span>
         <Show when={card.reason}>
           {(reason) => <p class="settings-save-indicator__reason">{reason()}</p>}
         </Show>
         <div class="settings-save-indicator__actions">
-          <Show when={card.failure.kind !== "recovery"}>
+          <Show
+            when={
+              card.failure.kind !== "recovery" &&
+              (card.failure.kind !== "error" || !props.retryBlockedByGateway)
+            }
+          >
             <button
               class="btn btn--sm primary settings-save-indicator__action"
               type="button"
@@ -212,14 +237,16 @@ export function SettingsSaveIndicator(props: SettingsSaveIndicatorProps) {
               {t("configView.retry")}
             </button>
           </Show>
-          <button
-            class="btn btn--sm btn--ghost settings-save-indicator__action"
-            type="button"
-            disabled={busy()}
-            onClick={discard}
-          >
-            {t("configView.discardChanges")}
-          </button>
+          <Show when={card.failure.kind !== "deferred" || props.pending}>
+            <button
+              class="btn btn--sm btn--ghost settings-save-indicator__action"
+              type="button"
+              disabled={busy()}
+              onClick={discard}
+            >
+              {t("configView.discardChanges")}
+            </button>
+          </Show>
         </div>
       </div>
     );
@@ -265,6 +292,20 @@ export function SettingsSaveIndicator(props: SettingsSaveIndicatorProps) {
                   {t("configView.autoSaveConflict")}
                 </span>
                 <IndicatorAction label={t("common.reload")} busy={busy()} onClick={discard} />
+              </Match>
+              <Match when={state() === "unconfirmed"}>
+                <div class="settings-save-indicator__actions">
+                  <IndicatorAction
+                    label={t("common.reload")}
+                    busy={busy()}
+                    onClick={() => submit("refresh")}
+                  />
+                  <IndicatorAction
+                    label={t("configView.discardChanges")}
+                    busy={busy()}
+                    onClick={discard}
+                  />
+                </div>
               </Match>
               <Match when={state() === "apply"}>
                 <button

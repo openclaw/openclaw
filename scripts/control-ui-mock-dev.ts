@@ -33,18 +33,18 @@ import type {
 } from "../ui/src/api/types.ts";
 import { activityPulseBoundaries } from "../ui/src/pages/activity/activity-pulse-window.ts";
 import type { ActivityTimeFilter } from "../ui/src/pages/activity/session-activity.ts";
+import { createControlUiChatHistoryMessage as chatHistoryMessage } from "../ui/src/test-helpers/control-ui-chat-history-fixtures.ts";
 import {
   controlUiSessionPath,
   createControlUiMockBootstrapConfig,
   createControlUiMockGatewayInitScript,
   createControlUiMockSameOriginGatewayScript,
-  prepareControlUiMockGatewayScenario,
-  type ControlUiMockGatewayScenario,
 } from "../ui/src/test-helpers/control-ui-e2e.ts";
+import { createControlUiMockSessionRow as sessionRow } from "../ui/src/test-helpers/control-ui-mock-session-row.ts";
 import {
-  createControlUiChatHistoryMessage as chatHistoryMessage,
-  createControlUiMockSessionRow as sessionRow,
-} from "../ui/src/test-helpers/control-ui-session-fixtures.ts";
+  prepareNativePluginMockGatewayScenario,
+  type NativeControlUiMockGatewayScenario,
+} from "../ui/src/test-helpers/control-ui-plugin-e2e.ts";
 import { workboardUi } from "../ui/src/test-helpers/control-ui-workboard-fixture.ts";
 import { buildWorkboardMocks } from "../ui/src/test-helpers/control-ui-workboard-fixtures.ts";
 import { installWorkboardBoardMock } from "../ui/src/test-helpers/control-ui-workboard-mocks.ts";
@@ -88,6 +88,7 @@ import {
   startSessionDesignSandbox,
   type SessionDesignSandbox,
 } from "./control-ui-mock-session-design.ts";
+import { buildSessionsHubFixture } from "./control-ui-mock-sessions-hub.ts";
 import { skillLibraryMockInitScript } from "./control-ui-mock-skill-library.ts";
 import { skillWorkshopMockInitScript } from "./control-ui-mock-skill-workshop.js";
 import { buildProfileUsageMocks } from "./control-ui-mock-usage.ts";
@@ -109,6 +110,7 @@ const FIXTURES = [
   "plugins-dense",
   "reactions",
   "session-design",
+  "sessions-hub",
   "sidebar-roster",
   "startup-pending",
   "swarm",
@@ -1031,7 +1033,12 @@ const MCP_EFFECTIVE_TOOLS = {
  * snapshot with the hash `config.set`/`config.apply` are guarded by.
  */
 function buildConfigMocks(
-  options: { fullSchema?: boolean; swarmEnabled?: boolean; workboardEnabled?: boolean } = {},
+  options: {
+    fullSchema?: boolean;
+    swarmEnabled?: boolean;
+    workboardEnabled?: boolean;
+    uiTheme?: string;
+  } = {},
 ) {
   const config = {
     logging: { level: "info", consoleTimestamps: true },
@@ -1040,7 +1047,12 @@ function buildConfigMocks(
     agents: { defaults: { thinkingDefault: "medium" } },
     commands: { native: "auto", nativeSkills: "auto" },
     models: { mode: "merge" },
-    ui: { prefs: { locale: "en" } },
+    ui: {
+      prefs: {
+        locale: "en",
+        ...(options.uiTheme ? { theme: options.uiTheme, themeMode: "system" } : {}),
+      },
+    },
     ...(options.swarmEnabled ? { tools: { swarm: true } } : {}),
     ...(options.workboardEnabled ? { plugins: { entries: { workboard: { enabled: true } } } } : {}),
     channels: {
@@ -1551,7 +1563,7 @@ function syntheticAvatar(color: "coral" | "green"): string {
 
 async function createChatPickerScenario(
   fixture?: CliOptions["fixture"],
-): Promise<ControlUiMockGatewayScenario> {
+): Promise<NativeControlUiMockGatewayScenario> {
   const baseTime =
     fixture === "session-design" ? Date.now() : Date.parse("2026-05-22T09:00:00.000Z");
   const rosterTime = Date.now();
@@ -1964,7 +1976,7 @@ async function createChatPickerScenario(
     tokenBudget: 300_000,
     continuationTurns: 3,
   };
-  const rosterSessions: NonNullable<ControlUiMockGatewayScenario["sessions"]> =
+  const rosterSessions: NonNullable<NativeControlUiMockGatewayScenario["sessions"]> =
     rosterAgents.flatMap((agent, index) => [
       sessionRow(`agent:${agent.id}:main`, agent.name, rosterTime - (index + 1) * 720_000, {
         agentId: agent.id,
@@ -2282,6 +2294,7 @@ async function createChatPickerScenario(
     fullSchema: fixture === "config-full",
     swarmEnabled: fixture === "swarm",
     workboardEnabled: fixture === "workboard" || fixture === "workboard-states",
+    uiTheme: process.env.MOCK_UI_THEME,
   });
   const fixtureSessionKey =
     fixture === "approval"
@@ -2404,7 +2417,7 @@ async function createChatPickerScenario(
       },
     ],
   } satisfies SystemChangesListResult;
-  const scenario: ControlUiMockGatewayScenario = {
+  const scenario: NativeControlUiMockGatewayScenario = {
     assistantAgentId: "main",
     assistantName: "Molty",
     defaultAgentId: "main",
@@ -2457,6 +2470,7 @@ async function createChatPickerScenario(
       "sessions.fork",
       "sessions.groups.delete",
       "sessions.groups.list",
+      "sessions.groups.create",
       "sessions.groups.put",
       "sessions.groups.rename",
       "sessions.patch",
@@ -2748,7 +2762,7 @@ async function createChatPickerScenario(
           },
         })),
       },
-      // Systems requests backup status on open; an empty status keeps its panel renderable.
+      // Settings › Agent defaults › Session requests backup status; an empty status keeps it renderable.
       "backup.status": { targets: [], schedules: [], locations: [] },
       "environments.list": {
         environments: [
@@ -3496,6 +3510,37 @@ async function createChatPickerScenario(
     scenario.repeatingSessionEvents = { events: [] };
     scenario.sessionGroups = [];
   }
+  if (fixture === "sessions-hub") {
+    const hub = buildSessionsHubFixture(Date.now());
+    scenario.sessions = hub.sessions;
+    scenario.repeatingSessionEvents = { events: [] };
+    scenario.sessionGroups = [...hub.groups];
+    scenario.bootstrapPreferences = {
+      profileId: selfProfile.id,
+      entries: { "ui.railShortcuts": hub.pins },
+    };
+    scenario.methodResponses = {
+      ...scenario.methodResponses,
+      "agents.list": {
+        agents: hub.agents.map(({ id, name, theme, emoji }) => ({
+          id,
+          name,
+          identity: { name, theme, emoji },
+          model: { primary: "example/model-small" },
+        })),
+        defaultId: "main",
+        mainKey: "main",
+        scope: "per-sender",
+      },
+      "agent.identity.get": {
+        cases: hub.agents.map(({ id, name, theme, emoji }) => ({
+          match: { agentId: id },
+          response: { agentId: id, name, theme, emoji, avatarStatus: "none" },
+        })),
+      },
+      "sessions.list": { cases: buildSessionListCases(hub.sessions, {}, hub.owners) },
+    };
+  }
   if (fixture === "inbox") {
     const mentionSenders = [
       { id: "mock-mira", label: "Mira" },
@@ -3654,7 +3699,7 @@ function escapeScriptContent(script: string): string {
 }
 
 async function createMockGatewayPlugin(
-  scenario: ControlUiMockGatewayScenario,
+  scenario: NativeControlUiMockGatewayScenario,
   fixture?: CliOptions["fixture"],
   sandbox?: SessionDesignSandbox,
 ): Promise<Plugin> {
@@ -3668,7 +3713,7 @@ async function createMockGatewayPlugin(
           ],
         }
       : scenario;
-  const prepared = await prepareControlUiMockGatewayScenario(
+  const prepared = await prepareNativePluginMockGatewayScenario(
     fixture === "workboard-states" ? { ...mockScenario, nativePlugins: [] } : mockScenario,
   );
   if (fixture === "workboard-states") {

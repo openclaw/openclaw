@@ -1,3 +1,4 @@
+import { UPDATE_ACTIVATION_TIMEOUT_REASON } from "../shared/update-outcome.js";
 import { MANAGED_HANDOFF_RUNTIME_ENTRY } from "./update-managed-service-handoff-runtime-assets.js";
 import { MANAGED_HANDOFF_SENTINEL_SOURCE } from "./update-managed-service-handoff-sentinel-source.js";
 
@@ -13,6 +14,15 @@ let handoffFailure;
 let terminalRuntimePath = params.recoveryModulePath;
 let serviceStoppedAtMs, serviceDowntimeMs;
 let recoveryObservation;
+
+// Child JSON is untyped. Keep malformed supplied reasons reportable before
+// typed classification, sentinel publication, and terminal recording consume them.
+function parseManagedUpdateResult(output) {
+  let result;
+  try { result = JSON.parse(output); } catch { return null; }
+  if (Object.hasOwn(result ?? {}, "reason") && typeof result.reason !== "string") result.reason = "managed-service-handoff-failed";
+  return result;
+}
 
 async function observeUnrecordedRecovery() {
   if (!triageFailure || typeof triageFailure.restored === "boolean" || !ownsManagedUpdateLease()) return;
@@ -113,11 +123,6 @@ async function finishManagedUpdateRun() {
   runOutcome = undefined;
 }
 
-function isFailedUpdateOutcome(status, reason) {
-  return status === "error" || (status === "skipped" &&
-    !params.nonFailureSkippedReasons.includes(reason));
-}
-
 async function captureManagedUpdateResult() {
   if (fs.existsSync(params.triageContextPath)) {
     triageFailure = { ...triageFailure, reason: closedUpdateResult?.reason ?? "managed-service-handoff-failed" };
@@ -188,8 +193,12 @@ function stagedRuntimePath() {
   return path.join(params.cwd, "runtime", ${JSON.stringify(MANAGED_HANDOFF_RUNTIME_ENTRY)});
 }
 
-function shouldRecoverInterruptedUpdater() {
+function shouldRecoverInterruptedUpdater(signal, result) {
   if (!params.runId || params.foregroundOrigin) return false;
+  // A finalizer deadline, like a killed updater, enters verified interrupted recovery.
+  const finalizerTimedOut = !signal && result?.status === "error" &&
+    result.reason === ${JSON.stringify(UPDATE_ACTIVATION_TIMEOUT_REASON)} && !result.recovery?.dataAtRisk;
+  if (!signal && result && !finalizerTimedOut) return false;
   return restorationArmed || readManagedHandoffGatewayStop()?.runId === params.runId;
 }
 
@@ -226,17 +235,21 @@ async function recoverInterruptedUpdater() {
       if (!ownsManagedUpdateLease()) throw new Error("managed update recovery ownership was lost");
     };
     const updaterStopped = !restorationArmed;
-    if (updaterStopped) {
+    const assertPendingStop = () => {
       const stop = readGatewayStop();
       if (stop?.runId !== params.runId || stop.started)
         throw new Error("Gateway stop intent was superseded by a later running service");
-    }
+    };
+    assertPendingStop();
     const recovered = await recoverInterruptedManagedUpdate({
       root: params.updateLeaseKey, runId: params.runId, owner: params.updateLeaseOwner,
       databaseIdentity: params.updateLeaseDatabaseIdentity, original: params.recovery,
       originalIdentity: originalInstallationIdentity, timeoutMs: params.recoveryTimeoutMs,
       assertCurrent,
       finalize: async () => {
+        // Recovery verified this installation before finalization. Repair can
+        // advance its schema even when it fails, so terminal writes must follow it.
+        terminalRuntimePath = params.recoveryModulePath;
         const repair = await runOwnedUpdateCommand("repair", params.finalizeCommandArgv,
           params.recoveryTimeoutMs, params.cwd, { ...process.env, OPENCLAW_UPDATE_RUN_HANDOFF: "1" });
         let repaired;
@@ -254,7 +267,7 @@ async function recoverInterruptedUpdater() {
     const restored = await restoreGatewayService(
       recovered.status === "rolled-back" ? "managed-service-handoff-cancelled" : reason,
       recovered.recovery, updaterStopped || recovered.status === "succeeded" ? "error" : undefined,
-      false, updaterStopped,
+      false, updaterStopped, assertPendingStop, true,
     );
     if (!restored) throw new Error("Recovered runtime could not restore Gateway readiness and identity");
     runOutcome = { status: recovered.status, reason: recovered.status === "succeeded"

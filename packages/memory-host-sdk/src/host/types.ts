@@ -223,7 +223,11 @@ export type MemoryIndexIdentityState =
     }
   | ({ status: "mismatched"; reason: string } & (
       | {
-          code: "provenance_version" | "chunking_version" | "embedding_input_format";
+          code:
+            | "provenance_version"
+            | "chunking_version"
+            | "embedding_input_format"
+            | "embedding_weights";
           owner: "openclaw";
           // Older-chunking corpus marker: set only when every configuration-owned
           // constraint (sources, scope hash, chunk settings, FTS tokenizer) still
@@ -285,7 +289,8 @@ export function resolveMemoryIndexIdentityDiagnostic(
     identity.owner === "openclaw" &&
     (identity.code === "provenance_version" ||
       identity.code === "chunking_version" ||
-      identity.code === "embedding_input_format")
+      identity.code === "embedding_input_format" ||
+      identity.code === "embedding_weights")
   ) {
     return {
       status: "mismatched",
@@ -384,7 +389,7 @@ export function resolveMemoryIndexSearchDiagnostic(
 
 export function resolveMemorySearchStaleness(
   status: Pick<MemoryProviderStatus, "custom" | "lastSyncError"> &
-    Partial<Pick<MemoryProviderStatus, "provider" | "requestedProvider">>,
+    Partial<Pick<MemoryProviderStatus, "provider" | "requestedProvider" | "dirty">>,
   agentId?: string,
 ): { stale: true; warning: string; action: string } | null {
   const diagnostic = resolveMemoryIndexIdentityDiagnostic(status);
@@ -393,7 +398,13 @@ export function resolveMemorySearchStaleness(
   }
   const reason = status.lastSyncError?.trim();
   if (!reason) {
-    return null;
+    return status.dirty
+      ? {
+          stale: true,
+          warning: "Memory index has pending updates. Results use the last published index.",
+          action: `Retry after background indexing, or run: ${formatMemoryIndexRebuildGuidance(status, agentId)}`,
+        }
+      : null;
   }
   return {
     stale: true,

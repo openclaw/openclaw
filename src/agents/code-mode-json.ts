@@ -268,10 +268,11 @@ export class CodeModeOutputState {
       };
       const fits = (candidate: ReturnType<typeof project>) => {
         const rendered = renderToolSearchControlText(
-          serializeToolSearchControlResult({ ...metadata, ...candidate.channels }, true),
+          serializeToolSearchControlResult({ ...metadata, ...candidate.channels }),
           networkContent,
+          { budget: this.modelBudget },
         );
-        return !rendered.truncated && toolResultFitsBudget(rendered.text, this.modelBudget);
+        return !rendered.overBudget && toolResultFitsBudget(rendered.text, this.modelBudget);
       };
       // Small results need their decoded channels anyway; reject large sources before decoding.
       const projection =
@@ -444,7 +445,7 @@ export class CodeModeOutputState {
             ...(params.error === undefined ? {} : { error: null }),
           };
           const measured = jsonBudget(
-            serializeToolSearchControlResult({ ...metadata, ...placeholders }, true),
+            serializeToolSearchControlResult({ ...metadata, ...placeholders }),
           );
           const nullChars = Object.keys(placeholders).length * 4;
           envelopeBudget = {

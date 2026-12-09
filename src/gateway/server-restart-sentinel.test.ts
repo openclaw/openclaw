@@ -5,7 +5,12 @@ import {
   loadTranscriptEvents,
   upsertSessionEntryCore,
 } from "../config/sessions/session-accessor.js";
-import { createUpdateRun, finishUpdateRun, getUpdateRun } from "../infra/update-run-ledger.js";
+import {
+  createUpdateRun,
+  finishUpdateRun,
+  getUpdateRun,
+  recordUpdateRunStep,
+} from "../infra/update-run-ledger.js";
 import { renderUpdateRunNotice, renderUpdateRunSummary } from "../infra/update-run-notice.js";
 import { onInternalSessionTranscriptUpdate } from "../sessions/transcript-events.js";
 import { closeOpenClawStateDatabaseAsync } from "../state/openclaw-state-db.js";
@@ -814,7 +819,7 @@ describe("scheduleRestartSentinelWake", () => {
     },
   );
 
-  it("appends and broadcasts the durable internal update outcome only once", async () => {
+  it("appends one internal completion notice after a Gateway restart and publishes it to the Control UI", async () => {
     const sessionKey = "agent:main:main";
     const sessionId = "internal-update-session";
     const storePath = testState.statePath("agents", "main", "sessions", "sessions.json");
@@ -1214,68 +1219,127 @@ describe("scheduleRestartSentinelWake", () => {
     expect(appends[1]).toEqual(appends[0]);
   });
 
-  it("delivers the activation Doctor rollback notice after the previous Gateway starts", async () => {
-    const actualSentinel = await vi.importActual<typeof import("../infra/restart-sentinel.js")>(
-      "../infra/restart-sentinel.js",
-    );
-    const { writeControlPlaneUpdateRestartSentinel } =
-      await import("../infra/update-control-plane-sentinel.js");
-    const sessionKey = "agent:ops:telegram:group:room-77";
-    const run = createUpdateRun({
-      trigger: "cli",
-      origin: {
+  it.each([false, true])(
+    "delivers the rollback notice through its captured owner (acknowledged=%s)",
+    async (acknowledged) => {
+      const actualSentinel = await vi.importActual<typeof import("../infra/restart-sentinel.js")>(
+        "../infra/restart-sentinel.js",
+      );
+      const { writeControlPlaneUpdateRestartSentinel } =
+        await import("../infra/update-control-plane-sentinel.js");
+      const sessionKey = "agent:ops:telegram:group:room-77";
+      const run = createUpdateRun({
+        trigger: "cli",
+        origin: {
+          sessionKey,
+          deliveryContext: {
+            channel: "telegram",
+            to: "room-77",
+            accountId: "bot",
+            threadId: "topic-7",
+          },
+        },
+      });
+      if (acknowledged) {
+        recordUpdateRunStep(run.runId, { step: "notice:ack", status: "completed" });
+      }
+      finishUpdateRun(run.runId, { status: "rolled-back", reason: "authority-check-failed" });
+      await writeControlPlaneUpdateRestartSentinel({
+        meta: { runId: run.runId, handoffId: "original-helper" },
+        result: {
+          status: "error",
+          mode: "npm",
+          reason: "authority-check-failed",
+          steps: [],
+          durationMs: 1,
+        },
+      });
+      const sentinel = (await actualSentinel.readRestartSentinel()) as RestartSentinel;
+      if (acknowledged) {
+        sentinel.payload.deliveryContext = {
+          channel: "telegram",
+          to: "changed-room",
+          accountId: "changed-account",
+        };
+        sentinel.payload.threadId = "changed-topic";
+      }
+      mocks.readRestartSentinel.mockResolvedValue(sentinel);
+      mocks.resolveOutboundTarget.mockImplementation((params) => ({
+        ok: true,
+        to: params?.to ?? "missing",
+      }));
+      mocks.getRuntimeConfig.mockReturnValue({
+        commands: { ownerAllowFrom: ["telegram:room-77", "telegram:changed-room"] },
+      });
+      await wakeRestartSentinel();
+      expect(mocks.loadSessionEntryAsync).toHaveBeenCalledWith(
         sessionKey,
-        deliveryContext: {
+        expect.objectContaining({
+          env: expect.objectContaining({ OPENCLAW_STATE_DIR: process.env.OPENCLAW_STATE_DIR }),
+        }),
+      );
+      expect(mocks.resolveSystemMainSessionTarget).not.toHaveBeenCalled();
+      expect(mocks.deliverOutboundPayloads).toHaveBeenCalledWith(
+        expect.objectContaining({
           channel: "telegram",
           to: "room-77",
           accountId: "bot",
           threadId: "topic-7",
-        },
-      },
-    });
-    finishUpdateRun(run.runId, { status: "rolled-back", reason: "authority-check-failed" });
-    await writeControlPlaneUpdateRestartSentinel({
-      meta: { runId: run.runId, handoffId: "original-helper" },
-      result: {
-        status: "error",
-        mode: "npm",
+          payloads: [
+            expect.objectContaining({
+              text: expect.stringContaining("returned to the previous version"),
+            }),
+          ],
+        }),
+      );
+      if (acknowledged) {
+        await wakeRestartSentinel();
+        expect(mocks.enqueueDeliveryOnce).toHaveBeenCalledWith(
+          expect.anything(),
+          `update-run-finished:${run.runId}`,
+        );
+        expect(mocks.deliverOutboundPayloads).toHaveBeenCalledTimes(1);
+      }
+      expect(getUpdateRun(run.runId)).toMatchObject({
+        status: "rolled-back",
         reason: "authority-check-failed",
-        steps: [],
-        durationMs: 1,
-      },
-    });
-    mocks.readRestartSentinel.mockResolvedValue(
-      (await actualSentinel.readRestartSentinel()) as RestartSentinel,
-    );
-    mocks.resolveOutboundTarget.mockReturnValue({ ok: true, to: "room-77" });
-    setNoticeOwner("telegram:room-77");
-    await wakeRestartSentinel();
-    expect(mocks.loadSessionEntryAsync).toHaveBeenCalledWith(
-      sessionKey,
-      expect.objectContaining({
-        env: expect.objectContaining({ OPENCLAW_STATE_DIR: process.env.OPENCLAW_STATE_DIR }),
-      }),
-    );
-    expect(mocks.resolveSystemMainSessionTarget).not.toHaveBeenCalled();
-    expect(mocks.deliverOutboundPayloads).toHaveBeenCalledWith(
-      expect.objectContaining({
-        channel: "telegram",
-        to: "room-77",
-        accountId: "bot",
-        threadId: "topic-7",
-        payloads: [
-          expect.objectContaining({
-            text: expect.stringContaining("returned to the previous version"),
-          }),
-        ],
-      }),
-    );
-    expect(getUpdateRun(run.runId)).toMatchObject({
-      status: "rolled-back",
-      reason: "authority-check-failed",
-      verification: { noticeDelivered: true },
-    });
-  });
+        verification: { noticeDelivered: true },
+      });
+    },
+  );
+
+  it.each([false, true])(
+    "consumes a failed completion owner without resending (settlement pending=%s)",
+    async (settlementPending) => {
+      const run = createUpdateRun({
+        trigger: "chat",
+        origin: {
+          sessionKey: "agent:main:main",
+          deliveryContext: { channel: "telegram", to: "room-77", accountId: "bot" },
+        },
+      });
+      recordUpdateRunStep(run.runId, { step: "notice:ack", status: "completed" });
+      finishUpdateRun(run.runId, { status: "succeeded" });
+      mocks.readRestartSentinel.mockResolvedValue(
+        sentinelFixture({
+          kind: "update",
+          status: "ok",
+          ts: 123,
+          stats: { mode: "npm", runId: run.runId },
+        }),
+      );
+      mocks.findDeliveryIntentOwner.mockResolvedValue({
+        namespace: "prepared",
+        status: "failed",
+        ...(settlementPending ? { settlementPending: true } : {}),
+      });
+      await wakeRestartSentinel();
+      expect(mocks.clearSentinel).toHaveBeenCalledWith(123, queueContext.environment);
+      expect(mocks.enqueueDeliveryOnce).not.toHaveBeenCalled();
+      expect(mocks.deliverOutboundPayloads).not.toHaveBeenCalled();
+      expect(getUpdateRun(run.runId)?.verification.noticeDelivered).not.toBe(true);
+    },
+  );
 
   it("preserves an explicit targetless CLI note", async () => {
     const sessionKey = "agent:ops:main";
@@ -1450,4 +1514,3 @@ describe("scheduleRestartSentinelWake", () => {
     expect(mocks.enqueueSessionEvent).not.toHaveBeenCalled();
   });
 });
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

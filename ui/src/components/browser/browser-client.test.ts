@@ -1,5 +1,6 @@
 import { runInNewContext } from "node:vm";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { createDeferred } from "../../../../test/helpers/promise.js";
 import { i18n } from "../../i18n/index.ts";
 import {
   scrollBrowserBy,
@@ -194,7 +195,7 @@ describe("downloadBrowserDocument", () => {
           "https://assets.example.test/report",
           new AbortController().signal,
         ),
-      ).rejects.toThrow("Couldn’t download this file. No file was returned. Try again.");
+      ).rejects.toThrow("The browser didn’t return the information needed to save the file.");
     },
   );
 });
@@ -217,7 +218,7 @@ describe("fetchBrowserScreenshotDataUrl", () => {
         authToken: null,
         path: "/tmp/missing.png",
       }),
-    ).rejects.toThrow("Couldn’t load the screenshot (404). Try again.");
+    ).rejects.toThrow("The screenshot request failed (HTTP 404).");
     expect(cancel).toHaveBeenCalledOnce();
     expect(vi.getTimerCount()).toBe(0);
   });
@@ -252,18 +253,21 @@ describe("fetchBrowserScreenshotDataUrl", () => {
     expect(url).toBe("/openclaw/__openclaw__/assistant-media?source=%2Ftmp%2Fbrowser+shot.png");
     expect(init?.signal?.aborted).toBe(false);
 
-    const outcome = expect(request).rejects.toMatchObject({ name: "TimeoutError" });
+    const outcome = request.catch((error: unknown) => error);
     await vi.advanceTimersByTimeAsync(29_999);
     expect(init?.signal?.aborted).toBe(false);
     await vi.advanceTimersByTimeAsync(1);
 
-    await outcome;
+    expect(await outcome).toMatchObject({
+      name: "TimeoutError",
+      message: "The screenshot took too long to load.",
+    });
     expect(init?.signal?.aborted).toBe(true);
   });
 
   it("aborts a stalled screenshot body after the request deadline", async () => {
     vi.useFakeTimers();
-    let bodyReadStarted = false;
+    const bodyReadStarted = createDeferred();
     const fetchMock = vi.fn<typeof fetch>(async (_input, init) => {
       const signal = init?.signal;
       if (!signal) {
@@ -272,7 +276,7 @@ describe("fetchBrowserScreenshotDataUrl", () => {
       return {
         ok: true,
         blob: async () => {
-          bodyReadStarted = true;
+          bodyReadStarted.resolve();
           return await new Promise<Blob>((_resolve, reject) => {
             const rejectWithAbortReason = () => reject(signal.reason as Error);
             if (signal.aborted) {
@@ -292,9 +296,7 @@ describe("fetchBrowserScreenshotDataUrl", () => {
       path: "/tmp/browser shot.png",
     });
     const [, init] = fetchMock.mock.calls[0] ?? [];
-    await Promise.resolve();
-    await Promise.resolve();
-    expect(bodyReadStarted).toBe(true);
+    await bodyReadStarted.promise;
     expect(init?.signal?.aborted).toBe(false);
 
     const outcome = expect(request).rejects.toMatchObject({ name: "TimeoutError" });
@@ -305,6 +307,34 @@ describe("fetchBrowserScreenshotDataUrl", () => {
     await outcome;
     expect(init?.signal?.aborted).toBe(true);
   });
+
+  it.each(["load", "error"])(
+    "reports the screenshot read fallback on an incomplete %s event",
+    async (event) => {
+      vi.stubGlobal(
+        "fetch",
+        vi.fn<typeof fetch>(async () => new Response("screenshot bytes")),
+      );
+      vi.stubGlobal(
+        "FileReader",
+        class extends EventTarget {
+          result = null;
+          error = null;
+          readAsDataURL() {
+            queueMicrotask(() => this.dispatchEvent(new Event(event)));
+          }
+        },
+      );
+
+      await expect(
+        fetchBrowserScreenshotDataUrl({
+          resourceBasePath: "/openclaw",
+          authToken: null,
+          path: "/tmp/screenshot.png",
+        }),
+      ).rejects.toThrow("Your browser couldn’t read the screenshot it received.");
+    },
+  );
 
   it("localizes screenshot failures while preserving the HTTP status", async () => {
     i18n.registerTranslation("pt-BR", {

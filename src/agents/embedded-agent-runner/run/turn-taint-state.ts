@@ -1,14 +1,27 @@
-import type { ToolOutcomeObservation } from "../../agent-tools.before-tool-call.js";
+import { getInternalToolResultContentSource } from "../../../../packages/agent-core/src/internal-hooks.js";
+import { getAgentToolExecutionContext } from "../../../../packages/agent-core/src/tool-execution-context.js";
+import { messageTaintsTurn } from "../../../../packages/agent-core/src/turn-taint.js";
+import { hasNetworkChildResult } from "../../../sessions/session-controller.child-result.js";
+import type { ReplyOperation } from "../../../sessions/session-controller.contracts.js";
+import type { ToolOutcomeObservation } from "../../tool-outcome-observation.js";
 
 /** Sticky current-turn taint shared by retries and runtime-specific tool owners. */
-export function createAgentTurnTaintState(initiallyTainted = false) {
+export function createAgentTurnTaintState(initiallyTainted = false, operation?: ReplyOperation) {
   let tainted = initiallyTainted;
   return {
-    observe(observation: ToolOutcomeObservation): void {
-      if (!observation.presentationOnly && observation.resultContentSource === "network") {
+    observe: (observation: ToolOutcomeObservation): void => {
+      if (
+        !observation.presentationOnly &&
+        (observation.resultContentSource || getInternalToolResultContentSource(observation))
+      ) {
         tainted = true;
       }
     },
-    isTainted: () => tainted,
+    isTainted: () => {
+      const assistant = getAgentToolExecutionContext()?.assistantMessage;
+      return (tainted ||=
+        hasNetworkChildResult(operation) ||
+        (assistant !== undefined && messageTaintsTurn(assistant)));
+    },
   };
 }

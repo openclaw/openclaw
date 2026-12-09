@@ -8,6 +8,8 @@ import { hasOperatorReadAccess } from "../../app/operator-access.ts";
 import { t } from "../../i18n/index.ts";
 import { copyToClipboard } from "../clipboard.ts";
 import { formatUiError, formatUiExternalText } from "../format-error.ts";
+import { isGatewayAccessDeniedError } from "../gateway-errors.ts";
+import { parseJson5Text } from "../json5-runtime.ts";
 import { showToast } from "../toast.ts";
 import type { AppliedConfigRefresh } from "./applied-refresh.ts";
 import {
@@ -22,7 +24,11 @@ import {
   type ConfigWriteAck,
   type ConfigPatchAck,
 } from "./config-draft-model.ts";
-import { loadConfigSnapshot, refreshConfigSnapshotAfterMutation } from "./config-gateway-read.ts";
+import {
+  loadConfigSnapshot,
+  refreshConfigSnapshotAfterMutation,
+  type ConfigSnapshotLoadOptions,
+} from "./config-gateway-read.ts";
 import {
   configMutationFailure,
   isDefinitiveConfigMutationRejection,
@@ -33,6 +39,7 @@ import {
   markConfigAwaitingApply,
   resolveEditableSnapshotConfig,
   type ConfigGatewayClient,
+  type ConfigReadResult,
   type LoadConfigOptions,
   type RuntimeConfigState,
   type RuntimeConfigGateway,
@@ -73,6 +80,7 @@ export type ConfigPatchOptions = {
   replacePaths?: string[];
   /** Caller-owned lifecycle/access guard, rechecked at the final dispatch boundary. */
   canDispatch?: () => boolean;
+  onValidationRejected?: () => void;
 };
 
 export type ConfigPatchBuildResult = { options: ConfigPatchOptions } | { error: string };
@@ -85,7 +93,8 @@ export type RuntimeConfigExternalMutationResult<T> =
     }
   | {
       ok: false;
-      reason: "conflict" | "error" | "rejected" | "suspended" | "unavailable";
+      /** `deferred`: saved, and the Gateway applies it once a busy plugin reload finishes. */
+      reason: "conflict" | "deferred" | "error" | "rejected" | "suspended" | "unavailable";
       error: string;
       /** With `saveStatus`: whether the shared save status shows this failure. */
       reported?: boolean;
@@ -116,6 +125,10 @@ export type ConfigMethod =
   | "config.openFile"
   | "config.schema";
 
+export type ConfigFieldFailureReporter = (
+  reason: "unconfirmed" | "rejected" | "deferred" | "discard-read-failed",
+) => boolean;
+
 export type ConfigWriteCoordinator = {
   hasUnacknowledgedDraftWrite: () => boolean;
   applySnapshot: (snapshot: ConfigSnapshot, options?: LoadConfigOptions) => void;
@@ -123,15 +136,19 @@ export type ConfigWriteCoordinator = {
   removeFormValue: (path: Array<string | number>) => void;
   setRaw: (value: string) => void;
   discardDraft: (options?: { reloadOnly?: boolean }) => Promise<void>;
-  discardFormValue: (path: Array<string | number>) => Promise<boolean>;
+  discardFormValue: (
+    path: Array<string | number>,
+    reportFailure?: ConfigFieldFailureReporter,
+  ) => Promise<boolean>;
   setWritesSuspended: (suspended: boolean, refreshAdmission?: () => Promise<void>) => void;
   waitForPendingWrites: () => Promise<void>;
-  flushFormChanges: () => Promise<boolean>;
+  flushFormChanges: (reportFailure?: ConfigFieldFailureReporter) => Promise<boolean>;
   save: (options?: { canDispatch?: () => boolean }) => Promise<boolean>;
+  readonly retryBlockedByGateway: boolean;
   retry: () => Promise<boolean>;
   apply: () => Promise<boolean>;
   stageDefaultAgent: (agentId: string) => boolean;
-  patch: (options: ConfigPatchOptions) => Promise<boolean>;
+  patch: (options: ConfigPatchOptions, onFailureReported?: () => void) => Promise<boolean>;
   patchFromSnapshot: (build: ConfigPatchBuilder) => Promise<boolean>;
   runExternalMutation: <T>(
     task: (client: GatewayBrowserClient) => Promise<T>,
@@ -149,8 +166,10 @@ export type ConfigWriteCoordinatorContext = {
   resetLoads: () => void;
   resetConfigLoad: () => void;
   refreshConnectionState: (
-    beforeApplySnapshot?: () => void,
-    preservePendingChanges?: boolean,
+    options?: Pick<
+      ConfigLoadOptions,
+      "background" | "beforeApplySnapshot" | "preservePendingChanges"
+    >,
   ) => Promise<boolean>;
   canCallConfigMethod: (method: ConfigMethod) => boolean;
   appliedRefresh: AppliedConfigRefresh;
@@ -202,14 +221,25 @@ export async function executeConfigExternalMutation<T>(
       };
     }
     const outcome = configMutationFailure(state, error);
+    const deferred =
+      outcome.status !== "conflict" &&
+      error instanceof GatewayRequestError &&
+      isRecord(error.details) &&
+      isDeferredApplication(error.details);
+    if (deferred) {
+      // Saved but not applied: applied-revision polling retires the waiting status.
+      state.configNeedsApply = true;
+    }
     return {
       ok: false,
       reason:
         outcome.status === "conflict"
           ? "conflict"
-          : isDefinitiveConfigMutationRejection(error)
-            ? "rejected"
-            : "error",
+          : deferred
+            ? "deferred"
+            : isDefinitiveConfigMutationRejection(error)
+              ? "rejected"
+              : "error",
       error: outcome.message,
     };
   }
@@ -267,9 +297,7 @@ export async function executeConfigExternalMutation<T>(
   }
 }
 
-type ConfigLoadOptions = LoadConfigOptions & {
-  background?: boolean;
-  beforeApplySnapshot?: () => void;
+type ConfigLoadOptions = Omit<ConfigSnapshotLoadOptions, "snapshotOwner"> & {
   draftWrites?: Pick<ConfigWriteCoordinator, "hasUnacknowledgedDraftWrite" | "applySnapshot">;
 };
 
@@ -304,7 +332,7 @@ export function refreshConfigAfterMutation(
   });
 }
 
-export async function loadConfigSchema(state: RuntimeConfigState): Promise<Result<void, string>> {
+export async function loadConfigSchema(state: RuntimeConfigState): Promise<ConfigReadResult> {
   const client = state.client;
   if (
     !client ||
@@ -333,7 +361,7 @@ export async function loadConfigSchema(state: RuntimeConfigState): Promise<Resul
         state.configAutoSaveStatus = "error";
       }
     }
-    return failure(message);
+    return { ...failure(message), ...(isGatewayAccessDeniedError(err) ? { denied: true } : {}) };
   } finally {
     if (isCurrentConfigConnection(state, client, connectionEpoch)) {
       state.configSchemaLoading = false;
@@ -349,11 +377,120 @@ export type ConfigSubmission = ConfigSubmittedDraft & {
 };
 export type ConfigSubmissionObserver = (submission: ConfigSubmission) => void;
 
+function isDeferredApplication(details: Record<string, unknown>): boolean {
+  return isRecord(details.application) && details.application.status === "deferred";
+}
+
+function persistedConfigReceipt(error: unknown): { ack: ConfigWriteAck; deferred: boolean } | null {
+  return error instanceof GatewayRequestError &&
+    isGatewayProtocolResponseError(error) &&
+    error.gatewayCode === ErrorCodes.UNAVAILABLE &&
+    isRecord(error.details) &&
+    error.details.publication !== "partial" &&
+    error.details.publication !== "complete" &&
+    isConfigWriteAck(error.details.persistedConfig)
+    ? {
+        ack: error.details.persistedConfig,
+        deferred: isDeferredApplication(error.details),
+      }
+    : null;
+}
+
+function formatConfigDraftMutationError(error: unknown, submittedRaw: string | null): string {
+  const formatted = formatUiError(error);
+  let message = error instanceof GatewayRequestError ? `${error.name}: ${formatted}` : formatted;
+  if (!submittedRaw || !(error instanceof GatewayRequestError) || !isRecord(error.details)) {
+    return message;
+  }
+  const issues = error.details.issues;
+  if (!Array.isArray(issues)) {
+    return message;
+  }
+  const summaryPrefix = `${error.name}: invalid config: `;
+  if (!message.startsWith(summaryPrefix)) {
+    return message;
+  }
+  let submittedForm: unknown;
+  try {
+    submittedForm = parseJson5Text(submittedRaw);
+  } catch {
+    return message;
+  }
+  if (!isRecord(submittedForm)) {
+    return message;
+  }
+  let offset = summaryPrefix.length;
+  for (const issue of issues) {
+    if (
+      !isRecord(issue) ||
+      typeof issue.path !== "string" ||
+      typeof issue.message !== "string" ||
+      !message.startsWith(`${issue.path}: ${issue.message}`, offset)
+    ) {
+      break;
+    }
+    const displayPath = formatConfigIssuePathFromDraft(issue.path, submittedForm);
+    if (displayPath !== issue.path) {
+      message = `${message.slice(0, offset)}${displayPath}${message.slice(offset + issue.path.length)}`;
+    }
+    offset += displayPath.length + 2 + issue.message.length;
+    if (!message.startsWith("; ", offset)) {
+      break;
+    }
+    offset += 2;
+  }
+  return message;
+}
+
+function formatConfigIssuePathFromDraft(path: string, draft: unknown): string {
+  const segments = path.split(".");
+
+  const visit = (value: unknown, offset: number): string[] => {
+    if (offset === segments.length) {
+      return [""];
+    }
+    const segment = segments[offset];
+    if (segment === undefined) {
+      return [];
+    }
+    if (Array.isArray(value)) {
+      const index = Number(segment);
+      if (!/^\d+$/u.test(segment) || !Number.isSafeInteger(index) || !Object.hasOwn(value, index)) {
+        return [segments.slice(offset).join(".")];
+      }
+      return visit(value[index], offset + 1).map((tail) =>
+        tail ? `#${index + 1}.${tail}` : `#${index + 1}`,
+      );
+    }
+    if (!isRecord(value)) {
+      return [segments.slice(offset).join(".")];
+    }
+
+    const matches = Object.keys(value).flatMap((key) => {
+      const keySegments = key.split(".");
+      if (
+        keySegments.length > segments.length - offset ||
+        !keySegments.every((keySegment, index) => keySegment === segments[offset + index])
+      ) {
+        return [];
+      }
+      return visit(value[key], offset + keySegments.length).map((tail) =>
+        tail ? `${key}.${tail}` : key,
+      );
+    });
+    return matches.length > 0 ? matches : [segments.slice(offset).join(".")];
+  };
+
+  const displayPaths = new Set(visit(draft, 0));
+  return displayPaths.size === 1 ? (displayPaths.values().next().value ?? path) : path;
+}
+
 export async function submitConfigDraft(
   state: RuntimeConfigState,
   mode: "auto" | "save" | "apply",
   onSubmitted: ConfigSubmissionObserver | undefined,
   canDispatch: () => boolean,
+  reportFailure?: ConfigFieldFailureReporter,
 ): Promise<boolean> {
   const client = state.client;
   const canSubmitDraft = () =>
@@ -438,18 +575,43 @@ export async function submitConfigDraft(
     return true;
   } catch (err) {
     if (isCurrent()) {
-      const outcome = configMutationFailure(state, err, submittedFormRaw);
+      const persisted = persistedConfigReceipt(err);
+      if (submission && persisted) {
+        onSubmitted?.({ ...submission, ack: persisted.ack });
+        const adoptedStatus = adoptConfigWriteAck(state, submission, persisted.ack);
+        state.configNeedsApply = true;
+        if (adoptedStatus === "conflict") {
+          return false;
+        }
+      }
+      const outcome = configMutationFailure(
+        state,
+        err,
+        formatConfigDraftMutationError(err, submittedFormRaw),
+      );
+      const rejected = isDefinitiveConfigMutationRejection(err);
       // A response can follow persistence without completing runtime apply.
       // Only a pre-write refusal or confirmed rollback retires the receipt.
-      if (
-        submission &&
-        state.configRecoveryError === null &&
-        isDefinitiveConfigMutationRejection(err)
-      ) {
+      if (submission && state.configRecoveryError === null && rejected) {
         onSubmitted?.({ ...submission, rejected: true });
+        reportFailure?.("rejected");
       }
-      state.lastError = outcome.message;
-      state.configAutoSaveStatus = outcome.status;
+      const unconfirmed =
+        submission !== null &&
+        !rejected &&
+        !persisted &&
+        outcome.status === "error" &&
+        state.configRecoveryError === null;
+      if (unconfirmed && reportFailure?.("unconfirmed")) {
+        state.lastError = null;
+        state.configAutoSaveStatus = "unconfirmed";
+      } else {
+        state.lastError = outcome.message;
+        state.configAutoSaveStatus = persisted?.deferred ? "deferred" : outcome.status;
+        if (submission && persisted?.deferred) {
+          reportFailure?.("deferred");
+        }
+      }
     }
     return false;
   } finally {
@@ -498,11 +660,11 @@ export async function patchConfig(
   state: RuntimeConfigState,
   options: ConfigPatchOptions,
   onSubmitted: ConfigSubmissionObserver,
-): Promise<boolean> {
+): Promise<"saved" | "failed" | "reported-failure"> {
   const client = state.client;
   const currentSnapshot = state.configSnapshot;
   if (!client || !state.connected || !currentSnapshot) {
-    return false;
+    return "failed";
   }
   const connectionEpoch = currentConfigConnectionEpoch(state);
   const baseHash = currentSnapshot.hash;
@@ -510,10 +672,10 @@ export async function patchConfig(
   if (!baseHash || !currentConfig) {
     state.lastError = "Config hash missing; refresh and retry.";
     state.configAutoSaveStatus = "conflict";
-    return false;
+    return "reported-failure";
   }
   if (options.canDispatch && !options.canDispatch()) {
-    return false;
+    return "failed";
   }
   const draftStatus = state.configFormDirty ? state.configAutoSaveStatus : "idle";
   const submitted = {
@@ -539,7 +701,7 @@ export async function patchConfig(
     };
     onSubmitted({ ...submitted, ack: receipt });
     if (!isCurrentConfigConnection(state, client, connectionEpoch)) {
-      return false;
+      return "failed";
     }
     const adoptedStatus = adoptConfigWriteAck(state, submitted, receipt, {
       raw: ack.noop === true ? currentSnapshot.raw : undefined,
@@ -559,31 +721,28 @@ export async function patchConfig(
     if (state.configAutoSaveStatus === "saved") {
       state.configSaveReceipts += 1;
     }
-    return true;
+    return "saved";
   } catch (err) {
     if (isCurrentConfigConnection(state, client, connectionEpoch)) {
-      if (
-        err instanceof GatewayRequestError &&
-        isGatewayProtocolResponseError(err) &&
-        err.gatewayCode === ErrorCodes.UNAVAILABLE &&
-        isRecord(err.details) &&
-        err.details.publication !== "partial" &&
-        err.details.publication !== "complete" &&
-        isConfigWriteAck(err.details.persistedConfig)
-      ) {
+      const persisted = persistedConfigReceipt(err);
+      if (persisted) {
         // This negative response confirms persistence, not runtime application.
-        onSubmitted({ ...submitted, ack: err.details.persistedConfig });
-        const adoptedStatus = adoptConfigWriteAck(state, submitted, err.details.persistedConfig);
+        onSubmitted({ ...submitted, ack: persisted.ack });
+        const adoptedStatus = adoptConfigWriteAck(state, submitted, persisted.ack);
         state.configNeedsApply = true;
         if (adoptedStatus === "conflict") {
-          return false;
+          return "reported-failure";
         }
       }
       const outcome = configMutationFailure(state, err);
       state.lastError = outcome.message;
-      state.configAutoSaveStatus = outcome.status;
+      state.configAutoSaveStatus = persisted?.deferred ? "deferred" : outcome.status;
+      if (outcome.status === "rejected") {
+        options.onValidationRejected?.();
+      }
+      return "reported-failure";
     }
-    return false;
+    return "failed";
   }
 }
 

@@ -13,7 +13,7 @@ vi.mock("../infra/net/fetch-guard.js", () => ({
 
 import { sendGatewayCronWebhook } from "./server-cron-notifications.js";
 
-function sendWebhook(overrides: Partial<Parameters<typeof sendGatewayCronWebhook>[0]> = {}) {
+function sendWebhook(overrides: Partial<Parameters<typeof sendGatewayCronWebhook>[0]>) {
   const job = makeCronJob({
     delivery: { mode: "webhook", to: "https://example.invalid/cron" },
   });

@@ -118,6 +118,7 @@ describe("learn command", () => {
     });
     params.agentId = "isolated";
     params.sessionKey = "global";
+    params.runtimePolicySessionKey = "global";
 
     const result = await handleLearn(params);
 
@@ -143,7 +144,7 @@ describe("learn command", () => {
           },
         },
       });
-      params.ctx.RuntimePolicySessionKey = "agent:isolated:webchat:test";
+      params.runtimePolicySessionKey = "agent:isolated:webchat:test";
 
       const result = await handleLearn(params);
 
@@ -377,7 +378,7 @@ describe("learn command", () => {
       });
 
       expect(nonOwner?.reply?.text).toContain("not authorized to use this owner-only command");
-      expect(unauthorized).toEqual({ shouldContinue: false });
+      expect(unauthorized?.reply?.text).toContain("`commands.allowFrom` does not include");
       expect(missingAdmin?.reply?.text).toBe(
         "❌ /learn undo requires operator.admin for gateway clients.",
       );

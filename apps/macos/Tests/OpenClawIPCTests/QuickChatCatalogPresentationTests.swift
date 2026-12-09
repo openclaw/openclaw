@@ -35,8 +35,11 @@ struct QuickChatCatalogPresentationTests {
         let gateway = Self.makeGateway(fixture: fixture)
         let model = Self.makeModel(gateway: gateway)
         let controller = QuickChatController(
-            enableUI: true, model: model, monitoringEnabled: false,
-            hotkeyRegistrar: { _ in }, hotkeyRemover: {})
+            enableUI: true,
+            model: model,
+            monitoringEnabled: false,
+            hotkeyRegistrar: { _ in },
+            hotkeyRemover: {})
         defer { controller.stop() }
         do {
             application.deactivate()
@@ -107,10 +110,18 @@ struct QuickChatCatalogPresentationTests {
             effort = try await self.waitForEffort(in: panel, value: "Thorough, Fast")
             let fastEffortValue: Any? = effort.accessibilityValue?()
             #expect(fastEffortValue as? String == "Thorough, Fast")
-            let defaults = try await AppKitTestSupport.accessibilityElements(in: popover.window)
-                .filter { $0.accessibilityRole?() == .button && $0.accessibilityLabel?() == "Use session default" }
-            #expect(defaults.count == 2, "Thinking and speed each have their own inheritance control")
-            #expect(try #require(defaults.last).accessibilityPerformPress?() == true)
+            // The composer and its popover publish their accessibility trees independently.
+            let speedDefault = try await AppKitTestSupport.waitForAccessibilityElement(
+                in: popover.window, description: "both Use session default buttons with the speed reset enabled")
+            { elements in
+                let defaults = elements.filter {
+                    $0.accessibilityRole?() == .button && $0.accessibilityLabel?() == "Use session default"
+                }
+                guard defaults.count == 2, let speedDefault = defaults.last,
+                      speedDefault.isAccessibilityEnabled?() == true else { return nil }
+                return speedDefault
+            }
+            try #require(speedDefault.accessibilityPerformPress?() == true)
             try await TestWait.observed("inherited fast mode") { !model.isUpdatingModel }
             #expect(model.speed.override == nil)
             #expect(!model.speed.isEnabled)
@@ -126,6 +137,26 @@ struct QuickChatCatalogPresentationTests {
             }
             try await TestWait.observed("unknown model selection") { !model.isUpdatingModel }
             #expect(model.displayedModelSelectionID == "fixture/unknown")
+            #expect(model.thinkingOptions.isEmpty)
+            model.text = "Unsent fixture draft"
+            #expect(model.selectedThinkingLevel == "high")
+            #expect(!model.canSend)
+            effort = try await self.waitForEffort(in: panel, value: "high")
+            try #require(effort.accessibilityPerformPress?() == true)
+            let isEffortReset: (AnyObject) -> Bool = {
+                $0.accessibilityRole?() == .button && $0.accessibilityLabel?() == "Use session default"
+            }
+            let emptyPopover = try await self.waitForEffortPopover(application: application, matching: isEffortReset)
+            let reset = try #require(emptyPopover.elements.first(where: isEffortReset))
+            try #require(reset.accessibilityPerformPress?() == true)
+            try await TestWait.observed("effort reset without catalog options") {
+                model.selectedThinkingLevel == nil && model.canSend
+            }
+            #expect(model.text == "Unsent fixture draft")
+            _ = try await self.waitForEffort(in: panel, value: "Inherited Default")
+            _ = try await AppKitTestSupport.waitForAccessibilityElement(
+                in: emptyPopover.window, description: "the session default remains visible after reset")
+            { $0.first(where: isEffortReset) }
             let patches = await fixture.patches
             #expect(patches == ["model=fixture/allowed", "fast=true", "fast=null", "model=fixture/unknown"])
             controller.stop()
@@ -150,8 +181,11 @@ struct QuickChatCatalogPresentationTests {
         let gateway = Self.makeGateway(fixture: fixture, scopes: ["operator.write"])
         let model = Self.makeModel(gateway: gateway)
         let controller = QuickChatController(
-            enableUI: true, model: model, monitoringEnabled: false,
-            hotkeyRegistrar: { _ in }, hotkeyRemover: {})
+            enableUI: true,
+            model: model,
+            monitoringEnabled: false,
+            hotkeyRegistrar: { _ in },
+            hotkeyRemover: {})
         defer { controller.stop() }
         do {
             controller.present()
@@ -263,14 +297,15 @@ struct QuickChatCatalogPresentationTests {
         }
     }
 
-    private func waitForEffortPopover(application: NSApplication) async throws
+    private func waitForEffortPopover(
+        application: NSApplication, matching predicate: (AnyObject) -> Bool = { $0.accessibilityRole?() == .slider }) async throws
         -> (window: NSWindow, elements: [AnyObject])
     {
         var popover: (window: NSWindow, elements: [AnyObject])?
-        try await TestWait.state("rendered effort popover slider") {
+        try await TestWait.state("rendered effort popover control") {
             for window in application.windows where window.isVisible {
                 let elements = try await AppKitTestSupport.accessibilityElements(in: window)
-                if elements.contains(where: { $0.accessibilityRole?() == .slider }) {
+                if elements.contains(where: predicate) {
                     popover = (window, elements)
                     return true
                 }
@@ -301,7 +336,10 @@ struct QuickChatCatalogPresentationTests {
                 async let sessions = transport.listSessions(limit: 200, search: target.sessionKey, archived: false)
                 async let agents = gateway.agentsList()
                 return try await QuickChatModelControlLogic.snapshot(
-                    target: target, models: catalog.choices, sessions: sessions, agents: agents,
+                    target: target,
+                    models: catalog.choices,
+                    sessions: sessions,
+                    agents: agents,
                     modelSelectionPolicy: catalog.modelSelectionPolicy)
             },
             modelCatalogEventsProvider: { await gateway.subscribe() },
@@ -330,7 +368,8 @@ struct QuickChatCatalogPresentationTests {
                 await fixture.attach(socket: socket)
                 return .data(GatewayWebSocketTestSupport.connectOkData(
                     id: socket.snapshotConnectRequestID() ?? "connect",
-                    capabilities: ["published-model-catalog"], scopes: scopes))
+                    capabilities: ["published-model-catalog"],
+                    scopes: scopes))
             })
         })
         return GatewayConnection(
@@ -376,7 +415,8 @@ private actor QuickChatCatalogFixture {
         let socket = try #require(currentSocket)
         let frame = Data(
             """
-            {"type":"event","event":"chat.metadata.changed","payload":{"modelSelectionChanged":true},"seq":\(self.sequence)}
+            {"type":"event","event":"chat.metadata.changed",
+             "payload":{"modelSelectionChanged":true},"seq":\(self.sequence)}
             """.utf8)
         return { socket.emitReceiveSuccess(.data(frame)) }
     }
@@ -396,7 +436,10 @@ private actor QuickChatCatalogFixture {
         switch method {
         case "health": payload = "{}"
         case "agents.list":
-            payload = #"{"defaultId":"main","mainKey":"main","scope":"per-sender","agents":[{"id":"main","kind":"agent","name":"Fixture"}]}"#
+            payload = """
+            {"defaultId":"main","mainKey":"main","scope":"per-sender",
+             "agents":[{"id":"main","kind":"agent","name":"Fixture"}]}
+            """
         case "models.list":
             let params = try #require(request["params"] as? [String: Any])
             #expect(params["sessionKey"] as? String == "agent:main:main")
@@ -409,15 +452,21 @@ private actor QuickChatCatalogFixture {
             }
             if self.restrictedCatalog == .failed {
                 return Data(
-                    #"{"type":"res","id":"\#(id)","ok":false,"error":{"code":"UNAVAILABLE","message":"Fixture catalog unavailable"}}"#
-                        .utf8)
+                    """
+                    {"type":"res","id":"\(id)","ok":false,
+                     "error":{"code":"UNAVAILABLE","message":"Fixture catalog unavailable"}}
+                    """.utf8)
             }
             if let restrictedCatalog {
                 let models: String
                 let defaultModel: String
                 switch restrictedCatalog {
                 case .permitted:
-                    models = #"[{"id":"primary","name":"Primary fixture","provider":"fixture"},{"id":"fallback","name":"Fallback fixture","provider":"fixture"},{"id":"custom","name":"Custom fixture","provider":"fixture"}]"#
+                    models = """
+                    [{"id":"primary","name":"Primary fixture","provider":"fixture"},
+                     {"id":"fallback","name":"Fallback fixture","provider":"fixture"},
+                     {"id":"custom","name":"Custom fixture","provider":"fixture"}]
+                    """
                     defaultModel = #""fixture/primary""#
                 case .noDefault:
                     models = #"[{"id":"custom","name":"Custom fixture","provider":"fixture"}]"#
@@ -432,10 +481,12 @@ private actor QuickChatCatalogFixture {
             }
             payload = """
             {"models":[
-              {"id":"current","name":"Current fixture","provider":"fixture","available":true,"manualSelectionAllowed":false,
+              {"id":"current","name":"Current fixture","provider":"fixture",
+               "available":true,"manualSelectionAllowed":false,
                "thinkingLevels":[{"id":"low","label":"Brief"},{"id":"high","label":"Thorough"}],
                "thinkingDefault":"low","supportsFastMode":true,"effectiveFastMode":false},
-              {"id":"allowed","name":"Allowed fixture","provider":"fixture","available":true,"manualSelectionAllowed":true,
+              {"id":"allowed","name":"Allowed fixture","provider":"fixture",
+               "available":true,"manualSelectionAllowed":true,
                "thinkingLevels":[{"id":"low","label":"Brief"},{"id":"high","label":"Thorough"}],
                "thinkingDefault":"low","supportsFastMode":true,"effectiveFastMode":false},
               {"id":"locked","name":"Locked fixture","provider":"fixture","available":false,
@@ -461,8 +512,10 @@ private actor QuickChatCatalogFixture {
                 self.patches.append("model=null")
                 if let restrictedCatalog, restrictedCatalog != .permitted {
                     return Data(
-                        #"{"type":"res","id":"\#(id)","ok":false,"error":{"code":"FORBIDDEN","message":"No permitted default"}}"#
-                            .utf8)
+                        """
+                        {"type":"res","id":"\(id)","ok":false,
+                         "error":{"code":"FORBIDDEN","message":"No permitted default"}}
+                        """.utf8)
                 }
                 self.model = self.restrictedCatalog == nil ? "current" : "primary"
             } else {
@@ -474,7 +527,8 @@ private actor QuickChatCatalogFixture {
             payload = #"{"ok":true,"key":"agent:main:main","entry":{}}"#
         default:
             throw NSError(
-                domain: "QuickChatCatalogFixture", code: 1,
+                domain: "QuickChatCatalogFixture",
+                code: 1,
                 userInfo: [NSLocalizedDescriptionKey: "Unexpected request: \(method)"])
         }
         return Data(#"{"type":"res","id":"\#(id)","ok":true,"payload":\#(payload)}"#.utf8)

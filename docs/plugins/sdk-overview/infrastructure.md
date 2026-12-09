@@ -63,6 +63,27 @@ was already called. Returning `undefined` leaves completion to `respond(...)`.
 
 Gateway methods default to `profileAccess: "required"`, so a request is rejected before plugin dispatch if authenticated-profile verification fails. Set `profileAccess: "independent"` only for an audited method that neither reads nor mutates durable user or session state. Operator scope remains a separate authorization requirement.
 
+### Gateway access-policy lifetime
+
+`registerGatewayAccessPolicy` accepts a version-2 policy with the existing
+`authorize` and optional `resume` handlers, plus `version: 2` and
+`bindLifetime(lifetime)`. The host calls `bindLifetime` once with a version-1
+capability whose `terminateGrant(grantId)` method returns a bounded promise. After
+the policy commits a definitive revocation or expiration, await it to request
+Stop for started work carrying that policy's durable grant ID. Its result is
+`{ status: "stopped" }` when selected owners settled, or
+`{ status: "unconfirmed", workerIds?: string[] }` when termination could not be
+confirmed. The latter does not undo a committed access change. A worker ID
+identifies an affected worker, not a known command count. The host does not
+persist or automatically retry this Stop across restart. The capability is
+bound to the registering plugin and Gateway; retained copies reject new calls
+after the plugin closes. It cannot select another plugin or an arbitrary person.
+
+Uninterrupted renewal keeps its grant ID and does not terminate work. Provider
+unavailability or plugin replacement is not definitive grant termination. The
+original registration shape remains supported for third-party policies; policies
+that own durable grant revocation should adopt version 2.
+
 Read-only methods may opt into WebSocket response sharing with registration options
 `shareKey(caller, params)`, `shareInvalidationEvents`, and `shareMaxAgeMs`.
 Return `null` when a request cannot share. The key must include every caller and
@@ -98,6 +119,15 @@ depth. The strict API detects nonempty directories beyond its depth budget inste
 of treating them as a complete inventory.
 These inventories do not authorize later reads or writes against concurrent path
 replacement; use the root-bound file APIs for that boundary.
+
+### Root-scoped file errors
+
+`describeRootFileOpenFailure({ failure, subject, boundaryLabel, filePath })` from
+`openclaw/plugin-sdk/file-access-runtime` describes an unsuccessful `openRootFile`
+result as missing, unreadable, or rejected by boundary/alias checks. It does not
+authorize access. If outside-path existence must stay private, first compare the
+requested path with the authorized root using `isPathInside` and reject outside
+paths uniformly before opening them or describing the failure.
 
 ### File-watch capacity errors
 
@@ -749,6 +779,15 @@ Telegram-specific; other channels keep their own interactive result contracts.
 
 ### Doctor plugin-state repairs
 
+`runtime-doctor-migrations` also exports `PluginDoctorRecoveryCliRegistrar` and
+`PluginDoctorRecoveryCliContext` for optional explicit recovery commands that
+must stay reachable during a pending migration. Declare the owned command paths
+in [the manifest](/plugins/manifest/surfaces#explicit-recovery-cli-subtrees) and
+export `registerRecoveryCli` from the separate Doctor artifact. It receives the
+mounted command, selected config/environment/state directory, and a plugin-bound
+keyed-store adapter. It receives no Gateway runtime. This registration never
+participates in automatic state migration or implies recovery consent.
+
 `PluginDoctorStateMigrationContext.repairPluginStateEntries(namespace, replacements)`
 is available during the offline `after-session-repair` phase. Each replacement
 contains an exact `PluginDoctorRawStateEntry` observation from
@@ -763,3 +802,52 @@ remain unchanged. Any changed row or database generation refuses the whole batch
 Plugins keep format interpretation in their Doctor contract and leave credential
 binding and runtime lifecycle decisions with their existing owners. Older hosts
 may omit this optional repair capability.
+
+## Durable session work in services
+
+Register `apiVersion: 3` for a required `context.sessionWork` capability alongside
+`context.scheduler`. Version 1 and 2 service contracts remain source-compatible.
+The host capability is version 1; the feature still owns job state, wake deadlines,
+startup scanning, cancellation intent, and publication idempotency.
+
+Call `sessionWork.admit({ id, agentId, sessionKey, toolName, delegatedTools })`
+inside the original live tool invocation, before accepting external work. The
+host checks the registered tool owner and the original executable policy, then
+records the exact session incarnation and authenticated source in host-owned
+storage. Requested delegated tools are restrictions, not grants. An admission
+without a restart-recoverable source returns `recoverable: false`.
+Reusing an ID requires the same captured source, target, and requested tools.
+A changed operator, grant, or captured policy cannot adopt an orphaned admission;
+use a new operation ID instead. Existing admitted work is still reauthorized
+against current policy on every wake.
+
+For access from an already-live tool invocation, use
+`sessionWork.withCurrent({ agentId, sessionKey, toolName }, async (current) => { ... })`.
+This reuses admission's source, owner and current-session checks without writing
+an accepted-work record or restoring a saved source. Compare all fields of the
+host-issued `current.target`, including `lifecycleRevision`, when accessing retained
+feature state. Recheck `current.assertCurrent()` after awaits; the borrow closes
+when the callback settles. Selectors and saved revisions cannot supply authority.
+
+A scheduled callback can call `sessionWork.run(id, async (current) => { ... })`.
+An unavailable result carries `retryAfterMs` only for temporary preparation failure;
+the feature must bound retries. A borrow interrupted by refresh remains closed,
+even after projection facts become ready. A retry acquires a new borrow.
+The host rereads its accepted claim and revalidates current source policy before
+issuing only `current.target`, `current.signal`, and `current.assertCurrent`. The
+callback context and its target are immutable; host-private state is not exposed.
+Normal Gateway/session/tool and model dispatch remains authoritative; the callback does
+not receive a reconstructed agent caller or arbitrary RPC privilege. The shared
+in-process dispatcher applies the same admitted-tool boundary to sibling runtime
+APIs, including nodes and subagent preparation; an unclassified method is refused.
+Recheck the
+assertion after awaits and before effects and publication. Do not retain the
+borrow after the callback settles.
+
+Unavailable admission returns `{ status: "unavailable", reason }` without running
+the callback. Temporary refresh during execution closes that borrow and returns
+a retryable unavailable result. Other execution failures can throw, including
+retirement during an await.
+Persist a safe deferred or indeterminate result; never interpret a timeout or lost
+submission receipt as permission to repeat paid work. IDs, plugin state, profile
+attribution, and saved session targets cannot replace current authority.

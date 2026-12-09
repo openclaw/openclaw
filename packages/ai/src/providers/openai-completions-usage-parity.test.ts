@@ -1,5 +1,10 @@
 import { describe, expect, it, vi } from "vitest";
 import { configureAiTransportHost, getAiTransportHost } from "../host.js";
+import {
+  startSse,
+  withServer,
+  writeSse,
+} from "../transports/openai-completions-suite.test-support.js";
 import { createOpenAICompletionsTransportStreamFn } from "../transports/openai-completions-transport.js";
 import type { Context, Model } from "../types.js";
 import { streamOpenAICompletions } from "./openai-completions.js";
@@ -139,6 +144,16 @@ const scenarios: UsageScenario[] = [
     expectedCost: billedCost,
   })),
   usageCase(
+    "OpenRouter BYOK fee plus upstream inference cost",
+    wireUsage(32, 5, {
+      cost: 0.000001,
+      is_byok: true,
+      cost_details: { upstream_inference_cost: 0.0000156 },
+    }),
+    { ...tokenBuckets(32, 5, 0, 0), cost: { totalOrigin: "provider-billed" } },
+    { expectedCost: 0.0000166 },
+  ),
+  usageCase(
     "explicit zero reasoning tokens",
     wireUsage(10, 5, { completion_tokens_details: { reasoning_tokens: 0 } }),
     { input: 10, output: 5, reasoningTokens: 0, totalTokens: 15 },
@@ -242,6 +257,33 @@ function createFixtureStream(requestModel: Model<"openai-completions">, managed 
 }
 
 preserveTransportHost();
+
+it("records Cortecs inference spend in USD instead of credits", async () => {
+  await withServer(
+    (req, res) => {
+      const cost = req.headers["x-cortecs-cost-unit"] === "USD" ? 0.015 : 13_674;
+      startSse(res);
+      writeSse(res, {
+        id: "cortecs-usage",
+        choices: [{ index: 0, delta: { content: "OK" }, finish_reason: "stop" }],
+        usage: wireUsage(22_167, 207, { cost }),
+      });
+      res.end("data: [DONE]\n\n");
+    },
+    async (localUrl) => {
+      configureAiTransportHost({
+        buildModelFetch: () => (_url, init) => fetch(localUrl + "/chat/completions", init),
+      });
+      const result = await createFixtureStream({
+        ...model,
+        provider: "custom-router",
+        baseUrl: "https://api.cortecs.ai/v1",
+      }).result();
+      expect(result.stopReason).toBe("stop");
+      expect(result.usage.cost).toMatchObject({ total: 0.015, totalOrigin: "provider-billed" });
+    },
+  );
+});
 
 it.each([
   { name: "custom endpoint without usage", warns: 1 },

@@ -240,7 +240,7 @@ describe("config write recovery", () => {
     expect(state.configFormDirty).toBe(false);
     expect.soft(canReloadControlUiDocument()).toBe(false);
     expect(state.configAutoSaveStatus).toBe("error");
-    expect(state.lastError).toContain("could not be confirmed");
+    expect(state.lastError).toContain("couldn’t confirm the last settings change");
     await expect(
       runtimeConfig.patch({ raw: { unrelated: true }, note: "synthetic toggle" }),
     ).resolves.toBe(false);
@@ -398,7 +398,7 @@ describe("config write recovery", () => {
           configAutoSaveStatus: outcome === "own" ? "idle" : "error",
         });
         if (outcome === "uncommitted") {
-          expect(state.lastError).toContain("could not be confirmed");
+          expect(state.lastError).toContain("couldn’t confirm the last settings change");
         }
       } else {
         expect(state.configFormMode).toBe(mode);
