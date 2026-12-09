@@ -3450,6 +3450,10 @@ resume_macos_gateway() {
             process.exit(1);
         }
         if (reply.gatewayRelease?.hint) console.error(reply.gatewayRelease.hint);
+        if (reply.result === "scheduled" && !reply.gatewayRelease?.buildId) {
+            console.error("Gateway restart is scheduled. Check the running release after restart with openclaw gateway status --deep --require-rpc.");
+            process.exit(1);
+        }
         if (reply.gatewayRelease?.buildId) console.log(JSON.stringify({buildId:reply.gatewayRelease.buildId}));
     ')"; then
         tail -n 80 "$errors" >&2

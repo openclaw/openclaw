@@ -502,7 +502,9 @@ export async function runServiceStop(params: {
 }
 
 export async function runServiceRestart(params: {
-  getGatewayRelease?: () => Promise<GatewayReleaseChoice | undefined>;
+  getGatewayRelease?: (
+    outcome: GatewayServiceRestartResult["outcome"],
+  ) => Promise<GatewayReleaseChoice | undefined>;
   serviceNoun: string;
   service: GatewayService;
   renderStartHints: () => string[];
@@ -570,7 +572,7 @@ export async function runServiceRestart(params: {
     emitMessage({
       ok: true,
       result: restartStatus.daemonActionResult,
-      gatewayRelease: await params.getGatewayRelease?.(),
+      gatewayRelease: await params.getGatewayRelease?.("scheduled"),
       message: restartStatus.message,
       service: buildDaemonServiceSnapshot(params.service, serviceLoaded),
       warnings: warnings.length ? warnings : undefined,
@@ -769,7 +771,7 @@ export async function runServiceRestart(params: {
     emitMessage({
       ok: true,
       result: "restarted",
-      gatewayRelease: await params.getGatewayRelease?.(),
+      gatewayRelease: await params.getGatewayRelease?.("completed"),
       readiness: postRestartResult ? postRestartResult.readiness : undefined,
       message: handledRecovery?.message ?? handledRepair?.message,
       service: buildDaemonServiceSnapshot(params.service, loaded || recoveredLoadedState === true),

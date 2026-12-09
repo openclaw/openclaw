@@ -1092,6 +1092,17 @@ CLI
     expect(result.stderr).toContain("openclaw gateway status --deep");
   });
 
+  it("cannot verify a queued restart that supplies no expected build", () => {
+    const result = runInstallShell(`
+      source "${SCRIPT_PATH}"
+      BUN_PATH="${nodeExecutable}"
+      queued_cli() { echo '{"ok":true,"result":"scheduled"}'; }
+      resume_macos_gateway queued_cli running installed
+    `);
+    expect(result.status).toBe(1);
+    expect(result.stderr).toContain("Gateway restart is scheduled");
+  });
+
   it("requires a legacy Gateway listener to belong to the replacement service", () => {
     const root = tempDirs.make("openclaw-legacy-listener-");
     const { dev, ino } = statSync(root, { bigint: true });

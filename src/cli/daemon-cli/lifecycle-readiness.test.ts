@@ -202,7 +202,9 @@ describe("Gateway service readiness", () => {
           activationAccepted: true,
         });
         if (repair) {
-          expect(await params.getGatewayRelease?.()).toMatchObject({ buildId: "replacement" });
+          expect(await params.getGatewayRelease?.("completed")).toMatchObject({
+            buildId: "replacement",
+          });
         }
         return true;
       });

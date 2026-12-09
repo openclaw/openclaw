@@ -520,7 +520,14 @@ export async function runDaemonRestart(opts: DaemonLifecycleOptions = {}): Promi
 
   return runServiceRestart({
     getGatewayRelease: jsonOutput
-      ? () => reportGatewayRelease(gatewayRelease, restartContext)
+      ? async (outcome) => {
+          if (restartedWithoutServiceManager) {
+            return undefined;
+          }
+          return outcome === "scheduled"
+            ? gatewayRelease
+            : await reportGatewayRelease(gatewayRelease, restartContext);
+        }
       : undefined,
     serviceNoun: "Gateway",
     service,
