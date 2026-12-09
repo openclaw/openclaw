@@ -172,24 +172,22 @@ export function resolveChromeMcpNavigateCallTimeoutMs(timeoutMs: number): number
 export async function takeChromeMcpSnapshot(
   params: ChromeMcpTargetOperation,
 ): Promise<ChromeMcpSnapshotNode> {
-  return await withChromeMcpTarget(params, async (target) => {
-    const routing = getChromeMcpRoutingState(target.session);
-    routing.snapshotsByTarget.delete(params.targetId);
-    const result = await target.callTool("take_snapshot", { pageId: target.pageId });
-    const { root, documentUid } = registerChromeMcpSnapshot(
-      target.session,
-      params.targetId,
-      result,
-    );
-    try {
-      await target.assertDocumentAllowed?.(documentUid);
-      await redactChromeMcpSensitiveFieldValues(target, params.targetId, root);
-      return root;
-    } catch (error) {
-      routing.snapshotsByTarget.delete(params.targetId);
-      throw error;
-    }
-  });
+  return await withChromeMcpTarget(params, (target) =>
+    takeChromeMcpSnapshotOnTarget(params, target),
+  );
+}
+
+export async function takeChromeMcpSnapshotOnTarget(
+  params: ChromeMcpTargetOperation,
+  target: ChromeMcpPinnedTarget,
+): Promise<ChromeMcpSnapshotNode> {
+  const routing = getChromeMcpRoutingState(target.session);
+  routing.snapshotsByTarget.delete(params.targetId);
+  const result = await target.callTool("take_snapshot", { pageId: target.pageId });
+  const { root, documentUid } = registerChromeMcpSnapshot(target.session, params.targetId, result);
+  target.capturedDocument = { uid: documentUid };
+  await redactChromeMcpSensitiveFieldValues(target, params.targetId, root);
+  return root;
 }
 
 /** Run document-bound evaluations without releasing the target/session lock. */
@@ -260,7 +258,9 @@ export async function takeChromeMcpScreenshotOnTarget(
           "Could not identify the screenshot page. Take a new snapshot and try again.",
         );
       }
-      await target.assertDocumentAllowed?.(documentUid);
+      if (documentUid) {
+        target.capturedDocument = { uid: documentUid };
+      }
       await target.callTool(
         "take_screenshot",
         {
@@ -276,7 +276,6 @@ export async function takeChromeMcpScreenshotOnTarget(
         },
         params,
       );
-      await target.assertDocumentAllowed?.(documentUid);
       return await fs.readFile(`${filePath}.${format}`);
     },
   );

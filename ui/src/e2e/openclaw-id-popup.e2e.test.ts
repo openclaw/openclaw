@@ -1,6 +1,7 @@
 import { writeFile } from "node:fs/promises";
 import { expect, it } from "vitest";
 import { CONTROL_UI_BOOTSTRAP_CONFIG_PATH } from "../../../src/gateway/control-ui-bootstrap-contract.ts";
+import { takeControlUiScreenshotFrame } from "../test-helpers/control-ui-e2e-screenshot.ts";
 import {
   createControlUiMockBootstrapConfig,
   defaultControlUiFeatureMethods,
@@ -18,7 +19,75 @@ const suite = createControlUiE2eSuite({
   },
 });
 
+const popupStatus = {
+  status: { state: "on", tunnel: { state: "running", relayOnline: true } },
+  channel: "local_operator",
+  remoteAccessSetup: "local",
+  accountSignIn: "popup",
+  owner: true,
+  ownerDeviceCount: 2,
+  connection: { kind: "local", accountEmail: "owner@example.test", accountName: "Demo owner" },
+  link: { linked: true, hostname: "demo-claw.example.test" },
+  services: {
+    issuerUrl: "https://issuer.example.test",
+    clientId: "control-ui",
+    loaderDomain: "claws.example.test",
+  },
+};
+
 suite.define(() => {
+  it("shows plain recovery guidance when OpenClaw ID sign-in fails", async () => {
+    await suite.withPage(createControlUiE2eContextOptions(), async ({ page }) => {
+      const scenario = {
+        featureMethods: [
+          ...defaultControlUiFeatureMethods,
+          "openclawId.status",
+          "openclawId.authority",
+        ],
+        methodResponses: {
+          "openclawId.status": popupStatus,
+          "openclawId.authority": {
+            __mockError: {
+              code: "UNAVAILABLE",
+              message: "Synthetic issuer response",
+              details: { code: "issuer_unavailable" },
+            },
+          },
+        },
+      };
+      const gateway = await installMockGateway(page, scenario);
+      await page.route("**" + CONTROL_UI_BOOTSTRAP_CONFIG_PATH, (route) =>
+        route.fulfill({
+          json: { ...createControlUiMockBootstrapConfig(scenario), openclawIdEnabled: true },
+        }),
+      );
+      await page.goto(new URL("new", suite.server.baseUrl).href);
+      await page.locator("openclaw-app-sidebar:visible .sidebar-identity-card").click();
+      const menu = page.locator('.sidebar-identity-menu[data-phase="open"]');
+      await menu.getByRole("button", { name: "Sign in with OpenClaw ID", exact: true }).click();
+      await gateway.waitForRequest("openclawId.authority");
+      const toast = page.locator('openclaw-toast-host [role="alert"]');
+      await toast.waitFor();
+      const frame = await takeControlUiScreenshotFrame(page, page.locator(".shell"), [toast], {
+        animations: "disabled",
+        elements: [toast],
+      });
+      await writeFile(suite.artifactDir + "/openclaw-id-sign-in-failure.png", frame.png);
+      await writeFile(
+        suite.artifactDir + "/openclaw-id-sign-in-failure-crop.png",
+        frame.elements[0]!.png,
+      );
+      expect(await toast.locator(".app-toast__message").textContent()).toBe(
+        "Could not reach OpenClaw ID.",
+      );
+      expect(await toast.locator(".app-toast__description").textContent()).toBe(
+        "Try again shortly.",
+      );
+      expect(await toast.locator("details, summary, [aria-expanded]").count()).toBe(0);
+      expect(await toast.textContent()).not.toContain("Synthetic issuer response");
+    });
+  });
+
   it("opens a usable detached sign-in window from the account menu", async () => {
     // No emulated viewport: the popup must use its real window.open dimensions.
     await suite.withPage(
@@ -48,25 +117,7 @@ suite.define(() => {
           ],
           methodResponses: {
             "openclawId.authority": { authorizationUrl, state: "synthetic-popup" },
-            "openclawId.status": {
-              status: { state: "on", tunnel: { state: "running", relayOnline: true } },
-              channel: "local_operator",
-              remoteAccessSetup: "local",
-              accountSignIn: "popup",
-              owner: true,
-              ownerDeviceCount: 2,
-              connection: {
-                kind: "local",
-                accountEmail: "owner@example.test",
-                accountName: "Demo owner",
-              },
-              link: { linked: true, hostname: "demo-claw.crabd.xyz" },
-              services: {
-                issuerUrl: "https://issuer.example.test",
-                clientId: "control-ui",
-                loaderDomain: "claws.example.test",
-              },
-            },
+            "openclawId.status": popupStatus,
           },
         };
         const gateway = await installMockGateway(page, scenario);

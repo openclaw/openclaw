@@ -124,6 +124,7 @@ public enum ShareGatewayRelaySettings {
     private static let relayCredentialAccount = "credentials.v1"
     private static let lastEventKey = "share.gatewayRelay.event.v1"
     private static let legacyRecentDestinationsKey = "share.gatewayRelay.recentDestinations.v1"
+    private static let legacyRecentDestinationsCleanup: Void = removeLegacyRecentDestinations()
 
     private static var defaults: UserDefaults {
         UserDefaults(suiteName: OpenClawAppGroup.identifier) ?? .standard
@@ -133,9 +134,13 @@ public enum ShareGatewayRelaySettings {
         Bundle.main.object(forInfoDictionaryKey: "NSExtension") != nil
     }
 
-    public static func loadConfig() -> ShareGatewayRelayConfig? {
+    private static func loadMetadata() -> ShareGatewayRelayConfig? {
         guard let data = self.defaults.data(forKey: self.relayConfigKey) else { return nil }
-        guard let config = try? JSONDecoder().decode(ShareGatewayRelayConfig.self, from: data) else { return nil }
+        return try? JSONDecoder().decode(ShareGatewayRelayConfig.self, from: data)
+    }
+
+    public static func loadConfig() -> ShareGatewayRelayConfig? {
+        guard let config = self.loadMetadata() else { return nil }
         if config.token != nil || config.password != nil || config.customHeaders != nil || config
             .basicProxyLogin != nil
         {
@@ -223,16 +228,26 @@ public enum ShareGatewayRelaySettings {
         _ destinations: ShareRecentDestinations?,
         store: ShareDestinationStore? = ShareDestinationStore.shared)
     {
-        self.removeLegacyRecentDestinations()
+        if destinations == nil {
+            self.removeLegacyRecentDestinations()
+        } else {
+            _ = self.legacyRecentDestinationsCleanup
+        }
         store?.save(destinations)
     }
 
     /// Only a list saved for the same Gateway is offered; another Gateway's sessions are not reachable.
     public static func loadRecentDestinations(
         gatewayStableID: String?,
-        store: ShareDestinationStore? = ShareDestinationStore.shared) -> ShareRecentDestinations?
+        store: ShareDestinationStore? = ShareDestinationStore.shared) async -> ShareRecentDestinations?
     {
-        store?.load(gatewayStableID: gatewayStableID)
+        await store?.load(gatewayStableID: gatewayStableID)
+    }
+
+    public static func isCurrentDestinationRoute(_ config: ShareGatewayRelayConfig) -> Bool {
+        guard let current = self.loadMetadata() else { return false }
+        return current.gatewayStableID == config.gatewayStableID &&
+            current.gatewayURLString == config.gatewayURLString && current.sessionKey == config.sessionKey
     }
 
     /// Earlier builds kept this list as JSON in the App Group defaults; the SQLite cache replaces it.

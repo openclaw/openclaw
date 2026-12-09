@@ -192,7 +192,7 @@ suite.define(() => {
         await button(selectedModel, "Test access: Studio Models").click();
         await selectedModel
           .locator(".model-providers__probe-summary")
-          .getByText("Access failed", { exact: true })
+          .getByText("Access check failed", { exact: true })
           .waitFor();
         await page
           .getByRole("alert")
