@@ -127,7 +127,7 @@ it("publishes one source selector for a Memory completion across provider schema
     expect(Check(schema, workspace)).toBe(true);
     expect(Check(schema, savedRow)).toBe(true);
   }
-  const deepseek = buildProviderToolCompatFamilyHooks("deepseek").normalizeToolSchemas!({
+  const deepseek = buildProviderToolCompatFamilyHooks("deepseek").normalizeToolSchemas({
     provider: "deepseek",
     modelId: "deepseek",
     modelApi: "openai-completions",

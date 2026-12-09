@@ -22,30 +22,34 @@ function createMemoryImportTools(
   context: OpenClawPluginToolContext,
 ): AnyAgentTool[] {
   const reader = memoryImportReader(context);
-  return selectedMemoryImportTools.map((view) => ({
-    ...tool,
-    ...view,
-    execute: async (id, input, signal, onUpdate) => {
-      if (!Check(view.parameters, input)) {
-        throw new Error(`Input does not match its schema. ${view.description}`);
-      }
-      const result = await tool.execute(id, input, signal, onUpdate);
-      if (reader && isRecord(result.details)) {
-        const { files, completed, nextCursor, source } = result.details;
-        const rowRequest =
-          input.operation === "lancedb" ||
-          ("file" in input && input.file.path.startsWith("lancedb:"));
-        const hasIds =
-          (Array.isArray(files) && files.length > 0) ||
-          (Array.isArray(completed) && completed.length > 0) ||
-          nextCursor !== undefined;
-        if (source || (rowRequest && hasIds)) {
-          reader.markSourceResult(result);
+  const tools: AnyAgentTool[] = [];
+  for (const view of selectedMemoryImportTools) {
+    tools.push({
+      ...tool,
+      ...view,
+      execute: async (id, input, signal, onUpdate) => {
+        if (!Check(view.parameters, input)) {
+          throw new Error(`Input does not match its schema. ${view.description}`);
         }
-      }
-      return result;
-    },
-  }));
+        const result = await tool.execute(id, input, signal, onUpdate);
+        if (reader && isRecord(result.details)) {
+          const { files, completed, nextCursor, source } = result.details;
+          const rowRequest =
+            input.operation === "lancedb" ||
+            ("file" in input && input.file.path.startsWith("lancedb:"));
+          const hasIds =
+            (Array.isArray(files) && files.length > 0) ||
+            (Array.isArray(completed) && completed.length > 0) ||
+            nextCursor !== undefined;
+          if (source || (rowRequest && hasIds)) {
+            reader.markSourceResult(result);
+          }
+        }
+        return result;
+      },
+    });
+  }
+  return tools;
 }
 
 const feature = defineFeaturePlugin({
