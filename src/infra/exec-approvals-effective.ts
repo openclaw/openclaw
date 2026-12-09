@@ -261,6 +261,9 @@ export function resolveExecPolicyScopeSnapshot(params: {
       effective: effectiveAskFallback,
       source: formatHostFieldSource("askFallback", resolved.agentSources.askFallback),
     },
-    allowedDecisions: resolveExecApprovalAllowedDecisions({ ask: effectiveAsk }),
+    allowedDecisions: resolveExecApprovalAllowedDecisions({
+      ask: effectiveAsk,
+      allowAlways: resolved.agent.allowAlways,
+    }),
   };
 }

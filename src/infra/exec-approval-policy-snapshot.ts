@@ -81,12 +81,14 @@ export function normalizeExecApprovalPolicySnapshot(
   const ask = candidate.ask;
   const askFallback = candidate.askFallback;
   const autoAllowSkills = candidate.autoAllowSkills;
+  const allowAlways = candidate.allowAlways;
   const allowlistRules = candidate.allowlistRules;
   if (
     (security !== "deny" && security !== "allowlist" && security !== "full") ||
     (ask !== "off" && ask !== "on-miss" && ask !== "always") ||
     (askFallback !== "deny" && askFallback !== "allowlist" && askFallback !== "full") ||
     typeof autoAllowSkills !== "boolean" ||
+    (allowAlways !== undefined && typeof allowAlways !== "boolean") ||
     !Array.isArray(allowlistRules)
   ) {
     return null;
@@ -115,6 +117,7 @@ export function normalizeExecApprovalPolicySnapshot(
     ask,
     askFallback,
     autoAllowSkills,
+    ...(allowAlways !== undefined ? { allowAlways } : {}),
     allowlistRules: canonicalizeExecApprovalPolicyRules(normalizedRules),
   };
 }

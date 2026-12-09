@@ -25,6 +25,9 @@ import {
   DEFAULT_EXEC_APPROVAL_TIMEOUT_MS,
   normalizeExecApprovalUnavailableDecisions,
   resolveExecApprovalRequestAllowedDecisions,
+  resolveExecApprovalUnavailableDecisions,
+  resolveExecApprovalsFromFile,
+  loadExecApprovalsReadOnlyAsync,
 } from "../../infra/exec-approvals.js";
 import {
   buildSystemRunApprovalBinding,
@@ -255,9 +258,17 @@ export function createExecApprovalHandlers(
           rejectRequest("approval id already pending");
           return;
         }
-        const unavailableDecisions = normalizeExecApprovalUnavailableDecisions(
-          p.unavailableDecisions,
-        );
+        const allowAlways =
+          host === "node"
+            ? approvalContext.plan?.policySnapshot?.allowAlways
+            : resolveExecApprovalsFromFile({
+                file: await loadExecApprovalsReadOnlyAsync(),
+                agentId: effectiveAgentId ?? undefined,
+              }).agent.allowAlways;
+        const unavailableDecisions = normalizeExecApprovalUnavailableDecisions([
+          ...(p.unavailableDecisions ?? []),
+          ...resolveExecApprovalUnavailableDecisions({ allowAlways }),
+        ]);
         // Record the cron fact where it happens: the cron run owner registered
         // its job identity for this active run; a matching gateway-host request
         // carries it so an allow-always resolution can mint a standing grant

@@ -5,6 +5,7 @@ import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import { publishAgentDeletionJournalStatus } from "../state/agent-deletion-journal-status.js";
 import * as stateDatabase from "../state/openclaw-state-db.js";
 import type { WorkerWriteOperationContext } from "../state/worker-operation-registry.js";
+import { createExecApprovalPolicySnapshot } from "./exec-approvals-allow-always.js";
 import { commitExecAuthorizationsInWorker } from "./exec-approvals-authorization.worker.js";
 import type { ExecAuthorizationCommitInput } from "./exec-approvals-contracts.js";
 import type { ExecApprovalsFile } from "./exec-approvals-core.js";
@@ -117,3 +118,59 @@ it.each(["explicit-approval", "auto-review"] as const)(
     ]);
   },
 );
+
+it("blocks new durable grants without disabling existing grants or one-time approvals", () => {
+  const durableEntry = { ...entry, source: "allow-always" as const };
+  const { commit, database, save } = fixture();
+  const file: ExecApprovalsFile = {
+    version: 1,
+    defaults: { security: "allowlist", ask: "on-miss", allowAlways: false },
+    agents: { main: { allowlist: [durableEntry] } },
+  };
+  save(file);
+  const existing = {
+    ...usage,
+    authorization: { ...usage.authorization, ask: "on-miss" as const },
+  };
+  expect(commit(existing)).toEqual([{ ok: true }]);
+  const once: ExecAuthorizationCommitInput = {
+    ...input,
+    authorization: {
+      source: "explicit-approval",
+      security: "allowlist",
+      ask: "on-miss",
+      allowlistSatisfied: false,
+      policySnapshot: createExecApprovalPolicySnapshot({ file, agentId: "main" }),
+    },
+  };
+  expect(commit(once)).toEqual([{ ok: true }]);
+  const before = snapshotFromExecApprovalsDatabase(database.db).raw;
+  expect(
+    commit({
+      ...once,
+      allowAlwaysDecision: { kind: "patterns", patterns: [{ pattern: "/usr/bin/new-command" }] },
+    }),
+  ).toEqual([{ ok: false, message: "Allow always is disabled by host policy" }]);
+  expect(snapshotFromExecApprovalsDatabase(database.db).raw).toBe(before);
+  save({ ...file, agents: { main: { allowlist: [] } } });
+  expect(commit(existing)).toEqual([changed]);
+  expect(commit(once)).toEqual([changed]);
+});
+
+it("invalidates a pending permanent decision when the host disables new grants", () => {
+  const { commit, database, save } = fixture();
+  const file = snapshotFromExecApprovalsDatabase(database.db).file;
+  const pending: ExecAuthorizationCommitInput = {
+    ...input,
+    authorization: {
+      ...input.authorization,
+      source: "explicit-approval",
+      policySnapshot: createExecApprovalPolicySnapshot({ file, agentId: "main" }),
+    },
+    allowAlwaysDecision: { kind: "patterns", patterns: [{ pattern: "/usr/bin/new-command" }] },
+  };
+  save({ ...file, defaults: { allowAlways: false } });
+  const before = snapshotFromExecApprovalsDatabase(database.db).raw;
+  expect(commit(pending)).toEqual([changed]);
+  expect(snapshotFromExecApprovalsDatabase(database.db).raw).toBe(before);
+});

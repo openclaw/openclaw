@@ -124,6 +124,7 @@ export function createExecApprovalPolicySnapshot(params: {
     ask: resolved.agent.ask,
     askFallback: resolved.agent.askFallback,
     autoAllowSkills: resolved.agent.autoAllowSkills,
+    ...(!resolved.agent.allowAlways ? { allowAlways: false } : {}),
     allowlistRules: canonicalizeExecApprovalPolicyRules(
       resolved.allowlist.map((entry) => {
         const rule: ExecApprovalPolicySnapshot["allowlistRules"][number] = {
@@ -151,6 +152,7 @@ export function isExecApprovalPolicySnapshotCurrent(
     expected.ask === current.ask &&
     expected.askFallback === current.askFallback &&
     expected.autoAllowSkills === current.autoAllowSkills &&
+    (expected.allowAlways ?? true) === (current.allowAlways ?? true) &&
     // Concurrent operator-approved grants are additive. Preserve them while
     // accepting an in-place allow-always upgrade of the same rule. Revocations
     // and reverse source downgrades still remove an expected authority.
@@ -305,6 +307,9 @@ export function applyAllowAlwaysDecision(params: {
   agentId: string | undefined;
   decision: Exclude<AllowAlwaysPersistenceDecision, { kind: "one-shot" }>;
 }): ExecApprovalsFile | null {
+  if (!resolveExecApprovalsFromFileInternal(params).agent.allowAlways) {
+    throw new Error("Allow always is disabled by host policy");
+  }
   const entries: Array<Pick<ExecAllowlistEntry, "pattern" | "argPattern">> =
     params.decision.kind === "patterns" ? [...params.decision.patterns] : [];
   const commandText = params.decision.commandText?.trim();

@@ -26,7 +26,8 @@ struct ExecApprovalEvaluation {
     }
 
     var canPersistAllowAlways: Bool {
-        self.security == .allowlist && self.boundCommand != nil && !self.allowAlwaysPatterns.isEmpty
+        self.policySnapshot.allowAlways && self.security == .allowlist
+            && self.boundCommand != nil && !self.allowAlwaysPatterns.isEmpty
     }
 
     var authorizationBasis: ExecApprovalAuthorization.Basis? {
@@ -55,6 +56,7 @@ struct ExecApprovalPolicySnapshot: Sendable, Equatable {
     let ask: ExecAsk
     let askFallback: ExecSecurity
     let autoAllowSkills: Bool
+    let allowAlways: Bool
     let allowlistRules: Set<AllowlistRule>
 
     init(
@@ -62,12 +64,14 @@ struct ExecApprovalPolicySnapshot: Sendable, Equatable {
         ask: ExecAsk,
         askFallback: ExecSecurity,
         autoAllowSkills: Bool,
+        allowAlways: Bool = true,
         allowlist: [ExecAllowlistEntry])
     {
         self.security = security
         self.ask = ask
         self.askFallback = askFallback
         self.autoAllowSkills = autoAllowSkills
+        self.allowAlways = allowAlways
         self.allowlistRules = Set(allowlist.map { entry in
             AllowlistRule(
                 match: ExecApprovalsStore.allowlistEntryMatchKey(entry),
@@ -81,6 +85,7 @@ struct ExecApprovalPolicySnapshot: Sendable, Equatable {
             ask: approvals.agent.ask,
             askFallback: approvals.agent.askFallback,
             autoAllowSkills: approvals.agent.autoAllowSkills,
+            allowAlways: approvals.agent.allowAlways ?? true,
             allowlist: approvals.allowlist)
     }
 
@@ -90,6 +95,7 @@ struct ExecApprovalPolicySnapshot: Sendable, Equatable {
             ask: portable.ask,
             askFallback: portable.askFallback,
             autoAllowSkills: portable.autoAllowSkills,
+            allowAlways: portable.allowAlways ?? true,
             allowlist: portable.allowlistRules.map { rule in
                 ExecAllowlistEntry(
                     pattern: rule.pattern,

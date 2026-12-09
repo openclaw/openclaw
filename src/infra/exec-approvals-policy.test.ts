@@ -126,6 +126,25 @@ describe("exec approvals policy helpers", () => {
     },
   );
 
+  it.each([
+    [{}, true],
+    [{ defaults: { allowAlways: false } }, false],
+    [{ defaults: { allowAlways: true }, agents: { "*": { allowAlways: false } } }, false],
+    [{ defaults: { allowAlways: false }, agents: { "*": { allowAlways: true } } }, true],
+    [{ agents: { "*": { allowAlways: true }, runner: { allowAlways: false } } }, false],
+    [{ agents: { "*": { allowAlways: false }, runner: { allowAlways: true } } }, true],
+  ] as const)("resolves permanent approval policy for %j", (policy, allowAlways) => {
+    const result = snapshot({
+      approvals: { version: 1, ...policy },
+      agentId: "runner",
+      scopeExecConfig: { security: "allowlist", ask: "on-miss" },
+    });
+    expect(result.allowedDecisions).toEqual(
+      allowAlways ? ["allow-once", "allow-always", "deny"] : ["allow-once", "deny"],
+    );
+    expect(result.ask.effective).toBe("on-miss");
+  });
+
   it("derives unavailable optional decisions from effective approval policy", () => {
     expect(execApprovals.resolveExecApprovalUnavailableDecisions({ ask: "on-miss" })).toEqual([]);
     expect(execApprovals.resolveExecApprovalUnavailableDecisions({ ask: "always" })).toEqual([

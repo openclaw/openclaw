@@ -95,6 +95,15 @@ default:
 openclaw approvals resolve <id> allow-always --expires-in-days 30
 ```
 
+To prevent new permanent exec grants while retaining existing allowlists, set
+`allowAlways: false` in the target host approvals document's `defaults` or
+agent entry. Export the existing document with `approvals get`, preserve its
+other fields and allowlists, and apply the edited document with `approvals set`.
+Use the same `--gateway` or `--node` target for both operations. See
+[Permanent exec grants](/tools/exec-approvals#permanent-exec-grants-allowalways)
+for precedence and pending-approval behavior. This does not revoke existing
+grants or restrict deliberate operator allowlist edits.
+
 ## Standing grants
 
 Standing grants minted by allow-always on automation approvals are listed and

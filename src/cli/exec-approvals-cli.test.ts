@@ -438,25 +438,27 @@ describe("exec approvals CLI", () => {
     expect(runtimeErrors).toHaveLength(0);
   });
 
-  it("keeps MCP tool grants when removing the last exec allowlist entry", async () => {
-    readBestEffortConfig.mockResolvedValue({ agents: { entries: { main: {} } } });
-    const grant = createMcpToolGrant();
-    localSnapshot.file = {
-      version: 1,
-      agents: { main: { allowlist: [{ pattern: "/usr/bin/uname" }], mcpTools: [grant] } },
-    };
+  it.each([{ mcpTools: [createMcpToolGrant()] }, { allowAlways: false }])(
+    "preserves agent policy %j when removing the last exec allowlist entry",
+    async (policy) => {
+      readBestEffortConfig.mockResolvedValue({ agents: { entries: { main: {} } } });
+      localSnapshot.file = {
+        version: 1,
+        agents: { main: { allowlist: [{ pattern: "/usr/bin/uname" }], ...policy } },
+      };
 
-    await runApprovalsCommand([
-      "approvals",
-      "allowlist",
-      "remove",
-      "/usr/bin/uname",
-      "--agent",
-      "main",
-    ]);
+      await runApprovalsCommand([
+        "approvals",
+        "allowlist",
+        "remove",
+        "/usr/bin/uname",
+        "--agent",
+        "main",
+      ]);
 
-    expect(localSnapshot.file.agents).toEqual({ main: { mcpTools: [grant] } });
-  });
+      expect(localSnapshot.file.agents).toEqual({ main: policy });
+    },
+  );
 
   it("revokes one MCP tool grant through approvals set while preserving the others", async () => {
     const retainedGrant = createMcpToolGrant("read_page");

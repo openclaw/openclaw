@@ -106,10 +106,12 @@ export async function executeNodeHostCommand(
     nodeApprovalPolicyKnown && nodeAsk !== undefined ? maxAsk(hostAsk, nodeAsk) : "always";
   const allowedDecisions = resolveExecApprovalAllowedDecisions({
     ask: approvalDecisionAsk,
+    allowAlways: prepared.plan.policySnapshot?.allowAlways,
     allowAlwaysPersistence,
   });
   const unavailableDecisions = resolveExecApprovalUnavailableDecisions({
     ask: approvalDecisionAsk,
+    allowAlways: prepared.plan.policySnapshot?.allowAlways,
     allowAlwaysPersistence,
   });
   const unavailableDecisionRequestParams =
