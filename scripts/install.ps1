@@ -2332,6 +2332,7 @@ function Refresh-DisabledGatewayTask {
         }
         $installRoot = Join-Path $rootOutput[-1].ToString().Trim() "openclaw"
     }
+    $installRoot = Resolve-PhysicalDirectoryPath -Path $installRoot
     $entry = Join-Path $installRoot "dist\cli\daemon-cli.js"
     if (-not (Test-Path -LiteralPath $entry -PathType Leaf)) {
         throw "The installed OpenClaw package has no disabled-task refresh entry."
