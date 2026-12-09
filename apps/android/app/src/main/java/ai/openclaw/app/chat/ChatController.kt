@@ -3938,20 +3938,33 @@ class ChatController internal constructor(
 
   /** Stops the captured selection's pending runs, even if navigation happens during a request. */
   fun abort() {
+    val queuedWorkerRunId: String?
     val (snapshot, runIds) =
       synchronized(gatewayScopeApplyLock) {
         val snapshot = currentSessionActionSnapshot(_sessionKey.value) ?: return
-        snapshot to synchronized(pendingRuns) { pendingRuns.toList() }
+        val session = currentSelectedSession()
+        queuedWorkerRunId =
+          if (session?.swarmGroupId != null && session.subagentRunState == "active" && session.status == "queued") {
+            advertisedRunIds(session).singleOrNull()
+          } else {
+            null
+          }
+        val localRunIds = synchronized(pendingRuns) { pendingRuns.toList() }
+        snapshot to (localRunIds + listOfNotNull(queuedWorkerRunId)).distinct()
       }
     if (runIds.isEmpty()) return
     scope.launch {
       for (runId in runIds) {
         runCatchingCancellable {
+          val stopQueuedWorker = runId == queuedWorkerRunId
           val params =
-            sessionRequestParams(snapshot.sessionKey, snapshot.ownerAgentId) {
+            buildJsonObject {
+              put(if (stopQueuedWorker) "key" else "sessionKey", JsonPrimitive(snapshot.sessionKey))
+              put("agentId", JsonPrimitive(snapshot.ownerAgentId))
               put("runId", JsonPrimitive(runId))
             }
-          requestGatewayBound(snapshot.gatewayScope?.gatewayId, "chat.abort", params.toString())
+          val method = if (stopQueuedWorker) "sessions.abort" else "chat.abort"
+          requestGatewayBound(snapshot.gatewayScope?.gatewayId, method, params.toString())
         }.onFailure { err ->
           synchronized(gatewayScopeApplyLock) {
             if (isCurrentSessionAction(snapshot)) {
