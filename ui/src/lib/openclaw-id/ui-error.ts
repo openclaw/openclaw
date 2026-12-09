@@ -7,6 +7,7 @@ registerEnglishCatalog(registerOpenClawIdEnglish);
 /** The action supplies context where one protocol code covers several causes. */
 export type OpenClawIdErrorContext =
   | "setup"
+  | "unlink"
   | "signIn"
   | "linkCode"
   | "devices"
@@ -94,6 +95,9 @@ export function openClawIdUiError(
 ): OpenClawIdUiError {
   const code = errorCode(error);
   let key = code && Object.hasOwn(CODE_KEYS, code) ? CODE_KEYS[code] : undefined;
+  if (code === "claw_changed" && context === "unlink") {
+    key = "errorUnlinkClawChanged";
+  }
   if (code === "not_local_operator") {
     key = context === "signIn" ? "signInLocalOnly" : "makeReachableLocalOnly";
   }
@@ -146,6 +150,9 @@ export function openClawIdUiError(
       "credential=[redacted]",
     )
     .slice(0, 2000);
-  key ??= context === "approvalRead" ? "errorIssuerUnavailable" : `error_${context}`;
+  key ??=
+    context === "approvalRead"
+      ? "errorIssuerUnavailable"
+      : `error_${context === "unlink" ? "setup" : context}`;
   return { message: t(`openclawId.${key}`), detail };
 }

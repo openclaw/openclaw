@@ -9,7 +9,7 @@ export const enUpdateToast = {
         preparing: "Preparing OpenClaw update…",
         processing: "Updating OpenClaw…",
         succeeded: "OpenClaw updated",
-        failed: "OpenClaw update failed",
+        failed: "OpenClaw couldn’t finish the update.",
         skipped: "OpenClaw update skipped",
         "rolled-back": "OpenClaw update rolled back",
         reviewOutcome: "Open Settings → Updates to review the result.",
