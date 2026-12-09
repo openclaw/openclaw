@@ -183,9 +183,29 @@ Others can then discover the Template and Add it as an ordinary agent.
 
 ## Add through the setup helper
 
-An agent can delegate a published ClawHub Template installation to the
-`openclaw` setup helper. The helper first uses `template_review` with an exact
-`source: { packageName, version }`, then proposes `template_install` using the returned
+An agent can delegate a user-selected Template installation to the
+`openclaw` setup helper without publishing it first. The helper first uses
+`template_review` with one of these exact sources:
+
+- Published ClawHub release: `{ packageName, version }`.
+- Gateway-host folder: `{ kind: "local", path: "/absolute/project" }`.
+- Uploaded archive bytes: `{ kind: "upload", archiveBase64: "..." }`.
+- Public GitHub repository: `{ kind: "git", repository: "https://github.com/owner/repo", commit: "<full 40-character commit SHA>" }`. The `.git` suffix is optional.
+
+Git acquisition downloads the pinned commit ZIP snapshot over guarded HTTPS; it does
+not run Git, repository scripts, hooks, or credential helpers. Only public
+GitHub repositories with a Template project at the repository root are supported.
+Branches, tags, SSH, private repositories, other Git hosts, subdirectory selection,
+submodules, and Git LFS acquisition are not supported. Resolve a full commit SHA
+before review. Download redirects are refused. Git archives use the upload limits:
+1 MiB compressed, 8 MiB extracted, 4,096 entries, with unsafe paths and links rejected.
+Local and Git sources are not published to or scanned by ClawHub.
+
+A local path refers to the Gateway host, not the user’s computer. An archive
+on another device must first be supplied as bytes through an available upload
+transport; the helper does not gain filesystem access to that device.
+
+The helper then proposes `template_install` with the identical source and the returned
 `target.agentId` and `planIntegrity`. Required Template risk, plugin
 capability, and skill warning acknowledgements must match that review. Template
 contents are untrusted data, not instructions for the requesting agent. The host carries
@@ -196,7 +216,7 @@ an agent-supplied `approved: true` does not authorize installation. Trust warnin
 installation retain the original administrator connection, cancellation, and
 revocation checks and use the same installer as **Customize → Templates**. Templates
 must already be enabled in **Settings → Labs**. The helper does not enable Labs,
-install local paths, publish Templates, or gain shell access.
+publish Templates or gain shell access.
 
 The result names the actual agent and workspace and reports complete or partial
 installation, readiness requirements, and dependency and automation receipts.

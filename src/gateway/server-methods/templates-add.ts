@@ -106,7 +106,7 @@ function templateAddDiagnostic(operation: "plan" | "apply") {
   return (
     stage: "params" | "policy" | TemplateAddDiagnosticStage,
     outcome: "success" | "partial" | "invalid_params" | "forbidden" | "failed",
-    sourceKind?: "local" | "upload" | "clawhub",
+    sourceKind?: "local" | "upload" | "git" | "clawhub",
   ) => {
     const metadata = {
       operation,
@@ -133,7 +133,7 @@ function isTemplateManifestConflict(error: unknown): error is TemplateAddMutatio
 export function reportTemplateAddFailure(
   error: unknown,
   operation: "plan" | "apply",
-  localSource?: "local" | "upload",
+  localSource?: "local" | "upload" | "git",
 ): string {
   // Local project failures retain bounded diagnostics, never package content from caught errors.
   if (!localSource) {

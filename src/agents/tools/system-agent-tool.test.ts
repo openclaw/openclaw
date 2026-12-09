@@ -70,20 +70,26 @@ const proposalTransition = (args: Record<string, unknown>, resultText: string) =
 
 describe("openclaw tool", () => {
   it.each(["template_review", "template_install"])(
-    "keeps %s registry-only when the Gateway supports local import",
+    "hands off %s for user-selected sources without transferring host authority",
     async (action) => {
       for (const source of [
         { kind: "local", path: "/tmp/project" },
         { kind: "upload", archiveBase64: "YQ==" },
+        { kind: "git", repository: "https://github.com/fixture/template", commit: "a".repeat(40) },
       ]) {
-        await expect(
-          makeTool({ operatorApprovalOnly: true }).execute("local", {
-            action,
+        const args = { action, source, agentId: "research", planIntegrity: "exact-plan" };
+        const text = toolText(
+          await makeTool({ operatorApprovalOnly: true }).execute("source", args),
+        );
+        expect(directiveTransition(args, text)).toEqual({
+          kind: "template-operation",
+          operation: {
+            kind: action === "template_review" ? "template-review" : "template-install",
             source,
             agentId: "research",
-            planIntegrity: "exact-plan",
-          }),
-        ).rejects.toThrow();
+            ...(action === "template_install" ? { planIntegrity: "exact-plan" } : {}),
+          },
+        });
       }
       expect(mocks.executeSystemAgentOperation).not.toHaveBeenCalled();
     },

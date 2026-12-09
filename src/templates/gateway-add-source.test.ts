@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import { symlink, link, readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { gzipSync } from "node:zlib";
+import JSZip from "jszip";
 import * as tar from "tar/raw";
 import { afterEach, expect, it, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
@@ -209,3 +210,67 @@ it.each(["symlink", "hardlink", "traversal", "expanded-size", "invalid-project"]
     );
   },
 );
+
+it("reviews and retains a pinned GitHub archive through the validated Template source owner", async () => {
+  const { root } = await uploadFixture();
+  const zip = new JSZip();
+  for (const file of ["package.json", "CLAW.md"]) {
+    zip.file(`template-commit/${file}`, await readFile(join(root, file)));
+  }
+  const bytes = await zip.generateAsync({ type: "nodebuffer" });
+  const fetch = vi
+    .spyOn(globalThis, "fetch")
+    .mockImplementation(async () => new Response(Uint8Array.from(bytes)));
+  try {
+    const coordinate = {
+      kind: "git" as const,
+      repository: "https://github.com/fixture/template.git",
+      commit: "a".repeat(40),
+    };
+    const stateDir = dirs.make("git-template-state-");
+    for (const mode of ["preview", "apply"] as const) {
+      await withResolvedTemplateAddSource({
+        coordinate,
+        mode,
+        stateDir,
+        run: async (source, trust, persist) => {
+          expect(source.source.integrity).toBe(
+            "sha256:" + createHash("sha256").update(bytes).digest("hex"),
+          );
+          expect(source.templateMarkdownBody?.toString()).toContain("Uploaded instructions.");
+          expect(trust.trustWarning).toContain(
+            "GitHub Template https://github.com/fixture/template.git@" + "a".repeat(40),
+          );
+          expect(trust.trustWarning).toContain("not published to or scanned by ClawHub");
+          if (mode === "apply") {
+            const retained = await persist();
+            expect(await readFile(join(retained.source.packageRoot, "CLAW.md"), "utf8")).toContain(
+              "Uploaded instructions.",
+            );
+          }
+        },
+      });
+    }
+    expect(fetch.mock.calls[0]?.[0]).toBe(
+      "https://codeload.github.com/fixture/template/zip/" + "a".repeat(40),
+    );
+  } finally {
+    fetch.mockRestore();
+  }
+});
+
+it.each([
+  { repository: "https://github.com/fixture/template", commit: "main" },
+  { repository: "https://user:secret@github.com/fixture/template", commit: "a".repeat(40) },
+  { repository: "https://127.0.0.1/fixture/template", commit: "a".repeat(40) },
+  { repository: "file:///tmp/template", commit: "a".repeat(40) },
+  { repository: "https://github.com/fixture/template?redirect=elsewhere", commit: "a".repeat(40) },
+])("rejects unsupported Git sources before acquisition (%#)", async (source) => {
+  await expect(
+    withResolvedTemplateAddSource({
+      coordinate: { kind: "git", ...source },
+      mode: "preview",
+      run: async () => undefined,
+    }),
+  ).rejects.toMatchObject({ code: "template_git_invalid" });
+});

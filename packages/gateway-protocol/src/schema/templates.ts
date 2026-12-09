@@ -293,27 +293,30 @@ export const TemplateSkillAcknowledgementSchema = Type.Union([
   }),
 ]);
 
-export const TemplatesAddPlanParamsSchema = closedObject({
-  source: Type.Union([
-    TemplateCatalogCoordinateSchema,
-    closedObject({ kind: Type.Literal("local"), path: NonEmptyString }),
-    closedObject({
-      kind: Type.Literal("upload"),
-      archiveBase64: Type.String({ minLength: 4, maxLength: MAX_TEMPLATE_UPLOAD_BASE64_LENGTH }),
+export const TemplateAddSourceSchema = Type.Union([
+  TemplateCatalogCoordinateSchema,
+  closedObject({ kind: Type.Literal("local"), path: NonEmptyString }),
+  closedObject({
+    kind: Type.Literal("upload"),
+    archiveBase64: Type.String({ minLength: 4, maxLength: MAX_TEMPLATE_UPLOAD_BASE64_LENGTH }),
+  }),
+  closedObject({
+    kind: Type.Literal("git"),
+    repository: Type.String({
+      pattern:
+        "^https://github\\.com/[A-Za-z0-9_-][A-Za-z0-9_.-]*/[A-Za-z0-9_-][A-Za-z0-9_.-]*(?:\\.git)?$",
     }),
-  ]),
+    commit: Type.String({ pattern: "^[0-9a-fA-F]{40}$" }),
+  }),
+]);
+
+export const TemplatesAddPlanParamsSchema = closedObject({
+  source: TemplateAddSourceSchema,
   agentId: Type.Optional(NonEmptyString),
 });
 
 export const TemplatesAddReviewedApplyParamsSchema = closedObject({
-  source: Type.Union([
-    TemplateCatalogCoordinateSchema,
-    closedObject({ kind: Type.Literal("local"), path: NonEmptyString }),
-    closedObject({
-      kind: Type.Literal("upload"),
-      archiveBase64: Type.String({ minLength: 4, maxLength: MAX_TEMPLATE_UPLOAD_BASE64_LENGTH }),
-    }),
-  ]),
+  source: TemplateAddSourceSchema,
   agentId: Type.Optional(NonEmptyString),
   planIntegrity: Type.Optional(NonEmptyString),
   acknowledgeClawHubRisk: Type.Optional(Type.Boolean()),

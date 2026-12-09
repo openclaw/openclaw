@@ -1,7 +1,12 @@
 import fs from "node:fs/promises";
 import path from "node:path";
+import JSZip from "jszip";
+import * as tar from "tar/raw";
 import { afterEach, expect, it, vi } from "vitest";
-import type { TemplateLifecyclePlanResult } from "../../../packages/gateway-protocol/src/schema/templates.js";
+import type {
+  TemplateLifecyclePlanResult,
+  TemplatesAddPlanParams,
+} from "../../../packages/gateway-protocol/src/schema/templates.js";
 import { createOperationalRunInstanceRef } from "../../agents/admitted-run-context.js";
 import { withGatewayToolCallerIdentity } from "../../agents/tools/gateway-caller-context.js";
 import {
@@ -70,6 +75,10 @@ const source = { packageName: "@fixture/setup-template", version: "1.0.0" };
 const agentId = "setup-template";
 
 it.for([
+  "local",
+  "upload",
+  "git",
+  "git-oversize",
   "approve",
   "direct",
   "automatic",
@@ -83,11 +92,14 @@ it.for([
   "unavailable",
   "changed",
 ] as const)(
-  "routes a published Template through the setup helper and existing policy: %s",
+  "routes a selected Template through the setup helper and existing policy: %s",
   async (scenario, test) => {
     const explicitFull = ["trust-explicit-full", "changed", "authority"].includes(scenario);
     const automatic = scenario === "automatic" || scenario === "trust-approved" || explicitFull;
     const succeeds = [
+      "local",
+      "upload",
+      "git",
       "approve",
       "direct",
       "automatic",
@@ -128,6 +140,37 @@ it.for([
         version: source.version,
         integrityKind: "artifact",
       };
+      let selectedSource: TemplatesAddPlanParams["source"] = source;
+      if (scenario === "local") {
+        selectedSource = { kind: "local", path: root };
+      } else if (scenario === "upload" || scenario.startsWith("git")) {
+        const archive = state.statePath("template.tgz");
+        tar.createSync({ cwd: root, file: archive, gzip: true, prefix: "package" }, [
+          "package.json",
+          "CLAW.md",
+        ]);
+        const bytes = await fs.readFile(archive);
+        if (scenario === "upload") {
+          selectedSource = { kind: "upload", archiveBase64: bytes.toString("base64") };
+        } else {
+          const zip = new JSZip();
+          for (const file of ["package.json", "CLAW.md"]) {
+            zip.file(`template-commit/${file}`, await fs.readFile(path.join(root, file)));
+          }
+          const gitBytes = await zip.generateAsync({ type: "nodebuffer" });
+          selectedSource = {
+            kind: "git",
+            repository: "https://github.com/fixture/template",
+            commit: "a".repeat(40),
+          };
+          vi.spyOn(globalThis, "fetch").mockImplementation(
+            async () =>
+              new Response(
+                scenario === "git-oversize" ? new Uint8Array(1048577) : Uint8Array.from(gitBytes),
+              ),
+          );
+        }
+      }
       const trust = {
         riskAcknowledgementRequired: scenario.startsWith("trust"),
         ...(scenario.startsWith("trust")
@@ -171,7 +214,10 @@ it.for([
             classifyApproval: async ({ message }) => (message === "yes" ? "approve" : "other"),
             deps: { loadOverview: () => loadSystemAgentOverview({ agentId: "main" }) },
             runAgentTurn: async (turn) => {
-              let args: Record<string, unknown> = { action: "template_review", source };
+              let args: Record<string, unknown> = {
+                action: "template_review",
+                source: selectedSource,
+              };
               if (!turn.input.endsWith("Review this published Template")) {
                 const line = turn.input
                   .split("\n")
@@ -192,7 +238,7 @@ it.for([
                 }
                 args = {
                   action: "template_install",
-                  source,
+                  source: selectedSource,
                   agentId: modelReview.target.agentId,
                   planIntegrity: scenario === "changed" ? "stale-plan" : modelReview.planIntegrity,
                   approved: true,
@@ -262,14 +308,21 @@ it.for([
             );
           try {
             await run(async () => {
-              if (scenario === "authority" || scenario === "labs" || scenario === "unavailable") {
+              if (
+                scenario === "authority" ||
+                scenario === "labs" ||
+                scenario === "unavailable" ||
+                scenario === "git-oversize"
+              ) {
                 const review = await engine.handle("Review this published Template");
                 expect(review.text).toContain(
-                  scenario === "labs"
-                    ? "Gateway configuration"
-                    : scenario === "authority"
-                      ? "operator.admin"
-                      : "Template Add preview is unavailable",
+                  scenario === "git-oversize"
+                    ? "1 MiB compressed limit"
+                    : scenario === "labs"
+                      ? "Gateway configuration"
+                      : scenario === "authority"
+                        ? "operator.admin"
+                        : "Template Add preview is unavailable",
                 );
                 expect(review.text).not.toContain("private registry diagnostic");
                 expect(engine.getPendingOperatorProposal()).toBeNull();
