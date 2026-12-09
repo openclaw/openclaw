@@ -1,4 +1,3 @@
-// MiniMax thinking policy keeps M3 active by default while preserving M2.x leak prevention.
 import type { ProviderThinkingProfile } from "openclaw/plugin-sdk/plugin-entry";
 
 export const MINIMAX_M31_MODEL_ID = "MiniMax-M3.1-Flash";
