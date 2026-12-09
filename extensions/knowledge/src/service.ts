@@ -1,4 +1,4 @@
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import type {
   FeatureHandlers,
   FeatureEventEmitter,
@@ -99,6 +99,8 @@ const operatorOnly = () =>
   new Error(
     "Selecting an agent's store is an operator inspection; it is not available to agent tools.",
   );
+
+const MAX_LITERAL_IMPORT_KEY_BYTES = 512;
 
 export function createKnowledgeService(
   api: OpenClawPluginApi,
@@ -476,8 +478,18 @@ export function createKnowledgeService(
                 { namespace: "memory-import-progress", retention: "retained" },
                 { assertCurrent: access.assertCurrent },
               );
-              const key = (path: string) =>
-                JSON.stringify([runtime.vaultId, access.agentId, scopeKey(access.scope), path]);
+              const key = (path: string) => {
+                const literal = JSON.stringify([
+                  runtime.vaultId,
+                  access.agentId,
+                  scopeKey(access.scope),
+                  path,
+                ]);
+                return path.startsWith("lancedb:") &&
+                  Buffer.byteLength(literal) > MAX_LITERAL_IMPORT_KEY_BYTES
+                  ? `sha256:${createHash("sha256").update(literal).digest("hex")}`
+                  : literal;
+              };
               if (sourceFile) {
                 const { path, sha256 } = sourceFile;
                 const sourceKey = key(path);

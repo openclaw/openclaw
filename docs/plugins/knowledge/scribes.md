@@ -96,8 +96,10 @@ which can be started again.
   [Memory (LanceDB) plugin](/plugins/memory-lancedb). Older tables need its existing
   Doctor migration. Workspace files can still be imported when the reader is unavailable.
   Knowledge cites the row's ID, original category and creation time. When the citation is too long,
-  it shows a SHA-256 digest for the long ID or category. Knowledge still uses the original ID
-  to find the row and record that it was imported.
+  it shows a SHA-256 digest for the long ID or category. Knowledge uses the original ID to find
+  the row. If the full checkpoint key exceeds the store's 512-byte limit, Knowledge uses a
+  SHA-256 digest of the vault, agent, scope, and source reference as its key. The checkpoint
+  value is the usual source fingerprint. The original ID stays in LanceDB.
   It copies supporting text directly from the saved row. Each reply delivers one passage
   that fits the model’s output budget and the existing 16 KiB evidence limit.
   The final passage completes the row.

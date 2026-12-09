@@ -3,6 +3,7 @@ import { mkdir, writeFile, readFile } from "node:fs/promises";
 import path from "node:path";
 import type { FeatureOperation } from "openclaw/plugin-sdk/feature-contract";
 import type { OpenClawPluginToolFactory } from "openclaw/plugin-sdk/plugin-entry";
+import { createPluginStateKeyedStoreV2ForTests } from "openclaw/plugin-sdk/plugin-state-test-runtime";
 import { Check } from "typebox/value";
 import { expect, it, vi } from "vitest";
 import { contract } from "./contract.js";
@@ -359,16 +360,16 @@ it("recall keys and whole candidate responses stay bounded with honest partial c
 });
 
 function importCheckpoints(f: Awaited<ReturnType<typeof memoryFixture>>) {
-  const checkpoints = new Map<string, string>();
-  Object.assign(f.api.runtime.state, {
-    openKeyedStoreV2: () => ({
-      lookup: checkpoints.get.bind(checkpoints),
-      lookupMany: async (keys: string[]) =>
-        keys.map((key) => ({ ok: true, value: checkpoints.get(key) })),
-      register: checkpoints.set.bind(checkpoints),
-    }),
-  });
-  return checkpoints;
+  const env = { OPENCLAW_STATE_DIR: tempDirs.make("knowledge-import-progress-") };
+  const open = (
+    options: Parameters<typeof createPluginStateKeyedStoreV2ForTests<string>>[1],
+    authority: Parameters<typeof createPluginStateKeyedStoreV2ForTests<string>>[2],
+  ) => createPluginStateKeyedStoreV2ForTests<string>("knowledge", { ...options, env }, authority);
+  Object.assign(f.api.runtime.state, { openKeyedStoreV2: open });
+  return open(
+    { namespace: "memory-import-progress", retention: "retained" },
+    { assertCurrent() {} },
+  );
 }
 
 it("keeps workspace checkpoints usable while LanceDB is pending or unavailable", async ({
@@ -376,7 +377,10 @@ it("keeps workspace checkpoints usable while LanceDB is pending or unavailable",
 }) => {
   const f = await memoryFixture(tempDirs);
   const digest = "a".repeat(64);
-  importCheckpoints(f).set(JSON.stringify([f.vaultId, "main", "private", "MEMORY.md"]), digest);
+  await importCheckpoints(f).register(
+    JSON.stringify([f.vaultId, "main", "private", "MEMORY.md"]),
+    digest,
+  );
   const started = Promise.withResolvers<void>(),
     release = Promise.withResolvers<never>();
   const stop = () => release.reject(new Error("LanceDB unavailable"));
@@ -482,7 +486,7 @@ it("publishes a daily fact with its own checkpoint and refuses a bare or mismatc
   await expect(f.service.memory_import_progress(complete, f.tool)).rejects.toThrow(
     /without a source outcome/,
   );
-  expect(checkpoints.size).toBe(0);
+  expect(await checkpoints.entries()).toHaveLength(0);
   await expect(
     f.service.memory_import_progress(savedBatch.nextCall!, f.tool),
   ).resolves.toMatchObject({ completed: [file.path] });
@@ -517,7 +521,9 @@ it("keeps a saved decision’s original date and category alongside its explicit
   f.tool.tool.toolBindings = {
     knowledge_scribe: { kind: "memory", sources: ["memory-md"] },
     knowledge_memory_import_lancedb: {
-      read: () => ({ entries: [row] }),
+      read: (_cursor?: string, _signal?: AbortSignal, id?: string) => ({
+        entries: id === undefined || id === row.id ? [row] : [],
+      }),
       markSourceResult: vi.fn(),
     },
     knowledge_memory_import_progress: (
@@ -576,7 +582,7 @@ it("keeps a saved decision’s original date and category alongside its explicit
   await expect(
     f.service.memory_import_progress({ ...complete, operation: "save" }, f.tool),
   ).rejects.toThrow(/source has changed/);
-  expect(checkpoints.size).toBe(0);
+  expect(await checkpoints.entries()).toHaveLength(0);
   row.category = "decision";
   await expect(f.service.memory_import_progress(complete, f.tool)).resolves.toMatchObject({
     completed: [rowRef],
@@ -585,7 +591,9 @@ it("keeps a saved decision’s original date and category alongside its explicit
   await expect(
     f.service.memory_import_progress({ ...complete, row: rowRef }, f.tool),
   ).resolves.toMatchObject({ completed: [rowRef], unchanged: true });
-  expect([...checkpoints.values()]).toEqual([listedHash]);
+  expect(await checkpoints.lookup(JSON.stringify([f.vaultId, "main", "private", rowRef]))).toBe(
+    listedHash,
+  );
   const { hits } = await f.service.grep({ query: "Orchard", kind: "claim" }, f.tool);
   const { record, evidence } = await f.service.record_detail(
     { id: hits[0]!.record.id, metadataView: "full", includeEvidence: true },
@@ -603,7 +611,8 @@ it("keeps a saved decision’s original date and category alongside its explicit
   rowRef = `lancedb:${row.id}`;
   f.tool.tool.toolBindings.knowledge_memory_import_context_window = 200_000;
   row.text = first + "\n" + "界".repeat(5600) + "\n" + last;
-  const before = [...checkpoints.values()];
+  const scoped = JSON.stringify([f.vaultId, "main", "private", rowRef]);
+  const boundedKey = `sha256:${createHash("sha256").update(scoped).digest("hex")}`;
   const next = await f.service.memory_import_progress({ operation: "lancedb" }, f.tool);
   let passage = next.source;
   expect(next.files?.[0]).not.toHaveProperty("text");
@@ -620,7 +629,7 @@ it("keeps a saved decision’s original date and category alongside its explicit
       f.tool,
     );
     expect(result.completed).toEqual(index === 0 ? [] : [rowRef]);
-    expect([...checkpoints.values()]).toEqual(index === 0 ? before : [...before, listedHash]);
+    expect(await checkpoints.lookup(boundedKey)).toBe(index === 0 ? undefined : listedHash);
     const { hits: passageHits } = await f.service.grep(
       { query: index === 0 ? "Northfield" : "Solarrow", kind: "claim" },
       f.tool,
@@ -641,7 +650,11 @@ it("keeps a saved decision’s original date and category alongside its explicit
     passage = result.source;
   }
   expect(seen.join("")).toBe(row.text);
-  expect([...checkpoints.keys()].map((key) => JSON.parse(key).at(-1))).toContain(rowRef);
+  const entries = await checkpoints.entries();
+  expect(entries).toHaveLength(2);
+  expect(
+    (await f.service.memory_import_progress({ operation: "lancedb" }, f.tool)).completed,
+  ).toEqual([rowRef]);
 });
 
 it("continues a selected directory after the last returned filename", async () => {
