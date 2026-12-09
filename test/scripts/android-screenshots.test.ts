@@ -127,6 +127,85 @@ printf '%s\\n' '${"a".repeat(40)}'
   }
 });
 
+it("waits for a complete UI dump containing Show Sidebar before the first snooze-proof tap", () => {
+  const { root } = captureFixture("phone");
+  const helper = "apps/android/scripts/capture-session-snooze.py";
+  mkdirSync(path.dirname(path.join(root, helper)), { recursive: true });
+  copyFileSync(helper, path.join(root, helper));
+  const events = path.join(root, "startup-events");
+  writeFileSync(events, "");
+  const emulator = executable(
+    root,
+    "emulator",
+    `case "$1" in
+  -list-avds) echo "$ANDROID_SCREENSHOT_AVD" ;;
+  -avd) touch "$FIXTURE_ROOT/online" ;;
+  *) exit 97 ;;
+esac`,
+  );
+  const adb = executable(
+    root,
+    "adb",
+    String.raw`events="$FIXTURE_ROOT/startup-events"
+dump() { echo "$1" >> "$events"; echo "$2"; }
+case "$*" in
+  devices)
+    echo 'List of devices attached'
+    if [[ -f "$FIXTURE_ROOT/online" ]]; then printf 'emulator-5554\tdevice\n'; fi ;;
+  '-s emulator-5554 emu kill') rm -f "$FIXTURE_ROOT/online" ;;
+  *'shell getprop sys.boot_completed'|*'shell getprop ro.kernel.qemu') echo 1 ;;
+  *'shell cmd time_zone_detector is_auto_detection_enabled') echo true ;;
+  *'shell getprop persist.sys.timezone') echo UTC ;;
+  *'shell wm size') echo 'Physical size: 1440x2560' ;;
+  *'shell wm density') echo 'Physical density: 560' ;;
+  *'exec-out uiautomator dump /dev/tty')
+    case "$(tail -n 1 "$events")" in
+      '') dump no-root 'ERROR: null root node returned by UiTestAutomationBridge.' ;;
+      no-root) dump closing-only '</hierarchy>' ;;
+      closing-only) dump opening-only '<?xml version="1.0"?><hierarchy><node content-desc="Show Sidebar" bounds="[0,0][2,2]"/>' ;;
+      opening-only) dump loading '<?xml version="1.0"?><hierarchy><node text="Loading" bounds="[2,2][6,6]"/></hierarchy>' ;;
+      loading) dump sidebar '<?xml version="1.0"?><hierarchy><node content-desc="Show Sidebar" bounds="[10,20][30,60]"/></hierarchy>' ;;
+      'tap '*)
+        printf '<?xml version="1.0"?><hierarchy>'
+        for label in Threads Recent Current 'Trip checklist' 'Weekend reading' Pin; do
+          printf '<node text="%s" bounds="[0,0][2,2]"/>' "$label"
+        done
+        echo '</hierarchy>' ;;
+      *) exit 97 ;;
+    esac ;;
+  *'shell input tap '*) echo "tap $6 $7" >> "$events" ;;
+  *'exec-out screencap -p') echo 'synthetic screenshot bytes' ;;
+  *'wait-for-device'|*' shell '*|*' logcat '*) ;;
+  *) echo "unexpected adb invocation: $*" >&2; exit 97 ;;
+esac`,
+  );
+  executable(root, "sleep", "exit 0");
+  const result = runAndroidScreenshots(
+    ["--snooze-proof", "before", "--skip-build", "--skip-install"],
+    {
+      ADB: adb,
+      ANDROID_EMULATOR: emulator,
+      ANDROID_SCREENSHOT_AVD: "OpenClaw_Screenshots_API36",
+      ANDROID_SCREENSHOT_DEVICE: "",
+      ANDROID_SCREENSHOT_DIAGNOSTICS: "0",
+      ANDROID_SCREENSHOT_EMULATOR_TIMEOUT_SECONDS: "5",
+      FIXTURE_ROOT: root,
+      PATH: `${root}${path.delimiter}${process.env.PATH ?? ""}`,
+    },
+    path.join(root, SCRIPT),
+  );
+
+  expect(result.status, result.stderr).toBe(0);
+  expect(readFileSync(events, "utf8").trim().split("\n").slice(0, 6)).toEqual([
+    "no-root",
+    "closing-only",
+    "opening-only",
+    "loading",
+    "sidebar",
+    "tap 20 40",
+  ]);
+});
+
 it("rejects a physical device selected during screenshot discovery", () => {
   const { root, run } = captureFixture("phone");
   const adb = executable(
