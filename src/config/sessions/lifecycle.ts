@@ -9,6 +9,7 @@ import { loadTranscriptHeaderSync } from "./session-accessor.js";
 import { SESSION_LIFECYCLE_CHANGED_ERROR_REASON } from "./session-work-start.js";
 import { isTerminalSessionStatus, type SessionEntry, type SessionScope } from "./types.js";
 export {
+  createSessionChangeRejection,
   createSessionWorkStartChangedError,
   isSessionWorkStartInvalidatedError,
   SessionWorkStartChangedError,

@@ -44,6 +44,17 @@ export function createSessionWorkStartChangedError(
   );
 }
 
+export type SessionChangeRejection = Error & { readonly reason: SessionWorkStartChangedReason };
+
+export function createSessionChangeRejection(
+  sessionKey: string,
+  reason: SessionWorkStartChangedReason,
+): SessionChangeRejection {
+  return Object.assign(new Error(`Session "${sessionKey}" changed while starting work. Retry.`), {
+    reason,
+  });
+}
+
 export function isSessionWorkStartInvalidatedError(
   error: unknown,
 ): error is SessionWorkStartInvalidatedError | SessionWorkStartChangedError {

@@ -344,7 +344,7 @@ async function consultRealtimeVoiceAgentInternal(
   }
   const [
     { beginSessionEffect },
-    { createSessionWorkStartChangedError, resolveSessionWorkStartError },
+    { createSessionChangeRejection, resolveSessionWorkStartError },
     { readIngressSenderAdmission },
   ] =
     await Promise.all([
@@ -461,7 +461,7 @@ async function consultRealtimeVoiceAgentInternal(
         ? !currentEntry || currentEntry.sessionId !== initialSessionEntry.sessionId
         : Boolean(currentEntry);
       if (changed) {
-        throw createSessionWorkStartChangedError(params.sessionKey, "session_replaced");
+        throw createSessionChangeRejection(params.sessionKey, "session_replaced");
       }
       const archivedSessionError = resolveSessionWorkStartError(params.sessionKey, currentEntry);
       if (archivedSessionError) {
