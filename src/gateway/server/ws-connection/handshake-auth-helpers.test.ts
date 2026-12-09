@@ -186,19 +186,22 @@ describe("handshake auth helpers", () => {
     });
   });
 
-  it("treats explicit device-token mismatch as credential update guidance", () => {
-    const resolved = resolveUnauthorizedHandshakeContext({
-      connectAuth: { deviceToken: "device-token" },
-      failedAuth: { ok: false, reason: "device_token_mismatch" },
-      hasDeviceIdentity: true,
-    });
+  it.each(["device_token_mismatch", "issuer-generation-stale", "legacy-browser-token"])(
+    "treats %s as credential update guidance without a device-token retry",
+    (reason) => {
+      const resolved = resolveUnauthorizedHandshakeContext({
+        connectAuth: { deviceToken: "device-token" },
+        failedAuth: { ok: false, reason },
+        hasDeviceIdentity: true,
+      });
 
-    expect(resolved).toEqual({
-      authProvided: "device-token",
-      canRetryWithDeviceToken: false,
-      recommendedNextStep: "update_auth_credentials",
-    });
-  });
+      expect(resolved).toEqual({
+        authProvided: "device-token",
+        canRetryWithDeviceToken: false,
+        recommendedNextStep: "update_auth_credentials",
+      });
+    },
+  );
 
   it("treats device-token scope mismatch as configuration review guidance", () => {
     const resolved = resolveUnauthorizedHandshakeContext({
