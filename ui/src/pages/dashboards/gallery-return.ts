@@ -9,6 +9,8 @@ export type DashboardReturnEntry = {
   focus: boolean;
 };
 
+export type DashboardReturnRequest = DashboardReturnEntry | null;
+
 type GalleryReturn = {
   agentScope: string | null;
   gatewayScope: number;

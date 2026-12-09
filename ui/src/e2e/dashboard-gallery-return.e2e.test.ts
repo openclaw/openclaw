@@ -279,10 +279,38 @@ suite.define(() => {
       await page.evaluate(() => history.go(2));
       await expect.poll(() => field.inputValue()).toBe("archive access");
       await search("");
+      const clearedEntry = await page.evaluate(() => navigation.currentEntry!.key);
+      await releaseChromeFocus(page);
+      await page.evaluate(() => history.go(-2));
+      await expect.poll(readReturn).toEqual(["Quarterly archive", selected.key]);
+      await page.evaluate(() => history.go(2));
+      await expect.poll(() => page.evaluate(() => navigation.currentEntry?.key)).toBe(clearedEntry);
+      await expect.poll(readReturn).toEqual(["", null]);
+      await page.evaluate(
+        (entry) =>
+          new Promise<void>((resolve) => {
+            const onPopState = () => {
+              if (navigation.currentEntry?.key === entry) {
+                removeEventListener("popstate", onPopState);
+                resolve();
+              } else {
+                history.go(2);
+              }
+            };
+            addEventListener("popstate", onPopState);
+            history.go(-2);
+          }),
+        clearedEntry,
+      );
+      await expect.poll(readReturn).toEqual(["", null]);
       await page.evaluate(() => history.go(-2));
       await expect.poll(() => field.inputValue()).toBe("Quarterly archive");
+      const independent = gallery.locator(`[data-dashboard-session="${other.key}"] a`);
+      await independent.focus();
       await page.evaluate(() => history.go(2));
-      await expect.poll(readReturn).toEqual(["", null]);
+      await expect.poll(() => page.evaluate(() => navigation.currentEntry?.key)).toBe(clearedEntry);
+      await expect.poll(readReturn).toEqual(["", other.key]);
+      await releaseChromeFocus(page);
       await (
         await openSidebarPages(page)
       )

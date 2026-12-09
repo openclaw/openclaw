@@ -14,6 +14,7 @@ import {
   forgetDashboardReturn,
   readDashboardReturn,
   rememberDashboardReturn,
+  type DashboardReturnRequest,
 } from "./gallery-return.ts";
 import { dashboardsRouteData } from "./route.ts";
 import { DashboardsView } from "./view.tsx";
@@ -21,7 +22,9 @@ import { DashboardsView } from "./view.tsx";
 export function DashboardsPage(props: { routeData?: DashboardsRouteData }) {
   const context = useApplication();
   const initialReturn = readDashboardReturn(context);
-  const [returnEntry, setReturnEntry] = createSignal(initialReturn?.entry);
+  const [returnEntry, setReturnEntry] = createSignal<DashboardReturnRequest | undefined>(
+    initialReturn?.entry,
+  );
   // Display (view, ordering, grouping) is remembered per browser, like other view preferences.
   const [filters, setFilters] = createStore<DashboardGalleryFilters>({
     query: "",
@@ -86,7 +89,7 @@ export function DashboardsPage(props: { routeData?: DashboardsRouteData }) {
         draft.query = returning?.filters.query ?? "";
         draft.ownerIds = returning?.filters.ownerIds ?? [];
       });
-      setReturnEntry(returning?.entry);
+      setReturnEntry(returning?.entry ?? null);
     });
     apply();
     return () => {

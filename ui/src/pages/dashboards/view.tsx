@@ -39,7 +39,7 @@ import type {
   DashboardsRouteData,
 } from "./gallery-filters.ts";
 import { dashboardTrackLayout } from "./gallery-layout.ts";
-import type { DashboardReturnEntry } from "./gallery-return.ts";
+import type { DashboardReturnEntry, DashboardReturnRequest } from "./gallery-return.ts";
 
 registerDashboardsEnglish();
 
@@ -88,7 +88,7 @@ function DashboardGrid(props: {
   data: DashboardsRouteData;
   groups: ReturnType<typeof dashboardGroups>;
   view: DashboardGalleryFilters["view"];
-  returnEntry?: DashboardReturnEntry;
+  returnEntry?: DashboardReturnRequest;
   handlers: DashboardGalleryHandlers;
   gatewaySnapshot?: ApplicationGatewaySnapshot;
 }) {
@@ -271,7 +271,12 @@ function DashboardGrid(props: {
           }
         }
         publish();
-        if (returnScroll && viewport && returnScroll.link.isConnected) {
+        if (restore === null) {
+          if (restoredLink && restoredLink.ownerDocument.activeElement === restoredLink) {
+            restoredLink.blur();
+          }
+          props.handlers.onReturnComplete?.(null, "restored");
+        } else if (returnScroll && viewport && returnScroll.link.isConnected) {
           const document = viewport.ownerDocument;
           const active = document.activeElement;
           const carriedFocus = active === restoredLink ? restoredLink : undefined;
@@ -543,7 +548,7 @@ function DashboardSample() {
 
 function DashboardsEmpty(props: {
   handlers: DashboardGalleryHandlers;
-  returnEntry?: DashboardReturnEntry;
+  returnEntry?: DashboardReturnRequest;
 }) {
   onSettled(() => props.handlers.onReturnComplete?.(props.returnEntry, "unavailable"));
   return (
@@ -581,7 +586,7 @@ function DashboardNoResults(props: { onReturnComplete: () => void }) {
 function DashboardList(props: {
   data: DashboardsRouteData;
   filters: DashboardGalleryFilters;
-  returnEntry?: DashboardReturnEntry;
+  returnEntry?: DashboardReturnRequest;
   handlers: DashboardGalleryHandlers;
   gatewaySnapshot?: ApplicationGatewaySnapshot;
 }) {
@@ -687,7 +692,7 @@ function DashboardGallerySkeleton(props: { view: DashboardGalleryFilters["view"]
 export function DashboardsView(props: {
   data?: DashboardsRouteData;
   filters: DashboardGalleryFilters;
-  returnEntry?: DashboardReturnEntry;
+  returnEntry?: DashboardReturnRequest;
   handlers: DashboardGalleryHandlers;
   gatewaySnapshot?: ApplicationGatewaySnapshot;
 }) {
