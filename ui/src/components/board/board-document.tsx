@@ -390,6 +390,7 @@ function BoardDocumentContent(
   host: SolidBridgeElement<BoardDocumentProps>,
 ) {
   const context = useOptionalApplication();
+  let dashboard: HTMLElement | undefined;
   const readPresentationScope = () =>
     context ? gatewayPresentationScope(context.gateway) : undefined;
   const { owner: document, view: projection } = projectCallbackOwner(
@@ -430,7 +431,14 @@ function BoardDocumentContent(
         ? t("dashboardDocument.notFound")
         : t("dashboardDocument.unavailable");
   return (
-    <main class="board-document" aria-label={t("board.label")} tabindex={-1}>
+    <main
+      ref={(node) => {
+        dashboard = node;
+      }}
+      class="board-document"
+      aria-label={t("board.label")}
+      tabindex={-1}
+    >
       {props.onDocumentClose ? (
         <button
           class="btn btn--ghost board-document__close"
@@ -461,13 +469,17 @@ function BoardDocumentContent(
                     const button = event.currentTarget;
                     const focused = button.matches(":focus");
                     void document.retry()?.then(() => {
-                      const owner = host.ownerDocument;
                       if (
-                        focused &&
-                        document.read(false).kind === "ready" &&
-                        (owner.activeElement === button || owner.activeElement === owner.body)
+                        !dashboard?.isConnected ||
+                        props.passive ||
+                        !focused ||
+                        document.read(false).kind !== "ready"
                       ) {
-                        host.querySelector("main")?.focus();
+                        return;
+                      }
+                      const { activeElement, body } = dashboard.ownerDocument;
+                      if (activeElement === button || activeElement === body) {
+                        dashboard.focus();
                       }
                     });
                   }}
