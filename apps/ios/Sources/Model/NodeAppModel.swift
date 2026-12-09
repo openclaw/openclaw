@@ -1052,8 +1052,9 @@ final class NodeAppModel {
         do {
             // Account for any old-app source before Forget makes its deletion irreversible.
             self.preparedWatchJournal = nil
-            _ = try await self.watchMessageJournal()
+            let journal = try await self.watchMessageJournal()
             guard self.clientDatabases === clientDatabases else { throw CancellationError() }
+            guard self.preparedWatchJournal === journal else { return false }
             try clientDatabases.stageGatewayRemoval(gatewayID: gatewayID)
             self.watchReplyCoordinator?.retire(gatewayStableID: gatewayID)
             await self.chatTranscriptCachesByGatewayID[gatewayKey]?.retire()
@@ -6769,8 +6770,8 @@ extension NodeAppModel {
 
     private func updateWatchChatStorageWarning(_ message: String?, for journal: OpenClawWatchMessageJournal) {
         // A live SQLite handle does not resolve failed re-import or a replacement owner's warning.
-        guard !Task.isCancelled, self.preparedWatchJournal === journal,
-              self.clientDatabases?.watchMessages === journal
+        guard !Task.isCancelled, self.clientDatabases?.watchMessages === journal,
+              message != nil || self.preparedWatchJournal === journal
         else { return }
         self.watchChatStorageWarning = message
     }
