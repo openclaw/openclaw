@@ -44,6 +44,9 @@ const LATE_CONTENT =
 const inFlow = (row: Element | null | undefined): row is HTMLElement =>
   row instanceof HTMLElement && row.isConnected && row.dataset.preparedRow !== "true";
 
+const painted = (row: Element | null | undefined): row is HTMLElement =>
+  row instanceof HTMLElement && row.isConnected && row.style.opacity !== "0";
+
 function readingContent(container: Element, edge: number): Element | null {
   for (const child of container.children) {
     const rect = child.getBoundingClientRect();
@@ -129,7 +132,7 @@ export class TranscriptReadingPosition {
       (anchor &&
         element &&
         this.ownsReader &&
-        Math.abs(this.logicalOffset(element) - anchor.logical) < element.clientHeight);
+        this.logicalOffset(element) - anchor.logical < element.clientHeight);
     return extractTranscriptRange(range, indexes, [
       this.focusedRowKey,
       current ? anchor.rowKey : null,
@@ -194,10 +197,20 @@ export class TranscriptReadingPosition {
     }
     const top = element.getBoundingClientRect().top;
     const { virtualizer } = this.host;
+    const rows = [...virtualizer.elementsCache.values()]
+      .filter(
+        (row) =>
+          painted(row) &&
+          element.contains(row) &&
+          (!this.anchor ||
+            !this.ownsReader ||
+            virtualizer.itemSizeCache.has(row.dataset.virtualRowKey ?? "") ||
+            this.rowsMeasured([Number(row.dataset.index)])),
+      )
+      .toSorted((left, right) => Number(left.dataset.index) - Number(right.dataset.index));
     for (const line of [top + element.clientHeight / 3, top]) {
-      for (const item of virtualizer.getVirtualItems()) {
-        const row = virtualizer.elementsCache.get(item.key);
-        if (!inFlow(row) || row.getBoundingClientRect().bottom <= line + 0.5) {
+      for (const row of rows) {
+        if (row.getBoundingClientRect().bottom <= line + 0.5) {
           continue;
         }
         const content = readingContent(row, line) ?? row;
@@ -274,7 +287,7 @@ export class TranscriptReadingPosition {
 
   private resolve(anchor: Anchor, element: HTMLDivElement): number | null {
     const live = anchor.element;
-    if (live?.isConnected && element.contains(live) && inFlow(live.closest(".chat-virtual-row"))) {
+    if (live?.isConnected && element.contains(live) && painted(live.closest(".chat-virtual-row"))) {
       return live.getBoundingClientRect().top;
     }
     for (const [key, offset] of [
@@ -282,13 +295,13 @@ export class TranscriptReadingPosition {
       [anchor.nextKey, -anchor.nextOffset],
     ] as const) {
       for (const bubble of key ? element.querySelectorAll<HTMLElement>("[data-message-id]") : []) {
-        if (bubble.dataset.messageId === key && inFlow(bubble.closest(".chat-virtual-row"))) {
+        if (bubble.dataset.messageId === key && painted(bubble.closest(".chat-virtual-row"))) {
           return bubble.getBoundingClientRect().top + offset;
         }
       }
     }
     const row = anchor.rowKey ? this.host.virtualizer.elementsCache.get(anchor.rowKey) : undefined;
-    return inFlow(row) ? row.getBoundingClientRect().top + anchor.rowOffset : null;
+    return painted(row) ? row.getBoundingClientRect().top + anchor.rowOffset : null;
   }
 
   queueReconcile(): void {
@@ -313,6 +326,9 @@ export class TranscriptReadingPosition {
     }
     const actual = this.resolve(anchor, element);
     if (actual === null) {
+      if (!anchor.pinned) {
+        this.capture();
+      }
       return;
     }
     const pinned = anchor.pinned;
@@ -332,6 +348,10 @@ export class TranscriptReadingPosition {
         anchor.top -
         (this.logicalOffset(element) - anchor.logical));
     if (Math.abs(measure()) < 0.5) {
+      const top = element.getBoundingClientRect().top;
+      if (!pinned && (actual < top - 0.5 || actual >= top + element.clientHeight)) {
+        this.capture();
+      }
       return;
     }
     const max = this.columnShift ? null : maxTranscriptScrollOffset(element);
@@ -489,6 +509,6 @@ export class TranscriptReadingPosition {
     element.scrollTo({ top: target, behavior: "instant" });
     this.writtenOffset = element.scrollTop;
     this.host.offsetState.recordProgrammaticScroll?.(before, element.scrollTop, true);
-    this.host.offsetState.syncNativeOffset?.(true);
+    this.host.offsetState.syncNativeOffset?.();
   }
 }
