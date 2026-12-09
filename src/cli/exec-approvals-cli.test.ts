@@ -2,6 +2,7 @@ import "./exec-approvals-cli.test-support.js";
 import fs from "node:fs";
 import path from "node:path";
 import { Readable } from "node:stream";
+import { Command } from "commander";
 import { createRequireRecord } from "openclaw/plugin-sdk/test-fixtures";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
@@ -11,6 +12,7 @@ import { SESSION_EXEC_OVERRIDES_NOTE } from "../infra/exec-approvals-effective.j
 import * as execApprovals from "../infra/exec-approvals.js";
 import { AsyncWorkScope } from "../shared/async-work-scope.js";
 import { freezeTrustedJsonSnapshot } from "../shared/immutable-data.js";
+import { registerExecApprovalsCli } from "./exec-approvals-cli.js";
 import { closeActiveGatewayServers, startGateway } from "./gateway-backed-exit.test-helpers.js";
 
 const {
@@ -71,6 +73,21 @@ describe("exec approvals CLI", () => {
   };
 
   beforeEach(resetExecApprovalsCliMocks);
+
+  it("describes the bare allowlist add example as applying to all agents", async () => {
+    const output: string[] = [];
+    const program = new Command().exitOverride().configureOutput({
+      writeOut: (text) => output.push(text),
+    });
+    registerExecApprovalsCli(program);
+
+    await expect(
+      program.parseAsync(["approvals", "allowlist", "--help"], { from: "user" }),
+    ).rejects.toMatchObject({ code: "commander.helpDisplayed" });
+
+    expect(output.join("")).toContain("Allowlist a local binary pattern for all agents.");
+    expect(output.join("")).not.toContain("for the main agent");
+  });
 
   it.each([
     ["gateway", ["--gateway"]],
@@ -421,6 +438,7 @@ describe("exec approvals CLI", () => {
         "*": {
           allowlist: [{ pattern: "/usr/bin/uname", lastUsedAt: Date.now() }],
         },
+        main: { allowlist: [{ id: "retained-main-entry", pattern: "/usr/bin/uname" }] },
       },
     });
 
@@ -433,10 +451,45 @@ describe("exec approvals CLI", () => {
       expect.objectContaining({ baseHash: "hash-local" }),
       expect.anything(),
     );
-    expect([localSnapshot.file.version, localSnapshot.file.agents]).toEqual([1, {}]);
+    expect([localSnapshot.file.version, localSnapshot.file.agents]).toEqual([
+      1,
+      { main: { allowlist: [{ id: "retained-main-entry", pattern: "/usr/bin/uname" }] } },
+    ]);
     expect(loggedOutput()).toContain("Writing approvals for this state root.");
     expect(runtimeErrors).toHaveLength(0);
   });
+
+  it.each([
+    { selected: "*", args: [], matching: ["main"] },
+    { selected: "*", args: [], matching: ["main", "worker"] },
+    { selected: "main", args: ["--agent", "main"], matching: ["*"] },
+  ])(
+    "reports matches under $matching without changing a removal miss for $selected",
+    async ({ selected, args, matching }) => {
+      readBestEffortConfig.mockResolvedValue({ agents: { entries: { main: {} } } });
+      localSnapshot.file = freezeTrustedJsonSnapshot({
+        version: 1,
+        agents: Object.fromEntries([
+          [selected, { allowlist: [{ pattern: "/usr/bin/uname" }] }],
+          ...matching.map((id) => [id, { allowlist: [{ pattern: " /usr/bin/uptime " }] }]),
+        ]),
+      });
+      const before = structuredClone(localSnapshot);
+      const updateExecApprovals = vi.mocked(execApprovals.updateExecApprovals);
+      updateExecApprovals.mockClear();
+
+      await runApprovalsCommand(["approvals", "allowlist", "remove", "/usr/bin/uptime", ...args]);
+
+      expect(loggedOutput()).toContain(`Pattern not found for agent "${selected}".`);
+      for (const id of matching) {
+        expect(loggedOutput()).toContain(`Found under agent "${id}"; rerun with --agent '${id}'.`);
+      }
+      expect(localSnapshot).toEqual(before);
+      expect(updateExecApprovals).not.toHaveBeenCalled();
+      expect(callGatewayFromCli).not.toHaveBeenCalled();
+      expect(runtimeErrors).toHaveLength(0);
+    },
+  );
 
   it("keeps MCP tool grants when removing the last exec allowlist entry", async () => {
     readBestEffortConfig.mockResolvedValue({ agents: { entries: { main: {} } } });
