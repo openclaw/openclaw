@@ -69,7 +69,11 @@ function observeRequest(
   const id = randomUUID();
   const affinity = JSON.stringify({
     route: createHash("sha256")
-      .update(target.origin.replace(/^wss:/u, "https:").replace(/^ws:/u, "http:") + target.pathname)
+      .update(
+        target.origin.replace(/^wss:/u, "https:").replace(/^ws:/u, "http:") +
+          target.pathname +
+          target.search,
+      )
       .digest("hex"),
     headers: [
       "session-id",
@@ -706,7 +710,7 @@ export async function createCodexInferenceProxy(
                     throw new Error(FAILURE);
                   }
                   const release = releaseUpload;
-                  if (responsesObservationChannel.hasSubscribers) {
+                  if (path === "/responses" && responsesObservationChannel.hasSubscribers) {
                     observationId = observeRequest(
                       prepared.bytes.toString("utf8"),
                       target,

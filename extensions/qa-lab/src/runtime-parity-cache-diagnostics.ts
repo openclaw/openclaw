@@ -57,7 +57,7 @@ export const qaCacheObservationSchema = z.discriminatedUnion("kind", [
   z.object({
     kind: z.literal("rejected"),
     id: hash,
-    reason: z.enum(["http_401", "previous_response_id"]),
+    reason: z.enum(["http_401", "previous_response_id", "service_tier"]),
   }),
   z.object({ kind: z.literal("error"), id: hash.optional(), reason: z.string() }),
 ]);
@@ -237,13 +237,13 @@ export function startQaCacheObserver(file) {
         record({ kind: "replay", id, replayOutput: output.map(cacheEvidenceHash), ...(input ? { replayInput: input.map(cacheEvidenceHash) } : {}) });
       } else if (
         event.kind === "rejected" &&
-        (event.status === 401 || event.reason === "previous_response_id")
+        (event.status === 401 || event.reason === "previous_response_id" || event.reason === "service_tier")
       ) {
         rejected.add(id);
         record({
           kind: "rejected",
           id,
-          reason: event.status === 401 ? "http_401" : "previous_response_id",
+          reason: event.status === 401 ? "http_401" : event.reason,
         });
       } else if (event.kind === "response" && typeof event.body === "string") {
         response(id, JSON.parse(event.body));
@@ -485,21 +485,24 @@ export function buildQaCacheContinuity(params: {
           if (!retryInput && !comparedRequest.previousResponseId && entry.runtime === "openclaw") {
             histories.push([...prior.replayInput, ...prior.replayOutput]);
           }
-          if (histories.some((history) => history.length > 0)) {
-            proof.comparisons++;
-          }
           const matches = (history: string[]) =>
             history.length <= comparedRequest.input.length &&
             history.every((item, index) => comparedRequest.input[index] === item);
           const checkpoint = !comparedRequest.previousResponseId
             ? prior.request.compaction.at(-1)
             : undefined;
-          if (
-            !histories.some((history) => {
-              const boundary = checkpoint === undefined ? -1 : history.indexOf(checkpoint);
-              return matches(history) || (boundary >= 0 && matches(history.slice(boundary)));
-            })
-          ) {
+          let matched = false;
+          for (const history of histories) {
+            const boundary = checkpoint === undefined ? -1 : history.indexOf(checkpoint);
+            if (matches(history) || (boundary >= 0 && matches(history.slice(boundary)))) {
+              matched = true;
+              if (history.length > 0) {
+                proof.comparisons++;
+                break;
+              }
+            }
+          }
+          if (!matched) {
             continuityFailure ??= "Previous provider history was rewritten.";
           }
         }

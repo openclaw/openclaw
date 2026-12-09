@@ -133,7 +133,11 @@ function observeResponsesRequest(params: {
   const headers = new Headers(params.headers);
   const affinity = JSON.stringify({
     route: createHash("sha256")
-      .update(url.origin.replace(/^wss:/u, "https:").replace(/^ws:/u, "http:") + url.pathname)
+      .update(
+        url.origin.replace(/^wss:/u, "https:").replace(/^ws:/u, "http:") +
+          url.pathname +
+          url.search,
+      )
       .digest("hex"),
     headers: [
       "session-id",
@@ -159,11 +163,12 @@ function observeResponsesRequest(params: {
   return id;
 }
 
-function observeResponsesRejection(id: string): void {
+function observeResponsesRejection(
+  id: string,
+  reason: "previous_response_id" | "service_tier" = "previous_response_id",
+): void {
   if (responsesObservationChannel.hasSubscribers) {
-    responsesObservationChannel.publish(
-      Object.freeze({ kind: "rejected", id, reason: "previous_response_id" }),
-    );
+    responsesObservationChannel.publish(Object.freeze({ kind: "rejected", id, reason }));
   }
 }
 
@@ -480,7 +485,12 @@ function createResponsesTransportExecutor(config: {
             },
             buildItemConflictRequest,
             canRetryStream: () => output.content.length === 0,
-            onServiceTierRejected: (tier) => responsesServiceTierObserver.reject(options, tier),
+            onServiceTierRejected: (tier) => {
+              if (observationId) {
+                observeResponsesRejection(observationId, "service_tier");
+              }
+              responsesServiceTierObserver.reject(options, tier);
+            },
             async wrapStream({ stream: rawResponseStream, response, attempt }) {
               responseHeaders = response.headers;
               requestedTier = attempt.request.service_tier;
