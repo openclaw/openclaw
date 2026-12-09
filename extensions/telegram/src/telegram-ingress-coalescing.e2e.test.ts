@@ -555,6 +555,25 @@ describe("Telegram durable ingress coalescing", () => {
     }
   });
 
+  it("keeps photos arriving 1,040 ms apart in one captioned turn", async () => {
+    const { monitor } = await createMonitor({ productionTimings: true });
+    useIngressTimers();
+    monitor.start();
+    await monitor.admit(photoUpdate({ updateId: 1_501, messageId: 1, caption: "Site photos" }));
+    await monitor.waitForIdle();
+    await vi.advanceTimersByTimeAsync(1_040);
+    await monitor.admit(photoUpdate({ updateId: 1_502, messageId: 2 }));
+    await monitor.waitForIdle();
+    await vi.advanceTimersByTimeAsync(2_000);
+    await monitor.waitForDeferredClaims();
+    expect(downstreamTurns).toHaveBeenCalledOnce();
+    expect(downstreamTurns.mock.calls[0]?.[0]).toMatchObject({
+      RawBody: "Site photos",
+      media: [{ path: "/tmp/photo-1.jpg" }, { path: "/tmp/photo-2.jpg" }],
+    });
+    await tombstones(1_501, 1_502);
+  });
+
   it("dispatches interleaved albums in first-member arrival order", async () => {
     const { monitor } = await createMonitor();
     useIngressTimers();
