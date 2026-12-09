@@ -30,6 +30,7 @@ import {
 import {
   hasSessionUsageTables,
   readSessionUsageGroupedRowsInDatabase,
+  type SessionUsageGroupedRows,
   type SessionUsageSourceSelection,
   type UsageTablesDatabase,
 } from "./session-cost-usage-partitions.worker.js";
@@ -284,7 +285,11 @@ function readUsageOverviewSqlInDatabase(
     sessionFileOf: (sessionId: string) => string;
   },
 ):
-  | { report: UsageOverviewSqlReport; sources?: SessionUsageSourceSelection }
+  | {
+      report: UsageOverviewSqlReport;
+      tools: SessionUsageGroupedRows["tools"];
+      sources?: SessionUsageSourceSelection;
+    }
   | UsageOverviewSqlRefusal {
   // A store no usage refresh has written yet has no rows to count: the statement reads empty
   // tables, and every source reads as pending. `applied_seq` arrived with the last source fact
@@ -387,6 +392,9 @@ function readUsageOverviewSqlInDatabase(
         ).map((row) => row.value)),
   ]);
   const files = params.files.filter((file) => !file.sessionId || !covered.has(file.sessionId));
+  const coveredFiles = params.files.flatMap((file) =>
+    file.sessionId && covered.has(file.sessionId) ? [file.rollupKey] : [],
+  );
   // A counted file joins the row of the session that owns its id (`null` when the operator
   // may not see that row); an ownerless file counts like a deleted session.
   const ownerRowOf = (sessionId: string | null | undefined) => {
@@ -515,13 +523,17 @@ function readUsageOverviewSqlInDatabase(
       TOTAL_COLUMNS.map((name) => sql`coalesce(sum(${ref(name, from)}), 0) AS ${ref(name)}`),
     );
   const dayStarts = params.dayStarts;
+  const dayStep = dayStarts.length > 1 ? dayStarts[1]! - dayStarts[0]! : 0;
+  const evenDays = dayStarts.every((start, index) => start === dayStarts[0]! + index * dayStep);
   const dayOf = (column: RawBuilder<unknown>) =>
     dayStarts.length <= 1
       ? sql`0`
-      : sql`CASE ${sql.join(
-          dayStarts.slice(1).map((start, index) => sql`WHEN ${column} < ${start} THEN ${index}`),
-          sql` `,
-        )} ELSE ${dayStarts.length - 1} END`;
+      : evenDays
+        ? sql`min(CAST((${column} - ${dayStarts[0]}) / ${dayStep} AS INTEGER), ${dayStarts.length - 1})`
+        : sql`CASE ${sql.join(
+            dayStarts.slice(1).map((start, index) => sql`WHEN ${column} < ${start} THEN ${index}`),
+            sql` `,
+          )} ELSE ${dayStarts.length - 1} END`;
   const day = dayOf(sql`q.quarter_time`);
   const quarterRange = sql`q.quarter_time BETWEEN ${params.startMs} AND ${params.endMs}`;
   const reported = (column: RawBuilder<unknown>) =>
@@ -568,7 +580,7 @@ function readUsageOverviewSqlInDatabase(
 session_usage_sources AS (${noRows(["source_id", "session_id", "rollup_key", "rollup_facts", "rollup_updated_at", "facts_updated_at", "pricing_fingerprint", "checkpoint_generation", "applied_seq", "timed", "scanned_at"])}),
 session_usage_quarters AS (${noRows(["source_id", "quarter_time", "messages_total", "errors", "first_offset_ms", "last_offset_ms", "missing_cost_entries", ...TOTAL_COLUMNS])}),
 session_usage_models AS (${noRows(["source_id", "quarter_time", "provider", "model", "missing_cost_entries"])}),
-session_usage_tools AS (${noRows(["source_id", "quarter_time", "tool"])}),`
+session_usage_tools AS (${noRows(["source_id", "quarter_time", "tool", "calls"])}),`
   }
 rowattr AS MATERIALIZED (
   SELECT CAST(substr(value, 1, p1 - 1) AS INTEGER) AS row_id,
@@ -696,7 +708,9 @@ mq AS MATERIALIZED (
   SELECT m.source_id, m.quarter_time,
     coalesce(nullif(m.provider, ''), 'unknown') || '/' || coalesce(nullif(m.model, ''), 'unknown') AS label,
     sum(m.missing_cost_entries) AS n
-  FROM (SELECT DISTINCT source_id FROM pop WHERE state < 2) p
+  FROM (SELECT DISTINCT q.source_id FROM session_usage_quarters q
+    WHERE ${reported(sql`q.quarter_time`)} AND q.missing_cost_entries > 0
+      AND q.source_id IN (SELECT source_id FROM pop WHERE state < 2)) p
     CROSS JOIN session_usage_models m ON m.source_id = p.source_id
   WHERE m.missing_cost_entries > 0 AND ${reported(sql`m.quarter_time`)}
   GROUP BY m.source_id, m.quarter_time, label
@@ -709,8 +723,25 @@ miss AS MATERIALIZED (
     FROM session_usage_quarters q JOIN pop ON pop.source_id = q.source_id AND pop.state < 2
     LEFT JOIN (SELECT source_id, quarter_time, sum(n) AS n FROM mq GROUP BY source_id, quarter_time) a
       ON a.source_id = q.source_id AND a.quarter_time = q.quarter_time
-    WHERE ${reported(sql`q.quarter_time`)} AND q.missing_cost_entries > coalesce(a.n, 0)
+    WHERE ${reported(sql`q.quarter_time`)} AND q.missing_cost_entries > 0
+      AND q.missing_cost_entries > coalesce(a.n, 0)
   ) x JOIN pop ON pop.source_id = x.source_id
+),
+-- Range tool rows are read once: per source for the filter's session counts, per tool for
+-- the series. Its sources are exactly the summed ones, the selection the sums read below.
+tq AS MATERIALIZED (
+  SELECT t.source_id, t.tool, min(t.quarter_time) AS quarter_time, sum(t.calls) AS calls
+  FROM (${
+    params.viewer
+      ? sql`SELECT DISTINCT source_id FROM pop WHERE state < 2 AND source_id IS NOT NULL`
+      : sql`SELECT r.source_id FROM (SELECT DISTINCT q.source_id FROM session_usage_quarters q WHERE ${quarterRange}) r
+    JOIN session_usage_sources s ON s.source_id = r.source_id
+    WHERE ${countedRules("s")}
+      AND coalesce(s.session_id IN (SELECT w.session_id FROM session_windows w WHERE ${internal}), 0) = 0
+      AND s.rollup_key NOT IN ${sqliteStringSet(coveredFiles)}`
+  }) r CROSS JOIN session_usage_tools t ON t.source_id = r.source_id
+  WHERE ${reported(sql`t.quarter_time`)}
+  GROUP BY t.source_id, t.tool
 )
 SELECT ${columns({
     kind: "summary",
@@ -774,12 +805,11 @@ UNION ALL SELECT ${columns({ kind: "model", k1: sql`value` })} FROM (
     SELECT row_id, value FROM filt WHERE kind = 'm'
     UNION SELECT row_id, model FROM models WHERE model != '' AND row_id < ${keptStart}
   ) GROUP BY value
-UNION ALL SELECT ${columns({ kind: "tool", k1: sql`value` })} FROM (
-    SELECT DISTINCT pop.row_id, t.tool AS value
-    FROM session_usage_tools t JOIN pop ON pop.source_id = t.source_id AND pop.state < 2
-      AND pop.row_id < ${keptStart}
-    WHERE ${reported(sql`t.quarter_time`)}
-  ) GROUP BY value
+UNION ALL SELECT ${columns({
+    kind: "tool",
+    k1: sql`tq.tool`,
+    rest: sql`count(DISTINCT CASE WHEN pop.row_id < ${keptStart} THEN pop.row_id END) AS sessions, 0 AS cached, 0 AS counted, 0 AS pending, min(tq.quarter_time) AS latest, sum(tq.calls) AS messages, 0 AS errors, NULL AS longest, 0 AS duration, 0 AS duration_count`,
+  })} FROM tq LEFT JOIN pop ON pop.source_id = tq.source_id AND pop.state < 2 GROUP BY tq.tool
 UNION ALL SELECT ${columns({
     kind: "page",
     k1: sql`pop.session_id`,
@@ -826,7 +856,14 @@ UNION ALL SELECT ${columns({ kind: "source", num: sql`pop.source_id` })}
   const summary = rows.find((row) => row.kind === "summary");
   const of = (kind: string) => rows.filter((row) => row.kind === kind);
   const filter = (kind: string) =>
-    of(kind).map((row) => ({ value: row.k1!, sessions: row.sessions }));
+    of(kind).flatMap((row) =>
+      row.sessions > 0 ? [{ value: row.k1!, sessions: row.sessions }] : [],
+    );
+  const tools = of("tool").map((row) => ({
+    quarter_time: row.latest!,
+    tool: row.k1!,
+    calls: row.messages!,
+  }));
   const report: UsageOverviewSqlReport = {
     population: summary?.sessions ?? 0,
     instances: Number(summary?.num ?? 0),
@@ -901,26 +938,24 @@ UNION ALL SELECT ${columns({ kind: "source", num: sql`pop.source_id` })}
     }
   }
   if (!hasRows) {
-    return { report };
+    return { report, tools };
   }
   if (params.viewer) {
     // The operator's sums cover exactly the sources of the rows it sees.
     return {
       report,
+      tools,
       sources: { include: of("source").map((row) => Number(row.num)) },
     };
   }
   // The sums cover every stored source but internal effect sessions and archives whose
   // session's SQLite rows count instead. Sources of deleted sessions keep their rows (and count).
-  const coveredFiles = params.files.flatMap((file) =>
-    file.sessionId && covered.has(file.sessionId) ? [file.rollupKey] : [],
-  );
   const excluded = run<{ source_id: number }>(
     sql`SELECT source_id FROM session_usage_sources s WHERE NOT ${countedRules("s")}
       OR session_id IN (SELECT w.session_id FROM session_windows w WHERE ${internal})
       OR rollup_key IN ${sqliteStringSet(coveredFiles)}`,
   ).map((row) => row.source_id);
-  return { report, sources: { exclude: excluded } };
+  return { report, tools, sources: { exclude: excluded } };
 }
 
 /** `isInternalSessionEffectsKey` over `w.session_key`: the segment right after `agent:<id>:`. */
@@ -1129,7 +1164,7 @@ export async function readUsageOverviewSqlInWorker(params: {
             startMs: operation.startMs,
             endMs: operation.endMs,
           });
-        return { report: overview.report, grouped };
+        return { report: overview.report, grouped, tools: overview.tools };
       }),
     () => "busy" as const,
   );
@@ -1147,7 +1182,7 @@ export async function readUsageOverviewSqlInWorker(params: {
         slot: range.slotAt(row.quarter_time)!,
       })),
       models: read.grouped.models,
-      tools: read.grouped.tools,
+      tools: read.tools,
     };
     fold.addSourceRows(rows);
     const builder = createUsageOverviewBatchBuilder();

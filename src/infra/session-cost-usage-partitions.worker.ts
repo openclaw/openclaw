@@ -493,18 +493,18 @@ export function readSessionUsageGroupedRowsInDatabase(
     startMs: number;
     endMs: number;
   },
-): SessionUsageGroupedRows {
+): Omit<SessionUsageGroupedRows, "tools"> {
   const kysely = getNodeSqliteKysely<UsageTablesDatabase>(db);
   const filter = selectionFilter(params.sources);
-  type Rows = "session_usage_quarters" | "session_usage_models" | "session_usage_tools";
+  type Rows = "session_usage_quarters" | "session_usage_models";
   const selected = (eb: ExpressionBuilder<UsageTablesDatabase, Rows>) =>
     eb.and([
       eb("quarter_time", ">=", params.startMs),
       eb("quarter_time", "<=", params.endMs),
       ...(filter ? [eb(eb.cast<string>("source_id", "text"), filter.op, filter.ids)] : []),
     ]);
-  // Models and tools have no time index: the sources with quarters in range drive seeks of
-  // their primary keys, so neither table is scanned whole.
+  // Models have no time index: the sources with quarters in range drive seeks of their
+  // primary keys, so the table is never scanned whole.
   const sources = kysely
     .selectFrom("session_usage_quarters")
     .select("source_id")
@@ -550,20 +550,6 @@ export function readSessionUsageGroupedRowsInDatabase(
         .where("m.quarter_time", ">=", params.startMs)
         .where("m.quarter_time", "<=", params.endMs)
         .groupBy(["m.quarter_time", "m.provider", "m.model"]),
-    ).rows,
-    tools: executeSqliteQuerySync(
-      db,
-      kysely
-        .selectFrom(sources)
-        .innerJoin("session_usage_tools as t", "t.source_id", "r.source_id")
-        .select((eb) => [
-          eb.fn.min<number>("t.quarter_time").as("quarter_time"),
-          "t.tool",
-          eb.fn.sum<number>("t.calls").as("calls"),
-        ])
-        .where("t.quarter_time", ">=", params.startMs)
-        .where("t.quarter_time", "<=", params.endMs)
-        .groupBy("t.tool"),
     ).rows,
   };
 }
