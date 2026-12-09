@@ -12,6 +12,8 @@ import {
   compactionDeadlineAt,
   compactWithSafetyTimeout,
 } from "../embedded-agent-runner/compaction-safety-timeout.js";
+import { matchesIdleCompactionHistory } from "../prompt-cache-idle-compaction.js";
+import type { PromptCacheIdleCompaction } from "../prompt-cache-keep-warm-candidates.js";
 import { estimateContextTokens, type CompactionResult } from "../runtime/index.js";
 import { AgentSessionInspection } from "./agent-session-inspection.js";
 import { agentSessionRunWarmCompaction, type AgentSessionConfig } from "./agent-session-types.js";
@@ -104,7 +106,7 @@ export abstract class AgentSessionCompaction extends AgentSessionInspection {
    */
   async [agentSessionRunWarmCompaction](
     summary: WarmCheckpointSummary | undefined,
-    options: { timeoutMs: number; hooksHandled?: boolean; precomputed?: CompactionResult },
+    options: { timeoutMs: number; hooksHandled?: boolean; precomputed?: PromptCacheIdleCompaction },
   ): Promise<{ result: CompactionResult; tokensAfter: number } | undefined> {
     return await this.completeAutoCompaction({ summary, ...options });
   }
@@ -234,7 +236,7 @@ export abstract class AgentSessionCompaction extends AgentSessionInspection {
     /** Warm variant: the session's next request plus the instruction; absent runs cold only. */
     warmSummary?: WarmCheckpointSummary;
     /** An idle summary generated earlier from this branch; generation is skipped. */
-    precomputed?: CompactionResult;
+    precomputed?: PromptCacheIdleCompaction;
     /** Deadline for each summary request; a timed-out request fails like any other reply. */
     summaryTimeoutMs?: number;
   }): Promise<CompactionWorkOutcome> {
@@ -343,7 +345,7 @@ export abstract class AgentSessionCompaction extends AgentSessionInspection {
       }
     }
 
-    compactionResult ??= options.precomputed;
+    compactionResult ??= options.precomputed?.result;
     if (!compactionResult) {
       const { systemPrompt, tools } = this.agent.state;
       const fixedTokens = createCompactionRequestBudget({
@@ -438,7 +440,7 @@ export abstract class AgentSessionCompaction extends AgentSessionInspection {
     const { firstKeptEntryId } = completedCompaction;
     const firstKeptIndex = pathEntries.findIndex((entry) => entry.id === firstKeptEntryId);
     // An idle summary was generated earlier; the history it keeps must still be on this branch.
-    if (completedCompaction === options.precomputed && firstKeptIndex < 0) {
+    if (completedCompaction === options.precomputed?.result && firstKeptIndex < 0) {
       throw new Error("The idle summary's kept history is no longer on the current branch.");
     }
     if (pendingEntryIndex >= 0 && (firstKeptIndex < 0 || firstKeptIndex > pendingEntryIndex)) {
@@ -467,6 +469,19 @@ export abstract class AgentSessionCompaction extends AgentSessionInspection {
       // Revalidate after admission too. In-memory transcripts have no SQLite
       // writer fence, and cancellation must not publish a replaced context.
       assertContextReplacementActive?.();
+      const idle = options.precomputed;
+      if (
+        idle &&
+        completedCompaction === idle.result &&
+        !matchesIdleCompactionHistory(
+          idle,
+          this.sessionManager.getSessionTarget(),
+          this.sessionManager,
+          this.sessionManager.getBranch(),
+        )
+      ) {
+        return undefined;
+      }
       const replacementMessages = sanitizeCompactionReplayMessages(
         projectReplacement(completedCompaction, completedCompaction.summary),
       );
@@ -535,7 +550,7 @@ export abstract class AgentSessionCompaction extends AgentSessionInspection {
     summary?: WarmCheckpointSummary;
     timeoutMs: number;
     hooksHandled?: boolean;
-    precomputed?: CompactionResult;
+    precomputed?: PromptCacheIdleCompaction;
   }): Promise<{ result: CompactionResult; tokensAfter: number } | undefined> {
     const settings = this.settingsManager.getCompactionSettings();
     const hooksHandled: { hooksHandled?: true } = warm.hooksHandled ? { hooksHandled: true } : {};

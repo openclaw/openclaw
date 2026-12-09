@@ -95,6 +95,7 @@ final class IOSChatViewModelOwner {
     }
 
     func sync(appModel: NodeAppModel) {
+        guard appModel.chatTranscriptCacheGatewayID == nil || appModel.hasPreparedClientDatabases else { return }
         self.viewModel?.attachmentOwnerActivityChanged()
         let ownerID = appModel.chatViewModelOwnerID
         let agentID = Self.transportAgentID(appModel.chatDeliveryAgentId)
