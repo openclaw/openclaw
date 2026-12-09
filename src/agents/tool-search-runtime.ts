@@ -328,27 +328,19 @@ export class ToolSearchRuntime {
     await this.callEntry(id, input, options, "direct", "exact-id");
 
   callValue = async (id: string, input?: unknown, options?: ToolSearchCallOptions) =>
-    this.projectValue(id, (await this.callEntry(id, input, options, "value")).result);
+    this.projectValue((await this.callEntry(id, input, options, "value")).result);
 
   callExactValue = async (id: string, input?: unknown, options?: ToolSearchExactCallOptions) =>
-    this.projectValue(id, (await this.callEntry(id, input, options, "value", "exact-id")).result);
+    this.projectValue((await this.callEntry(id, input, options, "value", "exact-id")).result);
 
-  /** Shell values the guest received, keyed by their exact JSON, with the shell's own model text. */
-  readonly shellResultText = new Map<string, string>();
+  /** Values the guest received, keyed by their exact JSON, with the tool's own model text. */
+  readonly toolResultText = new Map<string, string>();
 
-  private projectValue(id: string, result: AgentToolResult<unknown>) {
+  private projectValue(result: AgentToolResult<unknown>) {
     const value = projectToolResultValue(result);
-    if (id === "openclaw:core:exec" || id === "openclaw:core:process") {
-      const text = collectTextContentBlocks(result.content).join("\n");
-      const record = isRecord(value) ? value : {};
-      // Running handles keep their JSON fields; a poll after earlier polls shows only new output.
-      if (
-        (record.status === "completed" || record.status === "failed") &&
-        typeof record.aggregated === "string" &&
-        text.includes(record.aggregated)
-      ) {
-        this.shellResultText.set(JSON.stringify(value), text);
-      }
+    const text = collectTextContentBlocks(result.content).join("\n");
+    if (text) {
+      this.toolResultText.set(JSON.stringify(value), text);
     }
     return value;
   }

@@ -282,14 +282,14 @@ function createCodeModeExecDescription(config: ReturnType<typeof resolveCodeMode
 
 function renderCompletedText(
   result: { output?: unknown[]; value?: unknown; warnings?: string[] },
-  shellText: ReadonlyMap<string, string> | undefined,
+  toolText: ReadonlyMap<string, string> | undefined,
 ): string {
   const render = (value: unknown) => {
     if (isCodeModeTruncationMarker(value)) {
       return `${value.prefix}\n… ${value.omittedBytes} bytes cut; ${value.guidance} …\n${value.suffix}`;
     }
     const text = typeof value === "string" ? value : JSON.stringify(value);
-    return shellText?.get(text) ?? text;
+    return toolText?.get(text) ?? text;
   };
   const parts = (result.output ?? []).map((entry) =>
     render(
@@ -331,7 +331,7 @@ export function createCodeModeTools(ctx: CodeModeToolContext): AnyAgentTool[] {
               modelContent: [
                 {
                   type: "text" as const,
-                  text: renderCompletedText(result, runtime?.shellResultText),
+                  text: renderCompletedText(result, runtime?.toolResultText),
                 },
               ],
             }

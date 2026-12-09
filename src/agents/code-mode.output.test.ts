@@ -27,7 +27,7 @@ import {
   restrictToolSearchCatalog,
 } from "./tool-search-catalog.js";
 import { clearToolSearchCatalog } from "./tool-search.js";
-import { jsonResult, type AnyAgentTool } from "./tools/common.js";
+import { jsonResult, textResult, type AnyAgentTool } from "./tools/common.js";
 
 async function runOutput(mode: string, code: string, targets: AnyAgentTool[] = []) {
   if (mode === "headless") {
@@ -135,6 +135,19 @@ describe("Code Mode output provenance", () => {
       expect(result.toolCallCount).toBe(1);
     },
   );
+
+  it("renders a returned tool value as that tool's own model text", async () => {
+    const details = { path: "a.txt", diff: "+x", patch: "--- a.txt\n+++ a.txt\n+x" };
+    const h = createCatalogCodeModeHarness([
+      pluginToolWithExecute("receipt", "Receipt", async () => textResult("Wrote a.txt", details)),
+    ]);
+    const response = await h.execute(
+      `const r = await receipt({}); json(r); return { ...r, extra: 1 };`,
+      "render",
+    );
+    expect(resultText(response)).toBe(`Wrote a.txt\n${JSON.stringify({ ...details, extra: 1 })}`);
+    clearToolSearchCatalog(h.ctx);
+  });
 
   it("renders shell-shaped and marker-shaped guest data as JSON", async () => {
     const shellLike = { status: "completed", exitCode: 0, aggregated: "summary", payload: "KEEP" };
