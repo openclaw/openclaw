@@ -338,10 +338,15 @@ export function readShellView(host: ShellViewHost) {
   const chromeGatewayStatus = refreshNoticeVisible
     ? { ...gatewayStatus, kind: null }
     : gatewayStatus;
-  // Desktop panes resolve their own badge unless the refresh notice owns it.
+  const connectionPageShowsStatus =
+    floatingHeader && activeRoute === "connection" && !host.routeState.routeFailed;
   const mobileGatewayStatus = () =>
     refreshNoticeVisible ||
-    (mobileNavLayout && !navDrawerOpen() && !nativeEmbed && !initialGatewayConnection)
+    (mobileNavLayout &&
+      !navDrawerOpen() &&
+      !nativeEmbed &&
+      !initialGatewayConnection &&
+      !connectionPageShowsStatus)
       ? chromeGatewayStatus
       : null;
   const floatingUpdateCard = {

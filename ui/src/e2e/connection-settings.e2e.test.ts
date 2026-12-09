@@ -110,6 +110,37 @@ suite.define(() => {
     });
   });
 
+  it("keeps Gateway settings help unobstructed and retries from the page on phones", async () => {
+    await withPage(async ({ page }) => {
+      await page.setViewportSize({ width: 390, height: 844 });
+      const gateway = await installMockGateway(page, {
+        deviceToken: "synthetic-saved-browser",
+        awaitInitialRoster: false,
+      });
+      await page.goto(suite.server.baseUrl + "settings/connection");
+      const connection = settingsSection(page, "Connection");
+      await connected(connection);
+      const pending = await gateway.deferNext("connect");
+      await button(connection, "Reconnect").click();
+      await gateway.waitForRequest("connect", { after: pending });
+      await gateway.rejectDeferred("connect", {
+        message: "protocol mismatch: synthetic fixture",
+        details: { code: "PROTOCOL_MISMATCH" },
+      });
+      const retry = button(connection, "Retry connection");
+      await retry.waitFor();
+      const help = page.locator("main.content").getByText("Manage how this browser connects", {
+        exact: false,
+      });
+      expect(await help.isVisible()).toBe(true);
+      expect(await page.locator(".topbar .mobile-header__notices").count()).toBe(0);
+      const beforeRetry = (await gateway.getRequests("connect")).length;
+      await retry.click();
+      await gateway.waitForRequest("connect", { after: beforeRetry });
+      await connected(connection);
+    });
+  });
+
   it("switches Gateway targets while the original connection is still retrying", async () => {
     await withPage(async ({ page }) => {
       const { gateway, connection } = await openConnection(page, "token");
