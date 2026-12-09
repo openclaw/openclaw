@@ -15,7 +15,7 @@ who contributed, with links to the source changes.
 
 <CardGroup cols={2}>
   <Card title="v2026.12.7" href="/releases/2026.12.7">
-    Reliability and security fixes across updates, messaging, models, automations, plugins, and the Web UI.
+    Reliability and security fixes across updates, messaging, models, automations, plugins, and the Web UI, plus Google Gemini and Google AI Ultra improvements.
   </Card>
   <Card title="v2026.12.6" href="/releases/2026.12.6">
     OpenClaw 2026.12.6 brings another substantial round of improvements focused on stability, efficiency and a smoother everyday experience.
