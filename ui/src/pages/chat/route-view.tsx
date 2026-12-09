@@ -59,7 +59,7 @@ export function ChatRouteView(props: { data?: unknown; presented?: boolean }) {
     <Switch>
       <Match when={ambiguous()}>
         {(data) => (
-          <section class="card">
+          <section class="card chat-session-route-choices">
             <h2>{t("chat.sessionRoute.chooseTitle")}</h2>
             <p>
               {data().candidates.length > 1
