@@ -111,6 +111,9 @@ export async function runMemoryIndex(
         }
         await syncMemoryWithProgress({ sync: syncFn, options: opts, elapsed: true });
         let postIndexStatus = await readMemorySearchManagerStatus(manager);
+        if (postIndexStatus.lastSyncError) {
+          throw new Error(postIndexStatus.lastSyncError);
+        }
         const scan = await scanMemoryManagerSources(postIndexStatus);
         const outcome = formatMemoryIndexOutcome(postIndexStatus, scan, agentId);
         let semanticVectorAvailable = postIndexStatus.vector?.semanticAvailable;
@@ -161,7 +164,6 @@ export async function runMemorySearch(
     options: opts,
     requiresMemorySlot: true,
     purpose: "cli",
-    inspectSources: true,
     ...hostOptions,
     run: async ({ manager, cfg, agentId }) => {
       const result = await searchMemoryForCli({
@@ -195,7 +197,12 @@ export async function runMemoryForget(opts: MemoryForgetCommandOptions) {
       dryRun: Boolean(opts.dryRun),
     });
     if (opts.json) {
-      defaultRuntime.writeJson(report);
+      // The sidecar notice goes to stderr; record it in the report scripts keep, as status --json does.
+      defaultRuntime.writeJson(
+        slotOwner
+          ? { ...report, provider: slotOwner, memoryCore: "consolidation-sidecar" }
+          : report,
+      );
       return;
     }
     const lines = [

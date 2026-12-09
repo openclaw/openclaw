@@ -5,10 +5,8 @@ import { withPersonalToolTurn } from "../../auto-reply/reply/personal-tool-turn.
 import * as relayRuntime from "../../plugin-sdk/native-hook-relay-runtime.js";
 import { createDeferredCore } from "../../shared/deferred.js";
 import { loadBundledPluginFacade } from "../../test-utils/bundled-plugin-public-surface.js";
-import {
-  createAdmittedRunOperatorAuthority,
-  prepareSystemAgentRunAdmission,
-} from "../admitted-run-context.js";
+import { prepareSystemAgentRunAdmission } from "../admitted-run-context.js";
+import { createTestOperatorAuthority } from "../admitted-run-context.test-support.js";
 import { prepareOperatorModelPolicy } from "../operator-model-policy.js";
 import { getGatewayToolCallerIdentity } from "../tools/gateway-caller-context.js";
 import type { AgentHarnessHostCapabilities } from "./host-capability-types.js";
@@ -61,12 +59,11 @@ it("keeps collaborative native spawn under the incumbent and refuses an ended pa
       });
     },
   );
-  const operatorAuthority = createAdmittedRunOperatorAuthority({
+  const operatorAuthority = createTestOperatorAuthority({
     profileId: "alice",
     scopes: ["operator.read", "operator.write"],
     gatewayAccessGrant: null,
     modelPolicy: prepareOperatorModelPolicy({ cfg: {}, policy: {} }),
-    assertCurrent() {},
   });
   const admission = prepareSystemAgentRunAdmission(
     {},
@@ -124,13 +121,13 @@ it("keeps collaborative native spawn under the incumbent and refuses an ended pa
               ),
             ).resolves.toMatchObject({ status: "accepted" });
             expect(turn.operation.personalToolParticipants?.resolve("bob")?.profileId).toBe("bob");
-            const names = ["Agent", "spawn_agent", "crewspawn_agent"];
+            const names = ["spawn_agent", "crewspawn_agent"];
             const success = { stdout: "", stderr: "", exitCode: 0 };
             for (const name of names) {
               await expect(invoke(name, `single-${name}`)).resolves.toEqual(success);
             }
             expect(admittedCalls).toEqual(names.map((name) => `single-${name}`));
-            const pending = invoke("Agent", "pending-spawn");
+            const pending = invoke("crewspawn_agent", "pending-spawn");
             await awaitGateBeforeSettlement(entered.promise, pending, "Spawn bypassed admission");
             await turn.complete();
             resume.resolve();

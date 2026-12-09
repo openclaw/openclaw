@@ -1,8 +1,10 @@
 /* @vitest-environment jsdom */
 
+import { gatewayCredentialScope } from "@openclaw/gateway-client/browser";
 import { createSignal, flush } from "solid-js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createDeferred } from "../../../test/helpers/promise.js";
+import { makeBootRecord } from "../app/bootstrap.test-support.ts";
 import type { ApplicationGatewaySnapshot } from "../app/gateway.ts";
 import { sessionsResult } from "../lib/sessions/session-capability.test-support.ts";
 import type { SessionListSnapshot } from "../lib/sessions/session-capability.ts";
@@ -32,7 +34,6 @@ function fixture(snapshot: Partial<ApplicationGatewaySnapshot> = {}) {
     ...snapshot,
   });
   gateway.connection.gatewayUrl = gatewayUrl;
-  let facet: SessionListSnapshot | undefined;
   let invalidate = () => {};
   const filter = new SessionOwnerFilter(
     () => gateway,
@@ -46,6 +47,8 @@ function fixture(snapshot: Partial<ApplicationGatewaySnapshot> = {}) {
     },
     sessionData: {
       resetSessionList: vi.fn(),
+      synchronizeSessionScope: vi.fn(),
+      refreshSessionCatalogs: vi.fn(() => Promise.resolve()),
       refreshSidebarSessions: vi.fn(() => Promise.resolve()),
       scheduleSidebarSessions: vi.fn(() => Promise.resolve()),
     },
@@ -56,14 +59,10 @@ function fixture(snapshot: Partial<ApplicationGatewaySnapshot> = {}) {
     mounted = mountSolid(() => {
       const [revision, setRevision] = createSignal(0);
       invalidate = () => setRevision((value) => value + 1);
-      createSessionOwnerFilterQuery(
-        filter,
-        () => {
-          revision();
-          return host;
-        },
-        () => facet,
-      );
+      createSessionOwnerFilterQuery(filter, () => {
+        revision();
+        return host;
+      });
       return null;
     });
     host.isConnected = true;
@@ -82,7 +81,7 @@ function fixture(snapshot: Partial<ApplicationGatewaySnapshot> = {}) {
   };
   connect();
   const setFacet = (value: SessionListSnapshot) => {
-    facet = value;
+    filter.observeOwnerFacet("main", value.result?.owners);
     update();
   };
   return { host, filter, connect, disconnect, gateway, update, facet: setFacet };
@@ -104,6 +103,7 @@ function expectReads(host: ReturnType<typeof fixture>["host"], scheduled: number
 
 describe("sidebar owner filter", () => {
   it("retains a known profile's filter while reconnect identity is unresolved", () => {
+    storeSidebarSessionOwnerFilter(gatewayUrl, "profile-ada", choice("profile-ada"));
     const { gateway, host, update } = fixture();
     update();
     for (const phase of ["reconnecting", "connected"] as const) {
@@ -121,9 +121,109 @@ describe("sidebar owner filter", () => {
     expectOwner(host, null);
   });
 
+  it("honors an explicit choice while a team profile is unresolved without changing the returning profile's preference", () => {
+    storeSidebarSessionOwnerFilter(gatewayUrl, "profile-ada", choice("profile-ada"));
+    const { gateway, filter, update, host } = fixture({ selfUser: undefined });
+    const hello = {
+      type: "hello-ok",
+      protocol: 4,
+      auth: { role: "operator", scopes: ["operator.read"] },
+      policy: { hasMultipleSessionSharingIdentities: true },
+    } satisfies NonNullable<ApplicationGatewaySnapshot["hello"]>;
+    update({ hello });
+    expect(filter.awaitingProfile).toBe(true);
+    filter.set(null);
+    expect(filter.awaitingProfile).toBe(false);
+    expectOwner(host, null);
+    expect(saved()).toEqual(choice("profile-ada"));
+    update({ hello: { ...hello, features: { methods: ["sessions.catalog.list"] } } });
+    expect(filter.awaitingProfile).toBe(false);
+    Object.assign(gateway, { connectionRevision: gateway.connectionRevision + 1 });
+    update({ hello: { ...hello } });
+    expect(filter.awaitingProfile).toBe(true);
+    update({ selfUser: { id: "profile-ada" } });
+    expect(filter.awaitingProfile).toBe(false);
+    expectOwner(host, "profile-ada");
+  });
+
+  it("filters to the boot record's profile for this account until users.self resolves", () => {
+    storeSidebarSessionOwnerFilter(gatewayUrl, "profile-ada", choice("profile-ada"));
+    storeSidebarSessionOwnerFilter(gatewayUrl, "profile-bo", choice("profile-bo"));
+    const scope = gatewayCredentialScope(gatewayUrl);
+    const rememberProfile = (profileId: string | null) =>
+      localStorage.setItem(
+        `openclaw.control.bootRecord.v1:${scope}`,
+        JSON.stringify(makeBootRecord(scope, { recoveryScope: "scope-ada", profileId })),
+      );
+    const hello = {
+      type: "hello-ok",
+      protocol: 4,
+      auth: { role: "operator", scopes: ["operator.read"] },
+      policy: { hasMultipleSessionSharingIdentities: true },
+    } satisfies NonNullable<ApplicationGatewaySnapshot["hello"]>;
+    const page = (recoveryScope: string) =>
+      fixture({ hello: { ...hello, auth: { ...hello.auth, recoveryScope } }, selfUser: undefined });
+    rememberProfile("profile-ada");
+
+    const returning = page("scope-ada");
+    expect(returning.filter.awaitingProfile).toBe(false);
+    expectOwner(returning.host, "profile-ada");
+    // A transport drop before users.self answers keeps the remembered profile.
+    returning.update({ phase: "reconnecting" });
+    expectOwner(returning.host, "profile-ada");
+    returning.update({ phase: "connected" });
+    returning.filter.set(null);
+    expectOwner(returning.host, null);
+    expect(saved()).toEqual(choice("profile-ada"));
+    // A different resolved person replaces the remembered profile and its rows.
+    returning.update({ selfUser: { id: "profile-bo" } });
+    expectOwner(returning.host, "profile-bo");
+    returning.disconnect();
+
+    // A profileless answer outlives a later reconnect hello; the stale profile does not return.
+    const profileless = page("scope-ada");
+    expectOwner(profileless.host, "profile-ada");
+    profileless.update({ selfUser: null });
+    rememberProfile(null);
+    profileless.update({ selfUser: undefined });
+    expect(profileless.filter.selfUserId).toBeUndefined();
+    expect(profileless.filter.awaitingProfile).toBe(true);
+    profileless.disconnect();
+    rememberProfile("profile-ada");
+
+    // Another account, or one last identified as profileless, has nothing to remember.
+    const otherAccount = page("scope-cy");
+    expect(otherAccount.filter.awaitingProfile).toBe(true);
+    expectOwner(otherAccount.host, null);
+    otherAccount.update({ phase: "reconnecting" });
+    expect(otherAccount.filter.awaitingProfile).toBe(true);
+    otherAccount.update({ phase: "connected", selfUser: null });
+    expect(otherAccount.filter.awaitingProfile).toBe(false);
+    otherAccount.disconnect();
+    rememberProfile(null);
+    expect(page("scope-ada").filter.awaitingProfile).toBe(true);
+  });
+
+  it("keeps a choice made before the first identification once the profile resolves", () => {
+    storeSidebarSessionOwnerFilter(gatewayUrl, "profile-ada", choice("profile-ada"));
+    const hello = {
+      type: "hello-ok",
+      protocol: 4,
+      auth: { role: "operator", scopes: ["operator.read"] },
+      policy: { hasMultipleSessionSharingIdentities: true },
+    } satisfies NonNullable<ApplicationGatewaySnapshot["hello"]>;
+    const { filter, update, host } = fixture({ hello, selfUser: undefined });
+    filter.set("profile-sam");
+    update({ selfUser: { id: "profile-ada" } });
+    expectOwner(host, "profile-sam");
+    expect(saved()).toEqual(choice("profile-ada"));
+  });
+
   it.each(["no query change", "replacement profile", "disconnected host"])(
     "does not carry explicit intent into later automatic work after %s",
     (retirement) => {
+      storeSidebarSessionOwnerFilter(gatewayUrl, "profile-ada", choice("profile-ada"));
+      storeSidebarSessionOwnerFilter(gatewayUrl, "replacement-profile", choice(null, true));
       const { connect, disconnect, filter, host, update } = fixture();
       update();
       filter.set(filter.read().ownerId, filter.read().involvingMe);
@@ -135,7 +235,7 @@ describe("sidebar owner filter", () => {
       }
       update({ selfUser: { id: "replacement-profile" } });
       expectReads(host, 2);
-      expectOwner(host, "replacement-profile");
+      expectOwner(host, null, true);
     },
   );
 
@@ -182,8 +282,117 @@ describe("sidebar owner filter", () => {
       ["write role", auth(["operator.sessions.write"], "write")],
       ["admin operator", auth(["operator.admin"])],
       ["legacy hello", {}],
-    ])("keeps the own-sessions default: %s", (_label, snapshot) => {
-      expect(fixture(snapshot).host.sidebarSessionOwnerFilter()).toEqual(choice("profile-ada"));
+    ])("starts on All owners: %s", (_label, snapshot) => {
+      expect(fixture(snapshot).host.sidebarSessionOwnerFilter()).toEqual(choice(null));
+    });
+  });
+
+  describe("authenticated person-timeline admission", () => {
+    const hello = (viewerId?: string | null, sessionCap = "view") =>
+      ({
+        auth: {
+          role: "operator",
+          scopes: ["operator.sessions.write"],
+          roleAllowsAdmin: false,
+          sessionCap,
+          ...(viewerId !== undefined ? { profileActivityViewerId: viewerId } : {}),
+        },
+      }) as NonNullable<ApplicationGatewaySnapshot["hello"]>;
+
+    it.each(["write", "suggest", "view", "invited", "none"])(
+      "admits a restored owner before a %s role's first query",
+      (sessionCap) => {
+        storeSidebarSessionOwnerFilter(gatewayUrl, "profile-ada", choice("owner-bob"));
+        const { host, update } = fixture({ hello: hello("profile-ada", sessionCap) });
+        expectOwner(host, "owner-bob");
+        update();
+        expectReads(host, 1);
+        expect(saved()).toEqual(choice("owner-bob"));
+      },
+    );
+
+    it("keeps a saved choice when a delivered hello has no auth projection", () => {
+      storeSidebarSessionOwnerFilter(gatewayUrl, "profile-ada", choice("owner-bob"));
+      const { filter, host, update } = fixture({
+        // Shipped hellos without auth remain review-only; absence grants no viewer authority.
+        hello: { type: "hello-ok", protocol: 4 } as NonNullable<
+          ApplicationGatewaySnapshot["hello"]
+        >,
+      });
+      update();
+      expectOwner(host, "owner-bob");
+      expect(filter.selfUserId).toBe("profile-ada");
+      expect(saved()).toEqual(choice("owner-bob"));
+    });
+
+    it.each([false, true])(
+      "retires prior intent and facets when an equal choice changes profile (new hello=%s)",
+      (replaceHello) => {
+        storeSidebarSessionOwnerFilter(gatewayUrl, "profile-ada", choice(null));
+        storeSidebarSessionOwnerFilter(gatewayUrl, "profile-bob", choice(null));
+        const { filter, gateway } = fixture({ hello: hello() });
+        const previous = filter.read();
+        filter.observeOwnerFacet("main", [{ type: "human", id: "owner-foreign" }]);
+        filter.set(null);
+        expect(filter.hasMultipleOwners("main")).toBe(true);
+        gateway.snapshot.selfUser = { id: "profile-bob" };
+        if (replaceHello) {
+          gateway.snapshot.hello = hello();
+        }
+        expect(filter.read()).toMatchObject(choice(null));
+        expect(filter.read().scope).not.toBe(previous.scope);
+        expect(filter.takeUserIntent()).toBe(false);
+        expect(filter.hasMultipleOwners("main")).toBe(false);
+        expect(saved("profile-ada")).toEqual(choice(null));
+        expect(saved("profile-bob")).toEqual(choice(null));
+      },
+    );
+
+    it("keeps a broad role's foreign choice despite a reduced socket grant", () => {
+      storeSidebarSessionOwnerFilter(gatewayUrl, "profile-ada", choice("owner-bob"));
+      const { host, update } = fixture({ hello: hello() });
+      update();
+      expectOwner(host, "owner-bob");
+      expect(saved()).toEqual(choice("owner-bob"));
+    });
+
+    it("keeps the selected owner across a reduced-authority hello and read errors", () => {
+      const { filter, host, update, facet } = fixture({ hello: hello() });
+      update();
+      filter.set("owner-bob");
+      update();
+      update({ hello: hello("profile-ada") });
+      expectOwner(host, "owner-bob");
+      expect(saved()).toEqual(choice("owner-bob"));
+      filter.set("owner-bob");
+      update();
+      facet({ ...ownerFacet("profile-ada"), error: "Other people's activity is private." });
+      expectOwner(host, "owner-bob");
+      expect(saved()).toEqual(choice("owner-bob"));
+    });
+
+    it("binds replacement admission to the hello identity while old display identity is retained", () => {
+      storeSidebarSessionOwnerFilter(gatewayUrl, "profile-ada", choice("owner-before"));
+      storeSidebarSessionOwnerFilter(gatewayUrl, "profile-bob", choice("owner-foreign"));
+      const { filter, host, update } = fixture({ hello: hello() });
+      update();
+      update({ phase: "reconnecting", selfUser: undefined });
+      expectOwner(host, "owner-before");
+      update({ phase: "connected", selfUser: undefined, hello: hello("profile-bob") });
+      expectOwner(host, "owner-foreign");
+      expect(filter.selfUserId).toBe("profile-bob");
+      expect(saved("profile-ada")).toEqual(choice("owner-before"));
+      expect(saved("profile-bob")).toEqual(choice("owner-foreign"));
+    });
+
+    it("does not overwrite a retained profile preference for an unidentified restricted hello", () => {
+      storeSidebarSessionOwnerFilter(gatewayUrl, "profile-ada", choice("owner-before"));
+      const { filter, host, update } = fixture({ hello: hello() });
+      update();
+      update({ phase: "connected", selfUser: undefined, hello: hello(null) });
+      expectOwner(host, null);
+      expect(filter.selfUserId).toBeUndefined();
+      expect(saved()).toEqual(choice("owner-before"));
     });
   });
 
@@ -198,7 +407,7 @@ describe("sidebar owner filter", () => {
     update({ selfUser: { id: "profile-bob" } });
     expectOwner(host, null, true);
     update({}, "wss://two.example/ws");
-    expectOwner(host, "profile-bob");
+    expectOwner(host, null);
     filter.set("owner-two");
     update();
     update({ selfUser: { id: "profile-ada" } }, gatewayUrl);
@@ -225,7 +434,7 @@ describe("sidebar owner filter", () => {
     expectReads(host, 2);
   });
 
-  it("clears absent owners only from a settled complete owner facet", async () => {
+  it("keeps an absent owner selected when the readable session facet becomes empty", async () => {
     const { filter, host, update, facet } = fixture();
     filter.set("owner-bob");
     update();
@@ -243,9 +452,9 @@ describe("sidebar owner filter", () => {
     facet(ownerFacet("owner-bob"));
     expect(filter.read().ownerId).toBe("owner-bob");
     facet(ownerFacet("profile-ada"));
-    expect(filter.read().ownerId).toBeNull();
-    expect(saved()).toEqual(choice(null));
+    expect(filter.read().ownerId).toBe("owner-bob");
+    expect(saved()).toEqual(choice("owner-bob"));
     update();
-    expectReads(host, 1, 1);
+    expectReads(host, 0, 1);
   });
 });

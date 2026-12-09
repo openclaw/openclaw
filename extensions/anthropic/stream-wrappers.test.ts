@@ -2,7 +2,6 @@ import { configureAiTransportHost, getAiTransportHost } from "@openclaw/ai";
 import { calculateUsageCost } from "@openclaw/llm-core";
 import { expectDefined } from "@openclaw/normalization-core";
 import type { StreamFn } from "openclaw/plugin-sdk/agent-core";
-import { streamSimple } from "openclaw/plugin-sdk/llm";
 import { useProviderCatalogMetadata } from "openclaw/plugin-sdk/plugin-test-runtime";
 import { resolveProviderEndpoint } from "openclaw/plugin-sdk/provider-model-shared";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
@@ -101,107 +100,6 @@ describe("anthropic stream wrappers", () => {
     });
     expect(captured.headers?.["anthropic-beta"]).not.toContain(CONTEXT_1M_BETA);
     expect(captured.payload).toMatchObject({ service_tier: "auto" });
-  });
-
-  it.each([
-    ["claude-sonnet-4-6", undefined, undefined, 200_000],
-    ["claude-sonnet-4-6", true, 150_000, 1_000_000],
-    ["claude-sonnet-4-6", false, 150_000, 1_000_000],
-    ["claude-opus-4-5", true, 150_000, 1_000_000],
-  ] as const)(
-    "honors compaction on %s at the final request (enabled=%s, threshold=%s)",
-    async (modelId, anthropicServerCompaction, anthropicCompactThreshold, contextWindow) => {
-      const previousHost = getAiTransportHost();
-      const requests: Array<{ headers: Headers; payload: Record<string, unknown> }> = [];
-      configureAiTransportHost({
-        ...previousHost,
-        buildModelFetch: () => async (_input, init) => {
-          if (typeof init?.body !== "string") {
-            throw new Error("expected a JSON Anthropic request body");
-          }
-          requests.push({
-            headers: new Headers(init.headers),
-            payload: JSON.parse(init.body) as Record<string, unknown>,
-          });
-          const events = [
-            {
-              type: "message_start",
-              message: {
-                id: "msg_compaction",
-                model: modelId,
-                usage: { input_tokens: 1, output_tokens: 0 },
-              },
-            },
-            {
-              type: "message_delta",
-              delta: { stop_reason: "end_turn" },
-              usage: { output_tokens: 0 },
-            },
-            { type: "message_stop" },
-          ];
-          return new Response(
-            events
-              .map((event) => `event: ${event.type}\ndata: ${JSON.stringify(event)}\n\n`)
-              .join(""),
-            { headers: { "content-type": "text/event-stream" } },
-          );
-        },
-      });
-      const model = makeModel(modelId, { contextWindow });
-      const wrapped = expectDefined(
-        wrapAnthropicProviderStream({
-          streamFn: streamSimple,
-          modelId: model.id,
-          extraParams: { anthropicServerCompaction, anthropicCompactThreshold },
-        } as never),
-        "Anthropic provider stream",
-      );
-      try {
-        const stream = await wrapped(
-          model,
-          { messages: [{ role: "user", content: "Remember this.", timestamp: 1 }] },
-          {
-            apiKey: "sk-ant-api-synthetic",
-            headers: { "Anthropic-Beta": "files-api-2025-04-14" },
-          },
-        );
-        expect((await stream.result()).stopReason).toBe("stop");
-      } finally {
-        configureAiTransportHost(previousHost);
-      }
-
-      expect(requests).toHaveLength(1);
-      expect(requests[0]?.headers.get("anthropic-beta")).toContain("files-api-2025-04-14");
-      if (anthropicServerCompaction === false) {
-        expect(requests[0]?.payload).not.toHaveProperty("context_management");
-        expect(requests[0]?.headers.get("anthropic-beta") ?? "").not.toContain(
-          "compact-2026-01-12",
-        );
-      } else {
-        expect(requests[0]?.payload.context_management).toMatchObject({
-          edits: [
-            {
-              type: "compact_20260112",
-              trigger: { type: "input_tokens", value: anthropicCompactThreshold ?? 140_000 },
-            },
-          ],
-        });
-        expect(requests[0]?.headers.get("anthropic-beta")).toContain("compact-2026-01-12");
-      }
-    },
-  );
-
-  it.each([
-    { name: "the model is not documented for compaction", modelId: "claude-opus-4-5" },
-    { name: "OAuth auth is used", apiKey: "sk-ant-oat01-test-token" },
-  ])("skips server compaction when $name", (params) => {
-    const captured = captureStream({
-      model: makeModel(params.modelId ?? "claude-sonnet-4-6"),
-      options: { apiKey: params.apiKey ?? "sk-ant-api03-test-key" },
-    });
-
-    expect(captured.headers?.["anthropic-beta"] ?? "").not.toContain("compact-2026-01-12");
-    expect(captured.payload).not.toHaveProperty("context_management");
   });
 
   it("strips legacy context-1m beta from comma-separated string config", () => {

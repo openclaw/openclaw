@@ -42,7 +42,7 @@ suite.define(() => {
                 displayName: "Reconnect account",
                 type: "oauth",
                 status: "expired",
-                reasonCode: "expired",
+                reasonCode: "refresh_failed",
               },
             ],
           },
@@ -192,13 +192,14 @@ suite.define(() => {
         );
         expect(
           await selected.locator('[data-profile-id="example-selected:excluded"]').textContent(),
-        ).toContain("Sign in again");
+        ).toContain("A credential needs attention");
         const mixed = page.locator('[data-provider-id="example-mixed"]');
         expect((await mixed.locator(".provider-row__status").textContent())?.trim()).toBe(
-          "Credentials rejected",
+          "Can’t access the provider’s model list",
         );
         const excluded = mixed.locator('[data-profile-id="example-mixed:excluded"]');
-        expect(await excluded.textContent()).toContain("Sign-in unavailable");
+        // A refresh in progress settles on its own: no sign-in prompt.
+        expect(await excluded.textContent()).toContain("Refreshing");
         expect(await excluded.textContent()).not.toContain("Sign in again");
         const oauth = page.locator('[data-provider-id="example-oauth"]');
         expect((await oauth.locator(".provider-row__status").textContent())?.trim()).toBe("Ready");
@@ -208,7 +209,7 @@ suite.define(() => {
         );
         const reauth = page.locator('[data-provider-id="example-reauth"]');
         expect(await reauth.locator(".provider-row__status").textContent()).toContain(
-          "Credentials rejected",
+          "Can’t access the provider’s model list",
         );
         // The row's status already speaks for the provider's only account.
         expect(

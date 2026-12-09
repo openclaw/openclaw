@@ -56,7 +56,7 @@ vi.mock("../flows/bundled-health-checks.js", async (importOriginal) => {
 
 beforeEach(() => {
   clearHealthChecksForTest();
-  Object.assign(observed, { coreChecks: [], reports: 0 });
+  Object.assign(observed, { now: Date.UTC(2020, 0, 1), coreChecks: [], reports: 0 });
 });
 afterEach(() => {
   vi.restoreAllMocks();
@@ -90,6 +90,7 @@ async function runLintFixture(
       OPENCLAW_COMPATIBILITY_HOST_VERSION: undefined,
       OPENCLAW_UPDATE_POST_CORE_CONVERGENCE: undefined,
     };
+    vi.spyOn(Date, "now").mockImplementation(() => observed.now);
     const startedAt = Date.now();
     const run = createUpdateRun(
       { trigger: "cli", target: { kind: "package" }, before: { version: "2026.9.4" } },
@@ -114,7 +115,6 @@ async function runLintFixture(
       }
     }
     observed.now = startedAt + validationElapsedMs;
-    vi.spyOn(Date, "now").mockImplementation(() => observed.now);
     // This lint command's process started one second before it inspects.
     vi.spyOn(performance, "timeOrigin", "get").mockReturnValue(observed.now - 1_000);
     const stdout = vi.spyOn(process.stdout, "write").mockImplementation(() => {
@@ -184,7 +184,7 @@ it.each([3, 480])(
 it.each([true, false])(
   "anchors lint after a slow snapshot and Doctor (snapshot receipt: %s)",
   async (snapshotReceipt) => {
-    // #170333: snapshot 122s + candidate-doctor 153s before lint started. The
+    // The snapshot took 122 s and candidate Doctor took 153 s before lint started. The
     // copied ledger has no candidate-doctor-lint step; it ends at the snapshot.
     const result = await runLintFixture(3, {}, { snapshotReceipt, validationElapsedMs: 280_000 });
     const { budgetResolvedAt, deferred } = result;
@@ -290,17 +290,7 @@ it.each(["selected", "required-error"])(
         ? [expect.objectContaining({ checkId: "core/doctor/finalize", severity: "error" })]
         : [],
     );
-    expect(result.deferred).toEqual(
-      deferred
-        ? [runtimeCheckId, "core/doctor/standalone"].map((checkId) =>
-            warning(checkId, {
-              requirement: "update-validation-scope",
-              message: expect.stringContaining("after update activation"),
-              fixHint: expect.stringContaining(`--only ${checkId}`),
-            }),
-          )
-        : [],
-    );
+    expect(result.deferred).toEqual([]);
     if (deferred) {
       expect(JSON.parse(result.stdout)).toMatchObject({
         checksRun: required.length + 2,

@@ -1,6 +1,7 @@
 import { BROWSER_IMAGE_MIME_TYPES } from "../../../../../src/shared/browser-image-mime-types.js";
 import { formatInlineCodeSpan } from "../../../../../src/shared/markdown-code.js";
-import { downloadArtifact, isHttpArtifactDownloadUrl } from "../../../api/artifact-download.ts";
+import { isHttpArtifactDownloadUrl } from "../../../api/artifact-download-url.ts";
+import { downloadArtifact } from "../../../api/artifact-download.ts";
 import { GatewayRequestError } from "../../../api/gateway-connect-errors.ts";
 import {
   downloadSessionFile,
@@ -20,6 +21,7 @@ import { pathDisplayName } from "../../../lib/path-display.ts";
 import { isSessionFileReadMetadata } from "../../../lib/protocol-validators.generated/session-input.js";
 import { listen } from "../../../lib/reactive/listener.ts";
 import { resolveSessionDisplayName } from "../../../lib/session-display.ts";
+import { sessionWorkspaceFileKey } from "../../../lib/sessions/workspace.ts";
 import { TEXT_ATTACHMENT_PREVIEW_MAX_BYTES } from "./chat-attachment-text-reader.ts";
 import { isManagedOutgoingMediaSource } from "./chat-message-attachment-availability.ts";
 import {
@@ -50,6 +52,7 @@ import type {
 } from "./chat-sidebar-content-types.ts";
 
 export { downloadSessionFile };
+export { checkFileLinkAvailability } from "./chat-file-link-availability.ts";
 
 type WorkspaceFileOptions = {
   requestPath: string;
@@ -86,21 +89,21 @@ export async function loadSessionWorkspaceFileContent(
       reference.result.source?.fileRoot !== document.workspaceSource?.fileRoot)
   ) {
     throw new Error(
-      "The document's workspace changed. Reopen the document before following its links.",
+      "The document’s workspace changed. Reopen the document before following its links.",
     );
   }
-  return (
-    reference && {
-      result: reference.result,
-      content: createSessionWorkspaceFileContent(
-        state,
-        workspace,
-        reference,
-        options,
-        refreshFiles,
-      ),
-    }
-  );
+  if (!reference) {
+    return null;
+  }
+  const { result } = reference;
+  const canonicalPath = result.file?.workspacePath || result.file?.path;
+  return {
+    canonicalKey: canonicalPath
+      ? sessionWorkspaceFileKey(result.sessionKey, result.root, canonicalPath)
+      : undefined,
+    label: result.file?.name,
+    content: createSessionWorkspaceFileContent(state, workspace, reference, options, refreshFiles),
+  };
 }
 
 function createSessionWorkspaceFileContent(
@@ -436,7 +439,8 @@ export async function loadSessionWorkspaceArtifactContent(
   const result = await read(previewSignal);
   return result?.artifact
     ? {
-        artifact: result.artifact,
+        canonicalKey: `artifact:${result.artifact.id}`,
+        label: result.artifact.title,
         content: await loadArtifactSidebarContent(result, readDownload, state.resourceBasePath),
       }
     : null;

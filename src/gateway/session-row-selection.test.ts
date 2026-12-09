@@ -468,6 +468,7 @@ it("filters active sentinels only after selecting their physical store winner", 
       return rows.filter((row) => keys.has(row.key));
     };
     projection.state.scope = () => ({
+      targets: rows.map((row) => row.storeTarget),
       paths: new Map([
         ["primary", 0],
         ["fallback", 1],
@@ -483,12 +484,13 @@ it("filters active sentinels only after selecting their physical store winner", 
         ["ops", "ops-global"],
         ["main", "unknown-shadow"],
       ].map(async ([agentId, sessionId]) => {
+        const [, sessionKey, , storeScope] = samples.find(([id]) => id === sessionId)!;
         const registration = registerRpcSourceForTest({
-          storeScope: samples.find(([id]) => id === sessionId)![3],
+          storeScope,
           runId: sessionId!,
           agentId,
           sessionId: sessionId!,
-          sessionKey: `agent:${agentId}:run-alias:${sessionId}`,
+          sessionKey,
         });
         const release = await claimRpcSourceForTest(registration.entry!);
         return Object.assign({}, registration, { release });

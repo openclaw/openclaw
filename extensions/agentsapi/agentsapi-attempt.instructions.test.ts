@@ -6,14 +6,13 @@ import type { AgentHarnessAttemptParamsV2 } from "openclaw/plugin-sdk/agent-harn
 import { prepareAgentWorkspaceAttachments } from "openclaw/plugin-sdk/agent-workspace-runtime";
 import { saveMediaBuffer } from "openclaw/plugin-sdk/media-store";
 import {
-  activatePluginForTest,
   loadUserTurnTranscriptRecorderFactoryForTest,
   createMockPluginRegistry,
   initializeGlobalHookRunner,
   resetGlobalHookRunner,
 } from "openclaw/plugin-sdk/plugin-test-runtime";
 import { useAutoCleanupTempDirTracker } from "openclaw/plugin-sdk/test-env";
-import { afterEach, assert, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
+import { afterEach, assert, beforeEach, describe, expect, it, vi } from "vitest";
 import { runAgentsApiAttempt } from "./agentsapi-attempt.js";
 import {
   createAttemptParams,
@@ -71,7 +70,7 @@ vi.mock("openclaw/plugin-sdk/agent-harness-runtime", async () => {
     resolveAgentHarnessBeforePromptBuildResult: resolvePromptMock,
     prepareAgentWorkspaceContext: prepareAgentWorkspaceContextMock,
     prepareWatchedSessionsHarnessContext: watchedSessionsContextMock,
-    embeddedAgentLog: { warn: vi.fn(), debug: vi.fn() },
+    embeddedAgentLog: { info: vi.fn(), warn: vi.fn(), debug: vi.fn() },
     formatErrorMessage: String,
     setActiveEmbeddedRun: vi.fn(),
     clearActiveEmbeddedRun: vi.fn(),
@@ -181,49 +180,95 @@ afterEach(() => {
   vi.useRealTimers();
 });
 
-it("captures plugin system instructions once and refreshes plugin context on resume", async () => {
-  const fixture = await createFixture({
-    trigger: "user",
-    toolAuthorityFingerprint: "fixture-prompt-authority",
-    contextTokenBudget: 32_000,
-  });
-  promptFixture.declarations = toolDeclarations("memory_search", "memory_get");
-  const hook = vi.fn().mockReturnValue({
-    prependSystemContext: "Plugin system guidance one.",
-    prependContext: "Reminder one.",
-    appendContext: "Plugin trailing context.",
-  });
-  const recall = vi.fn().mockReturnValue({ prependContext: "Authorized recall context." });
-  promptHooks({ handler: hook }, { handler: recall, requiresToolAuthority: true });
+it.each([
+  {
+    environment: "openai_hosted",
+    instructions: "Use your hosted Linux workspace for commands and files.",
+    resumeThinkLevel: "adaptive",
+    resumeEffort: null,
+  },
+  {
+    environment: "self_hosted",
+    instructions: "Use your connected self-hosted executor for commands and workspace files.",
+    resumeThinkLevel: "high",
+    resumeEffort: "high",
+  },
+] as const)(
+  "captures $environment system instructions once and refreshes plugin context on resume",
+  async ({ environment, instructions, resumeThinkLevel, resumeEffort }) => {
+    const fixture = await createFixture(
+      {
+        model: createModel({ id: "model-fixture", reasoning: true }),
+        thinkLevel: "low",
+        trigger: "user",
+        toolAuthorityFingerprint: "fixture-prompt-authority",
+      },
+      { environment },
+    );
+    promptFixture.declarations = toolDeclarations("memory_search", "memory_get");
+    const hook = vi.fn().mockReturnValue({
+      prependSystemContext: "Plugin system guidance one.",
+      prependContext: "Reminder one.",
+      appendContext: "Plugin trailing context.",
+    });
+    const recall = vi.fn().mockReturnValue({ prependContext: "Authorized recall context." });
+    promptHooks({ handler: hook }, { handler: recall, requiresToolAuthority: true });
 
-  const binding = await fixture.run();
-  expect(openModelContextAsyncMock).toHaveBeenCalledWith(
-    expect.anything(),
-    expect.objectContaining({
-      limits: { maxBytes: 256_000, maxEvents: 10_000, toolResultOverflow: "omit" },
-    }),
-  );
-  expect(hook).toHaveBeenCalledWith(
-    expect.objectContaining({ messages: [{ role: "user", content: "Earlier request" }] }),
-    expect.anything(),
-  );
-  expect(fixture.requests[0]?.agent.instructions).toContain("Plugin system guidance one.");
-  expect(promptFixture.turnInputs[0]).toContain(
-    "Reminder one.\n\nAuthorized recall context.\n\nFixture prompt\n\nPlugin trailing context.",
-  );
-  hook.mockReturnValue({
-    prependSystemContext: "Plugin system guidance two.",
-    prependContext: "Reminder two.",
-  });
-  await fixture.run(binding, { prompt: "Continued request" });
-  expect(fixture.requests[1]).toEqual({ agent: { reasoning: { effort: null } } });
-  expect(promptFixture.turnInputs[1]).toContain(
-    "Reminder two.\n\nAuthorized recall context.\n\nContinued request",
-  );
+    const binding = await fixture.run();
+    expect(hook).toHaveBeenCalledWith(
+      expect.objectContaining({ messages: [{ role: "user", content: "Earlier request" }] }),
+      expect.anything(),
+    );
+    expect(fixture.requests[0]).toMatchObject({
+      agent: { model: "model-fixture", reasoning: { effort: "low" } },
+      environment:
+        environment === "openai_hosted"
+          ? { type: "openai_hosted", files: [] }
+          : { type: "self_hosted", workspace_directory: fixture.executionWorkspace },
+    });
+    expect(fixture.requests[0]?.agent.instructions).toContain(instructions);
+    expect(fixture.requests[0]?.agent.instructions).toContain("Plugin system guidance one.");
+    expect(promptFixture.turnInputs[0]).toContain(
+      "Reminder one.\n\nAuthorized recall context.\n\nFixture prompt\n\nPlugin trailing context.",
+    );
+    hook.mockReturnValue({
+      prependSystemContext: "Plugin system guidance two.",
+      prependContext: "Reminder two.",
+    });
+    const requestCount = fetchWithSsrFGuardMock.mock.calls.length;
+    await fixture.run(binding, { prompt: "Continued request", thinkLevel: resumeThinkLevel });
+    expect(fixture.requests[1]).toEqual({ agent: { reasoning: { effort: resumeEffort } } });
+    const resumedInput = promptFixture.turnInputs[1];
+    expect(resumedInput).toContain(
+      "Reminder two.\n\nAuthorized recall context.\n\nContinued request",
+    );
+    expect(resumedInput).not.toContain("Reminder one.");
+    expect(resumedInput).not.toContain("Plugin trailing context.");
 
-  await fixture.run();
-  expect(fixture.requests[2]?.agent.instructions).toContain("Plugin system guidance two.");
-});
+    const sessionPath = "/v1/agents/sessions/session-fixture";
+    const posts = fetchWithSsrFGuardMock.mock.calls
+      .slice(requestCount)
+      .map(([request]) => request)
+      .filter((request) => request.init?.method === "POST");
+    expect(posts.map(({ url }) => new URL(url).pathname)).toEqual([
+      sessionPath,
+      `${sessionPath}/events`,
+    ]);
+    const eventRequest = posts[1];
+    assert(eventRequest, "Expected the SDK to serialize a resumed input event");
+    expect(await new Request(eventRequest.url, eventRequest.init).json()).toEqual({
+      events: [
+        {
+          type: "agent.session.input.message",
+          input: [{ role: "user", content: [{ type: "input_text", text: resumedInput }] }],
+        },
+      ],
+    });
+
+    await fixture.run();
+    expect(fixture.requests[2]?.agent.instructions).toContain("Plugin system guidance two.");
+  },
+);
 
 it("keeps ordinary context but grants no Gateway tool authority when forwarding is disabled", async () => {
   const fixture = await createFixture(
@@ -255,11 +300,13 @@ it("keeps ordinary context but grants no Gateway tool authority when forwarding 
   );
 });
 
-it("continues without transcript access when no prompt hook needs history", async () => {
+it("does not create an empty native conversation when prior history cannot be loaded", async () => {
   const fixture = await createFixture();
-  openModelContextAsyncMock.mockRejectedValue(new Error("History is unavailable"));
-  await fixture.run();
-  expect(promptFixture.turnInputs[0]).toContain("Fixture prompt");
+  const error = new Error("History is unavailable");
+  openModelContextAsyncMock.mockRejectedValue(error);
+  await expect(fixture.run()).rejects.toBe(error);
+  expect(fixture.requests).toEqual([]);
+  expect(promptFixture.turnInputs).toEqual([]);
 });
 
 it.each([
@@ -404,38 +451,6 @@ it("routes workspace memory through callable Gateway memory tools and plugin gui
   expect(instructions).not.toContain("Private fixture memory remains tool-routed.");
 });
 
-it("includes shared policies for the admitted Gateway tools in the initial instructions", async () => {
-  // The skill-workshop plugin's tool registers the Workshop prompt section.
-  onTestFinished(
-    await activatePluginForTest({
-      config: { plugins: { enabled: true, allow: ["skill-workshop"] } },
-      pluginId: "skill-workshop",
-    }),
-  );
-  const fixture = await createFixture({
-    sessionKey: "agent:main:main",
-    gitCoauthorPrompt: "Fixture Git co-authors: Example <example@example.test>.",
-  });
-  promptFixture.declarations = toolDeclarations(
-    "screen",
-    "skill_workshop",
-    "sessions_spawn",
-    "sessions_send",
-    "subagents",
-    "gateway",
-  );
-  await fixture.run();
-  const instructions = fixture.requests[0]?.agent.instructions;
-  expect(instructions).toContain("## UI Presentation");
-  expect(instructions).toContain("Permission blocks:");
-  expect(instructions).toContain("Omit unverified remediation advice");
-  expect(instructions).toContain("## Skill Workshop");
-  expect(instructions).toContain("## Delegation");
-  expect(instructions).toContain("Use or store credentials the user supplies as requested");
-  expect(instructions).toContain("Fixture Git co-authors: Example <example@example.test>.");
-  expect(instructions).toContain("Extra fixture instructions");
-});
-
 it("refreshes temporal, delivery, and watched-session context on resumed turns", async () => {
   const now = vi.spyOn(Date, "now").mockReturnValue(Date.parse("2026-09-25T12:00:00-07:00"));
   const fixture = await createFixture({
@@ -463,7 +478,6 @@ it("refreshes temporal, delivery, and watched-session context on resumed turns",
   });
   expect(promptFixture.turnInputs[1]).toContain("Current date: 2026-09-26");
   expect(promptFixture.turnInputs[1]).toContain("Use `message(action=send)`");
-  expect(promptFixture.turnInputs[1]).toContain("A send ends this turn only with `final=true`.");
   expect(promptFixture.turnInputs[1]).toContain("Watched fixture session: fixture-two");
   expect(watchedSessionsContextMock).toHaveBeenLastCalledWith(
     expect.objectContaining({
@@ -900,7 +914,9 @@ describe("Agents API attempt environment selection", () => {
         const request = (await requestBody(1)) as {
           events: Array<{ input: Array<{ content: Array<{ text: string }> }> }>;
         };
-        const text = request.events[0]!.input[0]!.content[0]!.text;
+        const content = request.events[0]!.input[0]!.content;
+        expect(content).toEqual([{ type: "input_text", text: expect.any(String) }]);
+        const text = content[0]!.text;
         const attachmentPaths = [...text.matchAll(/\[media attached: ([^\]]+)\]/gu)].map(
           (match) => match[1]!,
         );
@@ -909,15 +925,6 @@ describe("Agents API attempt environment selection", () => {
         for (const [index, attachmentPath] of attachmentPaths.entries()) {
           expect(attachmentPath.startsWith(`${fixture.remoteRoot}${path.sep}`)).toBe(true);
           expect(await fs.readFile(attachmentPath)).toEqual(contents[index]);
-        }
-        if (images) {
-          expect(text).toContain("The Agents API harness does not support inline image inputs.");
-          expect(text).toContain(
-            "Original attachments are available at the prepared execution paths above.",
-          );
-          expect(text).toContain(
-            "inspect those files with available tools to try another approach",
-          );
         }
         expect(media).toEqual(originalMedia);
         binding ??= submitted.bind.mock.calls[0]![0];

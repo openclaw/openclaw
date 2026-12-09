@@ -1,8 +1,8 @@
-import type { AgentSideConnection, PromptRequest, SessionUpdate } from "@agentclientprotocol/sdk";
+import type { AgentContext, PromptRequest, SessionUpdate } from "@agentclientprotocol/sdk";
 import { THINKING_LEVELS_HELP } from "../auto-reply/thinking.shared.js";
 import { enqueueKeyedTask } from "../plugin-sdk/keyed-async-queue.js";
 import { createPendingPromiseTracker } from "../shared/pending-promises.js";
-import type { AcpEventLedger, AcpEventLedgerReplay } from "./event-ledger.js";
+import type { AcpEventLedger } from "./event-ledger.js";
 
 const AVAILABLE_COMMANDS = [
   { name: "help", description: "Show help and common commands." },
@@ -54,7 +54,7 @@ type AcpTranslatorLedgerSessionRef = AcpTranslatorSessionRef & {
 };
 
 type AcpTranslatorSessionUpdatesOptions = {
-  connection: Pick<AgentSideConnection, "sessionUpdate">;
+  connection: Pick<AgentContext, "notify">;
   eventLedger: AcpEventLedger;
   log: (message: string) => void;
 };
@@ -104,54 +104,15 @@ export class AcpTranslatorSessionUpdates {
     }
   }
 
-  async readLedgerSessionKey(sessionId: string): Promise<string | undefined> {
+  async readLedgerSessionBinding(lookup: Parameters<AcpEventLedger["readSessionBinding"]>[0]) {
     if (this.stopped) {
       return undefined;
     }
     try {
-      return await this.track(this.options.eventLedger.readSessionKey({ sessionId }));
+      return await this.track(this.options.eventLedger.readSessionBinding(lookup));
     } catch (err) {
-      this.options.log(`event ledger session-key lookup failed for ${sessionId}: ${String(err)}`);
+      this.options.log(`event ledger binding lookup failed: ${String(err)}`);
       return undefined;
-    }
-  }
-
-  readLedgerReplay(params: {
-    sessionId: string;
-    sessionKey: string;
-  }): Promise<AcpEventLedgerReplay> {
-    return this.readReplay(
-      () => this.options.eventLedger.readReplay(params),
-      `replay fallback for ${params.sessionId}`,
-    );
-  }
-
-  readLedgerReplayBySessionId(sessionId: string): Promise<AcpEventLedgerReplay> {
-    return this.readReplay(
-      () => this.options.eventLedger.readReplayBySessionId({ sessionId }),
-      `exact replay fallback for ${sessionId}`,
-    );
-  }
-
-  readLedgerReplayBySessionKey(sessionKey: string): Promise<AcpEventLedgerReplay> {
-    return this.readReplay(
-      () => this.options.eventLedger.readReplayBySessionKey({ sessionKey }),
-      `session-key replay fallback for ${sessionKey}`,
-    );
-  }
-
-  private async readReplay(
-    read: () => Promise<AcpEventLedgerReplay>,
-    failure: string,
-  ): Promise<AcpEventLedgerReplay> {
-    if (this.stopped) {
-      return { complete: false, events: [] };
-    }
-    try {
-      return await this.track(read());
-    } catch (err) {
-      this.options.log(`event ledger ${failure}: ${String(err)}`);
-      return { complete: false, events: [] };
     }
   }
 
@@ -183,7 +144,7 @@ export class AcpTranslatorSessionUpdates {
       return;
     }
     const delivery = this.track(
-      this.options.connection.sessionUpdate({
+      this.options.connection.notify("session/update", {
         sessionId: params.sessionId,
         update: params.update,
       }),

@@ -4,11 +4,17 @@ import {
   createApiKeyCredential,
   createOAuthRefreshCredential,
 } from "../../agents/auth-profiles/credential-fixtures.test-support.js";
+import {
+  createFailedOAuthRefreshFence,
+  createOAuthRefreshFence,
+} from "../../agents/auth-profiles/oauth-refresh-marker.js";
 import type { AuthProfileStore } from "../../agents/auth-profiles/types.js";
 import { model as createModel, row } from "../../agents/model-catalog-fixtures.test-support.js";
 import * as openAIModelRoutes from "../../agents/openai-model-routes.js";
 import type { AgentModelConfig } from "../../config/types.agents-shared.js";
 import type { ModelDefinitionConfig, OpenClawConfig } from "../../config/types.js";
+import * as gateway from "../../gateway/call.js";
+import * as gatewayLock from "../../infra/gateway-lock.js";
 import { getCurrentPluginMetadataSnapshot } from "../../plugins/current-plugin-metadata-snapshot.js";
 import { setCurrentPluginMetadataSnapshot } from "../../plugins/current-plugin-metadata.test-support.js";
 import { clearPluginMetadataLifecycleCaches } from "../../plugins/plugin-metadata-lifecycle.js";
@@ -51,7 +57,7 @@ const mocks = vi.hoisted(() => {
     }),
     listProviderEnvAuthLookupKeys: vi.fn(() => ["anthropic", "google", "openai", "openai"]),
     listKnownProviderEnvApiKeyNames: vi.fn(() => Object.values(envCandidateMap).flat().toSorted()),
-    getShellEnvAppliedKeys: vi.fn().mockReturnValue(["OPENAI_API_KEY", "ANTHROPIC_OAUTH_TOKEN"]),
+    getShellEnvAppliedKeys: vi.fn(() => ["OPENAI_API_KEY", "ANTHROPIC_OAUTH_TOKEN"]),
     shouldEnableShellEnvFallback: vi.fn().mockReturnValue(true),
     createConfigIO: vi.fn(() => ({ configPath: "/tmp/openclaw-dev/openclaw.json" })),
     loadConfig: vi.fn(),
@@ -126,8 +132,10 @@ vi.mock("../../agents/provider-auth-aliases.js", () => ({
 vi.mock("../../agents/model-selection-cli.js", () => ({
   isCliProvider: vi.fn((provider: string) => provider === "claude-cli"),
 }));
-vi.mock("../../infra/shell-env.js", () => ({
+vi.mock("../../infra/shell-env.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../infra/shell-env.js")>()),
   getShellEnvAppliedKeys: mocks.getShellEnvAppliedKeys,
+  isShellEnvAppliedKey: (key: string) => mocks.getShellEnvAppliedKeys().includes(key),
   shouldEnableShellEnvFallback: mocks.shouldEnableShellEnvFallback,
 }));
 vi.mock("../../config/config.js", async (importOriginal) => ({
@@ -399,16 +407,14 @@ describe("modelsStatusCommand auth overview", () => {
   });
 
   it.each([
-    ["probeConcurrency", "--probe-concurrency", "2.5", "integer"],
-    ["probeTimeout", "--probe-timeout", "abc", "number"],
-  ])("rejects invalid %s", async (key, flag, value, kind) => {
+    [{ probeConcurrency: "2.5" }, "--probe-concurrency must be a positive integer."],
+    [{ probeTimeout: "abc" }, "--probe-timeout must be a positive number."],
+    [{ json: false, plain: true }, "--probe cannot be used with --plain output."],
+  ])("rejects invalid options %j", async (opts, message) => {
     const localRuntime = createTestRuntime();
     await expect(
-      modelsStatusCommand({ json: true, probe: true, [key]: value }, localRuntime),
-    ).rejects.toMatchObject({
-      name: "ExpectedCliError",
-      message: `${flag} must be a positive ${kind}.`,
-    });
+      modelsStatusCommand({ json: true, probe: true, ...opts }, localRuntime),
+    ).rejects.toMatchObject({ name: "ExpectedCliError", message });
     expect(mocks.runAuthProbes).not.toHaveBeenCalled();
     expect(localRuntime.log).not.toHaveBeenCalled();
   });
@@ -541,6 +547,55 @@ describe("modelsStatusCommand auth overview", () => {
     expect(text).not.toContain("set an API key env var");
   });
 
+  it.each([
+    ["native-command", "https://inference.example.com/v1", true],
+    ["native-command", "http://inference.example.com/v1", false],
+    ["api-key", "https://inference.example.com/v1", false],
+  ] as const)("checks custom Codex %s eligibility at %s", async (auth, baseUrl, supported) => {
+    mocks.store.profiles = {};
+    mocks.resolveEnvApiKey.mockReturnValue(null);
+    mocks.resolveRuntimeSyntheticAuthProviderRefs.mockReturnValue(["codex"]);
+    mocks.loadConfig.mockReturnValue({
+      ...statusConfig("company-inference/status-model"),
+      models: {
+        providers: {
+          "company-inference": {
+            baseUrl,
+            api: "openai-responses",
+            auth,
+            agentRuntime: { id: "codex" },
+            models: [{ id: "status-model", name: "Status model" }],
+          },
+        },
+      },
+    });
+
+    const { payload, runtime } = await jsonStatus({ check: true });
+    const { text, runtime: textRuntime } = await textStatus({ check: true });
+    expect(runtime.exit).toHaveBeenCalledWith(supported ? 0 : 1);
+    expect(textRuntime.exit).toHaveBeenCalledWith(supported ? 0 : 1);
+    if (supported) {
+      expect(payload.auth.modelRouteIssues).toEqual([]);
+      expect(payload.auth.missingProvidersInUse).toEqual([]);
+      expect(payload.auth.runtimeAuthRoutes).toEqual([
+        expect.objectContaining({
+          provider: "company-inference",
+          runtime: "codex",
+          authProvider: "company-inference",
+          status: "usable",
+          effective: { kind: "synthetic", detail: "native command" },
+        }),
+      ]);
+      expect(text).not.toContain("unsupported-codex-runtime-provider");
+      expectText(text, "uses company-inference", "synthetic:native command");
+    } else {
+      expect(payload.auth.modelRouteIssues).toEqual([
+        expect.objectContaining({ code: "unsupported-codex-runtime-provider" }),
+      ]);
+      expect(text).toContain("unsupported-codex-runtime-provider");
+    }
+  });
+
   it("reports usable Codex auth as unavailable when its harness plugin is quarantined", async () => {
     const payloadFailure = {
       pluginId: "codex",
@@ -606,6 +661,41 @@ describe("modelsStatusCommand auth overview", () => {
         message: "No usable api-key authentication is available for openai/gpt-5.6.",
       },
     ]);
+  });
+
+  it("distinguishes access-token expiry from losing a refreshable sign-in", async () => {
+    configureStatus({
+      primary: "xai/grok-4",
+      profiles: {
+        "xai:work": createOAuthRefreshCredential({
+          provider: "xai",
+          expires: Date.now() + 3_600_000,
+        }),
+      },
+    });
+    expect((await textStatus()).text).toContain(
+      "xai:work Access token expires in 1h (auto-refresh configured).",
+    );
+  });
+
+  it("explains a failed OAuth refresh and prints a shared model warning once", async () => {
+    const primary = "openai/gpt-6.2-astra";
+    const profileId = "openai:work";
+    configureStatus({
+      primary,
+      utilityModel: primary,
+      profiles: {
+        [profileId]: createFailedOAuthRefreshFence(
+          createOAuthRefreshFence({ profileId, credential: createOAuthRefreshCredential() }),
+        ),
+      },
+    });
+    mocks.resolveRuntimeSyntheticAuthProviderRefs.mockReturnValue(["codex"]);
+
+    const { text } = await textStatus();
+    expect.soft(text).toContain("openai:work OAuth refresh failed. Sign in again.");
+    const warning = `- ${primary} [indeterminate] Auth readiness could not be confirmed for ${primary}.`;
+    expect(text.split("\n").filter((line) => line === warning)).toHaveLength(1);
   });
 
   it("reports incompatible model routes separately in JSON and text", async () => {
@@ -811,6 +901,43 @@ describe("modelsStatusCommand auth overview", () => {
     });
     expectText(output, "Default (defaults)", `Fallbacks (${fallbacks.length}) (defaults)`);
     expect(mocks.ensureAuthProfileStore).toHaveBeenLastCalledWith("/tmp/openclaw-agent");
+  });
+
+  it("reports rejected and unavailable provider catalog outcomes", async () => {
+    mocks.loadConfig.mockReturnValue({
+      ...statusConfig("anthropic/claude-opus-4-6"),
+      gateway: { mode: "remote", remote: { url: "wss://selected-gateway.example" } },
+      models: {
+        providers: {
+          ollama: { baseUrl: "http://127.0.0.1:11599", models: [] },
+          xai: { baseUrl: "https://api.x.ai/v1", models: [] },
+        },
+      },
+    });
+    vi.spyOn(gateway, "isImplicitLocalGatewayTarget").mockResolvedValue(false);
+    vi.spyOn(gatewayLock, "readActiveGatewayLockIdentity").mockResolvedValue({
+      pid: 123,
+      port: 19568,
+      createdAt: "fixture",
+    });
+    vi.spyOn(gateway, "callGateway").mockResolvedValue({
+      models: [],
+      providerOutcomes: [
+        { provider: "xai", profileId: "xai:work", status: "auth-rejected" },
+        { provider: "offline", status: "unavailable" },
+        { provider: "ollama", status: "unavailable" },
+      ],
+    });
+
+    const { runtime: localRuntime, payload } = await jsonStatus();
+    expect(localRuntime.error.mock.calls.flat()).toEqual([
+      "Model discovery authentication was rejected for xai (profile xai:work). Open Models in the Control UI to check sign-in and catalog access, then run openclaw models list --refresh.",
+      "Model discovery is unavailable for offline. Check provider credentials and models.providers.offline.baseUrl on the selected Gateway, then run openclaw models list --refresh.",
+      "Model discovery is unavailable for ollama. Check provider credentials and models.providers.ollama.baseUrl on the selected Gateway, then run openclaw models list --refresh.",
+    ]);
+    expect(localRuntime.log).toHaveBeenCalledOnce();
+    expect(payload).not.toHaveProperty("providerOutcomes");
+    expect(String(localRuntime.log.mock.calls[0]?.[0])).not.toContain("Model discovery");
   });
 
   it("exits non-zero when auth is missing", async () => {

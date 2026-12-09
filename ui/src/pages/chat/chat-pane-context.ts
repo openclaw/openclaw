@@ -17,6 +17,7 @@ import {
   type QuestionPrompt,
 } from "../../app/question-prompt.ts";
 import { loadSettings } from "../../app/settings.ts";
+import { retryControlUiImport } from "../../app/stale-chunk-reload.ts";
 import type { SessionPlacementPresentation } from "../../components/session-placement-move-dialog.tsx";
 import { isGatewayAvailable } from "../../lib/gateway-availability.ts";
 import { createGatewayConnectionLifecycle } from "../../lib/gateway-connection-lifecycle.ts";
@@ -41,7 +42,10 @@ import {
   isChatHistoryLoading,
   synchronizeInitialChatSnapshotConnection,
 } from "./chat-history-state.ts";
-import { syncSelectedSessionMessageSubscription } from "./chat-history-subscription.ts";
+import {
+  disposeSelectedSessionMessageSubscription,
+  syncSelectedSessionMessageSubscription,
+} from "./chat-history-subscription.ts";
 import { applyChatAgentsList, resumePendingChatHistoryLoad } from "./chat-history.ts";
 import { ChatPaneLifecycle } from "./chat-pane-lifecycle.ts";
 import { resolvePlacementComposer } from "./chat-pane-placement.ts";
@@ -61,11 +65,14 @@ import { resolveChatAgentId, selectedChatSessionRow } from "./chat-state-route.t
 import type { HumanMentionAccess } from "./components/chat-composer-mention-menu-state.ts";
 import { releaseChatMediaResourceOwner } from "./components/chat-message-media.ts";
 import { retireSessionWorkspaceCheckout } from "./components/chat-session-workspace.ts";
-import { retireChatPairingQr } from "./history-merge.ts";
+import { retireChatPrivateDisplay } from "./history-merge.ts";
 import { reconcileChatRunLifecycle, replayPendingChatAbort } from "./run-lifecycle.ts";
 import { cancelChatScroll } from "./scroll.ts";
-import { currentInlineSessionApproval } from "./session-approval-projection.ts";
-import { retireCachedPairingQr } from "./session-message-cache.ts";
+import {
+  currentInlineSessionApproval,
+  currentParticipantSessionApproval,
+} from "./session-approval-projection.ts";
+import { retireCachedPrivateDisplay } from "./session-message-cache.ts";
 import { migrateLegacyDockVisibility } from "./sidebar-layout-legacy-migration.ts";
 import { normalizeSidebarLayout } from "./sidebar-layout.ts";
 import { reconcileWaitingApprovalsFromSnapshot } from "./tool-stream-snapshot.ts";
@@ -117,8 +124,8 @@ export abstract class ChatPaneContext extends ChatPaneLifecycle {
   override dispose() {
     this.registeredHumanMentionAccess = undefined;
     if (this.state) {
-      retireChatPairingQr(this.state);
-      retireCachedPairingQr(this.state.chatMessagesBySession);
+      retireChatPrivateDisplay(this.state);
+      retireCachedPrivateDisplay(this.state.chatMessagesBySession);
     }
     this.pairingPresentationOwner = undefined;
     this.headerPresentation.continueInTerminalDialog = null;
@@ -171,7 +178,9 @@ export abstract class ChatPaneContext extends ChatPaneLifecycle {
     };
     try {
       if (mode === "reclaim") {
-        const { reclaimChatPanePlacement } = await import("./chat-pane-placement.runtime.ts");
+        const { reclaimChatPanePlacement } = await retryControlUiImport(
+          () => import("./chat-pane-placement.runtime.ts"),
+        );
         return await reclaimChatPanePlacement({
           ...params,
           machineName,
@@ -180,8 +189,9 @@ export abstract class ChatPaneContext extends ChatPaneLifecycle {
           onReclaimingChange: onPendingChange,
         });
       }
-      const { changeSessionPlacement } =
-        await import("../../components/session-placement.runtime.ts");
+      const { changeSessionPlacement } = await retryControlUiImport(
+        () => import("../../components/session-placement.runtime.ts"),
+      );
       await changeSessionPlacement({
         ...params,
         mode,
@@ -228,6 +238,13 @@ export abstract class ChatPaneContext extends ChatPaneLifecycle {
       gatewayQuestionPrompts: this.questionProjection.prompts,
       gatewayQuestionSources: this.questionProjection.sources,
       inlineApproval,
+      participantApproval: visible
+        ? currentParticipantSessionApproval(
+            state,
+            agentId,
+            this.context.gateway.snapshot.selfUser?.id,
+          )
+        : null,
       approvalBusy: snapshot?.approvalBusy,
       approvalCanGrant: snapshot?.approvalCanGrant ?? false,
       approvalErrors: snapshot?.approvalErrors,
@@ -325,7 +342,7 @@ export abstract class ChatPaneContext extends ChatPaneLifecycle {
       draftOwnerChanged ||
       (snapshot.phase === "connected" &&
         !readSessionMethodAccess(snapshot, {
-          method: "sessions.groups.put",
+          method: "sessions.groups.create",
           requiredScope: "operator.write",
         }).allowed)
     ) {
@@ -358,6 +375,9 @@ export abstract class ChatPaneContext extends ChatPaneLifecycle {
       this.sessionCompanionThreads.retire();
     }
     if (sourceChanged) {
+      if (state.chatSessionMessageSubscription) {
+        disposeSelectedSessionMessageSubscription(state);
+      }
       this.retireTranscriptReads(true);
       this.retireDetailsOutputs();
       this.resetSessionReadAcknowledgements();
@@ -378,7 +398,6 @@ export abstract class ChatPaneContext extends ChatPaneLifecycle {
       this.retireHeaderSessionMutations();
       invalidateChatAvatarCache(state);
       state.assistantIdentityRequestVersion += 1;
-      this.taskSuggestionsRequestVersion += 1;
       this.resetSessionSuggestions();
       if (reactionOwnerChanged) {
         this.resetSessionReactions();
@@ -446,7 +465,6 @@ export abstract class ChatPaneContext extends ChatPaneLifecycle {
         beforeHello: !state.connected,
       });
     }
-    this.reconcileTaskSuggestionConnection(sourceChanged);
     this.synchronizeSessionObservation();
     if (readsResumed && !sourceChanged && this.presented) {
       this.markSessionRead(selectedChatSessionRow(state));
@@ -463,8 +481,8 @@ export abstract class ChatPaneContext extends ChatPaneLifecycle {
     }
     const mediaAuthChanged = previousMediaAuthToken !== resolveControlUiAuthToken(state);
     if (sourceChanged || pairingOwnerChanged || mediaAuthChanged) {
-      retireChatPairingQr(state);
-      retireCachedPairingQr(state.chatMessagesBySession);
+      retireChatPrivateDisplay(state);
+      retireCachedPrivateDisplay(state.chatMessagesBySession);
     }
     if (!sourceChanged && mediaAuthChanged) {
       releaseChatMediaResourceOwner(state);

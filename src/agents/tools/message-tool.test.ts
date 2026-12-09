@@ -2,6 +2,7 @@ import fs from "node:fs/promises";
 import { Type } from "typebox";
 import { Value } from "typebox/value";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { runWithAgentToolExecutionContext } from "../../../packages/agent-core/src/tool-execution-context.js";
 import type { DecisionReceiptV1 } from "../../../packages/gateway-protocol/src/index.js";
 import { createExecutionIdentityAdmissionToken } from "../../audit/execution-identity-admission.js";
 import { configureMessageActionDecisionSink } from "../../audit/message-action-decision.js";
@@ -39,13 +40,13 @@ import {
   wrapToolWithBeforeToolCallHook,
 } from "../agent-tools.before-tool-call.js";
 import { createOpenClawTools } from "../openclaw-tools.js";
+import { makeAssistantMessageFixture } from "../test-helpers/assistant-message-fixtures.js";
 import { withGatewayToolCallerIdentity } from "./gateway-caller-context.js";
 import { createMessageTool } from "./message-tool-execution.js";
 import { sanitizeMessageToolVisiblePayload } from "./message-tool-visible-content.js";
 
 type CreateMessageTool = typeof createMessageTool;
 
-const CRITICAL_THRESHOLD = 20;
 const EMPTY_PREPARED_MESSAGE_TOOL_CATALOG = {
   version: 0,
   channels: [],
@@ -692,22 +693,16 @@ describe("message tool secret scoping", () => {
   it("keeps automatic WebChat final-answer guidance while selecting the tool-local sink", async () => {
     mockSendResult();
 
-    const input = await executeSend({
-      action: { message: "hi" },
-      toolOptions: {
-        currentChannelProvider: "webchat",
-        sourceReplyDeliveryMode: "automatic",
-        agentSessionKey: "agent:main:webchat:dm:dashboard",
-      },
-    });
-
-    expect(input?.sourceReplyDeliveryMode).toBe("message_tool_only");
-    expect(input?.toolContext?.currentChannelProvider).toBe("webchat");
-    const tool = createMessageTool({
+    const toolOptions = {
       currentChannelProvider: "webchat",
       sourceReplyDeliveryMode: "automatic",
       agentSessionKey: "agent:main:webchat:dm:dashboard",
-    });
+    } as const;
+    const input = await executeSend({ action: { message: "hi" }, toolOptions });
+
+    expect(input?.sourceReplyDeliveryMode).toBe("message_tool_only");
+    expect(input?.toolContext?.currentChannelProvider).toBe("webchat");
+    const tool = createMessageTool(toolOptions);
     expect(tool.description).not.toContain("Normal final answers stay private");
   });
 
@@ -829,6 +824,50 @@ describe("message tool secret scoping", () => {
       }
     },
   );
+
+  it("marks a send batched with another tool call as progress", async () => {
+    mockSendResult();
+    const identity = admitTurn({
+      agentId: "main",
+      runId: "run-batched-send",
+      sessionId: "session-batched-send",
+      sessionKey: "agent:main:telegram:direct:123",
+      toolContext: {
+        currentChannelProvider: "telegram",
+        currentChannelId: "123",
+        currentSourceTurnId: "source-turn-1",
+      },
+    });
+    const tool = createMessageTool({ ...identity, sourceReplyDeliveryMode: "message_tool_only" });
+    const toolCall = (id: string, name: string) => ({
+      type: "toolCall" as const,
+      id,
+      name,
+      arguments: {},
+    });
+    const executeIn = (
+      send: ReturnType<typeof toolCall>,
+      ...siblings: ReturnType<typeof toolCall>[]
+    ) =>
+      runWithAgentToolExecutionContext(
+        {
+          assistantMessage: makeAssistantMessageFixture({
+            content: [send, ...siblings],
+            stopReason: "toolUse",
+            errorMessage: undefined,
+          }),
+          toolCall: send,
+        },
+        () => tool.execute(send.id, { action: "send", message: "checking", to: "123" }),
+      );
+
+    await executeIn(toolCall("message_ack", "message"), toolCall("read_1", "read"));
+    await executeIn(toolCall("message_only", "message"));
+
+    const [batched, alone] = mocks.dispatch.mock.calls.map((call) => call[0]);
+    expect(batched?.sourceReplyFinal).toBe(false);
+    expect(alone?.sourceReplyFinal).toBe(true);
+  });
 
   it("keeps source-less message-tool-only sends outside terminal reconciliation", async () => {
     mockSendResult();
@@ -1181,6 +1220,114 @@ describe("message tool secret scoping", () => {
     },
   );
 
+  it.each([
+    {
+      name: "foreign targets on read",
+      action: "read",
+      accountId: "alternate",
+      route: { targets: ["slack:1"] },
+    },
+    {
+      name: "foreign target on send",
+      action: "send",
+      accountId: "alternate",
+      route: { target: "slack:1" },
+    },
+    {
+      name: "foreign targets on react",
+      action: "react",
+      accountId: "alternate",
+      route: { targets: ["slack:1"] },
+    },
+    {
+      name: "matching routed account",
+      action: "send",
+      accountId: "current",
+      route: { targets: ["slack:1"] },
+    },
+    {
+      name: "matching implicit account",
+      action: "send",
+      accountId: "current",
+      route: { target: undefined },
+    },
+    {
+      name: "explicit other provider",
+      action: "send",
+      accountId: "alternate",
+      route: { channel: "slack" },
+    },
+  ])("authorizes the executing provider for $name", async ({ action, accountId, route }) => {
+    const accounts = {
+      listAccountIds: () => ["current", "alternate"],
+      resolveAccount: () => ({ enabled: true }),
+    };
+    registerPlugins(
+      ...["googlechat", "slack"].map((id) =>
+        createChannelPlugin({
+          id,
+          actions: ["send", "read", "react"],
+          config: accounts,
+          outbound: { deliveryMode: "direct", sendText: vi.fn() as never },
+        }),
+      ),
+    );
+    const turn = {
+      agentId: "main",
+      runId: "run-1",
+      sessionKey: "agent:main:googlechat:current:space:current",
+      sessionId: "session-1",
+    };
+    const context = { currentChannelProvider: "googlechat", currentChannelId: "spaces/current" };
+    const token = mintMessageActionTurnCapability({
+      ...turn,
+      requesterAccountId: "current",
+      toolContext: context,
+    });
+    mintedTurnCapabilities.push(token);
+    mockSendResult({ channel: "googlechat", to: "spaces/other" });
+    const tool = createMessageTool({
+      agentId: turn.agentId,
+      runId: turn.runId,
+      agentSessionKey: turn.sessionKey,
+      sessionId: turn.sessionId,
+      messageActionTurnCapability: token,
+      config: {
+        channels: {
+          googlechat: {
+            accounts: accountSecrets("serviceAccount", { current: "one", alternate: "two" }),
+          },
+          slack: { accounts: accountSecrets("botToken", { current: "one", alternate: "two" }) },
+        },
+      } as never,
+      ...context,
+      agentAccountId: "current",
+    });
+    const invocation = tool.execute("1", {
+      action,
+      target: "spaces/other",
+      accountId,
+      message: "hi",
+      ...route,
+    });
+
+    if (accountId !== "current" && route.channel !== "slack") {
+      await expect(invocation).rejects.toThrow("does not match the trusted current account");
+      expect(mocks.resolveSecrets).not.toHaveBeenCalled();
+      expect(mocks.dispatch).not.toHaveBeenCalled();
+      return;
+    }
+    await expect(invocation).resolves.toBeDefined();
+    const expectedChannel = route.channel === "slack" ? "slack" : "googlechat";
+    expect(mocks.secretTargets).toHaveBeenCalledWith(
+      expect.objectContaining({ channel: expectedChannel, accountId }),
+    );
+    // An implicit source reply must keep its private-sink routing eligibility.
+    expect(firstAction()?.params?.channel).toBe(
+      route.target === undefined && "target" in route ? undefined : expectedChannel,
+    );
+  });
+
   it("does not resolve secrets for broadcast channels that reject the explicit account", async () => {
     const slackPlugin = createChannelPlugin({
       id: "slack",
@@ -1307,7 +1454,7 @@ it.each([false, true])("respects a prepared catalog absence: %s", (preparedAbsen
 it.each<{
   name: string;
   options: Parameters<typeof createOpenClawTools>[0];
-  action: Record<string, unknown>;
+  action: { target?: string; message: string };
   expected: Record<string, unknown>;
 }>([
   {
@@ -1318,7 +1465,7 @@ it.each<{
       agentThreadId: "111.222",
     },
     action: { message: "stay in thread" },
-    expected: { currentThreadTs: "111.222", replyToMode: "all" },
+    expected: { toolContext: { currentThreadTs: "111.222", replyToMode: "all" } },
   },
   {
     name: "routable DM target",
@@ -1331,41 +1478,32 @@ it.each<{
     },
     action: { target: "user:U123", message: "stay in DM thread" },
     expected: {
-      currentChannelId: "D123",
-      currentChatType: "direct",
-      currentMessagingTarget: "user:U123",
-      currentChannelProvider: "slack",
-      currentThreadTs: "111.222",
-      replyToMode: "all",
+      toolContext: {
+        currentChannelId: "D123",
+        currentChatType: "direct",
+        currentMessagingTarget: "user:U123",
+        currentChannelProvider: "slack",
+        currentThreadTs: "111.222",
+        replyToMode: "all",
+      },
     },
   },
+  {
+    name: "run model prefix context",
+    options: { modelProvider: "p", modelId: "m-latest", requesterThinkingLevel: "high" },
+    action: { message: "hi" },
+    expected: { responsePrefixContext: { provider: "p", model: "m", thinkingLevel: "high" } },
+  },
 ])("forwards $name through createOpenClawTools", async ({ options, action, expected }) => {
-  mockSendResult({
-    channel: "slack",
-    to: typeof action.target === "string" ? action.target : "channel:C123",
-  });
+  mockSendResult({ channel: "slack", to: action.target ?? "channel:C123" });
   registerPlugins(createChannelPlugin({ id: "slack", actions: ["send"] }));
   const tool = createOpenClawTools({ config: {}, agentChannel: "slack", ...options }).find(
     (candidate) => candidate.name === "message",
   );
-  if (!tool) {
-    throw new Error("message tool not found");
-  }
-  await tool.execute("1", { action: "send", channel: "slack", ...action });
-  expect(firstAction()?.toolContext).toMatchObject(expected);
+  await tool?.execute("1", { action: "send", channel: "slack", ...action });
+  expect(firstAction()).toMatchObject(expected);
 });
 
-it("keeps the tool definition stable through createOpenClawTools", () => {
-  const tools = (["automatic", "message_tool_only"] as const).map((sourceReplyDeliveryMode) =>
-    createOpenClawTools({ config: {}, sourceReplyDeliveryMode }).find(
-      (candidate) => candidate.name === "message",
-    ),
-  );
-  expect(tools[0]).toBeDefined();
-  expect(tools[1]?.description).toBe(tools[0]?.description);
-  expect(tools[1]?.parameters).toEqual(tools[0]?.parameters);
-  expect(getToolProperties(tools[1]!).final).toMatchObject({ type: "boolean" });
-});
 describe("message tool explicit target guard", () => {
   async function collectDecisions(
     scope: string,
@@ -1537,63 +1675,6 @@ describe("message tool explicit target guard", () => {
   );
 });
 
-function mockQaChannelGatewayActionRunner() {
-  mocks.dispatch.mockImplementation(async ({ params }) => {
-    const callIndex = mocks.dispatch.mock.calls.length;
-    return {
-      kind: "send",
-      action: "send",
-      channel: "qa-channel",
-      to: typeof params?.target === "string" ? params.target : "channel:loop-room",
-      handledBy: "plugin",
-      payload: {
-        message: {
-          id: `qa-message-${callIndex}`,
-          accountId: "default",
-          direction: "outbound",
-          conversation: { id: "loop-room", chatType: "channel" },
-          senderId: "openclaw",
-          text: "same visible reply",
-          timestamp: 1_800_000_000_000 + callIndex,
-        },
-      },
-      dryRun: false,
-    } satisfies MessageActionResult;
-  });
-}
-
-it("blocks repeated qa-channel sends returned by the wrapped message tool", async () => {
-  mockQaChannelGatewayActionRunner();
-  const messageTool = createMessageTool();
-  const wrappedTool = wrapToolWithBeforeToolCallHook(messageTool, {
-    agentId: "main",
-    sessionKey: "message-tool-action-runner-loop",
-    sessionId: "message-tool-action-runner-loop-session",
-    runId: "message-tool-action-runner-loop-run",
-    loopDetection: { enabled: true },
-  });
-  const params = { action: "send", target: "channel:loop-room", message: "same visible reply" };
-
-  for (let i = 0; i < CRITICAL_THRESHOLD; i += 1) {
-    const result = await wrappedTool.execute(`message-tool-send-${i}`, params);
-    expect(result.details).toMatchObject({
-      message: { conversation: { id: "loop-room" }, text: "same visible reply" },
-    });
-  }
-
-  const blocked = await wrappedTool.execute(`message-tool-send-${CRITICAL_THRESHOLD}`, params);
-  expect(mocks.dispatch).toHaveBeenCalledTimes(CRITICAL_THRESHOLD);
-  expect(blocked.details).toMatchObject({ status: "blocked", deniedReason: "tool-loop" });
-  const blockedDetails = blocked.details as { reason?: unknown } | undefined;
-  expect(String(blockedDetails?.reason)).toContain("CRITICAL");
-
-  const blockedAgain = await wrappedTool.execute(
-    `message-tool-send-${CRITICAL_THRESHOLD + 1}`,
-    params,
-  );
-  expect(mocks.dispatch).toHaveBeenCalledTimes(CRITICAL_THRESHOLD);
-  expect(blockedAgain.details).toMatchObject({ status: "blocked", deniedReason: "tool-loop" });
-});
 describe("message tool schema scoping", () => {
   const telegramPlugin = createChannelPlugin({
     id: "telegram",
@@ -1679,8 +1760,8 @@ describe("message tool schema scoping", () => {
     { action: "channel-create", fields: ["teamId", "name"], scopedOnly: false },
     { action: "conversation-open", fields: ["teamId"], scopedOnly: false },
     { action: "send", fields: [], scopedOnly: false },
-    { action: "channel-move", fields: ["position", "parentId"], scopedOnly: true },
-    { action: "category-delete", fields: ["categoryId"], scopedOnly: true },
+    { action: "channel-move", fields: ["parentId"], scopedOnly: true },
+    { action: "category-delete", fields: ["name"], scopedOnly: true },
   ] as const)(
     "preserves only consuming schema groups when $action is allowed",
     ({ action, fields, scopedOnly }) => {
@@ -1738,21 +1819,13 @@ describe("message tool schema scoping", () => {
     },
   );
 
-  it.each<{
-    action: ChannelMessageActionName;
-    fields: string[];
-    descriptions?: Record<string, string>;
-  }>([
+  it.each<{ action: ChannelMessageActionName; fields: string[] }>([
     { action: "search", fields: ["query", "limit"] },
-    {
-      action: "emoji-upload",
-      fields: ["guildId", "emojiName", "media", "roleIds"],
-      descriptions: { emojiName: "Name for an uploaded custom emoji." },
-    },
-    { action: "voice-status", fields: ["guildId", "userId"] },
-    { action: "timeout", fields: ["guildId", "userId", "durationMin", "until", "reason"] },
+    { action: "emoji-upload", fields: ["media", "fileId", "channelId"] },
+    { action: "voice-status", fields: ["userId", "channelId"] },
+    { action: "timeout", fields: ["userId", "reason"] },
     { action: "thread-create", fields: ["messageId", "threadName", "channelId"] },
-  ])("keeps fields consumed by scoped $action handlers", ({ action, fields, descriptions }) => {
+  ])("keeps fields consumed by scoped $action handlers", ({ action, fields }) => {
     const plugin = createChannelPlugin({ id: "test-channel", actions: [action] });
     registerPlugins(plugin);
 
@@ -1766,51 +1839,6 @@ describe("message tool schema scoping", () => {
     for (const field of fields) {
       expect(properties, `${action} should advertise ${field}`).toHaveProperty(field);
     }
-    for (const [field, description] of Object.entries(descriptions ?? {})) {
-      expect(properties[field], `${action} should describe ${field}`).toMatchObject({
-        description,
-      });
-    }
-  });
-
-  it("preserves channel-management params for scoped channel-move and category-delete allowlists", () => {
-    // Regression: SCOPED_ACTION_GROUPS previously omitted channel-move and
-    // category-delete from the channel-management group, so narrowing an agent
-    // allowlist to either action stripped position/parentId/categoryId from
-    // the schema even though the Discord handlers require them.
-    const plugin = createChannelPlugin({
-      id: "discord",
-      actions: ["send", "channel-move", "category-delete"],
-    });
-
-    registerPlugins(plugin);
-
-    const channelMoveTool = createMessageTool({
-      config: {
-        agents: {
-          entries: { mover: { tools: { message: { actions: { allow: ["channel-move"] } } } } },
-        },
-      } as never,
-      currentChannelProvider: "discord",
-      agentId: "mover",
-    });
-    const channelMoveProps = getToolProperties(channelMoveTool);
-    expect(getActionEnum(channelMoveProps)).toEqual(["channel-move"]);
-    expect(channelMoveProps).toHaveProperty("position");
-    expect(channelMoveProps).toHaveProperty("parentId");
-
-    const categoryDeleteTool = createMessageTool({
-      config: {
-        agents: {
-          entries: { purger: { tools: { message: { actions: { allow: ["category-delete"] } } } } },
-        },
-      } as never,
-      currentChannelProvider: "discord",
-      agentId: "purger",
-    });
-    const categoryDeleteProps = getToolProperties(categoryDeleteTool);
-    expect(getActionEnum(categoryDeleteProps)).toEqual(["category-delete"]);
-    expect(categoryDeleteProps).toHaveProperty("categoryId");
   });
 });
 
@@ -2371,4 +2399,3 @@ it.each([false, true])(
     expect(call?.toolContext).toMatchObject({ ...routing, skipCrossContextDecoration: true });
   },
 );
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

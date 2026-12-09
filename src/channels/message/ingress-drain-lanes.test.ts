@@ -208,6 +208,7 @@ describe("channel ingress drain lanes", () => {
           if (orderBy === "id") {
             queue.listUnsettled = undefined;
           }
+          const unsettledReads = queue.listUnsettled ? vi.spyOn(queue, "listUnsettled") : undefined;
           const finishDispatch = createDeferredCore();
           const lifecycles = new Map<string, ChannelIngressDispatchLifecycle>();
           const drain = createChannelIngressDrain<Payload>({
@@ -217,6 +218,7 @@ describe("channel ingress drain lanes", () => {
             deferredLaneOccupancy: "release",
             deriveLaneKey: (row) => row.payload.text,
             reconcileStoredLaneKey: (_row, storedLaneKey) => storedLaneKey === "old-lane",
+            getReconciliationLaneReadFilter: () => ({ laneKeyAliases: ["old-lane"] }),
             retryPolicy: { baseMs: 60_000, maxMs: 60_000 },
             dispatchClaimedEvent: async (event, lifecycle) => {
               lifecycles.set(event.id, lifecycle);
@@ -254,6 +256,13 @@ describe("channel ingress drain lanes", () => {
                 ? ["pending", "dispatching", "foreign"]
                 : ["dispatching", "foreign", "pending"];
             expect((await readBacklog()).map((row) => row.id)).toEqual(expectedIds);
+            if (unsettledReads) {
+              expect(unsettledReads).toHaveBeenCalledWith({
+                orderBy,
+                laneKey: "lane",
+                laneKeyAliases: ["old-lane"],
+              });
+            }
             const readDispatchingBacklog = expectDefined(
               lifecycles.get("dispatching")?.readLaneBacklog,
               "dispatching backlog",
@@ -268,6 +277,7 @@ describe("channel ingress drain lanes", () => {
             finishDispatch.resolve();
             await drain.waitForIdle();
             drain.dispose();
+            unsettledReads?.mockRestore();
           }
         });
       } finally {

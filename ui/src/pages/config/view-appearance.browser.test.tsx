@@ -350,9 +350,9 @@ describe("config appearance preferences", () => {
     );
     const followUpRow = settingsRow(container, "Follow-ups while the agent is working");
 
-    expect(themeDescription.textContent).toContain("Waiting to sync through the gateway");
+    expect(themeDescription.textContent).toContain("Waiting to sync.");
     expect(themeDescription.textContent).not.toContain("Synced across your devices");
-    expect(followUpRow?.textContent).toContain("Waiting to sync through the gateway");
+    expect(followUpRow?.textContent).toContain("Waiting to sync.");
     expect(followUpRow?.textContent).not.toContain("Synced across your devices");
   });
 
@@ -366,7 +366,6 @@ describe("config appearance preferences", () => {
       camera: mediaDevice("camera-1", "Desk Camera"),
       onCameraSelect: vi.fn().mockResolvedValue(undefined),
       onCameraRefresh,
-      composerHoldToRecord: true,
     });
 
     const shortcutGroup = required(
@@ -393,7 +392,7 @@ describe("config appearance preferences", () => {
     for (const select of [microphoneSelect, cameraSelect]) {
       expect(select.closest(".settings-row")?.querySelector("button")).toBeNull();
     }
-    expect(container.textContent).toContain("Hold the mic button to dictate");
+    expect(container.textContent).not.toContain("Hold the mic button to dictate");
 
     microphoneSelect.dispatchEvent(new MouseEvent("pointerdown", { bubbles: true, button: 0 }));
     cameraSelect.dispatchEvent(new MouseEvent("pointerdown", { bubbles: true, button: 0 }));

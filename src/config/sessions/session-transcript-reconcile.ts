@@ -492,7 +492,7 @@ function startPreparedSessionTranscriptIndexReconcile(params: PreparedReconcileP
           const result = await reconcilePreparedTranscriptIndexes(pass, operation, execution);
           reconciledSessions += result.reconciledSessions;
           state.pending ||= result.pending;
-          // Sustained writes can outpace rebuilding; bound the repeated parsing cost (#115908).
+          // Sustained writes can outpace rebuilding; bound the repeated parsing cost.
           if (state.pending) {
             await delay(computeBackoffSchedule(RECONCILE_RETRY_BACKOFF_MS, ++retryCount));
           }

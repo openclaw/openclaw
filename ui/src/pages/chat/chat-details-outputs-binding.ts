@@ -12,7 +12,7 @@ import {
   selectSessionWorkspacePreview,
 } from "./components/chat-session-workspace-state.ts";
 import type { SessionWorkspaceState } from "./components/chat-session-workspace-types.ts";
-import { createSessionWorkspaceProps } from "./components/chat-session-workspace.ts";
+import { prepareSessionWorkspace } from "./components/chat-session-workspace.ts";
 import { openSlot } from "./sidebar-layout.ts";
 
 type OutputsContext = {
@@ -20,9 +20,7 @@ type OutputsContext = {
   state: () => ChatPageHost | undefined;
   isConnected: () => boolean;
   presented: () => boolean;
-  presentation: () => NonNullable<
-    Parameters<typeof createSessionWorkspaceProps>[1]
-  >["presentation"];
+  presentation: () => NonNullable<Parameters<typeof prepareSessionWorkspace>[1]>["presentation"];
   readBoard: () => ResolvedBoardView;
   showDashboard: () => void;
 };
@@ -114,7 +112,7 @@ export function createDetailsOutputsBinding(
         return;
       }
       // Consume the native reader operation without changing its draft/resource identity.
-      createSessionWorkspaceProps(state, {
+      prepareSessionWorkspace(state, {
         presentation: context.presentation(),
         draftScope: state.sessionWorkspaceDraftScope,
         draftContext: state.sessionWorkspaceDraftContext,

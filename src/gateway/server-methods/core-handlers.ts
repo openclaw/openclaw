@@ -16,6 +16,7 @@ const CORE_GATEWAY_HANDLER_MODULES = {
   "agent-identity": () =>
     import("./agent-identity.js").then((module) => module.agentIdentityHandlers),
   agents: () => import("./agents.js").then((module) => module.agentsHandlers),
+  "agents-list": () => import("./agents-list.js").then((module) => module.agentListHandlers),
   templates: () => import("./templates.js").then((module) => module.templatesHandlers),
   "templates-drafts": () =>
     import("./templates-drafts.js").then((module) => module.templatesDraftsHandlers),
@@ -52,6 +53,8 @@ const CORE_GATEWAY_HANDLER_MODULES = {
     import("./plugins-control-ui.js").then((module) => module.pluginsControlUiHandlers),
   cron: () => import("./cron.js").then((module) => module.cronHandlers),
   devices: () => import("./devices.js").then((module) => module.deviceHandlers),
+  "device-pair-code": () =>
+    import("./device-pair-code.js").then((module) => module.devicePairCodeHandlers),
   "device-pair-setup": () =>
     import("./device-pair-setup.js").then((module) => module.devicePairSetupHandlers),
   diagnostics: () => import("./diagnostics.js").then((module) => module.diagnosticsHandlers),
@@ -67,6 +70,7 @@ const CORE_GATEWAY_HANDLER_MODULES = {
   "memory-search": () => import("./memory-search.js").then((module) => module.memorySearchHandlers),
   mentions: () => import("./mentions.js").then((module) => module.mentionHandlers),
   terminal: () => import("./terminal.js").then((module) => module.terminalHandlers),
+  "openclaw-id": () => import("./openclaw-id.js").then((module) => module.openclawIdHandlers),
   transcripts: () => import("./transcripts.js").then((module) => module.transcriptsHandlers),
   "ui-command": () => import("./ui-command.js").then((module) => module.uiCommandHandlers),
   themes: () => import("./themes.js").then((module) => module.themeHandlers),
@@ -79,6 +83,8 @@ const CORE_GATEWAY_HANDLER_MODULES = {
     import("./mcp-auth-login.js").then((module) => module.mcpAuthLoginHandlers),
   "mcp-auth-logout": () =>
     import("./mcp-auth-logout.js").then((module) => module.mcpAuthLogoutHandlers),
+  "mcp-auth-status": () =>
+    import("./mcp-auth-status.js").then((module) => module.mcpAuthStatusHandlers),
   "models-auth-order": () =>
     import("./models-auth-order.js").then((module) => module.modelsAuthOrderHandlers),
   models: () => import("./models.js").then((module) => module.modelsHandlers),
@@ -95,6 +101,8 @@ const CORE_GATEWAY_HANDLER_MODULES = {
   "plugins-mutations": () =>
     import("./plugins-mutations.js").then((module) => module.pluginMutationHandlers),
   projects: () => import("./projects.js").then((module) => module.projectsHandlers),
+  "projects-session-move": () =>
+    import("./projects-session-move.js").then((module) => module.projectsSessionMoveHandlers),
   portals: () => import("./portals.js").then((module) => module.portalHandlers),
   "progress-card": () => import("./progress-card.js").then((module) => module.progressCardHandlers),
   migrations: () => import("./migrations.js").then((module) => module.migrationsHandlers),
@@ -164,6 +172,7 @@ const CORE_GATEWAY_HANDLER_MODULES = {
   "talk-mode": () => import("../talk/handlers/mode.js").then((module) => module.talkModeHandlers),
   "task-suggestions": () =>
     import("./task-suggestions.js").then((module) => module.taskSuggestionsHandlers),
+  "tool-usage": () => import("./tool-usage.js").then((module) => module.toolUsageHandlers),
   "tools-catalog": () => import("./tools-catalog.js").then((module) => module.toolsCatalogHandlers),
   "tools-github": () => import("./tools-github.js").then((module) => module.toolsGitHubHandlers),
   "tools-effective": () =>
@@ -176,7 +185,7 @@ const CORE_GATEWAY_HANDLER_MODULES = {
     import("./mcp-app-extensions.js").then((module) => module.mcpAppExtensionHandlers),
   canvas: () => import("./canvas.js").then((module) => module.canvasHandlers),
   tts: () => import("./tts.js").then((module) => module.ttsHandlers),
-  update: () => import("./update.js").then((module) => module.updateHandlers),
+  update: () => import("./update-run.js").then((module) => module.routedUpdateHandlers),
   "update-handoff-sentinel": () =>
     import("./update-handoff-sentinel.js").then((module) => module.updateHandoffSentinelHandlers),
   usage: () => import("./usage.js").then((module) => module.usageHandlers),

@@ -5,6 +5,7 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { promisify } from "node:util";
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { root as fsRoot, type Root } from "../../infra/fs-safe.js";
 import * as gitExec from "../../infra/git-exec.js";
 import * as commandRunner from "../../process/exec-runner.js";
 import { runOpenClawStateWriteTransaction } from "../../state/openclaw-state-db.js";
@@ -520,9 +521,10 @@ describe("exact-state retirement admission and recovery", () => {
       expect(getRegistryWorktree(env, f.record.id)).toBeDefined();
       expect(await refNames(result.snapshotRef!)).toBe("");
       expect(await refNames(receiptRef)).toBe("");
+      expect(await git(repo, "rev-parse", f.record.branch)).toBe(f.exactState.branchHead);
       expect((await service.gc()).snapshotsPruned).toBe(1);
       expect(getRegistryWorktree(env, f.record.id)).toBeUndefined();
-      expect(await git(repo, "rev-parse", f.record.branch)).toBe(f.exactState.branchHead);
+      expect(await refNames(`refs/heads/${f.record.branch}`)).toBe("");
     },
   );
 
@@ -841,10 +843,15 @@ describe("exact-state retirement admission and recovery", () => {
       }
       return result;
     });
-    const rename = fs.rename;
-    vi.spyOn(fs, "rename").mockImplementation(async (...args) => {
-      await rename(...args);
-      if (!interrupted && phase === "index-published" && args[1] === f.indexPath) {
+    const prototype = Object.getPrototypeOf(await fsRoot(repo)) as Root;
+    const copyIn = prototype.copyIn;
+    vi.spyOn(prototype, "copyIn").mockImplementation(async function (this: Root, ...args) {
+      await copyIn.apply(this, args);
+      if (
+        !interrupted &&
+        phase === "index-published" &&
+        path.join(this.rootDir, args[0]) === f.indexPath
+      ) {
         interrupted = true;
         throw new Error("controlled object restore interruption");
       }

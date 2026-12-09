@@ -1,9 +1,12 @@
-// Coverage for provider replay tool-call sanitization.
-
+import type { Context } from "@openclaw/llm-core";
 import type { AgentMessage } from "openclaw/plugin-sdk/agent-core";
 import { describe, expect, it, vi } from "vitest";
+import * as pairingFacts from "../../../../packages/agent-core/src/harness/session/tool-pairing-facts.js";
+import * as pairing from "../../../../packages/agent-core/src/harness/session/tool-result-pairing.js";
 import { makeTextToolResult } from "../../../../test/helpers/text-tool-result.js";
+import { makeProviderModelFixture } from "../../test-helpers/provider-model-fixture.js";
 import { textToolResult } from "../../test-helpers/sparse-transcript.test-support.js";
+import { transformTransportMessages } from "../../transport-message-transform.js";
 import { createFakeStream } from "./attempt-stream.test-helpers.js";
 import {
   sanitizeReplayToolCallIdsForStream,
@@ -82,7 +85,10 @@ function captureStream(content: string | unknown[] = []) {
   );
 }
 
-function forwardedMessages(baseFn: ReturnType<typeof captureStream>, index = 0): AgentMessage[] {
+function forwardedMessages(
+  baseFn: ReturnType<typeof captureStream>,
+  index: number,
+): AgentMessage[] {
   const call = baseFn.mock.calls[index];
   if (!call) {
     throw new Error("expected replay to reach the stream");
@@ -96,6 +102,38 @@ function sanitizeOpenAIResponsesReplayForStream(messages: AgentMessage[]): Agent
   void wrapped({ api: "openai-responses" } as never, { messages } as never);
   return forwardedMessages(baseFn, 0);
 }
+
+it("replays canonical tool pairs across attempts without classifying them and repairs a changed history", () => {
+  const classify = vi.spyOn(pairingFacts, "classifyToolPairingFacts");
+  const extract = vi.spyOn(pairing, "extractToolCallsFromAssistant");
+  try {
+    const messages = [
+      imageCall("call_a"),
+      replayResult("call_a", "image_generate", "saved output"),
+    ];
+    const model = makeProviderModelFixture({
+      api: "openai-responses",
+      provider: "openai",
+      id: "synthetic",
+      baseUrl: "https://example.test",
+    });
+    for (let attempt = 0; attempt < 4; attempt++) {
+      const prepared = sanitizeOpenAIResponsesReplayForStream([...messages]);
+      expect(transformTransportMessages(prepared as Context["messages"], model)).toEqual(messages);
+      expect(prepared[1]).toBe(messages[1]);
+    }
+    expect(classify).not.toHaveBeenCalled();
+    expect(extract).not.toHaveBeenCalled();
+    requireToolResultMessage(messages[1]).toolCallId = "orphan";
+    const repaired = sanitizeOpenAIResponsesReplayForStream([...messages]);
+    expect(classify).toHaveBeenCalledTimes(1);
+    expect(repaired[1]).toMatchObject({ toolCallId: "call_a", isError: true });
+    expect(JSON.stringify(repaired)).not.toContain("saved output");
+  } finally {
+    classify.mockRestore();
+    extract.mockRestore();
+  }
+});
 
 describe("sanitizeReplayToolCallIdsForStream", () => {
   it("skips strict stream id sanitization when provider policy opts out", () => {
@@ -242,20 +280,16 @@ describe("sanitizeReplayToolCallIdsForStream", () => {
 });
 
 describe("wrapStreamFnSanitizeMalformedToolCalls", () => {
-  it("classifies unchanged replay once and rechecks the next request after in-place changes", () => {
+  it("rechecks the next request after in-place changes", () => {
     const assistant = imageCall("call_image");
-    const stopReason = vi.fn(() => "toolUse");
-    Object.defineProperty(assistant, "stopReason", { get: stopReason });
     const messages = [assistant, textToolResult("call_image", "image_generate", "done")];
     const baseFn = captureStream();
     const wrapped = wrapStreamFnSanitizeMalformedToolCalls(baseFn as never);
 
     void wrapped({ api: "openai-responses" } as never, { messages } as never);
     expect(forwardedMessages(baseFn, 0)).toBe(messages);
-    expect(stopReason).toHaveBeenCalledTimes(1);
 
     messages.pop();
-    stopReason.mockClear();
     void wrapped({ api: "openai-responses" } as never, { messages } as never);
     expect(forwardedMessages(baseFn, 1)[1]).toMatchObject({
       role: "toolResult",
@@ -263,7 +297,6 @@ describe("wrapStreamFnSanitizeMalformedToolCalls", () => {
       isError: true,
       content: [{ type: "text", text: "aborted" }],
     });
-    expect(stopReason).toHaveBeenCalledTimes(1);
 
     // Changed replay inputs must not reuse facts from the removed tool call.
     const call = requireAssistantMessage(assistant).content[0];
@@ -307,7 +340,6 @@ describe("wrapStreamFnSanitizeMalformedToolCalls", () => {
       validateGeminiTurns: false,
       preserveSignatures: true,
       dropThinkingBlocks: false,
-      appendOnlyRuntimeContext: true,
     });
     void wrapped(
       { api: "bedrock-converse-stream" } as never,

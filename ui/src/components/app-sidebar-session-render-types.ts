@@ -1,6 +1,7 @@
 import type { JSX as SolidJSX } from "@solidjs/web";
+import type { SessionCatalogProfileRelation } from "../../../packages/gateway-protocol/src/index.ts";
 import type { SessionObserverDigest } from "../../../packages/gateway-protocol/src/schema/sessions.js";
-import type { GatewaySessionRow } from "../api/types.ts";
+import type { GatewaySessionRow, SessionsListResult } from "../api/types.ts";
 import type { NavigationRouteId, SidebarZoneEntry } from "../app-navigation.ts";
 import type { ApplicationContext, ApplicationNavigationOptions } from "../app/context.ts";
 import type { CatalogOpenTarget } from "../app/settings.ts";
@@ -12,14 +13,10 @@ import type {
 import type { SessionOwnerOption } from "../lib/session-owner.ts";
 import type { CatalogProjectGrouping } from "../lib/sessions/catalog-project-grouping.ts";
 import type { SidebarSessionsGrouping } from "../lib/sessions/grouping.ts";
-import type { PersonalSessionGroup } from "../lib/sessions/personal-groups.ts";
 import type { SolidBridgeElement } from "../lib/solid-bridge.ts";
 import type { NewSessionTarget } from "../pages/new-session/location.ts";
 import type { ContributionsElement } from "../plugins/control-ui-contributions.solid.tsx";
-import type {
-  CatalogSessionMenuRequest,
-  SidebarSessionCatalog,
-} from "./app-sidebar-session-catalogs.ts";
+import type { SidebarSessionCatalog } from "./app-sidebar-session-catalogs.ts";
 import type { SessionPullRequestIndicators } from "./app-sidebar-session-pr-indicators.ts";
 import type {
   SidebarSessionProjection,
@@ -27,6 +24,7 @@ import type {
 } from "./app-sidebar-session-projection.ts";
 import "./menu-surface.ts";
 import type {
+  SidebarSavedPinTime,
   SidebarRecentSession,
   SidebarToolActivity,
   SidebarSessionSortMode,
@@ -40,7 +38,12 @@ import type { ChannelAvatarProps } from "./solid/channel-avatar.tsx";
 import "./tooltip.ts";
 
 export interface SessionListHost {
-  loadMoreSidebarSessions(): Promise<void>;
+  prepareSessionNavigation(
+    sessionKey: string,
+    pathname: string,
+    profileRelation?: SessionCatalogProfileRelation,
+  ): void;
+  loadMoreSidebarSessions(section?: RenderableSessionSection): Promise<void>;
   readonly presencePeople?: Map<string, HTMLElement>;
   readonly sidebarSnapshot?: import("./sidebar-snapshot-model.ts").SidebarSnapshotModel | null;
   readonly sidebarAgentsMode?: "chip" | "roster";
@@ -48,6 +51,9 @@ export interface SessionListHost {
   readonly sessionDataContext:
     | Pick<ApplicationContext, "gateway" | "agentSelection" | "agents" | "sessions">
     | undefined;
+  readonly gatewayPinTime?: number;
+  readonly gatewayPinWindow?: SessionsListResult | null;
+  readonly gatewayTimeForSavedPin: SidebarSavedPinTime;
   readonly sidebarLiveActivity: boolean;
   readonly sessionsShowCron: boolean;
   readonly sessionsShowPreview: boolean;
@@ -70,12 +76,15 @@ export interface SessionListHost {
     | "presenceInstanceId"
     | "presencePayload"
     | "refreshSessionCatalogs"
+    | "refreshSidebarSessions"
     | "retryChildSessions"
+    | "wakeSidebarSessions"
     | "sessionCatalogRefreshStatus"
     | "sessionListError"
     | "visibleSessionLimits"
   >;
   readonly sessionsGrouping: SidebarSessionsGrouping;
+  readonly sessionsNestProjectGroups: boolean;
   readonly collapsedSessionSections: ReadonlySet<string>;
   readonly sessionOrganizer: Pick<
     SessionOrganizer,
@@ -90,8 +99,7 @@ export interface SessionListHost {
     | "handleSidebarZoneDragLeave"
     | "sidebarZoneDropTarget"
     | "sectionDragLeave"
-    | "sectionDragOver"
-    | "sectionDrop"
+    | "sectionDrag"
     | "sessionDropTarget"
     | "sidebarSectionDropTarget"
     | "sessionListRemovalDrop"
@@ -100,6 +108,7 @@ export interface SessionListHost {
     | "archiveSessionWithUndo"
     | "patchSession"
     | "isPersonalSessionPin"
+    | "setPersonalSessionPin"
     | "sectionHeaders"
   >;
   readonly sidebarMenus: Pick<
@@ -107,6 +116,7 @@ export interface SessionListHost {
     | "catalogMenu"
     | "catalogMenuView"
     | "catalogViewMenuPosition"
+    | "closeSessionMenu"
     | "openCatalogViewMenu"
     | "openSessionGroupMenu"
     | "openSessionMenu"
@@ -117,6 +127,8 @@ export interface SessionListHost {
     | "togglePositionedMenu"
   >;
   readonly sessionsStatusFilter: SidebarSessionStatusFilter;
+  readonly sessionOwnerFilterPending: boolean;
+  readonly sessionOwnerSelfId: string | undefined;
   readonly sessionOwnerFilterActive: boolean;
   readonly sessionOwnerFilterId: string | null;
   readonly sessionInvolvingMeFilterActive: boolean;
@@ -138,12 +150,7 @@ export interface SessionListHost {
   sidebarSessionHref(session: SidebarRecentSession): string;
   handleSessionRowClick(event: MouseEvent, session: SidebarRecentSession): void;
   toggleSessionChildren(session: SidebarRecentSession): void;
-  toggleSessionPin(session: SidebarRecentSession): void;
-  toggleSessionMenu(
-    session: SidebarRecentSession,
-    trigger: HTMLElement,
-    catalogMenu?: CatalogSessionMenuRequest,
-  ): void;
+  toggleSessionMenu(session: SidebarRecentSession, trigger: HTMLElement): void;
   showMoreChildren(sessionKey: string): void;
   toggleSection(sectionId: string): void;
   expandedAgentId(): string;
@@ -163,8 +170,7 @@ export type SessionCatalogRenderSnapshot = {
   mainKey: string;
   loadingMoreCatalogIds: ReadonlySet<string>;
   projectGrouping: CatalogProjectGrouping;
-  liveRows: readonly GatewaySessionRow[];
-  toSidebarSession: (row: GatewaySessionRow) => SidebarRecentSession;
+  projectedRows: ReadonlyMap<string, SidebarRecentSession>;
   catalogOpenTarget: CatalogOpenTarget;
   terminalAvailable: boolean;
 };
@@ -191,10 +197,6 @@ export type SidebarSessionListHost = SessionListHost & {
       | "loadingMoreSessionCatalogIds"
     >;
   projectHomeSession(row: GatewaySessionRow, agentId: string): SidebarRecentSession;
-  resolvePersonalGroupSession?(key: string): SidebarRecentSession | undefined;
-  readonly collapsedPersonalSessionGroups: ReadonlySet<string>;
-  togglePersonalSessionGroup(id: string): void;
-  personalGroupSessionRows(group: PersonalSessionGroup): SidebarRecentSession[];
   reconciledSidebarZone(): {
     entries: readonly SidebarZoneEntry[];
     sessionRows: ReadonlyMap<string, SidebarRecentSession>;
@@ -231,6 +233,8 @@ declare module "@solidjs/web" {
         Properties<ContributionsElement> & {
           "prop:agentId"?: ContributionsElement["agentId"];
           "prop:navigationMenus"?: ContributionsElement["navigationMenus"];
+          "prop:composer"?: ContributionsElement["composer"];
+          "prop:bindActionMenu"?: ContributionsElement["bindActionMenu"];
         };
     }
   }

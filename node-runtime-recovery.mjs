@@ -16,6 +16,7 @@ import {
 } from "./gateway-shutdown-budget.mjs";
 import { nodeRuntimePathEntries, withNodeRuntimePath } from "./node-runtime-env.mjs";
 import { detectCurrentSqliteCapabilities, nodeRuntimeFailure } from "./node-sqlite.mjs";
+import { formatNodeSecurityWarning } from "./node-version.mjs";
 import { createRuntimeProcessScriptFile } from "./runtime-process-scripts.generated.mjs";
 
 export { consumeLauncherRootOptionToken };
@@ -563,7 +564,8 @@ function directoryNames(directory) {
     return [];
   }
   try {
-    return readdirSync(resolved).toSorted().slice(0, 256);
+    // oxlint-disable-next-line unicorn/no-array-sort -- Sort a fresh directory listing before Node admission.
+    return readdirSync(resolved).sort().slice(0, 256);
   } catch {
     return [];
   }
@@ -582,14 +584,16 @@ function resolveNvmDefault(root) {
             name === `v${prefix}` ||
             name.startsWith(`v${prefix}.`),
         )
-        .toSorted((a, b) => b.localeCompare(a, "en", { numeric: true }))[0];
+        // oxlint-disable-next-line unicorn/no-array-sort -- Sort fresh candidates before Node admission.
+        .sort((a, b) => b.localeCompare(a, "en", { numeric: true }))[0];
       return version ? path.join(root, "versions", "node", version, "bin", "node") : null;
     }
     if (alias === "lts/*") {
       const versions = directoryNames(path.join(root, "alias", "lts"))
         .map((name) => readSmallFile(path.join(root, "alias", "lts", name))?.trim())
         .filter((value) => value && /^v?\d+\.\d+\.\d+$/.test(value))
-        .toSorted((a, b) => b.localeCompare(a, "en", { numeric: true }));
+        // oxlint-disable-next-line unicorn/no-array-sort -- Sort fresh aliases before Node admission.
+        .sort((a, b) => b.localeCompare(a, "en", { numeric: true }));
       alias = versions[0];
     } else if (/^(?:lts\/)?[A-Za-z0-9_-]+$/.test(alias)) {
       alias = readSmallFile(path.join(root, "alias", alias))?.trim();
@@ -768,19 +772,32 @@ export async function recoverNodeRuntime({
     env.OPENCLAW_NODE_UPDATE_RESPAWNED === "1" ||
     !process.argv[1] ||
     isForegroundGmailRunInvocation(process.argv) ||
-    (process.platform !== "win32" && isNativeHookRelayInvocation(process.argv)) ||
-    !nodeRuntimeFailure(process.versions.node, await detectCurrentSqliteCapabilities())
+    (process.platform !== "win32" && isNativeHookRelayInvocation(process.argv))
   ) {
     return false;
   }
-  const selected = await findUsableNodeRuntime({ homeDir, allowInstall, env });
+  const failure = nodeRuntimeFailure(
+    process.versions.node,
+    await detectCurrentSqliteCapabilities(),
+  );
+  const securityWarning = formatNodeSecurityWarning(process.versions.node);
+  if (!failure && !securityWarning) {
+    return false;
+  }
+  // Certificate-only recovery may reuse a patched runtime, never download one.
+  const selected = await findUsableNodeRuntime({
+    homeDir,
+    allowInstall: Boolean(failure) && allowInstall,
+    env,
+    acceptVersion: failure ? undefined : (version) => !formatNodeSecurityWarning(version),
+  });
   const nodePath = selected?.nodePath;
   const reason = selected?.reason;
   if (!nodePath) {
     return false;
   }
   process.stderr.write(
-    `openclaw: Retrying with ${JSON.stringify(nodePath)} (${reason}; current Node failed runtime admission).\n`,
+    `openclaw: Retrying with ${JSON.stringify(nodePath)} (${reason}; ${failure ? "current Node failed runtime admission" : "recommended security patch"}).\n`,
   );
   return await runRespawnedChild(
     resolveOpenClawCliRespawn({

@@ -30,6 +30,7 @@ import { createOutputRelay } from "../service-child-output-relay.js";
 import { createServiceChildRelayAdapter } from "../service-child-relay-host.js";
 import type {
   AwaitedStdoutConsumer,
+  ChildStdinMode,
   ProcessAdapterConstruction,
   ProcessAdapterStartup,
   SpawnProcessAdapter,
@@ -100,6 +101,10 @@ const WORKER_START_MESSAGE = { type: "openclaw-worker-start-v1" } as const;
 type ChildAdapterInput = ProcessAdapterConstruction & {
   /** Retain a local tree owner independently of Gateway service markers. */
   ownProcessTree?: true;
+  /** Keep strict native cleanup custody outside the command anchor. */
+  retainNativeCustody?: true;
+  /** A tree owner hands off descendants after the root exits normally. */
+  releaseOnRootExit?: true;
   terminateOnHostLoss?: true;
   /** Preserve an owner-materialized Windows shell invocation without parsing it again. */
   windowsShell?: true;
@@ -114,7 +119,8 @@ type ChildAdapterInput = ProcessAdapterConstruction & {
   windowsVerbatimArguments?: boolean;
   input?: string;
   prepareInput?: () => void | Promise<void>;
-  stdinMode?: "inherit" | "pipe-open" | "pipe-closed";
+  prepareTargetSpawn?: () => void | Promise<void>;
+  stdinMode?: ChildStdinMode;
   secretInput?: SpawnSecretInput;
   stderrDestination?: Writable;
 } & (
@@ -181,13 +187,14 @@ export async function createChildAdapter(
       executionScopeKey: params.executionScopeKey,
       assertCurrent: params.assertCurrent,
       beforeSpawn: params.beforeSpawn,
+      prepareTargetSpawn: params.prepareTargetSpawn,
       initiateSpawn: params.initiateSpawn,
       command: preparedSpawn.command,
       args: preparedSpawn.args,
       argv0: preparedSpawn.argv0,
       cwd: params.cwd,
       env: preparedSpawn.env,
-      stdinMode,
+      stdinMode: stdinMode === "overlapped" ? "pipe-open" : stdinMode,
       input: params.input,
       prepareInput: params.prepareInput,
       secretInput: params.secretInput,
@@ -197,6 +204,8 @@ export async function createChildAdapter(
       stderrDestination: params.stderrDestination,
       stdoutConsumption: params.stdoutConsumption,
       terminateOnHostLoss: params.terminateOnHostLoss,
+      releaseOnRootExit: params.releaseOnRootExit,
+      retainNativeCustody: params.retainNativeCustody,
     });
   }
 
@@ -204,8 +213,15 @@ export async function createChildAdapter(
   // owns a process group that can be killed without touching the node host.
   const useDetached = process.platform !== "win32";
 
-  const stdio: SpawnStdioEntry[] = [stdinMode === "inherit" ? "inherit" : "pipe", "pipe", "pipe"];
-  using secretDelivery = prepareSecretInputStdio(stdio, params.secretInput);
+  const stdio: SpawnStdioEntry[] = [
+    stdinMode === "inherit" || stdinMode === "overlapped" ? stdinMode : "pipe",
+    "pipe",
+    "pipe",
+  ];
+  // Readiness delivers the secret after stdin input and Windows Job readiness, both awaited;
+  // construction failures before that release the pipe here.
+  using secretOwner = new DisposableStack();
+  const secretDelivery = secretOwner.use(prepareSecretInputStdio(stdio, params.secretInput));
   if (params.ownedWorker !== undefined) {
     stdio.push("ipc");
   }
@@ -232,8 +248,11 @@ export async function createChildAdapter(
   const launchGate = createDeferredCore();
   let windowsFallback: WindowsJobExtinction = { status: "uncertain", reason: "job-unavailable" };
   let tryWindowsJob = true;
-  const spawnChild = () =>
-    spawnAndWait({
+  const spawnChild = async () => {
+    if (params.prepareTargetSpawn) {
+      await params.prepareTargetSpawn();
+    }
+    return spawnAndWait({
       ...(process.platform === "win32"
         ? {
             spawnImpl: (command, args, spawnOptions, initiateSpawn) => {
@@ -247,6 +266,9 @@ export async function createChildAdapter(
                 { ...spawnOptions, signal: params.abortSignal },
                 async (launch) => {
                   await launchGate.promise;
+                  if (params.prepareTargetSpawn) {
+                    await params.prepareTargetSpawn();
+                  }
                   assertCurrent();
                   params.beforeSpawn?.();
                   if (initiateSpawn) {
@@ -285,6 +307,7 @@ export async function createChildAdapter(
       executionScopeKey: params.executionScopeKey,
       options,
     });
+  };
 
   let spawned: Awaited<ReturnType<typeof spawnChild>>;
   try {
@@ -574,7 +597,7 @@ export async function createChildAdapter(
       if (pid) {
         // Let the tree owner traverse the live root before directly killing it.
         // On Windows, killing the root first can make `taskkill /T` lose the
-        // descendant relationship. (#71662)
+        // descendant relationship.
         const previousSignal = treeSignaling;
         treeSignaling = (async () => {
           try {
@@ -685,6 +708,7 @@ export async function createChildAdapter(
     params.onSpawnCleanup?.(adapter.waitForExtinction?.() ?? cleanup.promise);
   }
   launchGate.resolve();
+  const readyOwner = secretOwner.move();
   const ready = (async () => {
     try {
       if (windowsJob) {
@@ -722,7 +746,7 @@ export async function createChildAdapter(
       }
       throw error;
     }
-  })();
+  })().finally(() => readyOwner.dispose());
   void ready.catch(() => {});
   return { adapter, ready };
 }

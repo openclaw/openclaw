@@ -5,9 +5,6 @@
 # apply only to product categories, never to dependency files. For overlapping
 # categories, the first matching category supplies the review guidance.
 
-rollout:
-  pull-request: 152415
-
 exclude:
   test-directories:
     case-insensitive: true
@@ -127,6 +124,10 @@ categories:
 dependencies:
   manifests:
     - "**/*package.json"
+  release-manifests:
+    - "package.json"
+    - "packages/{ai,gateway-client,gateway-protocol}/package.json"
+    - "extensions/*/package.json"
   lockfiles:
     - "**/*package-lock.json"
     - "**/*pnpm-lock.yaml"

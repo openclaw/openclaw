@@ -1,4 +1,4 @@
-// Regressions for the ClawSweeper review of the protocol package (openclaw/openclaw#191469):
+// Protocol invariants:
 // untrusted signatures and strings never throw, owner-device removal tears down the tunnel key
 // W (not only D), and envelopes carry no nested certificate chains.
 import { describe, expect, it } from "vitest";
@@ -54,6 +54,8 @@ describe("ClawSweeper review regressions", () => {
     const revocation = await signStatement(
       "Revocation",
       {
+        claw_id: world.state.claw_id,
+        seq: world.state.seq,
         target_fp: await fingerprint(world.device2.pub),
         target_kind: "owner_device",
         reason: "lost",

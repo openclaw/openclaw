@@ -139,15 +139,14 @@ const discoveryResult = (profile: string) => ({
 });
 const disabledServer = { mcp: { servers: { docs: { command: "docs-mcp", enabled: false } } } };
 
-function createAddServerHarness(
-  options: {
-    globalError?: string;
-    throwGlobal?: boolean;
-    sessionError?: string;
-    refreshError?: string;
-    navigateAfterSave?: boolean;
-  } = {},
-) {
+function createAddServerHarness(options: {
+  globalError?: string;
+  throwGlobal?: boolean;
+  sessionError?: string;
+  refreshError?: string;
+  navigateAfterSave?: boolean;
+  pendingToolChange?: Promise<void>;
+}) {
   const context = createContext({ runtimeConfig: {} });
   const state = createState();
   const session: GatewaySessionRow = {
@@ -172,6 +171,9 @@ function createAddServerHarness(
         throw new Error(result.error);
       }
       globalWrites.push(result.options.raw);
+      if (options.pendingToolChange) {
+        host.props(context, state, session, "main").onPatchToolOverrides?.({ webSearch: false });
+      }
       if (options.navigateAfterSave) {
         state.sessionKey = "other";
       }
@@ -187,6 +189,9 @@ function createAddServerHarness(
   });
   const patch = vi.fn(async () => {
     events.push("session");
+    if (patch.mock.calls.length === 1 && options.pendingToolChange) {
+      await options.pendingToolChange;
+    }
     if (options.sessionError) {
       throw new Error(options.sessionError);
     }
@@ -281,6 +286,7 @@ describe("ChatComposerCapabilityHost", () => {
       });
     });
     await import("./components/chat-composer-plus-menu-content.tsx");
+    await import("./components/chat-composer-plus-menu-subview.tsx");
     const expectMessage = (message: string) =>
       waitForSolid(() =>
         expect(
@@ -288,7 +294,7 @@ describe("ChatComposerCapabilityHost", () => {
         ).toBe(message),
       );
     const add = () => view.getByRole("menuitem", { name: "Add MCP server", hidden: true });
-    await expectMessage("Plugin settings aren’t available for this account.");
+    await expectMessage("You need Gateway read access to see configured MCP servers.");
     expect(add().hasAttribute("disabled")).toBe(true);
 
     context.gateway.snapshot.hello = sessionMutationGatewayHello(["operator.read"]);
@@ -297,9 +303,9 @@ describe("ChatComposerCapabilityHost", () => {
     await expectMessage("Loading…");
 
     context.runtimeConfig.state.configLoading = false;
-    context.runtimeConfig.state.lastError = "Read failed";
+    context.runtimeConfig.state.configSnapshot = { config: {}, runtimeConfig: null };
     refresh();
-    await expectMessage("Plugin settings are unavailable.");
+    await expectMessage("The MCP server list isn’t available.");
 
     context.runtimeConfig.state.configSnapshot = { runtimeConfig: {} };
     refresh();
@@ -321,7 +327,7 @@ describe("ChatComposerCapabilityHost", () => {
 
     context.gateway.snapshot.hello = guest;
     refresh();
-    await expectMessage("Plugin settings aren’t available for this account.");
+    await expectMessage("You need Gateway read access to see configured MCP servers.");
     expect(view.queryByRole("switch", { name: "docs", hidden: true })).toBeNull();
     expect(add().hasAttribute("disabled")).toBe(true);
   });
@@ -344,7 +350,7 @@ describe("ChatComposerCapabilityHost", () => {
     ],
     [
       { navigateAfterSave: true },
-      "The active session changed before it could be enabled.",
+      "The active session changed before OpenClaw could enable the server.",
       ["global"],
     ],
     [{ refreshError: "refresh failed" }, "refresh failed", ["global", "load"]],
@@ -355,7 +361,7 @@ describe("ChatComposerCapabilityHost", () => {
       await harness.submit();
       expect(harness.globalWrites).toEqual([disabledServer]);
       expect(harness.alert()).toContain(
-        "The server was saved disabled globally, but enabling it for this session failed:",
+        "The server was saved but is still disabled. Couldn’t enable it for this session.",
       );
       expect(harness.alert()).toContain(error);
       expect(harness.events).toEqual(events);
@@ -370,6 +376,22 @@ describe("ChatComposerCapabilityHost", () => {
       ).toBeTruthy();
     },
   );
+
+  it("reports the pending tool change after saving the server without enabling it", async () => {
+    const pending = deferred();
+    const harness = createAddServerHarness({ pendingToolChange: pending.promise });
+    try {
+      await harness.submit();
+      expect(harness.globalWrites).toEqual([disabledServer]);
+      expect(harness.events).toEqual(["global", "session", "load"]);
+      expect(harness.alert()).toBe(
+        "The server was saved but is still disabled. Couldn’t enable it for this session. " +
+          "OpenClaw is still saving a tool change. Wait for it to finish.",
+      );
+    } finally {
+      pending.resolve();
+    }
+  });
 
   it("blocks tool override patches without exact sessions.patch access", async () => {
     const request = vi.fn();
@@ -632,7 +654,7 @@ describe("ChatComposerCapabilityHost", () => {
     props().onOpenToolAccess?.("github");
     await vi.waitFor(() => expect(props().toolsEffectiveError).toBe(true));
 
-    expect(props().toolAccessMutationBlockedReason).toBe("Couldn’t load tools.");
+    expect(props().toolAccessMutationBlockedReason).toBe("Couldn’t load tools. Try again.");
 
     props().onOpenToolAccess?.("github");
     await vi.waitFor(() => expect(props().toolsEffectiveResult).not.toBeNull());

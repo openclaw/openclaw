@@ -9,9 +9,10 @@ const enTranscripts = {
     filters: "Filter meeting transcripts",
     advancedFilters: "Filters",
     titleFilter: "Search meetings",
-    sourceFilter: "Provider ID",
-    accountFilter: "Account ID",
-    agentFilter: "Agent ID",
+    queryTooLong: "Use {limit} characters or fewer to search meetings.",
+    sourceFilter: "Provider",
+    accountFilter: "Account",
+    agentFilter: "Agent",
     afterFilter: "Started on or after",
     beforeFilter: "Started before",
     filterHint:
@@ -23,15 +24,12 @@ const enTranscripts = {
     firstPage: "First page",
     nextPage: "Next page",
     emptyHint:
-      "Try clearing the filters, or set up a source in Meeting capture. Agent chat history is on the Sessions page.",
-    choose: "Select a transcript",
-    chooseHint:
-      "Select a transcript to read the conversation, search its text, or download a copy.",
+      "Try clearing the filters, or set up a source in Meeting capture. Agent conversations are on the Sessions page.",
     forbidden: "Transcript access is restricted",
     forbiddenHint:
-      "This connection needs operator read access and permission to read the shared archive. Ask a Gateway administrator to review your access.",
-    loadError: "Could not load transcripts",
-    disconnected: "Connect to the Gateway to read meeting transcripts.",
+      "You need read access and permission to read the shared archive. Ask an admin to review your access.",
+    loadError: "Couldn’t load transcripts. Try again.",
+    disconnected: "You’re not connected to the Gateway. Reconnect to read meeting transcripts.",
     unknown: "Unknown",
     unattributed: "Agent not recorded",
     savedCount: "{count} saved utterances",
@@ -49,18 +47,18 @@ const enTranscripts = {
     modelNotes: "Model-generated notes",
     heuristicNotes: "Notes extracted using text heuristics",
     generatedAt: "Generated {time}",
-    noSummary: "No summary is available yet.",
+    noSummary: "No summary yet.",
     generatingSummary: "Generating meeting summary…",
-    summaryError: "Could not generate the meeting summary.",
+    summaryError: "Couldn’t generate the meeting summary. Try again.",
     searchWithin: "Search within this transcript",
     search: "Search",
     clearSearch: "Clear search",
     searchResults: "Matching utterances for “{query}” across this transcript, loaded in pages.",
-    noMatches: "No matching utterances.",
-    noUtterances: "No utterances have been saved in this transcript.",
+    noMatches: "No utterances match your search.",
+    noUtterances: "No utterances yet.",
     download: { markdown: "Download Markdown", jsonl: "Download JSONL" },
     exportError:
-      "Download failed. No partial file was downloaded. Try again, or use the Transcripts CLI for exports over the browser limit.",
+      "Couldn’t download the transcript. Try the download again. For exports over 4 MiB, use the transcripts CLI on the computer running OpenClaw instead.",
     exporting: "Preparing download…",
     downloadStarted: "Download started. Check your browser downloads.",
   },
@@ -76,7 +74,7 @@ const enTranscripts = {
     noSaved: "No saved transcript was reported.",
     lastUtterance: "Latest utterance source time",
     health: "Capture health",
-    healthError: "Capture health is unknown because the Gateway read failed.",
+    healthError: "Couldn’t read capture health from the Gateway. Select Refresh to check again.",
     sourcesHint:
       "A source opts in to capture when applied by the Gateway. Removing an entry stops its configured auto-start capture after the change takes effect; saved notes remain.",
     noSources: "No sources are configured for auto-start.",
@@ -86,10 +84,10 @@ const enTranscripts = {
     editSourceNumber: "Edit source {number}",
     removeSourceNumber: "Remove source {number}",
     saveSource: "Save source",
-    requiredLocator: "Enter a non-blank value for {field}.",
+    requiredLocator: "Enter a value for {field}. Spaces alone don’t count.",
     chooseProvider: "Choose a provider",
     autoStartUnavailable:
-      "Auto-start setup is unavailable for this provider. Existing fields remain editable. Check the provider's setup documentation, enable its plugin, then refresh health.",
+      "Auto-start setup isn’t available for this provider. Check the provider’s setup instructions, enable its plugin if it’s disabled, then select Refresh. You can keep the provider when editing an existing source.",
     noAutoStartProviders:
       "No enabled provider currently advertises auto-start setup. Check the provider's setup documentation, enable its plugin, then refresh health. Existing sources remain editable.",
     sourceChanged:
@@ -109,7 +107,7 @@ const enTranscripts = {
       "id-conflict":
         "This session ID conflicts with an existing capture. Choose a different ID, or leave it empty for generated IDs.",
       "admitted-start-failed":
-        "Capture startup failed after the transcript was created and cannot retry automatically. Saved notes are retained. Check the provider configuration and refresh health.",
+        "OpenClaw couldn’t start capture after it created or reopened the transcript. Saved notes stay, but this attempt won’t retry automatically. Check the provider settings, then select Refresh.",
       "start-failed":
         "Capture could not start. Check the source and provider configuration, then turn capture off and on to retry and refresh health.",
       ended:

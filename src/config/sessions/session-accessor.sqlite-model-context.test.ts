@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { expect, it, vi } from "vitest";
+import { expect, it } from "vitest";
 import { BACKGROUND_RESULT_PLACEMENT_CUSTOM_TYPE } from "../../../packages/agent-core/src/harness/session/background-result-placement.js";
 import { SessionManager } from "../../agents/sessions/session-manager.js";
 import { makeAgentAssistantMessage } from "../../agents/test-helpers/agent-message-fixtures.js";
@@ -12,22 +12,69 @@ import {
   waitForSessionTranscriptProjection,
 } from "./session-accessor.js";
 import { readSessionTranscriptBoundedActiveContextCore } from "./session-accessor.sqlite-active-context.js";
-import { readSessionTranscriptModelContext } from "./session-accessor.sqlite-model-context.js";
+import {
+  readSessionTranscriptContextMessages,
+  readSessionTranscriptModelContext,
+} from "./session-accessor.sqlite-model-context.js";
 import { loadTranscriptEventsSync } from "./session-accessor.sqlite-read.js";
 import {
   resolveSqliteTranscriptScope,
   toDatabaseOptions,
 } from "./session-accessor.sqlite-scope.js";
+import { replaceTranscriptEvents } from "./session-accessor.sqlite-transcript-write.test-support.js";
+
+async function seedScope(state: { statePath(name: string): string }, sessionId: string) {
+  const scope = {
+    agentId: "main",
+    sessionId,
+    sessionKey: `agent:main:${sessionId}`,
+    storePath: state.statePath("transcript.sqlite"),
+  };
+  await upsertSessionEntryCore(scope, { sessionId, updatedAt: 1 });
+  return scope;
+}
+
+it("streams long full-fidelity contexts and closes early readers", () =>
+  withOpenClawTestState({ label: "context-payload-cursors" }, async (state) => {
+    const scope = await seedScope(state, "cursors");
+    const messages = Array.from({ length: 820 }, (_, index) => ({
+      role: "user" as const,
+      content: `Question ${index}`,
+      timestamp: index,
+    }));
+    await replaceTranscriptEvents(scope, [
+      { type: "session", id: scope.sessionId, version: 3 },
+      ...messages.map((message, index) => ({
+        type: "message",
+        id: `entry-${index}`,
+        parentId: index ? `entry-${index - 1}` : null,
+        message,
+      })),
+    ]);
+    expect(readSessionTranscriptContextMessages(scope, (context) => [...context])).toEqual(
+      messages,
+    );
+    await appendTranscriptEvent(scope, {
+      type: "custom",
+      id: "bad-placement",
+      parentId: "entry-819",
+      customType: BACKGROUND_RESULT_PLACEMENT_CUSTOM_TYPE,
+      data: { afterEntryId: "entry-819", resultEntryIds: ["missing-result"] },
+    });
+    let retained: Iterator<unknown> | undefined;
+    readSessionTranscriptContextMessages(scope, (context) => {
+      retained = context[Symbol.iterator]();
+      expect(retained.next().value).toEqual(messages[0]);
+    });
+    expect(retained?.next().done).toBe(true);
+    expect(() => readSessionTranscriptContextMessages(scope, (context) => [...context])).toThrow(
+      "Background result placement payload is unavailable",
+    );
+  }));
 
 it("retains accepted background artifacts across bounded placement and compaction without rewriting legacy history", () =>
   withOpenClawTestState({ label: "background-result-placement" }, async (state) => {
-    const scope = {
-      agentId: "main",
-      sessionId: "placement",
-      sessionKey: "agent:main:placement",
-      storePath: state.statePath("transcript.sqlite"),
-    };
-    await upsertSessionEntryCore(scope, { sessionId: scope.sessionId, updatedAt: 1 });
+    const scope = await seedScope(state, "placement");
     const manager = await SessionManager.openAsync(scope);
     const legacy = makeAgentAssistantMessage({
       provider: "openclaw",
@@ -89,30 +136,29 @@ it("retains accepted background artifacts across bounded placement and compactio
     ]) {
       expect((await read()).buildSessionContext().messages).toEqual([legacy, signed, placed, next]);
     }
-    expect(
-      (
-        await SessionManager.openBoundedAsync(scope, { maxBytes: 16384, maxEvents: 2 })
-      ).buildSessionContext().messages,
-    ).toEqual([placed, next]);
-    expect(
-      (
-        await SessionManager.openModelContextAsync(scope, {
-          limits: { maxBytes: 16384, maxEvents: 2 },
-        })
-      ).buildSessionContext().messages,
-    ).toEqual([placed, next]);
-    // Reuse the navigation cache after the source's physical row left its retained suffix.
-    expect(
-      (
-        await SessionManager.openModelContextAsync(scope, {
-          limits: { maxBytes: 16384, maxEvents: 2 },
-        })
-      ).buildSessionContext().messages,
-    ).toEqual([placed, next]);
+    expect(readSessionTranscriptContextMessages(scope, (messages) => [...messages])).toEqual([
+      legacy,
+      signed,
+      placed,
+      next,
+    ]);
+    const tail = { maxBytes: 16384, maxEvents: 2 };
+    // The second model-context read reuses the navigation cache after the source's physical row
+    // left its retained suffix.
+    for (const read of [
+      () => SessionManager.openBoundedAsync(scope, tail),
+      () => SessionManager.openModelContextAsync(scope, { limits: tail }),
+      () => SessionManager.openModelContextAsync(scope, { limits: tail }),
+    ]) {
+      expect((await read()).buildSessionContext().messages).toEqual([placed, next]);
+    }
     await manager.appendCompactionAsync("Earlier conversation", marker, 100);
     const compacted = (await SessionManager.openModelContextAsync(scope)).buildSessionContext()
       .messages;
     expect(compacted.slice(1)).toEqual([placed, next]);
+    expect(readSessionTranscriptContextMessages(scope, (messages) => [...messages])).toEqual(
+      compacted,
+    );
     expect(
       JSON.stringify(loadTranscriptEventsSync(scope).slice(0, JSON.parse(before).length)),
     ).toBe(before);
@@ -122,13 +168,7 @@ it.each(["missing", "unknown"] as const)(
   "honors resets with %s identity facts when bounding background results",
   (identity) =>
     withOpenClawTestState({ label: `background-reset-${identity}` }, async (state) => {
-      const scope = {
-        agentId: "main",
-        sessionId: "placement",
-        sessionKey: "agent:main:placement",
-        storePath: state.statePath("transcript.sqlite"),
-      };
-      await upsertSessionEntryCore(scope, { sessionId: scope.sessionId, updatedAt: 1 });
+      const scope = await seedScope(state, "placement");
       await SessionManager.openAsync(scope);
       await appendTranscriptMessage(scope, {
         eventId: "pending",
@@ -174,15 +214,9 @@ it.each(["missing", "unknown"] as const)(
     }),
 );
 
-it("reuses freshly decoded model payloads while keeping stored and subsequent contexts detached", () =>
+it("keeps stored and subsequent model contexts detached from caller mutations", () =>
   withOpenClawTestState({ label: "model-context-payload-ownership" }, async (state) => {
-    const scope = {
-      agentId: "main",
-      sessionId: "payload-ownership",
-      sessionKey: "agent:main:payload-ownership",
-      storePath: state.statePath("transcript.sqlite"),
-    };
-    await upsertSessionEntryCore(scope, { sessionId: scope.sessionId, updatedAt: 1 });
+    const scope = await seedScope(state, "payload-ownership");
     const manager = await SessionManager.openAsync(scope);
     const retainedId = await manager.appendMessageAsync({
       role: "user",
@@ -197,18 +231,10 @@ it("reuses freshly decoded model payloads while keeping stored and subsequent co
       timestamp: 2,
     });
     const stored = JSON.stringify(loadTranscriptEventsSync(scope));
-    const parse = vi.spyOn(JSON, "parse");
-    let context: ReturnType<typeof readSessionTranscriptModelContext>;
-    let decoded: unknown[];
-    try {
-      context = readSessionTranscriptModelContext(scope, undefined, {
-        maxBytes: 8192,
-        maxEvents: 2,
-      });
-      decoded = parse.mock.results.map((result) => result.value);
-    } finally {
-      parse.mockRestore();
-    }
+    const context = readSessionTranscriptModelContext(scope, undefined, {
+      maxBytes: 8192,
+      maxEvents: 2,
+    });
     expect(context.events.slice(1)).toMatchObject([
       {
         type: "compaction",
@@ -235,7 +261,4 @@ it("reuses freshly decoded model payloads while keeping stored and subsequent co
       ),
     ).toBe(serialized);
     expect(JSON.stringify(loadTranscriptEventsSync(scope))).toBe(stored);
-    for (const event of context.events) {
-      expect(decoded).toContain(event);
-    }
   }));

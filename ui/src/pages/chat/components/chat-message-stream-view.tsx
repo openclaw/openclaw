@@ -186,7 +186,7 @@ function StreamingMessage(props: {
 
 // One assistant group per contiguous run of streaming items: a reply that
 // arrives as several stream segments renders under a single avatar/footer
-// instead of flashing a separate avatar+bubble per segment (#63956).
+// instead of flashing a separate avatar+bubble per segment.
 export function StreamGroup(props: { parts: StreamGroupPart[]; options: StreamGroupOptions }) {
   const replyElements: ReplyConnectorElements = {};
   const starts = () =>
@@ -205,6 +205,7 @@ export function StreamGroup(props: { parts: StreamGroupPart[]; options: StreamGr
         messages: [],
         replyToSender: source()?.replyToSender,
         replyToMessage: source()?.replyToMessage,
+        replyPreviousMessageId: source()?.replyPreviousMessageId,
       },
       props.options.resolveReplyPreview,
     );

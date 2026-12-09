@@ -109,7 +109,7 @@ describe("session workspace file reference resolution", () => {
     await vi.waitFor(() =>
       expect(state.sessionWorkspaceState?.previews.at(-1)?.content).toEqual({
         kind: "unavailable",
-        message: "Failed to load REPORT.md",
+        message: "Couldn’t load REPORT.md. Check that the file still exists.",
       }),
     );
     expect(getFile).toHaveBeenCalledExactlyOnceWith("agent:main:current", "REPORT.md", {
@@ -294,7 +294,7 @@ describe("session workspace file reference resolution", () => {
       await openSessionWorkspaceFile(state, { path: "run.log", relativeTo: document });
 
       if (replaced) {
-        expect(state.sessionWorkspaceState?.error).toContain("The document's workspace changed");
+        expect(state.sessionWorkspaceState?.error).toContain("The document’s workspace changed");
         expect(state.sessionWorkspaceState?.activePreviewId).toBe(documentPreviewId);
         expect(await loadedSidebarContent(state)).toBe(document);
         expect(state.sessionWorkspaceState?.previews).toHaveLength(1);
@@ -306,7 +306,9 @@ describe("session workspace file reference resolution", () => {
       if (content.kind !== "markdown" || !content.fileDownload) {
         throw new Error("expected oversized-file metadata with a download action");
       }
-      expect(content.rawText).toContain("This file is not previewable inline.");
+      expect(content.rawText).toContain(
+        "This file can’t be previewed here. Choose Download file to save a copy.",
+      );
       expect(content.rawText).toContain("307,200 bytes");
       expect(content.fileDownload).toMatchObject({ path: requestPath, name: "run.log" });
       await content.fileDownload.download(new AbortController().signal);

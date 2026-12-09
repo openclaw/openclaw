@@ -87,7 +87,12 @@ export function createTelegramEventBindings({
     },
   ) => {
     const context = await resolveTelegramEventAuthorizationContext(eventParams);
-    if (!(await authorizeTelegramEventSender({ ...eventParams, mode: "reaction", context }))) {
+    const channelIngress = await authorizeTelegramEventSender({
+      ...eventParams,
+      mode: "reaction",
+      context,
+    });
+    if (!channelIngress) {
       return undefined;
     }
     // Events carry no thread id; DM topics come from cached or persisted message context.
@@ -99,7 +104,7 @@ export function createTelegramEventBindings({
       );
       return undefined;
     }
-    return context;
+    return { ...context, channelIngress };
   };
 
   const registerChatMembership = () => {
@@ -112,6 +117,8 @@ export function createTelegramEventBindings({
       const isGroup = membership.chat.type === "group" || membership.chat.type === "supergroup";
       if (
         !isGroup ||
+        // Channel direct-messages chats have no room destination: every send needs a topic.
+        membership.chat.is_direct_messages === true ||
         botUserId === undefined ||
         membership.new_chat_member.user.id !== botUserId ||
         isCurrentTelegramChatMember(membership.old_chat_member) ||
@@ -446,6 +453,7 @@ export function createTelegramEventBindings({
           storeAllowFrom: eventAuthContext.storeAllowFrom,
           options: {
             forceWasMentioned: true,
+            channelIngressResolvers: [eventAuthContext.channelIngress],
             messageIdOverride:
               typeof ctx.update.update_id === "number"
                 ? String(ctx.update.update_id)

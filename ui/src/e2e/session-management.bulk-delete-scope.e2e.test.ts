@@ -13,6 +13,10 @@ import {
   waitForConfirmModal,
 } from "./session-management.test-support.ts";
 import { chooseSidebarMenuOption, closeSidebarMenu } from "./sidebar-session-menu.test-support.ts";
+import {
+  expandSidebarSessions,
+  showNextSidebarPage,
+} from "./sidebar-session-pagination.test-support.ts";
 
 const suite = createSessionManagementE2eSuite();
 
@@ -90,7 +94,7 @@ suite.define(() => {
               break;
             }
             const before = await viewport.evaluate((element) => element.scrollHeight);
-            await showMore.click();
+            await showNextSidebarPage(showMore);
             await expect
               .poll(() => viewport.evaluate((element) => element.scrollHeight))
               .toBeGreaterThan(before);
@@ -136,6 +140,9 @@ suite.define(() => {
         await ui.menuItem(sidebar.locator(".sidebar-agent-menu"), "Research").click();
         await revealSidebarTarget(viewport, rowFor(research[0]!.key));
         const loadMore = sidebar.locator(".sidebar-session-pagination--roster > button");
+        const revealHeld = () =>
+          expandSidebarSessions(sidebar.locator('[data-session-section="ungrouped"]'), pageSize);
+        await revealHeld();
         await loadMore.waitFor({ state: "visible" });
         await expect.poll(settledResearchRevision).toBeGreaterThan(0);
         const revision = await settledResearchRevision();
@@ -187,7 +194,7 @@ suite.define(() => {
         await gateway.resolveDeferred("sessions.list");
         await expect.poll(() => loadMore.isDisabled()).toBe(false);
         await ui.expectAttribute(loadMore, "aria-busy", "false");
-        await ui.expectAttribute(loadMore, "aria-label", "Load more sessions");
+        await ui.expectAttribute(loadMore, "aria-label", "Show more");
         await loadMore.click();
         await expect
           .poll(() =>
@@ -202,6 +209,7 @@ suite.define(() => {
         await filter("Archived");
         await revealSidebarTarget(viewport, rowFor(research[0]!.key));
         if (!(await pageKeys()).includes(lastResearch.key)) {
+          await revealHeld();
           await loadMore.click();
         }
         await expect.poll(pageKeys).toContain(lastResearch.key);

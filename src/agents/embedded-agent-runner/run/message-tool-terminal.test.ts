@@ -6,8 +6,15 @@ import {
   getInternalToolTurnCompletion,
   getInternalToolTurnInputScope,
 } from "../../../../packages/agent-core/src/internal-hooks.js";
-import { captureAgentToolInputScope } from "../../../../packages/agent-core/src/tool-execution-context.js";
+import {
+  captureAgentToolInputScope,
+  runWithAgentToolExecutionContext,
+} from "../../../../packages/agent-core/src/tool-execution-context.js";
+import { createReplyOperation } from "../../../sessions/session-controller.js";
 import { createZeroUsageFixture } from "../../test-helpers/usage-fixtures.js";
+import { ToolSourceReplyCell } from "../../tool-source-reply-completion.js";
+import * as gatewayTool from "../../tools/in-process-gateway.js";
+import { createProgressCardTool } from "../../tools/progress-card-tool.js";
 import { installMessageToolTerminalHook } from "./message-tool-terminal.js";
 
 type Route = Omit<
@@ -54,9 +61,125 @@ function settledResult(sourceReplyDelivered?: boolean): AfterToolCallContext["re
   };
 }
 
+// Invoke within the hook's current accepted input, as the agent runtime does.
+function scoped(f: ReturnType<typeof fixture>) {
+  const completion = getInternalToolTurnCompletion(f.agent);
+  if (!completion) {
+    throw new Error("Message completion owner was not installed");
+  }
+  return {
+    completion,
+    invoke: (input: CallInput) => {
+      const context = createAfterToolCallContext(input);
+      captureAgentToolInputScope(context, getInternalToolTurnInputScope(completion));
+      return f.agent.afterToolCall?.(context);
+    },
+  };
+}
+
+function progressRefreshFixture(standalone = true) {
+  const sessionKey = "agent:main:refresh";
+  const operation = createReplyOperation({
+    sessionKey,
+    sessionId: "refresh",
+    resetTriggered: false,
+  });
+  const { completion } = scoped(
+    fixture({ progressCardRefreshOperation: standalone ? operation : undefined }),
+  );
+  const inputScope = getInternalToolTurnInputScope(completion);
+  const context = createAfterToolCallContext({ toolName: "progress_card" });
+  captureAgentToolInputScope(context, inputScope);
+  const tool = createProgressCardTool({ agentSessionKey: sessionKey });
+  const gateway = vi.spyOn(gatewayTool, "callInProcessGatewayTool");
+  const write = async (markdown?: string) => {
+    gateway.mockResolvedValueOnce({
+      card: markdown ? { sessionKey, revision: 2, updatedAt: 1, markdown } : null,
+    });
+    const result = await runWithAgentToolExecutionContext(context, () =>
+      tool.execute("card", markdown ? { markdown } : {}),
+    );
+    return {
+      ...result,
+      role: "toolResult" as const,
+      toolName: "progress_card",
+      toolCallId: "card",
+      timestamp: 1,
+      isError: false,
+    };
+  };
+  const finish = (toolResults: Parameters<typeof completion>[0]["toolResults"]) =>
+    completion({
+      inputScope,
+      message: context.assistantMessage,
+      terminalToolCallIds: new Set(),
+      toolResults,
+    });
+  return {
+    operation,
+    inputScope,
+    write,
+    finish,
+    [Symbol.dispose]() {
+      gateway.mockRestore();
+      operation.complete();
+    },
+  };
+}
+
+it.each([false, true])(
+  "finishes a saved refresh with a settled sibling (failed=%s)",
+  async (isError) => {
+    using f = progressRefreshFixture();
+    const card = await f.write("Saved");
+    const read = { ...card, toolCallId: "read", toolName: "read", isError };
+    expect(f.finish([card, read])).toBe(!isError);
+    expect(f.operation.sourceReplyDelivered).toBe(!isError);
+  },
+);
+
+it("keeps a save followed by a clear open for correction", async () => {
+  using f = progressRefreshFixture();
+  const save = await f.write("First");
+  const clear = await f.write();
+  expect(f.finish([save, clear])).toBe(false);
+  expect(f.operation.sourceReplyDelivered).toBe(false);
+  expect(f.finish([await f.write("Corrected")])).toBe(true);
+  expect(f.operation.sourceReplyDelivered).toBe(true);
+});
+
+it.each([false, true])(
+  "waits for the original sibling across another read (clear=%s)",
+  async (clear) => {
+    using f = progressRefreshFixture();
+    const cell = new ToolSourceReplyCell(f.inputScope);
+    const save = await f.write("First");
+    const sibling = { ...save, toolCallId: "exec", toolName: "exec" };
+    expect(f.finish([save, cell.attach(sibling, "waiting", f.inputScope)])).toBe(false);
+    expect(f.finish([{ ...save, toolCallId: "read", toolName: "read" }])).toBe(false);
+    expect(f.operation.sourceReplyDelivered).toBe(false);
+    const later = clear ? [await f.write()] : [];
+    const waited = cell.attach({ ...sibling, toolName: "wait" }, "completed", f.inputScope);
+    expect(f.finish([...later, waited])).toBe(!clear);
+    expect(f.operation.sourceReplyDelivered).toBe(!clear);
+  },
+);
+
+it("leaves a steered user input unanswered by a late card write", async () => {
+  using f = progressRefreshFixture();
+  f.operation.markSteeredInputAccepted({ inboundAudio: false });
+  expect(f.finish([await f.write("Late")])).toBe(false);
+  expect(f.operation.sourceReplyDelivered).toBe(false);
+});
+
+it("keeps an ordinary card update inside its user turn", async () => {
+  using f = progressRefreshFixture(false);
+  expect(f.finish([await f.write("Progress")])).toBe(false);
+  expect(f.operation.sourceReplyDelivered).toBe(false);
+});
+
 describe("message-tool-only source replies", () => {
   it.each<[string, CallInput, boolean, HookResult?, Route["sourceReplyDeliveryMode"]?]>([
-    ["implicit successful send", {}, true],
     ["direct send result", { result: createChannelSendResult("discord-message-1") }, true],
     [
       "gateway plugin send result",
@@ -318,6 +441,88 @@ describe("message-tool-only source replies", () => {
       ).toBe(!newInput);
     },
   );
+
+  it("ends the run only once the input before a steer has its own final reply", async () => {
+    const { completion, invoke } = scoped(fixture());
+    const completesTurn = () =>
+      completion({
+        message: createAfterToolCallContext().assistantMessage,
+        toolResults: [],
+        terminalToolCallIds: new Set(),
+        inputScope: getInternalToolTurnInputScope(completion),
+      });
+    await invoke({ toolName: "exec", args: { command: "sleep 25" } });
+    commitInternalToolTurnInput(completion);
+    // The steered input's answer is delivered, but the earlier input is still open.
+    await expect(invoke({ args: { action: "send", message: "4" } })).resolves.toBeUndefined();
+    expect(completesTurn()).toBe(false);
+    await expect(invoke({ args: { action: "send", message: "file content" } })).resolves.toEqual({
+      terminate: true,
+    });
+    expect(completesTurn()).toBe(true);
+  });
+});
+
+describe("already-pending yield after a delivered reply", () => {
+  const pendingResult = (state: "running" | "paused", wakeArmed: boolean) => ({
+    content: [{ type: "text" as const, text: '{"status":"already_pending"}' }],
+    details: {
+      status: "already_pending",
+      pendingChildren: [
+        { runId: "earlier-child", childSessionKey: "agent:main:subagent:child", state, wakeArmed },
+      ],
+    },
+  });
+  const alreadyPending = pendingResult("running", true);
+  const progressSend = {
+    args: { action: "send", message: "progress reply", final: false },
+    result: settledResult(true),
+  };
+
+  it.each([true, false])("ends the turn only after a delivered reply (sent %s)", async (sent) => {
+    const { invoke } = scoped(fixture());
+    if (sent) {
+      await invoke(progressSend);
+    }
+    const result = await invoke({ toolName: "sessions_yield", args: {}, result: alreadyPending });
+    // Without a delivered reply, already_pending keeps the turn for its normal answer.
+    expect(result).toEqual(sent ? { terminate: true } : undefined);
+  });
+
+  it("keeps a later input's turn open when only an earlier input delivered", async () => {
+    const { completion, invoke } = scoped(fixture());
+    await invoke(progressSend);
+    commitInternalToolTurnInput(completion);
+    await expect(
+      invoke({ toolName: "sessions_yield", args: {}, result: alreadyPending }),
+    ).resolves.toBeUndefined();
+  });
+
+  it.each([
+    ["paused", true],
+    ["running", false],
+  ] as const)(
+    "keeps the turn when no pending child will wake the session (%s, armed %s)",
+    async (state, wakeArmed) => {
+      const { invoke } = scoped(fixture());
+      await invoke(progressSend);
+      await expect(
+        invoke({ toolName: "sessions_yield", args: {}, result: pendingResult(state, wakeArmed) }),
+      ).resolves.toBeUndefined();
+    },
+  );
+
+  it("keeps the turn for other yield results", async () => {
+    const { invoke } = scoped(fixture());
+    await invoke(progressSend);
+    await expect(
+      invoke({
+        toolName: "sessions_yield",
+        args: {},
+        result: { content: [], details: { status: "nothing_pending" } },
+      }),
+    ).resolves.toBeUndefined();
+  });
 });
 
 function createAfterToolCallContext({

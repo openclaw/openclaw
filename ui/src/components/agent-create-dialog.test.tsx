@@ -83,7 +83,7 @@ it("requires a display name and submits the selected Blobster identity", () => {
 
   const name = view.container.querySelector<HTMLInputElement>('input[name="name"]')!;
   const create = view.container.querySelector<HTMLButtonElement>('button[type="submit"]')!;
-  expect(view.container.querySelector("h2")?.textContent).toBe("Create new agent");
+  expect(view.container.querySelector("h2")?.textContent).toBe("New agent");
   expect(name.placeholder).toBe("Name your agent");
   expect(
     view.container.querySelector(".agent-create-dialog__ghost .lobster-pet__svg"),
@@ -162,8 +162,8 @@ it.each(["too-detailed", "unusable", "rejected conversion"] as const)(
         failure === "rejected conversion"
           ? "Image conversion failed"
           : failure === "too-detailed"
-            ? "too detailed"
-            : "That image can't be used",
+            ? "Couldn’t save that avatar"
+            : "Couldn’t use that image",
       );
       expect(create.disabled).toBe(false);
       expect(view.container.querySelector('input[name="name"]')).toBe(name);

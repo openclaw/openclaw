@@ -287,7 +287,9 @@ it("disconnects a retired mention without retiring another card or losing exclus
 it("refreshes an open unresolved card after a locale change without replacing it", async () => {
   const alice = await createReference("alice", "Alice");
   const { trigger, card } = openReference(alice);
-  expect(queries(card).getByRole("status").textContent).toBe("Could not load people. Try again.");
+  await waitForSolid(() =>
+    expect(queries(card).getByRole("status").textContent).toBe("Couldn’t load people. Try again."),
+  );
   expect(card.getAttribute("aria-label")).toBe("Activity for Alice");
 
   await i18n.setLocale("de");
@@ -296,7 +298,7 @@ it("refreshes an open unresolved card after a locale change without replacing it
   expect(queries(alice).getByRole("button")).toBe(trigger);
   expect(card.getAttribute("aria-label")).toBe("Aktivität von Alice");
   expect(queries(card).getByRole("status").textContent).toBe(
-    "Personen konnten nicht geladen werden. Versuchen Sie es erneut.",
+    i18n.translateActive("chat.mentions.unavailable") ?? "Couldn’t load people. Try again.",
   );
   expect(trigger.getAttribute("aria-expanded")).toBe("true");
 });
@@ -428,7 +430,7 @@ it("resolves a guest's mention through the session roster by exact profile id", 
   await waitForSolid(() =>
     expect(queries(card).getByRole("heading", { name: "Josh" })).toBeTruthy(),
   );
-  expect(queries(card).queryByText("Could not load people. Try again.")).toBeNull();
+  expect(queries(card).queryByText("Couldn’t load people. Try again.")).toBeNull();
   expect(card.querySelector("img")?.getAttribute("src")).toBe("/api/users/profile-josh/avatar?v=4");
   expect(calls("users.list")).toEqual([]);
   expect(calls("users.mentionable")).toEqual([{ sessionKey: welcomeKey, query: "josh" }]);
@@ -454,7 +456,7 @@ it("resolves a guest's mention outside a session through the selected agent's ro
   await waitForSolid(() =>
     expect(queries(card).getByRole("heading", { name: "Josh" })).toBeTruthy(),
   );
-  expect(card.textContent).not.toContain("Could not load people");
+  expect(card.textContent).not.toContain("Couldn’t load people");
   expect(card.querySelector("img")?.getAttribute("src")).toBe("/api/users/profile-josh/avatar?v=4");
   expect(calls("users.list")).toEqual([]);
   expect(calls("users.mentionable")).toEqual([{ agentId, query: "josh" }]);
@@ -500,7 +502,7 @@ it.each([
     const { card } = openReference(host);
     const name = label.slice(1);
     await waitForSolid(() => expect(queries(card).getByRole("heading", { name })).toBeTruthy());
-    expect(card.textContent).not.toContain("Could not load people");
+    expect(card.textContent).not.toContain("Couldn’t load people");
     expect(card.querySelector("img")).toBeNull();
     expect(fixture.calls("users.list")).toEqual([]);
     expect(fixture.calls("users.mentionable")).toEqual(
@@ -526,7 +528,7 @@ it.each(["session", "outside"] as const)(
     const second = openReference(missing);
     await waitForSolid(() =>
       expect(queries(second.card).getByRole("status").textContent).toBe(
-        "Could not load people. Try again.",
+        "Couldn’t load people. Try again.",
       ),
     );
     expect(fixture.calls("users.list").length).toBeGreaterThan(0);
@@ -543,7 +545,7 @@ it("keeps a failed staff directory outside a session on its retry status", async
   const host = await createReference("profile-josh", "@josh", outside);
   const { card } = openReference(host);
   await waitForSolid(() =>
-    expect(queries(card).getByRole("status").textContent).toBe("Could not load people. Try again."),
+    expect(queries(card).getByRole("status").textContent).toBe("Couldn’t load people. Try again."),
   );
   expect(calls("users.list").length).toBeGreaterThan(0);
   expect(calls("users.mentionable")).toEqual([]);

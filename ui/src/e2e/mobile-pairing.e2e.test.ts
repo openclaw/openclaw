@@ -14,7 +14,6 @@ import { requireRecord, requireString } from "./chat-flow.test-support.ts";
 import {
   createControlUiE2eContextOptions,
   createControlUiE2eSuite,
-  tooltipTitleText,
 } from "./control-ui-e2e-suite.test-support.ts";
 
 const suite = createControlUiE2eSuite({
@@ -122,27 +121,17 @@ suite.define(() => {
         },
       });
       await page.goto(`${suite.server.baseUrl}chat`);
-      await page.locator(".sidebar-identity-card").click();
-      const menu = page.locator(".sidebar-identity-menu");
-      const pair = menu.locator('[data-value="command:pair-mobile"]');
-      await pair.waitFor();
+      await page.goto(`${suite.server.baseUrl}settings/devices`);
+      const pending = page.locator(".device-entry", { hasText: "Synthetic browser" });
+      await pending.waitFor();
+      const pair = page.getByRole("button", { name: "Connect a device", exact: true });
       if (captureUiProofEnabled) {
         const frame = await takeControlUiScreenshotFrame(page, page.locator("body"), [pair], {
           animations: "disabled",
         });
-        await writeFile(path.join(uiProofArtifactDir, "pairing-operator-menu.png"), frame.png);
+        await writeFile(path.join(uiProofArtifactDir, "pairing-operator-devices.png"), frame.png);
       }
-      expect(await pair.getAttribute("disabled")).not.toBeNull();
-      expect(await tooltipTitleText(pair)).toBe(
-        "Administrator access is required to create setup codes.",
-      );
-      await page.keyboard.press("Escape");
-      await page.goto(`${suite.server.baseUrl}settings/devices`);
-      const pending = page.locator(".device-entry", { hasText: "Synthetic browser" });
-      await pending.waitFor();
-      expect(
-        await page.getByRole("button", { name: "Pair device", exact: true }).isDisabled(),
-      ).toBe(true);
+      expect(await pair.isDisabled()).toBe(true);
       await gateway.setMethodResponse("device.pair.list", { pending: [], paired: [] });
       await pending.getByRole("button", { name: "Approve Synthetic browser", exact: true }).click();
       const approved = await gateway.waitForRequest("device.pair.approve");
@@ -199,7 +188,7 @@ suite.define(() => {
       await expect.poll(() => composer.inputValue()).toBe("/pair ");
       await page.getByRole("button", { name: "Send message" }).click();
 
-      const dialog = page.getByRole("dialog", { name: "Pair a device" });
+      const dialog = page.getByRole("dialog", { name: "Connect a device" });
       await dialog.waitFor();
       expect(await gateway.getRequests("chat.send")).toEqual([]);
       expect(await gateway.getRequests("device.pair.setupCode")).toEqual([]);
@@ -303,11 +292,11 @@ suite.define(() => {
 
         const response = await page.goto(`${suite.server.baseUrl}settings/devices`);
         expect(response?.status()).toBe(200);
-        const pairFromSettings = page.getByRole("button", { name: "Pair device" });
+        const pairFromSettings = page.getByRole("button", { name: "Connect a device" });
         await expect.poll(async () => pairFromSettings.isEnabled()).toBe(true);
         await pairFromSettings.click();
 
-        const dialog = page.getByRole("dialog", { name: "Pair a device" });
+        const dialog = page.getByRole("dialog", { name: "Connect a device" });
         const qr = page.getByAltText("OpenClaw mobile pairing QR code");
         await dialog.waitFor();
         await page.getByRole("button", { name: "Create setup code" }).waitFor();
@@ -322,10 +311,10 @@ suite.define(() => {
         await page.context().route(helpDocumentUrl, (route) =>
           route.fulfill({
             contentType: "text/html",
-            body: "<!doctype html><title>Pairing help</title>",
+            body: "<!doctype html><title>Connection help</title>",
           }),
         );
-        const help = page.getByRole("link", { name: "Pairing help (opens in a new tab)" });
+        const help = page.getByRole("link", { name: "Connection help (opens in a new tab)" });
         expect(await help.getAttribute("href")).toBe(helpUrl);
         expect(await help.getAttribute("target")).toBe("_blank");
         expect((await help.getAttribute("rel"))?.split(" ")).toEqual(
@@ -339,7 +328,7 @@ suite.define(() => {
         const [helpPopup] = await Promise.all([page.waitForEvent("popup"), help.click()]);
         await helpPopup.waitForURL(helpUrl);
         expect(helpPopup.url()).toBe(helpUrl);
-        expect(await helpPopup.title()).toBe("Pairing help");
+        expect(await helpPopup.title()).toBe("Connection help");
         await helpPopup.close();
 
         await gateway.deferNext("device.pair.setupCode");
@@ -373,7 +362,7 @@ suite.define(() => {
         await expect.poll(async () => qr.count()).toBe(0);
         expect(await page.getByText("Test iPhone", { exact: true }).isVisible()).toBe(true);
         expect(
-          await page.getByText("Device paired · Full access", { exact: true }).isVisible(),
+          await page.getByText("Device connected · Full access", { exact: true }).isVisible(),
         ).toBe(true);
         await captureUiProof(page, "04-mobile-full-success.png");
         await page.getByRole("button", { name: "Done" }).click();
@@ -401,7 +390,7 @@ suite.define(() => {
         });
         await expect.poll(async () => qr.count()).toBe(0);
         expect(
-          await page.getByRole("heading", { name: "Device paired", exact: true }).isVisible(),
+          await page.getByRole("heading", { name: "Device connected", exact: true }).isVisible(),
         ).toBe(true);
         expect(await page.getByText("Limited access", { exact: true }).isVisible()).toBe(true);
         await captureUiProof(page, "05-desktop-limited-success.png");
@@ -451,12 +440,10 @@ suite.define(() => {
         });
         await page.getByRole("button", { name: "Create setup code" }).click();
         await page
-          .getByRole("heading", { name: "Pairing delivery could not be confirmed" })
+          .getByRole("heading", { name: "Couldn’t confirm the device connected" })
           .waitFor();
         expect(await qr.count()).toBe(0);
-        expect(await page.getByRole("button", { name: "Generate new code" }).isVisible()).toBe(
-          true,
-        );
+        expect(await page.getByRole("button", { name: "Create new code" }).isVisible()).toBe(true);
         expect(await page.getByRole("button", { name: "Manage devices" }).isVisible()).toBe(true);
         await captureUiProof(page, "07-desktop-delivery-uncertain.png");
         await page.locator(".device-pair-setup__close").click();
@@ -482,7 +469,7 @@ suite.define(() => {
           setupResult("setup-current", "full"),
         );
         await gateway.deferNext("device.pair.setupCode");
-        await page.getByRole("button", { name: "Generate new code" }).click();
+        await page.getByRole("button", { name: "Create new code" }).click();
         expect(await qr.count()).toBe(0);
         expect(
           await page.getByText("Creating a secure setup code…", { exact: true }).isVisible(),
@@ -506,7 +493,7 @@ suite.define(() => {
         expect(await qr.count()).toBe(0);
         await gateway.rejectDeferred("device.pair.setupCode", { message: "setup unavailable" });
         const error = page.getByRole("alert");
-        expect(await error.getByText("Could not create a setup code.").isVisible()).toBe(true);
+        expect(await error.getByText("Couldn’t get a setup code.").isVisible()).toBe(true);
         expect(await error.getByText("setup unavailable", { exact: false }).isVisible()).toBe(true);
         await captureUiProof(page, "09-desktop-error.png");
 
@@ -514,7 +501,7 @@ suite.define(() => {
           "device.pair.setupCode",
           setupResult("setup-recovered", "full"),
         );
-        await page.getByRole("button", { name: "Reload" }).click();
+        await page.getByRole("button", { name: "Create setup code" }).click();
         await qr.waitFor();
 
         await page.clock.install();
@@ -527,7 +514,7 @@ suite.define(() => {
             .getByText("gateway request timed out after 30000ms: device.pair.setupCode")
             .isVisible(),
         ).toBe(true);
-        await page.getByRole("button", { name: "Reload" }).click();
+        await page.getByRole("button", { name: "Create setup code" }).click();
         await qr.waitFor();
         await page.locator(".device-pair-setup__close").click();
         await dialog.waitFor({ state: "hidden" });

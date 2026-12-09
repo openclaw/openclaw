@@ -1,10 +1,10 @@
 //! Endpoint binding and dialing.
 
-use std::{str::FromStr, sync::Arc};
+use std::{str::FromStr, sync::Arc, time::Duration};
 
 use iroh::{
     Endpoint as IrohEndpoint, EndpointAddr, EndpointId, RelayMode, RelayUrl, SecretKey, Watcher,
-    endpoint::{RelayStatus, presets},
+    endpoint::{QuicTransportConfig, RelayStatus, presets},
 };
 use napi::bindgen_prelude::*;
 use napi_derive::napi;
@@ -17,17 +17,18 @@ use crate::{conn::Connection, js_err};
 pub struct BindOptions {
     /// 32 secret key bytes.
     pub secret_key: Uint8Array,
-    /// The only relay in the relay map; omitted means relays disabled.
     pub relay_url: Option<String>,
+    pub relay_urls: Option<Vec<String>>,
     /// ALPNs this endpoint accepts (needed only to accept connections).
     pub alpns: Option<Vec<Uint8Array>>,
     /// Local UDP socket address (`host:port`); default is iroh's default.
     pub bind_addr: Option<String>,
     /// When false, no IP transports are bound: relay-only (like the browser). Default true.
     pub ip_transports: Option<bool>,
+    /// QUIC connection keep-alive interval in milliseconds (nonzero).
+    pub keep_alive_ms: Option<u32>,
 }
 
-/// Binds an endpoint with the Minimal preset (no pkarr, no n0 DNS, no n0 relays) and our relay only.
 #[napi]
 pub async fn bind(opts: BindOptions) -> Result<Endpoint> {
     let key: [u8; 32] = opts
@@ -35,9 +36,19 @@ pub async fn bind(opts: BindOptions) -> Result<Endpoint> {
         .as_ref()
         .try_into()
         .map_err(|_| js_err("secretKey must be 32 bytes"))?;
-    let relay = match opts.relay_url {
-        Some(u) => RelayMode::custom([RelayUrl::from_str(&u).map_err(js_err)?]),
-        None => RelayMode::Disabled,
+    let urls = match opts.relay_urls {
+        Some(urls) if urls.is_empty() => return Err(js_err("relayUrls must not be empty")),
+        Some(urls) => urls,
+        None => opts.relay_url.into_iter().collect(),
+    };
+    let relay = if urls.is_empty() {
+        RelayMode::Disabled
+    } else {
+        RelayMode::custom(
+            urls.iter()
+                .map(|url| RelayUrl::from_str(url).map_err(js_err))
+                .collect::<Result<Vec<_>>>()?,
+        )
     };
     let alpns = opts
         .alpns
@@ -49,6 +60,16 @@ pub async fn bind(opts: BindOptions) -> Result<Endpoint> {
         .secret_key(SecretKey::from_bytes(&key))
         .alpns(alpns)
         .relay_mode(relay);
+    if let Some(ms) = opts.keep_alive_ms {
+        if ms == 0 {
+            return Err(js_err("keepAliveMs must be positive"));
+        }
+        b = b.transport_config(
+            QuicTransportConfig::builder()
+                .keep_alive_interval(Duration::from_millis(u64::from(ms)))
+                .build(),
+        );
+    }
     if opts.ip_transports == Some(false) {
         b = b.clear_ip_transports();
     }
@@ -102,7 +123,7 @@ pub struct HomeRelayWatcher(Mutex<watch::Receiver<Vec<HomeRelayStatus>>>);
 #[napi]
 impl HomeRelayWatcher {
     /// Resolves with the status: at once on the first call, then after each change.
-    /// Resolves null once the endpoint is gone.
+    /// Resolves null once the endpoint is closed.
     #[napi]
     pub async fn next(&self) -> Option<Vec<HomeRelayStatus>> {
         let mut rx = self.0.lock().await;
@@ -151,13 +172,13 @@ impl Endpoint {
         let mut source = self.0.home_relay_status();
         let (tx, mut rx) = watch::channel(home_relay_statuses(source.get()));
         rx.mark_changed();
-        tokio::spawn(async move {
+        tokio::spawn(self.0.closed().run_until(async move {
             while let Ok(list) = source.updated().await {
                 if tx.send(home_relay_statuses(list)).is_err() {
                     break;
                 }
             }
-        });
+        }));
         HomeRelayWatcher(Mutex::new(rx))
     }
 

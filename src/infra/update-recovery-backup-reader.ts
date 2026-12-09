@@ -18,7 +18,6 @@ import {
 import { resolvePathViaExistingAncestorSync } from "./boundary-path.js";
 import { sha256Hex } from "./crypto-digest.js";
 import { pinDirectory, sha256File } from "./directory-durability.js";
-import { formatErrorMessage } from "./errors.js";
 import { sameFileMutationFingerprint } from "./file-descriptor.js";
 import { root as safeRoot } from "./fs-safe.js";
 import { resolveRequiredHomeDir } from "./home-dir.js";
@@ -71,10 +70,7 @@ export async function withVerifiedUpdateRecoveryBackup<T>(
           }
         }
       }
-      const actual = await fileDigest(pathname);
-      if (actual.sha256 !== entry.sha256 || actual.size !== entry.size) {
-        throw new Error(`Preservation payload does not match its manifest: ${entry.sourcePath}`);
-      }
+      await verifyRecoveryFile(pathname, entry);
     }
     await pin.assertCurrent();
     return await inspect(manifest);
@@ -106,6 +102,40 @@ async function fileDigest(pathname: string): Promise<{ size: number; sha256: str
   } finally {
     await source.handle.close();
   }
+}
+
+async function verifyRecoveryFile(
+  pathname: string,
+  entry: Extract<UpdateRecoveryBackupManifest["entries"][number], { kind: "file" }>,
+) {
+  const actual = await fileDigest(pathname);
+  if (actual.sha256 !== entry.sha256 || actual.size !== entry.size) {
+    throw new Error(`Preservation payload does not match its manifest: ${entry.sourcePath}`);
+  }
+  return pathname;
+}
+
+/** Verify only the authored file that Doctor changed, using the paths in the sealed capture. */
+export function readVerifiedOriginalConfigPath(
+  ref: UpdateRecoveryBackupRef,
+  writtenIncludePath?: string,
+): Promise<string | undefined> {
+  return withRecoveryMetadata(ref, async ({ manifest }) => {
+    const sourcePath = writtenIncludePath
+      ? path.resolve(path.dirname(manifest.configPath), writtenIncludePath)
+      : manifest.configPath;
+    if (!manifest.configPaths.includes(sourcePath)) {
+      return undefined;
+    }
+    const source = manifest.entries.find((entry) => entry.sourcePath === sourcePath);
+    const file =
+      source?.kind === "symlink"
+        ? manifest.entries.find((entry) => entry.sourcePath === source.contentPath)
+        : source;
+    return file?.kind === "file"
+      ? verifyRecoveryFile(path.join(ref.directory, file.archivePath), file)
+      : undefined;
+  });
 }
 
 const MAX_MANIFEST_BYTES = 128 * 1024 * 1024;
@@ -153,7 +183,8 @@ function assertManifestSelectedScope(
   manifest: UpdateRecoveryBackupManifest,
   scopes: Map<string, Set<string>>,
 ) {
-  const stateDir = canonicalEntryPath(manifest.stateDir);
+  // Resolve directory aliases without rewriting sealed provenance or following the config entry.
+  const stateDir = resolvePathViaExistingAncestorSync(manifest.stateDir);
   const configPath = canonicalEntryPath(manifest.configPath);
   if (!scopes.get(stateDir)?.has(configPath)) {
     throw new Error("Update recovery backup belongs to another selected state or configuration.");
@@ -547,7 +578,7 @@ type UpdateRecoveryBackupRead =
       run: UpdateRunRecord | undefined;
     }
   | { kind: "incomplete"; directory: string }
-  | { kind: "unreadable"; directory: string; error: string };
+  | { kind: "unreadable"; directory: string; error: unknown };
 
 export async function readUpdateRecoveryBackups(
   readRun: typeof getUpdateRunAsync,
@@ -606,7 +637,7 @@ export async function readUpdateRecoveryBackups(
       result.push({ kind: "sealed", ref, manifest, outcome, run });
     } catch (error) {
       // A damaged marked capture remains evidence; it cannot hide verified neighbors.
-      result.push({ kind: "unreadable", directory, error: formatErrorMessage(error) });
+      result.push({ kind: "unreadable", directory, error });
     }
   }
   return result.toSorted((a, b) => {

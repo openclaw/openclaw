@@ -194,6 +194,7 @@ export function createChannelNativeApprovalRuntimeAsync<
         notifyOriginWhenDmOnly: false,
       };
       let deliveredTargets: ChannelApprovalNativePlannedTarget[] = [];
+      const uncertainTargets: ChannelApprovalNativePlannedTarget[] = [];
       try {
         const pendingContent = await adapter.buildPendingContent({
           request,
@@ -225,6 +226,7 @@ export function createChannelNativeApprovalRuntimeAsync<
             const entry = await adapter.deliverTarget({
               ...target,
               preparedTarget: preparedTarget.target,
+              onDeliveryUncertain: () => uncertainTargets.push(plannedTarget),
             });
             if (!entry) {
               continue;
@@ -246,6 +248,7 @@ export function createChannelNativeApprovalRuntimeAsync<
           request,
           deliveryPlan,
           deliveredTargets,
+          uncertainTargets,
         });
       }
     },

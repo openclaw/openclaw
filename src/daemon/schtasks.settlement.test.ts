@@ -27,6 +27,7 @@ import {
   stopScheduledTask,
   suspendScheduledTaskAutoStartForUpdate,
   withPreparedGatewayTask,
+  timeState,
 } from "./schtasks.stop.test-support.js";
 import {
   inspectPortUsageMock,
@@ -208,6 +209,57 @@ describe("Scheduled Task shutdown and SQLite handle release", () => {
 
     expect([...killed]).toEqual([4242, 5151]);
     expect(killed.has(6262)).toBe(false);
+    expect(taskAction("/End", "/Run")).toBe(false);
+  });
+
+  test("cancels the captured supervisor before a forced child stop can restart it", async ({
+    env,
+    stdout,
+  }) => {
+    vi.spyOn(process, "platform", "get").mockReturnValue("win32");
+    const alive = new Set([4242, 5151, 6262]);
+    let restarted = false;
+    readGatewayOwnerLease.mockImplementation(() => (alive.has(4242) ? GATEWAY_OWNER : undefined));
+    spawnSync.mockImplementation((exe, args) => {
+      if (args?.includes("-EncodedCommand")) {
+        if (taskAction("/End")) {
+          alive.delete(4242);
+          alive.delete(5151);
+        }
+        return scheduledTaskProbeResult(alive.has(5151) ? 4 : 3);
+      }
+      if (exe.endsWith("taskkill.exe")) {
+        const pid = Number(args?.[args.indexOf("/PID") + 1]);
+        if (pid === 4242 && alive.has(5151)) {
+          restarted = true;
+        }
+        alive.delete(pid);
+        if (pid === 5151) {
+          alive.delete(4242);
+        }
+        return spawnSyncResult("");
+      }
+      if (exe.endsWith("tasklist.exe")) {
+        const pid = Number(args?.[1]?.split(" ").at(-1));
+        return spawnSyncResult(alive.has(pid) ? processList(pid) : "No tasks");
+      }
+      return jsonResult([
+        {
+          ProcessId: 4242,
+          CommandLine: `${INSTALLED_GATEWAY_COMMAND_LINE} ${formatWindowsTaskSupervisorChildArgument(305419896)}`,
+        },
+        {
+          ProcessId: 5151,
+          CommandLine: `${INSTALLED_GATEWAY_COMMAND_LINE} --task-supervisor`,
+        },
+        { ProcessId: 6262, CommandLine: '"node.exe" "unrelated.js"' },
+      ]);
+    });
+
+    await stopScheduledTask({ env, stdout });
+
+    expect(restarted).toBe(false);
+    expect([...alive]).toEqual([6262]);
     expect(taskAction("/End", "/Run")).toBe(false);
   });
 
@@ -700,13 +752,11 @@ describe("Scheduled Task settlement", () => {
     "handles %s settlement inspection without reporting a false restart",
     async (failure, { env, stdout }) => {
       vi.spyOn(process, "platform", "get").mockReturnValue("win32");
-      let now = 0;
       let exited = false;
       let failedProbes = 0;
       let prepared = false;
       const noRun = failure === "stop" || failure === "no-owner";
       const onMutation = vi.fn();
-      vi.spyOn(Date, "now").mockImplementation(() => now);
       readGatewayOwnerLease.mockImplementation(() =>
         exited || failure === "no-owner" ? undefined : GATEWAY_OWNER,
       );
@@ -727,15 +777,15 @@ describe("Scheduled Task settlement", () => {
             return scheduledTaskProbeResult(4);
           }
           if (failure === "end-unavailable" && exited && !taskAction("/End")) {
-            now += Math.min(
+            timeState.now += Math.min(
               Number(options?.timeout),
-              GATEWAY_SERVICE_STOP_TIMEOUT_MS - 135_000 - now,
+              GATEWAY_SERVICE_STOP_TIMEOUT_MS - 135_000 - timeState.now,
             );
             return scheduledTaskProbeResult(4);
           }
           if ((exited || failure === "no-owner") && !taskAction("/Run")) {
             failedProbes++;
-            now += Number(options?.timeout);
+            timeState.now += Number(options?.timeout);
             return {
               ...spawnSyncResult("", 1),
               error: Object.assign(new Error("probe timed out"), { code: "ETIMEDOUT" }),
@@ -761,7 +811,7 @@ describe("Scheduled Task settlement", () => {
       expect(error).toMatchObject(noRun ? { cause: fact } : { taskSettlement: fact });
       expect(String(error)).toContain(noRun ? "stop unverified" : "restart unverified");
       expect(failedProbes).toBeGreaterThan(1);
-      expect(now).toBe(GATEWAY_SERVICE_STOP_TIMEOUT_MS);
+      expect(timeState.now).toBe(GATEWAY_SERVICE_STOP_TIMEOUT_MS);
       expect(stdout.read()?.toString() ?? "").not.toContain("Restarted Scheduled Task");
       expect(taskAction("/Run")).toBe(!noRun);
       if (!noRun) {
