@@ -73,29 +73,34 @@ it.each(["gateway", "daemon"])(
 
 it.each([
   { root: "gateway", flags: ["--json"] },
+  { root: "daemon", parentFlags: ["--json"], flags: [] },
+  { root: "gateway", parentFlags: ["--port", "bad"], flags: ["--port", "19085"] },
   { root: "daemon", flags: ["--deep"] },
   { root: "gateway", flags: ["--port", "65536"] },
   { root: "daemon", flags: ["--timeout"] },
   { root: "gateway", flags: ["--ssh", "private-host"] },
-])("rejects $root probe usage $flags before config preflight", async ({ root, flags }) => {
-  const fixture = await prepareGatewayCliFixture(tempDirs.make("openclaw-poll-usage-"), {});
-  await fs.writeFile(fixture.configPath, "{ invalid config");
-  const { code, stdout, stderr } = await runIsolatedGatewayCli({
-    ...fixture,
-    args: [root, "status", "--require-ready", ...flags],
-  });
-  expect(code).toBe(2);
-  if (flags.includes("--json")) {
-    expect(JSON.parse(stdout)).toMatchObject({
-      ok: false,
-      error: { message: expect.stringContaining("--require-ready") },
+])(
+  "rejects invalid probe usage before config preflight: %j",
+  async ({ root, parentFlags = [], flags }) => {
+    const fixture = await prepareGatewayCliFixture(tempDirs.make("openclaw-poll-usage-"), {});
+    await fs.writeFile(fixture.configPath, "{ invalid config");
+    const { code, stdout, stderr } = await runIsolatedGatewayCli({
+      ...fixture,
+      args: [root, ...parentFlags, "status", "--require-ready", ...flags],
     });
-  } else {
-    expect(stdout).toBe("");
-    expect(stderr).toContain("--require-ready");
-  }
-  expect(stdout + stderr).not.toContain("private-host");
-});
+    expect(code).toBe(2);
+    if ([...parentFlags, ...flags].includes("--json")) {
+      expect(JSON.parse(stdout)).toMatchObject({
+        ok: false,
+        error: { message: expect.stringContaining("--require-ready") },
+      });
+    } else {
+      expect(stdout).toBe("");
+      expect(stderr).toContain("--require-ready");
+    }
+    expect(stdout + stderr).not.toContain("private-host");
+  },
+);
 
 function expectGuidance(stderr: string, message: string) {
   expect(stderr).toContain(message);

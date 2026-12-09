@@ -22,6 +22,7 @@ import { createTempHomeEnv, type TempHomeEnv } from "../../test-utils/temp-home.
 import * as engineSelection from "../database-engine-selection.js";
 import { createCliRuntimeCapture } from "../test-runtime-capture.js";
 import { addGatewayServiceCommands } from "./register-service-commands.js";
+import * as deadlines from "./restart-health-deadline.js";
 import * as config from "./status.config.js";
 import { isGatewayPollReady } from "./status.poll-ready.js";
 
@@ -236,6 +237,39 @@ describe("gateway status --require-ready", () => {
       peer.exec("ROLLBACK");
     }
   });
+
+  it.each([
+    { extra: [], expectedMs: 3000 },
+    { extra: ["--timeout", "4100"], expectedMs: 4100 },
+  ])(
+    "uses a $expectedMs ms readiness budget on the profiled Commander path",
+    async ({ extra, expectedMs }) => {
+      const deadline = vi.spyOn(deadlines, "createGatewayRestartDeadline");
+      const cli = new Command("openclaw").option("--profile <name>");
+      addGatewayServiceCommands(cli.command("gateway"));
+      vi.stubEnv("OPENCLAW_GATEWAY_PORT", String(port));
+      code = 503;
+      await expect(
+        cli.parseAsync(
+          [
+            "--profile",
+            "work",
+            "gateway",
+            "status",
+            "--require-ready",
+            "--port",
+            String(port),
+            ...extra,
+          ],
+          { from: "user" },
+        ),
+      ).rejects.toThrow("__exit__:1");
+      expect(deadline).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({ timeoutMs: expectedMs }),
+      );
+      expect(requests).toEqual(["/readyz"]);
+    },
+  );
 
   it("does not probe when local database engine selection fails", async () => {
     const preflight = vi

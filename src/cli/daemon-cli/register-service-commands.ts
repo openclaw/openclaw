@@ -49,7 +49,7 @@ export function addGatewayServiceCommands(parent: Command, opts?: { statusDescri
     .option("--port <port>", "Local Gateway port")
     .option("--token <token>", "Gateway token (if required)")
     .option("--password <password>", "Gateway password (password auth)")
-    .option("--timeout <ms>", "Timeout in ms", "10000")
+    .option("--timeout <ms>", "Timeout in ms (RPC: 10000; --require-ready: 3000)")
     .option("--no-probe", "Skip RPC check")
     .option("--require-rpc", "Exit non-zero when the RPC check fails", false)
     .option("--require-ready", "Print ready only when this local Gateway is safe to poll", false)
@@ -63,14 +63,7 @@ export function addGatewayServiceCommands(parent: Command, opts?: { statusDescri
     .action(async (cmdOpts, command) => {
       const { runDaemonStatus } = await import("./status.js");
       await runDaemonStatus({
-        rpc: resolveGatewayRpcOptionsWithLocalPort(
-          {
-            ...cmdOpts,
-            timeout:
-              command.getOptionValueSource("timeout") === "default" ? undefined : cmdOpts.timeout,
-          },
-          command,
-        ),
+        rpc: resolveGatewayRpcOptionsWithLocalPort(cmdOpts, command),
         probe: Boolean(cmdOpts.probe),
         requireRpc: Boolean(cmdOpts.requireRpc),
         ...(cmdOpts.requireReady ? { requireReady: true } : {}),
