@@ -7,7 +7,7 @@ if [[ "${1:-}" != --case ]]; then
   default_installer="$root/scripts/install-cli.sh"
   [[ ! -f "$root/public/install-cli.sh" ]] || default_installer="$root/public/install-cli.sh"
   for installer in "${@:-$default_installer}"; do
-    for scenario in branch transient ssh exhausted authentication ssh-auth missing lightweight annotated full retained retained-annotated; do
+    for scenario in branch main transient ssh exhausted authentication ssh-auth missing lightweight annotated full retained retained-annotated; do
       fixture="$(mktemp -d)"
       mkdir -p "$fixture/home"
       result=0
@@ -88,13 +88,20 @@ else
 fi
 printf 'main\n' > "$seed/state.txt"
 command git -C "$seed" commit -qam main
-if [[ "$scenario" == branch ]]; then
-  command git -C "$seed" branch release-test "$expected"
-  command git clone -q --no-tags --branch release-test "file://$seed" "$repo"
-  printf 'unpublished\n' > "$repo/local-note"
-  command git -C "$repo" add local-note
-  command git -C "$repo" -c user.email=test@example.invalid -c user.name=test commit -qm local
-  local_head="$(command git -C "$repo" rev-parse HEAD)"
+if [[ "$scenario" == branch || "$scenario" == main ]]; then
+  if [[ "$scenario" == main ]]; then
+    OPENCLAW_VERSION=main
+    expected="$(command git -C "$seed" rev-parse HEAD)"
+    command git clone -q --depth 1 --branch "$ref" "file://$seed" "$repo"
+  else
+    OPENCLAW_VERSION=release-test
+    command git -C "$seed" branch release-test "$expected"
+    command git clone -q --no-tags --branch release-test "file://$seed" "$repo"
+    printf 'unpublished\n' > "$repo/local-note"
+    command git -C "$repo" add local-note
+    command git -C "$repo" -c user.email=test@example.invalid -c user.name=test commit -qm local
+    local_head="$(command git -C "$repo" rev-parse HEAD)"
+  fi
 
   ensure_node() { :; }
   ensure_pnpm() { :; }
@@ -104,12 +111,14 @@ if [[ "$scenario" == branch ]]; then
     exit 73
   }
   set +e
-  (set -e; OPENCLAW_VERSION=release-test; install_openclaw_from_git "$repo") > "$work/reinstall.log" 2>&1
+  (set -e; install_openclaw_from_git "$repo") > "$work/reinstall.log" 2>&1
   result=$?
   set -e
   [[ "$result" == 73 ]] || { cat "$work/reinstall.log"; exit 1; }
   [[ "$(command git -C "$repo" rev-parse HEAD)" == "$expected" ]] || exit 1
-  if [[ "$(command git -C "$repo" rev-parse refs/heads/release-test)" != "$local_head" ]]; then
+  if [[ "$scenario" == main ]]; then
+    [[ "$(command git -C "$repo" symbolic-ref --short HEAD)" == main ]] || exit 1
+  elif [[ "$(command git -C "$repo" rev-parse refs/heads/release-test)" != "$local_head" ]]; then
     echo 'FAIL: reinstall moved the local release-test branch' >&2
     exit 1
   fi
