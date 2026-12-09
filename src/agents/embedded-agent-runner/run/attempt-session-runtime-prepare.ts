@@ -387,8 +387,6 @@ export async function prepareEmbeddedAttemptSessionRuntime(input: {
           return { ...prepared, commit: () => prepared.commit(restartRecorded) };
         }
       : undefined;
-  resources.getUserTranscriptContexts =
-    preparedSessionManager.userMessageBoundary.getUserTranscriptContexts;
 
   // Every turn of the session sends the pinned tool definitions, on any route. A tool
   // policy change starts a new pin, so configured removals leave the provider request.

@@ -577,51 +577,20 @@ describe("processGatewayAllowlist", () => {
     },
   );
 
-  it("escalates the third session denial and resets after reviewer allowance or human resolution", async () => {
+  it("returns repeated reviewer denials without prompting or authorizing execution", async () => {
     const command = "echo review";
     await configurePlanBackedCommand({ command });
-    reviewerMock.mockResolvedValue({
-      decision: "deny",
-      risk: "medium",
-      rationale: "narrow it",
-    });
-    const sessionKey = "agent:main:auto-denial-circuit";
-    const run = (warnings: string[] = []) =>
-      runGatewayAllowlist({ command, autoReview: true, sessionKey, warnings });
-    const expectDenied = async () =>
-      expect((await run()).deniedResult?.details).toMatchObject({
-        failureKind: "auto-review-denied",
+    reviewerMock.mockResolvedValue({ decision: "deny", risk: "medium", rationale: "narrow it" });
+    for (let i = 0; i < 4; i++) {
+      const result = await runGatewayAllowlist({
+        command,
+        autoReview: true,
+        sessionKey: "agent:main:review",
       });
-    await expectDenied();
-    await expectDenied();
-    reviewerMock.mockResolvedValueOnce({
-      decision: "allow-once",
-      risk: "medium",
-      rationale: "safe now",
-    });
-    expect((await run()).deniedResult).toBeUndefined();
-    await expectDenied();
-    await expectDenied();
+      expect(result.deniedResult?.details).toMatchObject({ failureKind: "auto-review-denied" });
+    }
     expect(approvalRouteMock).not.toHaveBeenCalled();
-    // Human denial resolves the escalation and starts a new denial sequence.
-    approvalDecisionMock.mockResolvedValueOnce("deny");
-    const warnings: string[] = [];
-    await run(warnings);
-    expect(approvalRouteMock).toHaveBeenCalledTimes(1);
-    expect(warnings).toContain(
-      "Exec auto-review denied 3 consecutive commands for this session; escalating to human approval",
-    );
-    await expectDenied();
-    await expectDenied();
-    expect(approvalRouteMock).toHaveBeenCalledTimes(1);
-    const otherSession = await runGatewayAllowlist({
-      command,
-      autoReview: true,
-      sessionKey: "agent:main:independent-circuit",
-    });
-    expect(otherSession.deniedResult?.details).toMatchObject({ failureKind: "auto-review-denied" });
-    await run();
-    expect(approvalRouteMock).toHaveBeenCalledTimes(2);
+    expect(commitAuthorizationMock).not.toHaveBeenCalled();
   });
 
   it("returns approval-required when non-interactive auto-review asks for a human", async () => {

@@ -202,11 +202,6 @@ export function createExecTool(defaults?: ExecToolDefaults) {
           return createModelExecAutoReviewer(reviewerParams)(input);
         };
       }
-      const reviewCommand = autoReviewer;
-      autoReviewer = (input) => {
-        const transcript = defaults?.reviewTranscript?.();
-        return reviewCommand(transcript ? { ...input, transcript } : input);
-      };
       let params = requestPreparation.normalizeParams(args);
       const host = resolveExecHost(params, defaults);
       // A required command remains an owned tool call until its terminal result is collected.

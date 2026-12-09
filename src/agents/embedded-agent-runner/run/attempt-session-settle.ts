@@ -3,7 +3,6 @@ import { markReplyRunStep } from "../../../sessions/session-controller.watchdog-
 import { createPendingPromiseTracker } from "../../../shared/pending-promises.js";
 import type { createTrajectoryRuntimeRecorder } from "../../../trajectory/runtime.js";
 import { projectAgentRunAttemptTerminal } from "../../agent-run-terminal-outcome.js";
-import { buildExecAutoReviewTranscript } from "../../exec-auto-review-transcript.js";
 import { recordAgentCleanupFailure } from "../../run-cleanup-timeout.js";
 import { isAgentRunRestartAbortReason } from "../../run-termination.js";
 import type { guardSessionManager } from "../../session-tool-result-guard-wrapper.js";
@@ -13,7 +12,6 @@ import { clearToolSearchCatalog, type ToolSearchCatalogRef } from "../../tool-se
 import { log } from "../logger.js";
 import type { retainEmbeddedSessionPromptState } from "../session-prompt-state.js";
 import { flushPendingToolResultsAfterIdle } from "../wait-for-idle-before-flush.js";
-import type { UserTranscriptContext } from "./attempt-llm-boundary.types.js";
 import type { EmitDiagnosticRunCompleted } from "./attempt-setup.js";
 import {
   cleanupEmbeddedAttemptResources,
@@ -63,7 +61,6 @@ type DisposableRuntime = { dispose(): Promise<void> | void };
 export type EmbeddedAttemptSessionResources = {
   promptStateLease?: ReturnType<typeof retainEmbeddedSessionPromptState>;
   session?: AgentSession;
-  getUserTranscriptContexts?: () => readonly UserTranscriptContext[] | undefined;
   sessionManager?: ReturnType<typeof guardSessionManager>;
   /** False for a caller-supplied manager, whose owner keeps reading it after the attempt. */
   ownsSessionManager?: boolean;
@@ -72,8 +69,7 @@ export type EmbeddedAttemptSessionResources = {
   buildAbortSettlePromise: () => Promise<void> | null;
 };
 
-/** Keep retained review callbacks outside the attempt's tool-execution closure scope. */
-export function createEmbeddedAttemptSessionResources(signal: AbortSignal) {
+export function createEmbeddedAttemptSessionResources() {
   let resources: EmbeddedAttemptSessionResources = {
     trajectoryRecorder: null,
     buildAbortSettlePromise: () => null,
@@ -81,19 +77,6 @@ export function createEmbeddedAttemptSessionResources(signal: AbortSignal) {
   return {
     get resources() {
       return resources;
-    },
-    reviewTranscript: () => {
-      if (!resources.session || signal.aborted) {
-        return undefined;
-      }
-      return buildExecAutoReviewTranscript({
-        messages: resources.session.messages,
-        userTurnOrigins: new Map(
-          resources
-            .getUserTranscriptContexts?.()
-            ?.map(({ runtimeMessage, transcriptMessage }) => [runtimeMessage, transcriptMessage]),
-        ),
-      });
     },
     takeForCleanup: () => {
       const released = resources;

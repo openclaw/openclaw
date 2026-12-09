@@ -1,12 +1,10 @@
 import { AsyncLocalStorage } from "node:async_hooks";
-import type { AgentMessage } from "../../../packages/agent-core/src/types.js";
 import type {
   WorkerExecApprovalParams,
   WorkerExecApprovalResult,
 } from "../../../packages/gateway-protocol/src/schema/worker-exec-approval.js";
 import { createExecAutoReviewId } from "../../agents/bash-tools.exec-auto-review-state.js";
 import { resolveExecReviewerDefaults } from "../../agents/bash-tools.exec-support.js";
-import { buildExecAutoReviewTranscript } from "../../agents/exec-auto-review-transcript.js";
 import { createModelExecAutoReviewer } from "../../agents/exec-auto-reviewer.js";
 import type { SessionPlacementTurnParams } from "../../agents/session-placement-admission.js";
 import { publishExecReview } from "../../agents/tool-attempt-events.js";
@@ -17,7 +15,6 @@ import {
 } from "../../agents/tools/in-process-gateway.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { DEFAULT_EXEC_APPROVAL_TIMEOUT_MS } from "../../infra/exec-approvals-core.js";
-import type { ExecAutoReviewTranscript } from "../../infra/exec-auto-review.js";
 import type { WorkerToolAuthority } from "../../worker/launch-descriptor.js";
 import { workerExecApprovalDigest } from "../../worker/worker-exec-approval-binding.js";
 import type { WorkerConnectionIdentity } from "./connection-identity.js";
@@ -41,7 +38,6 @@ export function createWorkerExecApprovalOwner(params: {
   config: OpenClawConfig;
   agentId: string;
   signal: AbortSignal;
-  transcript: () => ExecAutoReviewTranscript;
   turnSource?: WorkerApprovalTurnSource;
 }): WorkerExecApprovalOwner {
   const pending = new Map<string, { binding: string; toolCallId: string }>();
@@ -82,7 +78,6 @@ export function createWorkerExecApprovalOwner(params: {
         executionCommand: request.binding.execCommand,
         cwd: request.binding.cwd,
         host: "gateway" as const,
-        transcript: params.transcript(),
         agent: { id: params.agentId },
       };
       assertCurrent();
@@ -160,18 +155,15 @@ export function createWorkerExecApprovalOwner(params: {
 export function prepareWorkerExecApproval(params: {
   exec: WorkerToolAuthority["exec"];
   turn: SessionPlacementTurnParams;
-  manager: { buildSessionContext(): { messages: AgentMessage[] } };
   signal: AbortSignal;
   placement: { agentId: string };
 }) {
-  const { turn, manager, signal, exec } = params;
+  const { turn, signal, exec } = params;
   return createWorkerExecApprovalOwner({
     exec,
     config: turn.config ?? {},
     agentId: params.placement.agentId,
     signal,
-    transcript: () =>
-      buildExecAutoReviewTranscript({ messages: manager.buildSessionContext().messages }),
     turnSource: workerApprovalTurnSource(turn),
   });
 }

@@ -163,7 +163,7 @@ async function runEmbeddedAttemptOwned(
   let releasePreparedTools: ((reason: string) => Promise<void>) | undefined;
   let toolSearchCatalogExecutor: ToolSearchCatalogToolExecutor | undefined;
   let unsubscribeYieldTurnEnd: (() => void) | undefined;
-  const sessionResources = createEmbeddedAttemptSessionResources(runAbortController.signal);
+  const sessionResources = createEmbeddedAttemptSessionResources();
   const cleanupStep = (step: string, cleanup: () => Promise<void>) => {
     markReplyRunStep(params.replyOperation, step);
     return runOwnedAgentCleanup({
@@ -312,7 +312,6 @@ async function runEmbeddedAttemptOwned(
         skillsSnapshot: skillsSnapshotForRun,
         codeModeSkills,
         installedSkills,
-        reviewTranscript: sessionResources.reviewTranscript,
         toolSearchCatalogExecutor: (toolParams) => executeCatalogTool(toolParams, "Tool Search"),
       }),
     );
