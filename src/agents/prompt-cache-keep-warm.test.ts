@@ -1,12 +1,17 @@
-import os from "node:os";
+import path from "node:path";
 import { describe, expect, it, vi } from "vitest";
 import * as runtimeConfig from "../config/config.js";
 import { upsertSessionEntryCore } from "../config/sessions/session-accessor.js";
+import { rewritePreparedTranscriptMessageAtAnchor } from "../config/sessions/session-message-rewrite.js";
+import { readActiveTranscriptEntryAnchorAsync } from "../config/sessions/session-transcript-anchor-read.js";
 import * as sessionTargets from "../config/sessions/targets-runtime.js";
 import * as hostMemory from "../infra/host-memory.js";
 import { resetGatewayWorkAdmission } from "../process/gateway-work-admission.js";
 import { makeResponsesModel } from "./openai-transport-stream.test-harness.js";
-import { promptCacheKeepWarmState } from "./prompt-cache-keep-warm-candidates.js";
+import {
+  notePromptCacheKeepWarmChange,
+  promptCacheKeepWarmState,
+} from "./prompt-cache-keep-warm-candidates.js";
 import {
   readObservedPromptCacheTtlMs,
   readStoredPromptCacheKeepWarm,
@@ -174,37 +179,31 @@ it("recovers an empty prompt cache without loading the model resolver", async ()
   }
 });
 
-it.skipIf(Boolean(process.versions.bun))(
-  "defers keep-warm session recovery until host memory returns",
-  async () => {
-    const recovered = promptCacheKeepWarmState.recovered;
-    promptCacheKeepWarmState.recovered = false;
-    resetGatewayWorkAdmission();
-    vi.spyOn(runtimeConfig, "getRuntimeConfig").mockReturnValue({});
-    const targets = vi
-      .spyOn(sessionTargets, "resolveAllAgentSessionStoreTargetsAsync")
-      .mockResolvedValue([]);
-    vi.spyOn(process, "platform", "get").mockReturnValue("linux");
-    vi.spyOn(process, "constrainedMemory").mockReturnValue(0);
-    vi.spyOn(os, "totalmem").mockReturnValue(353 * 1024 ** 2);
-    const free = vi.spyOn(os, "freemem").mockReturnValue(40 * 1024 ** 2);
-    vi.spyOn(Date, "now").mockReturnValue(10_000);
-    try {
-      const signal = new AbortController().signal;
-      await expect(runPromptCacheKeepWarm(signal)).resolves.toBe(70_000);
-      expect(targets).not.toHaveBeenCalled();
-      expect(promptCacheKeepWarmState.recovered).toBe(false);
+it("defers keep-warm session recovery until host memory returns", async () => {
+  const recovered = promptCacheKeepWarmState.recovered;
+  promptCacheKeepWarmState.recovered = false;
+  resetGatewayWorkAdmission();
+  vi.spyOn(runtimeConfig, "getRuntimeConfig").mockReturnValue({});
+  const targets = vi
+    .spyOn(sessionTargets, "resolveAllAgentSessionStoreTargetsAsync")
+    .mockResolvedValue([]);
+  const pressure = vi.spyOn(hostMemory, "isMemoryPressureHigh").mockReturnValue(true);
+  vi.spyOn(Date, "now").mockReturnValue(10_000);
+  try {
+    const signal = new AbortController().signal;
+    await expect(runPromptCacheKeepWarm(signal)).resolves.toBe(70_000);
+    expect(targets).not.toHaveBeenCalled();
+    expect(promptCacheKeepWarmState.recovered).toBe(false);
 
-      free.mockReturnValue(200 * 1024 ** 2);
-      await expect(runPromptCacheKeepWarm(signal)).resolves.toBe(Infinity);
-      expect(targets).toHaveBeenCalledOnce();
-    } finally {
-      promptCacheKeepWarmState.recovered = recovered;
-      vi.restoreAllMocks();
-      resetGatewayWorkAdmission();
-    }
-  },
-);
+    pressure.mockReturnValue(false);
+    await expect(runPromptCacheKeepWarm(signal)).resolves.toBe(Infinity);
+    expect(targets).toHaveBeenCalledOnce();
+  } finally {
+    promptCacheKeepWarmState.recovered = recovered;
+    vi.restoreAllMocks();
+    resetGatewayWorkAdmission();
+  }
+});
 
 describe("keep-warm eligibility", () => {
   async function seedKeepWarmCandidate(params: {
@@ -413,6 +412,55 @@ describe("keep-warm eligibility", () => {
       heldBefore: true,
       slot: "ping",
     },
+    {
+      name: "inputs appended through a store alias during generation and validation",
+      promptTokens: 160_000,
+      pings: 2,
+      append: true,
+      slot: "summary",
+    },
+    {
+      name: "a validated summary on a cache miss",
+      promptTokens: 160_000,
+      pings: 2,
+      cacheMiss: true,
+      slot: "summary",
+    },
+    {
+      name: "a rewrite during generation",
+      promptTokens: 160_000,
+      pings: 2,
+      rewrite: true,
+      slot: "summary",
+    },
+    {
+      name: "a cancellation during generation",
+      promptTokens: 160_000,
+      pings: 2,
+      cancel: true,
+      slot: "summary",
+    },
+    {
+      name: "a checked summary without usage",
+      promptTokens: 160_000,
+      pings: 2,
+      noUsage: true,
+      slot: "summary",
+    },
+    {
+      name: "a regenerated summary hits after a miss",
+      promptTokens: 160_000,
+      pings: 2,
+      retryHit: true,
+      slot: "summary",
+    },
+    {
+      name: "a regenerated summary misses after a hit",
+      promptTokens: 160_000,
+      pings: 2,
+      retryHit: false,
+      slot: "summary",
+    },
     // The cache expires while the summary waits in the runner's queue: nothing is sent.
     {
       name: "a summary queued past expiry",
@@ -449,10 +497,19 @@ describe("keep-warm eligibility", () => {
           ...("automation" in row ? { automation: true as const } : {}),
         });
         if ("heldBefore" in row) {
+          const source = await readActiveTranscriptEntryAnchorAsync({
+            ...scope,
+            sessionKey,
+            sessionId: "slot-sid",
+            entryId: anchorEntryId,
+          });
+          if (!source) {
+            throw new Error("Missing original reply");
+          }
           promptCacheKeepWarmState.held.set(`main\u0000${sessionKey}`, {
-            anchorEntryId,
+            source,
             route: { provider: "openai", model: "gpt-5.6" },
-            ttlMs: 30 * 60_000,
+            expiresAt: replyTs + 30 * 60_000,
             endedAt: replyTs,
             result: {
               summary: "held",
@@ -485,9 +542,66 @@ describe("keep-warm eligibility", () => {
           prefix: "stable system",
           tools: [],
         });
+        let secondAppend: string | null | undefined;
+        let summaryCall = 0;
+        const controller = new AbortController();
         const forkSpy = vi
           .spyOn(sessionForkRun, "runSessionFork")
           .mockImplementation(async (params, settle) => {
+            summaryCall++;
+            if ("retryHit" in row) {
+              now.mockReturnValue(replyTs + 28 * 60_000 + 1_000 + summaryCall * 10_000);
+            }
+            if ("append" in row) {
+              const writer = await SessionManager.openAsync(params.source);
+              await writer.appendMessageAsync({
+                role: "user",
+                content: "new request",
+                timestamp: Date.now(),
+              });
+              const file = path.parse(params.source.storePath);
+              const alias = `${file.dir}${path.sep}.${path.sep}${file.base}`;
+              const change = { ...params.source, storePath: alias, scope: "transcript" as const };
+              notePromptCacheKeepWarmChange(change, Date.now());
+              const openContext = SessionManager.openModelContextAsync.bind(SessionManager);
+              vi.spyOn(SessionManager, "openModelContextAsync").mockImplementationOnce(
+                async (...args) => {
+                  const view = await openContext(...args);
+                  secondAppend = await writer.appendMessageAsync({
+                    role: "user",
+                    content: "newer request",
+                    timestamp: Date.now(),
+                  });
+                  notePromptCacheKeepWarmChange(change, Date.now());
+                  return view;
+                },
+              );
+            }
+            if ("rewrite" in row) {
+              const writer = await SessionManager.openAsync(params.source);
+              const original = writer
+                .getBranch()
+                .find((entry) => entry.type === "message" && entry.message.role === "user");
+              if (!original) {
+                throw new Error("Missing user input");
+              }
+              const anchor = await readActiveTranscriptEntryAnchorAsync({
+                ...params.source,
+                entryId: original.id,
+              });
+              if (!anchor) {
+                throw new Error("Missing original input anchor");
+              }
+              await rewritePreparedTranscriptMessageAtAnchor(anchor, () => ({
+                role: "user",
+                content: "corrected input",
+                timestamp: Date.now(),
+              }));
+              notePromptCacheKeepWarmChange({ ...params.source, scope: "transcript" }, Date.now());
+            }
+            if ("cancel" in row) {
+              controller.abort();
+            }
             if ("late" in row && params.cachedReply) {
               // The runner rechecks the caller at its source fences, including after its queue.
               if (row.late === "generating") {
@@ -507,25 +621,34 @@ describe("keep-warm eligibility", () => {
                   durationMs: 1,
                   stopReason: "stop",
                   finalAssistantMessageRawText: params.cachedReply
-                    ? checkpointText({ Goal: "Answer the greeting." })
+                    ? "retryHit" in row && summaryCall === 1
+                      ? "Missing sections"
+                      : checkpointText({ Goal: "Answer the greeting." })
                     : "",
                   agentMeta: {
                     sessionId: "fork",
                     provider: "openai",
                     model: "gpt-5.6",
-                    usage: {
-                      input: 10,
-                      cacheRead: row.promptTokens - 10,
-                      cacheWrite: 0,
-                      output: 5,
-                    },
+                    usage:
+                      "noUsage" in row
+                        ? undefined
+                        : {
+                            input: 10,
+                            cacheRead:
+                              "cacheMiss" in row ||
+                              ("retryHit" in row && row.retryHit !== (summaryCall === 2))
+                                ? 0
+                                : row.promptTokens - 10,
+                            cacheWrite: 0,
+                            output: 5,
+                          },
                   },
                 },
               },
             });
           });
 
-        await runPromptCacheKeepWarm(new AbortController().signal);
+        await runPromptCacheKeepWarm(controller.signal);
         const sent = forkSpy.mock.calls.map(([params]) =>
           params.cachedReply && params.prompt.includes(CHECKPOINT_INSTRUCTION_MARKER)
             ? "summary"
@@ -533,11 +656,37 @@ describe("keep-warm eligibility", () => {
               ? "ping"
               : "other",
         );
-        expect(sent).toEqual(row.slot === "none" ? [] : [row.slot]);
+        expect(sent).toEqual(
+          row.slot === "none" ? [] : "retryHit" in row ? ["summary", "summary"] : [row.slot],
+        );
         const held = promptCacheKeepWarmState.held.get(`main\u0000${sessionKey}`);
-        if (row.slot === "summary" && !("late" in row && row.late === "queued")) {
+        if (
+          row.slot === "summary" &&
+          !("late" in row && row.late === "queued") &&
+          !("rewrite" in row) &&
+          !("cancel" in row)
+        ) {
+          if ("retryHit" in row) {
+            expect(held?.expiresAt).toBe(
+              replyTs + 28 * 60_000 + 1_000 + (row.retryHit ? 20_000 : 10_000) + 30 * 60_000,
+            );
+          }
+          if ("cacheMiss" in row || "noUsage" in row) {
+            expect(held?.expiresAt).toBe(replyTs + 30 * 60_000);
+          }
+          if ("append" in row) {
+            expect(secondAppend).toBeTruthy();
+            now.mockReturnValue(replyTs + 35 * 60_000);
+            await runPromptCacheKeepWarm(new AbortController().signal);
+            expect(forkSpy).toHaveBeenCalledTimes(1);
+            expect(promptCacheKeepWarmState.held.get(`main\u0000${sessionKey}`)).toBe(held);
+          }
           expect(held?.result.summary).toContain("Answer the greeting.");
-          expect(held?.endedAt).toBe("late" in row ? lateAt : replyTs + 28 * 60_000 + 1_000);
+          expect(held?.endedAt).toBe(
+            "late" in row
+              ? lateAt
+              : replyTs + 28 * 60_000 + 1_000 + ("retryHit" in row ? 20_000 : 0),
+          );
         } else {
           expect(held).toBeUndefined();
         }
