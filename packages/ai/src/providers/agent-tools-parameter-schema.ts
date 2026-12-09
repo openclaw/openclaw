@@ -14,7 +14,7 @@ import {
   uniqueValues,
 } from "@openclaw/normalization-core/string-normalization";
 import type { TSchema } from "typebox";
-import { cleanSchemaForGemini } from "./clean-for-gemini.js";
+import { cleanSchemaForGemini, type GeminiToolSchemaPolicy } from "./clean-for-gemini.js";
 import { cleanSchemaForLlamacppGbnf } from "./clean-for-llamacpp-gbnf.js";
 import { stripUnsupportedSchemaKeywords } from "./schema-keyword-strip.js";
 import {
@@ -45,6 +45,7 @@ import {
  */
 export type ToolSchemaModelCompat = {
   toolSchemaProfile?: string;
+  geminiToolSchema?: GeminiToolSchemaPolicy;
   unsupportedToolSchemaKeywords?: string[];
   omitEmptyArrayItems?: boolean;
 };
@@ -263,12 +264,14 @@ export function normalizeToolParameterSchema(
   );
   const unsupportedToolSchemaKeywords = resolveUnsupportedToolSchemaKeywords(options?.modelCompat);
   const omitEmptyArrayItems = shouldOmitEmptyArrayItems(options?.modelCompat);
+  const geminiToolSchema = options?.modelCompat?.geminiToolSchema;
   const source = schema && typeof schema === "object" ? schema : undefined;
   const cacheKey = source
     ? JSON.stringify([
         normalizedProvider,
         normalizedModelId,
         normalizedToolSchemaProfile,
+        geminiToolSchema,
         [...unsupportedToolSchemaKeywords].toSorted(),
         omitEmptyArrayItems,
       ])
@@ -288,16 +291,17 @@ export function normalizeToolParameterSchema(
   if (prepared && wasToolSchemaTruncated(schema)) {
     reportToolSchemaTruncation(schema, options?.toolName);
   }
-  const isGeminiProvider =
-    normalizedProvider.includes("google") ||
-    normalizedProvider.includes("gemini") ||
-    /(?:^|[/:])gemini(?:$|[-/:.])/.test(normalizedModelId) ||
-    normalizedToolSchemaProfile === "gemini";
-  const isAnthropicProvider = normalizedProvider.includes("anthropic");
+  const cleanForGemini =
+    geminiToolSchema !== undefined ||
+    (!normalizedProvider.includes("anthropic") &&
+      (normalizedProvider.includes("google") ||
+        normalizedProvider.includes("gemini") ||
+        /(?:^|[/:])gemini(?:$|[-/:.])/.test(normalizedModelId) ||
+        normalizedToolSchemaProfile === "gemini"));
   const isLlamacppGbnfProfile = normalizedToolSchemaProfile === "llamacpp";
   const preserveRefs =
     normalizedProvider === "openai" &&
-    !isGeminiProvider &&
+    !cleanForGemini &&
     !isLlamacppGbnfProfile &&
     !["$ref", "$defs", "definitions"].some((key) => unsupportedToolSchemaKeywords.has(key)) &&
     canPreserveRootSchemaRefs(boundedSchema);
@@ -325,8 +329,12 @@ export function normalizeToolParameterSchema(
     if (isLlamacppGbnfProfile) {
       arrayItemsCompatibleSchema = cleanSchemaForLlamacppGbnf(arrayItemsCompatibleSchema);
     }
-    if (isGeminiProvider && !isAnthropicProvider) {
-      arrayItemsCompatibleSchema = cleanSchemaForGemini(arrayItemsCompatibleSchema);
+    if (cleanForGemini) {
+      arrayItemsCompatibleSchema = cleanSchemaForGemini(
+        arrayItemsCompatibleSchema,
+        options?.toolName,
+        geminiToolSchema,
+      );
     }
     if (unsupportedToolSchemaKeywords.size > 0) {
       arrayItemsCompatibleSchema = stripUnsupportedSchemaKeywords(
