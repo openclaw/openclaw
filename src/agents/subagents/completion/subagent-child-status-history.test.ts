@@ -126,6 +126,25 @@ it("names the announce give-up's recorded delivery error in the idle parent's ch
     await expectIdleParentNotice(scope);
   }));
 
+it("keeps a successful child without a result in context without notifying an idle parent", () =>
+  withOpenClawTestState({ label: "child-status-silent" }, async (state) => {
+    const scope = await seedRequester(state);
+    await SessionManager.openAsync(scope);
+    const child = completedChild(scope);
+    child.completion = { required: true, terminalReply: { disposition: "silent" } };
+    seedSubagentCompletionOwner(armRequesterWake({ subagent: child }));
+    await settleRequesterCompletionBatch({
+      entries: [child],
+      outcome: { delivered: false, path: "none" },
+    });
+    const [status] = await customRows(scope, "subagent-completion");
+    expect(status).toMatchObject({
+      display: false,
+      content: expect.stringContaining(": completed"),
+    });
+    expect(await customRows(scope, "subagent-completion-notice")).toEqual([]);
+  }));
+
 it("leaves a running parent's chat alone; its turn reads the status entry", () =>
   withOpenClawTestState({ label: "child-status-notice-running" }, async (state) => {
     const scope = await seedRequester(state);
