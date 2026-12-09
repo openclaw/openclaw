@@ -390,7 +390,7 @@ loads, the page finds such methods in `plugins.uiDescriptors`, calls each with
       "work": "Follow \"Learn from GBrain\" in the knowledge-gbrain-ingest skill, for the pages in the settings.",
       "counts": "pages read, imported and left pending",
       "modes": ["ongoing", "once"],
-      "schedule": { "cron": "0 * * * *", "words": "every hour, on the hour" },
+      "schedule": "0 * * * *",
       "settings": [
         {
           "id": "since",
@@ -422,8 +422,11 @@ loads, the page finds such methods in `plugins.uiDescriptors`, calls each with
   `scheduledLines` (scheduled runs only), the closing status line that names
   `counts`, and the failure rule. The plugin's skill does the work and must end
   with Knowledge's `Scribe status:` line.
-- `schedule` is required when `modes` includes `ongoing`. A scribe has at
-  most 4 settings with 2 to 6 choices each, and at most 64 combinations.
+- `schedule` is required when `modes` includes `ongoing`. It is a cron
+  expression the page can put in words: every hour at a minute (`M * * * *`),
+  daily (`M H * * *`), one day a week (`M H * * D`), or weekdays at one or more
+  hours (`M H,H * * 1-5`). A scribe has at most 4 settings with 2 to 6 choices
+  each, and at most 64 combinations.
 - A scribe with a field Knowledge can't read is left out whole, and an answer
   that is not version 1 supplies nothing.
 
@@ -437,12 +440,13 @@ working when the plugin changes or goes away:
   instructions** or is left as it is.
 - When the plugin is turned off, removed, or doesn't answer, its scribe's
   automation stays and keeps its schedule and run message. The scribe is listed
-  with a note that its plugin is off or removed, and can still be disabled
-  or turned off. When the plugin answers again, the scribe is shown and managed
+  with a note that its plugin is off or removed, its detail still names its
+  skill and plugin from the automation's description, and it can still be
+  disabled or turned off. When the plugin answers again, the scribe is shown and managed
   as before.
-- Nothing about supplied scribes is kept in Knowledge itself: reloading
-  Knowledge or the plugin, or restarting the Gateway, changes nothing until the
-  page asks again.
+- Knowledge keeps nothing else about supplied scribes: reloading Knowledge or
+  the plugin, or restarting the Gateway, changes nothing until the page asks
+  again.
 
 ## States
 

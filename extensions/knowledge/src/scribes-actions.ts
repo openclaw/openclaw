@@ -9,6 +9,7 @@ import {
   runPrompt,
   SCRIBE_SESSION_TARGET,
   scribeAutomationName,
+  suppliedDescription,
   scribeDeclarationKey,
   scribeLabel,
   scribeSetup,
@@ -111,6 +112,9 @@ async function declareScribe(
   const enabled = declaration.enabled ?? keep?.enabled ?? !replaced.some((job) => !job.enabled);
   const definition = {
     name: scribeAutomationName(scribe),
+    ...(scribe.supplied && {
+      description: suppliedDescription(scribe.skill, scribe.supplied.plugin.name),
+    }),
     sessionKey,
     sessionTarget: SCRIBE_SESSION_TARGET,
     enabled,

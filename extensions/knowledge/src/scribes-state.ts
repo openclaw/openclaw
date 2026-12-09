@@ -5,6 +5,7 @@ import type { Page } from "./page-context.js";
 import {
   allScribes,
   AUTOMATION_PREFIX,
+  SUPPLIED_DESCRIPTION,
   checkRunMessage,
   SCRIBE_SESSION_TARGET,
   scribeDeclarationKey,
@@ -40,6 +41,7 @@ type ScribeSession = {
 export type ScribeJob = {
   id: string;
   name?: string;
+  description?: string;
   declarationKey?: string;
   agentId?: string;
   enabled: boolean;
@@ -338,7 +340,8 @@ const DECLARATION_PREFIX = "knowledge:scribe:";
 
 /**
  * Scribes for automations whose declaration key names no scribe in the catalog: the plugin that
- * supplied it was turned off or removed. Titled from the automation's name.
+ * supplied it was turned off or removed. Titled from the automation's name, with the skill and
+ * plugin its description records.
  */
 function unavailableScribes(jobs: Map<string, ScribeJob[]>): ScribeDefinition[] {
   const known = new Set(allScribes().map((scribe) => scribeDeclarationKey(scribe.id)));
@@ -348,7 +351,17 @@ function unavailableScribes(jobs: Map<string, ScribeJob[]>): ScribeDefinition[] 
       const id = key.slice(DECLARATION_PREFIX.length);
       const name = keyed.find((job) => job.name)?.name;
       const title = name?.startsWith(AUTOMATION_PREFIX) ? name.slice(AUTOMATION_PREFIX.length) : id;
-      return { id, title, skill: "", icon: "box", tone: "teal", modes: [], unavailable: true };
+      const [, skill = "", plugin] =
+        SUPPLIED_DESCRIPTION.exec(keyed.find((job) => job.description)?.description ?? "") ?? [];
+      return {
+        id,
+        title,
+        skill,
+        icon: "box",
+        tone: "teal",
+        modes: [],
+        unavailable: plugin ? { plugin } : {},
+      };
     });
 }
 
@@ -364,8 +377,7 @@ async function findJobs(host: ScribeReader, agentId: string) {
         isRecord(job) &&
         typeof job.id === "string" &&
         typeof job.declarationKey === "string" &&
-        job.declarationKey.startsWith(DECLARATION_PREFIX) &&
-        job.declarationKey.length > DECLARATION_PREFIX.length
+        job.declarationKey.startsWith(DECLARATION_PREFIX)
       ) {
         // SAFETY: a scheduler job row; the fields the view reads are optional or checked.
         jobs.set(job.declarationKey, [...(jobs.get(job.declarationKey) ?? []), job as ScribeJob]);

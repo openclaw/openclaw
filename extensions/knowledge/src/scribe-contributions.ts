@@ -31,7 +31,8 @@ export type SuppliedScribe = {
   purpose: string;
   work: string;
   counts: string;
-  schedule?: { cron: string; words: string };
+  /** Cron expression of its ongoing runs, in a form the Scribes page words itself. */
+  schedule?: string;
   settings: readonly SuppliedSetting[];
   /** Settings lines only scheduled runs carry, such as how much one run takes on. */
   scheduledLines: readonly string[];
@@ -40,7 +41,8 @@ export type SuppliedScribe = {
 };
 
 const ID = /^[a-z][a-z0-9-]{0,47}$/;
-const CRON = /^\S+( \S+){4}$/;
+// Hourly at a minute, daily, weekly on one day, or weekdays at one or more hours.
+const CRON = /^\d{1,2} (\* \* \* \*|\d{1,2} \* \* (\*|[0-7])|\d{1,2}(,\d{1,2})* \* \* 1-5)$/;
 const MAX_SETTINGS = 4;
 const MAX_CHOICES = 6;
 const MAX_COMBINATIONS = 64;
@@ -126,11 +128,8 @@ export function parseSuppliedScribe(
     ? (["ongoing", "once"] as const).filter((mode) => (value.modes as unknown[]).includes(mode))
     : [];
   const schedule =
-    isRecord(value.schedule) &&
-    typeof value.schedule.cron === "string" &&
-    CRON.test(value.schedule.cron.trim()) &&
-    line(value.schedule.words, 120)
-      ? { cron: value.schedule.cron.trim(), words: line(value.schedule.words, 120)! }
+    typeof value.schedule === "string" && CRON.test(value.schedule.trim())
+      ? value.schedule.trim()
       : undefined;
   const rawSettings = value.settings === undefined ? [] : value.settings;
   const settings = Array.isArray(rawSettings) ? rawSettings.map(setting) : [undefined];

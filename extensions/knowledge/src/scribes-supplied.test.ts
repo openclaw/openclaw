@@ -16,7 +16,7 @@ const gbrain = (work: string, earlier: unknown[] = []) => ({
   work,
   counts: "pages read, imported and left pending",
   modes: ["ongoing", "once"],
-  schedule: { cron: "0 9 * * *", words: "every day at 9:00 AM" },
+  schedule: "0 * * * *",
   settings: [
     {
       id: "since",
@@ -63,7 +63,8 @@ it("lists, starts and schedules a scribe another plugin supplies, and nothing it
   expect(add).toMatchObject({
     declarationKey: "knowledge:scribe:gbrain",
     name: "Knowledge scribe · Learn from GBrain",
-    schedule: { kind: "cron", expr: "0 9 * * *" },
+    description: "Follows the knowledge-gbrain-ingest skill from Learn from GBrain.",
+    schedule: { kind: "cron", expr: "0 * * * *" },
   });
   const message = (add.payload as { message: string }).message;
   expect(message).toContain("- GBrain pages: every page, whenever it last changed.");
@@ -80,11 +81,12 @@ it("keeps a supplied scribe's automation while its plugin is gone and upgrades i
   const job = {
     id: "job-gbrain",
     name: "Knowledge scribe · Learn from GBrain",
+    description: "Follows the knowledge-gbrain-ingest skill from Learn from GBrain.",
     declarationKey: "knowledge:scribe:gbrain",
     enabled: true,
     sessionKey: "s-gbrain",
     sessionTarget: "current",
-    schedule: { kind: "cron", expr: "0 9 * * *" },
+    schedule: { kind: "cron", expr: "0 * * * *" },
     payload: { kind: "agentTurn", message: saved },
     state: {},
   };
@@ -102,6 +104,10 @@ it("keeps a supplied scribe's automation while its plugin is gone and upgrades i
       ([method]) => method.startsWith("cron.") && method !== "cron.list" && method !== "cron.runs",
     ),
   ).toEqual([]);
+  gone.ui.s.scribe = "gbrain";
+  const detail = (await gone.render()).textContent;
+  expect(detail).toContain("Every hour, on the hour");
+  expect(detail).toContain("knowledge-gbrain-ingest skill · ships with Learn from GBrain");
 
   const back = fixture({
     jobs: [job],

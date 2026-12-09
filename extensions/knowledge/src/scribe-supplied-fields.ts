@@ -9,13 +9,14 @@ import {
 } from "./scribes-catalog.js";
 
 /**
- * "How often" when the scribe runs both once and ongoing, then one list per setting, from
- * `initial` options when given. Labels come from the plugin; the page only lays them out.
+ * "How often" when the scribe runs both once and ongoing, with `schedule` in words under Keep
+ * learning, then one list per setting, from `initial` options when given. Labels come from the plugin; the page only lays them out.
  */
 export function suppliedFields(
   scribe: ScribeDefinition,
   changed: () => void,
   initial = suppliedDefaults(scribe.supplied),
+  schedule = "",
 ) {
   const supplied = scribe.supplied;
   let mode: ScribeMode = scribe.modes[0]!;
@@ -35,11 +36,7 @@ export function suppliedFields(
               ? "knowledge.scribeDialog.keepLearning"
               : "knowledge.scribeDialog.once",
           ),
-          value === "ongoing"
-            ? t("knowledge.scribeDialog.supplied.ongoingHint", {
-                schedule: supplied?.schedule?.words ?? "",
-              })
-            : t("knowledge.scribeDialog.supplied.onceHint"),
+          value === "ongoing" ? schedule : t("knowledge.scribeDialog.supplied.onceHint"),
           false,
           () => {
             mode = value;

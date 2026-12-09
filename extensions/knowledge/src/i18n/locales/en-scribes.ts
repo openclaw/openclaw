@@ -12,6 +12,8 @@ export default {
       missing: "Session unavailable",
     },
     schedule: {
+      hourly: "Every hour, on the hour",
+      hourlyAt: "Every hour at :{minute}",
       daily: "Daily, {time}",
       weekly: "Weekly on {day}, {time}",
       weekdays: "Weekdays, {times}",
@@ -50,7 +52,7 @@ export default {
     foundMemorySize: "Found Memory on {agent} · MEMORY.md {size} KB",
     started: "Started {scribe}.",
     intro:
-      "Scribes keep {store} up to date on their own. Each one uses a session that follows a skill shipped with Knowledge, once or on a schedule. Open one any time to see exactly what it did.",
+      "Scribes keep {store} up to date on their own. Each one uses a session that follows a skill from Knowledge or another plugin, once or on a schedule. Open one any time to see exactly what it did.",
     groups: {
       on: "On · {count}",
       available: "Available · {count}",
@@ -139,7 +141,7 @@ export default {
       cadenceOngoing: "Ongoing",
       cadenceOnce: "Once",
       unavailable:
-        "The plugin that added this scribe is turned off or removed. Its automation keeps its schedule and run message: turn the plugin back on, or disable or turn off the scribe here.",
+        "The plugin that adds this scribe is off or was removed. The scribe keeps running on its schedule. Turn the plugin back on to change its settings, or disable or turn off the scribe here.",
       unavailableShort: "Its plugin is off or removed",
     },
     catalog: {
@@ -248,7 +250,6 @@ export default {
     once: "Once",
     startingFrom: "Starting from",
     supplied: {
-      ongoingHint: "Runs {schedule}.",
       onceHint: "Works through the settings below, then stops.",
     },
     granola: {

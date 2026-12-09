@@ -83,8 +83,9 @@ export type ScribeDefinition = {
   /**
    * An automation with a scribe's declaration key whose scribe no plugin supplies now: its
    * plugin was turned off or removed. It keeps running as saved and can be paused or turned off.
+   * `plugin` names the plugin as the automation recorded it.
    */
-  unavailable?: true;
+  unavailable?: { plugin?: string };
 };
 
 /** Schedule an ongoing conversations scribe uses: daily at 4:00 AM in the operator's timezone. */
@@ -213,6 +214,10 @@ export const scribeById = (id: string) =>
 export const scribeLabel = (scribe: ScribeDefinition) => `Scribe · ${scribe.title}`;
 /** How the name of every scribe automation begins. */
 export const AUTOMATION_PREFIX = "Knowledge scribe · ";
+/** Description of a supplied scribe's automation; the page reads its skill and plugin back. */
+export const suppliedDescription = (skill: string, plugin: string) =>
+  `Follows the ${skill} skill from ${plugin}.`;
+export const SUPPLIED_DESCRIPTION = /^Follows the (\S+) skill from (.+)\.$/;
 /** Name of the automation an ongoing scribe runs on. */
 export const scribeAutomationName = (scribe: ScribeDefinition) =>
   `${AUTOMATION_PREFIX}${scribe.title}`;
@@ -260,7 +265,7 @@ export function suppliedDefaults(supplied: SuppliedScribe | undefined): Supplied
     choices: Object.fromEntries(
       (supplied?.settings ?? []).map((setting) => [setting.id, setting.default]),
     ),
-    ...(supplied?.schedule && { schedule: supplied.schedule.cron }),
+    ...(supplied?.schedule && { schedule: supplied.schedule }),
   };
 }
 
@@ -330,7 +335,7 @@ const MEMORY_WORDS: Record<MemorySource, string> = {
 };
 
 /** Schedules Change schedule offers an ongoing scribe by name; any other is a custom one. */
-const SCHEDULE_CHOICES: Partial<Record<BuiltInScribeId, readonly string[]>> = {
+export const SCHEDULE_CHOICES: Partial<Record<ScribeId, readonly string[]>> = {
   "claim-consolidation": [REVIEW_WEEKLY_SCHEDULE, REVIEW_NIGHTLY_SCHEDULE],
   conversations: [CONVERSATIONS_SCHEDULE],
   granola: [GRANOLA_SCHEDULE],
@@ -338,16 +343,6 @@ const SCHEDULE_CHOICES: Partial<Record<BuiltInScribeId, readonly string[]>> = {
 };
 /** An offered cron schedule in words ("weekly, Sundays at 3:45 AM"); undefined for any other. */
 export const scheduleWords = (expr: string): string | undefined => SCHEDULE_WORDS[expr];
-/** The schedules Change schedule offers a scribe by name, with their words. */
-export function offeredSchedules(scribe: ScribeDefinition): { expr: string; words: string }[] {
-  if (scribe.supplied?.schedule) {
-    return [{ expr: scribe.supplied.schedule.cron, words: scribe.supplied.schedule.words }];
-  }
-  return (isBuiltIn(scribe.id) ? (SCHEDULE_CHOICES[scribe.id] ?? []) : []).map((expr) => ({
-    expr,
-    words: scheduleWords(expr) ?? expr,
-  }));
-}
 
 // "a, b and c".
 const listWords = (items: string[]) =>

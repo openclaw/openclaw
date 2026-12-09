@@ -40,6 +40,8 @@ export type StartDialogInput = {
   canAdmin: boolean;
   /** The Control UI's base path, for links to the Plugins page. */
   basePath: string;
+  /** A supplied scribe's schedule in the page's words. */
+  schedule?: string;
   /**
    * Starts the scribe with its choices and the text shown: a once run's prompt, or an ongoing
    * scribe's run message. A rejection keeps the dialog open with the error.
@@ -638,7 +640,7 @@ export function openStartDialog(input: StartDialogInput) {
     pluginReady = notice.ready;
   }
   if (scribe.supplied) {
-    const fields = suppliedFields(scribe, changed);
+    const fields = suppliedFields(scribe, changed, undefined, input.schedule);
     frame.body.append(...fields.nodes);
     mode = fields.mode;
     options = fields.options;
