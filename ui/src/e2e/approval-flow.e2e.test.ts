@@ -234,23 +234,22 @@ suite.define(() => {
       } else {
         await pending.press("Enter");
       }
-      const selectedTitle = dialog.locator(".exec-approval-heading");
-      await expect(selectedTitle).toContainText(other.label);
-      await expect(dialog.locator(".exec-approval-command")).toHaveText(
-        "Preview violet survey notes",
-      );
-      await expect(selectedTitle).toBeFocused();
+      const selectedHeading = dialog.locator(".exec-approval-heading");
+      const isFocused = (element: Element) => element === element.ownerDocument.activeElement;
+      await expect.poll(() => selectedHeading.textContent()).toContain(other.label);
+      await expect
+        .poll(() => dialog.locator(".exec-approval-command").textContent())
+        .toBe("Preview violet survey notes");
+      await expect.poll(() => selectedHeading.evaluate(isFocused)).toBe(true);
       await page.keyboard.press("Tab");
-      await expect(
-        dialog.getByRole("button", { name: "Request details", exact: true }),
-      ).toBeFocused();
+      const details = dialog.getByRole("button", { name: "Request details", exact: true });
+      await expect.poll(() => details.evaluate(isFocused)).toBe(true);
       await page.keyboard.press("Shift+Tab");
-      await expect(
-        dialog.getByRole("button", { name: /: Preview amber star chart$/ }),
-      ).toBeFocused();
+      const remaining = dialog.getByRole("button", { name: /: Preview amber star chart$/ });
+      await expect.poll(() => remaining.evaluate(isFocused)).toBe(true);
       await page.keyboard.press("Escape");
-      await expect(dialog).toBeHidden();
-      await expect(opener).toBeFocused();
+      await dialog.waitFor({ state: "hidden" });
+      await expect.poll(() => opener.evaluate(isFocused)).toBe(true);
       expect(await gateway.getRequests("approval.resolve")).toHaveLength(0);
     },
   );
