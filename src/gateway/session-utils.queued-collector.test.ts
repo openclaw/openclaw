@@ -31,6 +31,7 @@ import {
   replaceSessionEntrySync,
 } from "../config/sessions/session-accessor.js";
 import { clearAgentRunContext } from "../infra/agent-run-registry.js";
+import { beginSessionEffect } from "../sessions/session-controller.lifecycle.js";
 import { rpcSourceTesting } from "../sessions/session-lifecycle-admission.test-support.js";
 import { onSessionLifecycleEvent } from "../sessions/session-lifecycle-events.js";
 import { captureAsyncWorkTracker } from "../shared/async-work-scope.js";
@@ -508,15 +509,37 @@ describe("queued collector session projection", () => {
     }
   });
 
-  it("allows an administrator to stop the exact queued child", async () => {
+  it("stops the exact queued child after a sibling turn's terminal writer settles", async () => {
     const { entry } = await createQueuedReservation();
     const unrelated = await createQueuedReservation("unrelated");
-    const respond = await abortCollector(
+    const { storePath } = await loadGatewaySessionEntryReadOnlyAsync(entry.childSessionKey);
+    const context = requestContext();
+    const joining = createDeferred();
+    const writer = await beginSessionEffect({
+      scope: storePath,
+      identities: [entry.childSessionKey],
+      run: { runId: "finished-chat", sessionKey: entry.childSessionKey },
+      resolveGatewayContext: context.resolveGatewayContext,
+      isSettling: () => {
+        joining.resolve();
+        return true;
+      },
+    });
+    const stopping = abortCollector(
       { key: entry.childSessionKey, runId: entry.runId, agentId: "main" },
-      requestContext(),
+      context,
       operatorClient("administrator", true),
     );
-    expectAborted(respond, entry.runId);
+    try {
+      await awaitGateBeforeSettlement(
+        joining.promise,
+        stopping,
+        "Stop returned before the terminal writer settled",
+      );
+    } finally {
+      writer.release();
+    }
+    expectAborted(await stopping, entry.runId);
     expect(subagentRuns.get(entry.runId)?.collectorCompletion?.status).toBe("killed");
     expect(subagentRuns.get(entry.runId)?.execution.startedAt).toBeUndefined();
     expect(isSubagentRunQueued(unrelated.entry)).toBe(true);
