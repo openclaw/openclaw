@@ -24,6 +24,7 @@ describe("normalization-core/string-coerce", () => {
 
   it.each([
     [7.9, 7, "7"],
+    [1e21, 1e21, "1e+21"],
     [-7.9, -7, "-7"],
     [-0.5, -0, "0"],
     [0, 0, "0"],
