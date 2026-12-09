@@ -6,11 +6,13 @@ import {
   type ExecApprovalDecision,
   type ExecApprovalRequest,
 } from "../app/exec-approval.ts";
+import { composerInputFocusElement } from "../lib/composer-input.ts";
 import {
   KEYBOARD_SHORTCUT_COMBOS,
   matchesShortcutCombo,
 } from "../lib/keyboard-shortcut-contract.ts";
 import { t } from "../lib/reactive/i18n.ts";
+import { listen } from "../lib/reactive/listener.ts";
 import { areUiSessionKeysEquivalent } from "../lib/sessions/session-key.ts";
 import { defineSolidBridge, type SolidBridgeElement } from "../lib/solid-bridge.ts";
 import { ApprovalAgentAvatar } from "./approval-agent.tsx";
@@ -24,6 +26,8 @@ import {
   ExecApprovalCard,
   resolveApprovalDecisions,
 } from "./exec-approval-card-solid.tsx";
+import { activeElement } from "./focus-navigation.ts";
+import type { OpenClawModalDialog } from "./modal-dialog.tsx";
 import "./modal-dialog.tsx";
 
 export type ExecApprovalProps = {
@@ -179,13 +183,21 @@ export const ExecApproval = defineSolidBridge<{ props?: ExecApprovalProps }, Met
       event.preventDefault();
       void decide?.(request.id, decision);
     };
-    const handleCancel = (event: Event) => {
-      if (deciding() || bridgeProps.props?.busy) {
-        event.preventDefault();
-      } else {
-        // Dismissal closes the view; it never denies the pending request.
-        setExplicitlyOpen(false);
-      }
+    const bindDismissal = (dialog: OpenClawModalDialog) => {
+      const opener = activeElement(host);
+      const pane = opener?.closest("openclaw-chat-pane");
+      listen(dialog, "modal-cancel", (event) => {
+        if (deciding() || bridgeProps.props?.busy) {
+          event.preventDefault();
+        } else {
+          const composer = pane?.composerElement;
+          if (!opener?.isConnected && composer) {
+            dialog.setReturnFocusTarget(composerInputFocusElement(composer));
+          }
+          // Dismissal closes the view; it never denies the pending request.
+          setExplicitlyOpen(false);
+        }
+      });
     };
     return (
       <>
@@ -197,7 +209,7 @@ export const ExecApproval = defineSolidBridge<{ props?: ExecApprovalProps }, Met
               readApprovalTime(active()!.expiresAtMs),
             )}
             onKeyDown={handleKeydown}
-            onModal-cancel={handleCancel}
+            ref={bindDismissal}
           >
             <div class="exec-approval-modal-stack">
               <ExecApprovalCard
