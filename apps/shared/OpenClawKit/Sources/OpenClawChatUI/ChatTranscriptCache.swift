@@ -180,6 +180,8 @@ public actor OpenClawChatSQLiteTranscriptCache: OpenClawChatTranscriptCache,
                     arguments: StatementArguments(arguments),
                     context: context)
             }
+        } catch is CancellationError {
+            return []
         } catch {
             cacheLogger
                 .error("\(context, privacy: .public) read failed: \(error.localizedDescription, privacy: .public)")
