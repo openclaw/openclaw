@@ -190,3 +190,29 @@ it("uses host RAM off Linux and accepts only the documented config values", () =
   );
   expect(buildGatewayReloadPlan(["gateway.resources.profile"]).restartGateway).toBe(true);
 });
+
+it("resolves a nominal 8 GiB host VM (~7.68 GiB after firmware/kernel reservations) to standard", () => {
+  // Real 8 GiB Linux VMs report slightly under 8 GiB via os.totalmem() (e.g. 8243515392 B = 7.68 GiB).
+  const vm8GiBReported = 8_243_515_392;
+  vi.mocked(os.totalmem).mockReturnValue(vm8GiBReported);
+  vi.mocked(os.availableParallelism).mockReturnValue(4);
+
+  expect(predictGatewayResourceProfile("auto")).toBe("standard");
+  expect(initializeGatewayResourceProfile({ profile: "auto" })).toEqual({
+    configured: "auto",
+    profile: "standard",
+    reason: "capacity",
+    memoryLimitBytes: vm8GiBReported,
+    memoryLimitSource: "host",
+    cpus: 4,
+  });
+
+  // Hosts clearly below 7.5 GiB (e.g. 6 GiB or 4 GiB VMs) still resolve to lean.
+  vi.mocked(os.totalmem).mockReturnValue(6 * GiB);
+  expect(predictGatewayResourceProfile("auto")).toBe("lean");
+  expect(initializeGatewayResourceProfile({ profile: "auto" })).toMatchObject({
+    profile: "lean",
+    reason: "memory",
+    memoryLimitSource: "host",
+  });
+});

@@ -5,6 +5,10 @@ import { notifyListeners, registerListener } from "../shared/listeners.js";
 import { readEffectiveMemoryLimit } from "./host-memory.js";
 
 const LEAN_PROFILE_MEMORY_THRESHOLD_BYTES = 8 * 1024 ** 3;
+// Nominal 8 GiB VMs report slightly under 8 GiB to the guest OS after firmware
+// and kernel reservations (e.g. ~7.68 GiB on Linux). Allow a 512 MiB margin for
+// host-reported RAM while keeping the exact 8 GiB threshold for explicit cgroup-v2 limits.
+const LEAN_PROFILE_HOST_MEMORY_THRESHOLD_BYTES = 7.5 * 1024 ** 3;
 
 export type ResourceProfile = "standard" | "lean";
 
@@ -31,12 +35,16 @@ const owner = resolveGlobalSingleton(
 
 function resolveProfile(
   configured: GatewayResourceProfile["configured"],
-  memoryLimitBytes: number,
+  memory: Pick<GatewayResourceProfile, "memoryLimitBytes" | "memoryLimitSource">,
 ): Pick<GatewayResourceProfile, "profile" | "reason"> {
   if (configured !== "auto") {
     return { profile: configured, reason: "explicit" };
   }
-  return memoryLimitBytes < LEAN_PROFILE_MEMORY_THRESHOLD_BYTES
+  const threshold =
+    memory.memoryLimitSource === "host"
+      ? LEAN_PROFILE_HOST_MEMORY_THRESHOLD_BYTES
+      : LEAN_PROFILE_MEMORY_THRESHOLD_BYTES;
+  return memory.memoryLimitBytes < threshold
     ? { profile: "lean", reason: "memory" }
     : { profile: "standard", reason: "capacity" };
 }
@@ -48,7 +56,7 @@ function resolveProfile(
 export function predictGatewayResourceProfile(
   configured: GatewayResourceProfile["configured"] | undefined,
 ): ResourceProfile {
-  return resolveProfile(configured ?? "auto", readEffectiveMemoryLimit().memoryLimitBytes).profile;
+  return resolveProfile(configured ?? "auto", readEffectiveMemoryLimit()).profile;
 }
 
 /** Resolve once at Gateway startup; readers never inspect config or host files. */
@@ -59,7 +67,7 @@ export function initializeGatewayResourceProfile(resources: GatewayConfig["resou
   const cpus = os.availableParallelism();
   owner.current = Object.freeze({
     configured,
-    ...resolveProfile(configured, memory.memoryLimitBytes),
+    ...resolveProfile(configured, memory),
     ...memory,
     cpus,
   });
