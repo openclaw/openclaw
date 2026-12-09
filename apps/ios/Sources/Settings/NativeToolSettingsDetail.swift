@@ -170,7 +170,7 @@ struct NativeToolSettingsDetail: View {
                 Button {
                     onTrySkill(String.localizedStringWithFormat(String(localized: "Use the %@ skill."), skill.name))
                 } label: {
-                    Label { Text("Try in chat") } icon: { Image(systemName: "bubble.left") }
+                    OpenClawFloatingActionLabel("Try in chat", systemImage: "bubble.left")
                         .frame(maxWidth: .infinity)
                 }
                 .openClawFloatingAction()

@@ -37,6 +37,40 @@ public struct OpenClawFloatingAction: ViewModifier {
     }
 }
 
+public struct OpenClawFloatingActionLabel: View {
+    let title: LocalizedStringKey
+    let systemImage: String
+
+    public init(_ title: LocalizedStringKey, systemImage: String) {
+        self.title = title
+        self.systemImage = systemImage
+    }
+
+    public var body: some View {
+        HStack(spacing: 7) {
+            Image(systemName: self.systemImage)
+                .font(.subheadline.weight(.semibold))
+                .accessibilityHidden(true)
+            Text(self.title)
+        }
+    }
+}
+
+public struct OpenClawFloatingActionSymbol: View {
+    let systemName: String
+    @ScaledMetric(relativeTo: .body) private var side: CGFloat = 21
+
+    public init(_ systemName: String) {
+        self.systemName = systemName
+    }
+
+    public var body: some View {
+        Image(systemName: self.systemName)
+            .font(.body.weight(.semibold))
+            .frame(width: self.side, height: self.side)
+    }
+}
+
 extension View {
     public func openClawFloatingAction(
         _ shape: OpenClawFloatingAction.Shape = .capsule,

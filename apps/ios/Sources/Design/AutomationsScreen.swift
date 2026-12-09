@@ -185,7 +185,7 @@ private struct AutomationList: View {
         .safeAreaBar(edge: .bottom) {
             if self.jobs.isEmpty, self.revision != nil, self.errorText == nil, self.gateway.canManage {
                 Button { self.showingEditor = true } label: {
-                    Label { Text("New automation") } icon: { Image(systemName: "plus") }
+                    OpenClawFloatingActionLabel("New automation", systemImage: "plus")
                         .padding(.horizontal, 8)
                 }
                 .openClawFloatingAction()

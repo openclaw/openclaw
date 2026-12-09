@@ -308,7 +308,7 @@ private struct ChatActivityGoalPage: View {
                         self.dismiss()
                     }
                 } label: {
-                    Image(systemName: "xmark").font(.body.weight(.semibold))
+                    OpenClawFloatingActionSymbol("xmark")
                 }
                 .openClawFloatingAction(.circle)
                 .accessibilityLabel(self.editing ? Text("Cancel") : Text("Close"))
@@ -316,7 +316,7 @@ private struct ChatActivityGoalPage: View {
                 Spacer(minLength: 0)
                 if let goal, self.editing {
                     Button { self.perform(.edit(self.objective), goal: goal) } label: {
-                        Image(systemName: "checkmark").font(.body.weight(.semibold))
+                        OpenClawFloatingActionSymbol("checkmark")
                             .opacity(self.pending ? 0 : 1)
                             .overlay { if self.pending { ProgressView().controlSize(.small) } }
                     }
@@ -371,7 +371,7 @@ private struct ChatActivityGoalPage: View {
                 HStack {
                     if self.controls.clear, !retry {
                         Button { self.confirmsDelete = true } label: {
-                            Image(systemName: "trash").foregroundStyle(Color(uiColor: .systemRed))
+                            OpenClawFloatingActionSymbol("trash").foregroundStyle(Color(uiColor: .systemRed))
                                 .opacity(self.pending && operation?.action == .clear ? 0 : 1)
                                 .overlay { if self.pending,
                                               operation?.action == .clear { ProgressView().controlSize(.small) }
@@ -408,13 +408,11 @@ private struct ChatActivityGoalPage: View {
                         let active = goal.status == .active
                         let busy = self.pending && (operation?.action == .pause || operation?.action == .resume)
                         Button { self.perform(active ? .pause : .resume, goal: goal) } label: {
-                            HStack(spacing: 7) {
-                                Image(systemName: active ? "pause.fill" : "play.fill")
-                                    .font(.subheadline.weight(.semibold))
-                                Text(active ? LocalizedStringKey("Pause") : LocalizedStringKey("Resume"))
-                            }
-                            .opacity(busy ? 0 : 1)
-                            .overlay { if busy { ProgressView().controlSize(.small) } }
+                            OpenClawFloatingActionLabel(
+                                active ? "Pause" : "Resume",
+                                systemImage: active ? "pause.fill" : "play.fill")
+                                .opacity(busy ? 0 : 1)
+                                .overlay { if busy { ProgressView().controlSize(.small) } }
                         }
                         .openClawFloatingAction(prominent: !active)
                         .disabled(resumeBusy)
@@ -746,7 +744,7 @@ private struct ChatActivityProgressPage: View {
             HStack(spacing: 10) {
                 if self.viewModel.progressCardStoreAvailable == true {
                     Button { self.confirmsClear = true } label: {
-                        Image(systemName: "trash").foregroundStyle(Color(uiColor: .systemRed))
+                        OpenClawFloatingActionSymbol("trash").foregroundStyle(Color(uiColor: .systemRed))
                     }
                     .openClawFloatingAction(.circle)
                     .accessibilityLabel(Text("Clear saved plan for everyone"))
@@ -770,7 +768,7 @@ private struct ChatActivityProgressPage: View {
                         self.viewModel.requestProgressCardRefresh()
                     } label: {
                         // Busy keeps the button's size: a spinner takes the label's place.
-                        self.actionLabel("Refresh", symbol: "arrow.clockwise")
+                        OpenClawFloatingActionLabel("Refresh", systemImage: "arrow.clockwise")
                             .opacity(plan.refreshPending ? 0 : 1)
                             .overlay { if plan.refreshPending {
                                 OpenClawRingSpinner(lineWidth: 1.75).frame(width: 16, height: 16)
@@ -782,7 +780,7 @@ private struct ChatActivityProgressPage: View {
                     .accessibilityIdentifier("chat-activity-progress-refresh")
                 }
                 Button(action: self.onHide) {
-                    self.actionLabel("Hide", symbol: "eye.slash")
+                    OpenClawFloatingActionLabel("Hide", systemImage: "eye.slash")
                 }
                 .openClawFloatingAction()
                 .accessibilityLabel(Text("Hide plan"))
@@ -792,13 +790,6 @@ private struct ChatActivityProgressPage: View {
         .padding(.horizontal, 16)
         .padding(.top, 4)
         .padding(.bottom, 8)
-    }
-
-    private func actionLabel(_ title: LocalizedStringKey, symbol: String) -> some View {
-        HStack(spacing: 7) {
-            Image(systemName: symbol).font(.subheadline.weight(.semibold))
-            Text(title)
-        }
     }
 
     /// The checklist already counts the steps, so the bar carries no count. A spinner shows only while the agent
