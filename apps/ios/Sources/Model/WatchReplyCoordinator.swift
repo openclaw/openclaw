@@ -58,14 +58,26 @@ enum WatchMessageLegacyDefaults {
         return Snapshot(legacyImport: legacyImport, queueData: queueData, metadataData: metadataData)
     }
 
-    static func finish(_ snapshot: Snapshot, defaults: UserDefaults) throws -> Bool {
+    static func finish(_ snapshot: Snapshot, retaining indices: IndexSet = [], defaults: UserDefaults) throws -> Bool {
         // Check both keys before removing either. A changed source must remain retryable;
         // a crash between removals is safe because SQLite retained per-ID import receipts.
         let queueData = try self.data(self.queueKey, defaults: defaults)
         let metadataData = try self.data(self.metadataKey, defaults: defaults)
         guard queueData == snapshot.queueData, metadataData == snapshot.metadataData
         else { return false }
-        self.removeAll(defaults)
+        if indices.isEmpty {
+            self.removeAll(defaults)
+        } else if let queueData {
+            if indices.count < snapshot.legacyImport.messages.count {
+                guard let rows = try JSONSerialization.jsonObject(with: queueData) as? [[String: Any]] else {
+                    throw WatchMessagingError.admissionUnavailable
+                }
+                try defaults.set(
+                    JSONSerialization.data(withJSONObject: indices.map { rows[$0] }),
+                    forKey: self.queueKey)
+            }
+            defaults.removeObject(forKey: self.metadataKey)
+        }
         return true
     }
 

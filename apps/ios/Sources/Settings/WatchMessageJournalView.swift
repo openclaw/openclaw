@@ -102,11 +102,6 @@ struct WatchMessageJournalView: View {
                     .font(OpenClawType.caption)
                     .foregroundStyle(.secondary)
             }
-            if entry.skippedConflictingCopy {
-                Text("An older copy was different, so this iPhone didn’t send it.")
-                    .font(OpenClawType.caption)
-                    .foregroundStyle(.secondary)
-            }
             if case let .reply(text) = entry.receipt?.terminal?.outcome {
                 DisclosureGroup {
                     Text(verbatim: text)

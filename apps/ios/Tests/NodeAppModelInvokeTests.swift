@@ -7434,6 +7434,26 @@ private final class TimingOutDeviceStatusService: DeviceStatusServicing {
         #expect(defaults.object(forKey: queueKey) == nil)
     }
 
+    @Test @MainActor func `legacy cleanup keeps only the unseen forgotten source`() throws {
+        let suite = "watch-legacy-source-\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let queueKey = "watch.chat.command.queue.v1"
+        let queue = Data(#"""
+        [{"gatewayStableID":"gw","event":{"commandId":"known","command":"send-chat","transport":"sendMessage"}},
+         {"gatewayStableID":"forgotten","extra":42,
+          "event":{"commandId":"unseen","command":"send-chat","transport":"sendMessage"}}]
+        """#.utf8)
+        defaults.set(queue, forKey: queueKey)
+        let snapshot = try WatchMessageLegacyDefaults.prepare(defaults)
+        #expect(try WatchMessageLegacyDefaults.finish(snapshot, retaining: IndexSet(integer: 1), defaults: defaults))
+        let remaining = try #require(defaults.data(forKey: queueKey))
+        let rows = try #require(JSONSerialization.jsonObject(with: remaining) as? [[String: Any]])
+        #expect(rows.count == 1)
+        #expect(rows.first?["extra"] as? Int == 42)
+        #expect(try WatchMessageLegacyDefaults.prepare(defaults).legacyImport.messages.map(\.id) == ["unseen"])
+    }
+
     @Test(arguments: ["before-stage", "before-commit"])
     @MainActor func `gateway Forget accounts for legacy writes before irreversible cleanup`(
         writeAt: String) async throws

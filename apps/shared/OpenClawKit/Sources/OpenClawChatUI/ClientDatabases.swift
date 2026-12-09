@@ -506,11 +506,6 @@ extension OpenClawClientDatabases {
         self.registerOutboxQueueModeMigration(&migrator)
         self.registerComposerDraftsMigration(&migrator)
         self.registerOutboxReplyMigration(&migrator)
-        migrator.registerMigration("client-state-watch-message-conflict-note") { db in
-            try db.execute(sql: """
-            ALTER TABLE watch_message_journal ADD COLUMN skipped_conflicting_copy BOOLEAN NOT NULL DEFAULT 0
-            """)
-        }
         try migrator.migrate(queue)
         return queue
     }

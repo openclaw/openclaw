@@ -1142,6 +1142,7 @@ final class NodeAppModel {
             self.preparedWatchJournal = nil
             _ = try await self.watchMessageJournal()
             guard self.clientDatabases === clientDatabases else { throw CancellationError() }
+            guard try !WatchMessageLegacyDefaults.prepare(.standard).hasSource else { return false }
             try clientDatabases.stageGatewayRemoval(gatewayID: gatewayID)
             if GatewayStableIdentifier.key(self.chatTranscriptCacheGatewayID) == gatewayKey {
                 self.invalidateChatSessionRoutingRestore()
@@ -6916,11 +6917,13 @@ extension NodeAppModel {
             let journal = databases.watchMessages
             if self.preparedWatchJournal !== journal {
                 let snapshot = try WatchMessageLegacyDefaults.prepare(.standard)
-                try await journal.importLegacy(snapshot.legacyImport, nowMs: WatchMessagingPayloadCodec.nowMs())
+                let retained = try await journal.importLegacy(
+                    snapshot.legacyImport,
+                    nowMs: WatchMessagingPayloadCodec.nowMs())
                 guard self.clientDatabases === databases else { throw CancellationError() }
                 // Another caller may have completed this same preparation while import awaited.
                 guard self.preparedWatchJournal !== journal else { return journal }
-                guard try WatchMessageLegacyDefaults.finish(snapshot, defaults: .standard) else {
+                guard try WatchMessageLegacyDefaults.finish(snapshot, retaining: retained, defaults: .standard) else {
                     throw WatchMessagingError.admissionUnavailable
                 }
                 self.preparedWatchJournal = journal

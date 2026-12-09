@@ -552,20 +552,15 @@ from their original submission, not the most recent retry. Expiration stops
 automatic delivery and reply replay; it does not cancel remote work or delete
 the Gateway conversation. Expired app-local copies are removed on the next
 delivery operation or when the delivery list opens, not by a background timer.
-Messages marked **Needs review** disappear when you discard them, forget their
-Gateway, or an older app records their ID as retired.
+Previously saved messages marked **Needs review** remain on iPhone until you
+discard them or forget their Gateway.
 
 The phone retains hash-only import markers after Discard or Forget so an older
 app's saved queue cannot restore identical deleted text on a later upgrade.
-If an older copy conflicts with a saved message, iPhone keeps the saved text
-and delivery status. A line on that message explains why the older copy was
-skipped. If the saved copy has expired, iPhone removes it and checks the older
-copy in the same import. If the saved message is gone and the older
-app supplies different text under its ID with no record of retirement, iPhone
-keeps the original queue for recovery. It also keeps the queue when an unseen
-message belongs to a previously forgotten Gateway, even after re-pairing.
-In either case, Message Delivery shows a recovery error. Contact support to
-recover that queue. **Reset Onboarding** deliberately erases all local
+If an older copy uses an ID the iPhone has already saved or imported, the
+iPhone drops that copy and continues with the next message. An unseen message
+from a forgotten Gateway stays in the old queue without holding up new sends.
+**Reset Onboarding** deliberately erases all local
 client state, including the old queue and its import markers; it is not a
 targeted message deletion.
 

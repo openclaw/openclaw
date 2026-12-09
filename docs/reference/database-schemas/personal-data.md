@@ -70,21 +70,11 @@ Old Watch UserDefaults are decoded and reconciled in one SQLite transaction
 whenever the phone prepares its journal. Imported rows and their hash receipts
 commit together before cleanup checks that both source blobs are unchanged.
 This also recovers messages written by an older app after downgrade. Unprovable
-queued text becomes **Needs review**, never an automatic send. On an ID
-collision with a visible, unexpired message, the journal keeps the saved
-message, marks its `skipped_conflicting_copy` flag for display, and continues
-the import. The transaction prunes expired rows once using its start time and
-the caller’s time, whichever is later. The same import applies the existing
-receipt, retirement, and forgotten-Gateway rules to the remaining rows.
-For a modern winner, the import receipt fingerprints the skipped legacy body.
-An unseen ID belonging to a previously forgotten Gateway rolls back the
-transaction, including after re-pairing. A different, unretired legacy body
-with only a saved fingerprint or a dismissed receipt also requires recovery.
-The original queue stays available and no import receipt is written for that attempt.
+queued text becomes **Needs review**, never an automatic send. An existing
+import receipt or journal row suppresses an older copy with the same ID. An unseen, unretired message from a forgotten Gateway stays in the old
+queue without a receipt. Other entries commit and can be cleared normally.
 
-Discard, Gateway Forget, or the old app’s recent-ID record retires imported
-text, including text marked with a conflict. A recent ID alone cannot retire
-a modern command or receipt. The legacy message’s hash-only
+Imported text remains until explicit discard or Gateway Forget. Its hash-only
 receipt has no timed expiry and survives both actions, so an identical old
 snapshot cannot resurrect deleted text. This storage grows per legacy ID and is
 removed only by a full onboarding reset, which clears the old UserDefaults
