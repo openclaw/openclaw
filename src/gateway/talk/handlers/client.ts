@@ -430,6 +430,7 @@ export const talkClientHandlers: GatewayRequestHandlers = {
               agentId: target.agentId,
               message,
               idempotencyKey,
+              ...(params.workContext ? { workContext: params.workContext } : {}),
               suppressCommandInterpretation: true,
               systemInputProvenance: {
                 kind: "internal_system",

@@ -6,6 +6,7 @@ import {
   TALK_TURN_SCOPED_EVENT_TYPES,
 } from "../talk-event-vocabulary.js";
 import { closedObject } from "./closed-object.js";
+import { ChatWorkContextSchema } from "./logs-chat.js";
 import { NonEmptyString, SecretInputSchema } from "./primitives.js";
 import { GatewayEventLoopHealthSchema } from "./runtime-vitals.js";
 import { stringLiteralUnion } from "./string-literal-union.js";
@@ -141,6 +142,7 @@ export const TalkClientCreateParamsSchema = closedObject({
 });
 
 export const TalkClientToolCallParamsSchema = closedObject({
+  workContext: Type.Optional(ChatWorkContextSchema),
   sessionKey: NonEmptyString,
   voiceSessionId: Type.Optional(VoiceIdString),
   callId: NonEmptyString,
