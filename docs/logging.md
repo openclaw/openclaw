@@ -17,14 +17,24 @@ logs live, how to read them, and how to configure log levels and formats.
 
 ## Where logs live
 
-By default, the Gateway writes a rolling log file per day under the selected
-state directory's `logs/` directory. With the default state directory:
+To find the active Gateway log on any platform, run this command and read the
+`Log file:` line. The command also prints up to one log entry.
 
-`~/.openclaw/logs/openclaw-YYYY-MM-DD.log`
+```bash
+openclaw logs --limit 1 --plain
+```
 
-Named profiles use their own state directory and a profile-qualified filename:
+The default location of the daily Gateway JSONL file depends on the platform.
 
-`~/.openclaw-<profile>/logs/openclaw-<profile>-YYYY-MM-DD.log`
+- **Windows** — `~/.openclaw/tmp/openclaw/openclaw-YYYY-MM-DD.log`
+- **macOS and Linux** — `~/.openclaw/logs/openclaw-YYYY-MM-DD.log`
+
+On Windows, `~/.openclaw/logs/` can contain health and monitor logs even when
+the Gateway writes its JSONL file under `tmp/openclaw/`.
+
+Named profiles use their own state directory and a profile-qualified filename.
+On macOS and Linux, the default path is
+`~/.openclaw-<profile>/logs/openclaw-<profile>-YYYY-MM-DD.log`.
 
 `OPENCLAW_STATE_DIR` relocates both state and default logs. Test harnesses that
 allocate temporary state therefore keep their logs in that same temporary tree;
@@ -38,9 +48,9 @@ Oversized values set directly through the environment use a bounded hash suffix
 to stay within filesystem filename limits. An explicit `logging.file` overrides
 these defaults.
 
-The date uses the gateway host's local timezone. When `logs/` is unsafe or
-unavailable (and always on Windows), OpenClaw uses `tmp/openclaw-<uid>` under
-the same state directory instead (`tmp/openclaw` without a numeric user ID).
+The date uses the gateway host's local timezone. On macOS and Linux, if `logs/`
+is unsafe or unavailable, OpenClaw uses `tmp/openclaw-<uid>` under the same
+state directory (`tmp/openclaw` without a numeric user ID).
 It never falls back to another Gateway's logs. Dated log files are pruned after
 24 hours.
 
