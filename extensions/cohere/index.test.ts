@@ -138,8 +138,13 @@ it("advertises only tool-capable current Cohere models to modern live sweeps", a
   const provider = await registerSingleProviderPlugin(plugin);
 
   expect(
-    [PLUS, REASONING, "command-a-03-2025", VISION].map((modelId) =>
-      provider.isModernModelRef?.({ provider: "cohere", modelId }),
-    ),
-  ).toEqual([true, true, false, false]);
+    [
+      PLUS,
+      REASONING,
+      "command-a-03-2025",
+      VISION,
+      " NORTH-MINI-CODE-1-0 ",
+      "north-mini-code-1-0-preview",
+    ].map((modelId) => provider.isModernModelRef?.({ provider: "cohere", modelId })),
+  ).toEqual([true, true, false, false, true, false]);
 });
