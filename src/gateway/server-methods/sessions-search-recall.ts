@@ -161,7 +161,13 @@ export async function searchRecallSessionTranscripts(params: {
       } else {
         row = select(key, true);
       }
-      if (!row || row.entry.incognito || row.selection.isPhantom || row.selection.isCronRun) {
+      if (
+        !row ||
+        row.entry.incognito ||
+        (row.entry.privateSession && key !== context.effectiveRequesterKey) ||
+        row.selection.isPhantom ||
+        row.selection.isCronRun
+      ) {
         return false;
       }
       let requesterCreated = false;

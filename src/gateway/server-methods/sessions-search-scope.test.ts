@@ -518,6 +518,28 @@ test.each([false, true])(
   },
 );
 
+test("agent recall never finds a private session from another session", async () => {
+  await withSearchState(async () => {
+    const owner = ensureProfileForEmail("recall-private@example.test").id;
+    const cfg: OpenClawConfig = { agents: { entries: { main: {} } } };
+    setRuntimeConfigSnapshot(cfg);
+    const sealed = await seed("main", "private:sealed", owner, "needle", { privateSession: true });
+    await seed("main", "private:other", owner, undefined, { privateSession: true });
+    const normal = await seed("main", "telegram:direct:111", owner, "needle");
+    const recallFrom = async (requesterSessionKey: string) => {
+      const result = await search(requestContext(cfg), identifiedClient(owner), {
+        query: "needle",
+        recall: { requesterAgentId: "main", requesterSessionKey, visibility: "all" },
+      });
+      expect(result.ok, result.error?.message).toBe(true);
+      return result.payload?.results.map((hit) => hit.sessionKey).toSorted();
+    };
+    expect(await recallFrom("agent:main:main")).toEqual([normal]);
+    expect(await recallFrom("agent:main:private:other")).toEqual([normal]);
+    expect(await recallFrom(sealed)).toEqual([sealed, normal].toSorted());
+  });
+});
+
 test("agent recall searches only the requester's global transcript", async () => {
   await withSearchState(async () => {
     const owner = ensureProfileForEmail("recall-global@example.test").id;

@@ -248,6 +248,8 @@ In a direct message, `/private on` starts a fresh private session. The agent sti
 - The private flag is set when the session is created and is never cleared, by any command, RPC, or Doctor repair.
 - `/private` needs DMs that do not share the main session. Set `session.dmScope` to `per-channel-peer` (or another non-`main` scope); under `main`, `/private` refuses.
 - The transcript is still stored like any session. Your channel keeps its own copy of the messages.
+- Other sessions cannot list, search, read, message or inspect a private session: it is left out of `sessions_list` and `sessions_search`, and `sessions_history`, `sessions_send` and `session_status` refuse it as not visible. Sub-agents it spawns are private too.
+- A private session sends no new-session notice to the main session, gets no activity summary, records no mentions or Inbox items, and keeps the fixed title "Private session" instead of one taken from message text.
 
 ## Remember across conversations
 

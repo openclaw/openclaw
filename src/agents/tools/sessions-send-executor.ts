@@ -269,6 +269,7 @@ export async function executeSessionsSend(
   const visibleSession = await resolveVisibleSessionReference({
     action: "send",
     resolvedSession,
+    cfg,
     requesterSessionKey: effectiveRequesterKey,
     requesterAgentId,
     restrictToSpawned,

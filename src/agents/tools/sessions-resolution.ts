@@ -27,6 +27,7 @@ import {
   callAgentToolGatewayRequest,
   type AgentToolGatewayRequestCaller as GatewayCaller,
 } from "./in-process-gateway.js";
+import { isPrivateSessionTarget } from "./sessions-private-target.js";
 
 const CURRENT_SESSION_CLIENT_ALIAS_IDS = new Set<string>([
   GATEWAY_CLIENT_IDS.TUI,
@@ -357,6 +358,7 @@ export async function resolveSessionReference(params: {
 
 export async function resolveVisibleSessionReference(params: {
   action: SessionReferenceAction;
+  cfg: OpenClawConfig;
   resolvedSession: Extract<SessionReferenceResolution, { ok: true }>;
   requesterSessionKey: string;
   requesterAgentId: string;
@@ -438,7 +440,15 @@ export async function resolveVisibleSessionReference(params: {
       };
     }
   }
-  if (isIncognitoSessionKey(resolvedKey)) {
+  if (
+    isIncognitoSessionKey(resolvedKey) ||
+    (resolvedKey !== params.requesterSessionKey &&
+      (await isPrivateSessionTarget(
+        params.cfg,
+        resolvedKey,
+        resolvedAgentId ?? params.requesterAgentId,
+      )))
+  ) {
     return invisible();
   }
   return {

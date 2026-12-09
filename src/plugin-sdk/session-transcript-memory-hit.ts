@@ -103,17 +103,18 @@ export function resolveSessionTranscriptMemoryHitKeyToSessionKeys(
   if (!identity) {
     return [];
   }
-  const matches = Object.entries(params.store)
-    .filter(([sessionKey, entry]) => {
-      return (
-        !isIncognitoSessionKey(sessionKey) &&
-        entry.sessionId === identity.sessionId &&
-        resolveAgentIdFromSessionKey(sessionKey) === identity.agentId
-      );
-    })
-    .map(([sessionKey]) => sessionKey);
-  if (matches.length > 0) {
-    return matches;
+  const owners = Object.entries(params.store).filter(([sessionKey, entry]) => {
+    return (
+      !isIncognitoSessionKey(sessionKey) &&
+      entry.sessionId === identity.sessionId &&
+      resolveAgentIdFromSessionKey(sessionKey) === identity.agentId
+    );
+  });
+  if (owners.some(([, entry]) => entry.privateSession)) {
+    return [];
+  }
+  if (owners.length > 0) {
+    return owners.map(([sessionKey]) => sessionKey);
   }
   const fallbackKey = `agent:${identity.agentId}:${identity.sessionId}`;
   return params.includeSyntheticFallback === false || isIncognitoSessionKey(fallbackKey)

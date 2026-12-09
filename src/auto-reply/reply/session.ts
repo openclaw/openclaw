@@ -660,7 +660,7 @@ async function initSessionStateAttemptLocked(
   const threadLabel = normalizeOptionalString(ctx.ThreadLabel);
   // Derived labels initialize titles; channel renames and generated titles own later changes.
   if (threadLabel && !sessionEntry.displayName) {
-    sessionEntry.displayName = threadLabel;
+    sessionEntry.displayName = sessionEntry.privateSession ? "Private session" : threadLabel;
   }
   const alreadyForked = sessionEntryForkedFromParent(sessionEntry);
   if (params.signal?.aborted === true) {

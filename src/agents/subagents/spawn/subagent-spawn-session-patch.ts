@@ -215,6 +215,9 @@ export async function createInitialSubagentSession(input: {
             senderIsOwner: params.senderIsOwner,
           });
           assertDraftCreationAllowed();
+          if (parentEntry?.privateSession) {
+            initialChildSessionPatch.privateSession = true;
+          }
           if (params.incognito) {
             const assertCurrent = () => {
               params.assertActive?.();
