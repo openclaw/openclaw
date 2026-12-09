@@ -424,6 +424,8 @@ describe("openrouter provider hooks", () => {
         }),
         { id: "anthropic/claude-sonnet-4.6" },
       ],
+      [runtimeModel("openrouter/deepseek-v4-flash"), { id: "deepseek/deepseek-v4-flash" }],
+      [runtimeModel("openrouter/deepseek-v4-pro"), { id: DEEPSEEK }],
       [auto, undefined],
       [{ ...auto, id: "openrouter/openrouter/auto" }, { id: "openrouter/auto" }],
     ] as const) {
