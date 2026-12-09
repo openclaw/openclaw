@@ -712,7 +712,6 @@ export function storeSuspendedRun(
           ? codeModeWaitingReason(params.pending)
           : "steering",
       pendingToolCalls: pendingToolCalls(params.pending),
-      telemetry: telemetry(params.runtime),
     },
     {},
     params.runtime.hasNetworkContent(),
@@ -737,7 +736,6 @@ export function codeModeAbortedResult(params: {
       code: "aborted" as const,
       failurePhase: params.bridgeDispatch.started ? ("bridge" as const) : ("host" as const),
       bridgeDispatchStarted: params.bridgeDispatch.started,
-      telemetry: telemetry(params.runtime),
     },
     { error: "code mode execution aborted" },
     params.runtime.hasNetworkContent(),

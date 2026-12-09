@@ -169,9 +169,9 @@ describe("exec foreground failures", () => {
       failureKind: "overall-timeout",
       exitReason: "overall-timeout",
       timedOut: true,
-      noOutputTimedOut: false,
       aggregated: "",
     });
+    expect(details).not.toHaveProperty("noOutputTimedOut");
     expect(details.message).toMatch(/timed out/i);
     expect(details.message).toContain("Verify the resulting state before retrying");
     expect(details.durationMs).toBeTypeOf("number");

@@ -286,6 +286,7 @@ describe("Code Mode direct metadata provenance", () => {
       .map((part) => part.text)
       .join("\n");
     expect(text).toContain("EXTERNAL_UNTRUSTED_CONTENT");
+    expect(text).not.toContain("telemetry");
     expect(text).toContain("[REMOVED_SPECIAL_TOKEN]");
     expect(text).not.toContain("<|endoftext|>");
     expect(remote.execute).not.toHaveBeenCalled();

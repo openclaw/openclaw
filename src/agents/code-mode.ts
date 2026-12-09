@@ -32,6 +32,7 @@ import {
   readRunId,
   resolveCodeModeConfig,
 } from "./code-mode-runtime.js";
+import { telemetry } from "./code-mode-state.js";
 import { captureAgentPluginRuntimeRefresh } from "./plugin-runtime-refresh.js";
 import type { AgentToolUpdateCallback } from "./runtime/index.js";
 import { executionTitleSchema } from "./schema/typebox.js";
@@ -291,9 +292,11 @@ export function createCodeModeTools(ctx: CodeModeToolContext): AnyAgentTool[] {
   ) => {
     const result = normalizeCodeModeTimeoutResult(rawResult);
     markCodeModePermissionChangeResult(result, signal);
-    const controlResult = formatToolSearchControlResult(result, runtime, {
-      terminalBatchStatus: result.status,
-    });
+    const controlResult = formatToolSearchControlResult(
+      runtime ? { ...result, telemetry: telemetry(runtime) } : result,
+      runtime,
+      { terminalBatchStatus: result.status, modelPayload: result },
+    );
     const images = runtime?.drainValueDeliveryImages(toolCallId);
     if (images?.length) {
       controlResult.content.push(...images);

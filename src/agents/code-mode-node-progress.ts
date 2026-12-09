@@ -63,7 +63,7 @@ export class CodeModeNodeProgress {
       source:
         count === 0 || originalBytes + 1 <= this.bytes.length
           ? { kind: "complete", json: count === 0 ? json : json + "]" }
-          : { kind: "prefix", json, originalBytes: originalBytes + 1 },
+          : { kind: "prefix", json, tail: "", originalBytes: originalBytes + 1 },
     };
   }
 
