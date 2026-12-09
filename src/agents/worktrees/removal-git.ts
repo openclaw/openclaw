@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from "node:crypto";
-import { lstatSync } from "node:fs";
+import { constants as fsConstants, lstatSync } from "node:fs";
 import fs, { type FileHandle } from "node:fs/promises";
 import path from "node:path";
 import { setTimeout as pause } from "node:timers/promises";
@@ -155,6 +155,43 @@ export async function prepareSnapshotBranchDeletion(
     throw new Error(`Cannot bind branch cleanup to ${snapshotRef}; checkout preserved.`);
   }
   return deletionOptions;
+}
+
+export async function requireWritableCheckoutForLosslessRemoval(
+  checkoutPath: string,
+  assertCurrent?: () => void,
+): Promise<void> {
+  const pending: [dir: Buffer, walk: boolean][] = [
+    [Buffer.from(path.dirname(checkoutPath)), false],
+    [Buffer.from(checkoutPath), true],
+  ];
+  while (pending.length > 0) {
+    const [dir, walk] = pending.pop()!;
+    assertCurrent?.();
+    try {
+      if (!walk) {
+        await fs.access(dir, fsConstants.W_OK | fsConstants.X_OK);
+        continue;
+      }
+      const entries = await fs.readdir(dir, { withFileTypes: true, encoding: "buffer" });
+      if (entries.length > 0) {
+        await fs.access(dir, fsConstants.W_OK | fsConstants.X_OK);
+      }
+      for (const entry of entries) {
+        if (entry.isDirectory()) {
+          pending.push([Buffer.concat([dir, Buffer.from(path.sep), entry.name]), true]);
+        }
+      }
+    } catch (cause) {
+      if (isMissingPathError(cause)) {
+        continue;
+      }
+      throw new Error(
+        `Checkout directory is not writable: ${dir}; checkout and Git metadata preserved. Restore write access, then retry removal.`,
+        { cause },
+      );
+    }
+  }
 }
 
 /** Join admitted deletion through its own deadline, independently of caller cancellation. */

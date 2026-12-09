@@ -191,6 +191,99 @@ describe("managed removal custody", () => {
     expect(await read(created.path)).toBe("hidden change\n");
   });
 
+  it.skipIf(process.platform === "win32" || process.getuid?.() === 0)(
+    "refuses lossless removal over an ignored read-only directory and keeps a plain retry working",
+    async () => {
+      const created = await materialize("readonly-dir");
+      const exclude = path.resolve(
+        created.path,
+        await git(created.path, "rev-parse", "--git-path", "info/exclude"),
+      );
+      await fs.appendFile(exclude, ".openclaw/\n");
+      const readonly = path.join(created.path, ".openclaw", "tmp", "x", "ro");
+      await fs.mkdir(readonly, { recursive: true });
+      await fs.writeFile(path.join(readonly, "f"), "fixture bytes\n");
+      await fs.chmod(readonly, 0o555);
+      const admin = path.resolve(created.path, await git(created.path, "rev-parse", "--git-dir"));
+      try {
+        await expect(service.removeIfLossless(created.id)).rejects.toThrow(
+          /Checkout directory is not writable/,
+        );
+        expect(await fs.readFile(path.join(readonly, "f"), "utf8")).toBe("fixture bytes\n");
+        expect(await read(created.path)).toBe("base\n");
+        expect((await fs.stat(admin)).isDirectory()).toBe(true);
+        expect(await git(repo, "worktree", "list", "--porcelain")).toContain(created.path);
+        await expect(
+          git(repo, "show-ref", "--verify", `refs/openclaw/removals/${created.id}`),
+        ).rejects.toThrow();
+        expect(registry(created.id)?.removedAt).toBeUndefined();
+        expect(registry(created.id)?.gcRetry).toMatchObject({
+          stage: "permission-denied",
+          attempts: 1,
+        });
+        await fs.chmod(readonly, 0o755);
+        expect(await service.removeIfLossless(created.id)).toBe(true);
+        await expect(fs.stat(created.path)).rejects.toMatchObject({ code: "ENOENT" });
+        expect(await git(repo, "branch", "--list", created.branch)).toBe("");
+        const empty = await materialize("readonly-empty-dir");
+        const emptyExclude = path.resolve(
+          empty.path,
+          await git(empty.path, "rev-parse", "--git-path", "info/exclude"),
+        );
+        await fs.appendFile(emptyExclude, ".openclaw/\n");
+        const emptyRo = path.join(empty.path, ".openclaw", "empty-ro");
+        await fs.mkdir(emptyRo, { recursive: true });
+        await fs.chmod(emptyRo, 0o555);
+        try {
+          expect(await service.removeIfLossless(empty.id)).toBe(true);
+        } finally {
+          await fs.chmod(emptyRo, 0o755).catch(() => {});
+        }
+        const raw = await materialize("readonly-raw-dir");
+        const rawExclude = path.resolve(
+          raw.path,
+          await git(raw.path, "rev-parse", "--git-path", "info/exclude"),
+        );
+        await fs.appendFile(rawExclude, ".openclaw/\n");
+        const rawDir = Buffer.concat([
+          Buffer.from(path.join(raw.path, ".openclaw") + path.sep),
+          Buffer.from([0xff]),
+        ]);
+        const rawFile = Buffer.concat([rawDir, Buffer.from(`${path.sep}f`)]);
+        await fs.mkdir(rawDir, { recursive: true });
+        await fs.writeFile(rawFile, "raw bytes\n");
+        await fs.chmod(rawDir, 0o555);
+        try {
+          await expect(service.removeIfLossless(raw.id)).rejects.toThrow(
+            /Checkout directory is not writable/,
+          );
+          expect(await fs.readFile(rawFile, "utf8")).toBe("raw bytes\n");
+          expect(await git(repo, "worktree", "list", "--porcelain")).toContain(raw.path);
+          await fs.chmod(rawDir, 0o755);
+          expect(await service.removeIfLossless(raw.id)).toBe(true);
+        } finally {
+          await fs.chmod(rawDir, 0o755).catch(() => {});
+        }
+        const parented = await materialize("readonly-parent-dir");
+        const parent = path.dirname(parented.path);
+        await fs.chmod(parent, 0o555);
+        try {
+          await expect(service.removeIfLossless(parented.id)).rejects.toThrow(
+            /Checkout directory is not writable/,
+          );
+          expect(await read(parented.path)).toBe("base\n");
+          expect(await git(repo, "worktree", "list", "--porcelain")).toContain(parented.path);
+        } finally {
+          await fs.chmod(parent, 0o755).catch(() => {});
+        }
+        expect(await service.removeIfLossless(parented.id)).toBe(true);
+        await expect(fs.stat(parented.path)).rejects.toMatchObject({ code: "ENOENT" });
+      } finally {
+        await fs.chmod(readonly, 0o755).catch(() => {});
+      }
+    },
+  );
+
   it.each(["local", "promisor", "noop", "unavailable", "corrupt"])(
     "removal (%s)",
     async (state) => {
