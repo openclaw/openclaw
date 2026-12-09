@@ -412,6 +412,30 @@ describe("prepared worker dispatch", () => {
     },
   );
 
+  it("records why a disconnected ready reserve is bypassed without consuming it", async () => {
+    const fixture = await preparedHarness();
+    const { harness, request, transport, nodeRegistry, ready } = fixture;
+    const [node] = await transport.listCurrentNodes();
+    nodeRegistry.unregister(node!.connId);
+    const debug = vi.spyOn(sessionLog, "debug").mockImplementation(() => {});
+    onTestFinished(() => {
+      debug.mockRestore();
+    });
+
+    const active = await harness.service.dispatch(request);
+
+    expectUnusedReserve(fixture, active.environmentId);
+    expect(debug.mock.calls.filter(([message]) => message === "Prepared worker skipped")).toEqual([
+      [
+        "Prepared worker skipped",
+        {
+          environmentId: ready.environmentId,
+          reason: expect.stringContaining("device worker node is not connected"),
+        },
+      ],
+    ]);
+  });
+
   it.each(["build", "node", "exec-authority"] as const)(
     "uses the cold path when a candidate's %s proof is stale",
     async (stale) => {
