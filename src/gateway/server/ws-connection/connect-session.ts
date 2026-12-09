@@ -52,6 +52,7 @@ import { resolveClientPresenceGuest, stageClientPresence } from "../client-prese
 import { truncateCloseReason } from "../close-reason.js";
 import type { GatewayWsClient } from "../ws-types.js";
 import {
+  applyConnectionScopeCap,
   capConnectionScopesByRole,
   rejectGatewayConnectOrigin,
   rejectUnavailableProfileConnect,
@@ -253,7 +254,11 @@ export async function attachAuthenticatedGatewayConnect(
       openclawIdOwner: openclawIdPrincipal?.kind === "owner" && !linkedOwnerProfile,
     });
   const effectiveScopes = authResult.deviceTokenPerson
-    ? deviceScopes
+    ? applyConnectionScopeCap({
+        role,
+        scopes: deviceScopes,
+        upgradeReq: context.handler.upgradeReq,
+      })
     : remoteIngressPrincipal
       ? deviceScopes
       : authResult.delegation

@@ -6,6 +6,7 @@ import {
 import { isRedactedSecretValue } from "../config/redact-sentinel.js";
 import type { GatewayAuthConfig, GatewayTrustedProxyConfig } from "../config/types.gateway.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
+import { isPersonDeviceAuthToken } from "../infra/device-pairing-token-utils.js";
 import type { GatewayIngressPrincipal } from "../plugins/gateway-ingress.types.js";
 import { safeEqualSecret } from "../security/secret-equal.js";
 import { delegatedProfileAuthority } from "../state/user-profile-delegation.js";
@@ -534,6 +535,17 @@ async function authorizeGatewayConnectCore(
       ingressAttribution.peerKey,
       authSurface === "ws-control-ui",
     );
+  }
+  if (isPersonDeviceAuthToken(connectAuth?.token)) {
+    const originResult = authorizeHttpBrowserOrigin({
+      authSurface,
+      browserOriginPolicy: params.browserOriginPolicy,
+      isLocalClient: localDirect,
+      reason: "origin_not_allowed",
+    });
+    if (originResult) {
+      return originResult;
+    }
   }
 
   if (

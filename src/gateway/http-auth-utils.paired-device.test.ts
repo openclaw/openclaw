@@ -778,6 +778,7 @@ it.each(["tailscale", "trusted-proxy"] as const)(
   async (method) => {
     await withOpenClawTestState({ label: "ambient-browser-ceiling" }, async (state) => {
       const user = "browser@example.test";
+      const allowedOrigin = "https://gateway.example.test";
       const trustedProxies = ["127.0.0.1"];
       const auth =
         method === "tailscale"
@@ -788,7 +789,7 @@ it.each(["tailscale", "trusted-proxy"] as const)(
               trustedProxy: { userHeader: "x-forwarded-user", allowLoopback: true },
             };
       const cfg: OpenClawConfig = {
-        gateway: { auth, trustedProxies },
+        gateway: { auth, trustedProxies, controlUi: { allowedOrigins: [allowedOrigin] } },
         agents: { defaults: { workspace: state.workspaceDir } },
       };
       setRuntimeConfigSnapshot(cfg);
@@ -839,6 +840,7 @@ it.each(["tailscale", "trusted-proxy"] as const)(
         token?: string,
         declared?: string,
         ambientIdentity: string | null = user,
+        origin?: string,
       ) => {
         const req = createRequest({
           path: "/__openclaw__/assistant-media?meta=1&source=" + encodeURIComponent(outside),
@@ -848,6 +850,7 @@ it.each(["tailscale", "trusted-proxy"] as const)(
             "x-forwarded-proto": "https",
             "x-forwarded-host": "gateway.example.test",
             "sec-fetch-site": "same-origin",
+            ...(origin === undefined ? {} : { origin }),
             ...(ambientIdentity === null
               ? {}
               : method === "tailscale"
@@ -916,6 +919,21 @@ it.each(["tailscale", "trusted-proxy"] as const)(
         expect.soft(Boolean(http), method + "/http/" + ambientIdentity).toBe(allowed);
       }
       tailscaleLogin = user;
+      for (const origin of [undefined, allowedOrigin, "https://untrusted.example.test"]) {
+        const req = request(admin, undefined, user, origin);
+        const allowed = origin !== "https://untrusted.example.test";
+        const http = await authorizeControlUiReadRequestOrReply({
+          req,
+          res: createResponse(req).res,
+          auth,
+          trustedProxies,
+          cfg,
+          requiredOperatorMethod: "config.get",
+        });
+        expect.soft(Boolean(http), method + "/control-ui-origin/" + origin).toBe(allowed);
+        const direct = await checkGatewayHttpRequestAuth({ req, auth, trustedProxies, cfg }, true);
+        expect.soft(direct.ok, method + "/api-origin/" + origin).toBe(allowed);
+      }
       for (const declared of [undefined, "operator.admin"]) {
         const req = request(undefined, declared);
         const response = createResponse(req);

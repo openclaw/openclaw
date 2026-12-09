@@ -255,6 +255,7 @@ async function checkHttpOperatorCredentials(
       (!authResult.ok || personalProxyCredential) &&
       (auth.mode !== "trusted-proxy" || personalProxyCredential) &&
       authResult.reason !== PROXY_ATTRIBUTION_REQUIRED_REASON &&
+      authResult.reason !== "origin_not_allowed" &&
       !delegationClaim &&
       canUseDeviceTokenFallback &&
       token
