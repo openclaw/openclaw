@@ -28,6 +28,7 @@
   position: relative;
   flex: 0 1 288px;
   min-width: 180px;
+  margin-inline-end: auto;
 }
 
 .sessions-search__icon {
@@ -56,7 +57,6 @@
   border-radius: var(--radius-md);
   background: color-mix(in srgb, var(--text) 6%, var(--bg-content));
   color: var(--text);
-  font: inherit;
   font-size: 14px;
   outline: none;
   text-overflow: ellipsis;
@@ -149,8 +149,6 @@
 }
 
 .sessions-controls .btn--ghost svg {
-  width: 16px;
-  height: 16px;
   color: var(--icon-interactive);
 }
 
@@ -177,18 +175,14 @@
   height: 36px;
   margin-inline-start: 4px;
   padding: 0 12px;
-  gap: 6px;
   border-radius: var(--radius-md);
   box-shadow: none;
   font-size: 14px;
   font-weight: 600;
-  text-decoration: none;
 }
 
 .sessions-controls .sessions-new-session svg,
 .sessions-controls .worktrees-new svg {
-  width: 16px;
-  height: 16px;
   stroke-width: 2.25px;
 }
 
@@ -366,7 +360,7 @@
   text-decoration: none;
 }
 
-a.session-row__main::after {
+:is(a, button).session-row__main::after {
   content: "";
   position: absolute;
   z-index: 0;
@@ -487,7 +481,6 @@ a.session-row__main::after {
 .session-row__error svg {
   width: 16px;
   height: 16px;
-  stroke-width: 2px;
 }
 
 .session-row__unread {
@@ -613,10 +606,8 @@ a.worktree-row__owner:focus-visible {
   border: 0;
   background: none;
   color: var(--muted);
-  font: inherit;
   font-size: 12px;
   line-height: 16px;
-  cursor: default;
 }
 
 .session-subagents-toggle:hover:where(:not(:disabled)) {
@@ -726,10 +717,6 @@ a.worktree-row__owner:focus-visible {
   border-color: var(--accent);
 }
 
-.projects-register-menu {
-  margin-inline-start: auto;
-}
-
 .btn.primary.projects-register {
   height: 36px;
   padding: 0 12px;
@@ -737,7 +724,7 @@ a.worktree-row__owner:focus-visible {
   font-size: 14px;
   font-weight: 600;
 
-  & > .oc-menu-item__label {
+  & > * {
     display: contents;
   }
 
@@ -745,7 +732,7 @@ a.worktree-row__owner:focus-visible {
     stroke-width: 2.25px;
   }
 
-  & svg:last-child {
+  & svg + svg {
     width: 14px;
     height: 14px;
     margin-inline: -1px -2px;
@@ -773,22 +760,13 @@ a.worktree-row__owner:focus-visible {
 }
 
 .projects-row__main {
-  display: flex;
-  flex: 1 1 auto;
-  flex-direction: column;
-  gap: 3px;
-  min-width: 0;
   padding: 0;
   border: 0;
   background: none;
-  color: inherit;
-  font: inherit;
   text-align: start;
 }
 
 .projects-row__shared {
-  display: inline-flex;
-  align-items: center;
   gap: 5px;
 
   & svg {
@@ -997,7 +975,6 @@ a.worktree-row__owner:focus-visible {
 .sessions-transcript-search__result {
   display: grid;
   grid-template-columns: minmax(0, 1fr);
-  text-decoration: none;
   gap: 5px;
   width: 100%;
   padding: var(--space-2) 0;
@@ -1366,13 +1343,7 @@ a.worktree-row__owner:focus-visible {
   .btn.primary.projects-register {
     width: 44px;
     height: 44px;
-    padding: 0;
     border-radius: 12px;
-
-    & .projects-register__label,
-    & svg:last-child {
-      display: none;
-    }
 
     & svg {
       width: 20px;

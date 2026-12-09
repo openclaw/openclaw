@@ -1,14 +1,4 @@
-import {
-  createMemo,
-  createSignal,
-  Errored,
-  For,
-  latest,
-  Loading,
-  onSettled,
-  Repeat,
-  Show,
-} from "solid-js";
+import { createMemo, createSignal, Errored, For, latest, Loading, onSettled, Show } from "solid-js";
 import type { ProjectRecord } from "../../../../packages/gateway-protocol/src/index.js";
 import { foldSearchCase } from "../../../../src/shared/search-case.js";
 import "../../components/modal-dialog.tsx";
@@ -40,8 +30,10 @@ import { useApplication } from "../../lib/reactive/context.ts";
 import { projectRuntimeConfig } from "../../lib/reactive/domain-capabilities.ts";
 import { useGatewayPage } from "../../lib/reactive/gateway-page.ts";
 import { t } from "../../lib/reactive/i18n.ts";
+import { createMediaQuery } from "../../lib/reactive/platform.ts";
 import { PlaceBrowser } from "../new-session/place-browser.tsx";
 import { sessionHubTabs, type SessionHubTab } from "../sessions/session-hub-tabs.ts";
+import { SessionSkeletonRows } from "../sessions/session-skeleton-rows.tsx";
 import "../../styles/settings.css";
 import "../../styles/hub-tabs.css";
 import "../../styles/new-session.css";
@@ -54,6 +46,7 @@ import {
 } from "./project-access.ts";
 import { ProjectsModel } from "./projects-model.ts";
 
+const PHONE_LAYOUT_QUERY = "(max-width: 640px)";
 const PROJECTS_DOCS_URL =
   "https://docs.openclaw.ai/web/control-ui/sessions-and-sidebar#projects-tab";
 
@@ -170,6 +163,10 @@ export function renderProjectsView(model: ProjectsModel, view: () => ProjectsMod
   };
 
   const agentContext = projectAgentRowContext(model.context);
+  const phoneLayout = createMediaQuery(
+    PHONE_LAYOUT_QUERY,
+    globalThis.matchMedia?.(PHONE_LAYOUT_QUERY).matches ?? false,
+  );
   const groups = createMemo(() =>
     (
       [
@@ -260,7 +257,12 @@ export function renderProjectsView(model: ProjectsModel, view: () => ProjectsMod
           </button>
           <span class="session-row__end">
             <Show when={shared()}>
-              <span class={["projects-row__shared", { "session-row__state": hasMenu() }]}>
+              <span
+                class={[
+                  "session-row__fact projects-row__shared",
+                  { "session-row__state": hasMenu() },
+                ]}
+              >
                 <Icon name="users" aria-label={t("projectsPage.sharedWith")} />
                 {shared()}
               </span>
@@ -303,15 +305,16 @@ export function renderProjectsView(model: ProjectsModel, view: () => ProjectsMod
     <Menu
       id="projects-register"
       lazy
-      class="projects-register-menu"
       label={t("projectsPage.register")}
       placement="bottom-end"
       triggerClass="btn primary projects-register"
       trigger={
         <>
           <Icon name="plus" />
-          <span class="projects-register__label">{t("projectsPage.register")}</span>
-          <Icon name="chevronDown" />
+          <Show when={!phoneLayout()}>
+            {t("projectsPage.register")}
+            <Icon name="chevronDown" />
+          </Show>
         </>
       }
       disabled={!model.gateway.connected || busy()}
@@ -393,26 +396,7 @@ export function renderProjectsView(model: ProjectsModel, view: () => ProjectsMod
                 </div>
               )}
             >
-              <Loading
-                on={latest(scope)}
-                fallback={
-                  <div class="session-list" aria-hidden="true">
-                    <Repeat count={3}>
-                      {() => (
-                        <div class="session-row session-row--skeleton">
-                          <span class="session-row__lead">
-                            <span class="session-skeleton session-skeleton--avatar" />
-                          </span>
-                          <span class="session-row__main">
-                            <span class="session-skeleton session-skeleton--title" />
-                            <span class="session-skeleton session-skeleton--facts" />
-                          </span>
-                        </div>
-                      )}
-                    </Repeat>
-                  </div>
-                }
-              >
+              <Loading on={latest(scope)} fallback={<SessionSkeletonRows />}>
                 {(latest(listRead), null)}
                 <Show
                   when={groups().length > 0}
