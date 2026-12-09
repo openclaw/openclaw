@@ -576,6 +576,7 @@ export async function deliverFallback(turn: Turn, reply: ReplyPayload, silent: b
     const result = await deliverReplies({
       replies: [reply],
       ...createDeliveryBaseOptions(turn),
+      assertPlatformSendAuthorized: () => turn.turnAdoptionLifecycle?.abortSignal?.throwIfAborted(),
       // A restart status is not the final answer the next Gateway must still deliver.
       ...(reply.isStatusNotice ? { transcriptMirror: undefined } : {}),
       silent,

@@ -79,9 +79,11 @@ describe("Telegram progress custody and delivery outcomes through HTTP", () => {
   }
   async function retainProgress({
     accept = true,
+    abortOnAdopt = false,
     toolProgress = true,
     prepare = async (_options: ReplyResolverOptions) => {},
   } = {}) {
+    const abort = new AbortController();
     let draft: ProgressDraft | undefined;
     let progressMessageId: number | undefined;
     let parentCallbacks: ReplyResolverOptions;
@@ -94,8 +96,14 @@ describe("Telegram progress custody and delivery outcomes through HTTP", () => {
       },
       {
         toolProgress,
+        turnAdoptionLifecycle: abortOnAdopt
+          ? { abortSignal: abort.signal, onAdopted: () => {} }
+          : undefined,
         finalReply: continuation({ text: waitingText }, (candidate) => {
           draft = candidate;
+          if (abortOnAdopt) {
+            abort.abort();
+          }
           return accept;
         }),
       },
@@ -312,14 +320,16 @@ describe("Telegram progress custody and delivery outcomes through HTTP", () => {
 
   it.each([
     { accept: true, toolProgress: true },
+    { accept: true, toolProgress: true, abortOnAdopt: true },
     { accept: false, toolProgress: true },
     { accept: true, toolProgress: false },
   ])(
-    "keeps the same card after accepted custody ($accept, tool log $toolProgress)",
-    async ({ accept, toolProgress }) => {
+    "keeps the same card after accepted custody ($accept, tool log $toolProgress, abort $abortOnAdopt)",
+    async ({ accept, toolProgress, abortOnAdopt }) => {
       const commentary = "Parent commentary remains visible.";
       const { draft, parentCallbacks, progressMessageId } = await retainProgress({
         accept,
+        abortOnAdopt,
         toolProgress,
         prepare: async (options) => {
           await options?.onPlanUpdate?.({
@@ -364,54 +374,103 @@ describe("Telegram progress custody and delivery outcomes through HTTP", () => {
     },
   );
 
-  it("retires only the superseded turn's progress card", async () => {
+  it("retires only the old card when superseded during fallback", async () => {
     const abort = new AbortController();
-    let oldId: number | undefined;
-    await dispatch(
-      async (options) => {
-        await startTool(options, "first");
-        [oldId] = visibleMessages.keys();
-        abort.abort();
+    const fallback = heldCall();
+    const notice = "Something went wrong while processing your request. Please try again.";
+    http.respondToCall = async (call) => {
+      if (call.fields.text === notice) {
+        fallback.arrived.resolve();
+        await fallback.release.promise;
+        return reject("Bad Request: refused stale notice");
+      }
+      return undefined;
+    };
+    const first = dispatch(async () => {}, {
+      turnAdoptionLifecycle: { abortSignal: abort.signal, onAdopted: () => {} },
+      allowErrors: true,
+      suppressFailureFallback: false,
+      producer: async ({ replyOptions }) => {
+        await startTool(replyOptions, "first");
+        throw new Error("fixture dispatch failed");
       },
-      { turnAdoptionLifecycle: { abortSignal: abort.signal, onAdopted: () => {} }, finalReply: [] },
-    );
-    await dispatch((options) => tool(options, "next", "web_search"), {
-      finalReply: { text: "New answer" },
     });
-    expect(deletedIds()).toContain(oldId);
+    try {
+      await Promise.race([fallback.arrived.promise, first]);
+      expect(calls.some((call) => call.fields.text === notice)).toBe(true);
+      const [oldId] = visibleMessages.keys();
+      abort.abort();
+      await dispatch(
+        async (options) => {
+          await tool(options, "next", "web_search");
+          await http.waitForContaining("Web Search");
+          const next = [...visibleMessages.entries()].find(([id]) => id !== oldId);
+          assert(next);
+          fallback.release.resolve();
+          await first;
+          expect([...visibleMessages.entries()]).toEqual([next]);
+          expect(deletedIds()).toEqual([oldId]);
+        },
+        { finalReply: { text: "New answer" } },
+      );
+    } finally {
+      fallback.release.resolve();
+      await first;
+    }
     expect(texts()).toEqual(["New answer"]);
-    expect(acceptedCalls.filter((call) => call.fields.text === "New answer")).toHaveLength(1);
   });
 
-  it("retires the first progress card when a queued follow-up answers", async () => {
-    let oldId: number | undefined;
-    await dispatch(
-      async (options, channelOptions) => {
-        await startTool(options, "first");
+  it.each(["queued follow-up", "NO_REPLY", "message-tool send", "message-tool silence"] as const)(
+    "retires tool progress after %s",
+    async (outcome) => {
+      const queued = outcome === "queued follow-up";
+      const sends = outcome === "message-tool send";
+      let oldId: number | undefined;
+      const showCard = async (options: ReplyResolverOptions) => {
+        if (queued) {
+          await options?.onCompactionStart?.();
+          await http.waitForContaining("Compacting context");
+        } else {
+          await startTool(options, "first");
+        }
         [oldId] = visibleMessages.keys();
-        await channelOptions?.onQueuedFollowupAdmitted?.();
-      },
-      { finalReply: { text: "Follow-up answer" } },
-    );
-    expect(deletedIds()).toEqual([oldId]);
-    expect(texts()).toEqual(["Follow-up answer"]);
-  });
-
-  it("keeps just the message-tool answer after a message_tool_only turn", async () => {
-    let oldId: number | undefined;
-    await dispatch(
-      async (options) => {
-        await startTool(options, "message-tool");
-        [oldId] = visibleMessages.keys();
-        await http.bot.api.sendMessage(123, "Tool answer");
-        await options?.onObservedReplyDelivery?.();
-      },
-      { cfg: { messages: { visibleReplies: "message_tool" } }, finalReply: [] },
-    );
-    expect(deletedIds()).toEqual([oldId]);
-    expect(texts()).toEqual(["Tool answer"]);
-    expect(acceptedCalls.filter((call) => call.fields.text === "Tool answer")).toHaveLength(1);
-  });
+      };
+      await dispatch(
+        async (options, channelOptions) => {
+          await showCard(options);
+          if (queued) {
+            await channelOptions?.onQueuedFollowupAdmitted?.();
+          } else if (sends) {
+            await http.bot.api.sendMessage(123, "Answer");
+            await options?.onObservedReplyDelivery?.();
+          }
+        },
+        {
+          cfg: outcome.startsWith("message-tool")
+            ? { messages: { visibleReplies: "message_tool" } }
+            : undefined,
+          finalReply: queued ? { text: "Answer" } : [],
+          // Core has already classified this NO_REPLY as deliberate, not a missing required answer.
+          producer:
+            outcome === "NO_REPLY"
+              ? async ({ replyOptions, dispatcher }) => {
+                  await showCard(replyOptions);
+                  const queuedFinal = dispatcher.sendFinalReply(
+                    setReplyPayloadMetadata({ text: "NO_REPLY" }, { silentReply: true }),
+                  );
+                  return {
+                    queuedFinal,
+                    counts: dispatcher.getQueuedCounts(),
+                    deliberateSilentTerminalReply: true,
+                  };
+                }
+              : undefined,
+        },
+      );
+      expect(deletedIds()).toEqual([oldId]);
+      expect(texts()).toEqual(queued || sends ? ["Answer"] : []);
+    },
+  );
 
   it.each(["delivered notice", "refused notice", "silent retry"] as const)(
     "retires failed turn progress with a %s",
@@ -431,13 +490,14 @@ describe("Telegram progress custody and delivery outcomes through HTTP", () => {
           throw new Error("fixture provider failed");
         },
         {
-          suppressFailureFallback: true,
+          suppressFailureFallback: outcome !== "refused notice",
           allowErrors: true,
           outcome: outcome === "silent retry" ? "failed-retryable" : "completed",
         },
       );
       if (outcome === "refused notice") {
-        expect(texts()).toEqual([DELIVERY_WARNING]);
+        expect(deletedIds()).toEqual([]);
+        expect([...visibleMessages.entries()]).toEqual([[oldId, DELIVERY_WARNING]]);
       } else {
         expect(deletedIds()).toEqual([oldId]);
         expect(texts()).toEqual(
@@ -445,6 +505,31 @@ describe("Telegram progress custody and delivery outcomes through HTTP", () => {
             ? []
             : ["No answer was returned. Ask again if you still need one."],
         );
+      }
+    },
+  );
+
+  it.each(["partial", "block"] as const)(
+    "preserves only actual answer text when a %s turn fails without handoff",
+    async (mode) => {
+      const answer = "An actual streamed answer that must survive a dispatch failure.";
+      for (const progressOnly of [true, false]) {
+        await dispatch(async () => {}, {
+          mode,
+          allowErrors: true,
+          suppressFailureFallback: true,
+          outcome: "failed-retryable",
+          producer: async ({ replyOptions }) => {
+            if (progressOnly) {
+              await startTool(replyOptions, "failed-tool");
+            } else {
+              await replyOptions?.onPartialReply?.({ text: answer });
+              await http.waitForText(answer);
+            }
+            throw new Error("fixture dispatch failed");
+          },
+        });
+        expect(texts()).toEqual(progressOnly ? [] : [answer]);
       }
     },
   );

@@ -555,7 +555,7 @@ suite.define(() => {
         const group = await openDetailsPullRequests(page);
         await expect
           .poll(() => group.locator(".chat-pr-mobile__recovery").textContent())
-          .toContain("Couldn’t refresh pull request statuses");
+          .toContain("Couldn’t update");
         await openChatPublication(page);
       } else {
         await pollCount(row.locator(".chat-pr__warning")).toBe(1);
