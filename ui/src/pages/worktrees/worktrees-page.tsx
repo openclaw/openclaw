@@ -11,24 +11,19 @@ import {
 import { titleForRoute } from "../../app-navigation.ts";
 import { HubPageHeader } from "../../components/solid/hub-page-header.tsx";
 import { iconButtonClass, IconButton } from "../../components/solid/icon-button.tsx";
-import { Icon } from "../../components/solid/icon.tsx";
-import { AgentIdentityAvatar } from "../../components/solid/identity-avatar.tsx";
+import { Icon, sessionIcon } from "../../components/solid/icon.tsx";
 import { InlineAlert } from "../../components/solid/inline-alert.tsx";
 import { Menu } from "../../components/solid/menu.tsx";
-import { SessionOwnerChip } from "../../components/solid/session-owner-chip.tsx";
 import { SettingsPage, SettingsRow, SettingsSection } from "../../components/solid/settings-ui.tsx";
 import { SettingsWorkspace } from "../../components/solid/settings-workspace.tsx";
-import { normalizeAgentLabel, resolveAgentTextAvatar } from "../../lib/agents/display.ts";
-import { resolveAgentAvatarUrl } from "../../lib/avatar.ts";
 import { copyToClipboard } from "../../lib/clipboard.ts";
 import { formatUiError } from "../../lib/format-error.ts";
 import { formatCompactMs, formatRelativeTimestamp } from "../../lib/format.ts";
 import { handleNavigationClick } from "../../lib/navigation-click.ts";
 import { pathDisplayName } from "../../lib/path-display.ts";
 import { focusProgrammatically } from "../../lib/programmatic-focus.ts";
-import { projectAgentRowContext } from "../../lib/reactive/agent-row-context.ts";
 import { projectCallbackOwner } from "../../lib/reactive/callback-owner.ts";
-import { useApplication, useOptionalApplication } from "../../lib/reactive/context.ts";
+import { useApplication } from "../../lib/reactive/context.ts";
 import { useGatewayPage } from "../../lib/reactive/gateway-page.ts";
 import { t } from "../../lib/reactive/i18n.ts";
 import { resolveSessionDisplayName } from "../../lib/session-display.ts";
@@ -39,7 +34,6 @@ import {
 } from "../../lib/sessions/route-navigation.ts";
 import {
   normalizeDefaultMainSessionAliasForUi,
-  parseAgentSessionKey,
   resolveUiConfiguredMainKey,
 } from "../../lib/sessions/session-key.ts";
 import { showToast } from "../../lib/toast.ts";
@@ -236,59 +230,6 @@ export function renderWorktreesView(model: WorktreesModel, view: () => Worktrees
     })();
   }
 
-  function WorktreeLead(props: { record: Worktree }) {
-    const agents = projectAgentRowContext(useOptionalApplication());
-    const owner = createMemo(() => {
-      const ownerId = props.record.ownerKind === "session" ? props.record.ownerId : undefined;
-      if (!ownerId) {
-        return null;
-      }
-      const row = ownerSessions().get(normalizeDefaultMainSessionAliasForUi(ownerId));
-      const id = row?.agentId ?? parseAgentSessionKey(ownerId)?.agentId ?? fallbackAgentId();
-      const app = agents.read();
-      const entry = app?.agents.state.agentsList?.agents.find((agent) => agent.id === id) ?? {
-        id,
-      };
-      const identity = app?.agentIdentity.get(id);
-      const actor = row?.createdActor ?? row?.owner?.actor;
-      return {
-        agent: {
-          id,
-          name: normalizeAgentLabel(entry, identity),
-          avatar: resolveAgentAvatarUrl(entry, identity),
-          textAvatar: resolveAgentTextAvatar(entry, identity),
-        },
-        creator: actor?.type === "human" && actor.id ? actor : null,
-      };
-    });
-    return (
-      <span
-        class={["session-row__lead", { "session-row__lead--creator": Boolean(owner()?.creator) }]}
-      >
-        <Show
-          when={owner()}
-          fallback={
-            <span
-              class="identity-avatar--agent session-row__agent worktree-row__icon"
-              aria-hidden="true"
-            >
-              <Icon name={props.record.ownerKind === "workboard" ? "kanban" : "gitBranch"} />
-            </span>
-          }
-        >
-          {(session) => (
-            <>
-              <Show when={session().creator}>
-                {(actor) => <SessionOwnerChip owner={actor()} attribution="created" />}
-              </Show>
-              <AgentIdentityAvatar agent={session().agent} class="session-row__agent" />
-            </>
-          )}
-        </Show>
-      </span>
-    );
-  }
-
   function WorktreeRow(props: { record: Worktree }) {
     const record = () => props.record;
     const factsId = () => "worktree-facts-" + record().id;
@@ -304,7 +245,11 @@ export function renderWorktreesView(model: WorktreesModel, view: () => Worktrees
     return (
       <div class="session-row-item" role="listitem">
         <div class="session-row worktree-row">
-          <WorktreeLead record={record()} />
+          <span class="session-row__lead">
+            <span class="session-row__agent worktree-row__icon" aria-hidden="true">
+              {sessionIcon(record().ownerKind === "workboard" ? "kanban" : "gitBranch", 16)}
+            </span>
+          </span>
           <div class="session-row__main">
             <span class="session-row__title worktree-row__name" title={record().name}>
               <span>{record().name.slice(0, -10)}</span>
@@ -369,7 +314,7 @@ export function renderWorktreesView(model: WorktreesModel, view: () => Worktrees
                       }
                     >
                       <span class="worktree-row__warning" title={cleanupReason(cleanup().reason)}>
-                        <Icon name="circleAlert" />
+                        {sessionIcon("circleAlert", 14)}
                         {t("worktrees.cleanupStopped")}
                         <span class="sr-only">: {cleanupReason(cleanup().reason)}</span>
                       </span>
@@ -384,7 +329,7 @@ export function renderWorktreesView(model: WorktreesModel, view: () => Worktrees
                     <IconButton
                       size={28}
                       glyph="row"
-                      class="worktree-row__delete"
+                      class="worktree-row__hover"
                       icon="trash"
                       label={`${t("common.delete")}: ${record().name}`}
                       tooltip={
@@ -399,7 +344,7 @@ export function renderWorktreesView(model: WorktreesModel, view: () => Worktrees
                   }
                 >
                   <button
-                    class="btn btn--ghost worktree-row__retry"
+                    class="btn btn--ghost worktree-row__hover worktree-row__retry"
                     title={canAdmin() ? "" : t("worktrees.adminRequiredTooltip")}
                     aria-label={`${t("worktrees.retryCleanup")}: ${record().name}`}
                     aria-describedby={factsId()}

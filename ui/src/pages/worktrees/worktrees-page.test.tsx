@@ -91,7 +91,6 @@ function contextWithGateway(gateway: ApplicationContext["gateway"]): Application
   return {
     basePath: "",
     agents: { state: { agentsList: null } },
-    agentIdentity: { ensure: vi.fn(async () => undefined), get: () => undefined },
     agentSelection: { state: { selectedId: "main" } },
     gateway,
     navigate: vi.fn(),

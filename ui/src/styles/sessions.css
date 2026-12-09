@@ -361,8 +361,7 @@
   font-size: 9px;
 }
 
-a.session-row__main,
-div.session-row__main {
+.session-row__main {
   display: flex;
   flex: 1 1 auto;
   flex-direction: column;
@@ -543,12 +542,10 @@ a.session-row__main::after {
 }
 
 .worktree-row__icon {
+  display: grid;
+  place-items: center;
+  border-radius: 50%;
   color: var(--icon-interactive);
-}
-
-.worktree-row__icon svg {
-  width: 16px;
-  height: 16px;
 }
 
 .worktree-row__name {
@@ -578,13 +575,7 @@ a.worktree-row__owner:focus-visible {
   color: var(--warn);
 }
 
-.worktree-row__warning svg {
-  width: 14px;
-  height: 14px;
-  stroke-width: 2px;
-}
-
-.session-row .session-row__end .worktree-row__restore.btn {
+.session-row__end .worktree-row__restore.btn.btn--sm {
   height: 28px;
   padding: 0 12px;
   border-color: var(--border-hover);
@@ -595,7 +586,7 @@ a.worktree-row__owner:focus-visible {
   pointer-events: auto;
 }
 
-.session-row .session-row__end .worktree-row__restore.btn:hover:where(:not(:disabled)) {
+.session-row__end .worktree-row__restore.btn.btn--sm:hover:where(:not(:disabled)) {
   background: var(--surface-hover);
 }
 
@@ -828,8 +819,7 @@ a.worktree-row__owner:focus-visible {
   }
 
   .session-row__archive,
-  .session-row__actions .worktree-row__delete,
-  .session-row__actions .worktree-row__retry {
+  .session-row__actions .worktree-row__hover {
     display: none;
   }
 
@@ -1247,11 +1237,7 @@ a.worktree-row__owner:focus-visible {
     margin-inline-start: 0;
   }
 
-  .sessions-controls .worktrees-cleanup {
-    height: 40px;
-    font-size: 15px;
-  }
-
+  .sessions-controls .worktrees-cleanup,
   .sessions-controls button.worktrees-new.btn.primary {
     height: 40px;
     font-size: 15px;

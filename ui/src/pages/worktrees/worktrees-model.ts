@@ -8,7 +8,6 @@ import type {
   WorktreesSessionOwnersResult,
 } from "../../../../packages/gateway-protocol/src/schema/worktrees.js";
 import { WORKTREE_SESSION_OWNER_BATCH_SIZE } from "../../../../packages/gateway-protocol/src/worktree-session-owner-limit.js";
-import type { GatewaySessionRow } from "../../api/types.ts";
 import type { ApplicationContext } from "../../app/context-types.ts";
 import { readGatewayOperatorAccess } from "../../app/operator-access.ts";
 import { showConfirmDialog } from "../../components/confirm-dialog.ts";
@@ -24,7 +23,6 @@ import {
   isUiGlobalSessionKey,
   normalizeAgentId,
   normalizeDefaultMainSessionAliasForUi,
-  parseAgentSessionKey,
 } from "../../lib/sessions/session-key.ts";
 import { createManagedWorktree } from "../../lib/worktrees/create-worktree.ts";
 
@@ -33,8 +31,9 @@ registerSessionOrganizationEnglish();
 type OwnerSession = Omit<
   WorktreesSessionOwnersResult["sessions"][number],
   "requestedKey" | "agentId"
-> &
-  Partial<Pick<GatewaySessionRow, "agentId" | "createdActor" | "owner">>;
+> & {
+  agentId?: string;
+};
 
 export function cleanupReason(reason: string) {
   if (reason.startsWith("Checkout preserved: nested-repository;")) {
@@ -225,13 +224,8 @@ export class WorktreesModel {
       this.publish();
       return;
     }
-    const fallbackAgentId = resolveSessionNavigationAgentId(this.context);
-    void this.context.agentIdentity.ensure([
-      ...new Set(
-        [...keys.values()].map((key) => parseAgentSessionKey(key)?.agentId ?? fallbackAgentId),
-      ),
-    ]);
     const roster = this.context.sessions.state;
+    const fallbackAgentId = resolveSessionNavigationAgentId(this.context);
     const sessions = new Map<string, OwnerSession>();
     for (const row of roster.result?.sessions ?? []) {
       const key = normalizeDefaultMainSessionAliasForUi(row.key);
