@@ -613,6 +613,14 @@ export async function runCapability(
     config,
     providerRegistry,
     modelOverride: params.request?.modelOverride,
+    defaultModel:
+      (capability === "audio" || capability === "video") && params.request?.modelOverride
+        ? resolveDefaultMediaModelFromRegistry({
+            capability,
+            providerId: params.request.modelOverride.provider,
+            providerRegistry,
+          })
+        : undefined,
   });
   const automaticAudio = capability === "audio" && resolvedEntries.length === 0;
   if (!automaticAudio && resolvedEntries.length === 0) {
