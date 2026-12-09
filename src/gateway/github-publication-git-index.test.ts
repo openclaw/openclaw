@@ -710,3 +710,33 @@ it.each(["replace refs", "grafts"])("rejects Git replacement metadata from %s", 
     "replacement metadata",
   );
 });
+
+it("names refused transport keys and publishes past local push settings", async () => {
+  const remote = await makeDirectory("remote");
+  const marker = path.join(await makeDirectory("signer"), "signed");
+  const signer = path.join(path.dirname(marker), "gpg");
+  await fs.writeFile(signer, `#!/bin/sh\nprintf signed > "${marker}"\nexit 1\n`, { mode: 0o755 });
+  await git(remote, ["init", "--bare"]);
+  await f.git("config", "--local", "http.proxy", "http://127.0.0.1:9");
+  await expect(assertSafeGitPublicationWorkspace(f.cwd, runPublicationCommand)).rejects.toThrow(
+    "unsupported Git transport configuration: http.proxy",
+  );
+  await f.git("config", "--local", "--unset", "http.proxy");
+  for (const [key, value] of [
+    ["push.default", "simple"],
+    ["push.gpgSign", "true"],
+    ["gpg.program", signer],
+    ["push.pushOption", "probe"],
+    ["push.negotiate", "true"],
+  ]) {
+    await f.git("config", "--local", key, value);
+  }
+
+  await expect(
+    assertSafeGitPublicationWorkspace(f.cwd, runPublicationCommand),
+  ).resolves.toBeUndefined();
+  await f.run(githubPublicationPushArgs(remote, f.headCommit, "publication", ""));
+
+  expect(await git(remote, ["rev-parse", "refs/heads/publication"])).toBe(f.headCommit);
+  await expect(fs.access(marker)).rejects.toThrow();
+});
