@@ -422,8 +422,20 @@ export function Logbook(props: LogbookProps) {
               </ActionButton>
             )}
           </Show>
-          <ActionButton onClick={() => void model.analyze()} disabled={state().analysisPending}>
+          <ActionButton
+            onClick={() => void model.analyze()}
+            aria-disabled={state().analysisPending ? "true" : undefined}
+            aria-busy={state().analysisPending ? "true" : undefined}
+            aria-describedby={state().analysisError ? "logbook-analysis-error" : undefined}
+          >
             {t("logbook.actions.analyzeNow")}
+            <span
+              class={[
+                "btn__spinner",
+                { "logbook__analysis-spinner--idle": !state().analysisPending },
+              ]}
+              aria-hidden="true"
+            />
           </ActionButton>
           <RefreshButton
             label={t("common.refresh")}
@@ -432,6 +444,11 @@ export function Logbook(props: LogbookProps) {
           />
         </div>
       </header>
+      <Show when={state().analysisError}>
+        <InlineAlert tone="danger" id="logbook-analysis-error">
+          {state().analysisError}
+        </InlineAlert>
+      </Show>
       <Show when={state().error}>
         <InlineAlert tone="danger" role="alert">
           {state().error}

@@ -41,6 +41,7 @@ export function createLogbook(initialClient: GatewayBrowserClient | null) {
     askLoading: false,
     capturePending: false,
     analysisPending: false,
+    analysisError: null,
   };
   let client = initialClient;
   let dayPinned = false;
@@ -50,7 +51,7 @@ export function createLogbook(initialClient: GatewayBrowserClient | null) {
   const frameLoads = new Map<number, Promise<string | undefined>>();
   let notify = () => {};
   type PendingAction = "capturePending" | "analysisPending" | "standupLoading" | "askLoading";
-  let errorOwner: "load" | PendingAction = "load";
+  let errorOwner: "load" | Exclude<PendingAction, "analysisPending"> = "load";
   function setError(error: string | null, owner: typeof errorOwner = "load") {
     state.error = error;
     errorOwner = owner;
@@ -198,7 +199,12 @@ export function createLogbook(initialClient: GatewayBrowserClient | null) {
         await run(current, isCurrent);
       } catch (error) {
         if (isCurrent()) {
-          setError(formatUiError(error), pending);
+          const message = formatUiError(error);
+          if (pending === "analysisPending") {
+            state.analysisError = message;
+          } else {
+            setError(message, pending);
+          }
         }
       } finally {
         if (isCurrent()) {
@@ -302,8 +308,8 @@ export function createLogbook(initialClient: GatewayBrowserClient | null) {
             "logbook.analyze.now",
             {},
           );
-          if (isCurrent() && !result.started && result.reason) {
-            setError(formatUiExternalText(result.reason), "analysisPending");
+          if (isCurrent()) {
+            state.analysisError = result.started ? null : formatUiExternalText(result.reason);
           }
         },
         () => void refreshSilently(true),
