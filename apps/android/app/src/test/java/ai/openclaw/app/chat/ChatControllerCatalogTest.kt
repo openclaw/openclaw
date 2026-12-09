@@ -416,8 +416,122 @@ class ChatControllerCatalogTest {
       assertTrue(controller.modelCatalog.value.isEmpty())
     }
 
+  @Test
+  fun explicitRefreshRetriesModelDiscovery() =
+    runTest {
+      var refreshFailed = true
+      val (controller, requests) =
+        chatControllerTestSetup {
+          respond("chat.history", """{"messages":[],"sessionInfo":{"key":"agent:main:work","modelProvider":"fixture","model":"chat"}}""")
+          respond("chat.metadata", """{"commands":[]}""")
+          respond("models.list") {
+            """{"refreshFailed":$refreshFailed,"models":[{"id":"chat","name":"Chat","provider":"fixture"}]}"""
+          }
+        }
+      controller.load("agent:main:work")
+      advanceUntilIdle()
+      assertEquals(
+        "Some models could not be refreshed. Available models can still be selected. Tap Refresh to retry.",
+        controller.errorText.value,
+      )
+      assertTrue(catalogRefreshFlags(requests).all { it == null })
+
+      refreshFailed = false
+      controller.refresh()
+      advanceUntilIdle()
+
+      assertEquals(JsonPrimitive(true), catalogRefreshFlags(requests).last())
+      assertNull(controller.errorText.value)
+      assertEquals(listOf("chat"), controller.modelCatalog.value.map { it.id })
+    }
+
+  @Test
+  fun passiveCatalogReadsDoNotForceModelDiscoveryAndWarningOffersRefresh() =
+    runTest {
+      var refreshFailed = true
+      val (controller, requests) =
+        chatControllerTestSetup {
+          respond("chat.history", """{"messages":[],"sessionInfo":{"key":"agent:main:work","modelProvider":"fixture","model":"chat"}}""")
+          respond("chat.metadata", """{"commands":[]}""")
+          respond("models.list") {
+            """{"refreshFailed":$refreshFailed,"models":[{"id":"chat","name":"Chat","provider":"fixture"}]}"""
+          }
+        }
+      controller.load("agent:main:work")
+      advanceUntilIdle()
+      controller.handleGatewayEvent("chat.metadata.changed", "{}")
+      advanceUntilIdle()
+      controller.handleGatewayEvent("health", null)
+      advanceUntilIdle()
+      controller.refresh(retryModelDiscovery = false)
+      advanceUntilIdle()
+
+      val passiveFlags = catalogRefreshFlags(requests)
+      assertTrue(passiveFlags.size >= 3)
+      assertTrue(passiveFlags.all { it == null })
+      assertTrue(controller.errorOffersRefresh.value)
+
+      refreshFailed = false
+      controller.refresh()
+      advanceUntilIdle()
+
+      assertNull(controller.errorText.value)
+      assertFalse(controller.errorOffersRefresh.value)
+    }
+
+  @Test
+  fun chatErrorsOfferRefreshOnlyForCatalogNotices() =
+    runTest {
+      val (controller, _) =
+        chatControllerTestSetup {
+          gatewayAdvertisesCapability = { false }
+          respond("chat.history", """{"messages":[],"sessionInfo":{"key":"agent:main:work","modelProvider":"fixture","model":"chat"}}""")
+          respond("chat.metadata", """{"commands":[]}""")
+        }
+      controller.load("agent:main:work")
+      advanceUntilIdle()
+
+      assertEquals("Update your Gateway to use session model choices.", controller.errorText.value)
+      assertFalse(controller.errorOffersRefresh.value)
+    }
+
+  @Test
+  fun explicitRefreshReportsRetryInProgressUntilDiscoveryAnswers() =
+    runTest {
+      val retryResponse = CompletableDeferred<String>()
+      val warning = """{"refreshFailed":true,"models":[{"id":"chat","name":"Chat","provider":"fixture"}]}"""
+      val (controller, _) =
+        chatControllerTestSetup {
+          respond("chat.history", """{"messages":[],"sessionInfo":{"key":"agent:main:work","modelProvider":"fixture","model":"chat"}}""")
+          respond("chat.metadata", """{"commands":[]}""")
+          respond("models.list") { params ->
+            val retry = chatControllerTestJson.parseToJsonElement(params!!).jsonObject["refresh"] == JsonPrimitive(true)
+            if (retry) retryResponse.await() else warning
+          }
+        }
+      controller.load("agent:main:work")
+      advanceUntilIdle()
+      controller.refresh(retryModelDiscovery = false)
+      advanceUntilIdle()
+      assertFalse(controller.modelDiscoveryRetrying.value)
+
+      controller.refresh()
+      advanceUntilIdle()
+      assertTrue(controller.modelDiscoveryRetrying.value)
+
+      retryResponse.complete(warning)
+      advanceUntilIdle()
+      assertFalse(controller.modelDiscoveryRetrying.value)
+      assertTrue(controller.errorOffersRefresh.value)
+    }
+
   private fun supersededMetadataRead() =
     GatewayRequestRejected(
       ErrorShape("UNAVAILABLE", "Session changed while preparing its metadata. Retry the request."),
     )
+
+  private fun catalogRefreshFlags(requests: List<Pair<String, String?>>) =
+    requests
+      .filter { it.first == "models.list" }
+      .map { chatControllerTestJson.parseToJsonElement(it.second!!).jsonObject["refresh"] }
 }

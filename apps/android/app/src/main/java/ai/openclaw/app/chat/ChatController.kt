@@ -196,12 +196,13 @@ private data class ChatMetadataScope(
     }
 }
 
-private enum class ChatMetadataRefreshReason { Invalidation, Health, Status }
+private enum class ChatMetadataRefreshReason { Invalidation, Retry, Health, Status }
 
 private class ChatMetadataRefresh(
   val sequence: Long,
   val cacheScope: ChatCacheScope?,
   val metadataScope: ChatMetadataScope,
+  val retryModelDiscovery: Boolean,
 ) {
   var job: Job? = null
   var statusRequested = false
@@ -566,6 +567,12 @@ class ChatController internal constructor(
   private val _errorText = MutableStateFlow<NativeText?>(null)
   val errorText: StateFlow<String?> = _errorText.resolveOptionalNativeText()
 
+  private val _errorOffersRefresh = MutableStateFlow(false)
+  val errorOffersRefresh: StateFlow<Boolean> = _errorOffersRefresh.asStateFlow()
+
+  private val _modelDiscoveryRetrying = MutableStateFlow(false)
+  val modelDiscoveryRetrying: StateFlow<Boolean> = _modelDiscoveryRetrying.asStateFlow()
+
   private val _healthOk = MutableStateFlow(false)
   val healthOk: StateFlow<Boolean> = _healthOk.asStateFlow()
 
@@ -882,6 +889,7 @@ class ChatController internal constructor(
   private var chatMetadataScope: ChatMetadataScope? = null
   private var chatMetadataLoaded = false
   private var chatMetadataRefresh: ChatMetadataRefresh? = null
+  private var modelDiscoveryRetry: ChatMetadataRefresh? = null
   private var chatMetadataNeedsStatusRefresh = false
   private var sessionsListArchived = false
 
@@ -988,6 +996,7 @@ class ChatController internal constructor(
     synchronized(gatewayScopeApplyLock) {
       historyLoadErrorGeneration = historyGeneration
       _errorText.value = message
+      _errorOffersRefresh.value = isChatMetadataNotice(message)
     }
   }
 
@@ -1402,13 +1411,13 @@ class ChatController internal constructor(
   }
 
   /** Refreshes chat history, sessions, and model choices without clearing optimistic messages first. */
-  fun refresh() {
+  fun refresh(retryModelDiscovery: Boolean = true) {
     syncSessionReactions(force = true)
     synchronized(gatewayScopeApplyLock) {
       if (!isChatMetadataNotice(_errorText.value)) updateErrorText(null)
       clearSideAnswers()
     }
-    refreshCommands()
+    refreshChatMetadata(if (retryModelDiscovery) ChatMetadataRefreshReason.Retry else ChatMetadataRefreshReason.Invalidation)
     refreshHistoryForRecovery(forceHealth = true)
   }
 
@@ -2604,6 +2613,7 @@ class ChatController internal constructor(
         val active = chatMetadataRefresh
         if (
           reason != ChatMetadataRefreshReason.Invalidation &&
+          reason != ChatMetadataRefreshReason.Retry &&
           active?.sequence == chatMetadataRequestSequence.get() &&
           active.cacheScope == cacheScope && active.metadataScope == metadataScope
         ) {
@@ -2613,9 +2623,26 @@ class ChatController internal constructor(
         if (reason == ChatMetadataRefreshReason.Health && hasCurrentChatMetadata()) return null
         if (reason == ChatMetadataRefreshReason.Status && hasCurrentChatMetadata() && !chatMetadataNeedsStatusRefresh) return null
         // Genuine invalidations fence queued old results immediately; observations join them.
-        ChatMetadataRefresh(chatMetadataRequestSequence.incrementAndGet(), cacheScope, metadataScope).also { next ->
+        ChatMetadataRefresh(
+          chatMetadataRequestSequence.incrementAndGet(),
+          cacheScope,
+          metadataScope,
+          retryModelDiscovery = reason == ChatMetadataRefreshReason.Retry,
+        ).also { next ->
           next.job = scope.launch(start = CoroutineStart.LAZY) { fetchChatMetadata(next) }
           chatMetadataRefresh = next
+          if (next.retryModelDiscovery) {
+            modelDiscoveryRetry = next
+            _modelDiscoveryRetrying.value = true
+            next.job?.invokeOnCompletion {
+              synchronized(gatewayScopeApplyLock) {
+                if (modelDiscoveryRetry === next) {
+                  modelDiscoveryRetry = null
+                  _modelDiscoveryRetrying.value = false
+                }
+              }
+            }
+          }
         }
       }
     refresh.job?.start()
@@ -5516,6 +5543,7 @@ class ChatController internal constructor(
             put("sessionKey", JsonPrimitive(metadataScope.sessionKey))
             put("view", JsonPrimitive("configured"))
             put("includeDetails", JsonPrimitive(true))
+            if (refresh.retryModelDiscovery) put("refresh", JsonPrimitive(true))
           }
         val catalogSupported = gatewayAdvertisesCapability(SESSION_SCOPED_MODEL_CATALOG_CAPABILITY) == true
         val catalogResult =
