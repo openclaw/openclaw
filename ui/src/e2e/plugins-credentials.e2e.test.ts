@@ -321,8 +321,8 @@ suite.define(() => {
           });
           const notRestored = scenario === "save-recovery-not-restored";
           const recoveryReason = notRestored
-            ? "Settings could not be restored"
-            : "Settings restoration could not be confirmed";
+            ? "OpenClaw couldn’t restore the previous settings."
+            : "OpenClaw couldn’t confirm that it restored the previous settings.";
           const awaitRecovery = async () => {
             const recovery = page.locator(".settings-save-indicator__reason");
             await expect.poll(() => recovery.textContent()).toContain(recoveryReason);

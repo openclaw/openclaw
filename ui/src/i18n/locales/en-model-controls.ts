@@ -46,7 +46,7 @@ const enModelControls = {
       decisionDisabled: "Disabled",
       decisionInherit: "Use global default · {model}",
       decisionUnavailable:
-        "This decision model is unavailable. Enable its plugin or choose another model.",
+        "This decision model isn’t available. If you can edit this setting, choose another decision model or select Disabled.",
       decisionHelp:
         "Handles structured choices and scores. Select a decision model to enable it; chat models are not used as fallback.",
       decisionAgentHelp:
@@ -65,8 +65,8 @@ const enModelControls = {
       fast: "Fast",
       ultrafast: "Ultrafast",
       ultrafastUnavailable: "Ultrafast isn’t available for this model.",
-      tierDowngrade: "Running at {served}. {requested} isn’t available right now.",
-      tierRejected: "{requested} isn’t available right now.",
+      tierDowngrade: "A recent request used {served} instead of {requested}.",
+      tierRejected: "A recent request didn’t confirm {requested} speed.",
       switchTitle: "Switch to {new}?",
       switchWarning:
         "Switching re-sends the whole conversation to {new} with your next message, which uses more tokens. Long conversations may be summarized.",
@@ -93,9 +93,9 @@ const enModelControls = {
       modelPending: "Model pending",
       modelsUnavailable: "Models unavailable",
       runtimeUnavailable: "This harness is unavailable for this model.",
-      modelsRefreshFailed: "Couldn’t refresh some models. Open Models to try again.",
+      modelsRefreshFailed: "Couldn’t refresh the model list. Reopen the model picker to try again.",
       noModelsAvailable: "No models available",
-      claudeCliNotReady: "Claude CLI isn’t ready. If signed out, run claude auth login.",
+      claudeCliNotReady: "These Claude CLI models aren’t available to select.",
       noPermittedModels: "No models are permitted by your admin.",
       selectionRequired: "Choose a model",
       restrictedModelsHelp: "Your admin chooses which models are available.",
@@ -113,7 +113,8 @@ const enModelControls = {
       defaultWithMode: "Default ({mode})",
       changePermissionDenied: "You don’t have permission to change this session’s permissions.",
       updateFailed: "Couldn’t change permissions. Try again.",
-      refreshFailed: "Couldn’t refresh this session. Reload to see the saved permissions.",
+      refreshFailed:
+        "OpenClaw saved your permissions change but couldn’t refresh this session. Reload to see the saved permissions.",
       appliesNextTurn: "Applies from the next turn.",
       modes: {
         "read-only": {

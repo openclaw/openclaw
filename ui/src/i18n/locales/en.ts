@@ -618,7 +618,8 @@ const startupEnglish = {
       buildFailed: "Couldn’t build the update. Fix the build error and retry.",
       buildDirty:
         "The selected revision's build changed checkout files. Retry with a revision that includes its generated artifacts.",
-      uiBuildFailed: "Couldn’t rebuild the web app. Fix the build error and retry.",
+      uiBuildFailed:
+        "OpenClaw couldn’t rebuild the Control UI. Fix the build error before trying the update again.",
       globalInstallFailed:
         "The global package install did not verify on disk. Retry or reinstall from the CLI.",
       restartDisabled:
@@ -856,9 +857,9 @@ const startupEnglish = {
     connection: {},
     fileOpenedOnGateway: "Configuration file opened on Gateway host.",
     recoveryNotRestored:
-      "Settings could not be restored. Your draft is kept. Check {path} before saving again.",
+      "OpenClaw couldn’t restore the previous settings. Check the Gateway’s config file at {path} before saving again.",
     recoveryUnknown:
-      "Settings restoration could not be confirmed. Your draft is kept. Check {path} before saving again.",
+      "OpenClaw couldn’t confirm that it restored the previous settings. Check the Gateway’s config file at {path} before saving again.",
     recoveryBackup: "Inspect the recovery backup at {path}.",
     discardUnconfirmed:
       "The last save could not be confirmed. Your draft is kept. Reload configuration before discarding this setting.",

@@ -4,6 +4,27 @@ import Testing
 @testable import OpenClaw
 
 struct SessionListGroupingTests {
+    @Test func `sorts families by latest descendant activity`() throws {
+        var grandchild = Self.session("grandchild", at: 100, parent: "child")
+        grandchild.lastActivityAt = 10
+        let sessions = [
+            Self.session("z-tie", at: 10),
+            Self.session("newer", at: 11),
+            Self.session("a-parent", at: 1),
+            Self.session("child", at: 2, parent: "a-parent"),
+            grandchild,
+            OpenClawChatSessionEntry(key: "no-date"),
+            Self.session("negative", at: -1),
+        ]
+        let sections = SessionListGrouping.sections(sessions, knownCategories: [], needsApproval: { _ in false })
+        let recent = try #require(sections.first)
+        #expect(recent.id == .group(.recent))
+        #expect(SessionFamilyRows.rows(recent.nodes, collapsed: ["a-parent"]).map(\.id) == [
+            "newer", "a-parent", "z-tie", "no-date", "negative",
+        ])
+        #expect(Self.layout(sections) == ["recent: newer,a-parent,>child,>>grandchild,z-tie,no-date,negative"])
+    }
+
     private static func session(
         _ key: String,
         at time: Double,
