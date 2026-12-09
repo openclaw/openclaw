@@ -366,7 +366,7 @@ export function buildElevenLabsSpeechProvider({
       const talkVoiceSettings = asOptionalRecord(talkProviderConfig.voiceSettings);
       const resolvedTalkApiKey =
         talkProviderConfig.apiKey === undefined
-          ? resolveElevenLabsApiKey()
+          ? resolveElevenLabsApiKey(base.apiKey)
           : normalizeResolvedSecretInputString({
               value: talkProviderConfig.apiKey,
               path: "talk.providers.elevenlabs.apiKey",
