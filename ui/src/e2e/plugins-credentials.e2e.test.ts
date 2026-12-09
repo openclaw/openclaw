@@ -206,6 +206,24 @@ suite.define(() => {
           const alert = dialog.locator('.callout[role="alert"]');
           const toast = dialog.locator('.app-toast--error[data-active="true"]');
           const identifier = dialog.getByLabel("Identifier", { exact: true });
+          const retryUnconfirmed = async (writesBeforeRetry: number, expectedConfig: unknown) => {
+            await identifier.fill("/search/corrected");
+            await gateway.deferNext("config.set");
+            await save.click();
+            const retry = await gateway.waitForRequest("config.set", { after: writesBeforeRetry });
+            expect(JSON.parse(String(asRecord(retry.params).raw))).toEqual(expectedConfig);
+            await gateway.rejectDeferred("config.set", {
+              code: "UNAVAILABLE",
+              message: "Fixture config.set timed out before acknowledgment",
+            });
+            await expect.poll(() => cancel.isEnabled()).toBe(true);
+            expect(await save.isEnabled()).toBe(true);
+            expect(await identifier.inputValue()).toBe("/search/corrected");
+            expect(await toast.allTextContents()).toEqual([
+              expect.stringContaining("OpenClaw couldn’t confirm the save"),
+            ]);
+            expect(await gateway.getRequests("config.set")).toHaveLength(writesBeforeRetry + 1);
+          };
           if (scenario === "rejected-then-timeout") {
             await identifier.fill("/search/rejected");
             await gateway.deferNext("config.set");
@@ -224,24 +242,10 @@ suite.define(() => {
             expect(await identifier.inputValue()).toBe("/search/rejected");
             expect(await toast.count()).toBe(0);
 
-            await identifier.fill("/search/corrected");
-            await gateway.deferNext("config.set");
-            await save.click();
-            const retry = await gateway.waitForRequest("config.set", { after: 1 });
-            expect(JSON.parse(String(asRecord(retry.params).raw))).toEqual(
+            await retryUnconfirmed(
+              1,
               configWithSearch({ apiKey: { ...originalRef, id: "/search/corrected" } }),
             );
-            await gateway.rejectDeferred("config.set", {
-              code: "UNAVAILABLE",
-              message: "Fixture config.set timed out before acknowledgment",
-            });
-            await expect.poll(() => cancel.isEnabled()).toBe(true);
-            expect(await save.isEnabled()).toBe(true);
-            expect(await identifier.inputValue()).toBe("/search/corrected");
-            expect(await toast.allTextContents()).toEqual([
-              expect.stringContaining("OpenClaw couldn’t confirm the save"),
-            ]);
-            expect(await gateway.getRequests("config.set")).toHaveLength(2);
             return;
           }
           expect(await dialog.getByLabel("Source", { exact: true }).inputValue()).toBe("file");
@@ -425,6 +429,20 @@ suite.define(() => {
           if (queued) {
             expect(await dialog.isVisible()).toBe(true);
             expect(await gateway.getRequests("config.set")).toHaveLength(writesBeforeFailure + 1);
+            const reinspect = dialog.getByRole("button", { name: "Retry", exact: true });
+            await expect
+              .poll(async () => (await save.isEnabled()) || (await reinspect.isVisible()))
+              .toBe(true);
+            if (await reinspect.isVisible()) {
+              await reinspect.click();
+            }
+            await retryUnconfirmed(
+              writesBeforeFailure + 1,
+              configWithSearch({
+                apiKey: { ...changedRef, id: "/search/corrected" },
+                mode: "llm-context",
+              }),
+            );
             return;
           }
           if (width === 1174) {

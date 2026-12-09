@@ -155,36 +155,18 @@ export function createPluginsPage(options: {
   );
   let write: Promise<boolean> | undefined;
   let credentialFeedback: Parameters<typeof runtime.flushFormChanges>[0];
-  const rejectedCredentialDrafts = new WeakMap<Record<string, unknown>, string>();
   const patch = (path: Array<string | number>, value: unknown): boolean => {
     if (!canEditConfig()) {
       return false;
     }
     pluginConfigEditPending = true;
-    const feedback = credentialFeedback;
-    const fieldKey = feedback && JSON.stringify(path);
-    const draft = runtime.state.configForm;
-    const ownDraft =
-      !runtime.state.configFormDirty ||
-      runtime.state.configAutoSaveStatus === "unconfirmed" ||
-      (draft && fieldKey && rejectedCredentialDrafts.get(draft) === fieldKey);
     if (value === undefined) {
       runtime.removeFormValue(path);
     } else {
       runtime.patchForm(path, value);
     }
     if (state.detail && state.installedDetailTab === "configuration") {
-      const submittedForm = runtime.state.configForm;
-      write = runtime.flushFormChanges(
-        feedback && fieldKey
-          ? (reason) => {
-              if (reason === "rejected" && ownDraft && submittedForm) {
-                rejectedCredentialDrafts.set(submittedForm, fieldKey);
-              }
-              return (ownDraft || reason !== "unconfirmed") && feedback(reason);
-            }
-          : undefined,
-      );
+      write = runtime.flushFormChanges(credentialFeedback);
     }
     return true;
   };

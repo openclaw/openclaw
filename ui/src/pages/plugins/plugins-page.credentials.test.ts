@@ -57,10 +57,7 @@ it.each(["clean", "mixed"])("settles the exact %s credential write", async (draf
   const reportFailure = vi.fn(() => true);
   const submitted = credential.context.onCommit(path, "synthetic-draft", reportFailure);
   expect(context.runtimeConfig.patchForm).toHaveBeenCalledExactlyOnceWith(path, "synthetic-draft");
-  expect(context.runtimeConfig.flushFormChanges).toHaveBeenCalledTimes(1);
-  const reportWriteFailure = vi.mocked(context.runtimeConfig.flushFormChanges).mock.calls[0]?.[0];
-  expect(reportWriteFailure?.("unconfirmed")).toBe(draft === "clean");
-  expect(reportFailure.mock.calls).toEqual(draft === "clean" ? [["unconfirmed"]] : []);
+  expect(context.runtimeConfig.flushFormChanges).toHaveBeenCalledExactlyOnceWith(reportFailure);
   write.resolve(false);
   await expect(submitted).resolves.toBe(false);
 });
