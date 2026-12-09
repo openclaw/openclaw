@@ -168,6 +168,8 @@ export function applyJobResult(
   job.state.lastDeliveryStatus = deliveryState.status;
   job.state.deliverySuppressionReason = deliveryState.deliverySuppressionReason;
   job.state.lastDeliveryError = deliveryState.error;
+  const previousAlertNotDelivered =
+    job.state.lastFailureNotificationDeliveryStatus === "not-delivered";
   job.state.lastFailureNotificationDelivered = undefined;
   job.state.lastFailureNotificationDeliveryStatus = "not-requested";
   job.state.lastFailureNotificationDeliveryError = undefined;
@@ -282,6 +284,7 @@ export function applyJobResult(
         completionStatus,
         terminalOneShot,
         pendingTransientRetry,
+        previousAlertNotDelivered,
         replay: opts.replay,
         deferredNotifications: opts.deferredNotifications,
       });
