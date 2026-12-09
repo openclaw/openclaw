@@ -138,7 +138,7 @@ suite.define(() => {
       expect(await device.locator(".session-menu__description").count()).toBe(0);
       await expect
         .poll(() => tooltipTitleText(device))
-        .toBe("This runtime doesn’t support paired devices");
+        .toBe("This harness doesn’t support paired devices.");
       await captureDeviceRuntimeUiProof(suite, page, "03-cloud-only-device-disabled.png");
       await selectModel("anthropic/claude-sonnet-4-6");
       await pollDisabled(device).toBe(true);

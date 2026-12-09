@@ -1,4 +1,7 @@
-import { takeChannelLinkCode } from "../../gateway/channel-link-codes.js";
+import {
+  discardExposedChannelLinkCode,
+  takeChannelLinkCode,
+} from "../../gateway/channel-link-codes.js";
 import { DEFAULT_ACCOUNT_ID } from "../../routing/account-id.js";
 import { UserChannelIdentityConflictError } from "../../state/user-channel-identities.js";
 import { changeCanonicalUserChannelIdentity } from "../../state/user-channel-identity-operations.js";
@@ -15,22 +18,17 @@ const reply = (text: string): ChannelLinkCodeResult => ({ handled: true, reply: 
 export async function tryRedeemChannelLinkCode(
   ctx: FinalizedRuntimeMsgContext,
 ): Promise<ChannelLinkCodeResult> {
-  const target = takeChannelLinkCode(ctx.commandText);
-  // A code posted anywhere but a direct message is spent above and gets no special handling.
   if (ctx.ChatType !== "direct") {
+    discardExposedChannelLinkCode(ctx.commandText);
     return { handled: false };
   }
   const channelId = ctx.OriginatingChannel;
   const accountId = ctx.AccountId ?? DEFAULT_ACCOUNT_ID;
-  if (!channelId || !target || target.channelId !== channelId || target.accountId !== accountId) {
-    return reply(
-      "That link code is invalid or expired. Create a new code from your profile in the Control UI.",
-    );
-  }
   const requester = readVerifiedChannelRequester(ctx);
   if (
+    !channelId ||
     !requester ||
-    !ctx.SenderId ||
+    !ctx.SenderId?.trim() ||
     ctx.SenderIsBot === true ||
     ctx.InternalTurnSource !== undefined ||
     isInternalMessageChannel(ctx.Provider) ||
@@ -38,6 +36,12 @@ export async function tryRedeemChannelLinkCode(
   ) {
     return reply(
       "This channel can't verify your account for linking. Ask your Gateway administrator to link it.",
+    );
+  }
+  const target = takeChannelLinkCode(ctx.commandText, { channelId, accountId });
+  if (!target) {
+    return reply(
+      "That link code is invalid or expired for this channel account. Check that you're messaging the account selected in your profile, or create a new code.",
     );
   }
   if (requester.profileId !== null) {

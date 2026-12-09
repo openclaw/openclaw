@@ -450,9 +450,9 @@ it("issues replaceable, rate-limited link codes only for the member's configured
   });
   const second = (await code())[1] as UsersChannelIdentityResult;
   // Issuing again replaces the earlier code, and disconnecting withdraws the live one.
-  expect(takeChannelLinkCode(`link ${first.code}`)).toBeUndefined();
+  expect(takeChannelLinkCode(`link ${first.code}`, target)).toBeUndefined();
   expect((await rpc(alice, { action: "disconnect", ...target }))[0]).toBe(true);
-  expect(takeChannelLinkCode(`link ${second.code}`)).toBeUndefined();
+  expect(takeChannelLinkCode(`link ${second.code}`, target)).toBeUndefined();
   for (let issued = 2; issued < 5; issued += 1) {
     expect((await code())[0]).toBe(true);
   }

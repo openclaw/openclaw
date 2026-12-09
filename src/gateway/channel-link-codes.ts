@@ -59,19 +59,40 @@ export function issueChannelLinkCode(
   return { code: `${code.slice(0, 4)}-${code.slice(4)}`, expiresAt };
 }
 
-/** Removes the code whether or not it is still valid: every presented code is spent. */
+function readMessageCode(message: string): string | undefined {
+  const match = CHANNEL_LINK_CODE_MESSAGE.exec(message);
+  return match ? `${match[1]}${match[2]}`.toUpperCase() : undefined;
+}
+
+/** A code exposed outside a direct message is no longer private, regardless of ingress. */
+export function discardExposedChannelLinkCode(message: string): void {
+  const code = readMessageCode(message);
+  if (code) {
+    pending.delete(code);
+  }
+}
+
+/** Compare and spend synchronously, before the caller starts linking the verified sender. */
 export function takeChannelLinkCode(
   message: string,
+  ingress: Pick<ChannelLinkCodeTarget, "channelId" | "accountId">,
   now = Date.now(),
 ): ChannelLinkCodeTarget | undefined {
-  const match = CHANNEL_LINK_CODE_MESSAGE.exec(message);
-  if (!match) {
+  const code = readMessageCode(message);
+  if (!code) {
     return undefined;
   }
-  const code = `${match[1]}${match[2]}`.toUpperCase();
   const entry = pending.get(code);
+  if (!entry) {
+    return undefined;
+  }
+  if (entry.expiresAt <= now) {
+    pending.delete(code);
+    return undefined;
+  }
+  if (entry.channelId !== ingress.channelId || entry.accountId !== ingress.accountId) {
+    return undefined;
+  }
   pending.delete(code);
-  return entry && entry.expiresAt > now
-    ? { profileId: entry.profileId, channelId: entry.channelId, accountId: entry.accountId }
-    : undefined;
+  return { profileId: entry.profileId, channelId: entry.channelId, accountId: entry.accountId };
 }

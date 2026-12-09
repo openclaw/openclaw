@@ -10,20 +10,20 @@ it("redeems a code once, in any case and with or without its hyphen", () => {
   const { code, expiresAt } = issueChannelLinkCode(target, 1_000);
   expect(code).toMatch(/^[A-Z2-9]{4}-[A-Z2-9]{4}$/);
   expect(expiresAt).toBe(1_000 + 10 * 60_000);
-  expect(takeChannelLinkCode(`  link ${code.replace("-", "").toLowerCase()} `, 2_000)).toEqual(
-    target,
-  );
-  expect(takeChannelLinkCode(`link ${code}`, 2_000)).toBeUndefined();
+  expect(
+    takeChannelLinkCode(`  link ${code.replace("-", "").toLowerCase()} `, target, 2_000),
+  ).toEqual(target);
+  expect(takeChannelLinkCode(`link ${code}`, target, 2_000)).toBeUndefined();
 });
 
 it("spends an expired code and ignores messages that only contain one", () => {
   const target = person();
   const { code, expiresAt } = issueChannelLinkCode(target, 0);
-  expect(takeChannelLinkCode(`please link ${code}`, 1)).toBeUndefined();
-  expect(takeChannelLinkCode(`link ${code}`, expiresAt)).toBeUndefined();
+  expect(takeChannelLinkCode(`please link ${code}`, target, 1)).toBeUndefined();
+  expect(takeChannelLinkCode(`link ${code}`, target, expiresAt)).toBeUndefined();
   const fresh = issueChannelLinkCode(target, expiresAt);
-  expect(takeChannelLinkCode(`link ${code}`, expiresAt)).toBeUndefined();
-  expect(takeChannelLinkCode(`link ${fresh.code}`, expiresAt)).toEqual(target);
+  expect(takeChannelLinkCode(`link ${code}`, target, expiresAt)).toBeUndefined();
+  expect(takeChannelLinkCode(`link ${fresh.code}`, target, expiresAt)).toEqual(target);
 });
 
 it("limits issuance per profile within a sliding window", () => {

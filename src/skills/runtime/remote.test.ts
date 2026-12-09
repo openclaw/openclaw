@@ -175,6 +175,20 @@ describe("skills-remote", () => {
     expect(getRemoteSkillEligibility()).toBeUndefined();
   });
 
+  it("keeps the prompt note unchanged when the same nodes reconnect in another order", () => {
+    const alpha = newNode();
+    const beta = newNode();
+    recordMac(alpha, { displayName: "Alpha Mac" });
+    recordMac(beta, { displayName: "Beta Mac" });
+    const before = getRemoteSkillEligibility()?.note;
+    expect(before).toContain("Alpha Mac, Beta Mac");
+
+    removeRemoteNodeInfo(alpha);
+    recordMac(alpha, { displayName: "Alpha Mac" });
+
+    expect(getRemoteSkillEligibility()?.note).toBe(before);
+  });
+
   it("aggregates bins and note labels across eligible mac nodes", () => {
     const nodeA = newNode();
     const nodeB = newNode();

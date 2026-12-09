@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { afterEach, beforeEach, expect, it } from "vitest";
 import { GATEWAY_OWNER_PROFILE_ID } from "../../../packages/gateway-protocol/src/schema/users.js";
-import { issueChannelLinkCode, takeChannelLinkCode } from "../../gateway/channel-link-codes.js";
+import { issueChannelLinkCode } from "../../gateway/channel-link-codes.js";
 import {
   changeCanonicalUserChannelIdentity,
   listCanonicalUserChannelIdentities,
@@ -32,7 +32,8 @@ afterEach(async () => {
 const sender = { channelId: "slack", accountId: "default", senderId: "U0123456789" };
 
 function message(text: string, overrides: Partial<MsgContext> = {}) {
-  return createRoutedTestCtx("slack", "slack:U0123456789", {
+  const channel = overrides.OriginatingChannel ?? "slack";
+  return createRoutedTestCtx(channel, `${channel}:${overrides.SenderId ?? sender.senderId}`, {
     SenderId: sender.senderId,
     Body: text,
     RawBody: text,
@@ -70,28 +71,61 @@ it("spends a code posted outside a direct message and leaves the message to norm
   expect(await tryRedeemChannelLinkCode(unlinked(text, { ChatType: "group" }))).toEqual({
     handled: false,
   });
-  expect(takeChannelLinkCode(text)).toBeUndefined();
+  expect(await tryRedeemChannelLinkCode(unlinked(text))).toEqual({
+    handled: true,
+    reply: { text: expect.stringMatching(/invalid or expired/) },
+  });
   expect(await listCanonicalUserChannelIdentities(alice)).toEqual([]);
 });
 
-it("refuses codes from another account, unverified senders and the shared Owner", async () => {
-  const otherAccount = issue(alice, "work");
-  expect((await tryRedeemChannelLinkCode(unlinked(otherAccount))).handled).toBe(true);
-  expect(takeChannelLinkCode(otherAccount)).toBeUndefined();
+it("lets a member retry a private link message at the selected channel account", async () => {
+  const text = issue(alice, "work");
+  for (const ingress of [
+    { AccountId: "personal" },
+    { OriginatingChannel: "discord" as const, AccountId: "work", SenderId: "100000000000000001" },
+  ]) {
+    expect(await tryRedeemChannelLinkCode(unlinked(text, ingress))).toEqual({
+      handled: true,
+      reply: { text: expect.stringMatching(/invalid or expired/) },
+    });
+    expect(await listCanonicalUserChannelIdentities(alice)).toEqual([]);
+  }
+  const selected = () => unlinked(text, { AccountId: "work" });
+  expect(await tryRedeemChannelLinkCode(selected())).toEqual({
+    handled: true,
+    reply: { text: expect.stringMatching(/^Linked this account/) },
+  });
+  expect(await listCanonicalUserChannelIdentities(alice)).toEqual([
+    { profileId: alice, identity: { ...sender, accountId: "work" } },
+  ]);
+  expect(await tryRedeemChannelLinkCode(selected())).toEqual({
+    handled: true,
+    reply: { text: expect.stringMatching(/invalid or expired/) },
+  });
+});
 
-  const unverified = await tryRedeemChannelLinkCode(message(issue(alice)));
+it("refuses unverified senders and the shared Owner", async () => {
+  const text = issue(alice);
+  const unverified = await tryRedeemChannelLinkCode(message(text));
   expect(unverified).toEqual({
     handled: true,
     reply: { text: expect.stringMatching(/can't verify your account/) },
   });
-  const bot = await tryRedeemChannelLinkCode(unlinked(issue(alice), { SenderIsBot: true }));
+  const bot = await tryRedeemChannelLinkCode(unlinked(text, { SenderIsBot: true }));
   expect(bot).toEqual(unverified);
+  expect(await tryRedeemChannelLinkCode(unlinked(text, { SenderId: undefined }))).toEqual(
+    unverified,
+  );
 
   expect(await tryRedeemChannelLinkCode(unlinked(issue(GATEWAY_OWNER_PROFILE_ID)))).toEqual({
     handled: true,
     reply: { text: expect.stringMatching(/^Linking didn't complete/) },
   });
   expect(await listCanonicalUserChannelIdentities(alice)).toEqual([]);
+  expect(await tryRedeemChannelLinkCode(unlinked(text))).toEqual({
+    handled: true,
+    reply: { text: expect.stringMatching(/^Linked this account/) },
+  });
 });
 
 it("never re-links a sender that already belongs to another profile", async () => {

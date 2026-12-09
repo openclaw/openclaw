@@ -27,6 +27,7 @@ public struct OpenClawMascotView: View {
     private let minimumFrameInterval: TimeInterval
     private let paused: Bool
     private let eyeGlow: Bool
+    private let animates: Bool
 
     private var staticPose: OpenClawMascotPose {
         var pose = self.withEyeGlowSetting(OpenClawMascotPose.staticPose(for: self.mood))
@@ -58,7 +59,8 @@ public struct OpenClawMascotView: View {
         interactive: Bool = false,
         minimumFrameInterval: TimeInterval = 1.0 / 30.0,
         paused: Bool = false,
-        eyeGlow: Bool = true)
+        eyeGlow: Bool = true,
+        animates: Bool = true)
     {
         self.floats = floats
         self.mood = mood
@@ -67,12 +69,13 @@ public struct OpenClawMascotView: View {
         self.minimumFrameInterval = minimumFrameInterval
         self.paused = paused
         self.eyeGlow = eyeGlow
+        self.animates = animates
         self._animator = State(initialValue: OpenClawMascotAnimator(allowsAutoSleep: interactive))
     }
 
     public var body: some View {
         let palette = OpenClawMascotPalette.forScheme(self.colorScheme)
-        if self.reduceMotion {
+        if self.reduceMotion || !self.animates {
             OpenClawMascotCanvas(pose: self.staticPose, palette: palette)
         } else {
             self.animatedMascot(palette: palette)

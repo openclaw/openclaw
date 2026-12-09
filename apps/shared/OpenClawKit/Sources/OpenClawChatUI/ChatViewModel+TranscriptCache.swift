@@ -299,12 +299,17 @@ extension OpenClawChatViewModel {
         }
         guard messages.isEmpty, !hasAppliedLiveHistory else { return }
         let agentID = Self.transcriptCacheAgentID(sessionKey: session.key, agentID: session.deliveryAgentID)
-        // The cache owns the read; it need not wait for another main-actor turn to start.
-        Task.detached(priority: .userInitiated) { [weak self] in
+        self.transcriptCacheReadTask = Task.detached(priority: .userInitiated) { [weak self] in
+            guard !Task.isCancelled else { return }
             let cached = await transcriptCache.loadTranscript(sessionKey: session.key, agentID: agentID)
-            guard !cached.isEmpty else { return }
+            guard !Task.isCancelled, !cached.isEmpty else { return }
             await self?.paintCachedTranscript(cached, session: session)
         }
+    }
+
+    func cancelTranscriptCacheRead() {
+        self.transcriptCacheReadTask?.cancel()
+        self.transcriptCacheReadTask = nil
     }
 
     private func paintCachedTranscript(_ cached: [OpenClawChatMessage], session: SessionSnapshot) {
