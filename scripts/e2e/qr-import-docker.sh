@@ -10,15 +10,17 @@ source "$ROOT_DIR/scripts/lib/docker-e2e-image.sh"
 
 PACKAGE_TGZ="$(docker_e2e_prepare_package_tgz qr-import)"
 trap 'docker_e2e_cleanup_package_tgz "$PACKAGE_TGZ"' EXIT
-IMAGE_NAME="$(docker_e2e_resolve_image openclaw-qr-smoke OPENCLAW_QR_SMOKE_IMAGE)"
-docker_e2e_build_or_reuse "$IMAGE_NAME" qr-import "$ROOT_DIR/scripts/docker/install-sh-smoke/Dockerfile" "$ROOT_DIR/scripts/docker"
-
 docker_e2e_package_mount_args "$PACKAGE_TGZ"
-entrypoint_args=(--entrypoint bash)
-command_args=(-ec)
 if [ -n "${OPENCLAW_PREPUBLISH_PLUGIN_REGISTRY_DIR:-}" ]; then
+  IMAGE_NAME="$(docker_e2e_resolve_image openclaw-qr-smoke-registry OPENCLAW_QR_SMOKE_IMAGE)"
+  docker_e2e_build_or_reuse "$IMAGE_NAME" qr-import "$ROOT_DIR/scripts/e2e/Dockerfile" "$ROOT_DIR" bare
   entrypoint_args=()
   command_args=(bash -ec)
+else
+  IMAGE_NAME="$(docker_e2e_resolve_image openclaw-qr-smoke OPENCLAW_QR_SMOKE_IMAGE)"
+  docker_e2e_build_or_reuse "$IMAGE_NAME" qr-import "$ROOT_DIR/scripts/docker/install-sh-smoke/Dockerfile" "$ROOT_DIR/scripts/docker"
+  entrypoint_args=(--entrypoint bash)
+  command_args=(-ec)
 fi
 
 run_logged qr-import-run docker_e2e_docker_run_cmd run --rm --user node -e HOME=/home/node \
