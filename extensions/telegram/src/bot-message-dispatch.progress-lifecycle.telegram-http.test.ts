@@ -445,6 +445,25 @@ describe("Telegram progress custody and delivery outcomes through HTTP", () => {
     expect(wireTexts()).not.toContain(DELIVERY_WARNING);
   });
 
+  it("does not send a second notice after Telegram rejects the parent fallback", async () => {
+    const fallback = "No response generated. Please try again.";
+    respondWhen(matchesCall("sendMessage", fallback), reject("Bad Request: notice refused"));
+    await produce(
+      async ({ replyOptions, dispatcher }) => {
+        await replyOptions?.onQueuedFollowupAdmitted?.();
+        await replyOptions?.onQueuedFollowupSettled?.("failed");
+        return {
+          queuedFinal: false,
+          counts: dispatcher.getQueuedCounts(),
+          noVisibleReplyFallbackEligible: true,
+        };
+      },
+      { suppressFailureFallback: false, allowErrors: true, outcome: "failed-retryable" },
+    );
+    expect(callsFor("sendMessage").map(({ fields }) => fields.text)).toEqual([fallback]);
+    expect(texts()).toEqual([]);
+  });
+
   it("sends a notice when a retained follow-up fails before showing a card", async () => {
     let followup: ReplyResolverOptions;
     await dispatch(

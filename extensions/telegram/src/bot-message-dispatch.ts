@@ -396,7 +396,7 @@ async function dispatchPreparedTurn(turn: TelegramDispatchTurn): Promise<Telegra
     turn.runtime.error?.(danger(`telegram terminal block delivery failed: ${String(err)}`));
   }
   let deliverySummary = turn.deliveryState.snapshot();
-  let sentFallback = false;
+  let sentFallback: boolean | undefined;
   if (turnDispatched === false || turn.isSuperseded()) {
     return cancelTurn();
   }
@@ -450,7 +450,7 @@ async function dispatchPreparedTurn(turn: TelegramDispatchTurn): Promise<Telegra
   }
 
   if (
-    !sentFallback &&
+    sentFallback === undefined &&
     !turn.previewLifecycle.finalSuppressed &&
     !turn.sendPolicyDenied &&
     !turn.dispatchError &&
@@ -472,6 +472,8 @@ async function dispatchPreparedTurn(turn: TelegramDispatchTurn): Promise<Telegra
 
   if (sentFallback) {
     turn.sentFailureFallback = true;
+  } else if (sentFallback === false) {
+    turn.hadErrorReplyFailureOrSkip = true;
   }
   if (turn.isSuperseded()) {
     return cancelTurn();

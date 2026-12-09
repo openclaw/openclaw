@@ -347,6 +347,29 @@ describe("createTelegramDraftStream", () => {
     },
   );
 
+  it.each(["debounce", "pre-connect failure"] as const)(
+    "reuses the resolved lazy preview after %s",
+    async (retry) => {
+      const api = createMockDraftApi();
+      const debounce = retry === "debounce";
+      if (!debounce) {
+        api.sendMessage.mockRejectedValueOnce(
+          Object.assign(new Error("refused"), { code: "ECONNREFUSED" }),
+        );
+      }
+      const stream = createDraftStream(api, { minInitialChars: debounce ? 30 : undefined });
+      const resolveText = vi.fn(() => "Lazy preview");
+      stream.updateLazy(resolveText);
+      await stream.waitForInFlight();
+      expect(resolveText).toHaveBeenCalledTimes(1);
+      expect(api.sendMessage).toHaveBeenCalledTimes(debounce ? 0 : 1);
+      await (debounce ? stream.stop() : stream.flush());
+      expect(resolveText).toHaveBeenCalledTimes(1);
+      expectNthPreviewSend(api, debounce ? 1 : 2, "Lazy preview");
+      expect(stream.messageId()).toBe(17);
+    },
+  );
+
   it("retries pre-connect first preview send failures instead of stopping", async () => {
     const api = createMockDraftApi();
     api.sendMessage.mockRejectedValueOnce(

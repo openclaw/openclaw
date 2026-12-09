@@ -151,6 +151,7 @@ export function createTelegramDraftStream(params: {
   let attemptedText = "";
   let lastRequestedPreview: TelegramDraftPreview | undefined;
   let pendingLazyText: (() => string | undefined) | undefined;
+  let resolvedLazyText: string | undefined;
   let pendingPlatformSendDispatch: (() => Promise<void>) | undefined;
   let pendingPlatformSendAuthorization: (() => void) | undefined;
   // Counts requested updates: callers may reuse one assertion, so an earlier
@@ -413,10 +414,11 @@ export function createTelegramDraftStream(params: {
     if (isLazy && update !== requestedUpdates) {
       return true;
     }
-    const text = isLazy ? (pendingLazyText ? pendingLazyText() : lastRequestedText) : update;
-    if (isLazy) {
+    if (isLazy && pendingLazyText) {
+      resolvedLazyText = pendingLazyText();
       pendingLazyText = undefined;
     }
+    const text = isLazy ? resolvedLazyText : update;
     if (text === undefined) {
       // Sanitizer-empty newest values consume their pending slot without sending or mutating the
       // last delivered draft. Counting the consumed slot as a flush is intentional.
@@ -506,6 +508,7 @@ export function createTelegramDraftStream(params: {
 
   const stopForClear = () => {
     pendingLazyText = undefined;
+    resolvedLazyText = undefined;
     return stopPending();
   };
 
@@ -543,6 +546,7 @@ export function createTelegramDraftStream(params: {
     pendingPlatformSendAuthorization = assertPlatformSendAuthorized;
     requestedUpdates += 1;
     pendingLazyText = typeof update === "string" ? undefined : update;
+    resolvedLazyText = undefined;
     updateDraft(typeof update === "string" ? update : requestedUpdates);
   };
 
@@ -628,6 +632,7 @@ export function createTelegramDraftStream(params: {
       loop.resetPending();
       lastRequestedPreview = undefined;
       pendingLazyText = undefined;
+      resolvedLazyText = undefined;
       pendingPlatformSendDispatch = undefined;
       pendingPlatformSendAuthorization = undefined;
       requestedUpdates += 1;

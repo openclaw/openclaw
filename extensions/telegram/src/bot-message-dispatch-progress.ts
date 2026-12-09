@@ -155,7 +155,12 @@ export function createProgressState(
 export async function cleanupDrafts(turn: Turn, outcome?: Turn["queuedFollowupOutcome"]) {
   turn.progressCompositor.cancel();
   const settle = async () => {
-    if (outcome === "failed" && !turn.isSuperseded() && !turn.sentFailureFallback) {
+    if (
+      outcome === "failed" &&
+      !turn.isSuperseded() &&
+      !turn.sentFailureFallback &&
+      !turn.hadErrorReplyFailureOrSkip
+    ) {
       await turn.answerLane.stream?.discard();
       await settleTelegramReplyNotice(turn, false, { failedFollowup: true });
     }

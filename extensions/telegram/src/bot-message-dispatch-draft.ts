@@ -531,6 +531,7 @@ export function isDisposablePreview(turn: Turn, lane: DraftLaneState): boolean {
 
 export async function beginDraftQueuedFollowup(turn: Turn): Promise<void> {
   turn.sentFailureFallback = false;
+  turn.hadErrorReplyFailureOrSkip = false;
   if (turn.finalHandoff === "progress-continuation") {
     turn.answerLane.stream = turn.createAnswerStream();
     turn.finalHandoff = undefined;
