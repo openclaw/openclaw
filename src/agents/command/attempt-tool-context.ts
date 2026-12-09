@@ -20,10 +20,13 @@ export function buildCommandAttemptToolContext(
     requesterOrigin: params.opts.requesterOrigin,
     operatorProfileId: params.opts.operatorAuthority?.profileId,
     conversationId: params.opts.requesterOrigin?.conversationId ?? params.runContext.chatId,
+    messageThreadId:
+      params.opts.requesterOrigin?.messageThreadId ?? params.opts.threadId ?? undefined,
     chatType: params.opts.requesterOrigin?.chatType,
     messageChannel: params.messageChannel,
     messageProvider: params.opts.messageProvider ?? params.messageChannel,
     agentAccountId: params.runContext.accountId,
+    messageActionTurnCapability: params.opts.messageActionTurnCapability,
     groupId: params.runContext.groupId,
     groupChannel: params.runContext.groupChannel,
     groupSpace: params.runContext.groupSpace,
@@ -35,6 +38,9 @@ export function buildCommandAttemptToolContext(
     currentInboundAudio: params.runContext.currentInboundAudio,
     replyToMode: params.runContext.replyToMode,
     senderId: params.runContext.senderId,
+    senderName: params.runContext.senderName,
+    senderUsername: params.runContext.senderUsername,
+    senderE164: params.runContext.senderE164,
     mcpRequesterProfileId: params.runContext.mcpRequesterProfileId,
     senderIsOwner: params.opts.senderIsOwner,
     ownerNumbers: resolveOwnerPromptNumbers({

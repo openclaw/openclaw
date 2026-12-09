@@ -324,7 +324,7 @@ it.each(["blank-wrapper", "missing-replacement-runtime"] as const)(
         version: "20.0.0",
         ...sqliteCapabilities,
       });
-      vi.spyOn(runtimePaths, "resolvePreferredNodePath").mockResolvedValue(undefined);
+      vi.spyOn(runtimePaths, "resolveReplacementServiceNode").mockResolvedValue(undefined);
     }
     defaultRuntime.exit.mockClear();
     await expectExit(() =>

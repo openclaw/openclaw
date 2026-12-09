@@ -173,6 +173,8 @@ it.each<[string, AdmissionCase]>([
     const baseEnv = fixtureEnv(root, stateDir, configPath);
     const admitted = restored || canonicalIdentity || (unavailablePlugin && !repairable);
     const databasePath = path.join(stateDir, "state", "openclaw.sqlite");
+    // Logs live under the state dir, which file logging refuses when group-writable (umask 0002).
+    fs.mkdirSync(stateDir, { mode: 0o700 });
     fs.mkdirSync(path.dirname(databasePath), { recursive: true });
     fs.mkdirSync(path.join(stateDir, "agents", "main", "agent"), { recursive: true });
     fs.mkdirSync(workspaceDir);

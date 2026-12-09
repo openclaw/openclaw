@@ -290,6 +290,7 @@ describe("memory actor transcript", () => {
       timestamp: 2,
       idempotencyKey: "pending",
     };
+    const displayOnly = { ...message, excludeFromContext: true };
     const custody = pendingFacts(message, "input-2");
     committed(await stage("stage", custody));
     const plan = {
@@ -311,32 +312,32 @@ describe("memory actor transcript", () => {
       await metadata("promote", {
         ...messageInput("host-candidate", "user-1", custody.messageJson),
         message: {
-          messageJson: JSON.stringify({ ...message, content: "New host candidate" }),
+          messageJson: JSON.stringify({ ...displayOnly, content: "New host candidate" }),
           cwd: "/synthetic",
           validateTurn: false,
           pendingInput: { facts: custody },
         },
       }),
     );
-    expectMessage(promoted.receipt, true, "input-2", message);
+    expectMessage(promoted.receipt, true, "input-2", displayOnly);
     expectPending(promoted.receipt, "input-2", ["input-2"]);
     expect(actor.snapshot(authority)?.pendingInputs).toEqual([]);
     const replay = committed(await append(plan));
-    expectMessage(replay.receipt, false, "input-2", message);
+    expectMessage(replay.receipt, false, "input-2", displayOnly);
     expectPending(replay.receipt, "input-2", []);
     const relocation = {
-      ...turn({ message, eventId: "relocated", idempotencyLookup: "caller-checked" }),
+      ...turn({ message: displayOnly, eventId: "relocated", idempotencyLookup: "caller-checked" }),
       custody,
       relocation: "input-2",
     };
     const relocated = committed(await append(relocation));
-    expectMessage(relocated.receipt, true, "relocated", message);
+    expectMessage(relocated.receipt, true, "relocated", displayOnly);
     expectPending(relocated.receipt, "relocated", []);
     expect(actor.snapshot(authority)?.transcript.idempotency).toContainEqual(
       expect.objectContaining({ key: "pending", eventId: "relocated" }),
     );
     const retried = committed(await append(relocation));
-    expectMessage(retried.receipt, false, "relocated", message);
+    expectMessage(retried.receipt, false, "relocated", displayOnly);
     expectPending(retried.receipt, "relocated", []);
   });
 

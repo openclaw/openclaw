@@ -588,12 +588,14 @@ describe("managed worktree cap eviction", () => {
     const first = service.create({ repoRoot, name: "first", baseRef: "HEAD", signal });
     const creations = [first];
     let planning = false;
-    const readCleanupState = registryReads.readWorktreeCleanupState;
-    vi.spyOn(registryReads, "readWorktreeCleanupState").mockImplementation(async (...args) => {
-      const state = await readCleanupState(...args);
-      planning = true;
-      return state;
-    });
+    const readLeaseScopes = registryReads.readLiveWorktreeRunLeaseScopes;
+    vi.spyOn(registryReads, "readLiveWorktreeRunLeaseScopes").mockImplementation(
+      async (...args) => {
+        const scopes = await readLeaseScopes(...args);
+        planning = true;
+        return scopes;
+      },
+    );
     const readRegistry = registryReads.readRegistryWorktrees;
     let publishedDuringPlanning = false;
     vi.spyOn(registryReads, "readRegistryWorktrees").mockImplementation(async (...args) => {

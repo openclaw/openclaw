@@ -78,7 +78,9 @@ describe("cron view run history", () => {
     expect(failed?.getAttribute("data-tone")).toBe("danger");
     expect(failed?.textContent).toContain("Execution interrupted");
     expect(failed?.textContent).not.toContain("Premature completion");
-    expect(entryText(blocked, "status")).toBe("Blocked · Error");
+    expect(entryText(blocked, "status")).toBe("Not delivered");
+    expect(blocked?.getAttribute("data-tone")).toBe("danger");
+    expect(entryText(blocked, "facts")).toContain("Blocked");
     expect(entryText(blocked, "delivery-error")).toContain("Destination unavailable");
   });
 
@@ -214,6 +216,15 @@ describe("cron view run history", () => {
     await vi.waitFor(() => expect(body().querySelector("strong")?.textContent).toBe("bold"));
     expect(body().querySelector("a")?.getAttribute("href")).toBe("https://example.com/report");
     expect(body().querySelector("script")).toBeNull();
+  });
+
+  it("lists a run in progress before it has a history entry", async () => {
+    const container = await renderView(
+      { editingJob: createCronViewJob("job-1", { state: { runningAtMs: 1 } }), runsState: "ready" },
+      "job",
+    );
+    expect(entryText(container.querySelector(".cron-run-entry")!, "status")).toBe("Running");
+    expect(container.textContent).not.toContain("No activity yet.");
   });
 
   it("shows empty guidance only for settled history and offers recovery after failure", async () => {

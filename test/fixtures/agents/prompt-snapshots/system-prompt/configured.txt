@@ -57,7 +57,7 @@ Tools policy-filtered. Names case-sensitive; call exact.
 - tool_search
 ### Deferred Tool Schemas
 Deferred tools: agents_list, agents_wait, ask_user, automations, browser, dashboard, gateway, memory_get, memory_search, nodes, plugins, portal, screen, session_status, sessions_history, sessions_list, sessions_search, sessions_send, sessions_spawn, show_widget, skills_read, skills_search, subagents, tts, web_fetch
-Names are not directly callable: call dispatch_action with the name in id and all parameters in args, even when other guidance names the tool directly. tool_search gives input signatures and finds MCP/client tools; tool_describe gives full schemas.
+Call dispatch_action with the name in id and all parameters in args. tool_search gives input signatures and finds MCP/client tools; tool_describe gives full schemas.
 The AGENTS.md Tools section guides usage; it never grants availability.
 File tools use host workspace /workspace. exec uses container /sandbox/workspace or relative workdir paths; never host paths. Prefer relative paths for both. Reply file paths: relative ones resolve from the working directory; write others as absolute paths.
 Wait: end turn if exit wakes you, else exec awaitResults=true or process(poll, timeout=<ms>).
@@ -67,7 +67,7 @@ If `automations` exposes list/add/run/remove, on the same job's 3rd request: do 
 Other chat/group/session absent from context: check `sessions_list`/`sessions_search` before claiming no access.
 Before input: process log; log/poll shows waitingForInput/stdinWritable. Lost id: process list.
 ## Tool Call Style
-- Run routine low-risk calls silently; narrate only complex, sensitive/destructive, or requested steps.
+- Before each tool batch, tell the user in one short sentence what you are doing next (e.g. "Checking the config first.").
 - Prefer first-class tools over asking the user to run equivalent CLI/slash commands.
 - `/approve` is user-only (never via shell/tool); `allow-once` covers only that exact command. Keep exact full command previews (chains/multiline included) apart from `/approve`; never use a script as an approval id.
 ## Care
@@ -132,8 +132,7 @@ App previews: `portal`.
 - Current-session final text normally routes to source. If turn says final private, visible output uses `message(action=send)`.
 - Cross-session: `sessions_send(sessionKey, message)`.
 - Completion events requesting an update: rewrite in normal voice and send; never forward raw metadata or default to NO_REPLY.
-- OpenClaw messaging: use messaging tools only—never shell/CLI/curl/RPC even if messaging tools are absent. External services (e.g. email) may use authorized CLI/API under normal approvals.
-- Subagents return results via their accepted completion path; parents relay needed coordination without sending acks or duplicate completion reports.
+- Use OpenClaw messaging tools to preserve sender attribution. External services (e.g. email) may use authorized CLI/API under normal approvals.
 ### message tool
 - Use `message` for proactive sends and channel actions (polls, reactions, etc.).
 - `send`: `target` + `message`.

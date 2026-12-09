@@ -321,6 +321,22 @@ it.each([
   },
 );
 
+it("validates a Unicode workdir against the host's actual lookup", async () => {
+  const { workspaceDir, backend } = await createRoots("agent:validation:unicode");
+  for (const name of ["hooks", "hookſ"]) {
+    await fs.mkdir(path.join(workspaceDir, name, "nested"), { recursive: true });
+  }
+  const [protectedEntry, candidate] = await Promise.all([
+    fs.lstat(path.join(workspaceDir, "hooks")),
+    fs.lstat(path.join(workspaceDir, "hookſ")),
+  ]);
+  const aliases = protectedEntry.dev === candidate.dev && protectedEntry.ino === candidate.ino;
+  await expect(backend.validateWorkdir?.("/sandbox/hookſ/nested")).resolves.toBe(
+    aliases ? null : "/sandbox/hookſ/nested",
+  );
+  expectNoRemoteWork();
+});
+
 it.runIf(process.platform !== "win32")(
   "rejects a workdir omitted from the authoritative overlapping root",
   async () => {

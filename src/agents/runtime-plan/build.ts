@@ -138,6 +138,7 @@ export function buildAgentRuntimePlan(params: BuildAgentRuntimePlanParams): Agen
       provider: params.provider,
       modelId: params.modelId,
       wireModelId: params.model?.id,
+      modelParams: params.model?.params,
       runtime: harness,
       policy: profilePolicy,
     }).modelProfile;
@@ -197,7 +198,6 @@ export function buildAgentRuntimePlan(params: BuildAgentRuntimePlanParams): Agen
       runtimeHandle: providerRuntimeHandleForPlugins,
       modelApi: overrides?.modelApi ?? modelApi,
       model: asProviderRuntimeModel(overrides?.model) ?? model,
-      directApiKey: overrides?.directApiKey,
     });
   const resolveTransportExtraParams = (
     overrides: Parameters<AgentRuntimePlan["transport"]["resolveExtraParams"]>[0] = {},

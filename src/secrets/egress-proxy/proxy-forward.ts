@@ -196,7 +196,25 @@ function sendSecretEgressRequest(
           }
           return;
         }
-        upstreamResponse.pipe(forward.response);
+        // Only pause for backpressure; write completion does not depend on drain.
+        upstreamResponse.on("data", (chunk: Buffer) => {
+          let paused = false;
+          if (
+            !forward.response.write(chunk, (error) => {
+              if (error) {
+                upstreamResponse.destroy();
+                forward.response.destroy();
+              } else if (paused) {
+                upstreamResponse.resume();
+              }
+            })
+          ) {
+            paused = true;
+            upstreamResponse.pause();
+          }
+        });
+        upstreamResponse.once("end", () => forward.response.end());
+        upstreamResponse.resume();
       },
     ),
   );

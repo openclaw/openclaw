@@ -36,17 +36,16 @@ function runMessageAction({ cfg, ...input }: SendInput) {
   });
 }
 function registerGatewayChat(handleAction = vi.fn(async () => jsonResult({ ok: true }))) {
-  setTestPlugin(
-    createGatewayActionPlugin({
-      pluginId: "gatewaychat",
-      label: "Gateway Chat",
-      blurb: "Gateway Chat send test plugin.",
-      actions: ["send"],
-      messaging: { targetResolver: { looksLikeId: () => true } },
-      handleAction,
-    }),
-    "gatewaychat",
-  );
+  const plugin = createGatewayActionPlugin({
+    pluginId: "gatewaychat",
+    label: "Gateway Chat",
+    blurb: "Gateway Chat send test plugin.",
+    actions: ["send"],
+    messaging: { targetResolver: { looksLikeId: () => true } },
+    handleAction,
+  });
+  setTestPlugin(plugin, "gatewaychat");
+  return plugin;
 }
 function registerGatewayDeliver() {
   setTestPlugin(
@@ -102,6 +101,7 @@ describe("runMessageAction plugin dispatch", () => {
     useActionHubPluginFixture();
     it("routes an inherited reply through its canonical root", async () => {
       const sessionKey = "agent:main:forum:channel:123:thread:root-42";
+      const assertDirectAdapterHandoff = vi.fn();
       vi.mocked(resolveOutboundSessionRoute).mockResolvedValueOnce({
         sessionKey,
         baseSessionKey: "base",
@@ -135,6 +135,7 @@ describe("runMessageAction plugin dispatch", () => {
       await runMessageAction({
         params: { channel: "forum", target: "forum:123", message: "Reply" },
         agentId: "main",
+        assertDirectAdapterHandoff,
         toolContext: {
           currentChannelId: "forum:123",
           currentChannelProvider: "forum",
@@ -145,7 +146,11 @@ describe("runMessageAction plugin dispatch", () => {
       });
 
       expect(resolveOutboundSessionRoute).toHaveBeenCalledExactlyOnceWith(
-        expect.objectContaining({ replyToId: "root-42", threadId: "root-42" }),
+        expect.objectContaining({
+          replyToId: "root-42",
+          threadId: "root-42",
+          assertDirectAdapterHandoff,
+        }),
       );
       expect(mocks.executeSendAction).toHaveBeenCalledExactlyOnceWith(
         expect.objectContaining({
@@ -218,27 +223,69 @@ describe("runMessageAction plugin dispatch", () => {
         expect(ensureOutboundSessionEntry).toHaveBeenCalledTimes(commits);
       },
     );
-    it.each(["gatewaychat", "gatewaydeliver"])(
+    it.each(["gatewaychat", "gatewaydeliver", "gatewaycanonical"])(
       "preserves data URL bytes and MIME through %s",
       async (channel) => {
         const buffer = "data:application/octet-stream;base64,SGVsbG8=";
         const mediaUrl = "buffer://message-send/attachment";
         const filename = channel === "gatewaychat" ? "gateway.txt" : "delivery.txt";
         if (channel === "gatewaychat") {
-          registerGatewayChat();
+          const plugin = registerGatewayChat();
+          plugin.actions.describeMessageTool = () => ({
+            actions: ["send"],
+            mediaSourceParams: { send: ["channelData.gatewaychat.previewImageUrl"] },
+          });
           mocks.callGatewayLeastPrivilege.mockResolvedValue({
             ok: true,
             messageId: "gw-send-buffer",
           });
         } else {
-          registerGatewayDeliver();
-          mocks.executeSendAction.mockResolvedValueOnce({
-            handledBy: "core",
-            payload: { ok: true },
-            sendResult: { channel, to: "user-123", via: "gateway", mediaUrl },
-          });
+          const canonical = channel === "gatewaycanonical";
+          setTestPlugin(
+            {
+              ...createActionPluginBase(
+                channel,
+                "Gateway Deliver",
+                "Gateway delivery-mode send test plugin.",
+              ),
+              messaging: { targetResolver: { looksLikeId: () => true } },
+              actions: canonical
+                ? ({
+                    describeMessageTool: () => ({ actions: ["send"] }),
+                    resolveExecutionMode: ({ args }) => (args?.buffer ? "gateway" : "local"),
+                  } satisfies NonNullable<ChannelPlugin["actions"]>)
+                : undefined,
+              outbound: {
+                deliveryMode: canonical ? "direct" : "gateway",
+                ...(canonical
+                  ? { sendText: async () => ({ channel, messageId: "unexpected-local-send" }) }
+                  : {}),
+              },
+            },
+            channel,
+          );
+          if (canonical) {
+            mocks.callGatewayLeastPrivilege.mockResolvedValue({
+              channel,
+              to: "user-123",
+              via: "direct",
+              mediaUrl,
+              result: { channel, messageId: "gw-send-buffer" },
+            });
+          } else {
+            mocks.executeSendAction.mockResolvedValueOnce({
+              handledBy: "core",
+              payload: { ok: true },
+              sendResult: { channel, to: "user-123", via: "gateway", mediaUrl },
+            });
+          }
         }
-        await sendTo(channel, "user-123", { buffer, filename, mimeType: "text/plain" });
+        await sendTo(channel, "user-123", {
+          buffer,
+          filename,
+          mimeType: "text/plain",
+          channelData: { gatewaychat: { previewImageUrl: "https://example.com/preview.png" } },
+        });
         const expected = {
           mediaUrl,
           mediaUrls: [mediaUrl],
@@ -246,7 +293,7 @@ describe("runMessageAction plugin dispatch", () => {
           filename,
           contentType: "text/plain",
         };
-        if (channel === "gatewaychat") {
+        if (channel !== "gatewaydeliver") {
           expectRecordFields(
             gatewayMessageParams(),
             { to: "user-123", media: mediaUrl, ...expected },
@@ -264,7 +311,11 @@ describe("runMessageAction plugin dispatch", () => {
     );
 
     it("stages workspace-reader media before gateway dispatch", async () => {
-      registerGatewayChat();
+      const plugin = registerGatewayChat();
+      plugin.actions.describeMessageTool = () => ({
+        actions: ["send"],
+        mediaSourceParams: { send: ["channelData.gatewaychat.previewImageUrl"] },
+      });
       mocks.callGatewayLeastPrivilege.mockResolvedValue({
         ok: true,
         messageId: "gw-sandbox-media",
@@ -292,6 +343,7 @@ describe("runMessageAction plugin dispatch", () => {
           path: "/sandbox/chart.txt",
           filePath: "/sandbox/chart.txt",
           fileUrl: "/sandbox/chart.txt",
+          channelData: { gatewaychat: { previewImageUrl: "/sandbox/preview.txt" } },
           attachments: [
             {
               type: "file",
@@ -330,7 +382,15 @@ describe("runMessageAction plugin dispatch", () => {
       expect(messageParams).not.toHaveProperty("filePath");
       expect(messageParams).not.toHaveProperty("fileUrl");
       await expect(fs.readFile(stagedPath, "utf8")).resolves.toBe("remote chart");
-      expect(workspaceReadFile).toHaveBeenCalled();
+      const preview = readRecordField(
+        readRecordField(messageParams, "channelData", "gateway channel data"),
+        "gatewaychat",
+        "gateway preview data",
+      );
+      await expect(fs.readFile(String(preview.previewImageUrl), "utf8")).resolves.toBe(
+        "remote chart",
+      );
+      expect(workspaceReadFile).toHaveBeenCalledWith("/host-mirror/preview.txt");
     });
 
     it("applies TTS before gateway-executed plugin sends", async () => {

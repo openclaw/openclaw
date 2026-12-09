@@ -1,4 +1,3 @@
-import { isAnthropicOAuthApiKey } from "@openclaw/ai/internal/anthropic";
 import type { ReplyPayload } from "../auto-reply/reply-payload.js";
 import {
   buildReplyUsageState,
@@ -170,7 +169,6 @@ export async function runLightweightBtwStream(
       model: runtimeModel,
       config: params.cfg,
       workspaceDir: input.workspaceDir,
-      directApiKey: Boolean(apiKey) && !isAnthropicOAuthApiKey(apiKey),
     }),
     runtimeModel.provider,
   );

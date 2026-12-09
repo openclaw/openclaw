@@ -217,22 +217,13 @@ struct ConfigStoreTests {
         env: [String: String?] = [:],
         _ body: () async throws -> T) async rethrows -> T
     {
-        // Overrides and document origins share process state with other suites.
-        // Hold the same lease through async load/save and restore before releasing it.
+        // Document origins still use the process-wide connection mode and config path.
         try await TestIsolation.withIsolatedState(env: env) {
             let state = AppStateStore.shared
             let previousMode = state.connectionMode
             state.connectionMode = mode
             defer { state.connectionMode = previousMode }
-            await ConfigStore._testSetOverrides(overrides)
-            do {
-                let result = try await body()
-                await ConfigStore._testClearOverrides()
-                return result
-            } catch {
-                await ConfigStore._testClearOverrides()
-                throw error
-            }
+            return try await ConfigStore.$scopedOverrides.withValue(overrides) { try await body() }
         }
     }
 }

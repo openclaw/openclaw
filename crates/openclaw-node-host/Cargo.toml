@@ -27,7 +27,7 @@ tokio = { version = "1.54.1", features = [
   "sync",
   "time",
 ] }
-zeroize = "1.9.1"
+zeroize = "1.9.2"
 
 [lints.rust]
 unsafe_code = "forbid"

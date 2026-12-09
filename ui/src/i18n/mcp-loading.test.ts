@@ -37,6 +37,9 @@ it.each(["form", "validation"] as const)(
       expect(buildAddMcpServerPatch({ docs: {} }, "docs", {})).toEqual({
         error: "An MCP server named “docs” already exists.",
       });
+      expect(manager.t("mcpServers.configUnavailable")).toBe(
+        "Couldn’t confirm the MCP server change.",
+      );
       expect(manager.t("mcpServers.removeConfirmTitle")).toBe("mcpServers.removeConfirmTitle");
     }
     expect(manager.t("mcpPage.operatorCommands")).toBe("Command line");

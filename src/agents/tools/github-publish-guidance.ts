@@ -16,7 +16,7 @@ export function describeGitHubPublishTool(options: {
     "- readiness: observe (optional fields only: publishingSessionKey, existing requestId); never resubmit.",
     "- inspect_pr: read a PR by pullRequestUrl.",
     "- create_issue: title and optional body.",
-    "- create_comment: issueNumber/body; approval unless session PR.",
+    "- create_comment: issueNumber/body in the current project.",
   ];
   if (options.publicationAvailable) {
     lines.push(

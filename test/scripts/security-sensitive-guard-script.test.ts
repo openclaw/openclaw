@@ -17,15 +17,6 @@ const headSha = "a".repeat(40);
 const author = { id: 1, login: "contributor", type: "User" };
 const approver = { id: 2, login: "maintainer", type: "User" };
 const pullPath = "/repos/openclaw/openclaw/pulls/7";
-const rolloutSha = "c".repeat(40);
-const rollout = {
-  number: 152415,
-  state: "closed",
-  merged: true,
-  merged_at: "2025-12-01T00:00:00Z",
-  merge_commit_sha: rolloutSha,
-  base: { ref: "main", repo: { full_name: "openclaw/openclaw" } },
-};
 const marker = "<!-- openclaw:security-sensitive-guard -->";
 const requestedAt = "2026-01-01T00:00:00Z";
 const notice = {
@@ -84,7 +75,6 @@ type Options = {
   event?: object;
   routes?: Record<string, unknown>;
   changedFiles?: number;
-  createdAt?: string;
   policy?: string;
   script?: "security-sensitive-guard" | "dependency-guard";
 };
@@ -97,14 +87,12 @@ function runGuard(options: Options = {}) {
   const files = options.files ?? [{ filename: "src/gateway/auth.ts", status: "modified" }];
   const pr = {
     ...pullRequest,
-    created_at: options.createdAt ?? pullRequest.created_at,
     user: { ...author, type: options.authorType ?? "User" },
     changed_files: options.changedFiles ?? files.length,
   };
   const routes = {
     [`GET ${pullPath}`]: pr,
     [`GET /repos/openclaw/openclaw/commits/${headSha}/statuses`]: [],
-    "GET /repos/openclaw/openclaw/pulls/152415": rollout,
     [`GET ${pullPath}/files`]: files,
     [`GET ${pullPath}/reviews`]: options.reviews ?? [],
     "GET /repos/openclaw/openclaw/issues/7/comments": options.comments ?? [notice],
@@ -138,7 +126,6 @@ function runGuard(options: Options = {}) {
       "scripts/github/dependency-guard.mjs",
       "scripts/github/dependency-manifests.mjs",
       "scripts/github/security-review-policy.mjs",
-      "scripts/github/security-review-rollout.mjs",
       "scripts/github/guard-review.mjs",
       "scripts/github/guard-shared.mjs",
       "scripts/lib/bounded-response.mjs",
@@ -367,7 +354,7 @@ describe("security-sensitive guard entry point", () => {
   );
 
   it.each(["security-sensitive-guard", "dependency-guard"] as const)(
-    "%s stops a closed PR during rollout reads without publishing failure",
+    "%s stops a closed PR during file reads without publishing failure",
     (script) => {
       const pr = { ...pullRequest, created_at: "2025-01-01T00:00:00Z" };
       const result = runGuard({
@@ -379,12 +366,13 @@ describe("security-sensitive guard entry point", () => {
               { ...pr, state: "closed" },
             ],
           },
-          "GET /repos/openclaw/openclaw/pulls/152415": { advanceMs: 15_000, response: rollout },
+          [`GET ${pullPath}/files`]: { advanceMs: 15_000, response: guardFiles(script) },
         },
       });
       expect(result.status, result.stderr).toBe(0);
       expect(result.stdout).toContain("skipping");
-      expect(result.requests.every((entry) => entry.method === "GET")).toBe(true);
+      expect(result.statuses).toEqual(["pending"]);
+      expect(result.comment).toBeUndefined();
       expect(result.requests.at(-1)).toMatchObject({ method: "GET", path: pullPath });
     },
   );
@@ -444,56 +432,6 @@ describe("security-sensitive guard entry point", () => {
     expect(result.comment).toBeUndefined();
   });
 
-  describe.each(["security-sensitive-guard", "dependency-guard"] as const)(
-    "%s rollout enforcement",
-    (script) => {
-      const files = guardFiles(script);
-
-      it.each([
-        { status: "diverged", ancestor: "b".repeat(40), enforced: false },
-        { status: "ahead", ancestor: rolloutSha, enforced: true },
-      ])(
-        "applies old-PR rollout authority for $status ancestry",
-        ({ status, ancestor, enforced }) => {
-          const result = runGuard({
-            script,
-            files,
-            createdAt: "2025-11-01T00:00:00Z",
-            routes: {
-              [`GET /repos/openclaw/openclaw/compare/${rolloutSha}...${headSha}`]: {
-                base_commit: { sha: rolloutSha },
-                merge_base_commit: { sha: ancestor },
-                status,
-              },
-            },
-          });
-          expect(result.status, result.stderr).toBe(0);
-          if (enforced) {
-            expect(result.statuses.at(-1)).toBe("pending");
-            expect(result.comment).toContain("/allow-");
-          } else {
-            expect(result.stdout).toContain("grandfathered");
-            expect(result.statuses).toEqual([]);
-            expect(result.requests.every((request) => request.method === "GET")).toBe(true);
-          }
-        },
-      );
-
-      it.each([
-        { name: "unavailable", response: { httpError: 403 } },
-        { name: "malformed", response: { ...rollout, merge_commit_sha: "main" } },
-      ])("invalidates a previous approval when rollout metadata is $name", ({ response }) => {
-        const result = runGuard({
-          script,
-          files,
-          routes: { "GET /repos/openclaw/openclaw/pulls/152415": response },
-        });
-        expect(result.status).toBe(1);
-        expect(result.statuses).toEqual(["failure"]);
-      });
-    },
-  );
-
   describe("trusted YAML policy", () => {
     const policy = `
 exclude: {}
@@ -527,7 +465,7 @@ dependencies:
         for (const invalidPolicy of ["categories: [", policy.replace("paths:", "pathz:")]) {
           const result = runGuard({ script, policy: invalidPolicy });
           expect(result.status).toBe(1);
-          expect(result.statuses).toEqual(["failure"]);
+          expect(result.statuses).toEqual(["pending", "failure"]);
           expect(result.stderr).toContain("Invalid security-review-policy.yml");
         }
       },

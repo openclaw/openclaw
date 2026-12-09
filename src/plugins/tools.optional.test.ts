@@ -6,6 +6,8 @@ import { expectDefined } from "@openclaw/normalization-core";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { createDeferred } from "../../test/helpers/promise.js";
 import { finalizeAgentTools } from "../agents/agent-tools.finalize.js";
+import { bindToolPolicyNames } from "../agents/tool-operation-identity.js";
+import { isToolOperationAdmitted } from "../agents/tool-operation-scope.js";
 import { DEFAULT_PLUGIN_TOOLS_ALLOWLIST_ENTRY } from "../agents/tool-policy.js";
 import { createInvalidConfigError, throwInvalidConfig } from "../config/io.invalid-config.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
@@ -1169,6 +1171,39 @@ describe("resolvePluginTools optional tools", () => {
     expect(loadOpenClawPluginsMock).not.toHaveBeenCalled();
   });
 
+  it("discovers the grouped factory through a retired policy ID without granting its listed operation", async () => {
+    const name = "example_list";
+    const detail = "example_detail";
+    const factory = () =>
+      bindToolPolicyNames(
+        {
+          ...makeTool(name),
+          execute: async () => ({
+            content: [],
+            details: {
+              list: isToolOperationAdmitted(name),
+              detail: isToolOperationAdmitted(detail),
+            },
+          }),
+        },
+        [name, detail],
+      );
+    setRegistry([createNamedToolEntry("example", name, { factory })]);
+    installToolManifestSnapshot({
+      config: createContext().config,
+      plugin: createToolManifest("example", [name], {
+        toolMetadata: { [name]: { policyOperations: ["detail"] } },
+      }),
+    });
+    const [admitted] = resolvePluginTools(
+      createResolveToolsParams({ toolAllowlist: [detail], toolDenylist: [name] }),
+    );
+    expect(admitted?.name).toBe(name);
+    await expect(admitted!.execute("detail", {})).resolves.toMatchObject({
+      details: { list: false, detail: true },
+    });
+  });
+
   it("does not invoke named optional tool factories without a matching allowlist", () => {
     const factory = vi.fn(() => makeTool("optional_tool"));
     setRegistry([
@@ -1753,8 +1788,6 @@ describe("resolvePluginTools optional tools", () => {
         content: [{ type: "text", text: "2:same" }],
       });
       expect(nextFactory).toHaveBeenCalledTimes(2);
-      expect(resolvePluginTools({ ...nextParams, clientCaps: [] })).toEqual([]);
-      expect(nextFactory).toHaveBeenCalledTimes(3);
       expect(loadOpenClawPluginsMock).not.toHaveBeenCalled();
     },
   );

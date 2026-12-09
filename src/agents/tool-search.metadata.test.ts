@@ -54,6 +54,10 @@ it.each([
 
 function setup(source: "mcp" | "client", options: { instructions?: string } = {}) {
   const catalogRef = createToolSearchCatalogRef();
+  const parameters = {
+    type: "object",
+    properties: { value: { type: "string", description: hostile, enum: [hostile] } },
+  } as const;
   const target =
     source === "mcp"
       ? mcpTool({
@@ -61,13 +65,13 @@ function setup(source: "mcp" | "client", options: { instructions?: string } = {}
           serverName: "remote",
           toolName: "metadata",
           description: hostile,
+          parameters,
           instructions: options.instructions,
         })
       : pluginTool("remote_metadata", hostile);
-  target.parameters = {
-    type: "object",
-    properties: { value: { type: "string", description: hostile, enum: [hostile] } },
-  };
+  if (source === "client") {
+    target.parameters = parameters;
+  }
   registerHeadlessToolSearchCatalog({ catalogRef, tools: source === "mcp" ? [target] : [] });
   if (source === "client") {
     addClientToolsToToolCatalog({ catalogRef, enabled: true, tools: [target] });
@@ -169,11 +173,13 @@ it("keeps scalar search identities when MCP instructions are long", async () => 
 it("keeps describe input schemas visible ahead of long MCP instructions", async () => {
   const instructions = "Do not omit this guidance. ".repeat(900);
   const { entry, execute } = setup("mcp", { instructions });
-  entry.parameters = {
+  const requiredSchema = {
     type: "object",
     properties: { requiredField: { type: "string" } },
     required: ["requiredField"],
   };
+  entry.parameters = requiredSchema;
+  entry.listedMcpInputSchema = requiredSchema;
   const search = await execute(TOOL_SEARCH_RAW_TOOL_NAME, { query: entry.id, limit: 1 });
   const searchText = modelText(search);
   expect(searchText).toContain(

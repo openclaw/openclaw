@@ -374,6 +374,8 @@ export class SubagentLaunchManager extends SubagentRecoveryManager {
                   options.requesterRunInstance
                     ? { runId: options.requesterRunInstance.runId }
                     : undefined,
+                  // In memory only: after a Gateway restart the completion runs on the agent default.
+                  getGatewayToolCallerIdentity()?.sessionEventModel,
                 );
                 custodyTransferred = true;
               }

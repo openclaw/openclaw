@@ -10,8 +10,8 @@ export const COMPACTION_PROOF_MODEL_ID = "gpt-5.6-luna";
 export const COMPACTION_PROOF_MODEL_REF = `mock-openai/${COMPACTION_PROOF_MODEL_ID}`;
 export const COMPACTION_PROOF_TOOL_CALL_ID = "qa-retained-read";
 export const COMPACTION_PROOF_TIMEOUT_MS = 60_000;
-const SUMMARY_INSTRUCTIONS =
-  /context summarization assistant[\s\S]*structured summary[\s\S]*do not continue/i;
+/** First sentence of the one checkpoint instruction, shared by warm and cold requests. */
+export const CHECKPOINT_INSTRUCTION_OPENING = "Write the context checkpoint for this session now.";
 type CaseMode =
   | "cancel"
   | "writer-replaced"
@@ -328,16 +328,15 @@ export async function startCompactionProofProvider(
       assert.equal(request.url, "/v1/responses", "Unexpected provider HTTP route");
       assert.equal(body.model, COMPACTION_PROOF_MODEL_ID, "Compaction changed the selected model");
       const input = Array.isArray(body.input) ? body.input.filter(isRecord) : [];
-      const instructions = [
-        textOf(body.instructions),
-        ...input.filter((item) => item.role === "system" || item.role === "developer").map(textOf),
-      ].join("\n");
       // Responses places user-role runtime context after the actual request.
       // Match the unique next-turn marker without assuming the final user item owns it.
       const successorRequest = input.some(
         (item) => item.role === "user" && textOf(item).includes(proof.recoveryMarker),
       );
-      if (SUMMARY_INSTRUCTIONS.test(instructions)) {
+      const summaryRequest = input.some(
+        (item) => item.role === "user" && textOf(item).includes(CHECKPOINT_INSTRUCTION_OPENING),
+      );
+      if (summaryRequest) {
         if (!proof.mode.startsWith("heartbeat-")) {
           assert.ok(
             proof.normalRequests > 0,

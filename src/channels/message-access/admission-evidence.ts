@@ -6,13 +6,10 @@ import {
 } from "./admission-decision-receipt.js";
 import {
   finalizedContextScopeKey,
-  INVALID_SCOPE_VALUE,
   ownDataValue,
   publicResultScopeKey,
   scopedParticipantRef,
   snapshotContextBinding,
-  normalizeScopeId,
-  contextHandoffMatches,
   type ChannelIngressResolutionScope,
 } from "./admission-evidence-scope-key.js";
 import type { ChannelAdmissionEvidence } from "./admission-evidence.types.js";
@@ -318,25 +315,32 @@ function unknownChannelAdmissionEvidence(
   });
 }
 
-/** Consume and validate the exact resolver-to-context handoff before context construction. */
+/** Facts the host recorded when it admitted the final ingress result; the context is built from these. */
+export type AdmittedChannelIngressScope = Readonly<{
+  accountId?: string;
+  rawPrincipalRef: string | number | null | undefined;
+  conversation: ChannelIngressResolutionScope["conversation"];
+  contextBinding: Readonly<ChannelIngressContextBinding>;
+}>;
+
+/** Consume the exact resolver-to-context handoff before context construction. */
 export function prepareHostChannelContextAdmissionEvidence(params: {
   owner?: ChannelIngressHostOwner;
   channelId: string;
-  accountId?: string;
   ingress?:
     | ResolvedChannelMessageIngress
     | readonly ResolvedChannelMessageIngress[]
     | "unsupported";
-  rawPrincipalRef: string | number | null | undefined;
-  contextParams: object;
-}): PreparedChannelAdmissionEvidence {
+}): { preparation: PreparedChannelAdmissionEvidence; admitted?: AdmittedChannelIngressScope } {
   const audit = params.owner?.resolveGatewayContext?.()?.channelAdmissionAudit;
   if (params.ingress === "unsupported") {
-    return new PreparedChannelAdmissionEvidence(
-      unsupportedChannelAdmissionEvidence(audit),
-      undefined,
-      params.owner,
-    );
+    return {
+      preparation: new PreparedChannelAdmissionEvidence(
+        unsupportedChannelAdmissionEvidence(audit),
+        undefined,
+        params.owner,
+      ),
+    };
   }
   const results =
     params.ingress === undefined
@@ -349,7 +353,7 @@ export function prepareHostChannelContextAdmissionEvidence(params: {
   // Batch size never decides the handoff: it carries the requester's authority. Evidence is
   // bounded separately by combineChannelAdmissionEvidence.
   let valid = results.length > 0;
-  for (const [index, result] of results.entries()) {
+  for (const result of results) {
     const binding = HostIngressResolution.read(result);
     const firstUse = binding !== undefined && !binding.handoff.consumed && !seen.has(result);
     if (binding && !binding.handoff.consumed) {
@@ -360,6 +364,7 @@ export function prepareHostChannelContextAdmissionEvidence(params: {
     const ownerMatches =
       params.owner !== undefined &&
       binding?.owner === params.owner &&
+      binding.channelId === params.channelId &&
       binding.gatewayContext === params.owner.resolveGatewayContext?.() &&
       params.owner.isLive();
     const resultIngress = ownDataValue(result, "ingress");
@@ -369,26 +374,31 @@ export function prepareHostChannelContextAdmissionEvidence(params: {
       resultIngress !== null &&
       typeof resultIngress === "object" &&
       ownDataValue(resultIngress, "admission") === "dispatch";
-    const contextMatches =
-      binding !== undefined &&
-      contextHandoffMatches({
-        ...params,
-        binding,
-        // A batch exposes the final sender; earlier sources retain their own exact identities.
-        rawPrincipalRef:
-          index === results.length - 1 ? params.rawPrincipalRef : binding.rawPrincipalRef,
-      });
-    if (!firstUse || !ownerMatches || !resultMatches || !contextMatches || !binding) {
+    if (
+      !firstUse ||
+      !ownerMatches ||
+      !resultMatches ||
+      !binding?.scope ||
+      !binding.contextBinding
+    ) {
       valid = false;
     } else {
       validBindings.push(binding);
     }
   }
-  const contextMessageId = normalizeScopeId(ownDataValue(params.contextParams, "messageId"));
-  const finalMessageId = validBindings.at(-1)?.contextBinding?.messageId;
+  // One context carries a batch only when every source was admitted into the same conversation and route.
+  const conversationKey = (binding: ChannelIngressResolutionBinding) => {
+    const { agentId, sessionKey, nativeChannelId, inboundEventKind } = binding.contextBinding ?? {};
+    return JSON.stringify([
+      binding.accountId || "default",
+      binding.scope?.conversation,
+      [agentId, sessionKey, nativeChannelId, inboundEventKind],
+    ]);
+  };
+  const final = validBindings.at(-1);
   if (
-    contextMessageId === INVALID_SCOPE_VALUE ||
-    (finalMessageId !== undefined && contextMessageId !== finalMessageId)
+    final &&
+    validBindings.some((binding) => conversationKey(binding) !== conversationKey(final))
   ) {
     valid = false;
   }
@@ -413,11 +423,22 @@ export function prepareHostChannelContextAdmissionEvidence(params: {
         });
       })
     : [];
-  return new PreparedChannelAdmissionEvidence(
-    valid ? combineChannelAdmissionEvidence(sources) : unknownChannelAdmissionEvidence(audit),
-    valid ? params.owner?.resolveGatewayContext : undefined,
-    params.owner,
-  );
+  return {
+    preparation: new PreparedChannelAdmissionEvidence(
+      valid ? combineChannelAdmissionEvidence(sources) : unknownChannelAdmissionEvidence(audit),
+      valid ? params.owner?.resolveGatewayContext : undefined,
+      params.owner,
+    ),
+    admitted:
+      valid && final?.scope && final.contextBinding
+        ? {
+            accountId: final.accountId,
+            rawPrincipalRef: final.rawPrincipalRef,
+            conversation: final.scope.conversation,
+            contextBinding: final.contextBinding,
+          }
+        : undefined,
+  };
 }
 
 /** Attach one prepared private carrier to the exact finalized context scope. */

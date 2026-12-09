@@ -17,13 +17,18 @@ import {
   listProfilesForProvider,
   resolveAuthProfileDisplayLabel,
   resolveAuthProfileEligibility,
+  isProfileInCooldown,
+  resolveProfilesUnavailableReason,
   upsertAuthProfileWithLock,
 } from "../../agents/auth-profiles.js";
 import { resolveAuthProfileOrderWithMetadata } from "../../agents/auth-profiles/order.js";
 import { getScopedAuthProfileEnv } from "../../agents/auth-profiles/store.js";
+import { prepareAuthProfileModelProbe } from "../../agents/auth-profiles/usage.js";
 import { CONNECTION_CHECK_PROMPT } from "../../agents/connection-check.js";
 import { describeFailoverError } from "../../agents/failover-error.js";
 import { FAILOVER_PROBE_STATUS as PROBE_STATUS_BY_FAILOVER_REASON } from "../../agents/failover/probe-status.js";
+import { IsolatedCompletionError } from "../../agents/isolated-completion-error.js";
+import type { RunIsolatedCompletionParams } from "../../agents/isolated-completion-types.js";
 import { isNonSecretApiKeyMarker } from "../../agents/model-auth-markers.js";
 import {
   hasSyntheticLocalProviderAuthConfig,
@@ -43,6 +48,7 @@ import {
   copyConfigResolutionFactsExcept,
   resolveConfigSecretRef,
 } from "../../config/resolution-facts.js";
+import type { ModelApi } from "../../config/types.models.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import {
   hasConfiguredSecretInput,
@@ -97,6 +103,8 @@ type AuthProbeTarget = Pick<
   "provider" | "profileId" | "label" | "source" | "mode"
 > & {
   model?: { provider: string; model: string } | null;
+  /** Only a named Gateway check carries the selected account’s recovery. */
+  recovery?: RunIsolatedCompletionParams["accountProbe"];
   boundValue?: string;
   useRuntimeAuth?: boolean;
 };
@@ -127,6 +135,7 @@ function buildNoModelProbeResult(target: AuthProbeTarget): AuthProbeResult {
 export type AuthProbeOptions = {
   provider?: string;
   profileIds?: string[];
+  selectedProfileApi?: ModelApi;
   includeDirectKeys?: boolean;
   timeoutMs: number;
   concurrency: number;
@@ -235,6 +244,7 @@ export async function buildProbeTargets(params: {
   const providerFilter = options.provider?.trim();
   const providerFilterKey = providerFilter ? normalizeProviderId(providerFilter) : null;
   const profileFilter = new Set(normalizeUniqueStringEntries(options.profileIds));
+  const { selectedProfileApi } = options;
   const refResolveCache: SecretRefResolveCache = {};
   const candidates = buildProbeCandidateMap(modelCandidates);
   const requestedProviders = providerFilterKey
@@ -286,15 +296,15 @@ export async function buildProbeTargets(params: {
         ...(authProviderKey === providerKey ? [] : listProfilesForProvider(store, providerKey)),
       ]),
     ];
-    const configuredReference = includeConfigKey
-      ? resolveProviderEntryApiKeyProfileReference({
-          cfg,
-          provider: providerKey,
-          store,
-        })
-      : ({ kind: "none" } as const);
+    const configuredReference = resolveProviderEntryApiKeyProfileReference({
+      cfg,
+      provider: providerKey,
+      store,
+    });
     const configuredBinding =
-      configuredReference.kind === "profile" && !profileIds.includes(configuredReference.profileId)
+      includeConfigKey &&
+      configuredReference.kind === "profile" &&
+      !profileIds.includes(configuredReference.profileId)
         ? await resolveProviderEntryApiKeyBinding({
             cfg,
             provider: providerKey,
@@ -366,6 +376,7 @@ export async function buildProbeTargets(params: {
       store,
       provider: providerKey,
       forModel: model?.model,
+      readinessMode: selectedProfileApi ? "read-only" : "execution",
     });
     const allowedProfiles = orderResolution.hasExplicitOrder
       ? new Set(orderResolution.profileIds)
@@ -378,11 +389,18 @@ export async function buildProbeTargets(params: {
 
     for (const profileId of filteredProfiles) {
       const profile = store.profiles[profileId];
+      const profileModel = selectProbeModel({
+        provider: providerKey,
+        candidates,
+        catalog,
+        config: cfg,
+        profile,
+      });
       const mode = profile?.type;
       const label = resolveAuthProfileDisplayLabel({ cfg, store, profileId });
       const target: AuthProbeTarget = {
         provider: providerKey,
-        model,
+        model: profileModel,
         profileId,
         label,
         source: "profile",
@@ -393,22 +411,19 @@ export async function buildProbeTargets(params: {
       // even when excluded from auth.order. Probe it instead of reporting it
       // as excluded, matching runtime credential precedence.
       const isConfigBoundProfile =
-        includeConfigKey &&
-        configuredReference.kind === "profile" &&
-        profileId === configuredReference.profileId;
+        configuredReference.kind === "profile" && profileId === configuredReference.profileId;
+      const excludedFromOrder = allowedProfiles && !allowedProfiles.has(profileId);
+      const eligibility =
+        !isConfigBoundProfile && (selectedProfileApi || excludedFromOrder)
+          ? resolveAuthProfileEligibility({ cfg, store, provider: providerKey, profileId })
+          : undefined;
       let issue: { reasonCode: AuthProbeReasonCode; error: string } | null;
       if (!isConfigBoundProfile && explicitOrder && !explicitOrder.includes(profileId)) {
         issue = {
           reasonCode: "excluded_by_auth_order",
           error: "Excluded by auth.order for this provider.",
         };
-      } else if (!isConfigBoundProfile && allowedProfiles && !allowedProfiles.has(profileId)) {
-        const eligibility = resolveAuthProfileEligibility({
-          cfg,
-          store,
-          provider: providerKey,
-          profileId,
-        });
+      } else if (eligibility && (!eligibility.eligible || excludedFromOrder)) {
         const reasonCode = mapEligibilityReasonToProbeReasonCode(eligibility.reasonCode);
         issue = {
           reasonCode,
@@ -425,6 +440,12 @@ export async function buildProbeTargets(params: {
           const ref = resolveProbeSecretRef(profile, cfg);
           if (!ref) {
             return null;
+          }
+          if (selectedProfileApi && profile.type === "token") {
+            // The Gateway already materialized this reference for its credential owner.
+            return profile.token
+              ? null
+              : { reasonCode: "unresolved_ref", error: ELIGIBILITY_PROBE_ERRORS.unresolved_ref };
           }
           try {
             await resolveSecretRefString(ref, {
@@ -445,9 +466,38 @@ export async function buildProbeTargets(params: {
       }
       if (issue) {
         results.push(buildProbeResult(target, { status: "unknown", ...issue }));
-      } else {
-        appendTarget(target);
+        continue;
       }
+      if (selectedProfileApi && profileModel) {
+        // Only the pinned, saved Messages route has a verified single-request transport.
+        if (
+          profile?.provider === providerKey &&
+          (profile.type === "oauth" || profile.type === "token") &&
+          !profile.setup?.replacement &&
+          store.runtimePersistedProfileIds?.includes(profileId) &&
+          !store.runtimeExternalProfileIds?.includes(profileId)
+        ) {
+          target.recovery = {
+            ...prepareAuthProfileModelProbe({
+              store,
+              profileId,
+              modelId: profileModel.model,
+              agentDir,
+            }),
+            api: selectedProfileApi,
+          };
+        }
+        const view = target.recovery?.authStore ?? store;
+        if (isProfileInCooldown(view, profileId, undefined, profileModel.model)) {
+          const reason =
+            resolveProfilesUnavailableReason({ store, profileIds: [profileId] }) ?? "unknown";
+          results.push(
+            buildProbeResult(target, { status: PROBE_STATUS_BY_FAILOVER_REASON[reason] }),
+          );
+          continue;
+        }
+      }
+      appendTarget(target);
     }
 
     if (filteredProfiles.length === 0 && profileFilter.size > 0) {
@@ -716,6 +766,7 @@ export async function runAuthProbes(
                   provider: model.provider,
                   model: model.model,
                   authProfileId: isolatedProfileId ?? target.profileId,
+                  accountProbe: target.recovery,
                   ...(isolatedAgentDir
                     ? { preparedModelRuntimeMode: "isolated-read-only" as const }
                     : {}),
@@ -739,6 +790,13 @@ export async function runAuthProbes(
               return buildResult("ok");
             } catch (err) {
               const described = describeFailoverError(err);
+              if (
+                described.reason === "rate_limit" &&
+                err instanceof IsolatedCompletionError &&
+                err.cause
+              ) {
+                await target.recovery?.recordSharedLimit(err.cause);
+              }
               return buildResult(
                 described.reason
                   ? (PROBE_STATUS_BY_FAILOVER_REASON[described.reason] ?? "unknown")

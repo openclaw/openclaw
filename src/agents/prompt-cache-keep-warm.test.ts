@@ -1,9 +1,11 @@
 import os from "node:os";
 import { describe, expect, it, vi } from "vitest";
 import * as runtimeConfig from "../config/config.js";
+import { upsertSessionEntryCore } from "../config/sessions/session-accessor.js";
 import * as sessionTargets from "../config/sessions/targets-runtime.js";
 import * as hostMemory from "../infra/host-memory.js";
 import { resetGatewayWorkAdmission } from "../process/gateway-work-admission.js";
+import { makeResponsesModel } from "./openai-transport-stream.test-harness.js";
 import { promptCacheKeepWarmState } from "./prompt-cache-keep-warm-candidates.js";
 import {
   readObservedPromptCacheTtlMs,
@@ -11,7 +13,28 @@ import {
   resolvePromptCacheKeepWarmMaxPings,
   runPromptCacheKeepWarm,
 } from "./prompt-cache-keep-warm.js";
+import * as sessionForkRun from "./session-fork-run.js";
+import { CHECKPOINT_INSTRUCTION_MARKER } from "./sessions/compaction/checkpoint.js";
+import { checkpointText } from "./sessions/compaction/checkpoint.test-support.js";
+import { AuthStorage, ModelRegistry } from "./sessions/index.js";
+import { withSessionState } from "./sessions/session-manager-fixtures.test-support.js";
+import { SessionManager } from "./sessions/session-manager.js";
 import type { SessionEntry as TranscriptEntry } from "./sessions/session-manager.js";
+
+function resolvedTestModel(contextWindow: number) {
+  const authStorage = AuthStorage.inMemory();
+  return {
+    authStorage,
+    modelRegistry: ModelRegistry.inMemory(authStorage),
+    logicalRef: { provider: "openai", model: "gpt-5.6" },
+    model: makeResponsesModel({
+      id: "gpt-5.6",
+      contextWindow,
+      compat: { supportsPromptCacheKey: true, supportsLongCacheRetention: true },
+      cost: { input: 2, output: 10, cacheRead: 0.2, cacheWrite: 2 },
+    }),
+  };
+}
 
 const modelRuntime = vi.hoisted(() => ({ loaded: false }));
 
@@ -182,3 +205,348 @@ it.skipIf(Boolean(process.versions.bun))(
     }
   },
 );
+
+describe("keep-warm eligibility", () => {
+  async function seedKeepWarmCandidate(params: {
+    storePath: string;
+    sessionKey: string;
+    sessionId: string;
+    promptTokens: number;
+    agentHarnessId?: string;
+    agentRuntimeOverride?: string;
+    fastMode?: "auto";
+    replyTimestamp: number;
+    /** Automation started the last turn: the row's last human interaction is an hour older. */
+    automation?: true;
+    /** Pings an earlier keep-warm series recorded on this idle stretch. */
+    pings?: number;
+  }) {
+    const scope = {
+      agentId: "main",
+      sessionId: params.sessionId,
+      sessionKey: params.sessionKey,
+      storePath: params.storePath,
+    };
+    await upsertSessionEntryCore(scope, {
+      sessionId: params.sessionId,
+      updatedAt: params.replyTimestamp,
+      lastInteractionAt: params.replyTimestamp - (params.automation ? 3_600_000 : 1_000),
+      modelProvider: "openai",
+      model: "gpt-5.6",
+      ...(params.agentHarnessId ? { agentHarnessId: params.agentHarnessId } : {}),
+      ...(params.agentRuntimeOverride ? { agentRuntimeOverride: params.agentRuntimeOverride } : {}),
+      ...(params.fastMode ? { fastMode: params.fastMode } : {}),
+      ...(params.pings
+        ? {
+            promptCacheKeepWarm: {
+              anchorEntryId: "earlier-reply",
+              provider: "openai",
+              model: "gpt-5.6",
+              lastPingAt: params.replyTimestamp - 500,
+              pings: params.pings,
+            },
+          }
+        : {}),
+    });
+    const manager = SessionManager.open(scope);
+    // Earlier turns give an idle summary history to compact before the kept tail.
+    for (let turn = 0; turn < 3; turn++) {
+      await manager.appendMessageAsync({
+        role: "user",
+        content: `earlier question ${turn}`,
+        timestamp: params.replyTimestamp - 10_000 + turn * 2,
+      });
+      await manager.appendMessageAsync({
+        role: "assistant",
+        content: [{ type: "text", text: `earlier answer ${turn}. `.repeat(200) }],
+        api: "openai-responses",
+        provider: "openai",
+        model: "gpt-5.6",
+        usage: {
+          input: 10,
+          output: 2,
+          cacheRead: 0,
+          cacheWrite: 0,
+          totalTokens: 12,
+          cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+        },
+        stopReason: "stop",
+        timestamp: params.replyTimestamp - 10_000 + turn * 2 + 1,
+      });
+    }
+    await manager.appendMessageAsync({
+      role: "user",
+      content: "hello",
+      timestamp: params.replyTimestamp - 2_000,
+    });
+    await manager.appendMessageAsync({
+      role: "assistant",
+      content: [{ type: "text", text: "ok" }],
+      api: "openai-responses",
+      provider: "openai",
+      model: "gpt-5.6",
+      usage: {
+        input: 10,
+        output: 2,
+        cacheRead: params.promptTokens - 10,
+        cacheWrite: 0,
+        totalTokens: params.promptTokens + 2,
+        cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+      },
+      stopReason: "stop",
+      timestamp: params.replyTimestamp,
+    });
+    promptCacheKeepWarmState.candidates.set(`main\u0000${params.sessionKey}`, {
+      agentId: "main",
+      sessionKey: params.sessionKey,
+      storePath: params.storePath,
+      dueAtMs: params.replyTimestamp + 28 * 60_000,
+    });
+    // The reply a series anchors on.
+    return manager.getBranch().at(-1)!.id;
+  }
+
+  it("skips non-embedded runtimes, auto fast mode, and sessions near the compaction threshold", async () => {
+    await withSessionState("keep-warm-elig", async ({ scope, state: fixtureState }) => {
+      const recovered = promptCacheKeepWarmState.recovered;
+      promptCacheKeepWarmState.recovered = true;
+      promptCacheKeepWarmState.candidates.clear();
+      promptCacheKeepWarmState.providerBackoffUntil.clear();
+      const replyTs = 1_700_000_000_000;
+      const dueNow = replyTs + 28 * 60_000 + 1_000;
+      try {
+        await seedKeepWarmCandidate({
+          storePath: scope.storePath,
+          sessionKey: "agent:main:dashboard:codex-session",
+          sessionId: "codex-sid",
+          promptTokens: 80_000,
+          agentHarnessId: "codex",
+          replyTimestamp: replyTs,
+        });
+        await seedKeepWarmCandidate({
+          storePath: scope.storePath,
+          sessionKey: "agent:main:dashboard:near-limit-session",
+          sessionId: "near-limit-sid",
+          promptTokens: 190_000,
+          agentHarnessId: "openclaw",
+          replyTimestamp: replyTs,
+        });
+        await seedKeepWarmCandidate({
+          storePath: scope.storePath,
+          sessionKey: "agent:main:dashboard:auto-fast-session",
+          sessionId: "auto-fast-sid",
+          promptTokens: 80_000,
+          agentHarnessId: "openclaw",
+          fastMode: "auto",
+          replyTimestamp: replyTs,
+        });
+
+        vi.spyOn(runtimeConfig, "getRuntimeConfig").mockReturnValue({
+          agents: { defaults: { model: { primary: "openai/gpt-5.6" } } },
+        });
+        vi.spyOn(hostMemory, "isMemoryPressureHigh").mockReturnValue(false);
+        vi.spyOn(Date, "now").mockReturnValue(dueNow);
+        const modelResolver = await import("./embedded-agent-runner/model.js");
+        vi.spyOn(modelResolver, "resolveModelAsync").mockResolvedValue(resolvedTestModel(200_000));
+        vi.spyOn(sessionForkRun, "prepareSessionFork").mockResolvedValue({
+          workspaceDir: fixtureState.workspaceDir,
+        });
+        const forkSpy = vi.spyOn(sessionForkRun, "runSessionFork");
+
+        await runPromptCacheKeepWarm(new AbortController().signal);
+        expect(forkSpy).not.toHaveBeenCalled();
+        expect(promptCacheKeepWarmState.providerBackoffUntil.size).toBe(0);
+      } finally {
+        promptCacheKeepWarmState.candidates.clear();
+        promptCacheKeepWarmState.providerBackoffUntil.clear();
+        promptCacheKeepWarmState.recovered = recovered;
+        vi.restoreAllMocks();
+      }
+    });
+  });
+
+  it.each([
+    { name: "a large session after two pings", promptTokens: 160_000, pings: 2, slot: "summary" },
+    {
+      name: "a large automation session",
+      promptTokens: 160_000,
+      pings: 2,
+      automation: true,
+      slot: "summary",
+    },
+    {
+      name: "a large session during its first pings",
+      promptTokens: 160_000,
+      pings: 1,
+      slot: "ping",
+    },
+    { name: "a smaller session", promptTokens: 100_000, pings: 2, slot: "ping" },
+    {
+      name: "a smaller automation session",
+      promptTokens: 100_000,
+      pings: 2,
+      automation: true,
+      slot: "none",
+    },
+    { name: "compaction off", promptTokens: 160_000, pings: 2, compactionOff: true, slot: "ping" },
+    // Idle compaction is opt-in: unset keeps today's prewarm series and interactive gate.
+    {
+      name: "idle compaction unset",
+      promptTokens: 160_000,
+      pings: 2,
+      idleUnset: true,
+      slot: "ping",
+    },
+    {
+      name: "an automation session with idle compaction unset",
+      promptTokens: 160_000,
+      pings: 2,
+      automation: true,
+      idleUnset: true,
+      slot: "none",
+    },
+    {
+      name: "a summary held before idle compaction was turned off",
+      promptTokens: 160_000,
+      pings: 2,
+      idleUnset: true,
+      heldBefore: true,
+      slot: "ping",
+    },
+    // The cache expires while the summary waits in the runner's queue: nothing is sent.
+    {
+      name: "a summary queued past expiry",
+      promptTokens: 160_000,
+      pings: 2,
+      late: "queued",
+      slot: "summary",
+    },
+    // A summary whose model call started warm finishes after the expiry margin.
+    {
+      name: "a summary still generating at expiry",
+      promptTokens: 160_000,
+      pings: 2,
+      late: "generating",
+      slot: "summary",
+    },
+  ] as const)("gives $name its slot: $slot", async (row) => {
+    await withSessionState("keep-warm-slot", async ({ scope, state: fixtureState }) => {
+      const recovered = promptCacheKeepWarmState.recovered;
+      promptCacheKeepWarmState.recovered = true;
+      promptCacheKeepWarmState.candidates.clear();
+      promptCacheKeepWarmState.providerBackoffUntil.clear();
+      promptCacheKeepWarmState.held.clear();
+      const replyTs = 1_700_000_000_000;
+      const sessionKey = "agent:main:dashboard:slot-session";
+      try {
+        const anchorEntryId = await seedKeepWarmCandidate({
+          storePath: scope.storePath,
+          sessionKey,
+          sessionId: "slot-sid",
+          promptTokens: row.promptTokens,
+          replyTimestamp: replyTs,
+          pings: row.pings,
+          ...("automation" in row ? { automation: true as const } : {}),
+        });
+        if ("heldBefore" in row) {
+          promptCacheKeepWarmState.held.set(`main\u0000${sessionKey}`, {
+            anchorEntryId,
+            route: { provider: "openai", model: "gpt-5.6" },
+            ttlMs: 30 * 60_000,
+            endedAt: replyTs,
+            result: {
+              summary: "held",
+              firstKeptEntryId: anchorEntryId,
+              tokensBefore: row.promptTokens,
+            },
+          });
+        }
+        vi.spyOn(runtimeConfig, "getRuntimeConfig").mockReturnValue({
+          agents: {
+            defaults: {
+              model: { primary: "openai/gpt-5.6" },
+              compaction: {
+                keepRecentTokens: 100,
+                ...("idleUnset" in row ? {} : { idle: true }),
+                ...("compactionOff" in row ? { enabled: false } : {}),
+              },
+            },
+          },
+        });
+        vi.spyOn(hostMemory, "isMemoryPressureHigh").mockReturnValue(false);
+        const now = vi.spyOn(Date, "now").mockReturnValue(replyTs + 28 * 60_000 + 1_000);
+        const lateAt = replyTs + 3 * 3_600_000;
+        const modelResolver = await import("./embedded-agent-runner/model.js");
+        vi.spyOn(modelResolver, "resolveModelAsync").mockResolvedValue(resolvedTestModel(400_000));
+        vi.spyOn(sessionForkRun, "prepareSessionFork").mockResolvedValue({
+          workspaceDir: fixtureState.workspaceDir,
+        });
+        vi.spyOn(sessionForkRun, "readSessionForkPin").mockResolvedValue({
+          prefix: "stable system",
+          tools: [],
+        });
+        const forkSpy = vi
+          .spyOn(sessionForkRun, "runSessionFork")
+          .mockImplementation(async (params, settle) => {
+            if ("late" in row && params.cachedReply) {
+              // The runner rechecks the caller at its source fences, including after its queue.
+              if (row.late === "generating") {
+                params.onExecutionPhase?.({ phase: "model_call_started" });
+              }
+              now.mockReturnValue(lateAt);
+              try {
+                params.assertCallerCurrent?.();
+              } catch (error) {
+                return settle({ ok: false, error, cancelled: false });
+              }
+            }
+            return settle({
+              ok: true,
+              result: {
+                meta: {
+                  durationMs: 1,
+                  stopReason: "stop",
+                  finalAssistantMessageRawText: params.cachedReply
+                    ? checkpointText({ Goal: "Answer the greeting." })
+                    : "",
+                  agentMeta: {
+                    sessionId: "fork",
+                    provider: "openai",
+                    model: "gpt-5.6",
+                    usage: {
+                      input: 10,
+                      cacheRead: row.promptTokens - 10,
+                      cacheWrite: 0,
+                      output: 5,
+                    },
+                  },
+                },
+              },
+            });
+          });
+
+        await runPromptCacheKeepWarm(new AbortController().signal);
+        const sent = forkSpy.mock.calls.map(([params]) =>
+          params.cachedReply && params.prompt.includes(CHECKPOINT_INSTRUCTION_MARKER)
+            ? "summary"
+            : params.cachePrewarm
+              ? "ping"
+              : "other",
+        );
+        expect(sent).toEqual(row.slot === "none" ? [] : [row.slot]);
+        const held = promptCacheKeepWarmState.held.get(`main\u0000${sessionKey}`);
+        if (row.slot === "summary" && !("late" in row && row.late === "queued")) {
+          expect(held?.result.summary).toContain("Answer the greeting.");
+          expect(held?.endedAt).toBe("late" in row ? lateAt : replyTs + 28 * 60_000 + 1_000);
+        } else {
+          expect(held).toBeUndefined();
+        }
+      } finally {
+        promptCacheKeepWarmState.candidates.clear();
+        promptCacheKeepWarmState.held.clear();
+        promptCacheKeepWarmState.recovered = recovered;
+        vi.restoreAllMocks();
+      }
+    });
+  });
+});

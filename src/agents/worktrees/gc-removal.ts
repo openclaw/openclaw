@@ -252,18 +252,19 @@ export function createWorktreeGcRemoval(context: {
 }) {
   const { env, now, progress, policy, assertCurrent, signal } = context;
   const registryContext = captureWorktreeRunEndContext(env);
-  // The registry owns persistence and revision invalidation; this pass shares its
-  // admitted failures so sibling checkouts do not rediscover broken object storage.
-  const repositoryFailures = new Map<string, { attempts: number; reason?: string }>();
+  // Siblings share timed backoff and fresh failures in this pass, not terminal checkout receipts.
+  const repositoryFailures = new Map<string, string>();
   for (const record of context.records) {
-    if (record.removedAt !== undefined || record.gcRetry?.stage !== "repository-corrupt") {
-      continue;
+    if (
+      record.removedAt === undefined &&
+      record.gcRetry?.stage === "repository-corrupt" &&
+      record.gcRetry.retryAt !== null
+    ) {
+      const reason = worktreeCleanupProtection(record, now, policy.retryDeferred);
+      if (reason) {
+        repositoryFailures.set(record.repoRoot, reason);
+      }
     }
-    const previous = repositoryFailures.get(record.repoRoot);
-    repositoryFailures.set(record.repoRoot, {
-      attempts: Math.max(previous?.attempts ?? 0, record.gcRetry.attempts),
-      reason: previous?.reason ?? worktreeCleanupProtection(record, now, policy.retryDeferred),
-    });
   }
   const withOwnerCleanup = <T>(
     record: ManagedWorktreeRecord,
@@ -378,7 +379,6 @@ export function createWorktreeGcRemoval(context: {
     }
     if (isWorktreeRepositoryCorruptionError(initialError)) {
       const reason = `Repository ${record.repoRoot} has missing or corrupt Git objects; repair its object storage, then run openclaw worktrees gc --retry-deferred`;
-      const previousAttempts = repositoryFailures.get(record.repoRoot)?.attempts ?? 0;
       const retry = await withOwnerMutation(async () =>
         deferFailedWorktreeRemoval({
           env,
@@ -387,12 +387,13 @@ export function createWorktreeGcRemoval(context: {
           reason,
           elapsedMs: 0,
           now,
-          previousAttempts,
+          previousAttempts:
+            record.gcRetry?.stage === "repository-corrupt" ? record.gcRetry.attempts : 0,
           assertCurrent: await prepareOwnerCurrent(record, retiredOwner),
         }),
       );
       if (retry) {
-        repositoryFailures.set(record.repoRoot, { attempts: retry.attempts, reason });
+        repositoryFailures.set(record.repoRoot, reason);
         log.warn(
           `${reason}; ${retry.retryAt === null ? "automatic retries stopped" : `next automatic retry at ${new Date(retry.retryAt).toISOString()}`}: ${formatErrorMessage(initialError)}`,
         );
@@ -482,7 +483,6 @@ export function createWorktreeGcRemoval(context: {
     }
     progress.error("idle", error, record.id);
   };
-  const repositoryProtection = (repoRoot: string) => repositoryFailures.get(repoRoot)?.reason;
   return {
     collect: async (
       protect: (record: ManagedWorktreeRecord) => Promise<string | undefined>,
@@ -550,7 +550,7 @@ export function createWorktreeGcRemoval(context: {
             if (!progress.start(record.id)) {
               continue;
             }
-            const repositoryReason = repositoryProtection(record.repoRoot);
+            const repositoryReason = repositoryFailures.get(record.repoRoot);
             if (repositoryReason) {
               progress.protect("idle", record.id, repositoryReason);
               continue;

@@ -149,23 +149,3 @@ export function openClawIdUiError(
   key ??= context === "approvalRead" ? "errorIssuerUnavailable" : `error_${context}`;
   return { message: t(`openclawId.${key}`), detail };
 }
-
-/** Build rich toast content with diagnostics collapsed until explicitly opened. */
-export function openClawIdErrorToast(error: unknown, context: OpenClawIdErrorContext): HTMLElement {
-  const value = openClawIdUiError(error, context);
-  const content = document.createElement("div");
-  const message = document.createElement("div");
-  message.textContent = value.message;
-  content.append(message);
-  if (value.detail) {
-    const details = document.createElement("details");
-    const summary = document.createElement("summary");
-    summary.textContent = t("openclawId.technicalDetails");
-    const diagnostic = document.createElement("div");
-    diagnostic.style.overflowWrap = "anywhere";
-    diagnostic.textContent = value.detail;
-    details.append(summary, diagnostic);
-    content.append(details);
-  }
-  return content;
-}

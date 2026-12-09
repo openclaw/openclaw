@@ -102,6 +102,7 @@ internal data class WearSessionList(
   val eventStreamId: String? = null,
   val activeAgentId: String? = null,
   val selectedSessionValid: Boolean = false,
+  val selectedSessionAgentId: String? = null,
   val hasMore: Boolean = false,
   val nextOffset: Int? = null,
   val gatewayRoute: String? = null,
@@ -158,6 +159,9 @@ internal data class WearTranscript(
   val eventSequence: Long?,
   val phoneNodeId: String,
   val eventStreamId: String? = null,
+  val completedRunId: String? = null,
+  val abortedRunId: String? = null,
+  val failedRunId: String? = null,
 )
 
 internal data class WearChatEvent(
@@ -169,6 +173,7 @@ internal data class WearChatEvent(
   val streamText: String?,
   val streamTextComplete: Boolean,
   val message: WearChatMessage?,
+  val gatewayRoute: String? = null,
 )
 
 internal data class WearSendAttempt(
@@ -259,7 +264,7 @@ internal class WearSendAttemptTracker(
   }
 
   fun markSucceeded(attempt: WearSendAttempt) {
-    if (isCurrent(attempt)) ambiguousAttempt = null
+    if (isCurrent(attempt)) reset()
   }
 
   fun retire(
@@ -275,7 +280,7 @@ internal class WearSendAttemptTracker(
 
   fun reconcileTerminalHistory(transcript: WearTranscript): Boolean {
     val current = latestAttempt ?: return false
-    if (transcript.messages.none { it.replyOutcomeForRun(current.idempotencyKey) != null }) return false
+    if (transcript.terminalFor(current.idempotencyKey) == null) return false
     return retire(transcript.sessionKey, transcript.phoneNodeId, current.idempotencyKey)
   }
 }
@@ -283,6 +288,9 @@ internal class WearSendAttemptTracker(
 // Validation and a missing captured Gateway reject this invocation before admission. Neither disproves an earlier uncertain send.
 internal val WearProxyException.definitelyRejectedSend: Boolean
   get() = code == "invalid_request" || code == "INVALID_REQUEST" || code == "gateway_changed"
+
+internal val WearProxyException.cancelledInput: Boolean
+  get() = code == "chat-input-cancelled"
 
 internal class WearGatewayRepository(
   private val requester: WearRpcRequester,
@@ -400,6 +408,7 @@ internal class WearGatewayRepository(
   suspend fun sessions(
     expectedNodeId: String? = null,
     selectedSession: WearSession? = null,
+    fromNotification: Boolean = false,
     expectedGatewayRoute: String? = null,
     capabilities: Set<WearProxyCapability> = emptySet(),
     limit: Int = 30,
@@ -421,6 +430,7 @@ internal class WearGatewayRepository(
         if (lookup != null) {
           put("selectedSessionKey", lookup.key)
           put("gatewayRoute", lookup.gatewayRoute)
+          if (fromNotification && WearProxyCapability.NotificationSessionSelectionLookup in capabilities) put("notification", true)
         }
       }
     val result = response.payload.asObject("sessions.list")
@@ -436,6 +446,7 @@ internal class WearGatewayRepository(
       phoneNodeId = response.sourceNodeId,
       activeAgentId = result.string("activeAgentId"),
       selectedSessionValid = lookup != null && lookup.gatewayRoute == gatewayRoute && result.boolean("selectedSessionValid") == true,
+      selectedSessionAgentId = result.string("selectedSessionAgentId"),
       hasMore = result.boolean("hasMore") ?: false,
       nextOffset = result.long("nextOffset")?.toInt(),
     )
@@ -492,6 +503,9 @@ internal class WearGatewayRepository(
       messages = (result["messages"] as? JsonArray).orEmpty().mapNotNull(::parseChatMessage),
       activeRunId = inFlight?.string("runId"),
       activeText = inFlight?.string("text"),
+      completedRunId = result.string("completedRunId"),
+      abortedRunId = result.string("abortedRunId"),
+      failedRunId = result.string("failedRunId"),
       selectedModelRef = result.string("selectedModelRef"),
       eventStreamId = response.eventStreamId,
       eventSequence = response.eventSequence,
@@ -499,8 +513,7 @@ internal class WearGatewayRepository(
     )
   }
 
-  // True only for an explicit runless control completion, not ordinary send acceptance.
-  suspend fun send(attempt: WearSendAttempt): Boolean {
+  suspend fun send(attempt: WearSendAttempt): WearReplyOutcome? {
     val response =
       request(WearRpcMethod.ChatSend, attempt.phoneNodeId) {
         attempt.gatewayRoute?.let { put("gatewayRoute", it) }
@@ -508,10 +521,16 @@ internal class WearGatewayRepository(
         put("message", attempt.message)
         put("idempotencyKey", attempt.idempotencyKey)
       }
-    val ack = response.payload as? JsonObject ?: return false
+    val ack = response.payload as? JsonObject ?: return null
     // Phone projectAck forwards the stop result as {aborted: false/true}; it
     // omits Gateway ok/runIds. Missing runId alone (including legacy {}) is not proof.
-    return "runId" !in ack && "status" !in ack && ack.boolean("aborted") != null
+    val matchesRun = ack.string("runId") == attempt.idempotencyKey
+    return when {
+      matchesRun && ack.string("status") == "ok" -> WearReplyOutcome.Final
+      matchesRun && ack.string("status") == "timeout" -> WearReplyOutcome.Aborted
+      "runId" !in ack && "status" !in ack && ack.boolean("aborted") != null -> WearReplyOutcome.Canceled
+      else -> null
+    }
   }
 
   suspend fun abort(
@@ -588,6 +607,7 @@ internal fun parseWearChatEvent(payload: JsonElement?): WearChatEvent? {
     streamText = source.string("streamText"),
     streamTextComplete = source.boolean("streamTextComplete") ?: false,
     message = parseChatMessage(source["message"]),
+    gatewayRoute = source.string("gatewayRoute"),
   )
 }
 

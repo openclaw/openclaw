@@ -41,6 +41,10 @@ type ClaudeCliTurn = {
   promptInputUuid: string;
   sawTerminalResult: boolean;
   interrupted: boolean;
+  // These receipts belong to one host turn, not to the warm process.
+  promptIds: Set<string>;
+  childLaunches: Map<string, string>;
+  childRuns: Map<string, { agentId: string; promptId?: string; completed?: boolean }>;
   foregroundTaskIds: Set<string>;
   foregroundBashToolUseIds: Set<string>;
   pendingBackgroundTaskIds: Set<string>;
@@ -182,6 +186,16 @@ async function handleRequest(
       return {};
     }
     turn.promptSubmitted = true;
+    if (
+      slot === 0 &&
+      turn.promptIds.size < 128 &&
+      typeof input.prompt_id === "string" &&
+      (turn.submittedInputUuids.has(input.prompt_id) ||
+        input.prompt === turn.context.prompt ||
+        [...turn.injectedInputs.values()].some((entry) => entry.text === input.prompt))
+    ) {
+      turn.promptIds.add(input.prompt_id);
+    }
     const promptContext = resolvePromptContext(turn, input.prompt);
     const additionalContext = promptHooks.promptContextHookValue(promptContext, slot);
     // Native can rewrite the prompt and rerun hooks; only its final pass is persisted.
@@ -209,6 +223,18 @@ async function handleRequest(
       },
       signal,
     );
+    const toolId = input.tool_use_id ?? request.tool_use_id;
+    if (
+      turn &&
+      turn.childLaunches.size < 128 &&
+      decision.behavior === "allow" &&
+      (input.tool_name === "Agent" || input.tool_name === "SendMessage") &&
+      typeof toolId === "string" &&
+      typeof input.prompt_id === "string" &&
+      turn.promptIds.has(input.prompt_id)
+    ) {
+      turn.childLaunches.set(toolId, input.prompt_id);
+    }
     return {
       hookSpecificOutput: {
         hookEventName: "PreToolUse",
@@ -231,7 +257,6 @@ function createUserInput(
 ) {
   return {
     type: "user",
-    // Same-turn images go to the model as native content blocks; the first prompt uses @paths.
     message: {
       role: "user",
       content: images.length
@@ -359,6 +384,12 @@ async function emitHeldInterimResult(turn: ClaudeCliTurn) {
   }
 }
 
+function childRunKey(message: Record<string, unknown>, taskId: string) {
+  return typeof message.run_id === "string" && message.run_id
+    ? `run:${message.run_id}`
+    : `task:${taskId}`;
+}
+
 async function acceptMessage(session: ClaudeCliSession, message: Record<string, unknown>) {
   if (message.type === "system" && message.subtype === "init") {
     const openClawServer = Array.isArray(message.mcp_servers)
@@ -464,6 +495,28 @@ async function acceptMessage(session: ClaudeCliSession, message: Record<string, 
   if (
     message.type === "system" &&
     message.subtype === "task_started" &&
+    message.task_type === "local_agent" &&
+    taskId &&
+    turn.childRuns.size <= 128
+  ) {
+    const toolId = message.tool_use_id;
+    const promptId = typeof toolId === "string" ? turn.childLaunches.get(toolId) : undefined;
+    // A current approved launch can resume a task whose notification owner is an earlier input.
+    if (promptId || session.taskOwners.get(taskId) === turn.inputUuid) {
+      // A task may be resumed. Only its native run (not its latest notification) owns this receipt.
+      const key = childRunKey(message, taskId);
+      turn.childRuns.set(key, {
+        agentId: taskId,
+        promptId: turn.childRuns.has(key) ? undefined : promptId,
+      });
+    }
+    if (typeof toolId === "string") {
+      turn.childLaunches.delete(toolId);
+    }
+  }
+  if (
+    message.type === "system" &&
+    message.subtype === "task_started" &&
     taskId &&
     session.taskOwners.get(taskId) === turn.inputUuid
   ) {
@@ -480,12 +533,23 @@ async function acceptMessage(session: ClaudeCliSession, message: Record<string, 
   // A replay receipt acknowledges consumption within the current query. Keep its
   // queue slot until that query's result so it cannot acknowledge the next task twice.
   const replayedTaskId = tasks.readReplayedTaskId(message, turn.submittedInputUuids);
+  // Keep native receipts, not copies of submitted pixels in the host's diagnostic output.
+  const replay = message.type === "user" && message.isReplay === true ? message.message : undefined;
+  if (isRecord(replay) && Array.isArray(replay.content)) {
+    replay.content = replay.content.filter(
+      (block: unknown) => !isRecord(block) || block.type !== "image",
+    );
+  }
   if (replayedTaskId) {
     turn.pendingBackgroundTaskIds.delete(replayedTaskId);
     turn.foregroundTaskIds.delete(replayedTaskId);
     turn.taskNotifications.set(replayedTaskId, "replayed");
   }
   if (message.type === "system" && message.subtype === "task_notification" && taskId) {
+    const run = turn.childRuns.get(childRunKey(message, taskId));
+    if (run?.agentId === taskId && message.status === "completed") {
+      run.completed = true;
+    }
     if (message.status === "stopped" || parentRuns) {
       // Stopped work, and work a running subagent answers, has no notification query here.
       turn.pendingBackgroundTaskIds.delete(taskId);
@@ -500,6 +564,7 @@ async function acceptMessage(session: ClaudeCliSession, message: Record<string, 
   }
   let completesTurn = false;
   let holdsForInput = false;
+  let priorInputResult = false;
   let failed = false;
   if (message.type === "result") {
     failed = isFailedClaudeResult(message);
@@ -514,7 +579,7 @@ async function acceptMessage(session: ClaudeCliSession, message: Record<string, 
       : undefined;
     // A prior input's continuation answers that input, not this one. Without a run ID
     // the queue order is the only correlation, so a failure still ends this turn.
-    const priorInputResult =
+    priorInputResult =
       notifiedTaskId !== undefined &&
       session.taskOwners.get(notifiedTaskId) !== turn.inputUuid &&
       (!failed || runTaskId !== undefined);
@@ -556,7 +621,12 @@ async function acceptMessage(session: ClaudeCliSession, message: Record<string, 
   // delivered through normal reply hooks without waiting for the children.
   const outputMessage =
     message.type === "result" && !completesTurn
-      ? { ...message, openclaw_interim_result: true }
+      ? {
+          ...message,
+          openclaw_interim_result: true,
+          // Forward a prior input's answer without billing it to this turn.
+          usage: priorInputResult ? undefined : message.usage,
+        }
       : message;
   if (!turn.events.write(outputMessage)) {
     await once(turn.events, "drain", { signal: turn.controller.signal });
@@ -628,6 +698,9 @@ export async function* executeClaudeCli(
     promptInputUuid: inputUuid,
     sawTerminalResult: false,
     interrupted: false,
+    promptIds: new Set(),
+    childLaunches: new Map(),
+    childRuns: new Map(),
     foregroundTaskIds: new Set(),
     foregroundBashToolUseIds: new Set(),
     pendingBackgroundTaskIds: new Set(),
@@ -713,7 +786,7 @@ export async function* executeClaudeCli(
       }
       context.registerTurnStatus?.(createClaudeTurnStatus(context, session, turn));
       context.registerTurnInterrupt?.({
-        async interrupt() {
+        async interrupt(reason) {
           context.assertCurrent?.();
           if (session.currentTurn !== turn && turn.sawTerminalResult) {
             return;
@@ -724,6 +797,15 @@ export async function* executeClaudeCli(
           turn.interrupted = true;
           // The host requests this only after a consumed yield or final source-reply result.
           // Native interrupt would persist a false user stop in the resumable transcript.
+          const sourceReply = reason === "source_reply";
+          const usage = sourceReply
+            ? await transport.drainReplyUsage(async (frame) => {
+                if (!turn.events.write(frame)) {
+                  await once(turn.events, "drain", { signal: turn.controller.signal });
+                }
+              })
+            : undefined;
+          turn.controller.signal.throwIfAborted();
           turn.sawTerminalResult = true;
           // Native output owns the session ID; the input ID may still name a fork's parent.
           if (
@@ -732,6 +814,7 @@ export async function* executeClaudeCli(
               subtype: "success",
               is_error: false,
               result: "",
+              ...(sourceReply ? { usage, openclaw_source_reply: true } : {}),
             })
           ) {
             await once(turn.events, "drain", { signal: turn.controller.signal });
@@ -742,7 +825,10 @@ export async function* executeClaudeCli(
         },
       });
       const hostGenerated = context.promptOrigin === "host";
-      await transport.send(createUserInput(context, context.prompt, turn.inputUuid, hostGenerated));
+      const images = context.promptContext?.forkInputImages;
+      await transport.send(
+        createUserInput(context, context.prompt, turn.inputUuid, hostGenerated, images),
+      );
       context.registerMessageInjection?.({
         isAvailable: () => canInjectInput(session, turn),
         acceptsImages: true,
@@ -751,7 +837,26 @@ export async function* executeClaudeCli(
       });
     })().catch((error: unknown) => session.handle.close("abort", error));
     for await (const record of turn.events) {
-      yield record;
+      if (record.type !== "result") {
+        yield record;
+        continue;
+      }
+      // Replace a similarly named native field. An approved launch without a matching start
+      // cannot silently turn the other children's subtotal into an exact price.
+      const runs = Array.from(turn.childRuns.values(), (r) =>
+        r.completed && r.promptId ? [r.agentId, r.promptId] : null,
+      );
+      if (turn.childLaunches.size) {
+        runs.push(null);
+      }
+      yield {
+        ...record,
+        // Only init identifies the actual project transcript (the input may identify a fork parent).
+        openclaw_child_runs:
+          !record.openclaw_interim_result && runs.length
+            ? { session_id: session.nativeSessionId, runs }
+            : undefined,
+      };
     }
     await startup;
     if (turn.error) {

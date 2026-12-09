@@ -18,7 +18,9 @@ struct StaleGatewayServiceReplacementTests {
                 recorder.steps.append("publish")
                 if let publishError { throw publishError }
             },
-            restart: { recorder.steps.append("restart"); return restartError },
+            restart: { recorder.steps.append("restart")
+                return restartError
+            },
             settle: { recorder.steps.append("settle \($0 ?? "ok")") })
     }
 
@@ -77,7 +79,12 @@ struct StaleGatewayServiceReplacementTests {
             return
         }
         let error = await #expect(throws: StaleGatewayServiceReplacement.Failure.self) { try await settle() }
-        #expect(error?.message.contains(phase == "rolled-back" ? "synthetic exit 78" : "in time") == true)
+        if phase == "rolled-back" {
+            #expect(error?.message.contains("Quit and reopen OpenClaw") == true)
+            #expect(error?.message.contains("synthetic exit 78") == false)
+        } else {
+            #expect(error?.message.contains("in time") == true)
+        }
     }
 
     @Test(arguments: [
@@ -134,5 +141,4 @@ struct StaleGatewayServiceReplacementTests {
                 launchAgentWriteDisabled: writeDisabled))
         }
     }
-
 }

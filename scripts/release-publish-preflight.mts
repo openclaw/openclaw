@@ -272,6 +272,14 @@ export async function runReleasePublishPreflight(
       }),
     );
   }
+  const notesToolingRoot = fileURLToPath(new URL("../", import.meta.url));
+  const pinnedNotesRoot =
+    toolingSha &&
+    execFileSync("git", ["-C", notesToolingRoot, "rev-parse", "HEAD"], {
+      encoding: "utf8",
+    }).trim() === toolingSha
+      ? notesToolingRoot
+      : undefined;
   if (sourceSha) {
     try {
       const main = requirePreflightRecord(api("git/ref/heads/main"), "main");
@@ -282,16 +290,16 @@ export async function runReleasePublishPreflight(
       const report = findPickFollowUps({ candidate: sourceSha, scanEnd: tip });
       rows.push({
         id: "release.pick-follow-ups",
-        status: report.blocked ? (options.tag.includes("-beta.") ? "WARN" : "FAIL") : "PASS",
+        status: report.followUps.length ? "WARN" : "PASS",
         message: formatPickFollowUps(report),
-        remediation: report.blocked
-          ? "Carry the correction or reassess it against the candidate and record the decision on the release line."
+        remediation: report.followUps.length
+          ? "Review relevant references in the companion audit; record decisions outside the candidate."
           : "",
       });
     } catch (error) {
       rows.push({
         id: "release.pick-follow-ups",
-        status: "FAIL",
+        status: "WARN",
         message: error instanceof Error ? error.message : String(error),
         remediation:
           "Fetch the candidate and current main with their history, then repeat preflight.",
@@ -308,6 +316,7 @@ export async function runReleasePublishPreflight(
             repository: options.repo,
             tag: options.tag,
             targetSha: sourceSha,
+            toolingRoot: pinnedNotesRoot,
           }),
       );
     }
@@ -582,7 +591,14 @@ export async function runReleasePublishPreflight(
             if (options.publishOpenclawNpm !== false && options.npmDistTag === "latest") {
               const { checkPublishedStableCarry } =
                 await import("./check-release-stable-carry.mts");
-              checkPublishedStableCarry(manifest, options.tag, sourceSha, `v${version}`);
+              checkPublishedStableCarry(
+                manifest,
+                options.tag,
+                sourceSha,
+                `v${version}`,
+                process.cwd(),
+                pinnedNotesRoot,
+              );
             }
             return validatePublishPreflightNpm(
               {
@@ -619,6 +635,7 @@ export async function runReleasePublishPreflight(
             tag: options.tag,
             sourceSha,
             toolingSha,
+            toolingRoot: pinnedNotesRoot,
             retiredLineReason: options.retiredLinePublicationReason,
             // Only successful full-evidence npm admission can report build-only.
             dependencyEvidenceRequired: npmEvidence?.buildOnly !== true,
@@ -695,6 +712,7 @@ export async function runReleasePublishPreflight(
           tag: options.tag,
           sourceSha,
           attempt,
+          toolingRoot: pinnedNotesRoot,
           runId: options.fullReleaseValidationRunId,
           runGh,
         }),

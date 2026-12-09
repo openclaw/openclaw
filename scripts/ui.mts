@@ -497,14 +497,12 @@ async function buildAndPublishUi(
         return result;
       }
     }
-    for (const call of [
-      validator("check-control-ui-precompressed-assets.mts", staging),
-      // The report measures bundle bytes and never fails; a hit reuses bytes it already
-      // measured, and the identity refresh above changes only release metadata.
-      ...(!reuseOutput
-        ? [validator("check-control-ui-performance.mts", "--report-only", "--dist", staging)]
-        : []),
-    ]) {
+    const validators = [validator("check-control-ui-precompressed-assets.mts", staging)];
+    // Budgets are maintainer gates; `pnpm ui:check-performance` reports them on demand.
+    if (env.OPENCLAW_CONTROL_UI_ENFORCE_BUDGETS === "1") {
+      validators.push(validator("check-control-ui-performance.mts", "--dist", staging));
+    }
+    for (const call of validators) {
       const result = await run(call);
       if (result.status !== 0) {
         return result;

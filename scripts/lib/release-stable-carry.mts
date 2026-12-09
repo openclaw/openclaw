@@ -8,6 +8,7 @@ import {
 } from "../render-github-release-notes.mts";
 import { getChangedPathFacts } from "./changed-path-facts.mjs";
 import { canonicalMainCommitMatches, cherryPickOrigins } from "./release-changelog-baseline.mts";
+import { assertCompleteReleaseRange, fetchCompleteReleaseRange } from "./release-git-history.mjs";
 import {
   classifyReleaseTrain,
   compareReleaseVersions,
@@ -31,13 +32,39 @@ export function frozenStableBaseline(tag: string, record: string) {
     .toSorted((a, b) => compareReleaseVersions(b.slice(1), a.slice(1)) ?? 0)[0];
 }
 
+export function recordedReleaseDecisions(record: string, scope: string) {
+  return new Map(
+    [...record.matchAll(/^(.*?) (#[1-9]\d*|[a-f0-9]{40}|set-[a-f0-9]{64}): (\S[^\r\n]*)$/gmu)]
+      .filter((match) => match[1] === scope)
+      .map((match) => [match[2]!, match[3]!.trimEnd()]),
+  );
+}
+
+export function isShippedStablePath(path: string, packaged: ReadonlySet<string>) {
+  const facts = getChangedPathFacts(path);
+  return (
+    !facts.isTestOnly &&
+    !/^(?:qa|CHANGELOG)\/|\/Tests\//u.test(path) &&
+    ((/^(?:custodian-skills|skills)\//u.test(path) && packaged.has(path.split("/")[0] + "/")) ||
+      (facts.surface !== "docs" &&
+        (packaged.has(path) ||
+          ["source", "package", "ui", "extension", "app", "legacyRootAsset"].includes(
+            facts.surface,
+          ) ||
+          /^(?:crates|patches)\/|^(?:Dockerfile|package\.json|pnpm-lock\.yaml)$/u.test(path))))
+  );
+}
+
 export function validateStableCarry({
   rootDir,
   tag,
   targetSha,
   previous,
   record,
-}: Record<"rootDir" | "tag" | "targetSha" | "previous" | "record", string>): string[] {
+  fetchHistory,
+}: Record<"rootDir" | "tag" | "targetSha" | "previous" | "record", string> & {
+  fetchHistory?: boolean;
+}): string[] {
   const git = (args: string[], env?: NodeJS.ProcessEnv) =>
     execFileSync("git", args, {
       cwd: rootDir,
@@ -45,8 +72,22 @@ export function validateStableCarry({
       env,
       maxBuffer: 128 * 1024 * 1024,
       stdio: ["ignore", "pipe", "pipe"],
+      timeout: args[0] === "fetch" ? 120_000 : undefined,
     });
-  const baseline = "refs/tags/" + previous;
+  const baseline = git(["rev-parse", "--verify", "refs/tags/" + previous + "^{commit}"]).trim();
+  if (fetchHistory) {
+    // Pin both ends before fetching; an npm selector tag must not be re-read
+    // between the initial evidence check and the patch comparison.
+    const candidate = git([
+      "rev-parse",
+      "--verify",
+      "--end-of-options",
+      targetSha + "^{commit}",
+    ]).trim();
+    fetchCompleteReleaseRange((...args) => git(args), baseline, candidate);
+  } else {
+    assertCompleteReleaseRange((...args) => git(args), baseline + "..." + targetSha);
+  }
   const history = (range: string) => {
     const entries = git([
       "log",
@@ -92,11 +133,7 @@ export function validateStableCarry({
   const targets = history(baseline + ".." + targetSha);
   const numbers = new Set(targets.flatMap(({ pullRequests }) => pullRequests));
   const origins = new Set(targets.flatMap(({ body }) => cherryPickOrigins(body)));
-  const named = new Set(
-    [...record.matchAll(/^Not carried from (v\S+) (#[1-9]\d*|[a-f0-9]{40}): \S.*$/gmu)]
-      .filter((m) => m[1] === previous)
-      .map((m) => m[2]),
-  );
+  const named = recordedReleaseDecisions(record, "Not carried from " + previous);
   const missing: string[] = [];
   const unverified: string[] = [];
   const dir = mkdtempSync(join(tmpdir(), "openclaw-stable-carry-"));
@@ -117,23 +154,7 @@ export function validateStableCarry({
     for (const entry of carriers) {
       const [number] = entry.pullRequests;
       const id = number ? "#" + number : entry.hash;
-      const paths = [...entry.changedPaths].filter((path) => {
-        const facts = getChangedPathFacts(path);
-        return (
-          !facts.isTestOnly &&
-          !/^(?:qa|CHANGELOG)\/|\/Tests\//u.test(path) &&
-          ((/^(?:custodian-skills|skills)\//u.test(path) &&
-            packaged.has(path.split("/")[0] + "/")) ||
-            (facts.surface !== "docs" &&
-              (packaged.has(path) ||
-                ["source", "package", "ui", "extension", "app", "legacyRootAsset"].includes(
-                  facts.surface,
-                ) ||
-                /^(?:crates|patches)\/|^(?:Dockerfile|package\.json|pnpm-lock\.yaml)$/u.test(
-                  path,
-                ))))
-        );
-      });
+      const paths = [...entry.changedPaths].filter((path) => isShippedStablePath(path, packaged));
       if (!paths.length || named.has(id) || named.has(entry.hash)) {
         continue;
       }

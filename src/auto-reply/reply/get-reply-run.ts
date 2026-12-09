@@ -20,6 +20,7 @@ import { prepareReplyRunAdmission } from "./get-reply-run-admission.js";
 import { prepareReplyRunContext } from "./get-reply-run-context.js";
 import { executePreparedReplyRun } from "./get-reply-run-execute.js";
 import type { RunPreparedReplyParams } from "./get-reply-run.types.js";
+import { findSelectedCatalogEntry } from "./model-runtime-normalization.js";
 import { getPreparedReplyDispatchRuntime } from "./prepared-reply-dispatch-context.js";
 import {
   prepareReplySourceInput,
@@ -126,14 +127,18 @@ async function executePreparedReplyContext(
   readAdmissionConfig: () => OpenClawConfig,
 ) {
   const { params, thinkingRuntime } = context;
+  const thinkingModel = params.preparedThinkingCatalog
+    ? findSelectedCatalogEntry({
+        catalog: params.preparedThinkingCatalog,
+        provider: params.provider,
+        model: params.model,
+      })
+    : findModelInCatalog(params.modelState.allowedModelCatalog, params.provider, params.model);
   const preparedModelProfile = prepareCandidateModelProfile({
     provider: params.provider,
     modelId: params.model,
-    wireModelId: findModelInCatalog(
-      params.modelState.allowedModelCatalog,
-      params.provider,
-      params.model,
-    )?.id,
+    wireModelId: thinkingModel?.id,
+    modelParams: thinkingModel?.params,
     runtime: thinkingRuntime,
     policy: resolveProviderModelProfilePolicy({ provider: params.provider }),
     previous: params.preparedModelProfile,

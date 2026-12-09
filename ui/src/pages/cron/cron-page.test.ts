@@ -2,9 +2,14 @@ import { afterEach, expect, it, vi } from "vitest";
 import { createDeferred } from "../../../../test/helpers/promise.js";
 import { GatewayRequestError, type GatewayBrowserClient } from "../../api/gateway.ts";
 import type { CronJob, CronJobsListResult } from "../../api/types.ts";
+import {
+  DEFAULT_AUTOMATIONS_FILTER,
+  setAutomationsFilter,
+} from "../../lib/cron/automations-filter.ts";
 import { startCronClone } from "../../lib/cron/index.ts";
 import { clearCronInventory } from "../../lib/cron/inventory-connection.ts";
 import { updateCronRunsFilter } from "../../lib/cron/runs.ts";
+import { gatewayHelloForMethods } from "../../test-helpers/gateway-methods.ts";
 import * as dom from "./cron-assertions.test-support.ts";
 import * as harness from "./cron-page.test-support.tsx";
 import { waitForCronPage as waitFor } from "./cron-page.test-support.tsx";
@@ -127,7 +132,7 @@ it("does not treat an accepted edit as completion of a newer clone", async () =>
     expect(dom.inputValue(page, "#cron-name")).toBe("Garden reminder copy");
     const draft = page.cron.cronForm;
     saved.resolve({ ...job, name: "Earlier edit saved" });
-    await waitFor(() => expect(page.cron.cronBusy).toBe(false));
+    await waitFor(() => expect(page.cron.cronMutations.size).toBe(0));
     await page.settle();
     expect(page.cron).toMatchObject({ cronCreateOpen: true, cronEditingJob: null });
     expect(page.cron.cronForm).toBe(draft);
@@ -229,12 +234,11 @@ it.each(["visible", "later page"])("opens linked history for a job on %s", async
       deliveryStatuses: undefined,
     }),
   );
+  updateCronRunsFilter(page.cron, previousFilters);
   getButtonByText(page, "Show all activity").click();
   await waitFor(() => expect(page.querySelectorAll(".cron-run-entry")).toHaveLength(50));
   expect(page.querySelector(".cron-run-entry--highlighted")).toBeNull();
-  updateCronRunsFilter(page.cron, previousFilters);
-  page.routeSearch = "?job=linked-job";
-  await page.settle();
+  expect(page.routeSearch).toBe("?job=linked-job");
   expect(dom.callsFor(request, "cron.runs").at(-1)).toEqual([
     "cron.runs",
     expect.objectContaining({
@@ -660,7 +664,7 @@ it.each([false, true])("preserves valid pacing when editing (once: %s)", async (
   expect(submit.disabled).toBe(false);
   submit.click();
   await waitFor(() => expect(page.cron.cronEditingJob?.configRevision).toBe("saved-revision"));
-  await waitFor(() => expect(page.cron.cronBusy).toBe(false));
+  await waitFor(() => expect(page.cron.cronMutations.size).toBe(0));
   expect(page.cron.cronEditingJob?.name).toBe(saved.name);
   // A saved edit returns to the automation's prompt and history.
   await waitFor(() => expect(page.querySelector('.cron-page[data-view="detail"]')).not.toBeNull());
@@ -677,4 +681,52 @@ it.each([false, true])("preserves valid pacing when editing (once: %s)", async (
     expect(submitted).not.toHaveProperty("patch.pacing");
   }
   expect(source.pacing).toEqual({ min: "5m", max: "1h" });
+});
+
+it("lists running automations in All runs from the page's agent scope", async () => {
+  setAutomationsFilter({ ...DEFAULT_AUTOMATIONS_FILTER, agentId: "ops" });
+  try {
+    const jobs = [
+      {
+        id: "main-job",
+        name: "Main check",
+        agentId: "main",
+        enabled: true,
+        updatedAtMs: 0,
+        runningAtMs: 2,
+      },
+      {
+        id: "ops-job",
+        name: "Ops check",
+        agentId: "ops",
+        enabled: true,
+        updatedAtMs: 0,
+        runningAtMs: 1,
+      },
+    ];
+    const request = cronRpc({
+      "cron.list": (params) => {
+        const agentId = (params as { agentId?: string } | undefined)?.agentId;
+        return {
+          ...harness.cronListResponse([]),
+          jobs: jobs.filter((job) => !agentId || job.agentId === agentId),
+          total: 1,
+        };
+      },
+    });
+    const { gateway, page } = mountCronPage(request, { scopeId: "main" });
+    gateway.emitSnapshot({
+      hello: gatewayHelloForMethods(["cron.list", "cron.runs", "cron.status"]),
+    });
+    page.routeSearch = "?activity";
+    await waitFor(() =>
+      expect(
+        [...page.querySelectorAll(".cron-run-entry--running .cron-run-entry__job")].map(
+          (name) => name.textContent,
+        ),
+      ).toEqual(["Main check"]),
+    );
+  } finally {
+    setAutomationsFilter(DEFAULT_AUTOMATIONS_FILTER);
+  }
 });

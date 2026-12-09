@@ -1,6 +1,7 @@
 import { spawnSync } from "node:child_process";
 import { mkdirSync, writeFileSync } from "node:fs";
-import { dirname, join, resolve } from "node:path";
+import { delimiter, dirname, join, resolve } from "node:path";
+import { pathToFileURL } from "node:url";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { checkFinalReleaseNotes } from "../../scripts/check-release-notes-range.mts";
 import {
@@ -8,6 +9,7 @@ import {
   validateCandidateChangelog,
 } from "../../scripts/lib/release-candidate-changelog.mts";
 import { validateStableCarry } from "../../scripts/lib/release-stable-carry.mts";
+import { loadPublicationReleaseNotes } from "../../scripts/render-github-release-notes.mts";
 import { useAutoCleanupTempDirTracker } from "../helpers/temp-dir.js";
 import { fixtureGit } from "./release-publish.test-support.js";
 
@@ -132,6 +134,105 @@ describe("candidate publication changelog scope", () => {
     publish(f.commit());
   });
 
+  it("publishes test and prose changes without dismissing changes to the same shipped code", () => {
+    const f = createFixture();
+    const path = "src/reply.ts";
+    const writeReply = (reply: string) =>
+      f.write(path, reply + "\nexport const text = `hello\n// inside the reply`;\n");
+    f.write("package.json", '{"files":[]}');
+    writeReply("// A greeting.");
+    f.write("src/help.mjs", "// Help.\nexport const help = true;\n");
+    const audited = f.commit();
+    const freeze = (decisions = "") => f.writeSelected(clean, clean + decisions, false, audited);
+    const publish = (targetSha: string) =>
+      checkFinalReleaseNotes({
+        rootDir: f.root,
+        repository: "example/project",
+        tag: "v" + version,
+        targetSha,
+      });
+    freeze();
+    writeReply("// The initial greeting.");
+    f.write("src/help.mjs", "// More detail.\nexport const help = true;\n");
+    f.write("test-fixtures/reply.json", "{}");
+    f.write("src/reply.test.ts", "// New examples");
+    publish(f.commit());
+    f.write(path, "export const text = `hello\n// new reply`;\n");
+    f.write("src/reply.test.ts", "// More examples");
+    const changed = f.commit();
+    expect(() => publish(changed)).toThrow("- " + changed + " freeze notes");
+    freeze(
+      "\nNot noted for v" + version + " " + changed + ": already described in the greeting note.",
+    );
+    publish(f.commit());
+    f.write(path, "// @ts-nocheck\nexport const text = `hello\n// new reply`;\n");
+    const directive = f.commit();
+    const report = spawnSync(
+      process.execPath,
+      [
+        resolve("scripts/check-release-notes-range.mts"),
+        "v" + version,
+        directive,
+        "example/project",
+      ],
+      { cwd: f.root, encoding: "utf8" },
+    ).stderr;
+    expect(report).toContain("- " + directive + " freeze notes");
+    const line = report.match(/^Not noted for .* set-[a-f0-9]{64}: <reason>$/mu)?.[0];
+    expect(line).toBeDefined();
+    freeze("\n" + line!.replace("<reason>", "covered by the existing greeting note."));
+    publish(f.commit());
+    f.write(path, "export const text = 'another greeting';");
+    const later = f.commit();
+    expect(() => publish(later)).toThrow("- " + later + " freeze notes");
+  });
+
+  it("does not let pinned tooling notes repair a new frozen candidate", () => {
+    const f = createFixture();
+    f.write("package.json", '{"files":[]}');
+    f.writeSelected(clean, clean, false, f.commit());
+    f.write("src/product.ts", "export const enabled = true;");
+    const candidate = f.commit();
+    const input = {
+      rootDir: f.root,
+      repository: "example/project",
+      tag: "v" + version,
+      targetSha: candidate,
+      toolingRoot: f.root,
+    };
+    expect(() => checkFinalReleaseNotes(input)).toThrow("- " + candidate + " freeze notes");
+    f.writeSelected(clean + " Refreshed notes.", clean, false, candidate);
+    expect(() => checkFinalReleaseNotes(input)).toThrow("- " + candidate + " freeze notes");
+    f.commit();
+    expect(() => checkFinalReleaseNotes(input)).toThrow("- " + candidate + " freeze notes");
+    expect(loadPublicationReleaseNotes(input).section).not.toContain("Refreshed notes.");
+  });
+
+  it("allows updating just the selected contribution record and rejects edits to another release", () => {
+    const f = createFixture();
+    f.writeSelected(clean, clean, true, f.targetSha);
+    f.write("package.json", '{"files":[]}');
+    f.write("src/product.ts", "export const enabled = true;");
+    const candidate = f.commit();
+    const input = { rootDir: f.root, repository: "example/project", tag: "v" + version };
+    expect(() => checkFinalReleaseNotes({ ...input, targetSha: candidate })).toThrow(
+      "changes still need a decision",
+    );
+    const record = "CHANGELOG/records/" + version + ".md";
+    f.write(
+      record,
+      f
+        .git("show", candidate + ":" + record)
+        .replace(/(?<=\.\.)[a-f0-9]{40}(?= history:)/u, candidate),
+    );
+    const refreshed = f.commit();
+    expect(() => checkFinalReleaseNotes({ ...input, targetSha: refreshed })).not.toThrow();
+    f.write("CHANGELOG/2026.7.1.md", "## 2026.7.1\n\n- Rewritten history.\n");
+    expect(() => checkFinalReleaseNotes({ ...input, targetSha: f.commit() })).toThrow(
+      "Unexpected release changelog delta after the notes audit: CHANGELOG/2026.7.1.md",
+    );
+  });
+
   it.each([true, false])("ignores archived bot credits with split=%s", (split) => {
     const f = createFixture(version, split);
     const result = f.validate();
@@ -241,7 +342,7 @@ describe("fixes the previous stable shipped", () => {
     git("tag", "v2026.8.5");
     const check = (tag: string, targetSha: string, record = "") =>
       validateStableCarry({ rootDir: root, tag, targetSha, record, previous: "v2026.8.1" });
-    return { git, commit, check, target, direct, bundled };
+    return { git, commit, check, target, direct, bundled, root };
   }
 
   it("blocks a new line until each dropped shipped-code fix is carried by content or named", () => {
@@ -267,5 +368,49 @@ describe("fixes the previous stable shipped", () => {
     expect(() =>
       f.check("v2026.8.2", f.commit("src/patch.ts", "patch\n", "fix: patch (#30)")),
     ).not.toThrow();
+  });
+
+  it("reads missing shipped fixes through both sides of a depth-one carry range", () => {
+    const f = lines();
+    const shallow = tempDirs.make("openclaw-shallow-carry-");
+    f.git(
+      "clone",
+      "--no-tags",
+      "--depth=1",
+      "--branch=release/2026.8.2",
+      pathToFileURL(f.root).href,
+      shallow,
+    );
+    const git = fixtureGit(shallow, "Release Fixture", "release-fixture@example.com", true);
+    git("fetch", "--no-tags", "--depth=1", "origin", "refs/tags/v2026.8.1:refs/tags/v2026.8.1");
+    const [behind, ahead] = f
+      .git("rev-list", "--left-right", "--count", "v2026.8.1..." + f.target)
+      .trim()
+      .split("\t");
+    const bin = tempDirs.make("openclaw-shallow-carry-gh-");
+    writeFileSync(join(bin, "gh"), "#!/bin/sh\nprintf '%s\n' \"$MOCK_COMPARISON\"\n", {
+      mode: 0o700,
+    });
+    vi.stubEnv("PATH", bin + delimiter + process.env.PATH);
+    vi.stubEnv("GITHUB_REPOSITORY", "openclaw/openclaw");
+    vi.stubEnv(
+      "MOCK_COMPARISON",
+      JSON.stringify({
+        ahead_by: Number(ahead),
+        behind_by: Number(behind),
+        merge_base_commit: { sha: f.git("merge-base", "v2026.8.1", f.target).trim() },
+      }),
+    );
+    const carry = {
+      rootDir: shallow,
+      tag: "v2026.8.6",
+      targetSha: f.target,
+      previous: "v2026.8.1",
+      record: "",
+    };
+    expect(() => validateStableCarry(carry)).toThrow(
+      "shallow boundary intersects the commit range",
+    );
+    expect(() => validateStableCarry({ ...carry, fetchHistory: true })).toThrow("- #12 fix:");
   });
 });

@@ -80,7 +80,6 @@ import { assertReplyPreprocessingActive } from "./reply-preprocessing-abort.js";
 import { prepareReplySourceInput, retireUnadoptedReplySource } from "./reply-source-binding.js";
 import { createReplyTimingTracker, isReplyProfilerEnabled } from "./reply-timing-tracker.js";
 import { prepareReplyWorkspace, replyForUnavailableWorkspace } from "./reply-workspace.js";
-import { resolveRuntimePolicySessionKey } from "./runtime-policy-session-key.js";
 import { withReplySessionDiffBaseline, type ReplyDiffBaseline } from "./session-diff-baseline.js";
 import { resolveScheduledSessionModelSelection } from "./session-event-model-selection.js";
 import { resolveReplySessionInitializationOptions } from "./session-initialization-admission.js";
@@ -493,6 +492,7 @@ async function resolveReplyFromConfig(
       previousSessionResetMessages,
       sessionStore,
       sessionKey,
+      runtimePolicySessionKey,
       sessionId,
       isNewSession,
       resetTriggered,
@@ -668,6 +668,18 @@ async function resolveReplyFromConfig(
       provider = resolvedChannelModelOverride.ref.provider;
       model = resolvedChannelModelOverride.ref.model;
     }
+    // An event turn continues on its producing run's model where only the agent default applied.
+    const producingRunModel = opts?.internalEventExecution?.producingRunModel;
+    if (
+      producingRunModel &&
+      !sessionModelSelectionLocked &&
+      !hasResolvedTurnModelOverride &&
+      !hasEffectiveStoredModelOverride &&
+      !resolvedChannelModelOverride
+    ) {
+      provider = producingRunModel.provider;
+      model = producingRunModel.model;
+    }
 
     const conversation =
       resolvedOpts?.replyConversation ??
@@ -683,6 +695,7 @@ async function resolveReplyFromConfig(
         ...replyContext,
         agentCfg,
         sessionCtx,
+        runtimePolicySessionKey,
         sessionScope,
         conversation,
         isGroup,
@@ -770,6 +783,7 @@ async function resolveReplyFromConfig(
         ...directiveResult.result,
         ctx,
         sessionCtx,
+        runtimePolicySessionKey,
         ...replyContext,
         ...(initialSessionEntry ? { initialSessionEntry } : {}),
         allowCreateSessionEntry: useFastTestBootstrap && initialSessionEntry === undefined,
@@ -860,13 +874,19 @@ async function resolveReplyFromConfig(
       provider: runProvider,
       modelId: runModel,
       agentId,
-      sessionKey: resolveRuntimePolicySessionKey({ agentId, cfg, ctx: finalized, sessionKey }),
+      sessionKey: runtimePolicySessionKey,
       sessionEntry,
     });
+    const thinkingModel = findModelInCatalog(
+      runModelState.allowedModelCatalog,
+      runProvider,
+      runModel,
+    );
     const preparedModelProfile = prepareCandidateModelProfile({
       provider: runProvider,
       modelId: runModel,
-      wireModelId: findModelInCatalog(runModelState.allowedModelCatalog, runProvider, runModel)?.id,
+      wireModelId: thinkingModel?.id,
+      modelParams: thinkingModel?.params,
       runtime: runRuntime,
       policy: resolveProviderModelProfilePolicy({ provider: runProvider }),
     });
@@ -883,7 +903,7 @@ async function resolveReplyFromConfig(
           agentEntry?.reasoningDefault != null || agentCfg?.reasoningDefault != null,
       });
     }
-    const modelLevels = await resolveRunModelLevels();
+    const modelLevels = await resolveRunModelLevels(preparedModelProfile);
 
     let stagedAttachmentPaths: ReadonlyMap<number, string> = hasStagedMediaFacts(finalized.media)
       ? new Map(
@@ -927,6 +947,7 @@ async function resolveReplyFromConfig(
         cfg,
         agentId,
         sessionKey,
+        runtimePolicySessionKey,
         sessionCtx,
         workspaceDir,
         stagedAttachmentCount: stagedAttachmentPaths.size,
@@ -951,6 +972,7 @@ async function resolveReplyFromConfig(
         ...directiveResult.result,
         ctx,
         sessionCtx,
+        runtimePolicySessionKey,
         conversation,
         ...replyContext,
         agentCfg,
@@ -960,7 +982,7 @@ async function resolveReplyFromConfig(
         ...modelLevels,
         modelState: runModelState,
         provider: runProvider,
-        preparedModelProfile,
+        preparedModelProfile: modelLevels.preparedModelProfile ?? preparedModelProfile,
         model: runModel,
         ...(hasResolvedTurnModelOverride &&
         turnAuthProfile?.provider === runProvider &&

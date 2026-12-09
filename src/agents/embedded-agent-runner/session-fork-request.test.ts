@@ -2,7 +2,12 @@ import { expect, it } from "vitest";
 import { isAgentToolExecutionAvailable } from "../agent-tool-availability.js";
 import { createStubTool } from "../test-helpers/agent-tool-stubs.js";
 import { COMPUTER_TOOL_ACTIONS, createComputerToolSchema } from "../tools/computer-tool-schema.js";
-import { applySessionForkRequest, listSessionForkTools } from "./session-fork-request.js";
+import { resolveSessionBoundaryPromptCacheKey } from "./run/session-boundary-prompt-cache-key.js";
+import {
+  applySessionForkRequest,
+  listSessionForkTools,
+  type SessionForkPin,
+} from "./session-fork-request.js";
 import { describeSessionToolDefinition } from "./session-tool-definition.js";
 
 const responses = { api: "openai-responses" as const, allowedTools: [] };
@@ -120,6 +125,19 @@ it("keeps the session's tool choice in a cache prewarm", () => {
   expect(payload).toEqual(request());
 });
 
+it("retains pinned schema bytes when an equivalent rebuilt tool orders its fields differently", () => {
+  const tool = { ...createStubTool("write"), parameters: { type: "object", properties: {} } };
+  const pin = {
+    prefix: "System",
+    tools: [
+      { ...describeSessionToolDefinition(tool), parameters: { properties: {}, type: "object" } },
+    ],
+  };
+  const [listed] = listSessionForkTools(pin, [tool]);
+  expect(JSON.stringify(listed!.parameters)).toBe(JSON.stringify(pin.tools[0]!.parameters));
+  expect(listed!.execute).toBe(tool.execute);
+});
+
 it("replays only the source tool definitions when discovery changes before a cache prewarm", () => {
   const computer = {
     ...createStubTool("computer"),
@@ -143,4 +161,30 @@ it("replays only the source tool definitions when discovery changes before a cac
     [missing, updated, extra].map(describeSessionToolDefinition),
   );
   expect(ordinary.map(isAgentToolExecutionAvailable)).toEqual([false, true, true]);
+});
+
+it("keeps tool_choice and service_tier intact on cachePrewarm and resolves the pin's authoritative boundary key", () => {
+  const payload: Record<string, unknown> = {
+    model: "gpt-5.6",
+    service_tier: "priority",
+    tools: [{ type: "function", name: "exec" }],
+    tool_choice: "auto",
+    input: [user("hello")],
+  };
+  const pin: SessionForkPin = {
+    prefix: "System",
+    tools: [],
+    sessionId: "parent-session-id",
+    boundaryCount: 3,
+  };
+  applySessionForkRequest(payload, { pin, ownOutputLimit: false, cachePrewarm: true }, responses);
+  expect(payload.tool_choice).toBe("auto");
+  expect(payload.service_tier).toBe("priority");
+  expect(
+    resolveSessionBoundaryPromptCacheKey({
+      api: "openai-responses",
+      boundaryCount: pin.boundaryCount ?? 0,
+      sessionId: pin.sessionId ?? "fork-session-id",
+    }),
+  ).toBe("parent-session-id:3");
 });

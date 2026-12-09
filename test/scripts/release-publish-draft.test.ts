@@ -100,6 +100,16 @@ function publicationFixture(releaseVersion = "2026.9.4") {
   io.write("CHANGELOG.md", "Working tree content must not be published.\n");
   fs.mkdirSync(join(root, ".release-harness/scripts/lib"), { recursive: true });
   io.json(".release-harness/package.json", { version: "2026.9.5" });
+  // The publisher harness is its own pinned checkout, not part of the candidate.
+  io.write(".release-harness/CHANGELOG.md", "# Changelog\n\n" + frozenNotes("2026.9.5") + "\n");
+  const harnessGit = fixtureGit(
+    join(root, ".release-harness"),
+    "OpenClaw Test",
+    "test@openclaw.invalid",
+  );
+  harnessGit("init", "-q");
+  harnessGit("add", "CHANGELOG.md", "package.json");
+  harnessGit("commit", "-qm", "pinned publisher");
   for (const source of [
     "scripts/render-github-release-notes.mts",
     "scripts/tsx.mjs",
@@ -131,6 +141,7 @@ function publicationFixture(releaseVersion = "2026.9.4") {
   fs.symlinkSync(".release-harness/node_modules", join(root, "node_modules"), "dir");
   const bin = join(root, "bin");
   fs.mkdirSync(bin);
+  io.json("bin/package.json", { type: "commonjs" });
   fs.writeFileSync(
     join(bin, "gh"),
     `#!${process.execPath}

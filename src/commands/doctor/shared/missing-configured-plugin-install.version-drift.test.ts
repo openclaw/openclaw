@@ -51,15 +51,17 @@ vi.mock("../../../plugins/bundled-sources.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../../plugins/bundled-sources.js")>()),
   resolveBundledPluginSources: () => new Map(),
 }));
-vi.mock("../../../plugins/update-capability-consent.js", () => ({
+vi.mock("../../../plugins/update-capability-consent.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../../plugins/update-capability-consent.js")>()),
   // The lower installer is stubbed; its staged artifact consent has separate owner tests.
   preparePluginUpdateCapabilityConsent: () => ({
+    onPluginArtifactAccept: async () => {},
     onBeforePluginArtifactCommit: async () => {},
     acceptInstallRecord: <T extends PluginInstallRecord>(record: T): T => record,
   }),
 }));
 
-const { testEnv, tempDirs } = setupPluginInstallTestState();
+const { testEnv, tempDirs } = await setupPluginInstallTestState();
 const oldVersion = "2026.9.3";
 const coreVersion = "2026.9.5";
 const packageRuntime = { extensions: ["./index.js"] };

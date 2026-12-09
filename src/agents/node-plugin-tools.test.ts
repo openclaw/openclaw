@@ -644,6 +644,16 @@ describe("materializeNodeTools", () => {
     expect(toolNames({ existingToolNames: new Set(["remote_echo"]) })).toEqual(names);
   });
 
+  it.each(["exec", "write", "Read", "bash", "gateway"])(
+    "preserves the core tool name %s across node-tool callers",
+    (name) => {
+      connectTool({ ...remoteEcho, name });
+
+      expect(toolNames()).toEqual([`node_1_${name}`]);
+      expect(toolNames({ toolDenylist: [name] })).toEqual([]);
+    },
+  );
+
   it("does not use local runtime grants for registered node tools", () => {
     connectTool(
       { ...remoteEcho, pluginId: "github", name: "remote_repo_search" },

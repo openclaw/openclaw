@@ -28,6 +28,10 @@ import type { CommandProcessInvocationPolicy, SpawnCommandOptions } from "./exec
 import { killProcessTree } from "./kill-tree.js";
 import { prepareAgentCoreDumpLimit } from "./linux-core-dump.js";
 import { getAgentExecCgroup, type ProcessExecutionIntent } from "./linux-exec-cgroup.js";
+import {
+  beginProcessExecution,
+  recordUnobservedProcessExecution,
+} from "./process-execution-witness.js";
 import { scheduleAdoptedChildZombieReapAfterExit } from "./scoped-child-reaper.js";
 import { BrokerChild } from "./spawn-broker/child.js";
 import { getSpawnBroker } from "./spawn-broker/context.js";
@@ -231,6 +235,7 @@ export async function withCommandProcessScope<T>(
   invocationPolicy?: CommandProcessInvocationPolicy,
 ): Promise<T> {
   const parent = commandProcessScope.getStore();
+  const finishExecution = parent ? undefined : beginProcessExecution();
   const controller = new AbortController();
   const inherited = resolveCommandProcessSignal(signal);
   const scope: CommandProcessScope = {
@@ -290,6 +295,9 @@ export async function withCommandProcessScope<T>(
       }
     }
     await settle();
+    finishExecution?.(
+      !scope.failure && !("error" in outcome && hasCommandProcessCleanupError(outcome.error)),
+    );
     if (scope.failure) {
       const cause =
         "error" in outcome
@@ -640,6 +648,9 @@ export function spawnCommandWithInvocation<
   }
   const limited = prepareAgentCoreDumpLimit(invocation.command, invocation.args, executionIntent);
   const reservation = reserveCommandProcessCustody([invocation.command, ...invocation.args]);
+  if (!scope) {
+    recordUnobservedProcessExecution();
+  }
   const child: CommandSubprocess<CommandSpawnOptions> =
     broker && remoteOptions
       ? spawnBrokerCommand(
