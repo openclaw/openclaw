@@ -144,7 +144,8 @@ suite.define(() => {
             name: published ? "Done" : "Close",
             exact: true,
           });
-          await completion.waitFor();
+          // Close is visible during linking; advance time only after the ceremony finishes.
+          await completion.and(dialog.locator("button:enabled")).waitFor();
           const glyphSizes = await dialog
             .locator("svg")
             .evaluateAll((nodes) => nodes.map((node) => node.getBoundingClientRect().height));
