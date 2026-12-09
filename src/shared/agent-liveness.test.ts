@@ -1,4 +1,3 @@
-// Agent liveness tests cover blocked-run state detection and error formatting.
 import { describe, expect, it } from "vitest";
 import {
   formatBlockedLivenessError,
@@ -48,6 +47,12 @@ describe("normalizeBlockedLivenessWaitStatus", () => {
         livenessState: "running",
       }),
     ).toEqual({ status: "timeout" });
+  });
+
+  it("keeps an abandoned observation pending", () => {
+    expect(
+      normalizeBlockedLivenessWaitStatus({ status: "pending", livenessState: "abandoned" }),
+    ).toEqual({ status: "pending" });
   });
 
   it("passes through error string when liveness is not blocked", () => {
