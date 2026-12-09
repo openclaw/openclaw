@@ -1181,8 +1181,6 @@ assert.equal(process.env.OPENCLAW_FIXTURE_LAZY_LOADED, "yes");
           ),
         ).toEqual([]);
       }
-      // Static config imports can pass while Rolldown still emits thousands of
-      // unreachable dynamic migration chunks into the installed package.
       const reachable = new Set(
         [...chunks.values()].filter((chunk) => chunk.isEntry).map((chunk) => chunk.fileName),
       );

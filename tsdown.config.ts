@@ -1246,8 +1246,6 @@ const configs: UserConfig[] = [
           outDir: `dist/${surface}`,
           deps: unifiedDeps,
           ...(!retention && {
-            // The legacy plan adapter only defines functions. Do not retain its unused
-            // re-export or the dynamic state migration graph in config-only bundles.
             treeshake: {
               moduleSideEffects: [
                 {
@@ -1262,9 +1260,6 @@ const configs: UserConfig[] = [
             {
               name: "openclaw:retained-doctor-chunks",
               generateBundle(_options, bundle) {
-                // Rolldown emits disconnected dynamic cycles after tree-shaking. Config-only
-                // entrypoints keep their reachable graph, not abandoned migration chunks.
-                // State retention preserves its existing facade and URL-target contract.
                 const chunks = Object.values(bundle).filter((file) => file.type === "chunk");
                 const live = new Set(
                   chunks
