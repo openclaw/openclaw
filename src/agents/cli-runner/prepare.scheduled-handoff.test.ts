@@ -36,6 +36,7 @@ import {
 } from "../../test-utils/channel-plugins.js";
 import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
 import { prepareSystemAgentRunAdmission } from "../admitted-run-context.js";
+import { markAgentToolExecutionUnavailable } from "../agent-tool-availability.js";
 import {
   createClaudeMcpCliBackend,
   testing as cliBackendsTesting,
@@ -206,23 +207,32 @@ describe("CLI preparation for a scheduled account", () => {
   });
 
   it.each([
-    { name: "the delivery channel", configured: true, messageProvider: undefined, refused: false },
+    { name: "the delivery channel", configured: true, messageProvider: undefined },
     {
       name: "cross-channel delivery",
       configured: false,
       messageProvider: undefined,
       messageChannel: "discord",
       sessionKey: "agent:main:telegram:direct:123",
-      refused: false,
     },
-    { name: "a removed account", configured: false, messageProvider: undefined, refused: true },
-    { name: "an explicit provider", configured: true, messageProvider: "slack", refused: true },
+    {
+      name: "a removed account",
+      configured: false,
+      messageProvider: undefined,
+      expectedProcessStatus: "account not listed",
+    },
+    {
+      name: "an explicit provider",
+      configured: true,
+      messageProvider: "slack",
+      expectedProcessStatus: "plugin not loaded",
+    },
   ])(
     "resolves scheduled CLI accounts with $name",
     async ({
       configured,
       messageProvider,
-      refused,
+      expectedProcessStatus,
       messageChannel = "telegram",
       sessionKey = "agent:main:cron:scheduled-account",
     }) => {
@@ -260,9 +270,11 @@ describe("CLI preparation for a scheduled account", () => {
         resolveExecutionArgs: ({ baseArgs }) => [...baseArgs],
         config: createJsonlStdinBackendConfig("selectable-cli"),
       });
+      // The loopback lists the session's tools; a grant-refused one is never CLI authority.
+      const refusedFetch = markAgentToolExecutionUnavailable({ name: "web_fetch" }, true);
       const projectTools = vi.fn((_scope: Parameters<typeof resolveMcpLoopbackPolicyTools>[0]) => ({
         agentId: "main",
-        tools: [{ name: "read" }],
+        tools: [{ name: "read" }, refusedFetch],
       }));
       setCliRunnerPrepareTestDeps({ resolveMcpLoopbackPolicyTools: projectTools });
       const scheduledToolPolicy = {
@@ -281,8 +293,10 @@ describe("CLI preparation for a scheduled account", () => {
         toolsAllow: ["read"],
         scheduledToolPolicy,
       });
-      if (refused) {
-        await expect(run).rejects.toThrow('Scheduled account "scheduled" is unavailable.');
+      if (expectedProcessStatus !== undefined) {
+        await expect(run).rejects.toThrow(
+          `Scheduled account "scheduled" is unavailable on channel "${messageProvider ?? messageChannel}". Process registry: ${expectedProcessStatus}; scoped registry: no scope.`,
+        );
         return;
       }
       const context = await run;

@@ -23,13 +23,21 @@ extension ChatTranscriptPresentation {
         var seen = Set<String>()
         return messages.flatMap { message in
             ChatToolActivity.items(message: message, liveTools: live.filter { $0.runID == message.workRunID })
-                .flatMap { self.tools.repeats.attempts[$0.id] ?? [$0] }
+                .flatMap { self.repeats.attempts[$0.id] ?? [$0] }
         }.filter { $0.isVisible && seen.insert($0.id).inserted }
     }
 
     func toolItems(for run: String, live: [OpenClawChatPendingToolCall]) -> [ChatToolActivityItem] {
-        self.toolItems(
-            in: self.inspectionRows.lazy.compactMap(\.workMessage).filter { $0.workRunID == run },
+        var joined = self.narratedStretch.flatMap { $0.run == run ? $0.messages : nil } ?? []
+        // An open live sheet follows its stretch when history replaces it with a settled disclosure.
+        for row in self.rows {
+            if case let .completedWork(work) = row, work.isActivityRun,
+               work.messages.contains(where: { $0.workRunID == run })
+            { joined.formUnion(work.messages.map(\.id)) }
+        }
+        return self.toolItems(
+            in: self.inspectionRows.lazy.compactMap(\.workMessage)
+                .filter { $0.workRunID == run || joined.contains($0.id) },
             live: live)
     }
 }
@@ -57,7 +65,7 @@ struct ChatToolGroupPresentation: View {
             liveTools: self.viewModel.toolActivities,
             displayOptions: self.displayOptions,
             openChat: self.openChat)
-            .environment(\.openClawToolRowContext, self.transcript.tools)
+            .environment(\.openClawToolRepeats, self.transcript.repeats)
     }
 
     private var currentSelection: ChatToolSheetSelection {
@@ -146,6 +154,8 @@ struct ChatToolGroupRow: View {
                 Text(verbatim: ChatCompletedWorkSummary.label(work: self.work, liveTools: self.liveTools))
                     .lineLimit(1)
             }
+            // Keep the settled label on the working line’s baseline without moving the answer below it.
+            .padding(.bottom, ChatTypingIndicatorBubble.inspectionPadding)
             .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
             .contentShape(Rectangle())
         }
@@ -161,7 +171,8 @@ struct ChatToolGroupSheet: View {
     let displayOptions: OpenClawChatDisplayOptions
     let openChat: (String) -> Void
     @Environment(\.dismiss) private var dismiss
-    @Environment(\.openClawToolRowContext) private var toolContext
+    @Environment(\.openClawToolRepeats) private var repeats
+    @Environment(OpenClawChatViewModel.self) private var chatModel: OpenClawChatViewModel?
     @State private var detent: PresentationDetent = .medium
     let focusedCallID: String?
     @State private var path: [String]
@@ -195,7 +206,7 @@ struct ChatToolGroupSheet: View {
 
     private var steps: [Step] {
         func tool(_ item: ChatToolActivityItem, id: String) -> Step {
-            let chat = item.addressedSessionKey.flatMap(self.toolContext.names.name(for:))
+            let chat = item.addressedSessionKey.flatMap { self.chatModel?.addressedChatName(for: $0) }
             return .tool(id, ToolSheetStep(item: item, chatName: chat))
         }
         guard case let .work(work) = self.selection else {
@@ -221,7 +232,7 @@ struct ChatToolGroupSheet: View {
             }
             guard self.displayOptions.contains(.toolActivity) else { continue }
             let items = ChatToolActivity.items(message: message, liveTools: self.liveTools)
-                .flatMap { self.toolContext.repeats.attempts[$0.id] ?? [$0] }
+                .flatMap { self.repeats.attempts[$0.id] ?? [$0] }
             for item in items {
                 let id = "\(message.workRunID ?? ""):\(item.id)"
                 guard seen.insert(id).inserted else { continue }
@@ -481,8 +492,7 @@ private struct ChatToolStepDetail: View {
             HStack {
                 Text(title).font(OpenClawChatTypography.footnote)
                 Spacer()
-                ChatCopyButton(text: text, label: copyLabel)
-                    .font(.system(size: 15))
+                ChatCopyButton(text: text, label: copyLabel, symbolSize: 15)
             }
             .foregroundStyle(.secondary)
             Text(verbatim: text)

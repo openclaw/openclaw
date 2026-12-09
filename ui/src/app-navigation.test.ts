@@ -240,7 +240,8 @@ it("lets each page decide its sidebar: its section, Sessions, or none", () => {
   expect(sidebarViewForPage("sessions")).toBe("sessions");
   expect(sidebarViewForPage("worktrees")).toBe("sessions");
   expect(sidebarViewForPage("usage")).toBeUndefined();
-  expect(sidebarViewForPage("plugin", "knowledge/overview")).toBeUndefined();
+  expect(sidebarViewForPage("plugin")).toBeUndefined();
+  expect(sidebarViewForPage("plugin", true)).toBe("plugin");
   // Remote access belongs to the Users section.
-  expect(sidebarViewForPage("plugin", "openclaw-id-access/access")).toBe("online");
+  expect(sidebarViewForPage("access")).toBe("online");
 });

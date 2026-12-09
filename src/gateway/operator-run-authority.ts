@@ -307,7 +307,7 @@ export async function prepareGatewayOperatorRunAuthority(
   ) {
     // An authless local socket is the local-host principal: the owner, with its own scopes.
     return retainGatewayOperatorInvocation(
-      await admitOwnerCredential(client, params.context),
+      await admitOwnerCredential(client, params.context, true),
       params.invocationAuthority,
     );
   }
@@ -377,12 +377,12 @@ export async function prepareGatewayOperatorRunAuthority(
         operatorRoleSubject(assertProfileCurrent()),
       ),
     );
-  const assertCurrent = () => {
+  const assertCurrent = (assert = params.invocationAuthority?.assertFenceCurrent) => {
     if (references === 0) {
       throw createOperatorAuthorityInactiveError("closure-released", "before-sources", capturedAt);
     }
     params.invocationAuthority?.signal?.throwIfAborted();
-    params.invocationAuthority?.assertCurrent();
+    assert?.();
     params.invocationAuthority?.signal?.throwIfAborted();
     if (references === 0) {
       throw createOperatorAuthorityInactiveError("closure-released", "after-sources", capturedAt);
@@ -436,7 +436,7 @@ export async function prepareGatewayOperatorRunAuthority(
     }
   };
   try {
-    assertCurrent();
+    assertCurrent(params.invocationAuthority?.assertCurrent);
     assertAdmissionCurrent();
     preparedProfile = await prepareUserProfileIdentity(profileId);
     for (const authority of sourceAuthorities) {
@@ -497,7 +497,7 @@ export async function prepareGatewayOperatorRunAuthority(
       identity: preparedProfile,
       config: getConfig(),
     });
-    assertCurrent();
+    assertCurrent(params.invocationAuthority?.assertCurrent);
     assertAdmissionCurrent();
     const authority = createAdmittedRunOperatorAuthority({
       ...admission,
@@ -578,9 +578,10 @@ export async function prepareGatewayHttpOperatorRunAuthority(
 async function admitOwnerCredential(
   client: GatewayClient,
   context: GatewayOperatorRunAdmissionInput["context"],
+  localOwner = false,
 ) {
   const facts = {
-    kind: "recorded",
+    kind: localOwner ? "local-owner" : "recorded",
     snapshot: {
       profileId: GATEWAY_OWNER_PROFILE_ID,
       scopes: client.connect.scopes ?? [],

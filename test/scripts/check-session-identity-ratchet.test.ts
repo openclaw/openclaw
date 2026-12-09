@@ -28,10 +28,40 @@ it("distinguishes ID presence and type checks from identity comparisons", () => 
     ["expectedSessionId !== undefined", 1],
     ["generation !== undefined && generation !== captured", 1],
     ['throw new Error("session was replaced")', 1],
+    ["currentIdentity.sessionKey !== withdrawalScope.sessionKey", 1],
+    ["getRpcSourceIdentity(entry).agentId === agentId", 1],
+    ["key === identity?.sessionKey", 1],
+    ["identity.sessionKey === undefined", 0],
+    ["entry.sessionKey === target.sessionKey", 0],
   ];
   for (const [source, expected] of cases) {
     expect(countSessionIdentityPins(source), source).toBe(expected);
   }
+});
+
+it("excludes retrospective QA evidence while checking adjacent runtime code", () => {
+  const root = tempDirs.make("openclaw-session-evidence-");
+  const { write } = fixtureFiles(root);
+  const comparison = "export const matches = event.runId === target.runId;\n";
+  write("extensions/qa-lab/src/runtime-tool-search-evidence.ts", "export {};\n");
+  write("extensions/qa-lab/src/runtime-tool-fixture.ts", "export {};\n");
+  write("config/session-identity-allowlist.txt", "");
+  for (const args of [["init"], ["add", "."], ["commit", "-m", "fixture"]]) {
+    execFileSync("git", ["-c", "user.name=Test", "-c", "user.email=test@example.com", ...args], {
+      cwd: root,
+      env: createNestedGitEnv(),
+      stdio: "ignore",
+    });
+  }
+  write("extensions/qa-lab/src/runtime-tool-search-evidence.ts", comparison);
+  vi.spyOn(console, "log").mockImplementation(() => {});
+  const errors = vi.spyOn(console, "error").mockImplementation(() => {});
+  expect(main(root, ["--base", "HEAD"]), JSON.stringify(errors.mock.calls)).toBe(0);
+  write("extensions/qa-lab/src/runtime-tool-fixture.ts", comparison);
+  expect(main(root, ["--base", "HEAD"])).toBe(1);
+  expect(errors).toHaveBeenCalledWith(
+    expect.stringContaining("extensions/qa-lab/src/runtime-tool-fixture.ts: 2 > 0"),
+  );
 });
 
 it("accepts a presence guard without allowing additional identity comparisons", () => {

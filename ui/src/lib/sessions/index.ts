@@ -562,10 +562,7 @@ export function createSessionCapability(
     const canApplySnapshot = roster.canApplyPrimarySnapshot(event.payload);
     const eventObservation = roster.captureEvent(event.payload);
     const { eventInfo, reconciled, claimChanged, notifyManaged, notifyEvent } =
-      reconcileChangedEvent(event.payload, eventObservation, {
-        resultAgentId: state.agentId,
-        archivedFilter: roster.lastOptions().archivedFilter,
-      });
+      reconcileChangedEvent(event.payload, eventObservation, roster.lastOptions().archivedFilter);
     if (eventObservation.scope && !connection.isCurrent(eventObservation.scope)) {
       return;
     }
@@ -680,6 +677,7 @@ export function createSessionCapability(
     archiveVisibility: mutations.archiveVisibility,
     beginArchive: mutations.beginArchive,
     assignOwner: mutations.assignOwner,
+    setInvolvement: mutations.setInvolvement,
     retireModelOverride: mutations.retireModelOverride,
     think: thinkingClaims.get,
     settingsPreview: mutations.settingsPreview,
@@ -712,6 +710,7 @@ export function createSessionCapability(
     },
     groupsStatus: groups.status,
     groupsInvalidate: groups.invalidate,
+    groupsCreate: groups.create,
     groupsPut: groups.put,
     groupsRename: groups.rename,
     groupsUpdate: groups.update,

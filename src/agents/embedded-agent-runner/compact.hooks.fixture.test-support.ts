@@ -1,6 +1,6 @@
 import { rm } from "node:fs/promises";
 import { join } from "node:path";
-import { afterAll, afterEach, expect } from "vitest";
+import { afterAll, afterEach, beforeAll, beforeEach, expect } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js";
 import { replaceSessionEntry } from "../../config/sessions/session-accessor.js";
 import { closeOpenClawAgentDatabasesAsync } from "../../state/openclaw-agent-db.js";
@@ -11,6 +11,7 @@ import {
 import { drainSessionStateForTest } from "../../test-utils/session-state-cleanup.js";
 import {
   acquireAgentRunPreparedModelRuntimeMock,
+  loadCompactHooksHarness,
   resetCompactHooksHarnessMocks,
 } from "./compact.hooks.harness.js";
 
@@ -56,6 +57,39 @@ export function useCompactHooksSessionFixture(sessionKey: string) {
       await drainSessionStateForTest({ stateDir: state.stateDir, rootPath: directory });
       await closeOpenClawAgentDatabasesAsync(directory);
       await rm(directory, { force: true, recursive: true });
+    },
+  };
+}
+
+export function useDirectCompactionSessionFixture(sessionKey: string) {
+  const fixture = useCompactHooksSessionFixture(sessionKey);
+  let compact: Awaited<
+    ReturnType<typeof loadCompactHooksHarness>
+  >["compactEmbeddedAgentSessionDirect"];
+  let configRuntime: typeof import("../../config/runtime-snapshot.js");
+  let storePath: string;
+  let prepared: Awaited<ReturnType<typeof fixture.prepareSession>>;
+
+  beforeAll(async () => {
+    compact = (await loadCompactHooksHarness()).compactEmbeddedAgentSessionDirect;
+    configRuntime = await import("../../config/runtime-snapshot.js");
+    storePath = await fixture.prepare();
+  });
+  beforeEach(async () => {
+    configRuntime.setRuntimeConfigSnapshot({});
+    prepared = await fixture.prepareSession();
+  });
+  afterEach(() => configRuntime.clearRuntimeConfigSnapshot());
+
+  return {
+    get compact() {
+      return compact;
+    },
+    get storePath() {
+      return storePath;
+    },
+    get prepared() {
+      return prepared;
     },
   };
 }

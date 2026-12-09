@@ -314,11 +314,12 @@ html.openclaw-native-macos.openclaw-native-web-chrome
   );
   --shell-native-titlebar-controls-left: var(--shell-native-titlebar-controls-inset);
   --shell-native-titlebar-controls-width: 124px;
+  /* With the sidebar collapsed, the session title continues the controls row. */
   --shell-titlebar-inset: max(
     12px,
     calc(
       var(--shell-native-titlebar-controls-inset) + var(--shell-native-titlebar-controls-width) +
-        20px - var(--shell-nav-width)
+        8px - var(--shell-nav-width)
     )
   );
 
@@ -359,6 +360,17 @@ html.openclaw-native-macos.openclaw-native-web-chrome
       0 1;
   }
 
+  /* Paint the title mark on the sidebar border itself so resizing can't misalign them. */
+  &.shell--session:not(.shell--nav-collapsed) .shell-nav {
+    --titlebar-center: calc(var(--rail-header-height) / 2);
+    border-image-source: linear-gradient(
+      transparent calc(var(--titlebar-center) - 8px),
+      var(--resize-handle-rest-color) 0 calc(var(--titlebar-center) + 8px),
+      transparent 0 var(--rail-header-height),
+      var(--resize-handle-rest-color) 0
+    );
+  }
+
   .sidebar-resizer {
     margin-top: var(--rail-header-height);
   }
@@ -371,6 +383,10 @@ html.openclaw-native-macos.openclaw-native-web-chrome
   .chat,
   .chat-main__conversation-frame {
     border-radius: 0;
+  }
+
+  .assistant-panel--right > .assistant-panel-header {
+    --rail-header-background: var(--sidebar-rail-surface);
   }
 
   /* Chat loading shares the native band and its window-control clearance. */
@@ -738,7 +754,7 @@ div.shell.shell--onboarding {
   align-items: center;
   padding: 0 12px;
   min-height: var(--shell-topbar-height);
-  border-bottom: 1px solid color-mix(in srgb, var(--border) 74%, transparent);
+  border-bottom: 1px solid var(--shell-divider-color);
   background: color-mix(in srgb, var(--bg) 82%, transparent);
   backdrop-filter: blur(12px) saturate(1.6);
 }
@@ -1456,6 +1472,11 @@ div.shell.shell--onboarding {
   box-shadow: 0 0 6px color-mix(in srgb, var(--warn) 48%, transparent);
 }
 
+.sidebar-session-group-attention--danger {
+  background: var(--danger);
+  box-shadow: 0 0 6px color-mix(in srgb, var(--danger) 48%, transparent);
+}
+
 /* The wrapper keeps the shared presence dot outside the avatar's clipping.
    Self is excluded as an always-on signal. */
 .sidebar-session-group-toggle__person {
@@ -1610,6 +1631,11 @@ div.shell.shell--onboarding {
 
 .sidebar-session-window {
   /* The virtual window owns anchoring while its rows mount and unmount. */
+  overflow-anchor: none;
+}
+
+/* Let the browser anchor the focused group, not an earlier group growing above it. */
+.sidebar-recent-sessions:focus-within > .sidebar-recent-sessions__group:not(:focus-within) {
   overflow-anchor: none;
 }
 
@@ -2236,6 +2262,14 @@ div.shell.shell--onboarding {
   margin-block-start: var(--sidebar-group-gap);
 }
 
+/* The failure dot opens the group's first failed automation, so it keeps a tappable box. */
+.sidebar-list-group .sidebar-session-group-status {
+  align-self: stretch;
+  justify-content: center;
+  min-width: var(--sidebar-session-group-action-size);
+  margin-right: 0;
+}
+
 /* Each automation reads as one unit: a strong name tight over a quieter byline, with more
    room between automations than inside one. The shared nav-item rules own the inline
    padding (desktop and drawer), so the copy owns the vertical padding. */
@@ -2288,11 +2322,23 @@ div.shell.shell--onboarding {
   background: var(--danger);
 }
 
+.sidebar-automations__row > .session-run-spinner {
+  margin-block-start: calc(
+    var(--sidebar-automations-row-pad) + (var(--sidebar-automations-name-line) - 12px) / 2
+  );
+}
+
 /* Customize section: the hub's pages, then shortcuts to installed plugins. */
 .sidebar-customize {
   display: flex;
   flex-direction: column;
   gap: 2px;
+}
+
+.sidebar-customize__plugins .nav-item__text {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 /* Plugin artwork keeps its own color; the line icons above dim instead. */
@@ -2311,10 +2357,6 @@ div.shell.shell--onboarding {
   font-weight: 600;
   line-height: 1;
   color: var(--muted-strong);
-}
-
-.sidebar-customize__plugin-icon--fallback {
-  box-shadow: inset 0 0 0 1px var(--border-strong);
 }
 
 .sidebar-customize__plugin-icon img {
@@ -4072,6 +4114,7 @@ html.openclaw-native-web-chrome
 }
 
 .sidebar-recent-session__title-row {
+  position: relative;
   display: flex;
   align-items: center;
   min-width: 0;
@@ -4209,14 +4252,25 @@ html.openclaw-native-web-chrome
   border-radius: 0;
 }
 
-/* A new session's row arrives once the Gateway lists it, without a placeholder.
-   Its title stays transparent while naming runs, then fades in with the name. */
+/* Only listed sessions get a title skeleton; it does not affect row geometry. */
 .sidebar-recent-session--naming {
   animation: sidebar-session-arrive var(--duration-normal) ease-out;
 }
 
 .sidebar-recent-session--naming .sidebar-recent-session__name {
   opacity: 0;
+}
+
+.sidebar-recent-session__title-skeleton {
+  position: absolute;
+  inset-block-start: 50%;
+  inset-inline-start: 0;
+  translate: 0 -50%;
+  inline-size: min(5.5em, 65%);
+  block-size: 5px;
+  border-radius: var(--radius-full);
+  background: color-mix(in srgb, var(--text) 10%, transparent);
+  pointer-events: none;
 }
 
 @keyframes sidebar-session-arrive {

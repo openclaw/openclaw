@@ -125,7 +125,7 @@ on:
         default: ""
         type: string
       published_upgrade_survivor_scenarios:
-        description: Optional scenario list for published-upgrade-survivor/update-migration; use reported-issues for known upgrade failure shapes
+        description: "Optional survivor scenarios; base runs npm, pnpm-first-hop runs 11.5/11.12/11.13/12.1-beta.2, git-release runs release-tag first hops from 11.12/11.13/12.1-beta.2"
         required: false
         default: ""
         type: string
@@ -272,7 +272,7 @@ on:
         default: ""
         type: string
       published_upgrade_survivor_scenarios:
-        description: Optional scenario list for published-upgrade-survivor/update-migration; use reported-issues for known upgrade failure shapes
+        description: "Optional survivor scenarios; base runs npm, pnpm-first-hop runs 11.5/11.12/11.13/12.1-beta.2, git-release runs release-tag first hops from 11.12/11.13/12.1-beta.2"
         required: false
         default: ""
         type: string
@@ -433,6 +433,8 @@ permissions:
   contents: read
   packages: read
   pull-requests: read
+
+cache-mode: read
 
 concurrency:
   group: package-acceptance-${{ github.run_id }}
@@ -1402,6 +1404,18 @@ jobs:
           path: ${{ runner.temp }}/npm12-installed-tree.jsonl
           if-no-files-found: error
           retention-days: 7
+
+      - name: Check packaged 1Password SecretRef resolver in managed layout
+        shell: bash
+        run: node scripts/check-managed-onepassword-resolver.mjs "$RUNNER_TEMP/openclaw-npm12-prefix"
+
+      - name: Check Bonjour native entry in installed package
+        run: node --experimental-import-meta-resolve scripts/check-installed-bonjour.mjs "$RUNNER_TEMP/openclaw-npm12-prefix/lib/node_modules/openclaw/dist"
+
+      - name: Check headless cron script background child
+        run: |
+          env -i PATH="$PATH" TMPDIR="$RUNNER_TEMP" bash scripts/e2e/cron-script-child-outlives-job.sh \
+            "$RUNNER_TEMP/openclaw-npm12-prefix/bin/openclaw"
 
   docker_acceptance:
     name: Docker product acceptance (artifact-only)

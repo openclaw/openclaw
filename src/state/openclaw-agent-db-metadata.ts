@@ -1,5 +1,6 @@
 import { normalizeNullableString } from "@openclaw/normalization-core/string-coerce";
 import { getPostgresPhysicalFacts } from "../infra/database-engine/physical-facts.js";
+import { isValidSchemaMinReader } from "../infra/database-engine/schema-floor.js";
 import { isPostgresSqlConnection, type EngineConnection } from "../infra/sql-connection.js";
 import {
   getSqliteDatabaseAdmission,
@@ -117,10 +118,8 @@ export function readExistingAgentSchemaMeta(db: EngineConnection): ExistingAgent
   if (
     minReader != null &&
     (typeof minReader !== "number" ||
-      !Number.isSafeInteger(minReader) ||
-      minReader < (schemaVersion === 0 ? 0 : 1) ||
       schemaVersion === null ||
-      minReader > schemaVersion)
+      !isValidSchemaMinReader(schemaVersion, minReader))
   ) {
     throw new SqliteSchemaMismatchError(
       "OpenClaw agent database min_reader must be a safe integer between 1 and schema_version (or 0 for schema version 0). Run openclaw doctor --fix before using it.",

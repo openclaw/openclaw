@@ -283,13 +283,11 @@ export OPENCLAW_NO_ONBOARD=1 OPENCLAW_SUPPRESS_NOTES=1 OPENCLAW_DISABLE_BUNDLED_
 export OPENCLAW_DISABLE_BUNDLED_ENTRY_SOURCE_FALLBACK=1 AWS_EC2_METADATA_DISABLED=true
 export AWS_CONFIG_FILE="$smoke_home/aws-config" AWS_SHARED_CREDENTIALS_FILE="$smoke_home/aws-credentials"
 cd "$smoke_cwd"
-set +e
-smoke_output="$(node /app/openclaw.mjs agent --message "workspace bootstrap smoke" --session-id workspace-bootstrap-smoke --local --timeout 1 --json 2>&1)"
-smoke_status=$?
-set -e
-printf '%s\\n' "$smoke_output"
-if printf '%s\\n' "$smoke_output" | grep -q "Missing workspace template:"; then exit 1; fi
-if [ "$smoke_status" -ne 0 ]; then echo "Agent exited $smoke_status after workspace bootstrap (provider credentials are intentionally absent)."; fi
+# One-shot agent runs do not seed starter files; persistent agent creation does.
+node /app/openclaw.mjs agents add workspace-bootstrap-smoke --non-interactive --workspace "$smoke_cwd/workspace" --json
+for file in AGENTS.md SOUL.md IDENTITY.md USER.md BOOTSTRAP.md; do
+  if [ ! -f "$smoke_cwd/workspace/$file" ]; then echo "Missing bootstrapped workspace file: $file"; exit 1; fi
+done
 `;
 
 function smokeImage(directory, architecture, variant, configDigest) {

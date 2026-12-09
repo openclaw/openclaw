@@ -71,6 +71,8 @@ memory sources to rebuild the PostgreSQL index and may re-embed them. See
 
     Legacy session-file import and repair belong to Doctor. Gateway startup checks readiness without importing those files; runtime session access uses the configured database engine. An unreadable legacy session index and its transcripts remain at their original paths, and repeated startups refuse readiness with the Doctor command for the active profile. Stop the Gateway, back up its state, repair the named source, and run `openclaw doctor --fix` before restarting it. The [targeted migration sequence](/cli/doctor#session-sqlite-migration) provides inspection and validation evidence. Current SQLite maintenance does not require legacy files to remain on disk.
 
+    Older releases could lowercase the event ID in a Matrix DM thread’s session key. Doctor uses the thread ID saved with the Matrix delivery metadata to restore the original key and updates the matching idle local placement so replies can continue in that thread. It does not move active turns or remote workers.
+
     Session routing repair preserves an explicit user-selected model and runtime when the installed, enabled runtime supports that model, even if the default route uses a different runtime. This also applies to archived sessions and the Doctor pass during `openclaw update`. Doctor removes the runtime selection if its plugin is unavailable or the selection is invalid. It still clears legacy CLI runtime residue that live routing ignored after the old backend and model were removed; changing defaults alone does not invalidate a current explicit session choice.
 
     When an unavailable plugin still needs legacy session files, Doctor retains those originals after verifying the core import. Startup accepts the retained files only when their session owners have matching verified imports. An unused configured agent does not need an empty database for another agent's history. Changed, unassigned, or unimported source rows still require repair before startup.
@@ -169,11 +171,6 @@ memory sources to rebuild the PostgreSQL index and may re-embed them. See
     marker, Doctor pins historical ownerless jobs to the first agent in the list
     before converting the roster. Current keyed `agents.entries` configurations
     without a legacy marker keep their dynamic system-agent selection.
-
-    When adopting inference accounts for legacy jobs, Doctor shares one captured
-    configuration across the migration. Agent workspaces can reuse provider
-    preparation, while each job still resolves its own model, account preferences,
-    and authorization. Existing bindings and model selections stay unchanged.
 
     Missing interval anchors are repaired by Doctor. Runtime scheduling can
     calculate the next run without writing an anchor into an old definition.

@@ -1,7 +1,5 @@
 import os from "node:os";
 import path from "node:path";
-import { resolveStateDir } from "../../config/paths.js";
-import { isBunRuntime, isNodeRuntime } from "../../daemon/runtime-binary.js";
 import {
   findSystemdServiceAccountMismatch,
   type SystemdServiceAccountMismatch,
@@ -9,11 +7,12 @@ import {
 import { gatewayServiceCommandMatchesRoot } from "../../daemon/service-layout.js";
 import { findInstalledSystemdGatewayScope } from "../../daemon/systemd-scope.js";
 import { readSystemdServiceExecStart } from "../../daemon/systemd-service-files.js";
-import { readSystemdAccountHome } from "../../daemon/systemd-state-identity.js";
+import { parseRegistryNpmSpec } from "../../infra/npm-registry-spec.js";
 import type { UpdateAdmissionContext } from "../../infra/update-admission-contract.js";
+import { channelToNpmTag } from "../../infra/update-channels.js";
+import { globalInstallArgs } from "../../infra/update-global.js";
+import { resolveNpmGlobalPrefixLayoutFromGlobalRoot } from "../../infra/update-npm-prefix.js";
 import { hasCommandProcessCleanupError } from "../../process/exec-result.js";
-import { buildParseArgv } from "../argv.js";
-import { applyCliProfileEnv, parseCliProfileArgs } from "../profile.js";
 import { quoteCliArg } from "../quote-cli-arg.js";
 
 const SYSTEM_SERVICE_UPDATE_DOCS =
@@ -21,20 +20,75 @@ const SYSTEM_SERVICE_UPDATE_DOCS =
 
 const INSPECTION_TIMEOUT_MS = 10_000;
 
-/**
- * Shipped drivers back up and validate the state selected by their own environment.
- * When the selected system unit runs this package as another account, that is not the
- * unit's state (plain sudo) or it would be written by the wrong account (explicit state
- * selectors), so admission refuses before the package is replaced. Only a positive
- * observation of the unit's account refuses; an unreadable unit leaves the other checks
- * in charge.
- */
+/** Shipped drivers must not check another account's state from their candidate process. */
 export async function inspectSystemServiceAccountForAdmission(params: {
   env: NodeJS.ProcessEnv;
   root: string;
-  packageManager: UpdateAdmissionContext["installation"]["packageManager"];
-  candidateVersion: string;
+  installation: UpdateAdmissionContext["installation"];
+  target: UpdateAdmissionContext["target"];
 }): Promise<{ message: string; nextAction: string } | undefined> {
+  const mismatch = await findSystemServiceAccountMismatch(params);
+  if (!mismatch) {
+    return undefined;
+  }
+  return formatSystemServiceAccountRefusal(params, mismatch);
+}
+
+/** The same manual package hop serves candidate admission and unidentified root launchers. */
+export function formatSystemServiceAccountRefusal(
+  params: {
+    root: string;
+    installation: Pick<UpdateAdmissionContext["installation"], "packageManager" | "globalRoot">;
+    target: Pick<UpdateAdmissionContext["target"], "spec" | "source" | "tag" | "channel">;
+  },
+  mismatch: SystemdServiceAccountMismatch,
+): { message: string; nextAction: string } {
+  const unit = quoteCliArg(mismatch.unitName);
+  const globalRoot = params.installation.globalRoot ?? path.dirname(params.root);
+  // npm's prefix owns package and launcher paths; pnpm/Bun bin paths are not in this context.
+  const prefix =
+    params.installation.packageManager === "npm" && path.isAbsolute(globalRoot)
+      ? resolveNpmGlobalPrefixLayoutFromGlobalRoot(globalRoot)?.prefix
+      : undefined;
+  let install: string | undefined;
+  if (prefix) {
+    const requested = params.target.spec.trim();
+    const spec =
+      params.target.source === "artifact"
+        ? path.isAbsolute(requested)
+          ? requested
+          : undefined
+        : parseRegistryNpmSpec(
+            !requested || requested === "openclaw"
+              ? `openclaw@${params.target.tag?.trim() || channelToNpmTag(params.target.channel)}`
+              : requested.includes("@")
+                ? requested
+                : `openclaw@${requested}`,
+          )?.raw;
+    if (spec) {
+      try {
+        install = ["sudo", ...globalInstallArgs("npm", spec, params.root, prefix)]
+          .map(quoteCliArg)
+          .join(" ");
+      } catch {
+        // An unrepresentable artifact lifecycle identity keeps the docs-only install step.
+      }
+    }
+  }
+  const nextAction = install
+    ? `Run sudo systemctl stop ${unit} && ${install} && (sudo systemctl reset-failed ${unit} || true) && sudo systemctl start ${unit}. Follow the backup and ownership-repair instructions at ${SYSTEM_SERVICE_UPDATE_DOCS}.`
+    : `Run sudo systemctl stop ${unit}; follow ${SYSTEM_SERVICE_UPDATE_DOCS} to install the requested package with its owning package manager and prefix; then run sudo systemctl start ${unit}.`;
+  return {
+    message: `Gateway service ${mismatch.unitName} runs as ${mismatch.serviceUser || "root"}, but this update runs as ${os.userInfo().username}; the candidate cannot check that account's state. ${nextAction}`,
+    nextAction,
+  };
+}
+
+/** Match the selected system unit to this installation without opening either account's state. */
+export async function findSystemServiceAccountMismatch(params: {
+  env: NodeJS.ProcessEnv;
+  root: string;
+}): Promise<SystemdServiceAccountMismatch | undefined> {
   if (process.platform !== "linux") {
     return undefined;
   }
@@ -70,78 +124,17 @@ export async function inspectSystemServiceAccountForAdmission(params: {
       programArguments: mismatch.programArguments,
       workingDirectory: mismatch.workingDirectory,
     });
-    if (runsThisInstallation === true) {
-      return await formatRefusal(mismatch, params);
+    if (
+      runsThisInstallation === true ||
+      (runsThisInstallation === null &&
+        !skipped.includes(mismatch) &&
+        process.geteuid?.() === 0 &&
+        mismatch.serviceUser !== "" &&
+        mismatch.serviceUser !== "root" &&
+        mismatch.serviceUser !== "0")
+    ) {
+      return mismatch;
     }
   }
   return undefined;
-}
-
-async function formatRefusal(
-  mismatch: SystemdServiceAccountMismatch,
-  params: { env: NodeJS.ProcessEnv; packageManager: string; candidateVersion: string },
-) {
-  const { username: caller, uid } = os.userInfo();
-  const { serviceUser, unitName: unit } = mismatch;
-  // systemd's User= may be empty (root) or a numeric UID; sudo needs "#<uid>" for the latter.
-  const numeric = /^\d+$/u.test(serviceUser);
-  const user = serviceUser === "" ? "root" : numeric ? `UID ${serviceUser}` : serviceUser;
-  const sudoUser =
-    serviceUser === "" ? "root" : numeric ? `'#${serviceUser}'` : quoteCliArg(serviceUser);
-  const home = mismatch.selectors.HOME ?? (await readSystemdAccountHome(serviceUser));
-  const unitEnv: NodeJS.ProcessEnv = { ...mismatch.selectors, ...(home ? { HOME: home } : {}) };
-  // A --profile in ExecStart selects the state as discovery does for readable units.
-  const executable = mismatch.programArguments[0] ?? "";
-  const runtime = isNodeRuntime(executable) || isBunRuntime(executable);
-  const profile = parseCliProfileArgs(
-    buildParseArgv(mismatch.programArguments, runtime ? "openclaw" : executable),
-  );
-  if (profile.ok && profile.profile && home) {
-    applyCliProfileEnv({ profile: profile.profile, env: unitEnv, homedir: () => home });
-  }
-  const selectorsIncomplete = mismatch.selectorsIncomplete || !profile.ok;
-  const unitState = !selectorsIncomplete && home ? resolveStateDir(unitEnv, () => home) : undefined;
-  const callerState = resolveStateDir(params.env);
-  const sameState =
-    unitState !== undefined && path.resolve(unitState) === path.resolve(callerState);
-  const effect = sameState
-    ? `would write that service's state as ${caller}`
-    : `would back up and check ${caller}'s own state instead of the service's`;
-  const message = `Gateway service ${unit} runs as ${user}, but this update runs as ${caller} and ${effect}.`;
-  // Shipped drivers print this text with their own state path rewritten to
-  // "$OPENCLAW_STATE_DIR", which a shell would expand to nothing. Quoting the last
-  // component keeps the same path out of that rewrite.
-  const shellPath = (value: string) => {
-    const at = value.indexOf(callerState);
-    if (at < 0) {
-      return quoteCliArg(value);
-    }
-    const cut = value.lastIndexOf("/", at + callerState.length - 1) + 1;
-    return `${quoteCliArg(value.slice(0, cut))}'${value.slice(cut).replaceAll("'", "'\\''")}'`;
-  };
-  const selectors = Object.entries(unitEnv).flatMap(([key, value]) =>
-    value === undefined ? [] : [`${key}=${shellPath(value)}`],
-  );
-  const backup =
-    selectorsIncomplete || !home
-      ? `sudo -u ${sudoUser} env <the unit's HOME, OPENCLAW_HOME, OPENCLAW_STATE_DIR, OPENCLAW_CONFIG_PATH and OPENCLAW_PROFILE> openclaw backup create --verify --output <directory>`
-      : `sudo -u ${sudoUser} env ${selectors.join(" ")} openclaw backup create --verify --output ${shellPath(home)}`;
-  const spec = quoteCliArg(`openclaw@${params.candidateVersion}`);
-  // The package stays with the account that ran this update, and its global directory.
-  const owner = uid === 0 ? "sudo " : "";
-  const install =
-    params.packageManager === "pnpm"
-      ? `${owner}pnpm add -g --allow-build=openclaw ${spec}`
-      : params.packageManager === "bun"
-        ? `${owner}bun add -g --trust ${spec}`
-        : `${owner}npm install -g ${spec} --allow-scripts=openclaw`;
-  // Shipped drivers still write their log, report and diagnostics into the selected state as
-  // this account; the service account's backup refuses directories it cannot read.
-  const chownTo = serviceUser === "" ? "root" : quoteCliArg(serviceUser);
-  const unchanged = sameState
-    ? `The package and the running Gateway were not changed, but this run writes its log and report into that state as ${caller}; give them back to ${user} first: sudo find ${shellPath(callerState)} -xdev -user ${uid} -exec chown ${chownTo} {} +.`
-    : "Nothing was changed: the package, the service state and the running Gateway are as they were.";
-  // Shipped drivers keep at most 200 characters of the reason; the next action is shown whole.
-  const nextAction = `${unchanged} Update this system service by hand (${SYSTEM_SERVICE_UPDATE_DOCS}). First make a verified backup of its state as ${user}: ${backup}. Then run ${install} and sudo systemctl restart ${quoteCliArg(unit)}.`;
-  return { message, nextAction };
 }

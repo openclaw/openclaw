@@ -5,7 +5,7 @@ import path from "node:path";
 import { expectDefined } from "@openclaw/normalization-core";
 import type { AgentTool } from "openclaw/plugin-sdk/agent-core";
 import { Type } from "typebox";
-import { describe, expect, it, vi } from "vitest";
+import { assert, describe, expect, it, vi } from "vitest";
 import {
   attachInternalToolExecutionPreparer,
   getInternalToolExecutionPreparer,
@@ -23,6 +23,7 @@ import {
 } from "./admitted-run-context.js";
 import { toClientToolDefinitions, toToolDefinitions } from "./agent-tool-definition-adapter.js";
 import { wrapToolWithBeforeToolCallHook } from "./agent-tools.before-tool-call.js";
+import { createHostWorkspaceEditTool } from "./agent-tools.read.js";
 import { createExecTool } from "./bash-tools.exec-run.js";
 import type { ClientToolDefinition } from "./command/shared-types.js";
 import {
@@ -85,6 +86,70 @@ function sandboxOptions(validateWorkdir: (workdir: string) => Promise<string>) {
 }
 
 describe("agent tool definition adapter", () => {
+  it("returns the invalid replacement index in native edit tool result text", async () => {
+    await withTestDir({ prefix: "openclaw-edit-retry-" }, async (dir) => {
+      const file = path.join(dir, "notes.txt");
+      const original = "one two\n";
+      await fs.writeFile(file, original);
+      const edit = createHostWorkspaceEditTool(dir);
+
+      const result = await executeTool(edit, "bad-edit", {
+        path: "notes.txt",
+        edits: [
+          { oldText: "one", newText: "three" },
+          { oldText: "", newText: "four" },
+        ],
+      });
+      const [block] = result.content;
+      assert(block?.type === "text");
+      expect(JSON.parse(block.text)).toEqual({
+        status: "error",
+        tool: "edit",
+        error:
+          "edits[1].oldText must be a non-empty string. Supply correct parameters before retrying.",
+      });
+      expect(await fs.readFile(file, "utf8")).toBe(original);
+
+      await executeTool(edit, "valid-edit", {
+        path: "notes.txt",
+        edits: [{ oldText: " ", newText: "" }],
+      });
+      expect(await fs.readFile(file, "utf8")).toBe("onetwo\n");
+    });
+  });
+
+  it("carries a structured denial code from a thrown exec refusal into details", async () => {
+    const result = await executeTool(
+      toolFixture("exec", async () => {
+        throw Object.assign(new Error("exec denied: allowlist miss"), {
+          code: "SYSTEM_RUN_DENIED",
+        });
+      }),
+      "denial-call",
+    );
+
+    expect(result.details).toMatchObject({
+      status: "error",
+      tool: "exec",
+      error: "exec denied: allowlist miss",
+      code: "SYSTEM_RUN_DENIED",
+    });
+  });
+
+  it.each([
+    ["exec", "FORBIDDEN"],
+    ["read", "SYSTEM_RUN_DENIED"],
+  ])("keeps unrelated codes out of %s error details (%s)", async (name, code) => {
+    const result = await executeTool(
+      toolFixture(name, async () => {
+        throw Object.assign(new Error("fixture error"), { code });
+      }),
+      "unrelated-code",
+    );
+
+    expect(result.details).toEqual({ status: "error", tool: name, error: "fixture error" });
+  });
+
   it("retains a wrapped native permission refusal for the transcript Grant card", async () => {
     const permissionMissing = {
       nodeId: "mac-node",
@@ -288,6 +353,7 @@ describe("agent tool definition adapter", () => {
       expect(result.details).toMatchObject({
         status: "error",
         error: `exec denied: host=${backend ? "sandbox" : "gateway"} security=deny`,
+        code: "SYSTEM_RUN_DENIED",
       });
       expect(validateWorkdir).not.toHaveBeenCalled();
       expect(JSON.stringify(result)).not.toContain("unavailable or not a directory");

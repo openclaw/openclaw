@@ -2,10 +2,6 @@ import { randomUUID } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 import { coerceErrorMessage } from "openclaw/plugin-sdk/error-runtime";
 import { sleepWithAbort } from "openclaw/plugin-sdk/retry-runtime";
-import {
-  CRABBOX_NONBLOCKING_CAPTURE_VERSION,
-  isCrabboxVersionAtLeast,
-} from "./crabbox-managed-binary.js";
 import { leaseRunArgs } from "./crabbox-worker-command.js";
 import {
   resolveCrabboxWarmImageProfileKey,
@@ -28,6 +24,8 @@ import {
   crabboxWarmImageRecoveryHint,
   withoutCrabboxWarmImageOperation,
   type WarmProfileRecord,
+  type WarmAllocationRecord,
+  type WarmImageRecord,
 } from "./crabbox-worker-warm-image-records.js";
 import { SCRUB_WORKER_STATE } from "./crabbox-worker-warm-image-scrub.js";
 import {
@@ -41,6 +39,31 @@ import {
 type CrabboxProfile = ReturnType<typeof parseCrabboxProfile>;
 type LeaseContext = CheckpointContext & { id: string; provider: string };
 type WarmImageStore = ReturnType<typeof openCrabboxWarmImageStore>;
+
+/** A successful foreground fork may consume its selected image without publishing another. */
+export function skipsCrabboxForkCapture(params: {
+  owner: WarmAllocationRecord;
+  image: WarmImageRecord;
+  forkedCheckpointId?: string;
+  baseCommit?: string;
+  captureRequired?: boolean;
+  captureReplay?: boolean;
+  refreshAfterMs: number;
+}): boolean {
+  const { owner, image } = params;
+  return Boolean(
+    owner.purpose === "session" &&
+    !params.captureReplay &&
+    owner.choice.kind === "checkpoint" &&
+    owner.choice.checkpointId === image.checkpointId &&
+    params.forkedCheckpointId === image.checkpointId &&
+    (image.pinned || Date.now() - image.createdAtMs < params.refreshAfterMs) &&
+    owner.cacheKey !== null &&
+    image.cacheKey === owner.cacheKey &&
+    (!params.captureRequired ||
+      (image.baseCommit && params.baseCommit && image.baseCommit !== params.baseCommit)),
+  );
+}
 
 export function createCrabboxWarmImageCapture(dependencies: {
   policy: CrabboxWarmImagePolicy;
@@ -82,7 +105,6 @@ export function createCrabboxWarmImageCapture(dependencies: {
   return async function capture(
     context: LeaseContext & {
       profile: CrabboxProfile;
-      cliVersion?: string;
       teardown?: true;
       forkedCheckpointId?: string;
       projectCaptureRequired?: true;
@@ -179,19 +201,15 @@ export function createCrabboxWarmImageCapture(dependencies: {
           // Age refresh and interrupted preparation retain their capture boundary.
           if (
             state === "available" &&
-            owner.purpose === "session" &&
-            !context.projectCaptureReplay &&
-            owner.choice.kind === "checkpoint" &&
-            owner.choice.checkpointId === existing.image.checkpointId &&
-            context.forkedCheckpointId === existing.image.checkpointId &&
-            (existing.image.pinned ||
-              Date.now() - existing.image.createdAtMs < dependencies.policy.refreshAfterMs) &&
-            owner.cacheKey !== null &&
-            existing.image.cacheKey === owner.cacheKey &&
-            (!context.projectCaptureRequired ||
-              (existing.image.baseCommit &&
-                owner.baseCommit &&
-                existing.image.baseCommit !== owner.baseCommit))
+            skipsCrabboxForkCapture({
+              owner,
+              image: existing.image,
+              forkedCheckpointId: context.forkedCheckpointId,
+              baseCommit: owner.baseCommit,
+              captureRequired: context.projectCaptureRequired,
+              captureReplay: context.projectCaptureReplay,
+              refreshAfterMs: dependencies.policy.refreshAfterMs,
+            })
           ) {
             return;
           }
@@ -224,8 +242,7 @@ export function createCrabboxWarmImageCapture(dependencies: {
           owner.projectKey &&
           owner.purpose !== "reserve" &&
           !existing.image &&
-          !existing.previous &&
-          isCrabboxVersionAtLeast(context.cliVersion ?? "", CRABBOX_NONBLOCKING_CAPTURE_VERSION),
+          !existing.previous,
         );
         const now = Date.now();
         assertCurrent(context);

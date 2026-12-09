@@ -1,6 +1,56 @@
 import XCTest
 
 extension OpenClawSnapshotUITests {
+    func testShortDragAwayFromLatestKeepsReadingPosition() throws {
+        self.launchApp(for: Self.chatScreenshotTarget, additionalArguments: ["--openclaw-chat-switch-fixture"])
+        let app = try XCTUnwrap(self.app)
+        let latest = app.staticTexts["OPENCLAW_SWITCH_A_LATEST"]
+        XCTAssertTrue(latest.waitForExistence(timeout: 8))
+        let transcript = try self.chatTranscript(in: app)
+        let start = transcript.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
+        let initialY = latest.frame.minY
+        self.attachScreenshot(named: "short-drag-at-end")
+        // Hold before lifting so the reader moves less than the jump button's 48-point threshold.
+        start.press(
+            forDuration: 0.05,
+            thenDragTo: start.withOffset(CGVector(dx: 0, dy: 36)),
+            withVelocity: 80,
+            thenHoldForDuration: 0.4)
+        let distance = latest.frame.minY - initialY
+        self.attachScreenshot(named: "short-drag-released")
+        XCTAssertGreaterThan(distance, 5, "Releasing the drag must not pull the reader back to the end")
+        XCTAssertLessThan(distance, 48)
+    }
+
+    func testExpandingLongPromptKeepsVisibleListItemInPlace() throws {
+        self.launchApp(for: Self.chatScreenshotTarget, additionalArguments: ["--openclaw-numbered-prompt-fixture"])
+        let app = try XCTUnwrap(self.app)
+        let toggle = app.buttons["chat-user-message-disclosure-toggle"]
+        XCTAssertTrue(toggle.waitForExistence(timeout: 8))
+        XCTAssertEqual(toggle.value as? String, "Collapsed")
+        let item = app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH %@", "Review item 3 ")).firstMatch
+        XCTAssertTrue(item.exists)
+        XCTAssertTrue(app.windows.firstMatch.frame.contains(item.frame), "Start with a visible paragraph")
+        let before = item.frame.minY
+        toggle.tap()
+        XCTAssertEqual(toggle.value as? String, "Expanded")
+        XCTAssertEqual(
+            item.frame.minY,
+            before,
+            accuracy: 1,
+            "Show more should reveal the tail, not skip past the reader")
+
+        let latest = app.buttons["Jump to latest reply"]
+        XCTAssertTrue(latest.waitForExistence(timeout: 5))
+        latest.tap()
+        XCTAssertTrue(toggle.isHittable)
+        toggle.tap()
+        XCTAssertEqual(toggle.value as? String, "Collapsed")
+        XCTAssertTrue(
+            app.windows.firstMatch.frame.contains(item.frame),
+            "Do not leave the reader past the shorter prompt")
+    }
+
     func testFinishedCommandsSeparatedByEmptyThinkingShareOneSheet() throws {
         self.launchApp(for: Self.chatScreenshotTarget, additionalArguments: ["--openclaw-image-review-tools-fixture"])
         let app = try XCTUnwrap(self.app)

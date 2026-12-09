@@ -35,6 +35,7 @@ export async function resolveTieredModel(params: {
         authProfileId: params.authProfileId,
         authProfileMode: params.authProfileMode,
         modelIdSource: params.requestedRouteResolution === "resolved" ? "selected" : "input",
+        selectedModelStores: true,
       };
       const resolution = await resolveModelAsync(
         params.provider,
@@ -68,7 +69,6 @@ export async function resolveTieredModel(params: {
     // The prepared tier owns the final failure; an earlier discovery miss lacks
     // the route metadata needed to explain a provider-declared retirement.
     return await resolve({
-      ...preparedModelRuntime.createStores(),
       allowBundledStaticCatalogFallback: true,
       preparedModelRuntime,
     });

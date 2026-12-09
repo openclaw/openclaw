@@ -28,6 +28,7 @@ import { prepareEmbeddedAttemptTimeout } from "../../embedded-agent-runner/run/a
 import { createEnteredGate } from "../../entered-gate.test-support.js";
 import { resolveAgentTimeoutMs } from "../../timeout.js";
 import { SessionFollowupCompletion } from "../completion/session-followup-completion.js";
+import { SubagentCompletionSourceChangedError } from "../completion/subagent-completion-admission.store.js";
 import { consumeSubagentPauseNotice } from "../registry/subagent-delivery-state.js";
 import { SUBAGENT_ENDED_REASON_KILLED } from "../registry/subagent-lifecycle-events.js";
 import { subagentRuns } from "../registry/subagent-registry-memory.js";
@@ -410,6 +411,8 @@ describe("requester settle dispatch deadline", () => {
       // Keep the same row owner and terminal outcome: only latest-execution custody changes.
       child.killReconciliation = { killedAt: 3_000, supersededAt: 4_000 };
       release.resolve();
+      // The lifecycle owner yields on this type; an untyped error settled the batch undelivered.
+      await expect(pending).rejects.toThrow(SubagentCompletionSourceChangedError);
       await expect(pending).rejects.toThrow(
         "Requester completion source changed before continuation admission.",
       );

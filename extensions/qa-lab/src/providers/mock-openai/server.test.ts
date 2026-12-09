@@ -1,3 +1,4 @@
+import { CHECKPOINT_INSTRUCTION_MARKER, CHECKPOINT_SECTIONS } from "openclaw/plugin-sdk/qa-runtime";
 import { postRawWebhook } from "openclaw/plugin-sdk/test-env";
 import { describe, expect, it } from "vitest";
 import { buildSlackProgressCommentaryRun } from "../../live-transports/slack/slack-live.scenario-fixtures.js";
@@ -18,7 +19,6 @@ import {
   respondOpenAi,
   readResponse,
   responseOpenAi,
-  streamOpenAi,
   streamOpenAiText,
   streamResponse,
   streamText,
@@ -110,20 +110,18 @@ const overflowPadding = "x".repeat(300_000);
 const historicalPhrase = "post-marker historical user block";
 const emptySummaryMarker = "QA-COMPACTION-EMPTY-RECOVERED-SUMMARY";
 const reasoningSummaryMarker = "QA-COMPACTION-REASONING-RECOVERED-SUMMARY";
-const summaryHeadings = [
-  "## Decisions",
-  "## Open TODOs",
-  "## Constraints/Rules",
-  "## Pending user asks",
-  "## Exact identifiers",
-] as const;
-const summaryInstructions = `You are a context summarization assistant. Your task is to read a conversation between a user and an AI assistant, then produce a structured summary following the exact format specified.
+const checkpointHeadings = CHECKPOINT_SECTIONS.map((section) => `## ${section}`);
 
-Do NOT continue the conversation. Do NOT respond to any questions in the conversation. ONLY output the structured summary.`;
+/** A checkpoint request: the conversation, then the instruction as the last user item. */
+function checkpointInput(conversation: string) {
+  return [
+    { role: "user", content: conversation },
+    { role: "user", content: `${CHECKPOINT_INSTRUCTION_MARKER} Reply with the checkpoint only.` },
+  ];
+}
 
-function expectCurrentCompactionSummaryHeadings(summary: string) {
-  expect(summary.match(/^## .+$/gmu)).toEqual(summaryHeadings);
-  expect(summary).not.toContain("## Goal");
+function expectCheckpointHeadings(summary: string) {
+  expect(summary.match(/^## .+$/gmu)).toEqual(checkpointHeadings);
 }
 
 function postAnthropicMessages(
@@ -232,6 +230,7 @@ function makeWhatsAppStructuredInput(
   text: string,
   mediaKind?: "sticker" | "image",
   sessionVersion: 3 | 4 = 4,
+  contextFirst = false,
 ) {
   const input = userInputs(text);
   if (mediaKind) {
@@ -258,7 +257,7 @@ function makeWhatsAppStructuredInput(
       ),
     );
   }
-  return input;
+  return contextFirst ? input.toReversed() : input;
 }
 
 const WHATSAPP_STRUCTURED_SETUP_INPUT = makeUserInput(
@@ -388,6 +387,16 @@ describe("qa mock openai server", () => {
 
     expect(failure.status).toBe(503);
     expect(failure.headers.get("retry-after")).toBe("120");
+    const requests = await getJson(server, "/debug/requests");
+    expect(requests).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          toolOutputCallId: "call_mock_provider_503",
+          httpStatus: failure.status,
+          httpFinishedAt: expect.any(Number),
+        }),
+      ]),
+    );
     expect(await failure.json()).toEqual({
       error: { type: "server_error", message: "Service Unavailable" },
     });
@@ -682,13 +691,7 @@ describe("qa mock openai server", () => {
           ],
         },
         "tool search qa check target=fake_plugin_tool_17. Call exactly that tool once and then summarize.",
-        toolResult(
-          "call_tool_call_1",
-          JSON.stringify({
-            tool: { name: "fake_plugin_tool_17" },
-            result: { content: [{ type: "text", text: "FAKE_PLUGIN_OK fake_plugin_tool_17" }] },
-          }),
-        ),
+        toolResult("call_tool_call_1", "FAKE_PLUGIN_OK fake_plugin_tool_17"),
       ),
       "FAKE_PLUGIN_OK fake_plugin_tool_17",
     ],
@@ -1105,13 +1108,14 @@ describe("qa mock openai server", () => {
     const response = await postResponses(server, {
       stream: false,
       model: "gpt-5.6-luna",
-      instructions: summaryInstructions,
-      input: `<conversation>\n[Chunk 1 - oldest messages]\nQA-COMPACTION-BULKY-HISTORICAL-MARKER\n${overflowPadding}\n</conversation>\n\nAdditional focus: preserve exact identifiers and current work.`,
+      input: checkpointInput(
+        `QA-COMPACTION-BULKY-HISTORICAL-MARKER\n${overflowPadding}\nPreserve exact identifiers and current work.`,
+      ),
     });
 
     expect(response.status).toBe(200);
     const summary = outputText(await response.json());
-    expectCurrentCompactionSummaryHeadings(summary);
+    expectCheckpointHeadings(summary);
     expectExcludes(
       summary,
       "QA-COMPACTION-DURABLE-MARKER",
@@ -1138,8 +1142,7 @@ describe("qa mock openai server", () => {
       const server = await startMockServer();
       const requestFor = (session: string) => ({
         model: "gpt-5.6-luna",
-        instructions: summaryInstructions,
-        input: `<conversation>\n${markerPrefix}-${session}\nretain current work\n</conversation>\n\nCreate a structured summary.`,
+        input: checkpointInput(`${markerPrefix}-${session}\nretain current work`),
       });
 
       const expectFault = (response: unknown) => {
@@ -1157,11 +1160,7 @@ describe("qa mock openai server", () => {
         recoveredText,
         recoveredMarker,
         `${markerPrefix}-session-a`,
-        "## Decisions",
-        "## Open TODOs",
-        "## Constraints/Rules",
-        "## Pending user asks",
-        "## Exact identifiers",
+        ...checkpointHeadings,
       );
       expectFault(await openAiJson(server, requestFor("session-b")));
 
@@ -1182,11 +1181,10 @@ describe("qa mock openai server", () => {
     const server = await startMockServer();
     const summarize = async (conversation: string) => {
       const payload = await openAiJson(server, {
-        instructions: summaryInstructions,
-        input: `<conversation>\n${conversation}\n</conversation>\n\nAdditional focus: preserve exact identifiers.`,
+        input: checkpointInput(`${conversation}\nPreserve exact identifiers.`),
       });
       const summary = outputText(payload);
-      expectCurrentCompactionSummaryHeadings(summary);
+      expectCheckpointHeadings(summary);
       expect(summary).not.toContain("QA-COMPACTION-BULKY-HISTORICAL-MARKER");
       return summary;
     };
@@ -1241,27 +1239,33 @@ describe("qa mock openai server", () => {
     });
   });
 
-  it("keeps compaction retry planning across continuation prompts", async () => {
+  it("finishes the compaction write across a continuation and releases it for the next task", async () => {
     const server = await startMockServer();
-
-    const writePlan = await streamOpenAi(
-      server,
-      userInputs(compactionPrompt, "Continue after compaction."),
-    );
-    expect(await writePlan.text()).toContain('"name":"write"');
-
-    expect(
-      await openAiReply(
-        server,
-        userInputs(
-          compactionPrompt,
-          makeToolOutput("Successfully wrote 41 bytes to compaction-retry-summary.txt"),
-          "Continue after compaction.",
-        ),
+    const input = userInputs(compactionPrompt, "Continue after compaction.");
+    const write = findToolCall(await respondOpenAi(server, input), "write");
+    const written = [
+      ...input,
+      write,
+      toolResult(
+        callIdOf(write, "write"),
+        "Successfully wrote 41 bytes to compaction-retry-summary.txt",
       ),
-    ).toContain("replay unsafe after write");
+    ];
+    const final = await respondOpenAi(server, userInputs(...written, "Continue after compaction."));
+    expect(outputText(final)).toContain("replay unsafe after write");
+    const next = await respondOpenAi(
+      server,
+      userInputs(
+        ...written,
+        ...outputItems(final),
+        "/tool image_generate action=generate prompt=lighthouse",
+      ),
+      { tools: [IMAGE_GENERATE_TOOL] },
+    );
+    expect(outputItems(next)).toContainEqual(
+      expect.objectContaining({ type: "function_call", name: "image_generate" }),
+    );
   });
-
   it.each([
     {
       name: "historical direct-fallback completion",
@@ -1338,17 +1342,7 @@ describe("qa mock openai server", () => {
     expect(
       await reply(
         server,
-        userInputs(
-          prompt,
-          call,
-          toolResult(
-            String(call.call_id),
-            JSON.stringify({
-              tool: { id: "write", name: "write", source: "core" },
-              result: { content: [{ type: "text", text: "Wrote 40 bytes" }] },
-            }),
-          ),
-        ),
+        userInputs(prompt, call, toolResult(String(call.call_id), "Wrote 40 bytes")),
         { tools },
       ),
     ).toContain("QA-SUBAGENT-TERMINAL-INTERNAL-MUST-NOT-LEAK");
@@ -1754,45 +1748,55 @@ describe("qa mock openai server", () => {
     ).toBe("ALPHA-OK");
   });
 
-  it("reads only current WhatsApp sticker context", async () => {
-    const server = await startMockServer();
-    const history = userInputs(
-      WHATSAPP_STRUCTURED_SETUP_INPUT,
-      "Reply with only this exact marker: QA_DOCUMENT_OK",
-    );
-    for (const sessionVersion of [3, 4] as const) {
-      const sticker = makeWhatsAppStructuredInput(
-        "[User sent media without caption]",
-        "sticker",
-        sessionVersion,
-      );
-      const cases = [
-        { input: sticker, expected: "QA_WHATSAPP_STICKER_OK" },
-        {
-          input: [...sticker, ...makeWhatsAppStructuredInput("", "image", sessionVersion)],
-          expected: "QA_DOCUMENT_OK",
-        },
-        {
-          input: [...sticker, makeUserInput("A later ordinary message")],
-          expected: "QA_DOCUMENT_OK",
-        },
-        { input: [...sticker, makeUserInput("<contact>")], expected: "QA_WHATSAPP_CONTACT_OK" },
-        {
-          input: [...sticker, makeUserInput("📍 37.774900, -122.419400")],
-          expected: "QA_WHATSAPP_LOCATION_OK",
-        },
-        {
-          input: [
-            makeImageUserInput({ type: "input_image", image_url: "data:image/webp;base64,AA==" }),
-          ],
-          expected: "QA_DOCUMENT_OK",
-        },
+  it.each([false, true])(
+    "reads only current WhatsApp sticker context (first: %s)",
+    async (contextFirst) => {
+      const server = await startMockServer();
+      const history = [
+        ...userInputs(
+          WHATSAPP_STRUCTURED_SETUP_INPUT,
+          "Reply with only this exact marker: QA_DOCUMENT_OK",
+        ),
+        { role: "assistant", content: [{ type: "output_text", text: "QA_DOCUMENT_OK" }] },
       ];
-      for (const { input, expected } of cases) {
-        expect(await reply(server, [...history, ...input])).toBe(expected);
+      for (const sessionVersion of [3, 4] as const) {
+        const sticker = makeWhatsAppStructuredInput(
+          "[User sent media without caption]",
+          "sticker",
+          sessionVersion,
+          contextFirst,
+        );
+        const cases = [
+          { input: sticker, expected: "QA_WHATSAPP_STICKER_OK" },
+          {
+            input: [
+              ...sticker,
+              ...makeWhatsAppStructuredInput("", "image", sessionVersion, contextFirst),
+            ],
+            expected: "QA_DOCUMENT_OK",
+          },
+          {
+            input: [...sticker, makeUserInput("A later ordinary message")],
+            expected: "QA_DOCUMENT_OK",
+          },
+          { input: [...sticker, makeUserInput("<contact>")], expected: "QA_WHATSAPP_CONTACT_OK" },
+          {
+            input: [...sticker, makeUserInput("📍 37.774900, -122.419400")],
+            expected: "QA_WHATSAPP_LOCATION_OK",
+          },
+          {
+            input: [
+              makeImageUserInput({ type: "input_image", image_url: "data:image/webp;base64,AA==" }),
+            ],
+            expected: "QA_DOCUMENT_OK",
+          },
+        ];
+        for (const { input, expected } of cases) {
+          expect(await reply(server, [...history, ...input])).toBe(expected);
+        }
       }
-    }
-  });
+    },
+  );
 
   it("detects each WhatsApp structured body after a channel envelope", async () => {
     const server = await startMockServer();
@@ -2079,18 +2083,27 @@ describe("qa mock openai server", () => {
     );
     expect(await response.text()).toContain('"name":"read"');
 
-    expect(
-      await reply(
-        server,
-        userInputs(
-          "Switch models now. Tool continuity check: reread QA_KICKOFF_TASK.md and mention the handoff in one short sentence.",
-          makeToolOutput(
-            "QA mission: Understand this OpenClaw repo from source + docs before acting.",
-          ),
-        ),
-        { model: "gpt-5.6-luna-alt" },
+    const followup =
+      "Tool continuity check: reread QA_MODEL_SWITCH.md and include the previous read code.";
+    const currentRead = makeToolOutput(
+      "Read code: aaaaaaaa-2222\nQA mission: read source and docs.",
+    );
+    const resumed = await reply(
+      server,
+      userInputs(
+        "Read QA_MODEL_SWITCH.md first.",
+        makeToolOutput("Read code: aaaaaaaa-1111\nQA mission: read source and docs."),
+        followup,
+        currentRead,
       ),
-    ).toContain("model switch handoff confirmed");
+      { model: "gpt-5.6-luna-alt" },
+    );
+    expect(resumed).toContain("model switch handoff confirmed");
+    expect(resumed).toContain("aaaaaaaa-1111");
+    expect(resumed).toContain("aaaaaaaa-2222");
+    const withoutHistory = await reply(server, userInputs(followup, currentRead));
+    expect(withoutHistory).toContain("aaaaaaaa-2222");
+    expect(withoutHistory).not.toContain("aaaaaaaa-1111");
   });
 
   it("returns the Codex remote-compaction-v2 response shape", async () => {
@@ -2633,7 +2646,6 @@ describe("qa mock openai server", () => {
       }
     }
   });
-  /* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */
   function expectTextOnly(response: unknown, text: string) {
     expect(outputText(response)).toBe(text);
     expectNoTool(response);

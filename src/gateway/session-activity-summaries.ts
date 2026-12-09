@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from "node:util";
 import { toErrorObject } from "@openclaw/normalization-core/error-coercion";
 import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
 import type { SessionActivitySummary as ActivitySummaryView } from "../../packages/gateway-protocol/src/schema/sessions-activity-summary.js";
@@ -8,7 +9,11 @@ import {
   hasLongWindowRateLimitEvidence,
   resolveRetryAfterMs,
 } from "../agents/failover/retry-evidence.js";
-import { resolveUtilityModelRefForAgent } from "../agents/utility-model.js";
+import { readUtilityModelSetting } from "../agents/utility-model-setting.js";
+import { serializeConfigResolutionFacts } from "../config/resolution-facts.js";
+import { getRuntimeConfigCapture } from "../config/runtime-config-capture-state.js";
+import { runtimeConfigPublication } from "../config/runtime-config-publication.js";
+import { getRuntimeConfigSnapshot } from "../config/runtime-snapshot.js";
 import {
   ACTIVITY_SUMMARY_FORMAT_REVISION,
   ACTIVITY_SUMMARY_TEXT_FORMAT_REVISION,
@@ -64,6 +69,12 @@ import { readSessionListSelectionFacts } from "./session-list-target.js";
 import type { SessionObserverEvent } from "./session-observer-contract.js";
 import { defaultCompleteModel, defaultPrepareModel } from "./session-observer-model.js";
 import type { SessionRowProjection } from "./session-row-projection.js";
+import {
+  inPublishedSessionUtilityScope,
+  prepareSessionUtilityRoute,
+  sessionUtilityConfigRevision,
+  sessionUtilityRouteIsCurrent,
+} from "./session-utility-route.js";
 
 const log = createSubsystemLogger("gateway/activity-summary");
 const RETRY_MS = 120_000;
@@ -98,6 +109,16 @@ class ActivitySummaryCancelledError extends Error {
   }
 }
 
+function configWithoutRoles(config: OpenClawConfig) {
+  const project = (value: OpenClawConfig) => {
+    const { gateway, ...cfg } = value;
+    const { roles: _roles, ...gatewayConfig } = gateway ?? {};
+    return { cfg, gatewayConfig, resolution: serializeConfigResolutionFacts(value) };
+  };
+  const source = getRuntimeConfigCapture(config)?.source;
+  return [project(config), source && source !== config ? project(source) : undefined];
+}
+
 export type SessionActivitySummaryService = {
   beginCompletion(
     target: { key: string; agentId?: string; storePath: string },
@@ -124,8 +145,12 @@ export function createSessionActivitySummaries(deps: {
   const owner = Symbol("activity-summary-owner");
   let disposed = false;
   const now = () => deps.scheduler.now();
-  const modelRef = (target: ActivitySummaryTarget) =>
-    resolveUtilityModelRefForAgent({ cfg: deps.getConfig(), agentId: target.agentId });
+  const prepareRoute = (agentId: string, entry: SessionEntry) => {
+    const cfg = deps.getConfig();
+    return sessionUtilityConfigRevision(cfg)
+      ? prepareSessionUtilityRoute(cfg, agentId, entry)
+      : inPublishedSessionUtilityScope(() => prepareSessionUtilityRoute(cfg, agentId, entry));
+  };
   const storePathFor = createActivitySummaryStorePaths(deps.getConfig);
   const scope = (target: ActivitySummaryTarget) => ({
     agentId: target.agentId,
@@ -178,21 +203,20 @@ export function createSessionActivitySummaries(deps: {
     !isCronSessionKey(target.key) &&
     !isSubagentSessionKey(target.key) &&
     !isIncognitoSessionKey(target.key) &&
-    Boolean(modelRef(target));
+    readUtilityModelSetting(deps.getConfig(), target.agentId).kind !== "disabled";
   const admit = (
     target: ActivitySummaryTarget,
     entry: SessionEntry | undefined,
     storePath = scope(target).storePath,
   ): Tracked | undefined => {
-    if (!canTrack(target)) {
-      return undefined;
-    }
     if (
       !entry?.sessionId ||
+      !canTrack(target) ||
       entry.initializationPending ||
       entry.incognito ||
       entry.heartbeatIsolatedBaseSessionKey ||
-      readSessionListSelectionFacts(target.key, entry).isSubagent
+      readSessionListSelectionFacts(target.key, entry).isSubagent ||
+      !prepareRoute(target.agentId, entry).ref
     ) {
       return undefined;
     }
@@ -243,17 +267,6 @@ export function createSessionActivitySummaries(deps: {
     });
     return state;
   };
-  const assertCurrentOwner = (state: Tracked, expectedModel: string) => {
-    if (
-      !current(state) ||
-      // Deletion and reset retain exact-row snapshots across awaited preparation.
-      isSessionMutationActive(state.storePath, [state.key, state.sessionId]) ||
-      modelRef(state) !== expectedModel ||
-      state.controller?.signal.aborted
-    ) {
-      throw new ActivitySummaryCancelledError();
-    }
-  };
   const assertCurrentEntry = (state: Tracked, entry: SessionEntry | undefined) => {
     if (
       !entry ||
@@ -299,7 +312,7 @@ export function createSessionActivitySummaries(deps: {
     }
     pump();
   };
-  const run = async (state: Tracked) => {
+  const run = async (state: Tracked, route: ReturnType<typeof prepareRoute>) => {
     state.inFlight = true;
     state.dirty = false;
     state.retryPending = false;
@@ -308,7 +321,7 @@ export function createSessionActivitySummaries(deps: {
       state.windowStart = now();
       state.calls = 0;
     }
-    const ref = modelRef(state);
+    const { ref } = route;
     const priorBackoff = ref ? modelBackoffs.get(ref) : undefined;
     let authority: ReturnType<typeof createActivitySummaryAuthority> | undefined;
     let partial = false;
@@ -318,11 +331,38 @@ export function createSessionActivitySummaries(deps: {
         publish(state, "unavailable");
         return;
       }
+      const entry = state.entry;
+      let publication = route.publication;
+      let admittedConfig: OpenClawConfig | null = null;
       const recapAuthority = createActivitySummaryAuthority({
         agentId: state.agentId,
         getEntry: () => state.entry,
         getConfig: deps.getConfig,
-        assertCurrent: () => assertCurrentOwner(state, ref),
+        assertCurrent: () => {
+          if (
+            !current(state) ||
+            // Deletion and reset retain exact-row snapshots across awaited preparation.
+            isSessionMutationActive(state.storePath, [state.key, state.sessionId]) ||
+            state.controller?.signal.aborted ||
+            !sessionUtilityRouteIsCurrent(route, state.agentId, state.entry, entry)
+          ) {
+            throw new ActivitySummaryCancelledError();
+          }
+          const cfg = deps.getConfig();
+          const latest = sessionUtilityConfigRevision(cfg) ?? cfg;
+          if (latest !== publication) {
+            // An admitted operator keeps their role policy across role-only edits.
+            const snapshot = latest !== cfg && getRuntimeConfigSnapshot({ capture: true });
+            if (
+              !admittedConfig ||
+              !snapshot ||
+              !isDeepStrictEqual(configWithoutRoles(snapshot), configWithoutRoles(admittedConfig))
+            ) {
+              throw new ActivitySummaryCancelledError();
+            }
+            publication = latest;
+          }
+        },
       });
       authority = recapAuthority;
       const source = await readActivitySummarySource({
@@ -355,11 +395,18 @@ export function createSessionActivitySummaries(deps: {
       const work = notes.length > 0 || Boolean(restyle && text);
       // The owner's authority gates model work before "updating" or a timer; execution's
       // fallback runner still picks the allowed model from this run's chain.
-      const admission = work ? await recapAuthority.prepare() : {};
+      const admission = work ? await recapAuthority.prepare(state.entry) : {};
       if (admission.refused) {
         // A refusal is published, never retried; the next activity asks again.
         publish(state, "unavailable");
         return;
+      }
+      if (
+        admission.operatorAuthority &&
+        runtimeConfigPublication.current?.config === deps.getConfig()
+      ) {
+        recapAuthority.assertCurrent();
+        admittedConfig = getRuntimeConfigSnapshot({ capture: true });
       }
       publish(state, "updating");
       if (work) {
@@ -454,6 +501,7 @@ export function createSessionActivitySummaries(deps: {
         totalMessages: snapshot.totalMessages,
         omittedContent: omitted,
       };
+      recapAuthority.assertCurrent();
       const committed =
         (await state.completion?.offer(summary)) ??
         (await applySessionEntryOperation(
@@ -549,11 +597,13 @@ export function createSessionActivitySummaries(deps: {
     }
     while (running.size < 2 && queue.length) {
       let earliest = Infinity;
+      let route: ReturnType<typeof prepareRoute> | undefined;
       const index = queue.findIndex((candidate) => {
         if (!current(candidate)) {
           return true;
         }
-        const ref = modelRef(candidate);
+        route = prepareRoute(candidate.agentId, candidate.entry);
+        const { ref } = route;
         const readyAt = Math.max(candidate.readyAt, ref ? (modelBackoffs.get(ref)?.until ?? 0) : 0);
         earliest = Math.min(earliest, readyAt);
         return readyAt <= now();
@@ -576,11 +626,13 @@ export function createSessionActivitySummaries(deps: {
         return;
       }
       const state = queue.splice(index, 1)[0]!;
-      if (!current(state)) {
+      if (!route || !current(state)) {
         continue;
       }
+      const selected = route;
       // Recaps outlive requesting runs, but still owe cleanup to inherited connection work.
-      const work = trackAsyncWork(() => run(state))
+      // They select the current plugin generation, never the finished run's retiring one.
+      const work = trackAsyncWork(() => inPublishedSessionUtilityScope(() => run(state, selected)))
         .catch((error: unknown) => {
           log.debug("Activity recap background work failed", { error: formatErrorMessage(error) });
         })

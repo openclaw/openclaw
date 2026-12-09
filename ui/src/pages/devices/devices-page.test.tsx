@@ -10,12 +10,13 @@ import { t } from "../../i18n/index.ts";
 import {
   beginConfigRead,
   invalidateConfigConnection,
+  setConfigSnapshot,
 } from "../../lib/config/config-state-model.ts";
 import {
   deviceSystemInfo,
   deviceDesktopEnvironments,
 } from "../../test-helpers/devices-fixtures.ts";
-import { openDeviceDisclosures } from "../../test-helpers/devices-view.tsx";
+import { getDeviceSettingsRow, openDeviceDisclosures } from "../../test-helpers/devices-view.tsx";
 import { missingReadScopeErrorFixture } from "../../test-helpers/gateway-client.ts";
 import { waitForRenderedModalDialog } from "../../test-helpers/modal-dialog.ts";
 import { waitForSolid } from "../../test-helpers/solid-settle.ts";
@@ -159,11 +160,28 @@ describe("DevicesPage gateway lifecycle", () => {
   });
 
   it("retains inventory and an edited approval policy through a same-client reconnect", async () => {
-    const { client } = clientFor();
+    const host = {
+      security: "deny",
+      ask: "off",
+      askFallback: "deny",
+      autoAllowSkills: false,
+    } as const;
+    const { client } = clientFor(
+      vi.fn(async (method: string) =>
+        method === "exec.approvals.get"
+          ? {
+              hash: "new-base",
+              file: { version: 1 },
+              resolvedDefaults: { ...host, security: "full" },
+            }
+          : responseFor(method),
+      ),
+    );
     const snapshot = gatewaySnapshot(client, true, [], ["operator.admin"]);
     const fixture = gatewayFixture(snapshot);
     const page = mountPage(fixture, {
       nodes: [{ nodeId: "retained", displayName: "Retained Mac" }],
+      gatewayHostDefaults: host,
       execApprovalsSnapshot: {
         path: "/synthetic/exec-approvals.json",
         exists: true,
@@ -172,6 +190,13 @@ describe("DevicesPage gateway lifecycle", () => {
       },
       execApprovalsForm: { version: 1, defaults: { security: "deny" } },
     });
+    const gatewayDefault = () =>
+      getDeviceSettingsRow(page.container, "Gateway command defaults").querySelector(
+        ".settings-row__control",
+      )?.textContent;
+    setConfigSnapshot(page.config, { valid: true, config: {} });
+    page.publishConfig();
+    await waitForSolid(() => expect(gatewayDefault()).toBe("Deny"));
     await waitForSolid(() => {
       openDeviceDisclosures(page.container);
       expect(page.container.querySelector('select[aria-label="Security"]')).not.toBeNull();
@@ -202,6 +227,9 @@ describe("DevicesPage gateway lifecycle", () => {
       page.container.querySelector<HTMLSelectElement>('select[aria-label="Device"]')?.value,
     ).toBe("draft-node");
     fixture.emitSnapshot(snapshot);
+    setConfigSnapshot(page.config, { valid: true, config: {} });
+    page.publishConfig();
+    await waitForSolid(() => expect(gatewayDefault()).toBe("Full"));
     expect(
       page.container.querySelector<HTMLSelectElement>('select[aria-label="Security"]')?.value,
     ).toBe("allowlist");
@@ -476,28 +504,26 @@ describe("DevicesPage gateway lifecycle", () => {
     },
   );
 
-  it("shows a skeleton for an event refresh of an already-loaded empty inventory", async () => {
+  it("keeps the accepted empty inventory visible until a pairing event refresh settles", async () => {
     const completion = createDeferred<unknown>();
-    let holdPairing = false;
-    const { client } = clientFor(
+    const { client, request } = clientFor(
       vi.fn(async (method: string) =>
-        holdPairing && method === "device.pair.list" ? completion.promise : responseFor(method),
+        method === "device.pair.list" ? completion.promise : responseFor(method),
       ),
     );
     const fixture = gatewayFixture(gatewaySnapshot(client));
     const page = mountPage(fixture, { devicesList: { paired: [], pending: [] } });
-    await waitForSolid(() =>
-      expect(page.container.querySelector(".settings-loading-skeleton")).toBeNull(),
-    );
-    holdPairing = true;
-    fixture.emitEvent("device.pair.requested", {});
-    await waitForSolid(() =>
-      expect(page.container.querySelectorAll(".settings-loading-skeleton")).toHaveLength(1),
-    );
-    completion.resolve({ paired: [], pending: [] });
-    await waitForSolid(() =>
-      expect(page.container.querySelector(".settings-loading-skeleton")).toBeNull(),
-    );
+    const empty = t("devices.inventory.empty");
+    await waitForSolid(() => expect(page.container.textContent).toContain(empty));
+    fixture.emitEvent("device.pair.resolved", {});
+    expect(request).toHaveBeenCalledWith("device.pair.list", {});
+    expect(page.container.textContent).toContain(empty);
+    completion.resolve({
+      paired: [{ deviceId: "studio", displayName: "Studio Mac" }],
+      pending: [],
+    });
+    await waitForSolid(() => expect(page.container.textContent).toContain("Studio Mac"));
+    expect(page.container.textContent).not.toContain(empty);
   });
 
   it.each([true, false, undefined])(
@@ -737,8 +763,9 @@ describe("DevicesPage gateway lifecycle", () => {
       button(page.container, t("devices.inventory.revoke")).click();
       const { dialog } = await waitForRenderedModalDialog(document.body);
       expect(dialog.getAttribute("aria-label")).toBe(
-        t("devices.inventory.revokePromptTitle", { role: "operator" }),
+        t("devices.inventory.revokeNamedPromptTitle", { name: "MacBook Pro" }),
       );
+      expect(dialog.textContent).toContain(t("devices.inventory.deviceId", { id: "device-1" }));
       request.mockClear();
       if (transition === "connection resets") {
         page.fixture.emitSnapshot(gatewaySnapshot(page.client, false));

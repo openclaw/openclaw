@@ -230,7 +230,25 @@ export class WorkerTaskPoolCore<Input, Output> {
       exchangeSequence: 0,
       input,
       options: { ...options },
-      abort: () => this.cancel(task, toErrorObject(options.signal?.reason, "worker task aborted")),
+      abort: () => {
+        const error = toErrorObject(task.options.signal?.reason, "worker task aborted");
+        if (
+          task.owner &&
+          task.slot?.worker &&
+          !task.options.onRequest &&
+          !task.options.onRequestSync &&
+          !task.options.onNotification
+        ) {
+          const reader = this.host.sharedReader?.(task.slot.worker);
+          reader?.service();
+          if (reader && task.preparation) {
+            // Preparation clears before dispatch. Finishing now prevents its late input from posting.
+            this.finish(task, error);
+            return;
+          }
+        }
+        this.cancel(task, error);
+      },
       done: false,
       admitted: false,
       ...(owned ? { owner: { closed: false, retire: false } } : {}),
@@ -289,7 +307,7 @@ export class WorkerTaskPoolCore<Input, Output> {
     return startCloseWorkerPoolResources(
       this.slots,
       this.resourceClosures,
-      (slot) => this.ownedSettlement.retire(slot),
+      { retire: (slot) => this.ownedSettlement.retire(slot), fail: this.fail.bind(this) },
       runInWorkerPoolContext,
       key,
       this.ownerOptions,
@@ -496,10 +514,21 @@ export class WorkerTaskPoolCore<Input, Output> {
       }
       return;
     }
+    // A queued reply can prove the shared reader finished, but never deliver an aborted result.
+    const abortedRead =
+      task?.owner &&
+      task.options.signal?.aborted &&
+      slot.worker &&
+      this.host.sharedReader?.(slot.worker)
+        ? toErrorObject(task.options.signal.reason, "worker task aborted")
+        : undefined;
     if (
       !task ||
       !isRecord(message) ||
-      ((task.options.onRequest || task.options.onRequestSync || message.taskId !== undefined) &&
+      ((abortedRead ||
+        task.options.onRequest ||
+        task.options.onRequestSync ||
+        message.taskId !== undefined) &&
         message.taskId !== task.id) ||
       (message.status !== "ok" && message.status !== "failed")
     ) {
@@ -512,7 +541,12 @@ export class WorkerTaskPoolCore<Input, Output> {
       task.exchange || (task.options.onInputConsumed && !task.inputConsumed),
     );
     if (reply.status === "failed") {
-      this.finish(task, new WorkerTaskError(reply.error, "failed"), undefined, retainInput);
+      this.finish(
+        task,
+        abortedRead ?? new WorkerTaskError(reply.error, "failed"),
+        undefined,
+        retainInput,
+      );
       return;
     }
     try {
@@ -523,7 +557,7 @@ export class WorkerTaskPoolCore<Input, Output> {
       return;
     }
     // A result cannot release inputs whose consumption receipt never arrived.
-    this.finish(task, undefined, reply.value, retainInput);
+    this.finish(task, abortedRead, abortedRead ? undefined : reply.value, retainInput);
   }
 
   private receiveExchange(
@@ -647,7 +681,7 @@ export class WorkerTaskPoolCore<Input, Output> {
     }
   }
 
-  private fail(slot: Slot<Input, Output>, error: Error, nativeFailure?: true): void {
+  private fail(slot: Slot<Input, Output>, error: Error, nativeFailure?: true | "resource"): void {
     if (slot.retiring) {
       return;
     }
@@ -664,39 +698,39 @@ export class WorkerTaskPoolCore<Input, Output> {
           void closeOwnedWorkerTask(slot.task, this.ownedSettlement, true).catch(() => undefined);
         }
       } else {
-        this.finish(slot.task, error, undefined, true);
+        this.finish(slot.task, error, undefined, nativeFailure ?? true);
       }
     } else if (this.options.restartOnError === false) {
+      if (nativeFailure === "resource" && slot.task) {
+        // Stop admission before a synchronous retirement can dispatch the queue.
+        this.closedError ??= error;
+        this.finish(slot.task, error, undefined, "resource");
+      }
       void (this.publicDispatch?.close(error) ?? this.close(error)).catch(() => undefined);
     } else if (slot.task) {
-      this.finish(slot.task, error, undefined, true);
+      this.finish(slot.task, error, undefined, nativeFailure ?? true);
     } else {
       void this.retirement.retire(slot).catch(() => undefined);
     }
   }
 
-  private finish(task: Task<Input, Output>, error?: Error, value?: Output, retire = false): void {
+  private finish(
+    task: Task<Input, Output>,
+    error?: Error,
+    value?: Output,
+    retire: boolean | "resource" = false,
+  ): void {
     if (task.done) {
       return;
     }
-    finishWorkerTaskWaits(task, this.memory.budget);
-    task.done = true;
-    task.observation?.completed();
-    task.observation = undefined;
-    task.runInContext(() => task.controller?.abort(error));
-    clearTimeout(task.timer);
-    task.deadline = undefined;
-    task.options.signal?.removeEventListener("abort", task.abort);
-    const slot = task.slot;
-    const { complete, resolveFailure } = createWorkerTaskCompletion(
+    const { slot, complete, resolveFailure } = createWorkerTaskCompletion(
       task,
       this.completion,
       error,
       value,
+      { budget: this.memory.budget, retire },
     );
     if (task.owner) {
-      task.owner.complete = complete;
-      task.owner.retire ||= retire || Boolean(error && task.slot && task.preparedAt !== undefined);
       if (!error) {
         // SAFETY: A validated successful reply supplies Output; custody remains held separately.
         task.resolve(value as Output);

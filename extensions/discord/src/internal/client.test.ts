@@ -68,7 +68,7 @@ describe("Client component handlers", () => {
 });
 
 describe("Client.deployCommands", () => {
-  // Discord's normalization must not trigger another PATCH on every startup (#76588).
+  // Discord's normalization must not trigger another PATCH on every startup.
   it.each(["null localization maps", "CJK description whitespace"] as const)(
     "does not redeploy Discord-normalized %s",
     async (normalization) => {

@@ -30,6 +30,36 @@ describe("concrete config path readers and mutation guards", () => {
 });
 
 describe("config path own-property traversal", () => {
+  it("keeps only edits since the last whole media-model replacement", () => {
+    let seed = 162974;
+    const next = () => (seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0);
+    const ref = () => `fixture/model-${next()}`;
+    const original = { image: ref(), video: ref(), music: ref() };
+
+    for (const kind of ["image", "video", "music"] as const) {
+      const root = { agents: { defaults: { mediaModels: { ...original } } } };
+      const path = ["agents", "defaults", "mediaModels", kind];
+      for (let replacement = 0; replacement < 4; replacement++) {
+        const primary = ref();
+        setConfigValueAtPath(root, path, primary);
+        expect(root.agents.defaults.mediaModels).toStrictEqual({ ...original, [kind]: primary });
+
+        const edits = Array.from({ length: 1 + ((next() >>> 16) % 5) }, () =>
+          next() >>> 31
+            ? (["timeoutMs", 1 + (next() % 60_000)] as const)
+            : (["fallbacks", Array.from({ length: (next() >>> 16) % 4 }, ref)] as const),
+        );
+        for (const [index, [member, value]] of edits.entries()) {
+          setConfigValueAtPath(root, [...path, member], structuredClone(value));
+          expect(root.agents.defaults.mediaModels).toStrictEqual({
+            ...original,
+            [kind]: { primary, ...Object.fromEntries(edits.slice(0, index + 1)) },
+          });
+        }
+      }
+    }
+  });
+
   it.each([
     ["agents.defaults.model", "fallbacks", ["openai/gpt-4o"]],
     ["agents.defaults.utilityModel", "fallbacks", ["openai/gpt-4o"]],

@@ -52,6 +52,8 @@ export type AgentRuntimeIdentity = {
   operationalRunInstance: OperationalRunInstanceRef;
   delegatedAuthority: AgentRuntimeDelegatedAuthority;
   approvalOwnerPluginId?: string;
+  /** A single host-issued node invocation. This is attribution only. */
+  nodeInvokeToolCallId?: string;
   /** Signed host-admission provenance for approval visibility, never public request input. */
   approvalRequesterProfileId?: string;
   executionIdentity?: ExecutionIdentityAdmissionToken;
@@ -153,6 +155,14 @@ const sessionSpawnContextSchema = z
       .optional(),
     inheritedToolPolicy: z.object({
       version: z.literal(1),
+      telegramPostingRestrictions: z
+        .array(
+          z.object({
+            accountId: normalizedRequiredStringSchema,
+            conversations: z.record(z.string(), z.boolean()).optional(),
+          }),
+        )
+        .optional(),
       allow: stringListSchema,
       deny: stringListSchema,
       delegatedToolPolicy: z
@@ -239,6 +249,7 @@ const agentRuntimeIdentityTokenPayloadSchema = z.object({
   operationalRunInstance: operationalRunInstanceSchema,
   delegatedAuthority: delegatedAuthoritySchema,
   approvalOwnerPluginId: z.string().optional().catch(undefined),
+  nodeInvokeToolCallId: normalizedRequiredStringSchema.optional().catch(undefined),
   executionIdentity: z.unknown().optional(),
   turnSourceChannel: z.string().optional().catch(undefined),
   turnSourceLocal: z.literal(true).optional(),
@@ -420,6 +431,7 @@ function parsePayload(value: unknown, nowMs: number): AgentRuntimeIdentityTokenP
       operationalRunInstance,
       delegatedAuthority,
       ...(approvalOwnerPluginId ? { approvalOwnerPluginId } : {}),
+      ...(raw.nodeInvokeToolCallId ? { nodeInvokeToolCallId: raw.nodeInvokeToolCallId } : {}),
       ...(turnSourceChannel ? { turnSourceChannel } : {}),
       ...(turnSourceLocal ? { turnSourceLocal } : {}),
       ...(turnSourceTo ? { turnSourceTo } : {}),
@@ -548,6 +560,7 @@ function prepareAgentRuntimeIdentityTokenPayload(
         expiresAtMs: Date.now() + CRON_SELF_MANAGEMENT_TOKEN_TTL_MS,
       }
     : undefined;
+  const nodeInvokeToolCallId = normalizeOptionalString(params.nodeInvokeToolCallId);
   return {
     kind: AGENT_RUNTIME_IDENTITY_TOKEN_KIND,
     agentId: normalizeAgentId(params.agentId),
@@ -557,6 +570,7 @@ function prepareAgentRuntimeIdentityTokenPayload(
       runId: operationalRunId,
     },
     delegatedAuthority,
+    ...(nodeInvokeToolCallId ? { nodeInvokeToolCallId } : {}),
     ...(normalizeOptionalString(params.approvalOwnerPluginId)
       ? { approvalOwnerPluginId: normalizeOptionalString(params.approvalOwnerPluginId) }
       : {}),
@@ -604,9 +618,18 @@ export function measureAgentRuntimeIdentityTokenBytes(
 export async function mintAgentRuntimeIdentityToken(
   params: AgentRuntimeIdentityTokenParams,
 ): Promise<string> {
-  const payload = encodePayload(prepareAgentRuntimeIdentityTokenPayload(params));
-  const signature = signPayload(await requireSharedAgentRuntimeIdentitySecret(), payload);
-  return `${payload}.${signature}`;
+  return (await prepareAgentRuntimeIdentityTokenSigner())(params);
+}
+
+/** Prepare the signing credential early; validate and mint each bearer only when requested. */
+export async function prepareAgentRuntimeIdentityTokenSigner(): Promise<
+  (params: AgentRuntimeIdentityTokenParams) => string
+> {
+  const secret = await requireSharedAgentRuntimeIdentitySecret();
+  return (params) => {
+    const payload = encodePayload(prepareAgentRuntimeIdentityTokenPayload(params));
+    return `${payload}.${signPayload(secret, payload)}`;
+  };
 }
 
 /** Validate a presented agent runtime token and return the internal caller identity. */

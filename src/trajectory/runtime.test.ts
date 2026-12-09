@@ -8,8 +8,18 @@ import {
   trackSqliteStatementExecutions,
 } from "../../test/helpers/sqlite-statement-execution-counter.js";
 import { createTempDirTracker } from "../../test/helpers/temp-dir.js";
+import { createSubscribedCodeModeHarness } from "../agents/code-mode.bridge.lifecycle.test-support.js";
+import { applyCodeModeCatalog } from "../agents/code-mode.js";
+import { resetCodeModeTestState } from "../agents/code-mode.test-support.js";
+import { SessionManager } from "../agents/sessions/session-manager.js";
+import { fakeTool } from "../agents/test-helpers/fake-tool.js";
+import { jsonResult } from "../agents/tools/tool-results.js";
 import { formatSqliteSessionFileMarker } from "../config/sessions/legacy-sqlite-marker.js";
-import { replaceSessionEntry } from "../config/sessions/session-accessor.js";
+import { resolveDefaultSessionStorePath } from "../config/sessions/paths.js";
+import {
+  replaceSessionEntry,
+  upsertSessionEntryCore,
+} from "../config/sessions/session-accessor.js";
 import {
   resolveSqliteReadScope,
   toDatabaseOptions,
@@ -23,6 +33,7 @@ import {
 } from "../state/openclaw-agent-db.js";
 import { runOpenClawAgentWorkerWrite } from "../state/openclaw-agent-write-admission.js";
 import { closeOpenClawStateDatabaseForTest } from "../state/openclaw-state-db.js";
+import { withStateDirEnv } from "../test-helpers/state-dir-env.js";
 // Trajectory runtime tests cover event recording and runtime file handling.
 import { requireNativeSqliteDatabase } from "../test-utils/native-sqlite.js";
 import { createLargeTrajectoryUsage } from "./export.test-helpers.js";
@@ -126,6 +137,89 @@ async function createMarkerRecorder(maxRuntimeFileBytes?: number) {
 }
 
 describe("trajectory runtime", () => {
+  it("keeps large native result bytes consistent through the guest, transcript, and capture", async () => {
+    await withStateDirEnv("code-mode-large-result-", async () => {
+      const sessionId = "large-result";
+      const sessionKey = "agent:main:large-result";
+      const scope = {
+        agentId: "main",
+        sessionId,
+        sessionKey,
+        storePath: resolveDefaultSessionStorePath("main"),
+      };
+      await upsertSessionEntryCore(scope, { sessionId, updatedAt: 1 });
+      const sessionManager = await SessionManager.openAsync(scope);
+      const trajectoryRecorder = expectDefined(
+        await createTrajectoryRuntimeRecorder({ sessionId, sessionKey, sessionTarget: scope }),
+        "trajectory recorder",
+      );
+      const harness = createSubscribedCodeModeHarness({
+        name: sessionId,
+        executor: "node",
+        sessionManager,
+        trajectoryRecorder,
+      });
+      const sourceText = 'Synthetic "history"\\\n'.repeat(4_000);
+      const originalText = JSON.stringify(sourceText);
+      const media = "data:image/png;base64,AAECAw==";
+      const target = {
+        ...fakeTool("large_history", "Read synthetic history"),
+        async execute() {
+          const result = jsonResult<unknown>(sourceText);
+          result.details = { count: 4_000, preview: media };
+          return result;
+        },
+      };
+      try {
+        applyCodeModeCatalog({ ...harness, tools: [...harness.tools, target] });
+        const exec = expectDefined(harness.tools[0], "Code Mode exec");
+        const result = await exec.execute("code-call", {
+          code: "return (await large_history({})).count;",
+          awaitResults: true,
+        });
+        expect(result.content).toEqual([
+          {
+            type: "text",
+            text: JSON.stringify({
+              status: "completed",
+              telemetry: {
+                catalogSize: 1,
+                sources: { openclaw: 1, mcp: 0, client: 0 },
+                counterScope: harness.catalogRef.current?.counterScope,
+                searchCount: 0,
+                describeCount: 0,
+                callCount: 1,
+                visibleTools: ["exec", "wait"],
+              },
+              output: [],
+              value: 4_000,
+            }),
+          },
+        ]);
+        await trajectoryRecorder.flush();
+        const content = [{ type: "text", text: `${originalText.slice(0, 8_000)}\n…(truncated)…` }];
+        const activity = expectDefined(
+          (await harness.readNestedActivities())[0],
+          "nested history activity",
+        );
+        expect(JSON.stringify(activity.details.result)).toBe(
+          JSON.stringify({ content, details: { count: 4_000, preview: media } }),
+        );
+        const events = await loadSqliteTrajectoryRuntimeEvents(scope);
+        const capture = expectDefined(
+          events.find((event) => event.type === "tool.result"),
+          "trajectory result",
+        );
+        expect(JSON.stringify(capture.data?.result)).toBe(
+          JSON.stringify({ content, details: { count: 4_000, preview: "<redacted>" } }),
+        );
+      } finally {
+        harness.dispose();
+        await resetCodeModeTestState();
+      }
+    });
+  });
+
   it("records runtime payloads without credential masking by default", async () => {
     const recorder = await createCapturedRuntimeRecorder({
       sessionId: "session-1",

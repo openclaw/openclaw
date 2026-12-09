@@ -225,6 +225,63 @@ it("removes owned read-only directories such as a Go module cache", async () => 
   await expect(fs.stat(retired)).rejects.toMatchObject({ code: "ENOENT" });
 });
 
+it("refuses permission repair after an ancestor is replaced by an outside symlink", async () => {
+  vi.resetModules();
+  const root = directories.make("retired-worktree-replacement-");
+  const retired = path.join(root, "retired");
+  const victim = path.join(retired, "victim");
+  const outside = path.join(root, "outside");
+  for (const directory of [victim, outside]) {
+    fsSync.mkdirSync(directory, { recursive: true });
+    for (let index = 0; index < 512; index++) {
+      fsSync.writeFileSync(path.join(directory, `f${String(index).padStart(4, "0")}`), "x");
+    }
+  }
+  const handle = fsSync.opendirSync(victim);
+  let last = "";
+  try {
+    let entry;
+    while ((entry = handle.readSync())) {
+      last = entry.name;
+    }
+  } finally {
+    handle.closeSync();
+  }
+  for (const directory of [victim, outside]) {
+    const target = path.join(directory, last);
+    fsSync.unlinkSync(target);
+    fsSync.mkdirSync(target);
+    fsSync.writeFileSync(path.join(target, "keep"), "outside data");
+    fsSync.chmodSync(target, 0o555);
+  }
+  const probeModule = await import("../../infra/host-io-pressure.js");
+  vi.spyOn(probeModule, "createHostIoPressureProbe").mockReturnValue(async () => false);
+  let swapped = false;
+  vi.spyOn(timers, "setTimeout").mockImplementation(async () => {
+    if (!swapped) {
+      fsSync.renameSync(victim, path.join(retired, "held"));
+      fsSync.symlinkSync(outside, victim, "junction");
+      swapped = true;
+    }
+  });
+  syncBuiltinESMExports();
+  const argv = process.argv;
+  process.argv = [argv[0]!, argv[1]!, retired];
+  try {
+    await expect(import("./retired-worktree-cleanup.worker.js")).rejects.toThrow();
+    expect(swapped).toBe(true);
+    expect(fsSync.statSync(path.join(outside, last)).mode & 0o777).toBe(0o555);
+    expect(fsSync.readFileSync(path.join(outside, last, "keep"), "utf8")).toBe("outside data");
+  } finally {
+    process.argv = argv;
+    for (const directory of [path.join(retired, "held", last), path.join(outside, last)]) {
+      if (fsSync.existsSync(directory)) {
+        fsSync.chmodSync(directory, 0o755);
+      }
+    }
+  }
+});
+
 it("yields a large tree in bounded passes and resumes from the remaining files", async () => {
   const root = directories.make("retired-worktree-passes-");
   const retired = path.join(root, "retired");

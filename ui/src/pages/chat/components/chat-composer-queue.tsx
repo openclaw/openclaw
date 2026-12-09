@@ -1,9 +1,9 @@
 import { For, createMemo, createUniqueId, onSettled } from "solid-js";
 import "../../../styles/chat/composer-queue-content.css";
+import { IconButton } from "../../../components/solid/icon-button.tsx";
 import { Icon } from "../../../components/solid/icon.tsx";
 import { Menu, type MenuHandle } from "../../../components/solid/menu.tsx";
 import { StrokeIcon } from "../../../components/solid/stroke-icon.tsx";
-import { createTextOverflow } from "../../../components/solid/text-overflow.ts";
 import {
   chatQueueMovableSegments,
   isMovableChatQueueItem,
@@ -13,6 +13,7 @@ import { updateHumanMentions, type HumanMentionInput } from "../../../lib/chat/h
 import { formatSenderLabel } from "../../../lib/chat/sender-label.ts";
 import { focusComposerInput, selectComposerInput } from "../../../lib/composer-input.ts";
 import { clearCompositionEnd, recordCompositionEnd } from "../../../lib/ime.ts";
+import { connectedElementRef, elementRef } from "../../../lib/reactive/element-ref.ts";
 import { t } from "../../../lib/reactive/i18n.ts";
 import { liveValue } from "../../../lib/reactive/live-value.ts";
 import { getChatAttachmentPreviewUrl } from "../attachment-payload-store.ts";
@@ -25,6 +26,7 @@ import {
 import { ChatAuthorAvatar } from "./chat-author-avatar.ts";
 import { handleQueueEditKeydown } from "./chat-composer-keydown.ts";
 import { ChatQueueCopyAction } from "./chat-composer-queue-copy.tsx";
+import { QueueMessageText } from "./chat-composer-queue-text.tsx";
 import type { ChatComposerProps } from "./chat-composer-types.ts";
 
 type ChatQueueProps = {
@@ -295,6 +297,7 @@ function ChatQueueItem(rowProps: {
 }) {
   const menuId = createUniqueId();
   let menu!: MenuHandle;
+  const queueEditor = connectedElementRef<HTMLTextAreaElement>();
   let pointerSelection = false;
   const item = () => rowProps.item;
   const reorder = () => rowProps.reorder;
@@ -347,8 +350,8 @@ function ChatQueueItem(rowProps: {
   const steered = () => item().queueMode === "steer" && stateLabel() === null;
   const busy = () => item().sendState === "executing-command";
   const editing = () => edit()?.editingId === item().id;
-  const mentionText = () => (editing() ? (edit()?.editingText ?? item().text) : item().text);
-  const mentions = () => (editing() ? edit()?.editingMentions : item().mentions);
+  const mentionText = () => edit()?.editingText ?? item().text;
+  const mentions = () => edit()?.editingMentions;
   const canSteer = () =>
     Boolean(rowProps.controls.canAbort && rowProps.controls.onQueueSteer) &&
     isSteerableQueuedMessage(item()) &&
@@ -545,6 +548,7 @@ function ChatQueueItem(rowProps: {
           enterkeyhint="enter"
           rows="1"
           ref={[
+            elementRef(queueEditor.bind),
             (element) => mountQueueEditInput(element, edit()?.editingText ?? item().text),
             liveValue(() => edit()?.editingText ?? item().text, fitQueueEditInput),
           ]}
@@ -583,9 +587,7 @@ function ChatQueueItem(rowProps: {
         />
       ) : (
         <span class="chat-queue__copy">
-          <span class="chat-queue__text" title={text()} ref={createTextOverflow(text)}>
-            {text()}
-          </span>
+          <QueueMessageText raw={item().text} text={text()} mentions={item().mentions} />
           {steered() && !canSteer() ? (
             <span class="chat-queue__badge chat-queue__badge--steered">
               {t("chat.queue.steer")}
@@ -615,6 +617,17 @@ function ChatQueueItem(rowProps: {
         {showsSteer() ? renderDeliveryAction("steer", !canSteer()) : null}
         {editing() ? (
           <>
+            {mentions()?.length ? (
+              <IconButton
+                size={28}
+                icon="atSign"
+                label={t("chat.mentions.remove")}
+                onClick={() => {
+                  edit()?.onEditChange?.(mentionText(), []);
+                  focusComposerInput(queueEditor.read(), { preventScroll: true });
+                }}
+              />
+            ) : null}
             <button
               class="chat-queue__edit-submit"
               type="button"
@@ -695,25 +708,6 @@ function ChatQueueItem(rowProps: {
           />
         )}
       </span>
-      {mentions()?.length ? (
-        <span class="chat-queue__mentions" title={t("chat.mentions.invite")}>
-          {t("chat.mentions.selected", {
-            names: (mentions() ?? [])
-              .map(({ start, end }) => mentionText().slice(start, end))
-              .join(", "),
-          })}
-          {editing() ? (
-            <button
-              class="chat-queue__remove"
-              type="button"
-              aria-label={t("chat.mentions.remove")}
-              onClick={() => edit()?.onEditChange?.(mentionText(), [])}
-            >
-              <Icon name="x" />
-            </button>
-          ) : null}
-        </span>
-      ) : null}
       {item().sendError && !reconnecting() ? (
         <span class="chat-queue__error">
           {failed() && stateLabel() ? <span class="chat-queue__badge">{stateLabel()}</span> : null}

@@ -9,13 +9,9 @@ const enModelSetup = {
         "Find saved accounts or set up a local model for {agent}. This changes only this agent’s model, not the defaults for other agents.",
       useForAgent: "Test & use for this agent",
       connectForAgent: "Add account for this agent",
-      connectProvider: "Add account",
       returnToModels: "Back to Models",
-      otherSoftware: "Other detected software",
     },
     heading: "Set up a model",
-    intro:
-      "OpenClaw finds saved accounts and local models on the computer running OpenClaw. Choose one to begin; nothing is selected, tested, installed, or saved automatically.",
     loading: "Loading models…",
     testing: "Asking the selected model for a quick reply…",
     retry: "Retry",
@@ -27,18 +23,13 @@ const enModelSetup = {
       useCurrent: "Verify & use selected model",
     },
     verify: {
-      title: "Selected model",
       button: "Check model",
       retry: "Try again",
-      checkAgain: "Check again",
       checkingButton: "Checking…",
-      checking: "Asking {modelRef} for a quick reply…",
-      ready: "Ready",
-      readyIn: "Ready · {latencyMs} ms",
       providerUnavailable: "{provider} isn’t responding.",
     },
     access: {
-      adminRequired: "You need admin access to set up models.",
+      adminRequired: "You need admin access to set up models. Ask an admin to set one up.",
       gatewayTooOld: "Update the Gateway to set up models.",
     },
     candidates: {
@@ -51,15 +42,7 @@ const enModelSetup = {
       testingButton: "Testing…",
     },
     nativeModels: {
-      title: "Use an installed agent",
-      body: "Choose a model from an installed agent. It keeps its own sign-in and tools. Use saves your choice without running the setup test.",
       choose: "Choose a model",
-      use: "Use",
-      saving: "Saving…",
-      loading: "Loading installed agents…",
-      empty:
-        "No models from installed agents yet. Check the installed app, then open the picker again.",
-      unconfirmed: "Availability not confirmed",
     },
     empty: {
       title: "Recommended installs",
@@ -79,12 +62,8 @@ const enModelSetup = {
       intro:
         "Use a local model service or set up a private GGUF model on the computer running OpenClaw.",
       ollamaButton: "Check & set up",
-      ollamaLabel: "Ollama",
-      ollamaHint:
-        "Use Ollama on the computer running OpenClaw to set up a model that supports tools",
-      llamaCppLabel: "llama.cpp",
       providerNotReady:
-        "Couldn’t find a usable local model from {provider}. Review the setup result, then try again.",
+        "Couldn’t find a usable local model from {provider}. Close this dialog and choose Check again.",
     },
     manual: {
       title: "Connect with an API key or token",
@@ -125,16 +104,16 @@ const enModelSetup = {
       repair: "Recheck & repair",
     },
     failure: {
-      rateLimit: "Rate limited",
+      rateLimit: "Rate or capacity limit",
       billing: "Billing problem",
       timeout: "Timed out",
-      format: "Invalid response",
+      format: "OpenClaw couldn’t complete the model check",
       unavailable: "Unavailable",
       unknown: "Couldn’t check model",
     },
     failureGuidance: {
       rateLimit: "Wait for the provider limit to reset, then retry.",
-      billing: "Restore provider billing or quota, then retry.",
+      billing: "Check billing and usage limits with your model provider, then try again.",
       timeout: "The model didn’t reply in time. Try again or choose a faster model.",
       unavailable: "Make sure the provider service is running and reachable, then retry.",
       format: "Check that the endpoint provides a compatible model, then try again.",
@@ -154,7 +133,7 @@ const enModelSetup = {
       prepareStarting: "Starting local model setup…",
       checking: "Checking your model setup…",
       working: "Working…",
-      controlsLoadFailed: "Couldn’t load this step. Reload the page to start over.",
+      controlsLoadFailed: "Couldn’t load this step. Select Reload.",
       continue: "Continue",
       submit: "Submit",
       openSignIn: "Open sign-in",
@@ -162,7 +141,7 @@ const enModelSetup = {
       copyCode: "Copy code",
       copyLink: "Copy link",
       pasteDescription:
-        "Approve access in your browser. It then opens a page that may not load: copy that page’s address and paste it here.",
+        "Approve access in your browser. It then opens a page that may not load. That is expected: copy that page’s address and paste it here.",
       openSignInPage: "Open sign-in page",
       pasteLabel: "Address of the page your browser opened",
       finishSignIn: "Finish sign-in",
@@ -184,9 +163,9 @@ const enModelSetup = {
       tabDidNotOpen: "Tab didn’t open?",
       copySignInLink: "Copy sign-in link",
       stillWaiting:
-        "Still waiting. If you already approved, the tab may have opened in another browser or profile. Try again from here.",
+        "OpenClaw is still waiting for sign-in to finish. If you haven’t approved access, select Try again to reopen the sign-in page.",
       deviceCodeExpired:
-        "This code expired. No account was added. Close this window and sign in again.",
+        "The sign-in timer ended. If you haven’t approved access, select Cancel sign-in and start again.",
       cancelSignIn: "Cancel sign-in",
       deviceCodeWarning:
         "Continue only if you started this sign-in. If someone sent you this code, cancel.",
@@ -203,7 +182,11 @@ const enModelSetup = {
       sessionExpired:
         "This setup may have finished. Close this dialog and choose Check again to review it.",
       gatewayNotResponding:
-        "Couldn’t finish setup. Check that the Gateway is running, then try again.",
+        "OpenClaw couldn’t confirm within 30 seconds whether setup started. Check that the Gateway is connected before trying again.",
+      setupStartUnconfirmed:
+        "OpenClaw couldn’t confirm within 30 seconds whether setup started. Close this dialog and choose Check again before starting over.",
+      dialogStartUnconfirmed:
+        "OpenClaw couldn’t confirm within 30 seconds whether setup started. Close this dialog and check the connection’s status before starting over.",
       gatewayReconnecting: "Disconnected. Waiting to reconnect…",
       notComplete: "You’re signed in, but model setup isn’t complete yet.",
     },

@@ -32,36 +32,33 @@ output directories unchanged.
 
 ### Comparison layout
 
-Keep both pairs visible in the PR: **clean before/after first, annotated
+Keep both pairs visible in the PR: **annotated before/after first, clean
 before/after second**. Never hide either pair in a disclosure or behind a gallery
-link. Use two columns when text remains readable. For wide captures, stack
-Before then After within each pair instead of shrinking them to fit. Keep enough
-surrounding UI to understand the state.
+link. On all PRs, contributors and maintainers put visual proof in labeled
+tables, not in a vertical stack. Place Before and After side by side, one row per
+scenario. For wide captures, link the table previews to the full-size images.
 
-Example for a narrow/mobile comparison; replace the four URL placeholders with
+Example comparison; replace the four URL placeholders with
 uploaded images and write alt text describing the actual observation:
 
 ```markdown
-### Clean comparison
-
-| Before                                           | After                                         |
-| ------------------------------------------------ | --------------------------------------------- |
-| ![Before: account shown twice](BEFORE_CLEAN_URL) | ![After: account shown once](AFTER_CLEAN_URL) |
-
 ### Annotated comparison
 
 | Before                                                | After                                                         |
 | ----------------------------------------------------- | ------------------------------------------------------------- |
 | ![Repeated account highlighted](BEFORE_ANNOTATED_URL) | ![Single account and source highlighted](AFTER_ANNOTATED_URL) |
+
+### Clean comparison
+
+| Before                                           | After                                         |
+| ------------------------------------------------ | --------------------------------------------- |
+| ![Before: account shown twice](BEFORE_CLEAN_URL) | ![After: account shown once](AFTER_CLEAN_URL) |
 ```
 
 Add one short caption naming the scenario, before/after revisions, and any
 fixture or emulator limitation. Add another comparison only for a materially
 different effect. Videos and larger galleries are optional supplements, not
 extra work required by this standard.
-
-The annotated-only presentation in [#199217](https://github.com/openclaw/openclaw/pull/199217)
-illustrates why explanation and clean inspection should both remain available.
 
 ## Upload and delivery
 
@@ -106,9 +103,7 @@ cannot show whether the failure, empty result, or wait is understandable.
 
 The human-readable-errors workshop found a loading message presented as an empty
 state and status examples teaching ellipses rather than showing the actual wait.
-The source example was [the progress-wait message at a564030](https://github.com/openclaw/openclaw/blob/a564030a2b6ea08a2198a16d6865f1d9928dd496/ui/src/i18n/locales/en-session-progress.ts#L19).
 Text that says an agent may still be working is not proof of an empty result.
-The screenshot-only review gap is also illustrated by [#199217](https://github.com/openclaw/openclaw/pull/199217).
 
 ## Screenshot completion gate
 

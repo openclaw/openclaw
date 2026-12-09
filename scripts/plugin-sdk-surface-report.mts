@@ -243,7 +243,8 @@ export function readPluginSdkSurfaceBudgets(env: NodeJS.ProcessEnv = process.env
       // +1: shared Decisions HTTP execution subpath (#195641), captured in the feature cut.
       // +1: read-only host resource-profile subpath (#202478).
       // Beam connectors read host-admitted request facts and live guards through a versioned public subpath.
-      165,
+      // +1: native embedding codecs shared by provider adapters and ClawRouter (#191874).
+      166,
       env,
     ),
     publicExports: readPluginSdkSurfaceBudgetEnv(
@@ -346,7 +347,16 @@ export function readPluginSdkSurfaceBudgets(env: NodeJS.ProcessEnv = process.env
       // +1: createAudioInputBudgetReader admits live audio without delaying the first packet.
       // +1: hasReplyRestartResume, so channels report a restart-owned reply instead of a failure (#206839).
       // +1: compactCatalogForSkillRead, the Codex harness's names-only skills catalog (#206995).
-      3932,
+      // +20: shared native embedding codecs expose 15 functions, two constants, and three types (#191874).
+      // +1: listSessionEntriesByKeyAsync bounds session metadata reads before worker transfer.
+      // +2: approved account-qualified command owner resolution and Doctor warnings.
+      // +2: approved provider model-profile class and extra-parameter context types.
+      // +1: resolveSubagentCapabilities, so the Codex harness applies the subagent depth cap.
+      // +5: AgentHarnessV3, AgentHarnessAttemptParamsV3, EmbeddedRunAttemptParamsV3 on
+      // agent-harness-runtime, plus harness/embedded type mirrors on agent-harness.
+      // +1: required-caller question resolver V2 type; legacy operator/reaction contracts stay public.
+      // +7: approved channel command-source types and projection helpers (#214012).
+      3971,
       env,
     ),
     publicFunctionExports: readPluginSdkSurfaceBudgetEnv(
@@ -415,7 +425,12 @@ export function readPluginSdkSurfaceBudgets(env: NodeJS.ProcessEnv = process.env
       // +1: createAudioInputBudgetReader admits live audio without delaying the first packet.
       // +1: hasReplyRestartResume, so channels report a restart-owned reply instead of a failure (#206839).
       // +1: compactCatalogForSkillRead, the Codex harness's names-only skills catalog (#206995).
-      2260,
+      // +15: shared native embedding codec functions for provider adapters and ClawRouter (#191874).
+      // +1: listSessionEntriesByKeyAsync for Discord, Codex, and Zalo Personal.
+      // +2: resolveCommandOwnerEntries and collectAccountCommandOwnerWarnings.
+      // +1: resolveSubagentCapabilities, so the Codex harness applies the subagent depth cap.
+      // +5: the same channel command-source projection helpers (#214012).
+      2284,
       env,
     ),
     publicDeprecatedExports: readPluginSdkSurfaceBudgetEnv(

@@ -453,7 +453,13 @@ it("projects recorded subagent completions without exposing the private continua
   });
   const projected = projectChatDisplayMessages([input]);
   expect(projected).toMatchObject([
-    { role: "assistant", phase: "commentary", subagentCompletions: [completion] },
+    // The receipt belongs to the run its wake started, which is the parent's turn on the result.
+    {
+      role: "assistant",
+      phase: "commentary",
+      subagentCompletions: [completion],
+      runId: "completion-turn",
+    },
   ]);
   expect(JSON.stringify(projected)).not.toContain("PRIVATE");
   expect(projectChatDisplayMessages(projected)).toEqual(projected);
@@ -500,6 +506,63 @@ it("projects recorded subagent completions without exposing the private continua
   expect(direct.subagentCollectionErrors).toBe(1);
   expect(JSON.stringify(direct)).not.toContain(collected.result);
   expect(projectChatDisplayMessages([direct])[0]?.subagentCompletions).toEqual([completion]);
+});
+
+it("keeps child chats out of completion notices without losing a parent continuation", () => {
+  const interactive = {
+    runId: "interactive-run",
+    sessionKey: "agent:main:dashboard:ios-planning",
+    label: "iOS planning",
+  };
+  const subagent = {
+    runId: "subagent-run",
+    sessionKey: "agent:main:subagent:review",
+    label: "Release review",
+  };
+  const acpWorker = {
+    runId: "acp-run",
+    sessionKey: "agent:main:acp:verify",
+    label: "Verify build",
+    outcome: "failed" as const,
+  };
+  const pluginWorker = { runId: "plugin-run", sessionKey: "agent:main:plugin:verify" };
+  const receipt = (
+    id: string,
+    completions: NonNullable<
+      Parameters<typeof buildPersistedUserTurnMessage>[0]["subagentCompletions"]
+    >,
+  ) =>
+    buildPersistedUserTurnMessage({
+      text: "Private completion handoff.",
+      timestamp: 10,
+      idempotencyKey: `${id}:user`,
+      provenance: {
+        kind: "inter_session",
+        sourceTool: "subagent_settle",
+        sourceSessionKey: completions[0]!.sessionKey,
+      },
+      subagentCompletions: completions,
+      display: false,
+    });
+  const onlyInteractive = receipt("interactive-only", [interactive]);
+  const announce = {
+    ...onlyInteractive,
+    provenance: { ...onlyInteractive.provenance, sourceTool: "subagent_announce" },
+  };
+  const publish = (message: unknown) =>
+    projectSessionMessagePayload({ message, sessionKey: "agent:main:main" }).payload?.message;
+  expect(publish(announce)).toBeUndefined();
+  const live = publish(onlyInteractive);
+  expect(live).toMatchObject({
+    subagentCompletions: [],
+    __openclaw: { continuation: { source: "subagent" } },
+  });
+  expect(JSON.stringify(live)).not.toMatch(/iOS planning|Private completion handoff/);
+
+  const mixed = receipt("mixed", [interactive, subagent, acpWorker, pluginWorker]);
+  expect(projectChatDisplayMessages([announce, mixed])).toMatchObject([
+    { role: "assistant", subagentCompletions: [subagent, acpWorker, pluginWorker] },
+  ]);
 });
 
 it("hides sessions_send delivery failure notices from history, live, and pending chat without hiding human quotes", () => {

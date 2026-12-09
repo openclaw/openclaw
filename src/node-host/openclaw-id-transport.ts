@@ -3,6 +3,10 @@ import fs from "node:fs/promises";
 import http from "node:http";
 import os from "node:os";
 import path from "node:path";
+import {
+  formatUnixGatewayUrl,
+  isValidUnixGatewaySocketPath,
+} from "../../packages/gateway-client/src/unix-target.js";
 import { WebSocket, WebSocketServer } from "../../packages/gateway-client/src/websocket.js";
 import {
   CLIENT_KEEP_ALIVE_MS,
@@ -161,10 +165,17 @@ export async function startNodeTunnelTransport(options: {
     directAddrs: options.directAddrs,
     onTerminal: options.onTerminal,
   });
-  // Short temp path fits sockaddr_un. mkdtemp is 0700 before either listener exists.
-  const dir = await fs.mkdtemp(path.join(os.tmpdir(), "oc-node-"));
+  const socketName = "gateway.sock";
+  let dir = await fs.mkdtemp(path.join(os.tmpdir(), "oc-node-"));
+  // The pathname must fit sockaddr_un and be representable in the worker's Gateway URL.
+  const maxSocketBytes = process.platform === "linux" ? 108 : 103;
+  let socketPath = path.join(dir, socketName);
+  if (Buffer.byteLength(socketPath) > maxSocketBytes || !isValidUnixGatewaySocketPath(socketPath)) {
+    await fs.rmdir(dir);
+    dir = await fs.mkdtemp("/tmp/oc-node-");
+    socketPath = path.join(dir, socketName);
+  }
   await fs.chmod(dir, 0o700);
-  const socketPath = path.join(dir, "gateway.sock");
   // OS socket errors include this path; register before any operation can emit one.
   registerSecretValueForRedaction(socketPath);
   const wss = new WebSocketServer({
@@ -372,7 +383,7 @@ export async function startNodeTunnelTransport(options: {
     await fs.rm(dir, { recursive: true, force: true });
     throw error;
   }
-  const url = `ws+unix:${socketPath}:/`;
+  const url = formatUnixGatewayUrl(socketPath);
   return {
     url,
     formatDiagnostic(message: string): string {

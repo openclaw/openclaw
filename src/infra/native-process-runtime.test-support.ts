@@ -19,4 +19,8 @@ export const nativeProcessTestEntrypoints = {
     sourceWorkerName: "../../packages/memory-host-sdk/src/host/fs-utils",
     distWorkerPath: "test-support/memory-fs-utils.js",
   },
+  toolsServePostgresState: entrypoint(
+    "../mcp/tools-serve-engine-selection.postgres.test-support",
+    "mcp/tools-serve-engine-selection.postgres.test-support.js",
+  ),
 } as const;

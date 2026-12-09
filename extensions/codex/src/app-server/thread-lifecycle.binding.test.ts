@@ -1162,6 +1162,24 @@ describe("Codex app-server thread lifecycle bindings", () => {
     },
   );
 
+  it("refuses a turn-scoped tool policy on a pending manual resume", async () => {
+    const fixture = await createManualResumeFixture();
+    try {
+      const before = await readCodexAppServerBinding(fixture.sessionFile);
+      await expect(
+        fixture.start({
+          params: { ...fixture.common.params, pluginHarnessToolPolicyScope: "turn" },
+        }),
+      ).rejects.toThrow(
+        `Cannot configure resumed Codex thread ${fixture.threadId} under a transient or incompatible session policy. ` +
+          "The thread is preserved; retry from its normal session or use /new for the current policy.",
+      );
+      expect(await readCodexAppServerBinding(fixture.sessionFile)).toEqual(before);
+    } finally {
+      fixture.close();
+    }
+  });
+
   it.each(["attach", "release", "reset"] as const)(
     "queues same-thread %s behind ordinary preparation without blocking siblings",
     async (operation) => {
@@ -1849,8 +1867,6 @@ describe("Codex app-server thread lifecycle bindings", () => {
         "features.deferred_executor": true,
         "features.hooks": true,
         "features.image_generation": true,
-        "features.multi_agent": true,
-        "features.multi_agent_v2": true,
         "features.plugins": true,
         "features.skill_search": true,
         "features.shell_tool": true,
@@ -1921,8 +1937,6 @@ describe("Codex app-server thread lifecycle bindings", () => {
         "features.deferred_executor",
         "features.hooks",
         "features.image_generation",
-        "features.multi_agent",
-        "features.multi_agent_v2",
         "features.plugins",
         "features.standalone_web_search",
         "features.token_budget",
@@ -1932,7 +1946,6 @@ describe("Codex app-server thread lifecycle bindings", () => {
       ]) {
         expect(threadConfig?.[disabledFeature]).toBe(false);
       }
-      expect(typedThreadRequest.developerInstructions).not.toContain("`spawn_agent`");
       expect(typedThreadRequest.developerInstructions).not.toContain("`tool_search`");
     }
     for (const [, startRequest] of threadRequests) {
@@ -2684,14 +2697,6 @@ describe("Codex app-server thread lifecycle bindings", () => {
       "thread/start",
       ...PREFLIGHT_METHODS,
     ]);
-    expect(
-      request.mock.calls.filter(([method]) => method === "thread/start")[1]?.[1],
-    ).toMatchObject({
-      config: {
-        "features.multi_agent": false,
-        "features.multi_agent_v2": false,
-      },
-    });
   });
 
   it("preserves the native-search binding when provider capability support is unknown", async () => {
@@ -3350,4 +3355,3 @@ describe("Codex app-server thread lifecycle bindings", () => {
     expect(binding.modelProvider).toBeUndefined();
   });
 });
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

@@ -34,6 +34,7 @@ import { createAgentSchemaInspectionWorker } from "./openclaw-agent-schema-inspe
 import type { AgentSchemaInspection } from "./openclaw-agent-schema-inspection.js";
 import { preflightAgentDatabasesBounded } from "./openclaw-database-preflight-agent-scheduler.js";
 import { cleanupOpenClawStatePreflight } from "./openclaw-database-preflight-cleanup.js";
+import { inspectAgentSchemaInPlace } from "./openclaw-database-preflight-in-place.js";
 import {
   collectAgentDatabasePreflightTargets,
   inspectDatabaseCandidatePresence,
@@ -515,7 +516,6 @@ export async function preflightOpenClawDatabaseSchemas(
           (row.agentId !== undefined && admittedAgentIds.has(row.agentId));
         const schemaInput = {
           pathname: realAgentPath,
-          allowClosedWal: purpose === "runtime" && isLiveStateRead(),
           agentId: row.agentId,
           env: options.env,
           supportedVersion: supportedVersions.agent,
@@ -531,19 +531,11 @@ export async function preflightOpenClawDatabaseSchemas(
             options.preserveSourceArtifacts !== true &&
             scheduling?.canDefer(row),
         };
-        // Explicit artifact preservation reads a live WAL family through a read-only index
-        // and leaves every other family to the private snapshot below. A full copy of a
-        // store the serving Gateway keeps writing never stabilizes.
-        if (!schemaInspection) {
-          schemaInspection = await inspectSchema(
-            {
-              ...schemaInput,
-              preserveSourceArtifacts:
-                options.preserveSourceArtifacts === true && !getDatabaseEngineInput("agent"),
-            },
-            options.signal,
-          );
-        }
+        schemaInspection ??= await inspectAgentSchemaInPlace(schemaInput, inspectSchema, {
+          purpose,
+          preserveSourceArtifacts: options.preserveSourceArtifacts,
+          signal: options.signal,
+        });
         if (!schemaInspection) {
           // The parent retains cleanup ownership for the isolated snapshot worker.
           agentSnapshot = await prepareSqliteReadOnlyLocation(realAgentPath, {

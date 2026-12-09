@@ -43,12 +43,6 @@ function setup() {
   return { callGateway, tool, execute };
 }
 
-it("reserves the comment approval lifetime and completion without extending other actions", () => {
-  const tool = createGitHubPublishTool();
-  expect(tool.getExecutionTimeoutMs?.({ action: "create_comment" })).toBeGreaterThan(300_000);
-  expect(tool.getExecutionTimeoutMs?.({ action: "readiness" })).toBeUndefined();
-});
-
 it("offers issue creation without workspace publication, but not in observation-only mode", async () => {
   const input = { action: "create_issue", title: "Report", body: "Details" };
   const tool = createGitHubPublishTool({ publicationAvailable: false });
@@ -386,6 +380,44 @@ it("keeps the definition short and delivers each procedure in the result that ne
   ] as const) {
     expect(await next(args), args.action).toContain(guidance);
   }
+
+  const pullRequest = {
+    url: "https://github.com/example/repository/pull/1",
+    repository: "example/repository",
+    branch: "feature",
+  };
+  const state = {
+    publishingSessionKey: caller.sessionKey,
+    state: "open",
+    headCommit: "a".repeat(40),
+    mergeCommit: null,
+    mergeable: true,
+    mergeState: "clean",
+  };
+  const publishedReceipt = {
+    ...pullRequest,
+    status: "published",
+    requestId: publication.requestId,
+    headCommit: state.headCommit,
+  };
+  for (const [selector, target, expected] of [
+    [{ pullRequestUrl: pullRequest.url }, { pullRequest }, "same pullRequestUrl without requestId"],
+    [{}, { pullRequest }, "workspace PR without requestId"],
+    [{}, { publication: publishedReceipt }, "publication.requestId as requestId"],
+  ] as const) {
+    callGateway.mockResolvedValue({ ...state, ...target });
+    for (const action of ["inspect", "edit"]) {
+      expect(await next({ action, ...selector })).toContain(expected);
+    }
+    if (!("pullRequestUrl" in selector)) {
+      const child = await next({
+        action: "inspect",
+        publishingSessionKey: "agent:main:subagent:child",
+      });
+      expect(child).toContain(expected);
+      expect(child).toContain("same publishingSessionKey");
+    }
+  }
 });
 
 it.each(["responseId", "turnId"] as const)(
@@ -483,7 +515,9 @@ it("retains original receipt observation without offering or invoking authentica
 });
 
 it("names placeholder fields instead of blaming the host", async () => {
-  const { callGateway, execute } = setup();
+  const { callGateway, execute, tool } = setup();
+  const readiness = tool.description.split("\n").find((line) => line.startsWith("- readiness:"));
+  expect(readiness).toMatch(/only.*publishingSessionKey.*requestId/);
   const placeholders = { title: "x", body: "", workspacePath: "/tmp" };
   await expect(execute({ action: "readiness", ...placeholders })).rejects.toThrow(
     "workspacePath is accepted only with action publish. Send only the fields readiness needs",

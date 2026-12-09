@@ -41,7 +41,7 @@ import type {
   SessionEntryCreateWithTranscriptOptions,
 } from "./session-accessor.types.js";
 import { createSessionActorEntryWithTranscriptInScope } from "./session-actor-entry-adapter.js";
-import { readSessionEntryReadOnlyInWorker } from "./session-entry-read-runtime.js";
+import { withSessionEntryReadOnlyInWorker } from "./session-entry-read-runtime.js";
 import {
   captureExternalSessionCommitGuard,
   sessionEntryCommitGuardOptions,
@@ -484,15 +484,24 @@ export async function updateSessionEntry(
 export async function resolveSessionAbortTarget(
   scope: SessionAccessScope,
 ): Promise<SessionAbortTargetIdentity | null> {
-  const entry = await readSessionEntryReadOnlyInWorker(scope);
-  if (!entry) {
-    return null;
-  }
-  return {
-    entry: { ...entry },
-    sessionId: entry.sessionId,
-    sessionKey: normalizeStoreSessionKey(scope.sessionKey),
-  };
+  return withSessionEntryReadOnlyInWorker(
+    scope,
+    () => {},
+    async (read, owner) => {
+      if (!read.ok) {
+        throw read.error;
+      }
+      const entry = read.value;
+      return entry
+        ? {
+            entry: { ...entry },
+            sessionId: entry.sessionId,
+            sessionKey: normalizeStoreSessionKey(scope.sessionKey),
+            ...(owner.source?.path ? { storePath: owner.source.path } : {}),
+          }
+        : null;
+    },
+  );
 }
 
 export function matchesSessionAbortTargetOwner(

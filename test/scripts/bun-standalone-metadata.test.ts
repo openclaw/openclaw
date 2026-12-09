@@ -27,6 +27,7 @@ import {
   createRuntimeProcessEntrypoints,
   pluginRuntimeProcessManifest,
 } from "../../src/infra/runtime-process-manifest.ts";
+import { resolveRuntimeProcessEntrypointUrl } from "../../src/infra/runtime-process-url.js";
 import { resolveRuntimeWorkerArgv } from "../../src/infra/runtime-worker-url.ts";
 import { tryProcessCwd } from "../../src/infra/safe-cwd.js";
 import {
@@ -1825,7 +1826,11 @@ function loadLegacySessionSurface(rootPath: string) {
       command: process.execPath,
       args: process.versions.bun
         ? ["--no-install", externalBridge]
-        : ["--import", import.meta.resolve("tsx"), externalBridge],
+        : [
+            "--import",
+            resolveRuntimeProcessEntrypointUrl("workerThreadLoader").href,
+            externalBridge,
+          ],
     });
     const externalLauncher = path.join(external, "openclaw.mjs");
     fs.writeFileSync(externalLauncher, "external");

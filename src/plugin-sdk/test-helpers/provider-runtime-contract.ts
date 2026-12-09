@@ -377,6 +377,19 @@ export function describeGoogleProviderRuntimeContract(load: ProviderRuntimeContr
       "google-gemini-cli",
     ]);
 
+    it("does not promote a body code above HTTP authentication", async () => {
+      const { classifyFailoverReason } = await import("../../agents/failover/classify.js");
+      expect(
+        classifyFailoverReason(
+          '403 {"error":{"code":"UNAVAILABLE","message":"Permission denied"}}',
+          {
+            provider: "google",
+            providerPlugin: getProvider("google"),
+          },
+        ),
+      ).toBe("auth");
+    });
+
     it.each([
       ["google", "google-generative-ai", "https://generativelanguage.googleapis.com"],
       ["google-gemini-cli", "google-gemini-cli", "https://cloudcode-pa.googleapis.com"],
@@ -563,6 +576,16 @@ export function describeOpenRouterProviderRuntimeContract(
   describe("openrouter provider runtime contract", { timeout: CONTRACT_SETUP_TIMEOUT_MS }, () => {
     const getProvider = installRuntimeHooks(load, "openrouter", "OpenRouter");
 
+    it("does not invoke legacy provider policy for a message-only HTTP 400 body", async () => {
+      const { classifyFailoverReason } = await import("../../agents/failover/classify.js");
+      expect(
+        classifyFailoverReason('400 {"error":{"code":400,"message":"Provider returned error"}}', {
+          provider: "openrouter",
+          providerPlugin: getProvider("openrouter"),
+        }),
+      ).toBe("format");
+    });
+
     it("owns dynamic OpenRouter model defaults", () => {
       const provider = getProvider("openrouter");
       // OpenRouter owns a runtime-discovered catalog, so these synthetic defaults stay literal.
@@ -591,6 +614,109 @@ export function describeZAIProviderRuntimeContract(load: ProviderRuntimeContract
         ["code 1210: invalid request parameters", false],
       ] as const) {
         expect(provider.matchesContextOverflowError?.({ errorMessage })).toBe(expected);
+      }
+    });
+
+    it("routes only the Z.AI overflow envelope to context recovery", async () => {
+      const { APIError } = await import("openai/core/error");
+      const { classifyFailoverReason } = await import("../../agents/failover/classify.js");
+      const { classifyAssistantFailoverReason } =
+        await import("../../agents/embedded-agent-helpers/assistant-message-failures.js");
+      const { makeAssistantMessageFixture } =
+        await import("../../agents/test-helpers/assistant-message-fixtures.js");
+      const { projectProviderError } =
+        await import("../../../packages/ai/src/utils/provider-error.js");
+      const provider = getProvider("zai");
+      for (const [status, error, expected, retryAfter, retryAfterMs] of [
+        [400, { code: "1261", message: "输入超长" }, "context_overflow"],
+        [400, { code: 1261, message: "输入超长" }, "context_overflow"],
+        [400, { code: "1261", message: "输入超长" }, "context_overflow", "1", 1_000],
+        [400, { code: "1261", message: "输入超长" }, "context_overflow", "9007199254740992", null],
+        [401, { message: "Invalid API key", details: { code: 1261 } }, "auth"],
+        [401, { code: "1261", message: "Invalid API key" }, "auth"],
+        [400, { code: "1210", message: "Invalid parameter", details: { code: 1261 } }, "format"],
+        [
+          400,
+          {
+            code: "1210",
+            message: "Invalid parameter",
+            attempts: [{ details: { error: { code: "1261", message: "输入超长" } } }],
+          },
+          "format",
+        ],
+      ] as const) {
+        const body = JSON.stringify({ error });
+        // A compatible endpoint can put the envelope in the message instead of SDK error data.
+        const headers = new Headers(retryAfter ? { "retry-after": retryAfter } : undefined);
+        const sdkError = new APIError(status, undefined, body, headers);
+        const errorMessage = sdkError.message;
+        expect(
+          classifyFailoverReason(errorMessage, { provider: "zai", providerPlugin: provider }),
+          errorMessage,
+        ).toBe(expected);
+        const projected = projectProviderError(sdkError);
+        expect(projected.errorCode).toBe(String(status));
+        if (retryAfter) {
+          expect(projected.retryAfterMs).toBe(retryAfterMs);
+          expect(projected.errorMessage).toContain(
+            retryAfterMs === null ? "; Retry-After: Infinity seconds" : "; Retry-After: 1 seconds",
+          );
+        }
+        expect(
+          classifyAssistantFailoverReason(
+            makeAssistantMessageFixture({ provider: "zai", ...projected }),
+            { providerOwner: provider },
+          ),
+          projected.errorMessage,
+        ).toBe(expected);
+      }
+      expect(
+        classifyFailoverReason(
+          'HTTP status: 403, message: {"error":{"code":1261,"message":"Permission denied"}}',
+          { provider: "zai", providerPlugin: provider },
+        ),
+      ).toBe("auth");
+      const nestedParam = projectProviderError(
+        new APIError(
+          400,
+          { message: "Invalid parameter", param: '{"error":{"code":1261}}' },
+          undefined,
+          new Headers(),
+        ),
+      );
+      expect(nestedParam.errorBody).toContain("1261");
+      expect(
+        classifyAssistantFailoverReason(
+          makeAssistantMessageFixture({ provider: "zai", ...nestedParam }),
+          { providerOwner: provider },
+        ),
+      ).toBe("format");
+    });
+
+    it("classifies 1261 on loaded Z.AI aliases but not unowned routes", async () => {
+      const { classifyFailoverReason } = await import("../../agents/failover/classify.js");
+      const { createEmptyPluginRegistry } = await import("../../plugins/registry-empty.js");
+      const { createPluginRecord } = await import("../../plugins/status.test-helpers.js");
+      const {
+        captureActivePluginRegistrySnapshot,
+        restoreActivePluginRegistrySnapshot,
+        setActivePluginRegistry,
+      } = await import("../../plugins/runtime.js");
+      const previous = captureActivePluginRegistrySnapshot();
+      const registry = createEmptyPluginRegistry();
+      const provider = getProvider("zai");
+      registry.plugins.push(createPluginRecord({ id: "zai", status: "loaded" }));
+      registry.providers.push({ pluginId: "zai", source: "test", provider });
+      try {
+        setActivePluginRegistry(registry);
+        const error = '400 {"error":{"code":"1261","message":"输入超长"}}';
+        for (const alias of ["zai", "z-ai", "z.ai"]) {
+          expect(classifyFailoverReason(error, { provider: alias })).toBe("context_overflow");
+        }
+        expect(classifyFailoverReason(error, { provider: "unowned" })).toBe("format");
+        expect(classifyFailoverReason(error)).toBe("format");
+      } finally {
+        restoreActivePluginRegistrySnapshot(previous);
       }
     });
 

@@ -1,6 +1,7 @@
 import { GatewayProtocolRequestError } from "@openclaw/gateway-client/browser";
 import { createCronExecutionId } from "../../../../src/cron/run-id.js";
 import type { CronJob } from "../../api/types.ts";
+import type { ApplicationContext } from "../../app/context.ts";
 import { gatewayPresentationScope } from "../../app/gateway-presentation-scope.ts";
 import type { ApplicationGateway } from "../../app/gateway.ts";
 import type { CronState } from "../../lib/cron/types.ts";
@@ -27,6 +28,25 @@ export function resolveCronRouteData(search: string): {
     ...(!jobId && params.has("new") ? { create: true as const } : {}),
     ...(!jobId && params.has("activity") ? { activity: true as const } : {}),
   };
+}
+
+export function cronJobHistorySearch(jobId: string, runId?: string | null) {
+  return `?job=${encodeURIComponent(jobId)}${runId ? `&run=${encodeURIComponent(runId)}` : ""}`;
+}
+
+/** Close to the job's history, never to an unrelated page that opened an editor link. */
+export function closeJobSettings(context: Pick<ApplicationContext, "replace">, state: CronState) {
+  if (!state.cronEditingJob) {
+    return;
+  }
+  const search = cronJobHistorySearch(state.cronEditingJob.id, state.cronRunsRunId);
+  const nav = window.navigation;
+  const previous = nav?.entries()[(nav.currentEntry?.index ?? 0) - 1];
+  if (previous?.sameDocument && previous.url === new URL(search, window.location.href).href) {
+    window.history.back();
+  } else {
+    context.replace("cron", { search });
+  }
 }
 
 /** Keeps current selection intent separate from transport-owned reads and job data. */
@@ -64,7 +84,6 @@ export function createCronRouteSelection() {
       }
     } catch (error) {
       if (ownsSelection()) {
-        selection.target = null;
         state.cronError =
           error instanceof GatewayProtocolRequestError && error.gatewayCode === "UNAVAILABLE"
             ? t("cron.linkUnavailable")

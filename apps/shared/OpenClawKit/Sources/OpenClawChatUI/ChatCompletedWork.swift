@@ -34,7 +34,8 @@ extension ChatTranscriptRow {
         searchActive: Bool = false,
         liveToolRunIDs: Set<String> = [],
         narratedRunID: String? = nil,
-        runDurations: [String: Double]? = nil) -> [Self]
+        runDurations: [String: Double]? = nil,
+        onNarratedStretch: ((String, [OpenClawChatMessage]) -> Void)? = nil) -> [Self]
     {
         guard !searchActive else { return rows }
         let runDurations = runDurations ?? Self.runDurations(in: rows, activeRunIDs: activeRunIDs)
@@ -83,10 +84,11 @@ extension ChatTranscriptRow {
                   Self.isOpenAIWork(turn)
             else {
                 #if os(iOS)
-                if liveTurns.contains(index), !liveToolRunIDs.isEmpty {
+                if liveTurns.contains(index) {
+                    // Streaming reply text ends the working indicator's tool stretch, not earlier activity groups.
                     let parts = turn.flatMap { row -> [Self] in
                         guard case let .message(message) = row, let runID = message.workRunID,
-                              liveToolRunIDs.contains(runID) else { return [row] }
+                              activeRunIDs.contains(runID) else { return [row] }
                         return message.workPresentationParts.map(Self.message)
                     }
                     // Claude CLI history rows carry no run ID. Inside the turn the narrated run's input
@@ -100,7 +102,15 @@ extension ChatTranscriptRow {
                         finished: false,
                         liveToolRunIDs: liveToolRunIDs,
                         narratedRunID: narratedRunID,
-                        untaggedRunID: untaggedRunID)
+                        untaggedRunID: untaggedRunID,
+                        onNarratedStretch: onNarratedStretch)
+                }
+                if isFenced, !liveTurns.contains(index), turn.last?.workMessage?.isFinalReply == true,
+                   terminalReplies[index] != nil || turn
+                       .contains(where: { $0.workMessage?.resumesProjectedTurn == true })
+                {
+                    // A nested turn outside an OpenAI work fold may still have consecutive, linked operations.
+                    return Self.coalescingActivityRuns(turn)
                 }
                 #endif
                 return isFenced ? turn : Self.coalescingActivityRuns(turn, finished: !liveTurns.contains(index))
@@ -130,21 +140,42 @@ extension ChatTranscriptRow {
         finished: Bool = true,
         liveToolRunIDs: Set<String> = [],
         narratedRunID: String? = nil,
-        untaggedRunID: String? = nil) -> [Self]
+        untaggedRunID: String? = nil,
+        onNarratedStretch: ((String, [OpenClawChatMessage]) -> Void)? = nil) -> [Self]
     {
         var result: [Self] = []
         var run: [OpenClawChatMessage] = []
         func runID(_ message: OpenClawChatMessage) -> String? {
             message.workRunID ?? untaggedRunID
         }
+        #if os(iOS)
+        var parentCalls = Set<String>()
+        func isActivity(_ message: OpenClawChatMessage) -> Bool {
+            message.isActivityRow || (message.isNestedToolActivity &&
+                (runID(message).map(liveToolRunIDs.contains) == true ||
+                    (message.workRunID != nil && message.content
+                        .contains { $0.parentToolCallId.map(parentCalls.contains) == true })))
+        }
+        #else
+        func isActivity(_ message: OpenClawChatMessage) -> Bool {
+            message
+                .isActivityRow || (message.isNestedToolActivity && runID(message).map(liveToolRunIDs.contains) == true)
+        }
+        #endif
         func flush(atTail: Bool = false) {
-            defer { run = [] }
+            defer {
+                run.removeAll(keepingCapacity: true)
+                #if os(iOS)
+                parentCalls.removeAll(keepingCapacity: true)
+                #endif
+            }
             // Hidden yield context rides along without counting as an operation.
             let operations = run.reduce(0) { $0 + ChatToolActivity.items(message: $1).count }
             // The working claw owns the unfinished stretch; inspection still uses the complete transcript.
             if atTail, let narratedRunID, liveToolRunIDs.contains(narratedRunID),
                run.last.flatMap(runID) == narratedRunID
             {
+                onNarratedStretch?(narratedRunID, run)
                 return
             }
             guard operations > 1, let first = run.first else {
@@ -165,16 +196,18 @@ extension ChatTranscriptRow {
                finished || runID(message).map(liveToolRunIDs.contains) == true,
                !message.endsRunInFailure, !message.content.isEmpty,
                message.content.allSatisfy({ $0.type?.lowercased() == "thinking" && ($0.thinking ?? "").isEmpty })
-            { continue }
+            {
+                continue
+            }
             #endif
             // A row that starts a turn keeps its own place so turn ownership stays visible; a
             // launch stays its own row and bounds the logs around it, live or finished, as on the web.
-            if case let .message(message) = row, message.isActivityRow || (message.isNestedToolActivity &&
-                runID(message).map(liveToolRunIDs.contains) == true),
-                !row.startsTurn, !message.recordsSessionLaunch
-            {
+            if case let .message(message) = row, isActivity(message), !row.startsTurn, !message.recordsSessionLaunch {
                 #if os(iOS)
-                if let previous = run.last, runID(previous) != runID(message) { flush() }
+                if let previous = run.last, runID(previous) != runID(message), !message.resumesProjectedTurn {
+                    flush()
+                }
+                parentCalls.formUnion(message.content.filter(\.isToolCall).compactMap(\.id))
                 #endif
                 run.append(message)
                 continue
@@ -594,7 +627,9 @@ extension OpenClawChatMessage {
     }
 
     var hasWorkReplyContent: Bool {
-        self.hasWorkMedia || (self.role.lowercased() == "assistant" && ChatMessageVisibleText.hasVisibleText(in: self))
+        self
+            .hasWorkMedia ||
+            (self.role.lowercased() == "assistant" && ChatMessageVisibleText.hasWorkReplyText(in: self))
     }
 
     var workPhase: String? {
@@ -655,11 +690,12 @@ extension OpenClawChatMessage {
     /// A row that shows only tool operations: no narration, media, final answer, or the
     /// failure that ended its run (web isActivityGroup, chat-turn-presentation.ts:497-524).
     var isActivityRow: Bool {
-        guard !self.isForwardedTurnBoundary, !self.hasWorkMedia else { return false }
+        guard !self.isForwardedTurnBoundary else { return false }
         let role = self.role.lowercased()
-        if ["tool", "toolresult", "tool_result"].contains(role) { return true }
-        return role == "assistant" && !self.hasWorkReplyContent && self.workPhase != "final_answer" &&
-            !self.endsRunInFailure && self.content.contains { $0.isToolCall || $0.isToolResult }
+        if ["tool", "toolresult", "tool_result"].contains(role) { return !self.hasWorkMedia }
+        // A plain reply has no tool operation. Don't parse all its text to establish that.
+        return role == "assistant" && self.content.contains { $0.isToolCall || $0.isToolResult } &&
+            !self.hasWorkReplyContent && self.workPhase != "final_answer" && !self.endsRunInFailure
     }
 
     /// Where a reply ends: visible assistant output that is not commentary. Without a phase, a stop

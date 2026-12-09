@@ -7,7 +7,7 @@ const sonnet = "anthropic/claude-sonnet-5";
 const cli = { agentRuntime: { id: "claude-cli" } };
 const pinned = { [opus]: { ...cli, alias: "Opus" }, "openai/gpt-5.2": {} };
 type Defaults = NonNullable<NonNullable<Config["agents"]>["defaults"]>;
-// Native login (#129052) seeded pinned rows but no wildcard or auth profile.
+// Native login seeded pinned rows but no wildcard or auth profile.
 function config(defaults: Partial<Defaults> = {}, extra: Partial<Config> = {}): Config {
   const model = { primary: opus, fallbacks: ["openai/gpt-5.2"] };
   return { agents: { defaults: { model, models: pinned, ...defaults } }, ...extra };

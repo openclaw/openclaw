@@ -2,21 +2,64 @@ import SwiftUI
 import Testing
 @testable import OpenClawChatUI
 
-/// The reactions pill follows the Control UI tab: the three most used faces, ties in arrival order,
-/// and a total that counts every person on every emoji.
+/// The reactions pill shows the three most used faces, ties in arrival order, and counts people,
+/// never emoji.
 struct ChatReactionSummaryTests {
     private static func reaction(_ emoji: String, _ count: Int) -> OpenClawChatReactionSummary {
         OpenClawChatReactionSummary(emoji: emoji, count: count, identities: [])
+    }
+
+    private static func reaction(_ emoji: String, by people: [String]) -> OpenClawChatReactionSummary {
+        OpenClawChatReactionSummary(
+            emoji: emoji,
+            count: people.count,
+            identities: people.map { OpenClawChatReactionIdentity(id: $0) })
     }
 
     @Test func `no reactions has no pill`() {
         #expect(ChatReactionSummary([]) == nil)
     }
 
-    @Test func `one reaction shows its face and a total of one`() throws {
+    @Test func `one reaction shows its face and one person`() throws {
         let summary = try #require(ChatReactionSummary([Self.reaction("❤️", 1)]))
         #expect(summary.faces == ["❤️"])
-        #expect(summary.total == 1)
+        #expect(summary.people == 1)
+    }
+
+    @Test func `one person with several emoji is still one person`() throws {
+        let summary = try #require(ChatReactionSummary([
+            Self.reaction("👍", by: ["victor"]), Self.reaction("🚀", by: ["victor"]),
+        ]))
+        #expect(summary.faces == ["👍", "🚀"])
+        #expect(summary.people == 1)
+    }
+
+    @Test func `known agents do not count as people`() throws {
+        let summary = try #require(ChatReactionSummary([Self.reaction("👍", by: ["casey", "agent:main"])]))
+        #expect(summary.people == 1)
+    }
+
+    @Test func `capped reaction count excludes only known agents`() throws {
+        let capped = OpenClawChatReactionSummary(
+            emoji: "👍", count: 5, identities: [.init(id: "casey"), .init(id: "agent:main")])
+        let summary = try #require(ChatReactionSummary([capped, Self.reaction("🎉", by: ["casey"])]))
+        #expect(summary.people == 4)
+    }
+
+    @Test func `people are counted once across emoji`() throws {
+        let summary = try #require(ChatReactionSummary([
+            Self.reaction("👍", by: ["obviyus", "victor"]), Self.reaction("🚀", by: ["josh", "victor"]),
+        ]))
+        #expect(summary.people == 3)
+    }
+
+    @Test func `a capped identity list never counts fewer people than the busiest emoji`() throws {
+        let capped = OpenClawChatReactionSummary(
+            emoji: "🎉",
+            count: 12,
+            identities: [OpenClawChatReactionIdentity(id: "victor")])
+        let summary = try #require(ChatReactionSummary([capped, Self.reaction("👀", by: ["josh"])]))
+        #expect(summary.people == 12)
     }
 
     @Test @MainActor func `single and grouped user reactions leave a visible capsule around the faces`() throws {
@@ -61,6 +104,5 @@ struct ChatReactionSummaryTests {
             Self.reaction("🚀", 3), Self.reaction("😂", 1),
         ]))
         #expect(summary.faces == ["🎉", "🚀", "👀"])
-        #expect(summary.total == 10)
     }
 }

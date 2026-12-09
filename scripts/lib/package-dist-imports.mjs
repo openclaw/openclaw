@@ -194,7 +194,8 @@ function appendImportEdges(
       const stagedNativeUrl =
         kind === "import-meta-url" &&
         importerPath === "dist/managed-handoff-runtime.mjs" &&
-        importedPath === "dist/node_modules/@openclaw/proc-safe/dist/identity.js";
+        (importedPath === "dist/node_modules/@openclaw/proc-safe/dist/identity.js" ||
+          importedPath === "dist/proc-safe-native.node");
       if (!stagedNativeUrl && (kind !== "import-meta-url" || importedPath.startsWith("dist/"))) {
         imports.push({ importerPath, importedPath, ...(kind === "require" ? { kind } : {}) });
         packageEdge = importedPath;

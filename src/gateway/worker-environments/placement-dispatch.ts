@@ -166,6 +166,8 @@ export function createWorkerPlacementDispatchService(options: WorkerPlacementDis
       "slow placement dispatch",
       "sessions.dispatch",
       "admission",
+      undefined,
+      ["workspaceResolution", "projectIntentPreparation"],
     );
     let dispatchActive = true;
     const assertCurrent = composePlacementAuthorization(authorize, () => {
@@ -242,7 +244,9 @@ export function createWorkerPlacementDispatchService(options: WorkerPlacementDis
         }
       }
       diagnostics?.mark("workspacePreparation");
+      const resolvedWorkspace = diagnostics?.observeSpan("workspaceResolution");
       const workspace = await options.resolveWorkspace(request);
+      resolvedWorkspace?.();
       if (workspace.kind === "repository" && workspace.repository.diskAuthority) {
         throw new Error(
           "Repository disk is already authoritative; resume the original resource instead of allocating a replacement",
@@ -294,39 +298,44 @@ export function createWorkerPlacementDispatchService(options: WorkerPlacementDis
       // Workspace preparation yields; fence the current paired node again before durable provision.
       await startup.validateDevicePlacement(request);
       assertCurrent();
-      const preparedIntent = !request.deviceId
-        ? await environments.prepareProjectIntent(request.profileId, {
-            machineClass: request.machineClass,
-            executionMode: request.executionMode,
-            assertCurrent,
-            inherited: request.inheritedProfile,
-            signal,
-            os: request.os,
-            ...(imageReserve
-              ? { imageReserve: true }
-              : {
-                  projectPath,
-                  readNativeCredential,
-                  retainCredentialCleanup,
-                  ...(workspace.kind === "repository"
-                    ? {
-                        repository: {
-                          agentId: request.agentId,
-                          workspaceId: workspace.repository.workspaceId,
-                          url: workspace.repository.url,
-                          ref: workspace.repository.requestedRef ?? undefined,
-                          baseCommit: workspace.repository.baseCommit ?? undefined,
-                        },
-                      }
-                    : {}),
-                  runSetupScript:
-                    workspace.kind === "repository"
-                      ? workspace.repository.runSetupScript && request.runSetupScript !== false
-                      : request.runSetupScript,
-                  setupAuthorized: request.runSetupScript !== undefined,
-                }),
-          })
-        : undefined;
+      const preparedProjectIntent = diagnostics?.observeSpan("projectIntentPreparation");
+      const prepareProjectIntent = async (reusePreparedSetup?: true) =>
+        !request.deviceId
+          ? await environments.prepareProjectIntent(request.profileId, {
+              machineClass: request.machineClass,
+              executionMode: request.executionMode,
+              assertCurrent,
+              inherited: request.inheritedProfile,
+              signal,
+              os: request.os,
+              ...(imageReserve
+                ? { imageReserve: true }
+                : {
+                    projectPath,
+                    readNativeCredential,
+                    retainCredentialCleanup,
+                    ...(workspace.kind === "repository"
+                      ? {
+                          repository: {
+                            agentId: request.agentId,
+                            workspaceId: workspace.repository.workspaceId,
+                            url: workspace.repository.url,
+                            ref: workspace.repository.requestedRef ?? undefined,
+                            baseCommit: workspace.repository.baseCommit ?? undefined,
+                          },
+                        }
+                      : {}),
+                    runSetupScript:
+                      workspace.kind === "repository"
+                        ? workspace.repository.runSetupScript && request.runSetupScript !== false
+                        : request.runSetupScript,
+                    setupAuthorized: request.runSetupScript !== undefined,
+                    reusePreparedSetup,
+                  }),
+            })
+          : undefined;
+      let preparedIntent = await prepareProjectIntent(request.reusePreparedSetup);
+      preparedProjectIntent?.();
       assertCurrent();
       diagnostics?.mark("reserveClaim");
       const prepared =
@@ -345,6 +354,14 @@ export function createWorkerPlacementDispatchService(options: WorkerPlacementDis
             })
           : undefined;
       assertCurrent();
+      if (
+        !prepared &&
+        request.reusePreparedSetup &&
+        preparedIntent?.profileSnapshot.project?.preparation?.setupRecipe
+      ) {
+        preparedIntent = await prepareProjectIntent();
+        assertCurrent();
+      }
       const idempotencyKey =
         request.idempotencyKey ?? `session-dispatch:${request.sessionId}:${placement.generation}`;
       // Select the reserve before assigning a cold environment identity.
@@ -391,6 +408,7 @@ export function createWorkerPlacementDispatchService(options: WorkerPlacementDis
         placement,
         environment,
         expectedEnvironmentId,
+        admittedIntent: preparedIntent,
         workspace,
         onTransition,
         authorize: assertCurrent,
@@ -418,7 +436,6 @@ export function createWorkerPlacementDispatchService(options: WorkerPlacementDis
             await failure.teardownEnvironment({
               placement: current,
               environmentId: ownedEnvironment?.environmentId ?? null,
-              ownerEpoch: ownedEnvironment?.ownerEpoch ?? null,
               primaryError: error,
             });
           }
@@ -607,9 +624,36 @@ export function createWorkerPlacementDispatchService(options: WorkerPlacementDis
         );
       }
     };
-    const initial = await placements.getAsync(request.sessionId);
+    let initial = await placements.getAsync(request.sessionId);
     beforeDrain?.();
     assertGatewayRecoverySource(initial);
+    if (
+      (initial?.state === "active" || initial?.state === "draining") &&
+      initial.sessionKey === request.sessionKey &&
+      initial.agentId === request.agentId &&
+      initial.turnClaim
+    ) {
+      const facts = await placements.readProjection([request.sessionId], { current: true });
+      const pending = facts.pendingResults.get(request.sessionId);
+      if (
+        pending?.claimId === initial.turnClaim.claimId &&
+        pending.recoveryRequestedAtMs !== null
+      ) {
+        await recovery.reconcileActive(initial.environmentId, async (sessionIds, run) => {
+          if (!sessionIds.includes(request.sessionId)) {
+            return false;
+          }
+          await run("results-only");
+          return true;
+        });
+        initial = await placements.getAsync(request.sessionId);
+        if (initial?.turnClaim?.claimId === pending.claimId) {
+          throw new Error(
+            "Workspace recovery is still blocked. Resolve the recovery error in the conversation, then retry Stop.",
+          );
+        }
+      }
+    }
     if (initial) {
       reportPlacementTransition(onTransition, initial);
     }

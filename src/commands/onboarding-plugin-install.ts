@@ -462,6 +462,7 @@ async function installPluginWithProgress(
     expectedPluginId: params.entry.pluginId,
     expectedIntegrity: params.entry.install.expectedIntegrity,
     extensionsDir: resolveDefaultPluginExtensionsDir(),
+    onPluginArtifactAccept: capabilityConsent.onPluginArtifactAccept,
     onBeforePluginArtifactCommit: capabilityConsent.onBeforePluginArtifactCommit,
     beforePersistentApply: params.beforePersistentApply,
     logger: {
@@ -652,19 +653,7 @@ export async function ensureOnboardingPluginInstalled(
     configChannel: normalizeUpdateChannel(next.update?.channel),
     currentVersion: VERSION,
   });
-  const clawhubSpecs = clawhubSpec
-    ? resolveClawHubInstallSpecsForUpdateChannel({
-        spec: clawhubSpec,
-        updateChannel,
-        officialPackageName: entry.trustedSourceLinkedOfficialInstall
-          ? parseClawHubPluginSpec(clawhubSpec)?.name
-          : undefined,
-        coreVersion: VERSION,
-        versionBoundToCore: entry.versionBoundToOpenClaw,
-      })
-    : null;
   let npmSpecs: Awaited<ReturnType<typeof resolveNpmInstallSpecsForUpdateChannel>> | undefined;
-  const clawhubInstallSpec = clawhubSpecs?.installSpec ?? clawhubSpec;
   const defaultChoice = ((): InstallChoice => {
     const hasRemoteSpec = Boolean(clawhubSpec) || Boolean(npmSpec);
     const remoteDefault = (): InstallChoice =>
@@ -698,7 +687,7 @@ export async function ensureOnboardingPluginInstalled(
           const label = entry.label;
           const autoConfirmSingleSource = params.autoConfirmSingleSource;
           // Bundled plugins are version-locked; remote specs are fallback metadata only.
-          const promptClawHubSpec = bundledLocalPath ? null : clawhubInstallSpec;
+          const promptClawHubSpec = bundledLocalPath ? null : clawhubSpec;
           const promptNpmSpec = bundledLocalPath ? null : npmSpec;
           const safeLabel = sanitizeTerminalText(label);
           const safeClawHubSpec = promptClawHubSpec
@@ -841,6 +830,9 @@ export async function ensureOnboardingPluginInstalled(
         );
       }
     }
+    let clawhubSpecs:
+      | Awaited<ReturnType<typeof resolveClawHubInstallSpecsForUpdateChannel>>
+      | undefined;
     const onFallback = async (message: string) => {
       await prompter.note(message, t("wizard.plugins.installTitle"));
     };
@@ -863,9 +855,19 @@ export async function ensureOnboardingPluginInstalled(
         if (source.source === "npm") {
           return await install(npmSpecs?.installSpec ?? source.spec);
         }
+        // Reads ClawHub's release tags, so only when ClawHub is the source being tried.
+        clawhubSpecs = await resolveClawHubInstallSpecsForUpdateChannel({
+          spec: source.spec,
+          updateChannel,
+          officialPackageName: entry.trustedSourceLinkedOfficialInstall
+            ? parseClawHubPluginSpec(source.spec)?.name
+            : undefined,
+          coreVersion: VERSION,
+          versionBoundToCore: entry.versionBoundToOpenClaw,
+        });
         return await installWithChannelFallback({
-          installSpec: clawhubSpecs?.installSpec ?? source.spec,
-          ...(source.expectedIntegrity ? {} : { fallbackSpec: clawhubSpecs?.fallbackSpec }),
+          installSpec: clawhubSpecs.installSpec,
+          ...(source.expectedIntegrity ? {} : { fallbackSpec: clawhubSpecs.fallbackSpec }),
           install,
           isRetryable: (attempt) =>
             attempt.status === "completed" &&
@@ -911,7 +913,11 @@ export async function ensureOnboardingPluginInstalled(
       );
     }
     await notePluginInstallFailure(params, installedSource.spec, result.error);
-    if (localPath && isUnavailablePluginSource(installedSource.source, result)) {
+    if (
+      localPath &&
+      params.promptLocalFallback !== false &&
+      isUnavailablePluginSource(installedSource.source, result)
+    ) {
       const fallback = await prompter.confirm({
         message: t("wizard.plugins.useLocalPluginPathInstead", {
           path: sanitizeTerminalText(localPath),
@@ -933,4 +939,3 @@ export async function ensureOnboardingPluginInstalled(
     );
   });
 }
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

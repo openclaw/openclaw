@@ -130,6 +130,7 @@ it.each(["owned", "borrowed"] as const)(
 
         const abort = new AbortController();
         const evaluation = executeActViaPlaywright({
+          cdpPolicy: {},
           cdpUrl: profile.profile.cdpUrl,
           targetId,
           action: { kind: "evaluate", fn: "() => 42" },

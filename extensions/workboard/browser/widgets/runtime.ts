@@ -115,11 +115,14 @@ export function acquireWidgetRuntime(host: ControlUiHost, listener: () => void) 
     };
     let stopState = subscribeWorkboard(current.owner, () => current.notify());
     let canWrite = host.connection.canWrite;
+    let agentDefaultId = host.agents.defaultId;
     const stopHost = host.subscribe(() => {
       const connection = host.connection;
       const connectedChanged = current.connected !== connection.connected;
       const writeChanged = canWrite !== connection.canWrite;
       canWrite = connection.canWrite;
+      const agentDefaultChanged = agentDefaultId !== host.agents.defaultId;
+      agentDefaultId = host.agents.defaultId;
       if (connectedChanged) {
         current.connected = connection.connected;
         load = null;
@@ -132,9 +135,9 @@ export function acquireWidgetRuntime(host: ControlUiHost, listener: () => void) 
           void current.refresh();
         }
       }
-      // Roster, selection, and theme updates do not change Workboard data.
-      // Locale has its own reactive binding; mutation checks read live authority.
-      if (connectedChanged || writeChanged) {
+      // Roster readiness or a new default changes card labels without reloading cards.
+      // Other host updates do not change Workboard data; locale has its own binding.
+      if (connectedChanged || writeChanged || agentDefaultChanged) {
         current.notify();
       }
     });
@@ -168,7 +171,7 @@ export class WorkboardWidgetModel {
     readonly host: ControlUiHost,
     readonly runtime: WorkboardWidgetRuntime,
     public props: Readonly<Record<string, unknown>>,
-    private readonly isActive: () => boolean,
+    readonly isActive: () => boolean,
     private readonly mutationAllowed: () => boolean,
   ) {}
   get canMutate() {
@@ -190,6 +193,9 @@ export class WorkboardWidgetModel {
     return cardsWithPendingDrops(getWorkboardState(this.runtime.owner)).filter(
       isActiveWorkboardCard,
     );
+  }
+  get boards() {
+    return getWorkboardState(this.runtime.owner).boards;
   }
   get hasMore() {
     return Boolean(getWorkboardState(this.runtime.owner).nextCursor);

@@ -4,7 +4,7 @@ import { expectDefined } from "@openclaw/normalization-core";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { attachInternalToolExecutionPreparer } from "../../packages/agent-core/src/internal-hooks.js";
 import { runWithAgentToolExecutionContext } from "../../packages/agent-core/src/tool-execution-context.js";
-import { createDeferred } from "../../test/helpers/promise.js";
+import { awaitGateBeforeSettlement, createDeferred } from "../../test/helpers/promise.js";
 import { clearRuntimeConfigSnapshot } from "../config/runtime-snapshot.js";
 import { resolveDefaultSessionStorePath } from "../config/sessions/paths.js";
 import { upsertSessionEntryCore } from "../config/sessions/session-accessor.js";
@@ -42,6 +42,7 @@ import { makeAssistantMessageFixture } from "./test-helpers/assistant-message-fi
 import { fakeTool } from "./test-helpers/fake-tool.js";
 import { DEFAULT_AGENT_TIMEOUT_MS } from "./timeout.js";
 import { addClientToolsToToolCatalog } from "./tool-search-catalog.js";
+import * as toolSearchScheduling from "./tool-search-scheduling.js";
 import { clearToolSearchCatalog } from "./tool-search.js";
 import { jsonResult, type AnyAgentTool } from "./tools/common.js";
 import { createSessionsYieldTool } from "./tools/sessions-yield-tool.js";
@@ -358,7 +359,13 @@ describe("Code Mode subscribed bridge lifecycle", () => {
           awaiting: expectedAwaiting("preparing"),
         });
         if (stopPhase !== "running") {
-          await vi.advanceTimersByTimeAsync(900_001);
+          if ("background" in args) {
+            // Abort before the watchdog captures this still-pending service preparation.
+            vi.setSystemTime(Date.now() + 900_001);
+            harness.runAbortController.abort();
+          } else {
+            await vi.advanceTimersByTimeAsync(900_001);
+          }
           await operation.watchdog.tick(Date.now());
           await vi.waitFor(() =>
             expect(operation.watchdog.snapshot().recovery?.status).not.toBe("pending"),
@@ -830,7 +837,7 @@ describe("Code Mode subscribed bridge lifecycle", () => {
   it.each(executors)(
     "%s does not return a closed snapshot when owner abort races the wait deadline",
     async (executor) => {
-      vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
+      vi.useFakeTimers({ toFake: ["Date", "performance", "setTimeout", "clearTimeout"] });
       const owner = createHarness({
         name: "abort-wait-deadline",
         executor,
@@ -846,7 +853,11 @@ describe("Code Mode subscribed bridge lifecycle", () => {
       owner.add(wrapToolWithBeforeToolCallHook(stalled, { watchdogAttempt, runId: owner.runId }));
       try {
         const execution = owner.run("return await stalled({});", undefined, "deadline-exec");
-        await started.promise;
+        await awaitGateBeforeSettlement(
+          started.promise,
+          execution,
+          "exec settled before stalled started",
+        );
         expect(owner.replyOperation.watchdog.snapshot().tools).toMatchObject([
           {
             toolName: "stalled",
@@ -874,6 +885,7 @@ describe("Code Mode subscribed bridge lifecycle", () => {
   it.each(executors)(
     "%s keeps sequential exclusion after cell cancellation until implementation rejection",
     async (executor) => {
+      vi.useFakeTimers({ toFake: ["Date", "performance", "setTimeout", "clearTimeout"] });
       const harness = createHarness({
         name: "sequential-cancel-reject",
         executor,
@@ -905,18 +917,33 @@ describe("Code Mode subscribed bridge lifecycle", () => {
           controller.signal,
           "cancelled-cell",
         );
-        await started.promise;
+        await awaitGateBeforeSettlement(
+          started.promise,
+          first,
+          "exec settled before the first write started",
+        );
         controller.abort();
         expect(await first).toMatchObject({ status: "failed", code: "aborted" });
         expect(harness.runAbortController.signal.aborted).toBe(false);
         expect(events).toEqual(["1:start"]);
 
-        // The first write outlives its observer; await the worker's real monotonic deadline.
-        const following = await harness.run(
-          "return await ordered_target({});",
-          undefined,
-          "following-cell",
+        // Advance the observer deadline only once the second write reaches the real FIFO.
+        const queued = createDeferred();
+        const schedule = toolSearchScheduling.runScheduledToolSearchCall;
+        using scheduleSpy = vi.spyOn(toolSearchScheduling, "runScheduledToolSearchCall");
+        scheduleSpy.mockImplementationOnce((params) => {
+          const result = schedule(params);
+          queued.resolve();
+          return result;
+        });
+        const second = harness.run("return await ordered_target({});", undefined, "following-cell");
+        await awaitGateBeforeSettlement(
+          queued.promise,
+          second,
+          "exec settled before the second write queued",
         );
+        await vi.advanceTimersByTimeAsync(2_000);
+        const following = await second;
         expect(following.status).toBe("waiting");
         expect(events).toEqual(["1:start"]);
 

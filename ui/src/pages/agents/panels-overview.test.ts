@@ -146,6 +146,12 @@ it("shares the Models row order and opens advanced choices without changing conf
     "Utility fallback model",
     "Decision model",
   ]);
+  expect(
+    container
+      .querySelector("#agent-decision-help")
+      ?.closest("openclaw-tooltip")
+      ?.querySelector('[slot="content"]')?.textContent,
+  ).toBe("Use the global decision model, choose an override, or disable decisions for this agent.");
   expect(onModelChange).not.toHaveBeenCalled();
 });
 
@@ -237,7 +243,7 @@ it("keeps a saved thinking default the model no longer offers", () => {
   const selected = radios.find((radio) => radio.checked)!;
   expect(selected.value).toBe("max");
   expect(segmentLabel(radios[0]!)).toBe("Inherit default (Low)");
-  expect(segmentLabel(selected)).toBe("Maximum");
+  expect(segmentLabel(selected)).toBe("Max");
   expect(selected.disabled).toBe(true);
 });
 

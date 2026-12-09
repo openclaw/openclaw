@@ -17,10 +17,14 @@ suite.define(() => {
         configSnapshot(
           { mcp: { servers: { docs: { ...server, enabled } } } },
           enabled ? "on" : "off",
+          true,
         );
       const gateway = await installMockGateway(page, {
-        featureMethods: [...defaultControlUiFeatureMethods, "mcp.authLogin"],
-        methodResponses: { "config.get": saved(false) },
+        featureMethods: [...defaultControlUiFeatureMethods, "mcp.authLogin", "mcp.authStatus"],
+        methodResponses: {
+          "config.get": saved(false),
+          "mcp.authStatus": { servers: [{ serverName: "docs", state: "unauthenticated" }] },
+        },
       });
       await page.goto(suite.server.baseUrl + "settings/mcp");
       const card = page.locator("openclaw-mcp-servers-card");
@@ -90,7 +94,10 @@ suite.define(() => {
           await name.fill(existing);
           await target.fill("https://another.example.invalid/mcp");
           await add.tap();
-          await expect.poll(() => form.getByRole("alert").textContent()).toContain(existing);
+          await expect
+            .poll(() => form.getByRole("alert").textContent())
+            .toBe(`An MCP server named “${existing}” already exists. Choose an unused name.`);
+          expect(await name.inputValue()).toBe(existing);
           expect(await form.evaluate((el) => el.scrollWidth <= el.clientWidth)).toBe(true);
           expect(
             await form.evaluate((el) => {
@@ -108,11 +115,14 @@ suite.define(() => {
             }),
           ).toBe(true);
           // Retry from the same dialog, without saving a server or dropping the draft.
-          await name.fill("bad name");
+          await name.fill("_notes");
           await add.tap();
           await expect
             .poll(() => form.getByRole("alert").textContent())
-            .toContain("Server names use");
+            .toBe(
+              "Start the name with A–Z, a–z, or 0–9. After that, you can also use dots, dashes, and underscores.",
+            );
+          expect(await name.inputValue()).toBe("_notes");
           expect(await target.inputValue()).toBe("https://another.example.invalid/mcp");
           await add.press("Escape");
           await form.waitFor({ state: "hidden" });

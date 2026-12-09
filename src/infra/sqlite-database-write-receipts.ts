@@ -5,6 +5,10 @@ import { threadId } from "node:worker_threads";
 import { isPromiseLike } from "@openclaw/normalization-core/promise-like";
 import { resolveGlobalSingleton } from "../shared/global-singleton.js";
 import { notifyListeners, registerListener } from "../shared/listeners.js";
+import {
+  sqliteWatchedRowScope,
+  type OpenClawStateWatchedRow,
+} from "../state/openclaw-state-row-watch.js";
 import { sqlPublicationAnchor, type EngineConnection } from "./sql-connection.js";
 import {
   isSqliteDatabaseAdmissionRetired as isRetired,
@@ -75,6 +79,7 @@ export function createSqliteDatabaseWriteReceipts(owner: {
     if (references && Atomics.exchange(new Int32Array(references), 1, 0) > 0) {
       advanceSqliteDatabaseGeneration(record, "writeRevision");
       advanceSqliteDatabaseGeneration(record, "unscopedWriteRevision");
+      advanceSqliteDatabaseGeneration(record, "unknownRowRevision");
       const listeners = owner.writeListeners.get(record);
       if (listeners) {
         notifyListeners(listeners, undefined);
@@ -321,7 +326,7 @@ export function createSqliteDatabaseWriteReceipts(owner: {
     let released = false;
     return {
       read(): number | undefined {
-        if (released || Atomics.load(generation, SqliteDatabaseGenerationSlot.retired) !== 0) {
+        if (released || isRetired(record, generation)) {
           return undefined;
         }
         pending = false;
@@ -366,6 +371,7 @@ export function createSqliteDatabaseWriteReceipts(owner: {
     keys: readonly string[],
     pending?: Set<string> | null,
     schemaRevisionDelta = 0,
+    wildcard: "unscopedWriteRevision" | "unknownRowRevision" = "unscopedWriteRevision",
   ): string {
     const schemaRevision =
       (readSqliteDatabaseGeneration(record, "schemaRevision") + schemaRevisionDelta) | 0;
@@ -396,8 +402,7 @@ export function createSqliteDatabaseWriteReceipts(owner: {
       record.identity,
       record.generationId,
       schemaRevision,
-      (readSqliteDatabaseGeneration(record, "unscopedWriteRevision") + (pending === null ? 1 : 0)) |
-        0,
+      (readSqliteDatabaseGeneration(record, wildcard) + (pending === null ? 1 : 0)) | 0,
       scopes,
     ]);
   }
@@ -530,6 +535,27 @@ export function createSqliteDatabaseWriteReceipts(owner: {
     return `${record.identity}:${record.generationId}:${readSqliteDatabaseGeneration(record, "writeRevision")}`;
   }
 
+  /** Survives writes that the native writer showed left all of these watched rows unchanged. */
+  function readSqliteDatabaseRowTokenForPath(
+    location: string,
+    rows: readonly OpenClawStateWatchedRow[],
+  ): string | undefined {
+    const record = owner.pathAdmission(location);
+    if (!record || isRetired(record)) {
+      return undefined;
+    }
+    const keys = rows.map(([table, key]) => sqliteWatchedRowScope(table, key));
+    ensureWriteScopes(record, keys);
+    // A native writer may have observed a row before this registration, or committed
+    // without publishing its exact changes yet. Neither interval certifies dispatch.
+    for (const references of record.references.values()) {
+      if (Atomics.load(new Int32Array(references), 1) > 0) {
+        return undefined;
+      }
+    }
+    return scopedWriteToken(record, keys, undefined, 0, "unknownRowRevision");
+  }
+
   /** Predict the token published when the current native mutation settles. */
   function readSqliteDatabasePendingWriteToken(connection: EngineConnection): string | undefined {
     const database = sqlPublicationAnchor(connection);
@@ -613,6 +639,7 @@ export function createSqliteDatabaseWriteReceipts(owner: {
     readSqliteDatabaseScopedWriteTokensForPath,
     readSqliteDatabasePendingScopedWriteToken,
     readSqliteDatabaseWriteTokenForPath,
+    readSqliteDatabaseRowTokenForPath,
     readSqliteDatabasePendingWriteToken,
   };
 }

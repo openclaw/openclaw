@@ -1,9 +1,12 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { GATEWAY_OWNER_PROFILE_ID } from "../../packages/gateway-protocol/src/schema/users.js";
 import type { AdmittedRunOperatorAuthority } from "../agents/admitted-run-context.js";
+import { createOperationalRunInstanceRef } from "../agents/operational-run-instance.js";
 import { setRuntimeConfigSnapshot } from "../config/config.js";
 import type { GatewayOperatorRoleDefinition } from "../config/types.gateway.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { decideTurnGrant } from "../gateway/operator-admission.js";
+import { linkUserChannelIdentity } from "../state/user-channel-identities.js";
 import { prepareUserProfileCatalog } from "../state/user-profile-list.js";
 import { setUserProfileRole } from "../state/user-profile-writes.worker.js";
 import { ensureProfileForEmail } from "../state/user-profiles.js";
@@ -102,6 +105,69 @@ const LINKED_JOB = {
 };
 
 describe("admitScheduledOccurrence", () => {
+  it.each([
+    ["cron", "isolated", undefined, ["other"]],
+    ["cron", "session:agent:main:named", { channel: "telegram", to: "123" }, ["other"]],
+    ["cron", "main", { channel: "telegram", to: "123" }, ["other"]],
+    ["cron", "current", { channel: "telegram", to: "123" }, ["other"]],
+    ["event", "isolated", undefined, ["other"]],
+    ["event", "session:agent:main:hook", undefined, ["other"]],
+    ["event", "session:agent:main:hook", { channel: "telegram", to: "123" }, undefined],
+  ] as const)(
+    "scopes Telegram senders for %s %s runs with route %j",
+    async (trigger, sessionTarget, executionSessionDelivery, blocked) => {
+      const cfg: OpenClawConfig = {
+        bindings: [
+          { agentId: "main", match: { channel: "telegram", accountId: "own" } },
+          { agentId: "operations", match: { channel: "telegram", accountId: "OTHER" } },
+          { agentId: "operations", match: { channel: "telegram", accountId: "shared" } },
+          { agentId: "main", match: { channel: "telegram", accountId: "shared" } },
+          {
+            agentId: "operations",
+            match: {
+              channel: "telegram",
+              accountId: "peer-only",
+              peer: { kind: "direct", id: "123" },
+            },
+          },
+          {
+            agentId: "main",
+            match: { channel: "telegram", accountId: "other", peer: { kind: "direct", id: "123" } },
+          },
+          { agentId: "main", match: { channel: "telegram", accountId: "*" } },
+        ],
+      };
+      if (sessionTarget === "current") {
+        readSessionEntryInWorker.mockResolvedValue({
+          sessionId: LINKED_JOB.sourceConversation.sessionId,
+        });
+      }
+      const occurrence = await admitScheduledOccurrence({
+        cfg,
+        job: job({ ...(sessionTarget === "current" ? LINKED_JOB : {}), sessionTarget }),
+        agentId: "main",
+        trigger,
+        ingressBoundary: "gateway.hooks.agent",
+      });
+      const run = await occurrence.mint({ ...RUN, cfg, executionSessionDelivery });
+      if (sessionTarget === "current") {
+        expect(run.result).toMatchObject({ status: "ready", facts: { placement: "child" } });
+      }
+      const instance = createOperationalRunInstanceRef(RUN.runId);
+      try {
+        run.bind(instance, () => {});
+        const targets = readScheduledToolTargets({ operationalRunInstance: instance });
+        expect(targets).toBeDefined();
+        expect(targets?.telegramPostingRestrictions?.map((rule) => rule.accountId)).toEqual(
+          blocked,
+        );
+      } finally {
+        run.release();
+        occurrence.release();
+      }
+    },
+  );
+
   it("rechecks a stored Discord requester's owner status for each occurrence", async () => {
     readSessionEntryInWorker.mockResolvedValue({
       sessionId: "parent-session",
@@ -178,13 +244,22 @@ describe("admitScheduledOccurrence", () => {
       const profile = ensureProfileForEmail("scheduled-requester@example.test");
       using _ = { [Symbol.dispose]: (await prepareUserProfileCatalog()).release };
       const stored = job({ ...LINKED_JOB, ownerProfileId: profile.id });
-      // An admin role is the owner on every entry its agents allow; a member role and an untiered
-      // install keep the answer they had before admission decided it.
-      for (const [assigned, roles, owner] of [
-        ["admin", cfg, true],
-        ["research-admin", cfg, false],
-        ["member", cfg, false],
-        ["member", {}, true],
+      // An admin role is the owner on every entry its agents allow; a role that does not allow the
+      // job's agent refuses the occurrence; a member role and an untiered install keep the answer
+      // they had before admission decided it.
+      for (const [assigned, roles, expected] of [
+        [
+          "admin",
+          cfg,
+          { status: "ready", facts: { authority: { owner: true, basis: "profile-role" } } },
+        ],
+        ["research-admin", cfg, { status: "fail", error: expect.stringContaining('agent "main"') }],
+        ["member", cfg, { status: "ready", facts: { authority: { owner: false, basis: "none" } } }],
+        [
+          "member",
+          {},
+          { status: "ready", facts: { authority: { owner: true, basis: "profile-role" } } },
+        ],
       ] as const) {
         setUserProfileRole(profile.id, assigned);
         setRuntimeConfigSnapshot(roles);
@@ -195,10 +270,79 @@ describe("admitScheduledOccurrence", () => {
           trigger: "cron",
         });
         try {
-          expect((await occurrence.mint({ ...RUN, cfg: roles })).result).toMatchObject({
-            status: "ready",
-            facts: { authority: { owner, basis: owner ? "profile-role" : "none" } },
-          });
+          expect((await occurrence.mint({ ...RUN, cfg: roles })).result).toMatchObject(expected);
+        } finally {
+          occurrence.release();
+        }
+      }
+    }));
+
+  it("applies linked channel restrictions and preserves configured owners", () =>
+    withOpenClawTestState({ scenario: "minimal", prepareProfileCatalog: true }, async () => {
+      readSessionEntryInWorker.mockResolvedValue({
+        sessionId: "parent-session",
+        lifecycleRevision: "rev-1",
+      });
+      const email = "channel-scheduler@example.test";
+      const profile = ensureProfileForEmail(email);
+      const sender = { channelId: "discord", accountId: "default", senderId: "scheduler" };
+      linkUserChannelIdentity(profile.id, sender);
+      const channelRequester = {
+        version: 1 as const,
+        channel: sender.channelId,
+        accountId: sender.accountId,
+        senderId: sender.senderId,
+      };
+      const stored = job({
+        ...LINKED_JOB,
+        payload: { kind: "script", script: "return {};", toolsAllow: ["exec"] },
+        toolsAllowProvenance: { version: 1, source: "authenticated-requester", channelRequester },
+      });
+      const restricted: OpenClawConfig = {
+        gateway: { auth: { identityScopes: { [email]: ["operator.read", "operator.cron"] } } },
+      };
+      const refusal = {
+        status: "fail",
+        error: expect.stringContaining("Your role on this Gateway does not allow it"),
+      };
+      const cases: [OpenClawConfig, string[], Record<string, unknown>][] = [
+        [restricted, ["exec"], refusal],
+        [restricted, ["sessions_history"], { status: "ready" }],
+        [
+          {
+            gateway: {
+              roles: {
+                default: "blocked",
+                definitions: { blocked: { agents: "*", sessions: { others: "none" }, scopes: [] } },
+              },
+            },
+          },
+          [],
+          refusal,
+        ],
+        [
+          { ...restricted, commands: { ownerAllowFrom: ["discord:scheduler"] } },
+          ["exec"],
+          { status: "ready", facts: { authority: { owner: true } } },
+        ],
+        [{}, ["exec"], { status: "ready", facts: { authority: { owner: false } } }],
+      ];
+      setRuntimeConfigSnapshot({});
+      const machineOwned = await mint({ ...stored, ownerProfileId: GATEWAY_OWNER_PROFILE_ID });
+      expect(machineOwned.minted.result).toMatchObject({ status: "ready" });
+      machineOwned.occurrence.release();
+      for (const [cfg, toolsAllow, expected] of cases) {
+        setRuntimeConfigSnapshot(cfg);
+        const occurrence = await admitScheduledOccurrence({
+          cfg,
+          job: stored,
+          agentId: "main",
+          trigger: "cron",
+        });
+        try {
+          expect((await occurrence.mint({ ...RUN, cfg, toolsAllow })).result).toMatchObject(
+            expected,
+          );
         } finally {
           occurrence.release();
         }
@@ -386,6 +530,33 @@ describe("admitScheduledOccurrence", () => {
       facts: { placement: "in-session", principal: { kind: "unbound-parent" } },
     });
   });
+
+  it("reads a key-only job's conversation for memory without holding its generation", async () => {
+    readSessionEntryInWorker.mockResolvedValue({ sessionId: "parent-session" });
+    const { occurrence, minted } = await mint(job({ owner: LINKED_JOB.owner }));
+    expect(occurrence.pause).toBeUndefined();
+    expect(occurrence.childParent).toBeUndefined();
+    expect(prepareSessionGenerationFacts).not.toHaveBeenCalled();
+    expect(minted.result).toMatchObject({
+      status: "ready",
+      facts: {
+        placement: "detached",
+        resources: { memory: { source: "parent", parent: { sessionKey: PARENT_KEY } } },
+      },
+    });
+    occurrence.release();
+  });
+
+  it("runs a key-only job with its own memory when the conversation read fails", async () => {
+    readSessionEntryInWorker.mockRejectedValue(new Error("worker unavailable"));
+    const { occurrence, minted } = await mint(job({ owner: LINKED_JOB.owner }));
+    expect(occurrence.pause).toBeUndefined();
+    expect(minted.result).toMatchObject({
+      status: "ready",
+      facts: { resources: { memory: { source: "run-session" } } },
+    });
+    occurrence.release();
+  });
 });
 
 describe("occurrence pause", () => {
@@ -398,7 +569,7 @@ describe("occurrence pause", () => {
     },
   });
 
-  it("does not read anything for jobs without an exact parent link", async () => {
+  it("does not read anything for jobs without a parent", async () => {
     expect((await admit(job())).pause).toBeUndefined();
     expect(readSessionEntryInWorker).not.toHaveBeenCalled();
   });

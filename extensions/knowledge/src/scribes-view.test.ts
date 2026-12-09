@@ -12,16 +12,57 @@ import {
 
 afterEach(() => document.body.replaceChildren());
 
+it("separates what a finished scribe said from writes confirmed in that turn", async () => {
+  const name = "Scribe · Learn from Memory";
+  const { render, invoke, ui } = fixture({
+    sessions: { [name]: { key: "s-mem", sessionId: "memory-1", displayName: name } },
+    history: {
+      "s-mem": [
+        { role: "user", timestamp: 2000, content: "Import from Memory" },
+        { role: "assistant", timestamp: 4000, content: "Scribe status: done — 1 claim written." },
+      ],
+    },
+  });
+  const write = (ms: number, id: string, kind = "claim") => ({
+    at: new Date(ms).toISOString(),
+    id,
+    kind,
+  });
+  const earlier = write(1000, "old-claim");
+  invoke.mockResolvedValue({ items: [earlier], nextBefore: null });
+  const list = await render();
+  expect(list.textContent).toContain("Done · No saves found for this run");
+  expect(list.textContent).not.toContain("1 claim written");
+  expect(invoke).toHaveBeenCalledWith(
+    "session_activity",
+    expect.objectContaining({
+      sessionKey: "s-mem",
+      sessionId: "memory-1",
+      filter: "write",
+    }),
+  );
+  ui.s.scribe = "memory";
+  const claim = write(3000, "new-claim");
+  invoke.mockResolvedValue({ items: [write(3500, "new-claim"), claim, earlier], nextBefore: null });
+  const detail = await render();
+  expect(detail.textContent).toContain("1 claim saved");
+  expect(detail.textContent).toContain("Scribe reported: 1 claim written.");
+  invoke.mockResolvedValue({ items: [write(3500, "page", "page"), claim], nextBefore: 1 });
+  expect((await render()).textContent).toContain("At least 2 records saved");
+  invoke.mockRejectedValue(new Error("offline"));
+  expect((await render()).textContent).toContain("Couldn’t check what was saved");
+});
+
 it("asks for the Granola plugin before the Granola scribe can start", async () => {
   const { render } = fixture({});
   const view = await render();
   const row = buttonNamed(view, "Install Granola…").closest(".scribe-row")!;
-  expect(row.textContent).toContain("Needs the Granola plugin, which is not installed");
+  expect(row.textContent).toContain("The Granola plugin isn’t installed");
   expect(buttonNamed(row, "Set up…").disabled).toBe(true);
 
   const signIn = await fixture({ granola: { installed: true, enabled: true } }).render();
   const signInRow = buttonNamed(signIn, "Connect Granola…").closest(".scribe-row")!;
-  expect(signInRow.textContent).toContain("not connected to your Granola account");
+  expect(signInRow.textContent).toContain("Granola is installed, but its connection isn’t ready");
   expect(buttonNamed(signInRow, "Set up…").disabled).toBe(true);
 });
 
@@ -71,40 +112,12 @@ it("starts the Granola scribe once the plugin is connected", async () => {
   ]);
 });
 
-it("shows an On Granola scribe's weekday schedule and a disconnected plugin in its detail", async () => {
-  const { render, ui } = fixture({
-    sessions: {
-      "Scribe · Learn from Granola": {
-        key: "s-granola",
-        displayName: "Scribe · Learn from Granola",
-      },
-    },
-    jobs: [
-      {
-        ...reviewJob,
-        id: "job-granola",
-        declarationKey: "knowledge:scribe:granola",
-        sessionTarget: "session:s-granola",
-        schedule: { kind: "cron", expr: "0 10,14,18 * * 1-5" },
-      },
-    ],
-    granola: { installed: true, enabled: true },
-  });
-  ui.s.scribe = "granola";
-  const view = await render();
-  expect(view.textContent).toMatch(/ScheduleWeekdays, 10:00\sAM, 2:00\sPM and 6:00\sPM/);
-  expect(view.textContent).toContain(
-    "SourceGranola plugin installed, not connected to your Granola account",
-  );
-  expect(buttonNamed(view, "Connect Granola…")).toBeTruthy();
-});
-
 it("starts a conversations scribe: creates its titled conversation and sends the prompt shown", async () => {
   const { render, create, calls, ui, load, page } = fixture({});
   const view = await render();
   buttonNamed(view, "Set up…").click();
   const dialog = page.querySelector("dialog")!;
-  expect(dialog.textContent).toContain("148 conversations in your sidebar.");
+  expect(dialog.textContent).toContain("148 sessions in your sidebar.");
   (dialog.querySelector("#scribe-often-once") as HTMLInputElement).click();
   (dialog.querySelector("#scribe-which-all") as HTMLInputElement).click();
   const select = dialog.querySelector("select")!;
@@ -130,6 +143,7 @@ it("starts a conversations scribe: creates its titled conversation and sends the
     sessionKey: "agent:main:dock:new",
     agentId: "main",
     message: expected,
+    toolBindings: { knowledge_scribe: "conversations" },
     idempotencyKey: expect.stringMatching(
       /^knowledge:scribe:conversations:agent:main:dock:new:[0-9a-f-]{36}$/,
     ),
@@ -150,7 +164,9 @@ it.each([
   expect(dialog.querySelector("legend")?.textContent).toBe("How often");
   expect((dialog.querySelector("#scribe-review-weekly") as HTMLInputElement).checked).toBe(true);
   expect(dialog.textContent).toContain("Sundays at 3:45 AM.");
-  expect(dialog.textContent).toContain("Each run is an agent turn over every unlinked claim");
+  expect(dialog.textContent).toContain(
+    "Each run uses one agent reply to review every unlinked claim",
+  );
   if (pick) {
     (dialog.querySelector(pick) as HTMLInputElement).click();
   }
@@ -227,7 +243,7 @@ it("restarts a turned-off scribe's automation in its existing conversation", asy
   buttonNamed(view, "Set up…").click();
   const dialog = page.querySelector("dialog")!;
   expect(dialog.textContent).toContain("(created if needed)");
-  expect(dialog.textContent).toContain("Runs use the conversation’s model settings.");
+  expect(dialog.textContent).toContain("Runs use the scribe session’s model settings.");
   buttonNamed(dialog, "Start").click();
   await vi.waitFor(() => expect(calls.some(([method]) => method === "cron.run")).toBe(true));
   expect(create).not.toHaveBeenCalled();
@@ -245,8 +261,11 @@ it("keeps the start dialog open with the error when the Gateway rejects the star
   expect(dialog.textContent).toContain("8 KB in Main’s workspace.");
   buttonNamed(dialog, "Start import").click();
   await vi.waitFor(() =>
-    expect(dialog.querySelector(".knowledge-error")?.textContent).toContain("missing scope"),
+    expect(dialog.querySelector(".knowledge-error")?.textContent).toContain(
+      "Couldn’t confirm the scribe started. Your choices and prompt are still here.",
+    ),
   );
+  expect(dialog.textContent).not.toContain("missing scope");
   expect(dialog.open).toBe(true);
 });
 
@@ -260,7 +279,9 @@ it("retries a failed start in the conversation it already created", async () => 
   });
   buttonNamed(dialog, "Turn on").click();
   await vi.waitFor(() =>
-    expect(dialog.querySelector(".knowledge-error")?.textContent).toContain("Gateway restarting"),
+    expect(dialog.querySelector(".knowledge-error")?.textContent).toContain(
+      "Couldn’t confirm the scribe started.",
+    ),
   );
   buttonNamed(dialog, "Turn on").click();
   await vi.waitFor(() => expect(dialog.open).toBe(false));
@@ -322,13 +343,13 @@ it("lets a writer without administrator access run a scribe once, but not schedu
   const view = await render();
   // Without an administrator the page never rewrites earlier automations.
   expect(calls.some(([method]) => method === "cron.remove" || method === "cron.add")).toBe(false);
-  expect(view.textContent).toContain("Scribe automations need a Gateway administrator");
+  expect(view.textContent).toContain("Managing a scribe’s automation requires admin access");
   const setUp = buttonNamed(view, "Set up…");
   expect(setUp.disabled).toBe(false);
   setUp.click();
   const dialog = page.querySelector("dialog")!;
   expect(buttonNamed(dialog, "Start").disabled).toBe(true);
-  expect(dialog.textContent).toContain("needs a Gateway administrator");
+  expect(dialog.textContent).toContain("requires admin access");
   (dialog.querySelector("#scribe-often-once") as HTMLInputElement).click();
   expect(buttonNamed(dialog, "Start").disabled).toBe(false);
   dialog.remove();
@@ -355,7 +376,9 @@ it.each([false, true])(
     ui.s.scribe = "claim-consolidation";
     let view = await render();
     expect(view.textContent).toContain("1 recent run, all succeeded");
-    expect(view.querySelector(".scribe-run span")?.textContent).toBe("9 filed · 2 pages created");
+    expect(view.querySelector(".scribe-run span")?.textContent).toBe(
+      "Scribe reported: 9 filed · 2 pages created",
+    );
     expect(view.textContent).toContain("Alert after 2 failed runs");
     expect(view.textContent).toMatch(/Weekly on Sunday, 3:45\sAM/);
     buttonNamed(view, "Run now").click();
@@ -385,7 +408,7 @@ it.each([false, true])(
     expect(calls.filter(([method]) => method === "cron.run")).toHaveLength(1);
     job.enabled = true;
     view = await render();
-    buttonNamed(view, "Open conversation").click();
+    buttonNamed(view, "Open session").click();
     expect(open).toHaveBeenCalledWith({ sessionKey: "s-review", agentId: "main" });
     buttonNamed(view, "Remove automation…").click();
     const confirm = page.querySelector("dialog")!;
@@ -612,16 +635,22 @@ it("reports a skipped run that could not complete as failed", async () => {
         ts: 1_793_000_000_000,
         status: "skipped",
         completionStatus: "failed",
-        error: "agent tool caller authority is no longer active",
+        error: "agent tool caller authority is no longer active: synthetic-private-detail",
       },
     ],
   });
+  ui.errorText = (error) => String(error).replace("synthetic-private-detail", "[redacted]");
   ui.s.scribe = "claim-consolidation";
   const view = await render();
-  expect(view.textContent).toContain("1 of 1 recent run failed");
-  expect(view.querySelector(".scribe-run")?.textContent).toContain(
-    "agent tool caller authority is no longer active",
+  expect(view.textContent).toContain("Recent runs: 1 of 1 failed");
+  const details = view.querySelector<HTMLDetailsElement>(".scribe-run details")!;
+  expect(details.open).toBe(false);
+  expect(details.querySelector("summary")?.textContent).toBe("Show details");
+  expect(details.querySelector("p")?.textContent).toBe(
+    "agent tool caller authority is no longer active: [redacted]",
   );
+  expect(view.textContent).not.toContain("synthetic-private-detail");
+  expect(view.querySelector(".scribe-run button")).toBeNull();
   expect(view.querySelector(".scribe-run .scribe-chip-warn")?.textContent).toBe("Failing");
 });
 
@@ -695,7 +724,7 @@ it("repairs an archived scribe by restoring its conversation and turning it on",
   });
   ui.s.scribe = "claim-consolidation";
   const view = await render();
-  expect(view.querySelector(".scribe-chip-warn")?.textContent).toBe("Conversation not found");
+  expect(view.querySelector(".scribe-chip-warn")?.textContent).toBe("Session unavailable");
   expect(buttonNamed(view, "Run now")).toBeUndefined();
   buttonNamed(view, "Repair").click();
   await vi.waitFor(() => expect(calls.at(-1)?.[0]).toBe("cron.update"));
@@ -777,6 +806,7 @@ it("starts a failed one-time scribe again from the start dialog with a new attem
     sessionKey: "s-mem",
     agentId: "main",
     message: setupPrompt(scribeSetup("memory", "once", defaultOptions("memory"), timezone)),
+    toolBindings: { knowledge_scribe: { kind: "memory", sources: ["memory-md", "daily-notes"] } },
     idempotencyKey: expect.stringMatching(/^knowledge:scribe:memory:s-mem:[0-9a-f-]{36}$/),
   });
 });
@@ -809,7 +839,16 @@ it("recovers a conversation whose start never arrived or whose once turn stopped
   await vi.waitFor(() => expect(calls.at(-1)![1]!.sessionKey).toBe("s-mem-stopped"));
 });
 
-it("shows a Run now the scheduler refused instead of reporting it running", async () => {
+it.each([
+  [
+    "ownerless",
+    "Couldn’t start the run because OpenClaw couldn’t determine which agent should run this automation. Open Automations and select an agent for it.",
+  ],
+  [
+    "invalid-spec",
+    "OpenClaw couldn’t start the run with this automation’s current settings. Review its settings in Automations.",
+  ],
+])("shows recovery guidance for a %s Run now refusal", async (reason, copy) => {
   const { render, ui, request, load } = fixture({
     sessions: reviewSession,
     jobs: [reviewJob],
@@ -818,14 +857,10 @@ it("shows a Run now the scheduler refused instead of reporting it running", asyn
   const view = await render();
   const answer = request.getMockImplementation()!;
   request.mockImplementation(async (method: string, params?: Record<string, unknown>) =>
-    method === "cron.run" ? { ok: true, ran: false, reason: "ownerless" } : answer(method, params),
+    method === "cron.run" ? { ok: true, ran: false, reason } : answer(method, params),
   );
   buttonNamed(view, "Run now").click();
-  await vi.waitFor(() =>
-    expect(view.querySelector(".knowledge-error")?.textContent).toContain(
-      "the automation lost its owner",
-    ),
-  );
+  await vi.waitFor(() => expect(view.querySelector(".knowledge-error")?.textContent).toBe(copy));
   expect(ui.announce).not.toHaveBeenCalledWith("Run requested for Knowledge Consolidation.");
   expect(load).not.toHaveBeenCalled();
 });
@@ -842,9 +877,11 @@ it("keeps failed run-history reads distinct from an empty history and recovers o
   });
   const failed = await render();
   expect(failed.querySelector(".scribe-history")?.textContent).toContain(
-    "Could not load recent runs.",
+    "Couldn’t load recent runs.",
   );
-  expect(failed.querySelector(".scribe-history")?.textContent).not.toContain("No runs yet.");
+  expect(failed.querySelector(".scribe-history")?.textContent).not.toContain(
+    "No recent runs to show.",
+  );
   request.mockImplementation(original);
   expect((await render()).querySelector(".scribe-history")?.textContent).toContain(
     "9 filed · 2 pages created",

@@ -71,11 +71,11 @@ export type GatewayRestartDecision =
     };
 
 export function resolveGatewayRestartDecision(): GatewayRestartDecision {
-  if (isTruthyEnvValue(process.env.OPENCLAW_NO_RESPAWN)) {
-    return { mode: "disabled", reason: "no-respawn" };
-  }
   if (process.env.OPENCLAW_LAUNCHER_IPC === "1") {
     return { mode: "supervised", supervisor: "launcher" };
+  }
+  if (isTruthyEnvValue(process.env.OPENCLAW_NO_RESPAWN)) {
+    return { mode: "disabled", reason: "no-respawn" };
   }
   const supervisor = detectGatewayRespawnSupervisor(process.env);
   if (supervisor) {

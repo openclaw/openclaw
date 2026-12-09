@@ -19,8 +19,9 @@ type RetainedRuntimeAuthority = {
 /**
  * Finds the places an earlier updater could have retained its runtime and returns a
  * maintenance pass over them. Doctor's inspection and repair passes share it.
+ * @public The shipped 2026.11.11 updater imports this binding after package replacement.
  */
-async function prepareRetainedUpdateRuntimeMaintenance(
+export async function prepareRetainedUpdateRuntimeMaintenance(
   env: NodeJS.ProcessEnv,
   options?: { inspectService?: boolean; packageRoots?: readonly string[] },
 ) {

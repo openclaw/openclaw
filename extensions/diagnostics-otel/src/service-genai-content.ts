@@ -164,8 +164,8 @@ function redactInternalReasoningParts(value: unknown): unknown {
       delete redacted[field];
     }
     // Image bytes too large for any attribute could only be exported as a truncated,
-    // undecodable base64 prefix, yet redacting them dominated content capture
-    // (#158116). Keep the part and its MIME type; drop the bytes.
+    // undecodable base64 prefix, yet redacting them dominated content capture.
+    // Keep the part and its MIME type; drop the bytes.
     if (
       part.type === "image" &&
       typeof part.data === "string" &&

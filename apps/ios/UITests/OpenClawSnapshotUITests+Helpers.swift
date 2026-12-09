@@ -61,8 +61,11 @@ extension OpenClawSnapshotUITests {
         app.descendants(matching: .any).matching(identifier: "chat-agent-identity").firstMatch
     }
 
-    func readinessMarker(in app: XCUIApplication) -> XCUIElement {
-        app.descendants(matching: .any)[Self.appReadinessAccessibilityIdentifier]
+    func readinessMarker(in app: XCUIApplication, destination: String? = nil) -> XCUIElement {
+        let markers = app.otherElements.matching(identifier: Self.appReadinessAccessibilityIdentifier)
+        guard let destination else { return markers.element }
+        // Match the value in the app's accessibility snapshot, not in a second runner-side lookup.
+        return markers.matching(NSPredicate(format: "value == %@", "ready:\(destination)")).element
     }
 
     func destinationAnchor(in app: XCUIApplication, destination: String) -> XCUIElement {
@@ -79,6 +82,7 @@ extension OpenClawSnapshotUITests {
         for target: ScreenshotTarget,
         appearance: String? = "dark",
         screenshotMode: Bool = true,
+        initialSidebarVisible: Bool = false,
         additionalArguments: [String] = [])
     {
         self.terminateCurrentApp()
@@ -87,6 +91,7 @@ extension OpenClawSnapshotUITests {
             for: target,
             appearance: appearance,
             screenshotMode: screenshotMode,
+            initialSidebarVisible: initialSidebarVisible,
             additionalArguments: additionalArguments)
         app.launch()
         self.app = app
@@ -94,19 +99,17 @@ extension OpenClawSnapshotUITests {
         if screenshotMode {
             self.dismissScreenshotNotificationPrompt()
         }
-        let readiness = self.readinessMarker(in: app)
+        let readiness = self.readinessMarker(in: app, destination: screenshotMode ? target.initialDestination : nil)
         XCTAssertTrue(
             readiness.waitForExistence(timeout: 8),
-            "OpenClaw root readiness marker did not appear")
-        if screenshotMode {
-            self.waitForValue("ready:\(target.initialDestination)", of: readiness, timeout: 8)
-        }
+            "OpenClaw root did not become ready for \(target.name)")
     }
 
     func configuredApp(
         for target: ScreenshotTarget,
         appearance: String?,
         screenshotMode: Bool,
+        initialSidebarVisible: Bool = false,
         additionalArguments: [String]) -> XCUIApplication
     {
         let app = XCUIApplication()
@@ -117,7 +120,7 @@ extension OpenClawSnapshotUITests {
             "--openclaw-initial-destination",
             target.initialDestination,
             "--openclaw-sidebar-visibility",
-            "hidden",
+            initialSidebarVisible ? "visible" : "hidden",
             "--openclaw-ui-test-readiness",
         ]
         if screenshotMode {
@@ -285,7 +288,7 @@ extension OpenClawSnapshotUITests {
     }
 
     func selectSidebarDestination(
-        _ title: String,
+        _ name: String,
         file: StaticString = #filePath,
         line: UInt = #line) throws
     {
@@ -297,14 +300,13 @@ extension OpenClawSnapshotUITests {
         }
 
         let destination = app.buttons.matching(NSPredicate(
-            format: "label == %@ OR label BEGINSWITH %@",
-            title,
-            "\(title),")).firstMatch
+            format: "identifier == %@ OR label == %@ OR label BEGINSWITH %@",
+            name, name, "\(name),")).firstMatch
         XCTAssertTrue(destination.waitForExistence(timeout: 5), file: file, line: line)
         self.waitForHittable(true, of: destination)
         destination.tap()
 
-        if title == "Settings" {
+        if name == "Settings" {
             XCTAssertTrue(
                 app.descendants(matching: .any)["SettingsHub.Native"].waitForExistence(timeout: 5),
                 file: file,
@@ -369,7 +371,8 @@ extension OpenClawSnapshotUITests {
 
     func startPairedLiveGatewayApp(
         initialTab: String,
-        initialDestination: String) throws -> XCUIApplication
+        initialDestination: String,
+        appearance: String? = nil) throws -> XCUIApplication
     {
         try XCTSkipUnless(
             ProcessInfo.processInfo.environment["OPENCLAW_IOS_LIVE_GATEWAY"] == "1",
@@ -389,6 +392,7 @@ extension OpenClawSnapshotUITests {
             "-AppleLanguages", "(en)",
             "-AppleLocale", "en_US",
         ]
+        if let appearance { app.launchArguments += ["--openclaw-appearance", appearance] }
         app.launch()
         self.app = app
 
@@ -647,7 +651,7 @@ extension OpenClawSnapshotUITests {
             line: line)
     }
 
-    func sendFixtureChatMessage(_ text: String) {
+    func sendFixtureChatMessage(_ text: String) throws {
         guard let app else {
             XCTFail("Fixture app is unavailable")
             return
@@ -659,14 +663,13 @@ extension OpenClawSnapshotUITests {
 
         let send = app.buttons["chat-send-message"]
         XCTAssertTrue(send.waitForExistence(timeout: 3))
-        app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.2)).tap()
-        XCTAssertTrue(app.keyboards.firstMatch.waitForNonExistence(timeout: 3))
         send.tap()
 
         XCTAssertTrue(app.staticTexts[text].waitForExistence(timeout: 5))
         XCTAssertTrue(
             app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "I can help with"))
                 .firstMatch.waitForExistence(timeout: 5))
+        try self.dismissChatKeyboardThroughTranscript(in: app)
     }
 
     func attachScreenshot(named name: String) {

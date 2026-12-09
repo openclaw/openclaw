@@ -148,6 +148,7 @@ function createChatModelControls(props: ModelControlsViewProps): Accessor<{
       currentOverride: rawCurrentOverride,
       defaultModel,
       defaultLabel,
+      brandedLabel,
       modelOverrideSource,
       options: selectOptions,
     } = resolveChatModelSelectState(
@@ -217,6 +218,8 @@ function createChatModelControls(props: ModelControlsViewProps): Accessor<{
         ...(catalogEntry?.runtimeChoices?.length && !runtimeSelectionLocked
           ? { agentRuntime: agentRuntime?.id ?? null, agentRuntimeId: agentRuntime?.id }
           : {}),
+        catalogBacked: true,
+        catalogName: catalogEntry?.name.trim(),
         commitValue: isDefault ? "" : option.value,
         isDefault,
         value: option.value,
@@ -253,6 +256,8 @@ function createChatModelControls(props: ModelControlsViewProps): Accessor<{
           continue;
         }
         options.push({
+          catalogBacked: true,
+          catalogName: pickerOption.catalogName,
           value: option.value,
           commitValue: option.value,
           isDefault: false,
@@ -389,6 +394,10 @@ function createChatModelControls(props: ModelControlsViewProps): Accessor<{
       selectedAgentRuntime,
       sessionModelPinned,
       committedModelLabel,
+      triggerBrandedLabel:
+        brandedLabel && selectedEntry && (!modelSelectionLocked || currentOverride)
+          ? resolveChatModelPickerLabel(selectedEntry, brandedLabel, triggerRuntime)
+          : undefined,
       triggerRuntime,
     };
   });
@@ -461,6 +470,7 @@ function createChatModelControls(props: ModelControlsViewProps): Accessor<{
       selectedAgentRuntime,
       sessionModelPinned,
       committedModelLabel,
+      triggerBrandedLabel,
       triggerRuntime,
     } = selection();
     const catalogState = props.modelCatalogState;
@@ -619,6 +629,7 @@ function createChatModelControls(props: ModelControlsViewProps): Accessor<{
           !props.modelSelectionLocked
             ? ""
             : formatPickerModelLabel(committedModelLabel),
+        triggerBrandedLabel,
         triggerModelValue: currentOverride || undefined,
         triggerStatusLabel: props.modelSelectionLocked
           ? undefined

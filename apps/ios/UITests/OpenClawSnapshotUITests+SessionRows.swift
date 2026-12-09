@@ -1,6 +1,22 @@
 import XCTest
 
 extension OpenClawSnapshotUITests {
+    func testTranscriptSessionLinkOpensTargetOrShowsUnavailable() throws {
+        self.launchApp(for: Self.chatScreenshotTarget, additionalArguments: [
+            "--openclaw-chat-switch-fixture", "--openclaw-session-links-fixture",
+        ])
+        let app = try XCTUnwrap(self.app)
+        let missing = app.links["Previous plan"]
+        XCTAssertTrue(missing.waitForExistence(timeout: 8))
+        missing.tap()
+        let toast = app.staticTexts["Toast.Text"]
+        XCTAssertTrue(toast.waitForExistence(timeout: 4))
+        XCTAssertEqual(toast.label, "Couldn’t open this session.")
+        XCTAssertTrue(missing.exists, "The source chat stays open")
+        app.links["Launch plan"].tap()
+        XCTAssertTrue(app.staticTexts["The launch plan is ready for review."].waitForExistence(timeout: 8))
+    }
+
     private static let sessionRowsTarget = ScreenshotTarget(
         initialTab: "control",
         initialDestination: "sessions",
@@ -37,6 +53,21 @@ extension OpenClawSnapshotUITests {
         app.swipeUp()
         XCTAssertTrue(self.sessionRow("rows-icon-sizes", in: app).waitForExistence(timeout: 5))
         self.attachScreenshot(named: "session-rows-bottom")
+    }
+
+    func testSessionsSeparateGroupsMoreThanNeighboringRows() throws {
+        try XCTSkipIf(UIDevice.current.userInterfaceIdiom != .phone, "Phone Sessions page")
+        self.launchApp(for: Self.sessionRowsTarget, additionalArguments: [
+            "--openclaw-session-states-fixture",
+            "-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryL",
+        ])
+        let app = try XCTUnwrap(self.app)
+        let previous = self.sessionRow("rows-rate-limit", in: app)
+        let last = self.sessionRow("rows-failed-plain", in: app)
+        let nextHeader = app.buttons["Sessions.Group.working"]
+        XCTAssertTrue(nextHeader.waitForExistence(timeout: 8))
+        XCTAssertTrue(previous.exists && last.exists)
+        XCTAssertGreaterThan(nextHeader.frame.midY - last.frame.midY, last.frame.midY - previous.frame.midY)
     }
 
     /// At the largest text size, a row with a state line still ends above the next one.

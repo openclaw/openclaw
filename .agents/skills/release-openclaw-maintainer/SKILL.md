@@ -76,8 +76,10 @@ Reuse candidates, add discoveries from main/sibling releases, and update each
 release's assessments immediately after every backport adaptation, including
 new validation failures and their resolution. Parallel release owners may need
 the same fix or adaptation before this release finishes. If access is
-unavailable, keep each pending update in local evidence and sync later. This is
-recommended bookkeeping, not another release gate.
+unavailable, keep each pending update in local evidence and sync later. The
+[scoped ledger review](references/hotfix-ledger-management.md#scoped-ledger-review)
+is required: decide the fixes from the last two same-line releases, the pinned
+main intake window before freeze.
 
 ## Fast-track publication uses GitHub approval
 

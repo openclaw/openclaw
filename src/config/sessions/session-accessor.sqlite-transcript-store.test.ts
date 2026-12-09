@@ -11,11 +11,14 @@ import {
   withOpenClawTestState,
   type OpenClawTestState,
 } from "../../test-utils/openclaw-test-state.js";
+import { readSessionTranscriptBoundedMessageTailPage } from "./session-accessor.sqlite-active-events.js";
 import type { TranscriptEvent } from "./session-accessor.sqlite-contract.js";
 import { readActiveTranscriptStats } from "./session-accessor.sqlite-history.test-support.js";
 import {
   readTranscriptEventAtSeqInTransaction,
   readTranscriptEventRows,
+  readTranscriptEventRowsDigest,
+  readTranscriptSnapshot,
   readTranscriptStatsSync,
   readTranscriptStorageRows,
   type SqliteTranscriptSnapshotRow,
@@ -50,6 +53,27 @@ const mediaMessage = (id: string, content: string) =>
     MediaPaths: ["/media/a.png"],
     MediaTypes: ["image/png"],
   });
+
+it("returns parsed transcript events with a digest instead of retaining raw rows", async () => {
+  await withOpenClawTestState({ label: "transcript-snapshot-digest" }, async (state) => {
+    const { scope, owner, replace } = createTranscriptFixture(state, "snapshot-digest");
+    replace([
+      messageEvent("snapshot-user", null, { role: "user", content: "question" }),
+      messageEvent("snapshot-assistant", "snapshot-user", {
+        role: "assistant",
+        content: "answer",
+      }),
+    ]);
+
+    const expectedEvents = readTranscriptEventRows(owner, scope.sessionId).map(({ eventJson }) =>
+      JSON.parse(eventJson),
+    );
+    expect(readTranscriptSnapshot(owner, scope.sessionId)).toEqual({
+      events: expectedEvents,
+      digest: readTranscriptEventRowsDigest(owner, scope.sessionId),
+    });
+  });
+});
 
 it("captures the replacement's stored rows after media normalization and duplicate filtering", async () => {
   await withOpenClawTestState({ label: "replacement-snapshot" }, async (state) => {
@@ -97,6 +121,35 @@ it("captures the replacement's stored rows after media normalization and duplica
       .prepare("SELECT event_id FROM transcript_event_identities WHERE session_id = ?")
       .all(scope.sessionId);
     expect(identities).toEqual([]);
+  });
+});
+
+it("returns a replacement digest without rereading stored transcript payloads", async () => {
+  await withOpenClawTestState({ label: "replacement-digest-work" }, async (state) => {
+    const { scope, owner, db, write } = createTranscriptFixture(state, "replacement-digest-work");
+    const events = [
+      messageEvent("digest-user", null, { role: "user", content: "question" }),
+      messageEvent("digest-assistant", "digest-user", { role: "assistant", content: "answer" }),
+    ];
+    using reads = observeSql(db, ["payload"], (sql) =>
+      /^select .*"event_json".* from "transcript_events" /i.test(sql) ? "payload" : null,
+    );
+    const digest = write((database) =>
+      replaceSqliteTranscriptEventsInTransaction(database, scope, events, {
+        captureSnapshotDigest: true,
+      }),
+    );
+    expect(reads.textBytes.payload).toBe(0);
+    expect(reads.blobBytes.payload).toBe(0);
+    reads.restore();
+    expect(digest).toEqual(readTranscriptEventRowsDigest(owner, scope.sessionId));
+
+    const emptyDigest = write((database) =>
+      replaceSqliteTranscriptEventsInTransaction(database, scope, [], {
+        captureSnapshotDigest: true,
+      }),
+    );
+    expect(emptyDigest).toEqual(readTranscriptEventRowsDigest(owner, scope.sessionId));
   });
 });
 
@@ -246,24 +299,45 @@ function createRewriteFixture(state: OpenClawTestState, events: readonly unknown
   return { db, snapshot, rewrite, scope, write, setKeyOwner };
 }
 
-it("preserves admission for the first exact native identity of an accepted steer", async () => {
-  await withRewriteFixture(({ snapshot, rewrite }) => {
-    const before = snapshot().generation;
-    const metadata = {
-      steerTargetRunId: "active-run",
-      importedFrom: "claude-cli",
-      cliSessionId: "native-session",
-      externalId: "input-1",
-    };
-    const message = { ...rewriteEvents[1].message, __openclaw: metadata };
-    rewrite(rewriteMessage(1, message));
-    expect(snapshot().generation).toBe(before);
-    rewrite(
-      rewriteMessage(1, { ...message, __openclaw: { ...metadata, externalId: "different" } }),
+it.each([
+  {
+    name: "an accepted steer",
+    message: rewriteEvents[1].message,
+    correlation: { steerTargetRunId: "active-run" },
+  },
+  {
+    name: "a delivered reply",
+    message: { ...rewriteEvents[2].message, provider: "openclaw", model: "delivery-mirror" },
+    correlation: {},
+  },
+])(
+  "preserves admission for the first exact native identity of $name",
+  async ({ message, correlation }) => {
+    const entry = messageEvent("entry", null, message);
+    const withCheckpoint = (externalId: string) => ({
+      ...entry,
+      message: {
+        ...message,
+        __openclaw: {
+          ...correlation,
+          importedFrom: "claude-cli",
+          cliSessionId: "native-session",
+          externalId,
+        },
+      },
+    });
+    await withRewriteFixture(
+      ({ snapshot, rewrite }) => {
+        const before = snapshot().generation;
+        rewrite(withCheckpoint("first"), 0);
+        expect(snapshot().generation).toBe(before);
+        rewrite(withCheckpoint("different"), 0);
+        expect(snapshot().generation).not.toBe(before);
+      },
+      [entry],
     );
-    expect(snapshot().generation).not.toBe(before);
-  });
-});
+  },
+);
 
 it("preserves the generation when initially recording identical model prompt text", async () => {
   await withRewriteFixture(({ snapshot, rewrite }) => {
@@ -528,6 +602,31 @@ function replaceTranscriptSuffixForTest(
     });
   }, scope);
 }
+
+it("rebuilds a suffix whose selected anchor is removed by the same rewrite", async () => {
+  const header = { type: "session", id: "header" };
+  const root = messageEvent("first", null, { role: "user", content: "first" });
+  const parent = messageEvent("parent", "first", { role: "assistant", content: "parent" });
+  const tail = messageEvent("tail", "parent", { role: "user", content: "tail" });
+  const events = [header, root, parent, tail];
+  await withRewriteFixture(async ({ scope, snapshot }) => {
+    await waitForSessionTranscriptIndexReconcile(scope);
+    const options = { maxMessages: 10, maxBytes: 64 * 1024, offset: 0 };
+    expect(readSessionTranscriptBoundedMessageTailPage(scope, options).totalMessages).toBe(3);
+
+    // The retained message still names its removed parent. Canonical navigation keeps the
+    // reachable suffix, but the incremental planner must not retain that deleted anchor.
+    replaceTranscriptSuffixForTest(scope, events, [header, tail], 1);
+    await waitForSessionTranscriptIndexReconcile(scope);
+
+    const page = readSessionTranscriptBoundedMessageTailPage(scope, options);
+    expect(page.totalMessages).toBe(1);
+    expect(page.events.map(({ event }) => event)).toEqual([tail]);
+    expect(snapshot().active).toEqual([
+      expect.objectContaining({ active_position: 0, event_seq: 1, message_position: 0 }),
+    ]);
+  }, events);
+});
 
 it.each([0, 1])("preserves an intervening append before replacing prefix %i", async (prefix) => {
   await withRewriteFixture(({ snapshot, scope, write }) => {

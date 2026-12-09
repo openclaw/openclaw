@@ -18,7 +18,7 @@ import {
   readToolOutputSchemaVariants,
   selectToolOutputSchema,
 } from "./schema/tool-output-schema.js";
-import { getToolContractFailureCode } from "./tool-contract-error.js";
+import { getToolContractFailure } from "./tool-contract-error.js";
 import { ToolSearchRuntime } from "./tool-search-runtime.js";
 import type { ToolSearchToolContext } from "./tool-search-types.js";
 import {
@@ -38,11 +38,10 @@ function rewriteOperation(operation = "remove") {
   initializeGlobalHookRunner(
     createMockPluginRegistry([{ hookName: "before_tool_call", handler: hook }]),
   );
-  return hook;
 }
 
 async function expectContractFailure(result: Promise<unknown>, code = "output_contract") {
-  expect(getToolContractFailureCode(await result.catch((error: unknown) => error))).toBe(code);
+  expect(getToolContractFailure(await result.catch((error: unknown) => error))?.code).toBe(code);
 }
 
 function operationSchema(
@@ -291,7 +290,7 @@ describe("Tool Search input-dependent output contracts", () => {
       if (accepted) {
         expect(result).toEqual(output);
       } else {
-        expect(getToolContractFailureCode(result)).toBe("output_contract");
+        expect(getToolContractFailure(result)?.code).toBe("output_contract");
       }
     },
   );

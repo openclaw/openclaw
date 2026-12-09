@@ -7,17 +7,7 @@ import {
   Virtualizer,
   type VirtualItem,
 } from "@tanstack/virtual-core";
-import {
-  Errored,
-  For,
-  Loading,
-  Show,
-  createMemo,
-  createSignal,
-  isPending,
-  latest,
-  onSettled,
-} from "solid-js";
+import { For, Show, createMemo, createSignal, onSettled } from "solid-js";
 import { foldSearchCase } from "../../../../src/shared/search-case.js";
 import type { ApplicationGatewaySnapshot } from "../../app/context.ts";
 import { HubPageHeader } from "../../components/solid/hub-page-header.tsx";
@@ -26,7 +16,6 @@ import { PanelRefreshStatus } from "../../components/solid/panel-refresh-status.
 import { SettingsPage } from "../../components/solid/settings-ui.tsx";
 import { SettingsWorkspace } from "../../components/solid/settings-workspace.tsx";
 import { registerDashboardsEnglish } from "../../i18n/locales/en-dashboards.ts";
-import { formatUiError } from "../../lib/format-error.ts";
 import { t } from "../../lib/reactive/i18n.ts";
 import { createLayoutMeasurement } from "../../lib/reactive/layout-measurement.ts";
 import { resolveSessionDisplayName } from "../../lib/session-display.ts";
@@ -49,6 +38,7 @@ import type {
   DashboardGalleryHandlers,
   DashboardsRouteData,
 } from "./gallery-filters.ts";
+import { dashboardTrackLayout } from "./gallery-layout.ts";
 
 registerDashboardsEnglish();
 
@@ -117,61 +107,25 @@ function DashboardGrid(props: {
     props.groups.reduce((count, group) => count + group.rows.length, 0),
   );
   const windowed = createMemo(() => rowCount() > 60 && view().available);
-  const layout = createMemo(() => {
-    const tracks: Array<{
-      key: string;
-      heading: boolean;
-      gap: number;
-    }> = [];
-    const rowTracks: number[] = [];
-    const indexes = new Map<string, { track: number; column: number; position: number }>();
-    let position = 0;
-    const groups = props.groups.map((group, groupIndex) => {
-      const start = tracks.length;
-      if (group.label) {
-        tracks.push({
-          key: `heading:${group.key}`,
-          heading: true,
-          gap: groupIndex > 0 ? metrics().groupGap : 0,
-        });
-      }
-      const bodyStart = tracks.length;
-      for (let index = 0; index < group.rows.length; index += metrics().columns) {
-        const rows = group.rows.slice(index, index + metrics().columns);
-        const track = tracks.length;
-        rowTracks.push(track);
-        for (const [column, row] of rows.entries()) {
-          indexes.set(row.key, { track, column, position: position++ });
-        }
-        tracks.push({
-          key: `${props.view}:${metrics().columns}:${group.key}:${rows[0]!.key}`,
-          heading: false,
-          gap: index + metrics().columns < group.rows.length ? metrics().gap : 0,
-        });
-      }
-      return { ...group, start, bodyStart, end: tracks.length - 1, groupIndex };
-    });
-    return {
-      tracks,
-      rowTracks,
-      indexes,
-      groups,
-      getItemKey: (index: number) => tracks[index]!.key,
-    };
-  });
+  const layout = createMemo(() => dashboardTrackLayout(props.groups, props.view, metrics()));
   // Pin endpoints and neighboring dashboard tracks globally, including across group headings.
-  const pinned = () => {
-    const { rowTracks, indexes } = layout();
-    const result = new Set<number>([rowTracks[0]!, rowTracks.at(-1)!]);
-    const track = indexes.get(focused() ?? "")?.track;
+  const focusedTrack = createMemo(() => layout().indexes.get(focused() ?? "")?.track);
+  const pinned = createMemo(() => {
+    const { tracks, groups } = layout();
+    const result = new Set<number>([groups[0]!.bodyStart, tracks.length - 1]);
+    const track = focusedTrack();
     if (track !== undefined) {
-      const index = rowTracks.indexOf(track);
-      for (const neighbor of rowTracks.slice(Math.max(0, index - 1), index + 2)) {
-        result.add(neighbor);
+      result.add(track);
+      for (const step of [-1, 1]) {
+        const adjacent = track + step;
+        const neighbor = tracks[adjacent]?.rowOffset === null ? adjacent + step : adjacent;
+        if (tracks[neighbor]) {
+          result.add(neighbor);
+        }
       }
     }
     return result;
-  };
+  });
   const publish = () => {
     const tracks = virtualizer.getVirtualItems();
     const measurements = virtualizer.measurementsCache;
@@ -195,7 +149,7 @@ function DashboardGrid(props: {
     getScrollElement: () => scroller,
     estimateSize: (index) => {
       const track = layout().tracks[index]!;
-      return (track.heading ? 30 : props.view === "list" ? 64 : 320) + track.gap;
+      return (track.rowOffset === null ? 30 : props.view === "list" ? 64 : 320) + track.gap;
     },
     observeElementRect,
     observeElementOffset,
@@ -211,7 +165,7 @@ function DashboardGrid(props: {
     () => ({
       layout: layout(),
       view: props.view,
-      focused: focused(),
+      pinned: pinned(),
       windowed: windowed(),
       metrics: metrics(),
     }),
@@ -263,7 +217,6 @@ function DashboardGrid(props: {
           heights.set(index.track, Math.max(heights.get(index.track) ?? 0, height));
         }
       }
-      const staticPinnedTracks = pinned();
       return () => {
         scroller = viewport;
         virtualizer.setOptions({
@@ -274,7 +227,7 @@ function DashboardGrid(props: {
           gap: 0,
           scrollMargin: margin,
           rangeExtractor: (range) =>
-            [...new Set([...defaultRangeExtractor(range), ...staticPinnedTracks])].toSorted(
+            [...new Set([...defaultRangeExtractor(range), ...next.pinned])].toSorted(
               (a, b) => a - b,
             ),
         });
@@ -301,21 +254,44 @@ function DashboardGrid(props: {
   );
   const positioned = () => windowed() && view().measurements.length > 0;
   const visible = createMemo(() => {
+    const { groups, tracks } = layout();
     if (!windowed()) {
-      return layout().groups;
+      return groups;
     }
-    const selected =
-      view().tracks.length > 0
-        ? new Set([...view().tracks.map((track) => track.index), ...pinned()])
-        : null;
-    return layout().groups.flatMap((group) => {
-      const rows = group.rows.filter((row) => {
-        const index = layout().indexes.get(row.key)!;
-        // Before measurement, bound cards rather than tracks containing several cards.
-        return selected ? selected.has(index.track) : index.position < 12;
-      });
-      return rows.length > 0 || selected?.has(group.start) ? [{ ...group, rows }] : [];
-    });
+    const visibleGroups: typeof groups = [];
+    if (!view().tracks.length) {
+      // Before measurement, bound cards rather than tracks containing several cards.
+      let remaining = 12;
+      for (const group of groups) {
+        const rows = group.rows.slice(0, remaining);
+        visibleGroups.push({ ...group, rows });
+        remaining -= rows.length;
+        if (!remaining) {
+          break;
+        }
+      }
+      return visibleGroups;
+    }
+    const selected = new Set([...view().tracks.map((track) => track.index), ...pinned()]);
+    for (const index of [...selected].toSorted((a, b) => a - b)) {
+      // The measured range may still refer to the previous, larger layout.
+      const track = tracks[index];
+      if (!track) {
+        continue;
+      }
+      const group = groups[track.groupIndex]!;
+      let visibleGroup = visibleGroups.at(-1);
+      if (visibleGroup?.groupIndex !== track.groupIndex) {
+        visibleGroup = { ...group, rows: [] };
+        visibleGroups.push(visibleGroup);
+      }
+      if (track.rowOffset !== null) {
+        visibleGroup.rows.push(
+          ...group.rows.slice(track.rowOffset, track.rowOffset + metrics().columns),
+        );
+      }
+    }
+    return visibleGroups;
   });
   function CardSlot(card: { row: DashboardRow; bodyStart: number }) {
     let element: HTMLElement;
@@ -623,15 +599,10 @@ function DashboardGallerySkeleton(props: { view: DashboardGalleryFilters["view"]
 
 export function DashboardsView(props: {
   data?: DashboardsRouteData;
-  readReady: () => void;
   filters: DashboardGalleryFilters;
   handlers: DashboardGalleryHandlers;
   gatewaySnapshot?: ApplicationGatewaySnapshot;
 }) {
-  const readiness = () => {
-    latest(props.readReady);
-    return null;
-  };
   return (
     <>
       <HubPageHeader
@@ -661,45 +632,32 @@ export function DashboardsView(props: {
       />
       <SettingsWorkspace>
         <SettingsPage wide>
-          <Loading
-            on={!props.data?.result && !props.data?.error}
-            fallback={<DashboardGallerySkeleton view={props.filters.view} />}
-          >
-            <Show
-              when={!props.data?.result && isPending(props.readReady)}
-              fallback={
-                <Errored
-                  fallback={(error) => (
-                    <PanelRefreshStatus
-                      status={{
-                        error: formatUiError(error()),
-                        hasLoaded: Boolean(props.data?.result),
-                        stale: Boolean(props.data?.result),
-                        awaitingGateway: false,
-                      }}
-                      errorMessage={t("dashboardsPage.loadError", {
-                        error: formatUiError(error()),
-                      })}
-                    />
-                  )}
-                >
-                  {readiness()}
-                </Errored>
-              }
-            >
-              <DashboardGallerySkeleton view={props.filters.view} />
-            </Show>
-            <Show when={props.data?.result ? props.data : undefined}>
-              {(data) => (
-                <DashboardList
-                  data={data()}
-                  filters={props.filters}
-                  handlers={props.handlers}
-                  gatewaySnapshot={props.gatewaySnapshot}
-                />
-              )}
-            </Show>
-          </Loading>
+          <Show when={!props.data?.result && !props.data?.error}>
+            <DashboardGallerySkeleton view={props.filters.view} />
+          </Show>
+          <Show when={props.data?.error}>
+            {(error) => (
+              <PanelRefreshStatus
+                status={{
+                  error: error(),
+                  hasLoaded: Boolean(props.data?.result),
+                  stale: Boolean(props.data?.result),
+                  awaitingGateway: false,
+                }}
+                errorMessage={t("dashboardsPage.loadError", { error: error() })}
+              />
+            )}
+          </Show>
+          <Show when={props.data?.result ? props.data : undefined}>
+            {(data) => (
+              <DashboardList
+                data={data()}
+                filters={props.filters}
+                handlers={props.handlers}
+                gatewaySnapshot={props.gatewaySnapshot}
+              />
+            )}
+          </Show>
         </SettingsPage>
       </SettingsWorkspace>
     </>

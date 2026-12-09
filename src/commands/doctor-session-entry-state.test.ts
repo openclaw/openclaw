@@ -654,6 +654,13 @@ it.each(["snapshot failure", "retired owner", "retired room introduced after sca
   },
 );
 
+it("keeps the schema remedy in the session-entry refusal after redacting the database path", async () => {
+  createLegacyDatabaseFixture({ env: state.env, schemaVersion: 42, eventsBySession: {} });
+  await expect(repair(false)).rejects.toThrow(
+    /session-entry-state .*schema version 42.*openclaw doctor --fix.*\[redacted-path\]/u,
+  );
+});
+
 it.each([false, true])(
   "refuses a failed raw scan with schema deferral %s",
   async (deferSchemaRepair) => {

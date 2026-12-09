@@ -43,6 +43,7 @@ export const googleImageGenerationProvider: ImageGenerationProvider = {
       url: `${baseUrl}/models/${model}:generateContent`,
       headers,
       body: buildGoogleImageGenerationBody(req),
+      signal: req.signal,
       timeoutMs: req.timeoutMs ?? DEFAULT_IMAGE_TIMEOUT_MS,
       fetchFn: fetch,
       pinDns: false,

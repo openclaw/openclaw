@@ -60,14 +60,16 @@ const report = (history) => process.stdout.write(JSON.stringify({baseCommit, ...
         child.on("close", code => code === 0 ? resolve() : reject(new Error("Worker Git pack failed: " + stderr)));
       });
       child.stdin.end(headCommit + "\n^" + baseCommit + "\n");
+      const writePack = pipeline(child.stdout, new Transform({transform(chunk, encoding, callback) {
+        bytes += chunk.length;
+        callback(bytes > ${MAX_WORKSPACE_RESULT_GIT_PACK_BYTES} ? new Error("Worker Git pack exceeds its byte limit") : null, chunk);
+      }}), fs.createWriteStream(packPath, {flags:"wx", mode:0o600}));
       try {
-        await Promise.all([exit, pipeline(child.stdout, new Transform({transform(chunk, encoding, callback) {
-          bytes += chunk.length;
-          callback(bytes > ${MAX_WORKSPACE_RESULT_GIT_PACK_BYTES} ? new Error("Worker Git pack exceeds its byte limit") : null, chunk);
-        }}), fs.createWriteStream(packPath, {flags:"wx", mode:0o600}))]);
+        await Promise.all([exit, writePack]);
       } catch (error) {
         child.kill("SIGKILL");
-        await exit.catch(() => {});
+        // Git can exit before the output stream has opened its file.
+        await Promise.allSettled([exit, writePack]);
         fs.rmSync(packPath, {force:true});
         unavailableReason = (error instanceof Error ? error.message : String(error)).slice(0, 512);
       }

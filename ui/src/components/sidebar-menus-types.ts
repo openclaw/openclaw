@@ -1,5 +1,5 @@
 import type { SessionCatalogProfileRelation } from "../../../packages/gateway-protocol/src/index.ts";
-import type { AgentIdentityResult, GatewayAgentRow } from "../api/types.ts";
+import type { AgentIdentityResult, GatewayAgentRow, GatewaySessionRow } from "../api/types.ts";
 import type {
   NavigationRouteId,
   ShellNavigationIntent,
@@ -49,17 +49,16 @@ export interface SidebarMenusOwner extends SidebarRouteView {
   clearSessionSelection(): void;
   knownSessionGroups(): string[];
   readonly nativeGatewaySnapshot: NativeGatewaysSnapshot | null;
-  readonly canPairDevice: boolean;
   readonly connected: boolean;
   readonly connectionStatus: GatewayStatus | null;
   readonly gatewayVersion: string | null;
-  readonly onPairMobile?: () => void;
   readonly onRetryConnect?: () => void;
   sidebarAgentsMode: "chip" | "roster";
   navigationView: SidebarNavigationView;
   readonly pinnedAgentIds: readonly string[];
   readonly selectedSessionKeys: ReadonlySet<string>;
   readonly sessionData: SessionDataOwner;
+  readonly pinnedSessions: { observedRow(key: string): GatewaySessionRow | undefined };
   readonly sessionOrganizer: SessionOrganizer;
   readonly people: import("./sidebar-people.ts").SidebarPeoplePreferences;
   readonly peopleView?: ReturnType<typeof import("./sidebar-people.ts").createSidebarPeople>;

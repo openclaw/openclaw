@@ -7,6 +7,11 @@ import {
   question,
   VendorResult,
 } from "../extensions/typesafe/src/schema-definition.js";
+import {
+  AutomationLastMeaningfulResultSchema,
+  AutomationResultSchema,
+} from "../packages/gateway-protocol/src/schema/cron-automation-result.js";
+import { CyberAccessProgramSchema } from "../packages/gateway-protocol/src/schema/sessions-row.js";
 import { ThemeJsonSchema } from "../src/agents/modes/interactive/theme/theme-schema.js";
 import { ModelRegistryConfigSchema } from "../src/agents/sessions/model-registry-schema-definition.js";
 import { PresenceLocationResultSchema } from "../src/gateway/server-methods/presence-location-schema.js";
@@ -32,6 +37,26 @@ const targets: Array<{
   additionalLintRules?: readonly string[];
   entries: Array<{ name: string; schema: XSchema; type: string }>;
 }> = [
+  {
+    outputBase: "src/cron/persisted-validators.generated",
+    entries: [
+      {
+        name: "isAutomationResult",
+        schema: AutomationResultSchema,
+        type: 'import("../../packages/gateway-protocol/src/schema/cron-automation-result.js").AutomationResult',
+      },
+      {
+        name: "isAutomationLastMeaningfulResult",
+        schema: AutomationLastMeaningfulResultSchema,
+        type: 'NonNullable<import("./types.js").CronJobState["lastMeaningfulResult"]>',
+      },
+      {
+        name: "isCronCyberAccessProgram",
+        schema: CyberAccessProgramSchema,
+        type: 'import("../../packages/gateway-protocol/src/schema/sessions-row.js").CyberAccessProgram',
+      },
+    ],
+  },
   {
     outputBase: "src/agents/sessions/model-registry-validator.generated",
     entries: [

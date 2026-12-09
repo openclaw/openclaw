@@ -38,10 +38,6 @@ import { parseArgs } from "node:util";
 import workerThreads from "node:worker_threads";
 import { collectConfiguredModelRefs } from "@openclaw/model-catalog-core/configured-model-refs";
 import { prepareModelCatalogWorkerContext } from "../../src/agents/prepared-model-catalog-fingerprints.js";
-import type {
-  PreparedModelCatalogWorkerTask,
-  PreparedModelWorkerResult,
-} from "../../src/agents/prepared-model-catalog-worker.types.js";
 
 const { values } = parseArgs({
   options: {
@@ -181,7 +177,7 @@ const { AuthStorage } = await import("../../src/agents/sessions/auth-storage.js"
 const { captureTemplateInstallSchemaVersionFacts } =
   await import("../../src/templates/provenance-runtime-read.js");
 const { prepareSharedAuthStoreOwnership } =
-  await import("../../src/agents/auth-profiles/path-resolve.js");
+  await import("../../src/agents/auth-profiles/path-resolve.async.js");
 await prepareSharedAuthStoreOwnership(env);
 const startupCatalog = periodicRefresh ? createRemoteCatalog(0) : undefined;
 if (startupCatalog) {
@@ -346,10 +342,7 @@ const inputs = Array.from({ length: workspaces }, (_, index) => {
     }),
   });
 });
-const pool = new CatalogWorkerTaskPool<PreparedModelCatalogWorkerTask, PreparedModelWorkerResult>(
-  env,
-  () => {},
-);
+const pool = new CatalogWorkerTaskPool(env, () => {});
 let commands = 0;
 const requests: Array<{
   revision: number;

@@ -66,6 +66,24 @@ describe("resolveResetPreservedSelection", () => {
     ).toEqual({ modelOverrideSource: "default" });
   });
 
+  it("preserves only a recorded explicit runtime pin on the configured default model", () => {
+    const entry = {
+      sessionId: "default-with-runtime",
+      updatedAt: 1,
+      modelOverrideSource: "default" as const,
+      agentRuntimeOverride: "claude-cli",
+      nativeRuntimeConsent: "claude-cli",
+    };
+    expect(resolveResetPreservedSelection({ entry })).toEqual({ modelOverrideSource: "default" });
+    expect(
+      resolveResetPreservedSelection({ entry: { ...entry, agentRuntimeOverrideSource: "user" } }),
+    ).toEqual({
+      modelOverrideSource: "default",
+      agentRuntimeOverride: "claude-cli",
+      agentRuntimeOverrideSource: "user",
+    });
+  });
+
   it("preserves a person-linked account pin with its link provenance", () => {
     expect(
       resolveResetPreservedSelection({

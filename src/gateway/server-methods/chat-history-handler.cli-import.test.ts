@@ -111,6 +111,47 @@ function withCliHistory(
   });
 }
 
+it("keeps delivered replies and only omits the acknowledgement after a final source send", () =>
+  withCliHistory(async ({ scope, timestamp, native, append, write }) => {
+    const text = "No response requested.";
+    const blocks = (value: string) => [{ type: "text", text: value }];
+    const sourceSend = (id: string, time: number, final?: boolean) => {
+      const input = { action: "send", message: "Delivered answer", final };
+      const call = { type: "tool_use", id, name: "mcp__openclaw__message", input };
+      const content = blocks(
+        "Sent visible reply to the current source conversation via internal-ui.",
+      );
+      const result = { type: "tool_result", tool_use_id: id, content };
+      const ack = native(id + "-ack", "assistant", blocks(text), time + 2, id + "-result");
+      return [
+        native(id, "assistant", [call], time),
+        native(id + "-result", "user", [result], time + 1, id),
+        {
+          ...ack,
+          message: { ...ack.message, model: "claude-sonnet-4-6", stop_reason: "end_turn" },
+        },
+      ];
+    };
+    await append(
+      "assistant",
+      "Delivered answer",
+      timestamp + 1,
+      { model: "delivery-mirror" },
+      "mirror",
+    );
+    await write([
+      ...sourceSend("sent", timestamp),
+      native("human", "user", text, timestamp + 3),
+      native("quoted", "assistant", blocks(text), timestamp + 4, "human"),
+      ...sourceSend("progress", timestamp + 5, false),
+    ]);
+    const page = await (await historyReader(scope.sessionKey))({});
+    expect(ids(page)).toEqual(
+      expect.arrayContaining(["mirror", "human", "quoted", "progress-ack"]),
+    );
+    expect(ids(page)).not.toContain("sent-ack");
+  }));
+
 const foundMessage = (content: string) => ({
   ok: true,
   message: expect.objectContaining({ content }),
@@ -614,6 +655,62 @@ it.each([
     );
   },
 );
+
+it("walks a byte-limited history tool anchor across local and imported rows", async () => {
+  await withImportedHistory(
+    5,
+    "i".repeat(35_000),
+    async ({ read, scope, importedIds, append, timestamp }) => {
+      await append("user", "Last local", timestamp + 20, {}, "last-local");
+      const { createSessionsHistoryTool } =
+        await import("../../agents/tools/sessions-history-tool.js");
+      const tool = createSessionsHistoryTool({
+        config: await captureRuntimeConfigAsyncReader()(),
+        agentSessionKey: scope.sessionKey,
+        callGateway: async <T>(request: { method: string; params?: unknown }) => {
+          expect(request.method).toBe("chat.history");
+          return (await read(request.params as HistoryRequest)) as T;
+        },
+      });
+      const page = async (selector: HistoryRequest) => {
+        const result = await tool.execute("recall", {
+          sessionKey: "current",
+          maxChars: 64000,
+          conversationOnly: true,
+          ...selector,
+        });
+        const p = result.details as HistoryPage & { bytes: number };
+        expect(p.bytes).toBe(Buffer.byteLength(JSON.stringify(p)));
+        expect(p.bytes).toBeLessThanOrEqual(80 * 1024);
+        return p;
+      };
+      const anchor = await page({ messageId: importedIds[2], limit: 12 });
+      const restored = ids(anchor);
+      expect(restored).toContain(importedIds[2]);
+      for (const direction of ["olderCursor", "newerCursor"] as const) {
+        let cursor = anchor[direction];
+        expect(cursor).toEqual(expect.any(String));
+        const seen = new Set<string>();
+        while (cursor) {
+          expect(seen.has(cursor)).toBe(false);
+          seen.add(cursor);
+          expect(seen.size).toBeLessThan(9);
+          const next = await page({ cursor });
+          expect(next.hasMore).toBe(Boolean(next[direction]));
+          if (direction === "olderCursor") {
+            restored.unshift(...ids(next));
+          } else {
+            restored.push(...ids(next));
+          }
+          cursor = next[direction];
+        }
+      }
+      expect(restored).toHaveLength(8);
+      expect(new Set(restored).size).toBe(8);
+      expect(restored.slice(2)).toEqual([...importedIds, "last-local"]);
+    },
+  );
+});
 
 it.each([1, 2])("continues initial CLI pages ending in legacy rows (limit=%s)", async (limit) => {
   await withImportedHistory(

@@ -27,6 +27,7 @@ export async function prepareChatSendInterruptAdmission(params: {
     (sharing
       ? {
           assertCurrent: sharing.assertAdmittedInputCurrent ?? sharing.assertCurrent,
+          assertFenceCurrent: sharing.assertAdmittedInputCurrent,
           release: sharing.retain?.(),
         }
       : undefined);

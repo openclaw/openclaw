@@ -203,44 +203,52 @@ struct ChatConnectionStrip: ViewModifier {
     @Environment(NodeAppModel.self) private var appModel
     @Environment(GatewayConnectionController.self) private var gatewayController
     @Environment(\.gatewayProblemRecovery) private var recovery
+    @Environment(\.scenePhase) private var scenePhase
     let strip: OpenClawChatStatusStrip
     let input: ChatConnectionStatus.Input
     /// Until the chat has connected once, the app is still making its first connection.
     @State private var hasConnected = false
 
     func body(content: Content) -> some View {
-        content.onChange(of: self.input, initial: true) { _, input in
-            if input.state == .connected { self.hasConnected = true }
-            guard let status = ChatConnectionStatus.resolve(input) else {
+        let input = self.scenePhase != .background || self.input.state == .connected ? self.input : nil
+        return content.onChange(of: input, initial: true) { _, input in
+            if input?.state == .connected { self.hasConnected = true }
+            guard let input, let status = ChatConnectionStatus.resolve(input) else {
                 self.strip.clear(ChatConnectionStatus.stripID)
                 return
             }
-            // A second for a reconnect; the launch's own connect gets three before the strip says anything.
-            let wait: Duration = self.hasConnected ? .seconds(1) : .seconds(3)
-            self.strip.post(status.strip(
+            let message = status.strip(
                 host: self.hostName,
-                waitBeforeShowing: wait,
+                waitBeforeShowing: .seconds(3),
                 isFirstConnect: !self.hasConnected,
                 recovery: self.recovery)
             { [gatewayController] in
                 _ = await gatewayController.retryGatewayConnection()
-            })
+            }
+            self.strip.post(message, continuingWait: true)
         }
     }
 
-    /// The name the sidebar's connection control shows for this Gateway, without an address's port. Read
-    /// only when the connection changes, not on every render.
+    /// Read only when the connection changes, not on every render.
     private var hostName: String {
+        ChatConnectionStatus.hostName(appModel: self.appModel, state: self.input.state)
+    }
+}
+
+extension ChatConnectionStatus {
+    /// The name the sidebar's connection control shows for this Gateway, without an address's port.
+    @MainActor
+    static func hostName(appModel: NodeAppModel, state: GatewayDisplayState) -> String {
         let presentation = SidebarGatewayPresentation(
-            registry: self.appModel.loadDisplayedGatewayRegistry(),
-            connectionID: self.appModel.activeGatewayConnectConfig?.effectiveStableID,
-            connectedID: self.appModel.connectedGatewayID,
-            state: self.input.state)
-        let serverName = self.appModel.gatewayServerName
-        let address = self.appModel.gatewayRemoteAddress
+            registry: appModel.loadDisplayedGatewayRegistry(),
+            connectionID: appModel.activeGatewayConnectConfig?.effectiveStableID,
+            connectedID: appModel.connectedGatewayID,
+            state: state)
+        let serverName = appModel.gatewayServerName
+        let address = appModel.gatewayRemoteAddress
         let fallback = [serverName, address].contains { !($0?.trimmingCharacters(in: .whitespaces) ?? "").isEmpty }
             ? RootSidebar.gatewayName(serverName: serverName, remoteAddress: address)
             : "OpenClaw"
-        return ChatConnectionStatus.displayHost(presentation.connectionName(fallback: fallback))
+        return self.displayHost(presentation.connectionName(fallback: fallback))
     }
 }
