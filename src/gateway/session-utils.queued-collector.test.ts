@@ -25,13 +25,14 @@ import {
   releaseSwarmRun,
   reserveSwarmRun,
 } from "../agents/subagents/swarm/swarm-scheduler.js";
+import { getFollowupQueueDepth } from "../auto-reply/reply/queue.js";
 import {
   loadTranscriptEvents,
   replaceSessionEntry,
   replaceSessionEntrySync,
 } from "../config/sessions/session-accessor.js";
+import { registerInternalHook, unregisterInternalHook } from "../hooks/internal-hooks.js";
 import { clearAgentRunContext } from "../infra/agent-run-registry.js";
-import { beginSessionEffect } from "../sessions/session-controller.lifecycle.js";
 import { rpcSourceTesting } from "../sessions/session-lifecycle-admission.test-support.js";
 import { onSessionLifecycleEvent } from "../sessions/session-lifecycle-events.js";
 import { captureAsyncWorkTracker } from "../shared/async-work-scope.js";
@@ -517,68 +518,60 @@ describe("queued collector session projection", () => {
     }
   });
 
-  it("stops the exact queued child after a sibling turn's terminal writer settles", async () => {
+  it("stops the collector from restored history while another input waits", async () => {
     const { entry } = await createQueuedReservation();
-    const unrelated = await createQueuedReservation("unrelated");
+    const context = requestContext();
     const { storePath, entry: session } = await loadGatewaySessionEntryReadOnlyAsync(
       entry.childSessionKey,
     );
-    const context = requestContext();
+    const target = {
+      sessionKey: entry.childSessionKey,
+      agentId: "main",
+      storeScope: storePath,
+      sessionId: expectDefined(session, "child session").sessionId,
+    };
     const terminal = createRpcSourceForTest(
-      { projectSessionActive: false, projectSessionTerminalPending: true },
       {
-        runId: "finished-chat",
-        sessionKey: entry.childSessionKey,
-        agentId: "main",
-        storeScope: storePath,
-        sessionId: expectDefined(session, "child session").sessionId,
+        projectSessionActive: false,
+        projectSessionTerminalPending: true,
+        terminalOutcomeObserved: true,
       },
+      { ...target, runId: "finished-chat" },
+    );
+    const waiting = createRpcSourceForTest(
+      { projectSessionActive: true },
+      { ...target, runId: "waiting-chat", accepted: true, phase: "waiting" },
     );
     rpcSourceTesting.set("finished-chat", terminal);
+    rpcSourceTesting.set("waiting-chat", waiting);
+    const hook = vi.fn();
+    registerInternalHook("command:stop", hook);
     try {
       const history = requestOptions(context, "chat.history", {
         sessionKey: entry.childSessionKey,
         agentId: "main",
       });
       await chatHistoryHandlers["chat.history"]!(history);
-      expect(history.respond.mock.calls[0]?.[1]?.sessionInfo).toMatchObject({
-        hasActiveRun: true,
-        queuedCollectorRunId: entry.runId,
-      });
-      expect(history.respond.mock.calls[0]?.[1]?.sessionInfo.activeRunIds).toBeUndefined();
+      const row = history.respond.mock.calls[0]?.[1]?.sessionInfo;
+      expect(row).toMatchObject({ hasActiveRun: true, queuedCollectorRunId: entry.runId });
+      expect(row.activeRunIds).toBeUndefined();
+      expect(getFollowupQueueDepth(entry.childSessionKey)).toBe(1);
+      const stop = await abortCollector(
+        { key: entry.childSessionKey, runId: row.queuedCollectorRunId, agentId: "main" },
+        context,
+        operatorClient("administrator", true),
+      );
+      expectAborted(stop, entry.runId);
+      expect(subagentRuns.get(entry.runId)?.collectorCompletion?.status).toBe("killed");
+      expect(getFollowupQueueDepth(entry.childSessionKey)).toBe(1);
+      expect(waiting.input.abortSignal.aborted).toBe(false);
+      expect(hook).toHaveBeenCalledTimes(1);
+      expect(launchedRunIds).toEqual([]);
     } finally {
+      unregisterInternalHook("command:stop", hook);
+      rpcSourceTesting.deleteExpected("waiting-chat", waiting);
       rpcSourceTesting.deleteExpected("finished-chat", terminal);
     }
-    const joining = createDeferred();
-    const writer = await beginSessionEffect({
-      scope: storePath,
-      identities: [entry.childSessionKey],
-      run: { runId: "finished-chat", sessionKey: entry.childSessionKey },
-      resolveGatewayContext: context.resolveGatewayContext,
-      isSettling: () => {
-        joining.resolve();
-        return true;
-      },
-    });
-    const stopping = abortCollector(
-      { key: entry.childSessionKey, runId: entry.runId, agentId: "main" },
-      context,
-      operatorClient("administrator", true),
-    );
-    try {
-      await awaitGateBeforeSettlement(
-        joining.promise,
-        stopping,
-        "Stop returned before the terminal writer settled",
-      );
-    } finally {
-      writer.release();
-    }
-    expectAborted(await stopping, entry.runId);
-    expect(subagentRuns.get(entry.runId)?.collectorCompletion?.status).toBe("killed");
-    expect(subagentRuns.get(entry.runId)?.execution.startedAt).toBeUndefined();
-    expect(isSubagentRunQueued(unrelated.entry)).toBe(true);
-    expect(launchedRunIds).toEqual([]);
   });
 
   it("requires the original parent requester to stop an exact queued child", async () => {
@@ -895,7 +888,8 @@ describe("queued collector session projection", () => {
         }
         const stopped = !foreign && !exact;
         // A parent turn retired by this Stop's own abort does not revoke the admitted Stop.
-        const collectorStopped = stopped && (scenario === "owned" || scenario === "parent-retired");
+        const collectorStopped =
+          exact || (stopped && (scenario === "owned" || scenario === "parent-retired"));
         expect.soft(respond.mock.calls[0]?.[0]).toBe(collectorStopped);
         if (foreignAdmission) {
           expect(foreignAdmission.activeRunAbort.controller.signal.aborted).toBe(false);

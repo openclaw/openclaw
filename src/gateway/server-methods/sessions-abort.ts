@@ -30,6 +30,10 @@ import {
   listRpcSourceEntries,
   listRpcSourceEntriesForTarget,
 } from "../../sessions/session-controller.rpc-sources.js";
+import {
+  captureSessionControllerStop,
+  stopSession,
+} from "../../sessions/session-controller.stop.js";
 import { captureAgentJobSession, setGatewayDedupeEntry } from "../agent-turn/agent-job.js";
 import { waitForChatAbortTerminalPersistence } from "../chat-abort-lifecycle-internal.js";
 import { resolveChatRunOwnerAgentId } from "../chat-run-owner.js";
@@ -54,7 +58,6 @@ import { respondError } from "./response.js";
 import { createSessionAbortPersistence } from "./session-abort-persistence.js";
 import { emitSessionsChanged } from "./session-change-event.js";
 import { bindGatewayRequestHandlerMutationAuthority } from "./session-mutation-guards.js";
-import { waitForTerminalSessionRunSettlement } from "./session-run-settlement.js";
 import {
   resolveAbortSessionKey,
   resolveScopedAbortKey,
@@ -466,7 +469,6 @@ export const sessionAbortHandlers: GatewayRequestHandlers = {
       runId: requestedRunId,
     });
     if (dormant) {
-      const session = loadedSession ? { ok: true as const, value: loadedSession } : undefined;
       const result = await abortDormantSubagentSession(
         {
           context,
@@ -475,7 +477,7 @@ export const sessionAbortHandlers: GatewayRequestHandlers = {
           agentId: targetAgentId,
           sessionId: persistedSessionId,
           requiredSessionId,
-          session,
+          session: loadedSession ? { ok: true, value: loadedSession } : undefined,
           defaultAgentId: stableTargetOwner,
           runId: requestedRunId,
           stopReason: "rpc",
@@ -486,25 +488,19 @@ export const sessionAbortHandlers: GatewayRequestHandlers = {
           assertCurrent: assertAbortCurrent,
         },
         dormant,
-        requestedRunId && session && persistedSessionId
-          ? async () => {
-              await waitForTerminalSessionRunSettlement({
-                context,
-                storePath: session.value.storePath,
-                requestedKey: key,
-                canonicalKey,
-                sessionId: persistedSessionId,
-                agentId: targetAgentId,
-                signal: options.signal,
-              });
-              return session;
-            }
-          : undefined,
       );
       await settleAbortPersistence(result.ok ? result.value.runIds : [], result.ok);
       if (!result.ok) {
         respond(false, undefined, result.error);
       } else {
+        if (dormant.reservationOnly && result.value.aborted) {
+          await stopSession({
+            source: "client-run",
+            capture: captureSessionControllerStop({}),
+            hookContext: stopHookContext,
+            assertCurrent: assertAbortCurrent,
+          }).completed;
+        }
         respond(
           true,
           sessionAbortResult(result.value.runIds[0] ?? null, result.value.aborted),

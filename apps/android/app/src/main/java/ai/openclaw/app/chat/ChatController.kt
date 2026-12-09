@@ -3996,10 +3996,11 @@ class ChatController internal constructor(
         val snapshot = currentSessionActionSnapshot(_sessionKey.value) ?: return
         val session = currentSelectedSession()
         queuedCollectorRunId = session?.queuedCollectorRunId
-        val knownRunIds = synchronized(pendingRuns) { pendingRuns.toSet() } + advertisedRunIds(session) + listOfNotNull(queuedCollectorRunId)
+        queuedCollectorRunId?.let { return@synchronized snapshot to listOf(it) }
+        val knownRunIds = synchronized(pendingRuns) { pendingRuns.toSet() } + advertisedRunIds(session)
         snapshot to
           when {
-            knownRunIds.isNotEmpty() -> knownRunIds.sortedBy { it == queuedCollectorRunId }
+            knownRunIds.isNotEmpty() -> knownRunIds.toList()
             selectedActiveRunPresentationState.value.count > 0 -> listOf(null)
             else -> return
           }

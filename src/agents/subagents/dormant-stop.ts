@@ -39,17 +39,20 @@ export function captureDormantSubagentStop(params: {
     undefined,
     params.agentId,
   );
+  const queued = isSubagentRunQueued(entry);
   // The child index and exact-run lookup share the registry's resident record.
   if (
     !entry ||
-    (!isSubagentRunQueued(entry) && !isSubagentPausedByYield(entry)) ||
+    (!queued && !isSubagentPausedByYield(entry)) ||
     (params.runId && subagentRuns.get(params.runId) !== entry)
   ) {
     return undefined;
   }
   const parentSessionKey = entry.controllerSessionKey?.trim() || entry.requesterSessionKey;
+  const reservationOnly = queued && params.runId === entry.runId;
   return {
     runId: entry.runId,
+    reservationOnly,
     parent: {
       runId: entry.requesterTurnRunId,
       sessionKey: parentSessionKey,
@@ -94,6 +97,7 @@ export function captureDormantSubagentStop(params: {
         },
         {
           ...sessionControl,
+          beforeSessionKill: reservationOnly ? undefined : sessionControl.beforeSessionKill,
           onSnapshot: (result) => onSnapshot(projectDormantStopResult(result).cancelledRunId),
         },
       );
