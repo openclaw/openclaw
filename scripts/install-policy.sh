@@ -476,7 +476,7 @@ checkout_git_openclaw_ref() {
                       ! git -C "$repo_dir" merge-base --is-ancestor "refs/heads/${ref}" "refs/remotes/origin/${ref}"; }; then
                     checkout_args=(--detach)
                 fi
-                installer_step "Checking out ${ref}" git -C "$repo_dir" checkout "${checkout_args[@]}" "origin/$ref"
+                installer_step "Checking out ${ref}" git -C "$repo_dir" checkout "${checkout_args[@]}" "refs/remotes/origin/${ref}"
                 GIT_REF_KIND="moving"
             else
                 local tag_depth="" tag_commit=""

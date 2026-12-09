@@ -126,7 +126,7 @@ export function createInstallGitBranchFallbackFixtureScript(scriptPath: string, 
       [[ "$selected" == "$branch_head" && "$GIT_REF_KIND" == "moving" ]]
       git -C "$repo" config user.email test@example.invalid
       git -C "$repo" config user.name test
-      for state in behind ahead diverged; do
+      for state in behind ahead diverged shadowed; do
         git -C "$repo" checkout -q "$ref"
         if [[ "$state" != behind ]]; then
           printf 'local work %s\\n' "$state" > "$repo/local.txt"
@@ -134,6 +134,7 @@ export function createInstallGitBranchFallbackFixtureScript(scriptPath: string, 
           git -C "$repo" commit -qm local
         fi
         local_head="$(git -C "$repo" rev-parse HEAD)"
+        [[ "$state" != shadowed ]] || git -C "$repo" tag "origin/$ref" "$local_head"
         if [[ "$state" != ahead ]]; then
           printf '%s\\n' "$state" > "$seed/state.txt"
           git -C "$seed" commit -qam "$state"
