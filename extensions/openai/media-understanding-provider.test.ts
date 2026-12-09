@@ -42,7 +42,7 @@ const makeConfig = (apiKey: string | undefined, baseUrl: string, profiles: strin
   auth: { order: { openai: profiles } },
   models: { providers: { openai: { apiKey, baseUrl, models: [] } } },
 });
-function expectForm(init: RequestInit | undefined, fields: Record<string, string>) {
+function expectForm(init: RequestInit | undefined, fields: Record<string, string | null>) {
   const body = expectDefined(init?.body, "transcription request body") as FormData;
   for (const [key, value] of Object.entries(fields)) {
     expect(body.get(key)).toBe(value);
@@ -473,6 +473,18 @@ describe("provider-owned audio transcription", () => {
 });
 
 describe("transcribeOpenAiAudio", () => {
+  it("uses language autodetection when auto is configured", async () => {
+    const { fetchFn, getRequest } = createRequestCaptureJsonFetch({
+      text: "Speech transcription check OK.",
+    });
+
+    await expect(transcribe({ language: " auto ", fetchFn })).resolves.toEqual({
+      model: "gpt-transcribe",
+      text: "Speech transcription check OK.",
+    });
+    expectForm(getRequest().init, { language: null, "languages[]": null });
+  });
+
   it.each([undefined, "Bearer override"])(
     "builds the request with authorization override %s",
     async (authorization) => {
