@@ -209,8 +209,8 @@ it("offers discovered model ids as a select", async () => {
   expect(vi.mocked(prompter.select).mock.calls[0]?.[0]).toMatchObject({
     message: "Fixture model",
     options: [
-      { value: "qwen", label: "qwen" },
       { value: "llama", label: "llama" },
+      { value: "qwen", label: "qwen" },
       { value: "", label: "Enter a model ID manually" },
     ],
   });
@@ -219,6 +219,47 @@ it("offers discovered model ids as a select", async () => {
   const request = fetchWithSsrFGuardMock.mock.calls[0]?.[0];
   expect(request.url).toBe("http://sparky.example.invalid:8000/v1/models");
   expect(new Headers(request.init?.headers).get("Authorization")).toBe("Bearer key");
+});
+
+it("offers only discovered rows the shared projection admits as chat", async () => {
+  fetchWithSsrFGuardMock.mockResolvedValueOnce(
+    guarded(
+      Response.json({
+        object: "list",
+        data: [
+          { id: "vectors", type: "embedding" },
+          { id: "vendor-embed-small" },
+          { id: "qwen", type: "chat" },
+        ],
+      }),
+    ),
+  );
+  const prompter = discoveryPrompter("qwen", "http://h.invalid/v1", "key");
+  const result = await configure({ ...fixtureProvider, cfg: {}, prompter });
+
+  expect(vi.mocked(prompter.select).mock.calls[0]?.[0]).toMatchObject({
+    options: [
+      { value: "qwen", label: "qwen" },
+      { value: "", label: "Enter a model ID manually" },
+    ],
+  });
+  expect(result.defaultModel).toBe("fixture/qwen");
+});
+
+it("falls back to manual entry when no discovered row is likely chat", async () => {
+  fetchWithSsrFGuardMock.mockResolvedValueOnce(
+    guarded(
+      Response.json({
+        object: "list",
+        data: [{ id: "vectors", type: "embedding" }],
+      }),
+    ),
+  );
+  const prompter = prompts("http://h.invalid/v1", "key", "org/manual");
+  const result = await configure({ ...fixtureProvider, cfg: {}, prompter });
+
+  expect(vi.mocked(prompter.select)).not.toHaveBeenCalled();
+  expect(result.defaultModel).toBe("fixture/org/manual");
 });
 
 it("manual choice falls back to the text prompt", async () => {

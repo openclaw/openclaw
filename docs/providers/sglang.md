@@ -49,7 +49,8 @@ OpenClaw also **auto-discovers** available models from SGLang when you opt in wi
     Onboarding asks for the base URL, an API key, and a model. Leave the API key
     blank when your server does not enforce auth; setup saves the provider with
     `auth: "none"`. When the server lists its models at `/models`, onboarding
-    offers them to pick from.
+    offers the chat models it lists to pick from; embedding and other non-chat
+    rows are skipped, and a manual entry is always available.
 
     Or configure the model manually:
 

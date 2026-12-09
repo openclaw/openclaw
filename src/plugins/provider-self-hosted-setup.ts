@@ -14,8 +14,9 @@ import {
   findConfiguredProviderModel,
   resolveMergedModelProviderConfig,
 } from "../config/model-provider-config.js";
-import type { ModelDefinitionConfig } from "../config/types.models.js";
+import type { ModelDefinitionConfig, ModelProviderConfig } from "../config/types.models.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
+import { buildOpenAICompatibleLiveModels } from "../plugin-sdk/provider-catalog-live-runtime.js";
 import { normalizeOptionalSecretInput } from "../utils/normalize-secret-input.js";
 import { t } from "../wizard/i18n/index.js";
 import type { WizardPrompter } from "../wizard/prompts.js";
@@ -143,11 +144,15 @@ type OpenAICompatibleSelfHostedProviderSetupParams = OpenAICompatibleSelfHostedP
   modelPlaceholder: string;
 };
 
-/** Model IDs the endpoint lists at GET <baseUrl>/models; undefined when none could be listed. */
+/**
+ * Likely-chat model IDs the endpoint lists at GET <baseUrl>/models; undefined when none
+ * could be listed.
+ */
 async function discoverSelfHostedModelIds(params: {
   baseUrl: string;
   apiKey: string;
   label: string;
+  savedProvider: ModelProviderConfig | undefined;
 }): Promise<string[] | undefined> {
   try {
     const result = await discoverOpenAICompatibleLocalModels({
@@ -160,14 +165,19 @@ async function discoverSelfHostedModelIds(params: {
     if (result.kind !== "success") {
       return undefined;
     }
-    const ids = [
-      ...new Set(
-        result.rows.flatMap(({ model }) => {
-          const id = normalizeStringifiedOptionalString(model.id);
-          return id ? [id] : [];
-        }),
-      ),
-    ];
+    // The shared projection decides chat support from each row's own evidence; setup offers
+    // likely chat only. Non-chat rows and manual entry stay reachable for other model kinds.
+    const models = buildOpenAICompatibleLiveModels(
+      result.rows.map(({ model }) => model),
+      {
+        ...params.savedProvider,
+        baseUrl: params.baseUrl,
+        models: params.savedProvider?.models ?? [],
+      },
+    ).filter(
+      (model) => model.inference?.chat !== false && model.inference?.chatEvidence !== "unlikely",
+    );
+    const ids = [...new Set(models.map(({ id }) => id))];
     return ids.length > 0 ? ids : undefined;
   } catch {
     return undefined;
@@ -177,8 +187,8 @@ async function discoverSelfHostedModelIds(params: {
 export async function promptAndConfigureOpenAICompatibleSelfHostedProviderAuth(
   params: OpenAICompatibleSelfHostedProviderSetupParams,
 ): Promise<ProviderAuthResult> {
-  const configuredBaseUrl =
-    resolveMergedModelProviderConfig(params.cfg, params.providerId)?.baseUrl?.trim() ?? "";
+  const savedProvider = resolveMergedModelProviderConfig(params.cfg, params.providerId);
+  const configuredBaseUrl = savedProvider?.baseUrl?.trim() ?? "";
   const baseUrlRaw = await params.prompter.text({
     message: `${params.providerLabel} base URL`,
     // Prefilling the default makes typed input append to it. Hint it instead, and
@@ -197,6 +207,7 @@ export async function promptAndConfigureOpenAICompatibleSelfHostedProviderAuth(
     baseUrl,
     apiKey,
     label: params.providerLabel,
+    savedProvider,
   });
   let modelId = "";
   if (discoveredModelIds) {
