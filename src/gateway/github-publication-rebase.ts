@@ -3,13 +3,14 @@ import { Type, type Static } from "typebox";
 import {
   GitHubPullRequestInspectSchema,
   GitHubPublicationReviewRequestSchema,
+  type SessionGitHubPullRequestInspectResult,
 } from "../../packages/gateway-protocol/src/schema/session-github-publication.js";
+import type { PreparedGitHubPublicationIdentity } from "../agents/github-tool-identity.types.js";
 import { redactToolDetail } from "../logging/redact.js";
 import {
   githubPublicationApiArgs,
   runPublicationCommand,
 } from "./github-publication-git-transport.js";
-import type { inspectOwnGitHubPullRequest } from "./github-publication-inspect.js";
 import { assertExistingPullRequestWriteAccess } from "./github-publication-pr-preflight.js";
 
 export const GitHubToolRebaseParamsSchema = Type.Object(
@@ -27,7 +28,13 @@ export const GitHubToolRebaseParamsSchema = Type.Object(
 export type GitHubToolRebaseParams = Static<typeof GitHubToolRebaseParamsSchema>;
 
 export async function requestGitHubBranchRebase(
-  inspected: Awaited<ReturnType<typeof inspectOwnGitHubPullRequest>>,
+  inspected: {
+    result: SessionGitHubPullRequestInspectResult;
+    details: Record<string, unknown>;
+    identity: PreparedGitHubPublicationIdentity;
+    assertCurrent: () => void;
+    requirePublicRepositories: boolean;
+  },
   expectedHeadCommit?: string,
 ) {
   const { result: pr, details, identity, assertCurrent } = inspected;
