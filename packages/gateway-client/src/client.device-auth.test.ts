@@ -554,6 +554,25 @@ it("lets finite pending requests own their timeout when ticks are missing", asyn
   await client.stopAndWait();
 });
 
+it("closes a silent transport after a finite deadline despite overlapping requests", async () => {
+  const { client, onClose } = await watchedClient();
+  const first = client
+    .request("health", undefined, { timeoutMs: 40 })
+    .catch((error: unknown) => error);
+  await vi.advanceTimersByTimeAsync(20);
+  const overlapping = client
+    .request("health", undefined, { timeoutMs: 100 })
+    .catch((error: unknown) => error);
+  expect(onClose).not.toHaveBeenCalled();
+
+  await vi.advanceTimersByTimeAsync(25);
+
+  expect(await first).toBeInstanceOf(GatewayClientRequestTimeoutError);
+  expect(onClose).toHaveBeenCalledWith(4000, "tick timeout", expect.anything());
+  expect(await overlapping).toMatchObject({ message: "gateway closed (4000): tick timeout" });
+  await client.stopAndWait();
+});
+
 it("keeps an unbounded request alive while inbound ticks continue", async () => {
   const { client, socket, onClose } = await watchedClient();
   const request = client.request<{ status: string }>("chat.send", undefined, {

@@ -86,6 +86,7 @@ import {
   buildHeadlessExecApprovalDeniedMessage,
   buildExecApprovalPendingToolResult,
   createExecApprovalRequestRoute,
+  execDeniedError,
   resolveExecApprovalWaitOutcome,
   resolveExecHostApprovalContext,
   sendExecApprovalFollowupResult,
@@ -522,6 +523,7 @@ export async function processGatewayAllowlist(
           const reason = grant ? "expired" : (grantUse?.outcome ?? "grant-store-unavailable");
           emitGrantEvent(false, `standing-grant-invalidated ${reason}`);
           return buildGatewayExecApprovalDeniedToolResult({
+            policyDenied: grantUse !== undefined,
             deniedReason: `standing grant no longer valid (${reason}); the next occurrence will prompt for approval again`,
             command: params.command,
             cwd: params.workdir,
@@ -565,8 +567,6 @@ export async function processGatewayAllowlist(
     requiresForegroundAllowOnce ||
     params.approvalTransport ||
     mutableFileApprovalRequiresOneShot ||
-    (params.autoReview === true &&
-      (autoReviewBlockedByShellStartup || !unpinnedEligibility.eligible)) ||
     (requiresAllowlistPlanApproval && allowAlwaysPersistence.kind === "patterns")
       ? ONE_SHOT_ALLOW_ALWAYS
       : allowAlwaysPersistence;
@@ -654,6 +654,7 @@ export async function processGatewayAllowlist(
         resolvedPath: autoReviewResolvedPath,
         cwd: params.workdir,
         envKeys: Object.keys(params.requestedEnv ?? {}).toSorted(),
+        hostAddedEnvKeys: params.hostAddedEnvKeys,
         host: "gateway" as const,
         reason: requiresInlineEvalApproval
           ? "strict-inline-eval"
@@ -841,7 +842,7 @@ export async function processGatewayAllowlist(
           reason: inlineDeniedReason,
           decision: preResolvedDecision,
         });
-        throw new Error(
+        throw execDeniedError(
           buildHeadlessExecApprovalDeniedMessage({
             trigger: params.trigger,
             host: "gateway",
@@ -1017,7 +1018,9 @@ export async function processGatewayAllowlist(
         params.signal?.throwIfAborted();
       }
       if (approvalDecision.deniedReason) {
-        return deny(approvalDecision.deniedReason, approvalId);
+        return deny(approvalDecision.deniedReason, approvalId, {
+          policyDenied: !approvalDecision.requestFailed && !approvalDecision.runAborted,
+        });
       }
 
       params.signal?.throwIfAborted();
@@ -1111,6 +1114,7 @@ export async function processGatewayAllowlist(
               approvalTransport: params.approvalTransport,
               spillOwner: params.spillOwner,
               command: params.command,
+              title: params.title,
               execCommand: approvalDecision.execCommandOverride,
               workdir: params.workdir,
               env: params.env,
@@ -1239,7 +1243,7 @@ export async function processGatewayAllowlist(
   }
 
   if (hasAllowlistMiss) {
-    throw new Error(buildGatewayExecAllowlistDeniedMessage(allowlistEval));
+    throw execDeniedError(buildGatewayExecAllowlistDeniedMessage(allowlistEval));
   }
 
   await commitExecutionAuthorization({

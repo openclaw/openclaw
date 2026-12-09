@@ -543,7 +543,7 @@ it.each([false, true])(
     );
     const respond = vi.fn();
     try {
-      await requestStop("sessions.abort", client, context, respond);
+      await requestStop("sessions.abort", client, context, respond, { clearQueued: true });
       await successorRegistration;
       expect(queued.input.abortSignal.aborted).toBe(true);
       expect(abort).not.toHaveBeenCalled();

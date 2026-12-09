@@ -41,6 +41,8 @@ export type PreparedModelRuntimeCatalogMode = "live" | "static";
 export type PreparedModelCatalogRefreshOptions = {
   refresh?: boolean;
   providerIds?: readonly string[];
+  /** Provider-backed attempts need provider evidence, not native harness inventory. */
+  includeNative?: boolean;
   /** Lifecycle publication renews changed providers; native harnesses wait for demand. */
   changedOnly?: boolean;
   /** Replacement may resume declared native scopes, never probe unknown harnesses. */

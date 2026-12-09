@@ -28,6 +28,7 @@ const enLogin = {
     lede: "Enter the Gateway URL and secret, or open the one-time link from openclaw dashboard on the computer running OpenClaw.",
     gatewayUrl: "Gateway URL",
     gatewaySettings: "Gateway settings",
+    noAccess: "Your account can’t view anything on this Gateway. Ask an admin for access.",
     secret: "Gateway secret",
     setupCodeHint:
       "This is a device setup code for the OpenClaw mobile app, not the Gateway secret. Paste it in the app's Gateway settings instead; the Gateway secret comes from openclaw gateway auth-token --show on the Gateway host.",
@@ -36,10 +37,10 @@ const enLogin = {
     browserPair: {
       action: "Pair this browser",
       open: "Pair with a code instead",
-      back: "Sign in with URL and secret",
+      back: "Back to sign-in",
       intro:
-        "Pair your own browser for administrator access. This is not a guest invitation. Get a code here, then approve it on the Gateway host.",
-      runOnGatewayHost: "Run on the Gateway host",
+        "Run the command yourself on the computer running OpenClaw, or sign in instead. Never share the code: approving it gives this browser administrator access.",
+      runOnGatewayHost: "Run on the computer running OpenClaw",
       reconnecting: "Connection interrupted. Retrying with the same code…",
       cancelling: "Withdrawing the request on the Gateway…",
       cancelled: "Pairing request withdrawn.",
@@ -51,7 +52,8 @@ const enLogin = {
       continue: "Continue",
       getCode: "Get a code",
       starting: "Requesting a pairing code…",
-      waiting: "Waiting for approval. Keep this page open.",
+      waiting:
+        "Keep this page open while you approve the code. Browser codes don’t appear in the pending list in Devices.",
       failure: {
         identityRequired:
           "This Gateway requires a verified identity. Use its normal identity-aware sign-in instead of browser code pairing.",
@@ -129,7 +131,7 @@ const enLogin = {
         stepOpen:
           "Open the new link in this browser. Pairing links work once and expire after ten minutes.",
         stepJson:
-          "If the browser or clipboard is unavailable, run openclaw dashboard --json on the computer running OpenClaw and open its browserUrl in this browser.",
+          "If the browser or clipboard is unavailable, run openclaw dashboard --json --browser-only on the computer running OpenClaw and open its browserUrl in this browser.",
       },
       trustedProxy: {
         title: "Proxy authentication required",

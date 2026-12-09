@@ -1,4 +1,7 @@
-import { resolveSessionYieldWait } from "../agents/subagents/registry/subagent-registry-read.js";
+import {
+  resolveSessionYieldedRequesterRunId,
+  resolveSessionYieldWait,
+} from "../agents/subagents/registry/subagent-registry-read.js";
 import { isVisibleSpawnedSession } from "../agents/subagents/spawn/subagent-capabilities.js";
 import { applySessionEntryReplacements } from "../config/sessions/session-accessor.js";
 import { captureSessionQueuedInputsForRestart } from "../config/sessions/session-pending-input-history.js";
@@ -6,6 +9,8 @@ import {
   createLiveRestartResumeMarker,
   restartResumeMarkerMatchesRun,
   restartResumeOwnsSession,
+  restartResumeSelectionOwnsRetainedRun,
+  selectRestartResumeOperatorSource,
 } from "../config/sessions/session-restart-resume-scope.js";
 import { restartResumeSkipReason } from "../config/sessions/session-run-lifecycle-projection.js";
 import type { InternalSessionEntry } from "../config/sessions/types.js";
@@ -13,6 +18,7 @@ import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { getAgentRunContext } from "../infra/agent-run-registry.js";
 import type { RestartResumeNotice } from "../infra/agent-run-registry.types.js";
 import { throwIfSettledRejected } from "../infra/error-graph-internal.js";
+import { findSessionControllerOperationByRunId } from "../sessions/session-controller.queries.js";
 import type { createRestartResumeSummary } from "./session-restart-resume-log.js";
 import {
   selectLiveRestartResumeSessions,
@@ -72,7 +78,9 @@ export async function persistRunningSessions(
               session.directChat === true && isVisibleSpawnedSession(sessionKey, { entry });
             const ownerSkip = restartResumeSkipReason(sessionKey, entry, directChat);
             const skip =
-              (ownerSkip === "subagent" && session.parked ? undefined : ownerSkip) ??
+              (ownerSkip === "subagent" && (session.parked || session.liveChild)
+                ? undefined
+                : ownerSkip) ??
               (!restartResumeOwnsSession(entry, session)
                 ? "session-changed"
                 : session.parked && !resolveSessionYieldWait(sessionKey, entry, session.agentId)
@@ -95,17 +103,37 @@ export async function persistRunningSessions(
               );
               continue;
             }
+            // Preparing a child completion can clear endedAt before its own lifecycle starts.
+            // The retained lifecycle still belongs to the earlier requester in that interval.
+            const retainedRequesterRunId = session.completionInput
+              ? entry.lifecycleRunId
+              : resolveSessionYieldedRequesterRunId(entry);
+            const ownsCurrentRequester =
+              restartResumeSelectionOwnsRetainedRun(session, retainedRequesterRunId) ||
+              (session.interruptedOperation &&
+                (!session.completionInput ||
+                  (retainedRequesterRunId &&
+                    findSessionControllerOperationByRunId(retainedRequesterRunId) ===
+                      session.interruptedOperation)));
+            const recoverRetainedRequester = retainedRequesterRunId && !ownsCurrentRequester;
+            // A watched steer can yield while the child retains its original completion
+            // requester. Only the root's exact saved marker may recover that later yield.
             const marker = createLiveRestartResumeMarker(entry, {
-              sourceRunId: session.sourceRunId,
+              sourceRunId: recoverRetainedRequester
+                ? entry.resumeAfterRestart?.sourceRunId
+                : session.sourceRunId,
               ...(directChat ? { directChat: true } : {}),
-              operatorSource: session.operatorSource,
+              operatorSource: recoverRetainedRequester
+                ? { kind: "unavailable", reason: "no-source" }
+                : session.operatorSource,
             });
             replacements.push({ sessionKey, entry: { ...entry, resumeAfterRestart: marker } });
             // The callback belongs to the uniquely selected live run, never to a stored route.
             const notice =
               params.collectNotice &&
               session.sourceRunId &&
-              restartResumeMarkerMatchesRun(marker, session.sourceRunId)
+              restartResumeMarkerMatchesRun(marker, session.sourceRunId) &&
+              selectRestartResumeOperatorSource(entry, marker).kind !== "unavailable"
                 ? getAgentRunContext(session.sourceRunId)?.onRestartResumeSaved
                 : undefined;
             preserve.push({ session, preserve: queued.preserve, notice });

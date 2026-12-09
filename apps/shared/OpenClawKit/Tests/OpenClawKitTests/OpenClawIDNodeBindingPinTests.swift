@@ -17,6 +17,8 @@ struct OpenClawIDNodeBindingPinTests {
         let root = try Curve25519.Signing.PrivateKey(rawRepresentation: Data(repeating: 73, count: 32))
         let gateway = try Curve25519.Signing.PrivateKey(rawRepresentation:
             OpenClawIDNodeIdentity.unhex(#require(fixture["gateway_seed_hex"]).text()))
+        let nextGateway = try Curve25519.Signing.PrivateKey(rawRepresentation: Data(repeating: 74, count: 32))
+        let nextGatewayPublic = "ed25519:" + OpenClawIDNodeIdentity.hex(nextGateway.publicKey.rawRepresentation)
         let fingerprint = "fp:" + OpenClawIDNodeIdentity.hex(SHA256.hash(data: root.publicKey.rawRepresentation))
         let invite = try #require(fixture["node_invite"]).fields([
             "link",
@@ -73,6 +75,7 @@ struct OpenClawIDNodeBindingPinTests {
             guard case var .object(binding) = try #require(envelope["body"])
             else { throw OpenClawIDNodeEnrollmentError.malformed }
             binding["binding_seq"] = .integer(bindingSequence)
+            if bindingSequence > 1 { binding["k_gw"] = .string(nextGatewayPublic) }
             descriptor["root_pub"] = .string("ed25519:" + OpenClawIDNodeIdentity.hex(root.publicKey.rawRepresentation))
             descriptor["binding"] = try signed(.object(binding), type: "ServerBinding", key: root)
             let snapshotValue = try #require(original["snapshot"])
@@ -88,7 +91,10 @@ struct OpenClawIDNodeBindingPinTests {
             else { throw OpenClawIDNodeEnrollmentError.malformed }
             snapshot["binding_seq"] = .integer(bindingSequence)
             snapshot["issued_at"] = .integer(refused && future ? now + 301 : now)
-            var signedSnapshot = try signed(.object(snapshot), type: "MembershipSnapshot", key: gateway)
+            var signedSnapshot = try signed(
+                .object(snapshot),
+                type: "MembershipSnapshot",
+                key: bindingSequence > 1 ? nextGateway : gateway)
             if refused, !future {
                 var fields = try signedSnapshot.fields(["v", "type", "body", "signer", "alg", "sig"])
                 fields["sig"] = .string(OpenClawIDNodeIdentity.base64URL(Data(repeating: 0, count: 64)))
@@ -133,6 +139,8 @@ struct OpenClawIDNodeBindingPinTests {
             assertCurrent: {})
         let retained = try #require(await reopened.load(hostname: link.hostname))
         #expect(retained.bindingSequence == 2)
+        #expect(retained.bindingGatewayKey == nextGatewayPublic)
+        #expect(retained.snapshotGatewayKey == previous.snapshotGatewayKey)
         #expect(throws: OpenClawIDNodeEnrollmentError.rollback) {
             try OpenClawIDNodeTrust.assess(
                 response: oldResponse,

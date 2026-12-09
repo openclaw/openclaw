@@ -9,6 +9,8 @@ Install the [Antigravity CLI](https://antigravity.google/docs/cli/getting-starte
 
 Antigravity owns sign-in and model discovery. OpenClaw gives each connection a private native profile. Your general CLI credentials and other agents' credentials stay separate from that profile.
 
+If you connected through **Models → Installed agents**, keep using your `acp-antigravity` models with the CLI sign-in. A connection set up through this guide uses `antigravity-native`.
+
 On macOS, Antigravity stores new personal sign-ins in their private enrollment directories.
 
 ## Session permissions

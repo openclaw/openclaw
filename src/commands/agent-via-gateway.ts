@@ -38,9 +38,9 @@ import {
   type GatewayRequestFunction,
 } from "../gateway/call.js";
 import { isGatewaySecretRefUnavailableError } from "../gateway/credentials.js";
-import { assertGatewayCliMessageContext } from "../gateway/operator-cli-message-input.js";
 import { READ_SCOPE } from "../gateway/operator-scopes.js";
 import { createProcessSignalBridge, type ProcessSignal } from "../infra/process-signal-bridge.js";
+import { findStartupMaintenanceRequiredError } from "../infra/startup-maintenance-required.js";
 import { routeLogsToStderr } from "../logging/console.js";
 import {
   buildAgentMainSessionKey,
@@ -213,7 +213,8 @@ function shouldRetryGatewayDispatchWithShellEnvFallback(err: unknown): boolean {
   return (
     isGatewayCredentialsRequiredError(err) ||
     isGatewayExplicitAuthRequiredError(err) ||
-    isGatewaySecretRefUnavailableError(err)
+    isGatewaySecretRefUnavailableError(err) ||
+    Boolean(findStartupMaintenanceRequiredError(err))
   );
 }
 
@@ -748,11 +749,6 @@ async function agentViaGatewayCommandWithTransientRetries(
 }
 
 export async function agentCliCommand(opts: AgentCliOpts, runtime: RuntimeEnv) {
-  if (opts.local !== true) {
-    // Check the operator entry before model overrides select a backend identity
-    // or target resolution reads another session. Embedded one-shot runs are separate.
-    assertGatewayCliMessageContext("agent");
-  }
   // A present blank selector must not become an omitted target during normalization.
   for (const [flag, value] of [
     ["--agent", opts.agent],

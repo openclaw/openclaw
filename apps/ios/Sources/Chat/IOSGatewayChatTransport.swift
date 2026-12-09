@@ -17,6 +17,26 @@ ChatPRReaderTransport {
         }
     }
 
+    func canReadPullRequest(url: String) async -> Bool {
+        let method = URL(string: url)?.host?.lowercased() != "github.com" ? "github.sessionDetail" : "github.detail"
+        guard let route = await self.currentSessionMutationRoute() else { return false }
+        return await self.gateway.supportsServerMethod(method, ifCurrentRoute: route) == true
+    }
+
+    func pullRequestChecks(url: String, sessionKey: String) async throws -> Data? {
+        let scoped = URL(string: url)?.host?.lowercased() != "github.com"
+        let method = scoped ? "github.sessionDetail" : "github.detail"
+        guard let route = await self.currentSessionMutationRoute(),
+              await self.gateway.supportsServerMethod(method, ifCurrentRoute: route) == true else { return nil }
+        var params: [String: AnyCodable] = ["url": .init(url), "section": .init("checks")]
+        if let agent = OpenClawChatSessionKey.agentID(from: sessionKey) ?? self
+            .chatGatewayAgentID { params["agentId"] = .init(agent) }
+        if scoped { params["sessionKey"] = .init(sessionKey) }
+        return try await self.gateway.request(
+            .init(method: method, params: params, timeoutMs: 12000),
+            ifCurrentRoute: route)
+    }
+
     func pullRequestOverview(url: String, sessionKey: String, refresh: Bool) async throws -> Data? {
         let scoped = URL(string: url)?.host?.lowercased() != "github.com"
         let method = scoped ? "github.sessionDetail" : "github.detail"
@@ -117,12 +137,20 @@ ChatPRReaderTransport {
             owner: self.subscriptionOwner, target: self.sessionTarget(for: sessionKey), gateway: self.gateway)
     }
 
+    func subscribeWithOpeningPage(sessionKey: String) async throws -> OpenClawChatOpeningPage? {
+        try await self.subscriptions.update(
+            owner: self.subscriptionOwner,
+            target: self.sessionTarget(for: sessionKey),
+            gateway: self.gateway,
+            requestingOpeningPage: true)
+    }
+
     func setViewedSession(_ target: OpenClawChatSessionTarget?, owner: UUID) async {
         await self.viewers.update(owner: owner, target: target, gateway: self.gateway)
     }
 
     func releaseActiveSessionSubscription() async {
-        try? await self.subscriptions.update(owner: self.subscriptionOwner, target: nil, gateway: self.gateway)
+        _ = try? await self.subscriptions.update(owner: self.subscriptionOwner, target: nil, gateway: self.gateway)
     }
 
     func acquireOutboxRouteLease() async -> OpenClawChatTransportRouteLeaseResult {
@@ -147,6 +175,22 @@ ChatPRReaderTransport {
         let supportsSettingsCAS = gatewaySupportsSettingsCAS && !ScreenshotFixtureMode.failsQueuedSendSettings
         guard let routingContract = try? await self.sessionRoutingContract(ifCurrentRoute: route)
         else { return .unavailable(reason: nil) }
+        let limits = await gateway.currentAttachmentLimits(ifCurrentRoute: route) ?? .legacyClientFallback
+        var prepareVideo: OpenClawChatTransportRouteLease.PrepareVideo?
+        if let loader = self.sourceResourceLoader, limits.maxVideoUploadBytes != nil,
+           await loader.supportsVideoUpload(route)
+        {
+            prepareVideo = { video, index, command in
+                let target = self.sessionTarget(for: command.deliverySessionKey, overrideAgentID: command.agentID)
+                return try await loader.uploadVideo(
+                    video,
+                    index: index,
+                    sessionKey: target.sessionKey,
+                    agentID: target.agentID,
+                    commandID: command.id,
+                    route: route)
+            }
+        }
         return .available(OpenClawChatTransportRouteLease(
             sendTargetedMessage: { key, target, text, thinking, id, attachments in
                 try await self.sendMessage(
@@ -159,6 +203,7 @@ ChatPRReaderTransport {
                     thinking: thinking,
                     idempotencyKey: id,
                     attachments: attachments,
+                    replyToId: target.replyToId,
                     ifCurrentRoute: route,
                     distinguishPreDispatchRouteChange: true)
             },
@@ -172,7 +217,9 @@ ChatPRReaderTransport {
             },
             sessionRoutingContract: routingContract,
             supportsSessionSettingsCAS: supportsSettingsCAS,
-            supportsInputCustody: supportsInputCustody))
+            supportsInputCustody: supportsInputCustody,
+            inlineLimit: limits.maxBytes,
+            prepareVideo: prepareVideo))
     }
 
     func acquireSwarmRouteLease() async -> OpenClawChatSwarmRouteLease? {
@@ -432,8 +479,20 @@ ChatPRReaderTransport {
     {
         let request = OpenClawChatGatewayRequests.chatMetadata(
             sessionKey: sessionKey,
-            fallbackAgentID: self.globalAgentId)
-        let response = try await gateway.request(request, ifCurrentRoute: route)
+            fallbackAgentID: self.globalAgentId,
+            includeModels: false)
+        let response: Data
+        do {
+            response = try await self.gateway.request(request, ifCurrentRoute: route)
+        } catch let error as GatewayResponseError
+            where error.method == "chat.metadata" && error.code == "INVALID_REQUEST" &&
+            error.message == "invalid chat.metadata params: at root: unexpected property 'includeModels'"
+        {
+            let legacyRequest = OpenClawChatGatewayRequests.chatMetadata(
+                sessionKey: sessionKey,
+                fallbackAgentID: self.globalAgentId)
+            response = try await self.gateway.request(legacyRequest, ifCurrentRoute: route)
+        }
         return try JSONDecoder().decode(OpenClawChatMetadataCapabilities.self, from: response).swarmEnabled
     }
 
@@ -610,7 +669,13 @@ ChatPRReaderTransport {
 
     func attachmentLimits() async -> GatewayAttachmentLimits? {
         guard let route = await self.currentSessionMutationRoute() else { return nil }
-        return await self.gateway.currentAttachmentLimits(ifCurrentRoute: route)
+        guard let limits = await self.gateway.currentAttachmentLimits(ifCurrentRoute: route) else { return nil }
+        guard self.sourceResourceLoader != nil, self.outboxGatewayID != nil,
+              await self.sourceResourceLoader?.supportsVideoUpload(route) == true
+        else {
+            return GatewayAttachmentLimits(maxBytes: limits.maxBytes, maxImageBytes: limits.maxImageBytes)
+        }
+        return limits
     }
 
     func fetchProgressCard(sessionKey: String, agentID: String?) async throws -> ProgressCard? {

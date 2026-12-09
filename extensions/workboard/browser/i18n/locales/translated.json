@@ -9,7 +9,8 @@
       "na": "不适用",
       "save": "保存",
       "close": "关闭",
-      "back": "返回"
+      "back": "返回",
+      "undo": "撤销"
     },
     "sessionsView": {
       "statusQueued": "已排队",
@@ -536,7 +537,13 @@
       "viewAllBoards": "查看所有看板",
       "linkedSession": "已关联的会话",
       "untitledSession": "未命名会话",
-      "archivedSessionOption": "{name}（已归档）"
+      "archivedSessionOption": "{name}（已归档）",
+      "waitingForParent": "正在等待 {parent}",
+      "waitingForParentAndMore": "正在等待 {parent} 和另外 {count} 项",
+      "cardUnavailable": "卡片不可用",
+      "viewCardBoard": "查看看板",
+      "unlinkAutomation": "取消关联",
+      "noLinkedAutomation": "未关联"
     }
   },
   "zh-TW": {
@@ -549,7 +556,8 @@
       "na": "不適用",
       "save": "儲存",
       "close": "關閉",
-      "back": "返回"
+      "back": "返回",
+      "undo": "復原"
     },
     "sessionsView": {
       "statusQueued": "已排入佇列",
@@ -1076,7 +1084,13 @@
       "viewAllBoards": "查看所有看板",
       "linkedSession": "已連結的工作階段",
       "untitledSession": "未命名的工作階段",
-      "archivedSessionOption": "{name}（已封存）"
+      "archivedSessionOption": "{name}（已封存）",
+      "waitingForParent": "正在等待 {parent}",
+      "waitingForParentAndMore": "正在等待 {parent} 及其他 {count} 項",
+      "cardUnavailable": "卡片無法使用",
+      "viewCardBoard": "檢視看板",
+      "unlinkAutomation": "取消連結",
+      "noLinkedAutomation": "未連結任何項目"
     }
   },
   "pt-BR": {
@@ -1089,7 +1103,8 @@
       "na": "n/d",
       "save": "Salvar",
       "close": "Fechar",
-      "back": "Voltar"
+      "back": "Voltar",
+      "undo": "Desfazer"
     },
     "sessionsView": {
       "statusQueued": "Na fila",
@@ -1616,7 +1631,13 @@
       "viewAllBoards": "Ver todos os quadros",
       "linkedSession": "Sessão vinculada",
       "untitledSession": "Sessão sem título",
-      "archivedSessionOption": "{name} (arquivada)"
+      "archivedSessionOption": "{name} (arquivada)",
+      "waitingForParent": "Aguardando {parent}",
+      "waitingForParentAndMore": "Aguardando {parent} e mais {count}",
+      "cardUnavailable": "Cartão indisponível",
+      "viewCardBoard": "Ver quadro",
+      "unlinkAutomation": "Desvincular",
+      "noLinkedAutomation": "Nenhuma vinculada"
     }
   },
   "de": {
@@ -1629,7 +1650,8 @@
       "na": "k. A.",
       "save": "Speichern",
       "close": "Schließen",
-      "back": "Zurück"
+      "back": "Zurück",
+      "undo": "Rückgängig"
     },
     "sessionsView": {
       "statusQueued": "In Warteschlange",
@@ -2156,7 +2178,13 @@
       "viewAllBoards": "Alle Boards anzeigen",
       "linkedSession": "Verknüpfte Sitzung",
       "untitledSession": "Unbenannte Sitzung",
-      "archivedSessionOption": "{name} (archiviert)"
+      "archivedSessionOption": "{name} (archiviert)",
+      "waitingForParent": "Warten auf {parent}",
+      "waitingForParentAndMore": "Warten auf {parent} und {count} weitere",
+      "cardUnavailable": "Karte nicht verfügbar",
+      "viewCardBoard": "Board anzeigen",
+      "unlinkAutomation": "Verknüpfung aufheben",
+      "noLinkedAutomation": "Keine verknüpft"
     }
   },
   "es": {
@@ -2169,7 +2197,8 @@
       "na": "n/d",
       "save": "Guardar",
       "close": "Cerrar",
-      "back": "Atrás"
+      "back": "Atrás",
+      "undo": "Deshacer"
     },
     "sessionsView": {
       "statusQueued": "En cola",
@@ -2696,7 +2725,13 @@
       "viewAllBoards": "Ver todos los tableros",
       "linkedSession": "Sesión vinculada",
       "untitledSession": "Sesión sin título",
-      "archivedSessionOption": "{name} (archivada)"
+      "archivedSessionOption": "{name} (archivada)",
+      "waitingForParent": "Esperando a {parent}",
+      "waitingForParentAndMore": "Esperando a {parent} y {count} más",
+      "cardUnavailable": "Tarjeta no disponible",
+      "viewCardBoard": "Ver tablero",
+      "unlinkAutomation": "Desvincular",
+      "noLinkedAutomation": "Ninguna vinculada"
     }
   },
   "ja-JP": {
@@ -2709,7 +2744,8 @@
       "na": "n/a",
       "save": "保存",
       "close": "閉じる",
-      "back": "戻る"
+      "back": "戻る",
+      "undo": "元に戻す"
     },
     "sessionsView": {
       "statusQueued": "キュー内",
@@ -3236,7 +3272,13 @@
       "viewAllBoards": "すべてのボードを表示",
       "linkedSession": "リンクされたセッション",
       "untitledSession": "無題のセッション",
-      "archivedSessionOption": "{name}（アーカイブ済み）"
+      "archivedSessionOption": "{name}（アーカイブ済み）",
+      "waitingForParent": "{parent}を待機中",
+      "waitingForParentAndMore": "{parent}と他{count}件を待機中",
+      "cardUnavailable": "カードを利用できません",
+      "viewCardBoard": "ボードを表示",
+      "unlinkAutomation": "リンクを解除",
+      "noLinkedAutomation": "リンクなし"
     }
   },
   "ko": {
@@ -3249,7 +3291,8 @@
       "na": "해당 없음",
       "save": "저장",
       "close": "닫기",
-      "back": "뒤로"
+      "back": "뒤로",
+      "undo": "실행 취소"
     },
     "sessionsView": {
       "statusQueued": "대기 중",
@@ -3776,7 +3819,13 @@
       "viewAllBoards": "모든 보드 보기",
       "linkedSession": "연결된 세션",
       "untitledSession": "제목 없는 세션",
-      "archivedSessionOption": "{name} (보관됨)"
+      "archivedSessionOption": "{name} (보관됨)",
+      "waitingForParent": "{parent} 대기 중",
+      "waitingForParentAndMore": "{parent} 외 {count}개 대기 중",
+      "cardUnavailable": "카드를 사용할 수 없음",
+      "viewCardBoard": "보드 보기",
+      "unlinkAutomation": "연결 해제",
+      "noLinkedAutomation": "연결된 항목 없음"
     }
   },
   "fr": {
@@ -3789,7 +3838,8 @@
       "na": "n/d",
       "save": "Enregistrer",
       "close": "Fermer",
-      "back": "Retour"
+      "back": "Retour",
+      "undo": "Annuler"
     },
     "sessionsView": {
       "statusQueued": "En file d’attente",
@@ -4316,7 +4366,13 @@
       "viewAllBoards": "Voir tous les tableaux",
       "linkedSession": "Session associée",
       "untitledSession": "Session sans titre",
-      "archivedSessionOption": "{name} (archivée)"
+      "archivedSessionOption": "{name} (archivée)",
+      "waitingForParent": "En attente de {parent}",
+      "waitingForParentAndMore": "En attente de {parent} et de {count} autres",
+      "cardUnavailable": "Carte indisponible",
+      "viewCardBoard": "Afficher le tableau",
+      "unlinkAutomation": "Dissocier",
+      "noLinkedAutomation": "Aucune automatisation associée"
     }
   },
   "hi": {
@@ -4329,7 +4385,8 @@
       "na": "लागू नहीं",
       "save": "सहेजें",
       "close": "बंद करें",
-      "back": "वापस"
+      "back": "वापस",
+      "undo": "पहले जैसा करें"
     },
     "sessionsView": {
       "statusQueued": "कतारबद्ध",
@@ -4856,7 +4913,13 @@
       "viewAllBoards": "सभी बोर्ड देखें",
       "linkedSession": "लिंक किया गया सत्र",
       "untitledSession": "बिना शीर्षक वाला सत्र",
-      "archivedSessionOption": "{name} (संग्रहीत)"
+      "archivedSessionOption": "{name} (संग्रहीत)",
+      "waitingForParent": "{parent} की प्रतीक्षा है",
+      "waitingForParentAndMore": "{parent} और {count} अन्य की प्रतीक्षा है",
+      "cardUnavailable": "कार्ड उपलब्ध नहीं है",
+      "viewCardBoard": "बोर्ड देखें",
+      "unlinkAutomation": "लिंक हटाएँ",
+      "noLinkedAutomation": "कोई लिंक नहीं है"
     }
   },
   "ar": {
@@ -4869,7 +4932,8 @@
       "na": "غير متوفر",
       "save": "حفظ",
       "close": "إغلاق",
-      "back": "رجوع"
+      "back": "رجوع",
+      "undo": "تراجع"
     },
     "sessionsView": {
       "statusQueued": "في قائمة الانتظار",
@@ -5396,7 +5460,13 @@
       "viewAllBoards": "عرض جميع اللوحات",
       "linkedSession": "الجلسة المرتبطة",
       "untitledSession": "جلسة بلا عنوان",
-      "archivedSessionOption": "{name} (مؤرشفة)"
+      "archivedSessionOption": "{name} (مؤرشفة)",
+      "waitingForParent": "في انتظار {parent}",
+      "waitingForParentAndMore": "في انتظار {parent} و{count} أخرى",
+      "cardUnavailable": "البطاقة غير متاحة",
+      "viewCardBoard": "عرض اللوحة",
+      "unlinkAutomation": "إلغاء الربط",
+      "noLinkedAutomation": "لا توجد أتمتة مرتبطة"
     }
   },
   "it": {
@@ -5409,7 +5479,8 @@
       "na": "n/d",
       "save": "Salva",
       "close": "Chiudi",
-      "back": "Indietro"
+      "back": "Indietro",
+      "undo": "Annulla"
     },
     "sessionsView": {
       "statusQueued": "In coda",
@@ -5936,7 +6007,13 @@
       "viewAllBoards": "Visualizza tutte le bacheche",
       "linkedSession": "Sessione collegata",
       "untitledSession": "Sessione senza titolo",
-      "archivedSessionOption": "{name} (archiviata)"
+      "archivedSessionOption": "{name} (archiviata)",
+      "waitingForParent": "In attesa di {parent}",
+      "waitingForParentAndMore": "In attesa di {parent} e altri {count}",
+      "cardUnavailable": "Scheda non disponibile",
+      "viewCardBoard": "Visualizza bacheca",
+      "unlinkAutomation": "Scollega",
+      "noLinkedAutomation": "Nessuna automazione collegata"
     }
   },
   "tr": {
@@ -5949,7 +6026,8 @@
       "na": "yok",
       "save": "Kaydet",
       "close": "Kapat",
-      "back": "Geri"
+      "back": "Geri",
+      "undo": "Geri al"
     },
     "sessionsView": {
       "statusQueued": "Kuyrukta",
@@ -6476,7 +6554,13 @@
       "viewAllBoards": "Tüm panoları görüntüle",
       "linkedSession": "Bağlı oturum",
       "untitledSession": "Başlıksız oturum",
-      "archivedSessionOption": "{name} (arşivlenmiş)"
+      "archivedSessionOption": "{name} (arşivlenmiş)",
+      "waitingForParent": "{parent} bekleniyor",
+      "waitingForParentAndMore": "{parent} ve {count} öğe daha bekleniyor",
+      "cardUnavailable": "Kart kullanılamıyor",
+      "viewCardBoard": "Panoyu görüntüle",
+      "unlinkAutomation": "Bağlantıyı kaldır",
+      "noLinkedAutomation": "Bağlı otomasyon yok"
     }
   },
   "uk": {
@@ -6489,7 +6573,8 @@
       "na": "н/д",
       "save": "Зберегти",
       "close": "Закрити",
-      "back": "Назад"
+      "back": "Назад",
+      "undo": "Скасувати"
     },
     "sessionsView": {
       "statusQueued": "У черзі",
@@ -7016,7 +7101,13 @@
       "viewAllBoards": "Переглянути всі дошки",
       "linkedSession": "Пов’язаний сеанс",
       "untitledSession": "Сеанс без назви",
-      "archivedSessionOption": "{name} (в архіві)"
+      "archivedSessionOption": "{name} (в архіві)",
+      "waitingForParent": "Очікування на {parent}",
+      "waitingForParentAndMore": "Очікування на {parent} і ще {count}",
+      "cardUnavailable": "Картка недоступна",
+      "viewCardBoard": "Переглянути дошку",
+      "unlinkAutomation": "Від’єднати",
+      "noLinkedAutomation": "Нічого не пов’язано"
     }
   },
   "id": {
@@ -7029,7 +7120,8 @@
       "na": "t/a",
       "save": "Simpan",
       "close": "Tutup",
-      "back": "Kembali"
+      "back": "Kembali",
+      "undo": "Urungkan"
     },
     "sessionsView": {
       "statusQueued": "Dalam antrean",
@@ -7556,7 +7648,13 @@
       "viewAllBoards": "Lihat semua papan",
       "linkedSession": "Sesi tertaut",
       "untitledSession": "Sesi tanpa judul",
-      "archivedSessionOption": "{name} (diarsipkan)"
+      "archivedSessionOption": "{name} (diarsipkan)",
+      "waitingForParent": "Menunggu {parent}",
+      "waitingForParentAndMore": "Menunggu {parent} dan {count} lainnya",
+      "cardUnavailable": "Kartu tidak tersedia",
+      "viewCardBoard": "Lihat papan",
+      "unlinkAutomation": "Lepaskan tautan",
+      "noLinkedAutomation": "Tidak ada yang ditautkan"
     }
   },
   "pl": {
@@ -7569,7 +7667,8 @@
       "na": "n/d",
       "save": "Zapisz",
       "close": "Zamknij",
-      "back": "Wstecz"
+      "back": "Wstecz",
+      "undo": "Cofnij"
     },
     "sessionsView": {
       "statusQueued": "W kolejce",
@@ -8096,7 +8195,13 @@
       "viewAllBoards": "Wyświetl wszystkie tablice",
       "linkedSession": "Powiązana sesja",
       "untitledSession": "Sesja bez tytułu",
-      "archivedSessionOption": "{name} (zarchiwizowana)"
+      "archivedSessionOption": "{name} (zarchiwizowana)",
+      "waitingForParent": "Oczekiwanie na {parent}",
+      "waitingForParentAndMore": "Oczekiwanie na {parent} i jeszcze {count}",
+      "cardUnavailable": "Karta niedostępna",
+      "viewCardBoard": "Wyświetl tablicę",
+      "unlinkAutomation": "Usuń powiązanie",
+      "noLinkedAutomation": "Brak powiązań"
     }
   },
   "th": {
@@ -8109,7 +8214,8 @@
       "na": "n/a",
       "save": "บันทึก",
       "close": "ปิด",
-      "back": "ย้อนกลับ"
+      "back": "ย้อนกลับ",
+      "undo": "เลิกทำ"
     },
     "sessionsView": {
       "statusQueued": "อยู่ในคิว",
@@ -8636,7 +8742,13 @@
       "viewAllBoards": "ดูบอร์ดทั้งหมด",
       "linkedSession": "เซสชันที่เชื่อมโยง",
       "untitledSession": "เซสชันที่ไม่มีชื่อ",
-      "archivedSessionOption": "{name} (เก็บถาวรแล้ว)"
+      "archivedSessionOption": "{name} (เก็บถาวรแล้ว)",
+      "waitingForParent": "กำลังรอ {parent}",
+      "waitingForParentAndMore": "กำลังรอ {parent} และอีก {count} รายการ",
+      "cardUnavailable": "การ์ดไม่พร้อมใช้งาน",
+      "viewCardBoard": "ดูบอร์ด",
+      "unlinkAutomation": "ยกเลิกการเชื่อมโยง",
+      "noLinkedAutomation": "ไม่มีรายการที่เชื่อมโยง"
     }
   },
   "vi": {
@@ -8649,7 +8761,8 @@
       "na": "n/a",
       "save": "Lưu",
       "close": "Đóng",
-      "back": "Quay lại"
+      "back": "Quay lại",
+      "undo": "Hoàn tác"
     },
     "sessionsView": {
       "statusQueued": "Đã xếp hàng",
@@ -9176,7 +9289,13 @@
       "viewAllBoards": "Xem tất cả bảng",
       "linkedSession": "Phiên được liên kết",
       "untitledSession": "Phiên chưa có tiêu đề",
-      "archivedSessionOption": "{name} (đã lưu trữ)"
+      "archivedSessionOption": "{name} (đã lưu trữ)",
+      "waitingForParent": "Đang chờ {parent}",
+      "waitingForParentAndMore": "Đang chờ {parent} và {count} mục khác",
+      "cardUnavailable": "Thẻ không khả dụng",
+      "viewCardBoard": "Xem bảng",
+      "unlinkAutomation": "Hủy liên kết",
+      "noLinkedAutomation": "Chưa có liên kết"
     }
   },
   "nl": {
@@ -9189,7 +9308,8 @@
       "na": "n.v.t.",
       "save": "Opslaan",
       "close": "Sluiten",
-      "back": "Terug"
+      "back": "Terug",
+      "undo": "Ongedaan maken"
     },
     "sessionsView": {
       "statusQueued": "In wachtrij",
@@ -9716,7 +9836,13 @@
       "viewAllBoards": "Alle borden bekijken",
       "linkedSession": "Gekoppelde sessie",
       "untitledSession": "Naamloze sessie",
-      "archivedSessionOption": "{name} (gearchiveerd)"
+      "archivedSessionOption": "{name} (gearchiveerd)",
+      "waitingForParent": "Wachten op {parent}",
+      "waitingForParentAndMore": "Wachten op {parent} en nog {count} andere",
+      "cardUnavailable": "Kaart niet beschikbaar",
+      "viewCardBoard": "Bord bekijken",
+      "unlinkAutomation": "Ontkoppelen",
+      "noLinkedAutomation": "Geen gekoppeld"
     }
   },
   "fa": {
@@ -9729,7 +9855,8 @@
       "na": "n/a",
       "save": "ذخیره",
       "close": "بستن",
-      "back": "بازگشت"
+      "back": "بازگشت",
+      "undo": "واگرد"
     },
     "sessionsView": {
       "statusQueued": "در صف",
@@ -10256,7 +10383,13 @@
       "viewAllBoards": "مشاهدهٔ همهٔ بردها",
       "linkedSession": "نشست مرتبط",
       "untitledSession": "نشست بدون عنوان",
-      "archivedSessionOption": "{name} (بایگانی‌شده)"
+      "archivedSessionOption": "{name} (بایگانی‌شده)",
+      "waitingForParent": "در انتظار {parent}",
+      "waitingForParentAndMore": "در انتظار {parent} و {count} مورد دیگر",
+      "cardUnavailable": "کارت در دسترس نیست",
+      "viewCardBoard": "مشاهدهٔ تابلو",
+      "unlinkAutomation": "قطع پیوند",
+      "noLinkedAutomation": "هیچ موردی پیوند داده نشده است"
     }
   },
   "ru": {
@@ -10269,7 +10402,8 @@
       "na": "н/д",
       "save": "Сохранить",
       "close": "Закрыть",
-      "back": "Назад"
+      "back": "Назад",
+      "undo": "Отменить"
     },
     "sessionsView": {
       "statusQueued": "В очереди",
@@ -10796,7 +10930,13 @@
       "viewAllBoards": "Посмотреть все доски",
       "linkedSession": "Связанный сеанс",
       "untitledSession": "Сеанс без названия",
-      "archivedSessionOption": "{name} (в архиве)"
+      "archivedSessionOption": "{name} (в архиве)",
+      "waitingForParent": "Ожидание {parent}",
+      "waitingForParentAndMore": "Ожидание {parent} и ещё {count}",
+      "cardUnavailable": "Карточка недоступна",
+      "viewCardBoard": "Открыть доску",
+      "unlinkAutomation": "Отвязать",
+      "noLinkedAutomation": "Нет связанных автоматизаций"
     }
   },
   "sv": {
@@ -10809,7 +10949,8 @@
       "create": "Skapa",
       "na": "ej tillämpligt",
       "save": "Spara",
-      "back": "Tillbaka"
+      "back": "Tillbaka",
+      "undo": "Ångra"
     },
     "sessionsView": {
       "statusQueued": "I kö"
@@ -11277,7 +11418,13 @@
       "viewAllBoards": "Visa alla tavlor",
       "linkedSession": "Session länkad",
       "untitledSession": "Namnlös session",
-      "archivedSessionOption": "{name} (arkiverad)"
+      "archivedSessionOption": "{name} (arkiverad)",
+      "waitingForParent": "Väntar på {parent}",
+      "waitingForParentAndMore": "Väntar på {parent} och {count} till",
+      "cardUnavailable": "Kortet är inte tillgängligt",
+      "viewCardBoard": "Visa tavla",
+      "unlinkAutomation": "Ta bort koppling",
+      "noLinkedAutomation": "Ingen kopplad"
     }
   },
   "ca": {
@@ -11290,7 +11437,8 @@
       "create": "Crea",
       "na": "n/d",
       "save": "Desa",
-      "back": "Enrere"
+      "back": "Enrere",
+      "undo": "Desfés"
     },
     "sessionsView": {
       "statusQueued": "En cua"
@@ -11758,7 +11906,13 @@
       "viewAllBoards": "Mostra tots els taulers",
       "linkedSession": "Sessió vinculada",
       "untitledSession": "Sessió sense títol",
-      "archivedSessionOption": "{name} (arxivada)"
+      "archivedSessionOption": "{name} (arxivada)",
+      "waitingForParent": "Esperant {parent}",
+      "waitingForParentAndMore": "Esperant {parent} i {count} més",
+      "cardUnavailable": "Targeta no disponible",
+      "viewCardBoard": "Mostra el tauler",
+      "unlinkAutomation": "Desvincula",
+      "noLinkedAutomation": "Cap automatització vinculada"
     }
   }
 }

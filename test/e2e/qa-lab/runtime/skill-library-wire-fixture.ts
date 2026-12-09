@@ -184,6 +184,12 @@ export class SkillLibraryWireClient {
     });
   }
 
+  waitForCloseCode(): Promise<number> {
+    return new Promise((resolve) => {
+      this.socket.once("close", resolve);
+    });
+  }
+
   async close(): Promise<void> {
     if (this.socket.readyState === WebSocket.CLOSED) {
       return;

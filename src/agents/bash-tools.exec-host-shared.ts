@@ -154,7 +154,7 @@ export async function resolveExecHostApprovalContext(params: {
     ? "deny"
     : minSecurity(hostSecurity, approvals.agent.askFallback);
   if (hostSecurity === "deny") {
-    throw new Error(`exec denied: host=${params.host} security=deny`);
+    throw execDeniedError(`exec denied: host=${params.host} security=deny`);
   }
   return { approvals, hostSecurity, hostAsk, askFallback };
 }
@@ -201,7 +201,7 @@ export async function resolveExecRunApprovalPolicy(params: {
     security === "deny" &&
     (host !== "sandbox" || defaults?.mode === "deny" || explicitSecurity === "deny")
   ) {
-    throw new Error(`exec denied: host=${host} security=deny`);
+    throw execDeniedError(`exec denied: host=${host} security=deny`);
   }
   const hostPolicyAllowsFullBypass =
     (approvalPolicy?.security ?? "full") === "full" && (approvalPolicy?.ask ?? "off") === "off";
@@ -434,6 +434,11 @@ export async function resolveExecApprovalWaitOutcome<TTimeoutContext = undefined
   }
   const state = await resolveExecApprovalDecisionState({ ...params, decision });
   return params.signal?.aborted ? { kind: "run-aborted" } : { kind: "resolved", decision, state };
+}
+
+/** Immediate policy denials carry a structured code so downstream failure classification can see them. */
+export function execDeniedError(message: string): Error {
+  return Object.assign(new Error(message), { code: "SYSTEM_RUN_DENIED" });
 }
 
 /** Builds the denial copy for headless runs that cannot wait for approval. */

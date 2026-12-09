@@ -10,6 +10,7 @@ import {
 import { upsertSessionEntryCore } from "../../config/sessions/session-accessor.js";
 import { GatewayClientRequestError } from "../../gateway/client.js";
 import { withTestDir } from "../../test-helpers/temp-dir.js";
+import { expectCollected } from "../../test-utils/retention.js";
 import {
   drainSessionStateForTest,
   useSessionStoreTempDirs,
@@ -70,6 +71,27 @@ describe("sessions_spawn tool", () => {
   afterEach(async () => {
     await drainSessionStateForTest();
     clearRuntimeConfigSnapshot();
+  });
+
+  it("checks a pending spawn without retaining the parent tool options", async () => {
+    const controller = new AbortController();
+    const retained = await (async () => {
+      const options = { agentSessionKey: "agent:main:main", config: withSpawnTestModel() };
+      setRuntimeConfigSnapshot(options.config);
+      const tool = createSessionsSpawnTool(options);
+      await tool.execute("spawn", { task: "Read the project" }, controller.signal);
+      const context = mockCallArg(hoisted.spawnSubagentDirectMock, 0, 1, "spawn context");
+      const assertActive = context.assertActive;
+      if (typeof assertActive !== "function") {
+        throw new Error("Missing spawn admission check");
+      }
+      hoisted.spawnSubagentDirectMock.mockClear();
+      return { options: new WeakRef(options), assertActive };
+    })();
+    await expectCollected(retained.options);
+    retained.assertActive();
+    controller.abort(new Error("Parent stopped"));
+    expect(() => retained.assertActive()).toThrow("Parent stopped");
   });
 
   function registerAcpBackendForTest(healthy = true) {

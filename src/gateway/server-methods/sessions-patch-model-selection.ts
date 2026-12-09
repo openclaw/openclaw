@@ -16,7 +16,7 @@ import { resolveAgentHarnessSessionExecutionRestriction } from "../../agents/har
 import { getRegisteredAgentHarness } from "../../agents/harness/registry.js";
 import {
   harnessUsesNativeRuntimePermissions,
-  type AgentHarness,
+  type AgentHarnessImplementation,
 } from "../../agents/harness/types.js";
 import type { ModelCatalogEntry } from "../../agents/model-catalog.types.js";
 import { splitTrailingAuthProfile } from "../../agents/model-ref-profile.js";
@@ -289,7 +289,7 @@ export function resolveSessionNativeRuntimeRestriction(params: {
     typeof resolveAgentHarnessSessionExecutionRestriction
   >[0]["preparedSessionCapabilityEntry"];
   persistedEntry: SessionEntry | undefined;
-  harness: AgentHarness;
+  harness: AgentHarnessImplementation;
   provider?: string;
   modelId?: string;
   callerCanConsent: boolean;
@@ -370,7 +370,7 @@ export async function prepareSessionPatchRuntimeSelection(params: {
     return invalid(formatErrorMessage(error));
   }
   let validateRuntime: (() => string | undefined) | undefined;
-  let selectedHarness: AgentHarness | undefined;
+  let selectedHarness: AgentHarnessImplementation | undefined;
   let readSelectedHarness = () => selectedHarness;
   let validateEnvironment: (() => ErrorShape | undefined) | undefined;
   let releaseEnvironment: (() => void) | undefined;

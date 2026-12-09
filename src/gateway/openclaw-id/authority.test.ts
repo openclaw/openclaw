@@ -18,15 +18,14 @@ import { linkedClaw, memoryStore as profileFixture } from "./openclaw-id.test-su
 const K_SRV = formatIrohEndpointKey(randomBytes(32)) as IrohEndpointKey;
 
 function memoryStore() {
-  let record: StoredClaw | undefined;
+  const backing = profileFixture();
   const writes: StoredClaw[] = [];
   return {
+    ...backing,
     writes,
-    profiles: profileFixture().profiles,
-    read: async () => record,
-    write: async (next: StoredClaw) => {
-      record = structuredClone(next);
-      writes.push(record);
+    write: async (...args: Parameters<typeof backing.write>) => {
+      await backing.write(...args);
+      writes.push((await backing.read())!);
     },
   };
 }

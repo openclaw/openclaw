@@ -1,7 +1,7 @@
 import { createHash, createPublicKey, generateKeyPairSync, verify } from "node:crypto";
 import { createServer } from "node:net";
 import type { OpenClawPluginApi, ProviderAuthContext } from "openclaw/plugin-sdk/plugin-entry";
-import type { OAuthCredential } from "openclaw/plugin-sdk/provider-auth";
+import { ProviderAuthFailure, type OAuthCredential } from "openclaw/plugin-sdk/provider-auth";
 import * as providerAuthRuntime from "openclaw/plugin-sdk/provider-auth-runtime";
 import { WizardCancelledError } from "openclaw/plugin-sdk/setup";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -140,6 +140,11 @@ describe("Google AI Ultra plan refresh", () => {
   });
 });
 
+const SIGN_IN_NOTE =
+  'Sign in with the Google account that has your Google AI Ultra plan, and keep "Use your Google Account to access generative AI capabilities" checked.';
+const PASTE_PROMPT =
+  "Approve sign-in in your browser. If the browser then shows a page that can't load, paste that page's address here";
+
 describe("Sign in with Google (AI Ultra)", () => {
   afterEach(() => {
     vi.unstubAllGlobals();
@@ -151,6 +156,7 @@ describe("Sign in with Google (AI Ultra)", () => {
     async (chat) => {
       let authorizeUrl: URL | undefined;
       const notes: string[] = [];
+      const prompts: string[] = [];
       const ctx = {
         config: {},
         isRemote: true,
@@ -181,8 +187,10 @@ describe("Sign in with Google (AI Ultra)", () => {
             notes.push(message);
           },
           progress: () => ({ update: () => {}, stop: () => {} }),
-          text: async () =>
-            `"${authorizeUrl?.searchParams.get("redirect_uri")}?code=auth-code&state=${authorizeUrl?.searchParams.get("state")}"`,
+          text: async ({ message }: { message: string }) => {
+            prompts.push(message);
+            return `"${authorizeUrl?.searchParams.get("redirect_uri")}?code=auth-code&state=${authorizeUrl?.searchParams.get("state")}"`;
+          },
         },
         existingProfiles: [],
         oauth: {
@@ -233,14 +241,24 @@ describe("Sign in with Google (AI Ultra)", () => {
 
       const result = await googlePlanAuthMethod.run(ctx);
 
-      expect(notes.join("\n")).toContain("can't load");
-      expect(notes.join("\n")).toContain('Google shows an "Access blocked" page');
+      // Before sign-in: one line. The paste step explains the page that can't load, and only a
+      // terminal on another host offers the SSH tunnel.
+      const note = notes.join("\n");
+      expect(note).not.toContain("Access blocked");
+      expect(note).not.toContain("ssh -L");
       if (chat) {
-        expect(notes.join("\n")).toContain(
+        expect(note).toContain(
           "Send that page's full address (it starts with http://127.0.0.1:8787) here.",
         );
+        expect(prompts).toEqual([]);
+      } else {
+        expect(note).toBe(SIGN_IN_NOTE);
+        expect(prompts).toEqual([
+          expect.stringMatching(
+            /page that can't load, paste that page's address here\nOr, before you approve, run ssh -L (\d+):127\.0\.0\.1:\1 <this host> on the browser's computer\.$/,
+          ),
+        ]);
       }
-      expect(notes.join("\n")).toMatch(/ssh -L (\d+):127\.0\.0\.1:\1 <this host>/);
       expect(authorizeUrl?.searchParams.get("scope")).toContain("generative-language.peruserquota");
       expect(authorizeUrl?.searchParams.get("code_challenge_method")).toBe("S256");
       const exchange = decodeProof(sent[0]?.dpop ?? "");
@@ -370,6 +388,7 @@ describe("Sign in with Google (AI Ultra)", () => {
       });
       const ctx = signInContext(prompt, false);
       const note = vi.spyOn(ctx.prompter, "note");
+      const text = vi.spyOn(ctx.prompter, "text");
 
       const result = await googlePlanAuthMethod.run(ctx);
 
@@ -379,8 +398,8 @@ describe("Sign in with Google (AI Ultra)", () => {
       expect(close).toHaveBeenCalled();
       expect(codes).toEqual(["auth-code"]);
       expect(result.profiles[0]?.profileId).toBe("google:1076915035");
-      expect(note.mock.calls[0]?.[0]).toContain("copy that page's full address and paste it here.");
-      expect(note.mock.calls[0]?.[0]).not.toContain("ssh -L");
+      expect(note.mock.calls.map(([message]) => message)).toEqual([SIGN_IN_NOTE]);
+      expect(text.mock.calls[0]?.[0].message).toBe(PASTE_PROMPT);
     },
   );
 
@@ -399,6 +418,41 @@ describe("Sign in with Google (AI Ultra)", () => {
     const closed = Promise.withResolvers<void>();
     server.close(() => closed.resolve());
     await closed.promise;
+  });
+
+  it("keeps the SSH tunnel out of a Gateway-hosted sign-in step", async () => {
+    let nonce: string | null = null;
+    stubPlanToken(() => nonce);
+    const ctx = signInContext(async (url) => {
+      nonce = url.searchParams.get("nonce");
+      return `${url.searchParams.get("redirect_uri")}?code=auth-code&state=${url.searchParams.get("state")}`;
+    });
+    // Control UI and the phone apps run the sign-in as Gateway steps, which can open links.
+    ctx.prompter.openUrl = async () => {};
+    const note = vi.spyOn(ctx.prompter, "note");
+    const text = vi.spyOn(ctx.prompter, "text");
+
+    await googlePlanAuthMethod.run(ctx);
+
+    expect(note.mock.calls.map(([message]) => message)).toEqual([SIGN_IN_NOTE]);
+    expect(text.mock.calls[0]?.[0].message).toBe(PASTE_PROMPT);
+  });
+
+  it("names Google's Access blocked page when the browser sign-in times out", async () => {
+    const ctx = signInContext(async () => await new Promise<string>(() => {}));
+    // Control UI on a loopback address: Google returns to the Gateway, or never does.
+    ctx.prompter.openUrl = async () => {};
+    ctx.oauth.authorize = async ({ buildAuthorizationUrl }) => {
+      buildAuthorizationUrl("http://127.0.0.1:18789/auth/callback");
+      throw new ProviderAuthFailure("timed_out");
+    };
+
+    await expect(googlePlanAuthMethod.run(ctx)).rejects.toMatchObject({
+      reason: "timed_out",
+      recovery: "restart",
+      message:
+        'Sign-in timed out. If Google showed an "Access blocked" page, this Google account is not enabled for the Google AI Ultra plan sign-in yet: choose "Gemini API key" instead.',
+    });
   });
 
   // Sign-ins in a row against one token endpoint; the first returns `shortGrant`, later ones a full grant.

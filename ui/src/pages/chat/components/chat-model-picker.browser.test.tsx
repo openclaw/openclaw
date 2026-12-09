@@ -297,7 +297,7 @@ it("keeps the picker open when clicking its provider title and blank space", asy
 it("does not highlight an unselected model until keyboard navigation", async () => {
   const { picker, open, params, toggle, trigger } = mountPicker();
   await open();
-  await page.getByRole("tab", { name: "Other", exact: true }).click();
+  await page.getByRole("tab", { name: "other", exact: true }).click();
   const gamma = option("other/gamma");
   expect(gamma.getAttribute("aria-selected")).toBe("false");
   expect(gamma.hasAttribute("data-chat-model-highlighted")).toBe(false);
@@ -614,6 +614,25 @@ it("windows a large catalog while keeping keyboard choices and accessible positi
         ?.getAttribute("data-chat-model-option"),
     ).toBe("example/model-0"),
   );
+  search.value = "Mode";
+  search.dispatchEvent(new InputEvent("input", { bubbles: true }));
+  flush();
+  const viewport = container.querySelector<HTMLElement>("[data-chat-model-window]")!;
+  viewport.scrollTop = 800;
+  await vi.waitFor(() =>
+    expect(option("example/model-0").getBoundingClientRect().bottom).toBeLessThan(
+      viewport.getBoundingClientRect().top,
+    ),
+  );
+  search.value = "Model";
+  search.dispatchEvent(new InputEvent("input", { bubbles: true }));
+  flush();
+  await vi.waitFor(() => {
+    const bounds = option("example/model-0").getBoundingClientRect();
+    const clip = viewport.getBoundingClientRect();
+    expect(bounds.top).toBeGreaterThanOrEqual(clip.top);
+    expect(bounds.bottom).toBeLessThanOrEqual(clip.bottom);
+  });
   search.value = "Model 0999";
   search.dispatchEvent(new InputEvent("input", { bubbles: true }));
   flush();
@@ -682,7 +701,7 @@ it("keeps the desktop panel fixed above its model chip across provider and searc
     await page.getByText("Beta", { exact: true }).hover();
     await vi.waitFor(() => expect(getComputedStyle(beta).backgroundColor).not.toBe(background));
     expect(getSearch().getAttribute("aria-activedescendant")).toBe(highlighted);
-    await page.getByRole("tab", { name: "Other", exact: true }).click();
+    await page.getByRole("tab", { name: "other", exact: true }).click();
     await vi.waitFor(() => expect(option("other/gamma")?.checkVisibility()).toBe(true));
     const search = getSearch();
     search.value = "no matching model";
@@ -718,8 +737,8 @@ it("moves a provider to the destination of a native drag", async () => {
   const { open } = mountPicker();
   await open();
   const tabs = page.getByRole("tab");
-  await page.getByRole("tab", { name: "Other" }).dropTo(page.getByRole("tab", { name: "Example" }));
-  await expect.element(tabs.first()).toHaveAccessibleName("Other");
+  await page.getByRole("tab", { name: "other" }).dropTo(page.getByRole("tab", { name: "example" }));
+  await expect.element(tabs.first()).toHaveAccessibleName("other");
 });
 
 it.each(["cancel", "drop"])(
@@ -763,7 +782,7 @@ it.each(["cancel", "drop"])(
       }
     });
     expect([...picker.querySelectorAll('[role="tab"]')].map((tab) => tab.ariaLabel)).toEqual(
-      end === "drop" ? ["Example", "Third", "Other"] : ["Example", "Other", "Third"],
+      end === "drop" ? ["example", "third", "other"] : ["example", "other", "third"],
     );
   },
 );

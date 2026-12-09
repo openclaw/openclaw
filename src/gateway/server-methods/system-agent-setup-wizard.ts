@@ -29,6 +29,7 @@ type SetupActivation = Pick<
   | "workspace"
   | "nativeSessionCatalogsEnabled"
   | "selectModel"
+  | "requireUnconfiguredPrimary"
 >;
 type AuthWizardRequest = {
   ownerKey: string;

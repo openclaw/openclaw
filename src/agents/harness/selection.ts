@@ -26,7 +26,7 @@ import {
 } from "../agent-tools.ring-zero-context.js";
 import type { EmbeddedRunAttemptInternalParams } from "../embedded-agent-runner/run/internal-params.js";
 import type {
-  EmbeddedRunAttemptParams,
+  NativeAwareEmbeddedRunAttemptParams,
   EmbeddedRunAttemptResult,
 } from "../embedded-agent-runner/run/types.js";
 import { resolveAgentHarnessOperatorPolicyError } from "../operator-access-program.js";
@@ -72,7 +72,11 @@ import {
   resolveAgentHarnessPreparedAuthSupport,
   resolveAgentHarnessPreparedRouteSupport,
 } from "./support.js";
-import type { AgentHarness } from "./types.js";
+import {
+  hasAgentHarnessThinkingLevel,
+  isAgentHarnessV3,
+  type AgentHarnessImplementation,
+} from "./types.js";
 
 const log = createSubsystemLogger("agents/harness");
 const WORKSPACE_EFFECT_HOOKS = [
@@ -92,10 +96,12 @@ const WORKSPACE_EFFECT_HOOKS = [
 export { resolveAvailableAgentHarnessPolicy } from "./availability.js";
 
 type AgentHarnessSelectionDecision = Omit<AgentHarnessSelectionFact, "harness"> & {
-  harness: AgentHarness;
+  harness: AgentHarnessImplementation;
 };
 
-export function selectAgentHarness(params: AgentHarnessSelectionParams): AgentHarness {
+export function selectAgentHarness(
+  params: AgentHarnessSelectionParams,
+): AgentHarnessImplementation {
   return selectAgentHarnessDecision(params).harness;
 }
 
@@ -104,7 +110,7 @@ export function selectAgentHarnessForPreparedModelProviders(
   params: Omit<AgentHarnessSelectionParams, "modelProvider"> & {
     modelProviders: readonly AgentHarnessPreparedModelProvider[];
   },
-): AgentHarness {
+): AgentHarnessImplementation {
   const { modelProviders, ...selectionParams } = params;
   if (modelProviders.length === 0) {
     return selectAgentHarness(selectionParams);
@@ -143,15 +149,14 @@ function selectAgentHarnessDecision(
 
 /** Runs the selected harness's fail-closed settled-turn finalization operation. */
 export async function runAgentHarnessSettledTurnFinalization(
-  params: EmbeddedRunAttemptInternalParams,
+  params: EmbeddedRunAttemptInternalParams<NativeAwareEmbeddedRunAttemptParams>,
   settledAttempt: EmbeddedRunAttemptResult,
-  harness: AgentHarness,
+  harness: AgentHarnessImplementation,
 ) {
-  const internalParams = params as EmbeddedRunAttemptParams & {
+  const internalParams: typeof params & {
     systemAgentTool?: SystemAgentToolOptions;
-  };
-  const finalizeSettledTurn = harness.finalizeSettledTurn?.bind(harness);
-  if (!finalizeSettledTurn) {
+  } = params;
+  if (!harness.finalizeSettledTurn) {
     throw new Error(`Agent harness ${harness.id} cannot safely finalize a settled tool turn.`);
   }
   if (internalParams.systemAgentTool && !isSystemAgentOnlyAllowlist(internalParams.toolsAllow)) {
@@ -193,7 +198,13 @@ export async function runAgentHarnessSettledTurnFinalization(
           runAgentHarnessLifecycleFinalization(harness, prepared, () => {
             assertHarnessModelPolicySupport(harness, params);
             modelExecution?.assertCurrent();
-            return finalizeSettledTurn({ attempt: prepared, settledAttempt });
+            if (isAgentHarnessV3(harness) && harness.finalizeSettledTurn) {
+              return harness.finalizeSettledTurn({ attempt: prepared, settledAttempt });
+            }
+            if (hasAgentHarnessThinkingLevel(prepared) && harness.finalizeSettledTurn) {
+              return harness.finalizeSettledTurn({ attempt: prepared, settledAttempt });
+            }
+            throw new Error("Legacy harness finalization requires a resolved thinking level.");
           }),
         ),
       ),
@@ -206,11 +217,11 @@ export async function runAgentHarnessSettledTurnFinalization(
 }
 
 export async function runAgentHarnessAttempt(
-  params: EmbeddedRunAttemptInternalParams,
+  params: EmbeddedRunAttemptInternalParams<NativeAwareEmbeddedRunAttemptParams>,
   nativeSessionRuntime?: import("../embedded-agent-runner/run/model-setup.js").PreparedNativeSessionRuntime,
 ): Promise<EmbeddedRunAttemptResult> {
   assertOperatorAccessProgramAllowed(readRunOperatorAuthority(params), params.cyberAccessProgram);
-  let internalParams: EmbeddedRunAttemptInternalParams & {
+  let internalParams: EmbeddedRunAttemptInternalParams<NativeAwareEmbeddedRunAttemptParams> & {
     systemAgentTool?: SystemAgentToolOptions;
   } = params;
   if (nativeSessionRuntime) {
@@ -255,6 +266,18 @@ export async function runAgentHarnessAttempt(
           preparedModelProvider: params.runtimePlan?.auth !== undefined,
         });
   const harness = selection.harness;
+  if (
+    !hasAgentHarnessThinkingLevel(params) &&
+    !(
+      nativeSessionRuntime?.auth === "native" &&
+      nativeSessionRuntime.harness === harness &&
+      isAgentHarnessV3(harness)
+    )
+  ) {
+    throw new AgentHarnessPreflightError(
+      "Thinking omission requires the captured native V3 harness.",
+    );
+  }
   // Capture this registration before any awaited preparation; IDs and dispatch methods
   // do not establish that an external sink understands separate question permission.
   const queueInputAdapter = selection.builtIn
@@ -318,39 +341,44 @@ export async function runAgentHarnessAttempt(
             readRunOperatorAuthority(params),
             params.cyberAccessProgram,
           );
-          if (harness.interruptedRestartRecovery !== "explicit-resume") {
-            return harness.runAttempt(attempt);
-          }
-          const { hasNativeHarnessTranscriptAdmission, recordNativeRestartRecovery } =
-            await import("../../config/sessions/session-native-restart-recovery.js");
-          if (
-            selection.ownerPluginId === "antigravity-native" &&
-            harness.id === "antigravity-native"
-          ) {
-            params.preparedSessionTarget?.assertCurrent();
+          if (harness.interruptedRestartRecovery === "explicit-resume") {
+            const { hasNativeHarnessTranscriptAdmission, recordNativeRestartRecovery } =
+              await import("../../config/sessions/session-native-restart-recovery.js");
             if (
-              !hasNativeHarnessTranscriptAdmission(
-                attempt.sessionId,
-                attempt.sessionTarget,
-                attempt.userTurnTranscriptRecorder?.getAdmissionReceipt(),
-              )
+              selection.ownerPluginId === "antigravity-native" &&
+              harness.id === "antigravity-native"
             ) {
+              params.preparedSessionTarget?.assertCurrent();
+              if (
+                !hasNativeHarnessTranscriptAdmission(
+                  attempt.sessionId,
+                  attempt.sessionTarget,
+                  attempt.userTurnTranscriptRecorder?.getAdmissionReceipt(),
+                )
+              ) {
+                throw new AgentHarnessPreflightError(
+                  "Antigravity needs the current OpenClaw transcript before it can start or resume.",
+                );
+              }
+            }
+            const recorded = await recordNativeRestartRecovery(
+              params.sessionTarget,
+              params.sessionId,
+              () => attempt.hostCapabilities?.assertActive(),
+            );
+            if (!recorded) {
               throw new AgentHarnessPreflightError(
-                "Antigravity needs the current OpenClaw transcript before it can start or resume.",
+                "Cannot record restart recovery for this native turn. No native work started.",
               );
             }
           }
-          const recorded = await recordNativeRestartRecovery(
-            params.sessionTarget,
-            params.sessionId,
-            () => attempt.hostCapabilities?.assertActive(),
-          );
-          if (!recorded) {
-            throw new AgentHarnessPreflightError(
-              "Cannot record restart recovery for this native turn. No native work started.",
-            );
+          if (isAgentHarnessV3(harness)) {
+            return harness.runAttempt(attempt);
           }
-          return harness.runAttempt(attempt);
+          if (hasAgentHarnessThinkingLevel(attempt)) {
+            return harness.runAttempt(attempt);
+          }
+          throw new Error("Legacy harness attempt requires a resolved thinking level.");
         },
       );
       await nativeSessionRuntime?.assertCurrent();
@@ -558,7 +586,10 @@ export async function runAgentHarnessAttempt(
   return copyCoreTtsAttemptResultProvenance(result, publicResult);
 }
 
-function assertHarnessModelPolicySupport(harness: AgentHarness, params: EmbeddedRunAttemptParams) {
+function assertHarnessModelPolicySupport(
+  harness: AgentHarnessImplementation,
+  params: NativeAwareEmbeddedRunAttemptParams,
+) {
   const authority = readRunOperatorAuthority(params);
   assertParticipationRuntime(authority?.participationCeiling, harness.id);
   const error = !isBuiltInOpenClawAgentHarness(harness)
@@ -571,8 +602,8 @@ function assertHarnessModelPolicySupport(harness: AgentHarness, params: Embedded
 }
 
 async function runAgentHarnessOperation<T>(
-  harness: AgentHarness,
-  params: EmbeddedRunAttemptParams,
+  harness: AgentHarnessImplementation,
+  params: NativeAwareEmbeddedRunAttemptParams,
   execute: () => Promise<T>,
 ): Promise<T> {
   const builtIn = isBuiltInOpenClawAgentHarness(harness);
@@ -601,8 +632,10 @@ async function runAgentHarnessOperation<T>(
 }
 
 function withoutPluginHarnessPrivateState(
-  params: EmbeddedRunAttemptInternalParams & { __openclawSourceReplyDeliveryRuntime?: unknown },
-): Omit<import("./types.js").AgentHarnessAttemptParamsV2, "hostCapabilities"> {
+  params: EmbeddedRunAttemptInternalParams<NativeAwareEmbeddedRunAttemptParams> & {
+    __openclawSourceReplyDeliveryRuntime?: unknown;
+  },
+) {
   // Keep host admission and preparation state behind one projection for every handoff.
   // The released replyOperation reference delegates to the same controller owner.
   const {
@@ -631,10 +664,10 @@ function withoutPluginHarnessPrivateState(
 }
 
 function prepareHarnessFinalizationParams(
-  params: EmbeddedRunAttemptParams & { systemAgentTool?: SystemAgentToolOptions },
+  params: NativeAwareEmbeddedRunAttemptParams & { systemAgentTool?: SystemAgentToolOptions },
   builtIn: boolean,
 ): import("./types.js").AgentHarnessSettledTurnFinalizationAttemptParams<
-  import("./types.js").AgentHarnessAttemptParamsV2
+  import("./types.js").AgentHarnessAttemptParamsV3
 > {
   const {
     hostCapabilities: _hostCapabilities,
@@ -658,13 +691,13 @@ function prepareHarnessFinalizationParams(
 }
 
 async function withoutInternalHarnessAuthority(
-  params: EmbeddedRunAttemptParams,
-  harness: AgentHarness,
+  params: NativeAwareEmbeddedRunAttemptParams,
+  harness: AgentHarnessImplementation,
   builtIn: boolean,
   ownerPluginId: string | undefined,
   antigravityFullAccess: boolean,
 ): Promise<{
-  params: import("./types.js").AgentHarnessAttemptParamsV2;
+  params: import("./types.js").AgentHarnessAttemptParamsV3;
   closeHostCapabilities: () => void;
   setInputAttachmentReadAllowed: (allowed: boolean) => void;
   setToolPolicyScope: (scope: "conversation" | "turn" | undefined) => void;

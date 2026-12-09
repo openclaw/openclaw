@@ -223,13 +223,15 @@ Those variables do not disable weekly store releases. Store runs use the
 existing `ios-store-release` and `android-store-release` environments and their
 credentials; environment approval rules still apply.
 
-**Mobile Store Release Notifications** observes completed weekly attempts and
-posts one short status message per platform with the run link. Successful runs
+Each store workflow has a final notification job that runs after qualification
+and upload, including when qualification fails and upload is skipped. It posts
+one short status message per platform with the run link, without depending on a
+separate `workflow_run` event. Successful releases
 say **iOS release uploaded successfully** or **Android release uploaded successfully**;
 other outcomes say **iOS release needs attention** or **Android release needs attention**. Manual store
 releases, daily distributions, and screenshot-only runs stay silent. A rerun
-posts its own result with the attempt number. Reporting success requires a successful run
-and a successful upload job and step; it does not mean the app is publicly
+posts its own result with the attempt number. Reporting success requires successful
+qualification and upload jobs and a successful upload step; it does not mean the app is publicly
 available. Cancellation, timeout, skipped releases, and unconfirmed outcomes
 report that the release needs attention. Details come from job/step metadata, never raw logs. If the combined
 preparation/upload command fails, store acceptance is unconfirmed; the notifier
@@ -240,11 +242,13 @@ channel and save its URL as `DISCORD_MOBILE_RELEASE_WEBHOOK_URL` in each of the
 `ios-store-release` and `android-store-release` **GitHub environments**. Each
 notification job enters its matching environment and receives only the webhook
 secret; it does not access signing assets or run release code. It checks out
-trusted default-branch notification code, reads only
-the completed attempt's job metadata, disables mentions and link embeds, and waits for Discord
+the scheduled main revision's notification code, reads only
+the current attempt's job metadata, disables mentions and link embeds, and waits for Discord
 to confirm message creation. Transient delivery errors receive bounded retries;
 an ambiguous network failure can produce a duplicate message. Exhausted retries
-or a missing webhook fail only the notification workflow, never rerun an upload.
+or a missing webhook fail the notification job and its parent workflow; they
+never rerun an upload. Check the upload job's result separately when notification
+delivery fails.
 
 The schedule is best-effort: GitHub can delay or drop a scheduled run. There is
 no missed-run watchdog, and no completion notification if a run never starts.
@@ -882,11 +886,13 @@ site renderer or cross-page link validation.
 
 ### Docs Agent
 
-The `Docs Agent` workflow keeps existing docs aligned with recently landed changes. It has no pure schedule. An opted-in full main-push CI run can admit automatic writes; hourly main-tier CI cannot. With `OPENCLAW_CI_ON_PUSH` unset, use explicit non-bot Docs Agent dispatch to run it. A read-only job verifies the upstream CI workflow, exact completed run attempt, current main SHA, successful aggregate, and successful revision-confirmation step before the write-capable job is admitted. That producer step is absent/skipped for main-tier runs, security-only pushes, failed full CI, and manual validation of another target or reduced scope. Ordinary bot pushes remain excluded.
+The `Docs Agent` workflow keeps existing docs aligned with recently landed changes. It has no pure schedule. An opted-in full main-push CI run can admit automatic writes; hourly main-tier CI cannot. With `OPENCLAW_CI_ON_PUSH` unset, use explicit non-bot Docs Agent dispatch to run it. A read-only job verifies the upstream CI workflow, exact completed run attempt, current main SHA, successful aggregate, and successful revision-confirmation step before the agent is admitted. That producer step is absent/skipped for main-tier runs, security-only pushes, failed full CI, and manual validation of another target or reduced scope. Ordinary bot pushes remain excluded.
 
-Only the admitted write job occupies the non-canceling docs concurrency slot, so a skipped push cannot displace pending eligible automatic or manual work. Workflow-run invocations recheck main freshness and inspect exact-attempt job evidence for up to 100 recent runs. A queued or active write job, or a recent attempt that actually ran the agent, counts toward the one-hour cadence. Canceled and skipped workflows, denied verification, and completed writer gates that skipped the agent do not count. When admitted, the agent reviews from the source SHA of the previous successful write job whose agent step succeeded to current `main`.
+The agent and the write token never share a runner. `update-docs` runs Codex in its workspace-write sandbox with `contents: read` and uploads only the diff of tracked files as an artifact. `commit-docs` holds `contents: write` on a fresh runner and checkout of the main SHA supplied by the trusted verification job, and treats that patch as untrusted: it stages the patch in the index, rejects anything other than content edits to existing regular files under `docs/**`, `README.md`, and exact `CHANGELOG/<version>.md` mirror regenerations, and only then writes those files, runs `pnpm check:docs`, commits, and pushes. The write job installs its own dependencies without restoring CI caches. Ignored files such as `node_modules/`, temporary files, and processes left by the agent stay on the review runner. `commit-docs` is skipped when the agent leaves no diff.
 
-Failed agent attempts can throttle another attempt within the hour, but do not advance the review base. If history evidence cannot be read, the gate fails before running the agent.
+The existing `update-docs` job identity keeps earlier successful runs usable as cadence history. Only the admitted review job occupies the non-canceling docs concurrency slot, so a skipped push cannot displace pending eligible automatic or manual work. Workflow-run invocations recheck main freshness and inspect exact-attempt job evidence for up to 100 recent runs. A queued or active review job, or a recent attempt that actually ran the agent, counts toward the one-hour cadence. Canceled and skipped workflows, denied verification, and completed review gates that skipped the agent do not count. When admitted, the agent reviews from the source SHA of the previous run whose agent step succeeded, and whose write job succeeded or had no patch to write, to current `main`.
+
+Failed agent attempts and failed write jobs can throttle another attempt within the hour, but do not advance the review base. If history evidence cannot be read, the gate fails before running the agent.
 
 ### Duplicate PRs After Merge
 

@@ -1,3 +1,9 @@
+import {
+  execRequestAbortSignal,
+  forkExecRequestOwners,
+  readExecRequestOwners,
+  retainExecRequestProcess,
+} from "../infra/exec-request-context.js";
 import { adoptReleasedProcess } from "../process/supervisor/released-processes.js";
 import type { ReleasedProcess } from "../process/supervisor/types.js";
 import { resolveGlobalSingleton } from "../shared/global-singleton.js";
@@ -8,6 +14,7 @@ import {
   createProcessSession,
   listRunningSessions,
   markExited,
+  markCancellationRequested,
   type ProcessSession,
 } from "./bash-process-registry.js";
 
@@ -67,6 +74,8 @@ function formatProcess({ pid, command }: ReleasedProcess): string {
 }
 
 function adoptSurvivor(parent: ProcessSession, survivor: ReleasedProcess) {
+  const parentOwners = parent.accessLossOwners ?? readExecRequestOwners(parent);
+  const owners = forkExecRequestOwners(parentOwners);
   const session = createProcessSession({
     id: createProcessSessionId(),
     command: survivor.command ?? `pid ${survivor.pid}`,
@@ -88,6 +97,7 @@ function adoptSurvivor(parent: ProcessSession, survivor: ReleasedProcess) {
     exited: false,
     truncated: false,
     backgrounded: true,
+    accessLossOwners: owners,
     cursorKeyMode: "normal",
     pid: survivor.pid,
     processActivity: { resultSettled: false, lastOutputAtMs: Date.now() },
@@ -104,22 +114,41 @@ function adoptSurvivor(parent: ProcessSession, survivor: ReleasedProcess) {
   if (!adopted) {
     return undefined;
   }
+  let stopping: ReturnType<typeof adopted.stop> | undefined;
   session.adopted = {
-    stop: async () => {
-      const outcome = await adopted.stop();
-      session.cleanupUncertain = outcome.status === "uncertain";
-      if (outcome.status === "uncertain") {
-        session.cleanupUncertain = true;
-        appendOutput(
-          session,
-          "stderr",
-          `\nOpenClaw could not confirm that pid ${survivor.pid} stopped: ${outcome.reason}. It may still be running.\n`,
-        );
-      }
-      return outcome;
-    },
+    stop: () =>
+      (stopping ??= (async () => {
+        const outcome = await adopted.stop();
+        session.cleanupUncertain = outcome.status === "uncertain";
+        if (outcome.status === "uncertain") {
+          session.cleanupUncertain = true;
+          appendOutput(
+            session,
+            "stderr",
+            `\nOpenClaw could not confirm that pid ${survivor.pid} stopped: ${outcome.reason}. It may still be running.\n`,
+          );
+        }
+        for (const owner of owners ?? []) {
+          owner.cleanupUncertain = outcome.status === "uncertain";
+        }
+        return outcome;
+      })().finally(() => {
+        stopping = undefined;
+      })),
   };
   addSession(session);
+  const signal = execRequestAbortSignal(owners);
+  const cancel = () => {
+    session.requestCancelled = true;
+    markCancellationRequested(session);
+    const settlement = session.adopted!.stop().then(() => {});
+    retainExecRequestProcess(parentOwners, settlement);
+    retainExecRequestProcess(owners, settlement);
+  };
+  signal?.addEventListener("abort", cancel, { once: true });
+  if (signal?.aborted) {
+    cancel();
+  }
   return session;
 }
 

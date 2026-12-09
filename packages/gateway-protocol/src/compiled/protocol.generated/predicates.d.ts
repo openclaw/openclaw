@@ -2905,3 +2905,8 @@ export function isWorkerExecApprovalResponseFrame(
 ): value is import("typebox").Static<
   typeof import("../../schema/worker-exec-approval-schemas.js").WorkerExecApprovalResponseFrameSchema
 >;
+export function isWorkerToolAdmissionResponseFrame(
+  value: unknown,
+): value is import("typebox").Static<
+  typeof import("../../schema/worker-tool-admission.js").WorkerToolAdmissionResponseFrameSchema
+>;

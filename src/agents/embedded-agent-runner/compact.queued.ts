@@ -41,10 +41,7 @@ import { materializePreparedRuntimeModel } from "../runtime-plan/materialize-mod
 import type { SandboxContext } from "../sandbox/types.js";
 import { beginForegroundSessionMaintenance } from "../session-maintenance/coordinator.js";
 import { prepareSessionPlacementSandbox } from "../session-placement-admission.js";
-import {
-  buildCompactionFailureResult,
-  DEFERRED_CONTEXT_ENGINE_COMPACTION_REASON,
-} from "./compact-reasons.js";
+import { buildCompactionFailureResult } from "./compact-reasons.js";
 import {
   runForegroundCompactionWork,
   withQueuedCompactionTurn,
@@ -72,7 +69,6 @@ import {
 } from "./compaction-runtime-preparation.js";
 import type { acceptCompactionSuccessor } from "./compaction-successor.js";
 import { resolveContextEngineCapabilities } from "./context-engine-capabilities.js";
-import { runContextEngineMaintenance } from "./context-engine-maintenance.js";
 import { log } from "./logger.js";
 import { resolveTieredModel } from "./model-resolution.js";
 import { resolveModelAsync } from "./model.js";
@@ -372,7 +368,7 @@ async function compactEmbeddedAgentSessionImpl(
         },
       ),
     );
-    const factoryResources = owner.adoptLease(lease);
+    owner.adoptLease(lease);
     // Admission can replace config and agent storage while preserving the requested workspace.
     const admittedParams = {
       ...inputParams,
@@ -575,7 +571,6 @@ async function compactEmbeddedAgentSessionImpl(
         promptTokenBudget: contextTokenBudget,
       });
       const contextEngineOwnsCompaction = contextEngine.info.ownsCompaction === true;
-      let requiredPreflightNativeCapabilityUsed = false;
       const harnessResult =
         attemptNativeHarnessCompaction && (!contextEngineOwnsCompaction || lockedNativeHarness)
           ? await runPrimaryNativeCompactionInLanes(
@@ -597,9 +592,7 @@ async function compactEmbeddedAgentSessionImpl(
                   {
                     preparedModelRuntime,
                     sourceAuthority: host.sourceAuthority,
-                    ...(preparedParams.trigger === "manual" &&
-                    !preparedParams.preflightRequired &&
-                    !preparedParams.sandbox?.enabled
+                    ...(preparedParams.trigger === "manual" && !preparedParams.sandbox?.enabled
                       ? {
                           compactTranscript: async (compactParams, assertHostActive, summarize) => {
                             const { compactHarnessTranscript } =
@@ -614,29 +607,12 @@ async function compactEmbeddedAgentSessionImpl(
                           },
                         }
                       : {}),
-                    ...(preparedParams.preflightRequired === true
-                      ? {
-                          nativeCompactionRequest: "required_preflight",
-                          onNativeCompactionCapabilityUsed: () => {
-                            requiredPreflightNativeCapabilityUsed = true;
-                          },
-                        }
-                      : {}),
                   },
                 );
               },
             )
           : undefined;
-      // Only the private dispatched native capability may authorize required-preflight
-      // fallback for a locked harness; public result fields cannot escape the lock.
-      if (
-        lockedNativeHarness &&
-        !(
-          preparedParams.preflightRequired === true &&
-          requiredPreflightNativeCapabilityUsed &&
-          isRecoverableNativeHarnessBindingFailure(harnessResult)
-        )
-      ) {
+      if (lockedNativeHarness) {
         return harnessResult ?? lockedCompactionRuntimeFailure(selectedHarnessRuntime);
       }
       if (harnessResult) {
@@ -654,66 +630,6 @@ async function compactEmbeddedAgentSessionImpl(
         return createQueuedCompactionAbortedResult();
       }
       host.assertActive?.();
-      // Budget maintenance may outlive reply preflight only when its engine owns
-      // the transcript and explicitly supports background turn maintenance.
-      if (
-        preparedParams.deferOwningContextEngineCompaction === true &&
-        preparedParams.trigger === "budget" &&
-        contextEngineOwnsCompaction &&
-        contextEngine.info.turnMaintenanceMode === "background" &&
-        typeof contextEngine.maintain === "function"
-      ) {
-        let deferredScheduled = false;
-        let deferredScheduleFailure: unknown;
-        try {
-          await runContextEngineMaintenance({
-            contextEngine,
-            sessionId: preparedParams.sessionId,
-            sessionKey: contextEngineSessionKey ?? preparedParams.sessionKey,
-            sessionTarget: projectQueuedCompactionSessionTarget(preparedParams),
-            sessionFile: preparedParams.sessionFile,
-            reason: "turn",
-            runtimeContext: contextEngineRuntimeContext,
-            runtimeSettings: contextEngineRuntimeSettings,
-            config: preparedParams.config,
-            contextEngineAgentId: preparedParams.contextEngineAgentId,
-            disposeDeferredContextEngineAfterMaintenance: true,
-            factoryResources,
-            onDeferredMaintenance: () => {
-              deferredScheduled = true;
-              owner.transferEngine();
-            },
-            onDeferredMaintenanceFailure: (error) => {
-              deferredScheduleFailure = error;
-            },
-          });
-        } catch (err) {
-          log.warn("failed to defer context-engine budget compaction", {
-            errorMessage: formatErrorMessage(err),
-          });
-        }
-        if (!deferredScheduled || deferredScheduleFailure) {
-          log.warn(
-            `[compaction] failed to schedule context-engine-owned budget compaction background maintenance ` +
-              `(sessionKey=${preparedParams.sessionKey ?? preparedParams.sessionId}` +
-              `${deferredScheduleFailure ? ` error=${formatErrorMessage(deferredScheduleFailure)}` : ""})`,
-          );
-          return buildCompactionFailureResult(
-            "failed to schedule background context-engine maintenance",
-            { reason: "deferred_compaction_not_scheduled" },
-          );
-        }
-        log.info(
-          `[compaction] deferred context-engine-owned budget compaction to background maintenance ` +
-            `(sessionKey=${preparedParams.sessionKey ?? preparedParams.sessionId} ` +
-            `scheduled=${String(deferredScheduled)})`,
-        );
-        return {
-          ok: true,
-          compacted: false,
-          reason: DEFERRED_CONTEXT_ENGINE_COMPACTION_REASON,
-        };
-      }
       return await executeQueuedContextEngineCompaction({
         params,
         preparedParams,

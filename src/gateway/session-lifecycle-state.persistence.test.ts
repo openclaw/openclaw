@@ -161,6 +161,22 @@ it.for(["rpc", "restart"] as const)(
   },
 );
 
+it("does not warn or broadcast an unowned terminal in a multi-agent gateway", async () => {
+  setRuntimeConfigSnapshot({ agents: { ownership: "explicit", entries: { ops: {}, work: {} } } });
+  const fixture = createSubscriptionTestFixture();
+  const params = fixture.createParams();
+  const subscriptions = startGatewayEventSubscriptions(params);
+  try {
+    for (const phase of ["error", "end"]) {
+      emitAgentEvent({ runId: `unowned-${phase}`, stream: "lifecycle", data: { phase } });
+    }
+  } finally {
+    await stopSubscriptions(subscriptions);
+  }
+  expect(fixture.warn).not.toHaveBeenCalled();
+  expect(params.broadcast).not.toHaveBeenCalledWith("agent", expect.anything(), expect.anything());
+});
+
 it("persists current-run timing after pre-start failure and clears it on the next run", async () => {
   const target = createTarget("agent:main:timing");
   let now = 1_000_000;

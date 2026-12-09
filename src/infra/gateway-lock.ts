@@ -264,7 +264,8 @@ type GatewayLockObservationOptions = Pick<
   "env" | "lockDir" | "platform" | "timeoutMs"
 > & { requireInspection?: boolean; signal?: AbortSignal };
 
-type GatewayLockOwnerIdentity = Omit<GatewayLockIdentity, "port"> & { port?: number };
+export type GatewayLockOwnerIdentity = Omit<GatewayLockIdentity, "port"> &
+  Pick<LockPayload, "port" | "role">;
 type GatewayStateOwnerObservationOptions = GatewayLockObservationOptions & {
   /** Include embedded custody and Gateways that have not opened their listener yet. */
   includeEmbedded?: boolean;
@@ -354,6 +355,10 @@ async function readVerifiedGatewayLockIdentity(
   }
   return {
     pid: payload.pid,
+    ...(opts.includeEmbedded ? { role: payload.role } : {}),
+    ...((payload.role ?? "gateway") === "gateway" && payload.stateDir
+      ? { stateDir: payload.stateDir }
+      : {}),
     ...(payload.ownerId ? { ownerId: payload.ownerId } : {}),
     ...(payload.cronOwnerProjection ? { cronOwnerProjection: payload.cronOwnerProjection } : {}),
     createdAt: payload.createdAt,

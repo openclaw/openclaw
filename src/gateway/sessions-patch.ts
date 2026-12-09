@@ -103,6 +103,8 @@ type SessionPatchProjectionParams = {
   storeKey: string;
   agentId?: string;
   patch: SessionsPatchParams;
+  /** Set only by the authenticated explicit-selection owner, never by wire input. */
+  recordFullAccessConsent?: boolean;
   /** Canonical root prepared by the trusted create path; never accepted from public patches. */
   preparedSessionRoot?: string;
   /** Trusted catalog runtime must own selection checks before the new row is persisted. */
@@ -477,7 +479,7 @@ function* projectSessionPatchSteps(
     return invalid(preferenceError);
   }
 
-  const executionError = applySessionExecutionSettings(next, patch);
+  const executionError = applySessionExecutionSettings(next, patch, params.recordFullAccessConsent);
   if (executionError) {
     return invalid(executionError);
   }

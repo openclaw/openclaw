@@ -14,6 +14,19 @@ import type {
 import { normalizeLowercaseStringOrEmpty } from "../../packages/normalization-core/src/string-coerce.js";
 import { uniqueStrings } from "../../packages/normalization-core/src/string-normalization.js";
 import { modelTransportRoutesMatch } from "../agents/model-compat-catalog.js";
+import {
+  copyProfileDefaultOrigins,
+  mergeProfileDefaultOrigin,
+} from "../plugins/provider-manifest-defaults.js";
+
+function normalizeManifestProviderRows(
+  params: Parameters<typeof normalizeModelCatalogProviderRows>[0],
+) {
+  return copyProfileDefaultOrigins(
+    normalizeModelCatalogProviderRows(params),
+    params.providerCatalog.models,
+  );
+}
 
 type ManifestModelCatalogPlugin = {
   providerEndpoints?: readonly import("../plugins/manifest-types.js").PluginManifestProviderEndpoint[];
@@ -95,7 +108,15 @@ function mergeRemoteModelWithTrustedTransport(
     ...(trustedModel?.thinkingLevelMap && (bundledOwnsThinking || !remoteModel.thinkingLevelMap)
       ? { thinkingLevelMap: trustedModel.thinkingLevelMap }
       : {}),
-    ...(trustedModel?.compat ? { compat: { ...trustedModel.compat, ...remoteModel.compat } } : {}),
+    ...(trustedModel?.compat
+      ? {
+          compat: mergeProfileDefaultOrigin(
+            { ...trustedModel.compat, ...remoteModel.compat },
+            trustedModel.compat,
+            remoteModel.compat,
+          ),
+        }
+      : {}),
   };
   const target = {
     api: merged.api ?? effectiveProvider.api,
@@ -194,7 +215,7 @@ export function planManifestModelCatalogRows(params: {
               ...(providerCatalog.headers ? { headers: providerCatalog.headers } : {}),
             }
           : providerCatalog;
-        let rows = normalizeModelCatalogProviderRows({
+        let rows = normalizeManifestProviderRows({
           provider: plannedProvider,
           providerCatalog: {
             ...providerDefaults,
@@ -222,7 +243,7 @@ export function planManifestModelCatalogRows(params: {
         if (remoteProvider && remoteModels.length > 0) {
           const manifestModelsById = new Map(manifestModels.map((model) => [model.id, model]));
           rows = rows.concat(
-            normalizeModelCatalogProviderRows({
+            normalizeManifestProviderRows({
               provider: plannedProvider,
               providerCatalog: {
                 ...providerDefaults,

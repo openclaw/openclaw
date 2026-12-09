@@ -238,6 +238,7 @@ struct ChatMediaImageAttachment: View {
     /// Keeps the last known size while an evicted image reloads.
     @State private var rememberedSize: CGSize?
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.imageComment) private var imageComment
     #endif
 
     @State private var state: LoadState
@@ -328,6 +329,7 @@ struct ChatMediaImageAttachment: View {
                             artifactId: self.artifactId,
                             thumbnail: image,
                             usesReducedThumbnails: self.viewerLoad != nil,
+                            comment: self.imageComment,
                             load: self.viewerLoad ?? self.load)
                     } label: {
                         // The UIKit thumbnail is the zoom source; the overlay gives the button its hit area.

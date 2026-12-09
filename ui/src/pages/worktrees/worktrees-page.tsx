@@ -8,6 +8,7 @@ import {
   Loading,
   Show,
 } from "solid-js";
+import { titleForRoute } from "../../app-navigation.ts";
 import { HubPageHeader } from "../../components/solid/hub-page-header.tsx";
 import { InlineAlert } from "../../components/solid/inline-alert.tsx";
 import {
@@ -160,8 +161,9 @@ export function renderWorktreesView(model: WorktreesModel, view: () => Worktrees
       }),
     );
   });
-  const operation = () => pending().operation() ?? view().operation;
-  const busy = () => operation() !== null || view().operationPending;
+  const canAdmin = createMemo(() => view().operatorAccess.canAdmin);
+  const operation = createMemo(() => pending().operation() ?? view().operation);
+  const busy = createMemo(() => operation() !== null || view().operationPending);
 
   const ownerSessions = createMemo(() => view().ownerSessions, { lazy: true });
   const fallbackAgentId = createMemo(() => resolveSessionNavigationAgentId(view().context), {
@@ -220,13 +222,19 @@ export function renderWorktreesView(model: WorktreesModel, view: () => Worktrees
     <>
       <HubPageHeader<SessionHubTab>
         active="worktrees"
+        title={
+          <>
+            {t("tabs.sessions")}
+            <span class="sr-only"> – {titleForRoute("worktrees")}</span>
+          </>
+        }
         tabs={sessionHubTabs("worktrees", (tab) => model.context.navigate(tab))}
         docsUrl={WORKTREES_DOCS_URL}
         class="sessions-hub-header"
       />
       <SettingsWorkspace id="sessions-hub-panel">
         <SettingsPage wide>
-          <Show when={!view().operatorAccess.canAdmin}>
+          <Show when={!canAdmin()}>
             <InlineAlert tone="info" role="note">
               {t("worktrees.adminRequired")}
             </InlineAlert>
@@ -256,21 +264,21 @@ export function renderWorktreesView(model: WorktreesModel, view: () => Worktrees
             actions={
               <>
                 <button
-                  class="btn"
-                  title={view().operatorAccess.canAdmin ? "" : t("worktrees.adminRequiredTooltip")}
-                  aria-expanded={view().createOpen ? "true" : "false"}
-                  disabled={!view().operatorAccess.canAdmin || operation() === "create"}
-                  onClick={() => model.toggleCreate()}
-                >
-                  {t("worktrees.newWorktree")}
-                </button>
-                <button
-                  class="btn"
-                  title={view().operatorAccess.canAdmin ? "" : t("worktrees.adminRequiredTooltip")}
-                  disabled={!model.gateway.connected || !view().operatorAccess.canAdmin || busy()}
+                  class="btn btn--ghost"
+                  title={canAdmin() ? "" : t("worktrees.adminRequiredTooltip")}
+                  disabled={!model.gateway.connected || !canAdmin() || busy()}
                   onClick={() => void mutate("gc", () => model.gc())}
                 >
                   {operation() === "gc" ? t("common.loading") : t("worktrees.cleanNow")}
+                </button>
+                <button
+                  class="btn primary"
+                  title={canAdmin() ? "" : t("worktrees.adminRequiredTooltip")}
+                  aria-expanded={view().createOpen ? "true" : "false"}
+                  disabled={!canAdmin() || operation() === "create"}
+                  onClick={() => model.toggleCreate()}
+                >
+                  {t("worktrees.newWorktree")}
                 </button>
               </>
             }
@@ -394,17 +402,22 @@ export function renderWorktreesView(model: WorktreesModel, view: () => Worktrees
                                   when={record().ownerKind === "session" && record().ownerId}
                                   fallback={
                                     record().ownerKind === "workboard" ? (
-                                      <span title={record().ownerId ?? ""}>
-                                        {t("worktrees.ownerWorkboard")}
-                                      </span>
-                                    ) : (
-                                      <span>{t("worktrees.ownerManual")}</span>
-                                    )
+                                      <>
+                                        <span title={record().ownerId ?? ""}>
+                                          {t("worktrees.ownerWorkboard")}
+                                        </span>
+                                        <span aria-hidden="true">·</span>
+                                      </>
+                                    ) : undefined
                                   }
                                 >
-                                  {(key) => <SessionOwnerLink sessionKey={key()} />}
+                                  {(key) => (
+                                    <>
+                                      <SessionOwnerLink sessionKey={key()} />
+                                      <span aria-hidden="true">·</span>
+                                    </>
+                                  )}
                                 </Show>
-                                <span aria-hidden="true">·</span>
                                 <span class="worktrees-updated">
                                   {formatRelativeTimestamp(record().lastActiveAt)}
                                 </span>
@@ -432,18 +445,10 @@ export function renderWorktreesView(model: WorktreesModel, view: () => Worktrees
                                     !record().removedAt && record().cleanup?.state !== "preserved",
                                 },
                               ]}
-                              title={
-                                view().operatorAccess.canAdmin
-                                  ? ""
-                                  : t("worktrees.adminRequiredTooltip")
-                              }
+                              title={canAdmin() ? "" : t("worktrees.adminRequiredTooltip")}
                               aria-label={`${rowActionLabel(record())}: ${record().name}`}
                               aria-describedby={`worktree-repository-${record().id}`}
-                              disabled={
-                                !model.gateway.connected ||
-                                !view().operatorAccess.canAdmin ||
-                                busy()
-                              }
+                              disabled={!model.gateway.connected || !canAdmin() || busy()}
                               onClick={(event) => {
                                 const trigger = event.currentTarget;
                                 const epoch = model.gateway.readEpoch();

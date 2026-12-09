@@ -345,9 +345,6 @@ export function listScheduledTestFiles(): string[] {
       }
     }
   }
-  // The secretless antigravity_guarded_isolation job in
-  // openclaw-scheduled-live-checks.yml supplies rootless Podman and a delegated cgroup.
-  selected.add("extensions/antigravity-native/assets/tool-runner.test.py");
   scheduledTestFiles = tracked.filter((file) => selected.has(file));
   return scheduledTestFiles;
 }

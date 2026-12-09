@@ -206,6 +206,7 @@ function ConfigBody(props: {
           statusRead={props.state.updates.read()}
           onCheckStatus={props.state.updates.refresh}
           captureCommandPresentation={props.state.updates.captureCommandPresentation}
+          full={props.routeData?.tab === "history"}
         />
       </Show>
       <Show when={props.pageId === "memory"}>
@@ -225,6 +226,7 @@ function ConfigBody(props: {
         <TalkSettingsPage
           presentationRetired={props.config.presentationRetired}
           configObject={props.configObject}
+          settingsDisclosed={props.config.configReadAccess !== "denied"}
           mutationDisabled={props.state.mutationDisabled()}
           schema={config().schema}
           buildEditor={() => editor("talk", t("tabs.talk"), talkSettingsSchema(config().schema))}

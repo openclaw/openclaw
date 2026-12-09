@@ -204,7 +204,6 @@ export function readShellView(host: ShellViewHost) {
   // Automations without any automation shows only the rail beside its empty state.
   const pageSidebar = sidebarViewForPage(
     activeRoute,
-    activePluginKey,
     Boolean(navigationSectionForPage(context.plugins.registrations("navigation"), activePluginKey)),
   );
   const navPageHidden =

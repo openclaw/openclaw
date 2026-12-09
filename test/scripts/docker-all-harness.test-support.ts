@@ -66,10 +66,10 @@ export function copyDockerSchedulerHarness(root: string) {
 
 export function packageArchiveBytes(packageDir: string): Buffer {
   // Sync tar buffers the complete tree; gzipSync closes its compressor before returning.
-  const bytes = tar
-    .c({ sync: true, cwd: path.dirname(packageDir) }, [path.basename(packageDir)])
-    .read();
-  assert(bytes);
+  const bytes = Buffer.concat([
+    ...tar.createSync({ cwd: path.dirname(packageDir) }, [path.basename(packageDir)]),
+  ]);
+  assert(bytes.length > 0);
   return gzipSync(bytes);
 }
 

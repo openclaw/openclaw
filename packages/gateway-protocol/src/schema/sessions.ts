@@ -539,6 +539,7 @@ export const SessionsForkParamsSchema = closedObject(SessionsRewindParamsSchema.
 const SessionEditorAttachmentSchema = closedObject({
   mimeType: Type.String(),
   data: Type.String(),
+  fileName: Type.Optional(Type.String()),
 });
 
 export const SessionsRewindResultSchema = closedObject({

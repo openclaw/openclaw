@@ -172,6 +172,9 @@ export async function executeNodeClaudeRun(params: {
     nodeRunAbortSignal.throwIfAborted();
     skillRuntime = await prepareNodeClaudeSkillRuntime(params.context, nodeRunAbortSignal);
     const signal = skillRuntime?.signal ?? nodeRunAbortSignal;
+    const systemPrompt = skillRuntime?.skillsPrompt
+      ? [params.nodeSystemPrompt, skillRuntime.skillsPrompt].filter(Boolean).join("\n\n")
+      : params.nodeSystemPrompt;
     const invokeNode = async (approval?: {
       decision: "allow-once" | "allow-always";
       plan: SystemRunApprovalPlan;
@@ -187,10 +190,9 @@ export async function executeNodeClaudeRun(params: {
         argv: params.executionArgs,
         stdin: params.stdinPayload,
         ...(params.nodePlacement.cwd ? { cwd: params.nodePlacement.cwd } : {}),
-        ...(params.nodeSystemPrompt !== undefined ? { systemPrompt: params.nodeSystemPrompt } : {}),
+        ...(systemPrompt !== undefined ? { systemPrompt } : {}),
         ...(params.nodeEnv ? { env: params.nodeEnv } : {}),
         ...(params.nodeClearEnv ? { clearEnv: params.nodeClearEnv } : {}),
-        ...(contextParams.nativeAuthOnly ? { nativeAuthOnly: true } : {}),
         ...(contextParams.agentId ? { agentId: contextParams.agentId } : {}),
         ...(contextParams.sessionKey ? { sessionKey: contextParams.sessionKey } : {}),
         ...(approval

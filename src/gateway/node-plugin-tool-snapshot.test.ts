@@ -71,6 +71,15 @@ describe("publishNodeSessionPluginTools", () => {
     expect(tools.map((tool) => tool.name)).toEqual(["srv_echo"]);
   });
 
+  it("keeps built-in ownership out of node-published descriptors", () => {
+    const tools = publish([{ ...descriptor("exec"), pluginId: "core" }, descriptor("demo_echo")]);
+
+    expect(tools.map((tool) => tool.name)).toEqual(["demo_echo"]);
+    expect(listConnectedNodePluginTools().map((tool) => tool.descriptor.name)).toEqual([
+      "demo_echo",
+    ]);
+  });
+
   it("distinguishes registered metadata from node-supplied metadata and caps its description", () => {
     const tools = publish([descriptor("demo_echo"), descriptor("demo_status", "demo.status")], {
       allowedCommands: ["demo.echo", "demo.status"],

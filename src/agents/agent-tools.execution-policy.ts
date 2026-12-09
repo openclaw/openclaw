@@ -1,4 +1,5 @@
 import { createRuntimeConfigReader, selectLiveRuntimeConfig } from "../config/runtime-snapshot.js";
+import { resolveSessionFullAccessConsent } from "../config/sessions/permission-selection.js";
 import { resolveExecModePolicy, type ExecApprovalsFile } from "../infra/exec-approvals-core.js";
 import { prepareExecApprovalsCurrentRead } from "../infra/exec-approvals-store.js";
 import { loadExecApprovals } from "../infra/exec-approvals.js";
@@ -9,7 +10,7 @@ import type { ResolvedConversationCapabilityProfile } from "./conversation-capab
 import { isConversationToolAllowed } from "./conversation-tool-policy-pipeline.js";
 import { prepareExecDefaults } from "./exec-defaults.js";
 import { isGatewayToolAllowedWithoutAction } from "./gateway-tool-policy.js";
-import { resolveModelExecCeilings, type resolveExecToolConfig } from "./lazy-exec-tool.js";
+import { resolveModelExecCeilings } from "./lazy-exec-tool.js";
 import {
   resolveSandboxRuntimeStatus,
   withSandboxRuntimeStatusInWorker,
@@ -20,7 +21,7 @@ import type { PreparedToolConstruction } from "./tool-construction-preparation.j
 /** Final exec policy for one tool assembly; the turn model's `byProvider` ceiling binds last. */
 export function projectAgentToolsExecPolicy(params: {
   options?: InternalCodingToolsOptions;
-  execConfig: ReturnType<typeof resolveExecToolConfig>;
+  execConfig: Parameters<typeof projectEffectiveExecPolicy>[0]["base"];
   agentId?: string;
   model: { provider?: string; id?: string };
 }) {
@@ -39,7 +40,15 @@ export function projectAgentToolsExecPolicy(params: {
     }),
   });
   if (!options?.isolatedLocalRunner) {
-    return projected;
+    const sessionFullAccessConsent =
+      projected.security === "full" &&
+      projected.ask === "off" &&
+      resolveSessionFullAccessConsent({
+        sessionId: options?.sessionId,
+        permissionMode: options?.sessionPermissionPolicy?.mode,
+        fullAccessConsentSessionId: options?.sessionPermissionPolicy?.fullAccessConsentSessionId,
+      }) !== undefined;
+    return { ...projected, sessionFullAccessConsent };
   }
   // Antigravity modes select an isolated tool surface, not authority to bypass
   // operator config or the Gateway host approval owner.
@@ -68,6 +77,7 @@ export function projectAgentToolsExecPolicy(params: {
     ask: restricted.ask,
     participationDenyMisses: restricted.denyMisses === true,
     bypassHostApprovalFloors: false,
+    sessionFullAccessConsent: false,
   };
 }
 

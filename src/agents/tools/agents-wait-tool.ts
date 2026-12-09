@@ -3,6 +3,7 @@ import { setImmediate as yieldToEventLoop } from "node:timers/promises";
 import { expectDefined } from "@openclaw/normalization-core/expect";
 import { asFiniteNumber } from "@openclaw/normalization-core/number-coercion";
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
+import pMap from "p-map";
 import { Type, type Static } from "typebox";
 import { Value } from "typebox/value";
 import {
@@ -14,10 +15,12 @@ import { tryResolveLegacyCompatibilityAgentId } from "../../config/legacy.defaul
 import { resolvePersistedSessionStoreOwnerForKey } from "../../config/sessions/session-store-owner.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { createAbortError } from "../../infra/abort-signal.js";
+import { createSubsystemLogger } from "../../logging/subsystem.js";
 import { parseAgentSessionKey } from "../../routing/session-key.js";
 import { resolveGlobalSingleton } from "../../shared/global-singleton.js";
 import { createLazyImportLoader } from "../../shared/lazy-promise.js";
 import { retireAcceptedSessionSpawnCollectionForRun } from "../accepted-session-spawn.js";
+import { bindAgentToolExecutionLocation } from "../agent-tool-metadata.js";
 import { resolveSubagentCompletionResultText } from "../subagents/completion/subagent-completion-result.js";
 import { capFrozenResultText } from "../subagents/registry/subagent-registry-helpers.js";
 import { subscribeSubagentRunChanges } from "../subagents/registry/subagent-registry-publication.js";
@@ -31,6 +34,7 @@ import { jsonResult, ToolInputError } from "./common.js";
 import { getGatewayToolCallerIdentity } from "./gateway-caller-context.js";
 
 const MAX_WAIT_IDS = 1_000;
+const log = createSubsystemLogger("agents/agents-wait");
 
 const finalAnswerLoader = createLazyImportLoader(
   () => import("../subagents/announce/subagent-announce-output.js"),
@@ -39,12 +43,17 @@ const UNAVAILABLE_ANSWER_NOTICE =
   "\n\n[truncated: the complete child answer is unavailable; this is its 4,096-character preview]";
 
 const AgentsWaitToolSchema = Type.Object({
-  ids: Type.Array(Type.String({ minLength: 1 }), { minItems: 1, maxItems: MAX_WAIT_IDS }),
+  ids: Type.Array(Type.String({ minLength: 1 }), {
+    minItems: 1,
+    maxItems: MAX_WAIT_IDS,
+    description:
+      "runId values from sessions_spawn collect=true results. A groupId is not a run id.",
+  }),
   timeoutSeconds: Type.Optional(Type.Number({ minimum: 0 })),
   awaitResults: Type.Optional(
     Type.Boolean({
       description:
-        "Join required collector results until settlement or cancellation, without polling; mutually exclusive with timeoutSeconds. Child and agent budgets still apply.",
+        "Join all requested collector results without polling, until they settle, are cancelled, or timeoutSeconds passes when given. Child and agent budgets still apply.",
     }),
   ),
 });
@@ -231,7 +240,12 @@ async function completeCollectorResult(
       ? await finalAnswerLoader
           .load()
           .then((output) => output.readSubagentRunFinalAnswerEvidence(entry))
-          .catch(() => undefined)
+          .catch((error: unknown) => {
+            log.warn(
+              `collector final answer read failed (run ${entry.runId}, child ${entry.childSessionKey}): ${String(error)}`,
+            );
+            return undefined;
+          })
       : undefined;
   const bounded = answer && capFrozenResultText(answer.text);
   let completed = result;
@@ -337,13 +351,22 @@ type CollectorWaitParams = CollectorOwnerScope & {
 
 async function waitForCollector(params: CollectorWaitParams) {
   const state = await waitForCollectorState(params);
-  const completed = await Promise.all(
-    state.completed.map(({ result, entry }) => completeCollectorResult(result, entry)),
+  const completed = await pMap(
+    state.completed,
+    ({ result, entry }) => completeCollectorResult(result, entry),
+    { concurrency: 16 },
   );
   // Transcript reads happen after the registry wait; recheck its effect-time authority.
   params.assertCurrent?.();
   if (params.signal?.aborted) {
     throw params.abortError();
+  }
+  const run = getGatewayToolCallerIdentity()?.operationalRunInstance;
+  if (run) {
+    retireAcceptedSessionSpawnCollectionForRun(
+      run,
+      completed.map((entry) => entry.runId),
+    );
   }
   const collected = { ...state, completed };
   // One network child marks the whole collection; clean or pending siblings cannot clear it.
@@ -454,12 +477,13 @@ export function createAgentsWaitTool(opts: {
   config?: OpenClawConfig;
 }): AnyAgentTool {
   const identity = Symbol("nativeCollector");
-  return markCollectorReaderTool({
+  const tool = markCollectorReaderTool({
     [NATIVE_COLLECTOR_IDENTITY]: identity,
     label: "Wait for Agents",
     name: "agents_wait",
     displaySummary: "Wait for collector children.",
     repeatable: true,
+    interruptible: true,
     description: describeAgentsWaitTool(false),
     parameters: AgentsWaitToolSchema,
     outputSchema: AgentsWaitOutputSchema,
@@ -486,6 +510,11 @@ export function createAgentsWaitTool(opts: {
       return copyInternalToolResultState(collected, jsonResult(collected));
     },
   });
+  bindAgentToolExecutionLocation(tool, {
+    kind: "gateway",
+    timeout: { argument: "timeoutSeconds", defaultSeconds: 30, paddingMs: 60_000 },
+  });
+  return tool;
 }
 
 /** Native event-driven collector, with optional exact requester and effect-time authority. */
@@ -503,11 +532,6 @@ async function collectNativeSubagentResults(
   if (params.awaitResults !== undefined && typeof params.awaitResults !== "boolean") {
     throw new ToolInputError("agents_wait awaitResults must be a boolean.");
   }
-  if (params.awaitResults && params.timeoutSeconds !== undefined) {
-    throw new ToolInputError(
-      "agents_wait with awaitResults=true cannot also specify timeoutSeconds.",
-    );
-  }
   if (params.ids.length > MAX_WAIT_IDS) {
     throw new ToolInputError(`agents_wait supports at most ${MAX_WAIT_IDS} ids.`);
   }
@@ -523,20 +547,15 @@ async function collectNativeSubagentResults(
     currentSessionKeys,
     currentAgentId: params.currentAgentId,
     config: params.config,
-    timeoutMs: params.awaitResults ? undefined : timeoutSeconds * 1_000,
+    timeoutMs:
+      params.awaitResults && params.timeoutSeconds === undefined
+        ? undefined
+        : timeoutSeconds * 1_000,
     waitForAll: params.awaitResults,
     signal: params.signal,
     assertCurrent: params.assertCurrent,
     abortError: () => createAbortError("agents_wait aborted."),
   });
-  // Every harness runs tools under its admitted run, so collection settles that run's receipts.
-  const run = getGatewayToolCallerIdentity()?.operationalRunInstance;
-  if (run) {
-    retireAcceptedSessionSpawnCollectionForRun(
-      run,
-      result.completed.flatMap((entry) => (entry.status === "done" ? [entry.runId] : [])),
-    );
-  }
   const noAuthorizedTargets =
     result.completed.length === 0 && result.pending.length === 0 && Boolean(result.errors?.length);
   return noAuthorizedTargets ? { ...result, success: false as const } : result;

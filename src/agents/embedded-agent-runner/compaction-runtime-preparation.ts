@@ -10,7 +10,7 @@ import {
   selectAgentHarnessForPreparedModelProviders,
 } from "../harness/selection.js";
 import { projectPreparedModelProvider } from "../harness/support.js";
-import type { AgentHarness } from "../harness/types.js";
+import type { AgentHarnessImplementation } from "../harness/types.js";
 import {
   ensureAuthProfileStoreAsync,
   ensureAuthProfileStoreWithoutExternalProfilesAsync,
@@ -154,7 +154,7 @@ export async function prepareCompactionHarnessAuth(params: {
       ok: true;
       runtimeAuthProfileStore: Awaited<ReturnType<typeof ensureAuthProfileStoreAsync>>;
       runtimeAuthPreparation: PreparedAgentRuntimeAuth;
-      selectedPreparedHarness: AgentHarness;
+      selectedPreparedHarness: AgentHarnessImplementation;
       providerUsesProfileScopedModelMetadata: boolean;
     }
   | { ok: false; error: unknown }
@@ -194,7 +194,7 @@ export async function prepareCompactionHarnessAuth(params: {
         ...harnessSelectionParams,
         modelProvider: projectPreparedModelProvider({ model: params.model }),
       });
-  const prepare = (harness: AgentHarness) => {
+  const prepare = (harness: AgentHarnessImplementation) => {
     try {
       return {
         ok: true as const,

@@ -30,6 +30,8 @@ import { gatewayPresentationScope } from "./app/gateway-presentation-scope.ts";
 import { retryControlUiImport } from "./app/stale-chunk-reload.ts";
 import { i18n } from "./i18n/lib/translate.ts";
 import { page as aboutPage } from "./pages/about/route.ts";
+import { retiredAccessPluginLocation } from "./pages/access/access-location.ts";
+import { page as accessPage } from "./pages/access/route.tsx";
 import { page as activityPage } from "./pages/activity/route.ts";
 import { page as agentsPage } from "./pages/agents/route.ts";
 import { page as approvalsPage } from "./pages/approvals/route.ts";
@@ -99,6 +101,7 @@ const APP_ROUTE_TREE = [
   newSessionPage,
   terminalPage,
   activityPage,
+  accessPage,
   meetingsPage,
   dashboardsPage,
   appsPage,
@@ -184,7 +187,8 @@ function canonicalRouteLocation(
       : routeId === "workboard"
         ? (resolveWorkboardRouteLocation(location, basePath).canonicalLocation ?? location)
         : routeId === "plugin"
-          ? canonicalPluginTabLocation(location, basePath)
+          ? (retiredAccessPluginLocation(location, basePath) ??
+            canonicalPluginTabLocation(location, basePath))
           : routeId === "plugins" || routeId === "plugin-settings"
             ? (canonicalPluginsRouteLocation(location, basePath) ?? location)
             : routeId === "skills"

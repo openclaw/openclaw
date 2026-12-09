@@ -184,9 +184,9 @@ export async function drainAgentExecProcesses(
 
 /**
  * Session reset and delete end everything the session still runs: in-flight
- * commands, `background: true` services and adopted survivors. After a reset
- * nothing would manage them. Durable processes deliberately survive. `startedBy`
- * leaves processes a later incarnation of the same key started after that time.
+ * commands, `background: true` services (durable ones too) and adopted survivors.
+ * After a reset nothing would manage them. `startedBy` leaves processes a later
+ * incarnation of the same key started after that time.
  */
 export async function stopSessionExecProcesses(
   scopeKeys: Iterable<string>,
@@ -200,7 +200,6 @@ export async function stopSessionExecProcesses(
         session.scopeKey !== undefined &&
         keys.has(session.scopeKey) &&
         session.startedAt <= startedBy &&
-        !session.durable &&
         (!session.exited || session.finalizing),
     ),
     assertCurrent,
@@ -212,12 +211,17 @@ export async function stopSessionExecProcesses(
 export function captureExecRequestCancellation(
   target: ExecRequestIdentity,
   accept: (identity: ExecRequestIdentity) => boolean = () => true,
+  options?: { includeIndependentServices?: boolean },
 ) {
   const queued = peekExecRequestSystemEventEntries(target);
   const initialSessions = listExecSessionsForCancellation();
+  const sessionOwners = (session: ProcessSession) => [
+    ...(readExecRequestOwners(session) ?? []),
+    ...(options?.includeIndependentServices ? (session.accessLossOwners ?? []) : []),
+  ];
   const residualOwners = [
     ...initialSessions.flatMap((session) =>
-      !session.exited || session.finalizing ? (readExecRequestOwners(session) ?? []) : [],
+      !session.exited || session.finalizing ? sessionOwners(session) : [],
     ),
     ...queued.flatMap(({ events }) =>
       events.flatMap((event) => readExecRequestOwners(event) ?? []),
@@ -225,7 +229,7 @@ export function captureExecRequestCancellation(
   ].filter((owner) => execRequestMatches(owner, target) && accept(owner.identity));
   const owners = new Set([...activeExecRequestOwners(target, accept), ...residualOwners]);
   const matching = (session: ProcessSession) =>
-    readExecRequestOwners(session)?.some((owner) => owners.has(owner)) === true;
+    sessionOwners(session).some((owner) => owners.has(owner));
   const capturedSessions = initialSessions.filter(matching);
   let cancelled = false;
   return {
@@ -270,12 +274,12 @@ export function captureExecRequestCancellation(
       // captured records even if output eviction precedes this cleanup verdict.
       const sessions = [
         ...new Set([...capturedSessions, ...listExecSessionsForCancellation()]),
-      ].filter((session) =>
-        readExecRequestOwners(session)?.some((owner) => stoppedOwners.has(owner)),
+      ].filter((session) => sessionOwners(session).some((owner) => stoppedOwners.has(owner)));
+      const pending = sessions.map((session) =>
+        session.adopted ? session.adopted.stop().then(() => {}) : waitForExecSession(session),
       );
-      const pending = sessions.map(waitForExecSession);
       for (const owner of stoppedOwners) {
-        for (const settlement of owner.pendingProcesses) {
+        for (const settlement of owner.pendingProcesses.keys()) {
           pending.push(settlement);
         }
       }

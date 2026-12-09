@@ -1,12 +1,8 @@
-import {
-  findNormalizedProviderValue,
-  normalizeProviderId,
-} from "@openclaw/model-catalog-core/provider-id";
+import { normalizeProviderId } from "@openclaw/model-catalog-core/provider-id";
 import {
   asFiniteNumber,
   floorPositiveFiniteNumber,
 } from "@openclaw/normalization-core/number-coercion";
-import { normalizeLowercaseStringOrEmpty } from "@openclaw/normalization-core/string-coerce";
 import type { ThinkLevel, ThinkingCatalogEntry } from "../../auto-reply/thinking.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import type { PluginMetadataSnapshotOwnerMaps } from "../../plugins/plugin-metadata-snapshot.types.js";
@@ -17,14 +13,7 @@ import {
   type ActiveProcessSessionReference,
 } from "../bash-process-references.js";
 import { resolveContextWindowInfo } from "../context-window-guard.js";
-import { DEFAULT_CONTEXT_TOKENS, DEFAULT_PROVIDER } from "../defaults.js";
-import { splitTrailingAuthProfile } from "../model-ref-profile.js";
-import type { ModelManifestNormalizationContext } from "../model-ref-shared.js";
-import {
-  buildModelAliasIndex,
-  inferUniqueProviderFromConfiguredModels,
-  listModelAliasCandidates,
-} from "../model-selection-shared.js";
+import { DEFAULT_CONTEXT_TOKENS } from "../defaults.js";
 import { readModelServingContextWindow } from "../model-serving-context.js";
 import { resolveManifestProviderRequest } from "../provider-attribution.js";
 import { agentRuntimeAuthPlanMatchesTarget } from "../runtime-plan/prepare-auth.js";
@@ -65,49 +54,35 @@ type EmbeddedCompactionRuntimeContextParams = Omit<
   providerMetadataOwners?: PluginMetadataSnapshotOwnerMaps;
 };
 
-/** Resolve the configured compaction override against the actual model/runtime candidate. */
+/** Resolve the provider's compaction thinking default against the concrete model candidate. */
 export function resolveEmbeddedCompactionThinkingLevel(params: {
   config?: OpenClawConfig;
   provider: string;
   modelId: string;
-  inheritedLevel?: ThinkLevel;
   compactionThinkingDefault?: ProviderRuntimeModel["compactionThinkingDefault"];
   catalog?: ThinkingCatalogEntry[];
   agentId?: string;
   sessionKey?: string;
   agentRuntime?: string | null;
 }): ThinkLevel {
-  const configuredLevel = params.config?.agents?.defaults?.compaction?.thinkingLevel;
-  const requestedLevel =
-    configuredLevel === "inherit"
-      ? params.inheritedLevel
-      : (configuredLevel ?? params.compactionThinkingDefault ?? "low");
-  if (!requestedLevel) {
-    return "off";
-  }
-  // A compaction model override or fallback can change the supported level set.
-  // Revalidate the immutable request for every concrete candidate instead of
-  // carrying a level clamped for an earlier model into a later attempt.
+  // A fallback candidate can change the supported level set; revalidate per candidate.
   return (
-    resolveCandidateThinkingLevel({ ...params, cfg: params.config, level: requestedLevel }) ?? "off"
+    resolveCandidateThinkingLevel({
+      ...params,
+      cfg: params.config,
+      level: params.compactionThinkingDefault ?? "low",
+    }) ?? "off"
   );
 }
 
-/**
- * Resolve the effective compaction target from config, falling back to the
- * caller-supplied provider/model and optionally applying runtime defaults.
- */
+/** Compaction runs on the session's own provider/model, falling back to the caller's defaults. */
 export function resolveEmbeddedCompactionTarget(params: {
-  config?: OpenClawConfig;
   provider?: string | null;
   modelId?: string | null;
   authProfileId?: string | null;
   harnessRuntime?: string | null;
-  modelSelectionLocked?: boolean;
   defaultProvider?: string;
   defaultModel?: string;
-  allowPluginNormalization?: boolean;
-  manifestPlugins?: ModelManifestNormalizationContext["manifestPlugins"];
   providerMetadataOwners?: PluginMetadataSnapshotOwnerMaps;
 }): {
   provider: string | undefined;
@@ -117,74 +92,17 @@ export function resolveEmbeddedCompactionTarget(params: {
   authProfileId: string | undefined;
 } {
   const provider = params.provider?.trim() || params.defaultProvider;
-  const model = params.modelId?.trim() || params.defaultModel;
-  const isNativeOnly = (id: string | undefined) =>
-    resolveManifestProviderRequest(id && normalizeProviderId(id), params.providerMetadataOwners)
+  const nativeOnlyCompaction =
+    provider !== undefined &&
+    resolveManifestProviderRequest(normalizeProviderId(provider), params.providerMetadataOwners)
       ?.transcriptCompaction === "native-only";
-  const nativeOnly = isNativeOnly(provider);
-  // The creating model owns summaries for a locked session or a native-only route.
-  const override =
-    params.modelSelectionLocked || nativeOnly
-      ? undefined
-      : params.config?.agents?.defaults?.compaction?.model?.trim();
-  const assembleTarget = (targetProvider: string | undefined, targetModel: string | undefined) => {
-    // A provider switch cannot inherit credentials selected for the session's
-    // original provider; all target paths share that boundary.
-    const authProfileId =
-      targetProvider !== provider ? undefined : (params.authProfileId ?? undefined);
-    return {
-      provider: targetProvider,
-      ...resolveCompactionTargetRuntime(targetProvider, params.harnessRuntime),
-      ...((targetProvider === provider ? nativeOnly : isNativeOnly(targetProvider))
-        ? { nativeOnlyCompaction: true as const }
-        : {}),
-      model: targetModel,
-      authProfileId,
-    };
+  return {
+    provider,
+    ...resolveCompactionTargetRuntime(provider, params.harnessRuntime),
+    ...(nativeOnlyCompaction ? { nativeOnlyCompaction: true as const } : {}),
+    model: params.modelId?.trim() || params.defaultModel,
+    authProfileId: params.authProfileId ?? undefined,
   };
-  if (!override) {
-    return assembleTarget(provider, model);
-  }
-  const slashIdx = override.indexOf("/");
-  if (slashIdx > 0) {
-    const overrideProvider = override.slice(0, slashIdx).trim();
-    const overrideModel = override.slice(slashIdx + 1).trim() || params.defaultModel;
-    return assembleTarget(overrideProvider, overrideModel);
-  }
-  const config = params.config ?? {};
-  const currentProvider = provider?.trim();
-  if (
-    currentProvider &&
-    hasBareConfiguredModelForProvider({
-      cfg: config,
-      provider: currentProvider,
-      model: override,
-    })
-  ) {
-    return assembleTarget(currentProvider, override);
-  }
-  const inferredLiteralProvider = inferUniqueProviderFromConfiguredModels({
-    cfg: config,
-    model: override,
-    allowManifestNormalization: false,
-  });
-  if (inferredLiteralProvider) {
-    return assembleTarget(inferredLiteralProvider, override);
-  }
-  const defaultProvider = provider || DEFAULT_PROVIDER;
-  const aliasKey = normalizeLowercaseStringOrEmpty(splitTrailingAuthProfile(override).model);
-  // Unrelated aliases must not cold-load provider runtime for a literal override.
-  const alias = listModelAliasCandidates(config).some(
-    ({ alias: candidate }) => normalizeLowercaseStringOrEmpty(candidate) === aliasKey,
-  )
-    ? buildModelAliasIndex({
-        cfg: config,
-        defaultProvider,
-        allowPluginNormalization: params.allowPluginNormalization,
-        manifestPlugins: params.manifestPlugins,
-      }).byAlias.get(aliasKey)
-    : undefined;
-  return assembleTarget(alias?.ref.provider ?? provider, alias?.ref.model ?? override);
 }
 
 /** Binds harness ownership without repeating model or alias selection. */
@@ -200,34 +118,6 @@ export function resolveCompactionTargetRuntime(
   const useNativeHarnessRuntime =
     selectedHarnessRuntime !== "openclaw" && !isDefaultAgentRuntimeId(selectedHarnessRuntime);
   return useNativeHarnessRuntime ? { nativeHarnessCompaction: true } : {};
-}
-
-function hasBareConfiguredModelForProvider(params: {
-  cfg: OpenClawConfig;
-  provider: string;
-  model: string;
-}): boolean {
-  const providerKey = normalizeLowercaseStringOrEmpty(params.provider);
-  const modelKey = normalizeLowercaseStringOrEmpty(params.model);
-  if (!providerKey || !modelKey || params.model.includes("/")) {
-    return false;
-  }
-  for (const rawRef of Object.keys(params.cfg.agents?.defaults?.models ?? {})) {
-    const slashIdx = rawRef.indexOf("/");
-    if (slashIdx <= 0 || rawRef.endsWith("/*")) {
-      continue;
-    }
-    if (
-      normalizeLowercaseStringOrEmpty(rawRef.slice(0, slashIdx)) === providerKey &&
-      normalizeLowercaseStringOrEmpty(rawRef.slice(slashIdx + 1)) === modelKey
-    ) {
-      return true;
-    }
-  }
-  const configuredProvider = findNormalizedProviderValue(params.cfg.models?.providers, providerKey);
-  return (configuredProvider?.models ?? []).some(
-    (entry) => normalizeLowercaseStringOrEmpty(entry?.id ?? "") === modelKey,
-  );
 }
 
 /** Resolves the concrete harness already bound to this exact compaction target. */

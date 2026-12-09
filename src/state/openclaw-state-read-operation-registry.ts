@@ -32,15 +32,18 @@ const loaders = {
   worktrees: async () => {
     const [
       { worktreeReadOperations },
+      { worktreeRunLeaseReadOperations },
       { worktreeTemplateReadOperations },
       { pendingWorktreeReadOperations },
     ] = await Promise.all([
       import("../agents/worktrees/registry-read.kernel.js"),
+      import("../agents/worktrees/run-lease-owner.js"),
       import("../agents/worktrees/template-registry.worker.js"),
       import("../agents/worktrees/pending-slots.worker.js"),
     ]);
     return {
       ...worktreeReadOperations,
+      ...worktreeRunLeaseReadOperations,
       ...worktreeTemplateReadOperations,
       ...pendingWorktreeReadOperations,
     };

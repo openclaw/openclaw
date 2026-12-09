@@ -14,8 +14,10 @@ export type ProcessGatewayAllowlistParams = ExecHostCommandParams & {
   /** Both isolated placements keep any required approval foreground and one-shot. */
   isolatedProfile?: IsolatedLocalToolRunner["profile"];
   workdir: string;
+  title?: string;
   /** Released scratch-bound grants only; never sent to approval creation. */
   legacyScratchRequestedEnv?: Record<string, string>;
+  hostAddedEnvKeys?: readonly string[];
   secretEgressBindings?: readonly SecretEgressSentinelBinding[];
   durable?: DurableExecOptions;
   githubProfileDir?: string;

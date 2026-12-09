@@ -82,6 +82,7 @@ import type {
   TuiSessionMutationResult,
   TuiChatSendResult,
   TuiImageRequest,
+  TuiHistoryRequest,
   TuiImageData,
   TuiRequestScope,
 } from "./tui-backend.js";
@@ -325,7 +326,7 @@ export class GatewayChatClient implements TuiBackend {
     return await this.requests.abortSession(opts);
   }
 
-  async loadHistory(opts: { sessionKey: string; agentId?: string; limit?: number }) {
+  async loadHistory(opts: TuiHistoryRequest) {
     return await this.requests.loadHistory(opts);
   }
 

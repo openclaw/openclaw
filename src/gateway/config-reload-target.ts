@@ -1,4 +1,5 @@
 import { isDeepStrictEqual } from "node:util";
+import { resolveConfigWidePluginMetadataSnapshotAsync } from "../config/io.plugin-metadata.js";
 import {
   copyConfigResolutionFacts,
   serializeConfigResolutionFacts,
@@ -8,6 +9,7 @@ import {
   type resolveConfigWriteFollowUp,
 } from "../config/runtime-snapshot.js";
 import type { ConfigFileSnapshot, OpenClawConfig } from "../config/types.openclaw.js";
+import { loadGatewayStartupPluginPlan } from "../plugins/gateway-startup-plugin-loader.js";
 import { withPluginInstallRecords } from "../plugins/installed-plugin-index-records.js";
 import { diffConfigPaths, diffGatewayConfigPaths } from "./config-diff.js";
 import { candidateApplications } from "./config-reload-candidates.js";
@@ -24,6 +26,31 @@ import type {
   GatewayConfigReloaderOptions,
   PluginInstallRecords,
 } from "./config-reload.types.js";
+import { resolveGatewayStartupPluginActivationConfig } from "./plugin-activation-runtime-config.js";
+
+/** Plugin ids the Gateway startup plan loads for one config; reload replaces the set when it moves. */
+async function planGatewayPluginIds(runtimeConfig: OpenClawConfig, sourceConfig: OpenClawConfig) {
+  const env = process.env;
+  const metadataSnapshot = await resolveConfigWidePluginMetadataSnapshotAsync({
+    config: sourceConfig,
+    env,
+  });
+  const config = resolveGatewayStartupPluginActivationConfig({
+    runtimeConfig,
+    activationSourceConfig: sourceConfig,
+    env,
+    manifestRegistry: metadataSnapshot.manifestRegistry,
+    discovery: metadataSnapshot.discovery,
+  });
+  return new Set(
+    loadGatewayStartupPluginPlan({
+      config,
+      activationSourceConfig: sourceConfig,
+      env,
+      metadataSnapshot,
+    }).pluginIds,
+  );
+}
 
 // Only independent core sections are eligible. Their effective plan must also
 // require no actions (for example, changing a Talk capability owner is not a no-op).
@@ -195,19 +222,38 @@ export function resolveConfigReloadDelta(
     nextPluginInstallConfig,
   );
   const changedPaths = [...configPaths.changedPaths, ...pluginInstallRecordChangedPaths];
-  const buildPlan = (pluginLifecycle: GatewayReloadPlan["pluginLifecycle"]) =>
-    buildGatewayReloadPlan([...configPaths.reloadPaths, ...pluginInstallRecordChangedPaths], {
-      pluginLifecycle,
-      noopPaths: [...configInstallMetadata.noopPaths, ...installMetadata.noopPaths],
-      forceChangedPaths: [
-        ...configInstallMetadata.forceChangedPaths,
-        ...installMetadata.forceChangedPaths,
-      ],
-      candidateConfig: nextConfig,
-      previousConfig: currentConfig,
-      previousCompareConfig: currentCompareConfig,
-      candidateCompareConfig: nextCompareConfig,
-    });
+  const buildPlan = async (pluginLifecycle: GatewayReloadPlan["pluginLifecycle"]) => {
+    const plan = buildGatewayReloadPlan(
+      [...configPaths.reloadPaths, ...pluginInstallRecordChangedPaths],
+      {
+        pluginLifecycle,
+        noopPaths: [...configInstallMetadata.noopPaths, ...installMetadata.noopPaths],
+        forceChangedPaths: [
+          ...configInstallMetadata.forceChangedPaths,
+          ...installMetadata.forceChangedPaths,
+        ],
+        candidateConfig: nextConfig,
+        previousConfig: currentConfig,
+        previousCompareConfig: currentCompareConfig,
+        candidateCompareConfig: nextCompareConfig,
+      },
+    );
+    if (plan.reloadPlugins || plan.restartGateway || changedPaths.length === 0) {
+      return plan;
+    }
+    // Any config path can move the plugin set (for example a selected web search provider).
+    const previousIds = await planGatewayPluginIds(currentConfig, currentCompareConfig);
+    const nextIds = await planGatewayPluginIds(nextConfig, nextCompareConfig);
+    const movedIds = [
+      ...[...previousIds].filter((id) => !nextIds.has(id)),
+      ...[...nextIds].filter((id) => !previousIds.has(id)),
+    ];
+    if (movedIds.length > 0) {
+      plan.reloadPlugins = true;
+      plan.reloadPluginIds = new Set([...(plan.reloadPluginIds ?? []), ...movedIds]);
+    }
+    return plan;
+  };
   return { changedPaths, buildPlan };
 }
 

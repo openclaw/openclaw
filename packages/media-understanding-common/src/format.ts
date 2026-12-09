@@ -24,22 +24,16 @@ export function formatDecisionSummary(decision: MediaUnderstandingDecision): str
     : chosen?.requestedBackend
       ? ` requested=${chosen.requestedBackend}`
       : "";
-  const reason = findDecisionReason(decision, decision.outcome === "failed" ? "failed" : undefined);
-  const shortReason = summarizeDecisionReason(reason);
-  const code = decision.outcome === "failed" ? findFailedProviderCode(decision) : undefined;
+  const failed = decision.outcome === "failed";
+  const match = findDecisionReasonMatch(decision, failed ? "failed" : undefined);
+  const shortReason = summarizeDecisionReason(match?.reason);
+  const disposition =
+    failed && match ? decision.attachmentDispositions?.[match.attachmentIndex] : undefined;
+  const code = disposition?.kind === "failed" ? disposition.code : undefined;
   const countLabel = total > 0 ? ` (${success}/${total})` : "";
   const viaLabel = modelLabel ? ` via ${modelLabel}${backendLabel}` : "";
   const reasonLabel = shortReason ? ` reason=${shortReason}${code ? ` code=${code}` : ""}` : "";
   return `${decision.capability}: ${decision.outcome}${countLabel}${viaLabel}${reasonLabel}`;
-}
-
-/** Provider error code of the attachment whose failure `findDecisionReason` reports. */
-function findFailedProviderCode(decision: MediaUnderstandingDecision): string | undefined {
-  const attachment = decision.attachments.find((entry) =>
-    entry.attempts.some((attempt) => attempt.outcome === "failed" && attempt.reason?.trim()),
-  );
-  const disposition = attachment && decision.attachmentDispositions?.[attachment.attachmentIndex];
-  return disposition?.kind === "failed" ? disposition.code : undefined;
 }
 
 /** Returns the first non-empty attempt reason, optionally filtered by outcome. */
@@ -47,6 +41,13 @@ export function findDecisionReason(
   decision: MediaUnderstandingDecision,
   outcome?: MediaUnderstandingModelDecision["outcome"],
 ): string | undefined {
+  return findDecisionReasonMatch(decision, outcome)?.reason;
+}
+
+function findDecisionReasonMatch(
+  decision: MediaUnderstandingDecision,
+  outcome?: MediaUnderstandingModelDecision["outcome"],
+): { reason: string; attachmentIndex: number } | undefined {
   for (const attachment of decision.attachments) {
     for (const attempt of attachment.attempts) {
       if (outcome && attempt.outcome !== outcome) {
@@ -55,7 +56,7 @@ export function findDecisionReason(
       if (!attempt.reason?.trim()) {
         continue;
       }
-      return attempt.reason;
+      return { reason: attempt.reason, attachmentIndex: attachment.attachmentIndex };
     }
   }
   return undefined;

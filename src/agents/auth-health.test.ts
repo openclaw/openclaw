@@ -216,6 +216,28 @@ describe("buildAuthHealthSummary", () => {
     },
   );
 
+  it("resolves an alias provider's auth order against profiles stored under its auth provider", () => {
+    resolveProviderIdForAuthMock.mockImplementation((provider) =>
+      provider === "claude-cli" ? "anthropic" : provider,
+    );
+    const summary = health(
+      {
+        "anthropic:default": { type: "token", provider: "anthropic", token: "fake-token" },
+        "claude-cli:default": createApiKeyCredential("claude-cli", "fake-key"),
+        "openai:default": oauth(now + DEFAULT_OAUTH_WARN_MS + 60_000),
+      },
+      {},
+      { anthropic: ["anthropic:default", "openai:default"] },
+    );
+
+    const cli = summary.providers.find((entry) => entry.provider === "claude-cli");
+    expect(cli).toMatchObject({ status: "ok" });
+    expect(cli?.effectiveProfiles?.map((profile) => profile.profileId)).toEqual([
+      "anthropic:default",
+    ]);
+    expect(cli?.profiles.map((profile) => profile.profileId)).toEqual(["claude-cli:default"]);
+  });
+
   it("uses runtime provider credentials for profile health", () => {
     const summary = health(
       {

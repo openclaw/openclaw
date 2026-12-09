@@ -72,7 +72,6 @@ import {
   ModelAccountConnectAuthorityError,
   ModelAccountConnectInputError,
 } from "../model-account-connect-errors.js";
-import { invalidateOperatorRolePolicy } from "../operator-role-policy.js";
 import { broadcastChatMetadataChanged } from "../server-chat-metadata-lifecycle.js";
 import { holdGatewayPolicyResponse } from "../server/ws-policy-close.js";
 import { SessionMutationAuthorizationChangedError } from "../session-mutation-authorization-error.js";
@@ -99,6 +98,7 @@ import {
   prepareProfileMutationAccess,
   prepareUserProfileAdministration,
 } from "./users-profile-access.js";
+import { prepareProfileRetirement } from "./users-profile-retirement.js";
 import { handleUsersSetRole, listUserProfiles } from "./users-role.js";
 import {
   assertValidParams,
@@ -567,16 +567,31 @@ export const usersHandlers: GatewayRequestHandlers = {
       return;
     }
     const targetProfileId = params.targetProfileId;
+    const retirement = prepareProfileRetirement(context);
     try {
       const assertCurrent = await prepareUserProfileAdministration(options);
       const { profile } = await linkCanonicalUserProfileEmail(email, targetProfileId, {
         assertCurrent,
+        onProfilesRetired: (profileIds) => {
+          retirement.onProfilesRetired(profileIds);
+          retirement.disconnectProfiles(profileIds);
+        },
       });
-      assertCurrent();
-      refreshConnectedProfile(context, profile.id);
-      broadcastChatMetadataChanged(context);
+      await retirement.settle();
+      let canPublish = true;
+      try {
+        assertCurrent();
+      } catch {
+        // An implicit merge can retire its requester; the committed receipt still completes.
+        canPublish = false;
+      }
+      if (canPublish) {
+        refreshConnectedProfile(context, profile.id);
+        broadcastChatMetadataChanged(context);
+      }
       respond(true, { profile });
     } catch (error) {
+      await retirement.settle();
       respond(false, undefined, profileError(error));
     }
   },
@@ -587,19 +602,19 @@ export const usersHandlers: GatewayRequestHandlers = {
       const { context, params, respond } = options;
       const assertCurrent = await prepareUserProfileAdministration(options);
       holdGatewayPolicyResponse(respond);
-      const { profile, movedAliasKinds } = await mergeCanonicalUserProfiles(
-        params.sourceProfileId,
-        params.targetProfileId,
-        {
-          assertCurrent,
-          onCommitted: (profileIds) => {
-            for (const profileId of profileIds) {
-              invalidateOperatorRolePolicy(profileId);
-              context.disconnectClientsForUserProfile?.(profileId);
-            }
-          },
-        },
-      );
+      const retirement = prepareProfileRetirement(context);
+      const pending = mergeCanonicalUserProfiles(params.sourceProfileId, params.targetProfileId, {
+        assertCurrent,
+        onProfilesRetired: retirement.onProfilesRetired,
+        onCommitted: retirement.disconnectProfiles,
+      });
+      let result: Awaited<typeof pending>;
+      try {
+        result = await pending;
+      } finally {
+        await retirement.settle();
+      }
+      const { profile, movedAliasKinds } = result;
       let canPublish = true;
       try {
         assertCurrent();

@@ -46,6 +46,8 @@ export type GatewaySessionTitleModelSelection = Pick<
 >;
 
 export type PreparedGatewaySessionLifecycle = {
+  /** Project whose source the worktree came from, so the child's own children can inherit it. */
+  projectId?: string;
   spawnedCwd?: string;
   sessionRoot?: string;
   worktree?: NonNullable<InternalSessionEntry["worktree"]>;
@@ -164,7 +166,9 @@ export type CreateGatewaySessionParams = {
   permissionMode?: SessionEntry["permissionMode"];
   /** Direct profiled operator creation only; never inherited by autonomous callers. */
   applyAgentPermissionDefault?: boolean;
-  /** Attested explicit Full selection from sessions.create, before applying defaults. */
+  /** Authenticated operator explicitly selected this requested mode; never a wire field. */
+  recordFullAccessConsent?: boolean;
+  /** Attested explicit Full selection for the pinned managed Antigravity model. */
   attendedFullAccessOptIn?: boolean;
   toolOverrides?: SessionToolOverrides;
   communication?: SessionEntry["communication"];
@@ -234,6 +238,8 @@ export type CreateGatewaySessionParams = {
     gitContributorProfileId?: string;
     /** Trusted owner status of the spawning invocation, never synthetic child launch authority. */
     requesterSenderIsOwner?: boolean;
+    /** Spawn label titles the child task and is stored without the agent-wide unique claim. */
+    unclaimedLabel?: true;
     sandbox?: "required";
     openclawIdPrincipal?: import("./openclaw-id/tunnel-principal.js").OpenClawIdTunnelPrincipal;
     skillLibrarySelections?: import("../../packages/gateway-protocol/src/schema/skill-library.js").SkillLibrarySelection[];
@@ -248,6 +254,10 @@ export type CreateGatewaySessionParams = {
   authorizedPluginId?: string;
   /** Arms local checkout attribution in the authoritative create/reset commit. */
   armSessionDiffBaselineCapture?: boolean;
+  beforeCreateCommit?: (
+    entry: Pick<SessionEntry, "sessionId" | "lifecycleRevision">,
+    isNew: boolean,
+  ) => Promise<void>;
   afterCreate?: (created: CreatedGatewaySession) => Promise<void>;
   /** Non-throwing notification of the exact newly committed row, before initial-turn work. */
   onCreatedSessionCommitted?: (created: CreatedGatewaySession) => void;
@@ -267,6 +277,8 @@ export type GatewaySessionResetParams = {
   spawnedCwd?: string;
   sessionRoot?: string;
   permissionMode?: SessionEntry["permissionMode"];
+  /** Fresh authenticated selection forwarded by creation, never inherited from the old row. */
+  recordFullAccessConsent?: boolean;
   /** Existing-row changes stay admin-gated across reset preparation and commit. */
   fastModeSelection?: { value: FastMode; allowExistingChange: boolean };
   /** Prepares session-owned resources while the target lifecycle fence is held. */

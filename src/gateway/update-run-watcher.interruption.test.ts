@@ -163,124 +163,24 @@ afterEach(async () => {
   vi.useRealTimers();
 });
 
-it("recovers an acknowledged terminal notice hidden by newer update history", async () => {
+it("does not send an old acknowledged outcome when the Gateway starts again", async () => {
   openOpenClawStateDatabase();
-  const previous = createUpdateRun({ trigger: "cli" });
-  recordUpdateRunStep(previous.runId, { step: "notice:ack", status: "completed" });
-  finishUpdateRun(previous.runId, { status: "failed", reason: "candidate failed to start" });
-  for (const delivered of [true, false]) {
-    const recorded = createUpdateRun({ trigger: "cli" });
-    recordUpdateRunStep(recorded.runId, { step: "notice:ack", status: "completed" });
-    recordUpdateRunVerification(recorded.runId, { noticeDelivered: delivered });
-    if (!delivered) {
-      recordUpdateRunStep(recorded.runId, { step: "notice:finished", status: "skipped" });
-    }
-    finishUpdateRun(recorded.runId, { status: "succeeded" });
-  }
-  const newer = createUpdateRun({ trigger: "cli" });
-  finishUpdateRun(newer.runId, { status: "failed", reason: "no-target" });
-  vi.mocked(notifyUpdateRunPhase).mockReset().mockResolvedValue(undefined);
-  const broadcast = vi.fn();
-  watcher = startUpdateRunWatcher({ lifecycle, broadcast, log: { warn: vi.fn() } });
-  await vi.waitFor(() => expect(notifyUpdateRunPhase).toHaveBeenCalledOnce());
-  await watcher.stop();
-  expect(notifyUpdateRunPhase).toHaveBeenCalledExactlyOnceWith(
-    expect.objectContaining({ runId: previous.runId, status: "failed" }),
-  );
-  expect(broadcast).not.toHaveBeenCalledWith(
-    "update.run.changed",
-    expect.objectContaining({ runId: previous.runId }),
-  );
-});
-
-it.each(["ready", "stopped"])("defers history until plugin attachment (%s)", async (outcome) => {
-  const previous = createUpdateRun({ trigger: "cli" });
+  const previous = createUpdateRun({ trigger: "chat", origin: { sessionKey: "agent:main:main" } });
   recordUpdateRunStep(previous.runId, { step: "notice:ack", status: "completed" });
   finishUpdateRun(previous.runId, { status: "succeeded" });
-  const active = createUpdateRun({ trigger: "cli" });
-  recordUpdateRunPhase(active.runId, "activating");
-  const attached = createDeferredCore();
-  const broadcast = vi.fn();
   vi.mocked(notifyUpdateRunPhase).mockReset().mockResolvedValue(undefined);
-  watcher = startUpdateRunWatcher({
-    lifecycle,
-    broadcast,
-    log: { warn: vi.fn() },
-    waitForNoticeRecovery: () => attached.promise,
-  });
-  await vi.waitFor(() =>
-    expect(broadcast).toHaveBeenCalledWith(
-      "update.run.changed",
-      expect.objectContaining({ runId: active.runId }),
-    ),
-  );
-  expect(notifyUpdateRunPhase).not.toHaveBeenCalled();
-  if (outcome === "stopped") {
-    await watcher.stop();
-    expect(notifyUpdateRunPhase).not.toHaveBeenCalled();
-  } else {
-    attached.resolve();
-    // Both notice chains can start a lazy import when the attachment gate opens.
+  const broadcast = vi.fn();
+  for (let start = 0; start < 2; start++) {
+    vi.mocked(listUpdateRunsAsync).mockClear();
+    watcher = startUpdateRunWatcher({ lifecycle, broadcast, log: { warn: vi.fn() } });
+    await vi.waitFor(() =>
+      expect(listUpdateRunsAsync).toHaveBeenCalledWith({ active: true, limit: 1 }),
+    );
     await vi.dynamicImportSettled();
-    await vi.waitFor(() => expect(notifyUpdateRunPhase).toHaveBeenCalledTimes(2));
-    expect(notifyUpdateRunPhase).toHaveBeenCalledWith(
-      expect.objectContaining({ runId: previous.runId }),
-    );
-    expect(notifyUpdateRunPhase).toHaveBeenCalledWith(
-      expect.objectContaining({ runId: active.runId, phase: "activating" }),
-    );
+    await watcher.stop();
   }
-});
-
-it("does not retry a rejected plugin-attachment barrier", async () => {
-  const run = createUpdateRun({ trigger: "cli" });
-  recordUpdateRunStep(run.runId, { step: "notice:ack", status: "completed" });
-  finishUpdateRun(run.runId, { status: "succeeded" });
-  const attached = createDeferredCore();
-  const warn = vi.fn();
-  vi.mocked(notifyUpdateRunPhase).mockReset().mockResolvedValue(undefined);
-  watcher = startUpdateRunWatcher({
-    lifecycle,
-    broadcast: vi.fn(),
-    log: { warn },
-    waitForNoticeRecovery: () => attached.promise,
-  });
-  attached.reject(new Error("plugin attachment failed"));
-  await vi.waitFor(() => expect(warn).toHaveBeenCalledOnce());
-  await vi.advanceTimersByTimeAsync(0);
-  expect(warn).toHaveBeenCalledOnce();
   expect(notifyUpdateRunPhase).not.toHaveBeenCalled();
-  await watcher.stop();
-});
-
-it("observes an active update while historical notice delivery is pending", async () => {
-  openOpenClawStateDatabase();
-  const previous = createUpdateRun({ trigger: "cli" });
-  recordUpdateRunStep(previous.runId, { step: "notice:ack", status: "completed" });
-  finishUpdateRun(previous.runId, { status: "succeeded" });
-  const delivery = createDeferredCore();
-  vi.mocked(notifyUpdateRunPhase).mockReset().mockReturnValue(delivery.promise);
-  const broadcast = vi.fn();
-  watcher = startUpdateRunWatcher({ lifecycle, broadcast, log: { warn: vi.fn() } });
-  try {
-    await vi.waitFor(() => expect(notifyUpdateRunPhase).toHaveBeenCalledOnce());
-    const active = createUpdateRun({ trigger: "cli" });
-    recordUpdateRunPhase(active.runId, "activating");
-    wakeUpdateRunWatcher(active.runId);
-    await vi.waitFor(() =>
-      expect(broadcast).toHaveBeenCalledWith(
-        "update.run.changed",
-        expect.objectContaining({ runId: active.runId, status: "running" }),
-      ),
-    );
-    await vi.waitFor(() =>
-      expect(notifyUpdateRunPhase).toHaveBeenCalledWith(
-        expect.objectContaining({ runId: active.runId, phase: "activating" }),
-      ),
-    );
-  } finally {
-    delivery.resolve();
-  }
+  expect(broadcast).not.toHaveBeenCalled();
 });
 
 it("keeps an active completion behind its activation notice", async () => {
@@ -325,48 +225,6 @@ it("keeps an active completion behind its activation notice", async () => {
     );
   } finally {
     activation.resolve();
-  }
-});
-
-it("recovers a previous notice settled after startup when the current update ends", async () => {
-  openOpenClawStateDatabase();
-  vi.mocked(notifyUpdateRunPhase).mockReset().mockResolvedValue(undefined);
-  const broadcast = vi.fn();
-  const warn = vi.fn();
-  vi.mocked(listUpdateRunsAsync).mockClear();
-  watcher = startUpdateRunWatcher({ lifecycle, broadcast, log: { warn } });
-  await vi.waitFor(() =>
-    expect(listUpdateRunsAsync).toHaveBeenCalledWith({
-      completedStep: "notice:ack",
-      pendingNotice: true,
-      limit: 1,
-      before: undefined,
-    }),
-  );
-  const previous = createUpdateRun({ trigger: "cli" });
-  recordUpdateRunStep(previous.runId, { step: "notice:ack", status: "completed" });
-  finishUpdateRun(previous.runId, { status: "succeeded" });
-  const active = createUpdateRun({ trigger: "cli" });
-  wakeUpdateRunWatcher(active.runId);
-  await vi.waitFor(() =>
-    expect(broadcast).toHaveBeenCalledWith(
-      "update.run.changed",
-      expect.objectContaining({ runId: active.runId, status: "running" }),
-    ),
-  );
-  finishUpdateRun(active.runId, { status: "failed", reason: "no-target" });
-  wakeUpdateRunWatcher(active.runId);
-  try {
-    await vi.waitFor(() =>
-      expect(notifyUpdateRunPhase).toHaveBeenCalledWith(
-        expect.objectContaining({ runId: previous.runId }),
-      ),
-    );
-  } catch (cause) {
-    throw new Error(
-      JSON.stringify({ broadcasts: broadcast.mock.calls, warnings: warn.mock.calls }),
-      { cause },
-    );
   }
 });
 

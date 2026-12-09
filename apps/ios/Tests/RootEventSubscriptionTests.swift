@@ -1,4 +1,5 @@
 import Foundation
+import OpenClawChatUI
 import OpenClawProtocol
 import Testing
 @testable import OpenClaw
@@ -6,6 +7,35 @@ import Testing
 
 @MainActor
 struct RootEventSubscriptionTests {
+    @Test func logVerbosityChangesKeepModelCatalogs() throws {
+        let cases: [(String, Bool)] = [
+            (#"{"changedPaths":["logging.level"]}"#, false),
+            (#"{"changedPaths":["logging.consoleLevel"]}"#, false),
+            (#"{"changedPaths":["logging.level","logging.consoleLevel"]}"#, false),
+            (#"{"changedPaths":["models.providers","auth.profiles"]}"#, true),
+            (#"{"changedPaths":["logging.level","models.providers"]}"#, true),
+            (#"{"changedPaths":["logging"]}"#, true),
+            (#"{"changedPaths":[]}"#, true),
+            (#"{"changedPaths":["logging.level",42]}"#, true),
+            (#"{}"#, true),
+            ("null", true),
+        ]
+        for (payload, shouldRefresh) in cases {
+            let json = #"{"type":"event","event":"config.changed","payload":\#(payload)}"#
+            let frame = try JSONDecoder().decode(EventFrame.self, from: Data(json.utf8))
+            let event = OpenClawChatGatewayPayloadCodec.event(from: frame)
+            if shouldRefresh {
+                guard case .modelSelectionChanged = event else {
+                    Issue.record("Expected model refresh for \(payload)")
+                    continue
+                }
+                #expect(event?.refreshesModelCatalog(forAgentID: nil) == true)
+            } else {
+                #expect(event == nil, "Unexpected model refresh for \(payload)")
+            }
+        }
+    }
+
     @Test(arguments: [false, true])
     func `root event subscriptions keep owner events through unrelated chat bursts`(operatorEvents: Bool) async {
         let gateway = GatewayNodeSession()
@@ -97,6 +127,19 @@ struct RootEventSubscriptionTests {
         }
         #expect(model.personalSidebarPins.orderedKeys == ["agent:main:pinned"])
         #expect(model.gatewayAccentColorHex == "#445566")
+
+        for (paths, expectedReads) in [
+            (["logging.level", "logging.consoleLevel"], 0),
+            (["logging.level", "ui.seamColor"], 2),
+            (["ui.prefs"], 2), (["session.scope"], 2), (["env"], 2), ([], 2),
+        ] {
+            let before = socket.snapshotSendCount()
+            model.gatewayAccentColorHex = "#112233"
+            await model.handleOperatorGatewayServerEvent(EventFrame(
+                type: "event", event: "config.changed", payload: AnyCodable(["changedPaths": paths])))
+            #expect(socket.snapshotSendCount() - before == expectedReads, "Changed paths: \(paths)")
+            #expect(model.gatewayAccentColorHex == (expectedReads == 0 ? "#112233" : "#445566"))
+        }
 
         for event in ["config.changed", "users.prefs.changed"] {
             let before = socket.snapshotSendCount()

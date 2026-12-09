@@ -47,6 +47,17 @@ import {
 } from "./native-tool-deny-policy.js";
 import { harnessUsesNativeRuntimePermissions, type AgentHarness } from "./types.js";
 
+type AgentHarnessExecutionMetadata = Pick<
+  AgentHarness,
+  | "id"
+  | "label"
+  | "executionEnvironment"
+  | "hostToolAuthority"
+  | "conversationToolPolicySupport"
+  | "conversationToolPolicySafeDenyTools"
+  | "conversationToolPolicyNativeTools"
+>;
+
 type ExecutionEnvironmentFacts = {
   sandboxed: boolean;
   sandboxRequired: boolean;
@@ -65,7 +76,7 @@ type ExecutionRestriction = {
 
 /** Selection and invocation share this decision; a native working directory is not containment. */
 function resolveHostOnlyHarnessExecutionRestriction(
-  harness: AgentHarness,
+  harness: AgentHarnessExecutionMetadata,
   facts: ExecutionEnvironmentFacts,
 ): ExecutionRestriction | undefined {
   const label = harness.label;
@@ -130,7 +141,7 @@ function resolveHostOnlyHarnessExecutionRestriction(
 
 /** Classifies stored or prospective session policy without selecting runtime availability. */
 export function resolveAgentHarnessSessionExecutionRestriction(params: {
-  harness: AgentHarness;
+  harness: AgentHarnessExecutionMetadata;
   cfg: OpenClawConfig;
   agentId: string;
   sessionKey: string;
@@ -179,7 +190,7 @@ export function resolveAgentHarnessSessionExecutionRestriction(params: {
       usesNativePermissions &&
       nativeRuntimeConsent !== harness.id &&
       harness.conversationToolPolicySupport !== "exact" &&
-      resolvePluginHarnessToolPolicies(
+      resolveAgentHarnessNativeToolPolicyRestricted(
         {
           config: cfg,
           agentId,
@@ -190,9 +201,8 @@ export function resolveAgentHarnessSessionExecutionRestriction(params: {
           provider: params.provider,
           modelId: params.modelId,
         },
-        undefined,
-        harness.conversationToolPolicyNativeTools,
-      ).toolPolicyRestricted,
+        harness,
+      ),
   });
 }
 
@@ -216,7 +226,7 @@ type ExecutionEnvironmentParams = Pick<
 
 /** Revalidates execution policy and returns whether this run has native permission consent. */
 export async function assertAgentHarnessExecutionEnvironment(
-  harness: AgentHarness,
+  harness: AgentHarnessExecutionMetadata,
   params: ExecutionEnvironmentParams,
 ): Promise<boolean> {
   if (harness.executionEnvironment !== "host-only") {
@@ -284,7 +294,7 @@ export async function assertAgentHarnessExecutionEnvironment(
 }
 
 function assertPreparedAgentHarnessExecutionEnvironment(
-  harness: AgentHarness,
+  harness: AgentHarnessExecutionMetadata,
   params: ExecutionEnvironmentParams,
   agentId: string,
   entry:
@@ -433,7 +443,7 @@ export function resolvePluginHarnessPolicyToolsAllow(
 
 export async function prepareAgentHarnessNativeToolPolicyRestricted(
   params: PluginHarnessToolPolicyContext,
-  harness: AgentHarness,
+  harness: AgentHarnessExecutionMetadata,
 ): Promise<boolean> {
   const policies = await preparePluginHarnessToolPolicies(
     params,
@@ -518,6 +528,20 @@ export async function preparePluginHarnessToolPolicies(
     { env: process.env, cwd: process.cwd(), assertCurrent() {} },
     consume,
   );
+}
+
+/** Resolves whether a harness operation must remove its ambient native tool surface. */
+function resolveAgentHarnessNativeToolPolicyRestricted(
+  params: PluginHarnessToolPolicyContext,
+  harness: AgentHarnessExecutionMetadata,
+): boolean {
+  return resolvePluginHarnessToolPolicies(
+    params,
+    harness.conversationToolPolicySupport === "exact"
+      ? harness.conversationToolPolicySafeDenyTools
+      : undefined,
+    harness.conversationToolPolicyNativeTools,
+  ).toolPolicyRestricted;
 }
 
 export function resolvePluginHarnessDenyAllToolPolicyPrompt(

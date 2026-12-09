@@ -32,3 +32,27 @@ export function sameSessionTranscriptStorePath(
     leftIdentity.key === rightIdentity.key && leftIdentity.birthtime === rightIdentity.birthtime
   );
 }
+
+/** Match a transcript within its already selected session store. */
+export function matchesSessionTranscriptRef(
+  source: { sessionKey?: string; sessionId?: string },
+  sessionKey: string,
+  sessionId: string,
+): boolean {
+  return source.sessionKey === sessionKey && source.sessionId === sessionId;
+}
+
+/** Match the exact physical transcript captured by a session-scoped lifecycle writer. */
+export function matchesSessionTranscriptAddress(
+  source:
+    | { agentId?: string; sessionKey?: string; sessionId?: string; storePath?: string }
+    | undefined,
+  target: { agentId: string; sessionKey: string; sessionId: string; storePath: string },
+): boolean {
+  return Boolean(
+    source &&
+    source.agentId === target.agentId &&
+    matchesSessionTranscriptRef(source, target.sessionKey, target.sessionId) &&
+    sameSessionTranscriptStorePath(source.storePath, target.storePath),
+  );
+}

@@ -102,6 +102,58 @@ struct IOSGatewayChatTransportTests {
         }
     }
 
+    @Test func `swarm capability omits model catalog`() async throws {
+        try await self.withSessionTransport { transport, recorder in
+            let lease = try #require(await transport.acquireSwarmRouteLease())
+            let enabled = try await lease.isEnabled("agent:research:global")
+            let disabled = try await lease.isEnabled("agent:quiet:main")
+            #expect(enabled && !disabled)
+            let requests = await recorder.all().filter { $0.method == "chat.metadata" }
+            let catalogs = requests.filter { $0.params["includeModels"]?.value as? Bool != false }.count
+            #expect(catalogs == 0)
+            #expect(requests.map { $0.params["agentId"]?.value as? String } == ["research", "quiet"])
+            #expect(requests.allSatisfy { $0.params["sessionKey"] == nil })
+        }
+    }
+
+    @Test func `swarm capability falls back for legacy metadata schema`() async throws {
+        let error = GatewayResponseError(
+            method: "chat.metadata",
+            code: "INVALID_REQUEST",
+            message: "invalid chat.metadata params: at root: unexpected property 'includeModels'",
+            details: nil)
+        try await self.withSessionTransport(swarmError: error) { transport, recorder in
+            let lease = try #require(await transport.acquireSwarmRouteLease())
+            #expect(try await lease.isEnabled("agent:research:global"))
+            let requests = await recorder.all().filter { $0.method == "chat.metadata" }
+            #expect(requests.count == 2)
+            #expect(requests.map { $0.params["includeModels"]?.value as? Bool } == [false, nil])
+            #expect(requests.allSatisfy { $0.params["agentId"]?.value as? String == "research" })
+            #expect(requests.allSatisfy { $0.params["sessionKey"] == nil })
+        }
+    }
+
+    @Test func `swarm capability does not retry other errors`() async throws {
+        for (code, message) in [
+            ("FORBIDDEN", "Access denied"),
+            ("INVALID_REQUEST", "invalid chat.metadata params: at root: unexpected property 'agentId'"),
+        ] {
+            let expected = GatewayResponseError(method: "chat.metadata", code: code, message: message, details: nil)
+            try await self.withSessionTransport(swarmError: expected) { transport, recorder in
+                let lease = try #require(await transport.acquireSwarmRouteLease())
+                do {
+                    _ = try await lease.isEnabled("agent:research:global")
+                    Issue.record("Metadata errors must propagate without retrying")
+                } catch let error as GatewayResponseError {
+                    #expect(error.code == code)
+                    #expect(error.message == message)
+                }
+                let requests = await recorder.all().filter { $0.method == "chat.metadata" }
+                #expect(requests.count == 1)
+            }
+        }
+    }
+
     private struct RecordedRequest: Decodable, Sendable {
         let id: String
         let method: String
@@ -126,6 +178,7 @@ struct IOSGatewayChatTransportTests {
         gateway: GatewayNodeSession = GatewayNodeSession(),
         unreadAckAdvertisement: Bool? = true,
         streamDeltas: Bool = false,
+        swarmError: GatewayResponseError? = nil,
         _ run: @MainActor (IOSGatewayChatTransport, RequestRecorder) async throws -> Void) async throws
     {
         let recorder = RequestRecorder()
@@ -145,7 +198,19 @@ struct IOSGatewayChatTransportTests {
                         "type": "event", "event": "chat", "payload": ["runId": runId, "state": "aborted"],
                     ])))
                 }
+                if request.method == "chat.metadata", let swarmError,
+                   request.params["includeModels"] != nil
+                {
+                    try socket.emitReceiveSuccess(.data(JSONSerialization.data(withJSONObject: [
+                        "type": "res", "id": request.id, "ok": false,
+                        "error": ["code": swarmError.code, "message": swarmError.message],
+                    ])))
+                    return
+                }
                 let payload = switch request.method {
+                case "chat.metadata":
+                    request.params["agentId"]?.value as? String == "research"
+                        ? #"{"swarmEnabled":true}"# : #"{"swarmEnabled":false}"#
                 case "github.detail", "github.preview":
                     try String(decoding: JSONEncoder().encode([
                         "url": #require(request.params["url"]?.value as? String),
@@ -350,10 +415,10 @@ struct IOSGatewayChatTransportTests {
             try await first.setActiveSessionKey(key)
             try await other.setActiveSessionKey(key)
             await first.releaseActiveSessionSubscription()
-            let retained = await recorder.all()
+            let retained = await recorder.all().filter { $0.method.hasPrefix("sessions.messages.") }
             #expect(retained.map(\.method) == ["sessions.messages.subscribe"])
             await other.releaseActiveSessionSubscription()
-            let released = await recorder.all()
+            let released = await recorder.all().filter { $0.method.hasPrefix("sessions.messages.") }
             #expect(released.map(\.method) == ["sessions.messages.subscribe", "sessions.messages.unsubscribe"])
             #expect(released.allSatisfy { $0.params["key"]?.value as? String == key })
         }
@@ -587,6 +652,34 @@ struct IOSGatewayChatTransportTests {
         #expect(tools.map(\.name) == ["create_issue"])
         #expect(tools.first?.baseEnabled == true)
         #expect(tools.first?.sessionDenied == true)
+    }
+
+    @Test func connectorLabelsDistinguishPolicyFromDiscovery() {
+        func label(
+            _ id: String? = nil, server: String = "docs", listed: Bool = false,
+            auth: String? = nil, allowed: Bool = true, loaded: Bool = true) -> String
+        {
+            let notice = id.map { ToolsEffectiveNotice(
+                id: $0, severity: AnyCodable("info"), message: "fixture", servers: [server]) }
+            let catalog = ToolsEffectiveResult(
+                agentid: "main", profile: "default", groups: [], notices: notice.map { [$0] })
+            let status = IOSGatewayChatTransport.composerConnectorStatus(
+                server: "docs", catalog: loaded ? catalog : nil, hasTools: listed, auth: auth)
+            return OpenClawChatComposerConnector(name: "docs", baseEnabled: true, tools: [], status: status)
+                .listLabel(allowed: allowed)
+        }
+        #expect(label("mcp-not-yet-connected") == "Not connected yet")
+        #expect(label("mcp-not-yet-listed") == "Tools pending")
+        #expect(label("mcp-stale-catalog") == "Tools pending")
+        #expect(label(listed: true) == "Tools listed")
+        #expect(label("mcp-server-diagnostic:docs", listed: true) == "Failing")
+        #expect(label("mcp-server-diagnostic:other", server: "other", listed: true) == "Tools listed")
+        #expect(label(auth: "unauthenticated") == "Sign-in required")
+        #expect(label(listed: true, auth: "requires-authorization") == "Sign-in required")
+        #expect(label(auth: "pending-authorization") == "Sign-in pending")
+        #expect(label(auth: "authorized") == "No tools")
+        #expect(label(loaded: false) == "Allowed")
+        #expect(label(listed: true, allowed: false) == "Blocked")
     }
 
     @Test func `model patch result decodes authoritative Luna thinking state`() throws {

@@ -114,6 +114,12 @@ function resolveLmstudioEmbeddingBaseUrl(configuredBaseUrl?: string): string {
 export async function createLmstudioEmbeddingProvider(
   options: MemoryEmbeddingProviderCreateOptions,
 ): Promise<{ provider: MemoryEmbeddingProvider; client: LmstudioEmbeddingClient }> {
+  // LM Studio does not document a dimensions option; retain native requests and index identity.
+  if (options.dimensions !== undefined) {
+    log.warn(
+      "memory.search.outputDimensionality is not supported by the lmstudio provider; using the model's native dimensions. Remove outputDimensionality to silence this warning.",
+    );
+  }
   const resolvedProvider = resolveConfiguredLmstudioProvider(options);
   const providerConfig = resolvedProvider?.config;
   const providerBaseUrl = providerConfig?.baseUrl?.trim();
@@ -298,6 +304,7 @@ export async function createLmstudioEmbeddingProvider(
         });
         if (
           !discovered.reachable ||
+          discovered.invalidModelList ||
           (discovered.status !== undefined && discovered.status >= 400)
         ) {
           client.model = model;

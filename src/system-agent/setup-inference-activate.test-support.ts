@@ -456,6 +456,7 @@ export async function fixture(
       | "modelTarget"
       | "modelRef"
       | "automaticSetup"
+      | "requireUnconfiguredPrimary"
       | "assertCurrent"
     > = {},
   ) =>

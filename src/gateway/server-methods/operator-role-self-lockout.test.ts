@@ -59,7 +59,7 @@ async function patchDefaultRole(client: ReturnType<typeof createOperatorClient>)
       config: params.nextConfig,
       hash: "next-hash",
       queueFollowUp: vi.fn(),
-      reply: replyWithBillingRouteWarnings(params.respond, [], undefined),
+      reply: replyWithBillingRouteWarnings(params.respond, []),
     }),
   );
   const harness = createConfigHandlerHarness({
