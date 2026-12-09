@@ -64,9 +64,21 @@ export async function startGatewayTailscaleExposure(params: {
     let claim: Awaited<ReturnType<typeof claimTailscaleRoute>> | undefined;
     let clearPublishedOrigin: (() => void) | undefined;
     let sandboxClaim: Awaited<ReturnType<typeof claimTailscaleServePort>> | undefined;
+    let reclaimSandbox: ((signal?: AbortSignal) => Promise<void>) | undefined;
+    const stopSandbox = async () => {
+      const retiringClaim = sandboxClaim;
+      sandboxClaim = undefined;
+      try {
+        await retiringClaim?.stop();
+      } catch (error) {
+        throw new AggregateError([error], "Tailscale sandbox claim cleanup failed", {
+          cause: error,
+        });
+      }
+    };
     const stop = async () => {
       try {
-        await sandboxClaim?.stop();
+        await stopSandbox();
       } finally {
         await claim?.stop();
       }
@@ -107,16 +119,19 @@ export async function startGatewayTailscaleExposure(params: {
           if (!origin.port) {
             throw new Error("The sandbox HTTPS port must differ from the Gateway HTTPS port");
           }
-          sandboxClaim = await claimTailscaleServePort(
-            targetPort,
-            httpsPort,
-            () => {
-              if (!claim?.isActive()) {
-                throw new Error("The managed Gateway Serve claim is no longer active");
-              }
-            },
-            signal,
-          );
+          reclaimSandbox = async (claimSignal) => {
+            sandboxClaim = await claimTailscaleServePort(
+              targetPort,
+              httpsPort,
+              () => {
+                if (!claim?.isActive()) {
+                  throw new Error("The managed Gateway Serve claim is no longer active");
+                }
+              },
+              claimSignal,
+            );
+          };
+          await reclaimSandbox(signal);
           getSandboxOrigin = () =>
             claim?.isActive() && sandboxClaim?.isActive() ? origin.origin : undefined;
         } catch (error) {
@@ -146,7 +161,44 @@ export async function startGatewayTailscaleExposure(params: {
           ? `${effectiveMode} enabled: https://${publicHost}${uiPath} (WS via wss://${publicHost})`
           : `${effectiveMode} enabled`,
       );
-      return { claim, clearPublishedOrigin, sandboxClaim, stop };
+      const recoverSandbox = async (sandboxSignal: AbortSignal) => {
+        if (!reclaimSandbox) {
+          return;
+        }
+        while (!sandboxSignal.aborted) {
+          if (!sandboxClaim) {
+            return;
+          }
+          const reason = await racePromiseWithAbortSignal(sandboxClaim.exited, sandboxSignal);
+          sandboxSignal.throwIfAborted();
+          await stopSandbox();
+          sandboxSignal.throwIfAborted();
+          params.logTailscale.warn(
+            `Tailscale sandbox route claim exited (${reason}); recovering the sandbox separately`,
+          );
+          for (let attempt = 1; ; attempt += 1) {
+            await sleepWithAbort(computeBackoff(RECLAIM_BACKOFF, attempt), sandboxSignal, {
+              ref: false,
+            });
+            try {
+              await reclaimSandbox(sandboxSignal);
+              break;
+            } catch (error) {
+              if (
+                sandboxSignal.aborted ||
+                error instanceof AggregateError ||
+                isTailscaleRouteOwnershipConflictError(error)
+              ) {
+                throw error;
+              }
+              params.logTailscale.warn(
+                `Tailscale sandbox recovery failed; retrying: ${formatErrorMessage(error)}`,
+              );
+            }
+          }
+        }
+      };
+      return { claim, clearPublishedOrigin, recoverSandbox, stopSandbox, stop };
     } catch (err) {
       clearPublishedOrigin?.();
       try {
@@ -185,15 +237,37 @@ export async function startGatewayTailscaleExposure(params: {
   let recoveryFailure: AggregateError | undefined;
   const recovery = (async () => {
     while (!recoverySignal.aborted) {
-      const reason = await racePromiseWithAbortSignal(route.claim.exited, recoverySignal);
-      recoverySignal.throwIfAborted();
-      route.clearPublishedOrigin?.();
+      const current = route;
+      const gatewayExited = new AbortController();
+      const gatewayExit = current.claim.exited.then((reason) => {
+        gatewayExited.abort();
+        return reason;
+      });
+      const sandboxSignal = AbortSignal.any([gatewayExited.signal, recoverySignal]);
+      const sandboxRecovery = current.recoverSandbox(sandboxSignal).catch((error: unknown) => {
+        if (error instanceof AggregateError) {
+          // Unconfirmed cleanup must remain visible to the shutdown owner.
+          recoveryFailure = error;
+        }
+        if (!sandboxSignal.aborted || error instanceof AggregateError) {
+          params.logTailscale.warn(
+            `Tailscale sandbox recovery stopped: ${formatErrorMessage(error)}`,
+          );
+        }
+      });
+      let reason: string;
       try {
-        await route.sandboxClaim?.stop();
-      } catch (error) {
-        throw new AggregateError([error], "Tailscale sandbox claim cleanup failed", {
-          cause: error,
-        });
+        reason = await racePromiseWithAbortSignal(gatewayExit, recoverySignal);
+        recoverySignal.throwIfAborted();
+        current.clearPublishedOrigin?.();
+      } finally {
+        await sandboxRecovery;
+      }
+      recoverySignal.throwIfAborted();
+      await current.stopSandbox();
+      recoverySignal.throwIfAborted();
+      if (recoveryFailure) {
+        throw recoveryFailure;
       }
       params.logTailscale.warn(
         `${effectiveMode} route claim exited (${reason}); recovering managed Tailscale ingress`,

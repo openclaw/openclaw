@@ -313,6 +313,138 @@ describe("managed Tailscale claim recovery", () => {
     };
   }
 
+  const sandbox = async () => ({ targetPort: 19001, httpsPort: 18790 });
+
+  it("reclaims a sandbox-only exit without retiring the Gateway route", async () => {
+    const gateway = recoverableClaim();
+    const original = recoverableClaim();
+    const replacement = recoverableClaim();
+    mocks.claimTailscaleRoute.mockResolvedValueOnce(gateway);
+    mocks.getTailnetHostnameAfterServe.mockResolvedValue("fixture.tailnet.ts.net");
+    mocks.claimTailscaleServePort
+      .mockResolvedValueOnce(original)
+      .mockRejectedValueOnce(new Error("connection refused"))
+      .mockResolvedValueOnce(replacement);
+    const cleanup = await startGatewayTailscaleExposure({ sandbox });
+    try {
+      const ui = getTailscalePublishedOrigin();
+      original.exit();
+      expect(resolveSandboxOrigin(undefined, true)).toBeNull();
+      await vi.advanceTimersByTimeAsync(0);
+      await vi.advanceTimersToNextTimerAsync();
+      expect(resolveSandboxOrigin(undefined, true)).toBeNull();
+      await vi.advanceTimersToNextTimerAsync();
+      expect(mocks.claimTailscaleServePort).toHaveBeenCalledTimes(3);
+      expect(mocks.claimTailscaleServePort).toHaveBeenLastCalledWith(
+        19001,
+        18790,
+        expect.any(Function),
+        expect.any(AbortSignal),
+      );
+      expect(resolveSandboxOrigin(undefined, true)).toBe("https://fixture.tailnet.ts.net:18790");
+      expect(getTailscalePublishedOrigin()).toEqual(ui);
+      expect(ui?.signal.aborted).toBe(false);
+      expect(mocks.claimTailscaleRoute).toHaveBeenCalledOnce();
+      expect(gateway.stop).not.toHaveBeenCalled();
+      expect(original.stop).toHaveBeenCalledOnce();
+    } finally {
+      await cleanup?.();
+    }
+    expect(replacement.stop).toHaveBeenCalledOnce();
+    expect(gateway.stop).toHaveBeenCalledOnce();
+  });
+
+  it("does not retry or publish an occupied sandbox port after a sandbox-only exit", async () => {
+    const gateway = recoverableClaim();
+    const original = recoverableClaim();
+    mocks.claimTailscaleRoute.mockResolvedValueOnce(gateway);
+    mocks.getTailnetHostnameAfterServe.mockResolvedValue("fixture.tailnet.ts.net");
+    mocks.claimTailscaleServePort
+      .mockResolvedValueOnce(original)
+      .mockRejectedValue(new TailscaleRouteOwnershipConflictError(18790, "{}"));
+    const cleanup = await startGatewayTailscaleExposure({ sandbox });
+    try {
+      original.exit();
+      await vi.advanceTimersByTimeAsync(120_000);
+      expect(mocks.claimTailscaleServePort).toHaveBeenCalledTimes(2);
+      expect(logTailscale.warn).toHaveBeenCalledWith(
+        expect.stringMatching(/sandbox recovery stopped:.*already owned/),
+      );
+      expect(resolveSandboxOrigin(undefined, true)).toBeNull();
+      expect(getTailscalePublishedOrigin()?.origin).toBe("https://fixture.tailnet.ts.net");
+      expect(gateway.stop).not.toHaveBeenCalled();
+    } finally {
+      await cleanup?.();
+    }
+  });
+
+  it("cancels a pending sandbox backoff on shutdown", async () => {
+    const original = recoverableClaim();
+    mocks.getTailnetHostnameAfterServe.mockResolvedValue("fixture.tailnet.ts.net");
+    mocks.claimTailscaleServePort.mockResolvedValueOnce(original);
+    const cleanup = await startGatewayTailscaleExposure({ sandbox });
+    original.exit();
+    await vi.advanceTimersByTimeAsync(0);
+    await cleanup?.();
+    await vi.advanceTimersByTimeAsync(120_000);
+    expect(mocks.claimTailscaleServePort).toHaveBeenCalledOnce();
+    expect(original.stop).toHaveBeenCalledOnce();
+  });
+
+  it.each(["shutdown", "Gateway exit"] as const)(
+    "joins a sandbox replacement claim on %s",
+    async (event) => {
+      const gateway = recoverableClaim();
+      const original = recoverableClaim();
+      const replacement = recoverableClaim();
+      const late = createDeferred<typeof replacement>();
+      const nextGateway = recoverableClaim();
+      const nextSandbox = recoverableClaim();
+      mocks.claimTailscaleRoute.mockResolvedValueOnce(gateway).mockResolvedValueOnce(nextGateway);
+      mocks.getTailnetHostnameAfterServe.mockResolvedValue("fixture.tailnet.ts.net");
+      mocks.claimTailscaleServePort
+        .mockResolvedValueOnce(original)
+        .mockReturnValueOnce(late.promise)
+        .mockResolvedValueOnce(nextSandbox);
+      const cleanup = await startGatewayTailscaleExposure({ sandbox });
+      let shutdown: Promise<void> | undefined;
+      try {
+        original.exit();
+        await vi.advanceTimersByTimeAsync(0);
+        await vi.advanceTimersToNextTimerAsync();
+        const signal = mocks.claimTailscaleServePort.mock.calls[1]?.[3] as AbortSignal;
+        expect(signal.aborted).toBe(false);
+
+        if (event === "shutdown") {
+          shutdown = cleanup?.();
+        } else {
+          gateway.exit();
+        }
+        await vi.advanceTimersByTimeAsync(120_000);
+        expect(signal.aborted).toBe(true);
+        expect(mocks.claimTailscaleRoute).toHaveBeenCalledOnce();
+        expect(mocks.claimTailscaleServePort).toHaveBeenCalledTimes(2);
+        expect(getTailscalePublishedOrigin()).toBeUndefined();
+
+        // Simulate the claim resolving at the cancellation boundary. Cleanup still owns it.
+        late.resolve(replacement);
+        await vi.advanceTimersByTimeAsync(0);
+        expect(replacement.stop).toHaveBeenCalledOnce();
+        if (event === "Gateway exit") {
+          await vi.advanceTimersToNextTimerAsync();
+          expect(mocks.claimTailscaleRoute).toHaveBeenCalledTimes(2);
+          expect(mocks.claimTailscaleServePort).toHaveBeenCalledTimes(3);
+          expect(resolveSandboxOrigin(undefined, true)).toBe(
+            "https://fixture.tailnet.ts.net:18790",
+          );
+        }
+      } finally {
+        late.resolve(replacement);
+        await (shutdown ?? cleanup?.());
+      }
+    },
+  );
+
   it("keeps retrying transient failures while the daemon returns", async () => {
     const original = recoverableClaim();
     const replacement = recoverableClaim();
