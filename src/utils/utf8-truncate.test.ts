@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { truncateUtf8Prefix, truncateUtf8Suffix } from "./utf8-truncate.js";
 
 describe("UTF-8 byte truncation", () => {
@@ -27,6 +27,26 @@ describe("UTF-8 byte truncation", () => {
     expect(result).toBe(expected);
     expect(Buffer.byteLength(result)).toBeLessThanOrEqual(maxBytes);
     expect(result).not.toContain("�");
+  });
+
+  it.each([
+    { side: "prefix", truncate: truncateUtf8Prefix, expected: "abc" },
+    { side: "suffix", truncate: truncateUtf8Suffix, expected: "xyz" },
+  ])("bounds encoding work for the $side of a long string", ({ truncate, expected }) => {
+    const limit = 4;
+    const input = `abc😀${"x".repeat(1_000)}😀xyz`;
+    const encode = vi.spyOn(Buffer, "from");
+    try {
+      const result = truncate(input, limit);
+      const encodedUnits = encode.mock.calls.reduce(
+        (sum, [value]) => sum + (typeof value === "string" ? value.length : 0),
+        0,
+      );
+      expect(result).toBe(expected);
+      expect(encodedUnits).toBeLessThanOrEqual(limit + 1);
+    } finally {
+      encode.mockRestore();
+    }
   });
 
   it("returns an empty string for a non-positive limit", () => {
