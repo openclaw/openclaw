@@ -166,7 +166,7 @@ export function createSqliteUsageSelection(database: DatabaseSync, checkProgress
       flush();
       const lookup = prepare("SELECT parent FROM nodes WHERE id = ? AND control = 1");
       const resetAncestor = prepare(
-        "SELECT nodes.parent, json_extract(records.fields, '$.type') AS type FROM nodes JOIN records USING (seq) WHERE nodes.id = ?",
+        "SELECT nodes.parent, records.fields FROM nodes JOIN records USING (seq) WHERE nodes.id = ?",
       );
       const exists = prepare("SELECT 1 FROM nodes WHERE id = ?");
       const add = prepare(`
@@ -210,10 +210,12 @@ export function createSqliteUsageSelection(database: DatabaseSync, checkProgress
               if (!row) {
                 return undefined;
               }
+              const fields: unknown =
+                typeof row.fields === "string" ? JSON.parse(row.fields) : null;
               return {
                 parentId:
                   typeof row.parent === "string" ? (JSON.parse(row.parent) as string) : null,
-                isReset: row.type === "reset",
+                isReset: isRecord(fields) && fields.type === "reset",
               };
             },
             controlParent(id) {
