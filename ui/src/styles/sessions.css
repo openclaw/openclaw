@@ -1231,7 +1231,7 @@ a.worktree-row__owner:focus-visible {
   min-width: 0;
 }
 
-.sessions-filter-popover__direction.oc-icon-button {
+.sessions-filter-popover__sort .sessions-filter-popover__direction.oc-icon-button {
   --oc-icon-button-size: 30px;
 
   flex: none;
@@ -1241,7 +1241,7 @@ a.worktree-row__owner:focus-visible {
   corner-shape: superellipse(1.5);
 }
 
-.sessions-filter-popover__direction.oc-icon-button:hover {
+.sessions-filter-popover__sort .sessions-filter-popover__direction.oc-icon-button:hover {
   border-color: var(--border-strong);
   background: var(--field-bg);
 }
@@ -1286,7 +1286,7 @@ a.worktree-row__owner:focus-visible {
   font-size: 16px;
 }
 
-.oc-sheet .sessions-filter-popover__direction.oc-icon-button {
+.oc-sheet .sessions-filter-popover__sort .sessions-filter-popover__direction.oc-icon-button {
   --oc-icon-button-size: 40px;
 }
 

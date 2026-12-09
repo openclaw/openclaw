@@ -263,8 +263,10 @@ suite.define(() => {
           await choice.selectOption({ label: value });
           await expect.poll(() => choice.locator("option:checked").textContent()).toBe(value);
         }
-        await sheet.getByRole("button", { name: "Descending", exact: true }).click();
-        await sheet.getByRole("button", { name: "Ascending", exact: true }).waitFor();
+        const ascending = sheet.getByRole("button", { name: "Ascending", exact: true });
+        await browserExpect(ascending).toHaveAttribute("aria-pressed", "false");
+        await ascending.click();
+        await browserExpect(ascending).toHaveAttribute("aria-pressed", "true");
         await sheet.getByRole("button", { name: "Close" }).last().click();
         await sheet.waitFor({ state: "hidden" });
 

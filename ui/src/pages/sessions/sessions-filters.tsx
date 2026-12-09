@@ -340,7 +340,11 @@ export function SessionsAdvancedFilters(props: SessionsAdvancedFiltersProps): JS
             <IconButton
               class="sessions-filter-popover__direction"
               icon={props.sortDir === "asc" ? "arrowUp" : "arrowDown"}
-              label={props.sortDir === "asc" ? t("cron.jobs.ascending") : t("cron.jobs.descending")}
+              label={t("cron.jobs.ascending")}
+              tooltip={
+                props.sortDir === "asc" ? t("cron.jobs.ascending") : t("cron.jobs.descending")
+              }
+              pressed={props.sortDir === "asc"}
               onClick={() =>
                 props.onSortChange(props.sortColumn, props.sortDir === "asc" ? "desc" : "asc")
               }
