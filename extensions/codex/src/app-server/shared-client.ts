@@ -30,6 +30,7 @@ import type * as codexAuth from "./auth-types.js";
 import {
   ensureCodexAppServerClientRuntime,
   hasCodexAppServerThreadOwnership,
+  protectCodexAppServerLiveThread,
   recordCodexAppServerAuthHandoff,
 } from "./client-runtime.js";
 import {
@@ -995,6 +996,13 @@ export function retainSharedCodexAppServerClientIfCurrent(
 ): (() => void) | undefined {
   const entry = getCurrentSharedClientEntry(client);
   return entry ? retainSharedClientEntry(entry) : undefined;
+}
+
+export function createCodexMonitorClientRetention(client: CodexAppServerClient) {
+  return {
+    retainClient: () => retainSharedCodexAppServerClientIfCurrent(client),
+    retainParentThread: (threadId: string) => protectCodexAppServerLiveThread(client, threadId),
+  };
 }
 
 /** Captures physical ownership, independently of unrelated thread and reader leases. */

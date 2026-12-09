@@ -82,6 +82,156 @@ export function createCodexNativeSubagentMonitorRuntime<T extends NativeMonitorC
     () => new WeakMap<CodexAppServerClient, NativeMonitor>(),
   )();
 
+  function createClientMonitor(
+    client: CodexAppServerClient,
+    runtime: NativeSubagentMonitorRuntime | undefined,
+    retainClient: MonitorOptions["retainClient"],
+    retainParentThread: MonitorOptions["retainParentThread"],
+  ): NativeMonitor {
+    // Native start/completion can race; serialize each child so only its
+    // original claim handle may publish or release the same subscription.
+    const childThreadOwnership = new Map<string, ChildThreadOwnership>();
+    const childThreadTransitions = new KeyedAsyncQueue();
+    const clearReleaseRetry = (entry: ChildThreadOwnership) => {
+      clearTimeout(entry.releaseRetryTimer);
+      entry.releaseRetryTimer = undefined;
+    };
+    const releaseOwnership = async (threadId: string, entry: ChildThreadOwnership | undefined) => {
+      if (!entry || childThreadOwnership.get(threadId) !== entry) {
+        return;
+      }
+      await entry.ownership.release(threadId);
+      clearReleaseRetry(entry);
+      childThreadOwnership.delete(threadId);
+    };
+    const scheduleReleaseRetry = (threadId: string, entry: ChildThreadOwnership) => {
+      if (childThreadOwnership.get(threadId) !== entry || entry.releaseRetryTimer !== undefined) {
+        return;
+      }
+      // Only failed terminal releases enter this path. Waiting outside the
+      // existing queue lets a new turn claim the child and cancel this retry.
+      const timer = setTimeout(() => {
+        void childThreadTransitions
+          .enqueue(threadId, async () => {
+            if (entry.releaseRetryTimer !== timer || childThreadOwnership.get(threadId) !== entry) {
+              return;
+            }
+            entry.releaseRetryTimer = undefined;
+            // Protected release defers the unsubscribe until unpinning. Keep
+            // custody here so an admitted follow-up can cancel it instead.
+            if (isCodexAppServerLiveThreadProtected(client, threadId)) {
+              scheduleReleaseRetry(threadId, entry);
+              return;
+            }
+            await releaseOwnership(threadId, entry);
+          })
+          .catch((error: unknown) => {
+            embeddedAgentLog.warn("Failed to retry Codex native subagent thread release", {
+              childThreadId: threadId,
+              error: formatErrorMessage(error),
+            });
+            scheduleReleaseRetry(threadId, entry);
+          });
+      }, TERMINAL_CHILD_RELEASE_RETRY_MS);
+      entry.releaseRetryTimer = timer;
+      timer.unref?.();
+    };
+    const monitor = new Monitor(client, runtime ?? defaultNativeSubagentMonitorRuntime, {
+      retainClient,
+      interruptChildAndWait: (threadId, turnId, assertCurrent, timeoutMs) =>
+        interruptCodexTurnAndWaitBestEffort(client, {
+          threadId,
+          turnId,
+          assertCurrent,
+          timeoutMs,
+        }),
+      interruptModelExecution: (threadId, turnId) => {
+        void interruptCodexTurnAndWaitBestEffort(client, { threadId, turnId });
+      },
+      retainParentThread,
+      hasObservationBacking: (parentThreadId, childThreadId) =>
+        hasCodexAppServerLiveThread(client, parentThreadId) ||
+        hasCodexAppServerLiveThread(client, childThreadId),
+      claimChildThread: (threadId) =>
+        childThreadTransitions.enqueue(threadId, async () => {
+          const existing = childThreadOwnership.get(threadId);
+          if (existing?.releaseRetryTimer !== undefined) {
+            // The failed terminal release still owns this subscription. An
+            // admitted follow-up reuses that claim instead of releasing it.
+            clearReleaseRetry(existing);
+            return existing.ownership;
+          }
+          // Codex subscribes fresh children before thread/started; they have
+          // no idle entry yet but must already be fenced from manual adoption.
+          let ownership: CodexAppServerLiveThreadOwnership | undefined;
+          let invalidated = false;
+          ownership = await claimCodexAppServerLiveThread(client, threadId, () => {
+            invalidated = true;
+            const entry = childThreadOwnership.get(threadId);
+            if (entry && entry.ownership === ownership) {
+              clearReleaseRetry(entry);
+              childThreadOwnership.delete(threadId);
+            }
+            ownership = undefined;
+            void childThreadTransitions
+              .enqueue(threadId, async () => {
+                if (!hasCodexAppServerLiveThread(client, threadId)) {
+                  monitor.releasePendingModelInputs(threadId);
+                }
+              })
+              .catch((error: unknown) => {
+                embeddedAgentLog.warn("Failed to release Codex native input custody", {
+                  threadId,
+                  error: formatErrorMessage(error),
+                });
+              });
+          });
+          if (ownership && !invalidated) {
+            childThreadOwnership.set(threadId, { ownership });
+          }
+          return invalidated ? undefined : ownership;
+        }),
+      retainChildThread: (threadId) =>
+        childThreadTransitions.enqueue(threadId, async () => {
+          const entry = childThreadOwnership.get(threadId);
+          if (!entry) {
+            return false;
+          }
+          let retained = false;
+          try {
+            retained = await retainCodexAppServerLiveThread(
+              client,
+              threadId,
+              entry.ownership.release,
+            );
+            if (retained) {
+              clearReleaseRetry(entry);
+            }
+            return retained;
+          } finally {
+            // A full idle pool can reject terminal child ownership. Release
+            // its exact branded claim before the monitor forgets that child.
+            if (!retained) {
+              await releaseOwnership(threadId, entry).catch((error: unknown) => {
+                scheduleReleaseRetry(threadId, entry);
+                throw error;
+              });
+            }
+          }
+        }),
+      releaseChildThread: (threadId) =>
+        childThreadTransitions.enqueue(threadId, () =>
+          releaseOwnership(threadId, childThreadOwnership.get(threadId)),
+        ),
+      captureChildThreadForget: (threadId) =>
+        childThreadTransitions.enqueue(threadId, async () => {
+          const entry = childThreadOwnership.get(threadId);
+          return entry?.ownership.forget;
+        }),
+    });
+    return monitor;
+  }
+
   async function registerMonitor({
     client,
     runtime,
@@ -97,153 +247,7 @@ export function createCodexNativeSubagentMonitorRuntime<T extends NativeMonitorC
     }): Promise<ParentRegistrationHandle> {
     let monitor = monitors.get(client);
     if (!monitor) {
-      // Native start/completion can race; serialize each child so only its
-      // original claim handle may publish or release the same subscription.
-      const childThreadOwnership = new Map<string, ChildThreadOwnership>();
-      const childThreadTransitions = new KeyedAsyncQueue();
-      const clearReleaseRetry = (entry: ChildThreadOwnership) => {
-        clearTimeout(entry.releaseRetryTimer);
-        entry.releaseRetryTimer = undefined;
-      };
-      const releaseOwnership = async (
-        threadId: string,
-        entry: ChildThreadOwnership | undefined,
-      ) => {
-        if (!entry || childThreadOwnership.get(threadId) !== entry) {
-          return;
-        }
-        await entry.ownership.release(threadId);
-        clearReleaseRetry(entry);
-        childThreadOwnership.delete(threadId);
-      };
-      const scheduleReleaseRetry = (threadId: string, entry: ChildThreadOwnership) => {
-        if (childThreadOwnership.get(threadId) !== entry || entry.releaseRetryTimer !== undefined) {
-          return;
-        }
-        // Only failed terminal releases enter this path. Waiting outside the
-        // existing queue lets a new turn claim the child and cancel this retry.
-        const timer = setTimeout(() => {
-          void childThreadTransitions
-            .enqueue(threadId, async () => {
-              if (
-                entry.releaseRetryTimer !== timer ||
-                childThreadOwnership.get(threadId) !== entry
-              ) {
-                return;
-              }
-              entry.releaseRetryTimer = undefined;
-              // Protected release defers the unsubscribe until unpinning. Keep
-              // custody here so an admitted follow-up can cancel it instead.
-              if (isCodexAppServerLiveThreadProtected(client, threadId)) {
-                scheduleReleaseRetry(threadId, entry);
-                return;
-              }
-              await releaseOwnership(threadId, entry);
-            })
-            .catch((error: unknown) => {
-              embeddedAgentLog.warn("Failed to retry Codex native subagent thread release", {
-                childThreadId: threadId,
-                error: formatErrorMessage(error),
-              });
-              scheduleReleaseRetry(threadId, entry);
-            });
-        }, TERMINAL_CHILD_RELEASE_RETRY_MS);
-        entry.releaseRetryTimer = timer;
-        timer.unref?.();
-      };
-      monitor = new Monitor(client, runtime ?? defaultNativeSubagentMonitorRuntime, {
-        retainClient,
-        interruptChildAndWait: (threadId, turnId, assertCurrent, timeoutMs) =>
-          interruptCodexTurnAndWaitBestEffort(client, {
-            threadId,
-            turnId,
-            assertCurrent,
-            timeoutMs,
-          }),
-        interruptModelExecution: (threadId, turnId) => {
-          void interruptCodexTurnAndWaitBestEffort(client, { threadId, turnId });
-        },
-        retainParentThread,
-        hasObservationBacking: (parentThreadId, childThreadId) =>
-          hasCodexAppServerLiveThread(client, parentThreadId) ||
-          hasCodexAppServerLiveThread(client, childThreadId),
-        claimChildThread: (threadId) =>
-          childThreadTransitions.enqueue(threadId, async () => {
-            const existing = childThreadOwnership.get(threadId);
-            if (existing?.releaseRetryTimer !== undefined) {
-              // The failed terminal release still owns this subscription. An
-              // admitted follow-up reuses that claim instead of releasing it.
-              clearReleaseRetry(existing);
-              return existing.ownership;
-            }
-            // Codex subscribes fresh children before thread/started; they have
-            // no idle entry yet but must already be fenced from manual adoption.
-            let ownership: CodexAppServerLiveThreadOwnership | undefined;
-            let invalidated = false;
-            ownership = await claimCodexAppServerLiveThread(client, threadId, () => {
-              invalidated = true;
-              const entry = childThreadOwnership.get(threadId);
-              if (entry && entry.ownership === ownership) {
-                clearReleaseRetry(entry);
-                childThreadOwnership.delete(threadId);
-              }
-              ownership = undefined;
-              void childThreadTransitions
-                .enqueue(threadId, async () => {
-                  if (!hasCodexAppServerLiveThread(client, threadId)) {
-                    monitor?.releasePendingModelInputs(threadId);
-                  }
-                })
-                .catch((error: unknown) => {
-                  embeddedAgentLog.warn("Failed to release Codex native input custody", {
-                    threadId,
-                    error: formatErrorMessage(error),
-                  });
-                });
-            });
-            if (ownership && !invalidated) {
-              childThreadOwnership.set(threadId, { ownership });
-            }
-            return invalidated ? undefined : ownership;
-          }),
-        retainChildThread: (threadId) =>
-          childThreadTransitions.enqueue(threadId, async () => {
-            const entry = childThreadOwnership.get(threadId);
-            if (!entry) {
-              return false;
-            }
-            let retained = false;
-            try {
-              retained = await retainCodexAppServerLiveThread(
-                client,
-                threadId,
-                entry.ownership.release,
-              );
-              if (retained) {
-                clearReleaseRetry(entry);
-              }
-              return retained;
-            } finally {
-              // A full idle pool can reject terminal child ownership. Release
-              // its exact branded claim before the monitor forgets that child.
-              if (!retained) {
-                await releaseOwnership(threadId, entry).catch((error: unknown) => {
-                  scheduleReleaseRetry(threadId, entry);
-                  throw error;
-                });
-              }
-            }
-          }),
-        releaseChildThread: (threadId) =>
-          childThreadTransitions.enqueue(threadId, () =>
-            releaseOwnership(threadId, childThreadOwnership.get(threadId)),
-          ),
-        captureChildThreadForget: (threadId) =>
-          childThreadTransitions.enqueue(threadId, async () => {
-            const entry = childThreadOwnership.get(threadId);
-            return entry?.ownership.forget;
-          }),
-      });
+      monitor = createClientMonitor(client, runtime, retainClient, retainParentThread);
       monitors.set(client, monitor);
     }
     return monitor.registerParent({

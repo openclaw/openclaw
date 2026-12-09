@@ -16,10 +16,7 @@ import {
   unsubscribeCodexThreadBestEffort,
 } from "./attempt-client-cleanup.js";
 import { resolveCodexBindingAppServerConnection } from "./binding-connection.js";
-import {
-  consumeCodexAppServerLiveThread,
-  protectCodexAppServerLiveThread,
-} from "./client-runtime.js";
+import { consumeCodexAppServerLiveThread } from "./client-runtime.js";
 import type { CodexAppServerLiveThreadOwnership } from "./client-thread-owner.js";
 import {
   CodexAppServerRpcError,
@@ -58,7 +55,7 @@ import { waitForCodexAppServerClientExit } from "./shared-client-lifecycle.js";
 import {
   createIsolatedCodexAppServerClient,
   retainSharedCodexAppServerClientByInstanceId,
-  retainSharedCodexAppServerClientIfCurrent,
+  createCodexMonitorClientRetention,
   type CodexAppServerClientFactory,
 } from "./shared-client.js";
 import { withCodexAppServerThreadMutationHold } from "./thread-ownership.js";
@@ -528,9 +525,7 @@ export async function maybeCompactCodexAppServerSession(
                     requesterTurnRunId: attempt.runId,
                     agentId: bindingIdentity.agentId,
                     assertCurrent: assertAdmissionCurrent,
-                    retainClient: () => retainSharedCodexAppServerClientIfCurrent(client),
-                    retainParentThread: (threadId) =>
-                      protectCodexAppServerLiveThread(client, threadId),
+                    ...createCodexMonitorClientRetention(client),
                   });
                   modelSourceTransferred = true;
                   assertAdmissionCurrent();

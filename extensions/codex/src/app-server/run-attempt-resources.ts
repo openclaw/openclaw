@@ -7,10 +7,7 @@ import {
   unsubscribeCodexThreadBestEffort,
 } from "./attempt-client-cleanup.js";
 import { resolveCodexStartupTimeoutMs } from "./attempt-timeouts.js";
-import {
-  isCodexAppServerLiveThreadProtected,
-  protectCodexAppServerLiveThread,
-} from "./client-runtime.js";
+import { isCodexAppServerLiveThreadProtected } from "./client-runtime.js";
 import type { CodexAppServerClient } from "./client.js";
 import { shouldAutoApproveCodexAppServerApprovals } from "./config.js";
 import { CodexAppServerEventProjector } from "./event-projector.js";
@@ -47,7 +44,7 @@ import {
 import { clearCodexBindingForClient } from "./session-binding.js";
 import {
   clearSharedCodexAppServerClientIfCurrentAndUnclaimed,
-  retainSharedCodexAppServerClientIfCurrent,
+  createCodexMonitorClientRetention,
 } from "./shared-client.js";
 import type {
   CodexAppServerThreadLifecycleBinding,
@@ -345,9 +342,7 @@ export function prepareCodexAttemptResources(prompt: CodexAttemptPrompt) {
           assertCurrent: assertRegistrationCurrent,
           assertCurrentAsync: assertParentSessionCurrent,
           isTurnYielded: () => attemptTools.toolState.yieldDetected,
-          retainClient: () => retainSharedCodexAppServerClientIfCurrent(client),
-          retainParentThread: (protectedThreadId) =>
-            protectCodexAppServerLiveThread(client, protectedThreadId),
+          ...createCodexMonitorClientRetention(client),
           claimDirectChild: (childThreadId) => nativeHookRelay?.claimDirectChild(childThreadId),
           rejectPendingDirectChild: (childThreadId, reason) =>
             nativeHookRelay?.rejectPendingDirectChild(childThreadId, reason),
