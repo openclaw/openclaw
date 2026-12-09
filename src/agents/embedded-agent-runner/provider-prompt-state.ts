@@ -13,8 +13,9 @@ import { sha256Hex } from "@openclaw/normalization-core/node-crypto";
 import type { StreamFn } from "openclaw/plugin-sdk/agent-core";
 import type { Model } from "openclaw/plugin-sdk/llm";
 import { isOwnedTranscriptPayload } from "../../config/sessions/transcript-json.js";
+import { getGatewayResourceProfile } from "../../infra/gateway-resource-profile.js";
 import { resolveRuntimeProcessEntrypointUrl } from "../../infra/runtime-process-url.js";
-import { WorkerTaskPool } from "../../infra/worker-task-pool.js";
+import { createOwnedWorkerTaskPool } from "../../infra/worker-task-pool.js";
 import type { Message } from "../../llm/types.js";
 import type {
   PreparedProviderRequest,
@@ -113,15 +114,19 @@ export type PromptPreparationResult =
   | { kind: "history"; fingerprints: PromptHistoryFingerprint[] }
   | { kind: "provider"; prompt: ReturnType<typeof prepareProviderPrompt> };
 
-const promptHashPool = resolveGlobalSingleton(
-  Symbol.for("openclaw.providerPromptHashPool"),
-  () =>
-    new WorkerTaskPool<PromptPreparationTask, PromptPreparationResult>({
-      workerUrl: resolveRuntimeProcessEntrypointUrl("providerPromptState"),
-      workerClass: "compute",
-      sharedCompute: true,
-    }),
-);
+const promptHashPool = () =>
+  resolveGlobalSingleton(Symbol.for("openclaw.providerPromptHashPool"), () =>
+    createOwnedWorkerTaskPool<PromptPreparationTask, PromptPreparationResult>(
+      {
+        workerUrl: resolveRuntimeProcessEntrypointUrl("providerPromptState"),
+        workerClass: "compute",
+        sharedCompute: true,
+      },
+      getGatewayResourceProfile()?.profile === "standard"
+        ? { retainOneIdleWorker: true }
+        : undefined,
+    ),
+  );
 
 // onPayload accepts arbitrary hook values. Only ordinary data retains exactly the
 // same stable identity across a structured clone; getters and custom objects stay local.
@@ -194,7 +199,7 @@ async function recordProviderPrompt(params: {
   const task = { payload: params.payload, encode: params.encode === true };
   const payload =
     inputBytes !== undefined
-      ? await promptHashPool
+      ? await promptHashPool()
           .run(() => task, { inputBytes, signal: params.signal })
           .then((result) => {
             if (result.kind !== "provider") {
@@ -397,7 +402,7 @@ export async function preparePromptCacheHistory(
     const batch = missing.slice(start, start + 128);
     let fingerprints: PromptHistoryFingerprint[];
     try {
-      const result = await promptHashPool.run(
+      const result = await promptHashPool().run(
         { history: batch },
         { signal, inputBytes: promptHistoryInputBytes(batch) },
       );

@@ -20,14 +20,17 @@ import type {
   FsSafeStoreOperation,
   FsSafeStoreReply,
 } from "./fs-safe-copy-worker-contract.js";
+import { getGatewayResourceProfile } from "./gateway-resource-profile.js";
 import { runtimeProcessEntrypoints } from "./runtime-process-entrypoints.js";
 import { resolveRuntimeWorkerUrl } from "./runtime-worker-url.js";
 import { decodeNativeWorkerFailure } from "./worker-native-error.js";
-import { WorkerTaskError, WorkerTaskPool } from "./worker-task-pool.js";
+import { WorkerTaskError, createOwnedWorkerTaskPool } from "./worker-task-pool.js";
 import type { WorkerTaskOptions } from "./worker-task-pool.types.js";
 
 type Runtime = {
-  pool?: WorkerTaskPool<FsSafeFilesystemCommand, FsSafeFilesystemReply>;
+  pool?: ReturnType<
+    typeof createOwnedWorkerTaskPool<FsSafeFilesystemCommand, FsSafeFilesystemReply>
+  >;
   closing?: Promise<void>;
 };
 type Options = Pick<WorkerTaskOptions<FsSafeFilesystemCommand>, "onNotification" | "inputBytes">;
@@ -74,12 +77,17 @@ export function runFsSafeFilesystemTask(
   if (runtime.closing) {
     throw new WorkerTaskError("Filesystem worker is closing; retry the operation", "unavailable");
   }
-  const pool = (runtime.pool ??= new WorkerTaskPool<FsSafeFilesystemCommand, FsSafeFilesystemReply>(
+  const retainIdle = getGatewayResourceProfile()?.profile === "standard";
+  const pool = (runtime.pool ??= createOwnedWorkerTaskPool<
+    FsSafeFilesystemCommand,
+    FsSafeFilesystemReply
+  >(
     {
       workerUrl: resolveRuntimeWorkerUrl(runtimeProcessEntrypoints.fsSafeCopy),
       maxWorkers: 2,
-      idleTimeoutMs: 30_000,
+      idleTimeoutMs: retainIdle ? 10 * 60_000 : 30_000,
     },
+    retainIdle ? { retainOneIdleWorker: true } : undefined,
   ));
   return pool.run(command, options);
 }
