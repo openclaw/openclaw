@@ -22,7 +22,6 @@ export const BASETEN_DECISION_MODEL_IDS = new Set(
     .filter((model) => model.inference?.chat === false)
     .map((model) => model.id),
 );
-// Decision-only rows have no conversational token budget or chat transport.
 const BASETEN_MANIFEST_CATALOG = {
   ...declaredCatalog,
   models: declaredCatalog.models.filter((model) => model.inference?.chat !== false),
