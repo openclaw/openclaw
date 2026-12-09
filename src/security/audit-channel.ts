@@ -7,7 +7,10 @@ import {
   hasConfiguredUnavailableCredentialStatus,
   hasResolvedCredentialValue,
 } from "../channels/account-snapshot-fields.js";
-import { parseAccessGroupAllowFromEntry } from "../channels/allow-from.js";
+import {
+  isDynamicAccessGroupSupportedForChannel,
+  parseAccessGroupAllowFromEntry,
+} from "../channels/allow-from.js";
 import { resolveDmAllowAuditState } from "../channels/message-access/dm-allow-state.js";
 import { resolveChannelDefaultAccountId } from "../channels/plugins/helpers.js";
 import type { AnyChannelPlugin as ChannelPlugin } from "../channels/plugins/types.plugin.js";
@@ -32,6 +35,15 @@ type DmPrincipalRoute = {
   logicalPrincipalKey: string;
   bucketKey: string;
 };
+
+function sanitizeAuditText(value: string): string {
+  return value.replace(/\p{Cc}+/gu, " ").trim();
+}
+
+function formatAccessGroupList(entries: string[]): string {
+  const more = entries.length > 5 ? ` (+${entries.length - 5} more)` : "";
+  return `${entries.slice(0, 5).join(", ")}${more}`;
+}
 
 /** Finds toolsBySender keys that only match mutable sender attributes. */
 function* mutableToolsBySenderKeys(
@@ -236,11 +248,10 @@ export async function collectChannelSecurityFindingsCore(params: {
       provider: input.provider,
       accountId: input.accountId,
       allowFrom: input.allowFrom,
+      accessGroups: params.cfg.accessGroups,
       dmPolicy: input.dmPolicy,
       normalizeEntry: input.normalizeEntry,
     });
-    const { hasWildcard } = auditState;
-
     if (input.dmPolicy === "open") {
       const allowFromKey = `${input.allowFromPath}allowFrom`;
       findings.push({
@@ -250,7 +261,7 @@ export async function collectChannelSecurityFindingsCore(params: {
         detail: `${policyPath}="open" allows anyone to DM the bot.`,
         remediation: `Use pairing/allowlist; if you really need open DMs, check that ${allowFromKey} includes "*".`,
       });
-      if (!hasWildcard) {
+      if (!auditState.hasDirectWildcard) {
         findings.push({
           checkId: `channels.${input.provider}.dm.open_invalid`,
           severity: "warn",
@@ -270,7 +281,57 @@ export async function collectChannelSecurityFindingsCore(params: {
       return auditState;
     }
 
-    if (input.dmPolicy !== "open" && auditState.admittedPrincipals.length === 0) {
+    if (auditState.missingAccessGroups.length > 0) {
+      const missingList = formatAccessGroupList(
+        auditState.missingAccessGroups.map((name) => `accessGroup:${sanitizeAuditText(name)}`),
+      );
+      findings.push({
+        checkId: `channels.${input.provider}.dm.access_group_missing`,
+        severity: "warn",
+        title: `${input.label} DM allowlist references missing access group`,
+        detail: `${input.allowFromPath}allowFrom references undefined access group(s) (${missingList}); missing groups fail closed and grant no DM access.`,
+      });
+    }
+
+    if (auditState.dynamicAccessGroups.length > 0) {
+      const supported: string[] = [];
+      const unsupported: string[] = [];
+      for (const { name, type } of auditState.dynamicAccessGroups) {
+        const entries = isDynamicAccessGroupSupportedForChannel(type, input.provider)
+          ? supported
+          : unsupported;
+        entries.push(`accessGroup:${sanitizeAuditText(name)} (${sanitizeAuditText(type)})`);
+      }
+      const checkId = `channels.${input.provider}.dm.access_group_dynamic`;
+      if (unsupported.length > 0) {
+        const unsupportedList = formatAccessGroupList(unsupported);
+        const supportedNote =
+          supported.length > 0
+            ? ` Static audit cannot enumerate supported dynamic group(s) (${formatAccessGroupList(supported)}) or their multi-user DM session collisions offline.`
+            : "";
+        findings.push({
+          checkId,
+          severity: "warn",
+          title: `${input.label} DM allowlist uses unsupported dynamic access group`,
+          detail: `${input.allowFromPath}allowFrom references non-static access group(s) unsupported on ${input.provider} (${unsupportedList}); unsupported dynamic groups fail closed and grant no DM access.${supportedNote}`,
+        });
+      } else {
+        const supportedList = formatAccessGroupList(supported);
+        findings.push({
+          checkId,
+          severity: "info",
+          title: `${input.label} DM allowlist uses dynamic access group`,
+          detail: `${input.allowFromPath}allowFrom references dynamic access group(s) (${supportedList}); static audit cannot enumerate dynamic group members or multi-user DM session collisions offline.`,
+        });
+      }
+    }
+
+    if (
+      input.dmPolicy !== "open" &&
+      !auditState.hasWildcard &&
+      auditState.admittedPrincipals.length === 0 &&
+      !auditState.hasSupportedDynamicAccessGroup
+    ) {
       findings.push({
         checkId: `channels.${input.provider}.dm.locked`,
         severity: "info",
