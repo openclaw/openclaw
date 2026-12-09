@@ -269,20 +269,36 @@ const enPluginManagement = {
         exec: "Use the identifier accepted by the configured command provider, such as team/search-key.",
         store: "Use the stored secret name, for example SEARCH_API_KEY.",
       },
+      errors: {
+        stale: { title: "Secret reference changed" },
+        inspect: {
+          title: "Secret reference unavailable",
+          description: "OpenClaw couldn’t read the reference for this credential.",
+        },
+      },
+      unresolvedTitle: "Secret reference unresolved",
       unresolved:
         "This reference is currently unresolved. The configured source must provide the secret before the plugin can use it.",
       invalidStored:
         "OpenClaw can’t use the saved value. Enter a new value or use a secret reference.",
       stale: "Configuration changed. Reload this reference before editing it.",
       saveFailed: "OpenClaw couldn’t confirm the save. Your draft is still here.",
-      referenceSaveRejected:
-        "The Gateway rejected the save. Your draft is still here. Check the reference settings or cancel.",
-      referenceSaveDeferred:
-        "The reference was saved. The Gateway will apply it after the plugin’s current work finishes.",
-      referenceRecoveryBlocked:
-        "Settings recovery is required before you can save or discard this reference. Close this dialog to review the recovery instructions in Settings.",
-      referenceDiscardReadFailed:
-        "OpenClaw couldn’t reload the configuration. Your draft is still here. Try Cancel again.",
+      referenceSaveRejected: {
+        title: "The Gateway rejected the save.",
+        description: "Your draft is still here. Check the reference settings or cancel.",
+      },
+      referenceSaveDeferred: {
+        title: "The reference was saved.",
+        description: "The Gateway will apply it after the plugin’s current work finishes.",
+      },
+      referenceRecoveryBlocked: {
+        title: "Settings recovery is required before you can save or discard this reference.",
+        description: "Close this dialog to review the recovery instructions in Settings.",
+      },
+      referenceDiscardReadFailed: {
+        title: "OpenClaw couldn’t reload the configuration.",
+        description: "Your draft is still here. Try Cancel again.",
+      },
     },
     detailCapabilities: "Capabilities",
     detailExtensions: "Extensions",
@@ -373,6 +389,7 @@ const enPluginManagement = {
     noSettingsMatches: "No installed plugins match your search.",
     noInstalled: "No plugins installed yet.",
     connectToManage: "Reconnect to inspect plugins.",
+    settingsUnavailableTitle: "Plugin settings unavailable",
     auth: {
       accounts: "Accounts",
       credentials: "Credentials",
