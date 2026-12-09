@@ -2685,6 +2685,23 @@ final class WatchMessageJournalStoreTests: ClientDatabaseTestSuite, @unchecked S
         #expect(retired.displayText == (hasModernCommand ? "modern command" : nil))
     }
 
+    @Test func `an expired modern row cannot win a legacy collision before pruning`() async throws {
+        let command = try await self.command()
+        _ = try await self.journal.admit(command, nowMs: self.now)
+        let note = OpenClawWatchMessageLegacyImport.Message(
+            id: command.commandId, gatewayStableID: "gw-a", text: "Recover me", submittedAtMs: nil)
+        let source = OpenClawWatchMessageLegacyImport(messages: [note], recentMessageIDs: [])
+
+        await #expect {
+            try await self.journal.importLegacy(source, nowMs: command.expiresAtMs)
+        } throws: { error in
+            (error as? OpenClawWatchChatDeliveryError)?.code == "legacy_import_conflict"
+        }
+        #expect(try await self.journal.pruneExpired(nowMs: command.expiresAtMs) == 1)
+        try await self.journal.importLegacy(source, nowMs: command.expiresAtMs)
+        #expect(try await self.journal.entries().first?.displayText == note.text)
+    }
+
     @Test func `a modern collision suppresses only the skipped legacy body after dismissal and expiry`() async throws {
         let command = try await self.command()
         let claim = try await self.claim(command)

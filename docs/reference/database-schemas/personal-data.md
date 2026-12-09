@@ -71,8 +71,9 @@ whenever the phone prepares its journal. Imported rows and their hash receipts
 commit together before cleanup checks that both source blobs are unchanged.
 This also recovers messages written by an older app after downgrade. Unprovable
 queued text becomes **Needs review**, never an automatic send. On an ID
-collision with a visible message, the journal keeps the saved message, marks its
-`skipped_conflicting_copy` flag for display, and continues the import.
+collision with a visible, unexpired message, the journal keeps the saved
+message, marks its `skipped_conflicting_copy` flag for display, and continues
+the import. An expired row still identifies a collision until it is pruned.
 For a modern winner, the import receipt fingerprints the skipped legacy body.
 An unseen ID belonging to a previously forgotten Gateway rolls back the
 transaction, including after re-pairing. A different, unretired legacy body

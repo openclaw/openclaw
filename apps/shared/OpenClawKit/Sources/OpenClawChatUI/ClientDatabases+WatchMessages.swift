@@ -84,7 +84,7 @@ extension OpenClawWatchMessageJournal {
                     // NULL records the old recent-ID suppression policy, not a body match.
                     let previousHash: String? = receipt["content_hash"]
                     if let previousHash, previousHash != contentHash {
-                        try Self.markConflictingCopySkipped(db, id: message.id, retired: retired)
+                        try Self.markConflictingCopySkipped(db, id: message.id, retired: retired, nowMs: nowMs)
                     }
                     continue
                 }
@@ -103,7 +103,7 @@ extension OpenClawWatchMessageJournal {
                         existingLegacyHash = Self.legacyContentHash(original)
                     }
                     if existing.phase != .tombstone, existingLegacyHash != contentHash {
-                        try Self.markConflictingCopySkipped(db, id: message.id, retired: retired)
+                        try Self.markConflictingCopySkipped(db, id: message.id, retired: retired, nowMs: nowMs)
                     }
                 } else if !retired {
                     if let gatewayID = message.gatewayStableID,
@@ -177,13 +177,14 @@ extension OpenClawWatchMessageJournal {
         return SHA256.hash(data: bytes).map { String(format: "%02x", $0) }.joined()
     }
 
-    private static func markConflictingCopySkipped(_ db: Database, id: String, retired: Bool) throws {
+    private static func markConflictingCopySkipped(_ db: Database, id: String, retired: Bool, nowMs: Int64) throws {
         try db.execute(
             sql: """
             UPDATE watch_message_journal SET skipped_conflicting_copy = 1
             WHERE command_id = ? AND (legacy_text IS NOT NULL OR command_json IS NOT NULL)
+              AND (expires_at_ms IS NULL OR expires_at_ms > ?)
             """,
-            arguments: [id])
+            arguments: [id, nowMs])
         if db.changesCount == 0, !retired { throw self.legacyImportConflict() }
     }
 
