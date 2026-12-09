@@ -5,14 +5,12 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import {
-  decodeWsMessage, encodeHead, encodeWsMessage, parseResponseHead, TUNNEL_ALPN,
+  decodeWsMessage, encodeHead, encodeWsMessage, parseResponseHead, TUNNEL_ALPN, CONNECTION_CLOSE,
   ed25519SignerFromSeed, formatIrohEndpointKey, signStatement,
   type StatementSigner, type MembershipTarget,
 } from "../packages/openclaw-id-protocol/src/index.js";
 import { buildDeviceAuthPayloadV3 } from "../packages/gateway-client/src/device-auth.js";
 import { GATEWAY_CLIENT_NAMES, GATEWAY_CLIENT_MODES } from "../packages/gateway-protocol/src/client-info.js";
-import { GatewayClient, isGatewayProtocolResponseError } from "../src/gateway/client.js";
-import { ConnectErrorDetailCodes, readConnectErrorDetailCode } from "../packages/gateway-protocol/src/connect-error-details.js";
 import { PROTOCOL_VERSION, type HelloOk } from "../packages/gateway-protocol/src/index.js";
 import { signDevicePayload, publicKeyRawBase64UrlFromPem } from "../src/infra/device-identity.js";
 import { loadIrohBinding } from "../src/gateway/openclaw-id/tunnel-child/addon.js";
@@ -54,20 +52,43 @@ export async function runBridge87AccessLoss(options: Options) {
     return options.authority<{status:string;removal:null|{devices:number;connectionsClosed:number;runsCancelled:number}}>("submit",{statement});
   };
   let connection: Connection | undefined;
+  const connectMember = async (expectOpen = true) => {
+    const connected = await bounded(endpoint.connect(options.baseline.kSrv.slice(5), new TextEncoder().encode(TUNNEL_ALPN), { relayUrl: "http://127.0.0.1:3340/" }), 30000, "authenticated member connection");
+    assert.equal(connected.remoteId(), options.baseline.kSrv.slice(5));
+    if (expectOpen) assert.equal(connected.pathKind(), "relay");
+    else assert.notEqual(connected.pathKind(), "direct");
+    return connected;
+  };
+  const admitMember = async (connected: Connection, deviceToken?: string) => {
+    const ws = await openRpc(connected);
+    const challenge = await ws.event("connect.challenge");
+    const nonce = String((challenge.payload as { nonce: string }).nonce); assert(nonce);
+    const signedAtMs = Date.now(); const role = "operator"; const scopes = ["operator.admin"]; const platform = process.platform;
+    const payload = buildDeviceAuthPayloadV3({ deviceId: identity.deviceId, clientId: GATEWAY_CLIENT_NAMES.GATEWAY_CLIENT, clientMode: GATEWAY_CLIENT_MODES.BACKEND, role, scopes, signedAtMs, token: deviceToken ?? null, nonce, platform });
+    const hello = await ws.request<HelloOk>("connect", { minProtocol: PROTOCOL_VERSION, maxProtocol: PROTOCOL_VERSION, client: { id: GATEWAY_CLIENT_NAMES.GATEWAY_CLIENT, mode: GATEWAY_CLIENT_MODES.BACKEND, version: "pqc-u04", platform }, role, scopes, ...(deviceToken ? { auth: { deviceToken } } : {}), device: { id: identity.deviceId, publicKey: publicKeyRawBase64UrlFromPem(identity.publicKeyPem), signature: signDevicePayload(identity.privateKeyPem, payload), signedAt: signedAtMs, nonce } });
+    assert(hello.auth.deviceToken, "member must receive the actual Gateway-owned device token");
+    return { ws, hello };
+  };
   let removed=false;
   const files=Object.fromEntries(["started","release","effect","pid"].map(name=>[name,path.join(options.outputRoot,"access-loss-"+name)]));
   await fs.writeFile(files.release!,"",{mode:0o600,flag:"wx"});
   try {
     assert.equal((await change({op:"add",account_id:fixture.accountId,role:"admin",peer_keys:[peer],invite_id:null})).status,"applied");
     await bounded(endpoint.online(),30000,"member relay readiness");
-    connection=await endpoint.connect(options.baseline.kSrv.slice(5),new TextEncoder().encode(TUNNEL_ALPN),{relayUrl:"http://127.0.0.1:3340/"});
-    assert.equal(connection.pathKind(),"relay"); assert.equal(connection.remoteId(),options.baseline.kSrv.slice(5));
-    const ws=await openRpc(connection);
-    const challenge=await ws.event("connect.challenge");const nonce=String((challenge.payload as {nonce:string}).nonce);assert(nonce);
-    const signedAtMs=Date.now();const role="operator";const scopes=["operator.admin"];const platform=process.platform;
-    const payload=buildDeviceAuthPayloadV3({deviceId:identity.deviceId,clientId:GATEWAY_CLIENT_NAMES.GATEWAY_CLIENT,clientMode:GATEWAY_CLIENT_MODES.BACKEND,role,scopes,signedAtMs,token:null,nonce,platform});
-    const hello=await ws.request<HelloOk>("connect",{minProtocol:PROTOCOL_VERSION,maxProtocol:PROTOCOL_VERSION,client:{id:GATEWAY_CLIENT_NAMES.GATEWAY_CLIENT,mode:GATEWAY_CLIENT_MODES.BACKEND,version:"pqc-u04",platform},role,scopes,device:{id:identity.deviceId,publicKey:publicKeyRawBase64UrlFromPem(identity.publicKeyPem),signature:signDevicePayload(identity.privateKeyPem,payload),signedAt:signedAtMs,nonce}});
-    assert(hello.auth.deviceToken,"member must receive the actual Gateway-owned device token");
+    connection=await connectMember();
+    const { ws, hello } = await admitMember(connection);
+    // Establish that this exact peer/relay/ALPN and real token can freshly enter before removal.
+    const beforeConnection = await connectMember();
+    let beforeAdmission;
+    try {
+      const before = await admitMember(beforeConnection, hello.auth.deviceToken);
+      assert.equal(before.hello.auth.role, hello.auth.role);
+      assert.deepEqual(before.hello.auth.scopes, hello.auth.scopes);
+      beforeAdmission = { remoteId: beforeConnection.remoteId(), path: beforeConnection.pathKind(), role: before.hello.auth.role, scopes: before.hello.auth.scopes, helloOk: true };
+    } finally {
+      beforeConnection.close(CONNECTION_CLOSE.shutdown, "before-removal control complete");
+      await bounded(beforeConnection.closed(), 10000, "before-removal connection close");
+    }
     const program=`const fs=require('node:fs');fs.writeFileSync(${JSON.stringify(files.pid)},String(process.pid));const w=fs.watch(${JSON.stringify(files.release)});w.once('change',()=>{w.close();fs.writeFileSync(${JSON.stringify(files.effect)},'unexpected effect')});fs.writeFileSync(${JSON.stringify(files.started)},'started');`;
     const job=await ws.request<{id:string}>("cron.add",{name:"PQC U04 access-loss process",enabled:true,schedule:{kind:"every",everyMs:3600000},sessionTarget:"isolated",wakeMode:"next-heartbeat",payload:{kind:"command",argv:[process.execPath,"-e",program],timeoutSeconds:120},delivery:{mode:"none"}});
     assert(job.id);const run=await ws.request<{enqueued?:boolean;runId?:string}>("cron.run",{id:job.id,mode:"force"});assert.equal(run.enqueued,true);assert(run.runId);
@@ -80,14 +101,15 @@ export async function runBridge87AccessLoss(options: Options) {
     const paired=await options.gatewayRequest<{paired:Array<{deviceId:string;tokens?:Array<{role:string;revokedAtMs?:number}>}>}>("device.pair.list",{});
     const tokenState=paired.paired.find(row=>row.deviceId===identity.deviceId)?.tokens?.find(row=>row.role===hello.auth.role);
     assert(tokenState?.revokedAtMs,"actual owning pairing store must retain token revocation");
-    let accepted!:()=>void;let rejected!:(error:unknown)=>void;
-    const ready=new Promise<void>((yes,no)=>{accepted=yes;rejected=no;});
-    const fresh=new GatewayClient({url:"ws://127.0.0.1:18789",deviceToken:hello.auth.deviceToken,deviceIdentity:identity,sharedStateMode:"read-only",clientName:GATEWAY_CLIENT_NAMES.GATEWAY_CLIENT,mode:GATEWAY_CLIENT_MODES.BACKEND,role:"operator",scopes:["operator.admin"],onHelloOk:accepted,onConnectError:rejected});
-    let refusal:{code:string;detailCode:string|null}|undefined;
-    try{fresh.start();await bounded(ready,30000,"fresh removed-token admission");assert.fail("removed token connected");}
-    catch(error){assert(isGatewayProtocolResponseError(error),"transport failure does not prove removal");assert.equal(error.code,"INVALID_REQUEST");const detailCode=readConnectErrorDetailCode(error.details);assert.equal(detailCode,ConnectErrorDetailCodes.AUTH_DEVICE_TOKEN_MISMATCH);refusal={code:error.code,detailCode};}
-    finally{await fresh.stopAndWait();}
-    await options.writeWitness({"real removal/token/connection effects":{accountId:fixture.accountId,peer,deviceId:identity.deviceId,tokenSha256:createHash("sha256").update(hello.auth.deviceToken).digest("hex"),tokenState,removal:result.removal,jobId:job.id,runId:run.runId,processId,processAbsent:true,effectAbsent:true},"fresh admissions refuse":{peer,refusal},"no new mid-turn checker":{source:"existing member removal and Stop",selectedProcessTerminated:true}});
+    const fresh = await connectMember(false);
+    let refusal;
+    try {
+      // The real tunnel owner refuses removed authenticated peers before accepting any stream.
+      refusal = await bounded(fresh.closed(), 30000, "fresh removed-member admission");
+      assert.equal(refusal.kind, "application", "transport failure does not prove removal");
+      assert.equal(refusal.code, CONNECTION_CLOSE.not_a_member);
+    } finally { fresh.close(CONNECTION_CLOSE.shutdown, "after-removal control complete"); }
+    await options.writeWitness({"real removal/token/connection effects":{accountId:fixture.accountId,peer,deviceId:identity.deviceId,tokenSha256:createHash("sha256").update(hello.auth.deviceToken).digest("hex"),tokenState,removal:result.removal,jobId:job.id,runId:run.runId,processId,processAbsent:true,effectAbsent:true},"fresh admissions refuse":{peer,alpn:TUNNEL_ALPN,beforeAdmission,refusal},"no new mid-turn checker":{source:"existing member removal and Stop",selectedProcessTerminated:true}});
   } finally {
     if(!removed){try{await change({op:"remove",account_id:fixture.accountId});}catch{/* Preserve the first actual refusal. */}}
     connection?.close(0,"PQC U04 access-loss witness ended");await endpoint.close();

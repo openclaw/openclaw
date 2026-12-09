@@ -10,7 +10,7 @@ import { runBridge87AccessLoss } from "./pqc-bridge87-access-loss.js";
 import {
   bridge87Signers, bytesToBase64url, canonicalize, decodeKit, deriveRootSigner, ed25519SignerFromSeed,
   fingerprint, formatEd25519PublicKey, formatIrohEndpointKey, generateEd25519Signer, OWNER_CAPABILITIES, ROOT_EPOCH, signBridge87Envelope, signStatement,
-  type Bridge87IdentityKeySet, type Bridge87MembershipBody, type Bridge87Signer,
+  type Bridge87Algorithm, type Bridge87IdentityKeySet, type Bridge87MembershipBody, type Bridge87Signer, type Bridge87Signature,
 } from "../packages/openclaw-id-protocol/src/index.js";
 import { GATEWAY_CLIENT_NAMES, GATEWAY_CLIENT_MODES } from "../packages/gateway-protocol/src/client-info.js";
 import { ConnectErrorDetailCodes, readConnectErrorDetailCode } from "../packages/gateway-protocol/src/connect-error-details.js";
@@ -93,6 +93,23 @@ async function requireRpcRefusal(client: GatewayClient, action: string, input: R
   }
   assert.fail(`Gateway accepted ${action}`);
 }
+function corruptSignature(wire: string, algorithm: Bridge87Algorithm): string {
+  const original = JSON.parse(wire) as { signers: Bridge87Signer[]; signatures: Bridge87Signature[] };
+  const changed = JSON.parse(wire) as typeof original;
+  const signers = changed.signers.filter((row) => row.alg === algorithm);
+  assert.equal(signers.length, 1);
+  const signatures = changed.signatures.filter((row) => row.kid === signers[0]!.kid);
+  assert.equal(signatures.length, 1);
+  const signature = signatures[0]!;
+  const bytes = Buffer.from(signature.sig, "base64url");
+  assert.equal(bytes.length, algorithm === "ed25519" ? 64 : 4627);
+  bytes[0] = bytes[0]! ^ 1;
+  signature.sig = bytes.toString("base64url");
+  assert.notEqual(signature.sig, original.signatures.find((row) => row.kid === signature.kid)!.sig);
+  assert.deepEqual(changed.signatures.filter((row) => row.kid !== signature.kid), original.signatures.filter((row) => row.kid !== signature.kid));
+  assert.deepEqual({ ...changed, signatures: original.signatures }, original);
+  return canonicalize(changed);
+}
 async function recertify(client: GatewayClient, seq: number) {
   const root = await rootSigner(); const now = Math.floor(Date.now() / 1000);
   const cert = await signStatement("OwnerDeviceCert", { device_pub: devicePub, peer_keys: [baseline.ownerPeer], label: "PQC U04 isolated owner", scope: "owner", caps: [...OWNER_CAPABILITIES], issued_at: now, expires_at: null, root_epoch: ROOT_EPOCH }, root);
@@ -142,8 +159,12 @@ async function beforeBindingCases() {
     assert.deepEqual(await status(client),advanced);
     await witness("S20",{"each negative guard":refusals,"state unchanged":{before:advanced,after:await status(client)}});
     const domain:Record<string,unknown>={};
-    for(const[name,value]of Object.entries({type:{...parsed,type:"Revocation"},profile:{...parsed,profile:"legacy1"},body:{...parsed,body:{...parsed.body,seq:parsed.body.seq+1}},signature:{...parsed,signatures:parsed.signatures.map((x:{sig:string},i:number)=>i===0?{...x,sig:(x.sig[0]==="A"?"B":"A")+x.sig.slice(1)}:x)}})){
+    for(const[name,value]of Object.entries({type:{...parsed,type:"Revocation"},profile:{...parsed,profile:"legacy1"},body:{...parsed,body:{...parsed.body,seq:parsed.body.seq+1}}})){
       domain[name]=await requireRpcRefusal(client,"identity_upgrade_commit",{statement:canonicalize(value)},["malformed","bad_signature"]);
+    }
+    for (const algorithm of ["ed25519", "ml-dsa-87"] as const) {
+      domain[algorithm] = await requireRpcRefusal(client, "identity_upgrade_commit", { statement: corruptSignature(wire, algorithm) }, ["bad_signature"]);
+      assert.deepEqual(await status(client), advanced);
     }
     await witness("S21",{"both signature checks bound to identical bytes":domain,"unchanged permission":{before:advanced,after:await status(client)}});
     const encoding:Record<string,unknown>={};
@@ -242,7 +263,11 @@ async function afterFloorCases(bridge:Bridge) {
     }
     assert.deepEqual(await status(client),before);
     await witness("S23",{"fresh connection challenge":challenge,"no token issued":{allTypedRefusals:true},"no role granted":{before,after:await status(client)}});
-    const bad=await requireIdentityRefusal({...bridge,mutateAuth:(wire)=>{const p=JSON.parse(wire);p.signatures[0].sig=(p.signatures[0].sig[0]==="A"?"B":"A")+p.signatures[0].sig.slice(1);return canonicalize(p);}});
+    const bad: Record<string, unknown> = {};
+    for (const algorithm of ["ed25519", "ml-dsa-87"] as const) {
+      bad[algorithm] = await requireIdentityRefusal({ ...bridge, mutateAuth: (wire) => corruptSignature(wire, algorithm) });
+      assert.deepEqual(await status(client), before);
+    }
     const legacy=await requireIdentityRefusal();assert.deepEqual(await status(client),before);
     await witness("S14",{"no silent fallback":{badBridge:bad,subsequentLegacy:legacy},"floor retained after restart":before.binding});
     const restricted=await connect(bridge,{scopes:["operator.read"]});
