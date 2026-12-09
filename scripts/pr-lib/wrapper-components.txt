@@ -2587,7 +2587,6 @@ src/config/sessions/session-accessor.sqlite-transcript-anchor.ts
 src/config/sessions/session-accessor.sqlite-transcript-metadata-read.ts
 src/config/sessions/session-cold-storage-chunks.ts
 src/config/sessions/session-cold-storage-codec.ts
-src/config/sessions/session-cold-storage-payload-read.ts
 src/config/sessions/session-cold-storage-read.ts
 src/config/sessions/session-entry-read-errors.ts
 src/config/sessions/session-transcript-append-postimage.ts

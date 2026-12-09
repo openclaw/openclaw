@@ -165,9 +165,15 @@ describe("prepareHarnessContextMedia", () => {
       expect((await runSessionColdStorageMaintenance({ config })).archivedTranscripts).toBe(1);
       expect((await bind(nested)(request)).images).toEqual(restored.images);
       expect(await getSessionColdStorageStatus(config)).toMatchObject([{ coldTranscripts: 1 }]);
+      const { db } = openOpenClawAgentDatabase({ agentId: target.agentId, path: target.storePath });
       const coldDir = state.statePath("cold");
       await fs.rename(coldDir, `${coldDir}.offline`);
       try {
+        expect((await bind(nested)(request)).images).toEqual(restored.images);
+        db.prepare("DELETE FROM transcript_events WHERE session_id = ?").run(middle.sessionId);
+        db.prepare("DELETE FROM session_transcript_index_state WHERE session_id = ?").run(
+          middle.sessionId,
+        );
         expect(await bind(nested)(request)).toMatchObject({
           text: "[1 referenced image not included in this context]",
           images: [],
@@ -175,7 +181,8 @@ describe("prepareHarnessContextMedia", () => {
       } finally {
         await fs.rename(`${coldDir}.offline`, coldDir);
       }
-      const { db } = openOpenClawAgentDatabase({ agentId: target.agentId, path: target.storePath });
+      expect((await bind(nested)(request)).images).toEqual(restored.images);
+      expect(await getSessionColdStorageStatus(config)).toMatchObject([{ coldTranscripts: 1 }]);
       db.exec(
         "ALTER TABLE session_transcript_cold_archive_chunks RENAME COLUMN first_seq TO offline_first_seq",
       );

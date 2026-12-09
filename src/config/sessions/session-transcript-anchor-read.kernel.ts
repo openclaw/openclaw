@@ -20,6 +20,7 @@ import {
   readCurrentProjectionSnapshot,
   type CurrentTranscriptProjection,
 } from "./session-accessor.sqlite-projection-read.js";
+import { readTranscriptEventAtSeqInTransaction } from "./session-accessor.sqlite-read.js";
 import { getSessionKysely } from "./session-accessor.sqlite-scope-helpers.js";
 import type { ResolvedTranscriptScope } from "./session-accessor.sqlite-scope.js";
 import {
@@ -35,15 +36,17 @@ import {
 import { readTranscriptNavigationEvents } from "./session-accessor.sqlite-transcript-parent.js";
 import { readSessionTranscriptWatermarkInDatabase } from "./session-accessor.sqlite-transcript-watermark.js";
 import type { SessionEntrySummary } from "./session-accessor.types.js";
-import { SessionColdArchiveError } from "./session-cold-storage-codec.js";
-import { createSessionColdPayloadReader } from "./session-cold-storage-payload-read.js";
-import { readHotSessionTranscriptSnapshot } from "./session-cold-storage-state.js";
+import { readVerifiedSessionColdChunks } from "./session-cold-storage-chunks.js";
+import { decodeSessionColdRecords, SessionColdArchiveError } from "./session-cold-storage-codec.js";
+import {
+  readHotSessionTranscriptSnapshot,
+  readSessionColdTranscript,
+} from "./session-cold-storage-state.js";
 import type {
   InheritedTranscriptMessage,
   SessionTranscriptAnchorEntry,
   SessionTranscriptAnchorFacts,
 } from "./session-transcript-anchor-read.types.js";
-import { SessionTranscriptColdError } from "./session-transcript-cold-error.js";
 import { SessionTranscriptProjectionUnavailableError } from "./session-transcript-projection-error.js";
 import {
   resolveSqliteSessionTranscriptReadFence,
@@ -51,7 +54,8 @@ import {
 } from "./session-transcript-read-fence.js";
 import { SessionTranscriptWriterClaimReboundError } from "./session-transcript-writer-claim-error.js";
 import type { TranscriptEntryAnchor } from "./transcript-entry-anchor.js";
-import { readInheritedTranscriptEntrySource } from "./transcript-header.js";
+import { readInheritedThrough, readInheritedTranscriptEntrySource } from "./transcript-header.js";
+import { projectTranscriptNavigationFields } from "./transcript-navigation-fields.js";
 import { transcriptEventFieldsSql } from "./transcript-payload.js";
 import type { InternalSessionEntry } from "./types.js";
 
@@ -77,32 +81,54 @@ export type SessionTranscriptAnchorSelection = {
 
 type AnchorMessageReader = (projection: CurrentTranscriptProjection, entryId: string) => unknown;
 
-function readInheritedImageHeader(
-  database: Pick<OpenClawAgentDatabase, "agentId" | "db" | "path">,
-  sessionId: string,
-): unknown {
-  try {
-    return readTranscriptHeaderFromDatabase(database, sessionId);
-  } catch (error) {
-    if (!(error instanceof SessionTranscriptColdError) || error.sessionId !== sessionId) {
-      throw error;
-    }
-  }
-  try {
-    const readPayload = createSessionColdPayloadReader(database, sessionId);
-    return readPayload && JSON.parse(readPayload(0));
-  } catch (error) {
-    if (!(error instanceof SessionColdArchiveError) && !(error instanceof SyntaxError)) {
-      throw error;
-    }
-    createSubsystemLogger("sessions/history-worker").warn(
-      error instanceof SessionColdArchiveError
-        ? error.message
-        : "Cold transcript header is not valid JSON",
-      { sessionId },
-    );
+function readArchivedForkPrefix(
+  database: Pick<OpenClawAgentDatabase, "db" | "path">,
+  { sessionId, messageId }: InheritedTranscriptMessage,
+) {
+  const archive = readSessionColdTranscript(database.db, sessionId);
+  if (!archive) {
     return undefined;
   }
+  let header: unknown;
+  let remaining = new Set<string>();
+  let idempotencyKey: string | null = null;
+  const navigation: Record<string, unknown>[] = [];
+  try {
+    for (const chunk of readVerifiedSessionColdChunks(database.db, database.path, archive)) {
+      try {
+        for (const record of decodeSessionColdRecords(chunk.bytes, chunk.archive)) {
+          if (record.kind === "identity" && record.row.event_id === messageId) {
+            idempotencyKey = record.row.message_idempotency_key;
+          } else if (record.kind === "event" && record.row.seq === 0) {
+            header = JSON.parse(record.row.event_json);
+            remaining = new Set(readInheritedThrough(header));
+          } else if (record.kind === "event" && remaining.size > 0) {
+            const event = asOptionalRecord(JSON.parse(record.row.event_json));
+            if (event) {
+              navigation.push(projectTranscriptNavigationFields(event));
+              if (typeof event.id === "string") {
+                remaining.delete(event.id);
+              }
+            }
+          }
+        }
+      } catch (cause) {
+        throw new SessionColdArchiveError("Cold transcript archive contains invalid records", {
+          cause,
+        });
+      }
+      if (remaining.size === 0) {
+        break;
+      }
+    }
+  } catch (error) {
+    if (!(error instanceof SessionColdArchiveError)) {
+      throw error;
+    }
+    createSubsystemLogger("sessions/history-worker").warn(error.message, { sessionId });
+    return undefined;
+  }
+  return { header, navigation, idempotencyKey };
 }
 
 export function readSessionEntryTranscriptFacts(
@@ -315,14 +341,25 @@ export function readSessionTranscriptAnchorFactsInDatabase(
         return value;
       };
       const { inheritedMessage } = selection;
+      let archived: ReturnType<typeof readArchivedForkPrefix>;
       const inherited =
         inheritedMessage &&
         readInheritedTranscriptEntrySource(
           readExactSessionEntryRow(database, resolved.sessionKey, "full", "canonical")?.entry,
           inheritedMessage,
-          () => readInheritedImageHeader(database, resolved.sessionId),
-          readAnchor,
+          () => {
+            const retained = readTranscriptEventAtSeqInTransaction(database, resolved.sessionId, 0);
+            if (retained) {
+              return retained.event;
+            }
+            archived = readArchivedForkPrefix(database, inheritedMessage);
+            return archived?.header;
+          },
+          (id) => (archived ? undefined : readAnchor(id)),
           (tips) => {
+            if (archived) {
+              return archived.navigation;
+            }
             const identities = readTranscriptAppendIdentities(
               database,
               resolved.sessionId,
@@ -333,12 +370,14 @@ export function readSessionTranscriptAnchorFactsInDatabase(
             return readTranscriptNavigationEvents(database, resolved.sessionId, end);
           },
           () =>
-            readTranscriptAppendIdentities(
-              database,
-              resolved.sessionId,
-              [inheritedMessage.messageId],
-              [],
-            )[0]?.message_idempotency_key,
+            archived
+              ? archived.idempotencyKey
+              : readTranscriptAppendIdentities(
+                  database,
+                  resolved.sessionId,
+                  [inheritedMessage.messageId],
+                  [],
+                )[0]?.message_idempotency_key,
         );
       const selected = selection.entryIds.flatMap((entryId) => readAnchor(entryId) ?? []);
       const activePath =
