@@ -3523,7 +3523,7 @@ verify_installation() {
     if [[ "${VERIFY_INSTALL}" != "1" ]]; then
         return 0
     fi
-    local verify_gateway="${1:-true}" mode
+    local verify_gateway="${1:-true}" mode=""
 
     ui_stage "Verifying installation"
     local claw="${OPENCLAW_BIN:-}"
