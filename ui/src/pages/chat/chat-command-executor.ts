@@ -71,7 +71,6 @@ type SlashCommandContext = {
   sessionAccessSnapshot: Pick<ApplicationGatewaySnapshot, "client" | "hello" | "phase">;
   readSessionAccessSnapshot?: () => Pick<ApplicationGatewaySnapshot, "client" | "hello" | "phase">;
   isCurrent?: () => boolean;
-  /** True while another input waits behind this command in the chat queue. */
   hasQueuedInput?: () => boolean;
   runRequest?: { runId: string; signal: AbortSignal };
   chatModelCatalog?: ModelCatalogEntry[];
@@ -537,10 +536,6 @@ function formatUsageCostAmount(totalCost: number | undefined, missingCostEntries
   return `**${formatCost(totalCost)}**`;
 }
 
-// The Usage page converges incomplete usage reads with UsageRefreshPolicy's 5s × 2ⁿ
-// backoff (pages/usage/refresh-policy.ts). The slash command renders a one-shot card,
-// so it converges here instead of telling the user to run the command again; the cap is
-// shorter than the page's because the user is waiting on the response.
 const USAGE_COST_CACHE_RETRY_LIMIT = 2;
 const USAGE_COST_CACHE_RETRY_BASE_MS = 5_000;
 const USAGE_COST_RETRY_POLL_MS = 250;
@@ -576,10 +571,6 @@ function shouldStopUsageCostRetry(context: SlashCommandContext): boolean {
   );
 }
 
-/**
- * Sleeps in short slices so a cancelled command stops retrying promptly. Local commands
- * hold the chat queue, so a newer input also ends the wait: the card renders as-is.
- */
 async function waitForUsageCostRetry(
   context: SlashCommandContext,
   waitMs: number,
@@ -593,7 +584,6 @@ async function waitForUsageCostRetry(
       setTimeout(resolve, Math.min(USAGE_COST_RETRY_POLL_MS, deadline - Date.now()));
     });
   }
-  // Input can arrive during the final sleep slice, after the last in-loop check.
   return !shouldStopUsageCostRetry(context);
 }
 
@@ -611,8 +601,6 @@ async function executeUsageCost(
     const agentId = resolveSelectedAgentId(sessionKey, context);
     const agentQuery = agentId ? { agentId } : {};
     let [lifetime, usageWindow] = await requestUsageCostReads(client, sessionKey, agentQuery);
-    // A cold or stale cost cache answers partial and tells the user to run the command
-    // again. Converge such reads here so the one-shot card resolves on its own. (#217068)
     for (
       let attempt = 1;
       attempt <= USAGE_COST_CACHE_RETRY_LIMIT &&
@@ -625,14 +613,12 @@ async function executeUsageCost(
         USAGE_COST_CACHE_RETRY_BASE_MS * 2 ** (attempt - 1),
       );
       if (!waited) {
-        break; // Cancelled (the assert below surfaces it) or a newer input is waiting.
+        break;
       }
       assertCurrentSlashCommand(context);
       try {
         [lifetime, usageWindow] = await requestUsageCostReads(client, sessionKey, agentQuery);
       } catch (err) {
-        // The refresh is optional: a failed retry must not discard the successful
-        // partial card. Only a cancelled command should surface the error.
         if (context.runRequest?.signal.aborted || context.isCurrent?.() === false) {
           throw err;
         }

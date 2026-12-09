@@ -532,7 +532,6 @@ describe("executeSlashCommand directives", () => {
       expect(result.content?.endsWith(resultText("usage.costCacheNote", { status: "stale" }))).toBe(
         true,
       );
-      // The note only appears after the initial read plus the bounded retry budget.
       const windowReads = request.mock.calls.filter(
         ([method, params]) =>
           method === "sessions.usage" && (params as { range?: string })?.range === "30d",
@@ -590,7 +589,6 @@ describe("executeSlashCommand directives", () => {
       const pending = runCommand(request, "usage", "cost");
       await vi.runAllTimersAsync();
       const result = await pending;
-      // The refreshed read replaces the partial card: no cache note, no partial amounts.
       expect(result.content).not.toContain(resultText("usage.costCacheNote"));
       expect(result.content).not.toContain(resultText("usage.costPartial"));
       expect(result.content).toContain(
@@ -639,7 +637,6 @@ describe("executeSlashCommand directives", () => {
       const pending = runCommand(request, "usage", "cost");
       await vi.runAllTimersAsync();
       const result = await pending;
-      // The successful initial pair survives with its incomplete-data warning.
       expect(result.failed).toBeUndefined();
       expect(
         result.content?.endsWith(resultText("usage.costCacheNote", { status: "partial" })),
@@ -693,7 +690,6 @@ describe("executeSlashCommand directives", () => {
       await vi.advanceTimersByTimeAsync(250);
       await vi.runAllTimersAsync();
       const result = await pending;
-      // Cancellation still surfaces: the retry error is not swallowed.
       expect(result.failed).toBe(true);
     } finally {
       vi.useRealTimers();
@@ -721,13 +717,11 @@ describe("executeSlashCommand directives", () => {
         "cost",
         { isCurrent: () => current },
       );
-      // Let the first read land and the retry wait begin, then cancel mid-wait.
       await vi.advanceTimersByTimeAsync(250);
       current = false;
       await vi.runAllTimersAsync();
       const result = await pending;
       expect(result.failed).toBe(true);
-      // No retry reads happened: only the initial pair.
       const usageCalls = request.mock.calls.filter(([method]) => method === "sessions.usage");
       expect(usageCalls).toHaveLength(2);
     } finally {
@@ -756,7 +750,6 @@ describe("executeSlashCommand directives", () => {
         "cost",
         { isCurrent: () => true, hasQueuedInput: () => queued },
       );
-      // The first read lands and the retry wait begins; then the user sends a message.
       await vi.advanceTimersByTimeAsync(250);
       queued = true;
       await vi.runAllTimersAsync();
@@ -765,7 +758,6 @@ describe("executeSlashCommand directives", () => {
       expect(
         result.content?.endsWith(resultText("usage.costCacheNote", { status: "partial" })),
       ).toBe(true);
-      // The queued message is not held for the retry budget: no retry reads happened.
       const usageCalls = request.mock.calls.filter(([method]) => method === "sessions.usage");
       expect(usageCalls).toHaveLength(2);
     } finally {
@@ -794,10 +786,8 @@ describe("executeSlashCommand directives", () => {
         "cost",
         { isCurrent: () => true, hasQueuedInput: () => queued },
       );
-      // The first read lands and the 5s wait begins; advance to just before the deadline.
       await vi.advanceTimersByTimeAsync(250);
       await vi.advanceTimersByTimeAsync(4_500);
-      // A message arrives during the final sleep slice, after the last in-loop check.
       queued = true;
       await vi.runAllTimersAsync();
       const result = await pending;
@@ -805,7 +795,6 @@ describe("executeSlashCommand directives", () => {
       expect(
         result.content?.endsWith(resultText("usage.costCacheNote", { status: "partial" })),
       ).toBe(true);
-      // The deadline recheck suppresses the retry pair: only the initial reads happened.
       const usageCalls = request.mock.calls.filter(([method]) => method === "sessions.usage");
       expect(usageCalls).toHaveLength(2);
     } finally {
