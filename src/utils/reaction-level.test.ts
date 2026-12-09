@@ -36,4 +36,13 @@ describe("resolveReactionLevel", () => {
       resolveReactionLevel({ value, defaultLevel: "minimal", invalidFallback: fallback }),
     ).toEqual(expected);
   });
+
+  it("uses the caller's default for blank input", () => {
+    const result = resolveReactionLevel({
+      value: " \t ",
+      defaultLevel: "off",
+      invalidFallback: "ack",
+    });
+    expect(result).toEqual({ level: "off", ackEnabled: false, agentReactionsEnabled: false });
+  });
 });
