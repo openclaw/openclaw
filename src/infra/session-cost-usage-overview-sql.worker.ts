@@ -353,9 +353,6 @@ function readUsageOverviewSqlInDatabase(
     }
     return id;
   };
-  // An ownerless window is its own instance row (`agent:<id>:<session id>`) without session
-  // metadata, credited to the creator of the family whose history names it, as the per-session
-  // path selects it; a restricted view does not show it.
   const ownerless = new Map<
     number,
     { sessionId: string; mtimeMs: number; historyOwnerKey?: string; creator?: OverviewEntry }
@@ -986,8 +983,7 @@ export type UsageOverviewSqlPageOrder = {
 
 /**
  * A transcript of a page row: the row's owner key and the transcript's last mutation, with
- * the file a retained or ownerless transcript is read from. An ownerless transcript names the
- * stored session whose history credits its creator.
+ * the file a retained or ownerless transcript is read from.
  */
 type UsageOverviewSqlPageRow = {
   sessionId: string;
