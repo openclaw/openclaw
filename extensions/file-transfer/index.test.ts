@@ -42,6 +42,17 @@ describe("file-transfer plugin entry", () => {
       "workspace.memory workspace.skills".split(" "),
     );
     expect(api.registerNodeInvokePolicy).toHaveBeenCalledTimes(3);
+    for (const command of [
+      ...(pluginEntry.nodeHostCommands ?? []),
+      ...api.registerNodeHostCommand.mock.calls.map(([entry]) => entry),
+    ]) {
+      expect(command.dangerous, command.command).toBe(true);
+    }
+    for (const [policy] of api.registerNodeInvokePolicy.mock.calls.filter(([entry]) =>
+      entry.commands.some((command: string) => command.startsWith("workspace.")),
+    )) {
+      expect(policy.dangerous).toBe(true);
+    }
     expect(filePolicy()?.commands).toEqual(
       "file.fetch file.stat dir.list dir.fetch file.write file.create".split(" "),
     );

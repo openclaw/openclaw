@@ -540,6 +540,10 @@ export type PluginManifest = {
    * local, OAuth, or ambient credential state.
    */
   nonSecretAuthMarkers?: string[];
+  nodeCommands?: {
+    dangerous?: string[];
+    defaults?: Record<string, string[]>;
+  };
   /**
    * Plugin-owned command aliases that should resolve to this plugin during
    * config diagnostics before runtime loads.

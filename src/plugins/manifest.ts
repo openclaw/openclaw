@@ -9,7 +9,10 @@ import type {
 import { normalizeProviderId } from "@openclaw/model-catalog-core/provider-id";
 import { validatePluginUiCapabilities } from "../../packages/gateway-protocol/src/plugin-ui-capabilities.js";
 import { normalizeOptionalString } from "../../packages/normalization-core/src/string-coerce.js";
-import { normalizeTrimmedStringList } from "../../packages/normalization-core/src/string-normalization.js";
+import {
+  normalizeTrimmedStringList,
+  normalizeUniqueTrimmedStringList,
+} from "../../packages/normalization-core/src/string-normalization.js";
 import {
   validatePluginCategories,
   validatePluginRecommendedPrompts,
@@ -493,6 +496,12 @@ export function loadPluginManifest(
     cliBackends,
     syntheticAuthRefs: normalizeTrimmedStringList(raw.syntheticAuthRefs),
     nonSecretAuthMarkers: normalizeTrimmedStringList(raw.nonSecretAuthMarkers),
+    nodeCommands: isRecord(raw.nodeCommands)
+      ? {
+          dangerous: normalizeUniqueTrimmedStringList(raw.nodeCommands.dangerous),
+          defaults: capabilityNormalizers.normalizeStringListRecord(raw.nodeCommands.defaults),
+        }
+      : undefined,
     commandAliases: normalizeManifestCommandAliases(raw.commandAliases),
     cliCommands,
     providerUsageAuthEnvVars: capabilityNormalizers.normalizeStringListRecord(

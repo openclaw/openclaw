@@ -1025,8 +1025,35 @@ export async function runSecurityAuditCore(
   findings.push(...auditNonDeep.collectGatewayHttpSessionKeyOverrideFindings(cfg));
   findings.push(...auditNonDeep.collectSandboxDockerNoopFindings(cfg));
   findings.push(...auditNonDeep.collectSandboxDangerousConfigFindings(cfg));
-  findings.push(...auditNonDeep.collectNodeDenyCommandPatternFindings(cfg));
-  findings.push(...auditNonDeep.collectNodeDangerousAllowCommandFindings(cfg));
+  const pluginNodeCommands: { dangerous: string[]; defaults: string[] } = {
+    dangerous: [],
+    defaults: [],
+  };
+  if (cfg.gateway?.nodes?.commands?.allow?.length || cfg.gateway?.nodes?.commands?.deny?.length) {
+    const { resolvePluginMetadataSnapshot } =
+      await import("../plugins/plugin-metadata-snapshot.js");
+    const { createInstalledPluginEnabledPredicate } =
+      await import("../plugins/installed-plugin-index.js");
+    const snapshot = resolvePluginMetadataSnapshot({
+      config: cfg,
+      env,
+      stateDir,
+      workspaceDir: context.workspaceDir,
+      allowCurrent: false,
+    });
+    const isEnabled = createInstalledPluginEnabledPredicate(snapshot.index.plugins, cfg, env);
+    for (const plugin of snapshot.plugins) {
+      if (!isEnabled(plugin.id)) {
+        continue;
+      }
+      pluginNodeCommands.dangerous.push(...(plugin.nodeCommands?.dangerous ?? []));
+      pluginNodeCommands.defaults.push(
+        ...Object.values(plugin.nodeCommands?.defaults ?? {}).flat(),
+      );
+    }
+  }
+  findings.push(...auditNonDeep.collectNodeDenyCommandPatternFindings(cfg, pluginNodeCommands));
+  findings.push(...auditNonDeep.collectNodeDangerousAllowCommandFindings(cfg, pluginNodeCommands));
   findings.push(...auditNonDeep.collectMinimalProfileOverrideFindings(cfg));
   findings.push(...auditNonDeep.collectSecretsInConfigFindings(context.sourceConfig));
   findings.push(...auditNonDeep.collectSmallModelRiskFindings({ cfg, env }));

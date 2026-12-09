@@ -1230,3 +1230,20 @@ describe("loadPluginManifestRegistry", () => {
     expectNoRegistryDiagnosticContains(newerHost, "this host is 2026.3.21");
   });
 });
+
+it("carries normalized node command facts without importing plugin code", () => {
+  const rootDir = makePluginDir("node-facts", {
+    nodeCommands: {
+      dangerous: [" file.write ", "file.write", 123, ""],
+      defaults: { macos: [" canvas.present ", null, ""], invalid: true },
+    },
+  });
+  writeTextFile(rootDir, "index.ts", 'throw new Error("plugin runtime must not load");');
+  const registry = loadPluginManifestRegistryCore({
+    candidates: [createPluginCandidate("node-facts", rootDir, "bundled")],
+  });
+  expect(registry.plugins[0]?.nodeCommands).toEqual({
+    dangerous: ["file.write"],
+    defaults: { macos: ["canvas.present"] },
+  });
+});

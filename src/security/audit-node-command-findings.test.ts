@@ -1,9 +1,15 @@
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it } from "vitest";
 import type { OpenClawConfig } from "../config/config.js";
+import {
+  getActivePluginRegistry,
+  listImportedRuntimePluginIds,
+  resetPluginRuntimeStateForTest,
+} from "../plugins/runtime.js";
 import {
   collectNodeDangerousAllowCommandFindings,
   collectNodeDenyCommandPatternFindings,
 } from "./audit-extra.sync.js";
+import { collectSecurityAuditFindings } from "./audit.test-support.js";
 
 function config(
   commands: NonNullable<NonNullable<OpenClawConfig["gateway"]>["nodes"]>["commands"],
@@ -77,5 +83,53 @@ describe("security audit node command findings", () => {
         expect(finding?.detail).toContain(text);
       }
     }
+  });
+});
+
+describe("security audit plugin node commands without an active registry", () => {
+  afterEach(() => resetPluginRuntimeStateForTest());
+
+  it("flags file.write from plugin metadata without loading its runtime", async () => {
+    resetPluginRuntimeStateForTest();
+    expect(getActivePluginRegistry()).toBeNull();
+    const findings = await collectSecurityAuditFindings(config({ allow: ["file.write"] }, "lan"));
+    expect(findings).toContainEqual(
+      expect.objectContaining({
+        checkId: "gateway.nodes.allow_commands_dangerous",
+        severity: "critical",
+        detail: expect.stringContaining("file.write"),
+      }),
+    );
+    expect(getActivePluginRegistry()).toBeNull();
+    expect(listImportedRuntimePluginIds()).toEqual([]);
+  });
+
+  it("honors plugin disablement and explicit deny entries", async () => {
+    for (const cfg of [
+      { ...config({ allow: ["file.write"] }), plugins: { enabled: false } },
+      {
+        ...config({ allow: ["file.write"] }),
+        plugins: { entries: { "file-transfer": { enabled: false } } },
+      },
+      { ...config({ allow: ["file.write"] }), plugins: { allow: ["canvas"] } },
+      config({ allow: ["file.write"], deny: ["file.write"] }),
+    ]) {
+      const findings = await collectSecurityAuditFindings(cfg);
+      expect(
+        findings.some(({ checkId }) => checkId === "gateway.nodes.allow_commands_dangerous"),
+      ).toBe(false);
+    }
+  });
+
+  it("recognizes plugin defaults and dangerous commands in the deny list", async () => {
+    resetPluginRuntimeStateForTest();
+    const findings = await collectSecurityAuditFindings(
+      config({ deny: ["canvas.present", "file.write"] }),
+    );
+    expect(
+      findings.some(({ checkId }) => checkId === "gateway.nodes.deny_commands_ineffective"),
+    ).toBe(false);
+    expect(getActivePluginRegistry()).toBeNull();
+    expect(listImportedRuntimePluginIds()).toEqual([]);
   });
 });

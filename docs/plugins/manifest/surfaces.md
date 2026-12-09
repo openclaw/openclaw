@@ -844,3 +844,27 @@ Use `preferOver` when your plugin is the preferred owner for a channel id that a
 When `channels.chat` is configured, OpenClaw considers both the channel id and the preferred plugin id. If the lower-priority plugin was only selected because it is bundled or enabled by default, OpenClaw disables it in the effective runtime config so one plugin owns the channel and its tools. Explicit user selection still wins: if the user explicitly enables both plugins (via `plugins.allow` or a material `plugins.entries` config), OpenClaw preserves that choice and reports duplicate channel/tool diagnostics instead of silently changing the requested plugin set.
 
 Keep `preferOver` scoped to plugin ids that can really provide the same channel. It is not a general priority field and it does not rename user config keys.
+
+## Node command metadata {#nodecommands-reference}
+
+`nodeCommands` exposes node command policy facts to cold metadata readers such as
+`openclaw security audit`, without importing the plugin runtime:
+
+```json
+{
+  "nodeCommands": {
+    "dangerous": ["file.write", "file.fetch"],
+    "defaults": { "macos": ["canvas.present"] }
+  }
+}
+```
+
+`dangerous` lists commands registered with `dangerous: true`. `defaults` maps node
+platforms (`ios`, `android`, `macos`, `windows`, `linux`, `unknown`) to commands
+registered as defaults for those platforms. Registration code should consume
+these same manifest values rather than maintain a second policy list. This
+metadata does not register handlers or grant node execution permissions.
+
+The security audit reads enabled plugins' metadata for the audited configuration.
+It includes dangerous commands in the explicit-allow check and both dangerous and
+default commands in the known-command set for exact deny entries.
