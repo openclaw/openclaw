@@ -398,7 +398,7 @@ export class SessionLineageOwner {
     rejected.childRowsByParent = children;
     const matches = createExistingSessionMatcher(rejected.key, rejected.agentId);
     return (
-      (rootsChanged && !!roots?.some(matches)) ||
+      (rootsChanged && roots?.some(matches)) ||
       (childrenChanged && Object.values(children).some((rows) => rows.some(matches)))
     );
   }
