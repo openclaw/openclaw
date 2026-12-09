@@ -31,6 +31,13 @@ export function createHostedGatewayTools(
       onYield: options?.onYield,
     }),
     ...(preparedDelegateTools ?? createOpenClawDelegateToolsForRun({ ...options, sessionAgentId })),
-    ...(personalInstructionsEnabled ? [createPersonalInstructionsTool(sessionAgentId)] : []),
+    ...(personalInstructionsEnabled
+      ? [
+          createPersonalInstructionsTool(
+            sessionAgentId,
+            options?.memoryAudience?.privateSession === true,
+          ),
+        ]
+      : []),
   ];
 }

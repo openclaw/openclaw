@@ -30,7 +30,10 @@ export type AgentHarnessHookContext = Omit<
 export function buildAgentHookMemoryAudienceFields(
   memoryAudience: MemoryAudience | undefined,
   sessionKey: string | undefined,
-): Pick<PluginHookAgentContext, "memoryAudience" | "assertMemoryAudienceCurrent"> {
+): Pick<
+  PluginHookAgentContext,
+  "memoryAudience" | "assertMemoryAudienceCurrent" | "privateSession"
+> {
   if (!memoryAudience) {
     return {};
   }
@@ -38,6 +41,7 @@ export function buildAgentHookMemoryAudienceFields(
   return {
     memoryAudience,
     assertMemoryAudienceCurrent: () => assertMemoryAudienceCurrent(memoryAudience),
+    ...(memoryAudience.privateSession ? { privateSession: true } : {}),
   };
 }
 

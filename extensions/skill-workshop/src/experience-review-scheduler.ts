@@ -45,6 +45,7 @@ type ExperienceReviewSource = {
 type ExperienceReviewAgentContext = {
   runId?: string;
   sessionKey?: string;
+  privateSession?: boolean;
   workspaceDir?: string;
   modelProviderId?: string;
   modelId?: string;
@@ -289,6 +290,7 @@ export function createSkillExperienceReviewScheduler(deps: ExperienceReviewSched
       const sessionKey = params.ctx.sessionKey?.trim();
       if (
         !sessionKey ||
+        params.ctx.privateSession ||
         isIncognitoSessionKey(sessionKey) ||
         isIncognitoSessionKey(params.source?.sessionKey)
       ) {

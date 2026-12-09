@@ -160,6 +160,7 @@ export type CodexThreadConfigurationContext = CodexThreadPromptContext &
     | "scheduledRuntimeAuthority"
     | "requireWorkspaceOnly"
     | "trigger"
+    | "memoryAudience"
   >;
 
 /** Common deterministic start/resume/fork fields; no run resources or unsupported setters. */
@@ -526,6 +527,7 @@ export function buildCodexRuntimeThreadConfigForRun(
       params.pluginHarnessToolPolicySafeDeniedTools?.includes("image_generate")
         ? { "features.image_generation": false }
         : undefined,
+      params.memoryAudience?.privateSession ? { "features.memories": false } : undefined,
       messageOnlySourceReply ||
         params.pluginHarnessToolPolicyRestricted === true ||
         params.requireWorkspaceOnly === true

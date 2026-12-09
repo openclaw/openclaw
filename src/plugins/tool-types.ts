@@ -140,6 +140,7 @@ type OpenClawPluginToolContextBase = {
   memoryFlush?: { flushId: string };
   /** Rejects a retained audience after any captured session incarnation changes. */
   assertMemoryAudienceCurrent?: () => void;
+  privateSession?: boolean;
   /**
    * Live host-bound authority. Recheck inside the final synchronous effect/write guard.
    * Resolves the invoking call from the async context it runs in; callbacks from event sources

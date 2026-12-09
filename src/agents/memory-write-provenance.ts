@@ -8,6 +8,9 @@ import {
   recordMemoryArtifactWriteProvenance,
 } from "../memory/memory-artifact-provenance.js";
 
+export const PRIVATE_SESSION_MEMORY_WRITE_REFUSAL =
+  "Memory saving is off in this private session (/private off)";
+
 export type MemoryWriteProvenanceObserver = {
   classifies: (absolutePath: string) => Promise<boolean>;
   write: (params: {
@@ -93,6 +96,7 @@ export function createMemoryWriteProvenanceObserver(params: {
   workspaceDir: string;
   resolvePath?: (filePath: string) => Promise<string>;
   resolveOriginClass: () => "agent" | "untrusted";
+  privateSession?: boolean;
   sessionId?: string;
   sessionKey?: string;
   now?: () => number;
@@ -114,6 +118,9 @@ export function createMemoryWriteProvenanceObserver(params: {
       if (!relativePath) {
         await commit();
         return;
+      }
+      if (params.privateSession) {
+        throw new Error(PRIVATE_SESSION_MEMORY_WRITE_REFUSAL);
       }
       const rollback = await recordMemoryArtifactWriteProvenance({
         workspaceDir: params.workspaceDir,

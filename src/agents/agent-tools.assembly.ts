@@ -207,6 +207,7 @@ export function* assembleOpenClawCodingTools(
       options?.senderIsOwner === false || options?.isTurnTainted?.() === true
         ? "untrusted"
         : "agent",
+    privateSession: options?.memoryAudience?.privateSession === true,
     sessionId: options?.sessionId,
     sessionKey: options?.runSessionKey ?? options?.sessionKey,
   });
