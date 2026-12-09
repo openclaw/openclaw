@@ -380,11 +380,13 @@ export class ToolSearchRuntime {
       if (typeof value !== "object" || value === null) {
         return JSON.stringify(value);
       }
-      const json = JSON.stringify(value);
-      const own = value === root ? undefined : this.toolResultText.get(fingerprintToolValue(json));
-      if (own) {
+      const text =
+        value === root
+          ? undefined
+          : this.toolResultText.get(fingerprintToolValue(JSON.stringify(value)));
+      if (text) {
         replaced = true;
-        return parseJsonContainer(own) === undefined ? JSON.stringify(own) : own;
+        return parseJsonContainer(text) === undefined ? JSON.stringify(text) : text;
       }
       return Array.isArray(value)
         ? `[${value.map(render).join(",")}]`
@@ -392,8 +394,8 @@ export class ToolSearchRuntime {
             .map(([key, entry]) => `${JSON.stringify(key)}:${render(entry)}`)
             .join(",")}}`;
     };
-    const text = render(root);
-    return replaced ? text : undefined;
+    const rendered = render(root);
+    return replaced ? rendered : undefined;
   }
 
   clearToolText(): void {
