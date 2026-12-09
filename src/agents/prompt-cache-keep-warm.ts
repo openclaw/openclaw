@@ -11,6 +11,7 @@ import { getRuntimeConfig } from "../config/config.js";
 import { applySessionEntryOperation } from "../config/sessions/session-accessor.sqlite-entry.js";
 import { readSessionEntryReadOnlyInWorker } from "../config/sessions/session-entry-read-runtime.js";
 import { readPromptCacheRecoveryKeysInWorker } from "../config/sessions/session-prompt-cache-recovery.js";
+import { resolveSessionStorePathForScope } from "../config/sessions/session-store-path.js";
 import { readActiveTranscriptEntryAnchorAsync } from "../config/sessions/session-transcript-anchor-read.js";
 import { resolveAllAgentSessionStoreTargetsAsync } from "../config/sessions/targets-runtime.js";
 import type { TranscriptEntryAnchor } from "../config/sessions/transcript-entry-anchor.js";
@@ -584,13 +585,13 @@ async function scheduleIdleMemoryFlush(
   entry: SessionEntry,
   turn: {
     model: { provider: string; model: string; authProfileId?: string };
-    senderIsOwner: boolean;
     requester: SessionForkRequester;
     personalProfile?: string;
     contextWindow: number;
   },
 ): Promise<void> {
-  const { agentId, sessionKey, storePath } = candidate;
+  const { agentId, sessionKey } = candidate;
+  const storePath = resolveSessionStorePathForScope({ agentId, sessionKey }, cfg);
   const workspaceDir = resolveAgentWorkspaceDir(cfg, agentId);
   const timeoutMs = resolveAgentTimeoutMs({ cfg });
   const request = await prepareSessionMaintenanceRequest({
@@ -616,7 +617,6 @@ async function scheduleIdleMemoryFlush(
           },
         ],
         timeoutMs,
-        senderIsOwner: turn.senderIsOwner,
       },
       sessionEntry: entry,
       cfg,
@@ -792,7 +792,6 @@ async function processCandidate(
       if (summarize) {
         await scheduleIdleMemoryFlush(cfg, candidate, entry, {
           model,
-          senderIsOwner: turn?.senderIsOwner === true,
           requester,
           personalProfile,
           contextWindow: summarize.contextWindow,

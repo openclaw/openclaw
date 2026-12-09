@@ -122,7 +122,6 @@ type SessionForkTurn = {
   /** Undefined for a turn stored before requester recording; callers use session facts. */
   requester?: SessionForkRequester;
   model?: { provider: string; model: string };
-  senderIsOwner?: boolean;
 };
 
 /**
@@ -168,11 +167,7 @@ export async function readSessionForkTurn(
       continue;
     }
     const requester = readSessionForkRequesterFromTurn(meta);
-    return {
-      ...(requester ? { requester } : {}),
-      ...(model ? { model } : {}),
-      ...(meta?.senderIsOwner === true ? { senderIsOwner: true } : {}),
-    };
+    return { ...(requester ? { requester } : {}), ...(model ? { model } : {}) };
   }
   return undefined;
 }
