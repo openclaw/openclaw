@@ -95,11 +95,12 @@ function fixture() {
 
 it("discovers and observes an existing sandbox browser through the session operator surface", async () => {
   const config = support.testState.config;
+  const workspace = path.resolve("sandbox-observer-fixture");
   config.agents = {
     ...config.agents,
     defaults: {
       ...config.agents?.defaults,
-      workspace: "/tmp/openclaw-sandbox-observer-fixture",
+      workspace,
       sandbox: { mode: "all", scope: "session", browser: { enabled: true } },
     },
   };
@@ -122,7 +123,7 @@ it("discovers and observes an existing sandbox browser through the session opera
         });
       } else if (args[2]?.includes("openclaw.sessionKey")) {
         stdout = `${identity.sessionKey}:workspace:${createHash("sha256")
-          .update("/tmp/openclaw-sandbox-observer-fixture")
+          .update(workspace)
           .digest("hex")
           .slice(0, 32)}`;
       } else if (args[2]?.includes("openclaw.sandboxBrowser")) {
