@@ -279,7 +279,13 @@ suite.define(() => {
             "width",
             "32px",
           );
-          await expectBrowser(row.locator(".session-row__agent")).toHaveCSS("width", "16px");
+          await expectBrowser(row.locator(".session-row__agent")).toHaveCSS("width", "15px");
+          await row.hover();
+          const paints = await row.evaluate((element) => ({
+            row: getComputedStyle(element, "::before").backgroundColor,
+            ring: getComputedStyle(element.querySelector(".session-row__agent")!).boxShadow,
+          }));
+          expect(paints.ring.startsWith(`${paints.row} 0px 0px 0px 2px`)).toBe(true);
           await row.getByRole("button", { name: "Open session menu" }).click();
           const assignTo = page.getByRole("menuitem", { name: /^Assign to…?$/u });
           await expandAssignment(assignTo, width < 560);
