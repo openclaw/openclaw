@@ -11,7 +11,9 @@ import type {
 import { toErrorObject } from "openclaw/plugin-sdk/error-runtime";
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
 import { OwnedStdioCleanupError } from "openclaw/plugin-sdk/process-runtime";
+import { createSubsystemLogger } from "openclaw/plugin-sdk/runtime-env";
 import { isRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
+import { raceWithTimeout } from "openclaw/plugin-sdk/time-runtime";
 import { isFailedClaudeResult } from "./cli-output.js";
 import type { ClaudeCliSecretInput } from "./cli-process.js";
 import { prepareClaudeCliTransportArgs } from "./cli-runtime-args.js";
@@ -22,6 +24,8 @@ import { createClaudeCliTransport } from "./cli-transport.js";
 import { createClaudeCliUserInputAuthorizer } from "./cli-user-input.js";
 
 const IDLE_TIMEOUT_MS = 10 * 60 * 1_000;
+const MCP_STATUS_TIMEOUT_MS = 5_000;
+const log = createSubsystemLogger("anthropic-cli");
 
 /** Host-internal, like the forwarded auth credential and not part of the plugin SDK. */
 export type ClaudeCliExecuteContext = CliBackendExecuteContext & {
@@ -75,6 +79,7 @@ type ClaudeCliSession = {
   idleTimer?: ReturnType<typeof setTimeout>;
   hasInputLifecycle: boolean;
   nativeSessionId?: string;
+  hasOpenClawMcp?: boolean;
   closed: boolean;
   // Tasks outlive inputs; false marks subagent work with no parent-stream query.
   taskOwners: Map<string, string | false>;
@@ -407,6 +412,7 @@ async function acceptMessage(session: ClaudeCliSession, message: Record<string, 
       );
       return;
     }
+    session.hasOpenClawMcp = Boolean(openClawServer);
     // Input may name a fork's parent; only native output identifies the transcript.
     session.nativeSessionId =
       typeof message.session_id === "string" ? message.session_id : undefined;
@@ -636,6 +642,33 @@ async function acceptMessage(session: ClaudeCliSession, message: Record<string, 
   }
 }
 
+async function hasConnectedOpenClawMcp(
+  session: ClaudeCliSession,
+  signal?: AbortSignal,
+): Promise<boolean> {
+  if (!session.hasOpenClawMcp || !session.transport) {
+    return true;
+  }
+  const status = await raceWithTimeout(
+    session.transport.request("mcp_status").catch(() => undefined),
+    MCP_STATUS_TIMEOUT_MS,
+    () => undefined,
+    { signal },
+  );
+  const server = Array.isArray(status?.mcpServers)
+    ? status.mcpServers.find((entry) => isRecord(entry) && entry.name === "openclaw")
+    : undefined;
+  const serverStatus =
+    isRecord(server) && typeof server.status === "string" ? server.status : "unknown";
+  if (serverStatus === "connected") {
+    return true;
+  }
+  log.warn(
+    `Claude CLI warm process lost the OpenClaw MCP server (status ${serverStatus}); starting a fresh process.`,
+  );
+  return false;
+}
+
 function createSession(capability?: CliBackendLiveSessionCapability): ClaudeCliSession {
   const session: ClaudeCliSession = {
     capability,
@@ -671,10 +704,18 @@ export async function* executeClaudeCli(
   context.abortSignal?.throwIfAborted();
   const capability = context.liveSession;
   const existing = capability?.current();
-  const reusable =
+  const candidate =
     existing && existing.fingerprint === capability?.fingerprint
       ? sessions.get(existing)
       : undefined;
+  const reusable =
+    candidate &&
+    !candidate.closed &&
+    (await hasConnectedOpenClawMcp(candidate, context.abortSignal)) &&
+    !candidate.closed
+      ? candidate
+      : undefined;
+  context.abortSignal?.throwIfAborted();
   if (!reusable && capability) {
     await capability.restart();
   }

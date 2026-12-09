@@ -21,6 +21,7 @@ export type ClaudeCliTransport = {
   waitForExit(): Promise<void>;
   send(message: Record<string, unknown>): Promise<void>;
   initialize(): Promise<Record<string, unknown>>;
+  request(subtype: string): Promise<Record<string, unknown>>;
 };
 
 /** One Claude Code subprocess and its bidirectional stream-json control channel. */
@@ -51,14 +52,18 @@ export async function createClaudeCliTransport(params: {
     throw error;
   }
   const requests = new Map<string, AbortController>();
-  const initializeId = randomUUID();
-  const {
-    promise: ready,
-    resolve: resolveReady,
-    reject: rejectReady,
-  } = createDeferred<Record<string, unknown>>();
-  // A child can fail before its caller reaches initialize().
-  void ready.catch(() => {});
+  const pendingResponses = new Map<
+    string,
+    ReturnType<typeof createDeferred<Record<string, unknown>>>
+  >();
+  let closedError: unknown;
+  const rejectPendingResponses = (error: unknown) => {
+    closedError ??= error;
+    for (const pending of pendingResponses.values()) {
+      pending.reject(error);
+    }
+    pendingResponses.clear();
+  };
   let closed = false;
   let afterReply: ((message: Record<string, unknown>) => Promise<void>) | undefined;
   let shutdownStarted = false;
@@ -114,7 +119,7 @@ export async function createClaudeCliTransport(params: {
       return;
     }
     closed = true;
-    rejectReady(new Error("Claude CLI closed before initialization completed."));
+    rejectPendingResponses(new Error("Claude CLI closed before answering a control request."));
     abortRequests();
     owner[Symbol.dispose]();
     beginShutdown();
@@ -152,7 +157,7 @@ export async function createClaudeCliTransport(params: {
     }
     const diagnostic = await (inputFailure ?? owner.withDiagnostics(error));
     if (!closed) {
-      rejectReady(diagnostic);
+      rejectPendingResponses(diagnostic);
       params.onError(diagnostic);
       close();
     }
@@ -204,6 +209,23 @@ export async function createClaudeCliTransport(params: {
         }
       });
     });
+  };
+  const sendControlRequest = async (
+    request: Record<string, unknown>,
+  ): Promise<Record<string, unknown>> => {
+    if (closed) {
+      throw closedError;
+    }
+    const id = randomUUID();
+    const pending = createDeferred<Record<string, unknown>>();
+    pendingResponses.set(id, pending);
+    try {
+      await send({ type: "control_request", request_id: id, request });
+    } catch (error) {
+      pendingResponses.delete(id);
+      throw error;
+    }
+    return await pending.promise;
   };
   const dispatch = async (id: string, request: Record<string, unknown>) => {
     // Redelivered in-flight requests must not open a second operator approval.
@@ -257,11 +279,17 @@ export async function createClaudeCliTransport(params: {
     }
     if (message.type === "control_response") {
       const response = message.response;
-      if (isRecord(response) && response.request_id === initializeId) {
+      const requestId =
+        isRecord(response) && typeof response.request_id === "string"
+          ? response.request_id
+          : undefined;
+      const pending = requestId ? pendingResponses.get(requestId) : undefined;
+      if (requestId && pending && isRecord(response)) {
+        pendingResponses.delete(requestId);
         if (response.subtype === "success") {
-          resolveReady(isRecord(response.response) ? response.response : {});
+          pending.resolve(isRecord(response.response) ? response.response : {});
         } else {
-          throw new Error("Claude CLI initialization failed.");
+          pending.reject(new Error("Claude CLI refused a control request."));
         }
       }
     } else if (message.type === "control_request") {
@@ -386,13 +414,7 @@ export async function createClaudeCliTransport(params: {
       child.dispose();
     },
     send,
-    async initialize() {
-      await send({
-        type: "control_request",
-        request_id: initializeId,
-        request: { subtype: "initialize", ...params.initialize },
-      });
-      return await ready;
-    },
+    initialize: () => sendControlRequest({ subtype: "initialize", ...params.initialize }),
+    request: (subtype) => sendControlRequest({ subtype }),
   };
 }
