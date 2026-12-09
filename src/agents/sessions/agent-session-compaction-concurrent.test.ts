@@ -183,7 +183,7 @@ it.each([
     const scope = sessionScope(path.join(dir, "sessions.json"), "idle-recovery");
     const key = promptCacheKeepWarmCandidateKey(scope.agentId, scope.sessionKey);
     onTestFinished(() => {
-      promptCacheKeepWarmState.held.delete(key);
+      promptCacheKeepWarmState.held.discard(key, held);
     });
     if (incognito) {
       onTestFinished(() =>
@@ -227,7 +227,7 @@ it.each([
         tokensBefore: 2_000,
       },
     };
-    promptCacheKeepWarmState.held.set(key, held);
+    promptCacheKeepWarmState.held.set(key, manager.getSessionTarget(), held);
     let attempts = 0;
     const runBoundary = async (current: SessionManager) => {
       const { session } = await createTestSession({
@@ -297,7 +297,9 @@ it.each([
     } else {
       await runBoundary(manager);
     }
-    expect(promptCacheKeepWarmState.held.get(key)).toBe(failure !== "before" ? undefined : held);
+    expect(promptCacheKeepWarmState.held.get(key, manager.getSessionTarget())).toBe(
+      failure !== "before" ? undefined : held,
+    );
     expect(
       (await loadTranscriptEvents(scope)).filter(
         (entry) =>
@@ -338,7 +340,7 @@ it.each([
     }
 
     expect(attempts).toBe(failure === "before" && !rewrite ? 2 : 1);
-    expect(promptCacheKeepWarmState.held.has(key)).toBe(false);
+    expect(promptCacheKeepWarmState.held.get(key, manager.getSessionTarget())).toBeUndefined();
     expect(
       (await loadTranscriptEvents(scope)).filter(
         (entry) =>

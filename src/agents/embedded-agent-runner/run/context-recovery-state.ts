@@ -33,6 +33,7 @@ export function createEmbeddedRunContextRecoveryState(initialSettledToolEffects?
         state.lastCompactionTokensAfter = tokens;
       } else if (event.kind === "model" && event.successful) {
         state.overflowRecoveryAttempted = false;
+        state.degenerateOutputRetryAttempted = false;
       }
     },
     // Retained accounting callbacks must not share the loop's attempt/result closure.

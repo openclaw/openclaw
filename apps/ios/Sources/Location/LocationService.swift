@@ -11,9 +11,13 @@ final class LocationService: NSObject, CLLocationManagerDelegate, ConcurrentLoca
     }
 
     private let manager = CLLocationManager()
+    private let applicationNotifications: NotificationCenter
+    private let applicationIsActive: @MainActor () -> Bool
+    private let authorizationSleep: @MainActor (Duration) async throws -> Void
     private struct AuthorizationWait {
         let requiresDeterminedStatus: Bool
         let continuation: CheckedContinuation<CLAuthorizationStatus, Never>
+        var fallback: Task<Void, Never>?
     }
 
     private var authorizationWaits: [UUID: AuthorizationWait] = [:]
@@ -26,13 +30,23 @@ final class LocationService: NSObject, CLLocationManagerDelegate, ConcurrentLoca
         self.manager
     }
 
-    override init() {
+    override convenience init() {
+        self.init(applicationIsActive: { UIApplication.shared.applicationState == .active })
+    }
+
+    init(
+        applicationNotifications: NotificationCenter = .default,
+        applicationIsActive: @escaping @MainActor () -> Bool,
+        authorizationSleep: @escaping @MainActor (Duration) async throws -> Void = { try await Task.sleep(for: $0) })
+    {
+        self.applicationNotifications = applicationNotifications
+        self.applicationIsActive = applicationIsActive
+        self.authorizationSleep = authorizationSleep
         super.init()
         self.configureLocationManager()
     }
 
     static func servicesEnabled() async -> Bool {
-        // The global service check performs blocking XPC; keep it off the UI actor.
         await Task.detached(priority: .utility) {
             CLLocationManager.locationServicesEnabled()
         }.value
@@ -55,7 +69,9 @@ final class LocationService: NSObject, CLLocationManagerDelegate, ConcurrentLoca
         isCurrent: @MainActor () -> Bool) async -> CLAuthorizationStatus
     {
         guard !Task.isCancelled, isCurrent() else { return self.authorizationStatus() }
-        guard CLLocationManager.locationServicesEnabled() else { return .denied }
+        let servicesEnabled = await Self.servicesEnabled()
+        guard !Task.isCancelled, isCurrent() else { return self.authorizationStatus() }
+        guard servicesEnabled else { return .denied }
 
         let status = self.authorizationStatus()
         if status == .notDetermined {
@@ -99,60 +115,82 @@ final class LocationService: NSObject, CLLocationManagerDelegate, ConcurrentLoca
             })
     }
 
-    private func requestAuthorization(
+    func requestAuthorization(
         requiresDeterminedStatus: Bool,
         isCurrent: @MainActor () -> Bool,
         request: () -> Void) async -> CLAuthorizationStatus
     {
-        await withCheckedContinuation { cont in
-            // Revalidate before each OS prompt, including Always escalation after an awaited grant.
-            guard !Task.isCancelled, isCurrent() else {
-                cont.resume(returning: self.authorizationStatus())
-                return
-            }
-            let waitID = UUID()
-            // A replacement document can request permission while a retired request still awaits the OS.
-            self.authorizationWaits[waitID] = AuthorizationWait(
-                requiresDeterminedStatus: requiresDeterminedStatus,
-                continuation: cont)
-            // Install the waiter before requesting permission so a fast delegate callback cannot be lost.
-            request()
-            Task { @MainActor in
-                let clock = ContinuousClock()
-                let noPromptDeadline = clock.now.advanced(by: .milliseconds(1500))
-                var activeUndeterminedDeadline: ContinuousClock.Instant?
-                var observedPrompt = UIApplication.shared.applicationState != .active
-                // A slow system prompt must not trigger the no-callback fallback. Once iOS makes
-                // the app inactive, wait until the user dismisses the prompt and the app returns.
-                while self.authorizationWaits[waitID] != nil {
-                    try? await Task.sleep(for: .milliseconds(100))
-                    let applicationIsActive = UIApplication.shared.applicationState == .active
-                    if !applicationIsActive {
-                        observedPrompt = true
-                        activeUndeterminedDeadline = nil
-                        continue
-                    }
-                    guard observedPrompt || clock.now >= noPromptDeadline else { continue }
-                    let status = self.authorizationStatus()
-                    if Self.shouldCompleteAuthorizationWait(
-                        status: status,
-                        requiresDeterminedStatus: requiresDeterminedStatus)
-                    {
-                        self.finishAuthorizationWait(waitID: waitID, status: status)
-                        continue
-                    }
-                    if observedPrompt, activeUndeterminedDeadline == nil {
-                        activeUndeterminedDeadline = clock.now.advanced(by: .milliseconds(1500))
-                    }
-                    let fallbackDeadline = activeUndeterminedDeadline ?? noPromptDeadline
-                    guard clock.now >= fallbackDeadline else { continue }
-                    self.finishAuthorizationWait(
-                        waitID: waitID,
-                        status: status,
-                        allowUndeterminedFallback: true)
+        let waitID = UUID()
+        return await withTaskCancellationHandler {
+            await withCheckedContinuation { continuation in
+                guard !Task.isCancelled, isCurrent() else {
+                    continuation.resume(returning: self.authorizationStatus())
+                    return
                 }
+                if self.authorizationWaits.isEmpty {
+                    self.observeAuthorizationActivity()
+                }
+                self.authorizationWaits[waitID] = AuthorizationWait(
+                    requiresDeterminedStatus: requiresDeterminedStatus,
+                    continuation: continuation)
+                if self.applicationIsActive() {
+                    self.armAuthorizationFallback(waitID: waitID, delay: .milliseconds(1500))
+                }
+                request()
+            }
+        } onCancel: {
+            Task { @MainActor in
+                self.finishAuthorizationWait(waitID: waitID, status: self.authorizationStatus())
             }
         }
+    }
+
+    private func observeAuthorizationActivity() {
+        self.applicationNotifications.addObserver(
+            self,
+            selector: #selector(self.authorizationApplicationWillResignActive(_:)),
+            name: UIApplication.willResignActiveNotification,
+            object: nil)
+        self.applicationNotifications.addObserver(
+            self,
+            selector: #selector(self.authorizationApplicationDidBecomeActive(_:)),
+            name: UIApplication.didBecomeActiveNotification,
+            object: nil)
+    }
+
+    @objc private func authorizationApplicationWillResignActive(_: Notification) {
+        for waitID in Array(self.authorizationWaits.keys) {
+            self.authorizationWaits[waitID]?.fallback?.cancel()
+            self.authorizationWaits[waitID]?.fallback = nil
+        }
+    }
+
+    @objc private func authorizationApplicationDidBecomeActive(_: Notification) {
+        let status = self.authorizationStatus()
+        for (waitID, wait) in self.authorizationWaits {
+            let delay: Duration = Self.shouldCompleteAuthorizationWait(
+                status: status, requiresDeterminedStatus: wait.requiresDeterminedStatus)
+                ? .milliseconds(100) : .milliseconds(1500)
+            self.armAuthorizationFallback(waitID: waitID, delay: delay)
+        }
+    }
+
+    private func armAuthorizationFallback(waitID: UUID, delay: Duration) {
+        guard let wait = self.authorizationWaits[waitID], wait.fallback == nil else { return }
+        let sleep = self.authorizationSleep
+        let fallback = Task { @MainActor [weak self] in
+            guard !Task.isCancelled else { return }
+            do {
+                try await sleep(delay)
+            } catch {
+                return
+            }
+            guard let self, !Task.isCancelled else { return }
+            self.authorizationWaits[waitID]?.fallback = nil
+            guard self.applicationIsActive() else { return }
+            self.finishAuthorizationWait(waitID: waitID, status: self.authorizationStatus())
+        }
+        self.authorizationWaits[waitID]?.fallback = fallback
     }
 
     nonisolated static func shouldCompleteAuthorizationWait(
@@ -163,18 +201,15 @@ final class LocationService: NSObject, CLLocationManagerDelegate, ConcurrentLoca
         allowUndeterminedFallback || !requiresDeterminedStatus || status != .notDetermined
     }
 
-    private func finishAuthorizationWait(
-        waitID: UUID,
-        status: CLAuthorizationStatus,
-        allowUndeterminedFallback: Bool = false)
-    {
-        guard let wait = self.authorizationWaits[waitID] else { return }
-        guard Self.shouldCompleteAuthorizationWait(
-            status: status,
-            requiresDeterminedStatus: wait.requiresDeterminedStatus,
-            allowUndeterminedFallback: allowUndeterminedFallback)
-        else { return }
-        self.authorizationWaits.removeValue(forKey: waitID)
+    private func finishAuthorizationWait(waitID: UUID, status: CLAuthorizationStatus) {
+        guard let wait = self.authorizationWaits.removeValue(forKey: waitID) else { return }
+        wait.fallback?.cancel()
+        if self.authorizationWaits.isEmpty {
+            self.applicationNotifications.removeObserver(
+                self, name: UIApplication.willResignActiveNotification, object: nil)
+            self.applicationNotifications.removeObserver(
+                self, name: UIApplication.didBecomeActiveNotification, object: nil)
+        }
         wait.continuation.resume(returning: status)
     }
 
@@ -201,29 +236,32 @@ final class LocationService: NSObject, CLLocationManagerDelegate, ConcurrentLoca
     }
 
     nonisolated func locationManagerDidChangeAuthorization(_ manager: CLLocationManager) {
-        // Apple guarantees this callback for the initial state and every authorization
-        // change. Cache both values here so UI construction never performs synchronous XPC.
         let snapshot = LocationAuthorizationSnapshot(
             authorizationStatus: manager.authorizationStatus,
             accuracyAuthorization: manager.accuracyAuthorization)
         Task { @MainActor in
-            self.cachedAuthorizationSnapshot = snapshot
-            self.authorizationChangeHandler?(snapshot)
-            for waitID in Array(self.authorizationWaits.keys) {
-                self.finishAuthorizationWait(waitID: waitID, status: snapshot.authorizationStatus)
-            }
+            self.applyAuthorizationSnapshot(snapshot)
+        }
+    }
+
+    func applyAuthorizationSnapshot(_ snapshot: LocationAuthorizationSnapshot) {
+        self.cachedAuthorizationSnapshot = snapshot
+        self.authorizationChangeHandler?(snapshot)
+        for (waitID, wait) in self.authorizationWaits {
+            guard Self.shouldCompleteAuthorizationWait(
+                status: snapshot.authorizationStatus, requiresDeterminedStatus: wait.requiresDeterminedStatus)
+            else { continue }
+            self.finishAuthorizationWait(waitID: waitID, status: snapshot.authorizationStatus)
         }
     }
 
     nonisolated func locationManager(_ manager: CLLocationManager, didUpdateLocations locations: [CLLocation]) {
         Task { @MainActor in
-            // Resolve all one-shot requests first so overlapping callers share this update.
             if let latest = locations.last {
                 self.completeLocationRequests(with: .success(latest))
             } else {
                 self.completeLocationRequests(with: .failure(Error.unavailable))
             }
-            // Don't return — also forward to significant-change consumers below.
             if let callback = self.significantLocationCallback, let latest = locations.last {
                 callback(latest)
             }

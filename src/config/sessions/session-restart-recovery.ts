@@ -1,4 +1,5 @@
 import { isDeepStrictEqual } from "node:util";
+import { getAgentEventLifecycleGeneration } from "../../infra/agent-events.js";
 import { sha256Base64Url } from "../../infra/crypto-digest.js";
 import {
   applySessionEntryOperation,
@@ -13,6 +14,7 @@ import {
   selectRestartResumeOperatorSource,
   type PendingSessionShellCalls,
 } from "./session-restart-resume-scope.js";
+import { derivePersistedSessionLifecyclePatch } from "./session-run-lifecycle-projection.js";
 import type { InternalSessionEntry } from "./types.js";
 type Target = { agentId: string; sessionKey: string; storePath: string; env?: NodeJS.ProcessEnv };
 type Marker = NonNullable<InternalSessionEntry["resumeAfterRestart"]>;
@@ -63,16 +65,39 @@ export async function acknowledgeRestartResumeMarker(
   entry: InternalSessionEntry,
   marker: Marker,
   assertCurrent: () => void,
+  refused: boolean,
 ) {
   // A second shutdown can replace custody without rotating the chat or changing the original run.
   await patchSessionEntryCore(
     target,
-    (current) =>
-      current.sessionId === entry.sessionId &&
-      current.lifecycleRevision === entry.lifecycleRevision &&
-      isDeepStrictEqual(current.resumeAfterRestart, marker)
-        ? { resumeAfterRestart: undefined }
-        : null,
+    (current) => {
+      if (
+        current.sessionId !== entry.sessionId ||
+        current.lifecycleRevision !== entry.lifecycleRevision ||
+        !isDeepStrictEqual(current.resumeAfterRestart, marker)
+      ) {
+        return null;
+      }
+      const runId = current.lifecycleRunId;
+      return {
+        resumeAfterRestart: undefined,
+        ...(refused &&
+          runId &&
+          current.status === undefined &&
+          runId === entry.lifecycleRunId &&
+          current.activeWriterRunId === entry.activeWriterRunId &&
+          restartResumeMarkerMatchesRun(marker, runId) &&
+          derivePersistedSessionLifecyclePatch({
+            entry: current,
+            currentLifecycleGeneration: getAgentEventLifecycleGeneration(),
+            event: {
+              runId,
+              ts: Date.now(),
+              data: { phase: "end", aborted: true, stopReason: "restart" },
+            },
+          })),
+      };
+    },
     { requireWriteSuccess: true, skipMaintenance: true, assertCommitAllowed: assertCurrent },
   );
 }

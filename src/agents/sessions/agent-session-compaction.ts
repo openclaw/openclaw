@@ -4,6 +4,8 @@ import { parseCompactionDetails } from "../../../packages/agent-core/src/harness
 import { compactionSummaryMaxTokens } from "../../../packages/agent-core/src/harness/compaction/summary-checkpoint-prompt.js";
 import { resolveAgentReasoningOption } from "../../../packages/agent-core/src/reasoning.js";
 import type { AgentMessage } from "../../../packages/agent-core/src/types.js";
+import { captureSessionModelContextView } from "../../config/sessions/session-model-context-view.js";
+import { SqliteTranscriptMutationConflictError } from "../../config/sessions/session-mutation-conflict-error.js";
 import { sameSessionTranscriptTargetBinding } from "../../config/sessions/transcript-target-binding.js";
 import { withSessionTranscriptWriteAssertion } from "../../config/sessions/transcript-write-context.js";
 import type { ModelRequestHeaders } from "../../llm/types.js";
@@ -15,12 +17,21 @@ import {
 } from "../embedded-agent-runner/compaction-safety-timeout.js";
 import {
   matchesIdleCompactionHistory,
+  resolveIdleCompactionAppend,
   resolveIdleCompactionSource,
+  settleIdleCompactionAppend,
 } from "../prompt-cache-idle-compaction.js";
-import type { PromptCacheIdleCompaction } from "../prompt-cache-keep-warm-candidates.js";
+import {
+  promptCacheKeepWarmState,
+  type PromptCacheIdleCompaction,
+} from "../prompt-cache-keep-warm-candidates.js";
 import { estimateContextTokens, type CompactionResult } from "../runtime/index.js";
 import { AgentSessionInspection } from "./agent-session-inspection.js";
-import { agentSessionRunWarmCompaction, type AgentSessionConfig } from "./agent-session-types.js";
+import {
+  agentSessionRecoverPreparedCompaction,
+  agentSessionRunWarmCompaction,
+  type AgentSessionConfig,
+} from "./agent-session-types.js";
 import { compactionErrorMessage } from "./agent-session-utils.js";
 import { formatNoModelSelectedMessage } from "./auth-guidance.js";
 import {
@@ -41,6 +52,7 @@ import {
 } from "./compaction/request-budget.js";
 import { SAFETY_MARGIN, estimateCompactionHistoryTokens } from "./context-token-pressure.js";
 import { generateSessionEntryId } from "./session-manager-id.js";
+import type { CompactionEntry } from "./session-manager-types.js";
 import { withSessionManagerWrite } from "./session-manager-write-admission.js";
 import { recordSessionModelUsage } from "./session-model-usage.js";
 import type { SettingsManager } from "./settings-manager.js";
@@ -50,6 +62,11 @@ import type { SettingsManager } from "./settings-manager.js";
  * appended user item. Resolves to the provider's reply, whatever its stop reason.
  */
 export type WarmCheckpointSummary = CheckpointRequest;
+
+const unselectedCheckpoint = {
+  status: "skipped",
+  reason: "The stored checkpoint is outside the selected branch view",
+} as const;
 
 type CompactionReason = "manual" | "threshold";
 // onSummaryReady marks the end of summary generation; later waits are persistence, not summary.
@@ -194,6 +211,92 @@ export abstract class AgentSessionCompaction extends AgentSessionInspection {
       }
       this.reconnectToAgent();
     }
+  }
+
+  private publishCompactionContext(
+    result: CompactionResult,
+    estimate: (messages: AgentMessage[]) => number,
+    onReplaced: typeof this.onContextReplaced,
+    messages = this.sessionManager.buildSessionContext().messages,
+  ) {
+    this.agent.state.messages = sanitizeCompactionReplayMessages(messages);
+    const tokensAfter = estimate(this.agent.state.messages);
+    onReplaced?.(tokensAfter, result.tokensBefore, result.details);
+    return tokensAfter;
+  }
+
+  private async notifyCompactionExtension(
+    entryId: string,
+    fromExtension: boolean,
+    recovered?: CompactionEntry,
+  ) {
+    const entry = recovered ?? this.sessionManager.getEntry(entryId);
+    if (this.currentExtensionRunner && entry?.type === "compaction") {
+      await this.currentExtensionRunner.emit({
+        type: "session_compact",
+        compactionEntry: entry,
+        fromExtension,
+      });
+    }
+  }
+
+  async [agentSessionRecoverPreparedCompaction](
+    idle: PromptCacheIdleCompaction,
+    hooksHandled: boolean,
+    signal?: AbortSignal,
+  ) {
+    const pending = idle.pendingAppend;
+    if (!pending) {
+      return undefined;
+    }
+    const assertActive = () => {
+      signal?.throwIfAborted();
+      this.assertContextReplacementActive?.();
+    };
+    assertActive();
+    const checkpoint = await resolveIdleCompactionAppend(idle, this.sessionManager, signal);
+    assertActive();
+    if (!checkpoint) {
+      throw new Error("Cannot verify the prepared compaction write from the selected transcript");
+    }
+    settleIdleCompactionAppend(idle, checkpoint === "unselected");
+    if (typeof checkpoint === "string") {
+      this.emit({
+        type: "compaction_end",
+        reason: "threshold",
+        itemId: pending.itemId,
+        outcome:
+          checkpoint === "unselected"
+            ? unselectedCheckpoint
+            : { status: "failed", reason: "The prepared compaction was not committed" },
+        ...(hooksHandled ? { hooksHandled: true } : {}),
+      });
+      return undefined;
+    }
+    const entry = "entry" in checkpoint ? checkpoint.entry : checkpoint;
+    const budget = this.modelWindowRequestBudget();
+    const tokensAfter = this.publishCompactionContext(
+      idle.result,
+      (messages) =>
+        budget
+          ? estimateCompactedRequestTokens(messages, { ...budget, pendingTokens: 0 })
+          : estimateContextTokens(messages).tokens,
+      this.onContextReplaced,
+      "entry" in checkpoint ? checkpoint.messages : undefined,
+    );
+    await this.notifyCompactionExtension(
+      entry.id,
+      entry.fromHook === true,
+      "entry" in checkpoint ? entry : undefined,
+    );
+    const outcome = { status: "completed" as const, result: idle.result, tokensAfter };
+    this.emitCompletedCompaction(
+      "threshold",
+      pending.itemId,
+      outcome,
+      hooksHandled ? { hooksHandled: true } : {},
+    );
+    return outcome;
   }
 
   private emitCompletedCompaction(
@@ -512,6 +615,7 @@ export abstract class AgentSessionCompaction extends AgentSessionInspection {
         }
         assertContextReplacementActive?.();
       };
+      const preparedIdle = completedCompaction === idle?.result ? idle : undefined;
       const append = () =>
         this.sessionManager.appendCompactionAsync(
           completedCompaction.summary,
@@ -521,35 +625,77 @@ export abstract class AgentSessionCompaction extends AgentSessionInspection {
           fromExtension,
           { itemId: options.itemId },
           tokensAfter,
+          preparedIdle ? options.itemId : undefined,
         );
       const target = this.sessionManager.getSessionTarget();
-      const entryId = await (target
-        ? withSessionTranscriptWriteAssertion(target, assertCommitCurrent, append)
-        : append());
-      const sessionContext = this.sessionManager.buildSessionContext();
-      // Publish the committed replacement and accounting together after its receipt.
-      this.agent.state.messages = sanitizeCompactionReplayMessages(sessionContext.messages);
-      const committedTokensAfter = estimateTokensAfter(this.agent.state.messages);
-      onContextReplaced?.(
-        committedTokensAfter,
-        completedCompaction.tokensBefore,
-        completedCompaction.details,
-      );
-      return { entryId, tokensAfter: committedTokensAfter };
+      if (preparedIdle) {
+        promptCacheKeepWarmState.held.beginAppend(preparedIdle, {
+          itemId: options.itemId,
+          before: captureSessionModelContextView(this.sessionManager),
+        });
+      }
+      let recovered: { entry: CompactionEntry; messages: AgentMessage[] } | undefined;
+      let entryId: string;
+      try {
+        entryId = await (target
+          ? withSessionTranscriptWriteAssertion(target, assertCommitCurrent, append)
+          : append());
+      } catch (error) {
+        if (!preparedIdle) {
+          throw error;
+        }
+        if (error instanceof SqliteTranscriptMutationConflictError) {
+          promptCacheKeepWarmState.held.settleAppend(preparedIdle);
+          throw error;
+        }
+        await this.sessionManager.reloadPersistedTranscriptAsync(options.signal);
+        assertCommitCurrent();
+        const checkpoint = await resolveIdleCompactionAppend(
+          preparedIdle,
+          this.sessionManager,
+          options.signal,
+        );
+        assertCommitCurrent();
+        if (!checkpoint) {
+          throw error;
+        }
+        if (typeof checkpoint === "string") {
+          settleIdleCompactionAppend(preparedIdle, checkpoint === "unselected");
+          if (checkpoint === "unselected") {
+            return unselectedCheckpoint;
+          }
+          throw error;
+        }
+        if ("entry" in checkpoint) {
+          recovered = checkpoint;
+          entryId = checkpoint.entry.id;
+        } else {
+          entryId = checkpoint.id;
+        }
+      }
+      if (preparedIdle) {
+        promptCacheKeepWarmState.held.settleAppend(preparedIdle);
+      }
+      return {
+        entryId,
+        recoveredEntry: recovered?.entry,
+        tokensAfter: this.publishCompactionContext(
+          completedCompaction,
+          estimateTokensAfter,
+          onContextReplaced,
+          recovered?.messages,
+        ),
+      };
     });
     if (committed === undefined) {
       return { status: "aborted" };
     }
-    const { entryId: compactionEntryId, tokensAfter } = committed;
-
-    const savedCompactionEntry = this.sessionManager.getEntry(compactionEntryId);
-    if (this.currentExtensionRunner && savedCompactionEntry?.type === "compaction") {
-      await this.currentExtensionRunner.emit({
-        type: "session_compact",
-        compactionEntry: savedCompactionEntry,
-        fromExtension,
-      });
+    if ("status" in committed) {
+      return committed;
     }
+    const { entryId, recoveredEntry, tokensAfter } = committed;
+
+    await this.notifyCompactionExtension(entryId, fromExtension, recoveredEntry);
 
     return { status: "completed", result: completedCompaction, tokensAfter };
   }
@@ -593,6 +739,9 @@ export abstract class AgentSessionCompaction extends AgentSessionInspection {
       this.emitCompletedCompaction("threshold", itemId, outcome, hooksHandled);
       return outcome;
     } catch (error) {
+      if (warm.precomputed?.pendingAppend) {
+        throw error;
+      }
       if (abortController.signal.aborted) {
         this.emit({
           type: "compaction_end",

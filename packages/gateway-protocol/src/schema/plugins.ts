@@ -16,7 +16,7 @@ import {
 import { McpAuthStatusResultSchema } from "./mcp-auth-status.js";
 import { PluginCatalogInstallActionSchema } from "./plugin-catalog-install.js";
 import { PluginSdkDeprecationNoticeSchema } from "./plugin-compatibility.js";
-import { PluginCredentialDescriptorSchema } from "./plugin-credentials.js";
+import { PluginCredentialDescriptorSchema } from "./plugin-credentials-schemas.js";
 import {
   PluginDiscoveryCategorySchema,
   PluginDiscoveryIconKeySchema,
@@ -303,6 +303,8 @@ export const PluginCatalogEntrySchema = closedObject({
   category: Type.Optional(NonEmptyString),
   /** True when the plugin has an install record and can be removed via plugins.uninstall. */
   removable: Type.Optional(Type.Boolean()),
+  /** Stored shared OAuth state for this enabled plugin's operator-configured HTTP servers. */
+  mcpAuth: Type.Optional(McpAuthStatusResultSchema.properties.servers),
 });
 
 /** Omit projection for the full inventory. */

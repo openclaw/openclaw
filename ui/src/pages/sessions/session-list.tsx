@@ -1,6 +1,7 @@
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import { createMemo, createSignal, For, Show } from "solid-js";
 import type { GatewaySessionRow } from "../../api/types.ts";
+import { Icon } from "../../components/solid/icon.tsx";
 import { normalizeAgentLabel } from "../../lib/agents/display.ts";
 import { presenceViewerLabel } from "../../lib/presence-users.ts";
 import { t } from "../../lib/reactive/i18n.ts";
@@ -17,11 +18,11 @@ import { getAgentIdentity, SessionRow } from "./session-row.tsx";
 import { categoryDropHandlers } from "./sessions-filters.tsx";
 import type { SessionsProps } from "./view-types.ts";
 
-type SessionListGroup = SessionRowGroup & { label?: string };
+type SessionListGroup = SessionRowGroup & { label?: string; collapsed?: true };
 
 const PINNED_GROUP_ID = "\u0000pinned";
 
-export function labelAgentGroups(
+function labelAgentGroups(
   groups: SessionRowGroup[],
   props: Pick<SessionsProps, "agents" | "agentIdentityById">,
 ): SessionListGroup[] {
@@ -141,10 +142,17 @@ export function projectSessionList(
 export function limitSessionList(
   projection: SessionListProjection,
   count: number,
+  pinnedCollapsed: boolean,
 ): SessionListProjection & { hiddenCount: number } {
   let remaining = count;
+  let collapsedCount = 0;
   const groups: SessionListGroup[] = [];
   for (const group of projection.groups) {
+    if (pinnedCollapsed && group.id === PINNED_GROUP_ID) {
+      collapsedCount = group.rows.length;
+      groups.push({ ...group, rows: [], collapsed: true });
+      continue;
+    }
     if (remaining <= 0) {
       break;
     }
@@ -157,12 +165,16 @@ export function limitSessionList(
     groups,
     subagents: projection.subagents,
     rootKeys,
-    hiddenCount: projection.rootKeys.length - rootKeys.length,
+    hiddenCount: projection.rootKeys.length - rootKeys.length - collapsedCount,
   };
 }
 
 export function SessionList(
-  props: SessionsProps & { projection: SessionListProjection; selecting: boolean },
+  props: SessionsProps & {
+    projection: SessionListProjection;
+    selecting: boolean;
+    onTogglePinned: () => void;
+  },
 ) {
   const [openParents, setOpenParents] = createSignal<ReadonlySet<string>>(new Set());
   const toggleSubagents = (key: string) =>
@@ -192,11 +204,27 @@ export function SessionList(
               onDrop={(event: DragEvent) => drop()?.drop?.(event)}
             >
               <Show when={label()}>
-                <div class="session-list__heading" aria-hidden="true">
-                  {label()}
-                </div>
+                {group().id === PINNED_GROUP_ID ? (
+                  <button
+                    type="button"
+                    class="session-list__heading session-list__disclosure"
+                    aria-expanded={group().collapsed ? "false" : "true"}
+                    onClick={() => props.onTogglePinned()}
+                  >
+                    {label()}
+                    <Icon name={group().collapsed ? "chevronRight" : "chevronDown"} />
+                  </button>
+                ) : (
+                  <div class="session-list__heading" aria-hidden="true">
+                    {label()}
+                  </div>
+                )}
               </Show>
-              <div class="session-list__rows" role="list">
+              <div
+                class="session-list__rows"
+                role="list"
+                aria-hidden={group().collapsed ? "true" : undefined}
+              >
                 <For each={group().rows} keyed={(row) => row.key}>
                   {(row, index) => (
                     <SessionRow
