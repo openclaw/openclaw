@@ -111,6 +111,8 @@ NODE
   done
 }
 
+# iOS draws these full-bleed and applies its own mask, so both appearances are
+# opaque squares. sRGB is declared so the colors do not depend on the reader.
 check_artwork() {
   local name
   for name in "${icon_sets[@]}"; do
