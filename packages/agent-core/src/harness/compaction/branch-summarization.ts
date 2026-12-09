@@ -182,10 +182,13 @@ export async function generateBranchSummary(
       CHARS_PER_TOKEN_ESTIMATE,
   );
   const contextWindow = model.contextWindow || 128000;
+  const defaultSummaryOutputTokens = model.reasoning
+    ? REASONING_BRANCH_SUMMARY_OUTPUT_TOKENS
+    : BRANCH_SUMMARY_OUTPUT_TOKENS;
   const maxSummaryOutputTokens = Math.min(
-    model.reasoning ? REASONING_BRANCH_SUMMARY_OUTPUT_TOKENS : BRANCH_SUMMARY_OUTPUT_TOKENS,
+    defaultSummaryOutputTokens,
     Math.max(1, Math.floor(contextWindow / 4)),
-    model.maxTokens > 0 ? model.maxTokens : 2048,
+    model.maxTokens > 0 ? model.maxTokens : defaultSummaryOutputTokens,
   );
   // Preserve usable caller reservations; only an impossible reservation may
   // fall back before its nonpositive budget disables history bounds entirely.

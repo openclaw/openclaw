@@ -224,6 +224,24 @@ describe("branch summarization", () => {
     expect(capture.readCapture().maxOutputTokens).toBe(4096);
   });
 
+  it.each([
+    { reasoning: true, maxTokens: undefined, expected: 8192 },
+    { reasoning: true, maxTokens: 0, expected: 8192 },
+    { reasoning: false, maxTokens: undefined, expected: 2048 },
+  ])(
+    "uses the default branch summary budget when reasoning=$reasoning and maxTokens=$maxTokens",
+    async ({ reasoning, maxTokens, expected }) => {
+      const model = {
+        ...createCompactionModel({ reasoning, contextWindow: 128_000 }),
+        maxTokens,
+      } as Model;
+      const capture = createCapturingStream(model);
+
+      expect((await capture.summarize([userEntry("Rename the flag.", 0)])).ok).toBe(true);
+      expect(capture.readCapture().maxOutputTokens).toBe(expected);
+    },
+  );
+
   it("charges sender-heavy entries before selecting a branch history budget", () => {
     const attributed = user("old", 1, { senderId: "alice-id", senderName: "A".repeat(256) });
     const recent = user("new", 2);
