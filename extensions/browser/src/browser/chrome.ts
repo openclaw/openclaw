@@ -940,10 +940,9 @@ async function launchOpenClawChromeLocked(
       }
 
       signal?.throwIfAborted();
-      const pid = spawned.pid;
       started = true;
       log.info(
-        `🦞 openclaw browser started (${exe.kind}) profile "${profile.name}" on 127.0.0.1:${profile.cdpPort} (pid ${pid})`,
+        `🦞 openclaw browser started (${exe.kind}) profile "${profile.name}" on 127.0.0.1:${profile.cdpPort} (pid ${running.pid})`,
       );
 
       return running;

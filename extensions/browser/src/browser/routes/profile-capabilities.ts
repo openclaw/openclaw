@@ -72,28 +72,33 @@ export function withBrowserProfileCapabilities(
           });
           return;
         }
-        if (path !== "/control" && isBrowserInputRoute(method, path)) {
+        const input = isBrowserInputRoute(method, path);
+        const operatorInput = toBoolean(req.query.operatorInput);
+        if (path !== "/control" && input) {
           const connId = req.requester?.connId;
           if (!admitBrowserInput(ctx.state(), profileCtx.profile, connId)) {
             return jsonError(res, 409, BROWSER_OPERATOR_CONTROL_MESSAGE);
           }
-          if (toBoolean(req.query.operatorInput) === true) {
+          if (operatorInput === true) {
             recordBrowserOperatorInput(ctx.state(), profileCtx.profile, connId);
           }
         }
-        const caller = getBrowserRequestScope()?.caller;
+        const scope = getBrowserRequestScope();
+        const previewAction =
+          path === "/act" && (body.kind === "resize" || body.kind === "evaluate");
+        const isBackgroundPoll =
+          (method === "GET" && ["/", "/doctor", "/tabs", "/control"].includes(path)) ||
+          (operatorInput === false && (!scope?.foregroundWork || !input || previewAction));
         if (
           isLocalManagedProfile(profileCtx.profile) &&
           !["/prewarm", "/screencast", "/stop", "/reset-profile"].includes(path) &&
-          (caller ||
-            (!["/", "/doctor", "/tabs", "/control"].includes(path) &&
-              toBoolean(req.query.operatorInput) !== false))
+          !isBackgroundPoll
         ) {
           const state = ctx.state();
           return await withManagedBrowserUse(
             state,
             state.profiles.get(profileCtx.profile.name),
-            caller,
+            scope?.caller,
             () => handler(...args),
           );
         }

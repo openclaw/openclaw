@@ -217,6 +217,7 @@ export function createProfileAvailability({
           return headless;
         }),
       };
+      actor.lifetime?.cancel();
       runtime.externalBrowserMode = observation;
     }
     await waitForProfileOperation(runtime.externalBrowserMode.headless, signal);
@@ -464,15 +465,14 @@ export function createProfileAvailability({
         signal,
       });
     } catch (err) {
+      actor.lifetime?.cancel();
       if (err instanceof ManagedChromeCleanupError) {
         if (registerProfileHandle(runtime, err.running)) {
           actor.blockedReason = "managed Chrome cleanup failed";
         }
         throw err;
       }
-      if (signal.aborted) {
-        throw err;
-      }
+      signal.throwIfAborted();
       // Missing-display rejection happens before a process launch. Do not let
       // repeated headed requests block the explicit headless recovery path.
       if (
@@ -585,6 +585,7 @@ export function createProfileAvailability({
         );
       }
       try {
+        signal.throwIfAborted();
         const ownsEndpoint = await isChromeCdpOwnedByPid(
           profile.cdpUrl,
           launched.pid,

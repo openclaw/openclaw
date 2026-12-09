@@ -56,6 +56,18 @@ function launchWithLifetime(pid: number) {
   return running;
 }
 
+function asAgent<T>(id: string, run: () => Promise<T>) {
+  return withBrowserRequestScope(
+    { foregroundWork: true, caller: { agentId: id, sessionKey: `agent:${id}:main` } },
+    run,
+  );
+}
+
+const previewPng = Buffer.from(
+  "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==",
+  "base64",
+);
+
 function blankPage(id: string) {
   return {
     id,
@@ -170,6 +182,52 @@ describe("browser server-context ensureBrowserAvailable", () => {
     );
   });
 
+  it.each(["exited", "failed"] as const)(
+    "retains no deadline after a child %s during startup",
+    async (mode) => {
+      const { profile, runtime } = setupEnsureBrowserAvailableHarness({
+        resolvedOverrides: { idleTimeoutSeconds: 1, hardTimeoutSeconds: 2 },
+      });
+      const child = fakeRunning(9010);
+      chrome.launch.mockImplementation(async (_config, _profile, options) => {
+        if (mode === "exited") {
+          Object.assign(child.proc, { exitCode: 1 });
+        }
+        options?.onSpawn?.(child);
+        if (mode === "failed") {
+          throw new Error("fixture launch failure");
+        }
+        expect(getProfileLifecycle(runtime).lifetime).toBeUndefined();
+        return child;
+      });
+      await expect(profile.ensureBrowserAvailable()).rejects.toThrow(
+        mode === "exited" ? "exited before adoption" : "fixture launch failure",
+      );
+      expect(getProfileLifecycle(runtime).lifetime).toBeUndefined();
+      await vi.advanceTimersByTimeAsync(5000);
+      expect(deadlineLog).not.toHaveBeenCalled();
+      expect(chrome.stop).not.toHaveBeenCalled();
+    },
+  );
+
+  it("cannot adopt a child whose hard deadline expires during the final ownership check", async () => {
+    const { profile, runtime } = setupEnsureBrowserAvailableHarness({
+      resolvedOverrides: { hardTimeoutSeconds: 1 },
+    });
+    const child = launchWithLifetime(1203);
+    const { entered, result } = deferResult(chrome.ownsCdp);
+    const start = expect(profile.ensureBrowserAvailable()).rejects.toThrow("hard-timeout");
+    await entered.promise;
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(getProfileLifecycle(runtime).transitionReason).toBe("hard-timeout");
+    result.resolve(true);
+    await start;
+    await getProfileLifecycle(runtime).tail;
+    expect(chrome.stop).toHaveBeenCalledWith(child);
+    expect(runtime.running).toBeNull();
+    expect(getProfileLifecycle(runtime).lifetime).toBeUndefined();
+  });
+
   it("protects B's active work from idle expiry but interrupts shared Chrome at the hard cap", async () => {
     const { ctx, runtime } = setupEnsureBrowserAvailableHarness({
       resolvedOverrides: { idleTimeoutSeconds: 2, hardTimeoutSeconds: 5 },
@@ -177,8 +235,6 @@ describe("browser server-context ensureBrowserAvailable", () => {
     const { dispatch } = createBrowserRouteDispatcher(ctx);
     const running = launchWithLifetime(1203);
     chrome.reachable.mockImplementation(async () => runtime.running === running);
-    const asAgent = (id: string, run: () => Promise<unknown>) =>
-      withBrowserRequestScope({ caller: { agentId: id, sessionKey: `agent:${id}:main` } }, run);
     await expect(
       asAgent("a", () => dispatch({ method: "POST", path: "/start" })),
     ).resolves.toMatchObject({ status: 200 });
@@ -202,7 +258,34 @@ describe("browser server-context ensureBrowserAvailable", () => {
     expect(await b).not.toMatchObject({ status: 200 });
   });
 
-  it.each(["idle", "disabled", "attached"] as const)(
+  it("keeps unbound proxy work alive with operatorInput=false, without attributing a caller", async () => {
+    const { ctx, runtime } = setupEnsureBrowserAvailableHarness({
+      resolvedOverrides: { idleTimeoutSeconds: 1 },
+    });
+    const { dispatch } = createBrowserRouteDispatcher(ctx);
+    const running = launchWithLifetime(9001);
+    chrome.reachable.mockImplementation(async () => runtime.running === running);
+    await dispatch({ method: "POST", path: "/start" });
+    await vi.advanceTimersByTimeAsync(500);
+    const { entered, result } = deferResult(chrome.ready);
+    const work = withBrowserRequestScope({ foregroundWork: true }, () =>
+      dispatch({ method: "POST", path: "/start", query: { operatorInput: false } }),
+    );
+    await entered.promise;
+    await vi.advanceTimersByTimeAsync(2000);
+    expect(deadlineLog).not.toHaveBeenCalled();
+    result.resolve(true);
+    await expect(work).resolves.toMatchObject({ status: 200 });
+    await vi.advanceTimersByTimeAsync(1000);
+    await getProfileLifecycle(runtime).tail;
+    expect(chrome.stop).toHaveBeenCalledExactlyOnceWith(running);
+    expect(deadlineLog).toHaveBeenCalledWith(
+      expect.any(String),
+      expect.objectContaining({ reason: "idle-timeout", agentIds: [], sessionKeys: [] }),
+    );
+  });
+
+  it.each(["idle", "disabled", "attached", "pre-existing"] as const)(
     "only expires idle, owned Chrome (%s)",
     async (mode) => {
       const { ctx, runtime } = setupEnsureBrowserAvailableHarness({
@@ -213,7 +296,7 @@ describe("browser server-context ensureBrowserAvailable", () => {
       const { dispatch } = createBrowserRouteDispatcher(ctx);
       const running = launchWithLifetime(1203);
       chrome.reachable.mockImplementation(
-        async () => mode === "attached" || runtime.running === running,
+        async () => mode === "attached" || mode === "pre-existing" || runtime.running === running,
       );
       const start = () => dispatch({ method: "POST", path: "/start" });
       await expect(start()).resolves.toMatchObject({ status: 200 });
@@ -222,15 +305,31 @@ describe("browser server-context ensureBrowserAvailable", () => {
       await vi.advanceTimersByTimeAsync(1500);
       expect(chrome.stop).not.toHaveBeenCalled();
       if (mode === "idle") {
-        vi.spyOn(cdp, "fetchJson").mockResolvedValue([]);
-        await expect(dispatch({ method: "GET", path: "/tabs" })).resolves.toMatchObject({
-          status: 200,
-        });
+        vi.spyOn(cdp, "fetchJson").mockResolvedValue([blankPage("preview")]);
+        vi.spyOn(cdpActions, "getCurrentHistoryUrlViaCdp").mockResolvedValue("about:blank");
+        vi.spyOn(cdpActions, "captureScreenshot").mockResolvedValue(previewPng);
+        for (const path of ["/tabs", "/", "/control", "/doctor"]) {
+          await expect(
+            asAgent("poller", () => dispatch({ method: "GET", path })),
+          ).resolves.toMatchObject({ status: 200 });
+        }
+        await expect(
+          asAgent("dashboard", () =>
+            dispatch({
+              method: "POST",
+              path: "/screenshot",
+              query: { operatorInput: "false" },
+              body: { targetId: "preview" },
+            }),
+          ),
+        ).resolves.toMatchObject({ status: 200 });
         await vi.advanceTimersByTimeAsync(500);
+        await getProfileLifecycle(runtime).tail;
         expect(chrome.stop).toHaveBeenCalledExactlyOnceWith(running);
+        expect(chromeModule.stopOwnedOpenClawChrome).not.toHaveBeenCalled();
         expect(deadlineLog).toHaveBeenCalledWith(
           expect.any(String),
-          expect.objectContaining({ reason: "idle-timeout" }),
+          expect.objectContaining({ reason: "idle-timeout", agentIds: [], sessionKeys: [] }),
         );
         const replacement = launchWithLifetime(1204);
         await expect(start()).resolves.toMatchObject({ status: 200 });
@@ -239,6 +338,9 @@ describe("browser server-context ensureBrowserAvailable", () => {
       } else {
         await vi.advanceTimersByTimeAsync(10_000);
         expect(chrome.stop).not.toHaveBeenCalled();
+        if (mode !== "disabled") {
+          expectNoProcessChanges();
+        }
         expect(chromeModule.stopOwnedOpenClawChrome).not.toHaveBeenCalled();
       }
     },
@@ -307,12 +409,7 @@ describe("browser server-context ensureBrowserAvailable", () => {
     });
     await entered.promise;
     await vi.advanceTimersByTimeAsync(30_000);
-    result.resolve(
-      Buffer.from(
-        "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==",
-        "base64",
-      ),
-    );
+    result.resolve(previewPng);
     await expect(screenshot).resolves.toMatchObject({ status: 200 });
     expect(runtime.running).toBe(running);
   });

@@ -10,17 +10,19 @@ import type * as ChromeDiagnostics from "./chrome.diagnostics.js";
 import type { ResolvedBrowserProfile } from "./config.js";
 import { resolveBrowserConfig } from "./config.js";
 
-const { spawnMock, readVersionMock, diagnoseMock, logInfo, logError } = vi.hoisted(() => ({
+const { spawnMock, readVersionMock, diagnoseMock, logInfo, logError, logWarn } = vi.hoisted(() => ({
   spawnMock: vi.fn(),
   readVersionMock: vi.fn(),
   diagnoseMock: vi.fn(),
   logInfo: vi.fn(),
   logError: vi.fn(),
+  logWarn: vi.fn(),
 }));
 
 vi.mock("openclaw/plugin-sdk/logging-core", async (importOriginal) => ({
   ...(await importOriginal<typeof import("openclaw/plugin-sdk/logging-core")>()),
   createSubsystemLogger: () => ({
+    warn: logWarn,
     child: () => ({ info: logInfo, error: logError, warn: vi.fn(), debug: vi.fn() }),
   }),
 }));
@@ -86,6 +88,9 @@ vi.mock("./chrome.profile-lifecycle-lock.js", async (importOriginal) => ({
 
 import { prepareProfileFilesystem } from "../../profile-filesystem.js";
 import { launchOpenClawChrome, ManagedChromeCleanupError } from "./chrome.js";
+import { createBrowserRouteContext } from "./server-context.js";
+import { getProfileLifecycle } from "./server-context.lifecycle.js";
+import { makeBrowserServerState } from "./server-context.test-harness.js";
 
 function makeProc() {
   const proc = Object.assign(new EventEmitter(), {
@@ -182,6 +187,41 @@ describe("managed Chrome early child exit", () => {
       expectDetached(proc);
     },
   );
+
+  it("kills the exact child and preserves hard-timeout through a real aborted CDP wait during launch", async () => {
+    const state = makeBrowserServerState({
+      profile,
+      resolvedOverrides: {
+        ...resolved,
+        defaultProfile: profile.name,
+        profiles: { [profile.name]: profile },
+        hardTimeoutSeconds: 1,
+      },
+    });
+    const ctx = createBrowserRouteContext({ getState: () => state }).forProfile();
+    const runtime = state.profiles.get(profile.name)!;
+    const waiting = Promise.withResolvers<void>();
+    const timers = await vi.importActual<typeof TimerPromises>("node:timers/promises");
+    readVersionMock.mockImplementation(async (_url, _timeout, _policy, signal: AbortSignal) => {
+      if (!spawnMock.mock.calls.length) {
+        throw new Error("not running");
+      }
+      waiting.resolve();
+      await timers.setTimeout(60_000, undefined, { signal });
+    });
+    const start = expect(ctx.ensureBrowserAvailable()).rejects.toThrow("hard-timeout");
+    await waiting.promise;
+    await vi.advanceTimersByTimeAsync(1000);
+    await start;
+    await getProfileLifecycle(runtime).tail;
+    expect(proc.kill).toHaveBeenCalledWith("SIGKILL");
+    expect(logWarn).toHaveBeenCalledWith(
+      expect.any(String),
+      expect.objectContaining({ reason: "hard-timeout", pid: proc.pid }),
+    );
+    expect(runtime.running).toBeNull();
+    expect(getProfileLifecycle(runtime).lifetime).toBeUndefined();
+  });
 
   it("waits for a slow CDP command before logging success", async () => {
     readVersionMock.mockResolvedValue(readyVersion);

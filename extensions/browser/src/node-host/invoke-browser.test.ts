@@ -165,6 +165,20 @@ describe("runBrowserProxyCommand", () => {
     ({ runBrowserProxyCommand } = await import("./invoke-browser.js"));
   });
 
+  it("marks an unbound proxy action as foreground without inventing an identity", async () => {
+    const { getBrowserRequestScope } = await import("../browser/request-scope.js");
+    routes.dispatch.mockImplementationOnce(async () => {
+      expect(getBrowserRequestScope()?.foregroundWork).toBe(true);
+      expect(getBrowserRequestScope()?.caller).toBeUndefined();
+      return okResponse;
+    });
+    await invoke("/act", {
+      method: "POST",
+      query: { operatorInput: false },
+      body: { kind: "click" },
+    });
+  });
+
   it("retries a disabled browser startup", async () => {
     control.startBrowserControlServiceFromConfig.mockResolvedValueOnce(null);
     routes.dispatch.mockResolvedValue(okResponse);

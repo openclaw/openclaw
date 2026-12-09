@@ -424,12 +424,15 @@ export async function runBrowserProxyCommand(
   try {
     response = await withTimeout(
       (signal) =>
-        sessionKey
-          ? withBrowserRequestScope(
-              { caller: { sessionKey, agentId: parseAgentSessionKey(sessionKey)?.agentId } },
-              () => dispatch(signal),
-            )
-          : dispatch(signal),
+        withBrowserRequestScope(
+          {
+            foregroundWork: true,
+            caller: sessionKey
+              ? { sessionKey, agentId: parseAgentSessionKey(sessionKey)?.agentId }
+              : undefined,
+          },
+          () => dispatch(signal),
+        ),
       remainingTimeoutMs,
       "browser proxy request",
     );

@@ -8,6 +8,7 @@ export type BrowserCaller = { agentId?: string; sessionKey?: string };
 
 type BrowserRequestScope = {
   caller?: BrowserCaller;
+  foregroundWork?: true;
   managedOnly?: true;
   /** Host-prepared local execution parity, never read from tool arguments. */
   allowLocalLoopback?: boolean;

@@ -432,6 +432,7 @@ export async function requestBrowserDashboard(
   return await serializeDashboardOperation(request, authority, (definition, current) =>
     withBrowserRequestScope(
       {
+        foregroundWork: true,
         caller: { sessionKey: definition.sessionKey, agentId: definition.agentId },
         assertCurrent: () => assertDefinitionCurrent(definition, current),
       },

@@ -60,18 +60,21 @@ function execute(
   return createBrowserTool(options).execute("call-1", input, signal);
 }
 
-it("attributes an explicit browser start to the tool's session", async () => {
-  const caller = { agentId: "a", sessionKey: "agent:a:main" };
-  client.browserStart.mockImplementationOnce(async () => {
-    expect(getBrowserRequestScope()?.caller).toEqual(caller);
-    return {};
-  });
-  await execute(
-    { action: "start", target: "host" },
-    { agentSessionKey: caller.sessionKey, agentId: caller.agentId },
-  );
-  expect(client.browserStart).toHaveBeenCalledOnce();
-});
+it.each([{ caller: undefined }, { caller: { agentId: "a", sessionKey: "agent:a:main" } }])(
+  "marks an explicit browser start as foreground with optional caller %j",
+  async ({ caller }) => {
+    client.browserStart.mockImplementationOnce(async () => {
+      expect(getBrowserRequestScope()?.foregroundWork).toBe(true);
+      expect(getBrowserRequestScope()?.caller).toEqual(caller);
+      return {};
+    });
+    await execute(
+      { action: "start", target: "host" },
+      { agentSessionKey: caller?.sessionKey, agentId: caller?.agentId },
+    );
+    expect(client.browserStart).toHaveBeenCalledOnce();
+  },
+);
 
 function durableOwnership(nativeTargetId: string) {
   return {
