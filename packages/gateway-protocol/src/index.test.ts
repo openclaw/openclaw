@@ -192,6 +192,21 @@ describe("Talk request policy", () => {
     },
   );
 
+  it("bounds session context and accepts it only for Talk session creation", () => {
+    const request = { sessionKey: "agent:main:main" };
+    const validate = p.validateTalkSessionCreateParams;
+    expect(validate({ ...request, sessionContext: "Outbound call to a dental practice." })).toBe(
+      true,
+    );
+    expect(validate({ ...request, sessionContext: "x".repeat(4_000) })).toBe(true);
+    for (const sessionContext of ["", " \n\t", "x".repeat(4_001), 42, null]) {
+      expect(validate({ ...request, sessionContext })).toBe(false);
+    }
+    expect(p.validateTalkClientCreateParams({ ...request, sessionContext: "Outbound call." })).toBe(
+      false,
+    );
+  });
+
   it("accepts only the Gateway-owned control descriptor", () => {
     const result = {
       provider: "openai",

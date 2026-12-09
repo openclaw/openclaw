@@ -461,6 +461,7 @@ describe("session-only dictation admission", () => {
     ["talk.session.create", { sessionKey, mode: "realtime" }],
     ["talk.session.create", { sessionKey, mode: "transcription", provider: "other" }],
     ["talk.session.create", { sessionKey, mode: "transcription", model: "other" }],
+    ["talk.session.create", { sessionKey, mode: "transcription", sessionContext: "context" }],
     ["talk.dictation.recovery", {}],
     ["talk.dictation.recovery", { sessionKey }],
     ["talk.dictation.recovery", { sessionKey: " ", recordingId: "recording" }],
