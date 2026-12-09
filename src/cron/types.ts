@@ -361,7 +361,7 @@ export type CronJobState = Omit<
   };
   /** Exact startup catch-up slot protected from future-slot repair across restarts. */
   startupCatchupAtMs?: number;
-  restartRetryAtMs?: number;
+  restartRetryConsumed?: true;
   /** Exact paced completion slot protected from future-slot repair until consumed. */
   pacedNextRunAtMs?: number;
   /** Exact occurrence retained across a manual run; authored one-shots survive pause. */
@@ -543,7 +543,7 @@ type CronJobStateInput = Partial<
     | "streamSourceIdentity"
     | "sourceIdentity"
     | "runningReceiptId"
-    | "restartRetryAtMs"
+    | "restartRetryConsumed"
     | "conditionCheckReceiptId"
     | "runSlotWaitReceiptId"
     | "runSlotWaitProvider"

@@ -79,9 +79,12 @@ it("persists and edits ordinary automation policy through the public Cron bounda
         payload: { message: prompt, skipIfScratchEmpty: false, includeReasoning: false },
         delivery: { mode: "announce", channel: "telegram", to: "synthetic-owner" },
       });
-      expect(validateCronUpdateParams({ id: job.id, patch: { restartRetry: "always" } })).toBe(
-        false,
-      );
+      expect(
+        validateCronUpdateParams({
+          id: job.id,
+          patch: normalizeCronJobPatch({ restartRetry: "always" }),
+        }),
+      ).toBe(false);
       await expect(
         cron.update(job.id, { payload: { kind: "systemEvent", text: "tick" } }),
       ).rejects.toThrow("restartRetry");
@@ -91,7 +94,9 @@ it("persists and edits ordinary automation policy through the public Cron bounda
         "owner delivery cannot specify a recipient or thread",
       );
       expect((await reload()).configRevision).toBe(edited.configRevision);
-      const clear = { restartRetry: null };
+      const clear = normalizeCronJobPatch({ restartRetry: null });
+      assert(clear);
+      expect(clear).toEqual({ restartRetry: null });
       expect(validateCronUpdateParams({ id: job.id, patch: clear })).toBe(true);
       await cron.update(job.id, clear);
       expect(await reload()).not.toHaveProperty("restartRetry");

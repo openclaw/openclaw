@@ -6,6 +6,7 @@ import { formatErrorMessageWithCode } from "../../infra/errors.js";
 import { pruneMapToMaxSize } from "../../infra/map-size.js";
 import { firstCronActiveTimeInRange, OUTSIDE_CRON_ACTIVE_HOURS } from "../active-hours.js";
 import { isCronJobActive } from "../active-jobs.js";
+import { isPluginCommandCronJob } from "../plugin-command-schedule.js";
 import { coerceFiniteScheduleNumber } from "../schedule-number.js";
 import { computeNextRunAtMs, computePreviousRunAtMs } from "../schedule.js";
 import {
@@ -17,7 +18,7 @@ import { resolveCronStaggerMs } from "../stagger.js";
 import { hasCanonicalCronDeliveryMode } from "../store/delivery-codec.js";
 import type { CronScheduleMaintenanceOptions } from "../store/runtime-worker.types.js";
 import { resolveCronStreamBatching } from "../stream-schedule.js";
-import type { CronJob, CronSchedule } from "../types.js";
+import type { CronJob, CronSchedule, CronStoredJob } from "../types.js";
 import { autoDisableCronJob } from "./auto-disable.js";
 import {
   computeOneShotNextRunAtMs,
@@ -28,24 +29,23 @@ import type { CronJobPolicyContext, CronServiceState, DeferredCronNotifications 
 import { cronTimerWakeAtMs, MIN_REFIRE_GAP_MS } from "./timer-constants.js";
 import { hasPendingCronTriggerInterval } from "./trigger-interval.js";
 
-export function hasPendingCronRestartRetry(job: CronJob): boolean {
+export function supportsCronRestartRetry(job: CronStoredJob): boolean {
   return (
-    job.state.restartRetryAtMs !== undefined && job.state.restartRetryAtMs === job.state.nextRunAtMs
+    job.payload.kind === "agentTurn" && isTimeScheduledJob(job) && !isPluginCommandCronJob(job)
   );
 }
 
 /** A new timer receipt owns continuation; never reopen the interrupted occurrence. */
 export function resolveCronRestartRetryAtMs(
-  job: CronJob,
+  job: CronStoredJob,
   startedAtMs: number,
   nowMs: number,
 ): number | undefined {
   if (
     !isJobEnabled(job) ||
     job.restartRetry === "none" ||
-    (job.restartRetry === "once" && hasPendingCronRestartRetry(job)) ||
-    job.payload.kind !== "agentTurn" ||
-    !isTimeScheduledJob(job)
+    job.state.restartRetryConsumed ||
+    !supportsCronRestartRetry(job)
   ) {
     return undefined;
   }
@@ -314,6 +314,7 @@ function isStaleFutureCronSlot(job: CronJob, nowMs: number): boolean {
   const nextRun = job.state.nextRunAtMs;
   if (
     job.schedule.kind !== "cron" ||
+    job.state.restartRetryConsumed ||
     !hasScheduledNextRunAtMs(nextRun) ||
     nowMs >= nextRun ||
     typeof job.state.queuedAtMs === "number" ||
@@ -618,6 +619,9 @@ export function recomputeJobNextRunAtMs(params: {
       }
     }
     if (params.job.state.nextRunAtMs !== newNext) {
+      if (isRecurringTimeSchedule(params.job.schedule)) {
+        delete params.job.state.restartRetryConsumed;
+      }
       params.job.state.nextRunAtMs = newNext;
       changed = true;
     }
@@ -663,6 +667,7 @@ function isExpiredCronScheduleRepairCandidate(
     typeof job.state.queuedAtMs !== "number" &&
     typeof job.state.runningAtMs !== "number" &&
     !active &&
+    !job.state.restartRetryConsumed &&
     job.state.admissionDeferred === undefined &&
     job.state.startupCatchupAtMs !== nextRunAtMs &&
     job.state.forcePreservedNextRunAtMs !== nextRunAtMs &&

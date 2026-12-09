@@ -13,7 +13,6 @@ import type { CronJobPatch, CronStoredJob } from "../types.js";
 import {
   computeJobNextRunAtMs,
   hasScheduledNextRunAtMs,
-  hasPendingCronRestartRetry,
   isJobEnabled,
   resolveFirstTriggerCheckAtMs,
   resolveJobLastRunStatus,
@@ -120,10 +119,11 @@ export function finalizeUpdatedJob(params: {
   if (
     !schedulingInputsChanged &&
     job.state.runningAtMs === undefined &&
-    hasPendingCronRestartRetry(job) &&
-    resolveCronJobConfigRevision(job) !== resolveCronJobConfigRevision(nextJob)
+    job.state.restartRetryConsumed &&
+    (nextJob.restartRetry === "none" ||
+      resolveCronJobConfigRevision(job) !== resolveCronJobConfigRevision(nextJob))
   ) {
-    delete nextJob.state.restartRetryAtMs;
+    delete nextJob.state.restartRetryConsumed;
     delete nextJob.state.startupCatchupAtMs;
     delete nextJob.state.admissionDeferred;
     if (nextJob.schedule.kind === "at") {
@@ -183,7 +183,7 @@ export function finalizeUpdatedJob(params: {
     // the old one and looks perpetually stale against the new slots.
     delete nextJob.state.admissionDeferred;
     nextJob.state.scheduleActivatedAtMs = now;
-    delete nextJob.state.restartRetryAtMs;
+    delete nextJob.state.restartRetryConsumed;
     nextJob.state.startupCatchupAtMs = undefined;
     // A paced timestamp is owned by the exact schedule, pacing bounds, and
     // trigger mode that produced it. Configuration changes release both the

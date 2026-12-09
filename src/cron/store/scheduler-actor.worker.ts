@@ -7,7 +7,6 @@ import { runOpenClawStateWriteTransaction } from "../../state/openclaw-state-db.
 import { tryResolveCronJobEffectiveAgentId } from "../agent-id.js";
 import { resolveCronJobConfigRevision } from "../config-revision.js";
 import {
-  hasPendingCronRestartRetry,
   computeJobPreviousRunAtOrBeforeMs,
   DEFAULT_ERROR_BACKOFF_SCHEDULE_MS,
   hasActiveCronRun,
@@ -400,7 +399,7 @@ function boundedCatchup(
         });
         if (
           wakeAtMs !== undefined &&
-          (hasPendingCronRestartRetry(job) ||
+          (job.state.restartRetryConsumed ||
             pendingOneShotFollowUpAtMs(job, resolveJobLastRunStatus(job)) !== undefined)
         ) {
           job.state.admissionDeferred = {

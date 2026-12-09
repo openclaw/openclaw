@@ -17,7 +17,6 @@ import {
   computeJobNextRunAtMs,
   DEFAULT_ERROR_BACKOFF_SCHEDULE_MS,
   errorBackoffMs,
-  hasPendingCronRestartRetry,
   isJobEnabled,
   isRecurringTimeSchedule,
   normalizeConsecutiveErrors,
@@ -104,7 +103,6 @@ export function applyJobResult(
       candidate,
       deferredNotifications: opts.deferredNotifications,
     });
-  const consumedRestartRetry = hasPendingCronRestartRetry(job);
   const previousScheduleState = {
     enabled: job.enabled,
     nextRunAtMs: job.state.nextRunAtMs,
@@ -241,9 +239,10 @@ export function applyJobResult(
     result.status === "ok"
       ? result.nextCheck
       : undefined;
-  const restartRetryAtMs = result.interruptedByRestart
-    ? resolveCronRestartRetryAtMs(job, result.startedAt, result.endedAt)
-    : undefined;
+  const restartRetryAtMs =
+    opts.scheduleMode !== "preserve" && result.interruptedByRestart
+      ? resolveCronRestartRetryAtMs(job, result.startedAt, result.endedAt)
+      : undefined;
   // Authored completion includes intentional silence and the admitted best-effort policy.
   const shouldDelete =
     ownsSchedule &&
@@ -263,7 +262,14 @@ export function applyJobResult(
     const nextRunAtMs = job.state.autoDisabled ? undefined : opts.replaySchedule?.nextRunAtMs;
     job.state.nextRunAtMs = nextRunAtMs === undefined ? undefined : scheduleNextRun(nextRunAtMs);
   };
+  let sameOccurrence =
+    !ownsSchedule ||
+    preserveOneShotSchedule ||
+    (opts.scheduleMode === "preserve" && !isOneShotSchedule);
   const finish = () => {
+    if (!sameOccurrence) {
+      delete job.state.restartRetryConsumed;
+    }
     if (opts.replaySchedule && job.schedule.kind !== "at") {
       applyReplaySchedule();
     }
@@ -319,9 +325,6 @@ export function applyJobResult(
     }
     if (ownsSchedule && job.schedule.kind === "at") {
       if (job.enabled && job.state.nextRunAtMs !== undefined) {
-        if (consumedRestartRetry && result.status === "error" && !preserveOneShotSchedule) {
-          job.state.restartRetryAtMs = job.state.nextRunAtMs;
-        }
         delete job.state.oneShotEnded;
       } else if (
         previousScheduleState.enabled &&
@@ -370,8 +373,14 @@ export function applyJobResult(
     } else if (restartRetryAtMs !== undefined) {
       job.state.nextRunAtMs = restartRetryAtMs;
       job.state.startupCatchupAtMs = restartRetryAtMs;
-      job.state.restartRetryAtMs = job.restartRetry === "once" ? restartRetryAtMs : undefined;
-    } else if (result.interruptedByRestart && job.restartRetry && isJobEnabled(job)) {
+      job.state.restartRetryConsumed = true;
+      sameOccurrence = true;
+    } else if (
+      opts.scheduleMode !== "preserve" &&
+      result.interruptedByRestart &&
+      (job.state.restartRetryConsumed || job.restartRetry === "none") &&
+      isJobEnabled(job)
+    ) {
       if (job.schedule.kind === "at") {
         job.enabled = false;
         job.state.oneShotEnded = true;
@@ -401,6 +410,7 @@ export function applyJobResult(
         if (retryDecision.retryable && retryDecision.backoffMs !== undefined) {
           const backoffAtMs = result.endedAt + retryDecision.backoffMs;
           if (scheduleNextRun(Math.max(backoffAtMs, retryFloorMs)) !== undefined) {
+            sameOccurrence = true;
             // A long provider reset must not hide the failure while the job waits.
             pendingTransientRetry =
               retryFloorMs <= backoffAtMs &&
@@ -531,9 +541,7 @@ export function applyJobResult(
             return finish();
           }
           if (retryNextRunAtMs < normalNext) {
-            if (consumedRestartRetry) {
-              job.state.restartRetryAtMs = retryNextRunAtMs;
-            }
+            sameOccurrence = true;
             pendingTransientRetry = holdsForRetry;
             state.deps.log.info(
               {
@@ -710,6 +718,7 @@ export function applyTriggerNoFireResult(
         : previousForcePreservedNextRunAtMs;
     return;
   }
+  delete job.state.restartRetryConsumed;
   job.state.pacedNextRunAtMs = undefined;
   job.state.forcePreservedNextRunAtMs = undefined;
   try {
@@ -823,8 +832,5 @@ export function applyOutcomeToAuthoritativeJob(
     job.state.startupCatchupAtMs = undefined;
   }
 
-  if (!opts.request && job.state.nextRunAtMs !== job.state.restartRetryAtMs) {
-    delete job.state.restartRetryAtMs;
-  }
   return shouldDelete;
 }

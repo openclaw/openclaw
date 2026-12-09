@@ -34,7 +34,7 @@ import {
   normalizeStreamScheduleBounds,
   resolveFirstTriggerCheckAtMs,
   resolveEveryAnchorMs,
-  isTimeScheduledJob,
+  supportsCronRestartRetry,
 } from "./jobs-scheduling.js";
 import { reconcileToolsAllowAuthority } from "./jobs-tool-policy.js";
 import {
@@ -138,12 +138,11 @@ function validateFullJob(
 ) {
   if (
     job.restartRetry !== undefined &&
-    (!["once", "none"].includes(job.restartRetry) ||
-      job.payload.kind !== "agentTurn" ||
-      job.pluginCommand ||
-      !isTimeScheduledJob(job))
+    (!["once", "none"].includes(job.restartRetry) || !supportsCronRestartRetry(job))
   ) {
-    throw new Error('cron restartRetry requires "once" or "none" on a time-scheduled agent turn');
+    throw new Error(
+      'cron restartRetry requires "once" or "none" on a non-plugin time-scheduled agent turn',
+    );
   }
   const cronConfig = context.cronConfig;
   const triggerTouched =
@@ -423,10 +422,12 @@ export function applyJobPatch(
       job.cyberAccessProgram = patch.cyberAccessProgram;
     }
   }
-  if (patch.restartRetry === null) {
-    delete job.restartRetry;
-  } else if (patch.restartRetry !== undefined) {
-    job.restartRetry = patch.restartRetry;
+  if ("restartRetry" in patch) {
+    if (patch.restartRetry == null) {
+      delete job.restartRetry;
+    } else {
+      job.restartRetry = patch.restartRetry;
+    }
   }
   if ("idleOnly" in patch) {
     if (patch.idleOnly == null) {

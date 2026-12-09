@@ -23,6 +23,7 @@ import {
   advanceCronActiveJobGeneration,
   clearCronJobActive,
   markCronJobActive,
+  requestActiveCronJobCancellation,
 } from "./active-jobs.js";
 import { sendCronAnnouncePayloadStrict } from "./delivery.js";
 import { makeCronJob } from "./delivery.test-helpers.js";
@@ -293,25 +294,30 @@ it.for([
 );
 
 it.for([
-  "settled",
-  "cold original",
-  "cold replacement",
-  "explicit cancel",
-  "unattributed abort",
-  "changed definition",
-  "provider backoff",
+  ["omitted", undefined, 0, 2],
+  ["settled", "once", 0, 2],
+  ["cold original", "once", 1, 2],
+  ["cold replacement", "once", 2, 2],
+  ["settled none", "none", 0, 1],
+  ["cold none", "none", 1, 1],
+  ["explicit cancel", "once", 0, 1],
+  ["unattributed abort", "once", 0, 1],
+  ["changed definition", "once", 0, 1],
+  ["patch to none", "once", 0, 1],
+  ["manual before retry", "once", 0, 3],
+  ["provider backoff", "once", 0, 3],
+  ["cold provider backoff", "once", 3, 3],
 ] as const)(
-  "does not start a third attempt when a one-shot restart retry is itself interrupted (%s)",
-  async (scenario, { signal }) => {
+  "bounds one-shot restart recovery: %s",
+  async ([scenario, restartRetry, coldAt, expectedRuns], { signal }) => {
     const { storePath } = await makeStorePath();
     const clock = createGatewaySchedulerClock(Date.now());
     const entered = createDeferred();
     const release = createDeferred();
-    const coldAt = scenario === "cold original" ? 1 : scenario === "cold replacement" ? 2 : 0;
     const cancel = scenario === "explicit cancel";
-    const restart = !cancel && scenario !== "unattributed abort";
+    const restart = scenario !== "unattributed abort";
     const run = vi.fn(async () => {
-      if (scenario === "provider backoff" && run.mock.calls.length === 2) {
+      if (scenario.includes("provider backoff") && run.mock.calls.length === 2) {
         return { status: "error" as const, error: "429 rate limit exceeded" };
       }
       if (run.mock.calls.length === coldAt || cancel) {
@@ -341,12 +347,12 @@ it.for([
       await first.cron.start();
       const job = await first.cron.add(
         cronTestInput({
-          restartRetry: "once",
+          ...(restartRetry && { restartRetry }),
           schedule: { kind: "at", at: new Date(clock.clock.now() + 1000).toISOString() },
           delivery: { mode: "none" },
         }),
       );
-      for (let attempt = 0; attempt < (scenario === "provider backoff" ? 4 : 3); attempt++) {
+      for (let attempt = 0; attempt <= expectedRuns; attempt++) {
         const due = (await current.cron.readJob(job.id))?.state.nextRunAtMs;
         if (due === undefined) {
           break;
@@ -366,7 +372,7 @@ it.for([
           current = owner();
         } else {
           if (cancel) {
-            await current.cron.update(job.id, { enabled: false });
+            requestActiveCronJobCancellation(job.id, "Cancelled by operator.");
             release.resolve();
           }
           await tick;
@@ -375,15 +381,27 @@ it.for([
               payload: { kind: "agentTurn", message: "new task" },
             });
           }
+          if (attempt === 0 && scenario === "manual before retry") {
+            const pending = await current.cron.readJob(job.id);
+            expect(pending?.state.nextRunAtMs).toBeGreaterThan(clock.clock.now());
+            await current.cron.run(job.id, "force");
+            expect(await current.cron.readJob(job.id)).toMatchObject({
+              enabled: true,
+              state: { nextRunAtMs: pending?.state.nextRunAtMs },
+            });
+          }
+          if (attempt === 0 && scenario === "patch to none") {
+            await current.cron.update(job.id, { restartRetry: "none" });
+          }
           current.cron.stop();
           await current.cron.waitForIdle();
         }
         await current.cron.start();
       }
-      expect(run).toHaveBeenCalledTimes(
-        scenario === "provider backoff" ? 3 : restart && scenario !== "changed definition" ? 2 : 1,
-      );
-      expect((await current.cron.readJob(job.id))?.state.nextRunAtMs).toBeUndefined();
+      expect(run).toHaveBeenCalledTimes(expectedRuns);
+      const ended = await current.cron.readJob(job.id);
+      expect(ended).toMatchObject({ enabled: false, state: { oneShotEnded: true } });
+      expect(ended?.state.nextRunAtMs).toBeUndefined();
     } finally {
       current.cron.stop();
       first.cron.stop();

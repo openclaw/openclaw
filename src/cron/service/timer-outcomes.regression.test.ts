@@ -229,7 +229,8 @@ it.each(["once", "none"] as const)(
           const backoff = job.state.nextRunAtMs;
           expect(backoff).toBeGreaterThan(retry);
           expect(backoff).toBeLessThan(slot + everyMs);
-          attempt = backoff!;
+          attempt = backoff! + 5_000;
+          job.state.nextRunAtMs = attempt;
         }
         apply({ ...restartFailure(), startedAt: attempt, endedAt: attempt + 1 });
       }
