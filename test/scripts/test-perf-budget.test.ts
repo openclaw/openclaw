@@ -119,6 +119,24 @@ it.each([
 });
 
 it.each([
+  [{ startTime: 4, endTime: 9 }, 2, 15],
+  [{ startTime: 9, endTime: 9 }, 2, 10],
+  [{ startTime: 9, endTime: 4 }, 2, 10],
+  [{ startTime: 4 }, 1, 10],
+  [{ endTime: 9 }, 1, 10],
+] as const)(
+  "counts complete file timings and clamps each duration (%j)",
+  (timing, fileCount, totalFileDurationMs) => {
+    expect(
+      testing.collectPerfReportStats({ testResults: [{ startTime: 20, endTime: 30 }, timing] }),
+    ).toEqual({
+      fileCount,
+      totalFileDurationMs,
+    });
+  },
+);
+
+it.each([
   [{ testResults: [] }, "Vitest JSON report contained no timed file results"],
   [
     { testResults: [{ name: "missing-timing" }] },
