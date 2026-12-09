@@ -34,6 +34,7 @@ import { getSystemErrorMap } from "node:util";
 import { build } from "esbuild";
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
 import { parse } from "yaml";
+import { CRABBOX_MIN_VERSION } from "../../extensions/crabbox/src/crabbox-managed-binary.js";
 import {
   isProviderAdvertised,
   parseProvidersFromHelp,
@@ -226,7 +227,7 @@ async function main() {
     if (process.env.OPENCLAW_FAKE_CRABBOX_SELECTION_UNKNOWN_PATH) topFiles.push({ path: "not-a-source-candidate.txt" });
     process.stdout.write(JSON.stringify({ candidate: { files: topFiles.length + Number(process.env.OPENCLAW_FAKE_CRABBOX_SELECTION_COUNT_DELTA || "0") }, topFiles })); return;
   }
-  if (args[0] === "--version") { console.log(process.env.OPENCLAW_FAKE_CRABBOX_VERSION || "crabbox 0.85.0"); return; }
+  if (args[0] === "--version") { console.log(process.env.OPENCLAW_FAKE_CRABBOX_VERSION || "crabbox ${CRABBOX_MIN_VERSION}"); return; }
   if (args[0] === "run" && args[1] === "--help") { process.stdout.write(helpText); return; }
   if (args[0] === "warmup" && args[1] === "--help") { process.stdout.write(${JSON.stringify(`${helpText}${fakeWarmupValueOptionHelp}`)}); return; }
   if (args[0] === "actions" && args[1] === "hydrate" && args[2] === "--help") { process.stdout.write(${JSON.stringify(`${helpText}${fakeHydrateValueOptionHelp}`)}); return; }
@@ -339,7 +340,7 @@ main().catch((error) => { process.stderr.write(String(error?.stack || error) + "
         '  if [ -n "${OPENCLAW_FAKE_CRABBOX_INVOCATION_LOG:-}" ]; then',
         `    printf '%s\\n' '["--version"]' >> "$OPENCLAW_FAKE_CRABBOX_INVOCATION_LOG"`,
         "  fi",
-        `  printf '%s\\n' "\${OPENCLAW_FAKE_CRABBOX_VERSION:-crabbox 0.85.0}"`,
+        `  printf '%s\\n' "\${OPENCLAW_FAKE_CRABBOX_VERSION:-crabbox ${CRABBOX_MIN_VERSION}}"`,
         "  exit 0",
         "fi",
         'if [ "$#" -eq 2 ] && [ "$1" = "run" ] && [ "$2" = "--help" ]; then',
@@ -392,7 +393,7 @@ function makeSlowHelpCrabbox(helpText: string, delayMs: number): string {
     String.raw`
 const args = process.argv.slice(2);
 if (args[0] === "--version") {
-  console.log("crabbox 0.85.0");
+  console.log("crabbox ${CRABBOX_MIN_VERSION}");
 } else if (args[0] === "run" && args[1] === "--help") {
   setTimeout(() => { process.stderr.write(${JSON.stringify(runHelpText)}); process.exit(0); }, ${delayMs});
 }`,
@@ -2037,7 +2038,13 @@ describe("scripts/crabbox-wrapper", () => {
       const stateDir = path.join(root, "state");
       const platform = process.platform;
       const arch = process.arch === "x64" ? "amd64" : process.arch;
-      const managed = path.join(stateDir, "tools/crabbox/0.85.0", `${platform}-${arch}`, "crabbox");
+      const managed = path.join(
+        stateDir,
+        "tools/crabbox",
+        CRABBOX_MIN_VERSION,
+        `${platform}-${arch}`,
+        "crabbox",
+      );
       mkdirSync(path.dirname(managed), { recursive: true });
       // Keep candidate and managed commands distinguishable at the executable boundary.
       const fake = path.join(makeFakeCrabbox(defaultProviderHelp), "crabbox-node");
@@ -2063,7 +2070,7 @@ describe("scripts/crabbox-wrapper", () => {
       };
       const result = runDefaultWrapper(runArgs(provider, "--", "true"), options);
       expect(result.status, result.stderr).toBe(0);
-      expect(result.stderr).toContain(`version=0.85.0 provider=${provider}`);
+      expect(result.stderr).toContain(`version=${CRABBOX_MIN_VERSION} provider=${provider}`);
       expect(readInvocations(candidateLog)).toEqual([["--version"]]);
       const calls = readInvocations(log);
       expect(calls[0]).toEqual(["--version"]);
@@ -2786,7 +2793,7 @@ describe("scripts/crabbox-wrapper", () => {
       const env = testHomeEnv(home);
       if (customState) {
         env.XDG_STATE_HOME = path.join(home, "selected state");
-        env.OPENCLAW_FAKE_CRABBOX_VERSION = "crabbox 0.85.0";
+        env.OPENCLAW_FAKE_CRABBOX_VERSION = `crabbox ${CRABBOX_MIN_VERSION}`;
         const legacyKey = path.join(
           testCrabboxConfigDir(home),
           "testboxes",
@@ -2809,16 +2816,34 @@ describe("scripts/crabbox-wrapper", () => {
   );
 
   it.each([
-    { id: "tbx_default", createKey: true, state: "", version: "0.85.0", selectedKey: false },
-    { id: "tbx_selected", createKey: true, state: "state", version: "0.85.0", selectedKey: true },
-    { id: "blue-hermit", createKey: false, state: "", version: "0.85.0", selectedKey: false },
+    {
+      id: "tbx_default",
+      createKey: true,
+      state: "",
+      version: CRABBOX_MIN_VERSION,
+      selectedKey: false,
+    },
+    {
+      id: "tbx_selected",
+      createKey: true,
+      state: "state",
+      version: CRABBOX_MIN_VERSION,
+      selectedKey: true,
+    },
+    {
+      id: "blue-hermit",
+      createKey: false,
+      state: "",
+      version: CRABBOX_MIN_VERSION,
+      selectedKey: false,
+    },
     ...(process.platform === "win32"
       ? [
           {
             id: "tbx_namespaced",
             createKey: true,
             state: "namespaced",
-            version: "0.85.0",
+            version: CRABBOX_MIN_VERSION,
             selectedKey: true,
           },
         ]
@@ -2877,14 +2902,14 @@ describe("scripts/crabbox-wrapper", () => {
       env: {
         ...testHomeEnv(home),
         XDG_STATE_HOME: stateRoot,
-        OPENCLAW_FAKE_CRABBOX_VERSION: "crabbox 0.85.0",
+        OPENCLAW_FAKE_CRABBOX_VERSION: `crabbox ${CRABBOX_MIN_VERSION}`,
       },
     });
     expect(result).toMatchObject({ status: 2, stdout: "" });
     expect(result.stderr).toContain("XDG_STATE_HOME must be absolute");
   });
 
-  it.each([{ version: "0.85.0", stateDirectory: "state " }])(
+  it.each([{ version: CRABBOX_MIN_VERSION, stateDirectory: "state " }])(
     "fails before reuse when a Blacksmith Testbox is claimed by another repo ($version, $stateDirectory)",
     ({ version, stateDirectory }) => {
       const home = invocationLogTempDirs.make("openclaw-crabbox-home-");
