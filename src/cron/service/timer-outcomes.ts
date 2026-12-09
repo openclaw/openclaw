@@ -364,7 +364,16 @@ export function applyJobResult(
       job.enabled = job.state.nextRunAtMs !== undefined;
     } else if (restartRetryAtMs !== undefined) {
       job.state.nextRunAtMs = restartRetryAtMs;
-      job.state.startupCatchupAtMs = job.state.nextRunAtMs;
+      job.state.startupCatchupAtMs = restartRetryAtMs;
+      job.state.restartRetryAtMs = job.restartRetry === "once" ? restartRetryAtMs : undefined;
+    } else if (result.interruptedByRestart && job.restartRetry && isJobEnabled(job)) {
+      if (job.schedule.kind === "at") {
+        job.enabled = false;
+        job.state.oneShotEnded = true;
+        job.state.nextRunAtMs = undefined;
+      } else {
+        scheduleNextRun(computeNaturalNext(true));
+      }
     } else if (oneShotNextCheck) {
       // The same definition, tool cap, and private source own the next occurrence;
       // only its runtime deadline changes. Existing cadence provenance survives restart.
@@ -806,5 +815,8 @@ export function applyOutcomeToAuthoritativeJob(
     job.state.startupCatchupAtMs = undefined;
   }
 
+  if (!opts.request && job.state.nextRunAtMs !== job.state.restartRetryAtMs) {
+    delete job.state.restartRetryAtMs;
+  }
   return shouldDelete;
 }

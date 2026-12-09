@@ -75,6 +75,15 @@ export function markInterruptedStartupRun(params: {
   job.state.nextRunAtMs = replacementAtMs;
   job.state.startupCatchupAtMs =
     params.restartRetryAtMs === replacementAtMs ? replacementAtMs : undefined;
+  if (
+    job.restartRetry === "once" &&
+    params.restartRetryAtMs !== undefined &&
+    params.restartRetryAtMs === replacementAtMs
+  ) {
+    job.state.restartRetryAtMs = replacementAtMs;
+  } else if (job.state.restartRetryAtMs !== replacementAtMs) {
+    delete job.state.restartRetryAtMs;
+  }
   job.updatedAtMs = nowMs;
 
   // An uncertain started one-shot is never replayed; a distinct replacement keeps its slot.

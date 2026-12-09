@@ -55,6 +55,7 @@ const CRON_RECOVERABLE_OBJECT_KEYS: ReadonlySet<string> = new Set([
   "pacing",
   "activeHours",
   "idleOnly",
+  "restartRetry",
   "cyberAccessProgram",
   "trigger",
   "sessionTarget",

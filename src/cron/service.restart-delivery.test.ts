@@ -292,6 +292,101 @@ it.for([
   },
 );
 
+it.for([
+  "settled",
+  "cold original",
+  "cold replacement",
+  "explicit cancel",
+  "unattributed abort",
+  "changed definition",
+] as const)(
+  "does not start a third attempt when a one-shot restart retry is itself interrupted (%s)",
+  async (scenario, { signal }) => {
+    const { storePath } = await makeStorePath();
+    const clock = createGatewaySchedulerClock(Date.now());
+    const entered = createDeferred();
+    const release = createDeferred();
+    const coldAt = scenario === "cold original" ? 1 : scenario === "cold replacement" ? 2 : 0;
+    const cancel = scenario === "explicit cancel";
+    const restart = !cancel && scenario !== "unattributed abort";
+    const run = vi.fn(async () => {
+      if (run.mock.calls.length === coldAt || cancel) {
+        entered.resolve();
+        await release.promise;
+      }
+      return {
+        status: "error" as const,
+        error: restart ? "Gateway restarting." : "Aborted",
+        errorClassification: { kind: "aborted" as const },
+        interruptedByRestart: restart,
+      };
+    });
+    const owner = () =>
+      createCronServiceWithStateForTest(
+        cronTestDeps({
+          storePath,
+          nowMs: clock.clock.now,
+          scheduler: createTestGatewayScheduler(clock.clock),
+          runIsolatedAgentJob: run,
+        }),
+      );
+    const first = owner();
+    let current = first;
+    let abandoned: Promise<void> | undefined;
+    try {
+      await first.cron.start();
+      const job = await first.cron.add(
+        cronTestInput({
+          restartRetry: "once",
+          schedule: { kind: "at", at: new Date(clock.clock.now() + 1000).toISOString() },
+          delivery: { mode: "none" },
+        }),
+      );
+      for (let attempt = 0; attempt < 3; attempt++) {
+        const due = (await current.cron.readJob(job.id))?.state.nextRunAtMs;
+        if (due === undefined) {
+          break;
+        }
+        clock.setTime(due);
+        const tick = onTimer(current.state);
+        if (attempt + 1 === coldAt || cancel) {
+          await withinTest(
+            awaitGateBeforeSettlement(entered.promise, tick, "retry did not start"),
+            signal,
+          );
+        }
+        if (attempt + 1 === coldAt) {
+          abandoned = tick;
+          current.cron.stop();
+          advanceCronActiveJobGeneration();
+          current = owner();
+        } else {
+          if (cancel) {
+            await current.cron.update(job.id, { enabled: false });
+            release.resolve();
+          }
+          await tick;
+          if (attempt === 0 && scenario === "changed definition") {
+            await current.cron.update(job.id, {
+              payload: { kind: "agentTurn", message: "new task" },
+            });
+          }
+          current.cron.stop();
+          await current.cron.waitForIdle();
+        }
+        await current.cron.start();
+      }
+      expect(run).toHaveBeenCalledTimes(restart && scenario !== "changed definition" ? 2 : 1);
+      expect((await current.cron.readJob(job.id))?.state.nextRunAtMs).toBeUndefined();
+    } finally {
+      current.cron.stop();
+      first.cron.stop();
+      release.resolve();
+      await Promise.all([abandoned, first.cron.waitForIdle(), current.cron.waitForIdle()]);
+    }
+  },
+);
+
 it("records a rejected durable attempt as not delivered before webhook dispatch", async () => {
   const { storePath } = await makeStorePath();
   const sendCronWebhook = vi.fn<NonNullable<CronServiceDeps["sendCronWebhook"]>>();

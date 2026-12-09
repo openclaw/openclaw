@@ -28,6 +28,12 @@ import type { CronJobPolicyContext, CronServiceState, DeferredCronNotifications 
 import { cronTimerWakeAtMs, MIN_REFIRE_GAP_MS } from "./timer-constants.js";
 import { hasPendingCronTriggerInterval } from "./trigger-interval.js";
 
+export function hasPendingCronRestartRetry(job: CronJob): boolean {
+  return (
+    job.state.restartRetryAtMs !== undefined && job.state.restartRetryAtMs === job.state.nextRunAtMs
+  );
+}
+
 /** A new timer receipt owns continuation; never reopen the interrupted occurrence. */
 export function resolveCronRestartRetryAtMs(
   job: CronJob,
@@ -36,8 +42,10 @@ export function resolveCronRestartRetryAtMs(
 ): number | undefined {
   if (
     !isJobEnabled(job) ||
+    job.restartRetry === "none" ||
+    (job.restartRetry === "once" && hasPendingCronRestartRetry(job)) ||
     job.payload.kind !== "agentTurn" ||
-    !["at", "every", "cron"].includes(job.schedule.kind)
+    !isTimeScheduledJob(job)
   ) {
     return undefined;
   }

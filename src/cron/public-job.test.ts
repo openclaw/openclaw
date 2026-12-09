@@ -29,6 +29,7 @@ describe("toPublicCronJob", () => {
       queuedAtMs: 1_900,
       runningReceiptId: "pending-receipt",
       startupCatchupAtMs: 2_000,
+      restartRetryAtMs: 2_000,
       pacedNextRunAtMs: 2_000,
       forcePreservedNextRunAtMs: 2_000,
       runningScheduleChangeId: "pending-run-edit",

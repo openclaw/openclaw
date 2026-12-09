@@ -11,6 +11,7 @@ export function isCronInvalidRequestError(err: unknown): boolean {
     message.startsWith("cron job already exists:") ||
     message.includes("cron job id must not be blank") ||
     message.startsWith("cron bind") ||
+    message.startsWith("cron restartRetry") ||
     message.includes("cron declarationKey") ||
     message.includes("cron displayName") ||
     message.includes("cron announce delivery requires an explicit channel") ||

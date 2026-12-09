@@ -2,6 +2,7 @@
 import { isDeepStrictEqual } from "node:util";
 import { firstCronActiveTimeInRange } from "../active-hours.js";
 import { isCronJobActive } from "../active-jobs.js";
+import { resolveCronJobConfigRevision } from "../config-revision.js";
 import { cronSchedulingInputsEqual } from "../schedule-identity.js";
 import { reconcileCronSourceIdentity } from "../source-schedule.js";
 import {
@@ -12,6 +13,7 @@ import type { CronJobPatch, CronStoredJob } from "../types.js";
 import {
   computeJobNextRunAtMs,
   hasScheduledNextRunAtMs,
+  hasPendingCronRestartRetry,
   isJobEnabled,
   resolveFirstTriggerCheckAtMs,
   resolveJobLastRunStatus,
@@ -115,6 +117,22 @@ export function finalizeUpdatedJob(params: {
   const schedulingInputsChanged =
     params.schedulingInputsRequested && !cronSchedulingInputsEqual(job, nextJob);
 
+  if (
+    !schedulingInputsChanged &&
+    job.state.runningAtMs === undefined &&
+    hasPendingCronRestartRetry(job) &&
+    resolveCronJobConfigRevision(job) !== resolveCronJobConfigRevision(nextJob)
+  ) {
+    delete nextJob.state.restartRetryAtMs;
+    delete nextJob.state.startupCatchupAtMs;
+    delete nextJob.state.admissionDeferred;
+    if (nextJob.schedule.kind === "at") {
+      nextJob.state.oneShotEnded = true;
+      nextJob.enabled = false;
+    }
+    nextJob.state.nextRunAtMs = computeJobNextRunAtMs(nextJob, now, { preserveEveryAnchor: true });
+  }
+
   // The occurrence is still due. Recheck admission under the edited policy
   // without resetting the waiting episode or the schedule.
   const deferred = nextJob.state.admissionDeferred;
@@ -165,6 +183,7 @@ export function finalizeUpdatedJob(params: {
     // the old one and looks perpetually stale against the new slots.
     delete nextJob.state.admissionDeferred;
     nextJob.state.scheduleActivatedAtMs = now;
+    delete nextJob.state.restartRetryAtMs;
     nextJob.state.startupCatchupAtMs = undefined;
     // A paced timestamp is owned by the exact schedule, pacing bounds, and
     // trigger mode that produced it. Configuration changes release both the
