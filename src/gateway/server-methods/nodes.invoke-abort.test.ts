@@ -160,6 +160,36 @@ function createNodeInvokeStreamClient(
 }
 
 describe("node.invoke caller cancellation", () => {
+  it.each([false, true])(
+    "attributes browser work to the invoking agent session (bound=%s)",
+    async (bound) => {
+      const invoke = vi.fn<NodeRegistry["invoke"]>(async () => ({ ok: true, payload: {} }));
+      const run = createOperationalRunInstanceRef("browser-run");
+      const client = agentClient(
+        bound,
+        {
+          sessionKey: "agent:main:browser",
+          operationalRunInstance: run,
+          delegatedAuthority: { ...claimAgentRunDelegatedAuthority(run), kind: "local" },
+        },
+        { ...connect, scopes: ["operator.admin"] },
+      );
+      await startNodeInvoke({
+        invoke,
+        client,
+        command: "browser.proxy",
+        commands: ["browser.proxy"],
+        requestParams: {
+          sessionKey: "agent:other:main",
+          params: { method: "POST", path: "/start" },
+        },
+        validateAgentRuntimeApprovalAuthority: () => true,
+      }).invocation;
+      expect(invoke).toHaveBeenCalledOnce();
+      expect(invoke.mock.calls[0]?.[0].sessionKey).toBe(bound ? "agent:main:browser" : undefined);
+    },
+  );
+
   it.each([true, false])(
     "projects native permissions only into the authenticated session (bound=%s)",
     async (bound) => {

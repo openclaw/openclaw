@@ -527,6 +527,7 @@ export function createBrowserTool(
         isHostFallbackActive: proxyRequest?.isHostFallbackActive,
         registry: { touchSessionBrowserTab, trackSessionBrowserTab, untrackSessionBrowserTab },
       });
+      const caller = { agentId: opts?.agentId, sessionKey: opts?.agentSessionKey };
       if (isBrowserLifecycleAction(action)) {
         switch (action) {
           case "doctor":
@@ -538,7 +539,9 @@ export function createBrowserTool(
             if (action !== "status") {
               const updateBrowser = action === "start" ? browserStart : browserStop;
               try {
-                await updateBrowser(proxyRequest ?? baseUrl, options);
+                await withBrowserRequestScope({ caller }, () =>
+                  updateBrowser(proxyRequest ?? baseUrl, options),
+                );
               } catch (error) {
                 return userHasControlResult(error);
               }
@@ -668,7 +671,7 @@ export function createBrowserTool(
       try {
         result = await withBrowserRequestScope(
           {
-            caller: { agentId: opts?.agentId, sessionKey: opts?.agentSessionKey },
+            caller,
             allowLocalLoopback: opts?.allowLocalLoopback === true && !baseUrl && !proxyRequest,
             assertLocalLoopbackCurrent,
             observed,
