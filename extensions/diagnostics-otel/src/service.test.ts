@@ -959,6 +959,30 @@ describe("diagnostics-otel service", () => {
     expect(unhandledRejectionHandlerState.getHandlers()).toEqual([]);
   });
 
+  test("reports a provider failure observed before another provider exceeds the stop deadline", async () => {
+    const traceError = new Error("trace provider failed");
+    traceProviderShutdown.mockRejectedValueOnce(traceError);
+    meterProviderShutdown.mockImplementationOnce(() => new Promise<void>(() => {}));
+    const { service, ctx } = await startServiceFixture(["traces", "metrics"]);
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    let stopError: unknown;
+    try {
+      const stopping = Promise.resolve(service.stop?.(ctx)).catch((error: unknown) => {
+        stopError = error;
+      });
+      await vi.advanceTimersByTimeAsync(5_000 - 1);
+      await stopping;
+    } finally {
+      vi.useRealTimers();
+    }
+    expect(stopError).toBe(traceError);
+    expect(traceProviderShutdown).toHaveBeenCalledOnce();
+    expect(meterProviderShutdown).toHaveBeenCalledOnce();
+    expect(ctx.logger.warn).toHaveBeenCalledWith(expect.stringContaining("metrics"));
+    expect(ctx.logger.warn).not.toHaveBeenCalledWith(expect.stringContaining("traces"));
+    expect(unhandledRejectionHandlerState.getHandlers()).toEqual([]);
+  });
+
   test("retires an exporter failure retained after shutdown rejects", async () => {
     const { events, unsubscribe } = captureExporterEvents();
     const { service, ctx } = await startServiceFixture(["traces"]);

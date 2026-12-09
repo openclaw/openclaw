@@ -174,23 +174,45 @@ export function createDiagnosticsOtelService(): OpenClawPluginService {
       current.stopActiveTrustedSpans,
       current.unregisterOwnedSdkRuntime,
     );
+    const providers = [
+      ["logs", current.logProvider],
+      ["traces", current.traceProvider],
+      ["metrics", current.meterProvider],
+    ] as const;
+    // Record each provider as it settles so failures seen before the deadline still propagate.
+    const providerResults: Array<PromiseSettledResult<void> | undefined> = [];
     let shutdownTimer: ReturnType<typeof setTimeout> | undefined;
-    const settledProviderFailures = await Promise.race([
-      settle(
-        () => current.logProvider?.shutdown(),
-        () => current.traceProvider?.shutdown(),
-        () => current.meterProvider?.shutdown(),
+    await Promise.race([
+      Promise.all(
+        providers.map(([, provider], index) =>
+          Promise.resolve()
+            .then(() => provider?.shutdown())
+            .then(
+              () => {
+                providerResults[index] = { status: "fulfilled", value: undefined };
+              },
+              (reason: unknown) => {
+                providerResults[index] = { status: "rejected", reason };
+              },
+            ),
+        ),
       ),
-      new Promise<undefined>((resolve) => {
-        shutdownTimer = setTimeout(() => resolve(undefined), PROVIDER_SHUTDOWN_TIMEOUT_MS);
+      new Promise<void>((resolve) => {
+        shutdownTimer = setTimeout(resolve, PROVIDER_SHUTDOWN_TIMEOUT_MS);
       }),
     ]).finally(() => clearTimeout(shutdownTimer));
-    if (!settledProviderFailures) {
+    const settledProviders = providers.map((_, index) => providerResults[index]);
+    const pendingSignals = providers.flatMap(([signal], index) =>
+      settledProviders[index] ? [] : [signal],
+    );
+    if (pendingSignals.length > 0) {
       logger.warn(
-        `diagnostics-otel: exporter shutdown did not finish within ${PROVIDER_SHUTDOWN_TIMEOUT_MS}ms; abandoning the final export`,
+        `diagnostics-otel: ${pendingSignals.join(", ")} exporter shutdown did not finish within ${PROVIDER_SHUTDOWN_TIMEOUT_MS}ms; abandoning the final export`,
       );
     }
-    const providerFailures = settledProviderFailures ?? [];
+    const providerFailures = settledProviders.flatMap((result) =>
+      result?.status === "rejected" ? [result.reason] : [],
+    );
     failures.push(...providerFailures);
     if (!options?.preserveExporterRoutes) {
       current.retireExporterRoutes?.(providerFailures.length > 0);
