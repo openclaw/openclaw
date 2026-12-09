@@ -71,14 +71,28 @@ export function UsagePhoneActions(props: UsageProps) {
           class="usage-phone-actions"
           triggerClass="btn btn--sm usage-phone-actions__trigger"
           placement="bottom-end"
-          triggerAttributes={{ "aria-busy": props.data.exporting ? "true" : "false" }}
-          trigger={<Icon name="moreHorizontal" />}
+          triggerAttributes={{
+            "aria-busy": props.data.exporting || props.data.manualRefreshPending ? "true" : "false",
+          }}
+          trigger={
+            <Icon
+              name={props.data.manualRefreshPending ? "refresh" : "moreHorizontal"}
+              class={props.data.manualRefreshPending ? "usage-refresh-spinner" : undefined}
+            />
+          }
           items={[
             {
               id: "refresh",
               label: t("common.refresh"),
-              icon: <Icon name="refresh" />,
-              disabled: loading(),
+              icon: (
+                <Icon
+                  name="refresh"
+                  class={props.data.manualRefreshPending ? "usage-refresh-spinner" : undefined}
+                />
+              ),
+              disabled: loading() || props.data.manualRefreshPending,
+              focusableWhenDisabled: props.data.manualRefreshPending,
+              attributes: { "aria-busy": props.data.manualRefreshPending ? "true" : undefined },
             },
             ...usageExportItems(props, loading(), () => <Icon name="download" />),
           ]}

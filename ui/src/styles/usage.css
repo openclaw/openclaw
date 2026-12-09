@@ -834,6 +834,21 @@
   margin-top: 4px;
 }
 
+.usage-empty-state__actions button {
+  position: relative;
+}
+
+.usage-empty-state__actions .usage-refresh-spinner {
+  position: absolute;
+  inset-inline-start: calc(100% + 6px);
+  width: 14px;
+  height: 14px;
+}
+
+.usage-refresh-spinner {
+  animation: btn-spinner-spin 0.9s linear infinite;
+}
+
 .usage-empty-block {
   padding: 18px 14px;
   border: 1px dashed color-mix(in srgb, var(--border) 70%, transparent);

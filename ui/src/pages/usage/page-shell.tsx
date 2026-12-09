@@ -6,6 +6,7 @@ import { AgentScopeControl } from "../../components/agent-scope-control.tsx";
 import type { PanelRefreshStatus } from "../../components/panel-refresh-status-state.ts";
 import { FloatingHeaderActions } from "../../components/solid/floating-header-actions.tsx";
 import { HubPageHeader } from "../../components/solid/hub-page-header.tsx";
+import { Icon } from "../../components/solid/icon.tsx";
 import { PanelRefreshStatus as PanelRefreshStatusView } from "../../components/solid/panel-refresh-status.tsx";
 import { SettingsWorkspace } from "../../components/solid/settings-workspace.tsx";
 import { projectAgentSelection } from "../../lib/reactive/application.ts";
@@ -60,7 +61,12 @@ export function UsagePageShell(props: {
   );
 }
 
-export function UsageEmptyState(props: { loading: boolean; onRefresh: () => void }) {
+export function UsageEmptyState(props: {
+  loading: boolean;
+  refreshing: boolean;
+  onRefresh: () => void;
+}) {
+  const disabled = () => props.loading || props.refreshing;
   return (
     <section class="settings-group usage-panel usage-empty-state">
       <div class="usage-empty-state__title">{t("usage.empty.title")}</div>
@@ -69,14 +75,16 @@ export function UsageEmptyState(props: { loading: boolean; onRefresh: () => void
         {/* Keep keyboard focus on the retained action while its request is pending. */}
         <button
           class="btn primary"
-          aria-disabled={props.loading ? "true" : undefined}
+          aria-disabled={disabled() ? "true" : undefined}
+          aria-busy={props.refreshing ? "true" : undefined}
           onClick={() => {
-            if (!props.loading) {
+            if (!disabled()) {
               props.onRefresh();
             }
           }}
         >
           {t("common.refresh")}
+          {props.refreshing ? <Icon name="refresh" class="usage-refresh-spinner" /> : undefined}
         </button>
       </div>
     </section>
