@@ -91,6 +91,7 @@ const QuestionPage = lazy(() => import("../pages/question/question-page.tsx"), {
 const LoginGate = lazy(() => import("../components/login-gate-solid.tsx"), {
   export: "LoginGate",
 });
+const NoAccess = lazy(() => import("./app-root-no-access.tsx"), { export: "NoAccess" });
 
 /** Mount into index.html's plain host; the returned disposer owns this application epoch. */
 export function mountOpenClawApp(host: HTMLElement, runtime = bootstrapApplication()): () => void {
@@ -124,12 +125,15 @@ function OpenClawApp(host: HTMLElement, runtime: ApplicationRuntime): SolidJSX.E
   const theme = projectTheme(context.theme);
   const snapshot = () => gateway.read().snapshot;
   const connected = () => snapshot().phase === "connected";
+  const connectionRoute = () => {
+    const route = router.read();
+    return (route.pendingMatches[0] ?? route.matches[0])?.routeId === "connection";
+  };
   const noShellAccess = () => {
     const auth = snapshot().hello?.auth ?? null;
-    const route = router.read();
     return (
       connected() &&
-      (route.pendingMatches[0] ?? route.matches[0])?.routeId !== "connection" &&
+      !connectionRoute() &&
       !hasOperatorSelfReadAccess(auth) &&
       !hasOperatorApprovalsAccess(auth) &&
       !hasOperatorPairingAccess(auth)
@@ -207,10 +211,8 @@ function OpenClawApp(host: HTMLElement, runtime: ApplicationRuntime): SolidJSX.E
       (snapshot().phase === "connecting" &&
         (snapshot().lastErrorCode === null || snapshot().lastErrorCode === "GATEWAY_BUSY")));
   const showLoginGate = () => {
-    const route = router.read();
     const browserSignInRecovery =
-      (route.pendingMatches[0] ?? route.matches[0])?.routeId === "connection" &&
-      (context.gateway.hasStoredDeviceToken?.() ?? false);
+      connectionRoute() && (context.gateway.hasStoredDeviceToken?.() ?? false);
     return (
       !connected() &&
       !(
@@ -573,23 +575,6 @@ function OpenClawApp(host: HTMLElement, runtime: ApplicationRuntime): SolidJSX.E
       </LazyRootBoundary>
     );
   }
-  function NoAccess(): SolidJSX.Element {
-    onSettled(() => finishBootFrame());
-    return (
-      <main class="connect-splash" role="alert">
-        <div class="stack">
-          <span class="connect-splash__status">{t("common.noGatewayAccess")}</span>
-          <button
-            class="btn btn--ghost"
-            type="button"
-            onClick={() => context.navigate("connection")}
-          >
-            {t("common.gatewaySettings")}
-          </button>
-        </div>
-      </main>
-    );
-  }
   function Shell(): SolidJSX.Element {
     return (
       <openclaw-link-reader-hovercard-provider
@@ -715,7 +700,9 @@ function OpenClawApp(host: HTMLElement, runtime: ApplicationRuntime): SolidJSX.E
             )}
           </Match>
           <Match when={noShellAccess()}>
-            <NoAccess />
+            <LazyRootBoundary fallback={<Splash />}>
+              <NoAccess onOpenGatewaySettings={() => context.navigate("connection")} />
+            </LazyRootBoundary>
           </Match>
           <Match when={true}>
             <Shell />
