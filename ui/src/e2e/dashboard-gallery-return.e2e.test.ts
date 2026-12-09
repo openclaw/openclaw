@@ -310,6 +310,16 @@ suite.define(() => {
       await page.evaluate(() => history.go(2));
       await expect.poll(() => page.evaluate(() => navigation.currentEntry?.key)).toBe(clearedEntry);
       await expect.poll(readReturn).toEqual(["", other.key]);
+      await page.evaluate(() => history.go(-2));
+      await expect.poll(() => field.inputValue()).toBe("Quarterly archive");
+      const activeSearch = await field.elementHandle();
+      await field.focus();
+      await page.evaluate(() => history.go(2));
+      await expect.poll(() => page.evaluate(() => navigation.currentEntry?.key)).toBe(clearedEntry);
+      await expect.poll(() => field.inputValue()).toBe("");
+      expect(await activeSearch.evaluate((element) => element === document.activeElement)).toBe(
+        true,
+      );
       await releaseChromeFocus(page);
       await (
         await openSidebarPages(page)
