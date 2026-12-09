@@ -57,15 +57,13 @@ function resolveCronRunScheduleOwnership(params: {
     : "current";
 }
 
-/** Keeps trigger state owned by the exact script/once definition that evaluated it. */
 function resolveCronRunTriggerOwnership(params: {
   admittedJob: CronJob;
   currentJob: CronJob;
   activeJobMarker?: Pick<CronActiveJobMarker, "triggerMutated">;
 }): CronTriggerOwnership {
   return params.activeJobMarker?.triggerMutated === true ||
-    params.admittedJob.trigger?.script !== params.currentJob.trigger?.script ||
-    params.admittedJob.trigger?.once !== params.currentJob.trigger?.once
+    params.admittedJob.trigger?.script !== params.currentJob.trigger?.script
     ? "stale"
     : "current";
 }
@@ -168,6 +166,8 @@ export function applyJobResult(
   job.state.lastDeliveryStatus = deliveryState.status;
   job.state.deliverySuppressionReason = deliveryState.deliverySuppressionReason;
   job.state.lastDeliveryError = deliveryState.error;
+  const previousAlertNotDelivered =
+    job.state.lastFailureNotificationDeliveryStatus === "not-delivered";
   job.state.lastFailureNotificationDelivered = undefined;
   job.state.lastFailureNotificationDeliveryStatus = "not-requested";
   job.state.lastFailureNotificationDeliveryError = undefined;
@@ -285,6 +285,7 @@ export function applyJobResult(
         completionStatus,
         terminalOneShot,
         pendingTransientRetry,
+        previousAlertNotDelivered,
         replay: opts.replay,
         deferredNotifications: opts.deferredNotifications,
       });

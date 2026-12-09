@@ -84,6 +84,50 @@ function expectHost(bridge: BridgeFixture["bridge"], context: Record<string, unk
   expect(bridge.setHostContext).toHaveBeenLastCalledWith(expect.objectContaining(context));
 }
 describe("mcp-app-view localization", () => {
+  it("describes a missing display frame without adding retry advice", async () => {
+    vi.spyOn(HTMLIFrameElement.prototype, "src", "set").mockImplementation(function (
+      this: HTMLIFrameElement,
+      src,
+    ) {
+      Object.defineProperty(this, "contentWindow", { configurable: true, value: window });
+      queueMicrotask(() => {
+        window.dispatchEvent(
+          new MessageEvent("message", {
+            source: window,
+            origin: new URL(src).origin,
+            data: { method: "ui/notifications/sandbox-proxy-ready" },
+          }),
+        );
+        Object.defineProperty(this, "contentWindow", { value: null });
+      });
+    });
+    const request = vi.fn(async () => ({
+      sandboxUrl: "/mcp-app-sandbox",
+      sandboxPort: 8444,
+      html: "",
+      toolInput: {},
+      toolResult: { content: [] },
+    }));
+    const { view } = mountView(
+      { sessionKey: "agent:main:main", viewId: "view-missing-frame" },
+      {
+        gateway: {
+          snapshot: {
+            client: { request },
+            phase: "connected",
+            hello: gatewayHelloForMethods(["mcp.app.view"]),
+          },
+          connection: { gatewayUrl: "ws://gateway.example:8443/openclaw" },
+        },
+      },
+    );
+    await waitForSolid(() =>
+      expect(view.querySelector(".error")?.firstChild?.textContent).toBe(
+        "This app couldn’t load. Try again. The app’s display frame wasn’t available.",
+      ),
+    );
+  });
+
   it("retries initialization after its sandbox deadline through the error control", async () => {
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
     const request = vi.fn(() =>
@@ -840,7 +884,7 @@ describe("mcp-app-view localization", () => {
       );
       await expect
         .poll(() => view.querySelector(".error")?.textContent)
-        .toContain("Couldn’t load this app. Check its URL and try again.");
+        .toContain("OpenClaw couldn’t use the address for displaying this app.");
       expect(view.querySelector("iframe")).toBeNull();
     },
   );

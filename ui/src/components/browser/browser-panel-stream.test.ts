@@ -450,7 +450,7 @@ describe("Browser panel streaming", () => {
       );
       await flush();
       const policyError = controller.errorText;
-      expect(policyError).toContain("navigation rules block this address");
+      expect(policyError).toContain("Browser rules block this address.");
       if (work === "panel refresh") {
         void controller.refreshAll();
       }

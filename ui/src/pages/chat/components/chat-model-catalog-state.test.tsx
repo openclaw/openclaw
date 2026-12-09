@@ -19,7 +19,12 @@ it.each([
   ["ready", true, ["openai"], undefined],
   ["loading", false, ["openai"], undefined],
   ["ready", false, ["openai"], undefined],
-  ["error", true, undefined, "Couldn’t refresh some models."],
+  [
+    "error",
+    true,
+    undefined,
+    "Couldn’t refresh the model list. Reopen the model picker to try again.",
+  ],
   ["offline", true, undefined, "Disconnected"],
   ["ready", false, undefined, "No models available"],
 ] as const)("presents %s with options=%s and pending=%j", (status, hasOptions, pending, label) => {
@@ -50,20 +55,27 @@ it.each([
   }
 });
 
-// Missing-auth may mean disabled plugin or missing pin, not just signed out.
+// Catalog readiness does not identify the execution host’s login state.
 it.each([
-  ["anthropic", "claude-cli", "Claude CLI isn’t ready. If signed out, run claude auth login."],
-  ["openai", undefined, "Sign-in needed"],
+  [
+    "anthropic",
+    "claude-cli",
+    "missing-auth",
+    "These Claude CLI models aren’t available to select.",
+  ],
+  ["anthropic", "claude-cli", "auth-failed", "These Claude CLI models aren’t available to select."],
+  ["openai", undefined, "missing-auth", "Sign-in needed"],
 ] as const)(
-  "explains a picker of missing-auth %s rows (runtime %s)",
-  async (provider, agentRuntimeId, label) => {
+  "explains a picker of %s rows (runtime %s, %s)",
+  async (provider, agentRuntimeId, unavailableReason, label) => {
+    const onModelSetup = vi.fn();
     const { container } = mountModelPicker({
       modelCatalogState: { hasSnapshot: true, status: "ready" },
       modelOptions: [
         modelOption(provider, "model", {
           agentRuntimeId,
           disabled: true,
-          unavailableReason: "missing-auth",
+          unavailableReason,
           isDefault: true,
           label: "Model",
         }),
@@ -72,13 +84,20 @@ it.each([
       selectedModelValue: `${provider}/model`,
       sessionModelPinned: false,
       triggerModelLabel: "Model",
-      onModelSetup: () => {},
+      onModelSetup,
     });
     await waitForModelMenu(container);
-    expect(
-      container.querySelector("[data-chat-model-auth-state] > span")?.textContent?.trim(),
-    ).toBe(label);
-    expect(container.querySelector<HTMLElement>(modelControlSelector("setup"))).not.toBeNull();
+    const status = container.querySelector<HTMLElement>("[data-chat-model-auth-state]");
+    expect(status?.querySelector("span")?.textContent?.trim()).toBe(label);
+    expect(status?.getAttribute("role")).toBe("status");
+    expect(status?.hasAttribute("data-auth-failed")).toBe(unavailableReason === "auth-failed");
+    const setup = status?.querySelector<HTMLButtonElement>(modelControlSelector("setup"));
+    expect(setup?.disabled).toBe(false);
+    if (agentRuntimeId === "claude-cli") {
+      expect(setup?.textContent).toBe("Manage models");
+    }
+    setup?.click();
+    expect(onModelSetup).toHaveBeenCalledExactlyOnceWith(provider);
   },
 );
 

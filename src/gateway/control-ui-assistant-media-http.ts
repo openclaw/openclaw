@@ -278,7 +278,7 @@ export async function handleControlUiAssistantMediaRequest(
         req,
         res,
         cfg: opts?.cfg ?? opts?.config,
-        allowQueryToken: !explicitAllow,
+        allowQueryToken: false,
         requiredOperatorMethod: messageId ? "chat.message.get" : "assistant.media.get",
       })
     : undefined;

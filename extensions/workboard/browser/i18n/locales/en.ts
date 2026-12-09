@@ -27,7 +27,7 @@ export default {
     cardChangedBeforeEdit:
       "This editor doesn’t have the latest version of the card. Cancel and reopen it.",
     editConflict:
-      "The card changed while you were editing. Review the latest values before saving your edits.",
+      "The card changed, and Workboard kept your edits. Review the form before you save again.",
     scheduledStartBlocked: "This card is scheduled. Wait until its scheduled time to start it.",
     alreadyStarted:
       "This card already has a linked session. To start a different session, clear the link in Edit card.",
@@ -42,7 +42,7 @@ export default {
     deleteBoardConfirm: "Delete board",
     deleteBoardHelp:
       "This permanently deletes the board and its saved session placements. Sessions are kept. Boards with cards must be emptied first.",
-    deleteBoardUnavailable: "Connect with write access to delete this board.",
+    deleteBoardUnavailable: "Couldn’t delete this board. Connect to the Gateway with write access.",
     discardCardTitle: "Discard this card?",
     discardChangesTitle: "Discard changes?",
     discardDraftHelp: "Your unsaved changes will be lost.",
@@ -109,8 +109,8 @@ export default {
       boardLabel: "Workboard board",
       loading: "Loading Workboard…",
       disconnected: "Connect to the Gateway to load Workboard.",
-      cardIdRequired: "This widget needs a cardId prop.",
-      cardMissing: "This Workboard card is no longer available.",
+      cardIdRequired: "No Workboard card is linked to this widget.",
+      cardMissing: "The linked Workboard card isn’t available here.",
       cardNotLoaded: "This card isn’t loaded yet. Load more cards to find it.",
       partialCards: "{count} cards loaded. Counts and results include loaded cards only.",
       unassigned: "Unassigned",
@@ -147,8 +147,9 @@ export default {
       involvingMe: "Involving me",
       agent: "Board agent",
       agentLabel: "Sessions board · {name}",
-      agentUnavailable: "Couldn’t open the board session because its agent is unavailable.",
-      agentCreateFailed: "Couldn’t open a session for this board.",
+      agentUnavailable:
+        "The board session didn’t open because OpenClaw couldn’t identify which agent to use.",
+      agentCreateFailed: "Couldn’t confirm that a session was created for this board.",
       writeUnavailable:
         "Board appearance was saved. Reconnect with write access to save session filters and columns.",
       loading: "Loading sessions…",
@@ -228,7 +229,7 @@ export default {
     noLinkedAutomation: "None linked",
     openBoardAutomation: "Open",
     automationLoading: "Loading linked automation…",
-    automationUnavailable: "Automation unavailable",
+    automationUnavailable: "Couldn’t load the linked automation",
     automationDisabled: "Disabled",
     automationEnabled: "Enabled",
     automationState: "State",
@@ -349,9 +350,9 @@ export default {
     dispatchSummary:
       "Started {started}. Readiness updated: {promoted}; blocked: {blocked}; claims released: {reclaimed}; marked for planning: {orchestrated}. Failed to start: {failures}.",
     dispatchSummaryEmpty: "No cards were started.",
-    dispatchFirstFailure: "First start failure: {message}",
+    dispatchFirstFailure: "First problem starting a card: {message}",
     lastRefreshed: "Updated {time}",
-    refreshError: "Refresh failed",
+    refreshError: "Workboard didn’t refresh fully",
     fieldTitle: "Title",
     fieldNotes: "Notes",
     fieldStatus: "Status",

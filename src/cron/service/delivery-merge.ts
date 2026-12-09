@@ -1,3 +1,4 @@
+import { omitUndefinedFields } from "@openclaw/normalization-core/record-coerce";
 import {
   normalizeOptionalString,
   normalizeOptionalThreadValue,
@@ -10,6 +11,30 @@ import type {
   CronFailureAlert,
   CronFailureAlertPatch,
 } from "../types.js";
+
+export function clearRetargetedCronDeliveryAccount(
+  delivery: CronDelivery | CronFailureAlert | false | undefined,
+  patch: CronDeliveryPatch | CronFailureAlertPatch | false | null | undefined,
+  before: Partial<Pick<CronDelivery, "mode" | "channel">> | null,
+  after: Partial<Pick<CronDelivery, "mode" | "channel">> | null,
+): boolean {
+  if (
+    delivery &&
+    delivery.accountId &&
+    patch &&
+    !("accountId" in patch) &&
+    ("channel" in patch || "to" in patch) &&
+    before?.mode === "announce" &&
+    after?.mode === "announce" &&
+    before.channel !== "last" &&
+    after.channel !== "last" &&
+    before.channel !== after.channel
+  ) {
+    delete delivery.accountId;
+    return true;
+  }
+  return false;
+}
 
 function canKeepRecipientThread(before: string, after: string, channel?: string): boolean {
   const prefixes = ["telegram", "tg"];
@@ -141,6 +166,8 @@ export function mergeCronDelivery(
         }
         if ("threadId" in patchFd) {
           nextFd.threadId = normalizeOptionalThreadValue(patchFd.threadId);
+        } else if (nextFd.to !== existingFd?.to) {
+          delete nextFd.threadId;
         }
         if ("mode" in patchFd) {
           const mode = normalizeOptionalString(patchFd.mode);
@@ -227,5 +254,5 @@ export function mergeCronFailureAlert(
     next.accountId = normalizeOptionalString(patch.accountId);
   }
 
-  return next;
+  return omitUndefinedFields(next);
 }

@@ -179,10 +179,9 @@ function encodeKeyToken(
 
   // DECCKM only changes unmodified cursor keys; modified keys use xterm modifier scheme.
   if (modifiableNamedKeys.has(baseLower) && !hasAnyModifier(parsed.mods)) {
-    // Screen advertises the same Home/End keys in both cursor modes.
     if (
       (baseLower === "home" || baseLower === "end") &&
-      /^screen(?:[.-]|$)/.test(terminalName ?? "")
+      /^(?:screen|tmux)(?:[.-]|$)/.test(terminalName ?? "")
     ) {
       return baseLower === "home" ? `${ESC}[1~` : `${ESC}[4~`;
     }

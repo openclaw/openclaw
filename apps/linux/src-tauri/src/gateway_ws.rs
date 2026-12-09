@@ -155,6 +155,8 @@ struct ChatSendAck {
     run_id: String,
     status: String,
     #[serde(default, skip_serializing)]
+    result: Option<Value>,
+    #[serde(default, skip_serializing)]
     summary: Option<String>,
     #[serde(default, skip_serializing)]
     error: Option<Value>,
@@ -209,6 +211,34 @@ impl ChatSendResult {
 
     pub(crate) fn completed_run(&self) -> bool {
         matches!(&self.ack, QuickChatAck::Run(run) if run.completed_run())
+    }
+
+    pub(crate) fn side_reply(&self) -> Option<Value> {
+        let QuickChatAck::Run(run) = &self.ack else {
+            return None;
+        };
+        if run.status != "ok" {
+            return None;
+        }
+        let payload = run
+            .result
+            .as_ref()?
+            .get("payloads")?
+            .as_array()?
+            .iter()
+            .find(|payload| {
+                payload["btw"]["question"]
+                    .as_str()
+                    .is_some_and(|question| !question.trim().is_empty())
+            })?;
+        let text = payload["text"]
+            .as_str()
+            .filter(|text| !text.trim().is_empty())?;
+        Some(if payload["isError"].as_bool() == Some(true) {
+            json!({"role": "assistant", "content": [], "openclawRunError": {"summary": text}})
+        } else {
+            json!({"role": "assistant", "content": [{"type": "text", "text": text}]})
+        })
     }
 }
 
@@ -946,7 +976,9 @@ impl GatewayClient {
             None
         } else if receipt["status"] == "ok" && receipt["terminalReply"]["disposition"] == "silent" {
             Some(ConfirmedTerminalReply::Silent)
-        } else if receipt["status"] == "error" && receipt["stopReason"] == "rpc" {
+        } else if receipt["status"] == "error"
+            && matches!(receipt["stopReason"].as_str(), Some("rpc" | "stop"))
+        {
             Some(ConfirmedTerminalReply::Stopped)
         } else {
             None
@@ -2196,11 +2228,34 @@ fn dispatch_gateway_event<R: tauri::Runtime>(
     if event.event == "config.changed" {
         config_changed.store(true, Ordering::SeqCst);
     }
-    if event.event != "chat" {
+    let side_result = event.event == "chat.side_result";
+    if event.event != "chat" && !side_result {
         return;
     }
     if let Some(payload) = event.payload.as_object() {
         let mut payload = payload.clone();
+        if side_result {
+            if payload.get("kind").and_then(Value::as_str) != Some("btw") {
+                return;
+            }
+            let Some(text) = payload
+                .get("text")
+                .and_then(Value::as_str)
+                .map(str::to_string)
+            else {
+                return;
+            };
+            if payload.get("isError").and_then(Value::as_bool) == Some(true) {
+                payload.insert("state".to_string(), json!("error"));
+                payload.insert("errorMessage".to_string(), json!(text));
+            } else {
+                payload.insert("state".to_string(), json!("final"));
+                payload.insert(
+                    "message".to_string(),
+                    json!({"role": "assistant", "content": [{"type": "text", "text": text}]}),
+                );
+            }
+        }
         // Stamp the socket that delivered this event, not whichever route is active now.
         payload.insert("gatewayGeneration".to_string(), json!(generation));
         let _ = app.emit_to(QUICKCHAT_LABEL, CHAT_EVENT, payload);
@@ -3937,6 +3992,7 @@ esac
             assert!(classify_chat_ack(&ChatSendAck {
                 run_id: "run-1".to_string(),
                 status: status.to_string(),
+                result: None,
                 summary: None,
                 error: None,
                 message: None,
@@ -3947,6 +4003,7 @@ esac
             assert!(classify_chat_ack(&ChatSendAck {
                 run_id: "run-1".to_string(),
                 status: status.to_string(),
+                result: None,
                 summary: None,
                 error: Some(json!({ "message": "not accepted" })),
                 message: None,
@@ -4385,6 +4442,7 @@ esac
             ack: QuickChatAck::Run(ChatSendAck {
                 run_id: "run-1".to_string(),
                 status: "started".to_string(),
+                result: None,
                 summary: None,
                 error: None,
                 message: None,
