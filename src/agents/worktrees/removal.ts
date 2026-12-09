@@ -38,6 +38,7 @@ import {
   removeManagedCheckout,
   requireExactManagedWorktreeHead,
   requireManagedWorktreeHead,
+  requireWritableCheckoutForLosslessRemoval,
   retireExactWorktree,
 } from "./removal-git.js";
 import { captureWorktreeRunEndContext } from "./run-end-lifecycle.js";
@@ -422,6 +423,9 @@ async function removeSettledManagedWorktree(
         );
         return { removed: false };
       }
+    }
+    if (params.requireLossless) {
+      await requireWritableCheckoutForLosslessRemoval(record.path, params.commitGuard);
     }
     if (snapshot) {
       await archiveSnapshot?.(snapshot);

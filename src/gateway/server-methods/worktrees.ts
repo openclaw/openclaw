@@ -299,10 +299,7 @@ export const worktreesHandlers: GatewayRequestHandlers = {
   }),
   "worktrees.remove": worktreeHandler(validateWorktreesRemoveParams, async (opts, params) => {
     const { respond } = opts;
-    if (
-      [params.force, params.ifLossless, params.exactState].filter(Boolean).length > 1 ||
-      (params.ifLossless && params.retryPreserved)
-    ) {
+    if ([params.force, params.ifLossless, params.exactState].filter(Boolean).length > 1) {
       invalidParams(respond);
       return;
     }
@@ -331,11 +328,19 @@ export const worktreesHandlers: GatewayRequestHandlers = {
     let payload: Parameters<typeof respond>[1];
     try {
       if (params.ifLossless) {
-        const removed = await managedWorktrees.removeIfLossless(id, guard);
+        const removed = await managedWorktrees.removeIfLossless(id, {
+          ...guard,
+          retryPreserved: params.retryPreserved,
+        });
         readingCleanupStatus = true;
-        const cleanup = (await readRegistryWorktree(captureWorktreeRunEndContext(process.env), id))
-          ?.runEndCleanup;
-        payload = { removed, ...(cleanup ? { cleanup } : {}) };
+        const record = await readRegistryWorktree(captureWorktreeRunEndContext(process.env), id);
+        payload = {
+          removed,
+          ...(record?.runEndCleanup ? { cleanup: record.runEndCleanup } : {}),
+          ...(removed || record?.cleanup?.state !== "preserved"
+            ? {}
+            : { preserved: record.cleanup }),
+        };
       } else {
         const result = await managedWorktrees.remove({
           id,

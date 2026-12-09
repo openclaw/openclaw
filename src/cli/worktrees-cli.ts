@@ -225,8 +225,8 @@ export function registerWorktreesCli(program: Command): void {
     .addOption(
       new Option(
         "--retry-preserved",
-        "Retry a preserved checkout after repairing its cause",
-      ).conflicts("ifLossless"),
+        "Retry a preserved checkout after repairing its cause (with --if-lossless, only a lossless refusal)",
+      ),
     )
     .addOption(
       new Option("--if-lossless", "Remove without force only when clean and published").conflicts(
@@ -265,11 +265,18 @@ export function registerWorktreesCli(program: Command): void {
           },
           async (service, guard) => {
             if (opts.ifLossless) {
-              const removed = await service.removeIfLossless(id, guard);
-              const cleanup = (await service.listRegistryRecords()).find(
-                (record) => record.id === id,
-              )?.runEndCleanup;
-              return { removed, cleanup };
+              const removed = await service.removeIfLossless(id, {
+                ...guard,
+                retryPreserved: opts.retryPreserved,
+              });
+              const record = (await service.listRegistryRecords()).find((entry) => entry.id === id);
+              return {
+                removed,
+                cleanup: record?.runEndCleanup,
+                ...(removed || record?.cleanup?.state !== "preserved"
+                  ? {}
+                  : { preserved: record.cleanup }),
+              };
             }
             return service.remove({
               id,
@@ -286,7 +293,9 @@ export function registerWorktreesCli(program: Command): void {
             defaultRuntime.writeJson(result);
           } else {
             defaultRuntime.log(
-              terminalText`Preserved ${id}: ${result.preserved.reason}. After repair, retry with --retry-preserved.`,
+              terminalText`Preserved ${id}: ${result.preserved.reason}. After repair, retry with ${
+                opts.ifLossless ? "--if-lossless --retry-preserved" : "--retry-preserved"
+              }.`,
             );
           }
           const { exitCliAfterOutput } = await import("./one-shot-exit.js");

@@ -4,6 +4,7 @@ import { Command } from "commander";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import { WorktreeRecordNotFoundError } from "../agents/worktrees/errors.js";
+import * as registryRead from "../agents/worktrees/registry-read.js";
 import { ManagedWorktreeService } from "../agents/worktrees/service.js";
 import { makeWorktreeRecord } from "../agents/worktrees/service.test-support.js";
 import { resetConfigRuntimeState, setRuntimeConfigSnapshot } from "../config/config.js";
@@ -82,9 +83,14 @@ describe("worktrees cli", () => {
       retryPreserved: undefined,
     });
   });
-  it.each([false, true])(
-    "reports preservation and retries only with the flag (JSON: %s)",
-    async (json) => {
+  it.each([
+    [false, false],
+    [true, false],
+    [false, true],
+    [true, true],
+  ])(
+    "reports preservation and retries only with the flag (JSON: %s, lossless: %s)",
+    async (json, lossless) => {
       const preserved = {
         state: "preserved",
         reason: "nested-repository",
@@ -93,22 +99,55 @@ describe("worktrees cli", () => {
       };
       const result = { removed: false, preserved };
       const remove = vi.spyOn(owner, "remove").mockResolvedValue(result);
+      const losslessRemove = vi.spyOn(owner, "removeIfLossless").mockResolvedValue(false);
+      vi.spyOn(registryRead, "readRegistryWorktrees").mockResolvedValue([
+        makeWorktreeRecord("/repo", "worktree-id", { cleanup: preserved }),
+      ]);
       const output = muteOutput(json);
-      const args = ["remove", "worktree-id", ...(json ? ["--json"] : [])];
+      const args = [
+        "remove",
+        "worktree-id",
+        ...(lossless ? ["--if-lossless"] : []),
+        ...(json ? ["--json"] : []),
+      ];
       await expect(run(args)).rejects.toMatchObject({ code: 1 });
       expect(output).toHaveBeenCalledWith(
-        json ? result : expect.stringContaining("nested-repository"),
+        json
+          ? expect.objectContaining(result)
+          : expect.stringContaining(
+              lossless ? "--if-lossless --retry-preserved" : "nested-repository",
+            ),
       );
+      losslessRemove.mockResolvedValue(true);
       remove.mockResolvedValue({ removed: true });
       await run([...args, "--retry-preserved"]);
-      expect(remove).toHaveBeenLastCalledWith(expect.objectContaining({ retryPreserved: true }));
+      if (lossless) {
+        expect(losslessRemove).toHaveBeenLastCalledWith(
+          "worktree-id",
+          expect.objectContaining({ retryPreserved: true }),
+        );
+      } else {
+        expect(remove).toHaveBeenLastCalledWith(expect.objectContaining({ retryPreserved: true }));
+      }
+      if (lossless) {
+        losslessRemove.mockResolvedValue(false);
+        vi.spyOn(registryRead, "readRegistryWorktrees").mockResolvedValue([
+          makeWorktreeRecord("/repo", "worktree-id", {
+            cleanup: { ...preserved, state: "retrying", nextAttemptAt: 1 },
+          }),
+        ]);
+        const retained = muteOutput(json);
+        await run(args);
+        expect(retained).toHaveBeenCalledWith(
+          json ? { removed: false, cleanup: undefined } : expect.stringContaining("Retained"),
+        );
+      }
     },
   );
   it.each([
     ["remove", "--exact-state", "/missing-request", "--force"],
     ["remove", "--exact-state", "/missing-request", "--if-lossless"],
     ["remove", "--if-lossless", "--force"],
-    ["remove", "--if-lossless", "--retry-preserved"],
     ["remove", "--exact-state", "."],
     ["restore", "--recover-exact-state", "."],
     ["create", "--source-profile"],

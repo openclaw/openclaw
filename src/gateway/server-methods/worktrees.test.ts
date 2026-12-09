@@ -132,6 +132,21 @@ it("routes checkout operations through the managed worktree service", async () =
     preserved,
   });
   expect(remove).toHaveBeenLastCalledWith(expect.objectContaining({ retryPreserved: true }));
+  const lossless = vi.spyOn(managedWorktrees, "removeIfLossless").mockResolvedValue(true);
+  vi.spyOn(registryRead, "readRegistryWorktree").mockResolvedValue(record);
+  await expectResult(invoke("remove", { id: record.id, ifLossless: true, retryPreserved: true }), {
+    removed: true,
+  });
+  expect(lossless).toHaveBeenLastCalledWith(
+    record.id,
+    expect.objectContaining({ retryPreserved: true }),
+  );
+  lossless.mockResolvedValue(false);
+  vi.spyOn(registryRead, "readRegistryWorktree").mockResolvedValue({
+    ...record,
+    cleanup: { state: "retrying", reason: "permission-denied", attempts: 1, nextAttemptAt: 1 },
+  });
+  await expectResult(invoke("remove", { id: record.id, ifLossless: true }), { removed: false });
 });
 
 it("reports a recorded removal only to its current owner and preserves uncertainty", async () => {

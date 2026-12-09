@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from "node:crypto";
-import { lstatSync } from "node:fs";
+import { constants as fsConstants, lstatSync, type Dirent } from "node:fs";
 import fs, { type FileHandle } from "node:fs/promises";
 import path from "node:path";
 import { setTimeout as pause } from "node:timers/promises";
@@ -15,6 +15,7 @@ import { runCommandWithTimeout } from "../../process/exec-runner.js";
 import { runOutsideCommandProcessScope } from "../../process/exec-spawn.js";
 import { withChildProcessOperation } from "../../process/spawn-diagnostics.js";
 import type { WorktreeGitPolicy } from "./checkout-git-config.js";
+import { rawPathStat } from "./git-path-inventory.js";
 import {
   commandError,
   listGitWorktrees,
@@ -185,6 +186,112 @@ export async function prepareSnapshotBranchDeletion(
     throw new Error(`Cannot bind branch cleanup to ${snapshotRef}; checkout preserved.`);
   }
   return deletionOptions;
+}
+
+type CheckoutListing =
+  | { kind: "missing" }
+  | { kind: "unreadable"; cause: unknown }
+  | { kind: "listed"; names: Buffer[]; typed: Dirent[] | undefined };
+
+async function listCheckoutDirectory(dir: Buffer): Promise<CheckoutListing> {
+  const decoded = dir.toString("utf8");
+  let typed: Dirent[] | undefined;
+  if (!decoded.includes("\uFFFD")) {
+    try {
+      typed = await fs.readdir(decoded, { withFileTypes: true });
+    } catch (cause) {
+      if (isMissingPathError(cause)) {
+        return { kind: "missing" };
+      }
+      typed = undefined;
+    }
+  }
+  if (typed?.some((entry) => entry.name.includes("\uFFFD"))) {
+    typed = undefined;
+  }
+  let names: Buffer[];
+  if (typed) {
+    names = typed.map((entry) => Buffer.from(entry.name));
+  } else {
+    try {
+      names = await fs.readdir(dir, { encoding: "buffer" });
+    } catch (cause) {
+      if (isMissingPathError(cause)) {
+        return { kind: "missing" };
+      }
+      return { kind: "unreadable", cause };
+    }
+  }
+  return { kind: "listed", names, typed };
+}
+
+function notInspected(unreadable: readonly [dir: Buffer, denial: unknown][]): Error {
+  return new Error(
+    `Checkout directory cannot be inspected: ${unreadable.map(([dir]) => dir).join(", ")}; checkout and Git metadata preserved. Restore read access, then retry removal.`,
+    { cause: unreadable[0]![1] },
+  );
+}
+
+export async function requireWritableCheckoutForLosslessRemoval(
+  checkoutPath: string,
+  assertCurrent?: () => void,
+): Promise<void> {
+  const pending: [dir: Buffer, walk: boolean][] = [
+    [Buffer.from(path.dirname(checkoutPath)), false],
+    [Buffer.from(checkoutPath), true],
+  ];
+  const unreadable: [dir: Buffer, denial: unknown][] = [];
+  while (pending.length > 0) {
+    const [dir, walk] = pending.pop()!;
+    assertCurrent?.();
+    if (!walk) {
+      try {
+        await fs.access(dir, fsConstants.W_OK | fsConstants.X_OK);
+      } catch (cause) {
+        if (isMissingPathError(cause)) {
+          continue;
+        }
+        throw notWritable(dir, cause);
+      }
+      continue;
+    }
+    const listing = await listCheckoutDirectory(dir);
+    if (listing.kind === "missing") {
+      continue;
+    }
+    if (listing.kind === "unreadable") {
+      unreadable.push([dir, listing.cause]);
+      continue;
+    }
+    if (listing.names.length > 0) {
+      try {
+        await fs.access(dir, fsConstants.W_OK | fsConstants.X_OK);
+      } catch (cause) {
+        if (isMissingPathError(cause)) {
+          continue;
+        }
+        throw notWritable(dir, cause);
+      }
+    }
+    for (const [index, name] of listing.names.entries()) {
+      const directory =
+        listing.typed?.[index]?.isDirectory() ??
+        (await rawPathStat(Buffer.concat([dir, Buffer.from(path.sep), name])))?.isDirectory();
+      if (directory) {
+        pending.push([Buffer.concat([dir, Buffer.from(path.sep), name]), true]);
+      }
+    }
+  }
+  if (unreadable.length > 0) {
+    throw notInspected(unreadable);
+  }
+}
+
+function notWritable(dir: Buffer, cause: unknown): Error {
+  return new Error(
+    `Checkout directory is not writable: ${dir}; checkout and Git metadata preserved. Restore write and execute (traversal) access, then retry removal.`,
+    { cause },
+  );
 }
 
 export async function removeManagedCheckout(

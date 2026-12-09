@@ -226,6 +226,232 @@ describe("managed removal custody", () => {
     expect(await read(created.path)).toBe("hidden change\n");
   });
 
+  it.skipIf(process.platform === "win32" || process.getuid?.() === 0)(
+    "refuses lossless removal over an ignored read-only directory and keeps a plain retry working",
+    { timeout: 600_000 },
+    async () => {
+      const created = await materialize("readonly-dir");
+      const exclude = path.resolve(
+        created.path,
+        await git(created.path, "rev-parse", "--git-path", "info/exclude"),
+      );
+      await fs.appendFile(exclude, ".openclaw/\n");
+      const readonly = path.join(created.path, ".openclaw", "tmp", "x", "ro");
+      await fs.mkdir(readonly, { recursive: true });
+      await fs.writeFile(path.join(readonly, "f"), "fixture bytes\n");
+      await fs.chmod(readonly, 0o555);
+      const admin = path.resolve(created.path, await git(created.path, "rev-parse", "--git-dir"));
+      try {
+        await expect(service.removeIfLossless(created.id)).rejects.toThrow(
+          /Checkout directory is not writable/,
+        );
+        expect(await fs.readFile(path.join(readonly, "f"), "utf8")).toBe("fixture bytes\n");
+        expect(await read(created.path)).toBe("base\n");
+        expect((await fs.stat(admin)).isDirectory()).toBe(true);
+        expect(await git(repo, "worktree", "list", "--porcelain")).toContain(created.path);
+        await expect(
+          git(repo, "show-ref", "--verify", `refs/openclaw/removals/${created.id}`),
+        ).rejects.toThrow();
+        expect(registry(created.id)?.removedAt).toBeUndefined();
+        expect(registry(created.id)?.gcRetry).toMatchObject({
+          stage: "permission-denied",
+          attempts: 1,
+        });
+        await fs.chmod(readonly, 0o755);
+        expect(await service.removeIfLossless(created.id)).toBe(true);
+        await expect(fs.stat(created.path)).rejects.toMatchObject({ code: "ENOENT" });
+        expect(await git(repo, "branch", "--list", created.branch)).toBe("");
+        const empty = await materialize("readonly-empty-dir");
+        const emptyExclude = path.resolve(
+          empty.path,
+          await git(empty.path, "rev-parse", "--git-path", "info/exclude"),
+        );
+        await fs.appendFile(emptyExclude, ".openclaw/\n");
+        const emptyRo = path.join(empty.path, ".openclaw", "empty-ro");
+        await fs.mkdir(emptyRo, { recursive: true });
+        await fs.chmod(emptyRo, 0o555);
+        try {
+          expect(await service.removeIfLossless(empty.id)).toBe(true);
+        } finally {
+          await fs.chmod(emptyRo, 0o755).catch(() => {});
+        }
+        const uninspectable = await materialize("unreadable-empty-dir");
+        const uninspectableExclude = path.resolve(
+          uninspectable.path,
+          await git(uninspectable.path, "rev-parse", "--git-path", "info/exclude"),
+        );
+        await fs.appendFile(uninspectableExclude, ".openclaw/\n");
+        const emptyUx = path.join(uninspectable.path, ".openclaw", "tmp", "empty-ux");
+        await fs.mkdir(emptyUx, { recursive: true });
+        await fs.chmod(emptyUx, 0o300);
+        try {
+          await expect(service.removeIfLossless(uninspectable.id)).rejects.toThrow(
+            /cannot be inspected[\s\S]*Restore read access/,
+          );
+          expect((await fs.lstat(emptyUx)).isDirectory()).toBe(true);
+          expect(await read(uninspectable.path)).toBe("base\n");
+          await fs.chmod(emptyUx, 0o755);
+          expect(await service.removeIfLossless(uninspectable.id)).toBe(true);
+        } finally {
+          await fs.chmod(emptyUx, 0o755).catch(() => {});
+        }
+        await expect(fs.stat(uninspectable.path)).rejects.toMatchObject({ code: "ENOENT" });
+        const blockedUxOwner = await materialize("unreadable-blocked-dir");
+        const blockedUxExclude = path.resolve(
+          blockedUxOwner.path,
+          await git(blockedUxOwner.path, "rev-parse", "--git-path", "info/exclude"),
+        );
+        await fs.appendFile(blockedUxExclude, ".openclaw/\n");
+        const blockedUx = path.join(blockedUxOwner.path, ".openclaw", "tmp", "blocked-ux");
+        await fs.mkdir(blockedUx, { recursive: true });
+        await fs.writeFile(path.join(blockedUx, "f"), "blocked bytes\n");
+        await fs.chmod(blockedUx, 0o300);
+        try {
+          await expect(service.removeIfLossless(blockedUxOwner.id)).rejects.toThrow(
+            /cannot be inspected[\s\S]*Restore read access/,
+          );
+          expect(registry(blockedUxOwner.id)?.gcRetry).toMatchObject({
+            stage: "permission-denied",
+            attempts: 1,
+          });
+          expect(await read(blockedUxOwner.path)).toBe("base\n");
+          expect(await git(repo, "worktree", "list", "--porcelain")).toContain(blockedUxOwner.path);
+          await fs.chmod(blockedUx, 0o755);
+          expect(await service.removeIfLossless(blockedUxOwner.id)).toBe(true);
+        } finally {
+          await fs.chmod(blockedUx, 0o755).catch(() => {});
+        }
+        const mixedUxOwner = await materialize("unreadable-mixed-dirs");
+        const mixedUxExclude = path.resolve(
+          mixedUxOwner.path,
+          await git(mixedUxOwner.path, "rev-parse", "--git-path", "info/exclude"),
+        );
+        await fs.appendFile(mixedUxExclude, ".openclaw/\n");
+        const mixedUxParent = path.join(mixedUxOwner.path, ".openclaw", "tmp");
+        for (const name of ["ux-a", "ux-b"]) {
+          await fs.mkdir(path.join(mixedUxParent, name), { recursive: true });
+        }
+        const mixedUxOrder = await fs.readdir(mixedUxParent);
+        const emptyUxSibling = path.join(mixedUxParent, mixedUxOrder.at(-1)!);
+        const blockedUxSibling = path.join(mixedUxParent, mixedUxOrder[0]!);
+        await fs.writeFile(path.join(blockedUxSibling, "f"), "blocked bytes\n");
+        await fs.chmod(emptyUxSibling, 0o300);
+        await fs.chmod(blockedUxSibling, 0o300);
+        try {
+          await expect(service.removeIfLossless(mixedUxOwner.id)).rejects.toThrow(
+            /cannot be inspected[\s\S]*Restore read access/,
+          );
+          expect((await fs.lstat(emptyUxSibling)).isDirectory()).toBe(true);
+          expect(await fs.readFile(path.join(blockedUxSibling, "f"), "utf8")).toBe(
+            "blocked bytes\n",
+          );
+          expect(await read(mixedUxOwner.path)).toBe("base\n");
+          expect(await git(repo, "worktree", "list", "--porcelain")).toContain(mixedUxOwner.path);
+          await fs.chmod(emptyUxSibling, 0o755);
+          await expect(service.removeIfLossless(mixedUxOwner.id)).rejects.toThrow(
+            /cannot be inspected[\s\S]*Restore read access/,
+          );
+          expect((await fs.lstat(emptyUxSibling)).isDirectory()).toBe(true);
+          await fs.chmod(blockedUxSibling, 0o755);
+          expect(await service.removeIfLossless(mixedUxOwner.id)).toBe(true);
+        } finally {
+          await fs.chmod(emptyUxSibling, 0o755).catch(() => {});
+          await fs.chmod(blockedUxSibling, 0o755).catch(() => {});
+        }
+        const untraversable = await materialize("untraversable-dir");
+        const untraversableExclude = path.resolve(
+          untraversable.path,
+          await git(untraversable.path, "rev-parse", "--git-path", "info/exclude"),
+        );
+        await fs.appendFile(untraversableExclude, ".openclaw/\n");
+        const untraversableDir = path.join(untraversable.path, ".openclaw", "tmp", "traverse");
+        await fs.mkdir(untraversableDir, { recursive: true });
+        await fs.writeFile(path.join(untraversableDir, "f"), "traverse bytes\n");
+        await fs.chmod(untraversableDir, 0o600);
+        try {
+          await expect(service.removeIfLossless(untraversable.id)).rejects.toThrow(
+            /not writable[\s\S]*Restore write and execute \(traversal\) access/,
+          );
+          expect(await read(untraversable.path)).toBe("base\n");
+          await fs.chmod(untraversableDir, 0o755);
+          expect(await service.removeIfLossless(untraversable.id)).toBe(true);
+        } finally {
+          await fs.chmod(untraversableDir, 0o755).catch(() => {});
+        }
+        const raw = await materialize("readonly-raw-dir");
+        if (process.platform === "linux") {
+          const rawExclude = path.resolve(
+            raw.path,
+            await git(raw.path, "rev-parse", "--git-path", "info/exclude"),
+          );
+          await fs.appendFile(rawExclude, ".openclaw/\n");
+          const rawDir = Buffer.concat([
+            Buffer.from(path.join(raw.path, ".openclaw") + path.sep),
+            Buffer.from([0xff]),
+          ]);
+          const rawFile = Buffer.concat([rawDir, Buffer.from(`${path.sep}f`)]);
+          await fs.mkdir(rawDir, { recursive: true });
+          await fs.writeFile(rawFile, "raw bytes\n");
+          await fs.chmod(rawDir, 0o555);
+          try {
+            await expect(service.removeIfLossless(raw.id)).rejects.toThrow(
+              /Checkout directory is not writable/,
+            );
+            expect(await fs.readFile(rawFile, "utf8")).toBe("raw bytes\n");
+            expect(await git(repo, "worktree", "list", "--porcelain")).toContain(raw.path);
+            await fs.chmod(rawDir, 0o755);
+            expect(await service.removeIfLossless(raw.id)).toBe(true);
+          } finally {
+            await fs.chmod(rawDir, 0o755).catch(() => {});
+          }
+          const rawUntraversable = await materialize("untraversable-raw-dir");
+          const rawUntraversableExclude = path.resolve(
+            rawUntraversable.path,
+            await git(rawUntraversable.path, "rev-parse", "--git-path", "info/exclude"),
+          );
+          await fs.appendFile(rawUntraversableExclude, ".openclaw/\n");
+          const rawParent = Buffer.concat([
+            Buffer.from(path.join(rawUntraversable.path, ".openclaw", "tmp") + path.sep),
+            Buffer.from([0xfe]),
+          ]);
+          const rawChild = Buffer.concat([rawParent, Buffer.from(`${path.sep}f`)]);
+          await fs.mkdir(rawParent, { recursive: true });
+          await fs.writeFile(rawChild, "raw bytes\n");
+          await fs.chmod(rawParent, 0o600);
+          try {
+            await expect(service.removeIfLossless(rawUntraversable.id)).rejects.toThrow(
+              /not writable[\s\S]*Restore write and execute \(traversal\) access/,
+            );
+            expect(await fs.readdir(rawParent, { encoding: "buffer" })).toContainEqual(
+              Buffer.from("f"),
+            );
+            await fs.chmod(rawParent, 0o755);
+            expect(await fs.readFile(rawChild, "utf8")).toBe("raw bytes\n");
+            expect(await service.removeIfLossless(rawUntraversable.id)).toBe(true);
+          } finally {
+            await fs.chmod(rawParent, 0o755).catch(() => {});
+          }
+        }
+        const parented = await materialize("readonly-parent-dir");
+        const parent = path.dirname(parented.path);
+        await fs.chmod(parent, 0o555);
+        try {
+          await expect(service.removeIfLossless(parented.id)).rejects.toThrow(
+            /Checkout directory is not writable/,
+          );
+          expect(await read(parented.path)).toBe("base\n");
+          expect(await git(repo, "worktree", "list", "--porcelain")).toContain(parented.path);
+        } finally {
+          await fs.chmod(parent, 0o755).catch(() => {});
+        }
+        expect(await service.removeIfLossless(parented.id)).toBe(true);
+        await expect(fs.stat(parented.path)).rejects.toMatchObject({ code: "ENOENT" });
+      } finally {
+        await fs.chmod(readonly, 0o755).catch(() => {});
+      }
+    },
+  );
+
   it.each(["local", "promisor", "noop", "unavailable", "corrupt"])(
     "removal (%s)",
     async (state) => {
