@@ -57,6 +57,7 @@ export async function createClaudeCliTransport(params: {
     ReturnType<typeof createDeferred<Record<string, unknown>>>
   >();
   let closedError: unknown;
+  let initializeId: string | undefined;
   const rejectPendingResponses = (error: unknown) => {
     closedError ??= error;
     for (const pending of pendingResponses.values()) {
@@ -217,7 +218,11 @@ export async function createClaudeCliTransport(params: {
       throw closedError;
     }
     const id = randomUUID();
+    if (request.subtype === "initialize") {
+      initializeId = id;
+    }
     const pending = createDeferred<Record<string, unknown>>();
+    void pending.promise.catch(() => {});
     pendingResponses.set(id, pending);
     try {
       await send({ type: "control_request", request_id: id, request });
@@ -285,6 +290,9 @@ export async function createClaudeCliTransport(params: {
           : undefined;
       const pending = requestId ? pendingResponses.get(requestId) : undefined;
       if (requestId && pending && isRecord(response)) {
+        if (response.subtype !== "success" && requestId === initializeId) {
+          throw new Error("Claude CLI initialization failed.");
+        }
         pendingResponses.delete(requestId);
         if (response.subtype === "success") {
           pending.resolve(isRecord(response.response) ? response.response : {});

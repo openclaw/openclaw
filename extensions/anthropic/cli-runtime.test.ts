@@ -257,6 +257,7 @@ describe("Claude native stdio boundary", () => {
 
   it.each([
     { status: "connected", reused: true },
+    { status: "refused", reused: true },
     { status: "failed", reused: false },
   ])(
     "checks the OpenClaw MCP server before reusing a $status warm process",
@@ -279,6 +280,18 @@ describe("Claude native stdio boundary", () => {
       expect(() => process.kill(Number(first.pid), 0)).toThrow();
     },
   );
+
+  it("cancels a turn whose initialize write is still blocked", async () => {
+    const controller = new AbortController();
+    const context = await harness.context("setInterval(() => {}, 1000);", {
+      liveSession: createLiveSession(),
+      systemPrompt: "x".repeat(4 * 1024 * 1024),
+      abortSignal: controller.signal,
+    });
+    const running = collect(context);
+    setTimeout(() => controller.abort(new Error("synthetic cancel")), 200);
+    await expect(running).rejects.toThrow();
+  });
 
   it.each(["capture", "missing command", "unconfirmed cleanup", "pre-aborted"] as const)(
     "preserves startup failure ownership for %s",

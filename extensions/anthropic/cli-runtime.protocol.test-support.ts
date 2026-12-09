@@ -113,10 +113,10 @@ for await (const line of createInterface({ input: process.stdin })) {
     } });
   } else if (message.type === "control_request" && message.request.subtype === "mcp_status") {
     const status = existsSync("mcp.status") ? readFileSync("mcp.status", "utf8") : "connected";
-    send({ type: "control_response", response: {
-      subtype: "success", request_id: message.request_id,
-      response: { mcpServers: [{ name: "openclaw", status }] },
-    } });
+    send({ type: "control_response", response: status === "refused"
+      ? { subtype: "error", request_id: message.request_id, error: "Unsupported control request." }
+      : { subtype: "success", request_id: message.request_id,
+        response: { mcpServers: [{ name: "openclaw", status }] } } });
   } else if (message.type === "user") {
     assert.ok(hooks);
     turn++;

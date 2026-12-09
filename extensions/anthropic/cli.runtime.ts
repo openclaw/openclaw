@@ -653,11 +653,12 @@ async function hasConnectedOpenClawMcp(
     session.transport.request("mcp_status").catch(() => undefined),
     MCP_STATUS_TIMEOUT_MS,
     () => undefined,
-    { signal },
+    { signal, onAbort: () => undefined },
   );
-  const server = Array.isArray(status?.mcpServers)
-    ? status.mcpServers.find((entry) => isRecord(entry) && entry.name === "openclaw")
-    : undefined;
+  if (!Array.isArray(status?.mcpServers)) {
+    return true;
+  }
+  const server = status.mcpServers.find((entry) => isRecord(entry) && entry.name === "openclaw");
   const serverStatus =
     isRecord(server) && typeof server.status === "string" ? server.status : "unknown";
   if (serverStatus === "connected") {
