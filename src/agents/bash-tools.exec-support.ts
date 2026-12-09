@@ -75,16 +75,16 @@ export function buildExecForegroundResult(params: {
   const details: ExecToolDetails = {
     status: outcome.status,
     exitCode: outcome.status === "failed" ? (outcome.exitCode ?? null) : outcome.exitCode,
-    ...(outcome.exitSignal == null ? {} : { exitSignal: outcome.exitSignal }),
+    exitSignal: outcome.exitSignal,
     ...(outcome.status === "failed" ? { failureKind: outcome.failureKind } : {}),
-    ...(outcome.exitReason === "exit" ? {} : { exitReason: outcome.exitReason }),
+    exitReason: outcome.exitReason,
     durationMs: outcome.durationMs,
     aggregated:
       outcome.status === "completed" && outcome.exitCode === 0
         ? (params.session?.aggregated ?? outcome.aggregated)
         : outcome.aggregated,
     ...(outcome.status === "failed" ? { timedOut: outcome.timedOut } : {}),
-    ...(outcome.noOutputTimedOut ? { noOutputTimedOut: true } : {}),
+    noOutputTimedOut: outcome.noOutputTimedOut,
     cwd: params.cwd,
     ...(warning ? { warningText: warning } : {}),
     // Record-time truncation keeps this path visible when it cuts the result; a file cut at

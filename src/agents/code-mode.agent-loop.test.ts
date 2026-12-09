@@ -451,10 +451,11 @@ describe("Code Mode agent-loop error recovery", () => {
       const started = join(state.workspaceDir, "started");
       const release = join(state.workspaceDir, "release");
       const command = nodeCommand(`const fs = require("node:fs");
-      const watcher = fs.watch(${JSON.stringify(state.workspaceDir)}, () => {
-        if (fs.existsSync(${JSON.stringify(release)})) { watcher.close(); clearTimeout(timer); console.log("original result"); }
+      const release = ${JSON.stringify(release)};
+      fs.watchFile(release, { interval: 20 }, (stat) => {
+        if (stat.isFile()) { fs.unwatchFile(release); clearTimeout(timer); console.log("original result"); }
       });
-      const timer = setTimeout(() => watcher.close(), 10000);
+      const timer = setTimeout(() => fs.unwatchFile(release), 10000);
       fs.appendFileSync(${JSON.stringify(started)}, "started");`);
       const correction = "Check this before the command finishes.";
       let session!: AgentSession;
