@@ -1,4 +1,3 @@
-/** Shared state and owner notification for a cron job paused by scheduler policy. */
 import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
 import type { CronJob } from "../types.js";
 import { cronNotificationJob } from "./notification-intents.js";
@@ -25,7 +24,7 @@ export function autoDisableCronJob(params: {
     consecutiveErrors: params.consecutiveErrors,
   };
   if (!params.deferredNotifications) {
-    return; // Startup replay restores the recorded pause without notifying again.
+    return;
   }
   const name = truncateUtf16Safe((job.name || job.id).replace(/\s+/g, " ").trim(), 120);
   params.deferredNotifications.push({

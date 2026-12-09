@@ -54,6 +54,14 @@ import { describeCronHostExecutionRestriction } from "./state.js";
 
 type DeliveryValidationOptions = { configuredChannels?: readonly string[] };
 
+function setExplicitJobEnabled(job: CronStoredJob, enabled: boolean): void {
+  job.enabled = enabled;
+  if (!enabled && job.state.autoDisabled?.reason === "auth-failures") {
+    delete job.state.autoDisabled;
+    delete job.state.consecutiveAuthErrors;
+  }
+}
+
 function resetJobFailureState(job: CronStoredJob): void {
   delete job.state.autoDisabled;
   delete job.state.consecutiveAuthErrors;
@@ -363,7 +371,7 @@ export function applyJobPatch(
     }
   }
   if (typeof patch.enabled === "boolean") {
-    job.enabled = patch.enabled;
+    setExplicitJobEnabled(job, patch.enabled);
   }
   const hasDeleteAfterRunPatch = typeof patch.deleteAfterRun === "boolean";
   if (hasDeleteAfterRunPatch) {
@@ -459,11 +467,6 @@ export function applyJobPatch(
     if (!patch.authFailurePause) {
       delete job.state.consecutiveAuthErrors;
     }
-  }
-  // A deliberate disable supersedes an automatic pause, including its run-now resume.
-  if (patch.enabled === false && job.state.autoDisabled?.reason === "auth-failures") {
-    delete job.state.autoDisabled;
-    delete job.state.consecutiveAuthErrors;
   }
   if ("failureAlert" in patch) {
     job.failureAlert = mergeCronFailureAlert(job.failureAlert, patch.failureAlert);
@@ -688,7 +691,7 @@ export function applyDeclarativeJobSpec(
     ) {
       resetJobFailureState(job);
     }
-    job.enabled = input.enabled;
+    setExplicitJobEnabled(job, input.enabled);
   }
   assertCronJobStateTimestamps(input.state ?? {});
   validateFullJob(

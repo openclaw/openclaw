@@ -295,8 +295,6 @@ function requestCronRunsInDatabase(
     const previousEnabled = job.enabled ?? true;
     if (request.manualRunNow && request.mode === "force") {
       if (!job.enabled && job.state.autoDisabled?.reason === "auth-failures") {
-        // The accepted manual request releases only this pause. Use the enable
-        // transition so cadence, catch-up and external source identity resume together.
         const paused = { ...job, state: { ...job.state } };
         job.enabled = true;
         delete job.state.autoDisabled;

@@ -83,7 +83,6 @@ type InvalidPersistedCronJobReason =
   | "missing-payload"
   | "invalid-payload";
 
-/** Optional job policy; zero, fractions, and malformed values must not pause a job. */
 export function isValidCronAuthFailurePause(value: unknown): boolean {
   return (
     value === undefined ||
