@@ -43,15 +43,20 @@ describe("deepseek provider-policy-api", () => {
     expect(normalizeConfig({ provider: "deepseek", providerConfig: result })).toBe(result);
   });
 
-  it.each([{ contextWindow: 500_000 }, { maxTokens: 100_000 }, { cost: cost(0.435, 0.87, 0.1) }])(
-    "preserves a partial previous snapshot with authored overrides: %j",
-    (overrides) => {
-      const providerConfig = configWithModels(
-        model("deepseek-v4-pro", { cost: cost(0.435, 0.87, 0.003625), ...overrides }),
-      );
-      expect(normalizeConfig({ provider: "deepseek", providerConfig })).toBe(providerConfig);
-    },
-  );
+  const previousProCost = cost(0.435, 0.87, 0.003625);
+  it.each([
+    { contextWindow: 500_000 },
+    { maxTokens: 100_000 },
+    { cost: { ...previousProCost, input: 1 } },
+    { cost: { ...previousProCost, output: 1 } },
+    { cost: { ...previousProCost, cacheRead: 0.1 } },
+    { cost: { ...previousProCost, cacheWrite: 0.1 } },
+  ])("preserves a partial previous snapshot with authored overrides: %j", (overrides) => {
+    const providerConfig = configWithModels(
+      model("deepseek-v4-pro", { cost: previousProCost, ...overrides }),
+    );
+    expect(normalizeConfig({ provider: "deepseek", providerConfig })).toBe(providerConfig);
+  });
 
   it("leaves zero-cost retired alias snapshots unchanged when uncataloged", () => {
     const providerConfig = configWithModels(
