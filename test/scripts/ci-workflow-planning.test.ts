@@ -3274,6 +3274,7 @@ describe("ci workflow guards", () => {
       outputs: Record<string, string>,
       overrides: Partial<Parameters<typeof evaluateWorkflowExpression>[1]> = {},
       rejectBlacksmith = false,
+      readWorkflowFile = readWorkflow,
     ) {
       const context = {
         // Count full-manifest rows after admission, not a default security-only push.
@@ -3314,7 +3315,7 @@ describe("ci workflow guards", () => {
         evaluate(condition.startsWith("${{") ? condition : `\${{ ${condition} }}`, matrix, inputs);
       const rows: string[] = [];
       const hostedLabels = new Set(["ubuntu-24.04", "windows-2025", "xcode-27", "xcode-27-xlarge"]);
-      for (const [name, job] of Object.entries(readCiWorkflow().jobs)) {
+      for (const [name, job] of Object.entries(readWorkflowFile(".github/workflows/ci.yml").jobs)) {
         const definition = job as {
           if?: string;
           uses?: string;
@@ -3355,7 +3356,7 @@ describe("ci workflow guards", () => {
             ),
         );
         const reusable = definition.uses?.startsWith("./.github/workflows/")
-          ? readWorkflow(definition.uses.slice(2))
+          ? readWorkflowFile(definition.uses.slice(2))
           : undefined;
         const jobs = reusable
           ? (Object.values(reusable.jobs) as Pick<typeof definition, "if" | "runs-on">[])
@@ -3363,9 +3364,16 @@ describe("ci workflow guards", () => {
         for (const row of selectedRows) {
           const inputs = reusable
             ? Object.fromEntries(
-                Object.entries(definition.with ?? {}).map(([inputName, value]) => [
+                Object.entries(
+                  (reusable.on.workflow_call?.inputs ?? {}) as Record<
+                    string,
+                    { type: "boolean" | "number" | "string"; default?: unknown }
+                  >,
+                ).map(([inputName, input]) => [
                   inputName,
-                  evaluate(value, row),
+                  Object.hasOwn(definition.with ?? {}, inputName)
+                    ? evaluate(definition.with?.[inputName], row)
+                    : (input.default ?? { boolean: false, number: 0, string: "" }[input.type]),
                 ]),
               )
             : context.inputs;
@@ -3385,6 +3393,38 @@ describe("ci workflow guards", () => {
       }
       return rows;
     }
+
+    it("uses workflow-call defaults and preserves caller overrides in hosted parity", () => {
+      const readFixture = (filePath: string) =>
+        filePath === ".github/workflows/ci.yml"
+          ? {
+              jobs: {
+                caller: {
+                  uses: "./.github/workflows/child.yml",
+                  with: { skip: "${{ github.event_name == 'pull_request' }}" },
+                },
+              },
+            }
+          : {
+              on: {
+                workflow_call: {
+                  inputs: {
+                    skip: { type: "boolean", default: true },
+                    label: { type: "string", default: "ubuntu-24.04" },
+                    count: { type: "number" },
+                  },
+                },
+              },
+              jobs: {
+                child: {
+                  if: "!inputs.skip && toJSON(inputs.count) == '0'",
+                  "runs-on": "${{ inputs.label }}",
+                },
+              },
+            };
+      expect(emittedHostedRows({}, {}, false, readFixture)).toEqual(["caller"]);
+      expect(emittedHostedRows({}, { eventName: "pull_request" }, false, readFixture)).toEqual([]);
+    });
 
     const ordinaryEventTargets = [
       "test/scripts/run-vitest-bounded.test.ts",
