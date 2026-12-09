@@ -2,7 +2,10 @@ import fs from "node:fs";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
 import { parseDocsDocument, resolveDocsFragment } from "../../scripts/lib/docs-markdown.mjs";
-import { collectNavPageEntries } from "../../scripts/lib/docs-published-routes.mts";
+import {
+  collectMirroredDocsRoutes,
+  collectNavPageEntries,
+} from "../../scripts/lib/docs-published-routes.mts";
 
 const docsRoot = path.resolve(import.meta.dirname, "../../docs");
 
@@ -11,6 +14,25 @@ function readDocument(file: string) {
 }
 
 describe("authored docs section links", () => {
+  it("accepts only navigation pages in the mirrored ClawHub namespace", () => {
+    const navigation = {
+      tabs: [
+        {
+          tab: "clawhub/label-only",
+          pages: [
+            "/clawhub/#overview",
+            "clawhub-archive/local",
+            { group: "Guides", pages: ["clawhub/guides/index", "clawhub/publishing/?kind=plugin"] },
+          ],
+        },
+      ],
+    };
+
+    expect(collectMirroredDocsRoutes(navigation)).toEqual(
+      new Set(["/clawhub", "/clawhub/guides", "/clawhub/guides/index", "/clawhub/publishing"]),
+    );
+  });
+
   it("makes Jetson headless setup discoverable and links to the Linux SSH instructions", () => {
     const navigation = JSON.parse(fs.readFileSync(path.join(docsRoot, "docs.json"), "utf8"));
     expect(collectNavPageEntries(navigation.navigation)).toContain("install/jetson");

@@ -329,9 +329,6 @@ function buildAuditIndex(
     addRoute(routes, slug);
   }
 
-  // Without a ClawHub checkout the mirrored tree is absent, so its pages cannot be
-  // parsed. The navigation still declares the published routes, so keep them
-  // resolvable and remember which ones are only backed by that declaration.
   const mirroredRoutes = new Set<string>();
   if (options.allowExternalClawHubRoutes === true) {
     for (const route of collectMirroredDocsRoutes(docsConfig.navigation)) {
@@ -371,7 +368,6 @@ function resolveRoute(
   return { ok: routes.has(current), terminal: current };
 }
 
-/** Prepares a docs directory, mirroring ClawHub docs when available. */
 export function prepareMirroredDocsDir(
   sourceDir = DOCS_DIR,
   options: {
@@ -521,9 +517,6 @@ export function auditDocsLinks(
         });
         continue;
       }
-      // A redirect into a ClawHub-mirrored route now resolves off the navigation
-      // declaration, which proves the route but not the fragment. Say so instead
-      // of letting the destination fragment go silently unchecked.
       if (!page && destination.hash) {
         const terminal = normalizeRoute(destination.pathname);
         if (index.mirroredRoutes.has(terminal)) {
@@ -572,14 +565,8 @@ export function auditDocsLinks(
       const terminal = pageRoute(destination.pathname).replace(/^\/en(?:\/|$)/, "/");
       const page = pages.get(terminal);
       const resolved = resolveRoute(route, { redirects: index.redirects, routes: index.routes });
-      // A route the navigation mirrors from ClawHub is published even though no
-      // Markdown page exists locally. Its existence is proven by the declaration;
-      // only its fragments need the real source checkout.
       const mirroredOnly = !page && index.mirroredRoutes.has(terminal);
       if (mirroredOnly) {
-        // Plain mode does not inspect fragments at all, so a declared mirrored
-        // route resolves there whether or not the link carries one. Only anchor
-        // mode reports the fragment it cannot verify without the source.
         if (options.anchors && destination.hash) {
           unverifiedMirroredFragments++;
           broken.push({
