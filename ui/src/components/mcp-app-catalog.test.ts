@@ -147,7 +147,7 @@ describe("app launch catalog", () => {
   it.each([
     {
       scenario: "a parsed app link without a usable entry",
-      tool: "tray", // Discoverable in a thread, not from a direct app link.
+      tool: "tray",
       expected: "OpenClaw couldn’t open an app from this link.",
     },
     {
@@ -169,7 +169,6 @@ describe("app launch catalog", () => {
       .mockReturnValueOnce(prepared.promise)
       .mockResolvedValueOnce({ key: sessionKey });
     const { context } = discoveryContext(request);
-    // SAFETY: The fixture supplies the capabilities exercised by Apps discovery.
     const application = {
       ...context,
       gateway: {
