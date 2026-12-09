@@ -10,7 +10,7 @@ import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { getCommandPositionalsWithRootOptions } from "../infra/cli-root-options.js";
 import { deriveGlobalDotEnvPaths } from "../infra/dotenv-global-paths.js";
 import { isTruthyEnvValue } from "../infra/env.js";
-import { resolveRequiredHomeDir } from "../infra/home-dir.js";
+import { resolveEffectiveHomeDir } from "../infra/home-dir.js";
 import { PROXY_ENV_KEYS as CLI_PROXY_ENV_KEYS } from "../infra/net/proxy-env.js";
 import { tryProcessCwd } from "../infra/safe-cwd.js";
 import type {
@@ -77,9 +77,12 @@ export function shouldLoadCliDotEnv(loadGlobalEnv: boolean): boolean {
     return false;
   }
   const stateEnvPath = path.join(resolveStateDir(), ".env");
+  // Soft home resolution: the gate must not throw when no HOME/USERPROFILE/OPENCLAW_HOME
+  // is available (e.g. a minimal container with an explicit absolute state dir). The
+  // gateway.env fallback is skipped in that case, matching the loader's own guard.
   const { globalEnvPaths, gatewayEnvPath } = deriveGlobalDotEnvPaths({
     stateEnvPath,
-    home: resolveRequiredHomeDir(),
+    home: resolveEffectiveHomeDir(),
     env: process.env,
   });
   return [...globalEnvPaths, ...(gatewayEnvPath ? [gatewayEnvPath] : [])].some((filePath) =>
