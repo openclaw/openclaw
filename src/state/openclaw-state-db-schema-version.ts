@@ -223,17 +223,12 @@ export function admitStateSchemaFacts(
     } catch {
       throw normalizeOpenClawStateSchemaReadError(error, pathname);
     }
-    if (
-      version > OPENCLAW_STATE_SCHEMA_VERSION &&
-      (getStateSchemaVersionAdmission(database)?.minReader ?? version) >
-        OPENCLAW_STATE_SCHEMA_VERSION
-    ) {
-      throw createNewerSqliteSchemaVersionError(
-        "OpenClaw state database",
+    if (version > OPENCLAW_STATE_SCHEMA_VERSION) {
+      assertSupportedStateSchemaVersion(
+        database,
         pathname,
-        version,
-        OPENCLAW_STATE_SCHEMA_VERSION,
-        readSqliteWriterAppVersion(database),
+        { userVersion: version, contentVersion: version },
+        undefined,
         context,
       );
     }
