@@ -469,6 +469,7 @@ const COMPACT_HOSTED_MAIN_MAX_FILES = new Map([
 // stripe on hosted runners, before the rest of the 60-minute row could finish.
 const COMPACT_HOSTED_RELEASE_GATEWAY_MAX_FILES = new Map([
   ["agentic-control-plane-runtime-state", 32],
+  ["agentic-control-plane-runtime-server", 64],
   ["agentic-control-plane-http-plugin-ws", 32],
 ]);
 const HOSTED_MAIN_UPDATE_TEST = "src/cli/update-cli.test.ts";
