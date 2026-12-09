@@ -1,5 +1,6 @@
 import { expectDefined } from "@openclaw/normalization-core";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { page } from "vitest/browser";
 import { nextFrame } from "../../test-helpers/modal-dialog.ts";
 import "../../styles/base.css";
 import "../../styles/layout.css";
@@ -11,9 +12,16 @@ const hasBrowserLayout = !navigator.userAgent.toLowerCase().includes("jsdom");
 const layoutTolerancePx = 1;
 let host: HTMLDivElement | undefined;
 
-afterEach(() => {
+const viewport = { width: window.innerWidth, height: window.innerHeight };
+
+beforeEach(async () => {
+  await page.viewport(1280, 900);
+});
+
+afterEach(async () => {
   host?.remove();
   host = undefined;
+  await page.viewport(viewport.width, viewport.height);
 });
 
 function mountMemory(settings = false) {
@@ -23,10 +31,10 @@ function mountMemory(settings = false) {
     <main class="content content--memory-page ${settings ? "content--settings-page content--settings-workspace" : ""}"
       style="box-sizing: border-box; width: 1152px; ${settings ? "" : "height: 600px; overflow-y: auto"}">
       <section class="memory-page">
-        <section class="content-header content-header--page hub-page-header hub-page-header--stacked"
+        <section class="content-header content-header--settings content-header--page hub-page-header hub-page-header--stacked"
           style="transition: none">
           <div class="hub-page-header__title">Memory</div>
-          <div class="hub-page-header__tabs">Overview Memories Dreams Settings</div>
+          <div class="hub-page-header__tabs">Overview Memories Settings</div>
           <div class="hub-page-header__actions">Agent</div>
         </section>
         <div class="memory-page__panel" ${settings ? "" : 'style="height: 200px"'}>
