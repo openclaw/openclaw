@@ -167,6 +167,44 @@ suite.define(() => {
       );
     },
   );
+  it("keeps keyboard focus in the phone inventory when the focused device disappears", async () => {
+    await suite.withPage(
+      { viewport: { width: 390, height: 844 }, hasTouch: true },
+      async ({ page }) => {
+        const surviving = {
+          id: "node:surviving",
+          type: "node",
+          label: "Alpha device",
+          status: "available",
+        };
+        const removed = {
+          id: "node:removed",
+          type: "node",
+          label: "Beta device",
+          status: "available",
+        };
+        const gateway = await installSystemsGateway(page, 0, {
+          "environments.list": { environments: [surviving, removed] },
+        });
+        await page.goto(suite.server.baseUrl + "systems");
+        await page.getByRole("button", { name: "Expand sidebar", exact: true }).tap();
+        const inventory = page.locator(".systems-sidebar");
+        const alpha = inventory.getByRole("button", { name: "Alpha device" });
+        const beta = inventory.getByRole("button", { name: "Beta device" });
+        await alpha.focus();
+        await page.keyboard.press("Tab");
+        await expect.poll(() => beta.evaluate((el) => el === document.activeElement)).toBe(true);
+        await gateway.setMethodResponse("environments.list", { environments: [surviving] });
+        await gateway.emitGatewayEvent("node.runnerInventory.changed", {});
+        await beta.waitFor({ state: "detached" });
+        await expect.poll(() => alpha.evaluate((el) => el === document.activeElement)).toBe(true);
+        await page.keyboard.press("Enter");
+        await expect
+          .poll(() => page.locator(".systems-heading h1").textContent())
+          .toBe("Alpha device");
+      },
+    );
+  });
   it.each([
     { width: 390, locale: "en", textScale: 100, actual: "Actual" },
     { width: 390, locale: "en", textScale: 140, actual: "Actual" },
