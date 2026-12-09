@@ -81,6 +81,10 @@ suite.define(() => {
           ],
         });
         await page.getByRole("button", { name: "Continue" }).click();
+        await page
+          .locator('[data-candidate-kind="provider-auto:lmstudio"]')
+          .getByRole("button", { name: "Test & use for this agent" })
+          .click();
         await expectLocalActivation(page, gateway, "lmstudio", modelRef);
 
         await returnToLocalModelSettings(page, gateway, {
