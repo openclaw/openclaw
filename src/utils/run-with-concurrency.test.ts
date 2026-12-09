@@ -1,7 +1,12 @@
 import { AsyncLocalStorage, createHook } from "node:async_hooks";
 import { setTimeout as delay } from "node:timers/promises";
 import { expect, it, vi } from "vitest";
-import { createDeferred, withinTest } from "../../test/helpers/promise.js";
+import {
+  awaitGateBeforeSettlement,
+  createDeferred,
+  nextEventLoopTurn,
+  withinTest,
+} from "../../test/helpers/promise.js";
 import { runTasksWithConcurrency } from "./run-with-concurrency.js";
 
 const failTask = (error: Error) => () => Promise.reject(error);
@@ -52,7 +57,6 @@ it("keeps pending promise allocation bounded when the task list grows", async ({
 
   const smallQueue = await countPendingPromises(32);
   const largeQueue = await countPendingPromises(4_096);
-  // Pending async resources follow concurrency, not the number of unstarted tasks.
   expect(largeQueue).toBeLessThanOrEqual(smallQueue * 2);
 });
 
@@ -143,7 +147,6 @@ it("preserves submitted factories and task order with bounded worker count", asy
   } finally {
     jobs.forEach((job) => job.release());
     await resultSettled;
-    // An aggregate rejection can precede settlement of already-started tasks.
     await Promise.allSettled(jobs.flatMap((job) => job.run.mock.results.map(({ value }) => value)));
   }
 });
@@ -174,4 +177,33 @@ it("rejects early and stops scheduling new work in stop mode", async ({ signal }
     await runSettled;
     await Promise.allSettled(tasks.flatMap((task) => task.mock.results.map(({ value }) => value)));
   }
+});
+
+it("waits for in-flight tasks before returning stopped results", async ({ signal }) => {
+  const running = heldTask(10);
+  const error = new Error("task failed");
+  const failed = createDeferred();
+  const queued = vi.fn(async () => 30);
+  const run = runTasksWithConcurrency({
+    tasks: [running.run, failTask(error), queued],
+    limit: 2,
+    errorMode: "stop",
+    onTaskError: () => failed.resolve(),
+  });
+
+  try {
+    const afterFailure = failed.promise.then(nextEventLoopTurn);
+    await withinTest(
+      awaitGateBeforeSettlement(afterFailure, run, "returned before the running task settled"),
+      signal,
+    );
+  } finally {
+    running.release();
+  }
+  const { results, firstError, hasError } = await withinTest(run, signal);
+  expect(hasError).toBe(true);
+  expect(firstError).toBe(error);
+  expect(results).toHaveLength(3);
+  expect(results).toEqual([10, undefined, undefined]);
+  expect(queued).not.toHaveBeenCalled();
 });
