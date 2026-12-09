@@ -1160,10 +1160,12 @@ openclaw-chat-sidebar-region,
 .sidebar-column__divider::after {
   inset-inline: auto 0;
   transform: none;
+  transform-origin: calc(100% - var(--resize-handle-inline-origin)) bottom;
 }
 
 .sidebar-region--left .sidebar-column__divider::after {
   inset-inline: 0 auto;
+  transform-origin: var(--resize-handle-inline-origin) bottom;
 }
 
 .sidebar-column__divider[orientation="horizontal"]::after {
@@ -1360,6 +1362,7 @@ openclaw-chat-sidebar-region,
 
   &::after {
     inset-inline: 0 auto;
+    transform-origin: var(--resize-handle-inline-origin) bottom;
   }
 }
 

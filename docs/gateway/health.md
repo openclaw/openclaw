@@ -165,8 +165,8 @@ after they expire; a living PID does not justify indefinite grace. Use `/readyz`
 and normal admission for traffic; neither `/healthz` `200` nor `/startupz` `200`
 certifies readiness.
 
-The HTTP listener opens before the initial session projection is complete. During
-that build, `/healthz` can return `200`, while `/startupz` and `/readyz` remain
+The HTTP listener opens before the initial session projection starts. While the
+Gateway prepares the roster, `/healthz` can return `200`, while `/startupz` and `/readyz` remain
 pending. Other HTTP requests and WebSocket upgrades wait for the complete
 roster metadata before authentication and routing; they never see a partial roster.
 Discovery and remote-skill listeners run alongside projection preparation. The
@@ -405,6 +405,8 @@ runners and PTY helper have fixed task labels; these measure
 the synchronous launch, not the child's running time. During active event-loop
 sampling on Node, Promise continuations retain their inherited code-owned task
 labels; their synchronous execution is measured without charging time awaiting I/O.
+The `http:provider:body` task tracks reads of managed model provider responses.
+It includes Undici byte stream enqueue continuations triggered by those reads.
 For an unattributed heartbeat gap, `promiseContinuations` counts V8 Promise
 jobs that ran in that interval. If outbound HTTP body metrics are active,
 `outboundHttp` gives the families, bytes, and parser chunks observed in the
@@ -427,11 +429,13 @@ appears as `[async task:...]`, distinct from a sampled call frame. Unnamed work
 remains unattributed. Lower-ranked entries are dropped first to keep each report within 2 KiB;
 `reportTruncated=true` identifies this log-size trimming.
 
-On Node 24, the observer instead captures up to three interrupted JavaScript
-stacks, 250 ms apart, after 500 ms without a heartbeat. It opens no debugger
-listener and starts no CPU profiler. Each stack contains at most 16 frames,
-with bounded symbol/location lengths; at most three stack payloads can wait
-for the main thread. Reports use `sampleMode=interrupt`, `truncated=true`, and
+On Node 24, the observer requests interrupted JavaScript stacks after 500 ms
+without a heartbeat. It requests the first three 250 ms apart, then requests
+one every two seconds while the heartbeat stays stalled. The recorder keeps
+the first and two most recent stacks until the health report, which uses the
+stacks inside the reported interval. It opens no debugger listener and starts
+no CPU profiler. Each stack contains at most 16 frames with bounded symbol and
+location lengths. Reports use `sampleMode=interrupt`, `truncated=true`, and
 `null` self times: these are point observations, not sampled CPU durations.
 Source maps and user-defined stack formatting hooks are not invoked. Native
 calls may defer inspector interrupts until unrelated JavaScript resumes;

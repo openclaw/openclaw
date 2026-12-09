@@ -66,8 +66,10 @@ struct ChatPickerAttachmentFocus: ViewModifier {
 struct ChatComposerAddSheet: View {
     @Bindable var viewModel: OpenClawChatViewModel
     let isAttachmentInputEnabled: Bool
+    let onCloseButton: () -> Void
     let onAttachPhotos: ([PHAsset]) -> Void
     let onClose: (ChatComposerAddFollowUp?) -> Void
+    let onBranchSwitch: () -> Void
 
     enum Route: Hashable {
         case skills
@@ -238,7 +240,7 @@ struct ChatComposerAddSheet: View {
                     }
                 }
                 if Self.showsCloseButton(for: self.path) {
-                    OpenClawSheetCloseItem(identifier: "chat-composer-add-close") { self.onClose(nil) }
+                    OpenClawSheetCloseItem(identifier: "chat-composer-add-close", action: self.onCloseButton)
                 }
             }
             .navigationDestination(for: Route.self) { route in
@@ -263,7 +265,10 @@ struct ChatComposerAddSheet: View {
                         caps: caps,
                         name: name)
                 case .branches:
-                    ChatComposerBranchesPage(viewModel: self.viewModel, onClose: { self.onClose(nil) })
+                    ChatComposerBranchesPage(
+                        viewModel: self.viewModel,
+                        onClose: { self.onClose(nil) },
+                        onBranchSwitch: self.onBranchSwitch)
                 }
             }
         }
@@ -1055,16 +1060,19 @@ private struct ChatComposerConnectorPage: View {
 private struct ChatComposerBranchesPage: View {
     @Bindable var viewModel: OpenClawChatViewModel
     let onClose: () -> Void
+    let onBranchSwitch: () -> Void
 
     var body: some View {
         List {
             Section {
                 ForEach(self.viewModel.sessionBranches) { branch in
                     Button {
-                        if !branch.active {
+                        if branch.active {
+                            self.onClose()
+                        } else {
                             Task { await self.viewModel.switchToBranch(branch.leafEntryId) }
+                            self.onBranchSwitch()
                         }
-                        self.onClose()
                     } label: {
                         HStack(spacing: 12) {
                             VStack(alignment: .leading, spacing: 2) {

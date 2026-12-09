@@ -13,12 +13,17 @@ import {
   isUiGlobalSessionKey,
   normalizeAgentId,
   normalizeDefaultMainSessionAliasForUi,
+  parseAgentSessionKey,
   resolveUiConversationIdentity,
   resolveUiSessionNavigationParentKey,
   uiConversationMatches,
   type UiSessionDefaultsHost,
 } from "../lib/sessions/session-key.ts";
-import { matchesExistingSession } from "../lib/sessions/session-row-reconcile.ts";
+import { isShallowEqualSessionRow } from "../lib/sessions/session-row-equality.ts";
+import {
+  createExistingSessionMatcher,
+  matchesExistingSession,
+} from "../lib/sessions/session-row-reconcile.ts";
 import {
   collectKnownSessionRows,
   evictArchivedSessionLineage,
@@ -64,6 +69,11 @@ type LineageRequest = {
   promise: Promise<void>;
 };
 
+type RejectedWalk = RejectedLineageTarget & {
+  rootRows: SessionsListResult["sessions"] | undefined;
+  childRowsByParent: LineageOwner["childSessionRowsByParent"];
+};
+
 type LineageNavigation = Pick<LineageScope, "key" | "selectedAgentId" | "gateway" | "sessions"> & {
   identity: ReturnType<typeof resolveUiConversationIdentity>;
 };
@@ -82,7 +92,7 @@ export function sessionLineageIdentityHost(
 /** Owns routed ancestry requests and the selected descriptor's observation lease. */
 export class SessionLineageOwner {
   routeKey: string | null = null;
-  #settled: "loaded" | RejectedLineageTarget | null = null;
+  #settled: "loaded" | RejectedWalk | null = null;
   #request: LineageRequest | null = null;
   #retryTimer: ReturnType<typeof setTimeout> | null = null;
   #binding: DescriptorBinding | null = null;
@@ -208,15 +218,8 @@ export class SessionLineageOwner {
     // A list/filter generation does not retire a still-owned descriptor read.
     // The capability's ledger, route and connection decide that lease's lifetime.
     if (this.#binding && this.#bindingIsCurrent(this.#binding)) {
-      const rejected = this.#settled === "loaded" ? null : this.#settled;
-      // A roster refresh can supply a missing ancestor without reissuing its rejected read.
-      if (
-        this.#binding.target.key !== "global" &&
-        (!rejected ||
-          this.#binding.sessions.state.result?.sessions.some((row) =>
-            matchesExistingSession(row, rejected.key, rejected.agentId),
-          ))
-      ) {
+      // A rejected walk waits for its row to appear in a page used by load().
+      if (this.#binding.target.key !== "global" && (!this.#settled || this.#settled === "loaded")) {
         this.#retireWalk();
       }
       this.#publish(this.#binding, this.#binding.observation?.row ?? null);
@@ -379,6 +382,27 @@ export class SessionLineageOwner {
     };
   }
 
+  #hasRecoveredRow(rejected: RejectedWalk): boolean {
+    // Only the selected global descriptor's observation can restore that read.
+    if (this.#binding?.target.key === "global" && isUiGlobalSessionKey(rejected.key)) {
+      return false;
+    }
+    const roots = this.owner.sessionsResult?.sessions;
+    const children = this.owner.childSessionRowsByParent;
+    const rootsChanged = roots !== rejected.rootRows;
+    const childrenChanged = children !== rejected.childRowsByParent;
+    if (!rootsChanged && !childrenChanged) {
+      return false;
+    }
+    rejected.rootRows = roots;
+    rejected.childRowsByParent = children;
+    const matches = createExistingSessionMatcher(rejected.key, rejected.agentId);
+    return (
+      (rootsChanged && !!roots?.some(matches)) ||
+      (childrenChanged && Object.values(children).some((rows) => rows.some(matches)))
+    );
+  }
+
   load(sessionKey: string): Promise<void> {
     this.synchronize();
     const key = sessionKey.trim();
@@ -396,6 +420,10 @@ export class SessionLineageOwner {
     }
     if (this.#request) {
       return this.#request.promise;
+    }
+    const rejected = this.#settled;
+    if (rejected && rejected !== "loaded" && this.#hasRecoveredRow(rejected)) {
+      this.#settled = null;
     }
     const { gateway, sessions } = this.owner.context ?? {};
     const client = gateway?.snapshot.client;
@@ -426,10 +454,32 @@ export class SessionLineageOwner {
       return Promise.resolve();
     }
     const globalBinding = identity.sessionKey === "global" ? binding : null;
+    const heldRoot = () => {
+      const row = binding?.observation?.row;
+      if (!row || resolveUiSessionNavigationParentKey(row)) {
+        return undefined;
+      }
+      const { key: rowKey, sessionId, snapshotAt } = row;
+      const qualified = parseAgentSessionKey(rowKey) !== null;
+      const matches = (candidate: GatewaySessionRow) =>
+        candidate === row ||
+        (qualified &&
+          candidate.key === rowKey &&
+          candidate.sessionId === sessionId &&
+          candidate.snapshotAt === snapshotAt &&
+          Object.keys(row).every((field) => Object.hasOwn(candidate, field)) &&
+          isShallowEqualSessionRow(candidate, row));
+      return sessions.state.result?.sessions.some(matches) &&
+        this.owner.sessionsResult?.sessions.some(matches)
+        ? row
+        : undefined;
+    };
     // Reuse a held descriptor; an empty retained observation still needs the initial lookup.
     const descriptorBinding =
       globalBinding ??
-      ((binding === retainedBinding && binding?.observation?.row) || binding?.refreshRequested
+      ((binding === retainedBinding && binding?.observation?.row) ||
+      binding?.refreshRequested ||
+      heldRoot()
         ? binding
         : null);
     const childScope = this.childScope();
@@ -446,15 +496,14 @@ export class SessionLineageOwner {
         this.#identity(key).sessionKey === identity.sessionKey &&
         this.#identity(key).agentId === identity.agentId &&
         (globalBinding ? this.#bindingIsCurrent(globalBinding) : childScope === this.childScope());
+      const rootRows = this.owner.sessionsResult?.sessions;
+      const childRowsByParent = this.owner.childSessionRowsByParent;
       const lineage = await fetchSessionLineage({
         client,
         sessions,
         sessionKey: key,
         captureReconcile: sessions.captureReconcile,
-        knownRows: collectKnownSessionRows(
-          this.owner.sessionsResult?.sessions ?? [],
-          this.owner.childSessionRowsByParent,
-        ),
+        knownRows: () => collectKnownSessionRows(rootRows ?? [], childRowsByParent),
         isCurrent,
         ...(descriptorBinding
           ? {
@@ -535,6 +584,10 @@ export class SessionLineageOwner {
           this.#clearPresentation();
         }
       } else {
+        const row = heldRoot();
+        if (row) {
+          lineage.selectedObservation = { source: "observed", row };
+        }
         publishActiveSessionLineage(this.owner, key, lineage, sessions.inheritRow, isCurrent);
       }
       if (!isCurrent()) {
@@ -549,7 +602,11 @@ export class SessionLineageOwner {
           }
         }, 5_000);
       } else {
-        this.#settled = binding?.refreshRequested ? null : (lineage.lookupFailure ?? "loaded");
+        this.#settled = binding?.refreshRequested
+          ? null
+          : lineage.lookupFailure
+            ? { ...lineage.lookupFailure, rootRows, childRowsByParent }
+            : "loaded";
       }
       this.owner.requestSessionDataUpdate();
     });

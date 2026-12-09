@@ -781,6 +781,10 @@ describeControlUiE2e("Control UI Plugins mocked Gateway E2E", () => {
     const held = await headingTops();
     const shifts = await observeLayoutShifts(page);
     const stages = [];
+    const refilled = {
+      channels: ["Matrix", "Mattermost", "Zulip", "Signal", "IRC", "Slack", "LINE", "Nextcloud"],
+      models,
+    };
     // No user action: the overview stays readable while its continuation requests are held.
     for (const [category, remainder] of [
       ["channels", channelItems.slice(2)],
@@ -793,7 +797,7 @@ describeControlUiE2e("Control UI Plugins mocked Gateway E2E", () => {
       await gateway.resolveDeferred(method, { items: remainder }, { match: params });
       await expect
         .poll(() => cardNames(category))
-        .toEqual((category === "channels" ? channels : models).slice(0, visibleCount));
+        .toEqual(refilled[category].slice(0, visibleCount));
       await waitForControlUiFrameLayout([explore]);
       stages.push(await headingTops());
     }
