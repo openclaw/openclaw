@@ -46,10 +46,11 @@ it("prompt shows each call shape only with its tool", () => {
   expect(prompt(["knowledge_lookup"])).not.toMatch(/knowledge_(grep|remember)\(/u);
 });
 
-it("advertises the available hold lifecycle tools even without page editing", () => {
-  const tools = ["knowledge_grep", "knowledge_record", "knowledge_remember"];
-  for (const tool of ["knowledge_correct", "knowledge_supersede"]) {
-    expect(prompt([...tools, tool])).toContain(tool);
-    expect(prompt(tools)).not.toContain(tool);
-  }
+it("leaves corrections to the background review: chat guidance only saves", () => {
+  const tools = ["knowledge_grep", "knowledge_record", "knowledge_correct", "knowledge_supersede"];
+  expect(prompt([...tools, "knowledge_remember"])).not.toMatch(
+    /use knowledge_(correct|supersede)/u,
+  );
+  expect(prompt([...tools, "knowledge_remember"])).toContain("A background review");
+  expect(prompt(tools)).not.toContain("A background review");
 });

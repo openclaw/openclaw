@@ -34,8 +34,9 @@ agent, or use the `knowledge-correct` skill.
 Claim replacements share the original claim’s directory so relative Markdown links keep their targets.
 
 The target must be a valid active (or expired) claim or explicit relationship.
-The replacement cannot depend on the original or its dependents. New evidence
-never supersedes anything automatically.
+The replacement cannot depend on the original or its dependents. The chat agent
+never corrects or supersedes on its own; it only saves, and the
+[background review](#background-review-of-saved-facts) decides.
 
 The original keeps its content and evidence and gets a new revision with
 `lifecycle: superseded`, `superseded_by`, and `lifecycle_change: {reason, at,
@@ -90,6 +91,25 @@ same `by`, and the superseded claims' current fences (from the receipt's
 `operation: "unsupersede"`. Undo applies only to supersessions this tool made:
 a claim replaced by `knowledge_correct` is rejected, since its replacement is a
 new version of it. Correct or withdraw that replacement instead.
+
+## Background review of saved facts
+
+After a chat turn that saved claims with `knowledge_remember`, Knowledge starts
+a hidden forked turn of that conversation on the Knowledge service scheduler.
+It never delays the chat turn. The fork reads each saved claim, searches for
+earlier statements of the same fact in Knowledge and in the `MEMORY.md` loaded
+in the conversation, and decides whether the new claim replaces them. It can
+run only `knowledge_grep`, `knowledge_record`, `knowledge_remember`,
+`knowledge_save_page`, `knowledge_annotate` and `knowledge_supersede`, so every
+change is a supersession with its reason in `lifecycle_change` and can be
+undone with `knowledge_supersede` `undo: true`.
+
+A replaced `MEMORY.md` line is first saved verbatim as a claim and then
+superseded. `MEMORY.md` itself is never edited: while that claim stays
+superseded, Knowledge leaves the line out of the `MEMORY.md` copy loaded into
+new prompts, and undoing the supersession shows it again. The Gateway log
+records `knowledge reconcile started` and `finished` (or `failed`) with the
+run, session and claim IDs.
 
 ## Impact and visibility
 

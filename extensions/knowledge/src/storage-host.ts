@@ -199,6 +199,7 @@ export const operations = {
   ) => s.memoryCandidates(input, a),
   memoryIndex: (s: Storage, a: Access, input: In<Storage["memoryIndex"]>) =>
     s.memoryIndex(input, a),
+  supersededClaimTexts: (s: Storage, a: Access) => s.supersededClaimTexts(a),
   gateIndex: (s: Storage, a: Access) => s.gateIndex(a),
   gateCandidates: (s: Storage, a: Access, input: In<Storage["gateCandidates"]>) =>
     s.gateCandidates(input, a),

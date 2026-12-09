@@ -12,6 +12,7 @@ import { featurePrincipal, toolGrant, type VaultAccess } from "./access.js";
 import { attachWorkspaceFile } from "./attachment-file.js";
 import { chronicle, chronicleDay, chronicleSince, chronicleLastSeen } from "./chronicle.js";
 import { contract, type FullOutputContract } from "./contract.js";
+import { createFactReconciler } from "./fact-reconciler.js";
 import { knowledgeLearnContribution } from "./learn-guidance.js";
 import {
   RECORD_MAX_BYTES,
@@ -20,6 +21,7 @@ import {
   RECORD_RESPONSE_MAX_BYTES,
 } from "./limits.js";
 import { Maintenance } from "./maintenance.js";
+import { registerMemoryFileOverlay } from "./memory-file-overlay.js";
 import { buildKnowledgeMemoryFlushPlan } from "./memory-flush.js";
 import {
   assertMemoryImportPathsSelected,
@@ -132,8 +134,13 @@ export function createKnowledgeService(
   if (policy.writesEnabled && typeof api.registerLearnContribution === "function") {
     api.registerLearnContribution(knowledgeLearnContribution);
   }
+  const reconciler = createFactReconciler(api);
   if (typeof api.on === "function") {
     registerMemoryIndexHook(api, stores);
+    if (policy.writesEnabled) {
+      reconciler.register();
+      registerMemoryFileOverlay(api, stores);
+    }
     if (policy.recallGate) {
       registerRecallGateHook(api, stores, policy.recallGate);
     }
@@ -151,6 +158,7 @@ export function createKnowledgeService(
       stores.start();
       if (ctx?.scheduler) {
         const scheduler = ctx.scheduler;
+        reconciler.setScheduler(scheduler);
         if (getResourceProfile() === "lean") {
           stores.onFirstUse = () => {
             void maintenance
@@ -165,6 +173,7 @@ export function createKnowledgeService(
     // Initialization and passes write through the registry, which closes only
     // after both have settled; the stores are fenced immediately.
     stop() {
+      reconciler.setScheduler(undefined);
       return stores.stop(maintenance.stop());
     },
   });
@@ -320,7 +329,12 @@ export function createKnowledgeService(
         }
         const request = rememberRequest(input, context);
         try {
-          return await call("remember", true)(request, context);
+          const saved = await call("remember", true)(request, context);
+          reconciler.noteSaved(
+            context.tool.runId,
+            saved.items.map((item) => item.id),
+          );
+          return saved;
         } catch (error) {
           if (
             input.requestId !== undefined ||

@@ -231,6 +231,27 @@ export class KnowledgeStorage extends StorageConversations {
       return { text: buildMemoryIndex(records, input.asOf) };
     });
   }
+  /** Bodies of superseded claims whose replacement is current here; an undone supersession drops out. */
+  async supersededClaimTexts(access: VaultAccess) {
+    return this.run(access, async (vault) => {
+      const data = await vault.scan();
+      const [all, current] = this.store.withDatabase((db) => {
+        const withdrawn = withdrawnIds(db, this.retrievalBinding(access));
+        return [eligible(data, withdrawn, true), eligible(data, withdrawn, false)];
+      });
+      const currentIds = new Set(current.map((r) => r.id));
+      const texts = all
+        .filter(
+          (r) =>
+            r.kind === "claim" &&
+            r.lifecycle === "superseded" &&
+            currentIds.has(r.metadata.superseded_by ?? ""),
+        )
+        .map((r) => r.body);
+      access.assertCurrent();
+      return { texts };
+    });
+  }
   /** Recall-gate entries for this partition's current pages, capped for transport. */
   async gateIndex(access: VaultAccess) {
     return this.run(access, async (vault) => {
