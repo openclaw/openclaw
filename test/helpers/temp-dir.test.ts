@@ -29,8 +29,10 @@ describe("temp-dir test helpers", () => {
     "continues after a failed removal and retains the failed directory in its %s",
     (collection) => {
       const dirs = collection === "array" ? [] : new Set<string>();
+      const first = makeTempDir(dirs, "openclaw-temp-dir-first-");
       const failed = makeTempDir(dirs, "openclaw-temp-dir-failed-");
       const other = makeTempDir(dirs, "openclaw-temp-dir-other-");
+      tempDirs.add(first);
       tempDirs.add(failed);
       tempDirs.add(other);
       const failure = new Error("injected directory removal failure");
@@ -43,12 +45,15 @@ describe("temp-dir test helpers", () => {
       });
       try {
         expect(() => cleanupTempDirs(dirs)).toThrow(failure);
+        expect(fs.existsSync(first)).toBe(false);
         expect(fs.existsSync(other)).toBe(false);
         expect([...dirs]).toEqual([failed]);
       } finally {
         remove.mockRestore();
         cleanupTempDirs(dirs);
       }
+      expect(fs.existsSync(failed)).toBe(false);
+      expect([...dirs]).toEqual([]);
     },
   );
 

@@ -1,9 +1,6 @@
-// Test temp directory helper creates and cleans up temporary directories.
 import fs from "node:fs";
 import path from "node:path";
 import { resolveTestTempRoot } from "../../src/test-utils/env.ts";
-
-// Synchronous temporary directory helpers for tests.
 
 type TempDirCollection = string[] | Set<string>;
 type RegisterTempDirCleanup = (cleanup: () => void) => unknown;
@@ -32,7 +29,6 @@ interface AutoCleanupTempDirTracker {
   make(prefix: string, root?: string): string;
 }
 
-/** Create a temp dir and register it in an array or set for cleanup. */
 export function makeTempDir(tempDirs: TempDirCollection, prefix: string, root?: string): string {
   const tempRoot = root ?? resolveCanonicalSystemTempRoot();
   const dir = fs.mkdtempSync(path.join(tempRoot, prefix));
@@ -44,9 +40,7 @@ export function makeTempDir(tempDirs: TempDirCollection, prefix: string, root?: 
   return dir;
 }
 
-/** Remove tracked directories, retaining failed removals for cleanup retry. */
 export function cleanupTempDirs(tempDirs: TempDirCollection): void {
-  // Successful releases mutate the tracker; walk the original ownership snapshot.
   const dirs = [...tempDirs];
   const errors: unknown[] = [];
   for (const dir of dirs) {
@@ -82,7 +76,6 @@ export function createTempDirTracker(): TestTempDirTracker {
   };
 }
 
-/** Create a temp dir tracker that Vitest cleans up after each test. */
 export function useAutoCleanupTempDirTracker(
   registerCleanup: RegisterTempDirCleanup,
 ): AutoCleanupTempDirTracker {
