@@ -2009,6 +2009,31 @@ private final class TimingOutDeviceStatusService: DeviceStatusServicing {
         #expect(model.pendingApproval(forSession: "agent:worker:room-b", agentID: "worker")?.id == other.id)
     }
 
+    @Test @MainActor func `a command opens its review and only the review offers always allow`() async throws {
+        NodeAppModel._test_resetPersistedWatchExecApprovalBridgeState()
+        defer { NodeAppModel._test_resetPersistedWatchExecApprovalBridgeState() }
+        let (_, model) = makeWatchModel(notificationCenter: MockBootstrapNotificationCenter())
+        configureMockApprovalRoute(model)
+        try model._test_setUnifiedExecApprovalGetResponses([
+            ("request-a", makePendingExecApprovalJSON("request-a")),
+        ], listResponses: [
+            "exec.approval.list": makePendingApprovalListJSON(
+                id: "request-a", kind: .exec, sessionKey: "agent:worker:room-a"),
+        ])
+        await model.refreshPendingApprovalInbox()
+        let card = try #require(model.pendingApproval(forSession: "agent:worker:room-a", agentID: "worker"))
+        #expect(model.approvalReviewItem(for: card.prompt) == card)
+        #expect(model.systemApprovalReviewItem(for: card.prompt) == nil)
+
+        let prompt = try #require(NodeAppModel._test_makeExecApprovalPrompt(
+            id: "approval-2",
+            commandText: "echo second",
+            allowedDecisions: ["allow-once", "allow-always", "deny"],
+            expiresAtMs: 2))
+        #expect(prompt.cardDecisions == [.deny, .allowOnce])
+        #expect(prompt.reviewDecisions == [.deny, .allowAlways, .allowOnce])
+    }
+
     @Test(arguments: ["allow-once", "deny", "account", "gateway", "other-reviewer", "expired"])
     @MainActor func `system approval only resolves the reviewed request`(_ scenario: String) async throws {
         NodeAppModel._test_resetPersistedWatchExecApprovalBridgeState()

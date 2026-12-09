@@ -95,7 +95,7 @@ enum OpenClawBrand {
     static let accentHotForeground = Color(uiColor: Self.uiAccentHotForeground)
     static let canvas = Color(uiColor: Self.uiVoid)
     static let surfaceRaised = Color(uiColor: Self.uiObsidian)
-    static let surfaceMuted = Color(uiColor: adaptiveUIColor(light: (239, 238, 237), dark: (35, 35, 34)))
+    static let surfaceMuted = Color(uiColor: OpenClawIOSBrand.mutedSurface)
     static let sidebarSurface = Color(uiColor: adaptiveUIColor(light: (245, 244, 243), dark: (35, 35, 34)))
     static let selection = Color(uiColor: adaptiveUIColor(light: (227, 226, 225), dark: (50, 50, 49)))
     static let border = Color(uiColor: OpenClawIOSBrand.border)
