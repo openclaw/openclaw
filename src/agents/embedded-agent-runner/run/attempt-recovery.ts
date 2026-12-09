@@ -51,6 +51,10 @@ import { handleEmbeddedPromptFailure } from "./prompt-failure.js";
 import type { prepareAndDispatchEmbeddedRunAttempt } from "./run-attempt-dispatch.js";
 import type { prepareEmbeddedRunRuntime } from "./runtime.js";
 import type { createEmbeddedRunSessionPromptState } from "./session-prompt-state.js";
+import {
+  canRecoverSupersededPreparedRuntimeAttempt,
+  MAX_PREPARED_RUNTIME_SUPERSEDED_RETRIES,
+} from "./superseded-runtime-recovery.js";
 import { isEmbeddedRunTerminalInterrupted, isEmbeddedRunTimeoutFinal } from "./terminal-outcome.js";
 
 type PreparedRuntime = Awaited<ReturnType<typeof prepareEmbeddedRunRuntime>>;
@@ -76,11 +80,13 @@ export async function recoverEmbeddedRunAttempt(input: {
   runtimeAuthRetry: boolean;
   codexAppServerRecoveryRetryAvailable: boolean;
   codexAppServerRecoveryRetries: number;
+  preparedRuntimeSupersededRetries?: number;
   lastRetryFailoverReason: FailoverReason | null;
   traceAttempts: TraceAttempt[];
   sessionAgentId: string;
 }): Promise<
   | { action: "complete"; result: EmbeddedAgentRunResult }
+  | { action: "refresh_runtime" }
   | {
       action: "retry";
       authRetryPending: boolean;
@@ -154,6 +160,7 @@ export async function recoverEmbeddedRunAttempt(input: {
       | "harness_retry_unavailable"
       | "prompt_failure"
       | "prompt_recovery"
+      | "prepared_runtime_refresh"
       | "boundary_maintenance"
       | "no_recovery",
   ) => {
@@ -295,6 +302,13 @@ export async function recoverEmbeddedRunAttempt(input: {
       ? undefined
       : settledEvidence.allToolsProvenSettled && toolsAllowContinuation,
   );
+  const currentAuthProfileId = runtime.lastProfileId ?? preparedRuntime.preferredProfileId;
+  const currentAuthProfileIdSource =
+    currentAuthProfileId && currentAuthProfileId === preparedRuntime.lockedProfileId
+      ? "user"
+      : runtime.lastProfileId
+        ? "auto"
+        : params.authProfileIdSource;
   const requestedSelection = await shouldSwitchToLiveModel({
     cfg: params.config,
     sessionPersistence: params.sessionPersistence,
@@ -305,8 +319,9 @@ export async function recoverEmbeddedRunAttempt(input: {
     currentProvider: preparedRuntime.provider,
     currentModel: preparedRuntime.modelId,
     currentAgentRuntimeOverride: params.agentHarnessRuntimeOverride,
-    currentAuthProfileId: preparedRuntime.preferredProfileId,
-    currentAuthProfileIdSource: params.authProfileIdSource,
+    currentAgentRuntime: runtime.agentHarness?.id,
+    currentAuthProfileId,
+    currentAuthProfileIdSource,
   });
   if (
     currentAttemptReplaySafe &&
@@ -455,6 +470,9 @@ export async function recoverEmbeddedRunAttempt(input: {
   if (boundaryCompacted && !aborted && !signalOwnedInterruption) {
     if (attempt.engineCompactionRequested) {
       await compactForEngineRequest(commonRecoveryInput);
+      if (params.onContextEngineTurnCandidate) {
+        sessionPromptState.activePrompt.resumeAfterEngineCompaction = true;
+      }
     }
     sessionPromptState.markOwnedTranscriptRetry();
     sessionPromptState.continueFromCurrentTranscript();
@@ -579,6 +597,38 @@ export async function recoverEmbeddedRunAttempt(input: {
     return retry({
       lastRetryFailoverReason: outputLimitFailure ? input.lastRetryFailoverReason : failureReason,
     });
+  }
+  const preparedRuntimeSupersededRetries = input.preparedRuntimeSupersededRetries ?? 0;
+  // A concurrent plugin/runtime reload can supersede the run's prepared model runtime
+  // mid-turn. Release this generation and re-acquire the published one rather than
+  // aborting a settled turn as replay-unsafe.
+  if (
+    canRecoverSupersededPreparedRuntimeAttempt({
+      terminal: attempt.terminal,
+      terminalInterrupted,
+      signalOwnedInterruption: terminalState.signalOwnedInterruption,
+      attemptAssistant,
+      currentAttemptReplaySafe,
+      allToolsProvenSettled: settledEvidence.allToolsProvenSettled,
+      toolsAllowContinuation,
+      activeItemCount: attempt.itemLifecycle.activeCount,
+      pluginHarnessOwnsTransport: runtime.pluginHarnessOwnsTransport,
+      yieldDetected: Boolean(attempt.yieldDetected),
+      hasClientToolCalls: Boolean(attempt.clientToolCalls),
+      hasCodexAppServerFailure: Boolean(attempt.codexAppServerFailure),
+      modelRun: params.modelRun,
+      promptMode: params.promptMode,
+      supersededRetries: preparedRuntimeSupersededRetries,
+    })
+  ) {
+    runInput.laneController.throwIfAborted();
+    log.warn(
+      `prepared model runtime publication superseded during attempt; refreshing runtime generation ` +
+        `(${preparedRuntimeSupersededRetries + 1}/${MAX_PREPARED_RUNTIME_SUPERSEDED_RETRIES}) ` +
+        `runId=${params.runId} sessionId=${params.sessionId}`,
+    );
+    recordRecoveryDecision("accepted", "prepared_runtime_refresh");
+    return { action: "refresh_runtime" };
   }
   if (!currentAttemptReplaySafe && !canRecoverSettledToolResults) {
     recordRecoveryDecision("rejected", "replay_unsafe");

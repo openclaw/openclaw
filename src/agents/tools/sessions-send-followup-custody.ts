@@ -162,7 +162,7 @@ export async function prepareSessionsSendFollowup(params: {
       },
       { agentId: params.targetAgentId, sessionKey: params.targetSessionKey },
     ]) {
-      facts.push(await prepareSessionMutationFacts({ cfg, ...target }));
+      facts.push(await prepareSessionMutationFacts({ cfg, ...target, sessionAccessOnly: true }));
       captured.assertCurrent();
     }
     let admittedParentSessionId: string | undefined;

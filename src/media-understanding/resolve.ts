@@ -1,5 +1,6 @@
 import type { ProviderModelRef } from "@openclaw/model-catalog-core/model-catalog-refs";
 import {
+  clampPositiveTimerTimeoutMs,
   MAX_TIMER_TIMEOUT_MS,
   resolveTimerTimeoutMs,
 } from "@openclaw/normalization-core/number-coercion";
@@ -12,6 +13,7 @@ import { normalizeMediaExecutionProviderId } from "../../packages/media-understa
 import {
   mergeProviderRequestHeaders,
   normalizeBaseUrl,
+  resolveConfiguredBearerToken,
 } from "../agents/provider-request-config.js";
 import type { MsgContext } from "../auto-reply/templating.js";
 import { normalizeChatType } from "../channels/chat-type.js";
@@ -31,6 +33,7 @@ import type { MediaUnderstandingCapability } from "./types.js";
 
 export type ResolvedMediaModelEntry = {
   entry: MediaUnderstandingModelConfig;
+  configuredModelIndex?: number;
   secretOwnerId?: string;
 };
 
@@ -97,11 +100,19 @@ type MediaEntryRunParams = {
   entry: MediaUnderstandingModelConfig;
   cfg: OpenClawConfig;
   config?: MediaUnderstandingConfig;
+  request?: { timeoutMs?: number };
 };
 
-export function resolveImageRequestEndpoint(
+export type ResolveImageModelRequest = (
+  entry: MediaUnderstandingModelConfig,
+  headerNames: string[],
+  useBearer: boolean,
+) => Promise<MediaUnderstandingModelConfig["request"]>;
+
+export async function resolveImageRequestEndpoint(
   config: MediaUnderstandingConfig | undefined,
   entry: MediaUnderstandingModelConfig | undefined,
+  resolveModelRequest?: ResolveImageModelRequest,
 ) {
   const imageBaseUrl = normalizeBaseUrl(config?.baseUrl);
   const baseUrl = normalizeBaseUrl(entry?.baseUrl, imageBaseUrl);
@@ -109,11 +120,38 @@ export function resolveImageRequestEndpoint(
     return undefined;
   }
   const image = baseUrl === imageBaseUrl ? config : undefined;
+  const overriddenHeaders = new Set<string>();
+  const resolveRequest = (
+    owner: MediaUnderstandingModelConfig | undefined,
+    inheritAuth: boolean,
+  ) => {
+    if (!owner?.request || !resolveModelRequest) {
+      return owner?.request;
+    }
+    const useBearer = inheritAuth && owner.request.auth?.mode === "authorization-bearer";
+    if (useBearer) {
+      overriddenHeaders.add("authorization");
+    }
+    const headerNames = Object.keys(
+      mergeProviderRequestHeaders(owner.request.headers) ?? {},
+    ).filter((name) => !overriddenHeaders.has(name.toLowerCase()));
+    return resolveModelRequest(owner, headerNames, useBearer);
+  };
+  const request = await resolveRequest(entry, true);
+  const modelHeaders = mergeProviderRequestHeaders(entry?.headers, request?.headers);
+  for (const name of Object.keys(modelHeaders ?? {})) {
+    overriddenHeaders.add(name.toLowerCase());
+  }
+  const inheritAuth = !request?.auth && !overriddenHeaders.has("authorization");
+  const imageRequest = await resolveRequest(image, inheritAuth);
+  const auth = inheritAuth ? imageRequest?.auth : request?.auth;
   const selected = mergeProviderRequestHeaders(
     image?.headers,
-    image?.request?.headers,
-    entry?.headers,
-    entry?.request?.headers,
+    imageRequest?.headers,
+    modelHeaders,
+    auth?.mode === "authorization-bearer"
+      ? { Authorization: `Bearer ${resolveConfiguredBearerToken(auth.token)}` }
+      : undefined,
   );
   const headers: Record<string, string> = {};
   for (const [name, value] of Object.entries(selected ?? {})) {
@@ -155,12 +193,14 @@ export function resolveEntryRunOptions(params: MediaEntryRunParams): {
   const { capability, entry, cfg } = params;
   const maxBytes = resolveMaxBytes(params);
   const maxChars = resolveMaxChars(params);
-  const timeoutMs = resolveTimeoutMs(
-    entry.timeoutSeconds ??
-      params.config?.timeoutSeconds ??
-      cfg.tools?.media?.[capability]?.timeoutSeconds,
-    MEDIA_CAPABILITY_DEFAULTS[capability].timeoutSeconds,
-  );
+  const timeoutMs =
+    clampPositiveTimerTimeoutMs(params.request?.timeoutMs) ??
+    resolveTimeoutMs(
+      entry.timeoutSeconds ??
+        params.config?.timeoutSeconds ??
+        cfg.tools?.media?.[capability]?.timeoutSeconds,
+      MEDIA_CAPABILITY_DEFAULTS[capability].timeoutSeconds,
+    );
   const configuredPrompt = (
     entry.prompt ??
     params.config?.prompt ??
@@ -248,7 +288,11 @@ export function resolveModelEntries(params: {
       return;
     }
     if (caps.includes(capability)) {
-      entries.push({ entry, secretOwnerId: runtimeMediaModelSecretOwnerId(index) });
+      entries.push({
+        entry,
+        configuredModelIndex: index,
+        secretOwnerId: runtimeMediaModelSecretOwnerId(index),
+      });
     }
   });
   const preferred = config?.preferredModel;

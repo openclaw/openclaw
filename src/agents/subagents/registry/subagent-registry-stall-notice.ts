@@ -1,3 +1,4 @@
+import { truncateWithMarker } from "@openclaw/normalization-core/utf16-slice";
 import { isAgentRunWaitingForCapacity } from "../../../infra/agent-run-capacity-wait.js";
 import { getAgentRunContext } from "../../../infra/agent-run-registry.js";
 import { formatDurationCompact } from "../../../infra/format-time/format-duration.js";
@@ -15,7 +16,8 @@ const noticed = new WeakSet<object>();
 
 function describeRun(entry: SubagentRunRecord): string {
   const name = (entry.label || entry.taskName || entry.task).replace(/\s+/g, " ").trim();
-  return `${name.length > 140 ? `${name.slice(0, 139)}…` : name} (run ${entry.runId})`;
+  const shown = truncateWithMarker(name, 140, { marker: "…", reserve: 1, trimEnd: false });
+  return `${shown} (run ${entry.runId})`;
 }
 
 /** Waiting for its first admission; a started run that re-queues for capacity is not "queued". */
@@ -122,7 +124,9 @@ export async function noticeStalledSubagentRuns(params: {
           };
           // The requester turn can outlive this tick; the custody scope stays with it.
           params.runDetached(first.runId, "stall notice", () =>
-            authority.requesterOrigin ? authority.runWithRequester(deliver) : deliver(),
+            authority.requesterOrigin || authority.runtimePolicySessionKey
+              ? authority.runWithRequester(deliver)
+              : deliver(),
           );
         });
       } catch (error) {

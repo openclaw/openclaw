@@ -61,6 +61,7 @@ import {
   type AgentAttemptLifecycleState,
 } from "./attempt-callbacks.js";
 import { persistAgentSession } from "./attempt-execution.shared.js";
+import type { CommandMaintenanceProfiles } from "./attempt-execution.types.js";
 import { createCommandCompactionAccounting } from "./compaction-accounting.js";
 import { createAgentCommandLifecycle, resolveAgentRunFailureNotice } from "./lifecycle.js";
 import { withCommandThinkingClamp } from "./model-selection.js";
@@ -194,9 +195,7 @@ export async function runEmbeddedAgentAttempt(params: RunEmbeddedAgentAttemptPar
       sessionEntryForAttempt = sessionEntry;
     },
   });
-  let maintenanceAuthProfile:
-    | { authProfileId?: string; authProfileIdSource?: "auto" | "user" }
-    | undefined;
+  let maintenanceProfiles: CommandMaintenanceProfiles | undefined;
   let fallbackProvider = provider;
   let fallbackModel = model;
   let fallbackExhausted = false;
@@ -282,6 +281,10 @@ export async function runEmbeddedAgentAttempt(params: RunEmbeddedAgentAttemptPar
           cfg,
           provider,
           model,
+          sessionEntry:
+            params.suppressVisibleSessionEffects || params.preserveUserFacingSessionModelState
+              ? undefined
+              : sessionEntryForAttempt,
           requestedRouteResolution: params.modelSelection.requestedRouteResolution,
           agentDir,
           fallbacksOverride: effectiveFallbacksOverride,
@@ -363,7 +366,7 @@ export async function runEmbeddedAgentAttempt(params: RunEmbeddedAgentAttemptPar
         },
         runCandidate: async (providerOverride, modelOverride, runOptions) => {
           const candidateAccounting = compactionAccounting.beginCandidate();
-          maintenanceAuthProfile = undefined;
+          maintenanceProfiles = undefined;
           attemptMediaTaskIds = getGeneratedMediaTaskIdsForSessionKey(sessionKey, sessionAgentId);
           resetAgentAttemptLifecycle(attemptLifecycleState);
           const isAutoFallbackPrimaryProbeCandidate =
@@ -544,7 +547,7 @@ export async function runEmbeddedAgentAttempt(params: RunEmbeddedAgentAttemptPar
               onCompactionAccounting: candidateAccounting.observe,
               onSuccessfulAuthProfile: (selection) => {
                 // Absence is a valid ambient-auth result; only an uncalled observer is unknown.
-                maintenanceAuthProfile = selection;
+                maintenanceProfiles = selection;
               },
               onLifecycleGenerationChanged: (nextLifecycleGeneration) => {
                 lifecycleGeneration = nextLifecycleGeneration;
@@ -711,7 +714,7 @@ export async function runEmbeddedAgentAttempt(params: RunEmbeddedAgentAttemptPar
     lifecycleGeneration,
     effectiveTurnThinkLevel,
     effectiveTurnThinkingCatalog,
-    maintenanceAuthProfile,
+    maintenanceProfiles,
     compactionAccounting: compactionAccounting.fact,
     internalSessionTarget,
     attemptExecutionRuntime,

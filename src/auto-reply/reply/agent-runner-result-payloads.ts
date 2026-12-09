@@ -31,6 +31,7 @@ import {
 } from "../../infra/diagnostic-trace-context.js";
 import { getReplyOperationSessionReader } from "../../sessions/session-controller.state.js";
 import { captureOpenClawStateWorkerContext } from "../../state/openclaw-state-worker-context.js";
+import { isInternalMessageChannel } from "../../utils/message-channel.js";
 import { estimateAggregateUsageCostAsync } from "../../utils/usage-format.js";
 import {
   buildFallbackClearedNotice,
@@ -313,7 +314,12 @@ export async function prepareReplyAgentPayloads(state: {
   if (sourceReplyDelivery === "delivered") {
     await opts?.onObservedReplyDelivery?.();
   }
-  const currentMessageId = sessionCtx.MessageSidFull ?? sessionCtx.MessageSid;
+  // WebChat links resolve against saved transcript entries, not RPC run IDs.
+  const recorder = followupRun.userTurnTranscriptRecorder;
+  const currentMessageId =
+    isInternalMessageChannel(replyToChannel) && recorder
+      ? recorder.getAdmissionReceipt()?.entryId
+      : (sessionCtx.MessageSidFull ?? sessionCtx.MessageSid);
   // A terminal fallback is built separately after normal payload filtering.
   // Share this state across deliverable lanes so replyToMode=first still threads
   // at most one visible payload without hidden reasoning/commentary consuming it.
@@ -439,7 +445,9 @@ export async function prepareReplyAgentPayloads(state: {
       ? normalizeChatType(sessionCtx.ChatType)
       : undefined;
   const shouldDeliverFallbackNotice =
-    fallbackNoticeChatType !== "group" && fallbackNoticeChatType !== "channel";
+    fallbackNoticeChatType !== "group" &&
+    fallbackNoticeChatType !== "channel" &&
+    followupRun.providerFailureAudience !== "member";
   let fallbackNoticeText: string | null = successfulProviderPolicyRetry
     ? buildProviderPolicyRetryNotice({
         provider: successfulProviderPolicyRetry.provider,

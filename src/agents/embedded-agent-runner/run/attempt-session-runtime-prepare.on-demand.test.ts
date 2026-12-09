@@ -1,5 +1,6 @@
-// An on-demand tool joins the session's sent tools after its first direct call, across restarts.
+// Deferred tools stay out of the session's sent tool list across turns and restarts.
 import { expectDefined } from "@openclaw/normalization-core";
+import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { afterEach, expect, it, onTestFinished, vi } from "vitest";
 import {
   createTurnSequenceStream,
@@ -12,7 +13,6 @@ import { resolveConversationCapabilityProfile } from "../../conversation-capabil
 import { createAgentHarnessToolSurfaceRuntimeCore } from "../../harness/tool-surface-bridge.js";
 import { SessionManager } from "../../sessions/session-manager.js";
 import { makeProviderModelFixture } from "../../test-helpers/provider-model-fixture.js";
-import type { AnyAgentTool } from "../../tools/common.js";
 import {
   clearEmbeddedSessionPromptStates,
   persistSessionSystemPrompt,
@@ -51,7 +51,7 @@ it.each([
   [false, "compaction"],
   [true, "reset"],
 ] as const)(
-  "sends github_publish only after its first direct call, then on later turns and restarts (codeMode=%s) until %s",
+  "keeps github_publish deferred across turns and restarts (codeMode=%s), including %s",
   async (codeMode, boundary) => {
     const sessionId = `on-demand-${codeMode}`;
     sessionIds.add(sessionId);
@@ -64,7 +64,7 @@ it.each([
     };
     setRuntimeConfigSnapshot(config);
     // One turn through the embedded attempt's real tool construction, catalog and pin.
-    const turn = async (callByName = false) => {
+    const turn = async () => {
       // Process memory does not survive a Gateway restart; only the transcript does.
       clearEmbeddedSessionPromptStates([sessionId]);
       const manager = await SessionManager.openAsync(scope);
@@ -76,15 +76,13 @@ it.each([
           userMessageBoundary: { getUserTranscriptContexts: () => [] },
         };
       });
-      const seen: { sent?: string[]; promote?: (tool: AnyAgentTool) => void; deferred?: string[] } =
-        {};
+      const seen: { sent?: string[]; deferred?: string[] } = {};
       mocks.agentSession.mockImplementation(async (input) => {
         const tools = input.clientToolPreparation;
         seen.sent = prepareEmbeddedAttemptClientTools({
           attempt: input.attempt,
           ...tools,
         }).allCustomTools.map((tool) => tool.name);
-        seen.promote = tools.onPromoteTool;
         const activeSession = { messages: [], sessionId, agent: { state: { messages: [] } } };
         input.onSessionCreated(activeSession);
         return { activeSession, clientToolDefs: [], setActiveSessionSystemPrompt: vi.fn() };
@@ -98,7 +96,6 @@ it.each([
         agentId: "main",
         sessionKey: scope.sessionKey,
         modelToolsEnabled: true,
-        loadsOnDemandTools: true,
       });
       onTestFinished(runtime.cleanup);
       const model = makeProviderModelFixture({
@@ -170,20 +167,25 @@ it.each([
       (resources as PrepareInput["resources"]).promptStateLease?.[Symbol.dispose]();
       const catalog = runtime.toolSearchCatalogRef?.current?.entries ?? [];
       const entry = catalog.find((e) => e.name === "github_publish");
-      if (callByName) {
-        // The model called github_publish by name; the run's deferred-tool resolver records it.
-        seen.promote!(expectDefined(entry, "catalog entry").tool as AnyAgentTool);
-      }
       expectDefined((await prepared.prepareSystemPromptUpdate!("proof")).commit, "commit")();
       await persistSessionSystemPrompt(prepared.sessionPromptState, (type, data) =>
         manager.appendCustomEntryAsync(type, data),
       );
-      return { ...seen, entry, live: toolCatalog.toolSearchRunPlan.liveAllowedToolNames, model };
+      return {
+        ...seen,
+        entry,
+        live: toolCatalog.toolSearchRunPlan.liveAllowedToolNames,
+        model,
+        github: expectDefined(
+          bundleTools.uncompactedEffectiveTools.find((tool) => tool.name === "github_publish"),
+          "github tool",
+        ),
+      };
     };
-    const first = await turn(true);
+    const first = await turn();
     expect(first.sent).not.toContain("github_publish");
     // The transport keeps an undeclared call to it native for this run's later requests.
-    expect(first.deferred).toEqual(["github_publish"]);
+    expect(first.deferred).toContain("github_publish");
     // Repeated first-use calls stay known to the stream's unknown-tool guard (threshold 10).
     const calls = Array.from({ length: 11 }, (_, n) => [makeCall("github_publish", `c${n}`)]);
     const guarded = wrapStreamFnTrimToolCallNames(createTurnSequenceStream(calls), first.live, {
@@ -195,10 +197,10 @@ it.each([
     }
     for (const label of ["next turn", "after another restart"]) {
       const later = await turn();
-      expect(later.sent, label).toEqual([...first.sent!, "github_publish"]);
-      expect(later.entry, label).toBeUndefined();
+      expect(later.sent, label).toEqual(first.sent);
+      expect(later.entry, label).toBeDefined();
     }
-    // Compaction and /new or /reset start a new series; the tool is deferred again until used.
+    // Compaction and /new or /reset start a new series.
     const history = await SessionManager.openAsync(scope);
     if (boundary === "reset") {
       await history.appendResetBoundaryAsync("reset");
@@ -209,5 +211,27 @@ it.each([
     const afterCompaction = await turn();
     expect(afterCompaction.sent).not.toContain("github_publish");
     expect(afterCompaction.entry).toBeDefined();
+    // A checkpoint written by an older version may already contain a promoted tool.
+    const upgradedHistory = await SessionManager.openAsync(scope);
+    const checkpoint = expectDefined(
+      upgradedHistory
+        .getBranch()
+        .findLast(
+          (entry): entry is Extract<typeof entry, { type: "custom" }> =>
+            entry.type === "custom" && entry.customType === "openclaw.system-prompt",
+        ),
+      "prompt checkpoint",
+    );
+    if (!isRecord(checkpoint.data) || !Array.isArray(checkpoint.data.tools)) {
+      throw new Error("prompt checkpoint has no tool pin");
+    }
+    const { name, description, parameters } = afterCompaction.github;
+    await upgradedHistory.appendCustomEntryAsync("openclaw.system-prompt", {
+      ...checkpoint.data,
+      tools: [...checkpoint.data.tools, { name, description, parameters }],
+    });
+    const upgraded = await turn();
+    expect(upgraded.sent).toContain("github_publish");
+    expect(upgraded.sent).toEqual([...afterCompaction.sent!, "github_publish"]);
   },
 );

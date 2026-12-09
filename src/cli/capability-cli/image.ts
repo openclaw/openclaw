@@ -2,9 +2,9 @@ import path from "node:path";
 import { detectMime } from "@openclaw/media-core/mime";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import type { Command } from "commander";
-import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { normalizeImageGenerationResolution } from "../../image-generation/resolution.js";
 import { resolveFilesystemPath } from "../../infra/home-dir.js";
+import type { ResolveImageModelRequest } from "../../media-understanding/resolve.js";
 import { getAsyncWorkSignal } from "../../shared/async-work-scope.js";
 import { appendConfigPathSegment } from "../../shared/dot-path.js";
 import { createEnumOptionParser } from "../../shared/enum-option.js";
@@ -21,39 +21,6 @@ const IMAGE_BACKGROUNDS = ["transparent", "opaque", "auto"] as const;
 const IMAGE_QUALITIES = ["low", "medium", "high", "xhigh", "max", "auto"] as const;
 const IMAGE_MODERATIONS = ["low", "auto"] as const;
 const parseImageOption = createEnumOptionParser();
-
-async function resolveImageModelHeaderConfig(
-  cfg: OpenClawConfig,
-  commandName: string,
-  modelOverride: { provider: string; model: string },
-): Promise<OpenClawConfig> {
-  const models = cfg.tools?.media?.models;
-  if (!models?.some((entry) => entry.request?.headers)) {
-    return cfg;
-  }
-  const { resolveModelEntries } = await import("../../media-understanding/resolve.js");
-  const { buildMediaUnderstandingRegistry } =
-    await import("../../media-understanding/provider-registry.js");
-  const [selected] = resolveModelEntries({
-    cfg,
-    capability: "image",
-    modelOverride,
-    providerRegistry: buildMediaUnderstandingRegistry(undefined, cfg),
-  });
-  const headers = selected?.entry.request?.headers;
-  if (!headers || Object.values(headers).every((value) => typeof value === "string")) {
-    return cfg;
-  }
-  const { resolveCommandConfigWithSecrets } = await import("../command-config-resolution.js");
-  const prefix = `tools.media.models[${models.indexOf(selected.entry)}].request.headers`;
-  const { resolvedConfig } = await resolveCommandConfigWithSecrets({
-    config: cfg,
-    commandName,
-    targetIds: new Set(["tools.media.models[].request.headers.*"]),
-    allowedPaths: new Set(Object.keys(headers).map((key) => appendConfigPathSegment(prefix, key))),
-  });
-  return resolvedConfig;
-}
 
 export function registerImageCapabilityCommands(capabilityCommand: Command): void {
   const imageCommand = capabilityCommand
@@ -268,8 +235,8 @@ export function registerImageCapabilityCommands(capabilityCommand: Command): voi
           const promptInput = opts.prompt as string | undefined;
           const timeoutMs = parseOptionalTimeoutMs(opts.timeoutMs);
           const agent = resolveCapabilityAgentOption(command, opts.agent);
-          const { MODEL_COMMAND_SECRET_TARGET_IDS } = await import("../model-secret-targets.js");
-          const { runWithImageModelFallback } =
+          const { getModelsCommandSecretTargetIds } = await import("../model-secret-targets.js");
+          const { resolveAllowedImageFallbackCandidates, runWithImageModelFallback } =
             await import("../../agents/model-fallback-image.js");
           const {
             describeImageFile,
@@ -278,13 +245,59 @@ export function registerImageCapabilityCommands(capabilityCommand: Command): voi
           } = await import("../../media-understanding/runtime.js");
           const { cfg, agentId, agentDir } = await resolveLocalCapabilityAgent({
             commandName: `infer ${capability}`,
-            targetIds: new Set([
-              ...MODEL_COMMAND_SECRET_TARGET_IDS,
-              "tools.media.image.request.headers.*",
-            ]),
+            targetIds: getModelsCommandSecretTargetIds(),
             agent,
           });
+          const resolveModelRequest: ResolveImageModelRequest = async (
+            entry,
+            headerNames,
+            useBearer,
+          ) => {
+            const request = entry.request;
+            const isImageDefault = request === cfg.tools?.media?.image?.request;
+            const index = cfg.tools?.media?.models?.indexOf(entry) ?? -1;
+            if (!request || (!isImageDefault && index < 0)) {
+              return request;
+            }
+            const prefix = isImageDefault
+              ? "tools.media.image.request"
+              : `tools.media.models[${index}].request`;
+            const allowedPaths = new Set(
+              headerNames.map((name) => appendConfigPathSegment(`${prefix}.headers`, name)),
+            );
+            if (useBearer) {
+              allowedPaths.add(`${prefix}.auth.token`);
+            }
+            if (allowedPaths.size === 0) {
+              return request;
+            }
+            const { resolveCommandConfigWithSecrets } =
+              await import("../command-config-resolution.js");
+            const { resolvedConfig } = await resolveCommandConfigWithSecrets({
+              config: cfg,
+              commandName: `infer ${capability}`,
+              targetIds: new Set([
+                "tools.media.image.request.headers.*",
+                "tools.media.image.request.auth.token",
+                "tools.media.models[].request.headers.*",
+                "tools.media.models[].request.auth.token",
+              ]),
+              allowedPaths,
+            });
+            return (
+              (isImageDefault
+                ? resolvedConfig.tools?.media?.image
+                : resolvedConfig.tools?.media?.models?.[index]
+              )?.request ?? request
+            );
+          };
           const activeModel = requireProviderModelOverride(requestedModel);
+          const modelOverride = activeModel
+            ? `${activeModel.provider}/${activeModel.model}`
+            : undefined;
+          const modelCandidates = modelOverride
+            ? resolveAllowedImageFallbackCandidates({ cfg, modelOverride })
+            : undefined;
           const prompt = normalizeOptionalString(promptInput);
           const outputs = await Promise.all(
             files.map(async (filePath) => {
@@ -299,6 +312,7 @@ export function registerImageCapabilityCommands(capabilityCommand: Command): voi
                       filePath: resolvedPath,
                       ...(isRemoteUrl ? { mediaUrl: resolvedPath } : {}),
                       cfg,
+                      modelCandidates,
                       timeoutMs,
                     },
                     execution,
@@ -308,21 +322,19 @@ export function registerImageCapabilityCommands(capabilityCommand: Command): voi
                 activeModel && preparedImage
                   ? await runWithImageModelFallback({
                       cfg,
-                      modelOverride: `${activeModel.provider}/${activeModel.model}`,
+                      modelOverride,
                       abortSignal: signal,
                       run: async (provider, model) => {
                         const described = await describePreparedImageWithModel(
                           {
                             image: preparedImage,
-                            cfg: await resolveImageModelHeaderConfig(cfg, `infer ${capability}`, {
-                              provider,
-                              model,
-                            }),
+                            cfg,
+                            resolveModelRequest,
                             agentId,
                             agentDir,
                             provider,
                             model,
-                            prompt: prompt ?? "Describe the image.",
+                            prompt,
                             timeoutMs,
                           },
                           execution,
@@ -339,6 +351,7 @@ export function registerImageCapabilityCommands(capabilityCommand: Command): voi
                           filePath: resolvedPath,
                           ...(isRemoteUrl ? { mediaUrl: resolvedPath } : {}),
                           cfg,
+                          resolveModelRequest,
                           agentId,
                           agentDir,
                           prompt,

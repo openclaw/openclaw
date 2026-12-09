@@ -1013,6 +1013,29 @@ class TalkModeManagerTest {
       }
     }
 
+  @Test
+  fun nativeTalkKeepsSpeakFailureNoticeAfterListeningResumes() =
+    runBlocking {
+      withNativeTalk { proof, _ ->
+        proof.synthesizer.result.complete(TalkSpeakResult.Failure("synthesis failed"))
+        currentRecognizer().triggerOnResults(recognitionResults("Speak this reply"))
+        advanceTalkSilence(proof)
+        awaitTalkWork(proof) { proof.manager.isListening.value }
+        val resumed = currentRecognizer()
+        resumed.triggerOnReadyForSpeech(Bundle())
+        resumed.triggerOnError(SpeechRecognizer.ERROR_SPEECH_TIMEOUT)
+
+        val notice = checkNotNull(proof.manager.failureNotice.value) { "The failed reply must stay noticed while Talk listens again" }
+        assertEquals("Speak failed: synthesis failed", notice.text)
+        proof.manager.acknowledgeFailure(notice)
+        assertNull(proof.manager.failureNotice.value)
+        assertEquals(
+          "Listening — Native Talk: Gateway did not advertise GPT-Live relay support; using device speech recognition and configured Talk voice.",
+          proof.manager.statusText.value,
+        )
+      }
+    }
+
   private fun nativeTalkConfig(
     locale: String,
     interrupt: Boolean? = null,
@@ -1349,6 +1372,31 @@ class TalkModeManagerTest {
           assertFalse(currentRecognizer().isDestroyed)
           assertTrue(sends.isEmpty())
         }
+      }
+    }
+
+  @Test
+  fun nativeTalkEndsWithFailureWhenSpeechLanguageIsUnsupported() =
+    runBlocking {
+      withNativeTalk { proof, _ ->
+        val recognizer = currentRecognizer()
+        val session = recognizer.lastRecognizerIntent
+        recognizer.triggerOnError(SpeechRecognizer.ERROR_LANGUAGE_NOT_SUPPORTED)
+        // Drive past the 600 ms restart a retryable error would schedule.
+        repeat(10) {
+          proof.scheduler.advanceTimeBy(100)
+          proof.scheduler.runCurrent()
+          shadowOf(Looper.getMainLooper()).idle()
+        }
+
+        assertSame("An unsupported language must not restart recognition", session, recognizer.lastRecognizerIntent)
+        assertFalse(proof.manager.isEnabled.value)
+        val notice = checkNotNull(proof.manager.failureNotice.value)
+        assertEquals(
+          "Speech recognition on this phone doesn’t support ${Locale.getDefault().toLanguageTag()}. " +
+            "In the Control UI, set Settings → Talk → Speech locale to a supported language, then start Talk again.",
+          notice.text,
+        )
       }
     }
 

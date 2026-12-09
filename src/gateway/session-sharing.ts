@@ -5,6 +5,7 @@ import {
 } from "../config/sessions/session-actor-storage-binding.js";
 import type { SessionPendingInputAuthorityFacts } from "../config/sessions/session-pending-input-authority.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
+import { createAuthorizationFactReporter } from "../logging/authorization-facts.js";
 import { isIncognitoSessionKey } from "../routing/session-key.js";
 import { resolveSessionMethodScope } from "../shared/session-method-scopes-base.js";
 import { isInProcessDelegatedSessionRun } from "./in-process-session-run.js";
@@ -151,11 +152,10 @@ export function resolveSessionMutationAuthorization(request: SessionMutationAuth
     members?: readonly string[],
   ) => {
     const identity = sharingIdentity(params.client, resolveGatewayOperatorRoleActor(params.client));
-    const storedAccess =
-      target &&
-      (policy
-        ? policy.accessForTarget(target).storedMemberAccess
-        : identity && projection?.memberAccess(target.storePath, target.storeKey, identity.id));
+    const membershipKnown = Boolean(
+      identity && policy && (consuming.sharing || members !== undefined),
+    );
+    const storedAccess = target && policy?.accessForTarget(target).storedMemberAccess;
     const participantTarget = resolveParticipantRunTarget(params, target);
     const error =
       (target && authorizesAgentRun && !participantTarget
@@ -170,7 +170,7 @@ export function resolveSessionMutationAuthorization(request: SessionMutationAuth
       });
     if (
       (participantTarget && participantTarget !== "child") ||
-      (!storedAccess && isDelegatedSessionRun(target))
+      (membershipKnown && !storedAccess && isDelegatedSessionRun(target))
     ) {
       return error;
     }
@@ -382,6 +382,7 @@ export function resolveSessionMutationAuthorization(request: SessionMutationAuth
   }
   consuming.sharing = undefined;
   const targetChanged = (key: string) => sessionMutationTargetChanged(params.method, key);
+  const reportChangedFacts = createAuthorizationFactReporter();
   const assertTalkTargetCurrent = captureSessionSharingTalkAuthority({
     request: params,
     input: talkInput,
@@ -490,6 +491,26 @@ export function resolveSessionMutationAuthorization(request: SessionMutationAuth
           (!(bindsLifecycle || expected.created) ||
             current.entry.lifecycleRevision === expected.lifecycleRevision));
     if (!sameResolvedTarget) {
+      const identityFacts = (
+        target: AuthorizedSessionMutationTarget["resolved"] | undefined,
+        identity:
+          | Pick<AuthorizedSessionMutationTarget, "sessionId" | "lifecycleRevision">
+          | undefined,
+      ) => ({
+        agentId: target?.agentId,
+        canonicalKey: target?.canonicalKey,
+        storeKey: target?.storeKey,
+        storePath: target?.storePath,
+        databaseIdentity: target?.readSource?.databaseIdentity,
+        databaseBirthtime: target?.readSource?.databaseBirthtime,
+        sessionId: identity?.sessionId,
+        lifecycleRevision: identity?.lifecycleRevision,
+      });
+      reportChangedFacts("session-target", {
+        publicationState: "committed",
+        before: identityFacts(expectedResolved, expected),
+        after: identityFacts(current ?? undefined, current?.entry),
+      });
       throw targetChanged(targetRef.sessionKey);
     }
     if (!bindSessionIdentity) {

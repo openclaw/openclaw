@@ -4,6 +4,7 @@ import type {
   WorkerLiveEventParams,
   WorkerLiveEventResult,
 } from "../../../packages/gateway-protocol/src/schema/worker-admission.js";
+import { isToolCallDispatcherName } from "../../agents/tool-display-call.js";
 import { normalizeToolPolicyName } from "../../agents/tool-policy.js";
 import { projectAgentToolActivity } from "../../infra/agent-activity-events.js";
 import {
@@ -300,7 +301,7 @@ export function createWorkerLiveEventReceiver(options: WorkerLiveEventReceiverOp
       emissionMode,
       lifecycleGeneration,
       trajectoryRecorder: createWorkerLiveTrajectoryRecorder({ runId, source: window.source }),
-      toolArgsByCallId: new Map<string, unknown>(),
+      openToolCalls: new Map(),
     };
     window.activeRuns.set(runId, claimed);
     return claimed;
@@ -358,16 +359,27 @@ export function createWorkerLiveEventReceiver(options: WorkerLiveEventReceiverOp
     let activity;
     if (request.event.kind === "tool") {
       const tool = request.event.payload;
+      const name = normalizeToolPolicyName(tool.name);
       if (tool.phase === "start") {
-        owned.toolArgsByCallId.set(tool.toolCallId, tool.args);
+        const parent =
+          tool.parentToolCallId === undefined
+            ? undefined
+            : owned.openToolCalls.get(tool.parentToolCallId);
+        owned.openToolCalls.set(tool.toolCallId, {
+          args: tool.args,
+          displayedByParent: parent?.dispatchedTool === name,
+        });
       }
-      activity = projectAgentToolActivity({
-        ...tool,
-        name: normalizeToolPolicyName(tool.name),
-        args: owned.toolArgsByCallId.get(tool.toolCallId),
-      });
+      const call = owned.openToolCalls.get(tool.toolCallId);
+      activity = projectAgentToolActivity({ ...tool, name, args: call?.args });
+      if (call?.displayedByParent) {
+        event.data.display = false;
+        activity = { ...activity, display: false };
+      } else if (call && activity.name && isToolCallDispatcherName(name)) {
+        call.dispatchedTool = normalizeToolPolicyName(activity.name);
+      }
       if (tool.phase === "result") {
-        owned.toolArgsByCallId.delete(tool.toolCallId);
+        owned.openToolCalls.delete(tool.toolCallId);
       }
     }
     const itemEvent = activity

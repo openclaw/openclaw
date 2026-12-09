@@ -20,15 +20,19 @@ export type TranscriptMutationOptions = {
   /** The projection writer supplies sibling CTE postimages, which RETURNING cannot reread. */
   writeWindowMutation?: (update: TranscriptWindowUpdate) => SessionTranscriptAuthority | undefined;
   projectionReady?: boolean;
+  forwardSearchAppend?: boolean;
   unchangedPrefix?: SessionTranscriptAuthority["unchangedPrefix"];
+  destructiveRewrite?: boolean;
 };
 
 export function projectTranscriptMutationPublication({
   rowTranscript,
   publicationAssistant,
+  forwardSearchAppend,
   unchangedPrefix,
 }: TranscriptMutationOptions): Pick<
   SessionTranscriptAuthority,
+  | "forwardSearchAppend"
   | "hasMessages"
   | "lastMessagePreview"
   | "lastAssistantMessage"
@@ -36,6 +40,7 @@ export function projectTranscriptMutationPublication({
   | "unchangedPrefix"
 > {
   return {
+    ...(forwardSearchAppend && { forwardSearchAppend: true as const }),
     ...(rowTranscript
       ? {
           hasMessages: rowTranscript.hasMessages,

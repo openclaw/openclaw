@@ -65,6 +65,8 @@ choose an agent from its menu first. Command-palette search sits below the three
 Search failures show **Couldn’t search sessions. Try again.**, rather than an empty result.
 Choose a message excerpt in **Search chats** or the command palette to open its original message, even outside the current chat window. If the match is in a hidden progress update, chat temporarily shows that update without changing **Keep commentary**. A match that spans two updates can reveal both. If search can identify only the message, chat shows the whole entry instead of guessing which update matched. Choosing a chat by title still opens its preferred view.
 
+If earlier history temporarily fails to load, choose **Retry earlier messages** to return to the selected match.
+
 If the chat shows only a shortened copy of a long message, selecting its search result opens the original in **Review**. Messages sent before you cleared the chat also open in **Review** without being added back to the conversation.
 If message search is unavailable, the palette still shows matching session titles and details.
 Message matches in the command palette and in **Sessions** show the chat's name
@@ -115,7 +117,8 @@ Drag a row above or below another pin to change that order. Personal pinning,
 reordering, and rail shortcuts do not require shared-group write access.
 To add an icon to the rail, drag the session onto the rail explicitly. Sidebar
 pins and rail shortcuts are independent: removing one leaves the other intact.
-Archived pins leave Pinned until restored.
+Archived pins leave Pinned until restored. On the **Sessions** page, select the
+**Pinned** heading to collapse or reopen the list without changing your pins.
 
 A person shortcut opens that person's accessible work. Going offline does not
 remove a saved shortcut. A pin does not grant access: destinations still apply
@@ -183,9 +186,17 @@ Selecting an owner only narrows those readable sessions; it never grants access
 to that person's other conversations or private profile. People with no readable
 owned sessions do not appear as owner choices. If a selected owner no longer has
 matching sessions, the list stays empty instead of switching to **All owners**.
-Before a profile is identified,
-or when the connection has no durable profile, the list shows **All owners**.
-Identifying the profile restores its saved choice or the default for that role.
+On a multi-user Gateway, Sessions never switches to **All owners** just because
+your profile is still loading. While it loads, Sessions uses the profile saved with
+this browser's startup cache for the Gateway, if that cache belongs to the same
+account, and applies that profile's saved choice or role default. Otherwise, for
+example when another account signed in since or the Control UI is embedded or
+relayed, Sessions shows **My sessions** with no rows until your profile loads,
+including while the connection reconnects.
+A temporary profile lookup failure is retried. A choice you make while waiting
+applies to this connection without changing your saved filter. If the profile
+identifies a different person, that person's saved choice replaces the remembered
+one. A confirmed profileless connection shows **All owners**.
 During reconnection, a known profile's title and filter stay in place until identity
 resolves or the connection changes.
 The filtered session list loads before custom group metadata, so a slow group
@@ -452,13 +463,13 @@ device running a session, and unavailable measurements are not shown as zero.
 sessions** shows a name when exactly one current session in the loaded list
 matches the attachment on that worker. Otherwise, it shows the recorded
 session ID.
-The telemetry and backup overview reserves its space while those readings load,
-so the desktop and Backups stay in place. It summarizes the three volumes with
-the highest used percentage and reserves unused rows for devices with fewer
-volumes. **+N more volumes in Details** opens every volume and its history.
-**Backup details** opens the complete backup outcomes, schedules, and storage
-locations, even when no device is selected. The overview does not scroll;
-turning off statistics keeps a compact backup area.
+The telemetry overview reserves its space while those readings load, so the
+desktop stays in place. It summarizes the three volumes with the highest used
+percentage and reserves unused rows for devices with fewer volumes. **+N more
+volumes in Details** opens every volume and its history. The overview does not
+scroll; turning off statistics hides it unless a notice needs to stay visible.
+Backup health lives in **Settings → Agent Defaults → Session**; see
+[backups](/install/backups).
 See [Cloud Worker Desktop](/gateway/cloud-workers/desktop) for worker desktop
 enablement and sizing.
 
@@ -693,6 +704,8 @@ Deleting a nested session keeps the remaining child list usable while the reques
 is pending. A session hidden by pending deletion does not make an otherwise complete
 child list incomplete. If the Gateway cannot return a complete child list after
 bounded retries, the sidebar still shows the list error and offers **Retry**.
+
+On the Sessions page, a row shows the person who created the session, with the agent in a smaller badge. If no creator is recorded, the row uses the human owner when available. Without an identified person, it shows just the agent.
 
 On the Sessions page, checkbox selections survive paging through the loaded list.
 When the list refreshes, sessions that have disappeared, left the current filter,
@@ -1030,6 +1043,8 @@ permissions, including the admin requirement for an explicit **Full access** cho
 
 If you open **Projects** while the Gateway is disconnected and the list has not loaded, the tab waits for the connection instead of reporting an empty list. Projects load automatically when the Gateway reconnects.
 
+Projects shows a brief notification when a rename, removal, or access change cannot be confirmed. Check the current project or access before trying again. A failed first load still shows **Retry**, and a Gateway configuration problem that blocks writes keeps its recovery instructions visible.
+
 You can also register an existing checkout through the
 [Gateway CLI](/cli/gateway/query#gateway-call-%3Cmethod%3E). Registration requires
 `operator.admin`; listing requires `operator.read`.
@@ -1109,7 +1124,7 @@ An expired Incognito link shows an expiration notice instead of an ordinary new 
 
 On multi-user gateways, only admin-scope connections can create or view incognito threads, and other sessions cannot reach them through agent session tools or transcript search. Incognito protects against storage and other gateway-mediated users, not against the gateway owner or process operator, who can always observe live sessions.
 
-**Browse folders** opens the Place picker's inline Gateway directory browser through `fs.listDir`. Typing in the path field filters the current folder's subfolders as you type (exact and prefix matches first, and hidden folders match only when the text starts with a dot); typing a new directory prefix lists that directory. Up/Down highlight a folder, Enter opens it, and Tab completes its name. Write-scope browsing starts at the configured agent workspace and cannot navigate above it; realpath checks also reject symlinks that escape the workspace. Admin connections can browse arbitrary Gateway paths. Recent places restore only Gateway folders the current connection can submit; New Session does not browse or remember node filesystem paths. Local submission can call `sessions.create` with the first message in the same round-trip. Remote submission uses the create, dispatch, then send sequence described above. If the Gateway creates the session but rejects that first send, the chat preserves the prompt and error across reloads; **Retry** sends it through the already-created session instead of creating another one.
+**Browse folders** opens the Place picker's inline Gateway directory browser through `fs.listDir`. Typing in the path field filters the current folder's subfolders as you type (exact and prefix matches first, and hidden folders match only when the text starts with a dot); typing a new directory prefix lists that directory. Up/Down highlight a folder, Enter opens it, and Tab completes its name. After you select a local project, **Browse folders** opens its checkout if you can browse that location. Otherwise it opens the current folder or agent workspace. Write-scope browsing stays inside the configured agent workspace; realpath checks also reject symlinks that escape the workspace. Admin connections can browse arbitrary Gateway paths. Recent places restore only Gateway folders the current connection can submit; New Session does not browse or remember node filesystem paths. Local submission can call `sessions.create` with the first message in the same round-trip. Remote submission uses the create, dispatch, then send sequence described above. If the Gateway creates the session but rejects that first send, the chat preserves the prompt and error across reloads; **Retry** sends it through the already-created session instead of creating another one.
 
 ### GitHub read freshness
 

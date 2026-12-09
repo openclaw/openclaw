@@ -11,6 +11,7 @@ import { withSerializedRateLimitAttempt } from "../rate-limit-attempt-serializat
 import { prepareArtifactDelta } from "./artifact-transfer-delta.js";
 import {
   ArtifactTransferBusyError,
+  type ArtifactTransferProgress,
   type ArtifactTransferService,
 } from "./artifact-transfer-service.js";
 
@@ -152,6 +153,10 @@ export function createArtifactTransferHttpCallback(
       handle: async () => {
         let servedBytes = 0;
         let expectedBytes = capability.artifact.tarballBytes;
+        const progress: ArtifactTransferProgress = {
+          representation: "archive",
+          totalBytes: expectedBytes,
+        };
         let dispose: (() => Promise<void>) | undefined;
         let interruptionReason: string | undefined;
         const authoritySignal = service.authorizationSignal(authorization);
@@ -177,6 +182,7 @@ export function createArtifactTransferHttpCallback(
           }
           const representation = req.headers["x-openclaw-artifact"];
           if (representation === "manifest" || representation === "files") {
+            progress.representation = representation;
             let selection: Buffer | undefined;
             if (representation === "files") {
               const body = await readJsonBodyOrError(req, res, 64 * 1024);
@@ -189,7 +195,12 @@ export function createArtifactTransferHttpCallback(
               }
               selection = Buffer.from(body, "base64");
             }
-            const prepared = await prepareArtifactDelta(file, selection, signal);
+            const prepared = await prepareArtifactDelta(
+              file,
+              selection,
+              signal,
+              req.headers["x-openclaw-artifact-compression"] === "zstd" ? "zstd" : "gzip",
+            );
             dispose = prepared.dispose;
             await file.handle.close();
             fileHandle = prepared.handle;
@@ -199,6 +210,7 @@ export function createArtifactTransferHttpCallback(
             }
           }
           expectedBytes = file.bytes;
+          progress.totalBytes = expectedBytes;
           const range = req.headers.range;
           const start = range === undefined ? 0 : Number(/^bytes=(\d+)-$/u.exec(range)?.[1]);
           if (range !== undefined && (!Number.isSafeInteger(start) || start >= file.bytes)) {
@@ -216,7 +228,7 @@ export function createArtifactTransferHttpCallback(
               }
               servedBytes += chunk.length;
               try {
-                capability.onProgress?.(servedBytes);
+                capability.onProgress?.(servedBytes, progress);
               } catch {
                 // Progress observers cannot interrupt an authorized transfer.
               }
@@ -263,7 +275,11 @@ export function createArtifactTransferHttpCallback(
           authoritySignal.removeEventListener("abort", recordAuthorityClosure);
           if (servedBytes !== expectedBytes || !res.writableFinished) {
             try {
-              capability.onInterrupted?.(servedBytes, interruptionReason ?? "stream error");
+              capability.onInterrupted?.(
+                servedBytes,
+                interruptionReason ?? "stream error",
+                progress,
+              );
             } catch {
               // Interruption observers cannot prevent capability/descriptor cleanup.
             }

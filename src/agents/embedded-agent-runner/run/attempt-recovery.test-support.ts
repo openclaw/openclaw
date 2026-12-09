@@ -96,6 +96,7 @@ export type TransportDropScenario = {
   usage?: AssistantMessage["usage"];
   terminate?: boolean;
   yieldDetected?: boolean;
+  preparedRuntimeSupersededRetries?: number;
 };
 
 export const disabledCompactionRuntime = {
@@ -315,6 +316,7 @@ export async function recoverAfterTransportDrop(scenario: TransportDropScenario 
       runtimeAuthRetry: false,
       codexAppServerRecoveryRetryAvailable: false,
       codexAppServerRecoveryRetries: 0,
+      preparedRuntimeSupersededRetries: scenario.preparedRuntimeSupersededRetries ?? 0,
       lastRetryFailoverReason: null,
       traceAttempts: [],
       sessionAgentId: "main",

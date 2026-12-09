@@ -15,6 +15,7 @@ import {
   raiseClaudeCodeVersionFloor,
   readRequiredClaudeCodeVersion,
 } from "../providers/anthropic-model-contract.js";
+import { toAnthropicProgressUpdateText } from "../providers/anthropic-progress-update.js";
 import { applyAnthropicRefusal } from "../providers/anthropic-refusal.js";
 import {
   applyAnthropicFallbackBoundary,
@@ -569,7 +570,13 @@ export async function runAnthropicStreamLifecycle(params: {
             if (block.type === "thinking" && pendingSignature !== undefined) {
               block.thinkingSignature = pendingSignature;
             }
-            if (block.type === "toolCall") {
+            const update =
+              block.type === "thinking" ? toAnthropicProgressUpdateText(block) : undefined;
+            if (update) {
+              blocks[index] = update;
+              emitContentStart("text", index, update.text);
+              emitContentEnd(update, index);
+            } else if (block.type === "toolCall") {
               sealedToolCalls.push({ block, contentIndex: index });
             } else {
               emitContentEnd(block, index);

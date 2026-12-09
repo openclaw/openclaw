@@ -5,6 +5,10 @@ import { promiseHooks } from "node:v8";
 import { runWithAsyncStore } from "../shared/async-store.js";
 import { runInDetachedAsyncContext } from "../shared/detached-async-context.js";
 import { resolveGlobalSingleton } from "../shared/global-singleton.js";
+import {
+  getOutboundHttpBodyMetrics,
+  type OutboundHttpFamily,
+} from "./net/outbound-http-body-metrics.js";
 
 const STALL_MS = 250;
 const UNATTRIBUTED_STALL_MS = 1_000;
@@ -46,6 +50,8 @@ export function createMainThreadStallMonitor(now: () => number = () => performan
     taskMs: number;
     startedAt: number;
     endedAt: number;
+    promiseContinuations?: number;
+    outboundHttp?: Partial<Record<OutboundHttpFamily, { bytes: number; chunks: number }>>;
   }[] = [];
   let heartbeat: NodeJS.Timeout | undefined;
   // Closure slots box fractional timestamps on every continuation; reuse unboxed storage.
@@ -66,17 +72,39 @@ export function createMainThreadStallMonitor(now: () => number = () => performan
   let longestPhase: string | undefined;
   let resumedPromise: Promise<unknown> | undefined;
   let stopContinuations: (() => void) | undefined;
+  let promiseContinuations = 0;
+  const httpTotals = getOutboundHttpBodyMetrics();
+  const previousBodyCounts = httpTotals.map(({ bytes, chunks }) => ({ bytes, chunks }));
+  const readOutboundHttp = (include: boolean) => {
+    let delta: (typeof pending)[number]["outboundHttp"];
+    for (let index = 0; index < httpTotals.length; index++) {
+      const { family, bytes, chunks } = httpTotals[index]!;
+      const previous = previousBodyCounts[index]!;
+      if (include && chunks > previous.chunks) {
+        (delta ??= {})[family] = {
+          bytes: bytes - previous.bytes,
+          chunks: chunks - previous.chunks,
+        };
+      }
+      previous.bytes = bytes;
+      previous.chunks = chunks;
+    }
+    return delta;
+  };
   const observeLoop = () => {
     const at = now();
     const from = timing[heartbeatAt]!;
     timing[heartbeatAt] = at;
     const elapsedMs = at - from;
-    if (
-      elapsedMs <= UNATTRIBUTED_STALL_MS ||
-      pending.some(
+    const delayed =
+      elapsedMs > UNATTRIBUTED_STALL_MS &&
+      !pending.some(
         (stall) => stall.startedAt <= from + HEARTBEAT_MS && stall.endedAt >= at - HEARTBEAT_MS,
-      )
-    ) {
+      );
+    const outboundHttp = readOutboundHttp(delayed && pending.length < MAX_PENDING_STALLS);
+    const continuations = promiseContinuations;
+    promiseContinuations = 0;
+    if (!delayed) {
       return;
     }
     if (pending.length < MAX_PENDING_STALLS) {
@@ -86,6 +114,8 @@ export function createMainThreadStallMonitor(now: () => number = () => performan
         taskMs: elapsedMs,
         startedAt: from,
         endedAt: at,
+        ...(stopContinuations && { promiseContinuations: continuations }),
+        ...(outboundHttp && { outboundHttp }),
       });
     } else {
       unattributedDropped++;
@@ -129,6 +159,7 @@ export function createMainThreadStallMonitor(now: () => number = () => performan
   // V8 hooks avoid async-id bookkeeping; retain only the executing Promise.
   const continuations = {
     before(promise: Promise<unknown>) {
+      promiseContinuations++;
       const name = taskState.context.getStore();
       if (!active && name !== undefined) {
         resumedPromise = promise;
@@ -195,6 +226,8 @@ export function createMainThreadStallMonitor(now: () => number = () => performan
       clearInterval(heartbeat);
       // Use a raw heartbeat: scheduler jobs allocate an async work scope per tick.
       timing[heartbeatAt] = now();
+      promiseContinuations = 0;
+      readOutboundHttp(false);
       heartbeat = enabled
         ? runInDetachedAsyncContext(() => setInterval(observeLoop, HEARTBEAT_MS).unref())
         : undefined;
@@ -231,6 +264,8 @@ export function createMainThreadStallMonitor(now: () => number = () => performan
     },
     reset() {
       timing[heartbeatAt] = now();
+      promiseContinuations = 0;
+      readOutboundHttp(false);
       pending.length = 0;
       dropped = 0;
       unattributedDropped = 0;

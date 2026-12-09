@@ -5,8 +5,6 @@ import { Icon } from "../../../components/solid/icon.tsx";
 import { useScrollState } from "../../../components/solid/scroll-state.ts";
 import { registerModelProviderAuthEnglish } from "../../../i18n/locales/en-model-provider-auth.ts";
 import { i18nRevision, t } from "../../../lib/reactive/i18n.ts";
-import { ChatEffortPickerPanel } from "./chat-effort-picker-panel.tsx";
-import { createChatEffortPickerView } from "./chat-effort-picker.tsx";
 import {
   ChatModelAccountOptions,
   ChatModelAccountSectionView,
@@ -306,9 +304,7 @@ export function ChatModelPickerPanel(panel: ChatModelPickerPanelProps) {
       entry.runtimeOverride ??
         (entry.isDefault || entry.agentRuntime !== undefined ? null : undefined),
     );
-    if (!panel.params.preserveComposerFocus) {
-      searchView?.closeAfterSelection(event);
-    }
+    searchView?.closeAfterSelection(event);
   };
   const selectTarget = (groupId: string, value: string, event: MouseEvent) => {
     event.stopPropagation();
@@ -695,12 +691,6 @@ export function ChatModelPickerPanel(panel: ChatModelPickerPanelProps) {
           ) : undefined}
         </>
       )}
-      <Show when={panel.params.sessionPreferences}>
-        {(preferences) => {
-          const view = createChatEffortPickerView(preferences);
-          return <ChatEffortPickerPanel {...preferences()} view={view()} embedded />;
-        }}
-      </Show>
       {modelSelectionLocked() && panel.params.accountSection ? (
         <div class="chat-controls__model-settings-block">
           <ChatModelAccountSectionView {...accounts()!} startIndex={0} />

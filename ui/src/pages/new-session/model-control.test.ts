@@ -358,6 +358,11 @@ it("retries failed discovery from the error action without refreshing models", a
   find("model-provider-toggle", "target:cliAgents")!.click();
   flush();
   await vi.waitFor(() => expect(find("model-target-retry", "cliAgents")).not.toBeNull());
+  expect(
+    draw().querySelector(
+      '[data-chat-model-target-group="cliAgents"] [data-chat-model-catalog-state="error"] .chat-controls__model-catalog-state-label',
+    )?.textContent,
+  ).toBe("Couldn’t load CLI agents.");
   control.loadCatalogTargets(context, "main", true);
   expect(catalogs).toHaveBeenCalledOnce();
   find("model-target-retry", "cliAgents")!.click();

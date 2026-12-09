@@ -24,7 +24,7 @@ export type ToolSurface = {
   /** Absent until the series' first request pins its tools; a listing can precede it. */
   tools?: ToolDefinition[];
   publicationListing?: PublicationListing;
-  /** Last observed personal MCP definition scope for direct listings; never execution authority. */
+  /** Last observed personal MCP definition scope; never execution authority. */
   requesterMcpListingKey?: string;
 };
 

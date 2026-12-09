@@ -288,6 +288,11 @@ agents available for session creation and agent runs, a maximum set of operator
 scopes, and whether newly created sessions require sandboxing. It can also require
 an access policy supplied by a plugin.
 
+A role's agent list also covers requests that name an agent's workspace or
+memory: `memory.search`, `memory.get`, `memory.status`, `agents.files.*`,
+`agents.workspace.*` and `doctor.memory.*` refuse an agent outside the list.
+When such a request omits the agent, the Gateway default agent must be in the list.
+
 ```json5
 {
   gateway: {

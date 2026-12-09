@@ -17,7 +17,10 @@ import {
   CODE_MODE_EXEC_TOOL_NAME,
   CODE_MODE_WAIT_TOOL_NAME,
 } from "../../code-mode-control-tools.js";
-import { createAgentHarnessPromptToolPolicy } from "../../harness/prompt-tool-policy.js";
+import {
+  collectPluginToolRoutes,
+  createAgentHarnessPromptToolPolicy,
+} from "../../harness/prompt-tool-policy.js";
 import type { ResolvedToolPromptFinalizer } from "../../resolved-tool-prompt.types.js";
 import type { AgentMessage } from "../../runtime/index.js";
 import type { AgentSession } from "../../sessions/index.js";
@@ -64,6 +67,7 @@ export function createPromptBuildToolPolicy<
   const current = {
     activeToolNames: [...baseline.activeToolNames],
     callableToolNames: [...baseline.activeToolNames],
+    getPluginToolRoutes: () => collectPluginToolRoutes([]),
     effectiveTools: params.effectiveTools,
     uncompactedEffectiveTools: params.uncompactedEffectiveTools,
     tools: params.tools,
@@ -202,6 +206,8 @@ export function applyPromptBuildToolsAllow<
   return {
     activeToolNames,
     callableToolNames: promptPolicy.callableToolNames,
+    getPluginToolRoutes: () =>
+      collectPluginToolRoutes(promptPolicy.tools, params.catalogRef?.current?.entries),
     effectiveTools: params.effectiveTools,
     uncompactedEffectiveTools: allowedUncompactedTools,
     tools: allowedTools,

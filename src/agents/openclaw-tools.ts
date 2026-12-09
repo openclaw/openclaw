@@ -741,7 +741,10 @@ function* createOpenClawToolsSteps(
         plugins: {
           options: { ...options, activeProjectKeys },
           resolvedConfig,
-          existingToolNames: new Set(tools.map((tool) => tool.name)),
+          existingToolNames: new Set([
+            ...(options?.existingToolNames ?? []),
+            ...tools.map((tool) => tool.name),
+          ]),
         },
       }),
     );

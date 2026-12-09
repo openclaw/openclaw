@@ -614,10 +614,11 @@ suite.define(() => {
       await page.goto(new URL("automations?job=" + job.id, urls[index]).toString());
       await waitForControlUiGatewayReady(page);
       await page.locator('[data-test-id="cron-edit"]').click();
-      await page.locator("#cron-name").waitFor();
+      await page.locator("#cron-payload-text").waitFor();
     }
     expect(await alice.locator("#cron-name").isDisabled()).toBe(false);
-    expect(await bob.locator("#cron-name").isDisabled()).toBe(true);
+    expect(await bob.locator("#cron-name").count()).toBe(0);
+    expect(await bob.locator("#cron-payload-text").isDisabled()).toBe(true);
     expect(await admin.locator("#cron-owner-profile-id").isDisabled()).toBe(false);
     const ownerPicker = alice.locator("openclaw-select-picker:has(#cron-owner-profile-id)");
     expect(await ownerPicker.textContent()).toContain("Alice Owner");
@@ -647,13 +648,13 @@ suite.define(() => {
     const transferred = await rpc<CronJob>(admin, "cron.get", { id: job.id });
     expect(transferred.enabled).toBe(false);
     await alice.locator('[data-test-id="cron-edit"]').click();
-    await expect.poll(() => alice.locator("#cron-name").isDisabled()).toBe(true);
+    await expect.poll(() => alice.locator("#cron-payload-text").isDisabled()).toBe(true);
+    expect(await alice.locator("#cron-name").count()).toBe(0);
     await expect(
       rpc(alice, "cron.update", { id: job.id, patch: { name: "Former owner cannot edit" } }),
     ).rejects.toThrow();
     await bob.reload();
     await waitForControlUiGatewayReady(bob);
-    await bob.locator('[data-test-id="cron-edit"]').click();
     await expect.poll(() => bob.locator("#cron-name").isDisabled()).toBe(false);
     await bob.locator("#cron-name").fill("Hourly ping edited by Bob");
     await bob.locator('[data-test-id="cron-submit"]').click();
