@@ -17,6 +17,14 @@ it.each(["ready", "error"] as const)(
     const key = "agent:main:retry";
     const resetAt = Date.now() + 120_000;
     const session = createDeferred<{ session: GatewaySessionRow }>();
+    let response = session.promise;
+    const readySession: GatewaySessionRow = {
+      key,
+      kind: "direct",
+      modelProvider: "fixture",
+      model: "current",
+      lastSubmittedModel: { provider: "fixture", model: "current" },
+    };
     const client = createTestGatewayClient((method) =>
       method === "cron.status"
         ? { enabled: true }
@@ -32,7 +40,7 @@ it.each(["ready", "error"] as const)(
     );
     const context = createSessionContext(
       client,
-      createSessionCapabilityFixture({ describe: () => session.promise }),
+      createSessionCapabilityFixture({ describe: () => response }),
     );
     const provider = createSolidApplicationContextProvider(context);
     const onRetryRun = vi.fn();
@@ -74,15 +82,7 @@ it.each(["ready", "error"] as const)(
       expect(view.queryByRole("button", { name: /^Try at / })).toBeNull();
     });
     if (outcome === "ready") {
-      session.resolve({
-        session: {
-          key,
-          kind: "direct",
-          modelProvider: "fixture",
-          model: "current",
-          lastSubmittedModel: { provider: "fixture", model: "current" },
-        },
-      });
+      session.resolve({ session: readySession });
       await waitForSolid(() =>
         expect(view.getByRole("button", { name: /^Try at / })).not.toBeNull(),
       );
@@ -97,5 +97,12 @@ it.each(["ready", "error"] as const)(
     expect(view.container.querySelector(".chat-run-failure__log")?.textContent).toBe(
       "Quota exhausted",
     );
+    if (outcome === "error") {
+      response = Promise.resolve({ session: readySession });
+      view.getByText("Couldn’t check scheduled retry. Try again.").click();
+      await waitForSolid(() =>
+        expect(view.getByRole("button", { name: /^Try at / })).not.toBeNull(),
+      );
+    }
   },
 );

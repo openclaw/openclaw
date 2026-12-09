@@ -106,7 +106,6 @@ export function ChatScheduledRetry(props: {
       wakeMode: "now",
       payload: { kind: "agentTurn", message: t("chat.recovery.continuePrompt") },
       delivery: { mode: "none" },
-      failureAlert: false,
     } satisfies CronAddParams;
     setSaving(true);
     try {
@@ -177,8 +176,8 @@ export function ChatScheduledRetry(props: {
   );
   return (
     <Errored
-      fallback={() =>
-        props.children(() => ({
+      fallback={() => {
+        const unavailable = createMemo(() => ({
           waiting: false,
           resetAt: props.resetAt,
           time: time(),
@@ -191,8 +190,9 @@ export function ChatScheduledRetry(props: {
               {t("chat.recovery.retryScheduleUnavailable")}
             </button>
           ),
-        }))
-      }
+        }));
+        return <>{props.children(unavailable)}</>;
+      }}
     >
       {props.children(schedule)}
     </Errored>
