@@ -104,7 +104,6 @@ internal object AndroidScreenshotFixture {
           chatHistory()
         }
       }
-    // A runtime gets a fresh lifetime; list refreshes and scene re-entry keep its exact record.
     val pendingQuestion =
       System.currentTimeMillis().let { nowMs ->
         QuestionRecord(

@@ -472,7 +472,6 @@ class AndroidScreenshotFixtureRuntimeTest {
     val firstCreatedAtMs = SystemClock.uptimeMillis()
     val firstRequester = newRuntimeRequester()
     val first = question(firstRequester)
-    // Instrument only the fixture: its System clock must share Robolectric's virtual time.
     assertEquals("Fixture clock must be controlled before testing expiry", firstCreatedAtMs, first.createdAtMs)
     assertEquals(firstCreatedAtMs + 600_000, first.expiresAtMs)
     assertEquals(ChatQuestionStatus.Pending, ChatQuestionPrompt(first).status(firstCreatedAtMs))
