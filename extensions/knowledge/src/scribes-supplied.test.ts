@@ -58,7 +58,7 @@ it("sets up a supplied scribe as an automation keyed by its plugin, and nothing 
     },
   });
   const view = await render();
-  expect(view.querySelectorAll(".scribe-row")).toHaveLength(8);
+  expect(view.querySelectorAll(".scribe-row")).toHaveLength(9);
   buttonNamed(rows(view, "Daily notes")[0]!, "Set up…").click();
   const dialog = page.querySelector("dialog")!;
   expect(dialog.textContent).toContain("Every hour, on the hour");
