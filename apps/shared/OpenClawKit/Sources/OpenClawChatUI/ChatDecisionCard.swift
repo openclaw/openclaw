@@ -29,7 +29,10 @@ public struct OpenClawDecisionCard<Trailing: View, Content: View, Footer: View>:
         VStack(alignment: .leading, spacing: 0) {
             HStack(alignment: .firstTextBaseline, spacing: 8) {
                 self.title
-                    .font(OpenClawChatTypography.headline)
+                    .font(OpenClawChatTypography.display(
+                        size: OpenClawDecisionCardMetrics.textSize,
+                        weight: .semibold,
+                        relativeTo: .subheadline))
                     .foregroundStyle(Color(uiColor: OpenClawIOSBrand.strongText))
                     .fixedSize(horizontal: false, vertical: true)
                     .frame(maxWidth: .infinity, alignment: .leading)
@@ -78,6 +81,9 @@ public enum OpenClawDecisionCardMetrics {
     public static let cornerRadius: CGFloat = 22
     public static let wellRadius: CGFloat = 10
     public static let rowHeight: CGFloat = 44
+    /// The card reads at the transcript's size, like the message beside it.
+    public static let textSize: CGFloat = OpenClawChatTypography.transcriptBodySize
+    public static let buttonHeight: CGFloat = 34
 }
 
 extension View {
@@ -90,7 +96,7 @@ extension View {
     }
 }
 
-/// The footer's two buttons: the quiet one is text only, the filled one is ink, both 44 pt tall.
+/// The footer's two buttons at the transcript's size: the quiet one is text only, the filled one is ink.
 public struct OpenClawDecisionButtonStyle: ButtonStyle {
     private let isProminent: Bool
     @Environment(\.isEnabled) private var isEnabled
@@ -109,10 +115,13 @@ public struct OpenClawDecisionButtonStyle: ButtonStyle {
 
     public func makeBody(configuration: Configuration) -> some View {
         configuration.label
-            .font(OpenClawChatTypography.body(size: 17, weight: .medium, relativeTo: .body))
+            .font(OpenClawChatTypography.body(
+                size: OpenClawDecisionCardMetrics.textSize,
+                weight: .medium,
+                relativeTo: .subheadline))
             .lineLimit(1)
-            .padding(.horizontal, self.isProminent ? 18 : 12)
-            .frame(minHeight: OpenClawDecisionCardMetrics.rowHeight)
+            .padding(.horizontal, self.isProminent ? 14 : 10)
+            .frame(minHeight: OpenClawDecisionCardMetrics.buttonHeight)
             .foregroundStyle(Color(uiColor: self.isProminent ? OpenClawIOSBrand.prominentForeground : OpenClawIOSBrand
                     .strongText))
             .background {
@@ -120,7 +129,10 @@ public struct OpenClawDecisionButtonStyle: ButtonStyle {
                     Capsule().fill(Color(uiColor: OpenClawIOSBrand.prominentFill))
                 }
             }
-            .contentShape(Capsule())
+            // The touch area stays 44 pt tall over the smaller capsule; the layout keeps the capsule's height.
+            .frame(minHeight: OpenClawDecisionCardMetrics.rowHeight)
+            .contentShape(Rectangle())
+            .padding(.vertical, (OpenClawDecisionCardMetrics.buttonHeight - OpenClawDecisionCardMetrics.rowHeight) / 2)
             .opacity(self.isEnabled ? (configuration.isPressed ? 0.7 : 1) : 0.38)
     }
 }

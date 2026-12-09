@@ -492,7 +492,10 @@ struct OpenClawQuestionCard: View {
                 QuestionChoiceMarker(isMultiSelect: question.multiselect == true, isSelected: selected)
                 VStack(alignment: .leading, spacing: 0) {
                     Text(verbatim: option.label)
-                        .font(OpenClawChatTypography.body(size: 17, weight: .regular, relativeTo: .body))
+                        .font(OpenClawChatTypography.body(
+                            size: OpenClawDecisionCardMetrics.textSize,
+                            weight: .regular,
+                            relativeTo: .subheadline))
                         .foregroundStyle(Color(uiColor: OpenClawIOSBrand.strongText))
                     if let description = option.description, !description.isEmpty {
                         Text(verbatim: description)
@@ -536,7 +539,10 @@ struct OpenClawQuestionCard: View {
                     .accessibilityLabel("Other answer")
             }
         }
-        .font(OpenClawChatTypography.body(size: 17, weight: .regular, relativeTo: .body))
+        .font(OpenClawChatTypography.body(
+            size: OpenClawDecisionCardMetrics.textSize,
+            weight: .regular,
+            relativeTo: .subheadline))
         .foregroundStyle(Color(uiColor: OpenClawIOSBrand.strongText))
         .disabled(self.model.status() != .pending)
         .modifier(QuestionChoiceRowLayout())
@@ -802,7 +808,14 @@ private struct QuestionMessageText: View {
             styled.append(span)
         }
         return Text(styled.characters.isEmpty ? AttributedString(self.message) : styled)
-            .font(OpenClawChatTypography.body)
+            #if os(iOS)
+                .font(OpenClawChatTypography.body(
+                    size: OpenClawDecisionCardMetrics.textSize,
+                    weight: .regular,
+                    relativeTo: .subheadline))
+            #else
+                .font(OpenClawChatTypography.body)
+            #endif
     }
 }
 
@@ -828,7 +841,7 @@ private struct QuestionChoiceMarker: View {
 
     var body: some View {
         Image(systemName: self.symbol)
-            .font(.system(size: 17))
+            .font(.system(size: 15))
             .foregroundStyle(Color(uiColor: self.isSelected ? OpenClawIOSBrand.strongText : OpenClawIOSBrand
                     .tertiaryText))
             .frame(width: QuestionChoiceMetrics.markerWidth)
