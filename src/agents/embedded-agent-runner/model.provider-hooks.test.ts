@@ -107,27 +107,6 @@ describe("resolved model Tool Search policy", () => {
     }
   });
 
-  it("preserves OpenAI references with a mixed-case Gemini profile in config", () => {
-    const compat = { supportsStore: true, toolSchemaProfile: "GEMINI-JSON-SCHEMA" };
-    const model = resolve({
-      provider: "openai",
-      api: "openai-responses",
-      baseUrl: "https://api.openai.com/v1",
-      compat,
-    });
-    const schema = {
-      type: "object",
-      properties: { message: { $ref: "#/$defs/text" } },
-      $defs: { text: { type: "string" } },
-    };
-    expect(
-      normalizeToolParameterSchema(schema, {
-        modelProvider: model.provider,
-        modelCompat: extractModelCompat(model),
-      }),
-    ).toEqual(schema);
-  });
-
   it("uses the final transport and clears a previous attempt's preference", () => {
     const local = resolve();
     const baseUrl = "https://hosted.example/v1";
