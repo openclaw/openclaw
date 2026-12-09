@@ -1,7 +1,8 @@
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-import { afterEach, beforeEach, expect, it } from "vitest";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import * as iroh from "../gateway/openclaw-id/tunnel-child/addon.js";
 import { listDirectoryTreeStrictSync } from "../infra/directory-walk.js";
 import { openNodeSqliteDatabase } from "../infra/node-sqlite.js";
 import { mockLinuxMountInfo } from "../plugins/test-helpers/linux-mountinfo.js";
@@ -75,8 +76,8 @@ it.each([
       expect(
         filesAfter.filter(
           ({ relativePath }) =>
-            relativePath !== "state/openclaw.sqlite-wal" &&
-            relativePath !== "state/openclaw.sqlite-shm",
+            relativePath !== path.join("state", "openclaw.sqlite-wal") &&
+            relativePath !== path.join("state", "openclaw.sqlite-shm"),
         ),
       ).toEqual(filesBefore);
     } else {
@@ -120,6 +121,31 @@ it("admits an unavailable configured plugin path and reports its typed warning",
     message: expect.stringContaining(missing),
   });
 });
+
+it.each([false, true])(
+  "only refuses a missing Iroh binding when OpenClaw ID is enabled (%s)",
+  async (enabled) => {
+    const binding = vi.spyOn(iroh, "loadIrohBinding").mockImplementation(() => {
+      throw new Error("Cannot find module '@openclaw/iroh-node'");
+    });
+    try {
+      await fs.writeFile(configPath, JSON.stringify({ gateway: { openclawId: { enabled } } }));
+      const result = await checkRelease({ env, configPath });
+      if (enabled) {
+        expect(result).toMatchObject({
+          ok: false,
+          reason: expect.stringContaining("Iroh transport required by your enabled OpenClaw ID"),
+        });
+        expect(binding).toHaveBeenCalledOnce();
+      } else {
+        expect(result.ok).toBe(true);
+        expect(binding).not.toHaveBeenCalled();
+      }
+    } finally {
+      binding.mockRestore();
+    }
+  },
+);
 
 it.each(["state", "agent"] as const)(
   "refuses a newer %s schema by reading its file directly",

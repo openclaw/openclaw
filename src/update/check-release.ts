@@ -23,6 +23,7 @@ import { readPluginDoctorContracts } from "../plugins/doctor-contract-registry.j
 import { getPersistedInstalledPluginIndexCacheEntry } from "../plugins/installed-plugin-index-record-state.js";
 import { createPluginCache, withPluginCache } from "../plugins/plugin-cache.js";
 import { buildPluginRegistrySnapshotReport } from "../plugins/status-snapshot.js";
+import { isOpenClawIdEnabled } from "../shared/openclaw-id-policy.js";
 import { withArtifactPreservingStateReads } from "../state/artifact-preserving-state-reads.js";
 import { isUpgradeRestorePath, preflightStateUpgrade } from "../state/state-upgrade-databases.js";
 import { restoreBundledFiles } from "./bundled-files.js";
@@ -128,6 +129,16 @@ export async function checkRelease(
       config = projected;
     }
     const { metadataRows } = await preflightStateUpgrade(env, config);
+    if (isOpenClawIdEnabled(config.gateway?.openclawId)) {
+      try {
+        const { loadIrohBinding } = await import("../gateway/openclaw-id/tunnel-child/addon.js");
+        loadIrohBinding();
+      } catch {
+        return refuse(
+          "This release cannot load the Iroh transport required by your enabled OpenClaw ID. Choose a release with Iroh support before updating.",
+        );
+      }
+    }
     return await withPluginCache(createPluginCache(), async () => {
       const activateDiscovery = await prepareBundledDiscoveryMode(env, async () =>
         metadataRows.find((row) => row.state_key === "plugins.bundledDiscovery"),
