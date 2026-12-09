@@ -31,25 +31,41 @@ function bindSelectedMemoryImport(tool: AnyAgentTool, context: OpenClawPluginToo
       const issue = schemaErrors(SelectedMemoryImportProgressInput, input)[0];
       return rejectMemoryImportInput(
         context,
-        `${issue}. Call knowledge_memory_import_progress with exactly {"operation":"check"}, then follow nextAction and keep the supported claims.`,
+        `${issue}. Check the workspace with {"operation":"check","file":{"path":"workspace"}} and follow nextAction. Keep the supported claims.`,
       );
     }
-    const { write, operation, files, cursor } = input;
-    if (write && (operation !== undefined || files !== undefined || cursor !== undefined)) {
+    const { operation, file, result: batch, cursor, files } = input;
+    const db = file.path === "lancedb" || file.path.startsWith("lancedb:");
+    const inventory = file.path === "workspace" || file.path === "lancedb";
+    if (
+      operation === "check" ? batch : !batch || inventory || files?.length || cursor !== undefined
+    ) {
       return rejectMemoryImportInput(
         context,
-        "Send the write object by itself, then list another page in a separate call.",
+        "A check reads an inventory or file. To write, send save or complete with one displayed file, result.excerpt and result.items.",
       );
     }
-    const request = write ?? {
-      operation: operation ?? "check",
-      ...(files && { files }),
-      ...(cursor !== undefined && { cursor }),
-    };
+    const request = batch
+      ? {
+          operation,
+          file: { ...file, passage: batch.excerpt },
+          items: batch.items,
+        }
+      : db
+        ? {
+            operation: "lancedb",
+            ...(cursor !== undefined && { cursor }),
+            ...(!inventory && { idFilter: file.path.slice("lancedb:".length) }),
+          }
+        : {
+            operation: "check",
+            ...(inventory ? files && { files } : { files: [file] }),
+            ...(cursor !== undefined && { cursor }),
+          };
     const result = await execute(id, request, signal, onUpdate);
     if (reader && isRecord(result.details)) {
       const { files: listed, completed, nextCursor, source } = result.details;
-      const rowRequest = operation === "lancedb" || write?.file.path.startsWith("lancedb:");
+      const rowRequest = db;
       const hasIds =
         (Array.isArray(listed) && listed.length > 0) ||
         (Array.isArray(completed) && completed.length > 0) ||

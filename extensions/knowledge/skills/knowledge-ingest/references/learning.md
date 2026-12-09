@@ -114,30 +114,21 @@ agent workspace.
 Start from the selected sources on every run, including after a restart. A
 completed path with the same hash is already covered. Leave all originals intact.
 
-1. Start with `knowledge_memory_import_progress` and `{"operation":"check"}`.
-   It checks private write access and returns the selected workspace paths. Knowledge keeps the verified hashes.
-   Use the returned cursor to continue the same inventory. If a sandbox must list
-   the files, supply their paths and observed hashes in batches of up to 100.
-2. Read each pending workspace file with `read`. When asked for saved memories,
-   use `{"operation":"lancedb"}`. The tool lists this agent’s rows
-   and supplies the exact text of one passage. Never open the database with shell or file tools.
-3. Finish one source per call. Send a single `write` object containing `operation: "complete"`, the source
-   in `file.path`, and the supported claims in `items`, including facts already
-   known. For a workspace file, put its verbatim
-   supporting quotation in `file.passage`. For a database row, use the listed
-   `lancedb:<id>` and the displayed passage reference (such as `"#1"`).
-   Knowledge copies the verified passage. Keep an explicit event date, or use
-   the daily note’s date or the row’s creation time.
-   For a workspace file, use `save` for every batch except the file’s final
-   one, including when another quotation remains. `complete` checkpoints the
-   whole file. For a saved row, use `save` for extra claims in the current
-   passage and `complete` for its last batch to advance to the next passage.
-   If Knowledge cannot verify a workspace hash, a save retains grounded facts without a checkpoint. Send a
-   supplied `nextCall` only for the file’s final batch.
+1. List workspace files with `knowledge_memory_import_progress` and
+   `{"operation":"check","file":{"path":"workspace"}}`. Follow the selected paths
+   and hashes. For the next page, send its cursor with the same inventory.
+2. Read each pending workspace file using `read`. To list saved database rows,
+   use `{"operation":"check","file":{"path":"lancedb"}}`. The Scribe shows
+   one exact passage and its number. Never open the database with shell or file tools.
+3. Use one top-level operation. A `save` or `complete` names one displayed
+   `file` and a `result` containing `excerpt` and `items`. For a workspace
+   file quote its own text. For a database row use the displayed passage
+   number, such as `#1`; Knowledge copies its verified text. Save earlier
+   batches and complete the last batch of each file or row passage.
    Include standing preferences and decisions even when they concern the user.
-   Give an omitted detail `kind: "skip"` and explain why in its `text`. A skip
-   never cancels a supported claim. If the whole source is non-durable, send
-   one skip item with the reason. Use the reviewed passage when available.
+   An omitted detail has `kind: "skip"` and a specific reason in `text`.
+   A skip never cancels a supported claim. If the whole source is non-durable,
+   send one skip item. Send a verified `nextCall` only for the final batch.
 4. For `DREAMS.md`, save only grounded inferences with `knowledge_create_claim`,
    cite the diary entry, then complete its path with an empty passage and one skip item explaining the diary review. A legacy file-only import exposing `knowledge_remember` starts with `knowledge_memory_import_progress` and `{"operation":"check"}`, uses that memory writer for claims, and completes with its original `file: {path, sha256}` argument.
 5. Follow each `nextAction`. Finish a LanceDB page before passing `nextCursor`

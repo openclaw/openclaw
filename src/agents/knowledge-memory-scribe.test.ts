@@ -66,7 +66,9 @@ it("reports a saved workspace fact when the last batch has no further facts", as
   const listing = { files: [file], completed: [] };
   await work.observe(listing);
   const next = await work.observe({ completed: [], saved: 1 }, file);
-  expect(next).toContain('"operation":"complete","file":{"path":"MEMORY.md","passage":');
+  expect(next).toContain(
+    '"operation":"complete","file":{"path":"MEMORY.md","sha256":"a"},"result":{"excerpt":',
+  );
   expect(work.formatReport("Scribe status: failed — Couldn’t finish the file.")).toMatch(
     /Couldn’t finish the file.*Saved facts from 1 file.*without a completed checkpoint/i,
   );
@@ -148,7 +150,9 @@ it("offers one read-only correction for a rejected input on the same pending sou
     .completionCheck!.memoryScribe!;
   await work.observe({ inputRejected: true });
   const final = "Scribe status: failed — The input was rejected.";
-  expect(work.continueIncomplete(final)).toContain('{"operation":"check"}');
+  expect(work.continueIncomplete(final)).toContain(
+    '{"operation":"check","file":{"path":"workspace"}}',
+  );
   await work.observe({ inputRejected: true });
   expect(work.continueIncomplete(final)).toBeUndefined();
   expect(work.report()).toContain("needs attention");
@@ -171,7 +175,7 @@ it("cannot report a file-only check as a completed saved-memory import", async (
     plugins: { entries: { "memory-lancedb": { config: { dbPath: "/db" } } } },
   }).completionCheck!.memoryScribe!;
   expect(await work.observe({ files: [], completed: [] }, undefined, ["MEMORY.md"])).toContain(
-    '"operation":"lancedb"',
+    '"file":{"path":"lancedb"}',
   );
   expect(work.report()).toMatch(/needs attention.*did not check the selected LanceDB memories/);
   const finalAction = await work.observe({ ...firstLanceDbPage, lanceDbStatus: "plugin-required" });

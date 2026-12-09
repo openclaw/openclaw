@@ -451,7 +451,7 @@ export function createKnowledgeService(
             }
             const page =
               input.operation === "lancedb"
-                ? await listLanceDbImportSources(tool, input.cursor, context.signal)
+                ? await listLanceDbImportSources(tool, input.cursor, context.signal, input.idFilter)
                 : undefined;
             if (page && !page.files.length) {
               return { ...page, completed: [] };
@@ -460,6 +460,16 @@ export function createKnowledgeService(
               sourcePath && "items" in input
                 ? await resolveListedMemorySource(sourcePath, passage, observe)
                 : undefined;
+            if (
+              "items" in input &&
+              reference?.sha256 &&
+              reference.sha256 !== listedSource?.sha256
+            ) {
+              return rejectMemoryImportInput(
+                tool,
+                "The supplied hash differs from the current listing. Check the source again and use its displayed reference.",
+              );
+            }
             if (fromRow && !listedSource) {
               throw new Error(
                 "List this agent’s saved memories and use the indicated row and passage.",
@@ -620,7 +630,7 @@ export function createKnowledgeService(
           typeof contextWindow === "number" ? contextWindow : undefined,
         );
         const output =
-          hasMemorySourceSelection(selection) && "files" in result
+          input.operation === "lancedb" && "files" in result
             ? { ...result, files: result.files?.map(({ path }) => ({ path })) }
             : result;
         let source: { path: string; passage: string; text: string } | undefined;
@@ -628,7 +638,9 @@ export function createKnowledgeService(
         if (typeof observe === "function") {
           nextAction = await observe(
             input.operation === "lancedb"
-              ? { ...result, lanceDbPageCursor: input.cursor ?? null }
+              ? input.idFilter === undefined
+                ? { ...result, lanceDbPageCursor: input.cursor ?? null }
+                : { ...result, lanceDbLookup: true }
               : finishedPassage
                 ? { ...result, finishedPassage }
                 : result,
@@ -663,14 +675,9 @@ export function createKnowledgeService(
             nextAction:
               "If this was the last batch, call knowledge_memory_import_progress with nextCall exactly as shown. Otherwise save the next batch.",
             nextCall: {
-              write: {
-                operation: "complete" as const,
-                file: {
-                  path: observedFile.path,
-                  passage: learning.excerpt,
-                },
-                items: learning.items,
-              },
+              operation: "complete" as const,
+              file: { path: observedFile.path, sha256: observedFile.sha256 },
+              result: { excerpt: learning.excerpt, items: learning.items },
             },
           };
           if (budget && toolResultFitsBudget(JSON.stringify(next), budget)) {

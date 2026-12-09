@@ -95,64 +95,64 @@ it("publishes one source selector for a Memory completion across provider schema
   };
   const workspace = {
     operation: "complete",
-    file: { path: file, passage: excerpt },
-    items,
+    file: { path: file, sha256 },
+    result: { excerpt, items },
   };
-  const savedRow = { operation: "complete", file: { path: row, passage: "#1" }, items: rowItems };
+  const savedRow = {
+    operation: "complete",
+    file: { path: row },
+    result: { excerpt: "#1", items: rowItems },
+  };
   const skipped = { kind: "skip", text: "No additional durable facts." };
   const preference = { kind: "preference", text: "The user prefers the Cedarorbit notebook." };
-  for (const modelProvider of ["openai", "anthropic", "google", "openai-compatible"]) {
-    const model = {
-      modelProvider,
-      ...(modelProvider === "openai-compatible"
-        ? { modelCompat: { toolSchemaProfile: "llamacpp" } }
-        : {}),
-    };
-    const schema = normalizeToolParameterSchema(tool.parameters, model);
+  for (const modelProvider of ["openai", "anthropic", "google", "openai-compatible", "deepseek"]) {
+    const schema =
+      modelProvider === "deepseek"
+        ? buildProviderToolCompatFamilyHooks("deepseek").normalizeToolSchemas({
+            provider: modelProvider,
+            modelId: "deepseek",
+            modelApi: "openai-completions",
+            tools: [tool],
+          })[0]!.parameters
+        : normalizeToolParameterSchema(tool.parameters, {
+            modelProvider,
+            ...(modelProvider === "openai-compatible"
+              ? { modelCompat: { toolSchemaProfile: "llamacpp" } }
+              : {}),
+          });
     for (const invalid of [
       { operation: "complete" },
-      { write: { operation: "complete" } },
-      { write: { operation: "complete", items } },
+      { operation: "complete", result: workspace.result },
       mixed,
-      { write: { ...workspace, items: [preference], noDurableFacts: skipped.text } },
-      { write: workspace, row: mixed.row },
-      { write: { ...workspace, row: mixed.row } },
-      { write: { ...workspace, file: { ...workspace.file, row: mixed.row } } },
-      { write: { ...workspace, file: { path: [file, row], passage: excerpt } } },
-      { write: { ...workspace, file: { path: file, sha256 } } },
-      { operation: "complete", file, sha256, items },
+      { ...workspace, row: mixed.row },
+      { ...workspace, file: { ...workspace.file, row: mixed.row } },
+      { ...workspace, file: { ...workspace.file, path: [file, row] } },
+      { ...workspace, result: { items } },
+      { ...workspace, result: { ...workspace.result, noDurableFacts: skipped.text } },
+      { write: { operation: "complete", items } },
     ]) {
       expect(Check(schema, invalid)).toBe(false);
     }
     for (const valid of [
-      { operation: "check" },
-      { operation: "lancedb" },
-      { write: workspace },
-      { write: { ...workspace, items: [preference, skipped] } },
-      { write: { ...workspace, items: [skipped] } },
-      { write: savedRow },
+      { operation: "check", file: { path: "workspace" } },
+      { operation: "check", file: { path: "lancedb" } },
+      workspace,
+      savedRow,
+      { ...workspace, result: { excerpt, items: [preference, skipped] } },
     ]) {
       expect(Check(schema, valid)).toBe(true);
     }
   }
-  const deepseek = buildProviderToolCompatFamilyHooks("deepseek").normalizeToolSchemas({
-    provider: "deepseek",
-    modelId: "deepseek",
-    modelApi: "openai-completions",
-    tools: [tool],
-  })[0]!.parameters;
-  expect(Check(deepseek, { write: { operation: "complete", items } })).toBe(false);
-  expect(Check(deepseek, { write: savedRow })).toBe(true);
   await expect(tool.execute("missing-file", { operation: "complete" })).rejects.toThrow(
     /Nothing was saved/,
   );
-  await expect(
-    tool.execute("missing-write-file", { write: { operation: "complete", items } }),
-  ).rejects.toThrow(/"operation":"check"/);
   await expect(tool.execute("mixed", mixed)).rejects.toThrow(/Nothing was saved/);
   await expect(
-    tool.execute("list-and-write", { operation: "lancedb", write: savedRow }),
-  ).rejects.toThrow(/write object by itself/);
+    tool.execute("no-result", { operation: "complete", file: { path: file } }),
+  ).rejects.toThrow(/result.excerpt/);
+  await expect(tool.execute("two-actions", { ...workspace, operation: "check" })).rejects.toThrow(
+    /check reads an inventory or file/,
+  );
 });
 
 it("preserves both directions of a saved job's history/revision cap", async () => {

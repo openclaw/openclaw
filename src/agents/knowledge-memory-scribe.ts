@@ -14,6 +14,7 @@ type ImportProgress = {
   saved?: number;
   nextCursor?: string;
   lanceDbPageCursor?: string | null;
+  lanceDbLookup?: boolean;
   lanceDbStatus?: "unavailable" | "failed" | "migration-required" | "plugin-required";
   noDurableFacts?: string;
   unchanged?: true;
@@ -157,7 +158,7 @@ export class MemoryScribeWork {
         }
       }
     } else if (progress.files) {
-      if (pageCursor === undefined) {
+      if (pageCursor === undefined && !progress.lanceDbLookup) {
         const paths = requestedPaths ?? progress.files.map((file) => file.path);
         if (this.missingWorkspace.has("memory/") && listDaily) {
           this.dailyInventory ??= listDaily()
@@ -222,8 +223,8 @@ export class MemoryScribeWork {
       }
       if (file.row) {
         const row = file.row;
-        const rowArg = { path, passage: `#${row.passage}` };
-        const action = `Use the accompanying source text. Call knowledge_memory_import_progress with ${JSON.stringify({ write: { operation: "complete", file: rowArg, items: [{ kind: "<claim kind>", text: "<claim from this passage>" }] } })}. Include supported facts, preferences and decisions. For a detail to omit, use kind "skip" and its specific reason as text.`;
+        const passage = `#${row.passage}`;
+        const action = `Use the accompanying source text. Call knowledge_memory_import_progress with ${JSON.stringify({ operation: "complete", file: { path }, result: { excerpt: passage, items: [{ kind: "fact", text: "<claim from this passage>" }] } })}. Include supported facts, preferences and decisions. For a detail to omit, use kind "skip" and its specific reason as text.`;
         if (presentRow) {
           const length = presentRow(path, row.passage, row.text.slice(row.start, row.end), action);
           row.end = row.start + length;
@@ -232,16 +233,16 @@ export class MemoryScribeWork {
       }
       const read = `Call read with ${JSON.stringify({ path })} and use that file’s contents.`;
       if (path === "DREAMS.md") {
-        return `${read} Save grounded inferences with knowledge_create_claim, then call knowledge_memory_import_progress with ${JSON.stringify({ write: { operation: "complete", file: { path, passage: "" }, items: [{ kind: "skip", text: "<explain the diary review>" }] } })}.`;
+        return `${read} Save grounded inferences with knowledge_create_claim, then call knowledge_memory_import_progress with ${JSON.stringify({ operation: "complete", file: { path, sha256: file.sha256 }, result: { excerpt: "", items: [{ kind: "skip", text: "<explain the diary review>" }] } })}.`;
       }
-      return `${read} Use save for earlier batches and quotations. For the file’s final batch, call knowledge_memory_import_progress with ${JSON.stringify({ write: { operation: "complete", file: { path, passage: "<exact passage>" }, items: [{ kind: "fact", text: "<fact from that passage>" }] } })}. Replace the example with this source’s evidence and items, including facts already known. Standing preferences and decisions are durable. Only use kind "skip" for an omitted detail, with its reason as text.`;
+      return `${read} Use save for earlier batches and quotations. For the file’s final batch, call knowledge_memory_import_progress with ${JSON.stringify({ operation: "complete", file: { path, sha256: file.sha256 }, result: { excerpt: "<exact passage>", items: [{ kind: "fact", text: "<fact from that passage>" }] } })}. Replace the example with this source’s evidence and items, including facts already known. Standing preferences and decisions are durable. Only use kind "skip" for an omitted detail, with its reason as text.`;
     }
     const missing = this.missingWorkspace.values().next().value;
     if (!this.workspaceChecked || (missing === "memory/" && !this.dailyInventory)) {
-      return 'Call knowledge_memory_import_progress with {"operation":"check"} to check the workspace sources selected in the import dialog.';
+      return 'Call knowledge_memory_import_progress with {"operation":"check","file":{"path":"workspace"}} to check the workspace sources selected in the import dialog.';
     }
     if (missing && missing !== "memory/") {
-      const check = { operation: "check", files: [{ path: missing }] };
+      const check = { operation: "check", file: { path: missing } };
       return `Call knowledge_memory_import_progress with ${JSON.stringify(check)} to check this selected source.`;
     }
     if (
@@ -249,7 +250,11 @@ export class MemoryScribeWork {
       !this.lanceDbStatus &&
       this.nextLanceDbCursor !== undefined
     ) {
-      const page = { operation: "lancedb", cursor: this.nextLanceDbCursor ?? undefined };
+      const page = {
+        operation: "check",
+        file: { path: "lancedb" },
+        cursor: this.nextLanceDbCursor ?? undefined,
+      };
       return `Call knowledge_memory_import_progress with ${JSON.stringify(page)} to check this agent’s saved memories.`;
     }
     return undefined;
@@ -257,7 +262,7 @@ export class MemoryScribeWork {
 
   continueIncomplete(finalText: string): string | undefined {
     const correction = this.inputRejected
-      ? 'The previous call saved nothing. Call knowledge_memory_import_progress with {"operation":"check"} and follow its nextAction.'
+      ? 'The previous call saved nothing. Call knowledge_memory_import_progress with {"operation":"check","file":{"path":"workspace"}} and follow its nextAction.'
       : undefined;
     const next = this.nextAction() ?? correction;
     if (

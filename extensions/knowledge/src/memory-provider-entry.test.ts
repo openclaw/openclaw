@@ -62,16 +62,12 @@ it("entry retains native tools, denies untrusted provider callers and prompt hon
   const params = (scope: unknown) =>
     toolsFor(scope).find((tool) => tool.name === memoryTool)!.parameters;
   const selected = params({ kind: "memory", sources: ["memory-md", "dreams"] });
-  const fileOnly = { operation: "complete", file: { ...bare.file, passage: "" } };
-  expect(Check(selected, bare)).toBe(false);
-  expect(Check(selected, { write: fileOnly })).toBe(false);
+  expect(Check(selected, { operation: "complete" })).toBe(false);
   expect(
     Check(selected, {
-      write: {
-        ...fileOnly,
-        file: { path: "DREAMS.md", passage: "" },
-        items: [{ kind: "skip", text: "The diary was reviewed." }],
-      },
+      operation: "complete",
+      file: { path: "DREAMS.md" },
+      result: { excerpt: "", items: [{ kind: "skip", text: "The diary was reviewed." }] },
     }),
   ).toBe(true);
   expect(Check(params("memory"), bare)).toBe(true);
@@ -478,11 +474,9 @@ it("publishes a daily fact with its own checkpoint and refuses a bare or mismatc
   const result = { excerpt: text, items: [{ kind: "fact" as const, text: fact }] };
   expect(
     Check(SelectedMemoryImportProgressInput, {
-      write: {
-        operation: "save",
-        file: { path: file.path, sha256: file.sha256 },
-        items: result.items,
-      },
+      operation: "save",
+      file,
+      result: { items: result.items },
     }),
   ).toBe(false);
   await expect(f.service.memory_import_progress(complete, f.tool)).rejects.toThrow(
@@ -501,13 +495,7 @@ it("publishes a daily fact with its own checkpoint and refuses a bare or mismatc
   expect(savedBatch).toMatchObject({
     completed: [],
     saved: 1,
-    nextCall: {
-      write: {
-        operation: "complete",
-        file: { path: file.path, passage: result.excerpt },
-        items: result.items,
-      },
-    },
+    nextCall: { operation: "complete", file, result },
   });
   expect(observe.mock.lastCall?.[1]).toEqual(file);
   await expect(f.service.memory_import_progress(complete, f.tool)).rejects.toThrow(
@@ -517,7 +505,8 @@ it("publishes a daily fact with its own checkpoint and refuses a bare or mismatc
   await expect(
     f.service.memory_import_progress(
       {
-        ...savedBatch.nextCall!.write,
+        operation: "complete",
+        file: { ...file, passage: savedBatch.nextCall!.result.excerpt },
         items: [
           ...result.items,
           { kind: "preference", text: preference },
@@ -602,20 +591,25 @@ it("keeps a saved decision’s original date and category alongside its explicit
     file: { path: rowRef, passage: "#1" },
     items: [{ kind: "fact" as const, text: claim, occurred_at: "2022-03-02" }],
   };
-  expect(Check(SelectedMemoryImportProgressInput, { write: complete })).toBe(true);
   expect(
     Check(SelectedMemoryImportProgressInput, {
-      write: {
-        ...complete,
-        file: { ...complete.file, sha256: "a".repeat(64) },
-      },
+      operation: "complete",
+      file: { path: rowRef },
+      result: { excerpt: "#1", items: complete.items },
     }),
-  ).toBe(false);
+  ).toBe(true);
   await expect(f.service.memory_import_progress(complete, f.tool)).rejects.toThrow(
     /List this agent/,
   );
   const page = await f.service.memory_import_progress({ operation: "lancedb" }, f.tool);
   expect(page.files?.[0]).not.toHaveProperty("sha256");
+  await expect(
+    f.service.memory_import_progress(
+      { ...complete, file: { ...complete.file, sha256: "a".repeat(64) } },
+      f.tool,
+    ),
+  ).rejects.toThrow(/hash differs from the current listing/);
+  expect(await checkpoints.entries()).toHaveLength(0);
   await expect(
     f.service.memory_import_progress(
       { ...complete, file: { path: rowRef, passage: text } },

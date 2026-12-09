@@ -68,6 +68,7 @@ export const MemoryImportProgressInput = Type.Union([
 const MemoryImportSourcesInput = Type.Object(
   {
     operation: Type.Enum(["check", "lancedb"], { type: "string" }),
+    idFilter: Type.Optional(Type.String()),
     files: fileList,
     cursor: Type.Optional(cursor),
   },
@@ -75,10 +76,6 @@ const MemoryImportSourcesInput = Type.Object(
 );
 const retiredRow = Type.Optional(Type.Null());
 const passageNumber = Type.String({ pattern: "^#[1-9][0-9]*$" });
-const checkedQuote = Type.Object({
-  path: MemoryImportPath,
-  passage: learning.properties.excerpt,
-});
 const claim = items.items;
 export type MemoryImportClaim = Static<typeof claim>;
 const importItem = Type.Object(
@@ -104,7 +101,7 @@ const writeBatch = Type.Object(
           description:
             "Exact workspace quotation or the displayed #number for a saved database passage.",
         }),
-        sha256: Type.Optional(Type.Null()),
+        sha256: Type.Optional(hash),
         row: retiredRow,
       },
       { additionalProperties: false },
@@ -116,19 +113,36 @@ const writeBatch = Type.Object(
   { additionalProperties: false },
 );
 
+const selectedResult = Type.Object(
+  {
+    excerpt: Type.String({
+      description: "Verbatim workspace passage or displayed saved-row passage number.",
+    }),
+    items: writeBatch.properties.items,
+    noDurableFacts: Type.Optional(Type.Null()),
+  },
+  { additionalProperties: false },
+);
 export const SelectedMemoryImportProgressInput = Type.Object(
   {
-    operation: Type.Optional(MemoryImportSourcesInput.properties.operation),
-    files: fileList,
+    operation: Type.Enum(["check", "save", "complete"], { type: "string" }),
+    file: Type.Object(
+      {
+        path: Type.String({ pattern: `^(?:workspace|lancedb)$|${workspacePathPattern}|^lancedb:` }),
+        sha256: Type.Optional(hash),
+        row: retiredRow,
+      },
+      { additionalProperties: false },
+    ),
+    result: Type.Optional(selectedResult),
     cursor: Type.Optional(cursor),
-    write: Type.Optional(writeBatch),
-    file: retiredRow,
+    files: fileList,
     row: retiredRow,
   },
   {
     additionalProperties: false,
     description:
-      "List workspace files with check or saved memories with lancedb. For one write, include its operation, file and items. Classify each item once. Save supported facts, decisions and preferences; use skip only for details to omit.",
+      "Check a selected source or list the workspace or lancedb inventory. Save or complete one displayed file with result.excerpt and result.items. Each item is a supported claim or a reason to skip that detail.",
   },
 );
 
@@ -156,14 +170,9 @@ export const MemoryImportProgressOutput = Type.Object({
   nextCall: Type.Optional(
     Type.Object(
       {
-        write: Type.Object(
-          {
-            operation: Type.Literal("complete"),
-            file: checkedQuote,
-            items,
-          },
-          { additionalProperties: false },
-        ),
+        operation: Type.Literal("complete"),
+        file: Type.Object({ path: MemoryImportPath, sha256: hash }),
+        result: learning,
       },
       { additionalProperties: false },
     ),
