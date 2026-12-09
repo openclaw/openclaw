@@ -400,7 +400,6 @@ it("repairs usage rows behind their transcript even when the rollup row is curre
     });
   for (const target of targets) {
     replaceSessionEntrySync(target, { sessionId: target.sessionId, updatedAt: Date.now() });
-    write({ ...scope, path: database.path });
     appendUsage(target, [{ type: "session", version: 1, id: target.sessionId }, usageEvent]);
   }
   await refreshed({ ...scope, config: {} });
