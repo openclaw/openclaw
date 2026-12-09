@@ -97,7 +97,7 @@ const enMemoryImport = {
         "This preview shows the first bounded batch. Apply continues through the remaining candidates.",
       candidateCount: "Candidates: {count}",
       legacyMatches:
-        "Some earlier messages couldn’t be matched to a past import, so they were left out to avoid duplicates.",
+        "OpenClaw left out some messages to avoid duplicates. It couldn’t tell whether they’d already been imported.",
       noCandidates: "No new trusted session candidates were found.",
       progress: "Processed {days} days · {staged} added to short-term memory",
       processedCandidates: "{count} session candidates processed",
@@ -111,7 +111,7 @@ const enMemoryImport = {
         "Session backfill cursors are rewound, so the same candidates can be staged again.",
       rollbackComplete: "Session backfill rolled back",
       rollbackCounts: "{diary} diary entries and {staged} staged entries removed",
-      unavailable: "Session backfill is unavailable on this Gateway.",
+      unavailable: "Importing from past sessions isn’t available on this Gateway.",
     },
   },
 } satisfies TranslationMap;

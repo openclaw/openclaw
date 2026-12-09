@@ -208,9 +208,7 @@
   line-height: 1.25;
   letter-spacing: -0.015em;
   min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  overflow-wrap: anywhere;
 }
 
 .cron-detail-runtime {
@@ -1329,7 +1327,6 @@ details[open] > .cron-advanced__summary > svg {
     flex-direction: column;
   }
 
-  .cron-detail-title,
   .cron-detail-sub {
     white-space: normal;
     overflow-wrap: anywhere;

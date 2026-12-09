@@ -59,6 +59,46 @@ it.each(["recall", "edit", "cancel", "unavailable"])(
   },
 );
 
+it("passes uncached prompts offline without losing the draft or connected recall", async () => {
+  const full = "Saved field notes.".repeat(800);
+  const request = vi.fn(async () => ({
+    ok: true,
+    message: { role: "user", content: [{ type: "text", text: full }] },
+  }));
+  const { state } = createNativeShowEarlierPane(request);
+  state.currentSessionId = "saved-session";
+  state.connected = false;
+  state.chatMessage = "Unsent draft";
+  state.chatMessages = [
+    { role: "user", timestamp: 1, content: [{ type: "text", text: "Older prompt" }] },
+    {
+      role: "user",
+      timestamp: 2,
+      content: [{ type: "text", text: full.slice(0, 8_000) }],
+      __openclaw: { id: "long-prompt", truncated: true },
+    },
+    { role: "user", timestamp: 3, content: [{ type: "text", text: "Recent prompt" }] },
+  ];
+  const press = (key: ChatInputHistoryKeyInput["key"]) =>
+    state.handleChatInputHistoryKey(
+      keyInput(key, key === "ArrowUp" ? 0 : state.chatMessage.length),
+    );
+  for (const [key, text] of [
+    ["ArrowUp", "Recent prompt"],
+    ["ArrowUp", "Older prompt"],
+    ["ArrowDown", "Recent prompt"],
+    ["ArrowDown", "Unsent draft"],
+  ] as const) {
+    expect(await press(key)).toBe(true);
+    expect(state.chatMessage).toBe(text);
+  }
+  expect(request).not.toHaveBeenCalled();
+  state.connected = true;
+  await press("ArrowUp");
+  await press("ArrowUp");
+  expect(state.chatMessage).toBe(full);
+});
+
 it("bounds recall by users and refreshes only after leaving a round", async () => {
   const seqs = Array.from({ length: 204 }, (_, i) => i + 1);
   const request = vi.fn(async () => ({

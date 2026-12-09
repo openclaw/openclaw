@@ -14,7 +14,11 @@ import {
   Switch,
 } from "solid-js";
 import { registerSettingsSidebarEnglish } from "../i18n/locales/en-settings-sidebar.ts";
-import type { ConfigAutoSaveStatus } from "../lib/config/config-state-model.ts";
+import {
+  isConfigSaveFailureStatus,
+  type ConfigAutoSaveStatus,
+  type ConfigSaveFailureStatus,
+} from "../lib/config/config-state-model.ts";
 import { formatUiError } from "../lib/format-error.ts";
 import { t } from "../lib/reactive/i18n.ts";
 import { ConfigError } from "./config-error.tsx";
@@ -33,6 +37,7 @@ export type SettingsSaveIndicatorProps = {
   applying: boolean;
   applyDisabled: boolean;
   presentationRetired: () => Promise<void>;
+  retryBlockedByGateway: boolean;
   onRetry: () => Promise<unknown>;
   onSave: () => Promise<unknown>;
   onReload: () => Promise<unknown>;
@@ -53,11 +58,7 @@ function IndicatorAction(props: { label: string; busy: boolean; onClick: () => v
   );
 }
 
-type FailureKind = "error" | "rejected" | "recovery" | "deferred";
-type Failure = { kind: FailureKind; reason: string | null };
-
-const isFailure = (state: string | undefined): state is FailureKind =>
-  state === "error" || state === "rejected" || state === "recovery" || state === "deferred";
+type Failure = { kind: ConfigSaveFailureStatus; reason: string | null };
 
 export function SettingsSaveIndicator(props: SettingsSaveIndicatorProps) {
   type Command = "retry" | "save" | "reload" | "refresh" | "apply";
@@ -171,7 +172,7 @@ export function SettingsSaveIndicator(props: SettingsSaveIndicatorProps) {
         return presentation().command()?.failure;
       }
       const shown = state();
-      if (isFailure(shown)) {
+      if (isConfigSaveFailureStatus(shown)) {
         return { kind: shown, reason: props.lastError?.trim() || null };
       }
       return undefined;
@@ -221,7 +222,12 @@ export function SettingsSaveIndicator(props: SettingsSaveIndicatorProps) {
           {(reason) => <p class="settings-save-indicator__reason">{reason()}</p>}
         </Show>
         <div class="settings-save-indicator__actions">
-          <Show when={card.failure.kind !== "recovery"}>
+          <Show
+            when={
+              card.failure.kind !== "recovery" &&
+              (card.failure.kind !== "error" || !props.retryBlockedByGateway)
+            }
+          >
             <button
               class="btn btn--sm primary settings-save-indicator__action"
               type="button"

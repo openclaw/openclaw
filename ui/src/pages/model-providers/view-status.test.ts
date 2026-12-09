@@ -26,7 +26,7 @@ it("uses the scoped check outcome without hiding catalog or account problems", (
   mount({ ...viewProps, probeResults: { openai: partial } }, container);
   expect(status()).toBe("Access verified with warnings");
   for (const [catalogStatus, label] of [
-    ["auth-rejected", "Credentials rejected"],
+    ["auth-rejected", "Can’t access the provider’s model list"],
     ["unavailable", "Models unavailable"],
   ] as const) {
     mount(
@@ -54,7 +54,9 @@ it("preserves setup status when a probe has no model to check", () => {
     },
     container,
   );
-  expect(text(container.querySelector(".provider-row__status"))).toBe("Credentials rejected");
+  expect(text(container.querySelector(".provider-row__status"))).toBe(
+    "Can’t access the provider’s model list",
+  );
 });
 
 it("labels a single measured account when per-login limits are unavailable", () => {
@@ -194,7 +196,7 @@ it("uses catalog evidence for short-lived OAuth without treating expiry alone as
   // Unverified credentials report nothing; the row's own meta line names them.
   expect(status()).toBe("");
   mount({ ...viewProps, cards: [{ ...providerCard, catalogStatus: "auth-rejected" }] }, container);
-  expect(status()).toBe("Credentials rejected");
+  expect(status()).toBe("Can’t access the provider’s model list");
   mount(
     {
       ...viewProps,
@@ -298,14 +300,16 @@ it("does not prescribe OAuth sign-in for a rejected API key with excluded OAuth 
     ],
   });
   const container = mount(props({ cards, configuredModels: [] }));
-  expect(text(container.querySelector(".provider-row__status"))).toBe("Credentials rejected");
+  expect(text(container.querySelector(".provider-row__status"))).toBe(
+    "Can’t access the provider’s model list",
+  );
   const excluded = container.querySelector('[data-profile-id="example:excluded"]');
   expect(text(excluded)).toContain("Refreshing");
   expect(text(excluded)).not.toContain("Sign in again");
 });
 
 it.each([
-  ["missing_credential", "Not signed in"],
+  ["missing_credential", "A credential needs attention"],
   ["refresh_failed", "Sign-in expired"],
   ["expired", "Refreshing"],
 ] as const)(
@@ -360,7 +364,9 @@ it("keeps one signal per state: the row speaks for an only account, not beside o
     text(container.querySelector(`[data-profile-id="${id}"] .model-providers__profile-status`));
 
   const only = mount(props({ cards: [card({ ...rejected, profiles: [failing] })] }));
-  expect(text(only.querySelector(".provider-row__status"))).toBe("Credentials rejected");
+  expect(text(only.querySelector(".provider-row__status"))).toBe(
+    "Can’t access the provider’s model list",
+  );
   expect(accountStatus(failing.profileId, only)).toBe("");
 
   const healthy = { profileId: "example:healthy", type: "oauth" as const, status: "ok" as const };

@@ -386,6 +386,9 @@ export function createRuntimeConfigCapability(
       editor?.flushFormChanges(reportFailure) ?? Promise.resolve(false),
     save: (options) =>
       invokeWrite("config.set", (loaded) => loaded.save(options), options?.canDispatch),
+    get retryBlockedByGateway() {
+      return editor?.retryBlockedByGateway ?? false;
+    },
     retry: () => invoke((loaded) => loaded.retry(), false),
     apply: () => invokeWrite("config.apply", (loaded) => loaded.apply()),
     openFile: () =>
@@ -394,8 +397,12 @@ export function createRuntimeConfigCapability(
         : Promise.resolve(),
     agentEntry: (agentId, options) => agentConfigEntry(state, agentId, options),
     stageDefaultAgent: (agentId) => editor?.stageDefaultAgent(agentId) ?? false,
-    patch: (options) =>
-      invokeWrite("config.patch", (loaded) => loaded.patch(options), options.canDispatch),
+    patch: (options, onFailureReported) =>
+      invokeWrite(
+        "config.patch",
+        (loaded) => loaded.patch(options, onFailureReported),
+        options.canDispatch,
+      ),
     patchFromSnapshot: (build) =>
       invokeWrite("config.patch", (loaded) => loaded.patchFromSnapshot(build)),
     runExternalMutation: (task, options) =>

@@ -153,10 +153,18 @@ struct AgentAvatarPresentationTests {
         let store = try #require(previousLaunch.makeChatOfflineStore())
         await store.storeAgentIdentities([
             OpenClawChatCachedAgentIdentity(
-                agentID: "main", rosterName: "main", identityName: "Molty", emoji: nil, isDefault: true,
+                agentID: "main",
+                rosterName: "main",
+                identityName: "Molty",
+                emoji: nil,
+                isDefault: true,
                 avatar: portrait),
             OpenClawChatCachedAgentIdentity(
-                agentID: "ops", rosterName: "Operations", identityName: nil, emoji: "🦞", isDefault: false,
+                agentID: "ops",
+                rosterName: "Operations",
+                identityName: nil,
+                emoji: "🦞",
+                isDefault: false,
                 avatar: nil),
         ])
 
@@ -173,6 +181,50 @@ struct AgentAvatarPresentationTests {
         #expect(model.agentAvatarImage(for: "ops") == nil)
         #expect(model.knowsAgentAvatar(for: "ops"))
         #expect(!model.hasResolvedAgentAvatar(for: "main"))
+        await store.storeAgentIdentities([])
+    }
+
+    @Test @MainActor
+    func `cold start prepares only requested portraits`() async throws {
+        let gatewayID = "manual|portrait-count-\(UUID().uuidString)|1"
+        let previousLaunch = NodeAppModel()
+        previousLaunch.connectedGatewayID = gatewayID
+        let store = try #require(previousLaunch.makeChatOfflineStore())
+        let portrait = UIGraphicsImageRenderer(size: CGSize(width: 48, height: 48)).pngData { context in
+            UIColor.magenta.setFill()
+            context.fill(CGRect(x: 0, y: 0, width: 48, height: 48))
+        }
+        await store.storeAgentIdentities((0..<30).map { index in
+            OpenClawChatCachedAgentIdentity(
+                agentID: "agent-\(index)",
+                rosterName: "Agent \(index)",
+                identityName: "Agent \(index)",
+                emoji: nil,
+                isDefault: index == 0,
+                avatar: portrait)
+        })
+        let model = NodeAppModel()
+        model.connectedGatewayID = gatewayID
+        #expect(model.gatewayAgents.isEmpty)
+        #expect(model.displayAgents.count == 30)
+        #expect(model.agentIdentityName(for: "agent-0") == "Agent 0")
+        #expect(model.knowsAgentAvatar(for: "agent-0"))
+        let name = model.cachedAgentIdentities.images.count
+        let active = try #require(model.agentAvatarImage(for: "agent-0"))
+        let first = model.cachedAgentIdentities.images.count
+        #expect(model.agentAvatarImage(for: "agent-0") === active)
+        let repeatCount = model.cachedAgentIdentities.images.count
+        #expect(model.agentAvatarImage(for: "agent-1") != nil)
+        let second = model.cachedAgentIdentities.images.count
+        #expect(name == 0)
+        #expect(first == 1)
+        #expect(repeatCount == 1)
+        #expect(second == 2)
+
+        model.connectedGatewayID = "manual|other-portrait-count-\(UUID().uuidString)|1"
+        #expect(model.agentIdentityName(for: "agent-0") == nil)
+        #expect(model.agentAvatarImage(for: "agent-0") == nil)
+        #expect(model.cachedAgentIdentities.images.isEmpty)
         await store.storeAgentIdentities([])
     }
 

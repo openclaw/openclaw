@@ -199,7 +199,7 @@ const enSessionOrganization = {
     renameGroupFailed: "Couldn’t rename the group. Try again.",
     renameSessionStale:
       "Connection changed before the rename was confirmed. Review the current name before trying again.",
-    sessionNameInUse: "A session with this name already exists.",
+    sessionNameInUse: "A session already uses this name. Enter a different name.",
     newGroupMoveSkipped:
       "Group created, but the move was skipped because the list changed. Move from the row menu.",
     stopCloudWorkerConfirm: sharedSessions.stopCloudWorkerConfirm,
@@ -208,7 +208,7 @@ const enSessionOrganization = {
     lifecycleIdentityRequired: sharedSessions.lifecycleIdentityRequired,
     stopCloudWorkerConfirmAction: sharedSessions.stopCloudWorkerConfirmAction,
     stopCloudWorkerStale:
-      "The connection changed before work stopped on the cloud device for “{session}”. Try again.",
+      "The connection changed, so OpenClaw didn’t send the stop request for “{session}”. Try again if the stop option is still available.",
     archiveSessionTitle: "Also archive nested sessions?",
     archiveSessionNestedOne:
       "“{session}” has 1 directly nested session. If you archive only this session, that nested session moves to the top level.",
@@ -335,7 +335,8 @@ const enSessionOrganization = {
     moreFilters: "More",
   },
   worktrees: {
-    adminRequired: "You can view managed worktrees, but only admins can change them.",
+    adminRequired:
+      "You need write access to view worktrees and admin access to change them on this page.",
     adminRequiredTooltip: "Admin access required to change worktrees.",
     newWorktree: "New worktree",
     ownerSession: "Session",

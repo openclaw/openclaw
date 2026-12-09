@@ -1,3 +1,4 @@
+import CoreGraphics
 import Foundation
 import OpenClawKit
 import OpenClawProtocol
@@ -873,6 +874,8 @@ public struct OpenClawChatSwarmRouteLease: Sendable {
     }
 }
 
+public typealias OpenClawChatOpeningPage = @Sendable () async -> OpenClawChatHistoryPayload?
+
 public protocol OpenClawChatTransport: Sendable {
     /// A fixed agent fallback sharing the same Gateway connection and route guards.
     func scoped(toAgentID agentID: String) -> (any OpenClawChatTransport)?
@@ -1033,10 +1036,11 @@ public protocol OpenClawChatTransport: Sendable {
     func loadImageThumbnail(sessionKey: String, artifactId: String) async throws -> OpenClawChatMediaData?
 
     func loadSourceContext() async -> OpenClawChatSourceContext?
-    func loadSourceFavicon(host: String) async -> Data?
+    func loadSourceFavicon(host: String) async -> CGImage?
 
     func releaseActiveSessionSubscription() async
     func setActiveSessionKey(_ sessionKey: String) async throws
+    func subscribeWithOpeningPage(sessionKey: String) async throws -> OpenClawChatOpeningPage?
     func resetSession(sessionKey: String) async throws
     func compactSession(sessionKey: String) async throws
 }
@@ -1064,7 +1068,7 @@ extension OpenClawChatTransport {
         nil
     }
 
-    public func loadSourceFavicon(host _: String) async -> Data? {
+    public func loadSourceFavicon(host _: String) async -> CGImage? {
         nil
     }
 
@@ -1293,6 +1297,11 @@ extension OpenClawChatTransport {
             label: label,
             parentSessionKey: parentSessionKey,
             worktree: worktree)
+    }
+
+    public func subscribeWithOpeningPage(sessionKey: String) async throws -> OpenClawChatOpeningPage? {
+        try await self.setActiveSessionKey(sessionKey)
+        return nil
     }
 
     public func setActiveSessionKey(_: String) async throws {}
