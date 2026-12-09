@@ -48,6 +48,45 @@ describe("lazy promises", () => {
       expect(cache.get("a")).toBe(replacement);
     },
   );
+  it("keeps rejected keyed loads by default", async () => {
+    const { load } = cachedLoad(undefined);
+    const create = recoveringLoad();
+    const failed = load("a", create);
+    await expect(failed).rejects.toThrow("transient");
+    expect(load("a", create)).toBe(failed);
+    expect(create).toHaveBeenCalledTimes(1);
+  });
+
+  it("keeps a rejected load until cleared when rejection caching is enabled", async () => {
+    const create = recoveringLoad();
+    const loader = createLazyPromiseLoader(create, { cacheRejections: true });
+    const failed = loader.load();
+    await expect(failed).rejects.toThrow("transient");
+    expect(loader.peek()).toBe(failed);
+    expect(loader.load()).toBe(failed);
+    loader.clear();
+    await expect(loader.load()).resolves.toBe("recovered");
+    expect(create).toHaveBeenCalledTimes(2);
+  });
+
+  it("keeps the replacement when a cleared load rejects", async () => {
+    const pending = createDeferred<string>();
+    const create = vi
+      .fn<() => Promise<string>>()
+      .mockReturnValueOnce(pending.promise)
+      .mockResolvedValue("replacement");
+    const loader = createLazyPromiseLoader(create);
+    const stale = loader.load();
+    loader.clear();
+    const current = loader.load();
+    pending.reject(new Error("stale"));
+    await expect(stale).rejects.toThrow("stale");
+    expect(loader.peek()).toBe(current);
+    expect(loader.load()).toBe(current);
+    await expect(current).resolves.toBe("replacement");
+    expect(create).toHaveBeenCalledTimes(2);
+  });
+
   it("returns a reusable single-flight loader", async () => {
     let calls = 0;
     const load = createLazyPromise(async () => `loaded-${++calls}`);
