@@ -174,7 +174,7 @@ const enPluginManagement = {
       rejected: {
         title: "Plugin not installed",
         recovery:
-          "This attempt did not install the plugin. Resolve the reported issue, then select Retry install.",
+          "This attempt didn’t install the plugin. Check the reported problem before trying again.",
       },
       saved: {
         title: "Installation saved",
@@ -188,7 +188,7 @@ const enPluginManagement = {
       },
       retry: {
         title: "Couldn’t install the plugin",
-        recovery: "Resolve the reported issue, then select Retry install to try again.",
+        recovery: "Another plugin or settings change is in progress. Try again when it finishes.",
       },
       details: "Failure details",
       viewStatus: "View status",
@@ -216,7 +216,7 @@ const enPluginManagement = {
       dependencies: {
         started: "Installing plugin dependencies…",
         completed: "Plugin dependencies installed",
-        failed: "Couldn’t install dependencies. Check the installation details.",
+        failed: "Couldn’t install the packages this plugin needs.",
       },
       runtime: {
         started: "Applying plugin…",
@@ -450,7 +450,8 @@ const enPluginManagement = {
     detailInstalledVersion: "Installed version",
     detailSettings: "Settings",
     detailTools: "Tools",
-    toolBlockUnavailable: "The global tool block list is unavailable.",
+    toolBlockUnavailable:
+      "OpenClaw couldn’t change this tool setting because it couldn’t read the list of blocked tools.",
     toolBlockHint:
       "Turn off a tool to block it for all agents. Turning it on does not override other tool rules.",
     allowTool: "Allow {name}",
@@ -501,7 +502,7 @@ const enPluginManagement = {
     removeDefaultModelWarning:
       "Your default model, {model}, will stay selected but won’t be available after removal. Choose another model in Models first.",
     removeModelCheckUnavailable:
-      "Could not check whether your default model uses this plugin. Removing it may make that model unavailable. Your saved model selection will not change; open Models to review it first.",
+      "OpenClaw couldn’t check if your default model will still work after removal. Your saved selection won’t change. Select Choose another model to review it in Models.",
     chooseAnotherModel: "Choose another model",
     cancel: "Cancel",
     installSaved: "Installation of {name} was saved. {error}",
