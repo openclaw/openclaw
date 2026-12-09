@@ -201,10 +201,6 @@ export function mergeCronFailureAlert(
   }
   if ("channel" in patch) {
     const nextChannel = normalizeOptionalString(patch.channel);
-    // accountId is scoped to a channel (multi-account routing). A channel-only
-    // edit must not carry the previous channel's account into the new channel:
-    // that account has no credentials there, so the alert is never sent. An
-    // explicit accountId in the same patch is authoritative and applied below.
     if (nextChannel !== base.channel && !("accountId" in patch)) {
       delete next.accountId;
     }
