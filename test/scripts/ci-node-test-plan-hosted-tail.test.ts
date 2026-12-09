@@ -122,6 +122,7 @@ function expectBoundedHostedGroups(mode: "push" | "main" | "full") {
     ...(full
       ? ([
           ["agentic-control-plane-runtime-state", 32],
+          ["agentic-control-plane-runtime-server", 64],
           ["agentic-control-plane-http-plugin-ws", 32],
         ] as const)
       : []),
@@ -163,6 +164,7 @@ function expectBoundedHostedGroups(mode: "push" | "main" | "full") {
             ownerName === "agentic-gateway-methods" &&
             files.length > 32) ||
           ownerName === "agentic-control-plane-runtime-state" ||
+          ownerName === "agentic-control-plane-runtime-server" ||
           ownerName === "agentic-control-plane-http-plugin-ws"
         ) {
           expect(job.groups).toHaveLength(1);
