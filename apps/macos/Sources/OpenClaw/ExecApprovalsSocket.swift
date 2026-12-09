@@ -1,5 +1,6 @@
 import Darwin
 import Foundation
+import OpenClawChatUI
 import OpenClawKit
 import OSLog
 
@@ -15,6 +16,7 @@ struct ExecApprovalPromptRequest: Codable {
     var resolvedPath: String?
     var sessionKey: String?
     var allowedDecisions: [ExecApprovalDecision]?
+    var explanation: OpenClawApprovalExplanation?
 
     static func allowedDecisions(
         forAsk ask: String?,
@@ -41,6 +43,8 @@ extension ExecApprovalPromptRequest {
         self.agentId = try container.decodeIfPresent(String.self, forKey: .agentId)
         self.resolvedPath = try container.decodeIfPresent(String.self, forKey: .resolvedPath)
         self.sessionKey = try container.decodeIfPresent(String.self, forKey: .sessionKey)
+        self.explanation = container.contains(.explanation)
+            ? try container.decode(OpenClawApprovalExplanation.self, forKey: .explanation) : nil
         let decodedDecisions = (try? container.decodeIfPresent(
             [DecodedExecApprovalDecision].self,
             forKey: .allowedDecisions)) ?? []

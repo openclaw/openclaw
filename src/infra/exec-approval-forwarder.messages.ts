@@ -18,6 +18,8 @@ import {
 } from "../plugin-sdk/approval-terminal.js";
 import { formatFencedCodeBlock } from "../shared/markdown-code.js";
 import { normalizeMessageChannel } from "../utils/message-channel.js";
+import { formatApprovalExplanationLines } from "./approval-explanation-text.js";
+import { buildApprovalExplanation } from "./approval-explanation.js";
 import { resolveExecApprovalCommandDisplay } from "./exec-approval-command-display.js";
 import { formatExecApprovalExpiresIn } from "./exec-approval-reply.js";
 import { sanitizeExecApprovalWarningText } from "./exec-approval-text-sanitize.js";
@@ -30,6 +32,7 @@ import { resolveCanonicalPluginApprovalRequestAllowedDecisions } from "./plugin-
 import {
   approvalDecisionLabel,
   buildPluginApprovalRequestMessage,
+  buildPluginApprovalResolvedMessage,
   type PluginApprovalRequest,
   type PluginApprovalResolved,
 } from "./plugin-approvals.js";
@@ -62,6 +65,7 @@ function buildForwardedExecApprovalRequest(request: ExecApprovalRequest, nowMs: 
   } else {
     lines.push("Command:", formatFencedCodeBlock(command));
   }
+  lines.push(...formatApprovalExplanationLines(request.request.explanation, true));
   const appendField = (
     field: "cwd" | "nodeId" | "host" | "agentId" | "security" | "ask",
     label: string,
@@ -96,11 +100,25 @@ function buildForwardedExecApprovalRequest(request: ExecApprovalRequest, nowMs: 
 function buildForwardedExecApprovalResolved(resolved: ExecApprovalResolved) {
   const base = `✅ Exec approval ${approvalDecisionLabel(resolved.decision)}.`;
   const by = resolved.resolvedBy ? ` Resolved by ${resolved.resolvedBy}.` : "";
-  return `${base}${by} ID: ${resolved.id}`;
+  return [
+    `${base}${by} ID: ${resolved.id}`,
+    ...formatApprovalExplanationLines(
+      resolved.request
+        ? (resolved.request.explanation ?? buildApprovalExplanation("exec", resolved.request))
+        : undefined,
+      false,
+    ),
+  ].join("\n");
 }
 
 export function buildForwardedExecApprovalExpired(request: ExecApprovalRequest) {
-  return `⏱️ Exec approval expired. ID: ${request.id}`;
+  return [
+    `⏱️ Exec approval expired. ID: ${request.id}`,
+    ...formatApprovalExplanationLines(
+      request.request.explanation ?? buildApprovalExplanation("exec", request.request),
+      false,
+    ),
+  ].join("\n");
 }
 
 function resolveApprovalRenderer(target: ExecApprovalForwardTarget) {
@@ -116,14 +134,23 @@ export function buildForwardedExecPendingPayload(params: {
   target: ExecApprovalForwardTarget;
   nowMs: number;
 }): ReplyPayload {
+  const request = {
+    ...params.request,
+    request: {
+      ...params.request.request,
+      explanation:
+        params.request.request.explanation ??
+        buildApprovalExplanation("exec", params.request.request),
+    },
+  };
   const render = resolveApprovalRenderer(params.target)?.exec?.buildPendingPayload;
   return (
-    render?.(params) ??
+    render?.({ ...params, request }) ??
     buildTypedApprovalPendingReplyPayload({
       approvalKind: "exec",
       approvalId: params.request.id,
       approvalSlug: params.request.id.slice(0, 8),
-      text: buildForwardedExecApprovalRequest(params.request, params.nowMs),
+      text: buildForwardedExecApprovalRequest(request, params.nowMs),
       agentId: params.request.request.agentId ?? null,
       allowedDecisions: resolveExecApprovalRequestAllowedDecisions(params.request.request),
       sessionKey: params.request.request.sessionKey ?? null,
@@ -159,7 +186,14 @@ export function buildForwardedPluginPendingPayload(params: {
     buildTypedPluginApprovalPendingReplyPayload({
       request: params.request,
       nowMs: params.nowMs,
-      text: buildPluginApprovalRequestMessage(params.request, params.nowMs),
+      text: [
+        buildPluginApprovalRequestMessage(params.request, params.nowMs),
+        ...formatApprovalExplanationLines(
+          params.request.request.explanation ??
+            buildApprovalExplanation("plugin", params.request.request),
+          true,
+        ),
+      ].join("\n"),
       allowedDecisions: resolveCanonicalPluginApprovalRequestAllowedDecisions(
         params.request.request,
       ),
@@ -173,7 +207,22 @@ export function buildForwardedPluginResolvedPayload(params: {
   target: ExecApprovalForwardTarget;
 }): ReplyPayload {
   const render = resolveApprovalRenderer(params.target)?.plugin?.buildResolvedPayload;
-  return render?.(params) ?? buildPluginApprovalResolvedReplyPayload({ resolved: params.resolved });
+  return (
+    render?.(params) ??
+    buildPluginApprovalResolvedReplyPayload({
+      resolved: params.resolved,
+      text: [
+        buildPluginApprovalResolvedMessage(params.resolved),
+        ...formatApprovalExplanationLines(
+          params.resolved.request
+            ? (params.resolved.request.explanation ??
+                buildApprovalExplanation("plugin", params.resolved.request))
+            : undefined,
+          false,
+        ),
+      ].join("\n"),
+    })
+  );
 }
 
 export function buildForwardedSystemAgentPendingPayload(params: {
@@ -191,6 +240,10 @@ export function buildForwardedSystemAgentPendingPayload(params: {
     text: [
       "🛠️ OpenClaw change requires approval",
       `Change: ${request.request.description}`,
+      ...formatApprovalExplanationLines(
+        request.request.explanation ?? buildApprovalExplanation("system-agent", request.request),
+        true,
+      ),
       ...(request.request.agentId ? [`Agent: ${request.request.agentId}`] : []),
       `ID: ${request.id}`,
       `Expires in: ${expiresIn}s`,
@@ -211,7 +264,7 @@ export function buildForwardedSystemAgentResolvedPayload(params: {
   return buildApprovalResolvedReplyPayload({
     approvalId: resolved.id,
     approvalSlug: resolved.id.slice(0, 8),
-    text:
+    text: [
       resolved.terminalStatus === "expired"
         ? SYSTEM_AGENT_APPROVAL_EXPIRED_TEXT
         : buildSystemAgentApprovalResolvedText({
@@ -228,5 +281,13 @@ export function buildForwardedSystemAgentResolvedPayload(params: {
             applicationStatus: resolved.applicationStatus,
             terminalStatus: resolved.terminalStatus,
           }),
+      ...formatApprovalExplanationLines(
+        resolved.request
+          ? (resolved.request.explanation ??
+              buildApprovalExplanation("system-agent", resolved.request))
+          : undefined,
+        false,
+      ),
+    ].join("\n"),
   });
 }

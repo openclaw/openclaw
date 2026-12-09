@@ -528,7 +528,7 @@ it.each([
       expect(editMessage).toHaveBeenCalledExactlyOnceWith(
         "1234",
         "m1",
-        text,
+        `${text}\nOrigin: Origin unavailable\nAction: write`,
         expect.objectContaining({ buttons: [] }),
       );
       expect(sendMessage).not.toHaveBeenCalled();
@@ -826,4 +826,56 @@ it.each([
   for (const text of texts) {
     expect(text).toContain("/approve req-dm deny");
   }
+});
+
+it("renders owner explanation without changing native buttons and omits denial advice on expiry", async () => {
+  const request = execRequest("exec-explanation");
+  const view: PendingApprovalView = {
+    approvalKind: "exec",
+    approvalId: request.id,
+    phase: "pending",
+    title: "Exec approval",
+    metadata: [],
+    commandText: "echo first\necho last",
+    warningText: "Review both commands",
+    expiresAtMs: request.expiresAtMs,
+    actions: [
+      approvalAction("exec", request.id, "allow-once", "Allow Once", "success"),
+      approvalAction("exec", request.id, "deny", "Deny", "danger"),
+    ],
+    explanation: {
+      agentPurpose: "Inspect files",
+      origin: "Parent-session request",
+      actionClass: "run",
+      denyConsequence: "The command will not run",
+    },
+  };
+  const payload = await presentation.buildPendingPayload({
+    ...base,
+    request,
+    approvalKind: "exec",
+    nowMs: 0,
+    view,
+  });
+  expect(payload.text).toContain("Agent says (not verified): Inspect files");
+  expect(payload.text).toContain("Origin: Parent\\-session request");
+  expect(payload.text).toContain("Action: run");
+  expect(payload.text).toContain("If you deny: The command will not run");
+  expect(payload.text).toContain("echo first\necho last");
+  expect(payload.text).toContain("Review both commands");
+  expect(payload.buttons?.flat().map((button) => button.callback_data)).toEqual([
+    "tga1:e:o:exec-explanation",
+    "tga1:e:d:exec-explanation",
+  ]);
+  const result = await presentation.buildExpiredResult({
+    ...base,
+    request,
+    entry: {},
+    view: { ...view, phase: "expired" },
+  });
+  if (result.kind !== "update") {
+    throw new Error("Expected an edited terminal card");
+  }
+  expect(result.payload.text).toContain("Origin: Parent-session request");
+  expect(result.payload.text).not.toContain("If you deny");
 });

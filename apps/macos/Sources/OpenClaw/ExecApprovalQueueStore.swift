@@ -27,6 +27,8 @@ struct ExecApprovalQueueItem: Decodable, Identifiable {
     let createdAtMs: Int
     let expiresAtMs: Int
     private(set) var kind: ApprovalKind = .exec
+    private(set) var explanation: OpenClawApprovalExplanation?
+    private(set) var warningText: String?
     private(set) var preview: String
     private(set) var allowedDecisions: [ExecApprovalDecision]
     private let publicationID = UUID()
@@ -56,6 +58,8 @@ struct ExecApprovalQueueItem: Decodable, Identifiable {
         self.expiresAtMs = try container.decode(Int.self, forKey: .expiresAtMs)
         self.sessionKey = try request.decodeIfPresent(String.self, forKey: .sessionKey)
         self.agentID = try request.decodeIfPresent(String.self, forKey: .agentId)
+        self.explanation = request.contains(.explanation)
+            ? try request.decode(OpenClawApprovalExplanation.self, forKey: .explanation) : nil
         let command = try request.decodeIfPresent(String.self, forKey: .command)
         let title = try request.decodeIfPresent(String.self, forKey: .title)
         let description = try request.decodeIfPresent(String.self, forKey: .description)
@@ -83,6 +87,19 @@ struct ExecApprovalQueueItem: Decodable, Identifiable {
         guard case let .pending(pending) = snapshot, Data(pending.id.utf8) == self.idKey else { return nil }
         let text: [String]
         let decisions: [String]
+        let explanation: OpenClawApprovalExplanation?
+        do {
+            switch pending.presentation {
+            case let .exec(value):
+                explanation = try value.explanation.map { try OpenClawApprovalExplanation(projection: $0) }
+            case let .plugin(value):
+                explanation = try value.explanation.map { try OpenClawApprovalExplanation(projection: $0) }
+            case let .systemAgent(value):
+                explanation = try value.explanation.map { try OpenClawApprovalExplanation(projection: $0) }
+            }
+        } catch {
+            return nil
+        }
         switch (self.kind, pending.presentation) {
         case let (.exec, .exec(presentation)):
             text = [presentation.commandtext]
@@ -99,6 +116,11 @@ struct ExecApprovalQueueItem: Decodable, Identifiable {
         var result = self
         // Presentation is a safe projection; source routing and age stay with the original request.
         result.preview = Self.safePreview(text)
+        result.explanation = explanation
+        if explanation != nil, case let .exec(presentation) = pending.presentation {
+            result.warningText = (presentation.warningtext?.value as? String)
+                .map(ExecApprovalCommandDisplaySanitizer.sanitize)
+        }
         result.allowedDecisions = self.allowedDecisions.filter { decisions.contains($0.rawValue) }
         return result
     }
@@ -117,7 +139,7 @@ struct ExecApprovalQueueItem: Decodable, Identifiable {
     }
 
     private enum RequestCodingKeys: String, CodingKey {
-        case command, title, description, sessionKey, agentId, allowedDecisions
+        case command, title, description, sessionKey, agentId, allowedDecisions, explanation
     }
 }
 
@@ -275,8 +297,10 @@ final class ExecApprovalQueueStore {
                 params: ["id": AnyCodable(request.id)],
                 timeoutMs: 10000,
                 ifCurrentServerLease: lease)
-            let result = try JSONDecoder().decode(ApprovalGetResult.self, from: data)
+            let result = try OpenClawApprovalExplanation.decodeResult(ApprovalGetResult.self, from: data)
             return request.presenting(result.approval)
+        } catch is OpenClawApprovalExplanation.ValidationError {
+            return nil
         } catch {
             // A transient presentation failure must not hide a still-pending request.
             return request

@@ -7,6 +7,7 @@ import type {
 } from "../../../../packages/gateway-protocol/src/approval-result-validators.js";
 import { escapeApprovalReviewText } from "../../../../src/infra/exec-approval-text-sanitize.ts";
 import { approvalHostLabel, summarizeApprovalScopeLabel } from "../../app/approval-presentation.ts";
+import { ApprovalExplanation } from "../../components/approval-explanation.tsx";
 import { registerApprovalsEnglish } from "../../i18n/locales/en-approvals.ts";
 import { registerPluginConsentEnglish } from "../../i18n/locales/en-plugin-consent.ts";
 import { formatDateTimeMs } from "../../lib/reactive/format.ts";
@@ -315,6 +316,7 @@ export function ApprovalContent(props: {
       <Show when={otherPresentation()}>
         {(value) => <>{renderApprovalPresentation(value())}</>}
       </Show>
+      <ApprovalExplanation explanation={presentation().explanation} pending={pending()} />
       <Show when={pending() && props.page.read().systemAgentEvidenceUnavailable}>
         <div class="approval-page__callout" role="alert">
           <div>

@@ -1,4 +1,5 @@
 import { normalizeOptionalString } from "../../packages/normalization-core/src/string-coerce.js";
+import { formatApprovalExplanationLines } from "../infra/approval-explanation-text.js";
 import { normalizeApprovalRequest } from "../infra/approval-types.js";
 import type { ApprovalRequestInput } from "../infra/approval-types.js";
 import type {
@@ -59,19 +60,29 @@ export function buildChannelApprovalResolvedText(params: {
   resolved: ApprovalResolved;
   view: ResolvedApprovalView;
 }): string {
+  const explanation = formatApprovalExplanationLines(params.view.explanation, false);
   if (params.view.approvalKind === "system-agent") {
-    return buildSystemAgentApprovalResolvedText({
-      ...params.view,
-      decision: params.resolved.decision,
-    });
+    return [
+      buildSystemAgentApprovalResolvedText({
+        ...params.view,
+        decision: params.resolved.decision,
+      }),
+      ...explanation,
+    ].join("\n");
   }
   if (params.view.approvalKind === "plugin") {
-    return buildPluginApprovalResolvedMessage(params.resolved as PluginApprovalResolved);
+    return [
+      buildPluginApprovalResolvedMessage(params.resolved as PluginApprovalResolved),
+      ...explanation,
+    ].join("\n");
   }
   const resolvedByText = params.resolved.resolvedBy
     ? ` Resolved by ${params.resolved.resolvedBy}.`
     : "";
-  return `✅ Exec approval ${params.resolved.decision}.${resolvedByText} ID: ${params.request.id}`;
+  return [
+    `✅ Exec approval ${params.resolved.decision}.${resolvedByText} ID: ${params.request.id}`,
+    ...explanation,
+  ].join("\n");
 }
 
 /** Builds channel-visible expiration text for exec and plugin approvals. */
@@ -80,13 +91,14 @@ export function buildChannelApprovalExpiredText(params: {
   view: ExpiredApprovalView;
 }): string {
   const request = normalizeApprovalRequest(params.request);
+  const explanation = formatApprovalExplanationLines(params.view.explanation, false);
   if (request.approvalKind === "system-agent") {
-    return SYSTEM_AGENT_APPROVAL_EXPIRED_TEXT;
+    return [SYSTEM_AGENT_APPROVAL_EXPIRED_TEXT, ...explanation].join("\n");
   }
   if (request.approvalKind === "plugin") {
-    return buildPluginApprovalExpiredMessage(request);
+    return [buildPluginApprovalExpiredMessage(request), ...explanation].join("\n");
   }
-  return `⏱️ Exec approval expired. ID: ${request.id}`;
+  return [`⏱️ Exec approval expired. ID: ${request.id}`, ...explanation].join("\n");
 }
 
 /** Resolves the account id prepared for approval routing with planned/context fallback order. */

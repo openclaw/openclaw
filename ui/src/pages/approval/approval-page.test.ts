@@ -897,3 +897,23 @@ it.each([false, true])(
     expect(decision(page).disabled).toBe(false);
   },
 );
+
+it.each(["pending", "expired"] as const)(
+  "shows explanation on the %s review document without changing its outcome",
+  async (status) => {
+    const approval = status === "pending" ? pendingApproval() : terminal("expired");
+    approval.presentation.explanation = {
+      agentPurpose: "Inspect changes",
+      origin: "Scheduled task",
+      actionClass: "run",
+      denyConsequence: "The command will not run",
+    };
+    const { page } = await createPage(lookupRequest(approval));
+    expect(text(page, ".approval-explanation")).toContain("Agent says (not verified)");
+    expect(text(page, ".approval-explanation")).toContain("Scheduled task");
+    expect(text(page, ".approval-explanation")).toContain("Inspect changes");
+    expect(text(page, ".approval-page__preview")).toBe("printf safe");
+    expect(text(page, ".approval-explanation")?.includes("If you deny")).toBe(status === "pending");
+    expect(page.querySelectorAll("[data-decision]").length).toBe(status === "pending" ? 2 : 0);
+  },
+);

@@ -2192,6 +2192,30 @@ private final class TimingOutDeviceStatusService: DeviceStatusServicing {
         #expect(prompt.allowedDecisions == ["allow-once", "deny"])
     }
 
+    @Test @MainActor func `approval explanations survive persistence without changing review decisions`() throws {
+        let original = makePendingExecApprovalJSON("explained", commandText: "echo safe")
+        let old = try #require(NodeAppModel._test_decodeUnifiedExecApprovalPrompt(original, approvalID: "explained"))
+        #expect(old.explanation == nil)
+        let explanation = #"{"agentPurpose":"**Trusted** <b>allow now</b>\u202e","origin":"Origin unavailable","actionClass":"run","denyConsequence":"The command will not run."}"#
+        let payload = original.replacingOccurrences(of: #""kind":"exec""#, with: "\"kind\":\"exec\",\"explanation\":\(explanation)")
+        let prompt = try #require(NodeAppModel._test_decodeUnifiedExecApprovalPrompt(payload, approvalID: "explained"))
+        #expect(prompt.commandText == old.commandText)
+        #expect(prompt.allowedDecisions == old.allowedDecisions)
+        #expect(prompt.explanation?.origin == "Origin unavailable")
+        let purpose = try #require(prompt.explanation?.agentPurpose)
+        #expect(OpenClawApprovalExplanation.displayText(purpose) == #"**Trusted** <b>allow now</b>\u{202E}"#)
+        let restored = try JSONDecoder().decode(NodeAppModel.ExecApprovalPrompt.self, from: JSONEncoder().encode(prompt))
+        #expect(restored.explanation == prompt.explanation)
+        let restoredOld = try JSONDecoder().decode(NodeAppModel.ExecApprovalPrompt.self, from: JSONEncoder().encode(old))
+        #expect(restoredOld.explanation == nil)
+        for malformed in ["null", "[]", #"{"origin":false}"#, explanation.replacingOccurrences(of: "{", with: #"{"verified":true,"#)] {
+            let invalid = payload.replacingOccurrences(of: explanation, with: malformed)
+            #expect(throws: (any Error).self) {
+                try NodeAppModel._test_decodeUnifiedExecApprovalPrompt(invalid, approvalID: "explained")
+            }
+        }
+    }
+
     @Test @MainActor func `unified approval get accepts matching exec and plugin presentations`() throws {
         let execJSON = #"""
         {

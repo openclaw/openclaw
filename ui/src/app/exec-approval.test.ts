@@ -545,3 +545,41 @@ describe("refreshPendingApprovalQueue", () => {
     }
   });
 });
+
+it("preserves bounded owner explanation without changing decisions or inferring origin", () => {
+  const explanation = {
+    agentPurpose: "Inspect the repository",
+    origin: "Requested in the build task",
+    actionClass: "read",
+    denyConsequence: "This command will not run.",
+  };
+  const payload = {
+    id: "exec-explained",
+    createdAtMs: 1,
+    expiresAtMs: 100,
+    request: { command: "git status", allowedDecisions: ["allow-once", "deny"], explanation },
+  };
+  const parsed = parseExecApprovalRequested(payload);
+  expect(parsed?.request.explanation).toEqual(explanation);
+  expect(parsed?.request.allowedDecisions).toEqual(["allow-once", "deny"]);
+  expect(
+    parseExecApprovalRequested({
+      ...payload,
+      request: { ...payload.request, explanation: undefined },
+    })?.request.explanation,
+  ).toBeUndefined();
+  for (const invalid of [
+    { ...explanation, origin: "" },
+    { ...explanation, actionClass: "safe" },
+    { ...explanation, agentPurpose: "x".repeat(241) },
+    { ...explanation, origin: "x".repeat(241) },
+    { ...explanation, denyConsequence: "x".repeat(257) },
+  ]) {
+    expect(
+      parseExecApprovalRequested({
+        ...payload,
+        request: { ...payload.request, explanation: invalid },
+      })?.request.explanation,
+    ).toBeUndefined();
+  }
+});

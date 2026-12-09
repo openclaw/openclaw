@@ -25,6 +25,13 @@ enum class GatewayApprovalKind(
   SystemAgent("system-agent", "openclaw"),
 }
 
+data class GatewayApprovalExplanation(
+  val agentPurpose: String?,
+  val origin: String,
+  val actionClass: String,
+  val denyConsequence: String,
+)
+
 data class GatewayExecApprovalSummary(
   val id: String,
   val commandText: NativeText,
@@ -43,6 +50,7 @@ data class GatewayExecApprovalSummary(
   val title: String? = null,
   val externalResolutionLabel: String? = null,
   val externalResolutionDecisions: List<String> = emptyList(),
+  val explanation: GatewayApprovalExplanation? = null,
 )
 
 internal data class GatewayExecApprovalInboxState(
@@ -411,6 +419,7 @@ private fun parseGatewayExecApprovalPresentation(
       title = title,
       externalResolutionLabel = external?.strictNonEmptyString("label"),
       externalResolutionDecisions = externalDecisions,
+      explanation = if (presentation.containsKey("explanation")) parseGatewayApprovalExplanation(presentation["explanation"]) ?: return null else null,
     )
   }
   if (!presentation.hasOnlyKeys(EXEC_APPROVAL_PRESENTATION_KEYS)) return null
@@ -432,6 +441,8 @@ private fun parseExecApprovalCommand(
   val host = presentation.optionalString("host") ?: return null
   val nodeId = presentation.optionalString("nodeId", requireNonEmpty = true) ?: return null
   val agentId = presentation.optionalString("agentId", requireNonEmpty = true) ?: return null
+  val explanation =
+    if (presentation.containsKey("explanation")) parseGatewayApprovalExplanation(presentation["explanation"]) ?: return null else null
   return GatewayExecApprovalSummary(
     id = id,
     commandText = verbatimText(commandText),
@@ -441,10 +452,35 @@ private fun parseExecApprovalCommand(
     host = host.value,
     nodeId = nodeId.value,
     agentId = agentId.value,
+    explanation = explanation,
     createdAtMs = createdAtMs,
     expiresAtMs = expiresAtMs,
   )
 }
+
+private fun parseGatewayApprovalExplanation(value: JsonElement?): GatewayApprovalExplanation? {
+  val explanation = value.asObjectOrNull() ?: return null
+  if (!explanation.hasOnlyKeys(setOf("agentPurpose", "origin", "actionClass", "denyConsequence"))) return null
+  val purpose = if (explanation.containsKey("agentPurpose")) explanation.strictString("agentPurpose") ?: return null else null
+  val origin = explanation.strictString("origin") ?: return null
+  val actionClass = explanation.strictString("actionClass") ?: return null
+  val consequence = explanation.strictString("denyConsequence") ?: return null
+  if (purpose != null && purpose.codePointCount(0, purpose.length) !in 1..240) return null
+  if (origin.codePointCount(0, origin.length) !in 1..240 || consequence.codePointCount(0, consequence.length) !in 1..256) return null
+  if (actionClass !in setOf("read", "write", "run", "spawn", "unknown")) return null
+  return GatewayApprovalExplanation(purpose, origin, actionClass, consequence)
+}
+
+internal fun approvalExplanationTextForDisplay(value: String): String =
+  buildString {
+    value.codePoints().forEach { codePoint ->
+      when (Character.getType(codePoint)) {
+        Character.CONTROL.toInt(), Character.FORMAT.toInt(), Character.LINE_SEPARATOR.toInt(), Character.PARAGRAPH_SEPARATOR.toInt() ->
+          append("\\u{${codePoint.toString(16).uppercase()}}")
+        else -> appendCodePoint(codePoint)
+      }
+    }
+  }
 
 private fun parseAllowedDecisions(items: JsonArray?): List<String>? {
   if (items == null || items.size !in 1..3) return null
@@ -521,10 +557,10 @@ private val EXEC_APPROVAL_PRESENTATION_REQUIRED_KEYS = setOf("kind", "commandTex
 
 private val EXEC_APPROVAL_PRESENTATION_KEYS =
   EXEC_APPROVAL_PRESENTATION_REQUIRED_KEYS +
-    setOf("commandPreview", "warningText", "host", "nodeId", "agentId", "scope")
+    setOf("commandPreview", "warningText", "host", "nodeId", "agentId", "scope", "explanation")
 
-private val PLUGIN_APPROVAL_PRESENTATION_KEYS = setOf("kind", "title", "description", "detail", "severity", "pluginId", "toolName", "agentId", "scope", "allowedDecisions", "externalResolution")
-private val SYSTEM_APPROVAL_PRESENTATION_KEYS = setOf("kind", "title", "description", "proposalHash", "agentId", "allowedDecisions")
+private val PLUGIN_APPROVAL_PRESENTATION_KEYS = setOf("kind", "title", "description", "detail", "severity", "pluginId", "toolName", "agentId", "scope", "allowedDecisions", "externalResolution", "explanation")
+private val SYSTEM_APPROVAL_PRESENTATION_KEYS = setOf("kind", "title", "description", "proposalHash", "agentId", "allowedDecisions", "explanation")
 
 private val APPROVAL_DECISIONS = setOf("allow-once", "allow-always", "deny")
 

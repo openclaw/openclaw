@@ -709,6 +709,36 @@ struct ExecApprovalQueueStoreTests {
         }
     }
 
+    @Test(arguments: [false, true])
+    func `canonical explanations keep the command and fail closed when malformed`(malformed: Bool) async throws {
+        let fixture = ApprovalGatewayFixture(
+            initialRequests: { [ApprovalFixtureRequest(id: "explained")] },
+            presentation: { _ in
+                let purpose = malformed ? "false" : #""Review output""#
+                return """
+                {"approval":{"id":"explained","urlPath":"/approve/explained","status":"pending",
+                "createdAtMs":1,"expiresAtMs":9999999999999,
+                "presentation":{"kind":"exec","commandText":"echo canonical","warningText":"Trusted warning",
+                "allowedDecisions":["allow-once","deny"],"explanation":{"agentPurpose":\(purpose),
+                "origin":"Origin unavailable","actionClass":"run","denyConsequence":"The command will not run."}}}}
+                """
+            },
+            advertisedMethods: ["approval.get"])
+        try await fixture.withStore { store in
+            await store.refresh()
+            if malformed {
+                #expect(store.requests.isEmpty)
+            } else {
+                let request = try #require(store.requests.first)
+                #expect(request.preview == "echo canonical")
+                #expect(request.warningText == "Trusted warning")
+                #expect(request.explanation?.agentPurpose == "Review output")
+                #expect(request.explanation?.origin == "Origin unavailable")
+                #expect(request.allowedDecisions == [.allowOnce, .deny])
+            }
+        }
+    }
+
     @Test func `plugin attention uses canonical presentation without acquiring exec decisions`() async throws {
         let source = ApprovalFixtureRequest(
             id: "plugin", sessionKey: "agent:main:review", command: nil,

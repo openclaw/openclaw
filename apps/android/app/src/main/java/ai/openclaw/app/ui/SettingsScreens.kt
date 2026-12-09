@@ -30,6 +30,7 @@ import ai.openclaw.app.appearanceAccentPreferenceValue
 import ai.openclaw.app.chat.ChatPendingToolCall
 import ai.openclaw.app.chat.ChatSessionEntry
 import ai.openclaw.app.currentAppLanguage
+import ai.openclaw.app.approvalExplanationTextForDisplay
 import ai.openclaw.app.currentSystemLanguageTag
 import ai.openclaw.app.gateway.GatewayEndpoint
 import ai.openclaw.app.gateway.GatewayProxyCredentials
@@ -2787,6 +2788,15 @@ private fun ExecApprovalCard(
         ExecApprovalCommandReview(approval.commandText.resolveNativeTextResource())
       } else {
         Text(approval.commandText.resolveNativeTextResource(), style = ClawTheme.type.body, color = ClawTheme.colors.text)
+      }
+      approval.explanation?.let { explanation ->
+        explanation.agentPurpose?.let { purpose ->
+          Text(text = nativeString("Agent says (not verified)"), style = ClawTheme.type.caption, color = ClawTheme.colors.textMuted)
+          Text(text = approvalExplanationTextForDisplay(purpose), style = ClawTheme.type.caption, color = ClawTheme.colors.textMuted)
+        }
+        Text(text = nativeString("Origin: \${origin}", approvalExplanationTextForDisplay(explanation.origin)), style = ClawTheme.type.caption, color = ClawTheme.colors.text)
+        Text(text = nativeString("Action: \${actionClass}", explanation.actionClass), style = ClawTheme.type.caption, color = ClawTheme.colors.text)
+        Text(text = nativeString("If you deny: \${consequence}", approvalExplanationTextForDisplay(explanation.denyConsequence)), style = ClawTheme.type.caption, color = ClawTheme.colors.text)
       }
       approval.externalResolutionLabel?.let { Text(it, style = ClawTheme.type.caption, color = ClawTheme.colors.textMuted) }
       approval.warningText?.let { warningText ->

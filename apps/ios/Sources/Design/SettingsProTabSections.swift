@@ -1,3 +1,4 @@
+import OpenClawChatUI
 import OpenClawKit
 import SwiftUI
 
@@ -255,6 +256,16 @@ extension SettingsProTab {
                         .font(SettingsType.description)
                         .foregroundStyle(OpenClawBrand.warn)
                         .fixedSize(horizontal: false, vertical: true)
+                }
+                if let explanation = pendingApproval.explanation {
+                    Text(verbatim: pendingApproval.commandText)
+                        .font(pendingApproval.kind == "exec" ? OpenClawType.mono : OpenClawType.subhead)
+                        .textSelection(.enabled)
+                        .fixedSize(horizontal: false, vertical: true)
+                    OpenClawApprovalExplanationView(
+                        explanation: explanation,
+                        isPending: self.appModel.pendingExecApprovalPromptResolvedText == nil,
+                        font: OpenClawType.caption)
                 }
                 if let errorText = self.appModel.pendingExecApprovalPromptErrorText {
                     Text(errorText)

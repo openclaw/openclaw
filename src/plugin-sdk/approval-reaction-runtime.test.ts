@@ -479,3 +479,39 @@ it("fails open for local suppression unless native exec route facts match", () =
     ).toBe(enabled);
   }
 });
+
+it("shares explanation across reaction, native poll, and manual-fallback prompts", () => {
+  const request: ExecApprovalRequest = {
+    id: "exec-explanation",
+    createdAtMs: 1,
+    expiresAtMs: 10000,
+    request: {
+      command: "echo first\necho last",
+      ask: "always",
+      explanation: {
+        agentPurpose: "Inspect files",
+        origin: "Scheduled task",
+        actionClass: "run",
+        denyConsequence: "The command will not run",
+      },
+    },
+  };
+  const view = buildPendingApprovalView(request);
+  const content = reaction.buildApprovalReactionPendingContent({ request, view, nowMs: 1 });
+  const native = reaction.buildApprovalNativeControlsPromptText({ view, nowMs: 1 });
+  for (const text of [content.reactionPayload.text, content.manualFallbackPayload.text, native]) {
+    expectText(
+      text,
+      [
+        "Agent says (not verified): Inspect files",
+        "Origin: Scheduled task",
+        "Action: run",
+        "If you deny: The command will not run",
+        "echo first\\u{A}echo last",
+      ],
+      ["allow-always"],
+    );
+  }
+  expect(content.reactionPayload.allowedDecisions).toEqual(["allow-once", "deny"]);
+  expect(native).not.toContain("React with:");
+});

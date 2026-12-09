@@ -5,6 +5,7 @@ import type {
   ApprovalTerminalReason,
   TerminalApprovalSnapshot,
 } from "../../../../packages/gateway-protocol/src/schema/approvals.js";
+import { ApprovalExplanation } from "../../components/approval-explanation.tsx";
 import { Icon } from "../../components/solid/icon.tsx";
 import { SettingsStatus } from "../../components/solid/settings-ui.tsx";
 import { t } from "../../lib/reactive/i18n.ts";
@@ -137,6 +138,7 @@ export function HistoryRow(props: {
               value={t(APPROVAL_REASON_LABELS[props.item.reason])}
             />
           </dl>
+          <ApprovalExplanation explanation={props.item.presentation.explanation} pending={false} />
         </div>
       ) : null}
     </li>

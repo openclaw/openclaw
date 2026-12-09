@@ -100,37 +100,48 @@ private struct SessionApprovalCard: View {
                     }
                 }
             }
-            DisclosureGroup {
-                ViewThatFits(in: .vertical) {
-                    self.details
-                    ScrollView { self.details }
-                        .defaultScrollAnchor(.top)
-                        .frame(height: 144)
-                }
-                .frame(maxHeight: 144)
-                .padding(.top, 7)
-            } label: {
-                HStack(spacing: 7) {
-                    if self.isExec {
-                        Image(systemName: "terminal")
-                            .imageScale(.small)
-                            .foregroundStyle(.secondary)
-                            .accessibilityHidden(true)
+            if self.prompt.explanation != nil {
+                ScrollView { self.details }
+                    .frame(maxHeight: 144)
+                    .padding(9)
+                    .background(OpenClawBrand.surfaceMuted, in: RoundedRectangle(cornerRadius: OpenClawRadius.md))
+            } else {
+                DisclosureGroup {
+                    ViewThatFits(in: .vertical) {
+                        self.details
+                        ScrollView { self.details }
+                            .defaultScrollAnchor(.top)
+                            .frame(height: 144)
                     }
-                    Text(verbatim: self.prompt.commandText)
-                        .font(self.isExec ? OpenClawType.mono : OpenClawType.subheadMedium)
-                        .lineLimit(2)
-                        .foregroundStyle(.primary)
+                    .frame(maxHeight: 144)
+                    .padding(.top, 7)
+                } label: {
+                    HStack(spacing: 7) {
+                        if self.isExec {
+                            Image(systemName: "terminal")
+                                .imageScale(.small)
+                                .foregroundStyle(.secondary)
+                                .accessibilityHidden(true)
+                        }
+                        Text(verbatim: self.prompt.commandText)
+                            .font(self.isExec ? OpenClawType.mono : OpenClawType.subheadMedium)
+                            .lineLimit(2)
+                            .foregroundStyle(.primary)
+                    }
                 }
+                .padding(9)
+                .background(OpenClawBrand.surfaceMuted, in: RoundedRectangle(cornerRadius: OpenClawRadius.md))
+                .tint(.secondary)
+                .accessibilityIdentifier("chat-approval-details")
             }
-            .padding(9)
-            .background(OpenClawBrand.surfaceMuted, in: RoundedRectangle(cornerRadius: OpenClawRadius.md))
-            .tint(.secondary)
-            .accessibilityIdentifier("chat-approval-details")
             if let warning = self.prompt.warningText, !warning.isEmpty {
                 Text(verbatim: warning)
                     .font(OpenClawType.caption)
                     .foregroundStyle(.primary)
+            }
+            if let explanation = self.prompt.explanation {
+                OpenClawApprovalExplanationView(
+                    explanation: explanation, isPending: self.outcome == nil, font: OpenClawType.caption)
             }
             if let error = self.error {
                 Text(verbatim: error)

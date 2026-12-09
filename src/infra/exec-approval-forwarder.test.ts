@@ -532,6 +532,12 @@ describe("exec approval forwarder", () => {
   it.each<{ request: Partial<ExecApprovalRequest["request"]>; expectedText: string }>([
     { request: { ask: "always" }, expectedText: "Reply with: /approve req-1 allow-once|deny" },
     {
+      request: {
+        agentPurpose: "Inspect files",
+      },
+      expectedText: "Agent says (not verified): Inspect files",
+    },
+    {
       request: { command: "bash safe\u200B.sh" },
       expectedText: "Command: `bash safe\\u{200B}.sh`",
     },
@@ -568,6 +574,8 @@ describe("exec approval forwarder", () => {
       expect(text).toContain(expectedText);
       expect(text).toContain("🔒 Exec approval required");
       expect(text).toContain("Expires in: 5s");
+      expect(text).toContain("Action: run");
+      expect(text).toContain("If you deny: This command will not run");
       if (request.ask === "always") {
         expect(text).not.toContain("allow-once|allow-always|deny");
         expect(text).toContain("Allow Always is unavailable");

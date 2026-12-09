@@ -4,11 +4,16 @@ import {
   readNonBlankString,
   readStringValue,
 } from "@openclaw/normalization-core/string-coerce";
-import type { StreamApprovalProposal } from "../../../packages/gateway-protocol/src/schema/approvals.js";
+import type {
+  ApprovalExplanation,
+  StreamApprovalProposal,
+} from "../../../packages/gateway-protocol/src/schema/approvals.js";
 import type { ApprovalScope } from "../../../src/infra/approval-scope.ts";
+import { exceedsApprovalTextLimit } from "../../../src/infra/exec-approval-text-sanitize.ts";
 import type { ExecApprovalCommandSpan } from "../../../src/infra/exec-approvals-core.ts";
 
 export type ExecApprovalRequestPayload = {
+  explanation?: ApprovalExplanation;
   command: string;
   /** Gateway-supplied turn attribution for display, never approval authority. */
   turnActor?: ApprovalTurnActor;
@@ -31,6 +36,33 @@ export type ExecApprovalRequestPayload = {
 export type ExecApprovalDecision = "allow-once" | "allow-always" | "deny";
 
 export type ApprovalTurnActor = { id: string; label: string };
+
+function parseApprovalExplanation(value: unknown): ApprovalExplanation | undefined {
+  if (!isRecord(value)) {
+    return undefined;
+  }
+  const { agentPurpose, origin, actionClass, denyConsequence } = value;
+  const bounded = (text: unknown, max: number): text is string =>
+    typeof text === "string" && text.length > 0 && !exceedsApprovalTextLimit(text, max);
+  if (
+    (agentPurpose !== undefined && !bounded(agentPurpose, 240)) ||
+    !bounded(origin, 240) ||
+    !bounded(denyConsequence, 256) ||
+    (actionClass !== "read" &&
+      actionClass !== "write" &&
+      actionClass !== "run" &&
+      actionClass !== "spawn" &&
+      actionClass !== "unknown")
+  ) {
+    return undefined;
+  }
+  return {
+    ...(agentPurpose !== undefined ? { agentPurpose } : {}),
+    origin,
+    actionClass,
+    denyConsequence,
+  };
+}
 
 function parseApprovalTurnActor(value: unknown): ApprovalTurnActor | undefined {
   if (!isRecord(value)) {
@@ -199,6 +231,7 @@ function parseApprovalRequested(
     agentId: readStringValue(request.agentId) ?? null,
     sessionKey: readStringValue(request.sessionKey) ?? null,
     ...(turnActor ? { turnActor } : {}),
+    explanation: parseApprovalExplanation(request.explanation),
   };
   if (kind === "exec") {
     const command = readNonBlankString(request.command);

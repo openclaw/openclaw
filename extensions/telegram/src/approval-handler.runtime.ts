@@ -10,6 +10,7 @@ import {
   buildApprovalPresentationFromActionDescriptors,
   buildExecApprovalPendingReplyPayload,
   formatExecApprovalExpiresIn,
+  formatApprovalExplanationLines,
 } from "openclaw/plugin-sdk/approval-reply-runtime";
 import type { ExecApprovalPendingReplyParams } from "openclaw/plugin-sdk/approval-reply-runtime";
 import type {
@@ -115,6 +116,7 @@ function buildPendingPayload(params: {
       "🔒 OpenClaw change requires approval",
       `Change: ${view.operationSummary}`,
       `Agent: ${view.agentId ?? "unknown"}`,
+      ...formatApprovalExplanationLines(view.explanation, true),
       `Expires in: ${formatExecApprovalExpiresIn(params.request.expiresAtMs, params.nowMs)}`,
     ];
     const decisionButtons = view.actions.flatMap((action) => {
@@ -146,6 +148,7 @@ function buildPendingPayload(params: {
           approvalSlug: params.request.id.slice(0, 8),
           approvalCommandId: params.request.id,
           warningText: execView?.warningText ?? undefined,
+          explanation: execView?.explanation,
           command: execView?.commandText ?? "",
           cwd: execView?.cwd ?? undefined,
           host: execView?.host === "node" ? "node" : "gateway",
@@ -156,7 +159,13 @@ function buildPendingPayload(params: {
           nowMs: params.nowMs,
         } satisfies ExecApprovalPendingReplyParams);
   return {
-    text: payload.text ?? "",
+    text:
+      params.approvalKind === "plugin"
+        ? [
+            payload.text ?? "",
+            ...formatApprovalExplanationLines(params.view.explanation, true),
+          ].join("\n")
+        : (payload.text ?? ""),
     buttons: resolveTelegramInlineButtons({
       presentation: buildApprovalPresentationFromActionDescriptors(params.view.actions),
     }),
