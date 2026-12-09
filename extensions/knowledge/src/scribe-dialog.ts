@@ -40,7 +40,6 @@ export type StartDialogInput = {
   canAdmin: boolean;
   /** The Control UI's base path, for links to the Plugins page. */
   basePath: string;
-  /** A supplied scribe's schedule in the page's words. */
   schedule?: string;
   /**
    * Starts the scribe with its choices and the text shown: a once run's prompt, or an ongoing
@@ -49,10 +48,6 @@ export type StartDialogInput = {
   start: (setup: ScribeSetup, text: string) => Promise<void>;
 };
 
-/**
- * A scribe's own text on the page: its catalog strings for a built-in scribe; its title, its
- * plugin's blurb and the shared labels for one another plugin supplies or no plugin supplies now.
- */
 export function scribeText(
   scribe: ScribeDefinition,
   key: "blurb" | "cadence" | "dialogTitle" | "start" | "submit",

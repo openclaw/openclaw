@@ -1,4 +1,3 @@
-/** The start dialog choices of a scribe another plugin supplies: how often, and each of its settings. */
 import { t } from "./i18n/index.js";
 import { choice, el } from "./page-dom.js";
 import {
@@ -8,10 +7,6 @@ import {
   type SuppliedOptions,
 } from "./scribes-catalog.js";
 
-/**
- * "How often" when the scribe runs both once and ongoing, with `schedule` in words under Keep
- * learning, then one list per setting, from `initial` options when given. Labels come from the plugin; the page only lays them out.
- */
 export function suppliedFields(
   scribe: ScribeDefinition,
   changed: () => void,

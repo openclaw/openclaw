@@ -1,5 +1,4 @@
 /** The scribes Knowledge can start, their options, and the readable prompts that start, run and repair them. */
-import type { SuppliedScribe } from "./scribe-contributions.js";
 import type { IconName } from "./ui-icons.js";
 
 export type BuiltInScribeId =
@@ -9,7 +8,6 @@ export type BuiltInScribeId =
   | "mail"
   | "memory"
   | "slack";
-/** A built-in scribe's id, or the id of one another plugin supplies. */
 export type ScribeId = string;
 export type ScribeMode = "once" | "ongoing";
 export type ConversationScope = "active" | "all";
@@ -21,6 +19,28 @@ export type GranolaSince = "7d" | "30d" | "today";
 export type SlackSince = "7d" | "30d" | "today";
 export type MailSince = "7d" | "30d" | "today";
 export type ReviewSchedule = typeof REVIEW_WEEKLY_SCHEDULE | typeof REVIEW_NIGHTLY_SCHEDULE;
+
+export type SuppliedChoice = { value: string; label: string; words: string };
+
+export type SuppliedSetting = {
+  id: string;
+  label: string;
+  line: string;
+  choices: readonly SuppliedChoice[];
+  default: string;
+};
+
+export type SuppliedScribe = {
+  plugin: { id: string; name: string };
+  blurb: string;
+  purpose: string;
+  work: string;
+  counts: string;
+  schedule?: string;
+  settings: readonly SuppliedSetting[];
+  scheduledLines: readonly string[];
+  earlier: readonly { work?: string; counts?: string; scheduledLines?: readonly string[] }[];
+};
 
 /** Dialog choices for each scribe; the prompts spell them out as settings. */
 export type ScribeOptions = {
@@ -37,9 +57,7 @@ export type ScribeOptions = {
   slack: { since: SlackSince; userToken: boolean; dms: boolean; schedule?: string };
 };
 
-/** Choices for a scribe another plugin supplies: the value chosen for each setting, by setting id. */
 export type SuppliedOptions = { choices: Record<string, string>; schedule?: string };
-/** Dialog choices of any scribe. */
 export type AnyScribeOptions = ScribeOptions[BuiltInScribeId] | SuppliedOptions;
 
 /** One start's choices: the scribe, once or ongoing, its options and the operator's time zone. */
@@ -78,13 +96,7 @@ export type ScribeDefinition = {
   plugin?: ScribePlugin;
   modes: readonly ScribeMode[];
   requiredTools?: { core: readonly string[]; knowledge: readonly string[] };
-  /** What a scribe another plugin supplies says and offers; absent for a built-in scribe. */
   supplied?: SuppliedScribe;
-  /**
-   * An automation with a scribe's declaration key whose scribe no plugin supplies now: its
-   * plugin was turned off or removed. It keeps running as saved and can be paused or turned off.
-   * `plugin` names the plugin as the automation recorded it.
-   */
   unavailable?: { plugin?: string };
 };
 
@@ -196,25 +208,17 @@ export const SCRIBES: readonly ScribeDefinition[] = [
 
 const isBuiltIn = (id: string): id is BuiltInScribeId => SCRIBES.some((scribe) => scribe.id === id);
 
-/**
- * Scribes other plugins supply, as the Scribes page last discovered them. Replaced whole on each
- * discovery, so a plugin turned off or a reloaded one is read again.
- */
 let suppliedScribes: readonly ScribeDefinition[] = [];
-/** Record the scribes other plugins supply now; built-in ids are never replaced. */
 export const setSuppliedScribes = (scribes: readonly ScribeDefinition[]) => {
   suppliedScribes = scribes.filter((scribe) => !isBuiltIn(scribe.id));
 };
-/** The built-in scribes, then those other plugins supply. */
 export const allScribes = (): readonly ScribeDefinition[] => [...SCRIBES, ...suppliedScribes];
 /** Catalog entry for `id`, or undefined for an unknown id. */
 export const scribeById = (id: string) =>
   SCRIBES.find((scribe) => scribe.id === id) ?? suppliedScribes.find((scribe) => scribe.id === id);
 /** Display name of a scribe's conversation; the page finds the session by it. */
 export const scribeLabel = (scribe: ScribeDefinition) => `Scribe · ${scribe.title}`;
-/** How the name of every scribe automation begins. */
 export const AUTOMATION_PREFIX = "Knowledge scribe · ";
-/** Description of a supplied scribe's automation; the page reads its skill and plugin back. */
 export const suppliedDescription = (skill: string, plugin: string) =>
   `Follows the ${skill} skill from ${plugin}.`;
 export const SUPPLIED_DESCRIPTION = /^Follows the (\S+) skill from (.+)\.$/;
@@ -259,7 +263,6 @@ export function defaultOptions(id: ScribeId): AnyScribeOptions {
   return defaults[id];
 }
 
-/** Default choices of a supplied scribe: each setting's default and its plugin's schedule. */
 export function suppliedDefaults(supplied: SuppliedScribe | undefined): SuppliedOptions {
   return {
     choices: Object.fromEntries(
@@ -477,7 +480,6 @@ const COUNTS: Record<BuiltInScribeId, string> = {
     "channels read, channels left for a later run, messages read, discussions ingested, pages and claims written",
 };
 
-// A scribe's own text: from its table for a built-in one, as its plugin supplies it otherwise.
 const ownText = (
   table: Record<BuiltInScribeId, string>,
   part: "purpose" | "work" | "counts",
@@ -490,8 +492,7 @@ const UNATTENDED = "Don't ask questions: nobody is watching this turn.";
  * Wording a run message is generated from; earlier releases generated some of it differently.
  * `work` and `counts` replace a scribe's current work step and closing counts; `rules` are a
  * scribe's extra closing rules after the failure rule; `amounts` adds how much a scheduled
- * consolidation, Granola, Mail or Slack run takes on to its settings. `lines` replace the settings
- * lines a supplied scribe's scheduled runs add.
+ * consolidation, Granola, Mail or Slack run takes on to its settings.
  */
 type RunWording = {
   access: string;
@@ -570,11 +571,6 @@ const wordingParts = (id: ScribeId, wording: RunWording) => [
 ];
 const CURRENT_WORDING = RUN_WORDINGS.at(-1)!;
 
-/**
- * Every wording a scribe's released run messages were generated from, oldest first; the last is
- * current. A supplied scribe also had each earlier wording its plugin lists, with every access
- * step Knowledge used.
- */
 function runWordings(id: ScribeId): readonly RunWording[] {
   const earlier = scribeById(id)?.supplied?.earlier ?? [];
   const accesses = [...new Set(RUN_WORDINGS.map((wording) => wording.access))];
@@ -685,7 +681,6 @@ const EDITABLE_SETTINGS: ReadonlySet<ScribeId> = new Set([
   "mail",
   "slack",
 ]);
-/** Whether an administrator can change a started scribe's settings. */
 export const hasEditableSettings = (scribe: ScribeDefinition) =>
   EDITABLE_SETTINGS.has(scribe.id) || Boolean(scribe.supplied?.settings.length);
 
@@ -719,7 +714,6 @@ export function settingsSummary(options: AnyScribeOptions, scribe?: ScribeDefini
 function settingsChoices(id: ScribeId): AnyScribeOptions[] {
   const supplied = scribeById(id)?.supplied;
   if (supplied) {
-    // Every combination of the settings' choices; the contract bounds how many there are.
     return supplied.settings
       .reduce<Record<string, string>[]>(
         (combos, setting) =>

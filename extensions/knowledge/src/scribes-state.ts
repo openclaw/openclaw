@@ -338,11 +338,6 @@ async function pairScribe(
 
 const DECLARATION_PREFIX = "knowledge:scribe:";
 
-/**
- * Scribes for automations whose declaration key names no scribe in the catalog: the plugin that
- * supplied it was turned off or removed. Titled from the automation's name, with the skill and
- * plugin its description records.
- */
 function unavailableScribes(jobs: Map<string, ScribeJob[]>): ScribeDefinition[] {
   const known = new Set(allScribes().map((scribe) => scribeDeclarationKey(scribe.id)));
   return [...jobs]

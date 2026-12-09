@@ -20,7 +20,6 @@ export type KnowledgeLocation = {
   timeField: "occurred_at" | "recorded_at" | "updated_at" | "due_at";
   cursor?: { upperSequence: number; beforeSequence: number };
 };
-// A scribe id: a built-in one, or one another plugin supplies, which the page reads after loading.
 const SCRIBE_ID = /^[a-z][a-z0-9-]{0,47}$/;
 // True when `value` holds a C0 control character or DEL.
 const hasControlCharacter = (value: string) => {

@@ -42,7 +42,6 @@ export function fixture(world: {
   canAdmin?: boolean;
   /** plugins.inspect answer for the Granola plugin; absent reads as not installed. */
   granola?: { installed: boolean; enabled: boolean; authorized?: boolean };
-  /** What a plugin's `.knowledgeScribes.v1` method answers; absent, no plugin supplies scribes. */
   supplied?: unknown;
 }) {
   installScribeDialogStub();

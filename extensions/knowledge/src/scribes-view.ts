@@ -244,7 +244,6 @@ export async function scribes(ui: Page, n: number, target: HTMLElement) {
       snapshots = await loadScribes(host, agentId, ui.feature);
     }
   }
-  // A scribe no plugin supplies now is not in the catalog; its detail is found by its id.
   const snapshot = s.scribe ? snapshots.find((entry) => entry.scribe.id === s.scribe) : undefined;
   if (!snapshot) {
     s.scribe = "";

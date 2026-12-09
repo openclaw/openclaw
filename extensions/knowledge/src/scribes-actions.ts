@@ -310,7 +310,6 @@ export const setScribePaused = (host: ScribeHost, job: ScribeJob, paused: boolea
  */
 export function needsUpdate(snapshot: ScribeSnapshot) {
   const { job, runMessage } = snapshot;
-  // A scribe no plugin supplies now keeps its automation exactly as saved.
   if (
     !job ||
     !snapshot.session ||

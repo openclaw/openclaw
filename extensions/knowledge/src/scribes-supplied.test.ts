@@ -44,6 +44,8 @@ it("lists, starts and schedules a scribe another plugin supplies, and nothing it
       gbrain(WORK),
       { ...gbrain(WORK), id: "slack" },
       { ...gbrain(WORK), id: "broken", schedule: undefined },
+      { ...gbrain(WORK), id: "late", schedule: "99 * * * *" },
+      { ...gbrain(WORK), id: "nulls", scheduledLines: null },
     ),
   });
   const view = await render();
