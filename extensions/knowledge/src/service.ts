@@ -6,6 +6,7 @@ import type {
 } from "openclaw/plugin-sdk/feature-plugin";
 import type { OpenClawPluginApi } from "openclaw/plugin-sdk/plugin-entry";
 import { getResourceProfile } from "openclaw/plugin-sdk/resource-profile";
+import { asOptionalRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { truncateUtf16Safe } from "openclaw/plugin-sdk/text-utility-runtime";
 import { Check } from "typebox/value";
 import { featurePrincipal, toolGrant, type VaultAccess } from "./access.js";
@@ -89,6 +90,54 @@ const operatorOnly = () =>
   new Error(
     "Selecting an agent's store is an operator inspection; it is not available to agent tools.",
   );
+
+async function hasUserExcerpt(
+  tool: Extract<FeatureInvocationContext, { source: "tool" }>["tool"],
+  agentId: string,
+  excerpt: string,
+): Promise<boolean> {
+  if (!tool.sessionKey || !tool.sessionId || !excerpt.trim()) {
+    return false;
+  }
+  const { readRecentUserAssistantTextForSession, resolveStorePath } =
+    await import("openclaw/plugin-sdk/session-store-runtime");
+  const { readSessionTranscriptReplayGroups, readVisibleSessionTranscriptMessageEntries } =
+    await import("openclaw/plugin-sdk/session-transcript-runtime");
+  const scope = {
+    agentId,
+    sessionId: tool.sessionId,
+    sessionKey: tool.sessionKey,
+    storePath: resolveStorePath(tool.config?.session?.store, { agentId }),
+  };
+  const sources = tool.memoryFlush
+    ? await readVisibleSessionTranscriptMessageEntries(scope)
+    : await readSessionTranscriptReplayGroups({
+        ...scope,
+        entryIds: (
+          await readRecentUserAssistantTextForSession({ ...scope, role: "user", limit: 1 })
+        ).flatMap(({ id }) => (id ? [id] : [])),
+      });
+  return sources.some(({ message }) => {
+    if (message.role !== "user" || message.synthetic || message.runtimeContext) {
+      return false;
+    }
+    const source = asOptionalRecord(message);
+    const provenance = asOptionalRecord(source?.provenance);
+    if (source?.display === false || (provenance && provenance.kind !== "external_user")) {
+      return false;
+    }
+    const metadata = asOptionalRecord(source?.["__openclaw"]);
+    if (typeof metadata?.upstreamUserText === "string") {
+      return metadata.upstreamUserText.includes(excerpt);
+    }
+    return (
+      !metadata?.mirrorOrigin &&
+      (typeof message.content === "string"
+        ? message.content.includes(excerpt)
+        : message.content.some((part) => part.type === "text" && part.text.includes(excerpt)))
+    );
+  });
+}
 
 export function createKnowledgeService(
   api: OpenClawPluginApi,
@@ -323,7 +372,14 @@ export function createKnowledgeService(
         }
         const request = rememberRequest(input, context);
         try {
-          return await call("remember", true)(request, context);
+          return await use(context, "write", async (runtime, access) => {
+            const recoverOnly =
+              /^\s*(?:the\s+)?user\b/iu.test(input.attribution) &&
+              !(await hasUserExcerpt(context.tool, access.agentId, input.excerpt).catch(
+                () => false,
+              ));
+            return runtime.client.call("remember", access, { ...request, recoverOnly });
+          });
         } catch (error) {
           if (
             input.requestId !== undefined ||

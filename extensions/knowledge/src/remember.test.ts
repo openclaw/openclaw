@@ -43,7 +43,7 @@ async function fixture() {
     service.remember(
       {
         requestId: randomUUID(),
-        attribution: "user in test session, 2026-10-19",
+        attribution: "Planning notes, 2026-10-19",
         excerpt: "User: we picked option B because it ships sooner.\nUser: I prefer short replies.",
         items,
         ...extra,

@@ -165,7 +165,7 @@ it("rejects page growth on every prose path, never gates claims, and lets oversi
   // Facts about an oversized page are always saved as claims.
   const remembered = await f.call("remember", {
     requestId: randomUUID(),
-    attribution: "user in test session",
+    attribution: "Planning notes",
     excerpt: "User: Atlas ships Friday.",
     items: [{ text: "Atlas ships Friday.", kind: "commitment", subject: "Atlas" }],
   });

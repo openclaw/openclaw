@@ -366,6 +366,7 @@ export class StorageIngestion extends StorageLifecycle {
     access: VaultAccess,
     actor: string,
     legacyFlushRequestId?: string,
+    recoverOnly = false,
   ): Promise<RememberOutput> {
     if (
       !Check(RememberInput, input) ||
@@ -462,6 +463,11 @@ export class StorageIngestion extends StorageLifecycle {
           message: `Recovered published receipt ${restored.requestId}. It lists the inserted records. Original per-claim decisions were not recorded. Inspect it with knowledge_mutation. Use a fresh requestId for a new save.`,
         };
       }
+    }
+    if (recoverOnly) {
+      throw new Error(
+        "Could not verify the excerpt in the user's message. Quote the user's exact words.",
+      );
     }
     const { plan, fingerprint } = await this.run(access, async (vault) => {
       const data = await vault.scan(),
