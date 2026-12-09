@@ -1,18 +1,73 @@
 import { resolveSessionStorePathCore } from "../../config/sessions/paths.js";
-import { readSessionEntryReadOnlyInWorker } from "../../config/sessions/session-entry-read-runtime.js";
+import {
+  isPrivateSessionHiddenFrom,
+  type PrivateLineageEntry,
+} from "../../config/sessions/private-session.js";
+import {
+  readSessionEntriesFromStoreInWorker,
+  readSessionEntryReadOnlyInWorker,
+} from "../../config/sessions/session-entry-read-runtime.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { parseAgentSessionKey } from "../../routing/session-key.js";
 
-export async function isPrivateSessionTarget(
+export async function isPrivateSessionHiddenFromRequester(params: {
+  cfg: OpenClawConfig;
+  targetKey: string;
+  requesterKey: string;
+  fallbackAgentId?: string;
+  targetEntry?: PrivateLineageEntry;
+}): Promise<boolean> {
+  const { cfg, targetKey, targetEntry, fallbackAgentId } = params;
+  const reads = new Map<string, Promise<PrivateLineageEntry | undefined>>();
+  const readEntry = (sessionKey: string) => {
+    if (sessionKey === targetKey && targetEntry) {
+      return Promise.resolve(targetEntry);
+    }
+    let read = reads.get(sessionKey);
+    if (!read) {
+      const agentId = parseAgentSessionKey(sessionKey)?.agentId ?? fallbackAgentId;
+      read = agentId
+        ? readSessionEntryReadOnlyInWorker({
+            agentId,
+            sessionKey,
+            storePath: resolveSessionStorePathCore(cfg.session?.store, { agentId }),
+          })
+        : Promise.resolve(undefined);
+      reads.set(sessionKey, read);
+    }
+    return read;
+  };
+  return await isPrivateSessionHiddenFrom({
+    targetKey,
+    requesterKey: params.requesterKey,
+    readEntry,
+  });
+}
+
+export async function readPrivateLineageEntries(
   cfg: OpenClawConfig,
-  sessionKey: string,
-  fallbackAgentId?: string,
-) {
-  const agentId = parseAgentSessionKey(sessionKey)?.agentId ?? fallbackAgentId;
-  if (!agentId) {
-    return false;
+  sessionKeys: readonly string[],
+  fallbackAgentId: string,
+): Promise<Map<string, PrivateLineageEntry>> {
+  const keysByAgent = new Map<string, string[]>();
+  for (const sessionKey of sessionKeys) {
+    const agentId = parseAgentSessionKey(sessionKey)?.agentId ?? fallbackAgentId;
+    keysByAgent.set(agentId, [...(keysByAgent.get(agentId) ?? []), sessionKey]);
   }
-  const storePath = resolveSessionStorePathCore(cfg.session?.store, { agentId });
-  const entry = await readSessionEntryReadOnlyInWorker({ agentId, sessionKey, storePath });
-  return entry?.privateSession === true;
+  const entries = new Map<string, PrivateLineageEntry>();
+  await Promise.all(
+    [...keysByAgent].map(async ([agentId, keys]) => {
+      const read = await readSessionEntriesFromStoreInWorker({
+        agentId,
+        storePath: resolveSessionStorePathCore(cfg.session?.store, { agentId }),
+        sessionKeys: keys,
+        projection: "sharing",
+        snapshotFields: [],
+      });
+      for (const { sessionKey, entry } of read.entries) {
+        entries.set(sessionKey, entry);
+      }
+    }),
+  );
+  return entries;
 }

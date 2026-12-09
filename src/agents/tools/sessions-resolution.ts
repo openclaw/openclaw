@@ -27,7 +27,7 @@ import {
   callAgentToolGatewayRequest,
   type AgentToolGatewayRequestCaller as GatewayCaller,
 } from "./in-process-gateway.js";
-import { isPrivateSessionTarget } from "./sessions-private-target.js";
+import { isPrivateSessionHiddenFromRequester } from "./sessions-private-target.js";
 
 const CURRENT_SESSION_CLIENT_ALIAS_IDS = new Set<string>([
   GATEWAY_CLIENT_IDS.TUI,
@@ -442,12 +442,12 @@ export async function resolveVisibleSessionReference(params: {
   }
   if (
     isIncognitoSessionKey(resolvedKey) ||
-    (resolvedKey !== params.requesterSessionKey &&
-      (await isPrivateSessionTarget(
-        params.cfg,
-        resolvedKey,
-        resolvedAgentId ?? params.requesterAgentId,
-      )))
+    (await isPrivateSessionHiddenFromRequester({
+      cfg: params.cfg,
+      targetKey: resolvedKey,
+      requesterKey: params.requesterSessionKey,
+      fallbackAgentId: resolvedAgentId ?? params.requesterAgentId,
+    }))
   ) {
     return invisible();
   }

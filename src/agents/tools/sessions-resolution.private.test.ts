@@ -6,7 +6,7 @@ import { resolveVisibleSessionReference } from "./sessions-resolution.js";
 
 const callGateway = vi.fn();
 
-async function seed(sessionKey: string, privateSession: boolean) {
+async function seed(sessionKey: string, privateSession: boolean, spawnedBy?: string) {
   await upsertSessionEntryCore(
     {
       agentId: "main",
@@ -17,6 +17,7 @@ async function seed(sessionKey: string, privateSession: boolean) {
       sessionId: sessionKey.replaceAll(":", "-"),
       updatedAt: 1,
       ...(privateSession ? { privateSession: true } : {}),
+      ...(spawnedBy ? { spawnedBy, parentSessionKey: spawnedBy } : {}),
     },
   );
 }
@@ -75,5 +76,26 @@ it("keeps a private session reachable from itself and normal sessions reachable"
     await expect(
       resolveFrom("agent:main:main", "agent:main:telegram:direct:111", "history"),
     ).resolves.toMatchObject({ ok: true, key: "agent:main:telegram:direct:111" });
+  });
+});
+
+it("keeps a private session and its own spawned child reachable from each other", async () => {
+  await withOpenClawTestState({ label: "private-lineage" }, async () => {
+    const parent = "agent:main:private:sealed";
+    const child = "agent:main:subagent:sealed-child";
+    await seed(parent, true);
+    await seed(child, true, parent);
+    await expect(resolveFrom(parent, child, "history")).resolves.toMatchObject({
+      ok: true,
+      key: child,
+    });
+    await expect(resolveFrom(child, parent, "send")).resolves.toMatchObject({
+      ok: true,
+      key: parent,
+    });
+    await expect(resolveFrom("agent:main:private:other", child, "history")).resolves.toMatchObject({
+      ok: false,
+      status: "forbidden",
+    });
   });
 });
