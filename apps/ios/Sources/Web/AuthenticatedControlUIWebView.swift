@@ -834,7 +834,6 @@ final class AuthenticatedControlUIWebViewCoordinator: NSObject, WKNavigationDele
 /// Ephemeral, script-hardened WKWebView for a self-contained Control UI page.
 struct AuthenticatedControlUIWebView: UIViewRepresentable {
     @Environment(\.colorScheme) private var colorScheme
-    @Environment(\.openClawNativeAppearance) private var nativeAppearance
 
     let url: URL
     let authScript: String?
@@ -846,6 +845,7 @@ struct AuthenticatedControlUIWebView: UIViewRepresentable {
     let onMainFrameNavigationOutsideScope: (() -> Void)?
     let deviceSettingsBridge: IOSDeviceSettingsBridge?
     let usesNativeEmbed: Bool
+    let nativeAppearance: OpenClawNativeAppearance?
     let embedCompatibility: DashboardEmbedCompatibility?
     let accessCookie: HTTPCookie?
     let accessAdmissionIsCurrent: AuthenticatedControlUIAccessCookieInstaller.Admission?
@@ -863,6 +863,7 @@ struct AuthenticatedControlUIWebView: UIViewRepresentable {
         onMainFrameNavigationOutsideScope: (() -> Void)? = nil,
         deviceSettingsBridge: IOSDeviceSettingsBridge? = nil,
         usesNativeEmbed: Bool = false,
+        nativeAppearance: OpenClawNativeAppearance? = nil,
         embedCompatibility: DashboardEmbedCompatibility? = nil,
         accessCookie: HTTPCookie? = nil,
         accessAdmissionIsCurrent: AuthenticatedControlUIAccessCookieInstaller.Admission? = nil,
@@ -879,6 +880,7 @@ struct AuthenticatedControlUIWebView: UIViewRepresentable {
         self.onMainFrameNavigationOutsideScope = onMainFrameNavigationOutsideScope
         self.deviceSettingsBridge = deviceSettingsBridge
         self.usesNativeEmbed = usesNativeEmbed
+        self.nativeAppearance = nativeAppearance
         self.embedCompatibility = embedCompatibility
         self.accessCookie = accessCookie
         self.accessAdmissionIsCurrent = accessAdmissionIsCurrent
@@ -1025,13 +1027,15 @@ struct AuthenticatedControlUIWebView: UIViewRepresentable {
         (() => {
           if (location.origin !== \(origin)) return;
           const appearance = \(json);
-          const style = document.documentElement.style;
+          // WebKit can run this script before creating the root element. The web bootstrap
+          // consumes the host palette after the root exists.
+          const style = document.documentElement?.style;
           for (const name of Object.keys(window.__OPENCLAW_NATIVE_APPEARANCE__?.variables ?? {})) {
-            style.removeProperty(name);
+            style?.removeProperty(name);
           }
           window.__OPENCLAW_NATIVE_APPEARANCE__ = appearance;
           for (const [name, value] of Object.entries(appearance?.variables ?? {})) {
-            style.setProperty(name, value);
+            style?.setProperty(name, value);
           }
           window.dispatchEvent(new Event("openclaw:native-appearance-changed"));
         })();

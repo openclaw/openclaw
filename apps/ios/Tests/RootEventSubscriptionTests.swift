@@ -68,7 +68,7 @@ struct RootEventSubscriptionTests {
             let payload = switch (method, keys?.first) {
             case ("config.get", _): ##"{"config":{"ui":{"seamColor":"#123456"}}}"##
             case ("users.prefs.get", "ui.theme"):
-                #"{"status":"ok","entries":{"ui.theme":"tide","ui.themeMode":"dark","ui.accent":"#445566"}}"#
+                ##"{"status":"ok","entries":{"ui.theme":"tide","ui.themeMode":"dark","ui.accent":"#445566"}}"##
             case ("users.prefs.get", IOSSidebarPins.preferenceKey):
                 #"{"status":"ok","entries":{"ui.railShortcuts":["session:agent:main:pinned"]}}"#
             default:

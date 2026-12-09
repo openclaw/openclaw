@@ -432,6 +432,7 @@ struct EmbeddedDashboardContent: View {
     @State private var bridge: IOSDeviceSettingsBridge
     @State private var failedAccessBoundaryIdentity: Int?
     private let appModel: NodeAppModel
+    private let appearanceModel: AppAppearanceModel
     let embedCompatibility: DashboardEmbedCompatibility?
     let url: URL
     let config: GatewayConnectConfig?
@@ -448,6 +449,7 @@ struct EmbeddedDashboardContent: View {
         openGateway: (() -> Void)? = nil)
     {
         self.appModel = appModel
+        self.appearanceModel = appearanceModel
         self.url = url
         self.config = config
         self.openGateway = openGateway
@@ -553,6 +555,7 @@ struct EmbeddedDashboardContent: View {
             },
             deviceSettingsBridge: self.bridge,
             usesNativeEmbed: true,
+            nativeAppearance: self.appearanceModel.appearance,
             embedCompatibility: self.embedCompatibility,
             accessCookie: accessCookie,
             accessAdmissionIsCurrent: authorization?.isCurrent,
