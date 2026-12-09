@@ -86,7 +86,8 @@ export function nodeRuntimePathEntries(value) {
 export function withNodeRuntimePath(env, nodePath, platform = process.platform) {
   const paths = platform === "win32" ? path.win32 : path.posix;
   const keys = Object.keys(env)
-    .toSorted()
+    // oxlint-disable-next-line unicorn/no-array-sort -- Sort fresh keys before Node admission.
+    .sort()
     .filter((key) => (platform === "win32" ? key.toUpperCase() === "PATH" : key === "PATH"));
   const key = keys[0] ?? "PATH";
   const directory = paths.dirname(nodePath);

@@ -331,6 +331,7 @@ export {
   ModelsProbeParamsSchema,
   ModelsProbeResultSchema,
   ModelsProbeTargetResultSchema,
+  SkillsStatusNamesResultSchema,
   SkillsStatusParamsSchema,
   ToolsCatalogParamsSchema,
   ToolUsageStatusParamsSchema,

@@ -326,7 +326,6 @@ function createHarness(
     ...(params.groupAllowFrom ? { groupAllowFrom: params.groupAllowFrom } : {}),
   };
   const context: LineWebhookContext = {
-    buildContext: buildChannelInboundEventContext,
     cfg: { channels: { line: lineConfig } },
     account: {
       accountId: "default",
@@ -399,7 +398,11 @@ describe("handleLineWebhookEvents", () => {
 
   beforeEach(() => {
     logVerboseMock.mockClear();
-    setLineRuntime(createPluginRuntimeMock());
+    setLineRuntime(
+      createPluginRuntimeMock({
+        channel: { inbound: { buildContext: buildChannelInboundEventContext } },
+      }),
+    );
     pairingDeliveryMocks.invokePairingReply = false;
     pairingDeliveryMocks.pushMessageLine.mockReset().mockImplementation(async () => {
       throw new Error("pushMessageLine should not be called from bot-handlers tests");

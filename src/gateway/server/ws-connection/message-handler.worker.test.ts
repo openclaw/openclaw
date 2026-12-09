@@ -10,6 +10,12 @@ import {
   WORKER_PROTOCOL_MAX_INFERENCE_PAYLOAD_BYTES,
 } from "../../../../packages/gateway-protocol/src/schema/worker-inference.js";
 import {
+  WORKER_PROTOCOL_MAX_TOOL_ADMISSION_PAYLOAD_BYTES,
+  WORKER_TOOL_ADMISSION_INTERACTIVE_PROTOCOL_FEATURE,
+  WORKER_TOOL_ADMISSION_METHOD,
+  WORKER_TOOL_ADMISSION_PROTOCOL_FEATURE,
+} from "../../../../packages/gateway-protocol/src/schema/worker-tool-admission.js";
+import {
   WORKER_TURN_ADMISSION_METHOD,
   WORKER_TURN_ADMISSION_PROTOCOL_FEATURE,
 } from "../../../../packages/gateway-protocol/src/schema/worker-turn-admission.js";
@@ -472,7 +478,7 @@ describe("dedicated worker websocket protocol", () => {
     expect(harness.service.cancelInference).toHaveBeenCalledWith(ATTACHED_IDENTITY, INFERENCE_IDS);
   });
 
-  it("admits large image transcript frames without enlarging control or text budgets", async () => {
+  it("admits large mixed transcripts while retaining the transport and control ceilings", async () => {
     const image = {
       type: "image",
       data: createNoisyPngBuffer(256, 256).toString("base64"),
@@ -488,7 +494,7 @@ describe("dedicated worker websocket protocol", () => {
           toolCallId: "read-image",
           timestamp: 1,
           isError: false,
-          content: [image],
+          content: [image, { type: "text", text: "x".repeat(80_000) }],
         },
       ],
     };
@@ -506,7 +512,10 @@ describe("dedicated worker websocket protocol", () => {
           messages: [
             {
               ...transcript.messages[0],
-              content: [image, { type: "text", text: "x".repeat(64 * 1024) }],
+              content: [
+                image,
+                { type: "text", text: "x".repeat(WORKER_PROTOCOL_MAX_INFERENCE_PAYLOAD_BYTES) },
+              ],
             },
           ],
         },
@@ -563,16 +572,26 @@ describe("dedicated worker websocket protocol", () => {
     expect(invalid.service.pushLiveEvent).not.toHaveBeenCalled();
   });
 
-  it("returns closed transcript errors without closing the worker connection", async () => {
-    const harness = attachHarness({ commitFailure: "stale-base-leaf" });
+  it("rejects pipelined inference after a transcript error without closing the worker connection", async () => {
+    const harness = attachHarness({
+      identity: ATTACHED_IDENTITY,
+      commitFailure: "stale-base-leaf",
+    });
     await admit(harness);
     harness.sendRequest("worker.transcript.commit", TRANSCRIPT_COMMIT);
+    harness.sendRequest("worker.inference.start", INFERENCE_START, "dependent-inference");
 
-    await waitForWorkerProtocol(() => expect(harness.responses).toHaveLength(2));
+    await waitForWorkerProtocol(() => expect(harness.responses).toHaveLength(3));
     expect(harness.responses[1]).toMatchObject({
       ok: false,
       error: { details: { reason: "stale-base-leaf" } },
     });
+    expect(harness.responses[2]).toMatchObject({
+      id: "dependent-inference",
+      ok: false,
+      error: { details: { reason: "gateway-unavailable" } },
+    });
+    expect(harness.service.startInference).not.toHaveBeenCalled();
     expect(harness.close).not.toHaveBeenCalled();
   });
 
@@ -790,4 +809,194 @@ describe("dedicated worker websocket protocol", () => {
       }
     },
   );
+
+  it("answers cancellation once and retains admission capacity until policy work settles", async () => {
+    const harness = attachHarness({
+      identity: {
+        ...ATTACHED_IDENTITY,
+        protocolFeatures: [
+          ...HANDSHAKE.protocolFeatures,
+          WORKER_TOOL_ADMISSION_PROTOCOL_FEATURE,
+          WORKER_TOOL_ADMISSION_INTERACTIVE_PROTOCOL_FEATURE,
+        ],
+      },
+    });
+    const held = createDeferredCore<{ ok: true; result: { outcome: "allow" } }>();
+    const signals: AbortSignal[] = [];
+    Object.assign(harness.service, {
+      admitTool: (_identity: unknown, _request: unknown, signal: AbortSignal) => {
+        signals.push(signal);
+        return held.promise;
+      },
+    });
+    await admit(harness);
+    const send = (id: string) =>
+      harness.sendRequest(
+        WORKER_TOOL_ADMISSION_METHOD,
+        {
+          runId: "run-1",
+          toolName: "exec",
+          toolCallId: id,
+        },
+        id,
+      );
+    const replies = (id: string) =>
+      harness.responses.filter(
+        (frame) => typeof frame === "object" && frame !== null && "id" in frame && frame.id === id,
+      );
+    const ids = ["a", "b", "c", "d"];
+    try {
+      ids.forEach(send);
+      await waitForWorkerProtocol(() => expect(signals).toHaveLength(4));
+      for (const id of ids) {
+        harness.sendRequest("worker.tool.admit.cancel", { requestId: id }, "cancel-" + id);
+      }
+      harness.sendRequest("worker.tool.admit.cancel", { requestId: "a" }, "again");
+      await waitForWorkerProtocol(() => expect(replies("again")).toHaveLength(1));
+      expect(replies("cancel-a")).toMatchObject([{ ok: true, payload: { cancelled: true } }]);
+      expect(replies("again")).toMatchObject([{ ok: true, payload: { cancelled: false } }]);
+      expect(signals.every((signal) => signal.aborted)).toBe(true);
+      send("full");
+      harness.sendRequest("worker.heartbeat", { sentAtMs: 1, status: "busy" }, "hb");
+      await waitForWorkerProtocol(() => expect(replies("hb")).toHaveLength(1));
+      expect(signals).toHaveLength(4);
+      expect(replies("full")).toMatchObject([
+        { ok: false, error: { details: { reason: "gateway-unavailable" } } },
+      ]);
+    } finally {
+      held.resolve({ ok: true, result: { outcome: "allow" } });
+    }
+    harness.sendRequest("worker.heartbeat", { sentAtMs: 2, status: "busy" }, "drained");
+    await waitForWorkerProtocol(() => expect(replies("drained")).toHaveLength(1));
+    for (const id of ids) {
+      expect(replies(id)).toMatchObject([
+        { ok: true, payload: { outcome: "failure", disposition: "cancelled" } },
+      ]);
+    }
+    send("a");
+    await waitForWorkerProtocol(() => expect(replies("a")).toHaveLength(2));
+    expect(replies("a")[1]).toMatchObject({ ok: true, payload: { outcome: "allow" } });
+    expect(signals).toHaveLength(5);
+    expect(harness.close).not.toHaveBeenCalled();
+  });
+
+  it("expires only the pending admission after both approval windows and keeps heartbeats working", async () => {
+    const identity = {
+      ...ATTACHED_IDENTITY,
+      credentialExpiresAtMs: Date.now() + 60 * 60_000,
+      protocolFeatures: [
+        ...HANDSHAKE.protocolFeatures,
+        WORKER_TOOL_ADMISSION_PROTOCOL_FEATURE,
+        WORKER_TOOL_ADMISSION_INTERACTIVE_PROTOCOL_FEATURE,
+      ],
+    };
+    const harness = attachHarness({ identity });
+    const late = createDeferredCore<{ ok: true; result: { outcome: "allow" } }>();
+    let signal: AbortSignal | undefined;
+    Object.assign(harness.service, {
+      admitTool: (_identity: unknown, _request: unknown, current: AbortSignal) => {
+        signal = current;
+        return late.promise;
+      },
+    });
+    await admit(harness);
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      harness.sendRequest(
+        WORKER_TOOL_ADMISSION_METHOD,
+        {
+          runId: "run-1",
+          toolName: "exec",
+          toolCallId: "slow",
+        },
+        "slow",
+      );
+      await vi.advanceTimersByTimeAsync(2 * 600_000);
+      expect(signal?.aborted).toBe(false);
+      await vi.advanceTimersByTimeAsync(2 * 60_000);
+      expect(signal?.aborted).toBe(true);
+      expect(harness.responses).toContainEqual({
+        type: "res",
+        id: "slow",
+        ok: true,
+        payload: expect.objectContaining({ outcome: "failure", disposition: "timed_out" }),
+      });
+    } finally {
+      late.resolve({ ok: true, result: { outcome: "allow" } });
+      vi.useRealTimers();
+    }
+    harness.sendRequest("worker.heartbeat", { sentAtMs: 1, status: "busy" }, "hb");
+    await waitForWorkerProtocol(() => expect(harness.responses).toHaveLength(3));
+    expect(harness.responses[2]).toMatchObject({ id: "hb", ok: true });
+    expect(harness.close).not.toHaveBeenCalled();
+  });
+
+  it("handles worker.tool.admit frames above 64 KiB, rejects malformed params without closing, and detaches from heartbeats", async () => {
+    const identity = {
+      ...ATTACHED_IDENTITY,
+      protocolFeatures: [...HANDSHAKE.protocolFeatures, WORKER_TOOL_ADMISSION_PROTOCOL_FEATURE],
+    };
+    const harness = attachHarness({ identity });
+    const deferred = createDeferredCore<{ ok: true; result: { outcome: "allow" } }>();
+    let admitSignal: AbortSignal | undefined;
+    const admitTool = vi.fn(async (_id: typeof identity, _req: unknown, signal?: AbortSignal) => {
+      admitSignal = signal;
+      return await deferred.promise;
+    });
+    Object.assign(harness.service, { admitTool });
+    await admit(harness);
+    expect(harness.responses[0]).not.toHaveProperty("payload.admitToolCalls");
+
+    const hasId = (id: string) => harness.responses.some((f) => (f as { id?: string }).id === id);
+    harness.sendRequest(WORKER_TOOL_ADMISSION_METHOD, { runId: "run-1" }, "bad");
+    await waitForWorkerProtocol(() => expect(hasId("bad")).toBe(true));
+    expect(harness.responses[1]).toMatchObject({
+      id: "bad",
+      ok: false,
+      error: { details: { reason: "invalid-frame" } },
+    });
+
+    const large = {
+      runId: "run-1",
+      toolName: "write",
+      toolCallId: "x".repeat(458),
+      params: { c: "x".repeat(96 * 1024) },
+    };
+    try {
+      harness.sendRequest(WORKER_TOOL_ADMISSION_METHOD, large, "large");
+      await waitForWorkerProtocol(() => expect(admitTool).toHaveBeenCalledOnce());
+      expect(admitSignal?.aborted).toBe(false);
+      harness.sendRequest("worker.heartbeat", { sentAtMs: 1, status: "busy" }, "hb");
+      await waitForWorkerProtocol(() => expect(hasId("hb")).toBe(true));
+    } finally {
+      deferred.resolve({ ok: true, result: { outcome: "allow" } });
+    }
+    await waitForWorkerProtocol(() => expect(hasId("large")).toBe(true));
+    expect(harness.close).not.toHaveBeenCalled();
+
+    admitTool.mockRejectedValueOnce(new Error("x".repeat(400)));
+    harness.sendRequest(
+      WORKER_TOOL_ADMISSION_METHOD,
+      { runId: "run-1", toolName: "exec", toolCallId: "boom" },
+      "boom",
+    );
+    await waitForWorkerProtocol(() => expect(hasId("boom")).toBe(true));
+    const boomReply = harness.responses.find((f) => (f as { id?: string }).id === "boom") as
+      | { ok?: boolean; error?: { message?: string } }
+      | undefined;
+    expect(boomReply?.ok).toBe(false);
+    expect(boomReply?.error?.message?.length).toBeLessThanOrEqual(256);
+    expect(harness.close).not.toHaveBeenCalled();
+
+    const tooBig = {
+      runId: "run-1",
+      toolName: "write",
+      toolCallId: "c2",
+      params: { c: "x".repeat(WORKER_PROTOCOL_MAX_TOOL_ADMISSION_PAYLOAD_BYTES + 1024) },
+    };
+    harness.sendRequest(WORKER_TOOL_ADMISSION_METHOD, tooBig, "too-big");
+    await waitForWorkerProtocol(() =>
+      expect(harness.close).toHaveBeenCalledWith(1009, "invalid-frame"),
+    );
+  });
 });

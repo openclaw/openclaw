@@ -504,10 +504,9 @@ describe.skipIf(!connection)("Gateway PostgreSQL cron lifecycle", () => {
         },
       });
       await expect(restarted.request("cron.status", {})).resolves.toMatchObject({ enabled: true });
-      // The scheduler owns the retry deadline, including any startup deferral.
       const pending = await restarted.request<CronJob>("cron.get", { id: job.id });
       expect(pending).toMatchObject({ enabled: true, schedule: { kind: "at", at } });
-      expect(pending.state.nextRunAtMs).toEqual(expect.any(Number));
+      expect(pending.state.nextRunAtMs).toBeGreaterThan(Date.parse(at));
       expect(pending.state.consecutiveErrors).toBe(activeJob.state.consecutiveErrors);
       const completeRetry = await withinTest(retryResponse.promise, signal);
       const receipts = await readReceipts();
@@ -521,14 +520,13 @@ describe.skipIf(!connection)("Gateway PostgreSQL cron lifecycle", () => {
         status: "running",
       });
       expect(retry.receipt_id).not.toBe(first.receipt_id);
-      // Startup may defer the retry after the earlier public read; bind its admitted slot.
       const admitted = await restarted.request<CronJob>("cron.get", { id: job.id });
       expect(parseCronScheduledRunId(retry.receipt_id)).toEqual({
         storeKey: firstSlot!.storeKey,
         jobId: job.id,
         scheduledSlotMs: admitted.state.nextRunAtMs,
       });
-      expect(admitted.state.nextRunAtMs).toBeGreaterThan(Date.parse(at));
+      expect(admitted.state.nextRunAtMs).toBe(pending.state.nextRunAtMs);
       const readHistory = () =>
         restarted.request<{ entries: CronRunLogEntry[] }>("cron.runs", { id: job.id, limit: 10 });
       const interrupted = await readHistory();

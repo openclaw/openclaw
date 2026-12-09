@@ -32,6 +32,7 @@ import {
 } from "../helpers/fixture-receipts.js";
 import { withinTest } from "../helpers/promise.js";
 import { runQaGatewayFixture } from "../helpers/qa-gateway-cleanup.js";
+import { runNodeScript } from "../helpers/run-node-script.js";
 import { useAutoCleanupTempDirTracker } from "../helpers/temp-dir.js";
 import { writeFixtureFiles as writeFiles } from "./z0632-fixtures.test-support.js";
 
@@ -138,26 +139,35 @@ function runNode(
   });
 }
 
-function expectExit(result: ReturnType<typeof runNode>, status = 0): void {
+function expectExit(
+  result: { error?: unknown; status: number | null; stderr: string },
+  status = 0,
+): void {
   expect(result.error).toBeUndefined();
   expect(result.status, result.stderr).toBe(status);
 }
 
-function outputLines(result: ReturnType<typeof runNode>) {
+function outputLines(result: { stdout: string }) {
   return result.stdout
     .trim()
     .split("\n")
     .map((line) => JSON.parse(line));
 }
 
-function prepareBuildFixture(root: string, extra: string[] = []) {
+function prepareBuildFixture(root: string, signal: AbortSignal, extra: string[] = []) {
   copyUiFixture(root, extra);
   const modules = path.join(root, "node_modules");
   writeUiPackageBin(modules, "dompurify", "export {};\n");
   return {
     vite: (source: string) => writeUiPackageBin(modules, "vite", source),
     run: (env: NodeJS.ProcessEnv, args = ["scripts/ui.js", "build"]) =>
-      runNode(root, args, { env: { ...process.env, ...buildEnvironment, ...env } }),
+      fixtureLifetime.track(
+        runNodeScript(args, { ...process.env, ...buildEnvironment, ...env }, undefined, {
+          cwd: root,
+          signal,
+          requireProcessTreeExit: process.platform !== "win32",
+        }),
+      ),
   };
 }
 
@@ -432,10 +442,11 @@ process.exitCode = 0;\n`,
     `control-ui.build-${process.pid}-live`,
     `control-ui.build-${process.pid}-live.retired`,
   ];
-  it.each(["default", "explicit"])("checks source prerequisites with %s cache", (cacheRoot) => {
+  const cacheRoots = ["default", "explicit"];
+  it.for(cacheRoots)("checks source prerequisites with %s cache", async (cacheRoot, { signal }) => {
     // Preload module URLs must preserve spaces and URL fragment characters.
-    const root = fs.realpathSync(tempDirs.make("openclaw-ui-required-cache #"));
-    const build = prepareBuildFixture(root, [
+    const root = fs.realpathSync(fixtureLifetime.createTempDir("openclaw-ui-required-cache #"));
+    const build = prepareBuildFixture(root, signal, [
       "scripts/lib/build-artifact-cache.mts",
       "scripts/lib/bundled-plugin-build-entries.mjs",
       "scripts/lib/bundled-plugin-paths.mjs",
@@ -480,8 +491,8 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
   console.log("fixture-bundler-ran");
 }
 `);
-    const run = (expectedExit = 0, privateQa = false) => {
-      const result = build.run({
+    const run = async (expectedExit = 0, privateQa = false) => {
+      const result = await build.run({
         BUILD_ALL_CACHE_ROOT: cacheRoot === "explicit" ? path.join(root, "cache") : undefined,
         OPENCLAW_BUILD_CACHE: "1",
         OPENCLAW_CONTROL_UI_REQUIRE_PLUGIN_DISTRIBUTIONS: "1",
@@ -491,14 +502,14 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
       expectExit(result, expectedExit);
       return result.stdout;
     };
-    expect(run()).toContain("fixture-bundler-ran");
+    expect(await run()).toContain("fixture-bundler-ran");
     const cachedHtml = path.join(
       root,
       cacheRoot === "explicit" ? "cache" : ".artifacts/build-all-cache",
       "ui_build/outputs/index.html",
     );
     const cachedSource = fs.readFileSync(cachedHtml, "utf8");
-    expect(run()).toContain("reused content cache");
+    expect(await run()).toContain("reused content cache");
     expect(fs.readFileSync(path.join(root, "dist/control-ui/index.html"), "utf8")).toBe(
       "refreshed identity",
     );
@@ -507,17 +518,17 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
       "dist/extensions/qa-lab/package.json": JSON.stringify({ name: "@openclaw/qa-lab" }),
       "dist/extensions/qa-lab/openclaw.plugin.json": JSON.stringify({ id: "qa-lab" }),
     });
-    expect(run(0, true)).toContain("reused content cache");
+    expect(await run(0, true)).toContain("reused content cache");
     fs.appendFileSync(path.join(root, "ui/src/cache-only.test.ts"), "// changed test body\n");
-    expect(run()).toContain("reused content cache");
+    expect(await run()).toContain("reused content cache");
     writeFiles(root, { "ui/src/new.test.tsx": "export {};\n" });
-    expect(run()).toContain("fixture-bundler-ran");
+    expect(await run()).toContain("fixture-bundler-ran");
     fs.appendFileSync(path.join(root, "ui/src/consumed.test.ts"), "// changed consumed input\n");
-    expect(run()).toContain("fixture-bundler-ran");
+    expect(await run()).toContain("fixture-bundler-ran");
     for (const font of posterFonts) {
       fs.appendFileSync(path.join(root, font), "changed font bytes");
-      expect(run()).toContain("fixture-bundler-ran");
-      expect(run()).toContain("reused content cache");
+      expect(await run()).toContain("fixture-bundler-ran");
+      expect(await run()).toContain("reused content cache");
     }
     const plugin = path.join(root, "extensions/new-board");
     writeFiles(plugin, {
@@ -527,7 +538,7 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
       }),
       "openclaw.plugin.json": JSON.stringify({ id: "new-board" }),
     });
-    expect(run()).toContain("fixture-bundler-ran");
+    expect(await run()).toContain("fixture-bundler-ran");
     writeFiles(root, {
       "dist/extensions/new-board/package.json": JSON.stringify({
         name: "@openclaw/new-board",
@@ -539,43 +550,43 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
       }),
       "dist/extensions/new-board/dist/control-ui/generation/index.js": "export {};\n",
     });
-    expect(run()).toContain("fixture-bundler-ran");
+    expect(await run()).toContain("fixture-bundler-ran");
     fs.appendFileSync(
       path.join(root, "dist/extensions/new-board/dist/control-ui/generation/index.js"),
       "// changed native UI\n",
     );
-    expect(run()).toContain("fixture-bundler-ran");
+    expect(await run()).toContain("fixture-bundler-ran");
     for (const manifest of ["invalid JSON", JSON.stringify({ id: " " })]) {
       writeFiles(root, { "dist/extensions/qa-lab/openclaw.plugin.json": manifest });
-      const refused = run(1);
+      const refused = await run(1);
       expect(refused).not.toContain("fixture-bundler-ran");
       expect(refused).not.toContain("reused content cache");
     }
     writeFiles(root, {
       "dist/extensions/qa-lab/openclaw.plugin.json": JSON.stringify({ id: "qa-lab" }),
     });
-    expect(run()).toContain("reused content cache");
+    expect(await run()).toContain("reused content cache");
     const output = path.join(root, "dist/control-ui/index.html");
     const published = fs.readFileSync(output, "utf8");
     writeFiles(root, { "scripts/generate-control-ui-validators.mts": "process.exitCode = 23;\n" });
-    const refused = run(23);
+    const refused = await run(23);
     expect(refused).not.toContain("fixture-bundler-ran");
     expect(refused).not.toContain("reused content cache");
     expect(fs.readFileSync(output, "utf8")).toBe(published);
   });
 
-  it.each([
+  it.for([
     "Vite failure with stale output",
     "success replacing stale output and cleaning dead siblings",
     "EPERM publication failure with stale output",
     "interrupted swap restored before a failed retry",
-  ])("publishes only validated complete output (%s)", (scenario) => {
+  ])("publishes only validated complete output (%s)", async (scenario, { signal }) => {
     const seedSiblings = scenario.startsWith("success");
     const retiredOnly = scenario.startsWith("interrupted");
     const publishDenials = scenario.startsWith("EPERM") ? 100 : 0;
     const viteExit = scenario.startsWith("Vite") || retiredOnly ? 1 : 0;
-    const root = fs.realpathSync(tempDirs.make("openclaw-ui-publication-"));
-    const build = prepareBuildFixture(root);
+    const root = fs.realpathSync(fixtureLifetime.createTempDir("openclaw-ui-publication-"));
+    const build = prepareBuildFixture(root, signal);
     const output = path.join(root, "dist/control-ui");
     const deadPid = 2_147_483_647;
     if (seedSiblings || retiredOnly) {
@@ -658,7 +669,7 @@ require("node:module").syncBuiltinESMExports();
         writeFiles(root, { [`dist/${name}/sentinel`]: name });
       }
     }
-    const result = build.run({ OPENCLAW_CONTROL_UI_BUILD_ID: buildId }, args);
+    const result = await build.run({ OPENCLAW_CONTROL_UI_BUILD_ID: buildId }, args);
     expectExit(result, seedSiblings ? 0 : 1);
     expect(JSON.parse(fs.readFileSync(waitsFile, "utf8"))).toEqual(
       publishDenials ? [100, 200, 400, 800, 1600] : [],
@@ -703,7 +714,6 @@ require("node:module").syncBuiltinESMExports();
           args: ["build", "--mode", "fixture with spaces", "--outDir", staging],
         },
         { tool: "precompressed", out: staging, args: [staging] },
-        { tool: "performance", out: staging, args: ["--report-only", "--dist", staging] },
       ]);
     }
     if (publishDenials) {

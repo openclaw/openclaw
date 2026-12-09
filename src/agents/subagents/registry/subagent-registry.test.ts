@@ -92,6 +92,7 @@ vi.mock("../../../infra/agent-run-registry.js", () => ({
   getAgentRunContext: mocks.getAgentRunContext,
   listAgentRunsForSession: () => [],
   hasLiveAgentRunContext: mocks.hasLiveAgentRunContext,
+  getAgentRunLifecycleGeneration: () => "test-lifecycle",
 }));
 
 vi.mock("../../../config/config.js", () => {

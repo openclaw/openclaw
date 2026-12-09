@@ -1,6 +1,8 @@
 import * as fs from "node:fs";
 import path from "node:path";
-import { Check } from "typebox/value";
+import { isMainThread } from "node:worker_threads";
+import { openRootFileSync, readFileDescriptorBoundedSync } from "@openclaw/fs-safe/advanced";
+import { Compile } from "typebox/compile";
 import { annotationEvidence, annotationProblems } from "./annotations.js";
 import { isOccurrencePeriod, readClaimOccurrence } from "./claim-occurrence.js";
 import {
@@ -42,8 +44,10 @@ import {
 } from "./source-records.js";
 import { temporalProblems } from "./temporal.js";
 export { digest };
+const compileScope = () => Compile(Envelope.properties.scope);
+let scopeValidator: ReturnType<typeof compileScope> | undefined;
 function sameScope(a: unknown, b: Scope): boolean {
-  if (!a || typeof a !== "object" || !Check(Envelope.properties.scope, a)) {
+  if (!a || typeof a !== "object" || !(scopeValidator ??= compileScope()).Check(a)) {
     return false;
   }
   const scope = a;
@@ -95,13 +99,39 @@ export class VaultScanner {
       records: LoadedRecord[],
       scope: Scope,
       evidence: EvidenceInspector,
+      files: ScanCache["files"],
     ) => void,
     private readonly cache?: ScanCache,
   ) {}
-  private read(relative: string) {
-    return readText(this.root, relative, {
-      maxBytes: relative.endsWith(".md") ? RECORD_MAX_BYTES : AUXILIARY_MAX_BYTES,
+  private read(relative: string, directory: Awaited<ReturnType<typeof safeRoot>>) {
+    const maxBytes = relative.endsWith(".md") ? RECORD_MAX_BYTES : AUXILIARY_MAX_BYTES;
+    if (isMainThread) {
+      return readText(directory, relative, { maxBytes });
+    }
+    const opened = openRootFileSync({
+      rootPath: directory.rootDir,
+      rootRealPath: directory.rootReal,
+      absolutePath: path.join(directory.rootDir, relative),
+      boundaryLabel: "Knowledge vault",
+      allowedType: "file",
+      maxBytes,
+      rejectHardlinks: true,
+      symlinks: "reject",
     });
+    if (!opened.ok) {
+      throw new Error("Unsafe vault file", { cause: opened.error });
+    }
+    try {
+      return new TextDecoder("utf-8", { fatal: true }).decode(
+        readFileDescriptorBoundedSync(opened.fd, maxBytes),
+      );
+    } finally {
+      if (opened.close) {
+        opened.close();
+      } else {
+        fs.closeSync(opened.fd);
+      }
+    }
   }
   /** Current catalog. Reuses the cached scan when no record, ontology or cited
    * file changed; otherwise scans, observes and caches a frozen result. Overlay
@@ -213,7 +243,9 @@ export class VaultScanner {
     const add = (file: string, code: string, message: string) =>
       issues.push({ path: file, code, message: message.slice(0, 1000) });
     // Record and auxiliary sizes are independently bounded by the guarded reader.
-    const read = async (file: string) => overlay?.artifacts[file] ?? (await this.read(file));
+    const read = async (file: string) =>
+      overlay?.artifacts[file] ?? (await this.read(file, directory!));
+
     const walk = async (dir = "", depth = 0): Promise<void> => {
       if (depth > 8) {
         throw new Error("Vault directory depth exceeds 8");
@@ -327,12 +359,12 @@ export class VaultScanner {
             if (!match) {
               throw new Error("Expected a closed YAML frontmatter block");
             }
-            let metadata = parseYaml(match[1]!);
+            const authored = parseYaml(match[1]!);
             // A moved/mislabeled record cannot acquire the containing partition's authority.
             const candidate =
-              metadata && typeof metadata === "object"
-                ? "scope" in metadata
-                  ? metadata.scope
+              authored && typeof authored === "object"
+                ? "scope" in authored
+                  ? authored.scope
                   : undefined
                 : undefined;
             if (!sameScope(candidate, this.scope)) {
@@ -342,7 +374,7 @@ export class VaultScanner {
               add(file, "invalid-record", issue);
               continue;
             }
-            metadata = hydrateMetadata(metadata, (p) => {
+            const metadata = hydrateMetadata(authored, (p) => {
               const observedStamp = descriptorStamp(p);
               descriptors.set(p, observedStamp);
               evidence.stamps.set(p, observedStamp);
@@ -355,9 +387,6 @@ export class VaultScanner {
                 throw error;
               }
             });
-            if (!Check(Envelope, metadata)) {
-              throw new Error("Record envelope is invalid");
-            }
             const record: LoadedRecord = {
               id: metadata.id,
               title: metadata.title,
@@ -635,7 +664,7 @@ export class VaultScanner {
       }
     }
     if (!overlay) {
-      this.observe?.(records, this.scope, evidence);
+      this.observe?.(records, this.scope, evidence, parsed);
     }
     const data = {
       records,

@@ -1,4 +1,5 @@
-import { readdirSync } from "node:fs";
+import assert from "node:assert/strict";
+import { readFileSync, readlinkSync, statSync } from "node:fs";
 import { mock } from "node:test";
 import { GCProfiler, getHeapStatistics, setFlagsFromString } from "node:v8";
 import vm from "node:vm";
@@ -28,16 +29,32 @@ const scriptPrototype: {
   runInContext: (this: vm.Script, ...args: Parameters<vm.Script["runInContext"]>) => unknown;
 } = vm.Script.prototype;
 const runInContext = scriptPrototype.runInContext;
+const prefix = new URL(import.meta.url).searchParams.get("threadTrace");
+const trace = prefix && `${prefix}.${readlinkSync("/proc/thread-self").split("/").pop()}`;
 mock.method(
   vm.Script.prototype,
   "runInContext",
   function (this: vm.Script, ...args: Parameters<vm.Script["runInContext"]>) {
-    // Sample while the VM is executing: completed watchdog threads disappear from /proc.
-    const before = new Set(process.platform === "linux" ? readdirSync("/proc/self/task") : []);
     args[0].heapStatistics = getHeapStatistics;
     args[0].collectGarbage = collectGarbage;
-    args[0].watchdogThreads = () => readdirSync("/proc/self/task").filter((id) => !before.has(id));
-    return runInContext.apply(this, args);
+    // strace writes successful clone calls to the creator TID's file before resuming it.
+    const start = trace ? statSync(trace).size : 0;
+    const watchdogThreads = () => {
+      assert.ok(trace, "thread observation requires a traced evaluator");
+      return readFileSync(trace, "utf8")
+        .slice(start)
+        .split("\n")
+        .filter((line) => line.includes("CLONE_THREAD"));
+    };
+    args[0].watchdogThreads = watchdogThreads;
+    try {
+      return runInContext.apply(this, args);
+    } finally {
+      // Controller evaluations may start and join a thread before any guest callback runs.
+      if (trace) {
+        assert.deepEqual(watchdogThreads(), []);
+      }
+    }
   },
 );
 await import("./code-mode-node.worker.js");

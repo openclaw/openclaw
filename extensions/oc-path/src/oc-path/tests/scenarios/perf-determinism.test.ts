@@ -1,3 +1,4 @@
+import { execFileSync } from "node:child_process";
 import { describe, expect, it } from "vitest";
 import { parseMd } from "../../parse.js";
 import { resolveMdOcPath as resolveOcPath } from "../../resolve.js";
@@ -15,9 +16,9 @@ function expectWithinCpuBudget(run: () => void, localCpuBudgetMs: number) {
 
 describe("CPU budgets + determinism", () => {
   it("does not charge off-CPU waits to the synchronous work budget", () => {
-    const waitState = new Int32Array(new SharedArrayBuffer(Int32Array.BYTES_PER_ELEMENT));
     expectWithinCpuBudget(() => {
-      Atomics.wait(waitState, 0, 0, 250);
+      // A long Atomics.wait can run allocator cleanup on the measured thread.
+      execFileSync(process.execPath, ["-e", "setTimeout(() => {}, 250)"], { stdio: "ignore" });
     }, 50);
   });
 

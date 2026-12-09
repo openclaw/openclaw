@@ -53,7 +53,7 @@ scenario:
         - After the second Gateway restart input, perform only checkpoint 3.
         - After the third Gateway restart input, perform the audit and final report.
 
-        For each checkpoint phase, make exactly one ordinary `exec` call with `awaitResults: false`: this checkpoint intentionally suspends until the Gateway replacement, rather than requiring a result first. Its JavaScript must search for `qa_restart_wait`, bind the single match as `target`, explicitly suspend with `await Promise.all([target({}), yield_control("restart checkpoint")])`, and then return only that phase's literal (`CHECKPOINT-1`, `CHECKPOINT-2`, or `CHECKPOINT-3`). `yield_control` is already built in; never search for or redeclare it. Once `exec` reports waiting, call `wait` with its run or cell ID. If `wait` reports that the same cell is still running, keep waiting on that cell until the Gateway restarts. Do not issue another `exec` until a new Gateway restart input arrives. Do not read audit files or write the final report during a checkpoint phase.
+        For each checkpoint phase, make exactly one ordinary `exec` call with `awaitResults: false`: this checkpoint intentionally suspends until the Gateway replacement, rather than requiring a result first. Its JavaScript must search for `qa_restart_wait`, bind the single match as `target`, explicitly suspend with `await Promise.all([target({}), yield_control("restart checkpoint")])`, and then return only that phase's literal (`CHECKPOINT-1`, `CHECKPOINT-2`, or `CHECKPOINT-3`). `yield_control` is already built in; never search for or redeclare it. Once `exec` reports waiting, call `wait` with the returned ID. For a native `cell_id`, set `yield_time_ms: 1000` on each poll so the still-running result is observable before the checkpoint tool finishes. For a `runId`, pass only the run ID. Keep waiting on that same cell until the Gateway restarts. Do not issue another `exec` until a new Gateway restart input arrives. Do not read audit files or write the final report during a checkpoint phase.
 
         A Gateway restart will interrupt each checkpoint wait. A failed, unavailable, expired, or aborted `wait` result after restart is expected checkpoint evidence, not an audit failure; do not retry the old wait. Checkpoint literals are internal tool output. Never echo them or send assistant text during a checkpoint phase.
 
@@ -151,15 +151,16 @@ flow:
         - set: resumeEventCursors
           value:
             expr: "[]"
-        - sendInbound:
-            accountId: default
-            conversation:
-              id: { ref: conversationId }
-              kind: direct
-            senderId: { ref: conversationId }
-            senderName: QA Restart Operator
-            text: { expr: config.prompt }
-          saveAs: inbound
+        # The bus asserts sender IDs. Use the authenticated Gateway client for the task,
+        # and the real qa-channel conversation for delivery, not for operator authority.
+        - call: startAgentRun
+          saveAs: started
+          args:
+            - ref: env
+            - sessionKey: { ref: sessionKey }
+              message: { expr: config.prompt }
+              taskTracking: false
+              to: { expr: "`dm:${conversationId}`" }
         - forEach:
             items: [1, 2, 3]
             item: checkpoint
@@ -173,7 +174,7 @@ flow:
                   - { ref: config.finalMarker }
                   - expr: resumeEventCursors.at(-1)
               - assert:
-                  expr: "checkpointTranscript.userMessageCount >= checkpoint && checkpointTranscript.eventCursor > 0 && (checkpointTranscript.probeTextEndLine ?? 0) > 0"
+                  expr: "checkpointTranscript.userMessageCount === checkpoint && checkpointTranscript.eventCursor > 0 && (checkpointTranscript.probeTextEndLine ?? 0) > 0"
                   message: pending work did not retain the original task transcript
               - call: restartGatewayWithConfigPatch
                 args:
@@ -223,8 +224,8 @@ flow:
           value:
             expr: "state.getSnapshot().messages.slice(startIndex).filter((candidate) => candidate.direction === 'inbound' && candidate.conversation.id === conversationId)"
         - assert:
-            expr: "inboundMatches.length === 1 && inboundMatches[0].id === inbound.id"
-            message: task required another qa-channel inbound message
+            expr: "inboundMatches.length === 0 && finalTranscript.userMessageCount === 4"
+            message: expected only the original request and three resume inputs, without any qa-channel follow-up
         - assert:
             expr: "resumeEventCursors.length === 3 && new Set(resumeEventCursors).size === 3"
             message: each graceful replacement must append one new resume input
@@ -240,4 +241,4 @@ flow:
         - call: assertNoGatewayLogSentinels
           args:
             - since: { ref: gatewayLogCursor }
-      detailsExpr: "`inboundMessageId=${inbound.id} session=${sessionKey} restarts=3 resumeInputs=${resumeEventCursors.length} finalDeliveries=${finalMatches.length}\n${outbound.text}`"
+      detailsExpr: "`originalRunId=${started.runId} session=${sessionKey} restarts=3 resumeInputs=${resumeEventCursors.length} finalDeliveries=${finalMatches.length}\n${outbound.text}`"

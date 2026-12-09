@@ -10,15 +10,24 @@ import {
   clampPositiveTimerTimeoutMs,
   parseStrictFiniteNumber,
 } from "@openclaw/normalization-core/number-coercion";
-import { withTrustedEnvProxyGuardedFetchMode } from "../infra/net/fetch-guard.js";
+import {
+  isManagedProxyActive,
+  withTrustedEnvProxyGuardedFetchMode,
+} from "../infra/net/fetch-guard.js";
 import { wrapGuardedBodyStream } from "../infra/net/guarded-body-stream.js";
 import { shouldUseEnvHttpProxyForUrl } from "../infra/net/proxy-env.js";
 import { formatModelTransportContext } from "../llm/model-transport-context.js";
-import { claimTargetedProbeFetch } from "../llm/provider-rate-limit.js";
+import {
+  claimTargetedProbeFetch,
+  waitForOrdinaryProviderSend,
+} from "../llm/provider-rate-limit.js";
 import type { Model } from "../llm/types.js";
 import { createSubsystemLogger } from "../logging/subsystem.js";
 import { getProviderAuthAuthority } from "../plugins/provider-auth-authority.js";
-import { resolveDebugProxySettings } from "../proxy-capture/env.js";
+import {
+  readDebugProxyChildUpstreamEnv,
+  resolveEnabledDebugProxySettings,
+} from "../proxy-capture/env.js";
 import { isRetryableProviderHttpStatus } from "./failover/retry-evidence.js";
 import {
   formatProviderErrorPayload,
@@ -236,6 +245,7 @@ function buildManagedResponse(
   }
   const wrappedBody = wrapGuardedBodyStream({
     body: response.body,
+    task: "http:provider:body",
     // Lease release must survive a failed guard release so local services do not leak.
     cleanup: () => release().finally(finalizeLocalServiceLease),
     refreshTimeout,
@@ -247,11 +257,15 @@ function buildManagedResponse(
 }
 
 function resolveModelRequestPolicy(model: Model) {
-  const debugProxy = resolveDebugProxySettings();
-  const explicitDebugProxyUrl =
-    debugProxy.enabled && debugProxy.proxyUrl && URL.parse(model.baseUrl)?.protocol === "https:"
-      ? debugProxy.proxyUrl
+  const debugProxy = resolveEnabledDebugProxySettings();
+  const usesHttps = URL.parse(model.baseUrl)?.protocol === "https:";
+  // Guarded HTTPS already forwards captures to the parent. Keep that relay
+  // out of destination routing rather than granting a loopback proxy exception.
+  const proxyEnv =
+    usesHttps && debugProxy?.required && !isManagedProxyActive()
+      ? readDebugProxyChildUpstreamEnv()
       : undefined;
+  const explicitDebugProxyUrl = usesHttps && !proxyEnv ? debugProxy?.proxyUrl : undefined;
   const request = mergeModelProviderRequestOverrides(getModelProviderRequestTransport(model), {
     proxy: explicitDebugProxyUrl
       ? {
@@ -261,7 +275,7 @@ function resolveModelRequestPolicy(model: Model) {
       : undefined,
   });
   const routeFacts = getModelProviderRequestRouteFacts(model);
-  return resolveProviderRequestPolicyConfig({
+  const requestConfig = resolveProviderRequestPolicyConfig({
     provider: model.provider,
     api: model.api,
     baseUrl: model.baseUrl,
@@ -270,6 +284,7 @@ function resolveModelRequestPolicy(model: Model) {
     transport: "stream",
     request,
   });
+  return { requestConfig, proxyEnv };
 }
 
 export function resolveModelRequestTimeoutMs(
@@ -289,7 +304,7 @@ export function buildGuardedModelFetch(
   options?: ModelFetchOptions,
 ): typeof fetch {
   const assertAuthCurrent = getProviderAuthAuthority(model);
-  const requestConfig = resolveModelRequestPolicy(model);
+  const { requestConfig, proxyEnv } = resolveModelRequestPolicy(model);
   const dispatcherPolicy = buildProviderRequestDispatcherPolicy(requestConfig);
   const requestTimeoutMs = resolveModelRequestTimeoutMs(model, timeoutMs);
   return async (input, init) => {
@@ -351,6 +366,7 @@ export function buildGuardedModelFetch(
         },
       },
       dispatcherPolicy,
+      ...(proxyEnv ? { proxyEnv } : {}),
       timeoutMs: requestTimeoutMs,
       ...(baseSignal ? { signal: baseSignal } : {}),
       // Provider transport intentionally keeps the secure default and never
@@ -365,7 +381,7 @@ export function buildGuardedModelFetch(
     };
     let result: Awaited<ReturnType<typeof fetchWithProviderHttpGuard>>;
     const fetchStartedAt = Date.now();
-    const useEnvProxy = !dispatcherPolicy && shouldUseEnvHttpProxyForUrl(url);
+    const useEnvProxy = !dispatcherPolicy && shouldUseEnvHttpProxyForUrl(url, proxyEnv);
     emitModelTransportDebug(
       log,
       `[model-fetch] start provider=${model.provider} api=${model.api} model=${model.id} ` +
@@ -380,6 +396,15 @@ export function buildGuardedModelFetch(
         rawHeaders,
         localServiceSignal,
       );
+      const wait = waitForOrdinaryProviderSend(
+        model,
+        rawHeaders,
+        localServiceSignal,
+        requestTimeoutMs,
+      );
+      if (wait) {
+        await wait;
+      }
       result = await fetchWithProviderHttpGuard(
         useEnvProxy
           ? withTrustedEnvProxyGuardedFetchMode(guardedFetchOptions)

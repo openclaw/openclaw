@@ -221,6 +221,69 @@ suite.define(() => {
     });
   });
 
+  it("hands plugin sign-in to one browser tab without flashing a generic wizard", async () => {
+    await suite.withPage(createSettingsPageOptions(), async ({ page, context }) => {
+      await page.setViewportSize({ width: 400, height: 820 });
+      await page.emulateMedia({ reducedMotion: "reduce" });
+      const authorize = "https://example.test/workboard/authorize";
+      await context.route(authorize, (route) =>
+        route.fulfill({ contentType: "text/html", body: "<h1>Authorize Workboard</h1>" }),
+      );
+      const gateway = await installMockGateway(page, {
+        featureMethods: [...pluginMethods, "mcp.authLogin", "wizard.next", "wizard.cancel"],
+        methodResponses: {
+          ...pluginResponses(),
+          "plugins.inspect": {
+            ...inspection,
+            mcpAuth: [{ serverName: "workboard", state: "requires-authorization" }],
+          },
+          "mcp.authLogin": { done: false, status: "running" },
+          "wizard.next": {
+            done: false,
+            status: "running",
+            step: {
+              id: "authorize",
+              type: "progress",
+              executor: "gateway",
+              externalUrl: authorize,
+            },
+          },
+          "wizard.cancel": { status: "cancelled" },
+        },
+      });
+      await page.goto(`${suite.server.baseUrl}settings/plugins/workboard`);
+      await gateway.setMethodDelay("wizard.next", "forever");
+      await page.getByRole("button", { name: "Sign in to workboard", exact: true }).first().click();
+      await expect.poll(async () => (await gateway.getRequests("wizard.next")).length).toBe(1);
+      const dialog = page.locator("openclaw-modal-dialog dialog");
+      await dialog.getByRole("heading", { name: "Continue in your browser" }).waitFor();
+      expect(await dialog.getByRole("link").count()).toBe(0);
+      const copy = dialog.getByRole("button", { name: "Copy sign-in link" });
+      expect(await copy.isDisabled()).toBe(true);
+      const bounds = () => dialog.boundingBox();
+      const pending = await bounds();
+      if (captureUiProof) {
+        await page.screenshot({ path: path.join(proofDir, "oauth-pending.png") });
+      }
+      await gateway.setMethodDelay("wizard.next", null);
+      await dialog.getByRole("link", { name: "Reopen browser tab" }).waitFor();
+      expect(await copy.isEnabled()).toBe(true);
+      await expect
+        .poll(() =>
+          context
+            .pages()
+            .map((tab) => tab.url())
+            .filter((url) => url === authorize),
+        )
+        .toHaveLength(1);
+      if (captureUiProof) {
+        await page.screenshot({ path: path.join(proofDir, "oauth-ready.png") });
+      }
+      expect(await bounds()).toEqual(pending);
+      await dialog.getByRole("button", { name: "Cancel sign-in" }).click();
+    });
+  });
+
   it("explains MCP sign-in failures and starts a fresh attempt after Close", async () => {
     await suite.withPage(createSettingsPageOptions(), async ({ page, context }) => {
       await context.grantPermissions(["clipboard-read", "clipboard-write"]);

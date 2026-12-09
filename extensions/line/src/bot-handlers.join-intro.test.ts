@@ -74,7 +74,6 @@ async function runEvent(event: webhook.Event, config: LineAccountConfig = {}) {
     channels: { line: { accounts: { work } } },
   };
   const context = {
-    buildContext: buildChannelInboundEventContext,
     cfg,
     account: resolveLineAccount({ cfg, accountId: "work" }),
     runtime: { log: vi.fn(), error: vi.fn(), exit: vi.fn() },
@@ -95,7 +94,11 @@ const groups = (named: GroupConfig, wildcard?: GroupConfig): LineAccountConfig =
 });
 
 beforeEach(() => {
-  setLineRuntime(createPluginRuntimeMock());
+  setLineRuntime(
+    createPluginRuntimeMock({
+      channel: { inbound: { buildContext: buildChannelInboundEventContext } },
+    }),
+  );
   reportJoin.mockClear();
   getGroupSummary.mockReset();
   getGroupSummary.mockResolvedValue({ groupId, groupName: "Incident Response" });

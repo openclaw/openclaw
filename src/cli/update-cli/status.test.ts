@@ -39,6 +39,7 @@ import {
 } from "../../state/openclaw-state-db.js";
 import { resolveOpenClawStateSqlitePath as statePathFor } from "../../state/openclaw-state-db.paths.js";
 import { claimOpenClawStateOwnership } from "../../state/openclaw-state-ownership-operations.js";
+import * as packageWriteAccess from "../../update/package-write-access.js";
 import { VERSION } from "../../version.js";
 import * as restartHealthProbe from "../daemon-cli/restart-health-probe.js";
 import * as shared from "./shared.js";
@@ -124,12 +125,28 @@ async function jsonStatus() {
 
 beforeEach(() => {
   vi.clearAllMocks();
+  vi.spyOn(packageWriteAccess, "canWriteUpdatePackage").mockResolvedValue(true);
   callGateway.mockReset().mockRejectedValue(new Error("Gateway unavailable"));
   service.readCommand.mockResolvedValue(null);
   service.audit.mockResolvedValue({ ok: true, issues: [] });
   const stateDir = tempDirs.make("openclaw-update-status-");
   vi.stubEnv("OPENCLAW_STATE_DIR", stateDir);
   vi.stubEnv("OPENCLAW_CONFIG_PATH", path.join(stateDir, "openclaw.json"));
+});
+
+it("names the service-account write refusal and the selected root update command", async () => {
+  vi.spyOn(configModule, "readSourceConfigBestEffort").mockResolvedValue({
+    update: { channel: "beta", auto: { enabled: true } },
+  });
+  vi.mocked(packageWriteAccess.canWriteUpdatePackage).mockResolvedValue(false);
+
+  await textStatus();
+
+  expectOutput(
+    "Automatic core updates cannot apply",
+    "package is not writable by the service account",
+    "sudo openclaw update --yes --tag beta",
+  );
 });
 
 it.each([
@@ -667,7 +684,7 @@ it.each([true, false])("unreadable migration preserves availability (JSON: %s)",
   }
 });
 
-it("reports retained session migration warnings without an update ledger", async () => {
+it("separates validated import notices from current warnings without changing retained evidence", async () => {
   const stateDir = process.env.OPENCLAW_STATE_DIR!;
   const targets = ["main", "other"].map((agentId) => ({
     agentId,
@@ -690,23 +707,40 @@ it("reports retained session migration warnings without an update ledger", async
     (target, index) =>
       `${target.storePath}: [${warnings[index]!.code}] ${warnings[index]!.message}`,
   );
-  const expectWarnings = async (expected: string[]) => {
+  const expectStatus = async (expected: string[], historical: string[]) => {
     runtime.log.mockClear();
     runtime.writeJson.mockClear();
     const result = await jsonStatus();
     expect(result.migrationWarnings).toEqual(expected);
+    expect(result.historicalMigrationNotices ?? []).toEqual(historical);
     expect(result).not.toHaveProperty("lastRun");
   };
-  await expectWarnings(expectedWarnings);
+  const original = await fs.readFile(first.manifestPath);
+  await expectStatus(expectedWarnings.slice(1), expectedWarnings.slice(0, 1));
+  const output = await textStatus();
+  expect(output).toContain(`Past session import: ${expectedWarnings[0]}`);
+  expect(output).not.toContain(`Warning: ${expectedWarnings[0]}`);
+  expect(output).toContain(`Warning: ${expectedWarnings[1]}`);
+  expect(await fs.readFile(first.manifestPath)).toEqual(original);
+
+  first.manifest.failedAt = first.manifest.completedAt;
+  writeMigration(first);
+  await expectStatus(expectedWarnings, []);
+  delete first.manifest.failedAt;
+  for (const validationBeforeArchive of ["not_run", "failed"] as const) {
+    updateMigration(first, targets[0]!, [warnings[0]!], { validationBeforeArchive });
+    await expectStatus(expectedWarnings, []);
+  }
+  updateMigration(first, targets[0]!, [warnings[0]!], { validationBeforeArchive: "passed" });
 
   vi.spyOn(Date, "now").mockReturnValue(Date.now() + 1_000);
   const retry = createMigration(process.env, [targets[0]!]);
-  await expectWarnings(expectedWarnings);
+  await expectStatus(expectedWarnings.slice(1), expectedWarnings.slice(0, 1));
   retry.manifest.completedAt = new Date().toISOString();
   updateMigration(retry, targets[0]!, [], {
     validationBeforeArchive: "passed",
   });
-  await expectWarnings(expectedWarnings.slice(1));
+  await expectStatus(expectedWarnings.slice(1), []);
 });
 
 it("preserves readable history when reconciliation is refused", async () => {

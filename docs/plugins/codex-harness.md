@@ -647,8 +647,10 @@ side-run restrictions. Native descendants retain host-captured request custody
 after their foreground parent finishes; restored observations without that
 custody cannot acquire cancellation authority from session or run IDs alone.
 
-With the OpenClaw sandbox
-exec-server, cleanup stops the concrete processes admitted by that turn and
+With the OpenClaw sandbox exec-server, each admitted sandbox context keeps its
+local execution endpoint until its owned Codex process exits. For an externally
+owned app-server, the endpoint stays open until Gateway shutdown. Turn cleanup
+stops the concrete processes admitted by that turn and
 preserves independent background work in the same reused thread. Each process
 retains its original source until settlement, including after foreground
 completion. Visitor Access expiry and revocation stop the guest's retained

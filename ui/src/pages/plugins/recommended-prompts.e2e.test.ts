@@ -613,6 +613,32 @@ describeControlUiE2e("recommended plugin prompts (mock Gateway boundary)", () =>
       }
       await proof(page, "enable-consent");
       await gateway.deferNext("plugins.setEnabled");
+      await enable.evaluate((original) => {
+        const record = (event?: Event) => {
+          const target = event?.composedPath()[0];
+          const element = target instanceof Element ? target : null;
+          const control = element?.closest("button, [role=switch]");
+          const label = control?.getAttribute("aria-label") ?? control?.textContent;
+          const panel = document.querySelector("[data-plugin-consent]");
+          const confirm = panel?.querySelector("button.primary");
+          console.debug(
+            "[plugin-consent]",
+            JSON.stringify({
+              event: event?.type ?? "armed",
+              target: element?.localName,
+              classes: element?.getAttribute("class")?.slice(0, 100),
+              control: label?.trim().slice(0, 80),
+              dialogOpen: panel?.closest("dialog")?.open ?? false,
+              confirmDisabled: confirm?.matches(":disabled, [aria-disabled=true]") ?? null,
+              originalConfirm: confirm === original,
+            }),
+          );
+        };
+        record();
+        for (const type of ["pointerdown", "pointerup", "click"]) {
+          window.addEventListener(type, record, { capture: true, once: true });
+        }
+      });
       await enable.click();
       expect((await gateway.waitForRequest("plugins.setEnabled", { after: 2 })).params).toEqual({
         pluginId: "calendar-plus",

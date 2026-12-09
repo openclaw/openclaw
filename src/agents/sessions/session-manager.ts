@@ -91,6 +91,7 @@ import {
 } from "./session-persistence-operation.js";
 
 export { CURRENT_SESSION_VERSION };
+
 export {
   buildSessionContext,
   getLatestCompactionEntry,
@@ -106,6 +107,28 @@ export type {
   SessionLeafControl,
   SessionMessageEntry,
 } from "./session-manager-types.js";
+
+/** End of the copied path in this view, unless a child reset or compaction replaced it. */
+export function findInheritedBranchEnd(
+  manager: SessionManager,
+  branch: SessionEntry[],
+  through = manager.getHeader()?.inheritedThrough,
+): number {
+  if (!through?.length) {
+    return -1;
+  }
+  // Model and navigation views may hydrate different rows. Match local entry IDs.
+  const copied = new Set(
+    through.flatMap((id) =>
+      manager[sessionManagerReadTranscriptBranch](id).map((entry) => entry.id),
+    ),
+  );
+  const end = branch.findLastIndex((entry) => copied.has(entry.id));
+  return end >= 0 &&
+    branch.slice(end + 1).some((e) => e.type === "compaction" || e.type === "reset")
+    ? -1
+    : end;
+}
 
 export class SessionManager extends SessionManagerBranching {
   private preparedInitialContext?: { branch: SessionEntry[]; writeToken: string; view: object };
@@ -149,19 +172,8 @@ export class SessionManager extends SessionManagerBranching {
       const through = this.getHeader()?.inheritedThrough;
       this[sessionManagerInheritedMessages] = through?.length
         ? () => {
-            // Model and navigation views may hydrate different rows. Match local entry IDs,
-            // not text, timestamps, or a source-session lookup. New child rows never qualify.
-            const copied = new Set(
-              through.flatMap((id) =>
-                this[sessionManagerReadTranscriptBranch](id).map((entry) => entry.id),
-              ),
-            );
-            const end = branch.findLastIndex((entry) => copied.has(entry.id));
-            // A child reset or compaction now owns the replay window, including its kept entries.
-            return end < 0 ||
-              branch
-                .slice(end + 1)
-                .some((entry) => entry.type === "compaction" || entry.type === "reset")
+            const end = findInheritedBranchEnd(this, branch, through);
+            return end < 0
               ? undefined
               : new WeakSet(
                   branch

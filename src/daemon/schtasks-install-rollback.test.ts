@@ -1,4 +1,5 @@
 import fs from "node:fs/promises";
+import { createServer } from "node:net";
 import path from "node:path";
 import { PassThrough } from "node:stream";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
@@ -6,6 +7,7 @@ import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import { createNpmTarget, writePackageRoot } from "../infra/package-update-steps.test-support.js";
 import type { PackageUpdateTransaction } from "../infra/package-update-swap-contract.js";
 import { swapStagedPackageInstall } from "../infra/package-update-swap.js";
+import { listenServer } from "../infra/ports.test-support.js";
 import { resolveNpmGlobalPrefixLayoutFromPrefix } from "../infra/update-npm-prefix.js";
 import { installDurableServiceCli } from "./durable-service-entrypoint.js";
 import { installScheduledTask, stageScheduledTask } from "./schtasks-install.js";
@@ -171,6 +173,22 @@ it.each([false, true])(
     expect(f.args.warn).not.toHaveBeenCalled();
   },
 );
+
+it("leaves a running task untouched when its new port is occupied", async ({ skip }) => {
+  const f = await fixture(true);
+  native.probe.mockReturnValue({ status: "found", state: 4, enabled: true });
+  await using listener = createServer();
+  const { port } = await listenServer(skip, listener, 0, "127.0.0.1");
+  await expect(
+    installScheduledTask({
+      ...f.args,
+      env: { ...f.args.env, OPENCLAW_GATEWAY_PORT: "18789" },
+      programArguments: [...f.args.programArguments, "--port", String(port)],
+    }),
+  ).rejects.toThrow(String(port));
+  expect(native.stop).not.toHaveBeenCalled();
+  await f.assertRestored();
+});
 
 it.each(
   ["runtime", "arguments", "environment"].flatMap((change) => [
@@ -442,32 +460,26 @@ it("leaves both original launchers intact when staging cannot capture the hidden
   expect((await fs.stat(launcherPath)).isDirectory()).toBe(true);
 });
 
-it.each(["registration", "xml-upgrade"])("preserves recovery when %s fails", async (failure) => {
-  const { args, scriptPath, assertRestored, assertBackups } = await fixture();
+it("keeps the registration and recovery when the XML upgrade is rejected", async () => {
+  const { args, scriptPath, registration, assertBackups } = await fixture();
   const execute = native.exec.getMockImplementation()!;
   native.exec.mockImplementation(async (command) =>
-    command[0] === "/Create" || (failure === "registration" && command[0] === "/Change")
+    command[0] === "/Create"
       ? { code: 2, stdout: "", stderr: "registration rejected" }
       : execute(command),
   );
-  const installation = installScheduledTask(args);
-  if (failure === "xml-upgrade") {
-    await expect(installation).resolves.toEqual({ scriptPath });
-    expect(args.warn).toHaveBeenCalledWith(
-      expect.stringMatching(
-        /launch command.*refreshed.*XML settings.*battery settings.*not.*registration rejected.*Inspect Task Scheduler.*retry the service installation/u,
-      ),
-    );
-    expect(native.run).toHaveBeenCalledOnce();
-    expect((await readScheduledTaskCommand(args.env))?.programArguments).toEqual(
-      args.programArguments,
-    );
-  } else {
-    await expect(installation).rejects.toThrow("registration rejected");
-    await assertRestored();
-    expect(native.run).not.toHaveBeenCalled();
-    expect(args.warn).not.toHaveBeenCalled();
-  }
+  await expect(installScheduledTask(args)).resolves.toEqual({ scriptPath });
+  expect(args.warn).toHaveBeenCalledWith(
+    expect.stringMatching(
+      /left unchanged.*battery settings.*registration rejected.*Inspect Task Scheduler.*retry the service installation/u,
+    ),
+  );
+  expect(registration.xml).toBe(originalXml);
+  expect(native.exec.mock.calls.some(([command]) => command[0] === "/Change")).toBe(false);
+  expect(native.run).toHaveBeenCalledOnce();
+  expect((await readScheduledTaskCommand(args.env))?.programArguments).toEqual(
+    args.programArguments,
+  );
   await assertBackups();
 });
 
@@ -545,13 +557,12 @@ it.each([
     .filter((command) => command[0] !== "/Query");
   if (phase === "during-activation" || phase === "after-registration") {
     expect(mutations.map((command) => command[0])).toEqual([
-      "/Change",
       "/Create",
       "/Change",
       "/End",
       "/Create",
     ]);
-    expect(mutations[2]).toContain("/DISABLE");
+    expect(mutations[1]).toContain("/DISABLE");
   } else {
     expect(mutations).toEqual([]);
     expect(native.run).not.toHaveBeenCalled();

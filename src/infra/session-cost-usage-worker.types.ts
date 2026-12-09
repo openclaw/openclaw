@@ -1,7 +1,15 @@
 import type { ModelCostConfig } from "@openclaw/llm-core";
 import type { OpenClawStateWorkerErrorPayload } from "../state/openclaw-state-worker-error.js";
 import type { SessionCostUsageRollupRow } from "./session-cost-usage-cache.kernel.js";
+import type {
+  UsageLatencyOperation,
+  UsageLatencyResult,
+} from "./session-cost-usage-latency.worker.js";
 import type { UsageOverviewBatch } from "./session-cost-usage-overview-batch.js";
+import type {
+  UsageOverviewSqlOperation,
+  UsageOverviewSqlResult,
+} from "./session-cost-usage-overview-sql.worker.js";
 import type { SessionUsageRowsWrite } from "./session-cost-usage-partitions.worker.js";
 import type { UsageCostQuarterBackfillRow } from "./session-cost-usage-quarters.worker.js";
 import type { SessionUsageRows } from "./session-cost-usage-rows.js";
@@ -79,6 +87,8 @@ export type UsageCostWorkerOperation =
       stores: Array<{ agentId: string; storePath: string }>;
       includeUntimestamped?: boolean;
     } & UsageCostWorkerRange)
+  | UsageOverviewSqlOperation
+  | UsageLatencyOperation
   | {
       kind: "refresh";
       pricingFingerprint: string;
@@ -109,6 +119,8 @@ export type UsageCostWorkerResult =
       kind: "inventory";
       files: Array<Pick<UsageCostTranscriptFile, "kind" | "sourcePath" | "sessionId" | "mtimeMs">>;
     }
+  | UsageOverviewSqlResult
+  | UsageLatencyResult
   | {
       kind: "summary";
       summary: CostUsageSummary;

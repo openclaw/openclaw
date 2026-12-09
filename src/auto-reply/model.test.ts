@@ -20,6 +20,26 @@ describe("extractModelDirective", () => {
     expect(parsed).toMatchObject({ hasDirective: true, rawModel, rawRuntime, cleaned });
   });
 
+  it.each([
+    "vllm/qwen -g",
+    "vllm/qwen --agent",
+    "vllm/qwen --runtime codex",
+    "vllm/qwen@work",
+    'vllm/qwen "quoted"\\name\n-g',
+  ])("preserves JSON-quoted model data: %j", (rawModel) => {
+    expect(
+      extractModelDirective(`/model ${JSON.stringify(rawModel)} --runtime auto`),
+    ).toMatchObject({
+      hasDirective: true,
+      rawModel,
+      rawProfile: undefined,
+      rawRuntime: "auto",
+      scope: undefined,
+      scopeConflict: false,
+      cleaned: "",
+    });
+  });
+
   it("allows profile overrides after OpenRouter preset paths", () => {
     expect(extractModelDirective("/model openrouter/@preset/kimi-2-5@work")).toMatchObject({
       hasDirective: true,

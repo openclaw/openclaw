@@ -4,11 +4,22 @@ import {
   SessionCreatedActorSchema,
   SessionRowSchema,
 } from "../../../packages/gateway-protocol/src/schema/sessions-row.js";
+import { GATEWAY_OWNER_PROFILE_ID } from "../../../packages/gateway-protocol/src/schema/user-profile-constants.js";
 import { getRuntimeConfig } from "../../config/config.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import type { GatewaySessionRow } from "../../gateway/session-utils.types.js";
+import {
+  isPrivateSessionAudience,
+  type SessionCreatorReads,
+} from "../../plugin-sdk/session-visibility-internal.js";
+import { resolveSessionToolsVisibility } from "../../plugin-sdk/session-visibility.js";
 import { parseRawSessionConversationRef } from "../../sessions/session-key-utils.js";
 import { stringEnum } from "../schema/typebox.js";
+import { resolveGatewayToolOperatorSelection } from "./gateway-caller-context.js";
+import {
+  callAgentToolGatewayRequest,
+  type AgentToolGatewayRequestCaller,
+} from "./in-process-gateway.js";
 import {
   createAgentToAgentPolicy,
   resolveEffectiveSessionToolsVisibility,
@@ -132,6 +143,43 @@ export function resolveSessionToolContext(opts?: {
       requesterAgentId: opts?.requesterAgentIdOverride ?? opts?.agentId,
       sandboxed: opts?.sandboxed,
     }),
+  };
+}
+
+/**
+ * Admit one read call. Under the sandbox spawn-tree clamp, the authenticated requester may also
+ * read sessions they created, decided per row by the visibility owner. The current session's
+ * audience is read once here: results land in its transcript.
+ */
+export async function resolveSessionReadToolContext(
+  opts: Parameters<typeof resolveSessionToolContext>[0],
+  callGateway: AgentToolGatewayRequestCaller = callAgentToolGatewayRequest,
+) {
+  const context = resolveSessionToolContext(opts);
+  let creatorReads: SessionCreatorReads | undefined;
+  const profileId = resolveGatewayToolOperatorSelection().operatorAuthority?.profileId;
+  // The Gateway owner is owner-equivalent on every session, so its sharing role names no creator.
+  if (
+    context.restrictToSpawned &&
+    !opts?.sessionReadScopeKey &&
+    profileId &&
+    profileId !== GATEWAY_OWNER_PROFILE_ID
+  ) {
+    const current = await callGateway<{ session?: { visibility?: string; chatType?: string } }>({
+      method: "sessions.describe",
+      params: { key: context.effectiveRequesterKey },
+    }).catch(() => undefined);
+    creatorReads = {
+      visibility: resolveSessionToolsVisibility(context.cfg),
+      privateAudience: isPrivateSessionAudience(current?.session ?? {}),
+      config: context.cfg,
+    };
+  }
+  // Creator rows are outside the spawn tree; discovery must not pre-drop them.
+  return {
+    ...context,
+    restrictToSpawned: context.restrictToSpawned && !creatorReads,
+    creatorReads,
   };
 }
 

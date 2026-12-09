@@ -29,6 +29,7 @@ import { DEVICE_WORKER_PROVIDER_ID } from "../worker-environments/device-provide
 import { deviceUnavailableText } from "../worker-environments/device-provider.js";
 import { composePlacementAuthorization } from "../worker-environments/placement-authorization.js";
 import {
+  isPairedDeviceDestination,
   resolveProjectProfileDestination,
   resolveWorkerPlacementDestination,
 } from "../worker-environments/placement-destination.js";
@@ -61,6 +62,9 @@ function respondInvalidWorkerSession(respond: RespondFn, message: string): void 
 }
 
 const MAX_AUTO_DEVICE_PLACEMENT_ATTEMPTS = 3;
+// A paired device runs the session's tools on that machine, outside any sandbox.
+const REQUIRED_SANDBOX_DEVICE_ERROR =
+  "This session requires a sandbox, and a paired device runs its tools outside one. Keep it on the Gateway or choose a cloud worker.";
 
 async function withWorkerSessionTarget(
   method: "dispatch" | "move" | "reclaim",
@@ -249,6 +253,13 @@ export const sessionDispatchHandlers: GatewayRequestHandlers = {
       assertCloudProfileAllowed();
       let { dispatchTarget } = resolved;
       if (
+        entry.sandbox === "required" &&
+        (params.autoDevice === true || isPairedDeviceDestination(cfg, dispatchTarget))
+      ) {
+        respondInvalidWorkerSession(respond, REQUIRED_SANDBOX_DEVICE_ERROR);
+        return;
+      }
+      if (
         entry.deviceFolder &&
         (params.autoDevice === true ||
           params.profileId !== undefined ||
@@ -417,6 +428,11 @@ export const sessionDispatchHandlers: GatewayRequestHandlers = {
           respondWorkerDispatchError(error, respond);
           return;
         }
+        // The repository's default profile can be a paired device too.
+        if (entry.sandbox === "required" && isPairedDeviceDestination(cfg, dispatchTarget)) {
+          respondInvalidWorkerSession(respond, REQUIRED_SANDBOX_DEVICE_ERROR);
+          return;
+        }
       }
       if (!dispatchTarget) {
         respondInvalidWorkerSession(respond, "worker dispatch target is missing");
@@ -563,8 +579,16 @@ export const sessionDispatchHandlers: GatewayRequestHandlers = {
       return;
     }
     return withWorkerSessionTarget("move", params, context, respond, async (resolved) => {
-      const { entry, session, service: placementService } = resolved;
+      const { cfg, entry, session, service: placementService } = resolved;
       const { sessionId, sessionKey } = session;
+      if (
+        entry.sandbox === "required" &&
+        params.target.kind !== "gateway" &&
+        isPairedDeviceDestination(cfg, params.target)
+      ) {
+        respondInvalidWorkerSession(respond, REQUIRED_SANDBOX_DEVICE_ERROR);
+        return;
+      }
       if (entry.deviceFolder) {
         respondInvalidWorkerSession(
           respond,

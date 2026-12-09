@@ -168,6 +168,7 @@ if [ "$UPGRADE_TARGET_TRAIN" = extended-stable ]; then
   chmod 0755 "$UPGRADE_SCENARIO_STAGE"
   UPGRADE_SCENARIO_ARGS+=(
     -v "$UPGRADE_SCENARIO_STAGE:/app/scripts/e2e/lib/upgrade-survivor:ro"
+    -v "$HARNESS_ROOT_DIR/extensions/qa-lab/update-oracle.ts:/tmp/openclaw-release-harness/extensions/qa-lab/update-oracle.ts:ro"
     -v "$UPGRADE_NPM_REGISTRY_SERVER:/app/scripts/e2e/lib/plugins/npm-registry-server.mjs:ro"
     -v "$UPGRADE_NPM_PUBLISH_PLAN:/app/scripts/lib/npm-publish-plan.mjs:ro"
     -v "$UPGRADE_BOUNDED_RESPONSE:/app/scripts/lib/bounded-response.mjs:ro"
@@ -987,6 +988,10 @@ fi
 echo "Running package update against the mounted tarball..."
 TRUSTED_DIAGNOSTICS="${OPENCLAW_UPGRADE_SURVIVOR_TRUSTED_DIAGNOSTICS:-$PWD/scripts/e2e/lib/upgrade-survivor/diagnostics.mjs}"
 CURRENT_PHASE="update-candidate"
+trial_file="$OPENCLAW_STATE_DIR/git-install/releases/.trial"
+[ ! -e "$trial_file" ] || { echo "Unexpected release trial before the fresh-state update" >&2; exit 1; }
+candidate_identity="$OPENCLAW_UPGRADE_SURVIVOR_ARTIFACT_ROOT/candidate-build.json"
+tar -xOf "$OPENCLAW_CURRENT_PACKAGE_TGZ" package/dist/build-info.json >"$candidate_identity"
 update_args=(update --tag "${OPENCLAW_CURRENT_PACKAGE_TGZ:?missing OPENCLAW_CURRENT_PACKAGE_TGZ}" --yes --json)
 if [ "$UPDATE_RESTART_MODE" != "auto-auth" ]; then
   update_args+=(--no-restart)
@@ -1077,7 +1082,8 @@ if [ "$status_seconds" -gt "$STATUS_BUDGET" ]; then
     exit 1
   fi
 fi
-node scripts/e2e/lib/upgrade-survivor/assertions.mjs assert-status-json "$OPENCLAW_UPGRADE_SURVIVOR_ARTIFACT_ROOT/status.json"
+node "$TRUSTED_ASSERTIONS" assert-status-json "$OPENCLAW_UPGRADE_SURVIVOR_ARTIFACT_ROOT/status.json" \
+  "$candidate_identity" "$trial_file" "$OPENCLAW_UPGRADE_SURVIVOR_ARTIFACT_ROOT/update.json"
 
 echo "Upgrade survivor Docker E2E passed scenario=${OPENCLAW_UPGRADE_SURVIVOR_SCENARIO:-base} updateRestartMode=${UPDATE_RESTART_MODE} startup=${startup_summary} status=${status_seconds}s."
 run_completed="1"

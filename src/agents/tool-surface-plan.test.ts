@@ -1,19 +1,22 @@
-import { describe, expect, it, vi } from "vitest";
+import { describe, expect, it, onTestFinished, vi } from "vitest";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
+import { setPluginToolMeta } from "../plugins/tool-metadata.js";
 import { runWithAgentRingZeroTools } from "./agent-tools.ring-zero-context.js";
+import { createCodeModeHarness } from "./code-mode.test-support.js";
 import { createAgentHarnessToolSurfaceRuntimeCore } from "./harness/tool-surface-bridge.js";
 import * as modelProfiles from "./model-profiles/built-in.js";
 import { createStubTool } from "./test-helpers/agent-tool-stubs.js";
+import { clearToolSearchCatalog } from "./tool-search-catalog.js";
 import {
   createToolSearchCatalogRef,
   createToolSearchTools,
   type ToolSearchCatalogToolExecutor,
 } from "./tool-search.js";
 import {
-  applyAgentToolSurfaceCatalog,
   prepareAgentToolSurfacePresentation,
   resolveAgentToolSurfacePlan,
-} from "./tool-surface-plan.js";
+} from "./tool-surface-model-plan.js";
+import { applyAgentToolSurfaceCatalog } from "./tool-surface-plan.js";
 import { createProgressCardTool } from "./tools/progress-card-tool.js";
 
 // Params type stays module-local in production; derive it so the test cannot
@@ -471,6 +474,67 @@ describe("applyAgentToolSurfaceCatalog", () => {
     );
     expect(result.catalogToolCount).toBe(2);
     expect(config.tools).toBeUndefined();
+  });
+
+  it("splits the always-loaded budget fairly across plugins and keeps the rest searchable", () => {
+    const pluginTool = (pluginId: string, name: string, descriptionChars: number, rank = 0) => {
+      const tool = { ...createStubTool(name), description: "x".repeat(descriptionChars) };
+      setPluginToolMeta(tool, { pluginId, optional: false, alwaysLoadedRank: rank });
+      return tool;
+    };
+    const config: OpenClawConfig = {};
+    const plan = resolveAgentToolSurfacePlan({
+      ...basePlanParams,
+      config,
+      codeModeOverride: false,
+    });
+    const catalogRef = createToolSearchCatalogRef();
+    const result = applyAgentToolSurfaceCatalog({
+      tools: [
+        ...createToolSearchTools({ config, catalogRef, executeTool }),
+        pluginTool("zeta", "zeta_second", 500, 1),
+        pluginTool("zeta", "zeta_first", 500, 0),
+        pluginTool("alpha", "alpha_third", 5_000, 2),
+        pluginTool("alpha", "alpha_second", 2_600, 1),
+        pluginTool("alpha", "alpha_first", 6_500, 0),
+        pluginTool("beta", "beta_big", 6_200),
+        createStubTool("plugin_default"),
+      ],
+      config,
+      ...plan,
+      catalogRef,
+    });
+
+    expect(result.tools.map((tool) => tool.name)).toEqual([
+      "tool_search",
+      "tool_describe",
+      "dispatch_action",
+      "zeta_second",
+      "zeta_first",
+      "alpha_second",
+      "alpha_first",
+    ]);
+    expect(catalogRef.current?.entries.map((entry) => entry.name)).toEqual(
+      expect.arrayContaining(["alpha_third", "beta_big", "plugin_default"]),
+    );
+  });
+
+  it("keeps progress_card inside Code Mode so work cells can update the card", () => {
+    const harness = createCodeModeHarness();
+    const progressCard = createProgressCardTool();
+    const result = applyAgentToolSurfaceCatalog({
+      ...harness.ctx,
+      tools: [...harness.tools, progressCard, createStubTool("message")],
+      toolSearchRuntimeConfig: harness.ctx.config,
+      codeModeControlsEnabled: true,
+      toolSearchConfig: resolveAgentToolSurfacePlan(basePlanParams).toolSearchConfig,
+    });
+    onTestFinished(() => clearToolSearchCatalog(harness.ctx));
+
+    expect(result.tools.map((tool) => tool.name)).toEqual(["exec", "wait", "message"]);
+    expect(harness.catalogRef.current?.entries.map((entry) => entry.name)).toContain(
+      "progress_card",
+    );
   });
 
   it("uses the schema-directory catalog in directory mode", () => {

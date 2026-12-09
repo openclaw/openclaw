@@ -616,6 +616,7 @@ export async function finalizeDispatchAndAudit(state: ExecuteDispatchReadyState)
     queuedFinal,
     counts,
     ...(state.resolvedCommandReply && !agentRunTerminalOutcome ? { commandReply: true } : {}),
+    ...(queueCapRejected ? { queueCapRejected: true as const } : {}),
     ...(collaborativeSteeringRefused ? { collaborativeSteeringRefused: true as const } : {}),
     ...(state.routeState.sessionMetadataChangesForResult
       ? { sessionMetadataChanges: state.routeState.sessionMetadataChangesForResult }

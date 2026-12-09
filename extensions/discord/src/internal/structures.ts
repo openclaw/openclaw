@@ -189,7 +189,7 @@ export type DiscordChannel = APIChannel & {
   rawData?: APIChannel;
   guildId?: string;
   guild?: Guild;
-  name?: string;
+  name?: string | null;
   parentId?: string | null;
   ownerId?: string | null;
 };

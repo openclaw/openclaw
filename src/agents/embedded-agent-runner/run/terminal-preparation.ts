@@ -249,6 +249,7 @@ export function prepareEmbeddedRunTerminal(input: {
   const payloads = buildEmbeddedRunPayloads({
     rateLimitRetriesExhausted: input.rateLimitRetriesExhausted,
     ...attempt,
+    cleanYield,
     agentTerminal: isEmbeddedRunTerminalInterrupted(input.terminalState.outcome)
       ? undefined
       : attempt.agentTerminal,
@@ -339,6 +340,7 @@ export function prepareEmbeddedRunTerminal(input: {
             // Preserve harness provenance through terminal delivery. Without it,
             // message-tool-only routes silently drop native runtime artifacts.
             hostOwnedToolMediaUrls: attempt.hostOwnedToolMediaUrls,
+            inspectedImageUrls: attempt.inspectedImageUrls,
             toolAutoDeliveryMediaUrls: getCoreTtsAttemptResultMediaUrls(
               attempt,
               attempt.toolMediaUrls,
@@ -420,6 +422,7 @@ export function prepareEmbeddedRunTerminal(input: {
     trigger: runParams.trigger,
     codeModeEngaged: attempt.codeModeEngaged,
     lastToolError: attempt.lastToolError,
+    toolsAllow: runParams.toolsAllow,
   });
   return {
     agentMeta,

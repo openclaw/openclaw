@@ -6,7 +6,7 @@ read_when:
 title: "Background exec and process tool"
 ---
 
-OpenClaw runs shell commands through the `exec` tool. Ordinary long-running tasks stay in memory; opt-in [durable processes](/gateway/background-process#durable-processes) on a Linux or macOS Gateway retain ownership across Gateway restarts. The `process` tool manages background sessions from gateway, sandbox, and worker-local execution. Remote `host=node` calls use synchronous `system.run` and never create a process session, even when `process` is enabled.
+OpenClaw runs shell commands through the `exec` tool. Ordinary long-running tasks stay in memory; `background: true` services on a Linux or macOS Gateway run as [durable processes](/gateway/background-process#durable-processes) that retain ownership across Gateway restarts. The `process` tool manages background sessions from gateway, sandbox, and worker-local execution. Remote `host=node` calls use synchronous `system.run` and never create a process session, even when `process` is enabled.
 
 ## exec tool
 
@@ -18,8 +18,7 @@ Parameters:
 | `workdir`        | Working directory; omit to use the default cwd.                                                                                                                                                                                                                                                                                                                                                               |
 | `env`            | Extra environment variables for the command.                                                                                                                                                                                                                                                                                                                                                                  |
 | `yieldMs`        | Milliseconds before returning a handle for an ordinary command (default 10000).                                                                                                                                                                                                                                                                                                                               |
-| `background`     | Start a deliberately independent service immediately.                                                                                                                                                                                                                                                                                                                                                         |
-| `durable`        | Survive Gateway restarts as a systemd user service (Linux) or launchd job (macOS); requires explicit `background: true` or `yieldMs`.                                                                                                                                                                                                                                                                         |
+| `background`     | Start a deliberately independent service immediately. On a supported Linux or macOS Gateway it survives Gateway restarts.                                                                                                                                                                                                                                                                                     |
 | `timeoutSeconds` | Seconds before the call returns (default `tools.exec.timeoutSeconds`; for `background: true`, none unless configured). Below the configured default, with a handle available, it returns the running handle and the process keeps running until the default; with `awaitResults`, on a node host or without the `process` tool it kills the process. Larger values extend the kill deadline; `0` disables it. |
 | `pty`            | Run in a pseudo-terminal when available (TTY-required CLIs, coding agents).                                                                                                                                                                                                                                                                                                                                   |
 | `elevated`       | Run outside the sandbox if elevated mode is enabled/allowed (`gateway` by default, or `node` when the exec target is `node`).                                                                                                                                                                                                                                                                                 |
@@ -32,7 +31,7 @@ Behavior:
 - Set `awaitResults: true` when a command result is needed to finish the task. It stays an owned tool call through process settlement and terminal collection instead of returning an uncollected background handle. This works with `notifyOnExit=false`; no completion notification is enabled. `awaitResults: true` cannot be combined with `background: true`, which explicitly selects an independently running service. Run, tool, and process deadlines still apply. In OpenClaw Code Mode, the cell retains required calls and resumes on their settlement without model polling.
 - When backgrounded (explicit or via `yieldMs` timeout), the tool returns `status: "running"` + `sessionId` and a short output tail. On the Gateway and in its sandbox, a yielded handle does not make an ordinary command independent: the browser's **Stop** button and typed `/stop` cancel the selected request's commands. Stop waits for process cleanup and reports when cleanup could not be confirmed. Completed output remains available, and canceled commands do not emit a new completion notification. Managed workers retain the separate behavior described below.
 - One session can run at most 16 services, and the Gateway at most 64. Services are `background: true` sessions. At the limit, a new `background: true` start fails. Processes that a foreground command leaves running are always tracked, but they do not count toward the limit and OpenClaw never stops one for capacity. OpenClaw never stops an older process to make room. A `background: true` start holds its slot from admission until it is running, so concurrent starts cannot pass the limit. A process whose stop OpenClaw cannot confirm (for example, a signal is denied) stays tracked, and the result says so. Use `process list` and `process kill` to free a slot.
-- Use `background: true` only for a deliberately independent service. Request Stop leaves that service running; use its process handle to stop it separately. Resetting, starting a new, deleting or archiving the session stops it, because nothing would manage it afterwards. A hidden subagent's services and leftover processes stop when the subagent finishes, fails or is stopped; use `durable: true` or start the service from the parent session to keep it. Normal turn completion also preserves ordinary commands that are still running. When a one-shot `openclaw agent --local` run ends, it hands its `background: true` services off without stopping them, and stops only work that is still in flight.
+- Use `background: true` only for a deliberately independent service. Request Stop leaves that service running; use its process handle to stop it separately. Resetting, starting a new, deleting or archiving the session stops it, because nothing would manage it afterwards. A hidden subagent's services and leftover processes stop when the subagent finishes, fails or is stopped; start the service from the parent session to keep it. Normal turn completion also preserves ordinary commands that are still running. When a one-shot `openclaw agent --local` run ends, it hands its `background: true` services off without stopping them, and stops only work that is still in flight.
 - Launch failures return the operating-system error and release worker cleanup even when no process starts.
 - Ordinary non-PTY Gateway-hosted exec on Linux and macOS completes when its root command exits, after up to 250 ms to drain output. Later descendant output is discarded. Completion does not terminate processes that the command deliberately left running (`cmd &`, `nohup`, `setsid`, `disown`, or a daemon that forks itself away, such as `nginx` or `sshd`). Each one, and each of its descendants, becomes a background session: the tool result names its process ID and session ID as a warning ahead of the command output (`warningText` for Code Mode callers), `process list` shows it, and `process kill` stops it by process identity. OpenClaw drops a session when its process exits (checked every 5 seconds), stops these processes when the session is reset, deleted or archived, or when the hidden subagent that started them ends, and stops them when the Gateway stops. Only a one-shot `openclaw agent --local` run leaves them running when it exits, and it prints them. OpenClaw discards their later output to the command's stdout and stderr, so send it to a file to keep it. While they keep those pipes open, one small OpenClaw process stays alive to drain them, and it exits when they close them. On macOS, a process that leaves the command's process group (`setsid`, double fork) is not visible to OpenClaw: it is not tracked, and it keeps running after session reset, subagent end and Gateway stop, as in other agent harnesses. Keep long-running work in the foreground of the shell when you need its eventual output.
 - Native Windows command shells retain `SystemRoot` when launched with a replacement environment, including on ARM64. Other omitted variables stay absent, and an explicitly supplied `SystemRoot` takes precedence.
@@ -48,21 +47,24 @@ Behavior:
 - For long-running work that starts now: start it once. Automatic completion wake (when enabled) happens after the command exits, including a success with no output. New output while it is still running does not start another turn. Ending the turn does not stop the command; use `process kill` when it is no longer needed. Completion and the configured timeout still apply; background exec is not a saved, restartable automation.
 - To wait inside the current conversation for a condition or a time, run one background command that loops until it holds, exits non-zero on failure states and prints the result. To wait on a change you caused, pin the expected state, for example the exact commit you pushed, and exit non-zero if it moved. If only waiting remains and an exit wake is available, end the turn. The wake includes the exit code, duration, and last 2,000 characters of output.
 
-- A completion wake lets the agent continue outstanding work; it does not require a new chat message. The agent is instructed to report requested results not yet delivered, meaningful outcome changes, or new actionable failures, and stay silent for routine, duplicate, superseded, or already-recovered results. A completion without captured output, such as a command that redirected its output to a file, continues the same way, so the agent can read that file and report. This is a model instruction, not a rule-based notification filter, and it does not disable the completion turn. A silent completion turn is valid in every conversation, including Control UI chats; subagent runs still require a final result.
+- A completion wake lets the agent continue outstanding work; it does not require a new chat message. The agent is instructed to report requested results not yet delivered, meaningful outcome changes, or new actionable failures, and stay silent for routine, duplicate, superseded, or already-recovered results. A completion without captured output, such as a command that redirected its output to a file, continues the same way, so the agent can read that file and report. This is a model instruction, not a rule-based notification filter, and it does not disable the completion turn. A silent completion turn is valid in every conversation, including Control UI chats; subagent runs still require a final result, so their wake asks for a short visible result instead of offering silence.
 - Raw exec completion notices stay in the agent's transcript but are hidden from the Control UI's chat history and live message updates. The agent's user-facing reply remains visible.
 - A host command started in a chat conversation completes through ordinary execution in that conversation: the completion turn runs with its session history, and any reply goes back to the captured account, chat, and topic. It waits behind existing work in that session, independently of heartbeat cadence, active hours, and delivery settings. A command started in an automatically silent run keeps that restriction for its completion. Current session permissions and tool restrictions can tighten the captured permissions before execution.
-- Completions that arrive while an earlier completion turn in the same conversation is still queued or running wait for it, plus about one second for close stragglers, then share one turn: the agent gets every waiting result (each with its process ID, status, exit code, duration and output tail) in one message instead of one turn per command. One shared turn carries at most about 8,000 characters of results; later results start the next turn. Only completions of commands started by the same request and the same agent run share a turn: a request Stop retires the whole shared turn, and the turn's input provenance names one launching run. A completion with no earlier completion turn in flight starts at once, as before. A waiting completion can start after a human message queued in `followup` or `collect` mode.
+- A completion waits about one second, or until an earlier completion turn in the same conversation settles and about one second more, then every completion waiting by then shares one turn: the agent gets every waiting result (each with its process ID, status, exit code, duration and output tail) in one message instead of one turn per command. One shared turn carries at most about 8,000 characters of results; later results start the next turn. Only completions of commands started by the same request and the same agent run share a turn: a request Stop retires the whole shared turn, and the turn's input provenance names one launching run. A waiting completion can start after a human message queued in `followup` or `collect` mode.
+- After 20 completion turns since the last human message in a conversation, later completions do not start a turn: the conversation gets one notice that automatic follow-ups are paused, and each later completion shows as not run. This stops a command whose completion turn starts another command from waking the conversation forever. The next human message resets the count; `process log` keeps each command's output.
 - Before a Gateway restart, when a channel owner started the command, its completion turn keeps that owner's owner-only tools, such as `openclaw` and `gateway`, so the agent can finish the task without a new message. OpenClaw rechecks owner status against the current config each time; if the sender is no longer an owner, the tools stay unavailable. Commands started by other senders do not inherit those owner-only tools. After restart, durable outcomes run as the requester who started the command, as described below.
 - Isolated cron exec completions stay on the originating run's session, including jobs with `delivery.mode: "announce"`. They never wake the agent main session. A completion accepted while that run is active waits for it to finish before starting a follow-up turn. Completions not yet accepted when the originating run ends cannot start another turn; retained output remains available through `process poll` or `process log`. Jobs with `delivery.mode: "none"` keep automatic completion wakes disabled. The cron job's normal announcement delivery is unchanged.
 - A failed background command wakes its originating session even when other sessions or automations are busy. If that session is still running, the completion waits until it is free. This also applies when a watcher exits before the work it was watching finishes.
-- Ordinary Gateway-hosted background processes still end with the Gateway, and their in-memory handles and requester continuations are not restored after restart. A command whose exit would wake its conversation is reported after the restart instead; see [lost background commands](#lost-background-commands). Use `durable: true` on a supported Linux or macOS Gateway when the physical process must survive. A surviving durable process is not reported as lost. Check saved output and side effects before repeating work whose outcome is unknown.
+- Ordinary Gateway-hosted background processes, including every yielded command, still end with the Gateway, and their in-memory handles and requester continuations are not restored after restart. A command whose exit would wake its conversation is reported after the restart instead; see [lost background commands](#lost-background-commands). Start work that must survive a restart with `background: true`: on a supported Linux or macOS Gateway it runs as a [durable process](#durable-processes). A surviving durable process is not reported as lost. Check saved output and side effects before repeating work whose outcome is unknown.
 - A completion that wakes its conversation is saved in that conversation when the command exits, before its turn starts, together with the requester who started the command. The turn appends it to the transcript once. If the Gateway restarts first, the completion turn runs after the restart as that requester, admitted again against current access: a requester who lost session write access gets the saved completion shown as not run, with its cause. A configured channel owner is admitted again against the current `commands.ownerAllowFrom`; a sender no longer listed gets the saved completion shown as not run. A completion saved by an older version runs with the session principal's current authority. If the completion turn cannot start, OpenClaw tries one more time from the saved completion; if that also fails, the saved completion shows as not run with its cause. An active Goal waits for a saved completion: the completion turn runs first, then the Goal continues.
+- If OpenClaw temporarily cannot check access for a private completion, a later channel message does not pick up the command output. OpenClaw retries the original notification once before it starts; if that still fails, use `process log` to inspect retained output. The command itself is not run again.
 - Timeouts also wake the session when the command produced no output. The completion includes retry-safety guidance: verify any external side effects before retrying.
 - Manually canceled commands do not trigger completion notifications, even when they produced output. Retained output remains available through `process poll` or `process log`. Cleanup failures from `process kill` still notify; request Stop reports cleanup failures through its error response without starting a completion turn.
 - Request Stop also retires the ordinary command's queued or running completion turn, including after its retained process output expires. A stopped continuation cannot deliver a late reply or retry itself. Unrelated queued events and later human requests remain eligible to run.
+- In the Control UI, a chat that yields to wait for a background command is marked as waiting while the command runs. Detached commands the chat did not yield for do not show this status. The waiting indicator is not restored after a Gateway restart, even when a durable command continues running.
 - If automatic completion wake is unavailable, or `tools.exec.notifyOnExitEmptySuccess=false` keeps silent successes quiet, poll with `process`.
 - Hidden subagent runs and isolated cron runs end with their final reply, so their running results say to call `sessions_yield` if only waiting remains. `sessions_yield` awaits the wake-armed commands this run started, bounded by each command's `timeoutSeconds`, and the first exit resumes the same run with the exit result. Without that yield, the subagent's final reply ends its task and OpenClaw stops the command. Visible spawned sessions are woken like other sessions.
-- A quiet foreground command with an unexpired execution allowance is reported as long-running. Once that allowance expires, stalled-session recovery can abort the owning run. Repeated `process poll` or `process log` calls with unchanged output count toward loop detection; elapsed idle time alone is not progress.
+- A quiet foreground command with an unexpired execution allowance is reported as long-running. Once that allowance expires, stalled-session recovery can abort the owning run; elapsed idle time alone is not progress. `process poll` and `process log` are exempt from [loop detection](/tools/loop-detection); when a command's exit will wake the agent, a poll with no new output says to end the turn (or call `sessions_yield`) instead of polling.
 - Don't emulate saved reminders, recurring work or cross-session follow-ups with `sleep` loops or repeated polling; use cron for those. A one-time wait in the current conversation is one background command.
 
 ### Env overrides
@@ -106,8 +108,8 @@ What happened to the command depends on how the Gateway stopped:
 - A command that ran in a sandbox container gets the same cautious notice, because the Gateway cannot observe the container.
 
 The stored row carries no command text or output. If the Gateway cannot record the
-row, the command still runs normally; only the restart notice is missing. Use
-`durable: true` when the command itself must survive a restart.
+row, the command still runs normally; only the restart notice is missing. Start the
+command with `background: true` when it must survive a restart.
 
 ### Disable automatic completion turns
 
@@ -140,24 +142,30 @@ while leaving unrelated work running.
 
 ### Durable processes
 
-Set `durable: true` together with explicit `background: true` or `yieldMs` to keep
-Gateway-hosted work alive across Gateway restarts:
+A Gateway-hosted `background: true` service runs as a durable process and keeps running
+across Gateway restarts:
 
 ```json
-{ "tool": "exec", "command": "npm run build", "background": true, "durable": true }
+{ "tool": "exec", "command": "npm run build", "background": true }
 ```
 
 This requires either Linux, systemd 250 or newer, and a reachable user manager for the
 Gateway's user, with `XDG_RUNTIME_DIR` or `DBUS_SESSION_BUS_ADDRESS` available; or macOS
 with the Gateway running in a logged-in user's GUI session (`launchctl managername`
-reports `Aqua`; an SSH-only session does not qualify). The `process` tool
-must be enabled. Sandbox, remote `host=node`, worker, and Windows execution
-are unsupported. An unavailable requirement produces an error; durable execution
-never silently falls back to ordinary background execution. OpenClaw does not
+reports `Aqua`; an SSH-only session does not qualify). OpenClaw checks this at each
+launch. When it does not hold, the service runs as an ordinary background process with
+no error, and a restart reports it as [lost](#lost-background-commands). This applies to
+sandbox, remote `host=node`, worker, and Windows execution, a Gateway that runs as a
+system service account without a reachable user manager, incognito sessions,
+`pty: true`, and every service while the secret-egress proxy is enabled (see below).
+Yielded commands (`yieldMs` or the exec timeout) always run ordinary. OpenClaw does not
 enable linger or keep the user manager alive after logout; on macOS, logging out
 ends the GUI session and its durable jobs. A host reboot or user
 manager shutdown still ends transient services; this is not a saved automation or
 an automatic command-restart policy.
+
+Durable services follow the same session lifecycle as other services: session reset,
+new, delete or archive, and the end of a hidden subagent stop them.
 
 The existing background-process registry remains the owner. A durable command completes
 when its root command exits, the same as ordinary exec: the registry records the exit
@@ -168,13 +176,19 @@ and `process kill`, session reset and Gateway stop end it. These processes do no
 survive a Gateway restart; only the root command does. `process kill` on a running
 durable command and `timeoutSeconds` still stop the entire tree.
 
+During shutdown, OpenClaw cancels pending status polls for durable commands.
+An interrupted turn waits for its durable launch to settle and leaves the saved
+command to the next Gateway. On startup, OpenClaw checks the service manager
+again for the command's outcome. An accepted Stop still records its outcome.
+
 On Linux the registry launches a transient `openclaw-proc-<opaque id>` user service
 outside the Gateway's cgroup. When the root command exits, the unit stays loaded
 (`RemainAfterExit=yes`) with the real exit status, whatever that status is, so processes
 the command left running keep running in the unit's cgroup. `KillMode=control-group`
 lets `process kill` stop the entire tree through `systemctl --user stop` while the root
-runs. The registry releases the unit once its cgroup is empty; if those processes outlive
-the completed record, the empty unit stays loaded until the user manager restarts.
+runs. Clearing or expiring the completed command removes it from the process list.
+If its unit still holds processes, the log keeps its name so you can inspect their output.
+The registry releases the unit and removes the expired log once the cgroup is empty.
 On macOS, each durable command is a transient `ai.openclaw.durable-proc.<opaque id>` launchd job
 in the user's `gui/<uid>` domain, loaded from a plist under `$OPENCLAW_STATE_DIR/processes/`
 rather than `~/Library/LaunchAgents`, so it is never reloaded at login. launchd starts a
@@ -191,9 +205,9 @@ stop that group and reports the stop as unconfirmed. The job runs as its own
 process for macOS privacy permissions, so access the Gateway or app was granted (for
 example Full Disk Access) may not apply to a durable command.
 
-Durable commands have no interactive input: `pty: true`
-and `awaitResults: true` are refused, as are `process write`, `send-keys`, `submit`,
-and `paste`. Exec security policy, approvals, managed environment preparation, cwd
+Durable commands have no interactive input: `process write`, `send-keys`, `submit`,
+and `paste` are refused; start a service with `pty: true` when it needs input, and it
+runs ordinary. Exec security policy, approvals, managed environment preparation, cwd
 restrictions, and process timeouts remain in effect. On Linux, `timeoutSeconds` maps to
 `RuntimeMaxSec`; on macOS the wrapper enforces it. Like an ordinary timeout, it ends when
 the root command exits. `timeoutSeconds: 0` disables that lifetime bound. On Linux, durable work shares the automatic
@@ -204,14 +218,12 @@ full shared allowance. Durable processes do not block safe Gateway
 restart or cooperative suspension. Ordinary background processes retain their
 existing restart and suspension behavior.
 
-Durable commands launch without [secret-egress proxy](/gateway/secrets#secret-egress-proxy)
-grants, secret-store sentinels, or proxy environment because those grants end with
-the Gateway. The exec result reports how many credentials were omitted; no grant
-or binding is persisted. For commands that need credentials, use the managed
-GitHub identity, the command's own configuration, or non-durable background
-execution. A [managed GitHub identity](/gateway/config-tools/github-identity) remains available:
-its direct credential and Git author environment are bound at launch. Running
-commands retain that token without refresh, so a very long process can outlive a
+[Secret-egress proxy](/gateway/secrets#secret-egress-proxy) grants end with the Gateway,
+so while the proxy is enabled every service runs as an ordinary background process and
+keeps its proxy access; no grant or binding is persisted. A
+[managed GitHub identity](/gateway/config-tools/github-identity) remains available to
+durable commands: its direct credential and Git author environment are bound at launch.
+Running commands retain that token without refresh, so a very long process can outlive a
 short-lived credential.
 
 Stdout and stderr append to a per-process log under
@@ -240,8 +252,10 @@ requester who started the command, admitted again against current access. If tha
 requester lost access, the saved outcome stays in the conversation, shown as not run
 with its cause. A record written by an older version has no saved requester and
 wakes under the session principal's current authority. Reset or archived
-sessions, incognito sessions, subagents, ended cron runs, and disabled completion
-notifications receive no restart wake. Empty successful outcomes follow the
+sessions, incognito sessions, ended cron runs, and disabled completion
+notifications receive no restart wake, and neither does a hidden subagent unless it is
+waiting in `sessions_yield`: then the exit resumes its paused task, as it would have
+without the restart. Empty successful outcomes follow the
 captured `notifyOnExitEmptySuccess` policy. The registry checks these conditions
 when it adopts the process and again when it exits. A still-running adopted
 process whose exit will wake its session says so in `process poll`. Before
@@ -417,8 +431,10 @@ elevated commands from sandboxed sessions, still require owned process-tree clea
 
 When a host command requires process-tree cleanup, a `pty` request falls back to
 the child-process path before starting a native PTY and reports a warning. Commands
-that require a terminal may fail under that fallback. Cleanup failures remain
-uncertain rather than being reported as a clean shutdown.
+that require a terminal may fail under that fallback. OpenClaw cloud workers always
+take this fallback, because their portable runtime does not ship the native PTY
+module. Cleanup failures remain uncertain rather than being reported as a clean
+shutdown.
 
 ## process tool
 
@@ -434,7 +450,7 @@ Actions:
 | `submit`    | Send Enter/carriage return to a PTY-backed session.                           |
 | `paste`     | Send literal text, optionally wrapped in bracketed paste mode.                |
 | `kill`      | Request termination, or return retained terminal facts if already finished.   |
-| `clear`     | Remove a finished retained session, including its durable record and log.     |
+| `clear`     | Remove a finished retained session and schedule its durable log for cleanup.  |
 | `remove`    | Kill if running, otherwise clear if finished.                                 |
 
 Notes:
@@ -445,17 +461,18 @@ Notes:
 - A live ordinary background session blocks cooperative host suspension and safe Gateway restart until the process owner confirms its actual exit. Durable processes do not block either operation.
 - `process remove` can hide a running session immediately after requesting termination; ordinary processes keep suspension and restart blocked until exit confirmation.
 - Process output enters chat history only when a `process poll`/`log` result is recorded. Durable commands also retain their local log artifact until the process record is retired.
-- `process` sees its own session’s processes and processes started by ancestor sessions belonging to the same agent. It cannot access sibling sessions, unrelated session trees, or another agent’s processes. Visibility follows the recorded session tree; handles do not need to be copied. Participating turns are limited to listing, polling, and reading logs for the invited session itself; an invite does not grant access to ancestor processes.
+- `process` sees its own session’s processes and processes started by ancestor sessions belonging to the same agent. It cannot access sibling sessions, unrelated session trees, or another agent’s processes. A sandboxed session can manage an ancestor’s process only when it runs in the session’s sandbox runtime. Visibility follows the recorded session tree; handles do not need to be copied. Participating turns are limited to listing, polling, and reading logs for the invited session itself; an invite does not grant access to ancestor processes.
 - After an explicit `kill` or task cancellation, `list`, `poll`, `log`, and a repeated `kill` report a confirmed requested stop as a completed observation, retaining the process's signal and cancellation reason. Unexpected termination, timeouts, and cleanup failures remain errors; `finalizationFailed: true` identifies cleanup failure.
 - A repeated `kill` of a retained finished session returns its terminal facts without sending another signal or consuming output. An unknown or cleared session ID does not confirm termination.
 - Process context shown at turn start is a snapshot. Later `process` results supersede it; the snapshot is not refreshed during the turn.
 - Use `poll`/`log` for status, logs, or completion confirmation when automatic completion wake is unavailable.
+- Reading a finished command with `poll` or `log` in the chat that started it acknowledges its completion. A child can read the same result without canceling the parent chat's notification.
 - Use `log` before recovering an interactive CLI, so the current transcript, stdin state, and input-wait hint are visible together.
 - Use `write`/`send-keys`/`submit`/`paste`/`kill` when you need input or intervention.
 - `process list` includes a derived `name` (command verb + target) for quick scans.
 - `process list`, `poll`, and `log` report `waitingForInput` only when the session still has writable stdin and has been idle longer than the input-wait threshold (default 15000 ms, `OPENCLAW_PROCESS_INPUT_WAIT_IDLE_MS`).
 - `process log` uses line-based `offset`/`limit`. When both are omitted, it returns the last 200 lines with a paging hint. When `offset` is set and `limit` isn't, it returns from `offset` to the end (not capped to 200).
-- `process poll` and `process log` distinguish output discarded at the aggregate retention cap from output merely omitted by the pending buffer or retained tail. Paged logs can inspect only the retained portion. When earlier output is saved, the note names the [output file](/tools/exec) or, for a durable command, its existing log. Workspace-only `read` can page a new durable log from the transcript that started the command. Older logs without a transcript owner stay outside the workspace. Clearing the durable process record also removes its log.
+- `process poll` and `process log` distinguish output discarded at the aggregate retention cap from output merely omitted by the pending buffer or retained tail. Paged logs can inspect only the retained portion. When earlier output is saved, the note names the [output file](/tools/exec) or, for a durable command, its existing log. Workspace-only `read` can page a new durable log from the transcript that started the command. Older logs without a transcript owner stay outside the workspace. On Linux, if the durable unit still holds processes when you clear the record, the log remains at its original path until the unit is empty.
 - `poll`'s `timeout` waits up to that many milliseconds before returning; values above 30000 are clamped to 30000. The wait ends as soon as the process owner records new output or completion.
 - Polling is for on-demand status, not wait-loop scheduling. If the work should happen later, use cron.
 
@@ -503,6 +520,14 @@ Send stdin:
 
 ```json
 { "tool": "process", "action": "write", "sessionId": "<id>", "data": "y\n" }
+```
+
+To finish input, set `eof: true` on a `write` action. On macOS and Linux,
+canonical PTY commands such as `cat` and `wc` receive the final partial line
+and EOF without an added newline:
+
+```json
+{ "tool": "process", "action": "write", "sessionId": "<id>", "data": "abc", "eof": true }
 ```
 
 Send PTY keys:

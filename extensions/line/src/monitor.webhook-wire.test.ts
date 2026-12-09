@@ -1,6 +1,5 @@
 import crypto from "node:crypto";
 import type { IncomingMessage, ServerResponse } from "node:http";
-import { buildChannelInboundEventContext } from "openclaw/plugin-sdk/channel-inbound";
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import type { RuntimeEnv } from "openclaw/plugin-sdk/runtime-env";
 import { postRawWebhook, withServer } from "openclaw/plugin-sdk/test-env";
@@ -78,7 +77,6 @@ describe("monitorLineProvider webhook body limits over a real connection", () =>
 
   const withLineWebhookWire = async (run: (webhookUrl: string) => Promise<void>) => {
     const monitor = await monitorLineProvider({
-      buildContext: buildChannelInboundEventContext,
       channelAccessToken: "token",
       channelSecret: "secret", // pragma: allowlist secret
       accountId: "default",

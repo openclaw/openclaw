@@ -32,7 +32,7 @@ import {
 } from "./plugin-inspection.js";
 import { PluginJsonValueSchema } from "./plugin-json-value.js";
 import { PluginInspectRuntimeRetentionSchema } from "./plugin-retention.js";
-import { NonEmptyString } from "./primitives.js";
+import { ChatSendSessionKeyString, NonEmptyString } from "./primitives.js";
 import { RecommendedPromptsSchema } from "./recommended-prompts.js";
 import { stringLiteralUnion } from "./string-literal-union.js";
 
@@ -305,8 +305,15 @@ export const PluginCatalogEntrySchema = closedObject({
   removable: Type.Optional(Type.Boolean()),
 });
 
-/** Empty request payload for the cold plugin catalog. */
-export const PluginsListParamsSchema = closedObject({});
+/** Omit projection for the full inventory. */
+export const PluginsListParamsSchema = closedObject({
+  projection: Type.Optional(Type.Literal("names")),
+});
+
+/** The ordered names from the same installed and curated catalog. */
+export const PluginsListNamesResultSchema = closedObject({
+  plugins: Type.Array(closedObject({ name: Type.String() })),
+});
 
 /** Installed and curated plugin catalog visible to the current gateway client. */
 export const PluginsListResultSchema = closedObject({
@@ -424,6 +431,12 @@ export const PluginDiscoveryEntrySchema = closedObject({
 });
 
 export const PluginsCatalogBrowseParamsSchema = closedObject({
+  archivedApp: Type.Optional(
+    closedObject({
+      pluginId: Type.String({ minLength: 1, maxLength: 128 }),
+      slug: Type.String({ minLength: 1, maxLength: 128, pattern: "^[a-zA-Z0-9_-]+$" }),
+    }),
+  ),
   query: Type.Optional(Type.String({ maxLength: 200 })),
   searchSource: Type.Optional(Type.Literal("openclaw-control-ui")),
   intent: Type.Optional(PluginDiscoveryIntentSchema),
@@ -436,6 +449,16 @@ export const PluginsCatalogBrowseParamsSchema = closedObject({
 
 export const PluginsCatalogBrowseResultSchema = closedObject({
   items: Type.Array(PluginDiscoveryEntrySchema),
+  archivedApp: Type.Optional(
+    closedObject({
+      installed: Type.Boolean(),
+      pluginName: Type.Optional(NonEmptyString),
+      catalogId: Type.Optional(PluginDiscoveryEntrySchema.properties.id),
+      packageName: Type.Optional(NonEmptyString),
+      iconUrl: Type.Optional(NonEmptyString),
+      pluginIconUrl: Type.Optional(NonEmptyString),
+    }),
+  ),
   categories: Type.Optional(Type.Array(PluginDiscoveryCategorySchema)),
   nextCursor: Type.Optional(Type.String({ minLength: 1, maxLength: 4096 })),
   remoteError: Type.Optional(Type.String()),
@@ -594,6 +617,9 @@ export const PluginsInspectResultSchema = closedObject({
 });
 
 const PluginInstallOptions = {
+  /** Chat card that requested the install; resume its conversation after activation. */
+  sessionKey: Type.Optional(ChatSendSessionKeyString),
+  agentId: Type.Optional(NonEmptyString),
   /** False preserves existing enablement policy while installing the source. */
   enable: Type.Optional(Type.Boolean()),
   mode: Type.Optional(stringLiteralUnion(["install", "update"])),

@@ -15,9 +15,9 @@ const enCron = {
     missingConfigRevision:
       "This automation is missing its configuration revision. Refresh and try again.",
     changedOnGateway:
-      "This automation changed on the Gateway. The latest definition is loaded; review it before retrying.",
+      "This automation changed before you could pause or resume it. Review the latest settings before trying again.",
     changedOnGatewayLoadFailed:
-      "This automation changed on the Gateway, but the latest definition could not be loaded. Refresh before retrying.",
+      "This automation changed, but its latest settings couldn’t load. Copy any edits you want to keep before reloading the page.",
     saveConflictReloaded:
       "This automation changed before your edits could be saved. Review the latest settings shown here, then reapply your edits.",
     saveConflictReloadFailed:
@@ -33,28 +33,30 @@ const enCron = {
     errors: {
       recentChatSourceRequired:
         "Choose the conversation whose recent messages this automation should read.",
-      activeHoursTime: "Enter HH:MM (24:00 is allowed only for the end).",
-      activeHoursTimezone: "Enter a valid IANA time zone, local, or user.",
+      activeHoursTime: "Use a 24-hour time such as 09:30. Only the end time can be 24:00.",
+      activeHoursTimezone:
+        "Enter a time zone such as America/New_York, or leave it blank to use your time zone.",
       scheduleAtInvalid: "Enter a valid date and time.",
-      everyAmountInvalid: "Interval must be greater than 0.",
+      everyAmountInvalid: "Enter a number greater than 0 for the time between runs, such as 30.",
       triggerIntervalTooShort:
         "Set an interval of at least 30 seconds for condition-triggered automations.",
       cronExprRequired: "Enter a cron expression, such as 0 7 * * *.",
       cronExprInvalid:
         "Check the cron expression. For example, 0 7 * * * means every day at 7:00 AM.",
-      cronTzInvalid: "Enter a valid IANA timezone, such as America/New_York.",
-      staggerAmountInvalid: "Stagger must be greater than 0.",
-      triggerScriptRequired: "Trigger script is required when the condition trigger is enabled.",
+      cronTzInvalid: "Enter a time zone such as America/New_York.",
+      staggerAmountInvalid:
+        "To spread out starts, enter a number greater than 0 or leave the field blank.",
+      triggerScriptRequired: "Enter a trigger script or turn off “Check a condition first”.",
       triggerScriptPayloadUnsupported: "Clear the saved condition check before saving this script.",
       triggerScheduleUnsupported:
-        "Condition triggers require an interval, cron, or stream schedule.",
-      systemTextRequired: "System text is required.",
-      agentMessageRequired: "Agent message is required.",
+        "This schedule can’t run a condition check. Choose a repeating schedule or turn off the check.",
+      systemTextRequired: "Enter the message to post to the main session.",
+      agentMessageRequired: "Enter a prompt telling the agent what to do.",
       payloadThinkingUnsupported:
         "This reasoning level is not available for the selected model. Choose an available level or Default.",
       payloadThinkingUnsupportedExisting:
         "This automation’s saved reasoning level is not available for the selected model. You can still update other settings or pause it.",
-      timeoutInvalid: "If set, timeout must be 0 or greater (0 disables this timeout).",
+      timeoutInvalid: "Enter a positive time limit in seconds, or use 0 for no limit.",
       deliveryModeRequired: "Choose an option before saving.",
       webhookUrlRequired: "Enter the URL where OpenClaw should send results.",
       webhookUrlProtocol: "Start the URL with https:// or http://.",
@@ -75,6 +77,7 @@ const enCron = {
     },
     detail: {
       newTitle: "New automation",
+      editTitle: "Edit automation",
       back: "All automations",
       settingsTab: "Settings",
       edit: "Edit",
@@ -182,7 +185,10 @@ const enCron = {
     form: {
       humanOwner: "Owner",
       humanOwnerHelp:
-        "The owner can edit on this page if they have automation access. Choosing an owner doesn’t give their chats access to edit. Changing the owner pauses the automation and removes access saved by the previous owner.",
+        "The owner or creator can edit from any chat. Active jobs keep running during transfer; paused jobs stay paused.",
+      transferOffered: "Transfer to {name} pending. The current owner’s schedule stays in effect.",
+      acceptTransfer: "Accept and use my account",
+      cancelTransfer: "Cancel transfer",
       ownerUnassigned: "Unassigned",
       requiredSr: "required",
       fieldName: "Name",
@@ -411,6 +417,13 @@ const enCron = {
       hideDetails: "Hide details",
       next: "Next {rel}",
     },
+    script: {
+      offerTitle: "Run this automation as a script?",
+      offerBody: "A script made the same choice on every run it could check.",
+      offerSavings: "Saves about {count} tokens per run.",
+      notNow: "Not now",
+      switch: "Switch to script",
+    },
     events: {
       label: "Event",
       server: "MCP server",
@@ -491,6 +504,7 @@ const enCron = {
       paused: "Paused",
       tasksTab: "Automations",
       runHistory: "All runs",
+      unread: "Unread",
     },
   },
 } satisfies TranslationMap;

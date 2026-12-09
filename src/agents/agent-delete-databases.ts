@@ -89,7 +89,7 @@ export async function drainAgentDeleteDatabaseWork(
 }
 
 export async function retireAgentDeleteRuntime(
-  deletion: AgentDeletionOperation,
+  deletion: Pick<AgentDeletionOperation, "entry" | "assertCurrentAsync">,
   agentDirs: readonly string[],
 ): Promise<void> {
   const agentId = deletion.entry.agentId;
