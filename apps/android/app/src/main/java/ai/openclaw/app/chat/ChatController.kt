@@ -3990,14 +3990,12 @@ class ChatController internal constructor(
 
   /** Stops the captured selection's active runs, even if navigation happens during a request. */
   fun abort() {
-    val queuedCollectorRunIds: List<String>
+    val session: ChatSessionEntry?
     val (snapshot, runIds) =
       synchronized(gatewayScopeApplyLock) {
         val snapshot = currentSessionActionSnapshot(_sessionKey.value) ?: return
-        val session = currentSelectedSession()
-        val advertised = advertisedRunIds(session)
-        queuedCollectorRunIds = if (session?.swarmGroupId != null && session.status == "queued") advertised else emptyList()
-        val knownRunIds = synchronized(pendingRuns) { pendingRuns.toSet() } + advertised
+        session = currentSelectedSession()
+        val knownRunIds = synchronized(pendingRuns) { pendingRuns.toSet() } + advertisedRunIds(session)
         snapshot to
           when {
             knownRunIds.isNotEmpty() -> knownRunIds.toList()
@@ -4008,14 +4006,14 @@ class ChatController internal constructor(
     scope.launch {
       for (runId in runIds) {
         runCatchingCancellable {
-          val stopQueuedCollector = runId in queuedCollectorRunIds
+          val stopSwarmRun = session?.swarmGroupId != null && runId in session.activeRunIds.orEmpty()
           val params =
             buildJsonObject {
-              put(if (stopQueuedCollector) "key" else "sessionKey", JsonPrimitive(snapshot.sessionKey))
+              put(if (stopSwarmRun) "key" else "sessionKey", JsonPrimitive(snapshot.sessionKey))
               put("agentId", JsonPrimitive(snapshot.ownerAgentId))
               if (runId != null) put("runId", JsonPrimitive(runId))
             }
-          val method = if (stopQueuedCollector) "sessions.abort" else "chat.abort"
+          val method = if (stopSwarmRun) "sessions.abort" else "chat.abort"
           requestGatewayBound(snapshot.gatewayScope?.gatewayId, method, params.toString())
         }.onFailure { err ->
           synchronized(gatewayScopeApplyLock) {

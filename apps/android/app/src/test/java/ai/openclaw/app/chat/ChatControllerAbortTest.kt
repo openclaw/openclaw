@@ -118,24 +118,26 @@ class ChatControllerAbortTest {
     }
 
   @Test
-  fun stopCancelsTheAdvertisedQueuedCollector() =
+  fun stopTargetsTheAdvertisedSwarmRunRegardlessOfDisplayStatus() =
     runTest {
-      val fixture = Fixture(this)
-      val key = "agent:research:subagent:collector"
-      fixture.gateway.respondWith("sessions.abort", """{"ok":true,"status":"aborted","abortedRunId":"run-queued"}""")
-      fixture.controller.switchSession(key, "research")
-      runCurrent()
-      fixture.controller.handleGatewayEvent(
-        "sessions.changed",
-        """{"session":{"key":"$key","agentId":"research","status":"queued","swarmGroupId":"batch","activeRunIds":["run-queued"]}}""",
-      )
-      fixture.controller.abort()
-      runCurrent()
-      val stop = fixture.gateway.calls.singleOrNull { it.method == "sessions.abort" }
-      assertEquals(
-        json.parseToJsonElement("""{"key":"$key","agentId":"research","runId":"run-queued"}"""),
-        stop?.paramsJson?.let(json::parseToJsonElement),
-      )
+      for (status in listOf("running", "queued")) {
+        val fixture = Fixture(this)
+        val key = "agent:research:subagent:collector"
+        fixture.gateway.respondWith("sessions.abort", """{"ok":true,"status":"aborted","abortedRunId":"run-queued"}""")
+        fixture.controller.switchSession(key, "research")
+        runCurrent()
+        fixture.controller.handleGatewayEvent(
+          "sessions.changed",
+          """{"session":{"key":"$key","agentId":"research","status":"$status","swarmGroupId":"batch","activeRunIds":["run-queued"]}}""",
+        )
+        fixture.controller.abort()
+        runCurrent()
+        val stop = fixture.gateway.calls.singleOrNull { it.method == "sessions.abort" }
+        assertEquals(
+          json.parseToJsonElement("""{"key":"$key","agentId":"research","runId":"run-queued"}"""),
+          stop?.paramsJson?.let(json::parseToJsonElement),
+        )
+      }
     }
 
   @Test
