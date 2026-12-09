@@ -59,9 +59,11 @@ Neither path publishes a lockfile:
 
 ### Archive compression
 
-OpenClaw imports the public `tar/raw` entry and bundles it so installed packages carry the same archive implementation as source builds. tar 8 drives `node:zlib` directly and has no runtime dependencies, so the `tar` → `minizlib` dependency edge is gone. The pinned `minizlib` dependency is still patched to let Node's zlib concatenate its output without temporarily replacing the global `Buffer.concat` function, but that patch now covers `minipass-fetch` only. It preserves gzip downloads in runtimes with read-only built-ins, and avoids a process-wide patch on Node and Bun.
+OpenClaw imports the public `tar/raw` entry and bundles it so installed packages carry the same archive implementation as source builds. tar 8 drives `node:zlib` directly and has no runtime dependencies, so the `tar` → `minizlib` dependency edge is gone. Keep tar runtime bundling.
 
-tar 8's create-side gzip keeps the portable output the templates rely on: the pack's `portable` option zeroes the gzip OS byte and omits host-specific header fields, so template archives stay byte-identical across builds. Keep the `minizlib` patch and runtime bundling while `minipass-fetch` remains in the dependency graph; revisit when it no longer uses minizlib.
+`minizlib` remains in development tooling through Sigstore's signing dependencies: `@sigstore/sign` → `make-fetch-happen` → `minipass-fetch` → `minizlib`. OpenClaw uses Sigstore for provenance verification, whose TUF client uses native `fetch` instead of that compression path. OpenClaw does not use the signing path and no longer patches `minizlib`.
+
+tar 8's create-side gzip keeps the portable output the templates rely on: the pack's `portable` option zeroes the gzip OS byte and omits host-specific header fields, so template archives stay byte-identical across builds.
 
 ## Validate npm dependency graphs
 
