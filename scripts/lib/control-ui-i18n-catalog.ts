@@ -75,6 +75,7 @@ import { registerModelFavoritesEnglish } from "../../ui/src/i18n/locales/en-mode
 import { registerModelProviderAuthEnglish } from "../../ui/src/i18n/locales/en-model-provider-auth.ts";
 import { registerModelSetupEnglish } from "../../ui/src/i18n/locales/en-model-setup.ts";
 import { registerNativeLinkMenuEnglish } from "../../ui/src/i18n/locales/en-native-link-menu.ts";
+import { registerNativeRuntimeRecoveryEnglish } from "../../ui/src/i18n/locales/en-native-runtime-recovery.ts";
 import { registerNewSessionSetupEnglish } from "../../ui/src/i18n/locales/en-new-session-setup.ts";
 import { registerOpenClawIdDialogsEnglish } from "../../ui/src/i18n/locales/en-openclaw-id-dialogs.ts";
 import { registerOpenClawIdEnglish } from "../../ui/src/i18n/locales/en-openclaw-id.ts";
@@ -215,6 +216,7 @@ const sourceFiles = [
   "en-model-account-list.ts",
   "en-model-accounts.ts",
   "en-model-controls.ts",
+  "en-native-runtime-recovery.ts",
   "en-permission-picker.ts",
   "en-model-favorites.ts",
   "en-model-provider-auth.ts",
@@ -784,6 +786,10 @@ export function loadControlUiSourceCatalog(): TranslationMap {
     {
       chat: {
         ...registerModelControlsEnglish.catalog.chat,
+        nativeRuntimeRecovery: mergeControlUiTranslationMaps(
+          registerModelControlsEnglish.catalog.chat.nativeRuntimeRecovery,
+          registerNativeRuntimeRecoveryEnglish.catalog.chat.nativeRuntimeRecovery,
+        ),
         permissionControls: {
           label: registerModelControlsEnglish.catalog.chat.permissionControls.label,
           help: registerModelControlsEnglish.catalog.chat.permissionControls.help,

@@ -1820,7 +1820,7 @@ const startupEnglish = {
       savingDefault: "Saving default…",
       defaultSaved: "Dashboard default saved for future opens.",
       defaultSaveFailed: "Couldn’t save the dashboard default. Check the connection and try again.",
-      defaultSaveError: "Couldn’t save the dashboard default. Try again.",
+      defaultSaveError: "OpenClaw couldn’t confirm the dashboard default was saved.",
       swap: "Swap {main} and {side}",
       panelPosition: "Panel position",
       dockLeft: "Move side panel left",
