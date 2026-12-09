@@ -493,9 +493,12 @@ it.skipIf(process.platform !== "linux" || Boolean(process.versions.bun))(
   "captures the main thread's live futex wait three times within the profile byte cap",
   async () => {
     // Vitest runs in a worker; a subprocess exercises the real main-thread recorder.
+    // Suppress CPU stack probes so Node 24's inspector interrupts cannot wake the futex
+    // while the observer reads its kernel state. CPU stack capture is tested separately.
     const { stdout } = await promisify(execFile)(
       process.execPath,
       [
+        "--inspect=127.0.0.1:0",
         "--import",
         import.meta.resolve("tsx"),
         "--input-type=module",
