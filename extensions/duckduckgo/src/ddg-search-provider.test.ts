@@ -120,14 +120,14 @@ it.each([
 });
 
 it("parses href-first links and highlights without mistaking snippets for a challenge", async () => {
-  const html = `<a href="https://duckduckgo.com/l/?uddg=https%3A%2F%2Fexample.com" class="result__a">&#38; Caf<b>é</b></a>
+  const html = `<a href="https://duckduckgo.com/l/?uddg=https%3A%2F%2Fexample.com" class="result__a">&#38; Caf<b>é</b><bdi>au</bdi>la<B class="match">i</B>t</a>
     <a class="result__snippet">Fast&nbsp;&hellip; caf<b>é</b></a>
     ${resultHtml("https://example.org/direct", "Coding Challenge", "A coding challenge.")}`;
   const payload = await search("href ordering", html);
   expect(payload.results).toMatchObject([
     {
       url: "https://example.com",
-      title: expect.stringContaining("& Café"),
+      title: expect.stringContaining("& Café au lait"),
       snippet: expect.stringContaining("Fast ... café"),
       siteName: "example.com",
     },
