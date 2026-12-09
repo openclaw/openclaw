@@ -219,7 +219,6 @@ function compileSlackPresentationBlocks(
   ) {
     return undefined;
   }
-  // Admit tables together: one invalid or over-budget table keeps every table on the text path.
   let tables: SlackBlock[] | undefined = [];
   let cellCharacterCount = options.dataTableCellCharacterCountOffset ?? 0;
   for (const block of presentation.blocks) {
