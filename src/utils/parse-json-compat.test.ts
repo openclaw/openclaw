@@ -23,15 +23,22 @@ describe("parseJsonWithJson5Fallback", () => {
     expect(json5ParseSpy).toHaveBeenCalled();
   });
 
-  it("uses the supplied parser only after strict JSON fails", () => {
+  it("uses the supplied parser only after strict JSON fails", async () => {
+    vi.resetModules();
+    const registry = await import("../infra/sealed-runtime-registry.js");
+    const lookup = vi.spyOn(registry, "getSealedRuntimeJson5").mockImplementation(() => {
+      throw new Error("unexpected default JSON5 lookup");
+    });
+    const { parseJsonWithJson5Fallback: parse } = await import("./parse-json-compat.js");
     const parsed = { port: 3000 };
     const parser = { parse: vi.fn(() => parsed) };
-    expect(parseJsonWithJson5Fallback("null", parser)).toBeNull();
+    expect(parse("null", parser)).toBeNull();
     expect(parser.parse).not.toHaveBeenCalled();
 
-    const raw = "{ port: 3000, }";
-    expect(parseJsonWithJson5Fallback(raw, parser)).toBe(parsed);
+    const raw = "\n\n  { port: 3000, } \t\n";
+    expect(parse(raw, parser)).toBe(parsed);
     expect(parser.parse).toHaveBeenCalledExactlyOnceWith(raw);
+    expect(lookup).not.toHaveBeenCalled();
   });
 
   it("throws when both JSON and JSON5 parsing fail", () => {
