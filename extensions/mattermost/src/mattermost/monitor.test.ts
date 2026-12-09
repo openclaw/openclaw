@@ -42,10 +42,14 @@ describe("Mattermost monitor context", () => {
     },
   );
 
-  it("starts direct threads without a parent session", () => {
+  it.each([
+    ["direct", undefined],
+    ["channel", "base"],
+    ["group", "base"],
+  ] as const)("starts a %s thread from the post", (kind, parentSessionKey) => {
     expect(
       resolveMattermostThreadSessionContext({
-        kind: "direct",
+        kind,
         replyToMode: "first",
         baseSessionKey: "base",
         postId: "post",
@@ -53,7 +57,7 @@ describe("Mattermost monitor context", () => {
     ).toEqual({
       effectiveReplyToId: "post",
       sessionKey: "base:thread:post",
-      parentSessionKey: undefined,
+      parentSessionKey,
     });
   });
 
