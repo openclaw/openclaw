@@ -385,6 +385,9 @@ it("still requires a Gateway restart for env.shellEnv and startup/selector env.v
   for (const patch of [
     { env: { shellEnv: { enabled: true } } },
     { env: { vars: { OPENCLAW_SKIP_CANVAS_HOST: "0" } } },
+    { env: { vars: { OPENCLAW_SKIP_CRON: "0" } } },
+    { env: { vars: { OPENCLAW_SKIP_GMAIL_WATCHER: "0" } } },
+    { env: { vars: { OPENCLAW_SKIP_CHANNELS: "0" } } },
     { env: { vars: { OPENCLAW_GATEWAY_PORT: "19999" } } },
     { env: { vars: { OPENCLAW_GATEWAY_TOKEN: "rotated-via-env" } } },
   ]) {
