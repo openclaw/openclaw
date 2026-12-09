@@ -40,7 +40,7 @@ import {
   type ExecApprovalsDefaults,
   type ExecApprovalsFile,
 } from "../infra/exec-approvals.js";
-import { classifyExecAllowlistScope } from "../infra/exec-command-resolution.js";
+import { classifyExecAllowlistScope, hasPathSelector } from "../infra/exec-command-resolution.js";
 import { formatTimeAgo } from "../infra/format-time/format-relative.ts";
 import { decodeUtf8Input } from "../infra/utf8-input.js";
 import { defaultRuntime } from "../runtime.js";
@@ -526,7 +526,7 @@ function renderApprovalsSnapshot(snapshot: ExecApprovalsSnapshot, targetLabel: s
         Agent: agentId,
         Pattern: pattern,
         Scope: classifyExecAllowlistScope(entry),
-        LastUsed: lastUsedAt ? formatTimeAgo(Math.max(0, now - lastUsedAt)) : muted("unknown"),
+        LastUsed: lastUsedAt ? formatTimeAgo(Math.max(0, now - lastUsedAt)) : muted("never"),
       });
     }
   }
@@ -645,6 +645,15 @@ function registerAllowlistMutationCommand(params: {
     .action(async (pattern: string, opts: ExecApprovalsCliOpts) => {
       await runApprovalsAction(opts, async () => {
         const trimmedPattern = requireTrimmedNonEmpty(pattern, "Pattern required.");
+        if (
+          params.name === "add" &&
+          /\s/.test(trimmedPattern) &&
+          !hasPathSelector(trimmedPattern)
+        ) {
+          defaultRuntime.error(
+            'Warning: Allowlist patterns match the executable only, not its arguments. If you intended to restrict arguments, use argPattern with "openclaw approvals set". See https://docs.openclaw.ai/tools/exec-approvals#restricting-arguments-with-argpattern',
+          );
+        }
         const context = await loadWritableAllowlistAgent(opts);
         const shouldSave = params.mutate({ ...context, trimmedPattern });
         if (!shouldSave) {
@@ -1208,7 +1217,7 @@ export function registerExecApprovalsCli(program: Command) {
         defaultRuntime.log("Already allowlisted.");
         return false;
       }
-      allowlistEntries.push({ pattern: trimmedPattern, lastUsedAt: Date.now() });
+      allowlistEntries.push({ pattern: trimmedPattern });
       agent.allowlist = allowlistEntries;
       file.agents = { ...file.agents, [agentKey]: agent };
       return true;
