@@ -20,10 +20,11 @@ it.each([33, 128, 1024])(
   },
 );
 
-it("keeps the output tail past the progress buffer", () => {
-  const progress = new CodeModeNodeProgress(256);
+it("keeps the output tail past the progress buffer for the host reader", () => {
+  const worker = new CodeModeNodeProgress(256);
+  const progress = new CodeModeNodeProgress(worker.buffer);
   for (let index = 0; index < 100; index++) {
-    progress.append(JSON.stringify({ type: "text", text: `line ${index}` }));
+    worker.append(JSON.stringify({ type: "text", text: `line ${index}` }));
   }
   const { source } = progress.output();
   expect(source).toMatchObject({ kind: "prefix" });
