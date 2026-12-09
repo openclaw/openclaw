@@ -68,7 +68,7 @@ export async function prepareGatewayKernelRequestRuntime(params: {
     });
   });
   gatewayRequestContext.restartResumeWindows = runtime.opts.restartResumeWindows;
-let projectionReady: Promise<SessionRowProjection> | undefined;
+  let projectionReady: Promise<SessionRowProjection> | undefined;
   let requestRuntimeReady: Promise<void> | undefined;
   const projectionLifetime: { closing: boolean; detach?: () => void } = { closing: false };
   runtime.registerGatewayLifetimeSidecars({
