@@ -139,12 +139,13 @@ describe("applyMistralModelCompat", () => {
     });
   });
 
-  // Mistral Large 4 rejects `none`, so a guessed universal map would 400 every request.
-  it("declares no effort control for a hosted row with no published effort metadata", () => {
+  // No effort list is known, so the transport sends the selected level unchanged and
+  // omits `off` instead of guessing a value this model may reject.
+  it("lets a hosted reasoning row send the selected level when no effort list is known", () => {
     const normalized = normalizedModel({ id: "zai-glm-5-3", reasoning: true });
     expect(normalized.compat).toEqual({
       ...transportCompat,
-      supportsReasoningEffort: false,
+      supportsReasoningEffort: true,
     });
   });
 
@@ -216,8 +217,14 @@ describe("mistral reasoning_effort request shape", () => {
     expect(params).not.toHaveProperty("reasoning_effort");
   });
 
-  it("omits the parameter for a hosted row with no published effort metadata", () => {
-    expect(mistralRequestParams({ id: "zai-glm-5-3", reasoning: true }, "high")).not.toHaveProperty(
+  it("sends the selected level for a hosted row with no published effort metadata", () => {
+    expect(mistralRequestParams({ id: "zai-glm-5-3", reasoning: true }, "high")).toMatchObject({
+      reasoning_effort: "high",
+    });
+  });
+
+  it("omits the parameter for off on a hosted row with no published effort metadata", () => {
+    expect(mistralRequestParams({ id: "zai-glm-5-3", reasoning: true }, "off")).not.toHaveProperty(
       "reasoning_effort",
     );
   });

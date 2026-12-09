@@ -192,9 +192,9 @@ OpenClaw defaults Mistral realtime STT to `pcm_mulaw` at 8 kHz so Voice Call can
     }
     ```
 
-    Other reasoning models in the Mistral catalog use their own published effort list. OpenClaw sends the mapped level and lets that list clamp it, so a model that does not accept `none` gets no `reasoning_effort` parameter at **off** instead of an invalid value. For example, Mistral Large 4 accepts `low`, `medium`, and `high`: `high` is sent as `high`, while **off** omits the parameter and Mistral then applies its own default effort. A model whose catalog row publishes no effort list gets no `reasoning_effort` parameter at all, so OpenClaw never guesses an effort a model may reject.
+    Other reasoning models in the Mistral catalog use their own published effort list. OpenClaw sends the mapped level and lets that list clamp it, so a model that does not accept `none` gets no `reasoning_effort` parameter at **off** instead of an invalid value. For example, Mistral Large 4 accepts `low`, `medium`, and `high`: `high` is sent as `high`, while **off** omits the parameter and Mistral then applies its own default effort. A reasoning model whose catalog row publishes no effort list sends the selected level unchanged and omits the parameter at **off**, so OpenClaw never invents an effort a model may reject.
 
-    To pick a mapping per model, set `compat.reasoningEffortMap` (or `thinkingLevelMap` plus `compat.supportsReasoningEffort: true`) on that model in `openclaw.json`; an authored mapping wins over the provider default.
+    To pick a mapping per model, set `compat.reasoningEffortMap` (or `thinkingLevelMap` plus `compat.supportsReasoningEffort: true`) on that model in `openclaw.json`; an authored mapping wins over the provider default. Set `compat.supportsReasoningEffort: false` to send no effort parameter for that model at all.
 
     <Note>
     Mistral's native Magistral models are deprecated. Use adjustable reasoning on Mistral Small 4 or Mistral Medium 3.5 for current first-party API models.

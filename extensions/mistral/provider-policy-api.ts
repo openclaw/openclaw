@@ -78,5 +78,14 @@ export function resolveMistralReasoningCompat(
   if (bundled) {
     return { supportsReasoningEffort: true, reasoningEffortMap: bundled };
   }
-  return { supportsReasoningEffort: compat?.supportsReasoningEffort === true };
+  // Past the facts above, an authored opt-in or opt-out wins over the fallback below.
+  if (typeof compat?.supportsReasoningEffort === "boolean") {
+    return { supportsReasoningEffort: compat.supportsReasoningEffort };
+  }
+  // No effort list is known, so the transport sends the selected level unchanged and
+  // omits `off` rather than inventing a wire value this model may reject.
+  if (model.reasoning === true) {
+    return { supportsReasoningEffort: true };
+  }
+  return { supportsReasoningEffort: false };
 }
