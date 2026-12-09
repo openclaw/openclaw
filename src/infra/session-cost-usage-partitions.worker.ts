@@ -357,17 +357,24 @@ export function readSessionUsageSourceUpdatesInDatabase(
 }
 
 /**
- * Sources whose usage rows lag their SQLite transcript: a rewrite since they were counted, or
- * events after `applied_seq` (a failed usage write, or appends by a build without the
- * write-through). A full refresh repairs these before anything else.
+ * Sources whose usage rows lag their SQLite transcript, split by the work they need. `tails`
+ * still count the current rewrite generation at current prices: rewriting their own stored
+ * facts takes the owned-chain path of `writeSessionUsageRowsInDatabase`, which parses only the
+ * events after `applied_seq`. `rebuild` needs a re-parse: a rewrite since they were counted,
+ * other prices, or a source without recorded facts.
  */
-export function listBehindSessionUsageSourcesInDatabase(db: EngineConnection): Set<string> {
+export function listBehindSessionUsageSourcesInDatabase(
+  db: EngineConnection,
+  pricingFingerprint: string,
+): { rebuild: Set<string>; tails: SessionUsageRowsWrite[] } {
+  const rebuild = new Set<string>();
+  const tails: SessionUsageRowsWrite[] = [];
   if (
     isPostgresSqlConnection(db) ||
     !hasSessionUsageTables(db) ||
     !tableHasColumn(db, "session_usage_sources", "applied_seq")
   ) {
-    return new Set();
+    return { rebuild, tails };
   }
   const kysely = getNodeSqliteKysely<
     UsageTablesDatabase &
@@ -378,7 +385,14 @@ export function listBehindSessionUsageSourcesInDatabase(db: EngineConnection): S
     .selectFrom("session_usage_sources as s")
     .innerJoin("session_windows as w", "w.session_id", "s.session_id")
     .leftJoin("transcript_rewrite_watermarks as rw", "rw.session_id", "s.session_id")
-    .select("s.rollup_key")
+    .select((eb) => [
+      "s.rollup_key",
+      "s.rollup_facts",
+      "s.rollup_updated_at",
+      "s.pricing_fingerprint",
+      "s.applied_seq",
+      eb("s.checkpoint_generation", "is", eb.ref("rw.generation")).as("current"),
+    ])
     .where("s.rollup_key", "like", "sqlite:%")
     .where((eb) =>
       eb.or([
@@ -394,7 +408,28 @@ export function listBehindSessionUsageSourcesInDatabase(db: EngineConnection): S
         ),
       ]),
     );
-  return new Set(executeSqliteQuerySync(db, query).rows.map((row) => row.rollup_key));
+  const empty = { quarters: [], models: [], tools: [] };
+  for (const row of executeSqliteQuerySync(db, query).rows) {
+    if (
+      row.current &&
+      row.applied_seq !== null &&
+      row.rollup_facts !== null &&
+      row.pricing_fingerprint === pricingFingerprint
+    ) {
+      tails.push({
+        rollupId: row.rollup_key,
+        pricingFingerprint,
+        updatedAt: row.rollup_updated_at,
+        facts: row.rollup_facts,
+        months: [],
+        replace: false,
+        untimestamped: empty,
+      });
+    } else {
+      rebuild.add(row.rollup_key);
+    }
+  }
+  return { rebuild, tails };
 }
 
 /** A source's validity and freshness, decided in SQL from its fact columns. */

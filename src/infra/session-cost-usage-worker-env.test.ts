@@ -395,20 +395,24 @@ it("repairs usage rows behind their transcript even when the rollup row is curre
   );
   for (const target of targets) {
     replaceSessionEntrySync(target, { sessionId: target.sessionId, updatedAt: Date.now() });
-    write(
-      (owner) =>
-        append(owner, target, [{ type: "session", version: 1, id: target.sessionId }, usageEvent], {
-          scheduleProjectionReconcile: false,
-        }),
-      { ...scope, path: database.path },
-    );
+    write({ ...scope, path: database.path });
+    appendUsage(target, [{ type: "session", version: 1, id: target.sessionId }, usageEvent]);
   }
   await refreshed({ ...scope, config: {} });
-  // The rows miss the last event's usage; the rollup row still records the whole transcript.
-  database.db.exec(`UPDATE session_usage_quarters SET input = 0, output = 0, total_tokens = 0,
-      total_cost = 0, input_cost = 0, output_cost = 0
-    WHERE source_id IN (SELECT source_id FROM session_usage_sources WHERE session_id = 'lagging');
-    UPDATE session_usage_sources SET applied_seq = applied_seq - 1 WHERE session_id = 'lagging';`);
+  // The next turn commits while its usage write fails, so the rows stop at `applied_seq`.
+  database.db.exec(`CREATE TRIGGER fail_usage_write BEFORE UPDATE ON session_usage_quarters
+    WHEN NEW.source_id IN (SELECT source_id FROM session_usage_sources WHERE session_id = 'lagging')
+    BEGIN SELECT RAISE(ABORT, 'usage write failed'); END`);
+  appendUsage(targets[0]!, [{ ...usageEvent, id: "lagging-turn-2", parentId: "usage" }]);
+  database.db.exec("DROP TRIGGER fail_usage_write");
+  expect(
+    database.db
+      .prepare(
+        `SELECT s.applied_seq < (SELECT max(seq) FROM transcript_events e WHERE e.session_id = s.session_id) AS behind
+          FROM session_usage_sources s WHERE s.session_id = 'lagging'`,
+      )
+      .get(),
+  ).toEqual({ behind: 1 });
   await refreshed({ ...scope, config: {} });
   for (const target of targets) {
     await expectRowsReplayTranscript(database, target.sessionId);

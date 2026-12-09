@@ -392,17 +392,27 @@ export async function executeUsageCostWorker(
   // Read upgrade gaps before selecting expensive inputs; old live sources still own cache rows.
   const gapIds = operation.sessionFiles ? requestedFiles.map((file) => file.filePath) : undefined;
   const [quarterGaps, sourceUpdates, behind] = await readCacheOrEmpty<
-    readonly [Set<string>, Map<string, number> | undefined, Set<string>]
+    readonly [
+      Set<string>,
+      Map<string, number> | undefined,
+      ReturnType<typeof listBehindSessionUsageSourcesInDatabase>,
+    ]
   >(
     (db) => [
       listUsageCostQuarterGapsInDatabase(db, gapIds),
       readSessionUsageSourceUpdatesInDatabase(db, gapIds),
-      operation.sessionFiles ? new Set<string>() : listBehindSessionUsageSourcesInDatabase(db),
+      operation.sessionFiles
+        ? { rebuild: new Set<string>(), tails: [] }
+        : listBehindSessionUsageSourcesInDatabase(db, operation.pricingFingerprint),
     ],
-    () => [new Set<string>(), undefined, new Set<string>()],
+    () => [new Set<string>(), undefined, { rebuild: new Set<string>(), tails: [] }],
   );
-  // Lagging usage rows are gaps: rebuilt from a current rollup row, otherwise from the transcript.
-  for (const key of behind) {
+  // Rows behind only by appended events catch up from `applied_seq` without a re-parse.
+  if (behind.tails.length > 0) {
+    await host("write-quarters", { quarters: [], usage: behind.tails }, []);
+  }
+  // Other lagging usage rows are gaps: rebuilt from a current rollup row, otherwise from the transcript.
+  for (const key of behind.rebuild) {
     quarterGaps.add(key);
   }
   const minMtimeMs = operation.sessionFiles ? undefined : operation.startMs;
@@ -452,7 +462,9 @@ export async function executeUsageCostWorker(
         quarterGaps.has(key) ||
         (!currentSqlite.has(key) && (minMtimeMs === undefined || source.mtimeMs >= minMtimeMs)),
     )
-    .toSorted(([left], [right]) => Number(behind.has(right)) - Number(behind.has(left)));
+    .toSorted(
+      ([left], [right]) => Number(behind.rebuild.has(right)) - Number(behind.rebuild.has(left)),
+    );
   const deferredSources = maxFiles ? selectedSources.splice(maxFiles) : [];
   const files = operation.sessionFiles
     ? requestedFiles
