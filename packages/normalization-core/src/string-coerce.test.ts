@@ -1,11 +1,12 @@
 import {
   normalizeBoundedOptionalString,
   normalizeFastMode,
+  normalizeOptionalStringifiedId,
+  normalizeOptionalThreadValue,
   normalizeStringifiedEntries,
   readNonBlankString,
   readNonEmptyStringPreservingWhitespace,
 } from "@openclaw/normalization-core/string-coerce";
-// Normalization Core tests cover string coerce behavior.
 import { describe, expect, it } from "vitest";
 
 describe("normalization-core/string-coerce", () => {
@@ -20,6 +21,28 @@ describe("normalization-core/string-coerce", () => {
   ])("normalizes speed preference %s without collapsing Ultrafast", (input, expected) => {
     expect(normalizeFastMode(input)).toBe(expected);
   });
+
+  it.each([
+    [7.9, 7, "7"],
+    [-7.9, -7, "-7"],
+    [-0.5, -0, "0"],
+    [0, 0, "0"],
+    [" 007.90 ", "007.90", "007.90"],
+    [" -0 ", "-0", "-0"],
+    [" topic-42 ", "topic-42", "topic-42"],
+    ["   ", undefined, undefined],
+    [Number.POSITIVE_INFINITY, undefined, undefined],
+    [Number.NEGATIVE_INFINITY, undefined, undefined],
+    [Number.NaN, undefined, undefined],
+    [true, undefined, undefined],
+    [7n, undefined, undefined],
+  ] as const)(
+    "normalizes thread ID %s for routing and string output",
+    (input, threadId, stringId) => {
+      expect(normalizeOptionalThreadValue(input)).toBe(threadId);
+      expect(normalizeOptionalStringifiedId(input)).toBe(stringId);
+    },
+  );
 
   it("normalizes primitive stringified entries", () => {
     expect(normalizeStringifiedEntries([" a ", 42, true, 0n, "", "  ", null, {}])).toEqual([
