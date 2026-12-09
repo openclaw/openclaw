@@ -1,6 +1,6 @@
 import fs from "node:fs/promises";
 import path from "node:path";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import type { ReplyPayload } from "../../auto-reply/reply-payload.js";
 import type { createReplyMediaPathNormalizer } from "../../auto-reply/reply/reply-media-paths.js";
 import type { OpenClawConfig } from "../../config/config.js";
@@ -17,6 +17,7 @@ import {
 } from "../embedded-agent-messaging-extraction.js";
 import { renderAssistantRequestFailureCopy } from "../failover/assistant-request-failure-copy.js";
 import { createAgentRunRestartAbortError } from "../run-termination.js";
+import { SessionFollowupCompletion } from "../subagents/completion/session-followup-completion.js";
 import type { AgentCommandDeliveryResult } from "./delivery-result.js";
 import { deliverAgentCommandResult, formatAgentCommandJsonEnvelope } from "./delivery.js";
 import { registerAgentCommandReplyPolicyTests } from "./delivery.reply-policy.test-support.js";
@@ -570,15 +571,53 @@ describe("deliverAgentCommandResult payload normalization", () => {
   it.each(["isCommentary", "isStatusNotice"] as const)(
     "keeps native %s out of JSON",
     async (flag) => {
+      const runId = "prepared";
+      const sessionKey = "agent:main:source-payload";
+      const signal = new AbortController().signal;
+      const owner = SessionFollowupCompletion.bind({
+        runId,
+        targetSessionKey: sessionKey,
+        custody: { signal, assertCurrent: () => signal.throwIfAborted(), release() {} },
+        sourceReply: { onStarted() {}, onYielded: async () => {} },
+      });
+      owner.markAccepted(runId);
+      onTestFinished(() => owner.close());
       const onDeliveryResult = vi.fn();
       const delivered = await deliverForTest({
-        opts: { deliver: false, json: true },
-        payloads: [{ text: "Still checking", [flag]: true }],
+        opts: {
+          runId,
+          sessionKey,
+          deliver: false,
+          json: true,
+          internalDeliverySuppressErrors: true,
+        },
+        payloads: [
+          {
+            text: "Still checking\nMEDIA:https://example.test/proof.png",
+            [flag]: true,
+            channelData: { slack: { blocks: [{ type: "divider" }] } },
+          },
+          { text: "private error", isError: true },
+        ],
         onDeliveryResult,
+        outboundSession: { key: "agent:main:other-delivery-route", agentId: "main" },
       });
       const nativePayloads = onDeliveryResult.mock.lastCall?.[1];
-      expect(nativePayloads).toEqual([expect.objectContaining({ [flag]: true })]);
-      expect(delivered.payloads).toEqual([{ text: "Still checking", mediaUrl: null }]);
+      expect(nativePayloads).toEqual([
+        expect.objectContaining({ [flag]: true }),
+        expect.objectContaining({ isError: true }),
+      ]);
+      expect(delivered.payloads[0]).not.toHaveProperty(flag);
+      await owner.settle(runId, { status: "ok", replyText: "text-only projection" });
+      owner.finishExecution(runId);
+      expect((await owner.take())?.payloads).toMatchObject([
+        {
+          text: "Still checking",
+          [flag]: true,
+          mediaUrls: ["https://example.test/proof.png"],
+          channelData: { slack: { blocks: [{ type: "divider" }] } },
+        },
+      ]);
     },
   );
 

@@ -68,14 +68,13 @@ export function prepareSourceReplyContinuation(params: AgentTurnParams, runId: s
             status: "error",
             error: formatErrorMessage(error),
           }));
-          const text = reply?.replyText;
           const terminal = reply && buildAgentRunTerminalOutcomeFromWaitResult(reply);
           const classification = terminal && classifyAgentRunTerminalOutcome(terminal);
           await source.deliver({
             kind: "queued-followup",
             runId: completion.runId,
             originatingChannel: channel,
-            payloads: classification === "success" && text ? [{ text }] : [],
+            payloads: classification === "success" ? (reply?.payloads ?? []) : [],
             completion:
               classification === "success"
                 ? { kind: "completed" }
