@@ -732,7 +732,8 @@ async function withManagedOutgoingMediaRead<T>(
   );
 }
 
-type ContextImageRequest = ManagedOutgoingMediaArtifactRequest & {
+type ContextImageRequest = Omit<ManagedOutgoingMediaArtifactRequest, "artifactId"> & {
+  artifactIds: readonly string[];
   agentId: string;
   sessionId: string;
   idempotencyKey: string;
@@ -740,7 +741,7 @@ type ContextImageRequest = ManagedOutgoingMediaArtifactRequest & {
   assertCurrent: () => void;
 };
 
-async function resolveInheritedContextImageSessionId(
+async function resolveInheritedContextImageSource(
   params: ContextImageRequest,
   record: ManagedImageRecord,
   stateDir: string,
@@ -751,6 +752,7 @@ async function resolveInheritedContextImageSessionId(
   }
   const cfg = getRuntimeConfig();
   const visited = new Set<string>();
+  const visibleImageIds = new Set<string>();
   const agentId = normalizeAgentId(params.agentId);
   let { sessionKey, sessionId } = params;
   while (sessionKey !== record.sessionKey) {
@@ -780,18 +782,17 @@ async function resolveInheritedContextImageSessionId(
         }
         const rows = await readSessionMessagesMatchingIdAsync(scope, messageId);
         assertCurrent();
-        return rows.some((message) => {
+        for (const message of rows) {
           const row = asOptionalRecord(message);
-          return (
-            row?.role === "assistant" &&
-            row.idempotencyKey === params.idempotencyKey &&
-            readAssistantDisplayContent(row).some(
-              (block) => block.type === "image" && block.artifactId === params.artifactId,
-            )
-          );
-        })
-          ? inheritedMessageSource
-          : null;
+          if (row?.role === "assistant" && row.idempotencyKey === params.idempotencyKey) {
+            for (const block of readAssistantDisplayContent(row)) {
+              if (block.type === "image" && typeof block.artifactId === "string") {
+                visibleImageIds.add(block.artifactId);
+              }
+            }
+          }
+        }
+        return visibleImageIds.size > 0 ? inheritedMessageSource : null;
       },
     );
     if (!fork) {
@@ -799,45 +800,59 @@ async function resolveInheritedContextImageSessionId(
     }
     ({ sessionKey, sessionId } = fork);
   }
-  return sessionId;
+  return { sessionId, visibleImageIds };
 }
 
-export async function readManagedOutgoingContextImage(
-  params: ContextImageRequest,
-): Promise<{ buffer: Buffer; mimeType: string } | null> {
-  params.assertCurrent();
+export async function* readManagedOutgoingContextImages(params: ContextImageRequest) {
   const stateDir = params.stateDir ?? resolveStateDir();
-  const record = await readManagedOutgoingMediaArtifactRecord({ ...params, stateDir });
-  params.assertCurrent();
-  if (!record || resolveManagedMediaKind(record.original.contentType) !== "image") {
-    return null;
-  }
-  const sessionId =
-    record.sessionKey === params.sessionKey
-      ? params.sessionId
-      : await resolveInheritedContextImageSessionId(params, record, stateDir);
-  if (!sessionId) {
-    return null;
-  }
-  return withManagedOutgoingMediaRead(
-    record,
-    stateDir,
-    async (assertCurrent) => {
-      try {
-        const { buffer } = await readLocalFileSafely({
-          filePath: resolveManagedImageOriginalPath(record),
-          maxBytes: params.maxBytes,
-        });
-        assertCurrent();
-        return { buffer, mimeType: record.original.contentType };
-      } catch {
-        assertCurrent();
-        return null;
+  const sources = new Map<string, Awaited<ReturnType<typeof resolveInheritedContextImageSource>>>();
+  for (const artifactId of params.artifactIds) {
+    params.assertCurrent();
+    const record = await readManagedOutgoingMediaArtifactRecord({
+      ...params,
+      stateDir,
+      artifactId,
+    });
+    params.assertCurrent();
+    if (!record?.messageId || resolveManagedMediaKind(record.original.contentType) !== "image") {
+      continue;
+    }
+    let sessionId = params.sessionId;
+    if (record.sessionKey !== params.sessionKey) {
+      const key = JSON.stringify([record.sessionKey, record.messageId]);
+      let source = sources.get(key);
+      if (source === undefined) {
+        source = await resolveInheritedContextImageSource(params, record, stateDir);
+        sources.set(key, source);
       }
-    },
-    params.assertCurrent,
-    { sessionId, idempotencyKey: params.idempotencyKey },
-  );
+      if (!source?.visibleImageIds.has(artifactId)) {
+        continue;
+      }
+      sessionId = source.sessionId;
+    }
+    const image = await withManagedOutgoingMediaRead(
+      record,
+      stateDir,
+      async (assertCurrent) => {
+        try {
+          const { buffer } = await readLocalFileSafely({
+            filePath: resolveManagedImageOriginalPath(record),
+            maxBytes: params.maxBytes,
+          });
+          assertCurrent();
+          return { buffer, mimeType: record.original.contentType };
+        } catch {
+          assertCurrent();
+          return null;
+        }
+      },
+      params.assertCurrent,
+      { sessionId, idempotencyKey: params.idempotencyKey },
+    );
+    if (image) {
+      yield image;
+    }
+  }
 }
 
 type ManagedOutgoingMediaArtifactRequest = {

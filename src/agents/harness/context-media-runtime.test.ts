@@ -13,6 +13,7 @@ import {
 import { getSessionColdStorageStatus } from "../../config/sessions/session-cold-storage-status.js";
 import { runSessionColdStorageMaintenance } from "../../config/sessions/session-cold-storage.js";
 import { setTranscriptActivity } from "../../config/sessions/session-cold-storage.test-support.js";
+import * as transcriptAnchors from "../../config/sessions/session-transcript-anchor-read.js";
 import {
   attachManagedOutgoingMediaToMessage,
   createManagedOutgoingMediaBlocks,
@@ -47,7 +48,7 @@ vi.mock("../../media/input-files.js", async (importOriginal) => {
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
 
 describe("prepareHarnessContextMedia", () => {
-  it("restores a cold assistant image only for its owning source and image-capable host", () =>
+  it("restores saved assistant images for their owning reply and verified forks", () =>
     withOpenClawTestState({ label: "assistant-context-media" }, async (state) => {
       const target = {
         agentId: "main",
@@ -61,12 +62,18 @@ describe("prepareHarnessContextMedia", () => {
       await state.writeConfig(config);
       setRuntimeConfigSnapshot(config);
       await upsertSessionEntryCore(target, { sessionId: target.sessionId, updatedAt: 1 });
-      const png = createSolidPngBuffer(2, 2, { r: 34, g: 51, b: 68 });
+      const pngs = [
+        createSolidPngBuffer(2, 2, { r: 34, g: 51, b: 68 }),
+        createSolidPngBuffer(2, 2, { r: 85, g: 102, b: 119 }),
+      ];
       const blocks = await createManagedOutgoingMediaBlocks({
         ...target,
-        items: [{ url: `data:image/png;base64,${png.toString("base64")}`, trustedLocal: false }],
+        items: pngs.map((png) => ({
+          url: `data:image/png;base64,${png.toString("base64")}`,
+          trustedLocal: false,
+        })),
       });
-      expect(blocks).toHaveLength(1);
+      expect(blocks).toHaveLength(2);
       const message = {
         ...makeAssistantMessageFixture({
           content: [{ type: "text", text: "Your saved badge." }],
@@ -137,9 +144,13 @@ describe("prepareHarnessContextMedia", () => {
       const request = { message: saved, maxChars: 10_000 };
       const prepare = bind();
       const restored = await prepare(request);
-      expect(restored.images).toEqual([
-        { type: "image", mimeType: "image/png", data: png.toString("base64") },
-      ]);
+      expect(restored.images).toEqual(
+        pngs.map((png) => ({
+          type: "image",
+          mimeType: "image/png",
+          data: png.toString("base64"),
+        })),
+      );
       expect((await bind(earlierFork)(request)).images).toEqual([]);
       await manager.appendMessageAsync({ role: "user", content: "Describe it.", timestamp: 2 });
       const inherited = await fork("agent:main:subagent:inherited");
@@ -175,13 +186,21 @@ describe("prepareHarnessContextMedia", () => {
           middle.sessionId,
         );
         expect(await bind(nested)(request)).toMatchObject({
-          text: "[1 referenced image not included in this context]",
+          text: "[2 referenced images not included in this context]",
           images: [],
         });
       } finally {
         await fs.rename(`${coldDir}.offline`, coldDir);
       }
-      expect((await bind(nested)(request)).images).toEqual(restored.images);
+      {
+        using reads = vi.spyOn(transcriptAnchors, "readSessionTranscriptAnchorsAsync");
+        expect((await bind(nested)(request)).images).toEqual(restored.images);
+        expect(
+          reads.mock.calls.filter(
+            ([, selection]) => selection.inheritedMessage?.sessionId === middle.sessionId,
+          ),
+        ).toHaveLength(1);
+      }
       expect(await getSessionColdStorageStatus(config)).toMatchObject([{ coldTranscripts: 1 }]);
       db.exec(
         "ALTER TABLE session_transcript_cold_archive_chunks RENAME COLUMN first_seq TO offline_first_seq",

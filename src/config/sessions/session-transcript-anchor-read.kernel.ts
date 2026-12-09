@@ -5,7 +5,6 @@ import { iterateSqliteQuerySync } from "../../infra/kysely-sync.js";
 import { isPostgresSqlConnection } from "../../infra/sql-connection.js";
 import { coerceRequiredSqliteNumber as sqliteNumber } from "../../infra/sqlite-number.js";
 import { runSqliteReadSnapshotSync } from "../../infra/sqlite-transaction.js";
-import { createSubsystemLogger } from "../../logging/subsystem.js";
 import { readSessionTranscriptRunId } from "../../sessions/transcript-events.js";
 import type { UserTurnTranscriptAdmissionReceipt } from "../../sessions/user-turn-transcript.types.js";
 import type { OpenClawAgentDatabase } from "../../state/openclaw-agent-db.js";
@@ -36,12 +35,8 @@ import {
 import { readTranscriptNavigationEvents } from "./session-accessor.sqlite-transcript-parent.js";
 import { readSessionTranscriptWatermarkInDatabase } from "./session-accessor.sqlite-transcript-watermark.js";
 import type { SessionEntrySummary } from "./session-accessor.types.js";
-import { readVerifiedSessionColdChunks } from "./session-cold-storage-chunks.js";
-import { decodeSessionColdRecords, SessionColdArchiveError } from "./session-cold-storage-codec.js";
-import {
-  readHotSessionTranscriptSnapshot,
-  readSessionColdTranscript,
-} from "./session-cold-storage-state.js";
+import { readSessionColdForkPrefix } from "./session-cold-storage-payload-read.js";
+import { readHotSessionTranscriptSnapshot } from "./session-cold-storage-state.js";
 import type {
   InheritedTranscriptMessage,
   SessionTranscriptAnchorEntry,
@@ -54,8 +49,7 @@ import {
 } from "./session-transcript-read-fence.js";
 import { SessionTranscriptWriterClaimReboundError } from "./session-transcript-writer-claim-error.js";
 import type { TranscriptEntryAnchor } from "./transcript-entry-anchor.js";
-import { readInheritedThrough, readInheritedTranscriptEntrySource } from "./transcript-header.js";
-import { projectTranscriptNavigationFields } from "./transcript-navigation-fields.js";
+import { readInheritedTranscriptEntrySource } from "./transcript-header.js";
 import { transcriptEventFieldsSql } from "./transcript-payload.js";
 import type { InternalSessionEntry } from "./types.js";
 
@@ -80,56 +74,6 @@ export type SessionTranscriptAnchorSelection = {
 };
 
 type AnchorMessageReader = (projection: CurrentTranscriptProjection, entryId: string) => unknown;
-
-function readArchivedForkPrefix(
-  database: Pick<OpenClawAgentDatabase, "db" | "path">,
-  { sessionId, messageId }: InheritedTranscriptMessage,
-) {
-  const archive = readSessionColdTranscript(database.db, sessionId);
-  if (!archive) {
-    return undefined;
-  }
-  let header: unknown;
-  let remaining = new Set<string>();
-  let idempotencyKey: string | null = null;
-  const navigation: Record<string, unknown>[] = [];
-  try {
-    for (const chunk of readVerifiedSessionColdChunks(database.db, database.path, archive)) {
-      try {
-        for (const record of decodeSessionColdRecords(chunk.bytes, chunk.archive)) {
-          if (record.kind === "identity" && record.row.event_id === messageId) {
-            idempotencyKey = record.row.message_idempotency_key;
-          } else if (record.kind === "event" && record.row.seq === 0) {
-            header = JSON.parse(record.row.event_json);
-            remaining = new Set(readInheritedThrough(header));
-          } else if (record.kind === "event" && remaining.size > 0) {
-            const event = asOptionalRecord(JSON.parse(record.row.event_json));
-            if (event) {
-              navigation.push(projectTranscriptNavigationFields(event));
-              if (typeof event.id === "string") {
-                remaining.delete(event.id);
-              }
-            }
-          }
-        }
-      } catch (cause) {
-        throw new SessionColdArchiveError("Cold transcript archive contains invalid records", {
-          cause,
-        });
-      }
-      if (remaining.size === 0) {
-        break;
-      }
-    }
-  } catch (error) {
-    if (!(error instanceof SessionColdArchiveError)) {
-      throw error;
-    }
-    createSubsystemLogger("sessions/history-worker").warn(error.message, { sessionId });
-    return undefined;
-  }
-  return { header, navigation, idempotencyKey };
-}
 
 export function readSessionEntryTranscriptFacts(
   database: Pick<OpenClawAgentDatabase, "agentId" | "db" | "path">,
@@ -341,7 +285,7 @@ export function readSessionTranscriptAnchorFactsInDatabase(
         return value;
       };
       const { inheritedMessage } = selection;
-      let archived: ReturnType<typeof readArchivedForkPrefix>;
+      let archived: ReturnType<typeof readSessionColdForkPrefix>;
       const inherited =
         inheritedMessage &&
         readInheritedTranscriptEntrySource(
@@ -352,7 +296,7 @@ export function readSessionTranscriptAnchorFactsInDatabase(
             if (retained) {
               return retained.event;
             }
-            archived = readArchivedForkPrefix(database, inheritedMessage);
+            archived = readSessionColdForkPrefix(database, inheritedMessage);
             return archived?.header;
           },
           (id) => (archived ? undefined : readAnchor(id)),
