@@ -55,6 +55,19 @@ const statusArgs = (url: string, token: string) => [
   "2000",
 ];
 
+it("prints only not-ready when config preflight cannot verify readiness", async () => {
+  const fixture = await prepareGatewayCliFixture(tempDirs.make("openclaw-poll-ready-"), {});
+  const malformed = "{ invalid config";
+  await fs.writeFile(fixture.configPath, malformed);
+  const result = await runIsolatedGatewayCli({
+    ...fixture,
+    args: ["gateway", "status", "--require-ready"],
+  });
+  expect(result).toMatchObject({ code: 1, stdout: "not-ready\n" });
+  expect(result.stderr).not.toContain(fixture.configPath);
+  expect(await fs.readFile(fixture.configPath, "utf8")).toBe(malformed);
+});
+
 function expectGuidance(stderr: string, message: string) {
   expect(stderr).toContain(message);
   expect(stderr).not.toMatch(

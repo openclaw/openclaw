@@ -26,6 +26,7 @@ import {
   resolveCliArgvInvocation,
 } from "./argv-invocation.js";
 import {
+  hasFlag,
   normalizeRootLogLevelArgv,
   normalizeRootNoColorArgv,
   rewriteUpdateFlagArgv,
@@ -829,7 +830,20 @@ async function runCliWithPreparedOutputMode(
     const db = await import("./database-engine-selection.js");
     if (
       await startupTrace.measure("database-engine-selection", () =>
-        db.prepareCliDatabaseEngine(normalizedArgv),
+        db.prepareCliDatabaseEngine(normalizedArgv).catch(async (error: unknown) => {
+          if (
+            isHelpOrVersionInvocation ||
+            !["gateway", "daemon"].includes(normalizedInvocation.primary ?? "") ||
+            normalizedInvocation.commandPath[1] !== "status" ||
+            !hasFlag(normalizedArgv, "--require-ready")
+          ) {
+            throw error;
+          }
+          const { defaultRuntime } = await import("../runtime.js");
+          defaultRuntime.writeStdout("not-ready");
+          process.exitCode = 1;
+          return true;
+        }),
       )
     ) {
       return;
