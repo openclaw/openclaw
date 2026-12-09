@@ -856,9 +856,9 @@ const startupEnglish = {
     connection: {},
     fileOpenedOnGateway: "Configuration file opened on Gateway host.",
     recoveryNotRestored:
-      "Settings could not be restored. Your draft is kept. Check {path} before saving again.",
+      "OpenClaw couldn’t restore the previous settings. Check the Gateway’s config file at {path} before saving again.",
     recoveryUnknown:
-      "Settings restoration could not be confirmed. Your draft is kept. Check {path} before saving again.",
+      "OpenClaw couldn’t confirm that it restored the previous settings. Check the Gateway’s config file at {path} before saving again.",
     recoveryBackup: "Inspect the recovery backup at {path}.",
     discardUnconfirmed:
       "The last save could not be confirmed. Your draft is kept. Reload configuration before discarding this setting.",
@@ -1483,9 +1483,9 @@ const startupEnglish = {
       automationPaused: "Paused",
     },
     agentDatabaseWarming: "This agent is still starting. Retry in a moment.",
-    historyRequestTimedOut: "Couldn’t load the conversation in time. Try again.",
+    historyRequestTimedOut: "The request didn’t finish in time. Try again.",
     historySessionChanged:
-      "This session changed before OpenClaw could finish checking for updates. Try again.",
+      "The session changed while OpenClaw was connecting to live updates. Try again.",
     clawhub: {},
     modelAccounts: {
       section: "Account",
@@ -1497,7 +1497,7 @@ const startupEnglish = {
     errorDetails: "Error details",
     errorSummary: "Couldn’t complete this action. Try again.",
     errorReplyTitle: "Couldn’t finish this reply",
-    historyUnavailableTitle: "Couldn’t load this conversation",
+    historyUnavailableTitle: "Couldn’t load the full chat",
     historyUnavailableBody: "Try again to load its messages.",
     recovery: {
       retrying: "Retrying",
@@ -1820,7 +1820,7 @@ const startupEnglish = {
       savingDefault: "Saving default…",
       defaultSaved: "Dashboard default saved for future opens.",
       defaultSaveFailed: "Couldn’t save the dashboard default. Check the connection and try again.",
-      defaultSaveError: "Couldn’t save the dashboard default. Try again.",
+      defaultSaveError: "OpenClaw couldn’t confirm the dashboard default was saved.",
       swap: "Swap {main} and {side}",
       panelPosition: "Panel position",
       dockLeft: "Move side panel left",

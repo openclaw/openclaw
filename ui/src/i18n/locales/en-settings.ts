@@ -492,7 +492,7 @@ const enSettings = {
       notReady: "Not configured",
       unavailable: "Unavailable",
       unavailableHint: "Connect to the Gateway to check Talk readiness.",
-      catalogFailedHint: "Couldn’t check Talk readiness.",
+      catalogFailedHint: "Couldn’t check whether Talk is ready.",
     },
     provider: {
       custom: "Custom…",
@@ -524,7 +524,7 @@ const enSettings = {
     transcription: {
       title: "Speech to text",
       unavailableHint: "Connect to the Gateway to check speech-to-text readiness.",
-      failedHint: "Couldn’t check speech-to-text readiness.",
+      failedHint: "Couldn’t check whether speech to text is ready.",
       readyWithoutProvider: "A local transcription model is ready.",
       localModels: "Local audio models",
       talkVoiceCall: "{provider} live transcription, set in Voice Call settings.",
@@ -539,14 +539,14 @@ const enSettings = {
       voiceNotesTitle: "Voice notes",
       modelTitle: "Speech-to-text model",
       invalidModel:
-        "“{value}” isn’t a provider/model reference, so it wasn’t saved. Use provider/model, for example openrouter/openai/whisper-large-v3-turbo.",
+        "“{value}” wasn’t saved. Enter a model as provider/model, such as openrouter/openai/whisper-large-v3-turbo.",
       automatic: "Automatic",
       custom: "Other model (provider/model)",
       providerNotReady: "Not ready",
       providerNotReadyDescription:
         "{provider} can’t transcribe yet. It may need a key, which is added on Settings → Models, or it may not support speech to text.",
       providerKeyOutsideModels:
-        "{provider} can’t transcribe yet. Models can’t add its key: set it in the Gateway’s environment, or pick another model.",
+        "{provider} isn’t ready for voice notes. Choose another model, or set its API key in the Gateway’s environment if it needs one.",
       openModels: "Open Models",
     },
   },
@@ -584,7 +584,8 @@ const enSettings = {
     renameRejected: "Rename not applied. The original key was kept. {reason}",
     secretSaved: "Saved",
     secretUnsavedOnLeave: "{field} has unsaved changes",
-    secretDroppedOnConnectionChange: "{field} wasn't saved because the connection changed",
+    secretDroppedOnConnectionChange:
+      "OpenClaw cleared your draft for {field} because the connection changed. Check the Gateway before entering it again.",
     secretReview: "Review",
     renameDuplicateKey: "This key is already in use.",
     renameInvalidKey: "Enter a key this setting allows.",
@@ -881,12 +882,12 @@ const enSettings = {
       p99: "p99",
       p99Hint: "99% of measured pings completed in this time or less.",
       unit: "ms",
-      failed: "Last ping failed. Retrying…",
+      failed: "The last Gateway ping failed. OpenClaw will try again.",
       unavailable: "Ping isn’t available for this connection.",
     },
     activity: {
       title: "Gateway activity",
-      failed: "Couldn’t refresh activity. Retrying…",
+      failed: "Couldn’t refresh activity. OpenClaw will try again.",
       unavailable: "Host activity isn’t available for this connection.",
       offline: "Reconnect to see activity.",
     },
@@ -1295,7 +1296,8 @@ const enSettings = {
       clearConfigOrderHint:
         "Remove auth.order.{provider} from the Gateway configuration for all agents. An agent with its own custom order keeps it. Accounts stay connected.",
       clearConfigOrderNote: "Removed auth.order.{provider}.",
-      clearConfigOrderChanged: "auth.order.{provider} is no longer in the Gateway configuration.",
+      clearConfigOrderChanged:
+        "OpenClaw couldn’t find an account order for {provider} in the configuration it read.",
       addAccount: "Add account",
       signInAgain: "Sign in again",
       signInAgainFor: "Sign in again as {account}",
@@ -1327,7 +1329,7 @@ const enSettings = {
         "API key saved, but the check didn’t finish. {reason} Use Test access to try again.",
       checkUnavailable:
         "API key saved, but OpenClaw couldn’t check it. Use Test access to try again.",
-      authModeBlocked: "API key changes aren’t available with the current sign-in method.",
+      authModeBlocked: "This provider isn’t set up to use an API key.",
     },
     voice: {
       title: "Talk, speech, and transcription",
@@ -1476,7 +1478,7 @@ const enSettings = {
       signInCommandHint:
         "Run {command} in a terminal on the computer running OpenClaw to sign in, then check again.",
       updateCommandHint:
-        "{name} could not list models. Update it with {command} in a terminal on the computer running OpenClaw, then check again.",
+        "OpenClaw couldn’t list models for {name}. Use the refresh button beside Installed agents to check again. Optional app update: run {command} in a terminal on the computer running OpenClaw.",
       discoveryHint:
         "Open {name} on the computer running OpenClaw and check its access and sign-in, then check again.",
       toggle: "Use {name}",
@@ -1487,7 +1489,7 @@ const enSettings = {
       note: "Update installed agents from the OpenClaw app",
       enabled: "{name} is enabled.",
       sessionExpired:
-        "This setup session ended. Close this dialog and check the installed agent status.",
+        "This setup session ended. Close this dialog, then check the agent’s status under Installed agents.",
     },
     readOnly: {
       disconnected: "Reconnect to change model settings.",
@@ -1722,7 +1724,8 @@ const enSettings = {
         "Copy cookies from a Chrome-family profile into an isolated managed profile.",
       importBrowserLogins: "Import browser logins…",
       cookieSync: "Cookie sync",
-      cookieSyncUnavailable: "Cookie sync requires remote mode with an external OpenClaw CLI.",
+      cookieSyncUnavailable:
+        "Cookie sync requires a remote Gateway connection and the OpenClaw CLI on this Mac.",
       cookieSyncEnabled: "Sync cookies to the remote computer",
       cookieSyncHint:
         "Continuously copy this Mac's logged-in cookies for the domains below into the remote OpenClaw browser profile. Off by default.",
@@ -1734,7 +1737,7 @@ const enSettings = {
       targetProfile: "Target profile",
       targetProfileHint: "Managed profile on the remote computer that receives the cookies.",
       syncStatus: "Cookie sync status",
-      syncStates: { off: "Off", idle: "Idle", running: "Syncing", error: "Error" },
+      syncStates: { off: "Off", idle: "Idle", running: "Syncing", error: "Sync failed" },
       developer: "Developer",
       debugTools: "Show Debug tools",
       debugWindow: "Debug window",
@@ -1801,7 +1804,7 @@ const enSettings = {
     deviceTalk: {
       wakeEnabled: "Voice wake",
       unsupported:
-        "Voice wake is unavailable on this Mac. It requires macOS 26 or newer and on-device recognition for the selected language.",
+        "Voice wake needs macOS 26 or later and on-device speech recognition for your primary language.",
       unsupportedDevice: "Voice wake is unavailable on this device.",
       talkEnabled: "Talk mode",
       talkButtonEnabled: "Show Talk button",
@@ -1831,7 +1834,7 @@ const enSettings = {
       microphoneTest: "Test microphone…",
       triggerWords: "Trigger words",
       triggerWordsHint: "All devices on this Gateway",
-      triggerWordsUnavailable: "Voice wake trigger editing is not enabled on this Gateway.",
+      triggerWordsUnavailable: "Trigger words aren’t available with this connection.",
       triggerWordsError: "Couldn’t save trigger words. Try again. {error}",
       triggerWordsLoadError: "Couldn’t load trigger words. Try again. {error}",
       triggerWordsSaveFailed:
@@ -1969,7 +1972,8 @@ const enSettings = {
       title: "Push notifications",
       nativeTitle: "Notifications",
       gatewayAccess: "Notification access",
-      gatewayAccessRequired: "You don’t have access to manage browser notifications.",
+      gatewayAccessRequired:
+        "You need write access to this Gateway to manage browser notifications.",
       gatewayDisconnected: "Reconnect to manage browser notifications.",
       localSubscription: "Browser subscription only",
       unavailableHint: "This browser doesn’t support notifications.",
@@ -2047,7 +2051,7 @@ const enSettings = {
       chatAppsHint:
         "Send notifications as direct messages to your linked chat accounts. Each account is off until you turn it on, and uses the account defaults above unless you override them.",
       chatAppsAccountHint: "Direct messages from the {account} account",
-      chatAppsUnreachable: "Not delivered: {reason}",
+      chatAppsUnreachable: "Notification issue reported: {reason}",
       chatAppsDetail: "Message detail",
       chatAppsNone: "No linked chat accounts",
       chatAppsNoneHint: "Link a chat account to your profile to receive notifications there.",
@@ -2242,11 +2246,11 @@ const enSettings = {
       modelAuto: "auto ({model})",
       modelConfigured: "configured ({model})",
       modelDisabled: "disabled",
-      modelUnavailable: "Utility model status unavailable",
+      modelUnavailable: "OpenClaw can’t show the default small model for this Gateway.",
       modelNotLoaded: "Utility model status not loaded",
       modelPicker: "Small model",
       modelPickerHint: "Used for observer digests and other short utility tasks.",
-      modelCatalogUnavailable: "Explicit model catalog unavailable",
+      modelCatalogUnavailable: "OpenClaw can’t show the list of individual models.",
       auto: "Auto (provider default)",
       disabled: "Disabled",
       toggleNote: "Update the session observer",
@@ -2292,7 +2296,8 @@ const enSettings = {
     rawDraftBlocksFormEdit:
       registerSettingsSidebarEnglish.catalog.configView.rawDraftBlocksFormEdit,
     rawDraftUnverified: registerSettingsSidebarEnglish.catalog.configView.rawDraftUnverified,
-    invalidConfig: "Your configuration is invalid. Some settings may not work as expected.",
+    invalidConfig:
+      "OpenClaw couldn’t validate the saved Gateway settings. Some settings may not work as expected.",
     dismissWarning: "Dismiss warning",
     viewPendingChangesRaw: "View pending changes",
     hideEnvValues: "Hide environment values",
@@ -2319,7 +2324,7 @@ const enSettings = {
     rawDiscard: "Discard",
     rawDraftPendingFormTitle:
       "Unsaved raw config edits — save or discard them before switching to Form.",
-    rawDiffUnavailable: "Changes detected (JSON diff not available)",
+    rawDiffUnavailable: "Your draft text changed. No comparison is available.",
     rawConfig: "Raw config (JSON/JSON5)",
     sessionSources: {
       title: "Session sources",
@@ -2396,7 +2401,7 @@ const enSettings = {
       runningProgress: "{archived} chats archived · {externalized} archives moved to files",
       externalized: "{count} compressed archives moved from the database to files.",
       idle: "Idle",
-      failed: "Needs attention",
+      failed: "Maintenance failed",
       adminRequired: "You need admin access to inspect session storage.",
       disconnected: "Reconnect to inspect session storage.",
       automatic: "Automatic archival",
@@ -2538,7 +2543,7 @@ const enSettings = {
         title: "Dreaming settings",
         rowTitle: "Not available for this engine",
         description:
-          "The {plugin} plugin owns the memory slot and its config schema has no dreaming section, so these settings cannot be stored. Switch the engine above to edit them.",
+          "The {plugin} plugin can’t save Dreaming settings. If you can change the memory engine, choose one that supports Dreaming.",
       },
     },
   },

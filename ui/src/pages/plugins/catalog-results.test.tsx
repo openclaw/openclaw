@@ -130,6 +130,60 @@ describe("renderPluginCatalogResults", () => {
     expect(container.querySelector('[data-plugin-id="catalog"]')).toBe(card);
   });
 
+  it("offers Sign in on an installed card until its account connects", async () => {
+    const installed: PluginCatalogItem = {
+      id: "installed",
+      name: "Installed plugin",
+      catalogId: "catalog",
+      installed: true,
+      enabled: true,
+      state: "enabled",
+      mcpAuth: [{ serverName: "docs", state: "requires-authorization" }],
+    };
+    const onSignIn = vi.fn();
+    const props = baseProps({
+      query: "catalog",
+      result: { items: [plugin("catalog")] },
+      inventory: [installed],
+      onSignIn,
+    });
+    const { container } = await mount(props);
+    const card = container.querySelector('[data-plugin-id="catalog"]')!;
+    const signIn = () => card.querySelector<HTMLButtonElement>(".plugin-catalog-card__install");
+    expect(signIn()?.textContent).toBe("Sign in");
+    expect(card.querySelector("[data-plugin-state]")).toBeNull();
+    signIn()!.click();
+    expect(onSignIn).toHaveBeenCalledExactlyOnceWith("installed", "docs");
+
+    // Operators who cannot sign in, and disabled or failing plugins, keep the plain status.
+    update(container, { ...props, onSignIn: undefined });
+    await waitForSolid(() => expect(card.querySelector("[data-plugin-state]")).not.toBeNull());
+    expect(signIn()).toBeNull();
+    for (const state of ["disabled", "error"] as const) {
+      update(container, {
+        ...props,
+        inventory: [{ ...installed, enabled: state === "error", state }],
+      });
+      await waitForSolid(() =>
+        expect(card.querySelector("[data-plugin-state]")?.getAttribute("data-plugin-state")).toBe(
+          state,
+        ),
+      );
+      expect(signIn()).toBeNull();
+    }
+
+    update(container, {
+      ...props,
+      inventory: [{ ...installed, mcpAuth: [{ serverName: "docs", state: "authorized" }] }],
+    });
+    await waitForSolid(() =>
+      expect(card.querySelector("[data-plugin-state]")?.getAttribute("data-plugin-state")).toBe(
+        "enabled",
+      ),
+    );
+    expect(signIn()).toBeNull();
+  });
+
   it("shows placeholders when the first browse starts after the initial render", async () => {
     const props = baseProps({ result: null, featured: [], trending: [] });
     const { container, ui } = await mount(props);
