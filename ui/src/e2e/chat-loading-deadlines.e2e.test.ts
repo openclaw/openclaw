@@ -218,7 +218,7 @@ suite.define(() => {
       const notice = page.locator(".chat-history-error");
       await notice.waitFor();
       expect(await notice.locator("p").textContent()).toContain(
-        "OpenClaw can’t finish this request yet. Try again shortly.",
+        "This agent is still starting. Retry in a moment.",
       );
       expect(await notice.textContent()).not.toContain(diagnostic);
       expect(await page.getByRole("button", { name: "Retry", exact: true }).isEnabled()).toBe(true);

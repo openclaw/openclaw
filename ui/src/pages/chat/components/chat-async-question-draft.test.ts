@@ -180,11 +180,27 @@ it("keeps a draft usable and explains unavailable persistence without claiming i
   edit(present(current), "Keep my answer");
   await settled(current);
   const presentation = present(current);
-  expect(presentation.storageError).toBe(t("chat.asyncQuestions.draftStorageFailed"));
+  expect(createAsyncQuestionPanelProps(question, presentation, {}).model.notice).toContain(
+    "Keep this page open or copy your answer.",
+  );
   expect(presentation.drafts.get(question.itemId)?.answers.get("0")?.freeText).toBe(
     "Keep my answer",
   );
   expect(storage.write).not.toHaveBeenCalled();
+});
+
+it("keeps the latest answer and warns before reload when a draft write conflicts", async () => {
+  storage.read.mockResolvedValue(foundDraft(saved));
+  storage.write.mockResolvedValue({ status: "conflict" });
+  const current = state();
+  present(current);
+  await settled(current);
+  edit(present(current), "Keep my latest answer");
+  await settled(current);
+
+  const { model } = createAsyncQuestionPanelProps(question, present(current), {});
+  expect(model.drafts.get("0")?.freeText).toBe("Keep my latest answer");
+  expect(model.notice).toContain("Copy your answer before reloading.");
 });
 
 it("keeps a dismissed answer out of pending questions after reload and later completion", async () => {
