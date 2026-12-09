@@ -54,9 +54,9 @@ openclaw-board-document > .board-document {
   text-align: center;
 }
 
-/* Keep a short list together; a taller list scrolls from its first choice to its exit. */
 .board-document__choices {
   grid-template-columns: fit-content(28rem);
+  grid-template-rows: auto auto minmax(0, auto);
   place-content: safe center;
   justify-items: start;
   gap: var(--space-3);
@@ -70,12 +70,33 @@ openclaw-board-document > .board-document {
   margin: 0;
 }
 
+.board-document__choice-list {
+  display: grid;
+  align-self: stretch;
+  justify-self: stretch;
+  align-content: start;
+  min-height: 0;
+  gap: var(--space-2);
+  overflow-y: auto;
+}
+
 .board-document__choice {
   min-width: 0;
   max-width: 100%;
+  margin: 0;
 }
 
-.board-document__choice > a,
+.board-document__choice > a {
+  display: grid;
+  align-content: center;
+  min-height: 44px;
+  padding-block: var(--space-1);
+}
+
+.board-document__choice > a:focus-visible {
+  outline-offset: -2px;
+}
+
 .board-document__choice small > span {
   display: block;
   overflow: hidden;
@@ -98,6 +119,12 @@ openclaw-board-document > .board-document {
 /* The ghost button's label, not its invisible 14px padding and 1px border, shares the text guide. */
 .board-document__choices > .btn--ghost {
   margin-inline-start: -15px;
+}
+
+@media (pointer: coarse) {
+  .board-document__choices > .btn--ghost {
+    min-height: 44px;
+  }
 }
 
 .board-document__state--error {
