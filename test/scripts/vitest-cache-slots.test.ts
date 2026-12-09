@@ -70,6 +70,26 @@ it("reuses a failed command's joined cache while a same-config lease and another
   await peer.finish();
 });
 
+it("keeps each config's warm slot when writers start in a different order", () => {
+  const specs = [
+    { ...spec, config: "vitest.config.ts" },
+    { ...spec, config: "test/vitest/vitest.config.ts" },
+    { ...spec, config: "test/../vitest.config.ts" },
+  ];
+  const planned = applyDefaultVitestCachePaths(specs, {
+    env: { OPENCLAW_VITEST_FS_MODULE_CACHE_ROOT: spec.cacheAssignment.root },
+  });
+  const { hold } = cacheFixture();
+  const order = [1, 0, 2];
+  const paths = order.map((index) => hold(joined, specs[index]!).path);
+
+  expect(paths).toEqual(
+    order.map((index) => planned[index]!.env.OPENCLAW_VITEST_FS_MODULE_CACHE_PATH),
+  );
+  expect(paths.map((value) => path.basename(value))).toEqual(["0", "0", "1"]);
+  expect(new Set(paths).size).toBe(3);
+});
+
 it("isolates concurrent aliases and reuses their joined slot", async () => {
   const { hold, visit } = cacheFixture();
   const first = hold(joined);
