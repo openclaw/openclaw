@@ -78,33 +78,45 @@ function captureCustody() {
   return { release: () => release?.(), restore: () => spy.mockRestore() };
 }
 
+function runDeclaredBackup(argv: string[]) {
+  const job = makeCommandJob({ argv: SCHEDULED_BACKUP_COMMAND });
+  job.declarationKey = SCHEDULED_BACKUP_DECLARATION_KEY;
+  return execSpawn.withCommandProcessScope(
+    () => runCronCommandJob({ job }),
+    undefined,
+    undefined,
+    ({ env }) => ({ argv, env }),
+  );
+}
+
 it.runIf(process.platform === "linux").for([
-  { name: "leaves a detached sleep running after a clean cron exit", backup: false },
-  { name: "stops a declared backup's detached sleep before releasing write custody", backup: true },
-])("$name", async ({ backup }, { signal }) => {
+  {
+    name: "leaves a detached sleep running after a clean cron exit",
+    detached: true,
+    backup: false,
+  },
+  { name: "stops a same-group sleep after a clean cron exit", detached: false, backup: false },
+  {
+    name: "stops a declared backup's detached sleep before releasing write custody",
+    detached: true,
+    backup: true,
+  },
+])("$name", async ({ backup, detached }, { signal }) => {
   using execution = vi.spyOn(processExecution, "runCommandWithTimeout");
   const argv = [
     process.execPath,
     "-e",
     `
     const child = require("node:child_process").spawn("/bin/sleep", ["60"], {
-      detached: true, stdio: "ignore",
+      detached: ${detached}, stdio: "ignore",
     });
     child.unref();
     const stat = require("node:fs").readFileSync("/proc/" + child.pid + "/stat", "utf8");
     console.log(child.pid, stat.slice(stat.lastIndexOf(")") + 2).split(" ")[19]);`,
   ];
-  const job = makeCommandJob({ argv: backup ? SCHEDULED_BACKUP_COMMAND : argv });
-  if (backup) {
-    job.declarationKey = SCHEDULED_BACKUP_DECLARATION_KEY;
-  }
-  const run = () => runCronCommandJob({ job });
   const result = backup
-    ? await execSpawn.withCommandProcessScope(run, undefined, undefined, ({ env }) => ({
-        argv,
-        env,
-      }))
-    : await run();
+    ? await runDeclaredBackup(argv)
+    : await runCronCommandJob({ job: makeCommandJob({ argv }) });
   const [pidText, birth] = result.summary?.split(" ") ?? [];
   const pid = Number(pidText);
   const survived = readLinuxProcessStat(pid)?.startedAt === Number(birth) && isPidAlive(pid);
@@ -114,11 +126,22 @@ it.runIf(process.platform === "linux").for([
   }
   expect(result.status).toBe("ok");
   expect(result.summary).toMatch(/^[1-9]\d* \d+$/);
-  expect(survived).toBe(!backup);
-  expect(await execution.mock.results[0]?.value).toMatchObject({
-    cleanup: backup ? "forced" : "normal",
-  });
+  expect(survived).toBe(detached && !backup);
+  if (detached) {
+    expect(await execution.mock.results[0]?.value).toMatchObject({
+      cleanup: backup ? "forced" : "normal",
+    });
+  }
 });
+
+it.runIf(process.platform === "linux")(
+  "reports normal cleanup for an empty backup tree",
+  async () => {
+    using execution = vi.spyOn(processExecution, "runCommandWithTimeout");
+    expect(await runDeclaredBackup(["/bin/true"])).toMatchObject({ status: "ok" });
+    expect(await execution.mock.results[0]?.value).toMatchObject({ code: 0, cleanup: "normal" });
+  },
+);
 
 it.runIf(process.platform === "linux")(
   "records the scheduled payload spawn once and delivers stdin",
