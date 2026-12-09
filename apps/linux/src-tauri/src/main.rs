@@ -885,7 +885,6 @@ impl DesktopState {
         }
         #[cfg(any(target_os = "linux", target_os = "windows", target_os = "macos"))]
         let ready = {
-            // Startup, app updates, and reconnects only observe the existing service.
             let snapshot = gateway::status(&cli)?;
             if !snapshot.reachable {
                 self.show_local(app, local_mode(&snapshot), false, None)?;

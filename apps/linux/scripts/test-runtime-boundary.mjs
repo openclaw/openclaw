@@ -23,22 +23,32 @@ function withoutOtherPlatformReadiness(text) {
   );
 }
 
-// Existing connection and recovery paths stay observational. First-run eligibility
-// and automatic setup are covered at their Rust owner and by the native driver.
 const serviceMutation =
   /runtime_migration|runtime_action::(?:fresh|activate)|gateway::(?:ensure_ready|act|run_service_command)|\.(?:connect_explicit_local|install_cli|runtime_action|submit_runtime|submit_action)\s*\(|GatewayOperation::(?:Install|Runtime|Action)\b|["']gateway["']\s*,\s*["'](?:install|start|stop|restart)["']/;
 
 test("existing Linux, Windows, and macOS connections and reconnects never invoke Gateway service mutations", () => {
+  function checkExistingConnection(body, name) {
+    assert.doesNotMatch(withoutOtherPlatformReadiness(body), serviceMutation, name);
+    assert.doesNotMatch(body, /\b(?:self|operation_state)\s*\.\s*connect\s*\(/, name);
+  }
+
   for (const name of [
     "connect_selected",
+    "retry_remote",
+    "connect_remote_guarded",
+    "remote_failure",
     "resolve_cli",
     "finish_local_connection",
     "watch_local",
     "restore_healthy_local_dashboard",
   ]) {
-    assert.doesNotMatch(withoutOtherPlatformReadiness(method(main, name)), serviceMutation, name);
+    checkExistingConnection(method(main, name), name);
   }
   assert.match(method(main, "connect"), /\.connect_selected\(/);
+  const retry = main.match(/^( +)GatewayOperation::RetryRemote => \{([^]*?)^\1\}/m);
+  assert.ok(retry, "missing saved remote retry dispatch");
+  assert.match(retry[2], /\.retry_remote\(/);
+  checkExistingConnection(retry[2], "saved remote retry dispatch");
   assert.match(method(main, "connect_selected"), /gateway::status\(&cli\)/);
   assert.match(gateway, /#\[cfg\(not\(any\(target_os = "linux", target_os = "windows", target_os = "macos"\)\)\)\]\s*pub fn ensure_ready\b/);
 });
