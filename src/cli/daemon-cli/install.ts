@@ -735,6 +735,7 @@ async function installDaemon(opts: DaemonInstallOptions, refreshDisabledTask: bo
     async (definitionTransaction?: GatewayServiceDefinitionTransactionHooks) => {
       const write = stageOnly ? service.stage : service.install;
       await write({
+        ...(refreshDisabledTask ? { preserveAutoStart: true } : {}),
         beforeMutation,
         beforeRecovery,
         runtimePinUpdate: {

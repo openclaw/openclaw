@@ -133,6 +133,7 @@ async function writeScheduledTaskScript(
     definitionTransaction,
   }: Omit<GatewayServiceInstallArgs, "stdout">,
   beforePublish?: (recovery?: ScheduledTaskFileRecovery) => Promise<void>,
+  preserveLaunchers = false,
 ) {
   const taskEnv = resolveScheduledTaskRenderEnv(env, environment);
   const scriptPath = resolveTaskScriptPath(taskEnv);
@@ -160,7 +161,7 @@ async function writeScheduledTaskScript(
   const files = [
     { path: scriptPath, contents: encodeWindowsLauncherScript({ format: "cmd", content: script }) },
   ];
-  if (taskLaunchPath !== scriptPath) {
+  if (!preserveLaunchers && taskLaunchPath !== scriptPath) {
     const launcher = buildHiddenLauncherScript({
       description: taskDescription,
       scriptPath,
@@ -179,7 +180,7 @@ export async function stageScheduledTask({
   stdout,
   ...args
 }: GatewayServiceInstallArgs): Promise<{ scriptPath: string }> {
-  const { scriptPath } = await writeScheduledTaskScript(args);
+  const { scriptPath } = await writeScheduledTaskScript(args, undefined, args.preserveAutoStart);
   writeFormattedLines(stdout, [{ label: "Staged task script", value: scriptPath }]);
   return { scriptPath };
 }

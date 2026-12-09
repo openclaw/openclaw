@@ -451,6 +451,25 @@ it("restores Password-task launchers after failed activation without re-register
   expect(native.exec.mock.calls.some(([args]) => args[0] === "/Create")).toBe(false);
 });
 
+it("preserves an unrelated VBS launcher when refreshing only the saved command", async () => {
+  const { args, launcherPath, registration } = await fixture();
+  const originalLauncher = await fs.readFile(launcherPath);
+  const originalRegistration = registration.xml;
+
+  await stageScheduledTask({ ...args, preserveAutoStart: true });
+
+  expect((await readScheduledTaskCommand(args.env))?.programArguments).toEqual([
+    "node",
+    "/prefix-b/openclaw/dist/index.js",
+    "gateway",
+  ]);
+  expect(await fs.readFile(launcherPath)).toEqual(originalLauncher);
+  expect(registration.xml).toBe(originalRegistration);
+  expect(native.run).not.toHaveBeenCalled();
+  expect(native.stop).not.toHaveBeenCalled();
+  expect(native.exec).not.toHaveBeenCalled();
+});
+
 it("leaves both original launchers intact when staging cannot capture the hidden launcher", async () => {
   const { args, scriptPath, launcherPath, original } = await fixture();
   await fs.unlink(launcherPath);
