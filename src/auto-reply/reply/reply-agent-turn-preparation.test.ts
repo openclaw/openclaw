@@ -6,11 +6,6 @@ import {
   createTestIngressQueue,
   withTempState,
 } from "../../channels/message/ingress-drain.test-helpers.js";
-import {
-  createRuntimeConfigReader,
-  setRuntimeConfigSnapshot,
-  clearRuntimeConfigSnapshot,
-} from "../../config/runtime-snapshot.js";
 import type { SessionEntry } from "../../config/sessions.js";
 import { SessionWorkStartError } from "../../config/sessions/session-work-start.js";
 import { TEST_SCHEDULED_OCCURRENCE } from "../../cron/scheduled-occurrence.test-support.js";
@@ -207,118 +202,31 @@ it("reports a queued event's admission refusal to its source before consuming it
   expect(onFailed).toHaveBeenCalledExactlyOnceWith(error);
 });
 
-it.each([
-  { match: "sender-id", enqueuedOwner: false, currentOwner: true },
-  { match: "sender-id", enqueuedOwner: true, currentOwner: false },
-  { match: "sender-id", enqueuedOwner: true, currentOwner: true },
-  { match: "sender-e164", enqueuedOwner: false, currentOwner: true },
-  { match: "sender-e164", enqueuedOwner: true, currentOwner: false },
-  { match: "sender-e164", enqueuedOwner: true, currentOwner: true },
-] as const)(
-  "recomputes $match owner privileges from enqueue owner=$enqueuedOwner under current owner=$currentOwner",
-  async ({ match, enqueuedOwner, currentOwner }) => {
-    const queued = createRun();
-    const channel = match === "sender-e164" ? "whatsapp" : "telegram";
-    const senderId = match === "sender-e164" ? "123456789@lid" : "alice";
-    const senderE164 = match === "sender-e164" ? "+15555550123" : undefined;
-    const configuredOwner = `${channel}:${senderE164 ?? senderId}`;
-    const otherOwner = `${channel}:other`;
-    const originalConfig = {
-      commands: { ownerAllowFrom: [enqueuedOwner ? configuredOwner : otherOwner] },
-    };
-    const admittedOwner = currentOwner;
-    const admittedConfig = {
-      commands: { ownerAllowFrom: [currentOwner ? configuredOwner : otherOwner] },
-    };
-    const laterConfig = { ...admittedConfig, tools: { deny: ["message"] } };
-    const durableOwnerRead = vi
-      .spyOn(configuredOwners, "prepareConfiguredCommandOwnerAuthority")
-      .mockResolvedValue(undefined);
-    setRuntimeConfigSnapshot(originalConfig, originalConfig);
-    queued.run.config = originalConfig;
-    queued.readAdmissionConfig = createRuntimeConfigReader(originalConfig);
+it.each([{ scopes: undefined }, { scopes: ["operator.write"] }])(
+  "does not elevate queued sender labels or a saved owner-policy reference (scopes=$scopes)",
+  async ({ scopes }) => {
+    const authority = scopes && createTestOperatorAuthority({ profileId: "alice-profile", scopes });
+    const queued = createRun({ operatorAuthority: authority });
     queued.run.requesterOrigin = {
-      sessionKey: `agent:original:${channel}:direct:${senderId}`,
-      messageProvider: channel,
-      accountId: "work",
-      senderId,
-      senderE164,
+      messageProvider: "telegram",
+      sessionKey: "agent:original:telegram:direct:alice",
+      senderId: "alice",
     };
-    queued.run.senderId = "receiver";
-    queued.run.senderIsOwner = enqueuedOwner;
-    queued.run.traceAuthorized = enqueuedOwner;
-    bindCommandOwnerAuthority(queued.run, { isCurrent: () => enqueuedOwner });
-    state.admitReply.mockImplementation(async ({ captureRunSelection }) => {
-      // The actual admission owner invokes this fence again after waiting for a direct command.
-      setRuntimeConfigSnapshot(admittedConfig, admittedConfig);
-      captureRunSelection();
-      setRuntimeConfigSnapshot(laterConfig, laterConfig);
-      return { status: "owned", operation };
-    });
-    try {
-      const turn = await admitted(prepare(queued));
-      const execution = turn.queued;
-      expect(execution.run).toMatchObject({
-        config: admittedConfig,
-        requesterOrigin: { senderId, senderE164 },
-        senderIsOwner: admittedOwner,
-        traceAuthorized: admittedOwner,
-      });
-      expect(execution.run.config).toEqual(admittedConfig);
-      const owner = getCommandOwnerAuthority(execution.run);
-      expect(owner?.isCurrent()).toBe(admittedOwner);
-      // The owner decision is fixed at admission; a later config change does not flip it.
-      setRuntimeConfigSnapshot({ commands: { ownerAllowFrom: [] } });
-      expect(owner?.isCurrent()).toBe(admittedOwner);
-      expect(queued.run).toMatchObject({
-        requesterOrigin: { senderId, senderE164 },
-        senderIsOwner: enqueuedOwner,
-      });
-      expect(queued.run.config).toBe(originalConfig);
-    } finally {
-      durableOwnerRead.mockRestore();
-      clearRuntimeConfigSnapshot();
-    }
-  },
-);
-
-it.each([
-  { previousOwner: false, allowed: false },
-  { previousOwner: false, allowed: true },
-  { previousOwner: true, allowed: false },
-  { previousOwner: true, allowed: true },
-])(
-  "readmits a queued event's command-owner reference once (previous=$previousOwner, allowed=$allowed)",
-  async ({ previousOwner, allowed }) => {
-    const queued = createRun();
-    queued.run.senderIsOwner = previousOwner;
-    const recoveryReference = { version: 2 as const, id: "11111111-1111-4111-8111-111111111111" };
+    queued.run.config = { commands: { ownerAllowFrom: ["telegram:alice"] } };
+    queued.run.senderIsOwner = true;
+    queued.run.traceAuthorized = true;
     bindCommandOwnerAuthority(queued.run, {
-      recoveryReference,
+      recoveryReference: { version: 2, id: "11111111-1111-4111-8111-111111111111" },
       isCurrent: () => true,
     });
-    const generation = new Int32Array(new SharedArrayBuffer(8));
-    Atomics.store(generation, 0, Number(allowed));
-    using _ = vi
-      .spyOn(configuredOwners, "prepareConfiguredCommandOwnerAuthority")
-      .mockResolvedValue({
-        recoveryReference,
-        isCurrent: Object.assign(() => Atomics.load(generation, 0) === 1, {
-          transferable: {
-            generation: generation.buffer,
-            lifetime: { revision: new SharedArrayBuffer(8), epoch: 0n },
-            entries: [],
-          },
-        }),
-      });
     const turn = await admitted(prepare(queued));
+    expect(turn.queued.operatorAuthority).toBe(authority);
     expect(turn.queued.run).toMatchObject({
-      senderIsOwner: allowed,
-      traceAuthorized: allowed,
+      requesterOrigin: { senderId: "alice" },
+      senderIsOwner: false,
+      traceAuthorized: false,
     });
-    const owner = getCommandOwnerAuthority(turn.queued.run);
-    Atomics.store(generation, 0, 0);
-    expect(owner?.isCurrent()).toBe(allowed);
+    expect(getCommandOwnerAuthority(turn.queued.run)?.isCurrent()).not.toBe(true);
   },
 );
 

@@ -24,6 +24,7 @@ import {
   type SessionControllerMailboxClaim,
 } from "../../sessions/session-controller.mailbox.js";
 import { sessionDeliveryChannel } from "../../utils/delivery-context.read.js";
+import { bindCommandOwnerAuthority, getCommandOwnerAuthority } from "../command-owner-authority.js";
 import { markReplyPayloadForSourceSuppressionDelivery } from "../reply-payload.js";
 import { resolveRunAfterAutoFallbackPrimaryProbeRecheck } from "./agent-runner-auto-fallback.js";
 import { buildPreflightCompactionFailureText } from "./agent-runner-failure-reply.js";
@@ -45,7 +46,7 @@ import {
 import {
   prepareReplySourceAdmission,
   prepareReplySystemPrincipalAuthority,
-  assertQueuedNativeOwnerCurrent,
+  prepareQueuedNativeOwner,
 } from "./reply-source-admission.js";
 import { admitReplyTurn } from "./reply-turn-admission.js";
 import type {
@@ -254,12 +255,15 @@ export async function prepareReplyAgentTurn<TConfigured>(
       operatorAuthority = principalAuthority?.authority ?? operatorAuthority;
       assertAdmissionCurrent();
       if (!principalAuthority && !params.providedReplyOperation) {
-        if (!operatorAuthority) {
+        const nativeOwner = await prepareQueuedNativeOwner(run, config);
+        assertAdmissionCurrent();
+        if (!(operatorAuthority?.grant.owner ?? nativeOwner)) {
           run.senderIsOwner = false;
           run.traceAuthorized = false;
+          if (getCommandOwnerAuthority(run)) {
+            bindCommandOwnerAuthority(run, { isCurrent: () => false });
+          }
         }
-        await assertQueuedNativeOwnerCurrent(run, config);
-        assertAdmissionCurrent();
       }
       const configured = await params.configure?.(config);
       assertAdmissionCurrent();

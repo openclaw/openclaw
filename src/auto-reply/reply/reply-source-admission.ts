@@ -134,7 +134,6 @@ export async function enqueueReplySourceAdmission(params: {
   return enqueued;
 }
 
-/** Only unattributed host inputs may fall back to the current session principal. */
 export async function prepareReplySystemPrincipalAuthority(params: {
   followupRun: FollowupRun;
   sessionKey?: string;
@@ -157,18 +156,17 @@ export async function prepareReplySystemPrincipalAuthority(params: {
     sessionKey,
     sessionId: params.sessionId,
     storePath: params.storePath,
-    pluginInput: followupRun.run.internalEventExecution?.pluginInput,
+    pluginInput: followupRun.run.internalEventExecution.pluginInput,
     assertCurrent: params.assertCurrent,
   });
 }
 
-export async function assertQueuedNativeOwnerCurrent(
-  run: FollowupRun["run"],
-  config: OpenClawConfig,
-) {
+export async function prepareQueuedNativeOwner(run: FollowupRun["run"], config: OpenClawConfig) {
   const owner = getCommandOwnerAuthority(run);
-  const person = owner?.operatorAuthority?.channelOwner;
-  if (!owner || !person) return;
+  const person = owner?.channelPrincipal ?? owner?.operatorAuthority?.channelOwner;
+  if (!owner || !person) {
+    return false;
+  }
   const cfg = getRuntimeConfigSnapshot() ?? config;
   const current = await prepareCommandOwnerAuthority(
     cfg,
@@ -178,6 +176,9 @@ export async function assertQueuedNativeOwnerCurrent(
       senderId: person.senderId,
     },
   );
-  if (!owner.isCurrent() || !current.isCurrent(cfg))
+  const allowed = owner.isCurrent() && current.isCurrent(cfg);
+  if (!allowed && owner.operatorAuthority?.channelOwner) {
     throw new Error("Original channel-owner authority is no longer current.");
+  }
+  return allowed;
 }

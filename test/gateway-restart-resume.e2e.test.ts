@@ -61,6 +61,7 @@ const shellCases = [
   },
   { cycle: 33, effect: "saved", expected: "Reused the saved shell result." },
 ] as const;
+const cliClient = { clientName: "cli", mode: "cli" } as const;
 const shellEffectFile = (cycle: number) => `shell-effect-${cycle}.txt`;
 const UNKNOWN_SHELL = "Its effect is unknown. I paused this turn without retrying the command.";
 const RECONCILED_SHELL =
@@ -1393,7 +1394,7 @@ it.skipIf(process.platform === "win32")(
       async () => {
         await writeFile(path.join(workspace, INDEPENDENT_FILE), INDEPENDENT_CONTENT);
         await instance.startGateway();
-        client = await connectRestartClient(instance, {}, signal);
+        client = await connectRestartClient(instance, cliClient, signal);
         const sessionIds = new Map<number, string>();
         for (const { cycle, effect } of shellCases) {
           await client.request(
@@ -1657,7 +1658,7 @@ it.skipIf(process.platform === "win32").for(["suspend-reopened", "SIGTERM", "man
         if (!suspended) {
           await waitProvider("/timer");
         }
-        client = await connectRestartClient(instance, {}, signal);
+        client = await connectRestartClient(instance, mode === "SIGTERM" ? cliClient : {}, signal);
         const { profile } = await client.request<{ profile: { id: string } }>("users.self", {});
         {
           const cycle = mode === "managed" ? 1 : 0;

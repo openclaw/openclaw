@@ -175,7 +175,8 @@ vi.mock("./run-context.runtime.js", () => ({
   }),
 }));
 
-vi.mock("../../web-search/runtime.js", () => ({
+vi.mock("../../web-search/runtime.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../web-search/runtime.js")>()),
   hasUsableWebSearchProvider: hasUsableWebSearchProviderMock,
 }));
 

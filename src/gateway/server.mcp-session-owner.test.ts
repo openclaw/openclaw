@@ -44,9 +44,9 @@ it("assigns and reads back a created session through admitted non-owner Discord 
     const actor = { type: "agent", id: agentId } as const;
     const toolsAllow = ["sessions", "sessions_list"];
     const readSession = (key = targetKey) => loadSessionEntry({ agentId, sessionKey: key });
-    const expectOwner = (id: string, key = targetKey, assigned = false) =>
+    const expectOwner = (id: string, key = targetKey) =>
       expect(readSession(key)).toMatchObject({
-        owner: { actor: { type: "human", id }, ...(assigned ? { assignedBy: actor } : {}) },
+        owner: { actor: { type: "human", id } },
         createdActor: actor,
         visibility: "shared",
       });
@@ -171,7 +171,8 @@ it("assigns and reads back a created session through admitted non-owner Discord 
       try {
         expect(await listsSessions(grant.token, false)).toBe(true);
         expect(await call()).toMatchObject({ result: { isError: false } });
-        expectOwner(profile.id, targetKey, true);
+        expectOwner(profile.id);
+        expect(readSession()?.owner).not.toHaveProperty("sourceProfileId");
         const listed = await request(grant.token, false, {
           name: "sessions_list",
           arguments: { search: targetKey },

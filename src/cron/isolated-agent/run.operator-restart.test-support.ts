@@ -56,7 +56,9 @@ export async function prepareRestartBeforeScheduling(params: {
     ? undefined
     : captureQueuedOperatorRecoverySource(initiating.authority);
   initiating.release();
-  if (revoked) ingressPermitted = false;
+  if (revoked) {
+    ingressPermitted = false;
+  }
   const admission = prepareSessionSystemTurnAuthority({
     ...target,
     context,
@@ -64,11 +66,13 @@ export async function prepareRestartBeforeScheduling(params: {
     operatorSource,
   });
   if (revoked || sourceLess) {
-    if (revoked)
+    if (revoked) {
       await expect(admission).rejects.toThrow(
         "The sign-in it was started with is no longer valid.",
       );
-    else expect(await admission).toBeUndefined();
+    } else {
+      expect(await admission).toBeUndefined();
+    }
     expect(await readJobs()).toEqual([]);
     service.abort();
     return false;

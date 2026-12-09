@@ -1,15 +1,8 @@
 import { expectDefined } from "@openclaw/normalization-core";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { readAdmittedRunOperatorAuthority } from "../../agents/admitted-run-context.js";
-import { createOpenClawCodingToolsAsync } from "../../agents/agent-tools.js";
-import { withPreparedEmbeddedGatewayTools } from "../../agents/embedded-agent-runner/run/attempt-gateway-tools.js";
 import type { RunEmbeddedAgentParams } from "../../agents/embedded-agent-runner/run/params.js";
 import { AUTOMATIONS_TOOL_NAME } from "../../agents/tools/automations-tool-name.js";
-import {
-  captureFinalEffectiveCronCreatorToolAllowlist,
-  type CronCreatorToolAllowlistEntry,
-  type CronToolsAllowCaptureRef,
-} from "../../agents/tools/cron-tool.js";
 import { setRuntimeConfigSnapshot } from "../../config/config.js";
 import { replaceSessionEntry } from "../../config/sessions/session-accessor.js";
 import { invalidateGatewayDeviceRevocation } from "../../gateway/device-revocation.js";
@@ -19,6 +12,7 @@ import {
   admission,
   cron as creatorCron,
   createCronFixture,
+  createCreatorTransportTools,
   inRun,
   installRequesterCronAuthorityTestHooks,
   SESSION,
@@ -32,7 +26,6 @@ import {
   clearGatewayContextResolver,
   withPluginRuntimeGatewayRequestScope,
 } from "../../plugins/runtime/gateway-request-scope.js";
-import { getPluginToolMeta } from "../../plugins/tool-metadata.js";
 import { prepareUserProfileCatalog } from "../../state/user-profile-list.js";
 import { setCanonicalUserProfileRole } from "../../state/user-profile-writes.js";
 import { ensureProfileForEmail } from "../../state/user-profiles.js";
@@ -108,6 +101,7 @@ it.each([
   "parent reset then device revoked",
   "device revoked during the run",
   "no operator source",
+  "no creation grant",
 ] as const)("a Control UI child automation with %s", async (scenario) => {
   const config = await prepareAuthorityConfig({ tools: { allow: [AUTOMATIONS_TOOL_NAME] } });
   if (scenario === "role revoked") {
@@ -143,13 +137,13 @@ it.each([
   });
   recovery.entry.status = "done";
   recovery.entry.abortedLastRun = false;
-  if (scenario === "no operator source") {
+  if (scenario === "no operator source" || scenario === "no creation grant") {
     recovery.entry.createdActor = requesterActor();
   }
   await accessor.replaceSessionEntry(recovery.target, recovery.entry);
   // Without operator admission the creating turn stores only its profile attribution.
   const original =
-    scenario === "no operator source"
+    scenario === "no operator source" || scenario === "no creation grant"
       ? undefined
       : expectDefined(
           await prepareGatewayOperatorRunAuthority({
@@ -160,69 +154,35 @@ it.each([
           "Control UI operator authority",
         );
   const clock = createGatewaySchedulerClock(Date.now());
-  const toolDefaults = {
-    config,
-    agentId: "main",
-    sessionKey: SESSION,
-    sessionId: SESSION_ID,
-    workspaceDir: stateDir,
-  };
-  const toolConstructionPlan = {
-    includeBaseCodingTools: false,
-    includeShellTools: false,
-    includeChannelTools: false,
-    includeOpenClawTools: true,
-    includePluginTools: false,
-  };
+  const runId = "control-ui-creates-child";
   const create = () =>
     inRun(
-      "control-ui-creates-child",
-      original ? admission("control-ui-creates-child", recovery.client) : undefined,
+      runId,
+      original
+        ? admission(runId, recovery.client, undefined, original.authority)
+        : scenario === "no operator source"
+          ? { runId, callerOrigin: { kind: "unknown" }, callerScopedCreation: true }
+          : undefined,
       async (_identity, admitted, creator) => {
         bindGatewayContextResolver(admitted, () => context);
         try {
-          await withPreparedEmbeddedGatewayTools(
-            {
-              agentId: "main",
-              sessionKey: SESSION,
-              sessionId: SESSION_ID,
-              agentHarnessId: "openclaw",
-              admittedRunContext: admitted,
-              cronCreatorAuthorityCapability: creator,
+          const tools = await createCreatorTransportTools({
+            transport: "embedded",
+            config,
+            admitted,
+            creator,
+            senderIsOwner: true,
+          });
+          return await tools.invoke(AUTOMATIONS_TOOL_NAME, {
+            action: "add",
+            job: {
+              name: "Check the deploy",
+              schedule: { kind: "every", everyMs: 180_000 },
+              sessionTarget: "current",
+              payload: { kind: "agentTurn", message: "Check the deploy" },
+              delivery: { mode: "none" },
             },
-            async () => {
-              const capturedTools: CronCreatorToolAllowlistEntry[] = [];
-              const capture: CronToolsAllowCaptureRef = {};
-              const tools = await createOpenClawCodingToolsAsync({
-                ...toolDefaults,
-                toolConstructionPlan: { ...toolConstructionPlan },
-                runId: "control-ui-creates-child",
-                operationalRunInstance: admitted.operationalRunInstance,
-                senderIsOwner: true,
-                cronCreatorToolAllowlistRef: capturedTools,
-                cronCreatorToolAllowlistCaptureRef: capture,
-              });
-              captureFinalEffectiveCronCreatorToolAllowlist(
-                capturedTools,
-                capture,
-                tools,
-                getPluginToolMeta,
-              );
-              await expectDefined(
-                tools.find((tool) => tool.name === AUTOMATIONS_TOOL_NAME),
-                "creator automations",
-              ).execute("schedule-child", {
-                action: "add",
-                job: {
-                  name: "Check the deploy",
-                  schedule: { kind: "every", everyMs: 180_000 },
-                  sessionTarget: "current",
-                  payload: { kind: "agentTurn", message: "Check the deploy" },
-                  delivery: { mode: "none" },
-                },
-              });
-            },
-          );
+          });
         } finally {
           clearGatewayContextResolver(admitted);
         }
@@ -235,6 +195,10 @@ it.each([
         { client: recovery.client, context, isWebchatConnect: () => false },
         create,
       );
+    } else if (scenario === "no creation grant") {
+      await expect(create()).resolves.toMatchObject({ details: { gated: true } });
+      expect(await fixture.read()).toHaveLength(0);
+      return;
     } else {
       await create();
     }

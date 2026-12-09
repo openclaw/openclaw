@@ -22,6 +22,7 @@ import type {
   CronRunTelemetry,
   CronStoredJob,
 } from "../../cron/types.js";
+import type { CronCreatorAuthorityCapability } from "../../gateway/cron-creator-authority-grant.types.js";
 import type { AgentEventPayload } from "../../infra/agent-events.js";
 import type { ExecRequestOwner } from "../../infra/exec-request-context.js";
 import type {
@@ -223,6 +224,7 @@ export type ScheduledSessionAutomation = {
 
 /** Producer callbacks stay bound to the queued occurrence, not a later dispatcher. */
 export type SessionEventExecution = {
+  admitCronRequester?: (runId: string) => CronCreatorAuthorityCapability | undefined;
   pluginInput?: AssignedPluginInput | null;
   execSourceRunId?: string;
   requiredQueuedStartScope?: SessionEventTarget["requiredQueuedStartScope"];

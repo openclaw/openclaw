@@ -1,16 +1,13 @@
 import { isPromiseLike } from "@openclaw/normalization-core/promise-like";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
-import type { CronScheduledToolCallerOrigin } from "../cron/scheduled-tool-policy.js";
 import {
   CRON_MANAGEMENT_METHODS,
-  createCronCreatorAuthorityRunScope,
   hasCronAuthenticatedRequester,
   isCronModelManagementAllowed,
   mintCronCreatorAuthorityGrant,
   revokeCronCreatorAuthorityRunScope,
 } from "../gateway/cron-creator-authority-grant.js";
 import type {
-  CronAuthenticatedChannelRequester,
   CronCreatorAuthorityCapability,
   CronCreatorAuthorityRunScope,
   CronManagementEntitlement,
@@ -28,6 +25,8 @@ import type {
 } from "./tools/cron-tool.types.js";
 import { getGatewayToolCallerIdentity } from "./tools/gateway-caller-context.js";
 
+export { createCronCreatorAuthorityCapability } from "../gateway/cron-creator-authority-grant.js";
+
 type CronCreatorAuthorityResolver = NonNullable<CronToolOptions["resolveCreatorToolAuthority"]>;
 type CronCreatorAuthorityMaterializer = (options?: {
   signal?: AbortSignal;
@@ -37,29 +36,6 @@ type CronCreatorAuthorityResolverScope = {
   resolve: CronCreatorAuthorityMaterializer;
   runId: string;
 };
-
-export function createCronCreatorAuthorityCapability(
-  runId: string,
-  callerOrigin: CronScheduledToolCallerOrigin = { kind: "unknown" },
-  managementEntitlement?: CronManagementEntitlement,
-  isCurrent?: () => boolean,
-  channelRequester?: CronAuthenticatedChannelRequester,
-  callerScopedCreation?: true,
-  personal?: Pick<CronCreatorAuthorityRunScope, "personalProfileId" | "personalEditsOnly">,
-): CronCreatorAuthorityCapability | undefined {
-  const normalizedRunId = runId.trim();
-  return normalizedRunId
-    ? createCronCreatorAuthorityRunScope(
-        normalizedRunId,
-        callerOrigin,
-        managementEntitlement,
-        isCurrent,
-        channelRequester,
-        callerScopedCreation,
-        personal,
-      )
-    : undefined;
-}
 
 const activeCronCreatorAuthority = new AsyncContext<CronCreatorAuthorityRunScope>(
   Symbol("cronCreatorAuthority"),

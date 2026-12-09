@@ -469,6 +469,7 @@ export async function executeFollowupTurn(params: {
       // custody after lazy collection binds it, so runtime appends consume all sources.
       turn.operation.abortSignal.throwIfAborted();
       const capability =
+        turn.queued.run.internalEventExecution?.admitCronRequester?.(turn.runId) ??
         admitNativeOwnerCron(turn.runId, turn.queued.run, turn.queued.operatorAuthority) ??
         turn.queued.createPersonalCronEditor?.(turn.runId, turn.queued.operatorAuthority);
       progressOpts.cronCreatorAuthorityCapability = capability;

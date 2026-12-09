@@ -3,6 +3,7 @@ import type { AdmittedRunOperatorAuthority } from "../../agents/admitted-run-ope
 import {
   createCronCreatorAuthorityCapability,
   readPersonalCronGrant,
+  runWithCronCreatorAuthorityCapability,
 } from "../../agents/cron-creator-authority-context.js";
 import {
   consumeRequesterCronAuthorityAdmission,
@@ -15,7 +16,10 @@ import { isSubagentSessionKey } from "../../sessions/session-key-utils.js";
 import { revokeCronCreatorAuthorityRunScope } from "../cron-creator-authority-grant.js";
 import type { CronCreatorAuthorityCapability } from "../cron-creator-authority-grant.types.js";
 import type { AgentRunRequest } from "./agent-request-types.js";
-import type { ChatSendExternalAdmissionParams } from "./chat-send-external-authority-contract.js";
+import type {
+  ChatSendExternalAdmissionParams,
+  ChatSendExternalAuthorityAdmission,
+} from "./chat-send-external-authority-contract.js";
 import type { GatewayClient } from "./shared-types.js";
 
 export type GatewayCronCreatorAuthorityAdmission = Readonly<{
@@ -68,12 +72,19 @@ function resolveDirectOperatorAuthority(
   callerScopedOnly = false,
 ): GatewayCronCreatorAuthorityAdmission | undefined {
   const authority = params.operatorAuthority;
-  if (!authority || !params.resolvedSessionKey?.trim() || !params.runId.trim() || params.disallowed)
+  if (
+    !authority ||
+    !params.resolvedSessionKey?.trim() ||
+    !params.runId.trim() ||
+    params.disallowed
+  ) {
     return undefined;
+  }
   const caseOnly = hasCaseAutomationAuthority(authority, params.resolvedSessionKey);
   const direct = isDirectGatewayUserClient(params.client) && !authority.roleSessionKey;
-  if ((authority.roleSessionKey && !caseOnly) || (!caseOnly && !direct && !params.child))
+  if ((authority.roleSessionKey && !caseOnly) || (!caseOnly && !direct && !params.child)) {
     return undefined;
+  }
   const requesterProfileId = caseOnly ? undefined : resolvePersonalCronProfileId(authority);
   // A child inherits only the personal grant of the run that actually spawned it.
   const parentRunId = params.client?.internal?.agentRuntimeIdentity?.operationalRunInstance.runId;
@@ -89,7 +100,9 @@ function resolveDirectOperatorAuthority(
   if (personalOnly && !personalProfileId) {
     return undefined;
   }
-  if (direct && !params.child) revokeRequesterCronAuthority(params.resolvedSessionKey);
+  if (direct && !params.child) {
+    revokeRequesterCronAuthority(params.resolvedSessionKey);
+  }
   const automations = authority.grant.automations;
   const personalTask = personalProfileId && isSubagentSessionKey(params.resolvedSessionKey);
   const manage =
@@ -142,8 +155,9 @@ export function resolveGatewayCronCreatorAuthorityAdmission(params: {
     params.inputProvenance?.kind === "inter_session" &&
     (params.inputProvenance.sourceTool === "subagent_settle" ||
       params.inputProvenance.sourceTool === "subagent_announce")
-  )
+  ) {
     return undefined;
+  }
   return resolveDirectOperatorAuthority({
     ...params,
     child: request.lane === "subagent" ? true : undefined,
@@ -221,8 +235,9 @@ export function resolveGatewayChatCronCreatorAuthorityAdmission(
         source?.grant.automations !== "manage" ||
         source.participationCeiling ||
         source.roleSessionKey))
-  )
+  ) {
     return undefined;
+  }
   return resolveDirectOperatorAuthority(
     {
       ...params,
@@ -232,4 +247,29 @@ export function resolveGatewayChatCronCreatorAuthorityAdmission(
     },
     !template && Boolean(params.spawnedBy || params.hasExplicitOrigin || params.isSystemGenerated),
   );
+}
+
+export function chatCronAdmission(
+  template: boolean,
+  allowsDashboardReads: ChatSendExternalAuthorityAdmission["allowsDashboardReads"] = () => false,
+): ChatSendExternalAuthorityAdmission {
+  return {
+    allowsDashboardReads,
+    run: runWithCronCreatorAuthorityCapability,
+    resolve(params) {
+      const a = resolveGatewayChatCronCreatorAuthorityAdmission(params, template);
+      return (
+        a &&
+        createCronCreatorAuthorityCapability(
+          a.runId,
+          a.callerOrigin,
+          a.managementEntitlement,
+          a.isCurrent,
+          undefined,
+          a.callerScopedCreation,
+          a,
+        )
+      );
+    },
+  };
 }

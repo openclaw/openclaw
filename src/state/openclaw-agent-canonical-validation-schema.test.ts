@@ -339,7 +339,9 @@ it.each([false, true])(
         insertMalformedSibling(db);
       }
       const before = db
-        .prepare("SELECT *, 0 AS snapshot_revision FROM session_nodes ORDER BY session_key")
+        .prepare(
+          "SELECT *, 0 AS snapshot_revision, NULL AS authority_source FROM session_nodes ORDER BY session_key",
+        )
         .all();
       await withMaintenance({ env }, async () => {
         if (rollback) {

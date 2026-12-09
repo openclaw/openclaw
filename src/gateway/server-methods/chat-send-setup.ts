@@ -1,10 +1,9 @@
 import { ErrorCodes, errorShape } from "../../../packages/gateway-protocol/src/index.js";
-import type { SessionGoalOperation } from "../../config/sessions/goals-operations.js";
-import type { ProviderReviewAcknowledgment } from "../../sessions/provider-review.js";
 import { isHumanAddressedChatMessage } from "./chat-human-mentions.js";
 import { respondChatSendAdmissionError } from "./chat-send-admission-errors.js";
 import { admitChatSend } from "./chat-send-admission.js";
 import type { ChatSendDiagnostics } from "./chat-send-diagnostics.js";
+import type { ChatSendInternalOptions } from "./chat-send-options.js";
 import { runChatSendPreAdmission } from "./chat-send-pre-admission.js";
 import {
   applyChatSendParticipation,
@@ -23,15 +22,7 @@ import type { GatewayRequestHandlerOptions } from "./types.js";
 export async function prepareAndAdmitChatSend(
   handler: GatewayRequestHandlerOptions,
   onAdmissionOwned?: () => Promise<boolean>,
-  options?: {
-    sessionCreate?: boolean;
-    trustedSystemInput?: boolean;
-    templateSetup?: boolean;
-    activeSteer?: { runId: string; profileId: string };
-    isDirectExternalUser?: boolean;
-    goalResume?: SessionGoalOperation & { action: "resume" };
-    providerReviewAcknowledgment?: ProviderReviewAcknowledgment;
-  },
+  options?: ChatSendInternalOptions & { sessionCreate?: boolean },
   diagnostics?: ChatSendDiagnostics,
   releaseSessionStorage?: () => void,
 ) {
@@ -172,18 +163,7 @@ export async function prepareAndAdmitChatSend(
       ...preparation,
       session,
       sessionCreate: options?.sessionCreate,
-      parentSourceOnly:
-        !options?.templateSetup &&
-        !options?.goalResume &&
-        !options?.providerReviewAcknowledgment &&
-        Boolean(
-          options?.trustedSystemInput ||
-          request.systemProvenanceReceipt ||
-          request.systemInputProvenance ||
-          request.explicitOrigin ||
-          request.p.widgetPrompt ||
-          request.p.suppressCommandInterpretation,
-        ),
+      parentSourceOnly: options?.parentSourceOnly,
       onAdmissionOwned,
       hasCurrentClientAuthority,
       sessionMutationAuthorization,

@@ -82,25 +82,26 @@ import {
   AGENT_TRANSCRIPT_SEARCH_OVERFLOW_SCHEMA_VERSION,
 } from "./openclaw-schema-versions.js";
 
-export function withoutAgentPostgresArchiveUndo(schema: string): string {
-  return schema.replace('  "archive_undo_marker" text COLLATE "C",\n', "");
+export function agentPostgresSessionNodesAtVersion(schema: string, version: number): string {
+  const nodes =
+    version < 48 ? schema.replace('  "authority_source" text COLLATE "C",\n', "") : schema;
+  return version < AGENT_ARCHIVE_UNDO_SCHEMA_VERSION
+    ? nodes.replace('  "archive_undo_marker" text COLLATE "C",\n', "")
+    : nodes;
 }
 
 /** Steps from the oldest supported PostgreSQL schema to `agentPostgresSql`, in version order. */
 export function createAgentPostgresMigrations(
   agentPostgresSql: string,
 ): StoreSchema["postgresMigrations"] {
-  const beforeAssignmentSource = agentPostgresSql.replace(
-    '  "authority_source" text COLLATE "C",\n',
-    "",
-  );
+  const beforeAssignmentSource = agentPostgresSessionNodesAtVersion(agentPostgresSql, 47);
   const transcriptTriggerSchema = {
     postgres: beforeAssignmentSource,
     postgresVectorDecoderVersion: 2,
     postgresVectorSearchVersion: 2,
     postgresTextSearchVersion: 2,
   } as const;
-  const agentPostgresV44Sql = withoutAgentPostgresArchiveUndo(beforeAssignmentSource);
+  const agentPostgresV44Sql = agentPostgresSessionNodesAtVersion(agentPostgresSql, 44);
   const agentPostgresV43Sql = withoutAgentPostgresMemberAccess(agentPostgresV44Sql);
   const agentPostgresV42Sql = withoutAgentPostgresPendingInputEndings(agentPostgresV43Sql);
   const agentPostgresV41Sql = withoutAgentPostgresToolUsage(agentPostgresV42Sql);

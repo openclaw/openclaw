@@ -341,7 +341,9 @@ export function* assembleOpenClawCodingTools(
           },
         }
       : [];
+  const scheduledToolTargets = readScheduledToolTargets(options);
   const sessionToolAccess = prepareSessionPortalToolAccess({
+    scheduledToolTargets,
     ...options,
     sessionKey: executionSessionKey,
     agentId: executionAgentId,
@@ -510,7 +512,7 @@ export function* assembleOpenClawCodingTools(
             gatewayCallerChannel: gatewayCaller.channel,
             gatewayCallerLocal: gatewayCaller.local,
             gatewayCallerScheduled: gatewayCaller.scheduled,
-            scheduledToolTargets: readScheduledToolTargets(options),
+            scheduledToolTargets,
             admitScheduledMessageInvocation: options?.messageActionTurnCapability
               ? messageInvocationPolicy.admit
               : undefined,

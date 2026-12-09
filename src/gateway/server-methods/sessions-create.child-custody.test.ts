@@ -243,7 +243,9 @@ async function createHostedChildFixture({
           gatewayAccessGrant: null,
         },
       });
-  if (ownerChat) expect(captured?.authority.grant.owner).toBe(true);
+  if (ownerChat) {
+    expect(captured?.authority.grant.owner).toBe(true);
+  }
   const prepareParent = (
     runId: string,
     authority: Parameters<typeof prepareSystemAgentRunAdmission>[5],
@@ -584,7 +586,9 @@ describe("hosted creation transfers accepted child input", () => {
             prepare: async () => {},
           },
         });
-      if (expected) await expect(wake()).rejects.toMatchObject({ refusal: "role-denies" });
+      if (expected) {
+        await expect(wake()).rejects.toMatchObject({ refusal: "role-denies" });
+      }
       const cfg = getRuntimeConfig();
       setRuntimeConfigSnapshot({
         ...cfg,

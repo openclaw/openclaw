@@ -248,7 +248,7 @@ it("edits the requester’s personal automations from any conversation without b
         sessionKey: session.sessionKey,
         operatorAuthority: source.authority,
         spawnedBy: session.entry.spawnedBy,
-        hasRestoredCronContinuation: !!session.entry.cronRunContinuation,
+        hasRestoredCronContinuation: Boolean(session.entry.cronRunContinuation),
         isIncognitoEntry: incognito,
       }),
       "chat admission",
@@ -701,10 +701,11 @@ it.each(["parentless maintenance", "later case wake"] as const)(
       for (const action of ["update", "remove"]) {
         await expect(call(action, foreign.id)).rejects.toThrow(/unknown cron job|not found/i);
         await call(action, own.id);
-        if (action === "update")
+        if (action === "update") {
           expect((await fixture.read()).find((job) => job.id === own.id)?.name).toBe(
             "Updated case job",
           );
+        }
       }
       expect((await fixture.read()).map((job) => job.id)).toEqual([foreign.id]);
     });

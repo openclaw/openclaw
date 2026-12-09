@@ -35,6 +35,7 @@ export function prepareSessionPortalToolAccess(input: {
   sandboxed: boolean;
   runId?: string;
   cronSelfRemoveOnlyJobId?: string;
+  scheduledToolTargets?: import("../../cron/execution-context-registry.js").ScheduledToolTargets;
 }) {
   const cronCreatorAuthorityResolver = bindActiveCronCreatorAuthorityResolver(input.runId);
   // A scheduled run gets its self-scoped tool, not sender/administrator authority.
@@ -61,11 +62,14 @@ export function prepareSessionPortalToolAccess(input: {
     name === "sessions" ||
     (name === "portal" && sessionPortalTarget !== undefined) ||
     (name === AUTOMATIONS_TOOL_NAME && hasAutomationGrant);
+  const tainted = input.isTurnTainted?.();
+  const scheduledOwner =
+    !tainted && input.senderIsOwner !== false && input.scheduledToolTargets?.assertOwnerCurrent;
   const ownerOnlyCoreToolDenylist = [
     ...resolveGatewayOwnerOnlyToolDenylist(
-      operatorAuthority ? input.senderIsOwner : false,
+      operatorAuthority ? input.senderIsOwner : scheduledOwner ? undefined : false,
       operatorAuthority,
-      input.isTurnTainted?.(),
+      tainted,
     ),
     ...resolveOperatorScopedToolDenylist(
       operatorAuthority ? input.senderIsOwner : false,

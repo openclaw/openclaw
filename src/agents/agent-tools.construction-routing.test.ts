@@ -4,7 +4,10 @@ import {
   claimAgentRunDelegatedAuthority,
   releaseAgentRunDelegatedAuthority,
 } from "../infra/agent-run-registry.js";
-import { createTestAdmittedRunContext } from "./admitted-run-context.test-support.js";
+import {
+  createTestAdmittedRunContext,
+  createTestAdminAuthority,
+} from "./admitted-run-context.test-support.js";
 import {
   createCronCreatorAuthorityCapability,
   runWithCronCreatorAuthorityCapability,
@@ -53,6 +56,7 @@ import {
   withGatewayToolCallerIdentity,
 } from "./tools/gateway-caller-context.js";
 
+const owner = { senderIsOwner: true, pluginExecutionAuthority: createTestAdminAuthority() };
 const openClawPlan = createOpenClawOnlyToolConstructionPlan();
 const shellPlan = { ...openClawPlan, includeShellTools: true, includeOpenClawTools: false };
 const scheduledContext = { trigger: "cron" as const, jobId: "job-current", senderIsOwner: false };
@@ -76,6 +80,7 @@ describe("createOpenClawCodingTools cron scope", () => {
       const baseline = createDeferred();
       const controller = new AbortController();
       const tools = createOpenClawCodingToolsInternal({
+        ...owner,
         awaitSessionDiffBaseline: async () => {
           entered.resolve();
           await baseline.promise;
@@ -110,7 +115,7 @@ describe("createOpenClawCodingTools cron scope", () => {
     for (const senderIsOwner of [true, false]) {
       mocks.onToolExecute.mockClear();
       mocks.onToolPrepare.mockClear();
-      const tools = createOpenClawCodingTools({ senderIsOwner });
+      const tools = createOpenClawCodingTools(senderIsOwner ? owner : { senderIsOwner });
       const gateway = tools.find((tool) => tool.name === "gateway")!;
       const result = await gateway.execute(`dispatch-${senderIsOwner}`, { action: "config.get" });
       if (!senderIsOwner) {
@@ -197,6 +202,7 @@ describe("createOpenClawCodingTools exec notification routing", () => {
       return { content: [], details: {} };
     });
     const tools = createOpenClawCodingTools({
+      ...owner,
       agentId: "main",
       sessionKey: "agent:main:scope",
       abortSignal: generation.signal,

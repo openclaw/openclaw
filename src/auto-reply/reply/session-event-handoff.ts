@@ -15,6 +15,7 @@ import {
 import { SessionWorkStartError } from "../../config/sessions/session-work-start.js";
 import { runWithoutOwnedSessionTranscriptWrites } from "../../config/sessions/transcript-write-context-store.js";
 import { resolveCronRunToolsAllow } from "../../cron/tools-allow.js";
+import { createCronCreatorAuthorityCapability } from "../../gateway/cron-creator-authority-grant.js";
 import { hasInternalHookListeners } from "../../hooks/internal-hooks.js";
 import { isOperatorAuthorityUnavailable } from "../../infra/operator-authority-error.js";
 import type { SourceDeliveryOutcome } from "../../infra/outbound/source-delivery-plan.types.js";
@@ -56,6 +57,7 @@ import {
   getSessionEventRuntimeConfig,
   readSessionEventTargetOperatorAuthority,
   readSessionEventTargetScheduledOrigin,
+  readSessionEventTargetScheduledRequester,
   readSessionEventTargetProducingRunModel,
   intersectSessionEventToolsAllow,
   prepareSessionEventTargetForHost,
@@ -501,6 +503,11 @@ export function enqueueSessionEventForHost(
       target,
       assertCurrent,
     });
+    const scheduled = readSessionEventTargetScheduledRequester(target);
+    const requester =
+      scheduled?.grant?.automations === "manage" && scheduled.requester.kind === "channel"
+        ? scheduled.requester.requester
+        : undefined;
     const result = await dispatchInboundMessageWithRoutedChannelDispatcher({
       cfg: { ...cfg, session: { ...cfg.session, store: storePath } },
       ctx,
@@ -550,6 +557,16 @@ export function enqueueSessionEventForHost(
           operation = owned;
         },
         internalEventExecution: {
+          admitCronRequester: requester
+            ? (runId) =>
+                createCronCreatorAuthorityCapability(
+                  runId,
+                  { kind: "unknown" },
+                  undefined,
+                  undefined,
+                  requester,
+                )
+            : undefined,
           ...(options.source === "plugin" ? { pluginInput: options.assignedInput ?? null } : {}),
           execSourceRunId:
             options.source === "exec" && options.execResultStored !== undefined

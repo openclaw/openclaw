@@ -313,68 +313,65 @@ export function buildSessionEventContext(params: {
         : {}),
     };
   }
+  setChannelSourceTurnId(ctx, options.sourceTurnId);
+  if (options.assignedInput) {
+    return ctx;
+  }
+  const operatorAuthority =
+    automation?.operatorAuthority ?? readSessionEventTargetOperatorAuthority(target);
+  if (operatorAuthority && !operatorAuthority.grant.owner) {
+    return ctx;
+  }
   const scheduled = readSessionEventTargetScheduledRequester(target);
-  const requesterPrincipal =
-    scheduled?.requester.kind === "channel"
-      ? {
-          channelId: scheduled.requester.requester.channel,
-          accountId: normalizeAccountId(scheduled.requester.requester.accountId),
-          senderId: scheduled.requester.requester.senderId,
-        }
+  const scheduledChannel =
+    scheduled?.grant?.owner && scheduled.requester.kind === "channel"
+      ? scheduled.requester.requester
       : undefined;
-  if (scheduled?.grant?.owner && requesterPrincipal) {
+  const commandOwner = readSessionEventTargetCommandOwner(target);
+  const requester = !operatorAuthority && (scheduledChannel ?? commandOwner?.requester);
+  const channelPrincipal =
+    operatorAuthority?.channelOwner ??
+    (requester
+      ? {
+          channelId: requester.channel,
+          accountId: normalizeAccountId(requester.accountId),
+          senderId: requester.senderId,
+        }
+      : undefined);
+  if (operatorAuthority || channelPrincipal) {
+    const binding = {
+      operatorAuthority,
+      channelPrincipal,
+      recoveryReference:
+        !operatorAuthority && !scheduledChannel
+          ? commandOwner?.authority.recoveryReference
+          : undefined,
+    };
+    const isCurrent = () => {
+      params.assertCurrent();
+      return true;
+    };
     bindCommandOwnerAuthority(ctx, {
-      channelPrincipal: requesterPrincipal,
-      isCurrent: () => {
-        params.assertCurrent();
-        return true;
-      },
-      successor: {
-        channelPrincipal: requesterPrincipal,
-        isCurrent: () => {
-          params.assertCurrent();
-          return true;
-        },
-      },
+      ...binding,
+      isCurrent,
+      successor: { ...binding, isCurrent: operatorAuthority ? () => true : isCurrent },
     });
-  } else {
-    const commandOwner = readSessionEventTargetCommandOwner(target);
-    if (commandOwner) {
-      const { authority, requester } = commandOwner;
-      const channelPrincipal = {
-        channelId: requester.channel,
-        accountId: normalizeAccountId(requester.accountId),
-        senderId: requester.senderId,
-      };
-      // Target preparation admitted this native requester for this event.
-      bindCommandOwnerAuthority(ctx, {
-        channelPrincipal,
-        recoveryReference: authority.recoveryReference,
-        isCurrent: () => {
-          params.assertCurrent();
-          return true;
-        },
-        successor: {
-          channelPrincipal,
-          recoveryReference: authority.recoveryReference,
-          isCurrent: () => {
-            params.assertCurrent();
-            return true;
-          },
-        },
-      });
-      // Owner-checked effects (for example Gateway maintenance) recheck this sender at
-      // use. Project it only on the requester's own channel account, never across
-      // channels where the same raw ID can name someone else.
+    if (
+      !automation &&
+      !scheduledChannel &&
+      channelPrincipal &&
+      deliveryContext?.channel === channelPrincipal.channelId &&
+      normalizeAccountId(deliveryContext.accountId) === channelPrincipal.accountId
+    ) {
+      ctx.SenderId = channelPrincipal.senderId;
       if (
-        deliveryContext?.channel === requester.channel &&
-        normalizeAccountId(deliveryContext.accountId) === normalizeAccountId(requester.accountId)
+        commandOwner?.requester.senderId === channelPrincipal.senderId &&
+        commandOwner.requester.channel === channelPrincipal.channelId &&
+        normalizeAccountId(commandOwner.requester.accountId) === channelPrincipal.accountId
       ) {
-        ctx.SenderId = requester.senderId;
-        ctx.SenderE164 = requester.senderE164;
+        ctx.SenderE164 = commandOwner.requester.senderE164;
       }
     }
   }
-  setChannelSourceTurnId(ctx, options.sourceTurnId);
   return ctx;
 }

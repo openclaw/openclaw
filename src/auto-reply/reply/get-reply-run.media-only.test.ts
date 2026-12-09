@@ -474,13 +474,15 @@ describe("runPreparedReply media-only handling", () => {
               sourceTurnId: String(i),
               messageId: String(i),
             };
-            if (kind === "no-source" || (kind === "mixed-batch" && i === 1))
+            if (kind === "no-source" || (kind === "mixed-batch" && i === 1)) {
               item.operatorAuthority = undefined;
-            if (kind === "different-source")
+            }
+            if (kind === "different-source") {
               item.operatorAuthority = runFixtures.createTestOperatorAuthority({
                 profileId: "another",
                 scopes: ["operator.admin"],
               });
+            }
             expect(
               enqueueFollowupRun(
                 key,
@@ -497,17 +499,20 @@ describe("runPreparedReply media-only handling", () => {
         getFollowupTurnTestState().execute.mockImplementation(async (q) => {
           cap = q.opts.cronCreatorAuthorityCapability;
           observed.push(cap?.managementEntitlement?.source === "channel-owner");
-          if (cap)
+          if (cap) {
             expect(cap).toMatchObject({
               active: true,
               runId: q.opts.runId,
               channelRequester: { channel: "telegram", accountId: "work", senderId: "owner-1" },
             });
+          }
           return { runId: q.opts.runId, outcome: { kind: "rejected", payload: { text: "done" } } };
         });
         try {
           await runPrepared({ ...params, cfg });
-          if (kind === "revoked") live = false;
+          if (kind === "revoked") {
+            live = false;
+          }
           scheduleFollowupDrain(key, async (q) => {
             try {
               await executeQueuedFollowupTurnForTest(q, {
@@ -533,7 +538,9 @@ describe("runPreparedReply media-only handling", () => {
                 ? [true, true]
                 : [!["revoked", "no-source", "different-source"].includes(kind)],
           );
-          if (cap) expect(cap.active).toBe(false);
+          if (cap) {
+            expect(cap.active).toBe(false);
+          }
         } finally {
           clearFollowupQueue(key, "reset");
           clearRuntimeConfigSnapshot();
@@ -610,7 +617,9 @@ describe("runPreparedReply media-only handling", () => {
       });
       const params = createOwnerIngress(kind, "discord", "list automations", runId);
       bindOwnerIngress(params, "discord", kind);
-      if (kind === "other-account") params.ctx.AccountId = params.sessionCtx.AccountId = "other";
+      if (kind === "other-account") {
+        params.ctx.AccountId = params.sessionCtx.AccountId = "other";
+      }
       try {
         await runPrepared({ ...params, cfg });
         expect(calls).toEqual(admitted ? ["cron.list"] : ["restricted"]);

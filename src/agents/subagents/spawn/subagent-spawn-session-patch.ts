@@ -380,8 +380,9 @@ export async function createInitialSubagentSession(input: {
                   params.requesterInternalKey,
                   params.targetAgentId,
                 );
-              if (!owner)
+              if (!owner) {
                 return upsertSessionEntryCore(scope, patch, sessionEntryCommitGuardOptions(guard));
+              }
               const created = await createSessionEntryWithTranscript(
                 scope,
                 ({ existingEntry }) =>
@@ -390,7 +391,9 @@ export async function createInitialSubagentSession(input: {
                     : { ok: true, entry: { ...patch, updatedAt: Date.now() } },
                 { commitGuard: guard, resolveOwnerAssignment: () => owner },
               );
-              if (!created.ok) throw new Error(created.error);
+              if (!created.ok) {
+                throw new Error(created.error);
+              }
               return created.entry;
             };
             const entry = childMemory

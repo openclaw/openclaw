@@ -105,7 +105,6 @@ function handoffConfig(): OpenClawConfig {
 const mainAgent = () => ({ type: "agent", id: "main" }) as const;
 const researchAgent = () => ({ type: "agent", id: "research" }) as const;
 const creator = { type: "human", source: "profile", id: "profile-creator" } as const;
-const viewer = { type: "human", id: "profile-viewer" } as const;
 const toolCaller = { agentId: "main", sessionKey: "agent:main:discord:direct:colin" };
 type MutationState = Parameters<Parameters<ReturnType<typeof setupSessionMutationState>>[0]>[0];
 type CatalogSnapshot = Awaited<
@@ -789,8 +788,9 @@ describe("sessions.assignOwner", () => {
         visibility: "shared",
         createdActor: creator,
       } as const;
-      for (const target of [area, ticket])
+      for (const target of [area, ticket]) {
         await upsertSessionEntryCore({ ...target, env }, initial);
+      }
       const assign = async (target: typeof area, caller: GatewayClient) => {
         const actor = { type: "agent", id: target.agentId };
         expectOwnerResponse(
@@ -814,12 +814,15 @@ describe("sessions.assignOwner", () => {
         [profile, true],
       ] as const) {
         const caller = client(id);
-        if (authenticatedOperator) caller.internal = { authenticatedOperator };
+        if (authenticatedOperator) {
+          caller.internal = { authenticatedOperator };
+        }
         expect(await assign(area, caller)).toBe(authenticatedOperator ? id : undefined);
       }
       expect(await wake(area, false)).toBeUndefined();
       const itRun = await wake(area);
-      using _it = { [Symbol.dispose]: () => itRun?.release() };
+      using areaLifetime = new DisposableStack();
+      areaLifetime.defer(() => itRun?.release());
       expect(itRun?.authority.profileId).toBe(profile);
       const agent = client(profile);
       agent.internal = {
@@ -835,7 +838,7 @@ describe("sessions.assignOwner", () => {
           continue;
         }
         const next = await wake(ticket);
-        using _next = { [Symbol.dispose]: () => next?.release() };
+        using _ = { [Symbol.dispose]: () => next?.release() };
         expect(next?.authority).toMatchObject({
           profileId: profile,
           scopes: [role === "admin" ? "operator.admin" : "operator.write"],

@@ -16,6 +16,7 @@ import {
 type QueryParameter<P> = Parameters<Parameters<typeof prepareSqliteQuerySync<P>>[1]>[0];
 type SessionNodeWriteRow = ReturnType<typeof bindSessionNode> & {
   legacy_acp_migration_json?: string | null;
+  authority_source?: "none";
 };
 
 type SessionWindowWriteRow = Omit<ReturnType<typeof bindSessionRoot>, "primary_conversation_id"> & {
@@ -66,6 +67,7 @@ export function buildSessionEntryNodeUpsert(
   database: EngineConnection,
   rows: readonly InsertObject<DB, "session_nodes">[],
   withLegacySources = false,
+  retireSource?: OperandExpression<number>,
 ) {
   return getSessionKysely(database)
     .insertInto("session_nodes")
@@ -74,7 +76,14 @@ export function buildSessionEntryNodeUpsert(
       conflict.column("session_key").doUpdateSet((eb) => ({
         authority_source: eb
           .case()
-          .when("session_nodes.entry_valid", "=", -1)
+          .when(
+            eb.or([
+              eb("session_nodes.entry_valid", "=", -1),
+              retireSource
+                ? eb(retireSource, "=", eb.lit(1))
+                : eb("excluded.archived_at", "is not", null),
+            ]),
+          )
           .then("none")
           .else(eb.ref("session_nodes.authority_source"))
           .end(),
@@ -197,6 +206,7 @@ export const getSessionEntryWriteQueries = createSqliteQueryCache((database: Eng
         },
       ],
       withLegacySources,
+      parameter((row) => (row.authority_source === "none" ? 1 : 0)),
     );
 
   type NodeWindow = { node: SessionNodeWriteRow; window: SessionWindowWriteRow };

@@ -12,6 +12,7 @@ import { setPluginRuntimeLoadContext } from "../plugins/runtime/load-context.js"
 import { createPluginRecord } from "../plugins/status.test-helpers.js";
 import { resolveGatewayOwnerOnlyToolDenylist } from "../security/dangerous-tools.js";
 import { useSessionStoreTempDirs } from "../test-utils/session-state-cleanup.js";
+import { createTestOperatorAuthority } from "./admitted-run-context.test-support.js";
 import { createOpenClawCodingToolsInternal } from "./agent-tools.js";
 import { applyCodeModeCatalog, buildCodeModeCatalogPrompt } from "./code-mode.js";
 import { prepareConversationCapabilityProfile } from "./conversation-capability-profile.js";
@@ -210,6 +211,9 @@ it.each([false, true])(
             runId: completion ? "completion-run" : "operator-run",
             messageProvider: "webchat",
             senderIsOwner: !completion,
+            pluginExecutionAuthority: completion
+              ? undefined
+              : createTestOperatorAuthority({ profileId: "operator", scopes: ["operator.admin"] }),
             includeCoreTools: false,
             assertInvocationCurrent: () => {},
             conversationCapabilityProfile,

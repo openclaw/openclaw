@@ -306,7 +306,9 @@ export async function prepareDispatchOperation(state: PrepareDispatchOperationCo
   await assertCurrentBindingRoute();
   const bound = pluginOwnedBinding && { ...pluginOwnedBinding };
   const prepareCurrentPluginBinding = async () => {
-    if (!bound) throw new Error("No configured plugin intake");
+    if (!bound) {
+      throw new Error("No configured plugin intake");
+    }
     const currentBinding = await getSessionBindingService().resolveByConversationAsync(bound);
     if (
       currentBinding?.status !== "active" ||
@@ -422,7 +424,7 @@ export async function prepareDispatchOperation(state: PrepareDispatchOperationCo
               const source = sessionStoreEntry.sessionKey;
               const entry = sessionStoreEntry.entry;
               const senderId = state.hookState.inboundClaimContext.senderId;
-              let input =
+              let roleInput =
                 source &&
                 source === state.pluginBindingSessionKey &&
                 entry?.sessionId &&
@@ -450,10 +452,11 @@ export async function prepareDispatchOperation(state: PrepareDispatchOperationCo
                         pluginId !== bound?.pluginId ||
                         agentId !== sessionAgentId ||
                         key !== source
-                      )
+                      ) {
                         return undefined;
-                      const accepted = input;
-                      input = undefined;
+                      }
+                      const accepted = roleInput;
+                      roleInput = undefined;
                       return accepted;
                     },
                   },
@@ -471,7 +474,7 @@ export async function prepareDispatchOperation(state: PrepareDispatchOperationCo
                     ),
                 );
               } finally {
-                input = undefined;
+                roleInput = undefined;
               }
             });
             state.trackDispatchLifecycleWork(claim);

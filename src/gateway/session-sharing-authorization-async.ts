@@ -1,7 +1,6 @@
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { ErrorCodes, errorShape } from "../../packages/gateway-protocol/src/index.js";
 import { GATEWAY_OWNER_PROFILE_ID } from "../../packages/gateway-protocol/src/schema/users.js";
-import { createAdmittedRunOperatorAuthority } from "../agents/admitted-run-context.js";
 import { AgentSelectionRequiredError } from "../agents/agent-scope-config.js";
 import { resolveAgentWorkspaceDir } from "../agents/agent-scope.js";
 import { isAbortRequestText } from "../auto-reply/reply/abort-primitives.js";
@@ -72,7 +71,7 @@ import { resolveSessionMutationAuthorization } from "./session-sharing.js";
 import { prepareTalkSessionTarget } from "./talk/session-target.js";
 
 type SessionPrincipalRunParams = {
-  assignedRole?: import("../auto-reply/reply/session-event-contract.js").AssignedPluginInput;
+  assignedRole?: ReturnType<typeof captureSessionEntryView>;
   context: GatewayRequestContext;
   profileId: string;
   agentId: string;
@@ -94,7 +93,7 @@ type SessionPrincipalRunParams = {
 export async function prepareSessionSystemTurnAuthority(
   params: Omit<
     SessionPrincipalRunParams,
-    "profileId" | "sessionPrincipal" | "restored" | "participationCeiling"
+    "profileId" | "assignedRole" | "sessionPrincipal" | "restored" | "participationCeiling"
   > & {
     operatorSource?: QueuedOperatorRecoverySource;
     pluginInput?:
@@ -111,8 +110,8 @@ export async function prepareSessionSystemTurnAuthority(
     },
     params.assertCurrent,
   );
-  // The person's admission below checks the session id it runs in.
-  if (!entry || entry.archivedAt !== undefined || entry.sessionId !== params.sessionId) {
+  const session = captureSessionEntryView(params, ["sessionId"]);
+  if (!entry || entry.archivedAt !== undefined || !session.matches(entry)) {
     throw new Error("System turn session is unavailable.");
   }
   const restored = params.operatorSource
@@ -146,11 +145,11 @@ export async function prepareSessionSystemTurnAuthority(
   if (!input) {
     return undefined;
   }
+  const assignedRole = captureSessionEntryView(input, ["lifecycleRevision"]);
   if (
-    entry.archivedAt !== undefined ||
     input.sessionKey !== params.sessionKey ||
-    input.sessionId !== entry.sessionId ||
-    input.lifecycleRevision !== entry.lifecycleRevision
+    !session.matches(input) ||
+    !assignedRole.matches(entry)
   ) {
     throw new Error("This plugin input cannot start the assigned role.");
   }
@@ -160,7 +159,7 @@ export async function prepareSessionSystemTurnAuthority(
     if (entry.owner?.actor.type !== "agent" || entry.owner.actor.id !== params.agentId) {
       throw new Error("This plugin input cannot start the assigned role.");
     }
-    return prepareSessionPrincipalRunAuthority({ ...params, profileId, assignedRole: input });
+    return prepareSessionPrincipalRunAuthority({ ...params, profileId, assignedRole });
   }
   const legacy = !entry.incognito && entry.legacySourceProfileId;
   return legacy
@@ -214,6 +213,7 @@ export async function prepareSessionPrincipalRunAuthority(
         kind: "person",
         snapshot: { profileId: params.profileId },
         agentId: params.agentId,
+        roleSessionKey: params.assignedRole ? params.sessionKey : undefined,
       } as const;
       admitted = decideOperatorAdmission(
         facts,
@@ -289,7 +289,7 @@ export async function prepareSessionPrincipalRunAuthority(
             (target.entry.owner?.actor.type !== "agent" ||
               target.entry.owner.actor.id !== params.agentId ||
               target.entry.owner?.sourceProfileId !== params.profileId ||
-              target.entry.lifecycleRevision !== params.assignedRole.lifecycleRevision)) ||
+              !params.assignedRole.matches(target.entry))) ||
           (params.sessionPrincipal && target.entry.legacySourceProfileId !== params.profileId) ||
           (params.storePath !== undefined &&
             target.storePath !== params.storePath &&
@@ -309,8 +309,9 @@ export async function prepareSessionPrincipalRunAuthority(
     ) {
       throw new Error("Session is unavailable for this principal.");
     }
-    if (params.assignedRole && sharing.participationCeiling)
+    if (params.assignedRole && sharing.participationCeiling) {
       throw new Error("A participant cannot delegate a session role.");
+    }
     const sharingSource = sharing.assertAdmittedInputCurrent ?? sharing.assertCurrent;
     // This synthetic principal's sharing owner has no caller-supplied policy callbacks.
     bindSynchronousSessionSource(sharingSource);
@@ -322,14 +323,6 @@ export async function prepareSessionPrincipalRunAuthority(
     assertAccessCurrent();
     return {
       ...admitted,
-      ...(params.assignedRole
-        ? {
-            authority: createAdmittedRunOperatorAuthority({
-              ...admitted.authority,
-              roleSessionKey: params.sessionKey,
-            }),
-          }
-        : {}),
       release,
       assertCurrent: assertAccessCurrent,
       participationCeiling: sharing.participationCeiling,

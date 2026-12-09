@@ -102,7 +102,6 @@ describe("session-share source publication filters", () => {
         if (patch.owner?.actor.id) {
           assignSessionOwner(scope, {
             owner: { ...patch.owner.actor, id: patch.owner.actor.id },
-            assignedBy: { type: "human", id: person.id },
           });
         }
       }
@@ -292,7 +291,6 @@ describe("session-share source publication filters", () => {
             const other = ensureProfileForEmail("replacement@example.test");
             assignSessionOwner(scope, {
               owner: { type: "human", id: other.id },
-              assignedBy: { type: "human", id: person.id },
             });
           }
         } finally {
@@ -687,7 +685,6 @@ it("intersects request relationships with publication before paging and transcri
       await replaceSessionEntry(scope, { sessionId: name, updatedAt: 1, category: "Team" });
       assignSessionOwner(scope, {
         owner: { type: "human", id: owner },
-        assignedBy: { type: "human", id: other.id },
       });
       if (participant) {
         recordSessionParticipant(scope, {

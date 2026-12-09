@@ -1,4 +1,5 @@
 import {
+  readAdmittedRunOperatorAuthority,
   resolveAdmittedRunActiveAssertion,
   type AdmittedRunContext,
 } from "../agents/admitted-run-context.js";
@@ -176,6 +177,9 @@ function resolveGatewayScheduledToolAccess(
     surface === "loopback"
       ? readScheduledOccurrenceAutomationsScope(params.admittedRunContext)
       : undefined;
+  const run = surface === "loopback" ? params.admittedRunContext : undefined;
+  const authority = readAdmittedRunOperatorAuthority(run);
+  const toolOptions = readScheduledToolOptions(run, params.toolsAllow);
   const selfJobId = readScheduledAutomationsSelfJobId(scope);
   const automationsDenied = scope !== undefined && !selfJobId;
   const hasAutomationGrant = Boolean(
@@ -186,13 +190,18 @@ function resolveGatewayScheduledToolAccess(
   );
   return {
     toolOptions: {
-      ...readScheduledToolOptions(params.admittedRunContext, params.toolsAllow),
+      ...toolOptions,
       ...(selfJobId ? { cronSelfRemoveOnlyJobId: selfJobId } : {}),
     },
     ownerOnlyDeny: (senderIsOwner, sessionPortal) => [
       // Sessions, a bound portal, and a run-scoped automation grant own narrower action gates.
       ...resolveGatewayOwnerOnlyToolDenylist(
-        surface === "http" ? senderIsOwner === true : senderIsOwner,
+        run && !authority
+          ? toolOptions.scheduledToolTargets?.assertOwnerCurrent && senderIsOwner !== false
+            ? undefined
+            : false
+          : senderIsOwner === true,
+        authority,
       ).filter(
         (name) =>
           name !== "sessions" &&

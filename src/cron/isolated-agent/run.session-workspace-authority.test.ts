@@ -183,13 +183,20 @@ it.each([
     });
     expect(respond).toHaveBeenCalledWith(true, expect.anything(), undefined);
   } else {
-    await inRun("workspace-creator", undefined, async (_identity, admitted) => {
+    const runId = "workspace-creator";
+    const creatorAdmission = {
+      runId,
+      callerOrigin: { kind: "unknown" },
+      callerScopedCreation: true,
+    } as const;
+    await inRun(runId, creatorAdmission, async (_identity, admitted, creator) => {
       bindGatewayContextResolver(admitted, () => fixture.context);
       try {
         const tools = await createCreatorTransportTools({
           transport: "embedded",
           config,
           admitted,
+          creator,
           senderIsOwner: true,
         });
         // The same creator cannot read the other directory directly. Scheduling must not widen it.

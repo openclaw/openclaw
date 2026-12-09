@@ -328,7 +328,10 @@ function withLegacyAgentWriteLayout(schema: string): string {
     );
 }
 
-const beforeAssignmentSource = OPENCLAW_AGENT_SCHEMA_SQL.replace(",\n  authority_source TEXT\n", "\n");
+const beforeAssignmentSource = OPENCLAW_AGENT_SCHEMA_SQL.replace(
+  ",\n  authority_source TEXT\n",
+  "\n",
+);
 const AGENT_SCHEMA_BEFORE_ARCHIVE_UNDO = beforeAssignmentSource.replace(
   ",\n  archive_undo_marker TEXT\n",
   "\n",

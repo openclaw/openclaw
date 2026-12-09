@@ -74,8 +74,9 @@ export function readRoleHandoffSource(
     !requesterSessionKey ||
     authority?.roleSessionKey !== requesterSessionKey ||
     authority.participationCeiling
-  )
+  ) {
     return undefined;
+  }
   assertAdmittedRunOperatorAuthority(authority);
   authority.signal?.throwIfAborted();
   return authority.profileId;
@@ -94,7 +95,9 @@ export function childRoleAssignment(
     !authority.participationCeiling
       ? authority.profileId
       : undefined);
-  if (!sourceProfileId) return undefined;
+  if (!sourceProfileId) {
+    return undefined;
+  }
   assertAdmittedRunOperatorAuthority(authority);
   authority.signal?.throwIfAborted();
   return {

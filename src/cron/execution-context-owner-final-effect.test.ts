@@ -7,6 +7,7 @@ import { createContext } from "../gateway/server-plugin-in-process-dispatch.test
 import { approveDevicePairing } from "../infra/device-pairing-approval.js";
 import { listNodePairing, requestNodePairing } from "../infra/device-pairing-node.js";
 import { requestDevicePairing } from "../infra/device-pairing.js";
+import { admitScheduledTestRun, scheduledTestProfile } from "./execution-context.test-support.js";
 import type { CronStoredJob } from "./types.js";
 
 // The resident profile catalog is the profile requester's owner check; the test
@@ -20,20 +21,7 @@ vi.mock("../state/user-profile-list.js", async (importOriginal) => ({
         throw new Error(`profile ${profileId} was removed`);
       }
     };
-    assertCurrent();
-    return {
-      assertCurrent,
-      readCurrentFacts: () => {
-        assertCurrent();
-        return {
-          profileId,
-          emails: [],
-          assignedRole: null,
-          githubLogin: null,
-          openclawIdAccountIds: [],
-        };
-      },
-    };
+    return scheduledTestProfile(profileId, assertCurrent);
   },
 }));
 
@@ -41,8 +29,6 @@ const { createOpenClawCodingToolsInternalAsync } = await import("../agents/agent
 const { createAdmittedGatewayToolCallerIdentity, withGatewayToolCallerIdentity } =
   await import("../agents/tools/gateway-caller-context.js");
 const { resolveGatewayScopedTools } = await import("../gateway/tool-resolution.js");
-const { admitScheduledOccurrence } = await import("./execution-context-admission.js");
-const { prepareCronRunAdmission } = await import("./run-admission.js");
 
 const PARENT_KEY = "agent:main:dashboard:parent";
 const RUN_KEY = "agent:main:cron:job-1:run:s1";
@@ -128,31 +114,8 @@ async function approveFromScheduledRun(runtime: "embedded" | "cli", revokeDuring
   ]);
   // No node is connected; approval only publishes to Gateway clients.
   Object.assign(context, { nodeRegistry: { get: () => undefined }, broadcast: () => {} });
-  const occurrence = await admitScheduledOccurrence({
-    cfg: CFG,
-    job: stored,
-    agentId: "main",
-    trigger: "cron",
-  });
-  const admission = prepareCronRunAdmission({
-    cfg: CFG,
-    agentId: "main",
-    runId: "run-1",
-    sessionKey: RUN_KEY,
-    jobId: stored.id,
-    deliveryAttemptFence: null,
-    // The Gateway binds its request context to the admitted run, as cron does.
-    resolveGatewayContext: () => context,
-    scheduledExecution: await occurrence.mint({
-      cfg: CFG,
-      agentId: "main",
-      runId: "run-1",
-      runSessionKey: RUN_KEY,
-      toolsAllow: ["*"],
-    }),
-  });
+  const { admitted, settle } = await admitScheduledTestRun(stored, RUN_KEY, ["*"], () => context);
   try {
-    const admitted = await admission.preparedRunAdmission.admit("embedded");
     const tools =
       runtime === "embedded"
         ? await createOpenClawCodingToolsInternalAsync({
@@ -207,8 +170,7 @@ async function approveFromScheduledRun(runtime: "embedded" | "cli", revokeDuring
       stillPending: pairing.pending.some((entry) => entry.requestId === request.requestId),
     };
   } finally {
-    admission.close();
-    occurrence.release();
+    settle();
   }
 }
 

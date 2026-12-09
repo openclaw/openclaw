@@ -219,7 +219,6 @@ suite.define(() => {
               { agentId: "main", sessionKey: "agent:main:dashboard:owner-proof-" + i },
               {
                 owner: { type: "human", id: ids[1]! },
-                assignedBy: { type: "human", id: ids[0]! },
               },
             );
           }
@@ -296,7 +295,6 @@ suite.define(() => {
             { agentId: "main", sessionKey: "agent:main:dashboard:owner-proof-2" },
             {
               owner: { type: "human", id: ids[2]! },
-              assignedBy: { type: "human", id: ids[0]! },
             },
           );
           await page.reload();

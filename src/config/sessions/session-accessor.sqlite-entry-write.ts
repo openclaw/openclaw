@@ -41,7 +41,6 @@ import type {
 import { advanceSessionEntryMaintenanceAgeFact } from "./session-accessor.sqlite-maintenance-age.js";
 import { clearSessionCollaborationForKey } from "./session-accessor.sqlite-node-artifacts.js";
 import { prepareSessionEntryWindowRow } from "./session-accessor.sqlite-provenance.js";
-import { getSessionKysely } from "./session-accessor.sqlite-scope.js";
 import {
   bindSessionNode,
   bindSessionRoot,
@@ -262,6 +261,7 @@ function prepareSessionEntryWrite(
       updatedAt,
     }),
     ...legacySources,
+    ...(retireSource ? { authority_source: "none" as const } : {}),
   };
   // Usage sources keep the session facts they are reported under; new sources take them
   // from the entry when the usage writer adds them.
@@ -395,14 +395,6 @@ function prepareSessionEntryWrite(
                       : queries.node;
                     writeNode(sessionNode);
                   }
-                  if (retireSource && canonicalPreviousEntry)
-                    executeSqliteQuerySync(
-                      database.db,
-                      getSessionKysely(database.db)
-                        .updateTable("session_nodes")
-                        .set({ authority_source: "none" })
-                        .where("session_key", "=", sessionKey),
-                    );
                   if (persisted.snapshotsChanged && !writeNodeWithSnapshots) {
                     writeSessionEntrySnapshots(
                       database,

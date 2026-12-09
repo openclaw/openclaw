@@ -9,6 +9,7 @@ import {
   getAdmittedRunDelegatedAuthority,
   prepareSystemAgentRunAdmission,
 } from "../agents/admitted-run-context.js";
+import { createTestAdminAuthority } from "../agents/admitted-run-context.test-support.js";
 import { isAgentToolExecutionAvailable } from "../agents/agent-tool-availability.js";
 import {
   getGatewayToolCallerIdentity,
@@ -92,7 +93,14 @@ it.each([
 it("retains a computer execution across MCP catalog rebuilds and releases it with its run", async () => {
   const cfg = { plugins: { enabled: false }, tools: { allow: ["computer"] } };
   const admissions = ["computer-first", "computer-next"].map((runId) =>
-    prepareSystemAgentRunAdmission(cfg, runId, "main", "mcp-computer-test"),
+    prepareSystemAgentRunAdmission(
+      cfg,
+      runId,
+      "main",
+      "mcp-computer-test",
+      undefined,
+      createTestAdminAuthority(),
+    ),
   );
   const contexts = await Promise.all(admissions.map((admission) => admission.admit("embedded")));
   const closed = contexts.map(() => createDeferredCore());

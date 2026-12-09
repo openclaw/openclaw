@@ -273,8 +273,9 @@ export function registerPendingRequesterAuthorityCases({
           SenderId: "sender",
           InputProvenance: provenance,
         });
-        if (kind === "fresh-owner" || kind === "fresh-non-owner")
+        if (kind === "fresh-owner" || kind === "fresh-non-owner") {
           bindUnlinkedChannelRequester(inbound.ctx, () => true);
+        }
         await runPrepared({
           ...params,
           conversation: undefined,

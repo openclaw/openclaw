@@ -56,7 +56,7 @@ import {
   AGENT_PENDING_INPUT_ENDINGS_SCHEMA_VERSION,
   withoutAgentPostgresPendingInputEndings,
 } from "../../state/openclaw-agent-pending-input-endings-schema.js";
-import { withoutAgentPostgresArchiveUndo } from "../../state/openclaw-agent-postgres-migrations.js";
+import { agentPostgresSessionNodesAtVersion } from "../../state/openclaw-agent-postgres-migrations.js";
 import { OPENCLAW_AGENT_SCHEMA_SQL } from "../../state/openclaw-agent-schema.js";
 import { agentTranscriptSearchSchema } from "../../state/openclaw-agent-search-schema.js";
 import {
@@ -217,22 +217,12 @@ export async function loadAgentPortDescriptor(
     if (backup?.version === sourceVersion && backup.id === "agent") {
       return backup;
     }
-    // Schema 30 appends columns; 31–36 and 38 change only PostgreSQL search, triggers, or indexes.
-    // Schema 37 adds a cold archive companion table; 39 relaxes the transcript payload CHECK.
-    // Schema 40 adds creation receipts; predecessors retain their receipt-free catalog.
-    // Schema 41 adds active event facts; predecessors retain their unknown-row fallback.
-    // Schema 42 adds usage counters; predecessors retain their counter-free catalog.
-    // Schema 43 adds pending-input endings and reserved provenance columns.
-    // Schema 44 adds optional member access levels.
-    // Schema 45 adds the private session-node archive undo marker.
-    // Schema 46 replaces only the built-in transcript search function; 47 adds folded indexes.
-    // Pin the remaining shared layout so future DDL gets its own descriptor.
     if (
       backup ||
       OPENCLAW_AGENT_SCHEMA_VERSION !== 48 ||
-      ![
-        27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47,
-      ].includes(sourceVersion)
+      !Number.isInteger(sourceVersion) ||
+      sourceVersion < 27 ||
+      sourceVersion >= OPENCLAW_AGENT_SCHEMA_VERSION
     ) {
       throw new DatabasePortDataError(
         `Missing agent PostgreSQL backup descriptor for version ${sourceVersion}`,
@@ -256,7 +246,7 @@ export async function loadAgentPortDescriptor(
     .filter(
       (fact) =>
         !(
-          historical &&
+          sourceVersion < 48 &&
           fact.table === "session_nodes" &&
           isColumn(fact) &&
           fact.value.name === "authority_source"
@@ -565,7 +555,7 @@ export async function loadAgentPortDescriptor(
   const withoutLegacyColdArchive = (sql: string) =>
     legacyColdArchive ? withoutAgentPostgresColdArchiveChunks(sql) : sql;
   const withoutLaterSchema = (sql: string) => {
-    const nodes = legacyArchiveUndo ? withoutAgentPostgresArchiveUndo(sql) : sql;
+    const nodes = agentPostgresSessionNodesAtVersion(sql, sourceVersion);
     const members = legacyMemberAccess ? withoutAgentPostgresMemberAccess(nodes) : nodes;
     const pendingInputs = legacyPendingEndings
       ? withoutAgentPostgresPendingInputEndings(members)

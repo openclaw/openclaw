@@ -90,15 +90,18 @@ export function admitNativeOwnerCron(
     source.participationCeiling ||
     source !== owner?.operatorAuthority ||
     !owner.isCurrent()
-  )
+  ) {
     return undefined;
+  }
   const requester = normalizeCronAuthenticatedChannelRequester({
     version: 1,
     channel: subject.channelId,
     accountId: subject.accountId,
     senderId: subject.senderId,
   });
-  if (!requester) return undefined;
+  if (!requester) {
+    return undefined;
+  }
   return createCronCreatorAuthorityCapability(
     runId,
     { kind: "external", channel: subject.channelId },

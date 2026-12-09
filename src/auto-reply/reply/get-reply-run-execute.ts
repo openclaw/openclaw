@@ -435,11 +435,13 @@ export async function executePreparedReplyRun(
     InputProvenance: inputProvenance,
   });
   const { senderIsOwner } = command;
+  const inheritedCronCreatorAuthorityCapability = opts?.cronCreatorAuthorityCapability;
   const authorityRunId =
-    channelRequester && (channelOwnerAuthority?.isCurrent() || personalProfileId)
+    !inheritedCronCreatorAuthorityCapability &&
+    (opts?.internalEventExecution?.admitCronRequester ||
+      (channelRequester && (channelOwnerAuthority?.isCurrent() || personalProfileId)))
       ? (opts?.runId ?? crypto.randomUUID())
       : undefined;
-  const inheritedCronCreatorAuthorityCapability = opts?.cronCreatorAuthorityCapability;
   const personalEditor = bindQueuedPersonalCronEditor(
     channelRequester
       ? personalProfileId
@@ -716,7 +718,8 @@ export async function executePreparedReplyRun(
     bindSourceReplyDeliveryRuntime(followupRun.run, sourceReplyDeliveryRuntime);
   }
   const createdCronCreatorAuthorityCapability = authorityRunId
-    ? (admitNativeOwnerCron(authorityRunId, followupRun.run, runSource) ??
+    ? (opts?.internalEventExecution?.admitCronRequester?.(authorityRunId) ??
+      admitNativeOwnerCron(authorityRunId, followupRun.run, runSource) ??
       personalEditor?.(authorityRunId, runSource))
     : undefined;
   const cronCreatorAuthorityCapability =

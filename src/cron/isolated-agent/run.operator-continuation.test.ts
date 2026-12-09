@@ -56,6 +56,7 @@ import { onTimer } from "../service/timer.test-support.js";
 import { saveCronStore } from "../store.js";
 import { cronStoreKey } from "../store/key.js";
 import { updateCronRuntimeRow } from "../store/row-codec.js";
+import type { CronJobCreate } from "../types.js";
 import { prepareAuthorityConfig, resetAuthorityRunHarness } from "./run.authority.test-support.js";
 import {
   createOperatorContinuationService,
@@ -261,6 +262,28 @@ it.each([
   }
   const targetKey = scenario === "foreign target" ? foreignKey : SESSION;
   const clock = createGatewaySchedulerClock(Date.now());
+  const definition = {
+    name: "Finish authorized landing",
+    enabled: scenario !== "paused force run",
+    schedule:
+      recurring || roleRevoked || roleRevokedDuringMerge
+        ? { kind: "every", everyMs: 180_000 }
+        : {
+            kind: "at",
+            at: new Date(clock.clock.now() + 60_000).toISOString(),
+          },
+    ...(recurring ? { trigger: { script: 'return { fire: true, message: "CI passed" };' } } : {}),
+    sessionTarget: `session:${targetKey}`,
+    wakeMode: "now",
+    payload: {
+      kind: "agentTurn",
+      message: "Inspect and land the reviewed PR",
+      toolsAllow:
+        ownerEdit || selfRemoving ? ["github_publish", AUTOMATIONS_TOOL_NAME] : ["github_publish"],
+    },
+    delivery: { mode: "none" },
+    deleteAfterRun: false,
+  } satisfies CronJobCreate;
   const toolDefaults = {
     config,
     agentId: "main",
@@ -321,14 +344,14 @@ it.each([
     expect(respond.mock.calls[0]?.[0]).toBe(true);
   };
   try {
-    const createRun = () =>
+    const createRun = (source: NonNullable<typeof original>) =>
       inRun(
         "operator-creates-continuation",
-        original ? admission("operator-creates-continuation", client) : undefined,
+        admission("operator-creates-continuation", client, undefined, source.authority),
         async (_identity, admitted, creator) => {
           bindGatewayContextResolver(admitted, () => context);
           try {
-            await withPreparedEmbeddedGatewayTools(
+            return await withPreparedEmbeddedGatewayTools(
               {
                 ...gatewayToolDefaults,
                 admittedRunContext: admitted,
@@ -357,33 +380,9 @@ it.each([
                   tools.find((tool) => tool.name === AUTOMATIONS_TOOL_NAME),
                   "creator automations",
                 );
-                await automations.execute("schedule-continuation", {
+                const result = await automations.execute("schedule-continuation", {
                   action: "add",
-                  job: {
-                    name: "Finish authorized landing",
-                    enabled: scenario !== "paused force run",
-                    schedule:
-                      recurring || roleRevoked || roleRevokedDuringMerge
-                        ? { kind: "every", everyMs: 180_000 }
-                        : {
-                            kind: "at",
-                            at: new Date(clock.clock.now() + 60_000).toISOString(),
-                          },
-                    ...(recurring
-                      ? { trigger: { script: 'return { fire: true, message: "CI passed" };' } }
-                      : {}),
-                    sessionTarget: "session:" + targetKey,
-                    payload: {
-                      kind: "agentTurn",
-                      message: "Inspect and land the reviewed PR",
-                      toolsAllow:
-                        ownerEdit || selfRemoving
-                          ? ["github_publish", AUTOMATIONS_TOOL_NAME]
-                          : ["github_publish"],
-                    },
-                    delivery: { mode: "none" },
-                    deleteAfterRun: false,
-                  },
+                  job: definition,
                 });
                 if (queuedEdit) {
                   const created = expectDefined((await fixture.read())[0], "created continuation");
@@ -407,15 +406,15 @@ it.each([
                   creatorUpdated.resolve();
                   await releaseCreator.promise;
                 }
+                return result;
               },
             );
           } finally {
             clearGatewayContextResolver(admitted);
           }
         },
-        original?.authority,
+        source.authority,
       );
-    const create = () => (queuedEdit ? withSessionTurn(target, () => createRun()) : createRun());
     if (original) {
       creation = withPluginRuntimeGatewayRequestScope(
         {
@@ -423,10 +422,11 @@ it.each([
           context,
           isWebchatConnect: () => false,
         },
-        create,
+        () =>
+          queuedEdit ? withSessionTurn(target, () => createRun(original)) : createRun(original),
       );
       if (scenario === "guest") {
-        await expect(creation).rejects.toThrow("missing scope: operator.admin");
+        await expect(creation).resolves.toMatchObject({ details: { gated: true } });
         expect(await fixture.read()).toEqual([]);
         return;
       }
@@ -436,7 +436,22 @@ it.each([
         await creation;
       }
     } else {
-      await create();
+      const now = clock.clock.now();
+      await saveCronStore(context.cronStorePath, {
+        version: 1,
+        jobs: [
+          {
+            ...definition,
+            id: "legacy-attributed-job",
+            createdAtMs: now,
+            updatedAtMs: now,
+            createdActor: entry.createdActor,
+            ownerProfileId: profile.id,
+            sourceConversation: { sessionKey: SESSION, sessionId: SESSION_ID },
+            state: {},
+          },
+        ],
+      });
     }
   } finally {
     if (!queuedEdit) {
@@ -485,7 +500,10 @@ it.each([
   if (scopedOperator) {
     expect(job.operatorSource?.source.snapshot.scopes).toEqual(client.connect.scopes);
   }
-  if (scenario === "foreign target") {
+  if (scenario === "legacy attribution") {
+    expect(job.createdActor).toEqual(entry.createdActor);
+  }
+  if (scenario === "foreign target" || scenario === "legacy attribution") {
     expect(job.operatorSource).toBeUndefined();
   }
   if (scenario === "current tool deny") {

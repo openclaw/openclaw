@@ -235,7 +235,6 @@ export async function seedTeamShapeSessions(options: TeamShapeSessionsOptions) {
         writeSessionEntry(database, sessionKey, entry);
         replaceSessionOwnerInTransaction(database, sessionKey, {
           actor: { type: "human", id: profileId },
-          assignedBy: { type: "human", id: `team-shape-profile-${(index + 1) % 24}` },
           assignedAt: createdAt,
         });
         ownerCount++;

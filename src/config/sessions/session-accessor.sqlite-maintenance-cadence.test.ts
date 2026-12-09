@@ -69,6 +69,7 @@ function createStore(entryCount: number, updatedAt = Date.now()) {
 
 it("bounds expired-session SQL per maintenance request and drains the same archived set", async () => {
   const { database, options, storePath } = createStore(500, Date.now() - 90 * DAY_MS);
+  database.db.exec("UPDATE session_nodes SET authority_source = NULL");
   const operation = await createPlanningOperation(options, {
     maxAgeEntries: 64,
     maxCapEntries: 64,
@@ -120,6 +121,9 @@ it("bounds expired-session SQL per maintenance request and drains the same archi
   } finally {
     statements.restore();
   }
+  expect(database.db.prepare("SELECT DISTINCT authority_source FROM session_nodes").all()).toEqual([
+    { authority_source: "none" },
+  ]);
   expect(
     Array.from(
       { length: 500 },

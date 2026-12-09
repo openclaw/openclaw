@@ -54,7 +54,6 @@ installRequesterCronAuthorityTestHooks();
 
 beforeEach(() => {
   resetAuthorityRunHarness();
-  delete ownerSurface.last;
   gatewayDispatches.length = 0;
 });
 
@@ -88,12 +87,6 @@ function hookShapedJob(toolsAllow?: string[]): CronJob {
   };
 }
 
-// The owner-only surface the last run's tools got: its sender bit and which
-// owner-only tools it may call.
-const ownerSurface: {
-  last?: { senderIsOwner: boolean | undefined; callable: Record<string, boolean> };
-} = {};
-
 type AutomationsOutcome =
   | { offered: false }
   | { offered: true; actions: string[]; error?: string; gated?: true };
@@ -111,25 +104,22 @@ async function runAndTouchSibling(params: {
   ingressBoundary?: "gateway.hooks.agent";
   /** The automations call to make; defaults to removing a sibling job. */
   call?: Record<string, unknown>;
-}): Promise<AutomationsOutcome> {
+}) {
   // Admission and the prepared session must name the same physical store.
   const storePath = path.join(stateDir, "agents", "main", "sessions", "sessions.json");
   const config = await prepareAuthorityConfig({ session: { store: storePath } });
   resolveCronSessionMock.mockReturnValue(makeCronSession({ storePath }));
   let outcome: AutomationsOutcome | undefined;
+  let callableOwnerTools: string[] = [];
   runEmbeddedAgentMock.mockImplementation(async (runParams: RunEmbeddedAgentParams) =>
     withAuthorityTools(
       runParams,
       async (constructed) => {
         const ownerOnly: readonly string[] = GATEWAY_OWNER_ONLY_CORE_TOOLS;
-        ownerSurface.last = {
-          senderIsOwner: runParams.senderIsOwner,
-          callable: Object.fromEntries(
-            constructed
-              .filter((tool) => ownerOnly.includes(tool.name))
-              .map((tool) => [tool.name, isAgentToolExecutionAvailable(tool)]),
-          ),
-        };
+        callableOwnerTools = constructed
+          .filter((tool) => ownerOnly.includes(tool.name) && isAgentToolExecutionAvailable(tool))
+          .map((tool) => tool.name)
+          .toSorted();
         const tools = applyEmbeddedAttemptToolsAllow(constructed, runParams.toolsAllow, {
           toolMeta: getPluginToolMeta,
         });
@@ -181,7 +171,7 @@ async function runAndTouchSibling(params: {
   if (!outcome) {
     throw new Error("embedded run did not construct tools");
   }
-  return outcome;
+  return { outcome, callableOwnerTools };
 }
 
 // The self-scoped schema never offers job creation. Its exact action list is
@@ -189,7 +179,7 @@ async function runAndTouchSibling(params: {
 const SELF_ACTIONS = expect.not.arrayContaining(["add"]);
 
 it("cron-triggered turns cannot act on another automation", async () => {
-  const outcome = await runAndTouchSibling({ trigger: "cron" });
+  const { outcome } = await runAndTouchSibling({ trigger: "cron" });
   expect(outcome).toEqual({
     offered: true,
     actions: SELF_ACTIONS,
@@ -199,7 +189,7 @@ it("cron-triggered turns cannot act on another automation", async () => {
 });
 
 it("event-triggered hook turns cannot act on another automation", async () => {
-  const outcome = await runAndTouchSibling({
+  const { outcome } = await runAndTouchSibling({
     trigger: "event",
     ingressBoundary: "gateway.hooks.agent",
   });
@@ -247,32 +237,16 @@ it.each(
 });
 
 it("channel join introductions are offered no automations tool", async () => {
-  const outcome = await runAndTouchSibling({ trigger: "event", toolsAllow: [] });
+  const { outcome } = await runAndTouchSibling({ trigger: "event", toolsAllow: [] });
   expect(outcome).toEqual({ offered: false });
 });
 
-// Owner status for ingress turns is a separate decision: hook turns keep the
-// embedded owner surface (no sender bit, every owner-only tool except intent).
-it("hook turns keep their existing owner-only surface", async () => {
-  await runAndTouchSibling({ trigger: "event", ingressBoundary: "gateway.hooks.agent" });
-  const surface = ownerSurface.last;
-  expect(surface).toBeDefined();
-  expect(surface?.senderIsOwner).toBeUndefined();
-  const callable = surface?.callable ?? {};
-  expect(callable[AUTOMATIONS_TOOL_NAME]).toBe(true);
-  expect(Object.keys(callable).length).toBeGreaterThan(1);
-  for (const [name, available] of Object.entries(callable)) {
-    expect({ name, available }).toEqual({ name, available: name !== "intent" });
-  }
-});
-
-// Control for the dispatch assertions above: an allowed call from an admitted
-// hook turn does reach the automations Gateway RPC.
-it("an admitted hook turn's own list call reaches the Gateway", async () => {
-  await runAndTouchSibling({
+it("only exposes independently scoped tools to a parentless hook and dispatches its own list", async () => {
+  const { callableOwnerTools } = await runAndTouchSibling({
     trigger: "event",
     ingressBoundary: "gateway.hooks.agent",
     call: { action: "list" },
   });
+  expect(callableOwnerTools).toEqual([AUTOMATIONS_TOOL_NAME, "sessions"]);
   expect(gatewayDispatches).toContain("cron.list");
 });

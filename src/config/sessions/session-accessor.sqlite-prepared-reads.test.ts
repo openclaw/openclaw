@@ -37,7 +37,7 @@ function createDatabase(filename = ":memory:") {
     CREATE TABLE session_windows (session_id TEXT PRIMARY KEY, session_key TEXT);
     CREATE TABLE session_nodes (
       session_key TEXT PRIMARY KEY, current_session_id TEXT, entry_json TEXT,
-      updated_at INTEGER, entry_valid INTEGER, parent_session_key TEXT,
+      updated_at INTEGER, entry_valid INTEGER, authority_source TEXT, parent_session_key TEXT,
       spawned_by TEXT, fork_source_session_key TEXT, snapshot_revision INTEGER NOT NULL DEFAULT 0
     );
   `);

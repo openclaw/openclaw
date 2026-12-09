@@ -675,7 +675,6 @@ export async function seedWarmReloadFixture(options: WarmReloadFixtureOptions) {
             }
             owners.replaceSessionOwnerInTransaction(owner, key, {
               actor: { type: "human", id: viewer.id },
-              assignedBy: { type: "human", id: viewer.id },
               assignedAt: now,
             });
             assignedToOperator++;

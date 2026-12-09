@@ -1,15 +1,9 @@
 import { expectDefined } from "@openclaw/normalization-core";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { readAdmittedRunOperatorAuthority } from "../../agents/admitted-run-context.js";
-import { createOpenClawCodingToolsAsync } from "../../agents/agent-tools.js";
-import { withPreparedEmbeddedGatewayTools } from "../../agents/embedded-agent-runner/run/attempt-gateway-tools.js";
+import { createTestOperatorAuthority } from "../../agents/admitted-run-context.test-support.js";
 import type { RunEmbeddedAgentParams } from "../../agents/embedded-agent-runner/run/params.js";
 import { AUTOMATIONS_TOOL_NAME } from "../../agents/tools/automations-tool-name.js";
-import {
-  captureFinalEffectiveCronCreatorToolAllowlist,
-  type CronCreatorToolAllowlistEntry,
-  type CronToolsAllowCaptureRef,
-} from "../../agents/tools/cron-tool.js";
 import { setRuntimeConfigSnapshot } from "../../config/config.js";
 import { readSessionEntryReadOnlyInWorker } from "../../config/sessions/session-entry-read-runtime.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
@@ -20,6 +14,7 @@ import {
   admission,
   cron as creatorCron,
   createCronFixture,
+  createCreatorTransportTools,
   inRun,
   installRequesterCronAuthorityTestHooks,
   SESSION,
@@ -33,7 +28,6 @@ import {
   clearGatewayContextResolver,
   withPluginRuntimeGatewayRequestScope,
 } from "../../plugins/runtime/gateway-request-scope.js";
-import { getPluginToolMeta } from "../../plugins/tool-metadata.js";
 import { prepareUserProfileCatalog } from "../../state/user-profile-list.js";
 import { ensureProfileForEmail } from "../../state/user-profiles.js";
 import { createGatewaySchedulerClock } from "../../test-utils/gateway-scheduler-clock.js";
@@ -155,49 +149,14 @@ async function bindFromParent(params: {
     async (_identity, admitted, creator) => {
       bindGatewayContextResolver(admitted, () => params.context);
       try {
-        return await withPreparedEmbeddedGatewayTools(
-          {
-            agentId: "main",
-            sessionKey: SESSION,
-            sessionId: SESSION_ID,
-            agentHarnessId: "openclaw",
-            admittedRunContext: admitted,
-            cronCreatorAuthorityCapability: creator,
-          },
-          async () => {
-            const capturedTools: CronCreatorToolAllowlistEntry[] = [];
-            const capture: CronToolsAllowCaptureRef = {};
-            const tools = await createOpenClawCodingToolsAsync({
-              config: params.config,
-              agentId: "main",
-              sessionKey: SESSION,
-              sessionId: SESSION_ID,
-              workspaceDir: stateDir,
-              toolConstructionPlan: {
-                includeBaseCodingTools: false,
-                includeShellTools: false,
-                includeChannelTools: false,
-                includeOpenClawTools: true,
-                includePluginTools: false,
-              },
-              runId: params.runId,
-              operationalRunInstance: admitted.operationalRunInstance,
-              senderIsOwner: params.senderIsOwner ?? true,
-              cronCreatorToolAllowlistRef: capturedTools,
-              cronCreatorToolAllowlistCaptureRef: capture,
-            });
-            captureFinalEffectiveCronCreatorToolAllowlist(
-              capturedTools,
-              capture,
-              tools,
-              getPluginToolMeta,
-            );
-            return await expectDefined(
-              tools.find((tool) => tool.name === AUTOMATIONS_TOOL_NAME),
-              "parent automations tool",
-            ).execute("bind-parent", { action: "bind", jobId: params.jobId });
-          },
-        );
+        const tools = await createCreatorTransportTools({
+          transport: "embedded",
+          config: params.config,
+          admitted,
+          creator,
+          senderIsOwner: params.senderIsOwner ?? true,
+        });
+        return await tools.invoke(AUTOMATIONS_TOOL_NAME, { action: "bind", jobId: params.jobId });
       } finally {
         clearGatewayContextResolver(admitted);
       }
@@ -464,6 +423,13 @@ it.each([
         scenario === "an owner turn without the management grant"
           ? groupMemberTurn("refused-bind")
           : channelOwnerTurn("refused-bind"),
+      operatorAuthority:
+        scenario === "an owner turn without the management grant"
+          ? createTestOperatorAuthority({
+              scopes: ["operator.admin"],
+              profileId: requesterActor().id,
+            })
+          : undefined,
       senderIsOwner: scenario !== "a group member turn",
     });
     if (scenario === "a group member turn") {

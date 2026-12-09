@@ -17,6 +17,7 @@ import { materializeErrorStack } from "../infra/error-graph-internal.js";
 import { DEFAULT_EXEC_APPROVAL_TIMEOUT_MS } from "../infra/exec-approvals-core.js";
 import type {
   CronAuthenticatedChannelRequester,
+  CronCreatorAuthorityCapability,
   CronCreatorAuthorityGrant,
   CronCreatorAuthorityRunScope,
   CronManagementEntitlement,
@@ -85,6 +86,29 @@ function expiredAuthorityError(): Error & { status: number } {
     ),
     { name: "CronCreatorAuthorityExpiredError", status: 403 },
   );
+}
+
+export function createCronCreatorAuthorityCapability(
+  runId: string,
+  callerOrigin: CronScheduledToolCallerOrigin = { kind: "unknown" },
+  managementEntitlement?: CronManagementEntitlement,
+  isCurrent?: () => boolean,
+  channelRequester?: CronAuthenticatedChannelRequester,
+  callerScopedCreation?: true,
+  personal?: Pick<CronCreatorAuthorityRunScope, "personalProfileId" | "personalEditsOnly">,
+): CronCreatorAuthorityCapability | undefined {
+  const normalizedRunId = runId.trim();
+  return normalizedRunId
+    ? createCronCreatorAuthorityRunScope(
+        normalizedRunId,
+        callerOrigin,
+        managementEntitlement,
+        isCurrent,
+        channelRequester,
+        callerScopedCreation,
+        personal,
+      )
+    : undefined;
 }
 
 export function createCronCreatorAuthorityRunScope(

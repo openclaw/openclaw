@@ -3,13 +3,11 @@ import {
   retireProviderReviewAcknowledgment,
   type ProviderReviewAcknowledgment,
 } from "../../sessions/provider-review.js";
-import {
-  chatCronAdmission,
-  type ChatSendExternalAuthorityAdmission,
-} from "./chat-send-external-authority-contract.js";
+import type { ChatSendExternalAuthorityAdmission } from "./chat-send-external-authority-contract.js";
 import { handleChatSendWithStorage } from "./chat-send-input-dispatch.js";
 import type { ChatSendInternalOptions } from "./chat-send-options.js";
 import { runChatSendWithStorage } from "./chat-send-storage.js";
+import { chatCronAdmission } from "./cron-creator-authority-admission.js";
 import type { GatewayRequestHandlerOptions } from "./types.js";
 
 async function handleChatSendWithOptions(
@@ -87,6 +85,7 @@ export async function handleTrustedInternalChatSend(
     | "readCompletionError"
     | "deferWorkspaceBootstrap"
     | "templateSetup"
+    | "parentSourceOnly"
     | "prepareAssistantTranscriptMessage"
     | "beforeDispatch"
     | "stageCreatedInput"
@@ -96,5 +95,6 @@ export async function handleTrustedInternalChatSend(
   await handleChatSendWithOptions(options, onAdmissionOwned, setupAuthority, {
     ...inputOptions,
     trustedSystemInput: true,
+    parentSourceOnly: inputOptions?.parentSourceOnly ?? !inputOptions?.templateSetup,
   });
 }
