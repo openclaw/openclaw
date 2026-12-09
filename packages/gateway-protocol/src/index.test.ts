@@ -181,6 +181,7 @@ describe("formatValidationErrors", () => {
 describe("Talk request policy", () => {
   it.each([
     ["client", p.validateTalkClientCreateParams, "instructions"],
+    ["session", p.validateTalkSessionCreateParams, "instructions"],
     ["session", p.validateTalkSessionCreateParams, "instructionsOverride"],
   ] as const)(
     "rejects request-time instruction overrides for Talk %s creation",
@@ -198,8 +199,16 @@ describe("Talk request policy", () => {
     expect(validate({ ...request, sessionContext: "Outbound call to a dental practice." })).toBe(
       true,
     );
-    expect(validate({ ...request, sessionContext: "x".repeat(4_000) })).toBe(true);
-    for (const sessionContext of ["", " \n\t", "x".repeat(4_001), 42, null]) {
+    expect(
+      validate({ ...request, sessionContext: "x".repeat(p.TALK_SESSION_CONTEXT_MAX_UTF8_BYTES) }),
+    ).toBe(true);
+    for (const sessionContext of [
+      "",
+      " \n\t",
+      "x".repeat(p.TALK_SESSION_CONTEXT_MAX_UTF8_BYTES + 1),
+      42,
+      null,
+    ]) {
       expect(validate({ ...request, sessionContext })).toBe(false);
     }
     expect(p.validateTalkClientCreateParams({ ...request, sessionContext: "Outbound call." })).toBe(
