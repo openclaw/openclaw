@@ -463,6 +463,18 @@ function createResponsesTransportExecutor(config: {
             buildFullHistoryRequest: () => {
               if (observationId) {
                 observeResponsesRejection(observationId);
+                const canonicalInput = continuationClaim?.fullRequest.input;
+                if (
+                  initialRequest.previous_response_id &&
+                  initialRequest.previous_response_id ===
+                    continuationClaim?.request.previous_response_id &&
+                  Array.isArray(canonicalInput)
+                ) {
+                  observeResponsesReplay(observationId, () => ({
+                    input: canonicalInput,
+                    output: [],
+                  }));
+                }
               }
               return buildRequest();
             },

@@ -511,6 +511,65 @@ it("joins native generations without settling uncertain attempts or counting emp
   }
 });
 
+it.each(["unrelated", "selected", "ancestor", "unknown", "unattributed"] as const)(
+  "scopes identified native capture errors to selected history (%s)",
+  async (scope) => {
+    const c = await captureCache("codex");
+    try {
+      const user = { role: "user", content: "retained history" };
+      c.publish({ kind: "binding", id: "selected", sessionId: "session" });
+      c.publish({ kind: "binding", id: "background", sessionId: "other-session" });
+      if (scope === "unattributed") {
+        c.publish({
+          kind: "request",
+          id: "other",
+          runtime: "codex",
+          affinity: "same",
+          body: JSON.stringify({ model: "model", input: [user] }),
+        });
+      } else {
+        c.request("other", [user], {}, "background");
+      }
+      if (scope === "ancestor") {
+        c.response("other");
+      }
+      c.request(
+        "first",
+        scope === "ancestor" ? [] : [user],
+        scope === "ancestor" ? { previous_response_id: "other" } : {},
+        "selected",
+      );
+      c.response("first");
+      c.request("next", [], { previous_response_id: "first" }, "selected");
+      c.response("next");
+      c.publish({
+        kind: "error",
+        id: scope === "selected" ? "first" : scope === "unknown" ? "uncaptured" : "other",
+      });
+      const proof = buildQaCacheContinuity({
+        observations: await c.read(),
+        sessionHashes: [cacheEvidenceHash("session")],
+        runtime: "codex",
+        expectedUsage: usage(20, 10, 210, 180, 0),
+      });
+      expect(proof).toMatchObject({
+        evidenceComplete: scope === "unrelated",
+        failures:
+          scope === "unrelated" ? [] : ["Provider request or receipt observation was incomplete."],
+      });
+      if (scope === "unrelated") {
+        expect(proof.comparisons).toBe(1);
+        expect((await c.read()).at(-1)).toMatchObject({
+          kind: "error",
+          id: cacheEvidenceHash("other"),
+        });
+      }
+    } finally {
+      c.stop();
+    }
+  },
+);
+
 it("retains raw native history, billed incomplete replay and compaction checkpoints", async () => {
   const c = await captureCache();
   try {
@@ -774,6 +833,45 @@ it("keeps cost arithmetic diagnostic while the real CLI blocks continuity loss",
     c.stop();
   }
 });
+
+it.each(["missing", "incoherent", "zero"] as const)(
+  "requires coherent referenced warmup evidence without billing it (%s)",
+  async (measurement) => {
+    const c = await captureCache();
+    try {
+      c.request("warm", [{ role: "user", content: "retained history" }], { generate: false });
+      c.response("warm", [], 0, {
+        usage:
+          measurement === "missing"
+            ? undefined
+            : {
+                input_tokens: 0,
+                output_tokens: 0,
+                total_tokens: measurement === "incoherent" ? 1 : 0,
+                input_tokens_details: { cached_tokens: 0 },
+              },
+      });
+      c.request("first", [], { previous_response_id: "warm" });
+      c.response("first", [], 0);
+      c.request("next", [], { previous_response_id: "first" });
+      c.response("next", [], 0);
+      const proof = buildQaCacheContinuity({
+        observations: await c.read(),
+        sessionHashes: [cacheEvidenceHash("session")],
+        runtime: "openclaw",
+        expectedUsage: usage(200, 10, 210, 0, 0),
+      });
+      expect(proof.evidenceComplete).toBe(measurement === "zero");
+      if (measurement === "zero") {
+        expect(proof).toMatchObject({ comparisons: 1, failures: [] });
+      } else {
+        expect(proof.failures).not.toEqual([]);
+      }
+    } finally {
+      c.stop();
+    }
+  },
+);
 
 it.each([
   [false, 0, 90, 90, 10, 90, true],

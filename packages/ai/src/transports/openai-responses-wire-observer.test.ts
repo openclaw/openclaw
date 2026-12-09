@@ -269,143 +269,147 @@ it("settles supported unary Responses through the guarded stream adapter", async
   expect(observations.find((e) => e.kind === "response")?.body).toBe(JSON.stringify(body));
 });
 
-it("scores real SDK normalized continuation and rejected full replay without hiding rewrites", async () => {
-  const dir = await dirs.makeTempDir("sdk-cache-proof-");
-  const recorder: { startQaCacheObserver: (file: string) => () => void } = await import(
-    await stageQaCacheObserver(dir)
-  );
-  const file = path.join(dir, "wire.jsonl");
-  const stop = recorder.startQaCacheObserver(file);
-  try {
-    const sent: Record<string, unknown>[] = [];
-    const rawCall = {
-      type: "function_call",
-      id: "fc_original",
-      call_id: "functions.gateway:0",
-      name: "gateway",
-      arguments: "{}",
-      status: "completed",
-    };
-    observe(async (_input, init) => {
-      sent.push(await fixtures.requestBody(init));
-      return sent.length === 3
-        ? new Response(
-            JSON.stringify({
-              error: {
-                code: "previous_response_not_found",
-                message: "expired",
-                type: "invalid_request_error",
-              },
-            }),
-            { status: 400, headers: { "content-type": "application/json" } },
-          )
-        : fixtures.sseResponse([
-            fixtures.completedResponse(
-              "r" + sent.length,
-              sent.length === 1
-                ? [rawCall]
-                : [fixtures.outputMessage("answer", "msg_" + sent.length)],
-              {
-                usage: {
-                  input_tokens: 100,
-                  output_tokens: 5,
-                  total_tokens: 105,
-                  input_tokens_details: { cached_tokens: 90 },
-                },
-              },
-            ),
-          ]);
-    });
-    const run = createOpenAIResponsesTransportStreamFn();
-    const onPayload = vi.fn((payload: unknown) => {
-      if (!isRecord(payload)) {
-        throw new Error("missing payload");
-      }
-      return {
-        ...payload,
-        store: true,
-        input: Array.isArray(payload.input)
-          ? payload.input.map((item) =>
-              isRecord(item) && item.type === "function_call_output"
-                ? { ...item, output: "prepared result" }
-                : item,
-            )
-          : payload.input,
-      };
-    });
-    const sessionId = "session";
-    const model = fixtures.createModel({
-      provider: "omniroute",
-      baseUrl: "https://gateway.example/v1",
-      compat: { supportsResponsesContinuation: true },
-    });
-    const invoke = async (context: Context) => {
-      const options = {
-        apiKey: "test",
-        transport: "sse" as const,
-        sessionId,
-        onPayload,
-        [PROVIDER_STATE_SCOPE]: claimConversationProviderState(sessionId),
-      };
-      return (await run(model, context, options)).result();
-    };
-    const context: Context = { messages: [fixtures.userMessage("first")] };
-    const first = await invoke(context);
-    const call = first.content.find((b) => b.type === "toolCall");
-    if (!call) {
-      throw new Error("missing tool call");
-    }
-    const replayCall = { ...call, id: normalizeOpenAIResponsesFunctionCallId(call.id) };
-    expect(replayCall.id).not.toBe(call.id);
-    context.messages.push(
-      { ...first, content: [replayCall] },
-      {
-        role: "toolResult",
-        toolCallId: replayCall.id,
-        toolName: "gateway",
-        content: [{ type: "text", text: "done" }],
-        isError: false,
-        timestamp: 2,
-      },
+it.each([2, 3])(
+  "scores real SDK normalized continuation and rejected full replay without hiding rewrites (request %i)",
+  async (rejectedAt) => {
+    const dir = await dirs.makeTempDir("sdk-cache-proof-");
+    const recorder: { startQaCacheObserver: (file: string) => () => void } = await import(
+      await stageQaCacheObserver(dir)
     );
-    const second = await invoke(context);
-    expect(sent[1]).toMatchObject({
-      previous_response_id: "r1",
-      input: [
-        { type: "function_call_output", call_id: rawCall.call_id, output: "prepared result" },
-      ],
-    });
-    context.messages.push(second, fixtures.userMessage("next", 3));
-    expect((await invoke(context)).stopReason).toBe("stop");
-    expect(sent).toHaveLength(4);
-    expect(onPayload).toHaveBeenCalledTimes(4);
-    expect(sent[2]).toHaveProperty("previous_response_id", "r2");
-    expect(sent[3]).not.toHaveProperty("previous_response_id");
-    const captured = (await fs.readFile(file, "utf8"))
-      .trim()
-      .split("\n")
-      .map((line) => qaCacheObservationSchema.parse(JSON.parse(line)));
-    const check = (values: QaCacheObservation[]) =>
-      buildQaCacheContinuity({
-        observations: values,
-        sessionHashes: [cacheEvidenceHash(sessionId)],
-        runtime: "openclaw",
-        expectedUsage: {
-          inputTokens: 30,
-          outputTokens: 15,
-          totalTokens: 315,
-          cacheRead: 270,
-          cacheWrite: 0,
-        },
+    const file = path.join(dir, "wire.jsonl");
+    const stop = recorder.startQaCacheObserver(file);
+    try {
+      const sent: Record<string, unknown>[] = [];
+      const rawCall = {
+        type: "function_call",
+        id: "fc_original",
+        call_id: "functions.gateway:0",
+        name: "gateway",
+        arguments: "{}",
+        status: "completed",
+      };
+      observe(async (_input, init) => {
+        sent.push(await fixtures.requestBody(init));
+        return sent.length === rejectedAt
+          ? new Response(
+              JSON.stringify({
+                error: {
+                  code: "previous_response_not_found",
+                  message: "expired",
+                  type: "invalid_request_error",
+                },
+              }),
+              { status: 400, headers: { "content-type": "application/json" } },
+            )
+          : fixtures.sseResponse([
+              fixtures.completedResponse(
+                "r" + sent.length,
+                sent.length === 1
+                  ? [rawCall]
+                  : [fixtures.outputMessage("answer", "msg_" + sent.length)],
+                {
+                  usage: {
+                    input_tokens: 100,
+                    output_tokens: 5,
+                    total_tokens: 105,
+                    input_tokens_details: { cached_tokens: 90 },
+                  },
+                },
+              ),
+            ]);
       });
-    expect(check(captured)).toEqual({ comparisons: 2, evidenceComplete: true, failures: [] });
-    const last = captured.findLast((e) => e.kind === "request");
-    if (!last || !Array.isArray(sent[3]?.input)) {
-      throw new Error("Missing final full replay request");
+      const run = createOpenAIResponsesTransportStreamFn();
+      const onPayload = vi.fn((payload: unknown) => {
+        if (!isRecord(payload)) {
+          throw new Error("missing payload");
+        }
+        return {
+          ...payload,
+          store: true,
+          input: Array.isArray(payload.input)
+            ? payload.input.map((item) =>
+                isRecord(item) && item.type === "function_call_output"
+                  ? { ...item, output: "prepared result" }
+                  : item,
+              )
+            : payload.input,
+        };
+      });
+      const sessionId = "session";
+      const model = fixtures.createModel({
+        provider: "omniroute",
+        baseUrl: "https://gateway.example/v1",
+        compat: { supportsResponsesContinuation: true },
+      });
+      const invoke = async (context: Context) => {
+        const options = {
+          apiKey: "test",
+          transport: "sse" as const,
+          sessionId,
+          onPayload,
+          [PROVIDER_STATE_SCOPE]: claimConversationProviderState(sessionId),
+        };
+        return (await run(model, context, options)).result();
+      };
+      const context: Context = { messages: [fixtures.userMessage("first")] };
+      const first = await invoke(context);
+      const call = first.content.find((b) => b.type === "toolCall");
+      if (!call) {
+        throw new Error("missing tool call");
+      }
+      const replayCall = { ...call, id: normalizeOpenAIResponsesFunctionCallId(call.id) };
+      expect(replayCall.id).not.toBe(call.id);
+      context.messages.push(
+        { ...first, content: [replayCall] },
+        {
+          role: "toolResult",
+          toolCallId: replayCall.id,
+          toolName: "gateway",
+          content: [{ type: "text", text: "done" }],
+          isError: false,
+          timestamp: 2,
+        },
+      );
+      const second = await invoke(context);
+      expect(sent[1]).toMatchObject({
+        previous_response_id: "r1",
+        input: [
+          { type: "function_call_output", call_id: rawCall.call_id, output: "prepared result" },
+        ],
+      });
+      context.messages.push(second, fixtures.userMessage("next", 3));
+      expect((await invoke(context)).stopReason).toBe("stop");
+      expect(sent).toHaveLength(4);
+      expect(onPayload).toHaveBeenCalledTimes(4);
+      expect(sent[rejectedAt - 1]).toHaveProperty("previous_response_id", "r" + (rejectedAt - 1));
+      expect(sent[rejectedAt]).not.toHaveProperty("previous_response_id");
+      const captured = (await fs.readFile(file, "utf8"))
+        .trim()
+        .split("\n")
+        .map((line) => qaCacheObservationSchema.parse(JSON.parse(line)));
+      const check = (values: QaCacheObservation[]) =>
+        buildQaCacheContinuity({
+          observations: values,
+          sessionHashes: [cacheEvidenceHash(sessionId)],
+          runtime: "openclaw",
+          expectedUsage: {
+            inputTokens: 30,
+            outputTokens: 15,
+            totalTokens: 315,
+            cacheRead: 270,
+            cacheWrite: 0,
+          },
+        });
+      expect(check(captured)).toEqual({ comparisons: 2, evidenceComplete: true, failures: [] });
+      const fallback = captured.filter((e) => e.kind === "request")[rejectedAt];
+      const fallbackRequest = sent[rejectedAt];
+      if (!fallback || !Array.isArray(fallbackRequest?.input)) {
+        throw new Error("Missing final full replay request");
+      }
+      fallback.input[2] = cacheEvidenceHash({ ...fallbackRequest.input[2], output: "rewritten" });
+      expect(check(captured).failures).toEqual(["Previous provider history was rewritten."]);
+    } finally {
+      stop();
     }
-    last.input[2] = cacheEvidenceHash({ ...sent[3].input[2], output: "rewritten" });
-    expect(check(captured).failures).toEqual(["Previous provider history was rewritten."]);
-  } finally {
-    stop();
-  }
-});
+  },
+);

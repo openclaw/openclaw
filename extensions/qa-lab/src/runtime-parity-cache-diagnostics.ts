@@ -181,12 +181,13 @@ export function startQaCacheObserver(file) {
     });
   };
   const receive = (value) => {
+    let id;
     try {
       const event = asOptionalRecord(value);
       if (!event || typeof event.id !== "string") {
         throw new Error("missing request identity");
       }
-      const id = cacheEvidenceHash(event.id);
+      id = cacheEvidenceHash(event.id);
       if (event.kind === "binding" && typeof event.sessionId === "string") {
         record({ kind: "binding", id, sessionId: cacheEvidenceHash(event.sessionId) });
       } else if (event.kind === "request") {
@@ -276,7 +277,7 @@ export function startQaCacheObserver(file) {
         throw new Error("unsupported observation");
       }
     } catch {
-      record({ kind: "error", reason: "Provider request or receipt observation was incomplete." });
+      record({ kind: "error", ...(id ? { id } : {}), reason: "Provider request or receipt observation was incomplete." });
     }
   };
   observations.subscribe(receive);
@@ -318,6 +319,7 @@ export function buildQaCacheContinuity(params: {
     outputCompaction: string[];
     replayInput: string[];
     replayOutput: string[];
+    retryInput?: string[];
     tracked: boolean;
     warmRead: number | null;
     checkpoints: Set<string>;
@@ -330,7 +332,36 @@ export function buildQaCacheContinuity(params: {
     params.observations.filter((entry) => entry.kind === "rejected").map((entry) => entry.id),
   );
   let hasRequests = false;
+  const sessionFor = (request: QaCacheRequest) =>
+    request.runtime === "codex" && request.generation
+      ? bindings.get(request.generation)
+      : request.sessionId;
   try {
+    const requests = new Map(
+      params.observations
+        .filter((entry) => entry.kind === "request")
+        .map((entry) => [entry.id, entry]),
+    );
+    const responseOwners = new Map(
+      params.observations
+        .filter((entry) => entry.kind === "response")
+        .map((entry) => [entry.responseId, entry.id]),
+    );
+    const required = new Set(
+      [...requests.values()]
+        .filter(
+          (request) =>
+            request.runtime === params.runtime && selected.has(sessionFor(request) ?? ""),
+        )
+        .map((request) => request.id),
+    );
+    for (const id of required) {
+      const reference = requests.get(id)?.previousResponseId;
+      const ancestor = reference ? responseOwners.get(reference) : undefined;
+      if (ancestor) {
+        required.add(ancestor);
+      }
+    }
     const projections = new Map<string, Extract<QaCacheObservation, { kind: "replay" }>>();
     for (const entry of params.observations) {
       if (entry.kind === "replay") {
@@ -345,6 +376,14 @@ export function buildQaCacheContinuity(params: {
         continue;
       }
       if (entry.kind === "error") {
+        const request = entry.id ? requests.get(entry.id) : undefined;
+        if (
+          request &&
+          !required.has(request.id) &&
+          (request.runtime !== params.runtime || sessionFor(request) !== undefined)
+        ) {
+          continue;
+        }
         throw new Error(entry.reason);
       }
       if (entry.kind === "replay") {
@@ -365,12 +404,14 @@ export function buildQaCacheContinuity(params: {
         }
         seen.add(entry.id);
         if (rejected.has(entry.id)) {
+          const previous = entry.previousResponseId && responses.get(entry.previousResponseId);
+          const retryInput = projections.get(entry.id)?.replayInput;
+          if (entry.runtime === "openclaw" && previous && retryInput) {
+            previous.retryInput = retryInput;
+          }
           continue;
         }
-        const sessionId =
-          entry.runtime === "codex" && entry.generation
-            ? bindings.get(entry.generation)
-            : entry.sessionId;
+        const sessionId = sessionFor(entry);
         if (entry.runtime === params.runtime && entry.generation && !sessionId) {
           throw new Error("Missing native session binding.");
         }
@@ -434,8 +475,9 @@ export function buildQaCacheContinuity(params: {
           }
           const comparedRequest =
             warmedPrevious && prior !== warmedPrevious ? warmedPrevious.request : request;
-          const histories = [[...prior.request.input, ...prior.output]];
-          if (!comparedRequest.previousResponseId && entry.runtime === "openclaw") {
+          const retryInput = !comparedRequest.previousResponseId && prior.retryInput;
+          const histories = retryInput ? [retryInput] : [[...prior.request.input, ...prior.output]];
+          if (!retryInput && !comparedRequest.previousResponseId && entry.runtime === "openclaw") {
             histories.push([...prior.replayInput, ...prior.replayOutput]);
           }
           if (histories.some((history) => history.length > 0)) {
@@ -508,10 +550,13 @@ export function buildQaCacheContinuity(params: {
         attempt.request.runtime === "openclaw"
           ? (projections.get(entry.id)?.replayOutput ?? entry.output)
           : entry.output;
-      responses.set(entry.responseId, attempt);
       const usage = entry.usage;
+      if (attempt.request.warmup && (entry.status !== "completed" || !usage)) {
+        continue;
+      }
+      responses.set(entry.responseId, attempt);
       if (!attempt.tracked) {
-        if (attempt.request.warmup && entry.status === "completed" && usage) {
+        if (attempt.request.warmup && usage) {
           const warmed = usage.cacheRead + (usage.cacheWrite ?? 0);
           attempt.warmRead = warmed > 0 ? warmed : null;
         }
