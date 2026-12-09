@@ -103,14 +103,29 @@ export GIT_UPDATE=0
 if [[ "$scenario" == full ]]; then
   original="$(git -C "$repo" rev-parse HEAD)"
   git -C "$repo" config status.showUntrackedFiles no
-  echo keep > "$repo/local-note"
   ensure_node() { exit 90; }
   ensure_pnpm() { exit 90; }
+  for local_file in local-note state.txt; do
+    echo keep > "$repo/$local_file"
+    result=0
+    (OPENCLAW_VERSION="$expected"; install_openclaw_from_git "$repo") > "$work/dirty.log" 2>&1 || result=$?
+    [[ "$result" == 1 ]] && grep -Fq "$expected" "$work/dirty.log" || { cat "$work/dirty.log"; exit 1; }
+    [[ "$(git -C "$repo" rev-parse HEAD)" == "$original" && "$(cat "$repo/$local_file")" == keep ]] || exit 1
+    if [[ "$local_file" == state.txt ]]; then
+      git -C "$repo" show HEAD:state.txt > "$repo/state.txt"
+    else
+      rm "$repo/$local_file"
+    fi
+  done
+  linked="$work/linked"
+  command git -C "$repo" worktree add -q --detach "$linked" "$original"
+  printf 'fixture-launcher\n' > "$linked/.openclaw-launcher"
   result=0
-  (OPENCLAW_VERSION="$expected"; install_openclaw_from_git "$repo") > "$work/dirty.log" 2>&1 || result=$?
-  [[ "$result" == 1 ]] && grep -Fq "$expected" "$work/dirty.log" || { cat "$work/dirty.log"; exit 1; }
-  [[ "$(git -C "$repo" rev-parse HEAD)" == "$original" && "$(cat "$repo/local-note")" == keep ]] || exit 1
-  rm "$repo/local-note"
+  (OPENCLAW_VERSION="$expected"; install_openclaw_from_git "$linked") > "$work/linked.log" 2>&1 || result=$?
+  [[ "$result" == 90 && "$(command git -C "$linked" rev-parse HEAD)" == "$expected" ]] || {
+    cat "$work/linked.log"
+    exit 1
+  }
 fi
 requested="$ref"
 [[ "$scenario" != missing ]] || requested=v404
