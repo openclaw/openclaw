@@ -47,6 +47,7 @@ type SubagentAnnounceDispatchPhaseResult = {
 export type SubagentAnnounceDirectParams = {
   requesterSessionKey: string;
   requesterAgentId?: string;
+  requesterCwd?: string;
   targetRequesterSessionKey: string;
   triggerMessage: string;
   internalEvents?: AgentInternalEvent[];

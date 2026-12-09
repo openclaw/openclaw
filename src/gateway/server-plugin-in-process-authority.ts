@@ -124,6 +124,7 @@ export function captureOperatorToolGatewayContinuationContextInternal(
       ? {
           agentId: caller.agentId,
           sessionKey: caller.sessionKey,
+          cwd: caller.sessionEventCwd,
           origin: resolveGatewayToolOperatorSelection({ requireRequesterOrigin: true })
             .requesterOrigin,
         }
@@ -224,6 +225,7 @@ export function captureOperatorToolGatewayContinuationContextInternal(
         operatorAuthority: captured?.authority,
         scopes: resolved.client.connect.scopes,
         requesterOrigin: requester?.origin,
+        ...(requester?.cwd ? { requesterCwd: requester.cwd } : {}),
         signal: lifetime.signal,
         release,
         run: runInScope,

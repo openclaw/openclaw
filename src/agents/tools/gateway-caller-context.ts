@@ -83,6 +83,7 @@ type GatewayToolCallerIdentity = {
   sessionEventDelivery?: false;
   /** The producing turn's model; its follow-ups run on it instead of the agent default. */
   sessionEventModel?: ModelRef;
+  sessionEventCwd?: string;
   gatewayUiCommandTarget?: GatewayUiCommandTarget;
   /** Prepared requesting-tool posture; absent authority never bypasses approvals. */
   fullPermission?: boolean;
@@ -527,6 +528,7 @@ export async function withGatewayToolCallerIdentity<T>(
             )
           : (identity.sessionEventSettings ?? inheritedOwner?.sessionEventSettings),
       sessionEventModel: inheritedValue("sessionEventModel"),
+      sessionEventCwd: inheritedValue("sessionEventCwd"),
       ...inheritSessionEventToolPolicy(identity, inheritedOwner),
       workspaceBaseRefreshSandbox: inheritedValue("workspaceBaseRefreshSandbox"),
       workspacePrAdoptionSessionId: inheritedValue("workspacePrAdoptionSessionId"),
