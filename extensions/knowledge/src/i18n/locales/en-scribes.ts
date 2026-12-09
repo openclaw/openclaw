@@ -137,12 +137,10 @@ export default {
     supplied: {
       start: "Set up…",
       submit: "Start",
-      cadenceBoth: "Once or ongoing",
-      cadenceOngoing: "Ongoing",
-      cadenceOnce: "Once",
+      cadence: "Ongoing",
       unavailable:
-        "The plugin that adds this scribe is off or was removed. The scribe keeps running on its schedule. Turn the plugin back on to change its settings, or disable or turn off the scribe here.",
-      unavailableShort: "Its plugin is off or removed",
+        "The plugin that adds this scribe isn’t available right now. Knowledge keeps its automation, but its runs need the plugin to work. Turn the plugin back on to change its settings, or disable or turn off the scribe here.",
+      unavailableShort: "Its plugin isn’t available",
     },
     catalog: {
       "claim-consolidation": {
@@ -249,9 +247,6 @@ export default {
     },
     once: "Once",
     startingFrom: "Starting from",
-    supplied: {
-      onceHint: "Works through the settings below, then stops.",
-    },
     granola: {
       ongoingHint: "Checks for finished meetings on weekdays at 10 AM, 2 PM and 6 PM.",
       onceHint: "Works through the meetings below, then stops.",

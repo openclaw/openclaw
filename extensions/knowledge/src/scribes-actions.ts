@@ -12,7 +12,7 @@ import {
   suppliedDescription,
   scribeDeclarationKey,
   scribeLabel,
-  scribeSetup,
+  ongoingSetup,
   setupIdempotencyKey,
   type ScribeSetup,
 } from "./scribes-catalog.js";
@@ -113,7 +113,7 @@ async function declareScribe(
   const definition = {
     name: scribeAutomationName(scribe),
     ...(scribe.supplied && {
-      description: suppliedDescription(scribe.skill, scribe.supplied.plugin.name),
+      description: suppliedDescription(scribe.skill, scribe.supplied.plugin),
     }),
     sessionKey,
     sessionTarget: SCRIBE_SESSION_TARGET,
@@ -201,9 +201,9 @@ function keptRunMessage(snapshot: ScribeSnapshot, job: ScribeJob) {
   const message = job.payload?.message;
   if (message === undefined) {
     const { scribe } = snapshot;
-    return runPrompt(scribeSetup(scribe.id, "ongoing", defaultOptions(scribe.id), job.schedule.tz));
+    return runPrompt(ongoingSetup(scribe, defaultOptions(scribe), job.schedule.tz));
   }
-  const check = checkRunMessage(snapshot.scribe.id, message, job.schedule);
+  const check = checkRunMessage(snapshot.scribe, message, job.schedule);
   return check.state === "outdated" ? check.current : message;
 }
 

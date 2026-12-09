@@ -1,3 +1,5 @@
+import { SCRIBE_ID } from "./scribes-catalog.js";
+
 /** Public Knowledge page state. The host owns URL encoding and browser history. */
 export type KnowledgeLocation = {
   agent: string;
@@ -20,7 +22,6 @@ export type KnowledgeLocation = {
   timeField: "occurred_at" | "recorded_at" | "updated_at" | "due_at";
   cursor?: { upperSequence: number; beforeSequence: number };
 };
-const SCRIBE_ID = /^[a-z][a-z0-9-]{0,47}$/;
 // True when `value` holds a C0 control character or DEL.
 const hasControlCharacter = (value: string) => {
   for (let i = 0; i < value.length; i++) {

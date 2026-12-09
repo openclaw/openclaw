@@ -31,15 +31,12 @@ export type SuppliedSetting = {
 };
 
 export type SuppliedScribe = {
-  plugin: { id: string; name: string };
+  plugin: string;
   blurb: string;
-  purpose: string;
   work: string;
   counts: string;
-  schedule?: string;
+  schedule: string;
   settings: readonly SuppliedSetting[];
-  scheduledLines: readonly string[];
-  earlier: readonly { work?: string; counts?: string; scheduledLines?: readonly string[] }[];
 };
 
 /** Dialog choices for each scribe; the prompts spell them out as settings. */
@@ -66,6 +63,7 @@ export type ScribeSetup<Id extends ScribeId = ScribeId> = {
   mode: ScribeMode;
   options: Id extends BuiltInScribeId ? ScribeOptions[Id] : AnyScribeOptions;
   timezone: string;
+  definition?: ScribeDefinition;
 };
 
 /**
@@ -208,14 +206,10 @@ export const SCRIBES: readonly ScribeDefinition[] = [
 
 const isBuiltIn = (id: string): id is BuiltInScribeId => SCRIBES.some((scribe) => scribe.id === id);
 
-let suppliedScribes: readonly ScribeDefinition[] = [];
-export const setSuppliedScribes = (scribes: readonly ScribeDefinition[]) => {
-  suppliedScribes = scribes.filter((scribe) => !isBuiltIn(scribe.id));
-};
-export const allScribes = (): readonly ScribeDefinition[] => [...SCRIBES, ...suppliedScribes];
+export const SCRIBE_NAME = /^[a-z][a-z0-9-]{0,47}$/;
+export const SCRIBE_ID = /^[a-z][a-z0-9-]{0,47}(:[a-z][a-z0-9-]{0,47})?$/;
 /** Catalog entry for `id`, or undefined for an unknown id. */
-export const scribeById = (id: string) =>
-  SCRIBES.find((scribe) => scribe.id === id) ?? suppliedScribes.find((scribe) => scribe.id === id);
+export const scribeById = (id: string) => SCRIBES.find((scribe) => scribe.id === id);
 /** Display name of a scribe's conversation; the page finds the session by it. */
 export const scribeLabel = (scribe: ScribeDefinition) => `Scribe · ${scribe.title}`;
 export const AUTOMATION_PREFIX = "Knowledge scribe · ";
@@ -247,11 +241,14 @@ export const setupIdempotencyKey = (id: ScribeId, sessionKey: string, attempt: s
  * Slack channels the bot is in, last 7 days, without the user token or direct messages).
  */
 export function defaultOptions<Id extends BuiltInScribeId>(id: Id): ScribeOptions[Id];
-export function defaultOptions(id: ScribeId): AnyScribeOptions;
-export function defaultOptions(id: ScribeId): AnyScribeOptions {
-  if (!isBuiltIn(id)) {
-    return suppliedDefaults(scribeById(id)?.supplied);
+export function defaultOptions(scribe: ScribeDefinition): AnyScribeOptions;
+export function defaultOptions(ref: BuiltInScribeId | ScribeDefinition): AnyScribeOptions {
+  if (typeof ref !== "string") {
+    return ref.supplied || !isBuiltIn(ref.id)
+      ? suppliedDefaults(ref.supplied)
+      : defaultOptions(ref.id);
   }
+  const id = ref;
   const defaults: ScribeOptions = {
     "claim-consolidation": { schedule: REVIEW_WEEKLY_SCHEDULE },
     conversations: { scope: "active", since: "30d", schedule: CONVERSATIONS_SCHEDULE },
@@ -268,7 +265,7 @@ export function suppliedDefaults(supplied: SuppliedScribe | undefined): Supplied
     choices: Object.fromEntries(
       (supplied?.settings ?? []).map((setting) => [setting.id, setting.default]),
     ),
-    ...(supplied?.schedule && { schedule: supplied.schedule }),
+    ...(supplied && { schedule: supplied.schedule }),
   };
 }
 
@@ -284,6 +281,12 @@ export function scribeSetup<Id extends ScribeId>(
     mode === "once" && "schedule" in options ? { ...options, schedule: undefined } : options;
   return { scribe: id, mode, options: opts, timezone };
 }
+
+export const ongoingSetup = (
+  scribe: ScribeDefinition,
+  options: AnyScribeOptions,
+  timezone = Intl.DateTimeFormat().resolvedOptions().timeZone,
+): ScribeSetup => ({ scribe: scribe.id, mode: "ongoing", options, timezone, definition: scribe });
 
 // The schedules the dialog offers, in words.
 const SCHEDULE_WORDS: Record<string, string> = {
@@ -377,19 +380,14 @@ const EACH_RUN = "Each run:";
 // `amounts: false` leaves them out, as for a consolidation automation on a custom schedule.
 function workSettings(setup: ScribeSetup, wording = CURRENT_WORDING, amounts = true) {
   const { options } = setup;
-  const supplied = scribeById(setup.scribe)?.supplied;
+  const supplied = setup.definition?.supplied;
   if (supplied) {
     const choices = "choices" in options ? options.choices : {};
-    return [
-      ...supplied.settings.map((setting) => {
-        const value = choices[setting.id] ?? setting.default;
-        const words = setting.choices.find((option) => option.value === value)?.words ?? value;
-        return `${setting.line}: ${words}.`;
-      }),
-      ...(amounts && wording.amounts && setup.mode === "ongoing"
-        ? (wording.lines?.[setup.scribe] ?? supplied.scheduledLines)
-        : []),
-    ];
+    return supplied.settings.map((setting) => {
+      const value = choices[setting.id] ?? setting.default;
+      const words = setting.choices.find((option) => option.value === value)?.words ?? value;
+      return `${setting.line}: ${words}.`;
+    });
   }
   const scheduled = amounts && wording.amounts && setup.mode === "ongoing";
   if ("scope" in options) {
@@ -482,9 +480,9 @@ const COUNTS: Record<BuiltInScribeId, string> = {
 
 const ownText = (
   table: Record<BuiltInScribeId, string>,
-  part: "purpose" | "work" | "counts",
-  id: ScribeId,
-) => (isBuiltIn(id) ? table[id] : (scribeById(id)?.supplied?.[part] ?? ""));
+  part: "work" | "counts",
+  scribe: ScribeDefinition,
+) => (isBuiltIn(scribe.id) ? table[scribe.id] : (scribe.supplied?.[part] ?? ""));
 
 const UNATTENDED = "Don't ask questions: nobody is watching this turn.";
 
@@ -499,7 +497,6 @@ type RunWording = {
   work?: Partial<Record<ScribeId, string>>;
   counts?: Partial<Record<ScribeId, string>>;
   rules?: Partial<Record<ScribeId, string>>;
-  lines?: Partial<Record<ScribeId, readonly string[]>>;
   amounts?: true;
 };
 
@@ -563,36 +560,13 @@ const RUN_WORDINGS: readonly RunWording[] = [
 ];
 
 // The access step, work step, closing counts and extra rules a wording generates for one scribe.
-const wordingParts = (id: ScribeId, wording: RunWording) => [
+const wordingParts = (scribe: ScribeDefinition, wording: RunWording) => [
   wording.access,
-  wording.work?.[id] ?? ownText(WORK, "work", id),
-  wording.counts?.[id] ?? ownText(COUNTS, "counts", id),
-  wording.rules?.[id] ?? "",
+  wording.work?.[scribe.id] ?? ownText(WORK, "work", scribe),
+  wording.counts?.[scribe.id] ?? ownText(COUNTS, "counts", scribe),
+  wording.rules?.[scribe.id] ?? "",
 ];
 const CURRENT_WORDING = RUN_WORDINGS.at(-1)!;
-
-function runWordings(id: ScribeId): readonly RunWording[] {
-  const earlier = scribeById(id)?.supplied?.earlier ?? [];
-  const accesses = [...new Set(RUN_WORDINGS.map((wording) => wording.access))];
-  return [
-    ...earlier.flatMap((wording) =>
-      accesses.map((access) => {
-        const variant: RunWording = { access, amounts: true };
-        if (wording.work !== undefined) {
-          variant.work = { [id]: wording.work };
-        }
-        if (wording.counts !== undefined) {
-          variant.counts = { [id]: wording.counts };
-        }
-        if (wording.scheduledLines !== undefined) {
-          variant.lines = { [id]: wording.scheduledLines };
-        }
-        return variant;
-      }),
-    ),
-    ...RUN_WORDINGS,
-  ];
-}
 
 // Step 1 of every prompt; `fix` says how the owner restores access.
 const accessStep = (fix: string, wording = CURRENT_WORDING) => `${wording.access} ${fix}`;
@@ -613,7 +587,7 @@ const numbered = (steps: string[]) =>
  * and the closing line. Editing it on the automation changes what later runs do.
  */
 export function runPrompt(setup: ScribeSetup, wording = CURRENT_WORDING, amounts = true) {
-  const scribe = scribeById(setup.scribe)!;
+  const scribe = setup.definition ?? scribeById(setup.scribe)!;
   const settings = workSettings(setup, wording, amounts);
   return [
     `Scheduled run of the Knowledge scribe "${scribe.title}". ${UNATTENDED}`,
@@ -622,10 +596,10 @@ export function runPrompt(setup: ScribeSetup, wording = CURRENT_WORDING, amounts
     "Steps:",
     ...numbered([
       accessStep("A repair from the Scribes page fixes it.", wording),
-      `${wording.work?.[scribe.id] ?? ownText(WORK, "work", scribe.id)} This run can't change automations: if its setup looks broken, say a repair is needed.`,
+      `${wording.work?.[scribe.id] ?? ownText(WORK, "work", scribe)} This run can't change automations: if its setup looks broken, say a repair is needed.`,
       endStep(
         "on",
-        `one sentence with counts: ${wording.counts?.[scribe.id] ?? ownText(COUNTS, "counts", scribe.id)}`,
+        `one sentence with counts: ${wording.counts?.[scribe.id] ?? ownText(COUNTS, "counts", scribe)}`,
       ),
     ]),
     "",
@@ -640,11 +614,11 @@ export function runPrompt(setup: ScribeSetup, wording = CURRENT_WORDING, amounts
  * sends no setup message: the page declares its automation with the run message itself.
  */
 export function setupPrompt(setup: ScribeSetup) {
-  const scribe = scribeById(setup.scribe)!;
+  const scribe = setup.definition ?? scribeById(setup.scribe)!;
   return [
     `Run the Knowledge scribe "${scribe.title}" once, in this conversation. ${UNATTENDED}`,
     "",
-    `${ownText(PURPOSE, "purpose", scribe.id)} The ${scribe.skill} skill does the work.`,
+    `${isBuiltIn(scribe.id) ? PURPOSE[scribe.id] : ""} The ${scribe.skill} skill does the work.`,
     "",
     "Settings:",
     ...[
@@ -659,8 +633,8 @@ export function setupPrompt(setup: ScribeSetup) {
       ...(scribe.id === "memory"
         ? []
         : [accessStep("Starting the scribe again from the Scribes page fixes it.")]),
-      CURRENT_WORDING.work?.[scribe.id] ?? ownText(WORK, "work", scribe.id),
-      endStep("done", `one sentence with counts: ${ownText(COUNTS, "counts", scribe.id)}`),
+      CURRENT_WORDING.work?.[scribe.id] ?? ownText(WORK, "work", scribe),
+      endStep("done", `one sentence with counts: ${ownText(COUNTS, "counts", scribe)}`),
     ]),
     "",
     FAILED,
@@ -711,8 +685,8 @@ export function settingsSummary(options: AnyScribeOptions, scribe?: ScribeDefini
   return undefined;
 }
 
-function settingsChoices(id: ScribeId): AnyScribeOptions[] {
-  const supplied = scribeById(id)?.supplied;
+function settingsChoices(scribe: ScribeDefinition): AnyScribeOptions[] {
+  const { id, supplied } = scribe;
   if (supplied) {
     return supplied.settings
       .reduce<Record<string, string>[]>(
@@ -747,7 +721,7 @@ function settingsChoices(id: ScribeId): AnyScribeOptions[] {
   if (id === "claim-consolidation") {
     return choicesOf(CONSOLIDATION_AMOUNTS).map((schedule) => ({ schedule }));
   }
-  return [defaultOptions(id)];
+  return [defaultOptions(scribe)];
 }
 
 /**
@@ -772,13 +746,15 @@ export type RunSchedule = { kind: string; expr?: string };
 
 /** Compare a scribe automation's run message with every message each version generated. */
 export function checkRunMessage(
-  id: ScribeId,
+  ref: ScribeId | ScribeDefinition,
   message: string,
   schedule?: RunSchedule,
 ): RunMessageCheck {
+  const scribe = typeof ref === "string" ? scribeById(ref)! : ref;
+  const { id } = scribe;
   // The automation's own schedule comes first, so an earlier message that names no amounts is
   // brought up to the amounts of the schedule it runs on.
-  const all = settingsChoices(id);
+  const all = settingsChoices(scribe);
   const expr = schedule?.kind === "cron" ? schedule.expr : undefined;
   const scheduled =
     expr === undefined
@@ -793,20 +769,19 @@ export function checkRunMessage(
     (schedule.kind !== "cron" || (schedule.expr !== undefined && !scheduled));
   const amounts = !(id === "claim-consolidation" && custom);
   const generate = (options: AnyScribeOptions, wording?: RunWording) =>
-    runPrompt({ scribe: id, mode: "ongoing", options, timezone: "UTC" }, wording, amounts);
-  const earlier = runWordings(id).slice(0, -1);
+    runPrompt(ongoingSetup(scribe, options, "UTC"), wording, amounts);
   for (const options of choices) {
     if (message === generate(options)) {
       return { state: "current", options };
     }
-    if (earlier.some((wording) => message === generate(options, wording))) {
+    if (RUN_WORDINGS.slice(0, -1).some((wording) => message === generate(options, wording))) {
       return { state: "outdated", current: generate(options), options };
     }
   }
   // A replaced part counts only where the message lacks its current text (which may contain it).
-  const current = wordingParts(id, CURRENT_WORDING);
-  const replaced = earlier.some((wording) =>
-    wordingParts(id, wording).some(
+  const current = wordingParts(scribe, CURRENT_WORDING);
+  const replaced = RUN_WORDINGS.slice(0, -1).some((wording) =>
+    wordingParts(scribe, wording).some(
       (text, part) =>
         text !== "" &&
         text !== current[part] &&
@@ -817,17 +792,20 @@ export function checkRunMessage(
   // A differing message keeps its settings when it still names a generated settings line.
   // Matched by its source settings alone, so a message from before run amounts keeps them.
   const named = choices.find((options) =>
-    workSettings(scribeSetup(id, "ongoing", options), { access: CURRENT_WORDING.access }).every(
-      (line) => message.includes(`- ${line}`),
-    ),
+    workSettings(ongoingSetup(scribe, options), {
+      access: CURRENT_WORDING.access,
+    }).every((line) => message.includes(`- ${line}`)),
   );
-  const target = named ?? scheduled ?? defaultOptions(id);
+  const target = named ?? scheduled ?? defaultOptions(scribe);
+  if (scribe.supplied) {
+    return { state: "differs", current: generate(target) };
+  }
   // An edited message that keeps the current work step but names no run amount, where the current
   // wording adds one, is offered the amount; one that names its own amount keeps it.
   const missingAmount =
     message.includes(current[1]!) &&
     !message.includes(`- ${EACH_RUN}`) &&
-    workSettings(scribeSetup(id, "ongoing", target), CURRENT_WORDING, amounts).some((line) =>
+    workSettings(ongoingSetup(scribe, target), CURRENT_WORDING, amounts).some((line) =>
       line.startsWith(EACH_RUN),
     );
   if (!replaced && !missingAmount) {
@@ -854,7 +832,7 @@ export function rescheduledRunMessage(
   if (state !== "current" && state !== "outdated") {
     return message;
   }
-  const options = settingsChoices(id).find(
+  const options = settingsChoices(scribeById(id)!).find(
     (choice) => to.kind === "cron" && "schedule" in choice && choice.schedule === to.expr,
   );
   return runPrompt(

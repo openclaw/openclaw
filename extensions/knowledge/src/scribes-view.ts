@@ -227,10 +227,10 @@ export async function scribes(ui: Page, n: number, target: HTMLElement) {
   const { s, live } = ui;
   const host = s.context.host;
   const agentId = ui.viewedAgent();
-  await discoverScribes(host);
+  const supplied = await discoverScribes(host);
   const selected = scribeById(s.scribe);
   const [loaded, detection] = await Promise.all([
-    loadScribes(host, agentId, ui.feature),
+    loadScribes(host, agentId, ui.feature, supplied),
     // A detail only needs detection for its plugin; the list shows every scribe's facts.
     selected && !selected.plugin
       ? Promise.resolve({})
@@ -241,7 +241,7 @@ export async function scribes(ui: Page, n: number, target: HTMLElement) {
   if (host.connection.canAdmin) {
     const wrote = await Promise.all(snapshots.map((snapshot) => update(ui, snapshot, agentId)));
     if (wrote.some(Boolean)) {
-      snapshots = await loadScribes(host, agentId, ui.feature);
+      snapshots = await loadScribes(host, agentId, ui.feature, supplied);
     }
   }
   const snapshot = s.scribe ? snapshots.find((entry) => entry.scribe.id === s.scribe) : undefined;
@@ -271,7 +271,6 @@ export async function scribes(ui: Page, n: number, target: HTMLElement) {
 
 /** Number of the agent's scribes that are on, for the Scribes tab count. */
 export async function countScribesOn(host: Parameters<typeof loadScribes>[0], agentId: string) {
-  await discoverScribes(host);
   return (await loadScribes(host, agentId)).filter((entry) => isOn(entry.status)).length;
 }
 
@@ -308,7 +307,7 @@ function start(ui: Page, snapshot: ScribeSnapshot, detection: ScribeDetection) {
     canWrite: host.connection.canWrite,
     canAdmin: host.connection.canAdmin,
     basePath: host.basePath,
-    ...(snapshot.scribe.supplied?.schedule && {
+    ...(snapshot.scribe.supplied && {
       schedule: scheduleText({ kind: "cron", expr: snapshot.scribe.supplied.schedule }),
     }),
     start: async (setup, text) => {
@@ -698,7 +697,7 @@ function detail(
     ],
     [t("knowledge.scribes.facts.store"), storeName],
   );
-  const plugin = scribe.supplied?.plugin.name ?? scribe.unavailable?.plugin;
+  const plugin = scribe.supplied?.plugin ?? scribe.unavailable?.plugin;
   if (scribe.skill) {
     facts.push([
       t("knowledge.scribes.facts.follows"),

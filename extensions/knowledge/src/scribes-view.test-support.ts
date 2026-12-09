@@ -42,17 +42,18 @@ export function fixture(world: {
   canAdmin?: boolean;
   /** plugins.inspect answer for the Granola plugin; absent reads as not installed. */
   granola?: { installed: boolean; enabled: boolean; authorized?: boolean };
-  supplied?: unknown;
+  supplied?: Record<string, unknown>;
 }) {
   installScribeDialogStub();
   const calls: Call[] = [];
   const request = vi.fn(async (method: string, params?: Record<string, unknown>) => {
     calls.push([method, params]);
+    if (world.supplied && Object.hasOwn(world.supplied, method)) {
+      return world.supplied[method];
+    }
     switch (method) {
       case "plugins.uiDescriptors":
-        return { methods: world.supplied ? ["gbrain-scribe.knowledgeScribes.v1"] : [] };
-      case "gbrain-scribe.knowledgeScribes.v1":
-        return world.supplied;
+        return { methods: Object.keys(world.supplied ?? {}) };
       case "cron.list":
         return { jobs: world.jobs ?? [], hasMore: false, nextOffset: null };
       case "sessions.list": {

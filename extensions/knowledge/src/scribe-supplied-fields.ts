@@ -1,9 +1,8 @@
 import { t } from "./i18n/index.js";
-import { choice, el } from "./page-dom.js";
+import { el } from "./page-dom.js";
 import {
   suppliedDefaults,
   type ScribeDefinition,
-  type ScribeMode,
   type SuppliedOptions,
 } from "./scribes-catalog.js";
 
@@ -13,38 +12,15 @@ export function suppliedFields(
   initial = suppliedDefaults(scribe.supplied),
   schedule = "",
 ) {
-  const supplied = scribe.supplied;
-  let mode: ScribeMode = scribe.modes[0]!;
   const choices = { ...initial.choices };
   const nodes: HTMLElement[] = [];
-  const which = el("div");
-  if (scribe.modes.length > 1) {
-    const often = el("fieldset", undefined, "knowledge-choices");
-    often.append(el("legend", t("knowledge.scribeDialog.howOften")));
-    for (const value of scribe.modes) {
-      often.append(
-        choice(
-          "radio",
-          `scribe-supplied-${value}`,
-          t(
-            value === "ongoing"
-              ? "knowledge.scribeDialog.keepLearning"
-              : "knowledge.scribeDialog.once",
-          ),
-          value === "ongoing" ? schedule : t("knowledge.scribeDialog.supplied.onceHint"),
-          false,
-          () => {
-            mode = value;
-            changed();
-          },
-          value === mode,
-          "scribe-supplied-often",
-        ),
-      );
-    }
+  if (schedule) {
+    const often = el("div", undefined, "knowledge-field");
+    often.append(el("span", t("knowledge.scribeDialog.howOften")), el("span", schedule));
     nodes.push(often);
   }
-  for (const setting of supplied?.settings ?? []) {
+  const which = el("div");
+  for (const setting of scribe.supplied?.settings ?? []) {
     const field = el("label", undefined, "knowledge-field");
     const select = el("select", undefined, "scribe-select");
     for (const option of setting.choices) {
@@ -64,7 +40,7 @@ export function suppliedFields(
   return {
     nodes,
     which,
-    mode: () => mode,
+    mode: () => "ongoing" as const,
     valid: () => true,
     options: (): SuppliedOptions => ({
       choices: { ...choices },

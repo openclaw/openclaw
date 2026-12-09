@@ -3,11 +3,12 @@ import type { ControlUiHost } from "openclaw/plugin-sdk/control-ui";
 import { isRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 import type { Page } from "./page-context.js";
 import {
-  allScribes,
   AUTOMATION_PREFIX,
   SUPPLIED_DESCRIPTION,
   checkRunMessage,
   SCRIBE_SESSION_TARGET,
+  SCRIBES,
+  scribeById,
   scribeDeclarationKey,
   scribeLabel,
   type RunMessageCheck,
@@ -329,7 +330,9 @@ async function pairScribe(
 ) {
   const sessions = keyed.length
     ? await describeTargets(host, keyed)
-    : await findSessions(host, agentId, scribe);
+    : scribeById(scribe.id)
+      ? await findSessions(host, agentId, scribe)
+      : [];
   const session = sessions.find((row) => !row.archived) ?? sessions[0];
   const job =
     keyed.find((entry) => session && jobConversationKey(entry) === session.key) ?? keyed[0];
@@ -338,8 +341,11 @@ async function pairScribe(
 
 const DECLARATION_PREFIX = "knowledge:scribe:";
 
-function unavailableScribes(jobs: Map<string, ScribeJob[]>): ScribeDefinition[] {
-  const known = new Set(allScribes().map((scribe) => scribeDeclarationKey(scribe.id)));
+function unavailableScribes(
+  jobs: Map<string, ScribeJob[]>,
+  scribes: readonly ScribeDefinition[],
+): ScribeDefinition[] {
+  const known = new Set(scribes.map((scribe) => scribeDeclarationKey(scribe.id)));
   return [...jobs]
     .filter(([key]) => !known.has(key))
     .map(([key, keyed]) => {
@@ -468,10 +474,12 @@ export async function loadScribes(
   host: ScribeReader,
   agentId: string,
   feature?: Page["feature"],
+  supplied: readonly ScribeDefinition[] = [],
 ): Promise<ScribeSnapshot[]> {
   const jobs = await findJobs(host, agentId);
+  const scribes = [...SCRIBES, ...supplied];
   return Promise.all(
-    [...allScribes(), ...unavailableScribes(jobs)].map(async (scribe) => {
+    [...scribes, ...unavailableScribes(jobs, scribes)].map(async (scribe) => {
       const keyed = jobs.get(scribeDeclarationKey(scribe.id)) ?? [];
       const { session, job } = await pairScribe(host, agentId, scribe, keyed);
       const messages = session ? await readMessages(host, session, agentId) : [];
@@ -514,7 +522,7 @@ export async function loadScribes(
         );
       }
       if (job?.payload?.message !== undefined && !scribe.unavailable) {
-        snapshot.runMessage = checkRunMessage(scribe.id, job.payload.message, job.schedule);
+        snapshot.runMessage = checkRunMessage(scribe, job.payload.message, job.schedule);
       }
       return snapshot;
     }),
@@ -638,9 +646,9 @@ async function pluginReadiness(
 
 // The plugins scribes need, once each.
 const scribePlugins = () =>
-  allScribes()
-    .flatMap((scribe) => scribe.plugin ?? [])
-    .filter((plugin, i, all) => all.findIndex((other) => other.id === plugin.id) === i);
+  SCRIBES.flatMap((scribe) => scribe.plugin ?? []).filter(
+    (plugin, i, all) => all.findIndex((other) => other.id === plugin.id) === i,
+  );
 
 // Readiness and account tokens by plugin id, leaving out what could not be read.
 async function detectPlugins(host: ScribeReader) {

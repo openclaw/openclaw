@@ -2,60 +2,65 @@
 
 import { afterEach, expect, it } from "vitest";
 import { parseScribesAnswer } from "./scribe-contributions.js";
-import { runPrompt, scribeSetup, setSuppliedScribes } from "./scribes-catalog.js";
+import {
+  defaultOptions,
+  ongoingSetup,
+  runPrompt,
+  scribeDeclarationKey,
+} from "./scribes-catalog.js";
 import { buttonNamed, fixture, flush } from "./scribes-view.test-support.js";
 
 afterEach(() => document.body.replaceChildren());
 
-const gbrain = (work: string, earlier: unknown[] = []) => ({
-  id: "gbrain",
-  title: "Learn from GBrain",
-  skill: "knowledge-gbrain-ingest",
-  blurb: "Brings the pages of your GBrain brains into Knowledge.",
-  purpose: "This scribe reads the owner's GBrain pages and saves what they say to Knowledge.",
+const WORK = 'Follow "Daily notes" in the daily-notes skill.';
+const scribe = (work = WORK, extra: Record<string, unknown> = {}) => ({
+  id: "daily",
+  title: "Daily notes",
+  skill: "daily-notes",
+  blurb: "Brings your daily notes into Knowledge.",
   work,
-  counts: "pages read, imported and left pending",
-  modes: ["ongoing", "once"],
+  counts: "notes read and claims written",
   schedule: "0 * * * *",
   settings: [
     {
       id: "since",
       label: "Starting from",
-      line: "GBrain pages",
+      line: "Notes",
       choices: [
-        { value: "30d", label: "The last 30 days", words: "changed in the last 30 days" },
-        { value: "all", label: "Every page", words: "every page, whenever it last changed" },
+        { value: "30d", label: "The last 30 days", words: "from the last 30 days" },
+        { value: "all", label: "Every note", words: "every note" },
       ],
     },
   ],
-  scheduledLines: ["Each run: read 15 pages with the model."],
-  earlier,
+  ...extra,
 });
-const answer = (...scribes: unknown[]) => ({
+const answer = (plugin: string, ...scribes: unknown[]) => ({
   version: 1,
-  plugin: { id: "gbrain-scribe", name: "Learn from GBrain" },
+  plugin: { name: plugin },
   scribes,
 });
-const WORK = 'Follow "Learn from GBrain" in the knowledge-gbrain-ingest skill.';
+const rows = (view: HTMLElement, title: string) =>
+  [...view.querySelectorAll(".scribe-row")].filter((node) => node.textContent?.includes(title));
+const writes = (calls: [string, Record<string, unknown>?][]) =>
+  calls.filter(([method]) => ["cron.add", "cron.update", "cron.remove"].includes(method));
 
-it("lists, starts and schedules a scribe another plugin supplies, and nothing it can't read", async () => {
+it("sets up a supplied scribe as an automation keyed by its plugin, and nothing it can't read", async () => {
   const { render, page, calls } = fixture({
-    supplied: answer(
-      gbrain(WORK),
-      { ...gbrain(WORK), id: "slack" },
-      { ...gbrain(WORK), id: "broken", schedule: undefined },
-      { ...gbrain(WORK), id: "late", schedule: "99 * * * *" },
-      { ...gbrain(WORK), id: "nulls", scheduledLines: null },
-    ),
+    supplied: {
+      "notes-a.knowledgeScribes.v1": answer(
+        "Notes A",
+        scribe(),
+        scribe(WORK, { id: "constructor", title: "Prototype" }),
+        scribe(WORK, { id: "nulls", title: "No settings", settings: null }),
+        scribe(WORK, { id: "late", title: "Late", schedule: "99 * * * *" }),
+      ),
+    },
   });
   const view = await render();
-  const row = [...view.querySelectorAll(".scribe-row")].find((node) =>
-    node.textContent?.includes("Learn from GBrain"),
-  )!;
-  expect(row.textContent).toContain("Brings the pages of your GBrain brains into Knowledge.");
   expect(view.querySelectorAll(".scribe-row")).toHaveLength(7);
-  buttonNamed(row, "Set up…").click();
+  buttonNamed(rows(view, "Daily notes")[0]!, "Set up…").click();
   const dialog = page.querySelector("dialog")!;
+  expect(dialog.textContent).toContain("Every hour, on the hour");
   const since = dialog.querySelector("select")!;
   since.value = "all";
   since.dispatchEvent(new Event("change"));
@@ -63,63 +68,66 @@ it("lists, starts and schedules a scribe another plugin supplies, and nothing it
   await flush();
   const add = calls.find(([method]) => method === "cron.add")![1]!;
   expect(add).toMatchObject({
-    declarationKey: "knowledge:scribe:gbrain",
-    name: "Knowledge scribe · Learn from GBrain",
-    description: "Follows the knowledge-gbrain-ingest skill from Learn from GBrain.",
+    declarationKey: "knowledge:scribe:notes-a:daily",
+    name: "Knowledge scribe · Daily notes",
+    description: "Follows the daily-notes skill from Notes A.",
     schedule: { kind: "cron", expr: "0 * * * *" },
   });
   const message = (add.payload as { message: string }).message;
-  expect(message).toContain("- GBrain pages: every page, whenever it last changed.");
-  expect(message).toContain("- Each run: read 15 pages with the model.");
+  expect(message).toContain("- Notes: every note.");
   expect(message).toContain(WORK);
-  expect(message).toContain("Scribe status: on");
-  expect(calls.some(([method]) => method === "cron.run")).toBe(true);
 });
 
-it("keeps a supplied scribe's automation while its plugin is gone and upgrades it when it is back", async () => {
-  const OLD = 'Follow "Learn from GBrain" in the gbrain skill.';
-  setSuppliedScribes(parseScribesAnswer(answer(gbrain(OLD))));
-  const saved = runPrompt(scribeSetup("gbrain", "ongoing", { choices: { since: "30d" } }));
+it("keeps each plugin's automation its own through removal and offers newer instructions", async () => {
+  const [a] = parseScribesAnswer(answer("Notes A", scribe()), "notes-a");
   const job = {
-    id: "job-gbrain",
-    name: "Knowledge scribe · Learn from GBrain",
-    description: "Follows the knowledge-gbrain-ingest skill from Learn from GBrain.",
-    declarationKey: "knowledge:scribe:gbrain",
+    id: "job-a",
+    name: "Knowledge scribe · Daily notes",
+    description: "Follows the daily-notes skill from Notes A.",
+    declarationKey: scribeDeclarationKey(a!.id),
     enabled: true,
-    sessionKey: "s-gbrain",
+    sessionKey: "s-a",
     sessionTarget: "current",
     schedule: { kind: "cron", expr: "0 * * * *" },
-    payload: { kind: "agentTurn", message: saved },
+    payload: { kind: "agentTurn", message: runPrompt(ongoingSetup(a!, defaultOptions(a!))) },
     state: {},
   };
-  const sessions = {
-    "Scribe · Learn from GBrain": { key: "s-gbrain", displayName: "Scribe · Learn from GBrain" },
+  const sessions = { "Scribe · Daily notes": { key: "s-a", displayName: "Scribe · Daily notes" } };
+  const history = {
+    "s-a": [
+      { role: "user", timestamp: 2000, content: "Run" },
+      { role: "assistant", timestamp: 4000, content: "Scribe status: on — 3 notes read." },
+    ],
   };
-  const gone = fixture({ jobs: [job], sessions });
-  const view = await gone.render();
-  const row = [...view.querySelectorAll(".scribe-row")].find((node) =>
-    node.textContent?.includes("Learn from GBrain"),
-  )!;
-  expect(row.textContent).toContain("Its plugin is off or removed");
-  expect(
-    gone.calls.filter(
-      ([method]) => method.startsWith("cron.") && method !== "cron.list" && method !== "cron.runs",
-    ),
-  ).toEqual([]);
-  gone.ui.s.scribe = "gbrain";
-  const detail = (await gone.render()).textContent;
-  expect(detail).toContain("Every hour, on the hour");
-  expect(detail).toContain("knowledge-gbrain-ingest skill · ships with Learn from GBrain");
-
-  const back = fixture({
+  const pluginB = { "notes-b.knowledgeScribes.v1": answer("Notes B", scribe()) };
+  const both = fixture({
     jobs: [job],
     sessions,
-    supplied: answer(gbrain(WORK, [{ work: OLD }])),
+    history,
+    supplied: { "notes-a.knowledgeScribes.v1": answer("Notes A", scribe()), ...pluginB },
   });
-  await back.render();
-  const update = back.calls.find(([method]) => method === "cron.update")![1]!;
-  const message = (update.patch as { payload: { message: string } }).payload.message;
-  expect(message).toContain(WORK);
-  expect(message).toContain("- GBrain pages: changed in the last 30 days.");
-  expect(message).not.toContain(OLD);
+  const [ownA, freeB] = rows(await both.render(), "Daily notes");
+  expect(ownA!.textContent).not.toContain("Set up…");
+  expect(freeB!.textContent).toContain("Set up…");
+  both.ui.s.scribe = "notes-b:daily";
+  expect((await both.render()).textContent).not.toContain("3 notes read");
+
+  const onlyB = fixture({ jobs: [job], sessions, history, supplied: pluginB });
+  const [goneA, stillB] = rows(await onlyB.render(), "Daily notes");
+  expect(goneA!.textContent).toContain("Its plugin isn’t available");
+  expect(stillB!.textContent).toContain("Set up…");
+  onlyB.ui.s.scribe = "notes-a:daily";
+  const detail = (await onlyB.render()).textContent;
+  expect(detail).toContain("Every hour, on the hour");
+  expect(detail).toContain("daily-notes skill · ships with Notes A");
+
+  const newer = fixture({
+    jobs: [job],
+    sessions,
+    history,
+    supplied: { "notes-a.knowledgeScribes.v1": answer("Notes A", scribe("Read every note.")) },
+  });
+  newer.ui.s.scribe = "notes-a:daily";
+  expect((await newer.render()).textContent).toContain("New run instructions available");
+  expect([...writes(both.calls), ...writes(onlyB.calls), ...writes(newer.calls)]).toEqual([]);
 });

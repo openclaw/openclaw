@@ -16,7 +16,7 @@ import { needsUpgrade, updateScribe } from "./scribes-actions.js";
 import {
   defaultOptions,
   runPrompt,
-  scribeSetup,
+  ongoingSetup,
   settingsSummary,
   type AnyScribeOptions,
   type ScribeDefinition,
@@ -132,7 +132,7 @@ export function settingsValue(
   // The run message keeps the automation's schedule and time zone; only the settings change.
   const save = (next: AnyScribeOptions) =>
     updateScribe(host, snapshot, job, agentId, {
-      runMessage: runPrompt(scribeSetup(scribe.id, "ongoing", next, job.schedule.tz)),
+      runMessage: runPrompt(ongoingSetup(scribe, next, job.schedule.tz)),
     });
   // A turn-created automation is replaced only through Upgrade, which says what changes; a
   // settings save would replace it without that confirmation.
@@ -168,7 +168,7 @@ export function settingsValue(
     el("span", "Run message edited by hand, so its settings can't be read", "knowledge-muted"),
   );
   if (runMessage?.state === "custom") {
-    const defaults = defaultOptions(scribe.id);
+    const defaults = defaultOptions(scribe);
     const reset = button(
       "Reset…",
       () =>
@@ -183,7 +183,7 @@ export function settingsValue(
           },
           messageDiff(
             job.payload?.message ?? "",
-            runPrompt(scribeSetup(scribe.id, "ongoing", defaults, job.schedule.tz)),
+            runPrompt(ongoingSetup(scribe, defaults, job.schedule.tz)),
           ),
         ),
       "knowledge-quiet knowledge-small",

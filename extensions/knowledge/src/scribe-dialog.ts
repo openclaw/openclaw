@@ -13,6 +13,7 @@ import {
   REVIEW_WEEKLY_SCHEDULE,
   runPrompt,
   scribeLabel,
+  ongoingSetup,
   scribeSetup,
   setupPrompt,
   type ConversationScope,
@@ -60,15 +61,6 @@ export function scribeText(
   }
   if (key === "blurb") {
     return scribe.supplied?.blurb ?? t("knowledge.scribes.supplied.unavailable");
-  }
-  if (key === "cadence") {
-    return t(
-      scribe.modes.length > 1
-        ? "knowledge.scribes.supplied.cadenceBoth"
-        : scribe.modes[0] === "once"
-          ? "knowledge.scribes.supplied.cadenceOnce"
-          : "knowledge.scribes.supplied.cadenceOngoing",
-    );
   }
   return t(`knowledge.scribes.supplied.${key}`);
 }
@@ -586,7 +578,7 @@ export function openStartDialog(input: StartDialogInput) {
   const effectSlot = el("div");
   const permission = el("p", "", "knowledge-muted");
   let mode: () => ScribeMode = () => scribe.modes[0]!;
-  let options: () => AnyScribeOptions = () => defaultOptions(scribe.id);
+  let options: () => AnyScribeOptions = () => defaultOptions(scribe);
   let valid = () => true;
   let pluginReady = true;
   let starting = false;
@@ -611,7 +603,10 @@ export function openStartDialog(input: StartDialogInput) {
         ? ""
         : t("knowledge.scribes.needsAdmin");
   };
-  const setup = () => scribeSetup(scribe.id, mode(), options());
+  const setup = () =>
+    mode() === "ongoing"
+      ? ongoingSetup(scribe, options())
+      : scribeSetup(scribe.id, mode(), options());
   const prompt = promptField(
     () => (mode() === "once" ? setupPrompt(setup()) : runPrompt(setup())),
     refresh,
