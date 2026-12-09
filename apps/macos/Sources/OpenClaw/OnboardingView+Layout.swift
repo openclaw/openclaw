@@ -2,16 +2,20 @@ import AppKit
 import SwiftUI
 
 extension OnboardingView {
+    var heroIcon: GlowingOpenClawIcon {
+        GlowingOpenClawIcon(
+            size: 130,
+            mood: self.mascotMood,
+            accessory: self.mascotAccessory,
+            eyeGlow: false,
+            animates: self.activePageIndex != self.welcomePageIndex)
+    }
+
     var body: some View {
         GeometryReader { windowGeometry in
             let contentHeight = Self.contentHeight(for: windowGeometry.size.height)
             VStack(spacing: 0) {
-                // Setup shows plain dark eyes; the teal highlights glare at this size.
-                GlowingOpenClawIcon(
-                    size: 130,
-                    mood: self.mascotMood,
-                    accessory: self.mascotAccessory,
-                    eyeGlow: false)
+                self.heroIcon
                     .offset(y: 10)
                     .frame(height: 145)
 
