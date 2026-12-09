@@ -39,20 +39,6 @@ export function getModelRegistryRuntime(owner: object): ModelRegistryRuntime {
   return runtime;
 }
 
-let builtInToolRegistry: ApiRegistry | undefined;
-
-export function getRegisteredToolSchemaProfile(owner: object | undefined, api: string) {
-  const scoped = owner && modelRegistryRuntimes.get(owner);
-  if (scoped) {
-    return scoped.apiRegistry.getApiProvider(api)?.toolSchemaProfile;
-  }
-  if (!builtInToolRegistry) {
-    builtInToolRegistry = createApiRegistry();
-    registerBuiltInApiProviders(builtInToolRegistry);
-  }
-  return builtInToolRegistry.getApiProvider(api)?.toolSchemaProfile;
-}
-
 export function resetModelRegistryRuntime(owner: object): void {
   resetApiRegistry(getModelRegistryRuntime(owner));
 }

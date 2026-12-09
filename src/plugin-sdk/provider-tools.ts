@@ -5,7 +5,7 @@ import {
   findLlamacppGbnfSchemaViolations,
   findOpenAIStrictSchemaViolations,
   GEMINI_UNSUPPORTED_SCHEMA_KEYWORDS,
-  geminiSchemaOptionsForProfile,
+  extractToolSchemaModelCompat,
   resolveGeminiUnsupportedSchemaKeywords,
   getPublishedRuntimeToolInputSchema,
   normalizeOpenAIStrictCompatSchema,
@@ -139,9 +139,9 @@ export function normalizeGeminiToolSchemas(
   /** Provider tool-schema normalization context containing the active tool list. */
   ctx: ProviderNormalizeToolSchemasContext,
 ): AnyAgentTool[] {
-  const options = geminiSchemaOptionsForProfile(ctx.model?.compat?.toolSchemaProfile);
+  const policy = extractToolSchemaModelCompat(ctx.model)?.geminiToolSchema;
   return normalizeToolSchemasIfChanged(ctx, (schema, name) =>
-    cleanSchemaForGemini(schema, name, options),
+    cleanSchemaForGemini(schema, name, policy),
   );
 }
 
@@ -153,7 +153,7 @@ export function inspectGeminiToolSchemas(
   ctx: ProviderNormalizeToolSchemasContext,
 ): ProviderToolSchemaDiagnostic[] {
   const unsupported = resolveGeminiUnsupportedSchemaKeywords(
-    geminiSchemaOptionsForProfile(ctx.model?.compat?.toolSchemaProfile),
+    extractToolSchemaModelCompat(ctx.model)?.geminiToolSchema,
   );
   return inspectToolSchemas(ctx, (schema, path) =>
     inspectSchemaKeywords(schema, path, unsupported),

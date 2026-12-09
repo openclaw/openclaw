@@ -13,17 +13,20 @@ describe("cleanSchemaForGemini", () => {
     const schema = object({
       args: { type: "object", patternProperties: { "^.*$": {} } },
       env: { type: "object", patternProperties: { "^.*$": { type: "string" } } },
+      mixed: object({ fixed: string }, { patternProperties: { ".*": string } }),
       closed: {
         type: "object",
         properties: { fixed: { type: "string" } },
+        patternProperties: { "^x-": string },
         additionalProperties: false,
       },
     });
-    expect(cleanSchemaForGemini(schema, undefined, { preserveAdditionalProperties: true })).toEqual(
+    expect(cleanSchemaForGemini(schema, undefined, "native")).toEqual(
       object({
         args: { type: "object", additionalProperties: true },
         env: { type: "object", additionalProperties: { type: "string" } },
-        closed: schema.properties.closed,
+        mixed: object({ fixed: string }),
+        closed: object({ fixed: string }, { additionalProperties: false }),
       }),
     );
   });

@@ -41,10 +41,7 @@ type ExplicitModelResolution =
   | { kind: "suppressed" | "unavailable"; error?: string };
 
 export function normalizeConfiguredProviderModel(
-  params: Parameters<typeof applyConfiguredProviderOverrides>[0] & {
-    agentDir?: string;
-    modelRegistry?: ModelRegistry;
-  },
+  params: Parameters<typeof applyConfiguredProviderOverrides>[0] & { agentDir?: string },
 ): Model | undefined {
   // One synchronous resolution owns its handles; custom/static hooks retain their policy.
   const prepared =

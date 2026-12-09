@@ -58,7 +58,6 @@ function createLazyRegistration<TApi extends Api, TOptions extends StreamOptions
   api: TApi,
   importModule: () => Promise<TModule>,
   select: (module: TModule) => ProviderStreams<TApi, TOptions>,
-  toolSchemaProfile?: ApiProvider["toolSchemaProfile"],
 ): RegisterBuiltIn {
   let streamsPromise: Promise<ProviderStreams<TApi, TOptions>> | undefined;
   const load = () => (streamsPromise ??= importModule().then(select));
@@ -68,10 +67,7 @@ function createLazyRegistration<TApi extends Api, TOptions extends StreamOptions
     (streams) => streams.streamSimple,
   );
   return (registry) => {
-    registry.registerApiProvider(
-      { api, stream, streamSimple, toolSchemaProfile },
-      BUILT_IN_API_PROVIDER_SOURCE_ID,
-    );
+    registry.registerApiProvider({ api, stream, streamSimple }, BUILT_IN_API_PROVIDER_SOURCE_ID);
   };
 }
 
@@ -123,7 +119,6 @@ const registerBuiltIns: RegisterBuiltIn[] = [
     "google-generative-ai",
     () => import("./google.js"),
     (module) => ({ stream: module.streamGoogle, streamSimple: module.streamSimpleGoogle }),
-    "gemini-json-schema",
   ),
   createLazyRegistration(
     "google-interactions",
@@ -132,7 +127,6 @@ const registerBuiltIns: RegisterBuiltIn[] = [
       stream: module.streamGoogleInteractions,
       streamSimple: module.streamSimpleGoogleInteractions,
     }),
-    "gemini-json-schema",
   ),
   createLazyRegistration(
     "google-vertex",
@@ -141,7 +135,6 @@ const registerBuiltIns: RegisterBuiltIn[] = [
       stream: module.streamGoogleVertex,
       streamSimple: module.streamSimpleGoogleVertex,
     }),
-    "gemini-json-schema",
   ),
 ];
 
