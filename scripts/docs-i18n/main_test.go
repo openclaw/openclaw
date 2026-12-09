@@ -335,7 +335,7 @@ func TestClassifyDocOutputKeepsEnglishTargetsHashOnly(t *testing.T) {
 	}
 }
 
-func TestClassifyDocOutputRequiresCurrentPromptVersion(t *testing.T) {
+func TestClassifyDocOutputRequiresCurrentTranslationVersions(t *testing.T) {
 	t.Parallel()
 
 	docsRoot := t.TempDir()
@@ -343,14 +343,14 @@ func TestClassifyDocOutputRequiresCurrentPromptVersion(t *testing.T) {
 	writeFile(t, sourcePath, "# Gateway\n")
 	outputPath := filepath.Join(docsRoot, "zh-CN", "gateway", "index.md")
 	sourceHash := hashBytes([]byte(mustReadFile(t, sourcePath)))
-	writeOutput := func(version int) {
+	writeOutput := func(prompt, workflow int) {
 		writeFile(t, outputPath, stringsJoin(
 			"---",
 			"title: 网关",
 			"x-i18n:",
 			"  source_hash: "+sourceHash,
-			fmt.Sprintf("  prompt_version: %d", version),
-			fmt.Sprintf("  workflow: %d", workflowVersion),
+			fmt.Sprintf("  prompt_version: %d", prompt),
+			fmt.Sprintf("  workflow: %d", workflow),
 			"  postprocess_version: "+localizedLinkPostprocessVersion,
 			"---",
 			"",
@@ -358,22 +358,22 @@ func TestClassifyDocOutputRequiresCurrentPromptVersion(t *testing.T) {
 		))
 	}
 
-	writeOutput(promptVersion - 1)
-	status, err := classifyDocOutput(outputPath, sourceHash, "zh-CN")
-	if err != nil {
-		t.Fatalf("classifyDocOutput with stale prompt failed: %v", err)
-	}
-	if status != docOutputNeedsTranslation {
-		t.Fatalf("expected stale prompt output to need translation, got %v", status)
-	}
-
-	writeOutput(promptVersion)
-	status, err = classifyDocOutput(outputPath, sourceHash, "zh-CN")
-	if err != nil {
-		t.Fatalf("classifyDocOutput with current prompt failed: %v", err)
-	}
-	if status != docOutputReady {
-		t.Fatalf("expected current prompt output to be ready, got %v", status)
+	for _, tc := range []struct {
+		prompt, workflow int
+		want             docOutputStatus
+	}{
+		{promptVersion - 1, workflowVersion, docOutputNeedsTranslation},
+		{promptVersion, workflowVersion - 1, docOutputNeedsTranslation},
+		{promptVersion, workflowVersion, docOutputReady},
+	} {
+		writeOutput(tc.prompt, tc.workflow)
+		status, err := classifyDocOutput(outputPath, sourceHash, "zh-CN")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if status != tc.want {
+			t.Errorf("prompt %d, workflow %d: got %v, want %v", tc.prompt, tc.workflow, status, tc.want)
+		}
 	}
 }
 

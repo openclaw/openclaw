@@ -157,7 +157,6 @@ func classifyDocOutput(outputPath string, sourceHash string, targetLang string) 
 	if strings.EqualFold(strings.TrimSpace(targetLang), "en") {
 		return docOutputReady, nil
 	}
-	// Workflow changes can retire public metadata even when source text is unchanged.
 	if extractI18NVersion(frontData, "workflow") != workflowVersion || extractI18NVersion(frontData, "prompt_version") != promptVersion {
 		return docOutputNeedsTranslation, nil
 	}
