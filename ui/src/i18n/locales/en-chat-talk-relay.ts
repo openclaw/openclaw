@@ -1,7 +1,6 @@
 import type { TranslationMap } from "../lib/types.ts";
 import { en } from "./en.ts";
 
-// Relay errors are needed only after the on-demand Talk transport loads.
 const catalog = {
   chat: {
     composer: {

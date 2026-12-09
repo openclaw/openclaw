@@ -298,7 +298,6 @@ it("refreshes an open unresolved card after a locale change without replacing it
   expect(queries(alice).getByRole("button")).toBe(trigger);
   expect(card.getAttribute("aria-label")).toBe("Aktivität von Alice");
   expect(queries(card).getByRole("status").textContent).toBe(
-    // The key falls back to English until the translation matches the current source.
     i18n.translateActive("chat.mentions.unavailable") ?? "Couldn’t load people. Try again.",
   );
   expect(trigger.getAttribute("aria-expanded")).toBe("true");
