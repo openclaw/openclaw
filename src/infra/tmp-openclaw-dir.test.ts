@@ -128,7 +128,8 @@ describe.skipIf(process.platform === "win32")("POSIX temp directory admission an
     expect(fs.existsSync(path.join(stateDir, "tmp"))).toBe(false);
   });
 
-  it.each(["private-state", "captured-state", "unsafe-state", "coordination", "worker"] as const)(    "handles a real writable temp ancestor with %s policy",
+  it.each(["private-state", "captured-state", "unsafe-state", "coordination", "worker"] as const)(
+    "handles a real writable temp ancestor with %s policy",
     async (fallback) => {
       const root = fs.realpathSync(tempDirs.make("openclaw-temp-ancestor-"));
       const unsafe = path.join(root, "unsafe");
