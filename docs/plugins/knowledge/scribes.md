@@ -96,6 +96,7 @@ which can be started again.
   [Memory (LanceDB) plugin](/plugins/memory-lancedb). Older tables need its existing
   Doctor migration. Workspace files can still be imported when the reader is unavailable.
   Knowledge cites each row with its ID, original category and creation time.
+  It takes the supporting text directly from the saved row when it fits the 16 KiB excerpt limit.
   Facts, preferences and decisions keep their claim kinds. For entity and other
   rows, the Scribe chooses a claim kind from the text. An explicit event date
   takes precedence over the row’s creation time. Importance scores and

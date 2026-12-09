@@ -20,10 +20,12 @@ const claimKind = Type.Enum(
 );
 const learning = Type.Object(
   {
-    excerpt: Type.String({
-      ...RememberInput.properties.excerpt,
-      description: "Quote this source verbatim.",
-    }),
+    excerpt: Type.Optional(
+      Type.String({
+        ...RememberInput.properties.excerpt,
+        description: "Quote workspace text. Omit for a saved row.",
+      }),
+    ),
     items: Type.Array(
       Type.Object({ ...claimItem.properties, kind: claimKind }, ObjectOptions(claimItem)),
       ArrayOptions(rememberedItems),

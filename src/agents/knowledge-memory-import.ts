@@ -1,5 +1,3 @@
-import { existsSync } from "node:fs";
-import path from "node:path";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { resolveStateDir } from "../config/state-dir.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
@@ -16,6 +14,7 @@ import {
   withPreparedPluginSetupRead,
 } from "../plugins/plugin-setup-module.js";
 import { resolvePluginRootPublicSurfaceLocation } from "../plugins/public-surface-runtime.js";
+import { hasLanceDbImportSource } from "./knowledge-memory-scribe.js";
 
 export async function readLanceDbImportPage(
   config: OpenClawConfig,
@@ -72,10 +71,7 @@ export async function readLanceDbImportPage(
       }
     }
   }
-  if (
-    config.plugins?.entries?.[id]?.config?.dbPath ||
-    existsSync(path.join(stateDir, "memory", "lancedb", "memories.lance"))
-  ) {
+  if (hasLanceDbImportSource(config, stateDir)) {
     return { lanceDbStatus: "plugin-required" };
   }
   return { entries: [] };

@@ -1,3 +1,7 @@
+import { existsSync } from "node:fs";
+import { join } from "node:path";
+import { resolveStateDir } from "../config/state-dir.js";
+import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { isMemoryScribeSelection, type MemoryScribeSource } from "./knowledge-scribe-scope.js";
 
 type ImportFile = { path: string; sha256?: string };
@@ -12,9 +16,22 @@ type ImportProgress = {
   unchanged?: true;
 };
 
-export function createMemoryScribeWork(scribe: unknown): MemoryScribeWork | undefined {
+export function hasLanceDbImportSource(
+  config: OpenClawConfig,
+  stateDir = resolveStateDir(),
+): boolean {
+  return (
+    Boolean(config.plugins?.entries?.["memory-lancedb"]?.config?.dbPath) ||
+    existsSync(join(stateDir, "memory", "lancedb", "memories.lance"))
+  );
+}
+
+export function createMemoryScribeWork(
+  scribe: unknown,
+  config: OpenClawConfig = {},
+): MemoryScribeWork | undefined {
   if (isMemoryScribeSelection(scribe)) {
-    return new MemoryScribeWork(scribe.sources);
+    return new MemoryScribeWork(scribe.sources, config);
   }
   return scribe === "memory" ? new MemoryScribeWork() : undefined;
 }
@@ -27,15 +44,19 @@ export class MemoryScribeWork {
   >();
   private workspaceChecked = false;
   // null starts the scan, a row ID continues it, and undefined means the last page was read.
-  private nextLanceDbCursor: string | null | undefined = null;
+  private nextLanceDbCursor: string | null | undefined;
   private lanceDbStatus?: ImportProgress["lanceDbStatus"];
 
   private readonly missingWorkspace = new Set<string>();
   private dailyInventory?: Promise<void>;
   private lastContinuation?: string;
 
-  constructor(readonly sources?: readonly MemoryScribeSource[]) {
+  constructor(
+    readonly sources?: readonly MemoryScribeSource[],
+    config: OpenClawConfig = {},
+  ) {
     if (sources?.includes("memory-md")) {
+      this.nextLanceDbCursor = hasLanceDbImportSource(config) ? null : undefined;
       this.missingWorkspace.add("MEMORY.md");
     }
     if (sources?.includes("dreams")) {
@@ -128,15 +149,15 @@ export class MemoryScribeWork {
       if (!file.sha256) {
         return `Check ${JSON.stringify(path)} with its SHA-256 from the authorized workspace. If the hash is unavailable, save its facts without a checkpoint and report that the file could not be confirmed.`;
       }
-      const isRow = path.startsWith("lancedb:");
-      const read = isRow
-        ? `Use the saved text returned for ${JSON.stringify(path)}.`
-        : `Call read with ${JSON.stringify({ path })} and use that file’s contents.`;
-      const fileArg = JSON.stringify(isRow ? path : { path, sha256: file.sha256 });
+      if (path.startsWith("lancedb:")) {
+        return `Call knowledge_memory_import_progress with {"operation":"complete","file":${JSON.stringify(path)},"result":{"items":[{"kind":"<claim kind>","text":"<claim from this row>"}]}}. Use the returned row for its claims. Omit excerpt so the tool uses the original text. For a row above the excerpt limit, quote a verbatim passage per batch. If the row has no durable facts, give result.noDurableFacts explaining why.`;
+      }
+      const read = `Call read with ${JSON.stringify({ path })} and use that file’s contents.`;
+      const fileArg = JSON.stringify({ path, sha256: file.sha256 });
       if (path === "DREAMS.md") {
         return `${read} Save grounded inferences with knowledge_create_claim, then call knowledge_memory_import_progress with operation "complete" and file ${fileArg}.`;
       }
-      return `${read} Call knowledge_memory_import_progress with {"operation":"complete","file":${fileArg},"result":{"excerpt":"<exact passage>","items":[{"kind":"<claim kind>","text":"<claim from that passage>"}]}}. Use a verbatim excerpt. Choose fact, preference, decision, commitment, event or belief for each supported statement, including known information. Only if it contains no durable facts, give result.noDurableFacts explaining why.`;
+      return `${read} Call knowledge_memory_import_progress with {"operation":"complete","file":${fileArg},"result":{"excerpt":"<exact passage>","items":[{"kind":"fact","text":"<fact from that passage>"}]}}. Replace the example with this source’s evidence and items, including facts already known. Only if it contains no durable facts, give result.noDurableFacts explaining why.`;
     }
     const missing = this.missingWorkspace.values().next().value;
     if (!this.workspaceChecked || (missing === "memory/" && !this.dailyInventory)) {

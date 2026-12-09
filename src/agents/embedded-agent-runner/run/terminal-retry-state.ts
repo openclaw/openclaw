@@ -1,3 +1,4 @@
+import type { OpenClawConfig } from "../../../config/types.openclaw.js";
 import type { ConversationScribeWork } from "../../knowledge-conversation-scribe.js";
 import { createMemoryScribeWork, type MemoryScribeWork } from "../../knowledge-memory-scribe.js";
 
@@ -23,8 +24,9 @@ export type EmbeddedRunTerminalRetryState = {
 
 export function createEmbeddedRunTerminalRetryState(
   scribe?: unknown,
+  config?: OpenClawConfig,
 ): EmbeddedRunTerminalRetryState {
-  const memoryScribe = createMemoryScribeWork(scribe);
+  const memoryScribe = createMemoryScribeWork(scribe, config);
   return {
     completionCheck: {
       unfinishedPlan: false,

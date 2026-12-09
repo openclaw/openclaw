@@ -43,6 +43,7 @@ import {
 } from "./publication-request-id.js";
 import { queryFreshness } from "./query-freshness.js";
 import { registerRecallGateHook } from "./recall-gate-hook.js";
+import { REMEMBER_EXCERPT_MAX_BYTES } from "./remember-contract.js";
 import type { StorageOperations } from "./storage-host.js";
 import { canonical, scopeKey } from "./storage-types.js";
 import { createStoreOperations } from "./store-assignments.js";
@@ -441,6 +442,19 @@ export function createKnowledgeService(
                 context.signal,
               );
             }
+            const excerpt =
+              row && Buffer.byteLength(row.text) <= REMEMBER_EXCERPT_MAX_BYTES
+                ? row.text
+                : learning?.excerpt;
+            if (learning && excerpt === undefined) {
+              throw new Error(
+                row
+                  ? "This saved memory exceeds the Knowledge excerpt limit. Quote a verbatim passage for this batch."
+                  : "Quote a verbatim passage from the selected workspace file.",
+              );
+            }
+            const publication =
+              learning && excerpt !== undefined ? { excerpt, items: learning.items } : undefined;
             return await runtime.enqueue(access.assertCurrent, async () => {
               const progress = api.runtime.state.openKeyedStoreV2<string>(
                 { namespace: "memory-import-progress", retention: "retained" },
@@ -465,11 +479,11 @@ export function createKnowledgeService(
                   );
                 }
                 let counts;
-                if (learning) {
+                if (publication) {
                   const requestId = publicationRequestId(
-                    canonical(["memory-import", sourceKey, sha256, learning]),
+                    canonical(["memory-import", sourceKey, sha256, publication]),
                   );
-                  let { items } = learning;
+                  let { items } = publication;
                   let attribution = path;
                   if (row) {
                     const createdAt = new Date(row.createdAt).toISOString();
@@ -485,10 +499,10 @@ export function createKnowledgeService(
                     }));
                   }
                   const saved = await runtime.client.call("remember", access, {
-                    value: { ...learning, items, attribution, requestId },
+                    value: { ...publication, items, attribution, requestId },
                   });
                   if (
-                    saved.items.length !== learning.items.length ||
+                    saved.items.length !== items.length ||
                     (saved.receipt && saved.receipt.state !== "published")
                   ) {
                     throw new Error(

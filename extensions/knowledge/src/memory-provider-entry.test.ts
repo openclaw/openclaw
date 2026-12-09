@@ -449,6 +449,9 @@ it("publishes a daily fact with its own checkpoint and refuses a bare or mismatc
   ).rejects.toThrow(/not selected/);
   const complete = { operation: "complete" as const, file };
   const result = { excerpt: text, items: [{ kind: "fact" as const, text }] };
+  await expect(
+    f.service.memory_import_progress({ ...complete, result: { items: result.items } }, f.tool),
+  ).rejects.toThrow(/verbatim passage/);
   await expect(f.service.memory_import_progress(complete, f.tool)).rejects.toThrow(
     /without a source outcome/,
   );
@@ -472,7 +475,8 @@ it("publishes a daily fact with its own checkpoint and refuses a bare or mismatc
 
 it("keeps a saved decision’s original date and category alongside its explicit event date", async () => {
   const f = await memoryFixture(tempDirs);
-  const text = "The committee chose Orchard on March 2.";
+  const claim = "The committee chose Orchard on March 2.";
+  const text = claim + "\nThe handwritten label reads אלון / زيتون, 桜と椿 and cafe\u0301.";
   const row = { id: randomUUID(), text, createdAt: Date.UTC(2023, 0, 1), category: "decision" };
   const rowRef = `lancedb:${row.id}`;
   const checkpoints = importCheckpoints(f);
@@ -496,7 +500,7 @@ it("keeps a saved decision’s original date and category alongside its explicit
   const complete = {
     operation: "complete" as const,
     file: { path: rowRef },
-    result: { excerpt: text, items: [{ kind: "fact" as const, text, occurred_at: "2022-03-02" }] },
+    result: { items: [{ kind: "fact" as const, text: claim, occurred_at: "2022-03-02" }] },
   };
   expect(Check(SelectedMemoryImportProgressInput, complete)).toBe(true);
   expect(
@@ -510,6 +514,12 @@ it("keeps a saved decision’s original date and category alongside its explicit
   );
   const page = await f.service.memory_import_progress({ operation: "lancedb" }, f.tool);
   expect(page.files?.[0]).not.toHaveProperty("sha256");
+  await expect(
+    f.service.memory_import_progress(
+      { ...complete, result: { ...complete.result, excerpt: "Another row’s text." } },
+      f.tool,
+    ),
+  ).rejects.toThrow(/does not contain the excerpt/);
   row.category = "other";
   await expect(
     f.service.memory_import_progress({ ...complete, operation: "save" }, f.tool),
@@ -525,10 +535,11 @@ it("keeps a saved decision’s original date and category alongside its explicit
   ).resolves.toMatchObject({ completed: [rowRef], unchanged: true });
   expect([...checkpoints.values()]).toEqual([listedHash]);
   const { hits } = await f.service.grep({ query: "Orchard", kind: "claim" }, f.tool);
-  const { record } = await f.service.record_detail(
-    { id: hits[0]!.record.id, metadataView: "full" },
+  const { record, evidence } = await f.service.record_detail(
+    { id: hits[0]!.record.id, metadataView: "full", includeEvidence: true },
     f.tool,
   );
+  expect(evidence?.[0]).toMatchObject({ verified: true, excerpt: text });
   expect(record?.metadata).toMatchObject({
     attribution: `lancedb:${row.id} (decision, saved 2023-01-01T00:00:00.000Z)`,
     claim_kind: "decision",

@@ -1,4 +1,5 @@
 import { expect, it } from "vitest";
+import { withStateDirEnv } from "../test-helpers/state-dir-env.js";
 import { createEmbeddedRunTerminalRetryState } from "./embedded-agent-runner/run/terminal-retry-state.js";
 
 it("reports only the checkpoint outcomes observed during this Memory import", async () => {
@@ -57,8 +58,16 @@ it("requires a workspace check and the selected LanceDB pages, and reports the f
 });
 
 it("cannot report a file-only check as a completed saved-memory import", async () => {
-  const work = createEmbeddedRunTerminalRetryState({ kind: "memory", sources: ["memory-md"] })
-    .completionCheck!.memoryScribe!;
+  const selection = { kind: "memory", sources: ["memory-md"] };
+  await withStateDirEnv("memory-scribe-no-database-", async () => {
+    const noDatabase =
+      createEmbeddedRunTerminalRetryState(selection).completionCheck!.memoryScribe!;
+    await noDatabase.observe({ files: [], completed: [] }, undefined, ["MEMORY.md"]);
+    expect(noDatabase.report()).toBe("Scribe status: done — No Memory files to import.");
+  });
+  const work = createEmbeddedRunTerminalRetryState(selection, {
+    plugins: { entries: { "memory-lancedb": { config: { dbPath: "/db" } } } },
+  }).completionCheck!.memoryScribe!;
   expect(await work.observe({ files: [], completed: [] }, undefined, ["MEMORY.md"])).toContain(
     '"operation":"lancedb"',
   );
