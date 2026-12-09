@@ -1,6 +1,7 @@
 import { sessionEntryForkedFromParent } from "../config/sessions/session-entry-lineage.js";
 import { isStaleLifecycleEventForSession } from "../config/sessions/session-run-lifecycle-projection.js";
 import type { AgentEventRuntimePayload } from "../infra/agent-events.js";
+import type { VisibleActiveSessionRunState } from "./server-methods/shared-types.js";
 import { deriveGatewaySessionLifecycleProjectionPatch } from "./session-lifecycle-projection.js";
 import type { GatewaySessionRow } from "./session-utils.js";
 
@@ -16,7 +17,7 @@ export function buildGatewaySessionSnapshot(params: {
   label?: string;
   displayName?: string;
   parentSessionKey?: string;
-  activeRunState?: { active: boolean; runIds?: string[]; status?: "queued" } | null;
+  activeRunState?: VisibleActiveSessionRunState | null;
   status?: GatewaySessionRow["status"];
 }): Record<string, unknown> {
   const { event, sessionRow: storedRow } = params;
@@ -45,6 +46,9 @@ export function buildGatewaySessionSnapshot(params: {
     patch.lastRunError = undefined;
   }
   const sessionRow = { ...storedRow, ...patch };
+  if (params.activeRunState) {
+    sessionRow.queuedCollectorRunId = params.activeRunState.queuedCollectorRunId;
+  }
   // Session events are shared; a metadata update must not overwrite a recipient’s personal pins.
   if (!params.includeLegacyPins) {
     delete sessionRow.pinned;
@@ -108,6 +112,7 @@ export function buildGatewaySessionSnapshot(params: {
     spawnedBy: sessionRow.spawnedBy,
     controlOwnerSessionKey: sessionRow.controlOwnerSessionKey ?? null,
     swarmGroupId: sessionRow.swarmGroupId,
+    queuedCollectorRunId: sessionRow.queuedCollectorRunId,
     ...(!Object.hasOwn(sessionRow, "swarm") || omitUnscopedSwarm
       ? {}
       : {

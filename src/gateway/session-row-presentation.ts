@@ -626,6 +626,9 @@ export function prepareProjectedSessionPresentation(
       facts[24] = yieldWait.background.waiting;
       facts[25] = yieldWait.subagent;
       facts.length = 26;
+      if (run?.queuedCollectorRunId !== undefined) {
+        facts.push(run.queuedCollectorRunId);
+      }
       if (run?.runIds) {
         for (const id of run.runIds) {
           facts.push(id);
@@ -731,6 +734,9 @@ export function prepareProjectedSessionPresentation(
         projectGatewaySessionActiveRun(run, row.status),
         run.runIds === undefined ? {} : { activeRunIds: run.runIds },
       );
+      if (run.queuedCollectorRunId !== undefined) {
+        row.queuedCollectorRunId = run.queuedCollectorRunId;
+      }
     }
     if (!includeActivitySummary) {
       row.activitySummary = undefined;

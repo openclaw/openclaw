@@ -455,6 +455,10 @@ nested descendants. Collector mode changes result delivery, not cancellation
 scope. Successful cancellation prevents selected queued children from starting
 as running siblings stop. It does not cancel work from unrelated parent turns.
 
+On Android, open a worker in **Threads** and tap **Stop** with the message box
+empty. Update both the OpenClaw app and the Gateway to stop a worker while it is
+waiting for a slot.
+
 Stop also waits for the selected children's execution and queued-launch cleanup.
 A child's task can show a terminal status while that cleanup is still settling.
 

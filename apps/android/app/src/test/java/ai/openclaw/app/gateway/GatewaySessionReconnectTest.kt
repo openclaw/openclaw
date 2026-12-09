@@ -2367,7 +2367,7 @@ class GatewaySessionReconnectTest {
 
   @OptIn(ExperimentalCoroutinesApi::class)
   @Test
-  fun audioSendWaitsForAdmissionWithoutChangingExplicitRequestDeadlines() =
+  fun slowAudioAndSessionStopKeepTheirRequestsWithoutChangingExplicitDeadlines() =
     runBlocking {
       val connected = CompletableDeferred<Unit>()
       val issued = Channel<Pair<WebSocket, String>>(Channel.UNLIMITED)
@@ -2375,7 +2375,7 @@ class GatewaySessionReconnectTest {
         startGatewayServer(json = Json) { socket, id, method ->
           when (method) {
             "connect" -> socket.send(connectResponseFrame(id))
-            "chat.send" -> issued.trySend(socket to id).getOrThrow()
+            "chat.send", "sessions.abort" -> issued.trySend(socket to id).getOrThrow()
           }
         }
       val harness = createReconnectHarness(onConnected = { connected.complete(Unit) })
@@ -2385,16 +2385,25 @@ class GatewaySessionReconnectTest {
       try {
         connectSession(harness.session, server.port)
         withTimeout(LIFECYCLE_TEST_TIMEOUT_MS) { connected.await() }
-        val send = async(dispatcher) { harness.session.requestDetailed("chat.send", params) }
-        scheduler.runCurrent()
-        withTimeout(LIFECYCLE_TEST_TIMEOUT_MS) { issued.receive() }
-        scheduler.advanceTimeBy(60_000)
-        scheduler.runCurrent()
-        assertFalse("Slow transcription must retain the original request", send.isCompleted)
-        send.cancel()
-        scheduler.runCurrent()
-        send.join()
-        assertTrue(send.isCancelled)
+
+        suspend fun checkPending(
+          method: String,
+          requestParams: String,
+          elapsedMs: Long,
+        ) {
+          val request = async(dispatcher) { harness.session.requestDetailed(method, requestParams) }
+          scheduler.runCurrent()
+          withTimeout(LIFECYCLE_TEST_TIMEOUT_MS) { issued.receive() }
+          scheduler.advanceTimeBy(elapsedMs)
+          scheduler.runCurrent()
+          assertFalse(method, request.isCompleted)
+          request.cancel()
+          scheduler.runCurrent()
+          request.join()
+          assertTrue(request.isCancelled)
+        }
+        checkPending("chat.send", params, 60_000)
+        checkPending("sessions.abort", """{"key":"agent:main:subagent:collector","runId":"collector"}""", 17_000)
 
         val bounded =
           async(dispatcher) {

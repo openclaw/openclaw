@@ -939,7 +939,12 @@ class GatewaySession(
         } == true
     // Audio transcription precedes durable admission. Disconnect and caller
     // cancellation still settle the request while it waits for that ACK.
-    val requestTimeoutMs = timeoutMs ?: if (hasAudio) 0L else 15_000L
+    val requestTimeoutMs =
+      timeoutMs ?: when {
+        hasAudio -> 0L
+        method == "sessions.abort" -> 60_000L
+        else -> 15_000L
+      }
     val enqueue = guardRequestEnqueue(conn, withEnqueue)
     if (method != "talk.catalog") return conn.request(method, params, requestTimeoutMs, enqueue)
     // A disabled RPC deadline must not disable the catalog's bounded warm-up budget.

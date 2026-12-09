@@ -147,6 +147,7 @@ describe("queued collector session projection", () => {
             rows.find((candidate) => candidate.key === result.childSessionKey),
             "collector session row",
           );
+          expect(row.queuedCollectorRunId).toBe(index === 1 ? second.runId : undefined);
           expect.soft(row).toMatchObject({
             label: index === 0 ? "Collector A" : "Collector B",
             swarmGroupId: `swarm:${parentKey}:parent-turn`,
@@ -173,6 +174,7 @@ describe("queued collector session projection", () => {
         expect.soft(published).toMatchObject({
           label: "Collector B",
           swarmGroupId: `swarm:${parentKey}:parent-turn`,
+          queuedCollectorRunId: second.runId,
           subagentRunState: "active",
           hasActiveRun: true,
           status: "queued",
@@ -193,7 +195,11 @@ describe("queued collector session projection", () => {
           status: "killed",
           hasActiveRun: false,
         });
-        expect([stopped?.startedAt, stopped?.runtimeMs]).toEqual([undefined, undefined]);
+        expect([stopped?.startedAt, stopped?.runtimeMs, stopped?.queuedCollectorRunId]).toEqual([
+          undefined,
+          undefined,
+          undefined,
+        ]);
         await expectUnstartedChildHistory(context, queued.key, []);
         await flushPendingSessionsChangedEvents(context);
         expectChanged(context, {
@@ -391,12 +397,13 @@ describe("queued collector session projection", () => {
           requestedKey: entry.childSessionKey,
           canonicalKey: entry.childSessionKey,
         }),
-      ).toEqual({ active: true, runIds: [entry.runId] });
+      ).toEqual({ active: true, runIds: [entry.runId], queuedCollectorRunId: entry.runId });
       expect((await listChildren(context)).sessions).toEqual([
         expect.objectContaining({
           status: "running",
           hasActiveRun: true,
           activeRunIds: [entry.runId],
+          queuedCollectorRunId: entry.runId,
         }),
       ]);
     };

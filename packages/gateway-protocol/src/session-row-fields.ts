@@ -99,6 +99,7 @@ export const SESSION_SIDEBAR_ROW_FIELDS: ReadonlySet<string> = new Set([
   "yieldWaitReasons",
   "hasActiveSubagentRun",
   "activeRunIds",
+  "queuedCollectorRunId",
   "subagentRunState",
   "modelSelectionLocked",
   "hasAutomation",

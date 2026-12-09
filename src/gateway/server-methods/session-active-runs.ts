@@ -276,6 +276,9 @@ export function resolveVisibleActiveSessionRunState(
   return {
     active,
     ...(identitiesComplete ? { runIds: runIds.toSorted() } : {}),
+    ...(identitiesComplete && directSubagent && hasQueuedSubagent
+      ? { queuedCollectorRunId: directSubagent.runId }
+      : {}),
     ...(active &&
     !running &&
     (embeddedRunState === "queued" ||

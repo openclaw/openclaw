@@ -136,11 +136,12 @@ class ChatControllerAbortTest {
       runCurrent()
       fixture.controller.handleGatewayEvent(
         "sessions.changed",
-        """{"session":{"key":"$key","agentId":"research","status":"running","swarmGroupId":"batch","activeRunIds":["a-collector","z-chat"]}}""",
+        """{"session":{"key":"$key","agentId":"research","status":"running","swarmGroupId":"batch","activeRunIds":["a-collector","z-chat"],"queuedCollectorRunId":"a-collector"}}""",
       )
       fixture.controller.abort()
       runCurrent()
       assertNull(fixture.controller.errorText.value)
+      assertEquals(listOf("z-chat"), fixture.aborts.map { it.params["runId"]?.jsonPrimitive?.content })
       val stop = fixture.gateway.calls.single { it.method == "sessions.abort" }
       assertEquals(
         json.parseToJsonElement("""{"key":"$key","agentId":"research","runId":"a-collector"}"""),

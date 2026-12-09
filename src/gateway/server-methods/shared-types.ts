@@ -788,6 +788,7 @@ export type VisibleActiveSessionRunState = {
   active: boolean;
   /** Complete exact active set. Omitted when another active owner exposes only liveness. */
   runIds?: string[];
+  queuedCollectorRunId?: string;
   status?: "queued";
 };
 
