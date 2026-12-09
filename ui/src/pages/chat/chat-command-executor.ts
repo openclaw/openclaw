@@ -568,6 +568,14 @@ function requestUsageCostReads(
   ]);
 }
 
+function shouldStopUsageCostRetry(context: SlashCommandContext): boolean {
+  return (
+    context.runRequest?.signal.aborted ||
+    context.isCurrent?.() === false ||
+    context.hasQueuedInput?.() === true
+  );
+}
+
 /**
  * Sleeps in short slices so a cancelled command stops retrying promptly. Local commands
  * hold the chat queue, so a newer input also ends the wait: the card renders as-is.
@@ -578,18 +586,15 @@ async function waitForUsageCostRetry(
 ): Promise<boolean> {
   const deadline = Date.now() + waitMs;
   while (Date.now() < deadline) {
-    if (
-      context.runRequest?.signal.aborted ||
-      context.isCurrent?.() === false ||
-      context.hasQueuedInput?.() === true
-    ) {
+    if (shouldStopUsageCostRetry(context)) {
       return false;
     }
     await new Promise((resolve) => {
       setTimeout(resolve, Math.min(USAGE_COST_RETRY_POLL_MS, deadline - Date.now()));
     });
   }
-  return true;
+  // Input can arrive during the final sleep slice, after the last in-loop check.
+  return !shouldStopUsageCostRetry(context);
 }
 
 async function executeUsageCost(

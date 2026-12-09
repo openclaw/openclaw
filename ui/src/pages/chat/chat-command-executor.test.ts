@@ -773,6 +773,46 @@ describe("executeSlashCommand directives", () => {
     }
   });
 
+  it("rechecks the queue at the retry deadline when input lands during the last slice", async () => {
+    vi.useFakeTimers();
+    try {
+      let queued = false;
+      const request = usageCostRequest(
+        {
+          sessions: [{ key: "agent:main:main", usage: defaultSessionUsage }],
+          totals: { totalCost: 0.0041, missingCostEntries: 0 },
+          aggregates: {},
+        },
+        usageCostWindow({
+          cacheStatus: { status: "partial", cachedFiles: 0, pendingFiles: 2, staleFiles: 2 },
+        }),
+      );
+      const pending = executeSlashCommand(
+        createTestGatewayClient(request),
+        "agent:main:main",
+        "usage",
+        "cost",
+        { isCurrent: () => true, hasQueuedInput: () => queued },
+      );
+      // The first read lands and the 5s wait begins; advance to just before the deadline.
+      await vi.advanceTimersByTimeAsync(250);
+      await vi.advanceTimersByTimeAsync(4_500);
+      // A message arrives during the final sleep slice, after the last in-loop check.
+      queued = true;
+      await vi.runAllTimersAsync();
+      const result = await pending;
+      expect(result.failed).toBeUndefined();
+      expect(
+        result.content?.endsWith(resultText("usage.costCacheNote", { status: "partial" })),
+      ).toBe(true);
+      // The deadline recheck suppresses the retry pair: only the initial reads happened.
+      const usageCalls = request.mock.calls.filter(([method]) => method === "sessions.usage");
+      expect(usageCalls).toHaveLength(2);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("sets the usage footer mode through the session owner", async () => {
     const request = mockRequests({ "sessions.patch": () => ({ ok: true }) });
     expect(await runCommand(request, "usage", "tokens")).toEqual({
