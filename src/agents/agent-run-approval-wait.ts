@@ -1,4 +1,38 @@
-import { onAgentEventForRun } from "../infra/agent-events.js";
+import { emitAgentEvent, onAgentEventForRun } from "../infra/agent-events.js";
+
+/**
+ * Marks the run as waiting for the user's approval while `wait` runs, however it ends.
+ * Observers pause the run's timeout and release its local model meanwhile.
+ */
+export async function waitForAgentRunApproval<T>(
+  params: {
+    runId?: string;
+    sessionKey?: string;
+    sessionId?: string;
+    approvalId: string;
+    toolCallId?: string;
+  },
+  wait: () => Promise<T>,
+): Promise<T> {
+  const { runId } = params;
+  const emit = (phase: "waiting-approval" | "approval-resolved") => {
+    if (runId) {
+      emitAgentEvent({
+        runId,
+        sessionKey: params.sessionKey,
+        sessionId: params.sessionId,
+        stream: "lifecycle",
+        data: { phase, approvalId: params.approvalId, toolCallId: params.toolCallId },
+      });
+    }
+  };
+  emit("waiting-approval");
+  try {
+    return await wait();
+  } finally {
+    emit("approval-resolved");
+  }
+}
 
 export type AgentRunApprovalWait = {
   pending: boolean;

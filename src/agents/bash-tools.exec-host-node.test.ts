@@ -3,11 +3,13 @@ import { setImmediate } from "node:timers/promises";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { MAX_SAFE_TIMEOUT_DELAY_MS } from "../../packages/gateway-client/src/timeouts.js";
 import { createDeferred } from "../../test/helpers/promise.js";
+import { onAgentEventForRun } from "../infra/agent-events.js";
 import { requiresExecApproval } from "../infra/exec-approvals-policy.js";
 import type { ExecAllowlistEntry } from "../infra/exec-approvals.types.js";
 import { executeNodeHostCommand } from "./bash-tools.exec-host-node.js";
 import type { ExecuteNodeHostCommandParams } from "./bash-tools.exec-host-node.types.js";
 import { captureProcessUnhandledRejections } from "./bash-tools.exec-runtime.test-support.js";
+import { holdEmbeddedAttemptLocalModel } from "./embedded-agent-runner/run/attempt-local-model-hold.js";
 
 const pathWarning =
   "Warning: tools.exec.pathPrepend is ignored for host=node. Configure PATH on the node host/service instead.";
@@ -132,6 +134,19 @@ const registerApprovalMock = vi.hoisted(() =>
   >(),
 );
 const inlineEvalMock = vi.hoisted(() => vi.fn<() => typeof INLINE_EVAL_HIT | null>());
+const localModelHolds = vi.hoisted(() => ({ held: 0, taken: 0 }));
+
+vi.mock("./provider-local-service.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("./provider-local-service.js")>()),
+  // Counts the run's holds on its local model; its unload time runs while none is held.
+  prepareModelProviderLocalServiceHold: () => () => {
+    localModelHolds.held += 1;
+    localModelHolds.taken += 1;
+    return () => {
+      localModelHolds.held -= 1;
+    };
+  },
+}));
 
 vi.mock("../infra/exec-approvals.js", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../infra/exec-approvals.js")>();
@@ -1560,4 +1575,51 @@ describe("executeNodeHostCommand", () => {
     expect(followupMock).not.toHaveBeenCalled();
     expect(gatewayMock).toHaveBeenCalledTimes(1);
   });
+
+  it.each(["allow-once", "deny"] as const)(
+    "lets the run's local model go while the approval waits and holds it again after %s",
+    async (decision) => {
+      const run = { runId: "run-node", sessionKey: "agent:main:node", sessionId: "session-node" };
+      setHostPolicy("full", "always");
+      const answer = createDeferred<string | null>();
+      approvalDecisionMock.mockReturnValueOnce(answer.promise);
+      const lifecycle: unknown[] = [];
+      const stop = onAgentEventForRun(run.runId, ({ stream, sessionKey, sessionId, data }) => {
+        if (stream === "lifecycle") {
+          lifecycle.push({ sessionKey, sessionId, data });
+        }
+      });
+      localModelHolds.held = 0;
+      localModelHolds.taken = 0;
+      const endRun = holdEmbeddedAttemptLocalModel({
+        model: { provider: "local", baseUrl: "http://127.0.0.1:8080/v1" },
+        runId: run.runId,
+        sessionId: run.sessionId,
+      });
+      try {
+        const result = runNode({ ...run, toolCallId: "tool-node" });
+        await vi.waitFor(() => expect(approvalDecisionMock).toHaveBeenCalledOnce());
+        // No hold while the approval waits: the model's unload time runs.
+        expect(localModelHolds.held).toBe(0);
+        answer.resolve(decision);
+        if (decision === "deny") {
+          await expect(result).rejects.toThrow("exec denied: user-denied");
+        } else {
+          expect((await result).details?.status).toBe("completed");
+        }
+        expect(localModelHolds.held).toBe(1);
+      } finally {
+        endRun();
+        stop();
+      }
+      expect(localModelHolds).toEqual({ held: 0, taken: 2 });
+      expect(lifecycle).toEqual(
+        ["waiting-approval", "approval-resolved"].map((phase) => ({
+          sessionKey: run.sessionKey,
+          sessionId: run.sessionId,
+          data: { phase, approvalId: "approval-1", toolCallId: "tool-node" },
+        })),
+      );
+    },
+  );
 });

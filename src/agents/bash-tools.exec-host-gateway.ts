@@ -3,7 +3,6 @@
  * and approved command execution for gateway-backed exec calls.
  */
 import { normalizeStringEntries } from "@openclaw/normalization-core/string-normalization";
-import { emitAgentEvent } from "../infra/agent-events.js";
 import { lookupCronRunExecSource } from "../infra/cron-run-exec-source.js";
 import { emitTrustedSecurityEvent } from "../infra/diagnostic-events.js";
 import {
@@ -47,6 +46,7 @@ import {
   GatewayDrainingError,
   runWithGatewayIndependentRootWorkAdmission,
 } from "../process/gateway-work-admission.js";
+import { waitForAgentRunApproval } from "./agent-run-approval-wait.js";
 import { markBackgrounded } from "./bash-process-registry.js";
 import {
   resolveGatewayExecApprovalDrift,
@@ -964,24 +964,16 @@ export async function processGatewayAllowlist(
     // Keep the original run and its delivery callback until approval resolves.
     // Only callers with an explicit follow-up owner may detach this work.
     if (unavailableReason === null && params.approvalFollowupMode === undefined) {
-      const emitApprovalLifecycle = (phase: "waiting-approval" | "approval-resolved") => {
-        if (params.runId) {
-          emitAgentEvent({
-            runId: params.runId,
-            sessionKey: params.sessionKey,
-            sessionId: params.sessionId,
-            stream: "lifecycle",
-            data: { phase, approvalId, toolCallId: params.toolCallId },
-          });
-        }
-      };
-      emitApprovalLifecycle("waiting-approval");
-      let approvalDecision: Awaited<ReturnType<typeof resolveApprovalForExecution>>;
-      try {
-        approvalDecision = await resolveApprovalForExecution(() => undefined);
-      } finally {
-        emitApprovalLifecycle("approval-resolved");
-      }
+      const approvalDecision = await waitForAgentRunApproval(
+        {
+          runId: params.runId,
+          sessionKey: params.sessionKey,
+          sessionId: params.sessionId,
+          approvalId,
+          toolCallId: params.toolCallId,
+        },
+        () => resolveApprovalForExecution(() => undefined),
+      );
       // A run-abort cancellation must propagate as cancellation, not resolve
       // into an ordinary denial the aborted run would keep processing. The
       // abort owner cancels approvals before firing the controller, so the

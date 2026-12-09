@@ -1,5 +1,6 @@
 import { setTimeout as waitRealMs } from "node:timers/promises";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { expectDefined } from "@openclaw/normalization-core";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   clearRuntimeConfigSnapshot,
   getRuntimeConfigSnapshot,
@@ -11,12 +12,22 @@ import type {
   ModelProviderLocalServiceConfig,
 } from "../config/types.models.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
-import { emitAgentEvent, resetAgentEventsForTest } from "../infra/agent-events.js";
+import {
+  emitAgentEvent,
+  onAgentEventForRun,
+  resetAgentEventsForTest,
+} from "../infra/agent-events.js";
 import { registerAgentRunContext } from "../infra/agent-run-registry.js";
+import { setEmbeddedMode } from "../infra/embedded-mode.js";
+import {
+  EmbeddedPluginApprovalBroker,
+  setEmbeddedPluginApprovalBroker,
+} from "../infra/embedded-plugin-approval-broker.js";
 import type { HostPowerSource } from "../infra/host-power.js";
 import type { Model } from "../llm/types.js";
 import { isProcessGroupGoneAsync } from "../process/child-process-tree.js";
 import { isPidAlive } from "../shared/pid-alive.js";
+import { resolveBeforeToolCallApprovalOutcome } from "./agent-tools.before-tool-call.approval.js";
 import { holdEmbeddedAttemptLocalModel } from "./embedded-agent-runner/run/attempt-local-model-hold.js";
 import {
   idleStopMsForOwner,
@@ -1342,6 +1353,96 @@ describe("provider local service unload timer", () => {
       const nextPid = await loadAgain(load);
       await expectRunningAfter(nextPid, 10 * MINUTE);
       endRun();
+    });
+
+    describe("from a plugin for a tool call", () => {
+      let broker: EmbeddedPluginApprovalBroker;
+      beforeEach(() => {
+        setEmbeddedMode(true);
+        broker = new EmbeddedPluginApprovalBroker();
+        setEmbeddedPluginApprovalBroker(broker);
+      });
+      afterEach(() => {
+        broker.stop();
+        setEmbeddedPluginApprovalBroker(null);
+        setEmbeddedMode(false);
+      });
+
+      /** The run asks a plugin's approval for one tool call; the returned function answers it. */
+      function askApproval(toolCallId: string) {
+        const outcome = resolveBeforeToolCallApprovalOutcome({
+          result: {
+            requireApproval: { pluginId: "policy", title: "Write", description: "Allow?" },
+          },
+          toolName: "write",
+          toolCallId,
+          ctx: { runId, ...session },
+          baseParams: { path: "notes.md" },
+        });
+        const request = broker.listPending().find((r) => r.request.toolCallId === toolCallId);
+        if (!request) {
+          throw new Error("Expected a pending plugin approval");
+        }
+        return async (decision: "allow-once" | "deny") => {
+          expect(broker.resolve(request.id, decision)).toBe(true);
+          return expectDefined(await outcome, "Expected the plugin approval's outcome");
+        };
+      }
+
+      it("unloads while it waits and holds the model again for the rest of the reply", async () => {
+        const { endRun, load, pid } = await startRun();
+        const phases: Array<Record<string, unknown>> = [];
+        onAgentEventForRun(runId, ({ stream, data }) => {
+          if (stream === "lifecycle") {
+            phases.push(data);
+          }
+        });
+        const answer = askApproval("write-1");
+        await expectStoppedAfter(pid, MINUTE);
+        expect((await answer("allow-once")).blocked).toBe(false);
+        const [waiting, resolved] = phases;
+        expect(waiting).toEqual({
+          phase: "waiting-approval",
+          approvalId: expect.stringMatching(/^plugin-wait:/),
+          toolCallId: "write-1",
+        });
+        expect(resolved).toEqual({ ...waiting, phase: "approval-resolved" });
+        const nextPid = await loadAgain(load);
+        await expectRunningAfter(nextPid, 10 * MINUTE);
+        endRun();
+        await expectStoppedAfter(nextPid, MINUTE);
+      });
+
+      it("stops the unload time when the approval comes first", async () => {
+        const { endRun, pid } = await startRun();
+        expect(power.listeners.size).toBe(0);
+        const answer = askApproval("write-1");
+        // The unload time runs: it follows the power source.
+        expect(power.listeners.size).toBe(1);
+        await expectRunningAfter(pid, MINUTE - SECOND);
+        expect((await answer("allow-once")).blocked).toBe(false);
+        expect(power.listeners.size).toBe(0);
+        await expectRunningAfter(pid, 10 * MINUTE);
+        endRun();
+        await expectRunningAfter(pid, MINUTE - SECOND);
+        await expectStoppedAfter(pid, SECOND);
+      });
+
+      it("holds the model again once the last of two denied approvals is answered", async () => {
+        const { endRun, pid } = await startRun();
+        const answerWrite = askApproval("write-1");
+        const answerEdit = askApproval("edit-1");
+        expect(power.listeners.size).toBe(1);
+        expect((await answerWrite("deny")).blocked).toBe(true);
+        expect(power.listeners.size).toBe(1);
+        expect((await answerEdit("deny")).blocked).toBe(true);
+        expect(power.listeners.size).toBe(0);
+        await expectRunningAfter(pid, 10 * MINUTE);
+        // The run's end releases the model once: the unload time counts from there.
+        endRun();
+        await expectRunningAfter(pid, MINUTE - SECOND);
+        await expectStoppedAfter(pid, SECOND);
+      });
     });
   });
 });

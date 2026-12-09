@@ -72,11 +72,12 @@ each Gateway host so OpenClaw selects and verifies the matching platform build.
 See [llama.cpp Provider](/plugins/llama-cpp).
 
 Setup leaves `idleStopMs` unset, so `models.localModels.unloadAfterMs` decides
-when the router stops. Earlier releases wrote `idleStopMs: 600000` (10 minutes);
-setup keeps an existing value, and that value still wins over
-`models.localModels`. Remove it with
-`openclaw config unset models.providers.llama-cpp.localService.idleStopMs` to
-use the shared setting.
+when the router stops. Earlier releases wrote `idleStopMs: 600000` (10 minutes).
+The first Gateway start after an upgrade removes that exact value from the
+`llama-cpp` provider, as does `openclaw doctor --fix`, so the shared setting
+applies. Any other value is your own: it stays, setup keeps it, and it still
+wins over `models.localModels`. To use the shared setting instead, remove it
+with `openclaw config unset models.providers.llama-cpp.localService.idleStopMs`.
 
 ## Unloading idle models
 
@@ -103,10 +104,14 @@ OpenClaw exits. With a value set:
   holds the server. Each new request or reply starts it again from the full
   time.
 - A reply holds its model from start to end, also while it runs a tool between
-  two model requests. While it waits for you to approve a command that runs on
-  the Gateway host, it lets go, so the wait counts toward the unload time, as
-  after a finished reply. Other approval waits (plugin tools, commands on a
-  paired node) keep the model loaded until they are answered or expire.
+  two model requests. While it waits for your approval (a command on the
+  Gateway host or on a paired node, or a plugin's approval for a tool call), it
+  lets go, so the wait counts toward the unload time, as after a finished
+  reply. Once the approval is granted, denied or expires, the reply holds the
+  model again until it ends; if the model was unloaded meanwhile, the reply's
+  next request loads it again. A reply that waits for you to allow a message to
+  another session (**Send messages** or **Receive messages** set to **Ask**)
+  keeps its model loaded meanwhile.
 - A changed setting applies right away, and a change of power source within a
   minute. Both count from the same moment; if that much time has already
   passed, the server stops at once.

@@ -15,6 +15,7 @@ import {
   resolveExecAutoReviewDecision,
 } from "../infra/exec-auto-review.js";
 import { rejectUnsafeExecControlShellCommand } from "../infra/exec-control-command-guard.js";
+import { waitForAgentRunApproval } from "./agent-run-approval-wait.js";
 import {
   buildExecApprovalFollowupTarget,
   buildExecApprovalDeniedToolResult,
@@ -400,13 +401,23 @@ export async function executeNodeHostCommand(
       } else if (unavailableReason === null && params.approvalFollowupMode === undefined) {
         // Keep the admitted turn alive while its approval is pending. Returning
         // approval-pending here closes the authority before the operator can act.
-        const outcome = await execHostShared.resolveExecApprovalWaitOutcome({
-          approvalId,
-          expiresAtMs,
-          preResolvedDecision,
-          signal: params.signal,
-          ...approvalDecisionPolicy,
-        });
+        const outcome = await waitForAgentRunApproval(
+          {
+            runId: params.runId,
+            sessionKey: params.sessionKey,
+            sessionId: params.sessionId,
+            approvalId,
+            toolCallId: params.toolCallId,
+          },
+          () =>
+            execHostShared.resolveExecApprovalWaitOutcome({
+              approvalId,
+              expiresAtMs,
+              preResolvedDecision,
+              signal: params.signal,
+              ...approvalDecisionPolicy,
+            }),
+        );
         params.signal?.throwIfAborted();
         if (outcome.kind !== "resolved") {
           throw new Error(

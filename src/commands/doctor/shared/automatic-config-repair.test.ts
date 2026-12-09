@@ -2,7 +2,14 @@ import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { expectDefined } from "@openclaw/normalization-core";
 import { describe, expect, it, onTestFinished, vi } from "vitest";
+import { resolveLocalModelPolicy } from "../../../agents/local-model-policy.js";
+import {
+  idleStopMsForOwner,
+  localServiceKey,
+  resolveHealthUrl,
+} from "../../../agents/provider-local-service-target.js";
 import { readConfigFileSnapshot } from "../../../config/config.js";
 import { createConfigIO } from "../../../config/io.factory.js";
 import {
@@ -12,7 +19,8 @@ import {
   setConfigResolutionFacts,
 } from "../../../config/resolution-facts.js";
 import { writeOpenClawConfig } from "../../../config/test-helpers.js";
-import type { ConfigFileSnapshot } from "../../../config/types.js";
+import type { ConfigFileSnapshot, OpenClawConfig } from "../../../config/types.js";
+import type { ModelProviderLocalServiceConfig } from "../../../config/types.models.js";
 import {
   readDeferredPluginMigrations,
   recordDeferredPluginMigrations,
@@ -375,6 +383,85 @@ describe("automatic config repair", () => {
 
     expect(resolved?.valid).toBe(true);
     expect(resolved?.sourceConfig.plugins?.entries?.["active-memory"]?.config).toEqual({});
+  });
+
+  it("removes the llama.cpp unload time earlier setup wrote at the first start, then writes nothing", async () => {
+    await withOpenClawTestState({ label: "doctor-llama-cpp-idle-stop" }, async (state) => {
+      const baseUrl = "http://127.0.0.1:19432/v1";
+      const localService: ModelProviderLocalServiceConfig = {
+        command: "/opt/llama.cpp/llama-server",
+        args: ["--models-preset", "/opt/llama.cpp/models.ini"],
+      };
+      const model = { id: "local", name: "Local", contextWindow: 8192, maxTokens: 1024 };
+      const lmstudio = {
+        baseUrl: "http://127.0.0.1:1234/v1",
+        api: "openai-completions",
+        models: [model],
+        localService: { command: "/opt/lmstudio/lms", idleStopMs: 600_000 },
+      };
+      const localModels = { unloadAfterMs: { pluggedIn: 0, onBattery: 900_000 } };
+      await state.writeConfig({
+        meta: { lastTouchedVersion: "2026.12.5" },
+        agents: { defaults: { model: { primary: "llama-cpp/local" } } },
+        models: {
+          localModels,
+          providers: {
+            "llama-cpp": {
+              baseUrl,
+              api: "openai-completions",
+              models: [model],
+              localService: { ...localService, idleStopMs: 600_000 },
+            },
+            lmstudio,
+          },
+        },
+      });
+      // The supervisor's unload time for the router: the provider's own, else models.localModels.
+      const use = { providerId: "llama-cpp", baseUrl };
+      const key = localServiceKey(
+        "llama-cpp",
+        localService,
+        resolveHealthUrl(localService, baseUrl),
+      );
+      const unloadAfterMs = (config: OpenClawConfig, source: "ac" | "battery") => {
+        const owner = expectDefined(
+          config.models?.providers?.["llama-cpp"]?.localService,
+          "Expected the llama.cpp service",
+        );
+        return (
+          idleStopMsForOwner(config, key, use, owner)(config) ??
+          resolveLocalModelPolicy(config, source).unloadAfterMs
+        );
+      };
+      const snapshot = await readFixture(state.configPath);
+      expect(unloadAfterMs(snapshot.config, "ac")).toBe(600_000);
+
+      // Gateway startup plans and commits this repair once the installed build changed.
+      const plan = expectDefined(
+        await planAutomaticConfigRepair(snapshot, undefined, process.env, {
+          stateAppVersion: "2026.12.5",
+        }),
+        "Expected a startup repair",
+      );
+      expect(plan.changes).toEqual([
+        expect.stringContaining("Removed models.providers.llama-cpp.localService.idleStopMs"),
+      ]);
+      await commitAutomaticConfigRepair(plan, snapshot);
+
+      const repaired = await readFixture(state.configPath);
+      const providers = repaired.sourceConfig.models?.providers;
+      expect(providers?.["llama-cpp"]?.localService).toEqual(localService);
+      expect(providers?.lmstudio).toEqual(lmstudio);
+      expect(repaired.sourceConfig.models?.localModels).toEqual(localModels);
+      expect(unloadAfterMs(repaired.config, "ac")).toBe(0);
+      expect(unloadAfterMs(repaired.config, "battery")).toBe(900_000);
+      // The next start finds nothing to remove, so it writes nothing.
+      expect(
+        await planAutomaticConfigRepair(repaired, undefined, process.env, {
+          stateAppVersion: "2026.12.5",
+        }),
+      ).toBeNull();
+    });
   });
 
   it("projects legacy backup roots without touching the shared state database", async () => {

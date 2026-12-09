@@ -233,7 +233,7 @@ export function registerGatewayApprovalEventCases({
     const events: Array<Record<string, unknown>> = [];
     const unsubscribe = onAgentEvent((event) => {
       if (event.runId === "run-inline" && event.stream === "lifecycle") {
-        events.push(event.data);
+        events.push({ sessionKey: event.sessionKey, sessionId: event.sessionId, ...event.data });
       }
     });
 
@@ -250,14 +250,15 @@ export function registerGatewayApprovalEventCases({
       unsubscribe();
     }
 
-    expect(events).toEqual([
-      { phase: "waiting-approval", approvalId: approvalRouteFixture.id, toolCallId: "tool-inline" },
-      {
-        phase: "approval-resolved",
+    expect(events).toEqual(
+      ["waiting-approval", "approval-resolved"].map((phase) => ({
+        sessionKey: "agent:main:main",
+        sessionId: "session-inline",
+        phase,
         approvalId: approvalRouteFixture.id,
         toolCallId: "tool-inline",
-      },
-    ]);
+      })),
+    );
   });
 
   it("keeps webchat diagnostics approvals as direct pasteable followups", async () => {

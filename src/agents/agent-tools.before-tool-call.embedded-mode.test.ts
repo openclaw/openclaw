@@ -1,6 +1,7 @@
 import { expectDefined } from "@openclaw/normalization-core";
 import { createRequireRecord } from "openclaw/plugin-sdk/test-fixtures";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { onAgentEventForRun } from "../infra/agent-events.js";
 import { setEmbeddedMode } from "../infra/embedded-mode.js";
 import {
   EmbeddedPluginApprovalBroker,
@@ -179,6 +180,47 @@ describe("runBeforeToolCallHook — embedded mode approvals", () => {
       approvalResolution: PluginApprovalResolutions.ALLOW_ONCE,
     });
     expect(mockCallGatewayTool).not.toHaveBeenCalled();
+  });
+
+  it("marks the run as waiting for approval until the plugin's approval is answered", async () => {
+    const broker = embeddedBroker();
+    const ctx = { sessionKey: "agent:main:main", sessionId: "session-main", runId: "run-plugin" };
+    const lifecycle: Array<{
+      sessionKey?: string;
+      sessionId?: string;
+      data: Record<string, unknown>;
+    }> = [];
+    const stop = onAgentEventForRun(ctx.runId, ({ stream, sessionKey, sessionId, data }) => {
+      if (stream === "lifecycle") {
+        lifecycle.push({ sessionKey, sessionId, data });
+      }
+    });
+    try {
+      const outcome = resolveBeforeToolCallApprovalOutcome({
+        result: approvalResult(),
+        toolName: "demo_write",
+        toolCallId: "call-demo-wait",
+        ctx,
+        baseParams: {},
+      });
+      const request = expectDefined(broker.listPending()[0], "pending plugin approval");
+      const event = (phase: string) => ({
+        sessionKey: ctx.sessionKey,
+        sessionId: ctx.sessionId,
+        data: {
+          phase,
+          approvalId: expect.stringMatching(/^plugin-wait:/),
+          toolCallId: "call-demo-wait",
+        },
+      });
+      expect(lifecycle).toEqual([event("waiting-approval")]);
+      expect(broker.resolve(request.id, "deny")).toBe(true);
+      await expect(outcome).resolves.toMatchObject({ blocked: true });
+      expect(lifecycle).toEqual([event("waiting-approval"), event("approval-resolved")]);
+      expect(lifecycle[1]?.data.approvalId).toBe(lifecycle[0]?.data.approvalId);
+    } finally {
+      stop();
+    }
   });
 
   it("does not allow embedded approvals when the broker stops", async () => {

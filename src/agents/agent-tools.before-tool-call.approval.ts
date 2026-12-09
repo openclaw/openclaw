@@ -2,6 +2,7 @@
  * Owns request/wait routing, embedded approval bridging, deferred approvals,
  * timeout classification, and owner-provided approval outcomes.
  */
+import { randomUUID } from "node:crypto";
 import { addTimerTimeoutGraceMs } from "@openclaw/normalization-core/number-coercion";
 import { GatewayClientRequestError } from "../gateway/client.js";
 import { sanitizeApprovalScope } from "../infra/approval-scope.js";
@@ -27,6 +28,7 @@ import {
 } from "../plugins/types.js";
 import { monotonicNow } from "../shared/monotonic-time.js";
 import { isPlainObject } from "../utils.js";
+import { waitForAgentRunApproval } from "./agent-run-approval-wait.js";
 import { resolveToolErrorDiagnostic } from "./agent-tools.before-tool-call.diagnostics.js";
 import type {
   BeforeToolCallFailureDisposition,
@@ -237,9 +239,20 @@ async function requestPluginToolApproval(params: PluginToolApprovalParams): Prom
       )
     : undefined;
   try {
-    return await requestPluginToolApprovalDecision(params, () => {
-      resolved = true;
-    });
+    return await waitForAgentRunApproval(
+      {
+        runId: params.ctx?.runId,
+        sessionKey: params.ctx?.sessionKey,
+        sessionId: params.ctx?.sessionId,
+        // Most routes learn the request's id only with its decision, so the wait has its own.
+        approvalId: `plugin-wait:${randomUUID()}`,
+        toolCallId: params.toolCallId,
+      },
+      () =>
+        requestPluginToolApprovalDecision(params, () => {
+          resolved = true;
+        }),
+    );
   } finally {
     pending = false;
     release?.(resolved);
