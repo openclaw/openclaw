@@ -21,12 +21,11 @@ import {
   SessionVisibilitySchema,
 } from "./sessions-sharing-values.js";
 
-export const SessionYieldWaitReasonSchema = Type.Union([
+const SessionYieldWaitReasonSchema = Type.Union([
   Type.Literal("children"),
   Type.Literal("background-command"),
   Type.Literal("message"),
 ]);
-export type SessionYieldWaitReason = Static<typeof SessionYieldWaitReasonSchema>;
 
 /** Existing directory on a paired session host; never a Gateway-owned checkout. */
 export const SessionDeviceFolderSchema = closedObject({
