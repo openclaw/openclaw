@@ -23,6 +23,7 @@ export type GatewayConfigReloadCandidate = {
 
 export type GatewayConfigReloadTransactionOwnership = {
   isCurrent: () => boolean;
+  hasNewerSourceObservation: () => boolean;
   checkpoint: () => Promise<void>;
   withRestartPreparation: <T>(
     run: (ownership: GatewayConfigReloadTransactionOwnership) => Promise<T>,

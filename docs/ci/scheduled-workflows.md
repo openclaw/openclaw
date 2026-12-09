@@ -959,6 +959,9 @@ remains: a successful named CI gate, or a product check with a successful aggreg
 
 Security/P0/P1, current maintainer authors/assignees, `no-stale`, `bad-barnacle`,
 pinned/hold/in-progress labels and `clawsweeper:queueable-fix` are protected.
+On PRs, `merge-risk: 🚨 security-boundary` describes merge risk; by itself it does
+not block an inactivity warning or closure after the full notice grace. It still
+protects issues and Barnacle’s non-stale responses.
 Issues with `enhancement` retain their existing exemption.
 `clawsweeper:source-repro` and `clawsweeper:fix-shape-clear` describe review evidence,
 not ownership holds. Alone, they do not block the inactivity lifecycle or existing
