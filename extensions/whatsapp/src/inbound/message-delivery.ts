@@ -17,7 +17,7 @@ import { raceWithTimeout } from "openclaw/plugin-sdk/time-runtime";
 import { maybeResolveWhatsAppApprovalReaction } from "../approval-reactions.js";
 import { logWhatsAppVerbose } from "../auto-reply/loggers.js";
 import { warnWhatsAppGroupNotRegistered } from "../auto-reply/monitor/group-registry-warning.js";
-import { resolveComparableIdentity } from "../identity.js";
+import { identitiesOverlap, resolveComparableIdentity } from "../identity.js";
 import { addWhatsAppImagePreviewFields } from "../image-preview.js";
 import { resolveWhatsAppInboundPolicy } from "../inbound-policy.js";
 import { cacheInboundMessageMeta } from "../quoted-message.js";
@@ -74,6 +74,7 @@ type WhatsAppMessageDeliveryOptions = {
   loadConfig?: () => OpenClawConfig;
   verbose: boolean;
   accountId: string;
+  authDir: string;
   sock: WASocket;
   socketSession: WhatsAppAttachedSocketSession;
   groupMetadata: WhatsAppGroupMetadataCacheOwner;
@@ -299,7 +300,7 @@ export function createWhatsAppMessageDeliveryCoordinator(options: WhatsAppMessag
     }
 
     const enriched = await enrichWhatsAppInboundMessage({
-      msg,
+      msg: inbound.groupEdit ? { ...msg, message: inbound.groupEdit.message } : msg,
       sock,
       mediaMaxMb: options.mediaMaxMb,
     });
@@ -388,7 +389,8 @@ export function createWhatsAppMessageDeliveryCoordinator(options: WhatsAppMessag
     const inboundMessage: WhatsAppQueuedInboundMessage = {
       admission: inbound.access.admission,
       event: {
-        id: inbound.id,
+        id: inbound.groupEdit?.id ?? inbound.id,
+        ...(inbound.groupEdit ? { isEdit: true } : {}),
         timestamp,
       },
       payload: {
@@ -438,12 +440,15 @@ export function createWhatsAppMessageDeliveryCoordinator(options: WhatsAppMessag
       readReceipt: deliveryReadReceipt,
       receiveOrder: context.receiveOrder ?? context.receivedAt,
     };
-    if (inboundMessage.event.id) {
+    if (inbound.groupEdit) {
+      inboundMessage.wasMentioned =
+        mentionedJids?.some((jid) => identitiesOverlap({ jid }, self, options.authDir)) ?? false;
+    } else if (inbound.id) {
       const messageAdmission = inboundMessage.admission;
       cacheInboundMessageMeta(
         messageAdmission.accountId,
         inboundMessage.platform.chatJid,
-        inboundMessage.event.id,
+        inbound.id,
         {
           participant: inboundMessage.platform.senderJid,
           participantE164:
@@ -488,9 +493,11 @@ export function createWhatsAppMessageDeliveryCoordinator(options: WhatsAppMessag
       rememberBaileysMessage(msg.key?.remoteJid, msg.key?.id, msg.message);
 
       const receiveOrder = nextReceiveOrder++;
+      // A reaction sent by this Gateway is not the account holder's approval.
+      const skipRecentOutboundEcho = shouldSkipRecentOutboundEcho(msg);
       let approvalReactionResolved = false;
       try {
-        approvalReactionResolved = await resolveApprovalReaction(msg);
+        approvalReactionResolved = !skipRecentOutboundEcho && (await resolveApprovalReaction(msg));
       } catch (error) {
         // Admit this reaction for durable replay without aborting its batch siblings.
         inboundLogger.warn(
@@ -504,7 +511,6 @@ export function createWhatsAppMessageDeliveryCoordinator(options: WhatsAppMessag
 
       const receivedAt = Date.now();
       const skipStaleAppend = shouldSkipStaleAppend(msg, upsert.type);
-      const skipRecentOutboundEcho = shouldSkipRecentOutboundEcho(msg);
       const remoteJid = msg.key?.remoteJid;
       const id = msg.key?.id;
       const durableId =

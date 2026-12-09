@@ -64,6 +64,8 @@ export function createSessionEventReplyDelivery(params: {
   assertEffectCurrent: () => void;
   sourceReplyDelivered: () => boolean;
 }) {
+  const job = params.options.scheduledAutomation?.job;
+  const runStartedAt = job?.state.runningAtMs ?? Date.now();
   const state: {
     delivered: boolean;
     deliveryAttempted: boolean;
@@ -101,6 +103,19 @@ export function createSessionEventReplyDelivery(params: {
       }
       const deliverReply = await prepareSessionEventDelivery(route, params.assertCurrent);
       state.deliveryAttempted = true;
+      if (job?.payload.kind === "agentTurn") {
+        const { resolveStaleCronDeliveryError } =
+          await import("../../cron/isolated-agent/delivery-dispatch-policy.js");
+        const stale = resolveStaleCronDeliveryError({
+          job,
+          runStartedAt,
+          cfgWithAgentDefaults: getSessionEventRuntimeConfig(),
+        });
+        if (stale) {
+          state.deliveryError = stale;
+          return;
+        }
+      }
       const assertDeliveryCurrent = () => {
         params.assertEffectCurrent();
         params.options.scheduledAutomation?.assertDeliveryCurrent?.();

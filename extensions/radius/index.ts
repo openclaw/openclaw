@@ -133,7 +133,6 @@ export default defineSingleProviderPluginEntry({
     buildReplayPolicy: () => ({
       sanitizeToolCallIds: false,
       preserveSignatures: true,
-      appendOnlyRuntimeContext: true,
       dropThinkingBlocks: false,
       dropReasoningFromHistory: false,
     }),

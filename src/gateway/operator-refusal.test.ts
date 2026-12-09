@@ -23,6 +23,8 @@ const SENTENCES = {
     "I did not start this request. Your role on this Gateway does not include this agent. Choose an allowed agent, or ask a Gateway admin to add it to your role.",
   "sandbox-required":
     "I did not start this request. Your role requires a sandboxed session. Create a new sandboxed session, then start the task there.",
+  "automation-host-sandbox-required":
+    "I did not start this request. This automation runs on the computer running OpenClaw, but your role requires a sandbox. Create an agent-turn automation in a sandboxed session.",
   "tool-policy-denies":
     "I did not start this request. This session's current tool policy does not allow it. Ask a Gateway admin to change the session's tool policy, or use another session.",
   "channel-access-ended":
@@ -61,6 +63,8 @@ const SENTENCES = {
     "I did not start this request. The automation's human owner no longer exists. Ask an administrator to select a new owner on the Automations page before running it again.",
   "workspace-not-owned":
     "I did not start this request. Only the person who started this conversation or an administrator can restore its workspace. Ask an administrator to restore this workspace, or start a new conversation.",
+  "creator-read-shared-audience":
+    "I did not start this request. Other people can read this conversation, and your other sessions may be private to you. Ask me again in a Draft session, which only you can read.",
 } satisfies Record<OperatorRefusalCause, string>;
 
 async function runRefusedTool(failure: () => unknown) {

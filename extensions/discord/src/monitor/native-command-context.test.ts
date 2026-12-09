@@ -1,6 +1,7 @@
 import { ChannelType } from "discord-api-types/v10";
 import { buildChannelInboundEventContext } from "openclaw/plugin-sdk/channel-inbound";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { resolveDiscordGroupToolPolicy } from "../group-policy.js";
 import { CommandInteraction, createInteraction } from "../internal/interactions.js";
 import {
   createInternalInteractionPayload,
@@ -138,8 +139,8 @@ describe("buildDiscordNativeInteractionContext", () => {
       }).effectiveRoute,
       sessionPrefix: "discord:slash",
       channelContext: {
-        channelName: undefined,
-        channelSlug: "",
+        channelName: "Ops Room",
+        channelSlug: "ops-room",
         rawChannelId: "chan-1",
         memberRoleIds: ["admin"],
         isDirectMessage: false,
@@ -186,6 +187,20 @@ describe("buildDiscordNativeInteractionContext", () => {
       Timestamp: 456,
     });
     expect(ctx.ConversationToolPolicy).toEqual(isThread ? { deny: ["exec"] } : undefined);
+    expect(
+      resolveDiscordGroupToolPolicy({
+        cfg: {
+          channels: {
+            discord: {
+              guilds: { "*": { channels: { "ops-room": { tools: { deny: ["exec"] } } } } },
+            },
+          },
+        },
+        groupId: "chan-1",
+        groupChannel: ctx.GroupChannel ?? ctx.GroupSubject,
+        groupSpace: ctx.GroupSpace,
+      }),
+    ).toEqual(isThread ? undefined : { deny: ["exec"] });
     expect(ctx.MessageThreadId).toBe(isThread ? "chan-1" : undefined);
     expect(ctx.ThreadParentId).toBe(isThread ? "parent-1" : undefined);
     expect(ctx.ChannelPromptContext).toBeUndefined();

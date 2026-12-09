@@ -195,7 +195,9 @@ it("keeps a screenshot-free browser usable without reporting a load failure", as
   await waitForSolid(() => expect(panel.activeHostedTabId).toBe("t1"));
   await flush();
   await panel.updateComplete;
-  expect(panel.textContent).toContain("This browser does not provide a visual preview.");
+  expect(
+    getQueriesForElement(panel).queryByText("This browser doesn’t provide a page preview."),
+  ).not.toBeNull();
   const input = panel.querySelector<HTMLInputElement>(".bp-url")!;
   expect(input.value).toBe("https://example.test/article");
   const typedUrl = "https://example.test/typed";
@@ -547,13 +549,19 @@ it.each(["navigation_blocked", "navigation_check_failed"] as const)(
       const beforeBlocked = gateway.request.mock.calls.length;
       panel.selectHostedTab("t1");
       await panel.updateComplete;
-      expect(status()?.textContent).toContain("Select another tab");
+      expect(status()?.textContent).toContain(
+        "Browser rules block this address. Select another tab or enter an allowed address.",
+      );
       expect(gateway.request).toHaveBeenCalledTimes(beforeBlocked);
       await panel.closeHostedTab("t1");
       await waitForTitle(panel, "Allowed");
       expect(panel.hostedTabs.map((tab) => tab.id)).toEqual(["t2"]);
     } else {
-      await waitForSolid(() => expect(status()?.textContent).toContain("Refresh to try again."));
+      await waitForSolid(() =>
+        expect(status()?.textContent).toContain(
+          "Couldn’t verify this tab’s address. Select Reload to try again.",
+        ),
+      );
       expect(panel.textContent).toContain("Kept title");
       expect(panel.querySelector(".bp-shot")).toBeNull();
       expect(
@@ -590,7 +598,7 @@ it.each(["/screenshot", "/act"])(
     );
     expect(panel.querySelector(".bp-shot")).toBeNull();
     expect(panel.querySelector('.bp-viewport [role="status"]')?.textContent).toContain(
-      "Select another tab",
+      "Browser rules block this address.",
     );
     expect(panel.querySelector<HTMLInputElement>(".bp-url")?.value).toBe("");
     expect(panel.hostedTabs[0]?.url).toBe("");

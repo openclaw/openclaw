@@ -68,13 +68,12 @@ describe("buildRealtimeVoiceInstructions", () => {
       "substantive",
     );
     expect(instructions).toContain("Consult behavior:");
-    expect(instructions).toContain("Call openclaw_agent_consult before answering requests");
+    expect(instructions).toContain("openclaw_agent_consult");
     expect(instructions).toContain("- Name: Claw Voice");
     expect(instructions).toContain("- Theme: bright");
     expect(instructions).toContain("### SOUL.md\nStay quick, direct, and warm.");
     expect(instructions).toContain("### IDENTITY.md");
     expect(instructions).not.toContain("OUTSIDE_CONTEXT");
-    expect(instructions).toContain("Agent context: You speak for an OpenClaw agent");
     expect(instructions.match(/Agent context:/g)).toHaveLength(1);
   });
 

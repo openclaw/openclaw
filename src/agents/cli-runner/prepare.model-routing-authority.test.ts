@@ -1,5 +1,4 @@
 // Exercises CLI routing receipts at the exact post-admission dispatch boundary.
-import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { configureExecutionDecisionWorkSink } from "../../audit/execution-decision-work.js";
 import type { ExecutionDecisionWork } from "../../audit/execution-decision-work.types.js";
@@ -14,7 +13,6 @@ import {
   type PreparedAgentRunAdmission,
 } from "../admitted-run-context.js";
 import { createTestOperatorAuthority } from "../admitted-run-context.test-support.js";
-import { persistAuthProfileBatch } from "../auth-profiles/upsert-with-lock.js";
 import { testing as cliBackendsTesting } from "../cli-backends.test-support.js";
 import {
   buildDefaultTestCliBackend,
@@ -27,7 +25,12 @@ import {
 } from "../context-cache.js";
 import { resetContextWindowCacheForTest } from "../context.test-support.js";
 import { prepareOperatorModelPolicy } from "../operator-model-policy.js";
-import { resolveCliChildEnv } from "./execution-env.js";
+import { executePreparedCliRun } from "./execute.js";
+import {
+  createManagedRun,
+  createSuccessfulProcessExit,
+  supervisorSpawnMock,
+} from "./execute.test-support.js";
 import { mockCliMcpPreparation } from "./prepare-mcp.test-support.js";
 import { prepareCliRunContext } from "./prepare.js";
 import {
@@ -119,58 +122,28 @@ describe("CLI model-routing receipt authority", () => {
     await fixture.cleanup();
   });
 
-  it.each(["native", "session-reminder", "selected", "automatic"] as const)(
-    "keeps host provider credentials out of a scheduled run on the CLI's own login (%s)",
-    async (kind) => {
-      const agentDir = path.join(fixture.session.dir, "credential-owner");
-      const profileId = "test-cli:current";
-      await persistAuthProfileBatch({
-        agentDir,
-        profiles: [
-          {
-            profileId,
-            credential: { type: "api_key", provider: "test-cli", key: "synthetic-cron-key" },
-          },
-        ],
-      });
-      cliBackendsTesting.setDepsForTest({
-        resolvePluginSetupCliBackend: () => undefined,
-        resolveRuntimeCliBackends: () => [
-          {
-            ...buildDefaultTestCliBackend(),
-            authEpochMode: "profile-only",
-            autoSelectAuthProfile: kind === "automatic",
-            prepareExecution: vi.fn(async () => undefined),
-          },
-        ],
-      });
-      await withEnvAsync({ ANTHROPIC_API_KEY: "synthetic-host-key" }, async () => {
-        const prepared = await fixture.prepare({
-          agentDir,
-          trigger: "cron",
-          ...(kind === "selected" ? { authProfileId: profileId } : {}),
-          ...(kind === "session-reminder" ? { followsSessionAccount: true } : {}),
-        });
-        const { env } = resolveCliChildEnv(prepared.preparedBackend, prepared.params);
-        if (kind === "native") {
-          // No stored profile: the CLI's own login, without the host's provider key.
-          expect(prepared.effectiveAuthProfileId).toBeUndefined();
-          expect(prepared.params.nativeAuthOnly).toBe(true);
-          expect(env).not.toHaveProperty("ANTHROPIC_API_KEY");
-        } else if (kind === "session-reminder") {
-          // A reminder that follows its session's own account keeps the host environment.
-          expect(prepared.effectiveAuthProfileId).toBeUndefined();
-          expect(prepared.params.nativeAuthOnly).toBeUndefined();
-          expect(env.ANTHROPIC_API_KEY).toBe("synthetic-host-key");
-        } else {
-          // A selected stored profile is forwarded like a chat turn.
-          expect(prepared.effectiveAuthProfileId).toBe(profileId);
-          expect(prepared.params.nativeAuthOnly).toBeUndefined();
-          expect(env.ANTHROPIC_API_KEY).toBe("synthetic-host-key");
-        }
-      });
-    },
-  );
+  it("gives a scheduled run the same CLI child environment names as a chat turn", async () => {
+    cliBackendsTesting.setDepsForTest({
+      resolvePluginSetupCliBackend: () => undefined,
+      resolveRuntimeCliBackends: () => [
+        { ...buildDefaultTestCliBackend(), prepareExecution: vi.fn(async () => undefined) },
+      ],
+    });
+    await withEnvAsync({ ANTHROPIC_API_KEY: "synthetic-host-key" }, async () => {
+      // Names only: the child environment the supervisor receives for each trigger.
+      const childEnvNames = async (trigger: "cron" | "user") => {
+        supervisorSpawnMock.mockClear();
+        supervisorSpawnMock.mockResolvedValueOnce(
+          createManagedRun({ ...createSuccessfulProcessExit(), stdout: "ok" }),
+        );
+        await executePreparedCliRun(await fixture.prepare({ trigger }));
+        return Object.keys(supervisorSpawnMock.mock.calls[0]?.[0].env ?? {}).toSorted();
+      };
+      const chat = await childEnvNames("user");
+      expect(chat).toContain("ANTHROPIC_API_KEY");
+      expect(await childEnvNames("cron")).toEqual(chat);
+    });
+  });
 
   it("checks the logical model before dispatch", async () => {
     const config = { agents: { defaults: { model: "fixture/allowed" } } };

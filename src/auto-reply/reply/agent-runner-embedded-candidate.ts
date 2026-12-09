@@ -6,7 +6,6 @@ import type {
 import { runEmbeddedAgent } from "../../agents/embedded-agent.js";
 import { resolveAgentHarnessPolicy } from "../../agents/harness/policy.js";
 import type { ReplyDeliveryState } from "../../agents/reply-completion.js";
-import type { CompactionRequestBudget } from "../../agents/sessions/compaction/preparation.types.js";
 import { resolveGroupSessionKey } from "../../config/sessions.js";
 import { readSessionEntryInWorker } from "../../config/sessions/session-entry-read-runtime.js";
 import { logVerbose } from "../../globals.js";
@@ -29,6 +28,7 @@ import type { AgentFallbackCandidateCommonParams } from "./agent-runner-fallback
 import { runMemoryFlushIfNeeded } from "./agent-runner-memory.js";
 import { buildFallbackCandidateTurnParams } from "./agent-runner-run-params.js";
 import { buildEmbeddedRunExecutionParams } from "./agent-runner-utils.js";
+import { shouldBridgePreambleEvents } from "./get-reply.types.js";
 import type { DirectBlockDelivery } from "./reply-delivery.js";
 import { resolveReplyOperationTerminationFields } from "./reply-operation-abort.js";
 import {
@@ -54,7 +54,6 @@ export async function runEmbeddedFallbackCandidate(
 ): Promise<{
   result: Awaited<ReturnType<typeof runEmbeddedAgent>>;
   maintenanceAuthProfile?: CompletedAgentAuthSelection;
-  compactionRequestBudget?: CompactionRequestBudget;
 }> {
   const turn = params.turn;
   const resolveReplyDeliveryFacts: NonNullable<
@@ -78,7 +77,6 @@ export async function runEmbeddedFallbackCandidate(
     return { source, terminal };
   };
   let maintenanceAuthProfile: CompletedAgentAuthSelection | undefined;
-  let compactionRequestBudget: CompactionRequestBudget | undefined;
   const sourceReplyDeliveryRuntime = readSourceReplyDeliveryRuntime(params.candidateRun);
   const candidateRun = {
     ...params.candidateRun,
@@ -229,9 +227,6 @@ export async function runEmbeddedFallbackCandidate(
         onCompactionAccounting: (fact) => {
           compactionAccounting = fact;
         },
-        onCompactionRequestBudget: (budget) => {
-          compactionRequestBudget = budget;
-        },
         onDeferredLifecycleOwner: params.deferredLifecycle.adopt,
         onDeferredLifecycleAbort: params.deferredLifecycle.abort,
         onRetryWait: params.deferredLifecycle.beginRetryWait,
@@ -272,11 +267,25 @@ export async function runEmbeddedFallbackCandidate(
           }
           return params.presentation.presentPartialReply(payload, "embedded");
         },
-        onAssistantMessageStart: async () => {
+        onAssistantMessageStart: async (assistantMessageIndex) => {
           await params.presentation.presentWithTyping(turn.typingSignals.signalMessageStart(), () =>
-            turn.opts?.onAssistantMessageStart?.(),
+            turn.opts?.onAssistantMessageStart?.(assistantMessageIndex),
           );
         },
+        // Block streaming already delivers this text as a durable block.
+        onCommentaryText:
+          turn.opts?.onItemEvent &&
+          shouldBridgePreambleEvents(turn.opts) &&
+          !turn.blockStreamingEnabled
+            ? async ({ itemId, text }) => {
+                await turn.opts?.onItemEvent?.({
+                  itemId,
+                  kind: "preamble",
+                  phase: "end",
+                  progressText: text,
+                });
+              }
+            : undefined,
         onReasoningStream:
           turn.typingSignals.shouldStartOnReasoning || turn.opts?.onReasoningStream
             ? async (payload) => {
@@ -382,7 +391,6 @@ export async function runEmbeddedFallbackCandidate(
     return {
       result,
       maintenanceAuthProfile,
-      compactionRequestBudget,
     };
   } finally {
     // Runtime event/result counts are observable, but cannot prove a durable write target.

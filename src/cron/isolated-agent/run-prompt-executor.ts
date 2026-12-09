@@ -15,6 +15,7 @@ import { runEmbeddedAgentEntry } from "../../agents/embedded-agent-runner/run-en
 import { createDeferredEmbeddedRunLifecycleManager } from "../../agents/embedded-agent-runner/run/deferred-lifecycle-owner.js";
 import type { FastModeAutoProgressState } from "../../agents/fast-mode.js";
 import { runAgentHarnessBeforeMessageWriteHook } from "../../agents/harness/hook-helpers.js";
+import { scheduledKnowledgeScribeBindings } from "../../agents/knowledge-scribe-scope.js";
 import {
   getGeneratedMediaTaskIdsForSessionKey,
   hasNewGeneratedMediaTaskForSessionKey,
@@ -250,6 +251,7 @@ export function createCronPromptExecutor(
         cfg: params.cfgWithAgentDefaults,
         provider: params.liveSelection.provider,
         model: params.liveSelection.model,
+        sessionEntry: params.cronSession.sessionEntry,
         requestedRouteResolution: "resolved",
         cyberAccessProgram: params.job.cyberAccessProgram,
         agentDir: params.agentDir,
@@ -423,6 +425,7 @@ export function createCronPromptExecutor(
             agentId: params.agentId,
             trigger,
             jobId: params.job.id,
+            toolBindings: scheduledKnowledgeScribeBindings(job),
             // Embedded, Codex and CLI candidates share this one sender bit for the run;
             // the CLI loopback reads the same decision from the run's context.
             ...cronAdmission.scheduledSender,

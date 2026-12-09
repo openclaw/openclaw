@@ -208,6 +208,7 @@ describe("session row transcript backfill", () => {
           database: sessionDatabaseOptions(params),
           env: process.env,
           sessionKeys: [params.sessionKey],
+          transcript: true,
         }).rows[0];
       await sessionAccessor.persistSessionTranscriptTurn(params, {
         messages: [
@@ -338,6 +339,7 @@ describe("session row transcript backfill", () => {
             database: options,
             env: process.env,
             sessionKeys: [params.sessionKey],
+            transcript: true,
           }).rows[0];
         const fields = expectDefined(backfillInDatabase(params), "seeded transcript fields");
         runOpenClawAgentWriteTransaction(({ db }) => {
@@ -350,7 +352,10 @@ describe("session row transcript backfill", () => {
             params.sessionId,
           );
         }, options);
-        expect(readFacts()?.transcriptAssistantMessage).toBe("unknown");
+        expect(readFacts()?.transcriptAssistantMessage).toEqual({
+          text: "The rollout is verified.",
+          timestamp: 100,
+        });
         await expect(backfillSessionRowTranscriptFields(params)).resolves.toMatchObject({
           lastAssistantMessage: { text: "The rollout is verified.", timestamp: 100 },
         });
@@ -613,6 +618,7 @@ describe("session row transcript backfill", () => {
           database: options,
           env: process.env,
           sessionKeys: [params.sessionKey],
+          transcript: true,
         }).rows[0];
       const transcriptMtimeMs = runOpenClawAgentWriteTransaction(({ db }) => {
         db.prepare(
@@ -626,7 +632,7 @@ describe("session row transcript backfill", () => {
         }
         return row.transcript_updated_at;
       }, options);
-      expect(readFacts()?.transcriptPreview).toBeUndefined();
+      expect(readFacts()?.transcriptPreview).toBe("Found the slow query");
       await expect(backfillSessionRowTranscriptFields(params)).resolves.toEqual({
         hasMessages: true,
         lastMessagePreview: "Found the slow query",
@@ -659,7 +665,7 @@ describe("session row transcript backfill", () => {
           .db.prepare("SELECT transcript_updated_at FROM session_windows WHERE session_id = ?")
           .get(params.sessionId),
       ).toEqual({ transcript_updated_at: transcriptMtimeMs + 1 });
-      expect(readFacts()?.transcriptPreview).toBeUndefined();
+      expect(readFacts()?.transcriptPreview).toBe("Imported next");
       await expect(backfillSessionRowTranscriptFields(params)).resolves.toEqual({
         hasMessages: true,
         lastMessagePreview: "Imported next",

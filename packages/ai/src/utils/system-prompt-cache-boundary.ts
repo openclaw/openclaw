@@ -152,7 +152,6 @@ export function splitSystemPromptCacheBoundaryForWire(
     : { stablePrefix: wireText, dynamicSuffix: "" };
 }
 
-/** Keep explicit cache breakpoints while removing relocation metadata. */
 export function stripSystemPromptRelocatableBoundary(text: string): string {
   // The closing marker carries its own leading newline and is dropped whole:
   // the prompt builder closes the region on its last line, so substituting a

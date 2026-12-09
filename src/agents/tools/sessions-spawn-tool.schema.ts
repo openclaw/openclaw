@@ -115,7 +115,7 @@ function buildSessionsSpawnToolSchema(params: {
           collect: Type.Optional(
             Type.Boolean({
               description:
-                "Swarm collector child for large parallel fan-out or required in-turn result collection; collect with agents_wait, no completion notification.",
+                "Swarm collector child for large parallel fan-out or required in-turn result collection; collect with agents_wait using the returned runId in ids, no completion notification.",
             }),
           ),
           outputSchema: Type.Optional(

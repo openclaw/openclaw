@@ -247,12 +247,12 @@ This is the deterministic model-bound layer stack OpenClaw can snapshot for the 
     "roughTokens": 0
   },
   "dynamicToolsJson": {
-    "chars": 109482,
-    "roughTokens": 27371
+    "chars": 104287,
+    "roughTokens": 26072
   },
   "openClawBaseInstructions": {
-    "chars": 6267,
-    "roughTokens": 1567
+    "chars": 6280,
+    "roughTokens": 1570
   },
   "openClawDeveloperInstructions": {
     "chars": 3366,
@@ -263,12 +263,12 @@ This is the deterministic model-bound layer stack OpenClaw can snapshot for the 
     "roughTokens": 0
   },
   "totalTextOnly": {
-    "chars": 11800,
-    "roughTokens": 2950
+    "chars": 11813,
+    "roughTokens": 2954
   },
   "totalWithDynamicToolsJson": {
-    "chars": 121284,
-    "roughTokens": 30321
+    "chars": 116102,
+    "roughTokens": 29026
   },
   "userInputText": {
     "chars": 879,
@@ -285,7 +285,7 @@ You are a personal assistant running inside OpenClaw.
 ## Execution Bias
 - Act on actionable requests with available tools; policy and approvals gate risk, so do not pre-refuse or ask unneeded permission. Explicit skill gates, user instructions, prior authorization, safety, and tool policy stay authoritative.
 - Advance with tools or ask one blocking question; never stop at a plan when tools can act.
-- Retry weak/empty lookups with varied queries/paths/sources before concluding; live-check mutable facts (files, git, time, versions, services, processes, packages).
+- Retry weak/empty lookups with varied queries/paths/sources before concluding; live-check mutable facts (files, git, versions, services, processes, packages).
 - Ground final claims in evidence or a named blocker; on long work, send a brief update and continue.
 
 ## Promised Work
@@ -300,7 +300,7 @@ Follow each spawn's accepted completion mode: collectors need explicit result co
 Treat subagent outputs as reports to synthesize.
 
 ## Tool Call Style
-- Run routine low-risk calls silently; narrate only complex, sensitive/destructive, or requested steps.
+- Before each tool batch, tell the user in one short sentence what you are doing next (e.g. "Checking the config first.").
 - Prefer first-class tools over asking the user to run equivalent CLI/slash commands.
 - `/approve` is user-only (never via shell/tool); `allow-once` covers only that exact command. Keep exact full command previews (chains/multiline included) apart from `/approve`; never use a script as an approval id.
 

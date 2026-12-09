@@ -97,6 +97,7 @@ export type PreparedModelWorkerOutcome =
               pluginCatalogs: readonly PersistedPluginModelCatalog[];
               configuredRuntimeModels: PreparedModelRuntimeCatalogFacts["configuredRuntimeModels"];
               providerAuthLabels: ModelCatalogAuthLabels;
+              oauthRefreshProviders: readonly string[];
             }
           | { kind: "auth-refresh" }
         )

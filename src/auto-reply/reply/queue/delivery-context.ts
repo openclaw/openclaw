@@ -2,7 +2,7 @@ import { expectDefined, stableStringify } from "@openclaw/normalization-core";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import type { RuntimeContextFragment } from "../../../agents/internal-runtime-context.js";
 import { resolveRequesterPrincipalKey } from "../../../agents/requester-origin.js";
-import { withSandboxRuntimeStatusInWorker } from "../../../agents/sandbox/runtime-status.js";
+import { readSandboxRuntimeStatusesForDelivery } from "../../../agents/sandbox/runtime-status.js";
 import { withPreparedSessionCapabilityRead } from "../../../agents/subagents/spawn/subagent-session-store.js";
 import { readToolAllowlistIntersection } from "../../../agents/tool-policy.js";
 import { normalizeChatType } from "../../../channels/chat-type.js";
@@ -193,40 +193,49 @@ export async function prepareNextDeliveryGroup(
   if (items.length <= 1) {
     return { items, assertCurrent };
   }
-  const policyItems = items.filter((item) => item.run.gatewayUiCommandTarget && !item.disableTools);
-  const source = { env: { ...process.env }, cwd: process.cwd(), assertCurrent };
-  const statuses = await Promise.all(
-    policyItems.map(({ run }) =>
-      withSandboxRuntimeStatusInWorker(
-        {
+  const first = items[0]!.run;
+  const hasPersonalTools = (item: FollowupRun) =>
+    Boolean(item.run.gatewayUiCommandTarget && !item.disableTools);
+  // Identical captured sandbox inputs need no store read unless personal tools need a target.
+  const needsSandboxRead = items.some((item) => {
+    const { run } = item;
+    return (
+      hasPersonalTools(item) ||
+      run.agentId !== first.agentId ||
+      run.sessionKey !== first.sessionKey ||
+      run.runtimePolicySessionKey !== first.runtimePolicySessionKey ||
+      run.config.session !== first.config.session ||
+      run.config.agents !== first.config.agents ||
+      run.config.tools?.sandbox !== first.config.tools?.sandbox
+    );
+  });
+  const statuses = needsSandboxRead
+    ? await readSandboxRuntimeStatusesForDelivery(
+        items.map(({ run }) => ({
           cfg: run.config,
           agentId: run.agentId,
           sessionKey: run.sessionKey,
           classificationSessionKey: run.runtimePolicySessionKey ?? run.sessionKey,
-        },
-        source,
-        async (prepared) => prepared,
-      ),
-    ),
-  );
+        })),
+        { ...process.env },
+        assertCurrent,
+      )
+    : undefined;
   return await withPreparedSessionCapabilityRead(() => {
     const group: FollowupRun[] = [];
     let firstKey: string | undefined;
-    for (const item of items) {
-      const index = policyItems.indexOf(item);
+    for (const [index, item] of items.entries()) {
+      const status = statuses && expectDefined(statuses[index], "prepared sandbox status");
       const profile =
-        index < 0
-          ? undefined
-          : resolveReplyToolAuthorityContext(
-              item,
-              undefined,
-              expectDefined(statuses[index], "prepared sandbox status"),
-            ).capabilityProfile;
+        status && hasPersonalTools(item)
+          ? resolveReplyToolAuthorityContext(item, undefined, status).capabilityProfile
+          : undefined;
       const storageKey = resolveFollowupDeliveryStorageKey(item);
       const personalTargets = profile ? resolveReplyPersonalToolTargets(item, profile) : undefined;
       const key = JSON.stringify([
         storageKey,
-        personalTargets ? stableStringify(personalTargets.screenTarget ?? null) : "null",
+        status?.deliveryPolicyKey,
+        personalTargets ? stableStringify(personalTargets.screenTarget ?? null) : undefined,
         personalTargets?.themeProfileId ?? "",
       ]);
       if (firstKey !== undefined && key !== firstKey) {
@@ -282,9 +291,11 @@ function collectCurrentInboundContext(items: FollowupRun[]): FollowupRun["curren
   if (items.length <= 1) {
     return contexts[0]?.context;
   }
-  const renderField = (field: "text" | "resumableText") => {
+  const renderField = (field: "text" | "resumableText", assessed = false) => {
     const blocks = contexts.flatMap(({ context, index }) => {
-      const value = context[field];
+      const value = assessed
+        ? (context.participationAssessed?.text ?? context.text)
+        : context[field];
       return value ? [`Queued #${index + 1} context:\n${value}`] : [];
     });
     return blocks.length > 0 ? blocks.join("\n\n") : undefined;
@@ -300,6 +311,18 @@ function collectCurrentInboundContext(items: FollowupRun[]): FollowupRun["curren
   return {
     text,
     ...(resumableText ? { resumableText } : {}),
+    ...(contexts.some(({ context }) => context.participationAssessed)
+      ? {
+          participationAssessed: {
+            text: renderField("text", true)!,
+            fragments: contexts.flatMap(({ context, index }) => [
+              { kind: "runtime-instruction" as const, text: `Queued #${index + 1} context:` },
+              ...(context.participationAssessed?.fragments ??
+                context.fragments ?? [{ kind: "conversation-data" as const, text: context.text }]),
+            ]),
+          },
+        }
+      : {}),
     fragments: contexts.flatMap(({ context, index }) => {
       const fragments: RuntimeContextFragment[] = [
         { kind: "runtime-instruction", text: `Queued #${index + 1} context:` },
@@ -351,7 +374,7 @@ function collectReplyDisposition(
   };
 }
 
-export function collectRuntimeMetadata(items: FollowupRun[], abortSignal?: AbortSignal) {
+export function collectRuntimeMetadata(items: InternalFollowupRun[], abortSignal?: AbortSignal) {
   const currentTurnSource = items.find(
     (item) =>
       item.currentInboundEventKind === "room_event" ||
@@ -366,6 +389,10 @@ export function collectRuntimeMetadata(items: FollowupRun[], abortSignal?: Abort
       ? [item.runObservers.onAgentRunTerminalOutcome]
       : [],
   );
+  const groupParticipation =
+    items.length > 0 && items.every((item) => item.groupParticipation)
+      ? items.at(-1)?.groupParticipation
+      : undefined;
   const deliveryCorrelations = items.flatMap((item) => item.deliveryCorrelations ?? []);
   const callbackCustodies = items.flatMap((item) => {
     const custody = item[replyCallbackCustody];
@@ -379,6 +406,7 @@ export function collectRuntimeMetadata(items: FollowupRun[], abortSignal?: Abort
     ).values(),
   ];
   return {
+    groupParticipation,
     sourceTurnId: authoritySource?.sourceTurnId,
     createChannelCronAuthority: authoritySource?.createChannelCronAuthority,
     createPersonalCronEditor: authoritySource?.createPersonalCronEditor,

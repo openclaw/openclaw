@@ -134,6 +134,42 @@ struct ChatViewModelOlderHistoryTests {
         #expect(model.messages.map { $0.sourceMetadata?.seq } == [1, 2, 3])
     }
 
+    @Test(arguments: [false, true]) @MainActor
+    func `adopted alias releases source only after last row leaves`(sharedSource: Bool) async {
+        let newest = historyRow("newest", id: "newest", seq: 4)
+        let canonical = AnyCodable([
+            "role": "user",
+            "content": [["type": "text", "text": "canonical"]],
+            "timestamp": 2000,
+            "idempotencyKey": "send-1",
+            "__openclaw": ["id": "canonical", "seq": 2],
+        ])
+        let former = historyRow("former source", id: "former", seq: 1)
+        let prefix = sharedSource ? [former] : []
+        let (_, model) = self.fixture(
+            newest: [historyPage(prefix + [newest], olderCursor: "page-1")],
+            older: [
+                "page-1": historyPage([canonical, newest], olderCursor: "page-2"),
+                "page-2": historyPage([former, canonical]),
+            ])
+        defer { model.detachTransport() }
+        #expect(await model.refreshHistoryAfterRun().applied)
+        let alias = OpenClawChatMessage(
+            role: "user",
+            content: [.init(type: "text", text: "optimistic")],
+            timestamp: nil,
+            transcriptMessageID: "former",
+            idempotencyKey: "send-1")
+        model.appendMessage(alias)
+
+        #expect(await model.loadOlderHistory())
+        #expect(model.messages.first?.id == alias.id)
+        #expect(model.messages.first?.transcriptMessageID == "canonical")
+        #expect(await model.loadOlderHistory() == !sharedSource)
+        #expect(Self.texts(model) == (sharedSource ? ["canonical", "former source", "newest"] :
+                ["former source", "canonical", "newest"]))
+    }
+
     @Test @MainActor
     func `reading position is recorded before older rows are published`() async {
         let (_, model) = self.fixture(
