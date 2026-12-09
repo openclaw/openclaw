@@ -37,6 +37,7 @@ const serialGatewayFiles =
   `browser-pair-code browser-talk-end-detach chat-github-tool-surface chat-provider-failure-cause chat-send-leaf-ancestor chat-steer-deferred-custody chat-stop-external-run chat-steer-send-now chat-video-original chat-yield-pending-reply deepseek-search desktop-resize gateway-fresh-visit guest-owner-filter labs-graduation plugin-inline-view session-management.new-nested theme-startup template-upload`
     .split(/\s+/u)
     .concat(
+      "chat-attachment-reconnect",
       "required-human-action",
       "model-provider-remove-offline",
       "model-setup-agent",
@@ -46,7 +47,6 @@ const serialGatewayFiles =
     .map((name) => `ui/src/e2e/${name}.real-gateway.e2e.test.ts`)
     .concat("ui/src/e2e/mcp-app-conformance.e2e.test.ts");
 const sharedSerialGatewayFiles = [
-  "ui/src/e2e/chat-attachment-reconnect.real-gateway.e2e.test.ts",
   "ui/src/e2e/home-readonly.real-gateway.e2e.test.ts",
   "ui/src/e2e/guest-sidebar-pins.real-gateway.e2e.test.ts",
   "ui/src/e2e/guest-typing.real-gateway.e2e.test.ts",
