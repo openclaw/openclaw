@@ -26,6 +26,8 @@ import {
 } from "../../context-engine/registry.test-support.js";
 import { emitAgentEvent } from "../../infra/agent-events.js";
 import * as childRuntime from "../../infra/child-runtime-viability.js";
+import { saveExecApprovals } from "../../infra/exec-approvals-store.test-support.js";
+import { readExecApprovalsSnapshot } from "../../infra/exec-approvals.js";
 import { buildSystemRunApprovalBinding } from "../../infra/system-run-approval-binding.js";
 import { resetLogger, setLoggerOverride } from "../../logging.js";
 import { createDeferredCore } from "../../shared/deferred.js";
@@ -1494,11 +1496,57 @@ describe("exec approval handlers", () => {
     );
   });
 
+  it("derives once-only decisions from Gateway host policy without caller restrictions", async (testContext) => {
+    const previous = readExecApprovalsSnapshot().file;
+    saveExecApprovals({ version: 1, defaults: { allowAlways: false } });
+    try {
+      await withRequestedExecApproval(
+        testContext,
+        { request: { host: "gateway", agentId: "main", ask: "on-miss", twoPhase: true } },
+        async (approval) => {
+          expect(approval.request.allowedDecisions).toEqual(["allow-once", "deny"]);
+          const rejected = await resolveExecApprovalForTest({
+            ...approval,
+            decision: "allow-always",
+          });
+          expectApprovalError(rejected, {
+            message: "allow-always is unavailable for this command",
+          });
+          expect((await approval.manager.getSnapshot(approval.id))?.decision).toBeUndefined();
+          const allowed = await resolveExecApprovalForTest({ ...approval, decision: "allow-once" });
+          await approval.requestPromise;
+          expect(allowed).toHaveBeenCalledWith(true, { ok: true }, undefined);
+          expect(readExecApprovalsSnapshot().file.agents?.main?.allowlist ?? []).toEqual([]);
+        },
+      );
+    } finally {
+      saveExecApprovals(previous);
+    }
+  });
+
   it.for([
     {
       name: "keeps deny available when allow-always is unavailable",
       request: { unavailableDecisions: ["allow-always"] },
       fallbackDecision: "deny" as const,
+    },
+    {
+      name: "derives node restrictions from the prepared host policy",
+      request: {
+        ask: "on-miss",
+        systemRunPlan: {
+          ...defaultExecApprovalRequestParams.systemRunPlan,
+          policySnapshot: {
+            security: "allowlist",
+            ask: "on-miss",
+            askFallback: "deny",
+            autoAllowSkills: false,
+            allowAlways: false,
+            allowlistRules: [],
+          },
+        },
+      },
+      fallbackDecision: "allow-once" as const,
     },
   ])("$name", async ({ request, fallbackDecision }, testContext) => {
     await withRequestedExecApproval(

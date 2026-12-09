@@ -1236,6 +1236,7 @@ export function registerExecApprovalsCli(program: Command) {
         !agent.ask &&
         !agent.askFallback &&
         agent.autoAllowSkills === undefined &&
+        agent.allowAlways === undefined &&
         !agent.mcpTools?.length
       ) {
         const agents = { ...file.agents };

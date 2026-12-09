@@ -770,6 +770,17 @@ async function executeSystemRunPhase(
     return;
   }
 
+  if (
+    phase.policy.approvalDecision === "allow-always" &&
+    phase.evaluationPolicySnapshot.allowAlways === false
+  ) {
+    await phase.deny(
+      "SYSTEM_RUN_DENIED: allow-always is disabled by host policy",
+      "approval-required",
+    );
+    return;
+  }
+
   const allowAlwaysDecision =
     phase.policy.approvalDecision === "allow-always"
       ? await resolveAllowAlwaysPersistenceDecision({

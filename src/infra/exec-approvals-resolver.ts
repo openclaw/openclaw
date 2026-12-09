@@ -1,6 +1,7 @@
 // Resolves normalized exec approval policy without persistence side effects.
 import {
   DEFAULT_ASK,
+  DEFAULT_ALLOW_ALWAYS,
   DEFAULT_AUTO_ALLOW_SKILLS,
   DEFAULT_EXEC_APPROVAL_ASK_FALLBACK,
   DEFAULT_SECURITY,
@@ -41,10 +42,11 @@ export function resolveExecApprovalsFromFileInternal(params: {
     ask: defaults.ask ?? fallbackAsk,
     askFallback: defaults.askFallback ?? fallbackAskFallback,
     autoAllowSkills: defaults.autoAllowSkills ?? fallbackAutoAllowSkills,
+    allowAlways: defaults.allowAlways ?? DEFAULT_ALLOW_ALWAYS,
   };
   const resolveField = <TField extends "security" | "ask" | "askFallback">(
     field: TField,
-  ): { value: Required<ExecApprovalsDefaults>[TField]; source: string | null } => {
+  ): { value: NonNullable<ExecApprovalsDefaults[TField]>; source: string | null } => {
     const defaultValue = defaults[field];
     const fallbackField =
       defaultValue !== undefined
@@ -70,6 +72,7 @@ export function resolveExecApprovalsFromFileInternal(params: {
     askFallback: resolvedAgentAskFallback.value,
     autoAllowSkills:
       agent.autoAllowSkills ?? wildcard.autoAllowSkills ?? resolvedDefaults.autoAllowSkills,
+    allowAlways: agent.allowAlways ?? wildcard.allowAlways ?? resolvedDefaults.allowAlways,
   };
   const allowlist = [...(wildcard.allowlist ?? []), ...(agent.allowlist ?? [])];
   return {

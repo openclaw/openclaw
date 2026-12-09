@@ -28,6 +28,7 @@ const ExecApprovalsPolicyFields = {
   ask: Type.Optional(Type.String()),
   askFallback: Type.Optional(Type.String()),
   autoAllowSkills: Type.Optional(Type.Boolean()),
+  allowAlways: Type.Optional(Type.Boolean()),
 };
 
 const ExecSecuritySchema = stringLiteralUnion(["deny", "allowlist", "full"]);
@@ -39,6 +40,7 @@ const ExecApprovalsResolvedDefaultsSchema = closedObject({
   ask: ExecAskSchema,
   askFallback: ExecSecuritySchema,
   autoAllowSkills: Type.Boolean(),
+  allowAlways: Type.Optional(Type.Boolean()),
 });
 
 /** Default exec approval policy shared by all agents unless overridden. */

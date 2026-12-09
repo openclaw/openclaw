@@ -99,17 +99,20 @@ public struct ExecApprovalsDefaultsDocument: Codable, Sendable, Equatable {
     public var ask: ExecApprovalsAsk?
     public var askFallback: ExecApprovalsSecurity?
     public var autoAllowSkills: Bool?
+    public var allowAlways: Bool?
 
     public init(
         security: ExecApprovalsSecurity? = nil,
         ask: ExecApprovalsAsk? = nil,
         askFallback: ExecApprovalsSecurity? = nil,
-        autoAllowSkills: Bool? = nil)
+        autoAllowSkills: Bool? = nil,
+        allowAlways: Bool? = nil)
     {
         self.security = security
         self.ask = ask
         self.askFallback = askFallback
         self.autoAllowSkills = autoAllowSkills
+        self.allowAlways = allowAlways
     }
 }
 
@@ -134,6 +137,7 @@ public struct ExecApprovalsAgentDocument: Codable, Sendable, Equatable {
     public var ask: ExecApprovalsAsk?
     public var askFallback: ExecApprovalsSecurity?
     public var autoAllowSkills: Bool?
+    public var allowAlways: Bool?
     public var allowlist: [ExecApprovalsAllowlistEntry]?
     public var mcpTools: [ExecApprovalsMcpToolGrant]?
 
@@ -142,6 +146,7 @@ public struct ExecApprovalsAgentDocument: Codable, Sendable, Equatable {
         ask: ExecApprovalsAsk? = nil,
         askFallback: ExecApprovalsSecurity? = nil,
         autoAllowSkills: Bool? = nil,
+        allowAlways: Bool? = nil,
         allowlist: [ExecApprovalsAllowlistEntry]? = nil,
         mcpTools: [ExecApprovalsMcpToolGrant]? = nil)
     {
@@ -149,13 +154,14 @@ public struct ExecApprovalsAgentDocument: Codable, Sendable, Equatable {
         self.ask = ask
         self.askFallback = askFallback
         self.autoAllowSkills = autoAllowSkills
+        self.allowAlways = allowAlways
         self.allowlist = allowlist
         self.mcpTools = mcpTools
     }
 
     public var isEmpty: Bool {
         self.security == nil && self.ask == nil && self.askFallback == nil
-            && self.autoAllowSkills == nil && (self.allowlist?.isEmpty ?? true)
+            && self.autoAllowSkills == nil && self.allowAlways == nil && (self.allowlist?.isEmpty ?? true)
             && (self.mcpTools?.isEmpty ?? true)
     }
 }

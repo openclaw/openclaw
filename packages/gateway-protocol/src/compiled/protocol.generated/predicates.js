@@ -1218,16 +1218,16 @@ var External = [
     /(^file$|^baseHash$|^expectedOwnerId$)/u,
     /(^version$|^socket$|^defaults$|^agents$)/u,
     /(^path$|^token$)/u,
-    /(^security$|^ask$|^askFallback$|^autoAllowSkills$)/u,
+    /(^security$|^ask$|^askFallback$|^autoAllowSkills$|^allowAlways$)/u,
     /^.*$/u,
-    /(^security$|^ask$|^askFallback$|^autoAllowSkills$|^allowlist$|^mcpTools$)/u,
+    /(^security$|^ask$|^askFallback$|^autoAllowSkills$|^allowAlways$|^allowlist$|^mcpTools$)/u,
     /(^id$|^pattern$|^source$|^commandText$|^argPattern$|^lastUsedAt$|^lastUsedCommand$|^lastResolvedPath$)/u,
     /(^server$|^tool$|^source$|^addedAt$|^lastUsedAt$)/u,
     /(^agentId$|^command$|^uses$|^grants$|^authorization$|^expectedOwnerId$)/u,
     /(^match$|^resolvedPath$)/u,
     /(^pattern$|^argPattern$|^resolvedPath$)/u,
     /(^source$|^security$|^ask$|^allowlistSatisfied$|^policySnapshot$|^requireAutoAllowSkills$)/u,
-    /(^security$|^ask$|^askFallback$|^autoAllowSkills$|^allowlistRules$)/u,
+    /(^security$|^ask$|^askFallback$|^autoAllowSkills$|^allowAlways$|^allowlistRules$)/u,
     /(^pattern$|^argPattern$|^source$)/u,
     /(^operation$)/u,
     /(^operation$|^file$|^baseHash$)/u,
@@ -1660,7 +1660,7 @@ var External = [
     /(^defaultAction$|^rules$)/u,
     /(^pattern$|^action$|^shells$|^description$|^enabled$)/u,
     /(^path$|^exists$|^hash$|^file$|^resolvedDefaults$|^enabled$|^baseHash$|^defaultAction$|^rules$|^constraints$|^message$)/u,
-    /(^security$|^ask$|^askFallback$|^autoAllowSkills$)/u,
+    /(^security$|^ask$|^askFallback$|^autoAllowSkills$|^allowAlways$)/u,
     /(^baseHashRequired$|^defaultAllowAllowed$|^broadAllowRulesAllowed$|^dangerousAllowRulesAllowed$)/u,
     /(^overview$|^includeCategoryEntries$|^query$|^category$|^featured$|^limit$)/u,
     /(^name$|^description$|^version$|^scope$|^manifest$|^files$|^avatar$)/u,
@@ -12137,7 +12137,8 @@ var External = [
     (value.askFallback === void 0 || !("askFallback" in value) || check_276(value.askFallback)) &&
     (value.autoAllowSkills === void 0 ||
       !("autoAllowSkills" in value) ||
-      check_64(value.autoAllowSkills)),
+      check_64(value.autoAllowSkills)) &&
+    (value.allowAlways === void 0 || !("allowAlways" in value) || check_64(value.allowAlways)),
   check_1822 = (value) =>
     typeof value == "object" &&
     value !== null &&
@@ -12159,6 +12160,7 @@ var External = [
     (value.autoAllowSkills === void 0 ||
       !("autoAllowSkills" in value) ||
       check_64(value.autoAllowSkills)) &&
+    (value.allowAlways === void 0 || !("allowAlways" in value) || check_64(value.allowAlways)) &&
     (value.allowlist === void 0 || !("allowlist" in value) || check_1824(value.allowlist)) &&
     (value.mcpTools === void 0 || !("mcpTools" in value) || check_1827(value.mcpTools)),
   check_1824 = (value) =>
@@ -12299,6 +12301,7 @@ var External = [
     check_1843(value.ask) &&
     check_1841(value.askFallback) &&
     check_99(value.autoAllowSkills) &&
+    (value.allowAlways === void 0 || !("allowAlways" in value) || check_64(value.allowAlways)) &&
     check_1847(value.allowlistRules),
   check_1847 = (value) =>
     Array.isArray(value) && value.every((unique_1178, index) => check_1848(unique_1178)),
@@ -20303,7 +20306,8 @@ var External = [
     check_1841(value.security) &&
     check_1843(value.ask) &&
     check_1841(value.askFallback) &&
-    check_99(value.autoAllowSkills),
+    check_99(value.autoAllowSkills) &&
+    (value.allowAlways === void 0 || !("allowAlways" in value) || check_64(value.allowAlways)),
   check_3028 = (value) =>
     Array.isArray(value) && value.every((unique_2046, index) => check_3019(unique_2046)),
   check_3029 = (value) =>

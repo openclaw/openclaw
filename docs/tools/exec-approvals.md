@@ -290,6 +290,39 @@ Default is `full` for gateway/node hosts. A `sandbox` host defaults to
 `deny` instead.
 </ParamField>
 
+### Permanent exec grants (`allowAlways`)
+
+Set `allowAlways: false` in the host approvals document to offer only **Allow
+once** and **Deny** for new exec approvals. This is a host policy setting, not a
+`tools.exec` or per-command argument. It defaults to `true` when omitted.
+Resolution is per agent: `agents.<id>.allowAlways`, then
+`agents["*"].allowAlways`, then `defaults.allowAlways`. An explicit agent value
+can override the wildcard or default in either direction.
+
+Combine it with `security: "allowlist"` and `ask: "on-miss"` to keep approved
+commands running automatically while requiring a one-time decision for misses.
+For example, merge this field into your existing defaults without replacing
+other settings or allowlists:
+
+```json
+{ "defaults": { "allowAlways": false } }
+```
+
+The restriction applies to new command grants and automation standing grants,
+including typed and RPC decisions. Existing grants and manual allowlist rules
+remain usable until revoked; one-time approval does not add a reusable rule.
+Operators can still edit policy and allowlists deliberately. MCP tool grants
+and other approval kinds are unchanged. Setting `true` does not override
+`ask: "always"`, one-shot transports, or commands that cannot be persisted safely.
+
+Configure each execution host separately using [Approvals CLI](/cli/approvals).
+Gateway/headless hosts and the macOS companion use this setting; Windows
+companion host-native rules are a separate policy surface. Update the execution
+host before relying on the setting. Pending execution approvals retain the
+existing policy-snapshot check: changing the effective value invalidates their
+delayed authority. A pending automation approval cannot mint a new standing
+grant after the host disables permanent grants.
+
 ### `exec.ask`
 
 <ParamField path="ask" type='"off" | "on-miss" | "always"'>

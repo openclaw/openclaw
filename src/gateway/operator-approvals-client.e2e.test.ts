@@ -4,6 +4,7 @@ import {
   type ApprovalGetResult,
   type ApprovalHistoryResult,
   type ApprovalResolveResult,
+  type ExecApprovalsSnapshot,
   validateApprovalGetResult,
   validateApprovalHistoryResult,
   validateApprovalResolveResult,
@@ -105,6 +106,82 @@ describe("operator approval gateway client e2e", () => {
     };
     return { stateDir, url, localConfig, connect };
   }
+
+  it("enforces permanent-grant policy through real settings and approval RPCs", async () => {
+    const { connect } = await gatewayFixture("openclaw-permanent-grant-policy-e2e-");
+    const client = await connect([ADMIN_SCOPE]);
+    const getPolicy = () => client.request<ExecApprovalsSnapshot>("exec.approvals.get", {});
+    const initial = await getPolicy();
+    const file = {
+      ...initial.file,
+      defaults: {
+        ...initial.file.defaults,
+        security: "allowlist",
+        ask: "on-miss",
+        allowAlways: false,
+      },
+      agents: { ...initial.file.agents, main: { allowlist: [{ pattern: "/usr/bin/printf" }] } },
+    };
+    await client.request("exec.approvals.set", { file, baseHash: initial.hash });
+    const saved = await getPolicy();
+    expect(saved.file.defaults?.allowAlways).toBe(false);
+    const request = async (id: string) => {
+      await client.request("exec.approval.request", {
+        id,
+        command: "printf policy-proof",
+        host: "gateway",
+        agentId: "main",
+        ask: "on-miss",
+        twoPhase: true,
+        requireDeliveryRoute: false,
+        timeoutMs: 60_000,
+      });
+      return client.request<ApprovalGetResult>("approval.get", { id });
+    };
+    expect((await request("policy-once")).approval.presentation.allowedDecisions).toEqual([
+      "allow-once",
+      "deny",
+    ]);
+    await expect(
+      client.request("exec.approval.resolve", { id: "policy-once", decision: "allow-always" }),
+    ).rejects.toMatchObject({
+      gatewayCode: "INVALID_REQUEST",
+      details: { reason: "APPROVAL_ALLOW_ALWAYS_UNAVAILABLE" },
+    });
+    expect(
+      (await client.request<ApprovalGetResult>("approval.get", { id: "policy-once" })).approval
+        .status,
+    ).toBe("pending");
+    expect((await getPolicy()).hash).toBe(saved.hash);
+    await client.request("approval.resolve", {
+      id: "policy-once",
+      kind: "exec",
+      decision: "allow-once",
+    });
+    expect((await getPolicy()).hash).toBe(saved.hash);
+    await request("policy-forged");
+    const denied = await client.request<ApprovalResolveResult>("approval.resolve", {
+      id: "policy-forged",
+      kind: "exec",
+      decision: "allow-always",
+    });
+    expect(denied.approval.status).toBe("denied");
+    expect((await getPolicy()).hash).toBe(saved.hash);
+    await client.request("exec.approvals.set", {
+      file: { ...saved.file, defaults: { ...saved.file.defaults, allowAlways: true } },
+      baseHash: saved.hash,
+    });
+    expect((await request("policy-enabled")).approval.presentation.allowedDecisions).toEqual([
+      "allow-once",
+      "allow-always",
+      "deny",
+    ]);
+    await client.request("approval.resolve", {
+      id: "policy-enabled",
+      kind: "exec",
+      decision: "deny",
+    });
+  }, 120_000);
 
   it("uses runtime authority only for generated local gateway URLs", async () => {
     const { url, localConfig, connect } = await gatewayFixture("openclaw-approval-client-e2e-");

@@ -52,6 +52,7 @@ enum NativeExecPolicyOwner {
         let ask: ExecAsk
         let askFallback: ExecSecurity
         let autoAllowSkills: Bool
+        let allowAlways: Bool?
         let allowlistRules: [Rule]
 
         init(_ snapshot: ExecApprovalPolicySnapshot) {
@@ -59,6 +60,7 @@ enum NativeExecPolicyOwner {
             self.ask = snapshot.ask
             self.askFallback = snapshot.askFallback
             self.autoAllowSkills = snapshot.autoAllowSkills
+            self.allowAlways = snapshot.allowAlways ? nil : false
             self.allowlistRules = snapshot.allowlistRules.map {
                 Rule(
                     // Match keys are created only from String. Preserve their exact UTF-8 bytes.

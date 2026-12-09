@@ -1,7 +1,11 @@
 // Startup recovery, first-answer, consumption, and expiry owned by the approval worker.
 import { normalizeNullableString } from "@openclaw/normalization-core/string-coerce";
 import type { Updateable } from "kysely";
-import { mintMcpToolGrantLocked } from "../infra/exec-approvals-sqlite.js";
+import { resolveExecApprovalsFromFileInternal } from "../infra/exec-approvals-resolver.js";
+import {
+  mintMcpToolGrantLocked,
+  snapshotFromExecApprovalsDatabase,
+} from "../infra/exec-approvals-sqlite.js";
 import { executeSqliteQuerySync, getNodeSqliteKysely } from "../infra/kysely-sync.js";
 import type {
   OpenClawStateDatabase,
@@ -107,6 +111,16 @@ export function resolveOperatorApprovalInDatabase(params: {
       return { outcome: "expired", record };
     }
     if (!Array.prototype.includes.call(record.presentation.allowedDecisions, params.decision)) {
+      return { outcome: "decision-not-allowed", record };
+    }
+    if (
+      params.decision === "allow-always" &&
+      params.standingGrant &&
+      !resolveExecApprovalsFromFileInternal({
+        file: snapshotFromExecApprovalsDatabase(database.db).file,
+        agentId: params.standingGrant.agentId,
+      }).agent.allowAlways
+    ) {
       return { outcome: "decision-not-allowed", record };
     }
 
