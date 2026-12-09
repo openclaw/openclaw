@@ -1,4 +1,3 @@
-// Parse timeout tests cover CLI timeout argument parsing and validation.
 import { describe, expect, it } from "vitest";
 import { ExpectedCliError } from "./expected-cli-error.js";
 import { parseTimeoutMs, parseTimeoutMsWithFallback } from "./parse-timeout.js";
@@ -18,10 +17,16 @@ describe("parseTimeoutMsWithFallback", () => {
     expect(parseTimeoutMsWithFallback(raw, 3000)).toBe(2500);
   });
 
-  it("throws on unsupported types when requested", () => {
-    const parse = () => parseTimeoutMsWithFallback({}, 3000, { invalidType: "error" });
+  it.each([
+    { flag: "--timeout", raw: {}, options: {} },
+    { flag: "--timeout-ms", raw: "  ", options: { flagName: "--timeout-ms" } },
+  ])("reports $flag in human and machine output for invalid input", ({ flag, raw, options }) => {
+    const parse = () => parseTimeoutMsWithFallback(raw, 3000, { invalidType: "error", ...options });
+    const message = `Invalid ${flag}. Use a positive millisecond value, e.g. ${flag} 30000.`;
     expect(parse).toThrow(ExpectedCliError);
-    expect(parse).toThrow("Invalid --timeout");
+    expect(parse).toThrow(
+      expect.objectContaining({ message, humanOutput: message, machineOutput: message }),
+    );
   });
 
   it("throws on non-positive parsed values", () => {
