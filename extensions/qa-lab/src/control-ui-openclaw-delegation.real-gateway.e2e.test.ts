@@ -280,7 +280,31 @@ suite.define(() => {
           observer.observe(document.body, { childList: true, subtree: true });
         });
 
-        await approvalCard.getByRole("button", { name: "Allow once" }).click();
+        expect(
+          await approvalCard.getByRole("button", { name: /^(Allow once|Always allow)$/u }).count(),
+        ).toBe(0);
+        const approvalId = await approvalCard.getAttribute("data-approval-id");
+        const reviewLink = approvalCard.getByRole("link", { name: "Review change", exact: true });
+        const reviewUrl = await reviewLink.evaluate((link: HTMLAnchorElement) => link.href);
+        const reviewPage = await page.context().newPage();
+        try {
+          await authenticateControlUi(reviewPage, gateway);
+          await reviewPage.goto(reviewUrl);
+          const evidence = reviewPage.locator("[data-system-agent-evidence]");
+          await evidence.waitFor();
+          const description = await evidence.textContent();
+          expect(description).toMatch(/^set config logging\.level to "info"(?:\n|$)/u);
+          expect(await gateway.call("openclaw.approval.list", {})).toEqual([
+            expect.objectContaining({
+              id: approvalId,
+              request: expect.objectContaining({ description }),
+            }),
+          ]);
+          await reviewPage.getByRole("button", { name: "Allow once", exact: true }).click();
+          await reviewPage.getByRole("heading", { name: "Approved here", exact: true }).waitFor();
+        } finally {
+          await reviewPage.close();
+        }
         await expect.poll(() => approvalCard.count()).toBe(0);
         await expect.poll(finals, { timeout: 60_000 }).toBe(1);
         expect(eventSequence).toEqual([
