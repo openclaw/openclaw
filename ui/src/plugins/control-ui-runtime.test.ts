@@ -1,6 +1,7 @@
 import { afterEach, expect, it, onTestFinished, vi } from "vitest";
 import type { PluginsControlUiCatalog } from "../../../packages/gateway-protocol/src/schema/plugins.js";
 import { CONTROL_UI_BOOTSTRAP_CONFIG_ATTRIBUTE } from "../../../src/gateway/control-ui-bootstrap-contract.js";
+import { CONTROL_UI_PLUGIN_AUTH_GRANT_TTL_MS } from "../../../src/gateway/control-ui-plugin-frame-contract.js";
 import { createDeferred } from "../../../test/helpers/promise.js";
 import { GatewayRequestError } from "../api/gateway-connect-errors.ts";
 import { createApplicationConfigCapability } from "../app/config.ts";
@@ -529,6 +530,204 @@ it.each([
   expect(controlUiLoader.initializeControlUiPlugin).toHaveBeenCalledTimes(loads ? 1 : 0);
   expect(runtime.isLoading("review")).toBe(false);
   expect(runtime.registryStatus).toBe("complete");
+});
+
+it("recovers a missing-grant plugin when a later config publication supplies its grant", async () => {
+  vi.stubGlobal("isSecureContext", true);
+  let currentGrants: ReturnType<typeof grants> = [];
+  const fetchMock = vi.fn(async () =>
+    Response.json({
+      basePath: "",
+      pluginControlUiModules: [pluginDescriptor("one", `${assetPath("one")}index.js`)],
+      pluginAssetsRequireAuth: true,
+      pluginFrameGrants: currentGrants,
+    }),
+  );
+  vi.stubGlobal("fetch", fetchMock);
+  const request = vi.fn(async (method: string, _params: unknown) =>
+    method === "plugins.controlUi.list"
+      ? catalog([pluginDescriptor("one", `${assetPath("one")}index.js`)])
+      : { ok: true },
+  );
+  initializeWith((host) => {
+    host.ui.registerNavigation(navigation("Recovered"));
+  });
+  const config = createApplicationConfigCapability({ resourceBasePath: "" });
+  const runtime = runtimeFor(connectedContext(clientFor(request), config, "", catalogMethods));
+  runtime.start();
+  await vi.waitFor(() =>
+    expect(runtime.errors).toEqual([diagnostic("Native plugin asset grant unavailable: review")]),
+  );
+  expect(controlUiLoader.initializeControlUiPlugin).toHaveBeenCalledTimes(0);
+
+  currentGrants = grants();
+  await config.refresh();
+
+  await vi.waitFor(() => expect(runtime.registrations("navigation")).toHaveLength(1));
+  expect(controlUiLoader.initializeControlUiPlugin).toHaveBeenCalledTimes(1);
+  expect(runtime.errors).toEqual([]);
+  const reports = request.mock.calls
+    .filter(([method]) => method === "plugins.controlUi.report")
+    .map(([, params]) => params);
+  expect(reports).toEqual([
+    { reports: [activationReport("review", "Native plugin asset grant unavailable: review")] },
+    { reports: [activationReport("review")] },
+  ]);
+});
+
+it("renews grants while waiting on a missing-grant plugin even with no active owners", async () => {
+  vi.useFakeTimers();
+  onTestFinished(() => {
+    vi.useRealTimers();
+  });
+  vi.stubGlobal("isSecureContext", true);
+  let currentGrants: ReturnType<typeof grants> = [];
+  const fetchMock = vi.fn(async () =>
+    Response.json({
+      basePath: "",
+      pluginControlUiModules: [pluginDescriptor("one", `${assetPath("one")}index.js`)],
+      pluginAssetsRequireAuth: true,
+      pluginFrameGrants: currentGrants,
+    }),
+  );
+  vi.stubGlobal("fetch", fetchMock);
+  const request = vi.fn(async (method: string, _params: unknown) =>
+    method === "plugins.controlUi.list"
+      ? catalog([pluginDescriptor("one", `${assetPath("one")}index.js`)])
+      : { ok: true },
+  );
+  initializeWith((host) => {
+    host.ui.registerNavigation(navigation("Renewed"));
+  });
+  const config = createApplicationConfigCapability({ resourceBasePath: "" });
+  const runtime = runtimeFor(connectedContext(clientFor(request), config, "", catalogMethods));
+  runtime.start();
+  await vi.waitFor(() =>
+    expect(runtime.errors).toEqual([diagnostic("Native plugin asset grant unavailable: review")]),
+  );
+  expect(runtime.hasPlugins).toBe(false);
+
+  currentGrants = grants();
+  await vi.advanceTimersByTimeAsync(CONTROL_UI_PLUGIN_AUTH_GRANT_TTL_MS / 2);
+
+  await vi.waitFor(() => expect(runtime.registrations("navigation")).toHaveLength(1));
+  expect(controlUiLoader.initializeControlUiPlugin).toHaveBeenCalledTimes(1);
+  expect(runtime.errors).toEqual([]);
+});
+
+it("does not retry module-load failures or non-grant denials on later config refreshes", async () => {
+  vi.stubGlobal("isSecureContext", true);
+  let currentGrants: ReturnType<typeof grants> = [];
+  const fetchMock = vi.fn(async () =>
+    Response.json({
+      basePath: "",
+      pluginControlUiModules: [pluginDescriptor("one", `${assetPath("one")}index.js`)],
+      pluginAssetsRequireAuth: true,
+      pluginFrameGrants: currentGrants,
+    }),
+  );
+  vi.stubGlobal("fetch", fetchMock);
+  const request = vi.fn(async (method: string, _params: unknown) =>
+    method === "plugins.controlUi.list"
+      ? catalog([pluginDescriptor("one", `${assetPath("one")}index.js`)])
+      : { ok: true },
+  );
+  vi.mocked(controlUiLoader.initializeControlUiPlugin).mockRejectedValue(
+    new Error("Module syntax error"),
+  );
+  const config = createApplicationConfigCapability({ resourceBasePath: "" });
+  const runtime = runtimeFor(connectedContext(clientFor(request), config, "", catalogMethods));
+  runtime.start();
+  await vi.waitFor(() =>
+    expect(runtime.errors).toEqual([diagnostic("Native plugin asset grant unavailable: review")]),
+  );
+
+  currentGrants = grants();
+  await config.refresh();
+  await vi.waitFor(() => expect(runtime.errors).toEqual([diagnostic("Module syntax error")]));
+  expect(controlUiLoader.initializeControlUiPlugin).toHaveBeenCalledTimes(1);
+
+  await config.refresh();
+  await Promise.resolve();
+  expect(controlUiLoader.initializeControlUiPlugin).toHaveBeenCalledTimes(1);
+});
+
+it("keeps an active same-revision owner clean if a later refresh transiently misses grants", async () => {
+  vi.stubGlobal("isSecureContext", true);
+  let currentGrants: ReturnType<typeof grants> = grants();
+  const fetchMock = vi.fn(async () =>
+    Response.json({
+      basePath: "",
+      pluginControlUiModules: [pluginDescriptor("one", `${assetPath("one")}index.js`)],
+      pluginAssetsRequireAuth: true,
+      pluginFrameGrants: currentGrants,
+    }),
+  );
+  vi.stubGlobal("fetch", fetchMock);
+  const request = vi.fn(async (method: string, _params: unknown) =>
+    method === "plugins.controlUi.list"
+      ? catalog([pluginDescriptor("one", `${assetPath("one")}index.js`)])
+      : { ok: true },
+  );
+  initializeWith((host) => {
+    host.ui.registerNavigation(navigation("Active"));
+  });
+  const config = createApplicationConfigCapability({ resourceBasePath: "" });
+  const runtime = runtimeFor(connectedContext(clientFor(request), config, "", catalogMethods));
+  runtime.start();
+  await vi.waitFor(() => expect(runtime.registrations("navigation")).toHaveLength(1));
+
+  currentGrants = [];
+  await runtime.refresh();
+
+  expect(runtime.registrations("navigation")).toHaveLength(1);
+  expect(runtime.errors).toEqual([]);
+  const reports = request.mock.calls
+    .filter(([method]) => method === "plugins.controlUi.report")
+    .map(([, params]) => params);
+  expect(reports).toEqual([
+    { reports: [activationReport("review")] },
+    { reports: [activationReport("review")] },
+  ]);
+});
+
+it("recovers after a transient bootstrap fetch failure once a later config refresh succeeds", async () => {
+  vi.stubGlobal("isSecureContext", true);
+  let failFetch = true;
+  const fetchMock = vi.fn(async () => {
+    if (failFetch) {
+      return new Response("unavailable", { status: 503 });
+    }
+    return Response.json({
+      basePath: "",
+      pluginControlUiModules: [pluginDescriptor("one", `${assetPath("one")}index.js`)],
+      pluginAssetsRequireAuth: true,
+      pluginFrameGrants: grants(),
+    });
+  });
+  vi.stubGlobal("fetch", fetchMock);
+  const request = vi.fn(async (method: string, _params: unknown) =>
+    method === "plugins.controlUi.list"
+      ? catalog([pluginDescriptor("one", `${assetPath("one")}index.js`)])
+      : { ok: true },
+  );
+  initializeWith((host) => {
+    host.ui.registerNavigation(navigation("After503"));
+  });
+  const config = createApplicationConfigCapability({ resourceBasePath: "" });
+  const runtime = runtimeFor(connectedContext(clientFor(request), config, "", catalogMethods));
+  runtime.start();
+  await vi.waitFor(() =>
+    expect(runtime.errors).toEqual([
+      diagnostic("Couldn’t authenticate native plugin assets. Reconnect and try again."),
+    ]),
+  );
+
+  failFetch = false;
+  await config.refresh();
+
+  await vi.waitFor(() => expect(runtime.registrations("navigation")).toHaveLength(1));
+  expect(runtime.errors).toEqual([]);
 });
 
 it.each(["plugins.changed", "plugins.controlUi.changed"] as const)(
