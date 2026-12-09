@@ -177,7 +177,6 @@ export type SpawnInput =
       argv0?: string;
       /** Preserve a caller-prepared environment without environment-mutating spawn wrappers. */
       exactEnv?: true;
-      terminateOnHostLoss?: true;
       windowsVerbatimArguments?: boolean;
       input?: string;
       /** Prepare input authority at the adapter's stdin delivery boundary. */

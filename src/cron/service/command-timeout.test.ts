@@ -16,7 +16,7 @@ import {
   withinTest,
 } from "../../../test/helpers/promise.js";
 import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js";
-import * as commandOutput from "../../process/exec-output.js";
+import * as commandExec from "../../process/exec-runner.js";
 import { isPidAlive } from "../../shared/pid-alive.js";
 import {
   clearCronJobActive,
@@ -79,19 +79,23 @@ describe("scheduled command timeouts", () => {
       const source = path.join(tempDirs.make("cron-output-"), "pid");
       const outputReady = createDeferred();
       const captured = { stdout: "", stderr: "" };
-      const appendLines = commandOutput.appendPreservedOutputLines;
+      const realRun = commandExec.runHostBoundCommandWithTimeout;
       const observeOutput = vi
-        .spyOn(commandOutput, "appendPreservedOutputLines")
-        .mockImplementation((params) => {
-          appendLines(params);
-          captured[params.stream] += params.chunk.toString();
-          if (
-            /synthetic progress pid=\d+\n/.test(captured.stdout) &&
-            captured.stderr.includes("synthetic stderr\n")
-          ) {
-            outputReady.resolve();
-          }
-        });
+        .spyOn(commandExec, "runHostBoundCommandWithTimeout")
+        .mockImplementation((argv, options) =>
+          realRun(argv, {
+            ...options,
+            onOutputChunk(chunk, stream) {
+              captured[stream] += chunk.toString();
+              if (
+                /synthetic progress pid=\d+\n/.test(captured.stdout) &&
+                captured.stderr.includes("synthetic stderr\n")
+              ) {
+                outputReady.resolve();
+              }
+            },
+          }),
+        );
       const { job, state, sendCronWebhook, settle } = commandFixture("command-timeout", [
         process.execPath,
         "--input-type=module",

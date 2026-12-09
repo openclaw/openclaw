@@ -9,9 +9,10 @@ import { inspectors } from "../infra/gateway-suspend-coordinator.test-support.js
 import * as lifecycleWriteCustody from "../infra/lifecycle-write-custody.js";
 import { readLifecycleWriteCustody } from "../infra/lifecycle-write-custody.js";
 import type { SpawnResult } from "../process/exec-result.js";
+import * as processExecution from "../process/exec-runner.js";
 import * as execSpawn from "../process/exec-spawn.js";
 import { resetGatewayWorkAdmission } from "../process/gateway-work-admission.js";
-import * as commandProcess from "./command-process.js";
+import * as relayTransport from "../process/spawn-broker/relay-integration.js";
 import { runCronCommandJob } from "./command-runner.js";
 import { buildCronCommandShellArgv } from "./command-shell.js";
 import { cronTestJob } from "./service.fixture-builders.test-support.js";
@@ -74,6 +75,49 @@ function captureCustody() {
   return { release: () => release?.(), restore: () => spy.mockRestore() };
 }
 
+it.runIf(process.platform === "linux")(
+  "preserves exit 7 when a child holds the command output open",
+  async () => {
+    const job = makeCommandJob({
+      argv: ["/bin/sh", "-c", "sleep 20 & echo failed >&2; exit 7"],
+      timeoutSeconds: 2,
+    });
+    expect(await runCronCommandJob({ job })).toMatchObject({
+      error: "command exited with code 7",
+      summary: "failed",
+      failureNotificationDetail: { kind: "command-exit", exitCode: 7 },
+    });
+  },
+);
+
+it.runIf(process.platform === "linux")(
+  "releases backup custody after cancellation during relay startup",
+  async () => {
+    const controller = new AbortController();
+    const launch = relayTransport.spawnServiceChildRelay;
+    const observe = vi
+      .spyOn(relayTransport, "spawnServiceChildRelay")
+      .mockImplementationOnce((params) => {
+        const started = launch(params);
+        started.child.once("spawn", () => controller.abort());
+        return started;
+      });
+    const custody = captureCustody();
+    const job = makeCommandJob({ argv: SCHEDULED_BACKUP_COMMAND, env: { PATH: "/nonexistent" } });
+    job.declarationKey = SCHEDULED_BACKUP_DECLARATION_KEY;
+    try {
+      const result = await runCronCommandJob({ job, abortSignal: controller.signal });
+      expect(controller.signal.aborted).toBe(true);
+      expect(result.status).toBe("error");
+      expect(readLifecycleWriteCustody()).toEqual([]);
+    } finally {
+      custody.release();
+      custody.restore();
+      observe.mockRestore();
+    }
+  },
+);
+
 it.each([
   ["owned", SCHEDULED_BACKUP_COMMAND, SCHEDULED_BACKUP_DECLARATION_KEY, true],
   [
@@ -89,7 +133,7 @@ it.each([
   async (_mode, argv, declarationKey, ownsBackup) => {
     const settled = createDeferred<SpawnResult>();
     const runCommand = vi
-      .spyOn(commandProcess, "runCronCommandProcess")
+      .spyOn(processExecution, "runHostBoundCommandWithTimeout")
       .mockReturnValue(settled.promise);
     const job = {
       ...makeCommandJob({ argv: [...argv] }),
@@ -134,10 +178,12 @@ it.each(["normal", "uncertain"] as const)(
         cleanup: "uncertain",
       }),
     );
-    const runCommand = vi.spyOn(commandProcess, "runCronCommandProcess").mockImplementation(() => {
-      execSpawn.retainCommandProcessCleanup(cleanup.promise);
-      return response;
-    });
+    const runCommand = vi
+      .spyOn(processExecution, "runHostBoundCommandWithTimeout")
+      .mockImplementation(() => {
+        execSpawn.retainCommandProcessCleanup(cleanup.promise);
+        return response;
+      });
     const job = makeCommandJob({ argv: [...SCHEDULED_BACKUP_COMMAND] });
     job.declarationKey = SCHEDULED_BACKUP_DECLARATION_KEY;
     const running = runCronCommandJob({ job });
@@ -272,14 +318,16 @@ function mockUncertainCleanupAfter(
   result: Pick<SpawnResult, "code" | "termination"> &
     Partial<Pick<SpawnResult, "stdout" | "stderr">>,
 ) {
-  return vi.spyOn(commandProcess, "runCronCommandProcess").mockImplementation(async () => {
-    execSpawn.retainCommandProcessCleanup(Promise.resolve("uncertain"));
-    return makeSpawnResult({
-      killed: result.termination === "timeout",
-      cleanup: "uncertain",
-      ...result,
+  return vi
+    .spyOn(processExecution, "runHostBoundCommandWithTimeout")
+    .mockImplementation(async () => {
+      execSpawn.retainCommandProcessCleanup(Promise.resolve("uncertain"));
+      return makeSpawnResult({
+        killed: result.termination === "timeout",
+        cleanup: "uncertain",
+        ...result,
+      });
     });
-  });
 }
 
 it.each([
@@ -348,7 +396,7 @@ it.each(["missing", "transient"])("classifies %s command start failures", async 
   const runCommand =
     mode === "transient"
       ? vi
-          .spyOn(commandProcess, "runCronCommandProcess")
+          .spyOn(processExecution, "runHostBoundCommandWithTimeout")
           .mockRejectedValueOnce(Object.assign(new Error("spawn EAGAIN"), { code: "EAGAIN" }))
       : undefined;
   try {

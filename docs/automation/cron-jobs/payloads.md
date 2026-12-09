@@ -427,7 +427,7 @@ Delivered text is derived from process output: non-empty stdout wins; if stdout 
 
 When the run deadline stops a command, run history retains its captured output and command timeout reason after bounded process cleanup. Completion delivery does not start after that deadline.
 
-On Linux, if the Gateway dies during a command, OpenClaw stops the command and its children. The next Gateway records the run as interrupted without running it again.
+On Linux, a Gateway crash stops a command and its descendants when the command runs without a spawn broker. The Linux spawn broker stops processes in the command’s original process group. In either case the next Gateway records the run as interrupted without replaying it.
 
 ### Script payloads
 

@@ -5,11 +5,7 @@ import {
   fixtureReceiptClientSource,
   openFixtureReceiptChannel,
 } from "../../test/helpers/fixture-receipts.js";
-import {
-  awaitGateBeforeSettlement,
-  withinTest,
-  withTestTimeout,
-} from "../../test/helpers/promise.js";
+import { awaitGateBeforeSettlement, withinTest } from "../../test/helpers/promise.js";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import { resolveRuntimeWorkerArgv } from "../infra/runtime-worker-url.js";
 import { serviceChildHostTransportPrelude } from "../process/supervisor/adapters/child.service-lifecycle.test-support.js";
@@ -61,11 +57,7 @@ it.runIf(process.platform === "linux")(
       );
       host.kill("SIGKILL");
       expect((await exited)[1]).toBe("SIGKILL");
-      await withTestTimeout(
-        Promise.all(roles.map((role) => receipts.waitForExit(role))),
-        5_000,
-        "The cron command or its child survived host loss",
-      );
+      await withinTest(Promise.all(roles.map((role) => receipts.waitForExit(role))), signal);
     } finally {
       host.kill("SIGKILL");
       await receipts.close();
