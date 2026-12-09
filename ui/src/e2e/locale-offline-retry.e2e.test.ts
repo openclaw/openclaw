@@ -79,7 +79,17 @@ suite.define(() => {
 
     await selectPickerValue(picker, "sl");
     await expect.poll(() => page.evaluate(() => document.documentElement.lang)).toBe("sl");
-    await expect.poll(() => heading.textContent()).toBe("Appearance");
+    const slAppearance = await page.evaluate<string | undefined>(`(async () => {
+      const { loadLazyLocaleTranslation } = await import("/src/i18n/lib/registry.ts");
+      const slTabs = (await loadLazyLocaleTranslation("sl"))?.tabs;
+      return slTabs && typeof slTabs !== "string" && typeof slTabs.appearance === "string"
+        ? slTabs.appearance
+        : undefined;
+    })()`);
+    if (typeof slAppearance !== "string") {
+      throw new Error("Slovenian catalog is missing tabs.appearance");
+    }
+    await expect.poll(() => heading.textContent()).toBe(slAppearance);
     expect(await picker.locator(".picker-select__trigger").textContent()).toContain("Slovenščina");
 
     await selectPickerValue(picker, "en");
