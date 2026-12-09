@@ -105,6 +105,8 @@ type MediaEntryRunParams = {
 
 export type ResolveImageModelRequest = (
   entry: MediaUnderstandingModelConfig,
+  headerNames: string[],
+  useBearer: boolean,
 ) => Promise<MediaUnderstandingModelConfig["request"]>;
 
 export async function resolveImageRequestEndpoint(
@@ -118,18 +120,34 @@ export async function resolveImageRequestEndpoint(
     return undefined;
   }
   const image = baseUrl === imageBaseUrl ? config : undefined;
-  const request = entry && resolveModelRequest ? await resolveModelRequest(entry) : entry?.request;
+  const overriddenHeaders = new Set<string>();
+  const resolveRequest = (
+    owner: MediaUnderstandingModelConfig | undefined,
+    inheritAuth: boolean,
+  ) => {
+    if (!owner?.request || !resolveModelRequest) {
+      return owner?.request;
+    }
+    const useBearer = inheritAuth && owner.request.auth?.mode === "authorization-bearer";
+    if (useBearer) {
+      overriddenHeaders.add("authorization");
+    }
+    const headerNames = Object.keys(
+      mergeProviderRequestHeaders(owner.request.headers) ?? {},
+    ).filter((name) => !overriddenHeaders.has(name.toLowerCase()));
+    return resolveModelRequest(owner, headerNames, useBearer);
+  };
+  const request = await resolveRequest(entry, true);
   const modelHeaders = mergeProviderRequestHeaders(entry?.headers, request?.headers);
-  const inheritsAuth =
-    !request?.auth &&
-    !Object.keys(modelHeaders ?? {}).some((name) => name.toLowerCase() === "authorization");
-  const imageAuth = inheritsAuth
-    ? (image && resolveModelRequest ? await resolveModelRequest(image) : image?.request)?.auth
-    : undefined;
-  const auth = request?.auth ?? imageAuth;
+  for (const name of Object.keys(modelHeaders ?? {})) {
+    overriddenHeaders.add(name.toLowerCase());
+  }
+  const inheritAuth = !request?.auth && !overriddenHeaders.has("authorization");
+  const imageRequest = await resolveRequest(image, inheritAuth);
+  const auth = inheritAuth ? imageRequest?.auth : request?.auth;
   const selected = mergeProviderRequestHeaders(
     image?.headers,
-    image?.request?.headers,
+    imageRequest?.headers,
     modelHeaders,
     auth?.mode === "authorization-bearer"
       ? { Authorization: `Bearer ${resolveConfiguredBearerToken(auth.token)}` }

@@ -372,7 +372,8 @@ export function createRuntimeConfigCapability(
     removeFormValue: (path) => requireEditor().removeFormValue(path),
     setRaw: (value) => requireEditor().setRaw(value),
     discardDraft: (options) => invoke((loaded) => loaded.discardDraft(options), undefined),
-    discardFormValue: (path) => invoke((loaded) => loaded.discardFormValue(path), false),
+    discardFormValue: (path, reportFailure) =>
+      invoke((loaded) => loaded.discardFormValue(path, reportFailure), false),
     setWritesSuspended: (...args) => {
       if (editor) {
         editor.setWritesSuspended(...args);
@@ -381,7 +382,8 @@ export function createRuntimeConfigCapability(
       }
     },
     waitForPendingWrites: () => editor?.waitForPendingWrites() ?? Promise.resolve(),
-    flushFormChanges: () => editor?.flushFormChanges() ?? Promise.resolve(false),
+    flushFormChanges: (reportFailure) =>
+      editor?.flushFormChanges(reportFailure) ?? Promise.resolve(false),
     save: (options) =>
       invokeWrite("config.set", (loaded) => loaded.save(options), options?.canDispatch),
     retry: () => invoke((loaded) => loaded.retry(), false),

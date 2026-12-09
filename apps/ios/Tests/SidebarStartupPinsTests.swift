@@ -239,7 +239,7 @@ final class SidebarStartupPinsTests: XCTestCase {
         XCTAssertFalse(model.showsRefreshIndicator(for: model.pendingRosterOwner(appModel: app)))
     }
 
-    func testChatCacheWriteCannotReplaceConfirmedSidebarRoster() async throws {
+    func testAgentSwitchRestoresCachedPinsOfflineAndShowsPartialResultsOnline() async throws {
         let gateway = UUID().uuidString
         let model = NodeAppModel()
         model.connectedGatewayID = gateway
@@ -251,7 +251,8 @@ final class SidebarStartupPinsTests: XCTestCase {
             token: UUID().uuidString,
             gatewayID: gateway)
         defer { DeviceAuthStore.clearToken(deviceId: device.deviceId, role: "operator", gatewayID: gateway) }
-        model.apply(.connected(.init(profileID: "viewer")), to: .operator, route: nil)
+        let account = GatewaySessionInfo(profileID: "viewer")
+        model.apply(.connected(account), to: .operator, route: nil)
         let recent = OpenClawChatSessionEntry(key: "agent:main:recent", kind: "direct", updatedAt: 2)
         let pin = OpenClawChatSessionEntry(key: "agent:main:pin", kind: "direct", updatedAt: 1)
         let drawer = RootSidebarModel()
@@ -263,8 +264,25 @@ final class SidebarStartupPinsTests: XCTestCase {
         let cache = try XCTUnwrap(model.makeChatOfflineStore())
         // This is the same cache operation the chat's bounded sessions.list response calls.
         await cache.storeSessions([recent], agentID: "main")
-        let retained = await model.loadCachedChatSessions(gatewayID: gateway, agentID: "main")
-        XCTAssertEqual(retained.map(\.key), [recent.key, pin.key])
+
+        model.setSelectedAgentId("other")
+        let other = OpenClawChatSessionEntry(key: "agent:other:notes", kind: "direct")
+        drawer.testRosterLoad = { .init(sessions: [other], isCached: false) }
+        await drawer.refresh(appModel: model) { _ in IOSSidebarPins() }
+        model.apply(.dropped, to: .operator, route: nil)
+        model.setSelectedAgentId("main")
+        drawer.testRosterLoad = nil
+        await drawer.refresh(appModel: model)
+        XCTAssertEqual(drawer.sessions.map(\.key), [recent.key, pin.key])
+        XCTAssertEqual(model.displayedSidebarPins?.orderedKeys, [pin.key])
+
+        model.apply(.connected(account), to: .operator, route: nil)
+        model.setSelectedAgentId("other")
+        let fresh = OpenClawChatSessionEntry(key: "agent:other:new", kind: "direct")
+        drawer.testRosterLoad = { .init(sessions: [fresh], isCached: false, isComplete: false) }
+        await drawer.refresh(appModel: model)
+        XCTAssertEqual(drawer.sessions.map(\.key), [fresh.key])
+        XCTAssertNotNil(drawer.sessionErrorText)
     }
 
     func testColdLaunchKeepsConfirmedPinChangesWithoutRosterRefresh() async throws {

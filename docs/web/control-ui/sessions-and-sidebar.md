@@ -1040,6 +1040,8 @@ permissions, including the admin requirement for an explicit **Full access** cho
 
 If you open **Projects** while the Gateway is disconnected and the list has not loaded, the tab waits for the connection instead of reporting an empty list. Projects load automatically when the Gateway reconnects.
 
+Projects shows a brief notification when a rename, removal, or access change cannot be confirmed. Check the current project or access before trying again. A failed first load still shows **Retry**, and a Gateway configuration problem that blocks writes keeps its recovery instructions visible.
+
 You can also register an existing checkout through the
 [Gateway CLI](/cli/gateway/query#gateway-call-%3Cmethod%3E). Registration requires
 `operator.admin`; listing requires `operator.read`.
