@@ -13,6 +13,7 @@ import { readPromptCacheRecoveryKeysInWorker } from "../config/sessions/session-
 import { readActiveTranscriptEntryAnchorAsync } from "../config/sessions/session-transcript-anchor-read.js";
 import { resolveAllAgentSessionStoreTargetsAsync } from "../config/sessions/targets-runtime.js";
 import type { TranscriptEntryAnchor } from "../config/sessions/transcript-entry-anchor.js";
+import { sameSessionTranscriptStorePath } from "../config/sessions/transcript-store-identity.js";
 import type { SessionEntry } from "../config/sessions/types.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { formatErrorMessage } from "../infra/errors.js";
@@ -31,6 +32,7 @@ import { resolveCompactionTimeoutMs } from "./embedded-agent-runner/compaction-s
 import { resolveExtraParams } from "./embedded-agent-runner/extra-params.js";
 import { parseCacheRetention } from "./embedded-agent-runner/prompt-cache-retention.js";
 import { resolveFastModeState } from "./fast-mode.js";
+import { matchesIdleCompactionHistory } from "./prompt-cache-idle-compaction.js";
 import {
   MAX_WARM_TTL_MS,
   nextPromptCacheKeepWarmDueAtMs as nextDueAtMs,
@@ -246,6 +248,33 @@ async function readPlan(
     limits: TRANSCRIPT_LIMITS,
   });
   const branch = manager.getBranch();
+  const { model } = resolveSessionForkModel({ cfg, agentId: candidate.agentId, entry });
+  const contextEngine = normalizePluginsConfig(cfg.plugins).slots.contextEngine;
+  const idleEnabled =
+    cfg.agents?.defaults?.compaction?.idle === true &&
+    cfg.agents.defaults.compaction.enabled !== false &&
+    (!contextEngine || contextEngine === defaultSlotIdForKey("contextEngine"));
+  const held = state.held.get(candidateKey(candidate.agentId, candidate.sessionKey));
+  if (
+    held &&
+    idleEnabled &&
+    model?.provider === held.route.provider &&
+    model.model === held.route.model &&
+    model.authProfileId === held.route.authProfileId &&
+    matchesIdleCompactionHistory(
+      held,
+      scope.storePath === held.source.storePath
+        ? scope
+        : await readActiveTranscriptEntryAnchorAsync(
+            { ...scope, entryId: held.source.entryId },
+            signal,
+          ),
+      manager,
+      branch,
+    )
+  ) {
+    return "idle summary held";
+  }
   const lastMessageIndex = branch.findLastIndex((item) => item.type === "message");
   const last = branch[lastMessageIndex];
   if (
@@ -269,7 +298,6 @@ async function readPlan(
   if (promptTokens < MIN_PROMPT_TOKENS) {
     return "small prompt";
   }
-  const { model } = resolveSessionForkModel({ cfg, agentId: candidate.agentId, entry });
   if (model?.provider !== route.provider || model.model !== route.model) {
     return "route changed";
   }
@@ -341,13 +369,8 @@ async function readPlan(
   const anchorAt = reply.timestamp;
   // With `compaction.idle` on, large sessions of every kind keep-warm admits end with an idle
   // summary, unless compaction is off or a selected context engine may own it.
-  const contextEngine = normalizePluginsConfig(cfg.plugins).slots.contextEngine;
   let compaction: Series["compaction"];
-  if (
-    cfg.agents?.defaults?.compaction?.idle === true &&
-    promptTokens >= IDLE_COMPACTION_MIN_PROMPT_TOKENS &&
-    (!contextEngine || contextEngine === defaultSlotIdForKey("contextEngine"))
-  ) {
+  if (idleEnabled && promptTokens >= IDLE_COMPACTION_MIN_PROMPT_TOKENS) {
     const settings = createPreparedEmbeddedAgentSettingsManager({
       agentId: candidate.agentId,
       sessionId: entry.sessionId,
@@ -386,13 +409,18 @@ async function readPlan(
   return { series, touchAt: Math.max(anchorAt, pingedAt), source };
 }
 
+function readWarmPrefix(usage: NormalizedUsage | undefined, promptTokens: number): boolean {
+  const read = usage?.cacheRead ?? 0;
+  return read > 0 && (usage?.cacheWrite ?? 0) <= read && read >= promptTokens / 2;
+}
+
 type SlotOutcome =
   | { ok: false; error: unknown; cancelled: boolean }
   | {
       ok: true;
       usage: NormalizedUsage | undefined;
       /** An idle summary that passed validation, and when its last response ended. */
-      summary?: { result: CompactionResult; endedAt: number };
+      summary?: { result: CompactionResult; endedAt: number; expiresAt: number };
     };
 
 /**
@@ -408,6 +436,7 @@ async function summarizeIdleSession(params: {
   workspaceDir: string;
   compaction: NonNullable<Series["compaction"]>;
   expiresAt: number;
+  series: Pick<Series, "promptTokens" | "ttlMs">;
   signal: AbortSignal;
 }): Promise<SlotOutcome> {
   const { cfg, source, model, compaction, signal } = params;
@@ -438,7 +467,8 @@ async function summarizeIdleSession(params: {
   const { preparation } = work;
   let usage: NormalizedUsage | undefined;
   let failure: SlotOutcome | undefined;
-  let endedAt = 0;
+  let endedAt: number | undefined;
+  let expiresAt = params.expiresAt;
   const result = await runCheckpointCompaction({
     preparation,
     source: {
@@ -456,10 +486,7 @@ async function summarizeIdleSession(params: {
       preparation.latestUnresolvedUserRequest,
     ),
     warm: async (instruction, requestSignal): Promise<CheckpointReply> => {
-      // A late wake, or one that waited in the runner's queue past expiry, must not pay to
-      // write a cache that already expired; a regenerate follows a request that just renewed
-      // it. The check stops once the model call starts, so a long generation is never cut off.
-      let started = usage !== undefined;
+      let started = false;
       const outcome = await runSessionFork(
         {
           config: cfg,
@@ -475,7 +502,7 @@ async function summarizeIdleSession(params: {
           cachedReply: true,
           abortSignal: requestSignal,
           assertCallerCurrent: () => {
-            if (!started && Date.now() > params.expiresAt - EGRESS_MARGIN_MS) {
+            if (!started && Date.now() > expiresAt - EGRESS_MARGIN_MS) {
               throw new Error("Prompt cache idle summary reached the cache expiry before sending.");
             }
           },
@@ -490,8 +517,10 @@ async function summarizeIdleSession(params: {
         throw outcome.error;
       }
       endedAt = Date.now();
-      usage ??=
-        outcome.result.meta.agentMeta?.lastCallUsage ?? outcome.result.meta.agentMeta?.usage;
+      usage = outcome.result.meta.agentMeta?.lastCallUsage ?? outcome.result.meta.agentMeta?.usage;
+      if (readWarmPrefix(usage, params.series.promptTokens)) {
+        expiresAt = endedAt + params.series.ttlMs;
+      }
       const { meta } = outcome.result;
       const text = meta.finalAssistantMessageRawText ?? "";
       return {
@@ -510,10 +539,10 @@ async function summarizeIdleSession(params: {
   if (failure) {
     return failure;
   }
-  if (usage === undefined) {
+  if (endedAt === undefined) {
     return { ok: false, error: "no summary request was sent", cancelled: true };
   }
-  return { ok: true, usage, ...(result ? { summary: { result, endedAt } } : {}) };
+  return { ok: true, usage, ...(result ? { summary: { result, endedAt, expiresAt } } : {}) };
 }
 
 /** One candidate at its due time: plan, wait, lapse, ping or summarize. Returns its next wake. */
@@ -532,16 +561,12 @@ async function processCandidate(
     return undefined;
   }
   const key = candidateKey(candidate.agentId, candidate.sessionKey);
-  const plan = await readPlan(cfg, candidate, entry, signal);
   const held = state.held.get(key);
-  // A summary of an earlier reply, or one held before idle compaction was turned off, can no
-  // longer apply; with it gone, the series continues with pings.
-  if (
-    held &&
-    (typeof plan === "string" ||
-      held.anchorEntryId !== plan.series.anchorEntryId ||
-      !plan.series.compaction)
-  ) {
+  const plan = await readPlan(cfg, candidate, entry, signal);
+  if (plan === "idle summary held") {
+    return undefined;
+  }
+  if (held && state.held.get(key) === held) {
     state.held.delete(key);
   }
   if (typeof plan === "string") {
@@ -549,10 +574,6 @@ async function processCandidate(
     return undefined;
   }
   const { series, touchAt, source } = plan;
-  // The series ended with this reply's summary; the next request decides whether to apply it.
-  if (state.held.has(key)) {
-    return undefined;
-  }
   const now = Date.now();
   const leadMs = resolvePromptCacheKeepWarmLeadMs(series.ttlMs);
   const dueAt = touchAt + series.ttlMs - leadMs;
@@ -606,6 +627,7 @@ async function processCandidate(
         requester,
         workspaceDir: prepared.workspaceDir,
         compaction: summarize,
+        series,
         expiresAt,
         signal,
       })
@@ -662,20 +684,35 @@ async function processCandidate(
     cacheWrite: written,
     output: usage?.output ?? 0,
   });
-  // A miss means the cache was already gone or the request no longer matches it: the ping
-  // just paid a write, and the next one would too.
-  if (read === 0 || written > read || read < series.promptTokens / 2) {
-    return undefined;
+  const current = state.candidates.get(key);
+  if (
+    outcome.summary &&
+    current &&
+    !signal.aborted &&
+    sameSessionTranscriptStorePath(current.storePath, candidate.storePath)
+  ) {
+    const idle = { source, route: model, ...outcome.summary };
+    if (current === candidate) {
+      state.held.set(key, idle);
+    } else {
+      const manager = await SessionManager.openModelContextAsync(source, {
+        signal,
+        limits: TRANSCRIPT_LIMITS,
+      });
+      const latest = state.candidates.get(key);
+      if (
+        !signal.aborted &&
+        latest &&
+        sameSessionTranscriptStorePath(latest.storePath, current.storePath) &&
+        !state.held.has(key) &&
+        matchesIdleCompactionHistory(idle, source, manager, manager.getBranch())
+      ) {
+        state.held.set(key, idle);
+      }
+    }
   }
-  // A transcript change during generation means the session moved on; the summary is stale.
-  if (outcome.summary && state.candidates.get(key) === candidate) {
-    state.held.set(key, {
-      anchorEntryId: series.anchorEntryId,
-      route: series.route,
-      ttlMs: series.ttlMs,
-      endedAt: outcome.summary.endedAt,
-      result: outcome.summary.result,
-    });
+  if (!readWarmPrefix(usage, series.promptTokens) || current !== candidate || signal.aborted) {
+    return undefined;
   }
   const pings = series.pings + 1;
   await applySessionEntryOperation(
