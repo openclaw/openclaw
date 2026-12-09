@@ -10,7 +10,6 @@ import { parseTimeoutMsWithFallback } from "../parse-timeout.js";
 import { readDaemonStatusConfig } from "./status.config.js";
 import type { GatewayRpcOpts } from "./types.js";
 
-/** The listener and the update owner must describe the same local profile. */
 export async function isGatewayPollReady(
   opts: GatewayRpcOpts,
   signal?: AbortSignal,
@@ -41,8 +40,6 @@ export async function isGatewayPollReady(
     return false;
   }
   signal?.throwIfAborted();
-  // A listening port alone might belong to another profile. Read its ownership
-  // and the active run on one current connection without copying update history.
   return (
     withUpdateRunRead(
       ({ db }) =>

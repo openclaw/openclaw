@@ -59,15 +59,14 @@ describe("gateway status --require-ready", () => {
   it.each([
     "ready",
     "starting",
-    "draining",
-    "paused",
+    "draining or paused",
     "updating",
     "managed update",
     "unknown owner",
     "unreadable update state",
     "unexpected listener",
   ])("%s", async (state) => {
-    if (["starting", "draining", "paused"].includes(state)) {
+    if (state === "starting" || state === "draining or paused") {
       code = 503;
       body = JSON.stringify({
         ready: false,
