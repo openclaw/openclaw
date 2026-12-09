@@ -293,14 +293,17 @@ function renderCompletedText(
     const retained = readRetainedCodeModeValue(value);
     if (retained) {
       const full = runtime?.ownToolText(retained.json) ?? retained.json;
-      const half = Math.floor(Buffer.byteLength(JSON.stringify(retained.marker)) / 2);
-      if (Buffer.byteLength(full) <= half * 2) {
+      const budget = Buffer.byteLength(JSON.stringify(retained.marker));
+      const fullBytes = Buffer.byteLength(full);
+      if (fullBytes <= budget) {
         return full;
       }
+      const cut = (bytes: number) =>
+        `\n… ${bytes} bytes cut; full result: results.load(${JSON.stringify(retained.marker.reference.id)}) in a later exec …\n`;
+      const half = Math.floor((budget - Buffer.byteLength(cut(fullBytes))) / 2);
       const head = truncateUtf8Prefix(full, half);
       const tail = truncateUtf8Suffix(full.slice(head.length), half);
-      const cut = Buffer.byteLength(full) - Buffer.byteLength(head) - Buffer.byteLength(tail);
-      return `${head}\n… ${cut} bytes cut; full result: results.load(${JSON.stringify(retained.marker.reference.id)}) in a later exec …\n${tail}`;
+      return `${head}${cut(fullBytes - Buffer.byteLength(head) - Buffer.byteLength(tail))}${tail}`;
     }
     const text = typeof value === "string" ? value : JSON.stringify(value);
     return runtime?.ownToolText(text) ?? text;
