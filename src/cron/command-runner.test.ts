@@ -76,6 +76,19 @@ function captureCustody() {
 }
 
 it.runIf(process.platform === "linux")(
+  "retains late inherited output after a successful root exit",
+  async () => {
+    const writer = "setTimeout(() => process.stdout.write('late output'), 7000)";
+    const result = await runNode(
+      `require("node:child_process").spawn(process.execPath, ["-e", ${JSON.stringify(writer)}], {stdio: ["ignore", "inherit", "inherit"]}).unref()`,
+      { timeoutSeconds: 30 },
+      0,
+    );
+    expect(result).toMatchObject({ status: "ok", summary: "late output" });
+  },
+);
+
+it.runIf(process.platform === "linux")(
   "preserves exit 7 when a child holds the command output open",
   async () => {
     const job = makeCommandJob({
