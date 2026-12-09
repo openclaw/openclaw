@@ -37,6 +37,7 @@ export function authenticateExtensionWebSocket(params: {
   ws: WebSocket;
   authority: BrowserRelayAuthV3Authority;
   source: string;
+  authVersion?: 2 | 3;
   audience: BrowserRelayProofFields["audience"];
   resource: string;
   binding?: Pick<BrowserRelayProofFields, "role" | "flow">;
@@ -101,7 +102,7 @@ export function authenticateExtensionWebSocket(params: {
     const raw = rawDataToString(data);
     const parsed = parseStrictJsonObject(raw);
     if (stage === "hello") {
-      const hello = parseRelayAuthHello(parsed);
+      const hello = parseRelayAuthHello(parsed, params.authVersion);
       if (!hello) {
         fail(4003, "invalid browser relay auth hello");
         return;
@@ -123,7 +124,7 @@ export function authenticateExtensionWebSocket(params: {
       return;
     }
     if (stage === "response") {
-      const response = parseRelayAuthResponse(parsed);
+      const response = parseRelayAuthResponse(parsed, params.authVersion);
       if (!response) {
         fail(4003, "invalid browser relay auth response");
         return;

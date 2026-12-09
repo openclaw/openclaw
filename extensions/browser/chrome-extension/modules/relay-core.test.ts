@@ -31,6 +31,99 @@ function pairingStore(stored: Record<string, unknown> = {}) {
   return { stored: storage.values, ...storage, store: createPairingConfigStore() };
 }
 
+describe("relay migration recovery", () => {
+  it.each(["clear", "replace"] as const)(
+    "requires new rollback consent after %s",
+    async (action) => {
+      const modern = { ...localPairing, authVersion: 3 as const, listener: "relay:18797" as const };
+      const { store, stored } = pairingStore();
+      await store.save(modern, "blue", "selected");
+      await store.allowRollback();
+      if (action === "clear") {
+        await store.clear();
+      } else {
+        await store.save(
+          { relayUrl: "ws://127.0.0.1:18800/extension", token: "b".repeat(64) },
+          "blue",
+          "selected",
+        );
+      }
+      expect(stored.relayProtocolRollbackV1).toBeUndefined();
+      await expect(store.save(localPairing, "blue", "selected")).rejects.toThrow(
+        "requires Browser Relay Authentication v3",
+      );
+    },
+  );
+
+  it("refreshes only matching HTTPS metadata and retains the v3 requirement after failure", async () => {
+    const relayUrl = "wss://gateway.example.com/browser/extension";
+    const { store } = pairingStore({ relayUrl, token: RELAY_SECRET, accessMode: "selected" });
+    const fetcher = vi.fn().mockResolvedValue({
+      ok: true,
+      json: async () => ({
+        schemaVersion: 1,
+        authVersion: 3,
+        minimumAuthVersion: 2,
+        keyId: await deriveRelayAuthKeyId(RELAY_SECRET),
+        listener: "gateway:18789",
+      }),
+    });
+    vi.stubGlobal("fetch", fetcher);
+    await store.refreshTrustedTls();
+    expect(await store.read()).toMatchObject({
+      relayUrl,
+      authVersion: 3,
+      listener: "gateway:18789",
+      accessMode: "selected",
+    });
+    fetcher.mockRejectedValue(new Error("offline"));
+    await store.refreshTrustedTls();
+    await expect(
+      store.save({ relayUrl, token: RELAY_SECRET }, "orange", "selected"),
+    ).rejects.toThrow("requires Browser Relay Authentication v3");
+  });
+
+  it("keeps the exact tunnel and access mode, scopes rollback, and clears it after v3", async () => {
+    const { store, stored } = pairingStore({
+      ...localPairing,
+      relayUrl: "ws://127.0.0.1:17777/extension",
+      accessMode: "selected",
+      groupColor: "blue",
+    });
+    const descriptor = `ws://127.0.0.1:18797/extension?listener=relay%3A18797#${RELAY_SECRET}`;
+    await store.refresh(descriptor);
+    const current = await store.read();
+    expect(current).toMatchObject({
+      relayUrl: "ws://127.0.0.1:17777/extension",
+      listener: "relay:18797",
+      authVersion: 3,
+      accessMode: "selected",
+      groupColor: "blue",
+    });
+    const history = { ...(stored.relayProtocolMinimumV1 as Record<string, unknown>) };
+    await store.allowRollback();
+    expect(await store.read()).toMatchObject({
+      authVersion: 2,
+      rollbackAllowed: true,
+      accessMode: "selected",
+    });
+    expect(stored.relayProtocolMinimumV1).toEqual(history);
+    await expect(
+      store.save(
+        { ...localPairing, relayUrl: current.relayUrl, token: "b".repeat(64) },
+        "blue",
+        "selected",
+      ),
+    ).rejects.toThrow("requires Browser Relay Authentication v3");
+    await store.refresh(descriptor);
+    expect(await store.confirmAuthenticated({ ...current, authVersion: 3 })).toBe(true);
+    expect(stored.relayProtocolRollbackV1).toBeUndefined();
+    await expect(
+      store.save({ ...localPairing, relayUrl: current.relayUrl }, "blue", "selected"),
+    ).rejects.toThrow("requires Browser Relay Authentication v3");
+  });
+});
+
 describe("parsePairingString", () => {
   it("retains and canonicalizes the profile auth binding while stripping the Gateway hint", () => {
     const pairing = `ws://127.0.0.1:18797/extension?profile=work&gateway=${encodeURIComponent("wss://gateway.example.com")}#${RELAY_SECRET}`;
@@ -182,14 +275,19 @@ describe("persisted pairing storage", () => {
   it("clears the access mode when unpairing", async () => {
     const { store, remove } = pairingStore();
     await store.clear();
-    expect(remove).toHaveBeenCalledWith([...pairingKeys, "accessMode", "pairingStatus"]);
+    expect(remove).toHaveBeenCalledWith([
+      ...pairingKeys,
+      "accessMode",
+      "pairingStatus",
+      "relayProtocolRollbackV1",
+    ]);
   });
 
   it("rejects and clears an unsupported stored auth version", async () => {
     const { store, remove } = pairingStore({ ...localPairing, gatewayUrl: "", authVersion: 1 });
     const config = await store.read();
     expect(config.relayUrl).toBe("");
-    expect(remove).toHaveBeenCalledWith(pairingKeys);
+    expect(remove).toHaveBeenCalledWith([...pairingKeys, "relayProtocolRollbackV1"]);
   });
 
   it("clears stored proxy-prefixed direct pairing with safe guidance", async () => {
@@ -205,7 +303,7 @@ describe("persisted pairing storage", () => {
     expect(config).toMatchObject({ relayUrl: "", token: "", authVersion: undefined });
     expect(config.pairingStatusHint).toContain("no path prefix");
     expect(config.pairingStatusHint).not.toContain(RELAY_SECRET);
-    expect(remove).toHaveBeenCalledWith(pairingKeys);
+    expect(remove).toHaveBeenCalledWith([...pairingKeys, "relayProtocolRollbackV1"]);
     expect(set).toHaveBeenCalledWith({ pairingStatus: "proxy-prefix-unsupported" });
 
     const afterWorkerRestart = await createPairingConfigStore().read();

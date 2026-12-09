@@ -6,6 +6,7 @@ import {
   resolveFirstExtensionProfileName,
   resolveProfile,
 } from "./config.js";
+import { browserRelayAcceptsV2 } from "./extension-relay/auth-release.js";
 import { BROWSER_RELAY_AUTH_LABEL, relayKeyIdFromHex } from "./extension-relay/auth-v3-crypto.js";
 import {
   BROWSER_RELAY_AUTH_CHALLENGE_PATH,
@@ -36,7 +37,7 @@ export async function resolveBrowserRelayDescriptor(
       schemaVersion: 1 as const,
       owner,
       profile: profileName ?? "default",
-      minimumAuthVersion: 3 as const,
+      minimumAuthVersion: browserRelayAcceptsV2 ? (2 as const) : (3 as const),
       browserUrl,
       wsEndpoint: `ws://127.0.0.1:${relayPort}/cdp`,
       auth: {

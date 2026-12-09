@@ -1,4 +1,5 @@
 import crypto from "node:crypto";
+import { canonicalRelayAuthProofBytes as canonicalV2ProofBytes } from "../../../chrome-extension/modules/relay-auth-v2-crypto.js";
 import {
   canonicalRelayAuthProofBytes,
   type RelayAuthProofFields as BrowserRelayProofFields,
@@ -72,13 +73,20 @@ export function createRelayProof(
   proofKind: BrowserRelayProofKind,
   fields: BrowserRelayProofFields,
   clientProof?: string,
+  authVersion: 2 | 3 = 3,
 ): string {
   const hmac = crypto.createHmac("sha256", decodeRelayKey(keyHex));
   if (proofKind === "accept" && !isCanonicalBase64UrlBytes(clientProof, 32)) {
     throw new Error("accept proof requires a 32-byte client proof");
   }
   return hmac
-    .update(canonicalRelayAuthProofBytes(proofKind, fields, clientProof))
+    .update(
+      (authVersion === 2 ? canonicalV2ProofBytes : canonicalRelayAuthProofBytes)(
+        proofKind,
+        fields,
+        clientProof,
+      ),
+    )
     .digest("base64url");
 }
 
@@ -88,12 +96,13 @@ export function verifyRelayProof(
   fields: BrowserRelayProofFields,
   candidate: unknown,
   clientProof?: string,
+  authVersion: 2 | 3 = 3,
 ): boolean {
   if (!isCanonicalBase64UrlBytes(candidate, 32)) {
     return false;
   }
   const expected = Buffer.from(
-    createRelayProof(keyHex, proofKind, fields, clientProof),
+    createRelayProof(keyHex, proofKind, fields, clientProof, authVersion),
     "base64url",
   );
   const actual = Buffer.from(candidate, "base64url");

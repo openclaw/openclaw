@@ -1,5 +1,5 @@
 /** Direct Gateway extension relay with in-band Browser Relay Authentication v3. */
-import type { IncomingMessage } from "node:http";
+import type { IncomingMessage, ServerResponse } from "node:http";
 import type { Duplex } from "node:stream";
 import { createSubsystemLogger } from "openclaw/plugin-sdk/logging-core";
 import { readRuntimeConfig as getRuntimeConfig } from "openclaw/plugin-sdk/runtime-config-snapshot";
@@ -17,7 +17,9 @@ import {
 } from "../../control-service.js";
 import { describeBrowserControlUnavailable } from "../../plugin-enabled.js";
 import { resolveFirstExtensionProfileName, resolveProfile } from "../config.js";
+import { resolveBrowserRelayDescriptor } from "../extension-relay-descriptor.js";
 import { getProfileLifecycle } from "../server-context.lifecycle.js";
+import { browserRelayAcceptsV2 } from "./auth-release.js";
 import { trackAuthenticatedRelaySocket } from "./auth-v3-websocket.js";
 import {
   BROWSER_RELAY_EXTENSION_SUBPROTOCOL,
@@ -118,6 +120,38 @@ async function prepareGatewayIngress(
   };
 }
 
+export async function handleGatewayExtensionMetadata(
+  req: IncomingMessage,
+  res: ServerResponse,
+): Promise<void> {
+  const url = new URL(req.url ?? "/", "http://127.0.0.1");
+  const port = req.socket.localPort;
+  const descriptor = port
+    ? await resolveBrowserRelayDescriptor(
+        getRuntimeConfig(),
+        url.searchParams.get("profile") ?? undefined,
+      )
+    : null;
+  res.writeHead(descriptor ? 200 : 503, {
+    "Content-Type": "application/json",
+    "Cache-Control": "no-store",
+    "Access-Control-Allow-Origin": "*",
+  });
+  res.end(
+    JSON.stringify(
+      descriptor
+        ? {
+            schemaVersion: 1,
+            authVersion: 3,
+            minimumAuthVersion: descriptor.metadata.minimumAuthVersion,
+            keyId: descriptor.metadata.auth.keyId,
+            listener: relayListenerAudience("gateway", port!),
+          }
+        : { error: "Browser relay unavailable" },
+    ),
+  );
+}
+
 /** Handle the plugin-owned Gateway upgrade path. */
 export async function handleGatewayExtensionUpgrade(
   req: IncomingMessage,
@@ -136,7 +170,8 @@ export async function handleGatewayExtensionUpgrade(
   }
 
   const protocols = requestProtocols(req);
-  if (protocols.includes("openclaw-extension-relay.v2")) {
+  const isV2 = protocols.length === 1 && protocols[0] === "openclaw-extension-relay.v2";
+  if (protocols.includes("openclaw-extension-relay.v2") && (!isV2 || !browserRelayAcceptsV2)) {
     rejectWebSocketUpgrade(socket, { status: 426 });
     return true;
   }
@@ -153,13 +188,13 @@ export async function handleGatewayExtensionUpgrade(
   const assertAuthenticated = () => {
     if (
       readExtensionRelayToken() !== token ||
-      (!isV3 && getRuntimeConfig().browser?.extensionRelay?.allowLegacyAuth === false)
+      (!isV3 && !isV2 && getRuntimeConfig().browser?.extensionRelay?.allowLegacyAuth === false)
     ) {
       throw new Error("browser relay authentication changed");
     }
   };
 
-  if (isV3) {
+  if (isV3 || isV2) {
     const port = req.socket.localPort;
     if (!port) {
       rejectWebSocketUpgrade(socket, { status: 503 });
@@ -177,6 +212,7 @@ export async function handleGatewayExtensionUpgrade(
             ws,
             authority,
             source,
+            authVersion: isV2 ? 2 : 3,
             audience: relayListenerAudience("gateway", port),
             resource,
             removePreAuthGuard,

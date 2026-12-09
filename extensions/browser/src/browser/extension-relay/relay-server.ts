@@ -20,6 +20,7 @@ import { relayListenerAudience } from "../../../chrome-extension/modules/relay-l
 import { parseStrictJsonObject } from "../../../chrome-extension/modules/strict-json.js";
 import { EXTENSION_RELAY_MAX_PAYLOAD_BYTES } from "../constants.js";
 import { firstHeader } from "../http-auth.js";
+import { browserRelayAcceptsV2 } from "./auth-release.js";
 import { randomRelayId } from "./auth-v3-crypto.js";
 import {
   authenticateExtensionWebSocket,
@@ -58,7 +59,7 @@ const MAX_AUTH_BODY_BYTES = 8 * 1024;
 export { EXTENSION_RELAY_MAX_PAYLOAD_BYTES };
 
 type HttpAuthGrant =
-  | { stage: "challenged" | "authenticated"; flow: "cdp" | "json-list" }
+  | { stage: "challenged" | "authenticated"; version: 2 | 3; flow: "cdp" | "json-list" }
   | { stage: "awaiting-upgrade" };
 type HttpAuthState =
   | { stage: "busy" }
@@ -290,16 +291,16 @@ export async function startExtensionRelayServer(params: {
         rejectHttp(res, 403, "Forbidden");
         return;
       }
-      const path = (req.url ?? "/").split("?")[0];
+      const path = (req.url ?? "/").split("?")[0] ?? "/";
       const socket = req.socket;
       const source = resolveRequestClientIp(req) ?? "unknown";
       const existingState = httpStates.get(socket);
       const authority = currentAuthority();
 
-      if (
-        path === "/_openclaw/relay/auth/v2/challenge" ||
-        path === "/_openclaw/relay/auth/v2/complete"
-      ) {
+      const authVersion = path.startsWith("/_openclaw/relay/auth/v2/") ? 2 : 3;
+      const challengePath = BROWSER_RELAY_AUTH_CHALLENGE_PATH.replace("/v3/", `/v${authVersion}/`);
+      const completePath = BROWSER_RELAY_AUTH_COMPLETE_PATH.replace("/v3/", `/v${authVersion}/`);
+      if (authVersion === 2 && !browserRelayAcceptsV2) {
         rejectHttp(
           res,
           426,
@@ -308,9 +309,9 @@ export async function startExtensionRelayServer(params: {
         return;
       }
 
-      if (path === BROWSER_RELAY_AUTH_CHALLENGE_PATH) {
+      if (path === challengePath) {
         if (
-          req.url !== BROWSER_RELAY_AUTH_CHALLENGE_PATH ||
+          req.url !== challengePath ||
           req.method !== "POST" ||
           existingState ||
           !authority ||
@@ -322,16 +323,27 @@ export async function startExtensionRelayServer(params: {
         const respond = beginAuthResponse(socket, res);
         const raw = await readAuthBody(req);
         const request =
-          raw === null ? null : parseRelayHttpChallengeRequest(parseStrictJsonObject(raw));
+          raw === null
+            ? null
+            : parseRelayHttpChallengeRequest(parseStrictJsonObject(raw), authVersion);
         const audience = relayListenerAudience("relay", resolvedPort());
-        if (!request || request.keyId !== authority.keyId || request.audience !== audience) {
+        if (
+          !request ||
+          request.keyId !== authority.keyId ||
+          (authVersion === 3 && request.audience !== audience)
+        ) {
           clearSocketState(socket);
           rejectHttp(res, 400, "Invalid relay auth challenge request");
           return;
         }
         const challenge = authority.issueChallenge(
           socket,
-          { type: "auth.hello", v: 3, keyId: request.keyId, clientNonce: request.clientNonce },
+          {
+            type: "auth.hello",
+            v: authVersion,
+            keyId: request.keyId,
+            clientNonce: request.clientNonce,
+          },
           {
             audience,
             role: request.role,
@@ -346,15 +358,20 @@ export async function startExtensionRelayServer(params: {
           rejectHttp(res, 401, "Relay auth challenge rejected");
           return;
         }
-        respond({ stage: "challenged", flow: request.flow }, authority, challenge);
+        respond(
+          { stage: "challenged", version: authVersion, flow: request.flow },
+          authority,
+          challenge,
+        );
         return;
       }
 
-      if (path === BROWSER_RELAY_AUTH_COMPLETE_PATH) {
+      if (path === completePath) {
         if (
-          req.url !== BROWSER_RELAY_AUTH_COMPLETE_PATH ||
+          req.url !== completePath ||
           req.method !== "POST" ||
-          existingState?.stage !== "challenged"
+          existingState?.stage !== "challenged" ||
+          existingState.version !== authVersion
         ) {
           rejectHttp(res, 409, "Invalid relay auth sequence");
           return;
@@ -362,7 +379,9 @@ export async function startExtensionRelayServer(params: {
         const respond = beginAuthResponse(socket, res);
         const raw = await readAuthBody(req);
         const request =
-          raw === null ? null : parseRelayHttpCompleteRequest(parseStrictJsonObject(raw));
+          raw === null
+            ? null
+            : parseRelayHttpCompleteRequest(parseStrictJsonObject(raw), authVersion);
         const completed = request
           ? existingState.authority.completeChallenge(socket, {
               type: "auth.response",
@@ -375,7 +394,7 @@ export async function startExtensionRelayServer(params: {
           return;
         }
         respond(
-          { stage: "authenticated", flow: existingState.flow },
+          { stage: "authenticated", version: authVersion, flow: existingState.flow },
           existingState.authority,
           completed.ok,
         );
@@ -521,14 +540,15 @@ export async function startExtensionRelayServer(params: {
         return;
       }
       const protocols = requestProtocols(req);
-      if (protocols.includes("openclaw-extension-relay.v2")) {
+      const isV2 = protocols.length === 1 && protocols[0] === "openclaw-extension-relay.v2";
+      if (protocols.includes("openclaw-extension-relay.v2") && (!isV2 || !browserRelayAcceptsV2)) {
         rejectWebSocketUpgrade(socket, { status: 426 });
         return;
       }
       const resource = parseExtensionRelayResource(req.url ?? "/", "/extension");
       if (
         protocols.length === 1 &&
-        protocols[0] === BROWSER_RELAY_EXTENSION_SUBPROTOCOL &&
+        (protocols[0] === BROWSER_RELAY_EXTENSION_SUBPROTOCOL || isV2) &&
         resource
       ) {
         const authority = currentAuthority();
@@ -547,6 +567,7 @@ export async function startExtensionRelayServer(params: {
                 ws,
                 authority,
                 source,
+                authVersion: isV2 ? 2 : 3,
                 audience: relayListenerAudience("relay", resolvedPort()),
                 resource,
                 removePreAuthGuard,

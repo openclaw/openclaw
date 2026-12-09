@@ -126,7 +126,8 @@ export function createNativeBootstrapController({ getPairing, applyPairing }) {
     const isCurrent = () => ownedGeneration === generation && !disabledNow;
     inFlight = (async () => {
       const pairing = await getPairing();
-      const oldPairing = pairing?.relayUrl && pairing.authVersion === 2 ? pairing : null;
+      const oldPairing =
+        pairing?.relayUrl && pairing.authVersion === 2 && !pairing.rollbackAllowed ? pairing : null;
       const oldKey = oldPairing ? `${oldPairing.relayUrl}#${oldPairing.token}` : "";
       if (
         pairing?.relayUrl &&

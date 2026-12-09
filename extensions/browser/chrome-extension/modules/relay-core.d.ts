@@ -30,6 +30,7 @@ export function createPairingConfigStore(): {
     gatewayUrl: string;
     listener?: import("./relay-listener.js").RelayListenerAudience;
     authVersion?: 2 | 3;
+    rollbackAllowed?: boolean;
     accessMode: "all" | "selected";
     groupColor: string;
     pairingStatusHint: string;
@@ -46,6 +47,9 @@ export function createPairingConfigStore(): {
     authVersion: 2 | 3;
     listener?: import("./relay-listener.js").RelayListenerAudience;
   }): Promise<boolean>;
+  refresh(pairingString: string): Promise<void>;
+  refreshTrustedTls(): Promise<void>;
+  allowRollback(): Promise<void>;
   setAccessMode(accessMode: unknown): Promise<"all" | "selected">;
   clear(): Promise<void>;
 };

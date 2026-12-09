@@ -46,6 +46,8 @@ vi.mock("../config.js", async (importOriginal) => ({
   resolveProfile: (...args: unknown[]) => resolveProfileMock(...args),
 }));
 
+vi.mock("./auth-release.js", () => ({ browserRelayAcceptsV2: false }));
+
 const configState = vi.hoisted(() => ({ allowLegacyAuth: true }));
 vi.mock("openclaw/plugin-sdk/runtime-config-snapshot", async (importOriginal) => ({
   ...(await importOriginal<typeof import("openclaw/plugin-sdk/runtime-config-snapshot")>()),

@@ -8,6 +8,10 @@ import {
 } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { redactCdpUrl, resolveBrowserConfig, resolveProfile } from "./browser/config.js";
 import { resolveBrowserControlAuth } from "./browser/control-auth.js";
+import {
+  browserRelayAcceptsV2,
+  browserRelayAuthStatus,
+} from "./browser/extension-relay/auth-release.js";
 
 const BLOCKED_HOSTNAMES = new Set([
   "localhost",
@@ -45,6 +49,17 @@ export function collectBrowserSecurityAuditFindings(ctx: OpenClawPluginSecurityA
 
   if (!resolved.enabled) {
     return findings;
+  }
+
+  if (browserRelayAcceptsV2) {
+    findings.push({
+      checkId: "browser.extension_relay_v2_grace",
+      severity: "warn",
+      title: "Browser relay migration is in progress",
+      detail: browserRelayAuthStatus(),
+      remediation:
+        "Update paired Chrome extensions and external CDP clients before installing the later enforcement release.",
+    });
   }
 
   if (resolved.extensionRelay.allowLegacyAuth) {

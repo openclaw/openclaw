@@ -5,6 +5,8 @@ const automaticSetup = document.getElementById("automaticSetup");
 const accessMode = document.getElementById("accessMode");
 const pairingString = document.getElementById("pairingString");
 const pair = document.getElementById("pair");
+const refreshPairing = document.getElementById("refreshPairing");
+const allowRollback = document.getElementById("allowRollback");
 const useLocal = document.getElementById("useLocal");
 const disconnect = document.getElementById("disconnect");
 const message = document.getElementById("message");
@@ -21,7 +23,7 @@ async function refresh() {
         ? "Connected"
         : "Paired; relay unavailable"
     : "Not paired";
-  connectionHint.textContent = !custodyBlocked && status.state !== "on" ? (status.hint ?? "") : "";
+  connectionHint.textContent = !custodyBlocked ? (status.hint ?? "") : "";
   connectionHint.classList.toggle("hidden", !connectionHint.textContent);
   automaticSetup.checked = !status.nativeBootstrap?.disabled && !custodyBlocked;
   bootstrapStatus.textContent = custodyBlocked
@@ -39,6 +41,11 @@ async function refresh() {
   accessMode.disabled = !status.paired || custodyBlocked;
   pairingString.disabled = custodyBlocked;
   pair.disabled = custodyBlocked;
+  refreshPairing.disabled = !status.paired || custodyBlocked;
+  allowRollback.classList.toggle(
+    "hidden",
+    !status.paired || status.authVersion !== 3 || custodyBlocked,
+  );
   disconnect.disabled = !status.paired && !custodyBlocked;
 }
 
@@ -81,6 +88,12 @@ for (const [element, event, request, success] of [
     () => "Manual pairing saved.",
   ],
   [
+    refreshPairing,
+    "click",
+    () => ({ type: "refreshPairing", pairingString: pairingString.value }),
+    () => "Connection refreshed. Browser access is unchanged.",
+  ],
+  [
     disconnect,
     "click",
     () => ({ type: "unpair" }),
@@ -91,5 +104,18 @@ for (const [element, event, request, success] of [
     void showResult(() => chrome.runtime.sendMessage(request()), success());
   });
 }
+
+allowRollback.addEventListener("click", () => {
+  if (
+    confirm(
+      "Use older protection only for this saved connection? This is intended for an explicit host rollback. Updating or refreshing the connection restores newer protection.",
+    )
+  ) {
+    void showResult(
+      () => chrome.runtime.sendMessage({ type: "allowRelayRollback", confirmed: true }),
+      "Temporary rollback allowed for this connection.",
+    );
+  }
+});
 
 void refresh();

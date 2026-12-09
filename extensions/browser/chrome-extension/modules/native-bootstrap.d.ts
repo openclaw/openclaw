@@ -15,6 +15,7 @@ export function createNativeBootstrapController(params: {
     relayUrl?: string;
     token?: string;
     authVersion?: 2 | 3;
+    rollbackAllowed?: boolean;
     accessMode?: "all" | "selected";
   } | null>;
   applyPairing(params: {

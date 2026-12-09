@@ -223,13 +223,24 @@ describe("browser extension pairing Gateway URL", () => {
     });
     const { registerBrowserCli } = await import("./browser-cli.js");
     const program = new Command();
-    registerBrowserCli(program, ["node", "openclaw", "browser", "extension", "cdp", "--json"]);
+    registerBrowserCli(program, [
+      "node",
+      "openclaw",
+      "browser",
+      "extension",
+      "cdp",
+      "--json",
+      "--auth-version",
+      "3",
+    ]);
 
-    await program.parseAsync(["browser", "extension", "cdp", "--json"], { from: "user" });
+    await program.parseAsync(["browser", "extension", "cdp", "--json", "--auth-version", "3"], {
+      from: "user",
+    });
 
     expect(output.json).toHaveBeenCalledWith({
       schemaVersion: 1,
-      minimumAuthVersion: 3,
+      minimumAuthVersion: 2,
       owner: expect.stringMatching(/^[0-9a-f]{64}$/),
       profile: "custom",
       browserUrl: `http://127.0.0.1:${port}`,
@@ -251,6 +262,29 @@ describe("browser extension pairing Gateway URL", () => {
     expect(JSON.stringify(output.json.mock.calls[0]?.[0])).not.toContain("Bearer");
     expect(JSON.stringify(output.json.mock.calls[0]?.[0])).not.toContain(relayMocks.relayKey);
     expect(output.log).not.toHaveBeenCalled();
+  });
+
+  it("preserves the exact published v2 discovery shape", async () => {
+    await run(["cdp", "--json"]);
+    const result = output.json.mock.calls[0]?.[0];
+    expect(Object.keys(result).toSorted()).toEqual(["auth", "browserUrl", "wsEndpoint"]);
+    expect(Object.keys(result.auth).toSorted()).toEqual([
+      "challengeUrl",
+      "completeUrl",
+      "flow",
+      "keyId",
+      "label",
+      "method",
+      "resource",
+      "role",
+      "transport",
+      "version",
+    ]);
+    expect(result.auth).toMatchObject({
+      version: 2,
+      challengeUrl: expect.stringContaining("/v2/challenge"),
+      completeUrl: expect.stringContaining("/v2/complete"),
+    });
   });
 
   it("prints an explicit warned legacy bearer only while legacy auth is enabled", async () => {

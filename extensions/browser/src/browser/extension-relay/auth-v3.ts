@@ -4,7 +4,6 @@ import {
 } from "../../../chrome-extension/modules/relay-listener.js";
 import { hasExactKeys } from "../../../chrome-extension/modules/strict-json.js";
 import {
-  BROWSER_RELAY_AUTH_VERSION,
   createRelayProof,
   isBase64UrlText,
   isCanonicalBase64UrlBytes,
@@ -47,23 +46,23 @@ function normalizeAuthSource(source: string): string {
 
 type BrowserRelayAuthHello = {
   type: "auth.hello";
-  v: 3;
+  v: 2 | 3;
   keyId: string;
   clientNonce: string;
 };
 
 type BrowserRelayAuthResponse = {
   type: "auth.response";
-  v: 3;
+  v: 2 | 3;
   sessionId: string;
   clientProof: string;
 };
 
 type BrowserRelayHttpChallengeRequest = {
-  v: 3;
+  v: 2 | 3;
   keyId: string;
   clientNonce: string;
-  audience: RelayListenerAudience;
+  audience?: RelayListenerAudience;
   role: "cdp";
   transport: "connection";
   method: "SEQUENCE" | "GET";
@@ -80,14 +79,18 @@ type BrowserRelayBinding = Pick<
 
 type ChallengeState = {
   binding: object;
+  version: 2 | 3;
   fields: BrowserRelayProofFields;
 };
 
-export function parseRelayAuthHello(record: unknown): BrowserRelayAuthHello | null {
+export function parseRelayAuthHello(
+  record: unknown,
+  version: 2 | 3 = 3,
+): BrowserRelayAuthHello | null {
   if (
     !hasExactKeys(record, ["type", "v", "keyId", "clientNonce"]) ||
     record.type !== "auth.hello" ||
-    record.v !== BROWSER_RELAY_AUTH_VERSION ||
+    record.v !== version ||
     typeof record.keyId !== "string" ||
     record.keyId.length !== 22 ||
     !isBase64UrlText(record.keyId) ||
@@ -97,17 +100,20 @@ export function parseRelayAuthHello(record: unknown): BrowserRelayAuthHello | nu
   }
   return {
     type: "auth.hello",
-    v: BROWSER_RELAY_AUTH_VERSION,
+    v: version,
     keyId: record.keyId,
     clientNonce: record.clientNonce,
   };
 }
 
-export function parseRelayAuthResponse(record: unknown): BrowserRelayAuthResponse | null {
+export function parseRelayAuthResponse(
+  record: unknown,
+  version: 2 | 3 = 3,
+): BrowserRelayAuthResponse | null {
   if (
     !hasExactKeys(record, ["type", "v", "sessionId", "clientProof"]) ||
     record.type !== "auth.response" ||
-    record.v !== BROWSER_RELAY_AUTH_VERSION ||
+    record.v !== version ||
     !isCanonicalBase64UrlBytes(record.sessionId, 16) ||
     !isCanonicalBase64UrlBytes(record.clientProof, 32)
   ) {
@@ -115,7 +121,7 @@ export function parseRelayAuthResponse(record: unknown): BrowserRelayAuthRespons
   }
   return {
     type: "auth.response",
-    v: BROWSER_RELAY_AUTH_VERSION,
+    v: version,
     sessionId: record.sessionId,
     clientProof: record.clientProof,
   };
@@ -123,25 +129,26 @@ export function parseRelayAuthResponse(record: unknown): BrowserRelayAuthRespons
 
 export function parseRelayHttpChallengeRequest(
   record: unknown,
+  version: 2 | 3 = 3,
 ): BrowserRelayHttpChallengeRequest | null {
   if (
     !hasExactKeys(record, [
       "v",
       "keyId",
       "clientNonce",
-      "audience",
+      ...(version === 3 ? ["audience"] : []),
       "role",
       "transport",
       "method",
       "resource",
       "flow",
     ]) ||
-    record.v !== BROWSER_RELAY_AUTH_VERSION ||
+    record.v !== version ||
     typeof record.keyId !== "string" ||
     record.keyId.length !== 22 ||
     !isBase64UrlText(record.keyId) ||
     !isCanonicalBase64UrlBytes(record.clientNonce, 32) ||
-    !isRelayListenerAudience(record.audience, "relay") ||
+    (version === 3 && !isRelayListenerAudience(record.audience, "relay")) ||
     record.role !== "cdp" ||
     record.transport !== "connection" ||
     !(
@@ -154,10 +161,10 @@ export function parseRelayHttpChallengeRequest(
     return null;
   }
   return {
-    v: BROWSER_RELAY_AUTH_VERSION,
+    v: version,
     keyId: record.keyId,
     clientNonce: record.clientNonce,
-    audience: record.audience,
+    ...(isRelayListenerAudience(record.audience, "relay") ? { audience: record.audience } : {}),
     role: "cdp",
     transport: "connection",
     method: record.flow === "cdp" ? "SEQUENCE" : "GET",
@@ -168,17 +175,18 @@ export function parseRelayHttpChallengeRequest(
 
 export function parseRelayHttpCompleteRequest(
   record: unknown,
+  version: 2 | 3 = 3,
 ): BrowserRelayHttpCompleteRequest | null {
   if (
     !hasExactKeys(record, ["v", "sessionId", "clientProof"]) ||
-    record.v !== BROWSER_RELAY_AUTH_VERSION ||
+    record.v !== version ||
     !isCanonicalBase64UrlBytes(record.sessionId, 16) ||
     !isCanonicalBase64UrlBytes(record.clientProof, 32)
   ) {
     return null;
   }
   return {
-    v: BROWSER_RELAY_AUTH_VERSION,
+    v: version,
     sessionId: record.sessionId,
     clientProof: record.clientProof,
   };
@@ -260,10 +268,32 @@ export class BrowserRelayAuthV3Authority {
 
   issueChallenge(
     binding: object,
+    hello: BrowserRelayAuthHello & { v: 3 },
+    expected: BrowserRelayBinding,
+    nowMs?: number,
+  ): BrowserRelayAuthChallenge | null;
+  issueChallenge(
+    binding: object,
+    hello: BrowserRelayAuthHello,
+    expected: BrowserRelayBinding,
+    nowMs?: number,
+  ):
+    | (Omit<BrowserRelayAuthChallenge, "v" | "audience"> & {
+        v: 2 | 3;
+        audience?: RelayListenerAudience;
+      })
+    | null;
+  issueChallenge(
+    binding: object,
     hello: BrowserRelayAuthHello,
     expected: BrowserRelayBinding,
     nowMs = Date.now(),
-  ): BrowserRelayAuthChallenge | null {
+  ):
+    | (Omit<BrowserRelayAuthChallenge, "v" | "audience"> & {
+        v: 2 | 3;
+        audience?: RelayListenerAudience;
+      })
+    | null {
     const pending = this.pendingConnections.get(binding);
     if (
       this.disposed ||
@@ -301,12 +331,13 @@ export class BrowserRelayAuthV3Authority {
       expiresAtMs,
       ...expected,
     };
-    this.challenges.set(fields.sessionId, { binding, fields });
+    this.challenges.set(fields.sessionId, { binding, fields, version: hello.v });
+    const { audience: _audience, ...v2Fields } = fields;
     return {
       type: "auth.challenge",
-      v: BROWSER_RELAY_AUTH_VERSION,
-      ...fields,
-      serverProof: createRelayProof(this.keyHex, "server", fields),
+      v: hello.v,
+      ...(hello.v === 3 ? fields : v2Fields),
+      serverProof: createRelayProof(this.keyHex, "server", fields, undefined, hello.v),
     };
   }
 
@@ -314,9 +345,14 @@ export class BrowserRelayAuthV3Authority {
     binding: object,
     response: BrowserRelayAuthResponse,
     nowMs = Date.now(),
-  ): { ok: BrowserRelayAuthOk; fields: BrowserRelayProofFields } | null {
+  ): { ok: Omit<BrowserRelayAuthOk, "v"> & { v: 2 | 3 }; fields: BrowserRelayProofFields } | null {
     const challenge = this.challenges.get(response.sessionId);
-    if (!challenge || challenge.binding !== binding || this.disposed) {
+    if (
+      !challenge ||
+      challenge.binding !== binding ||
+      challenge.version !== response.v ||
+      this.disposed
+    ) {
       return null;
     }
     // The exact socket owns one attempt. Consume before proof verification so
@@ -324,7 +360,14 @@ export class BrowserRelayAuthV3Authority {
     this.challenges.delete(response.sessionId);
     if (
       nowMs > challenge.fields.expiresAtMs ||
-      !verifyRelayProof(this.keyHex, "client", challenge.fields, response.clientProof)
+      !verifyRelayProof(
+        this.keyHex,
+        "client",
+        challenge.fields,
+        response.clientProof,
+        undefined,
+        challenge.version,
+      )
     ) {
       return null;
     }
@@ -340,13 +383,14 @@ export class BrowserRelayAuthV3Authority {
       fields: challenge.fields,
       ok: {
         type: "auth.ok",
-        v: BROWSER_RELAY_AUTH_VERSION,
+        v: challenge.version,
         sessionId: challenge.fields.sessionId,
         acceptProof: createRelayProof(
           this.keyHex,
           "accept",
           challenge.fields,
           response.clientProof,
+          challenge.version,
         ),
       },
     };

@@ -176,6 +176,24 @@ export function createPopupMessageHandler({
     });
   }
 
+  async function updatePairing(update) {
+    await requireAutomationAllowed();
+    const generation = ++pairingGeneration;
+    suspendRelayConnections();
+    closeRelaySocket();
+    try {
+      await runAccessMutation(update);
+      assertPairingCurrent(generation);
+    } finally {
+      if (generation === pairingGeneration) {
+        resetRelayState();
+        resumeRelayConnections();
+        await connectRelay(() => generation === pairingGeneration);
+      }
+    }
+    return { ok: true };
+  }
+
   async function unpair() {
     pairingGeneration += 1;
     const disabledPersisted = onUnpairStart();
@@ -221,7 +239,7 @@ export function createPopupMessageHandler({
             await accessReady;
             const retiredCopilotCustodyBlocked = isRetiredCopilotCustodyBlocked();
             const nativeBootstrap = await getNativeBootstrapStatus();
-            const { relayUrl, accessMode } = await getConfig();
+            const { relayUrl, accessMode, authVersion, rollbackAllowed } = await getConfig();
             await reconcilePairingInvalidation();
             await policy.listAccessibleTabs();
             const hint = getRelayStatusHint();
@@ -229,6 +247,8 @@ export function createPopupMessageHandler({
               paired: Boolean(relayUrl),
               state: getRelayState(),
               accessMode,
+              authVersion,
+              rollbackAllowed,
               relayUrl: relayUrl ?? "",
               nativeBootstrap,
               retiredCopilotCustodyBlocked,
@@ -243,6 +263,15 @@ export function createPopupMessageHandler({
                 source: "manual",
               }),
             );
+          case "refreshPairing":
+            return sendResponse(
+              await updatePairing(() => pairingConfigStore.refresh(msg.pairingString)),
+            );
+          case "allowRelayRollback":
+            if (msg.confirmed !== true) {
+              return sendResponse({ ok: false, error: "Confirm the temporary rollback first." });
+            }
+            return sendResponse(await updatePairing(() => pairingConfigStore.allowRollback()));
           case "unpair":
             return sendResponse(await unpair());
           case "setNativeBootstrapEnabled":

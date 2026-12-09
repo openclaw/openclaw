@@ -17,13 +17,18 @@ import {
 import { buildBrowserExtensionPairing } from "../browser/extension-pairing.js";
 import { resolveBrowserRelayDescriptor } from "../browser/extension-relay-descriptor.js";
 import {
+  browserRelayAcceptsV2,
+  browserRelayAuthRelease,
+  browserRelayAuthStatus,
+} from "../browser/extension-relay/auth-release.js";
+import {
   observeBrowserExtensionSetup,
   runBrowserExtensionSetup,
 } from "../browser/extension-setup.js";
 import { runBrowserCliCommand, type BrowserParentOpts } from "./browser-cli-shared.js";
 
 /** Resolve safe v3 metadata, with an explicit gated legacy credential escape hatch. */
-async function buildCdpEndpoint(legacyBearer: boolean) {
+async function buildCdpEndpoint(legacyBearer: boolean, authVersion: 2 | 3) {
   const cfg = await captureRuntimeConfigAsyncReader()();
   const { resolved, token, metadata } = await resolveBrowserRelayDescriptor(cfg);
   if (legacyBearer && !resolved.extensionRelay.allowLegacyAuth) {
@@ -31,8 +36,27 @@ async function buildCdpEndpoint(legacyBearer: boolean) {
       "Legacy browser relay auth is disabled; remove --legacy-bearer and use Browser Relay Authentication v3.",
     );
   }
+  if (authVersion === 2 && !browserRelayAcceptsV2) {
+    throw new Error(
+      "Browser relay authentication v3 is required; update this client and use --auth-version 3.",
+    );
+  }
+  const { audience: _audience, ...v2Auth } = metadata.auth;
+  const selected =
+    authVersion === 3
+      ? metadata
+      : {
+          browserUrl: metadata.browserUrl,
+          wsEndpoint: metadata.wsEndpoint,
+          auth: {
+            ...v2Auth,
+            version: 2 as const,
+            challengeUrl: metadata.auth.challengeUrl.replace("/v3/", "/v2/"),
+            completeUrl: metadata.auth.completeUrl.replace("/v3/", "/v2/"),
+          },
+        };
   return {
-    ...metadata,
+    ...selected,
     ...(legacyBearer ? { headers: { Authorization: `Bearer ${token}` } } : {}),
   };
 }
@@ -227,11 +251,12 @@ export function registerBrowserExtensionCommands(
           bundledDir,
         });
         if (json) {
-          defaultRuntime.writeJson(status);
+          defaultRuntime.writeJson({ ...status, relayAuthentication: browserRelayAuthRelease });
           return;
         }
         defaultRuntime.log(
           [
+            browserRelayAuthStatus(),
             `Extension copy: ${status.installedCopy.owned ? "installed" : "bundled fallback"}`,
             `Store request:  ${status.storeInstallRequests.length > 0 ? status.storeInstallRequests.map((entry) => `${entry.browser}: ${entry.state ?? "unknown"}`).join(", ") : "use the Chrome Web Store"}`,
             `Store:          ${status.storeDiscovered.length > 0 ? status.storeDiscovered.map((entry) => `${entry.extensionId} (${entry.browser}/${entry.profile}; ${entry.enabled ? "enabled" : entry.awaitingApproval ? "awaiting approval" : "disabled"})`).join(", ") : "not detected"}`,
@@ -366,7 +391,8 @@ export function registerBrowserExtensionCommands(
 
   extension
     .command("cdp")
-    .description("Print non-secret Browser Relay Authentication v3 CDP metadata")
+    .description("Print non-secret Browser Relay Authentication CDP metadata")
+    .option("--auth-version <version>", "Request versioned relay metadata (2 or 3)", "2")
     .option("--json", "Print the endpoint as JSON")
     .option(
       "--legacy-bearer",
@@ -376,7 +402,10 @@ export function registerBrowserExtensionCommands(
       await runBrowserCliCommand(async () => {
         const json = opts.json === true || parentOpts(command).json === true;
         const legacyBearer = opts.legacyBearer === true;
-        const endpoint = await buildCdpEndpoint(legacyBearer);
+        if (opts.authVersion !== "2" && opts.authVersion !== "3") {
+          throw new Error("--auth-version must be 2 or 3");
+        }
+        const endpoint = await buildCdpEndpoint(legacyBearer, opts.authVersion === "3" ? 3 : 2);
         if (legacyBearer) {
           defaultRuntime.error(
             theme.warn(
@@ -390,6 +419,7 @@ export function registerBrowserExtensionCommands(
         }
         const lines = [
           info("Relay CDP endpoint (pair the extension first):"),
+          browserRelayAuthStatus(),
           `browserUrl: ${endpoint.browserUrl}`,
           `wsEndpoint: ${endpoint.wsEndpoint}`,
           `auth:       ${endpoint.auth.label} v${endpoint.auth.version}`,

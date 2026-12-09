@@ -22,6 +22,7 @@ import {
   resolveProfile,
   type ResolvedBrowserConfig,
 } from "./browser/config.js";
+import { browserRelayAuthStatus } from "./browser/extension-relay/auth-release.js";
 import { getBrowserProfileCapabilities } from "./browser/profile-capabilities.js";
 
 const CHROME_MCP_MIN_MAJOR = 144;
@@ -79,6 +80,19 @@ export async function collectBrowserReadinessFindings(
     resolved,
   );
   const managedProfileLabel = managedProfiles.map((profile) => profile.name).join(", ");
+  if (
+    resolved.enabled &&
+    (resolveProfile(resolved, resolved.defaultProfile)?.driver === "extension" ||
+      Object.values(cfg.browser?.profiles ?? {}).some((profile) => profile.driver === "extension"))
+  ) {
+    report(
+      browserRelayAuthStatus(),
+      "recommended",
+      "Update paired extensions and external CDP clients before installing the later enforcement release.",
+      "https://docs.openclaw.ai/tools/chrome-extension#relay-authentication-migration",
+      "info",
+    );
+  }
   if (resolved.enabled && resolved.extensionRelay.allowLegacyAuth) {
     report(
       "Legacy Browser Relay Authentication is enabled (browser.extensionRelay.allowLegacyAuth=true).",

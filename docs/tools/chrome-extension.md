@@ -526,12 +526,51 @@ local native host never fetches or copies it. Non-loopback remote URLs require
 `wss://`, and the Gateway must expose the exact `/browser/extension` WebSocket
 path without a path-rewriting proxy prefix.
 
+## Relay authentication migration
+
+Update the Chrome extension and mcporter first. Matching native local pairings
+refresh automatically; a secure remote connection can refresh its metadata over
+HTTPS. For a plaintext tunnel, run `openclaw browser extension pair` on the
+intended destination, paste that string in extension Settings, and choose
+**Refresh current connection**. This keeps the tunnel address, saved key, and
+browser access mode while recording the real destination listener.
+
+If you deliberately roll the host back, Settings offers **Temporarily use an
+older host** for that saved connection only. It does not erase the remembered
+v3 requirement and is cleared after a successful v3 connection. Network or
+authentication failures never enable rollback automatically.
+
+`openclaw browser extension status --json`, Browser Doctor, and the security
+audit report the active phase. A grace build never switches phase merely
+because time passes. Release engineering must first publish compatible Chrome
+and mcporter clients and a grace host release. Build a later enforcement
+artifact with `OPENCLAW_BROWSER_RELAY_AUTH_RELEASE` set to JSON containing
+`phase` (`grace` or `strict`), `extensionVersion`, `mcporterVersion`,
+`clientsAvailableAt`, and `graceReleasedAt` (UTC timestamps). The normal build
+validates these dates against `OPENCLAW_BUILD_TIMESTAMP` or the actual build
+time and refuses strict before 30 full days after both recorded publication
+dates. Unstamped builds remain in grace with no announced enforcement date.
+Publication dates and client versions must come from real release receipts;
+this source change does not publish or activate that rollout.
+
+For local qualification of the same source before those publications exist,
+build with `OPENCLAW_BUILD_PRIVATE_QA=1` and
+`OPENCLAW_BROWSER_RELAY_AUTH_RELEASE='{"phase":"strict-rehearsal"}'`.
+This exercises the real strict admission path, reports `rehearsal: true` in
+status, and supplies no invented publication dates. The existing private-QA
+package checks reject its publication. Release-marked builds
+(`OPENCLAW_CONTROL_UI_RELEASE_BUILD=1`) reject this stamp. A rehearsal artifact
+is not a release candidate for publication.
+
 ## External CDP clients
 
-The relay supports Browser Relay Authentication v3 clients. Update external
-clients such as mcporter to a release that supports the version reported by
-`openclaw browser extension cdp --json`. The relay rejects unbound v2 handshakes
-with an update-required response; clients must not silently downgrade.
+The relay supports Browser Relay Authentication v3 clients. During the migration
+release, existing v2 clients also work, independently of `allowLegacyAuth`.
+The unqualified `openclaw browser extension cdp --json` output keeps the exact
+v2 discovery shape for existing clients. Capable clients request
+`openclaw browser extension cdp --json --auth-version 3` for schema-1 host and
+listener metadata. The later enforcement release rejects v2 with an
+update-required response; clients must not silently downgrade.
 OpenClaw and an external client can stay connected together. When a client
 enables Runtime, the extension checks current tab access before the relay
 replays existing execution contexts to that new subscriber. This does not

@@ -353,6 +353,7 @@ async function connectRelay(isConnectionAllowed = () => true) {
     !relayConnectionsSuspended &&
     connectionGeneration === relayConnectionGeneration &&
     isConnectionAllowed();
+  await pairingConfigStore.refreshTrustedTls();
   const { relayUrl, token, listener, authVersion } = await getConfig();
   if (!connectionIsCurrent()) {
     return;
@@ -434,7 +435,10 @@ async function connectRelay(isConnectionAllowed = () => true) {
           return;
         }
         relayAuthenticatedSocket = socket;
-        relayStatusHint = "";
+        relayStatusHint =
+          authVersion === 2
+            ? "This connection uses older protection. Update OpenClaw and refresh its pairing in Settings before a future release requires it."
+            : "";
         clearRelayOpeningDeadline();
         reconnectAttempt = 0;
         setBadge("on");
