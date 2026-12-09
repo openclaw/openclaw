@@ -5,6 +5,7 @@ import type { DockPanelLayoutStore, DockPanelPlacement } from "./dock-panel-layo
 export function createDockLayout<TDock extends DockPanelPlacement>(deps: {
   layout: DockPanelLayoutStore<TDock>;
   reservationPrefix: string;
+  fixedRightWidth?: () => string | undefined;
   isAvailable: () => boolean;
   isEmbedded?: () => boolean;
   isFullscreen?: () => boolean;
@@ -23,6 +24,17 @@ export function createDockLayout<TDock extends DockPanelPlacement>(deps: {
     dock: deps.layout.defaults.dock,
     height: deps.layout.defaults.height,
     width: deps.layout.defaults.width,
+
+    get frame(): { dock: TDock | "right"; size: string; fixed: boolean } {
+      const fixedWidth = deps.fixedRightWidth?.();
+      return fixedWidth
+        ? { dock: "right", size: fixedWidth, fixed: true }
+        : {
+            dock: dock.dock,
+            size: `${dock.dock === "bottom" ? dock.height : dock.width}px`,
+            fixed: false,
+          };
+    },
 
     connect() {
       if (isFullscreen()) {
@@ -117,14 +129,19 @@ export function createDockLayout<TDock extends DockPanelPlacement>(deps: {
         return;
       }
       const visible = deps.isAvailable() && dock.open;
+      const frame = dock.frame;
       const root = document.documentElement.style;
       root.setProperty(
         `--oc-${deps.reservationPrefix}-reserve-bottom`,
-        visible && dock.dock === "bottom" ? `${dock.height}px` : "0px",
+        visible && frame.dock === "bottom" ? frame.size : "0px",
       );
       root.setProperty(
         `--oc-${deps.reservationPrefix}-reserve-right`,
-        visible && dock.dock === "right" ? `${dock.width}px` : "0px",
+        visible && frame.dock === "right"
+          ? frame.fixed
+            ? `var(--oc-${deps.reservationPrefix}-fixed-reserve-right, ${frame.size})`
+            : frame.size
+          : "0px",
       );
     },
 
@@ -144,7 +161,12 @@ export function createDockLayout<TDock extends DockPanelPlacement>(deps: {
     },
 
     get resizer() {
-      if (isFullscreen() || dock.dock === "main" || (!dock.open && !deps.isEmbedded?.())) {
+      if (
+        deps.fixedRightWidth?.() ||
+        isFullscreen() ||
+        dock.dock === "main" ||
+        (!dock.open && !deps.isEmbedded?.())
+      ) {
         return null;
       }
       const horizontal = dock.dock === "bottom";

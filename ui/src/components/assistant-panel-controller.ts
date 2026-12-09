@@ -93,6 +93,7 @@ export function createAssistantPanel(
   const dockLayout = createDockLayout({
     layout: assistantPanelLayout,
     reservationPrefix: "assistant",
+    fixedRightWidth: () => (destination === "home" ? "min(400px, 100vw)" : undefined),
     isAvailable: available,
     notify,
   });
@@ -545,7 +546,7 @@ export function createAssistantPanel(
     }
     const detail = asNullableRecord(event instanceof CustomEvent ? event.detail : null);
     const dock = detail?.dock;
-    if (dock === "right" || dock === "bottom") {
+    if (requestedDestination === "custodian" && (dock === "right" || dock === "bottom")) {
       dockLayout.setDock(dock, false);
     }
     if (detail?.open === false) {

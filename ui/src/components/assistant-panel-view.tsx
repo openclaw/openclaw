@@ -36,7 +36,8 @@ export function AssistantPanelView(props: {
 }): JSX.Element {
   const state = () => props.state();
   const visible = () => state().available() && state().dockLayout.open;
-  const dock = () => state().dockLayout.dock;
+  const frame = () => state().dockLayout.frame;
+  const dock = () => frame().dock;
   // Matches the sheet layout in assistant-panel.css. Importing createMediaQuery here
   // pushes chat boot JS over its size budget.
   const media = matchMedia("(max-width: 640px)");
@@ -56,14 +57,12 @@ export function AssistantPanelView(props: {
     const destination = state().destination();
     return typeof destination === "string" ? destination : "session";
   };
-  const style = () =>
-    dock() === "bottom"
-      ? `height:${state().dockLayout.height}px`
-      : `width:${state().dockLayout.width}px`;
+  const style = () => `${dock() === "bottom" ? "height" : "width"}:${frame().size}`;
   return (
     <section
       class={["assistant-panel", `assistant-panel--${dock()}`]}
       style={style()}
+      data-fixed={frame().fixed ? "" : undefined}
       hidden={!visible()}
       aria-label={t("assistantPanel.title")}
       onPointerDown={() => state().claimInput("dock")}
@@ -141,26 +140,32 @@ export function AssistantPanelView(props: {
           )}
         </div>
         <div class="rail-header__actions assistant-panel-actions">
-          <button
-            class="oc-icon-button oc-icon-button--28 rail-header__action assistant-panel-icon"
-            type="button"
-            aria-label={
-              phone()
-                ? t(dock() === "bottom" ? "assistantPanel.expand" : "assistantPanel.collapse")
-                : t(dock() === "bottom" ? "assistantPanel.dockRight" : "assistantPanel.dockBottom")
-            }
-            onClick={() => state().dockLayout.setDock(dock() === "bottom" ? "right" : "bottom")}
-          >
-            <Icon
-              name={
-                dock() === "right"
-                  ? "panelBottomOpen"
-                  : phone()
-                    ? "panelBottomClose"
-                    : "panelRightOpen"
+          <Show when={!frame().fixed}>
+            <button
+              class="oc-icon-button oc-icon-button--28 rail-header__action assistant-panel-icon"
+              type="button"
+              aria-label={
+                phone()
+                  ? t(dock() === "bottom" ? "assistantPanel.expand" : "assistantPanel.collapse")
+                  : t(
+                      dock() === "bottom"
+                        ? "assistantPanel.dockRight"
+                        : "assistantPanel.dockBottom",
+                    )
               }
-            />
-          </button>
+              onClick={() => state().dockLayout.setDock(dock() === "bottom" ? "right" : "bottom")}
+            >
+              <Icon
+                name={
+                  dock() === "right"
+                    ? "panelBottomOpen"
+                    : phone()
+                      ? "panelBottomClose"
+                      : "panelRightOpen"
+                }
+              />
+            </button>
+          </Show>
           <button
             class="oc-icon-button oc-icon-button--28 rail-header__action assistant-panel-icon"
             type="button"

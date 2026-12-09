@@ -550,7 +550,8 @@ describe("assistant panel", () => {
     async (replacement) => {
       const { panel, provider, context } = await restoreHomePanel();
       expect(panel.assistantPanelOpen).toBe(true);
-      expect(reserveRight()).toBe("440px");
+      const loadingReservation = reserveRight();
+      expect(loadingReservation).not.toBe("0px");
       expect(home(panel)).toBeNull();
 
       const render = createDeferred();
@@ -593,7 +594,7 @@ describe("assistant panel", () => {
         pane.dispatchEvent(new Event(CHAT_ROUTE_READY_EVENT, { bubbles: true }));
       }
       await vi.waitFor(() => expect(home(panel)).not.toBeNull());
-      expect(reserveRight()).toBe("440px");
+      expect(reserveRight()).toBe(loadingReservation);
 
       await update(panel, { pageSessionKey: "agent:main:next-task" });
       expect(home(panel)).not.toBeNull();
@@ -702,6 +703,25 @@ describe("assistant panel", () => {
     expect(restored.assistantPanelOpen).toBe(true);
     await update(restored, { pageRouteId: "sessions" });
     expect(restored.assistantPanelOpen).toBe(true);
+  });
+
+  it("keeps Home on the right without replacing a plugin dock's saved placement or width", async () => {
+    localStorage.setItem(
+      "openclaw.custodian.panel.v1",
+      JSON.stringify({ open: false, dock: "bottom", height: 350, width: 720 }),
+    );
+    const { panel, context, dom } = await mountPanel({ homeAvailable: true });
+    await toggle(panel, HOME_PANEL_TOGGLE_EVENT, { open: true, dock: "bottom" });
+    expect(dom.query(".assistant-panel--right")).not.toBeNull();
+    expect(dom.query(".assistant-panel-resizer")).toBeNull();
+    expect(document.documentElement.style.getPropertyValue("--oc-assistant-reserve-bottom")).toBe(
+      "0px",
+    );
+    openReview(context.assistantDock);
+    await panel.updateComplete;
+    expect(dom.query<HTMLElement>(".assistant-panel--bottom")?.style.height).toBe("350px");
+    await click(panel, ".assistant-panel-actions button:first-child");
+    expect(reserveRight()).toBe("720px");
   });
 
   it.each(["right", "bottom"])("drags only passive header chrome when docked %s", async (dock) => {

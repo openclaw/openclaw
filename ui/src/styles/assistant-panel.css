@@ -79,11 +79,22 @@ openclaw-assistant-panel {
 }
 
 @media (max-width: 640px) {
+  :root {
+    --oc-assistant-fixed-reserve-right: 0px;
+  }
+
   .assistant-panel--right {
     right: 0;
     bottom: 0;
-    left: 0;
-    width: auto !important;
+
+    &[data-fixed] {
+      box-shadow: -1px 0 var(--border);
+    }
+
+    &:not([data-fixed]) {
+      left: 0;
+      width: auto !important;
+    }
   }
 }
 

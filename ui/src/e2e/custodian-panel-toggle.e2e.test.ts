@@ -4,6 +4,7 @@ import {
   CONTROL_UI_SESSION_PULL_REQUESTS_CHANGED_EVENT,
   SESSION_PULL_REQUESTS_SUBSCRIBE_METHOD,
 } from "../../../src/gateway/control-ui-contract.js";
+import { CUSTODIAN_PANEL_TOGGLE_EVENT } from "../components/panel-toggle-contract.ts";
 import {
   controlUiSessionUrl,
   installMockGateway,
@@ -178,6 +179,13 @@ suite.define(() => {
         page.locator(selector).evaluate((element) => getComputedStyle(element).backgroundColor);
       await panel.getByRole("link", { name: /^Open .+ chat$/ }).waitFor();
       expect(await background(".assistant-panel-header")).toBe(await background(".shell-nav"));
+      expect(
+        await panel.getByRole("button", { name: "Dock assistant sidebar at bottom" }).count(),
+      ).toBe(0);
+      await page.evaluate(
+        (name) => window.dispatchEvent(new CustomEvent(name, { detail: { open: true } })),
+        CUSTODIAN_PANEL_TOGGLE_EVENT,
+      );
       await panel.getByRole("button", { name: "Dock assistant sidebar at bottom" }).click();
       expect(await background(".assistant-panel-header")).toBe(
         await background(".assistant-panel"),
@@ -188,8 +196,21 @@ suite.define(() => {
   it("names the phone sheet button by what it does", async () => {
     await suite.withPage(contextOptions, async ({ page }) => {
       const { panel } = await openHome(page, custodianScenario);
-      await page.setViewportSize({ width: 390, height: 844 });
       const sheet = panel.locator(".assistant-panel");
+      await page.setViewportSize({ width: 560, height: 844 });
+      await expect.poll(async () => (await sheet.boundingBox())?.width).toBe(400);
+      await expect
+        .poll(() => page.locator("main.content").evaluate((el) => getComputedStyle(el).marginRight))
+        .toBe("0px");
+      await page.setViewportSize({ width: 390, height: 844 });
+      expect((await sheet.boundingBox())?.width).toBe(390);
+      expect(await panel.getByRole("button", { name: "Collapse assistant sidebar" }).count()).toBe(
+        0,
+      );
+      await page.evaluate(
+        (name) => window.dispatchEvent(new CustomEvent(name, { detail: { open: true } })),
+        CUSTODIAN_PANEL_TOGGLE_EVENT,
+      );
       await panel.getByRole("button", { name: "Collapse assistant sidebar", exact: true }).click();
       await expect.poll(() => sheet.getAttribute("class")).toContain("assistant-panel--bottom");
       await panel.getByRole("button", { name: "Expand assistant sidebar", exact: true }).click();
