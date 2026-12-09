@@ -3618,6 +3618,7 @@
     {"path":"apps/macos/Sources/OpenClaw/DashboardWindowController.swift","kind":"ui-localized-call","surface":"apple","id":"native.apple.14bac08e2f5473c7","source":"Sign-in cancelled. Try again."},
     {"path":"apps/macos/Sources/OpenClaw/DashboardWindowController.swift","kind":"ui-localized-call","surface":"apple","id":"native.apple.47ceb7000b4c0195","source":"The Gateway returned HTTP %ld (%@)."},
     {"path":"apps/macos/Sources/OpenClaw/DashboardWindowController.swift","kind":"ui-localized-call","surface":"apple","id":"native.apple.02409410d420a5d3","source":"The page stopped unexpectedly."},
+    {"path":"apps/macos/Sources/OpenClaw/DashboardWindowController.swift","kind":"ui-localized-call-multiline","surface":"apple","id":"native.apple.d03d7da2b14342d2","source":"If you connect over SSH, the Dashboard’s sign-in address uses a separate connection from SSH.\nConnect this Mac to a network that can reach that address, then choose Reload."},
     {"path":"apps/macos/Sources/OpenClaw/DashboardWindowController.swift","kind":"ui-named-argument","surface":"apple","id":"native.apple.0fc8bd5d7e83da87","source":"Gateway sign-in required"},
     {"path":"apps/macos/Sources/OpenClaw/DashboardWindowController.swift","kind":"ui-named-argument","surface":"apple","id":"native.apple.0727ac92fee6dd66","source":"Reconnect in Connection → Gateways."},
     {"path":"apps/macos/Sources/OpenClaw/DashboardWindowController.swift","kind":"ui-named-argument","surface":"apple","id":"native.apple.94698c3702d1370e","source":"Sign in again in Connection → Gateways."},
