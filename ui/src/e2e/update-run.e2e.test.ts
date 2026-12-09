@@ -262,6 +262,77 @@ suite.define(() => {
     );
   });
 
+  it.each([
+    ["rolled-back", "OpenClaw update rolled back", "Update to 2.0.0 rolled back"],
+    ["skipped", "OpenClaw update skipped", "1 check with no new version"],
+  ] as const)(
+    "expires an app update warning (%s) without removing its report",
+    async (status, message, report) => {
+      await suite.withPage(
+        {
+          locale: "en-US",
+          reducedMotion: "reduce",
+          serviceWorkers: "block",
+          viewport: { height: 900, width: 1440 },
+        },
+        async ({ page }) => {
+          const initial = createUpdateRunFixture();
+          const run = { ...initial, origin: { ...initial.origin, noticeSurface: "app" as const } };
+          const gateway = await installMockGateway(page, {
+            featureMethods: ["update.status", "update.runs.get", "update.runs.list"],
+            operatorScopes: ["operator.read", "operator.admin"],
+            methodResponses: {
+              "update.status": { activeRun: run },
+              "update.runs.get": { run },
+              "update.runs.list": { runs: [] },
+            },
+          });
+          await page.goto(suite.server.baseUrl + "chat");
+          const toast = page.locator(".app-toast-lane--top-right .app-toast");
+          await toast.getByText("Updating OpenClaw…").waitFor();
+          await page.clock.install();
+          await pauseVirtualClock(page);
+          const finished = {
+            ...run,
+            phase: "finished",
+            status,
+            steps: [],
+            updatedAtMs: run.updatedAtMs + 1,
+            finishedAtMs: run.updatedAtMs + 1,
+          } as const;
+          await gateway.setMethodResponse("update.runs.get", { run: finished });
+          await gateway.setMethodResponse("update.status", { lastRun: finished });
+          await gateway.setMethodResponse("update.runs.list", { runs: [finished] });
+          const after = await gateway.deferNext("update.runs.get");
+          await gateway.emitGatewayEvent("update.run.changed", {
+            runId: finished.runId,
+            phase: finished.phase,
+            status: finished.status,
+            updatedAtMs: finished.updatedAtMs,
+          });
+          await gateway.waitForRequest("update.runs.get", { after });
+          await gateway.resolveDeferred("update.runs.get", { run: finished });
+          const warning = toast.getByText(message, { exact: true });
+          await warning.waitFor();
+          await page.clock.fastForward(9_999);
+          expect(await warning.isVisible()).toBe(true);
+          await page.clock.fastForward(2);
+          if (status === "rolled-back") {
+            await page.screenshot({
+              path: path.join(suite.artifactDir, "update-rollback-after-ten-seconds.png"),
+              animations: "disabled",
+            });
+          }
+          expect(await toast.count()).toBe(0);
+
+          await page.clock.resume();
+          await page.goto(suite.server.baseUrl + "settings/updates?tab=history");
+          await page.locator(".updates-timeline").getByText(report, { exact: true }).waitFor();
+        },
+      );
+    },
+  );
+
   it("keeps an unread update failure in the Inbox after the Gateway build changes", async () => {
     await suite.withPage(
       { locale: "en-US", serviceWorkers: "block", viewport: { height: 900, width: 1440 } },
