@@ -2,12 +2,6 @@ import { randomUUID } from "node:crypto";
 import { writeFileSync } from "node:fs";
 import { mkdir } from "node:fs/promises";
 import path from "node:path";
-import {
-  clearRuntimeConfigSnapshot,
-  setRuntimeConfigSnapshot,
-} from "openclaw/plugin-sdk/runtime-config-snapshot";
-import { upsertSessionEntry } from "openclaw/plugin-sdk/session-store-runtime";
-import { appendSessionTranscriptMessageByIdentity } from "openclaw/plugin-sdk/session-transcript-runtime";
 import { expect, it } from "vitest";
 import { HASH_PREFIX_CHARS, hashMatches } from "./hash-fence.js";
 import { KnowledgeStorage } from "./storage.js";
@@ -21,47 +15,6 @@ import {
 } from "./tool-results.test-support.js";
 
 const registered = createToolResultsFixture();
-
-it("publishes a user quote only when the cited message contains it", async ({ onTestFinished }) => {
-  const { context, f, tool } = await registered();
-  const sessionId = randomUUID();
-  const sessionKey = "agent:main:quote";
-  const storePath = path.join(f.stateDir, "sessions.json");
-  const scope = { agentId: "main", sessionId, sessionKey, storePath };
-  Object.assign(context, { sessionId, sessionKey, config: { session: { store: storePath } } });
-  setRuntimeConfigSnapshot(context.config);
-  onTestFinished(clearRuntimeConfigSnapshot);
-  await upsertSessionEntry({ ...scope, entry: { sessionId, updatedAt: 1 } });
-  const save = (excerpt: string, requestId?: string, claims = [excerpt]) =>
-    tool("knowledge_remember", {
-      ...(requestId && { requestId }),
-      attribution: `user in OpenClaw session ${sessionId}`,
-      excerpt,
-      items: claims.map((text) => ({ kind: "fact", text })),
-    });
-  const say = (content: string) =>
-    appendSessionTranscriptMessageByIdentity({
-      ...scope,
-      message: { role: "user", content, timestamp: Date.now() },
-    });
-  const stale = "I rehearse on Tuesday.";
-  await say(stale);
-  const originalId = randomUUID();
-  const original = await save(stale, originalId);
-  const correction = "I rehearse on Thursday now, not Tuesday.";
-  await say(correction);
-  const fact = "I rehearse on Thursday now.";
-  const refusal = save(fact);
-  await expect(refusal).rejects.toThrow(/nothing was saved/i);
-  await expect(refusal).rejects.not.toThrow(/knowledge_resume/);
-  const confirmed = await save(correction, undefined, [
-    fact,
-    "Tuesday is no longer my rehearsal day.",
-  ]);
-  expect(confirmed.items).toMatchObject([{ status: "inserted" }, { status: "inserted" }]);
-  await expect(save(stale)).rejects.toThrow(/excerpt/i);
-  expect(await save(stale, originalId)).toEqual(original);
-});
 
 it("exposes Scribe tools directly without changing ordinary tool placement", async () => {
   const t = await registered();

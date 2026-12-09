@@ -282,6 +282,11 @@ turn or when the channel uses Gateway-owned delivery. OpenClaw binds the route,
 account, thread, and media access policy; the capability expires when the turn
 ends.
 
+A tool can check a literal quote with `await toolContext.hasUserMessageExcerpt?.(excerpt)`.
+A true result means the text occurs in the authored message that started the turn.
+During a tools-based memory flush, the check uses the user messages from the
+prepared conversation.
+
 Version 2 factories can also receive `toolContext.sandbox` and
 `toolContext.modelExecution`. The sandbox capability executes literal argument
 vectors in the actual prepared sandbox and exposes only selected host-installed

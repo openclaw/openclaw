@@ -10,6 +10,7 @@ import { readWebchatMcpRequester } from "./agent-bundle-mcp-webchat-requester.js
 import { resolveAgentWorkspaceDir, resolveSessionAgentIds } from "./agent-scope.js";
 import { modelKey } from "./model-ref-shared.js";
 import type { OpenClawToolsOptions, OpenClawToolsWithListing } from "./openclaw-tools.types.js";
+import { callingUserMessageHasExcerpt } from "./tools/user-message-excerpt.js";
 import { resolveWorkspaceRoot } from "./workspace-dir.js";
 
 export type OpenClawPluginToolOptions = Pick<
@@ -168,7 +169,17 @@ export function resolveOpenClawPluginToolInputs(params: {
       requesterProfile: readWebchatMcpRequester({ sessionKey })?.initiatingProfile,
       senderIsOwner: options?.senderIsOwner,
       memoryAudience: options?.memoryAudience,
-      memoryFlush: options?.memoryFlush,
+      memoryFlush: options?.memoryFlush && { flushId: options.memoryFlush.flushId },
+      hasUserMessageExcerpt: async (excerpt: string) =>
+        options?.memoryFlush
+          ? options.memoryFlush.hasUserMessageExcerpt?.(excerpt) === true
+          : callingUserMessageHasExcerpt(
+              sessionAgentId,
+              sessionKey,
+              options?.sessionId,
+              resolvedConfig,
+              excerpt,
+            ),
       assertMemoryAudienceCurrent: options?.memoryAudience
         ? () => assertMemoryAudienceCurrent(options.memoryAudience!)
         : undefined,

@@ -167,6 +167,12 @@ most 16 KiB), and 1–20 `items`. Each item has `text`, a claim `kind`, an
 optional `subject`, an optional `about`, an `origin` of `source` (default) or
 `user_belief`, and optional dates. Agent inference is rejected.
 
+For a user-attributed save, copy the excerpt from the user's message that started
+this turn. A request such as “please remember that” needs to repeat the words
+to save. During a pre-compaction flush, the excerpt can come from any user
+message in the prepared conversation. Put separate claims supported by the same
+passage in `items`.
+
 Omit `requestId` for an ordinary new save, including a deliberate re-save after
 withdrawal. If a separate call in the original scope must recover the exact save when its reply
 is canceled or lost, generate and retain a fresh UUID before submitting it.
@@ -191,7 +197,7 @@ to match a page. It is stored on the claim as `subject_hint`.
 ```json
 {
   "attribution": "user in openclaw session 8f3a, 2026-10-19",
-  "excerpt": "User: use option B, it ships sooner.",
+  "excerpt": "Use option B, it ships sooner.",
   "items": [
     {
       "text": "Chose option B because it ships sooner.",

@@ -7,6 +7,7 @@ import type { InputProvenance } from "../sessions/input-provenance.js";
 import type { SkillLibraryAuthoringCapability } from "../skills/library/authoring.js";
 import type { SkillSnapshot } from "../skills/types.js";
 import type { HookContext } from "./agent-tools.before-tool-call.js";
+import type { MemoryFlushToolRunContext } from "./agent-tools.memory-flush.types.js";
 import type {
   AgentRunClientContext,
   AgentRunMessageContext,
@@ -53,7 +54,7 @@ export type OpenClawSharedToolsOptions = {
   /** Host-resolved memory partition shared by plugin tools for this turn. */
   memoryAudience?: MemoryAudience;
   /** Stable mutation identity supplied only for a provider-owned memory flush. */
-  memoryFlush?: { flushId: string };
+  memoryFlush?: Pick<MemoryFlushToolRunContext, "flushId" | "hasUserMessageExcerpt">;
   /** Trusted platform-native conversation id for the active inbound turn. */
   nativeChannelId?: string;
   /** Producer-authored bare upload handles mapped to exact sandbox paths. */
