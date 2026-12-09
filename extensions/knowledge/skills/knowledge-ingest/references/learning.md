@@ -121,17 +121,19 @@ completed path with the same hash is already covered. Leave all originals intact
 2. Read each pending workspace file with `read`. When asked for saved memories,
    use `{"operation":"lancedb"}`. The tool lists this agent’s rows
    and supplies the exact text of one passage. Never open the database with shell or file tools.
-3. Finish one source per call. Use `operation: "complete"`, the selected path as
-   `file`, and the supported facts in `items`, including facts already known.
-   Give each claim a `kind` and plain `text`. For workspace files, include
-   `sha256` and a verbatim `excerpt`. For a saved row, use its listed
-   `lancedb:<id>` and the indicated `passage`; Knowledge copies the verified evidence.
-   Keep an explicit event date. Otherwise use the daily note’s date or the row’s creation time.
-   Use `save` for extra batches of claims from the same file or passage.
-   Use `complete` for the last batch in each passage to advance to the next
-   passage. For a workspace file, send the final batch or the supplied `nextCall`. A workspace save
-   without a hash retains facts without a checkpoint. Only when there are no
-   durable facts, complete with a specific `noDurableFacts` reason.
+3. Finish one source per call. Use `operation: "complete"`, the source
+   in `file.path`, and the supported claims in `items`, including facts already
+   known. For a workspace file, put its hash in `file.sha256` and its verbatim
+   supporting quotation in `file.passage`. For a database row, use the listed
+   `lancedb:<id>` and the displayed passage reference (such as `"#1"`).
+   Knowledge copies the verified passage. Keep an explicit event date, or use
+   the daily note’s date or the row’s creation time.
+   Use `save` for extra batches from the same passage. Use `complete` for each
+   passage’s final batch to advance. A workspace save without a hash retains
+   facts without a checkpoint. A supplied `nextCall` is ready to send.
+   For a source with no durable facts, replace `items` with a specific
+   `noDurableFacts` reason. Use an empty workspace passage or the displayed
+   database passage reference.
 4. For `DREAMS.md`, save only grounded inferences with `knowledge_create_claim`,
    cite the diary entry, then complete its path and hash. A legacy file-only import exposing `knowledge_remember` starts with `{"operation":"check"}`, uses that memory writer for claims, and completes with its original `file: {path, sha256}` argument.
 5. Follow each `nextAction`. Finish a LanceDB page before passing `nextCursor`

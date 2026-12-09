@@ -88,6 +88,12 @@ it("publishes one source selector for a Memory completion across provider schema
     row: { path: row },
     items: rowItems,
   };
+  const workspace = {
+    operation: "complete",
+    file: { path: file, sha256, passage: excerpt },
+    items,
+  };
+  const savedRow = { operation: "complete", file: { path: row, passage: "#1" }, items: rowItems };
   for (const modelProvider of ["openai", "anthropic", "google", "openai-compatible"]) {
     const schema = normalizeToolParameterSchema(tool.parameters, {
       modelProvider,
@@ -96,12 +102,14 @@ it("publishes one source selector for a Memory completion across provider schema
         : {}),
     });
     expect(Check(schema, mixed)).toBe(false);
-    expect(
-      Check(schema, { operation: "complete", file, sha256, excerpt, items, row: mixed.row }),
-    ).toBe(false);
-    expect(Check(schema, { operation: "complete", file: [file, row], items })).toBe(false);
-    expect(Check(schema, { operation: "complete", file, sha256, excerpt, items })).toBe(true);
-    expect(Check(schema, { operation: "complete", file: row, items: rowItems })).toBe(true);
+    expect(Check(schema, { ...workspace, row: mixed.row })).toBe(false);
+    expect(Check(schema, { ...workspace, file: { path: [file, row], passage: excerpt } })).toBe(
+      false,
+    );
+    expect(Check(schema, { ...workspace, file: { path: file, sha256 } })).toBe(false);
+    expect(Check(schema, { operation: "complete", file, sha256, items })).toBe(false);
+    expect(Check(schema, workspace)).toBe(true);
+    expect(Check(schema, savedRow)).toBe(true);
   }
   await expect(tool.execute("mixed", mixed)).rejects.toThrow(/does not match its schema/);
 });

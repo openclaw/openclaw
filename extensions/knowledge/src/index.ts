@@ -95,8 +95,9 @@ const entry = definePluginEntry({
                       const rowRequest =
                         isRecord(args[1]) &&
                         (args[1].operation === "lancedb" ||
-                          (typeof args[1].file === "string" &&
-                            args[1].file.startsWith("lancedb:")));
+                          (isRecord(args[1].file) &&
+                            typeof args[1].file.path === "string" &&
+                            args[1].file.path.startsWith("lancedb:")));
                       const hasIds =
                         (Array.isArray(files) && files.length > 0) ||
                         (Array.isArray(completed) && completed.length > 0) ||

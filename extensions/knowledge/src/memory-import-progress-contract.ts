@@ -12,7 +12,6 @@ const MemoryImportPath = Type.String({
   pattern: "^(?:MEMORY\\.md|DREAMS\\.md|memory/[0-9]{4}-[0-9]{2}-[0-9]{2}\\.md)$",
 });
 const rowPath = Type.String({ pattern: "^lancedb:" });
-const passage = Type.Integer({ minimum: 1 });
 const source = Type.Union([MemoryImportPath, rowPath]);
 const hash = Type.String({ pattern: "^[a-f0-9]{64}$" });
 export const MEMORY_IMPORT_CHECK_LIMIT = 100;
@@ -105,25 +104,40 @@ const save = Type.Object(
 
 export const MemoryImportProgressInput = Type.Union([check, complete, save]);
 const present = Type.Unknown();
-const optional = Type.Optional(present);
-// Some providers drop additionalProperties. The retired row key cannot name a second source.
 const retiredRow = Type.Optional(Type.Null());
 const allowedFields = (properties: TProperties) =>
   Type.Object({ ...properties, row: retiredRow }, { additionalProperties: false });
-const publication = (operation: TSchema, path: TSchema, properties: TProperties) =>
-  allowedFields({ operation, file: path, ...properties });
+const publication = (operation: TSchema, reference: TSchema, properties: TProperties) =>
+  allowedFields({ operation, file: reference, ...properties });
+const reference = <P extends TSchema, E extends TSchema, F extends TProperties>(
+  path: P,
+  passage: E,
+  fields: F,
+) => Type.Object({ path, passage, ...fields }, { additionalProperties: false });
+const fileQuote = learning.properties.excerpt;
+const checkedQuote = reference(MemoryImportPath, fileQuote, { sha256: hash });
+const passageNumber = Type.String({ pattern: "^#[1-9][0-9]*$" });
+const rowPassage = reference(rowPath, passageNumber, {});
 const finish = complete.properties.operation;
-// Provider adapters flatten operation variants. Declare the scalar file path on the shared object.
 export const SelectedMemoryImportProgressInput = Type.Object(
   {
     operation: Type.Enum(["check", "lancedb", "save", "complete"], { type: "string" }),
-    file: Type.Optional(Type.String({ description: "One workspace path or listed lancedb:<id>." })),
+    file: Type.Optional(
+      Type.Object(
+        {
+          path: Type.String(),
+          passage: Type.String({
+            description:
+              "Exact supporting workspace quotation, or the displayed #number for a saved database passage.",
+          }),
+          sha256: Type.Optional(hash),
+        },
+        { additionalProperties: false },
+      ),
+    ),
     row: retiredRow,
     files: check.properties.files,
     cursor: Type.Optional(cursor),
-    sha256: Type.Optional(hash),
-    passage: Type.Optional(passage),
-    excerpt: Type.Optional(learning.properties.excerpt),
     items: Type.Optional(items),
     noDurableFacts: Type.Optional(reviewed.properties.noDurableFacts),
   },
@@ -132,19 +146,24 @@ export const SelectedMemoryImportProgressInput = Type.Object(
     anyOf: [
       allowedFields(check.properties),
       allowedFields(lanceDb.properties),
-      publication(save.properties.operation, MemoryImportPath, {
-        sha256: optional,
-        excerpt: present,
+      publication(
+        save.properties.operation,
+        reference(MemoryImportPath, fileQuote, { sha256: Type.Optional(hash) }),
+        { items: present },
+      ),
+      publication(finish, checkedQuote, { items: present }),
+      publication(finish, reference(MemoryImportPath, Type.Literal(""), { sha256: hash }), {
+        noDurableFacts: present,
+      }),
+      publication(
+        finish,
+        reference(Type.Literal("DREAMS.md"), Type.Literal(""), { sha256: hash }),
+        {},
+      ),
+      publication(Type.Enum(["save", "complete"], { type: "string" }), rowPassage, {
         items: present,
       }),
-      publication(finish, MemoryImportPath, { sha256: present, excerpt: present, items: present }),
-      publication(finish, MemoryImportPath, { sha256: present, noDurableFacts: present }),
-      publication(finish, Type.String({ pattern: "^DREAMS\\.md$" }), { sha256: present }),
-      publication(Type.Enum(["save", "complete"], { type: "string" }), rowPath, {
-        passage: optional,
-        items: present,
-      }),
-      publication(finish, rowPath, { passage: optional, noDurableFacts: present }),
+      publication(finish, rowPassage, { noDurableFacts: present }),
     ],
   },
 );
@@ -173,15 +192,14 @@ export const MemoryImportProgressOutput = Type.Object({
     Type.Object(
       {
         operation: Type.Literal("complete"),
-        file: MemoryImportPath,
-        sha256: hash,
-        ...learning.properties,
+        file: checkedQuote,
+        items,
       },
       { additionalProperties: false },
     ),
   ),
   source: Type.Optional(
-    Type.Object({ path: rowPath, passage: Type.Integer({ minimum: 1 }), text: Type.String() }),
+    Type.Object({ path: rowPath, passage: passageNumber, text: Type.String() }),
   ),
   saved: Type.Optional(Type.Integer({ minimum: 0 })),
   alreadyKnown: Type.Optional(Type.Integer({ minimum: 0 })),

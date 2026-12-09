@@ -390,27 +390,30 @@ export function createKnowledgeService(
         const tool = context.tool;
         const selection = tool.toolBindings?.knowledge_scribe;
         const reference = "file" in input ? input.file : undefined;
-        const selectedFile =
-          typeof reference === "string"
-            ? { path: reference, sha256: "sha256" in input ? input.sha256 : undefined }
-            : reference;
-        const sourcePath = selectedFile?.path;
-        const passage = ("passage" in input ? input.passage : undefined) ?? 1;
+        const sourcePath = reference?.path;
+        const suppliedPassage =
+          reference && "passage" in reference && typeof reference.passage === "string"
+            ? reference.passage
+            : undefined;
+        const fromRow = sourcePath?.startsWith("lancedb:");
+        const passage = fromRow && suppliedPassage ? Number(suppliedPassage.slice(1)) : 1;
         let finishedPassage: number | undefined;
         const observe = tool.toolBindings?.knowledge_memory_import_progress;
         let observedFile: CheckedMemorySource | undefined;
-        const decision =
-          "result" in input
-            ? input.result
-            : "items" in input || "noDurableFacts" in input
-              ? input
-              : undefined;
+        const legacyResult = "result" in input ? input.result : undefined;
         const learning =
-          decision && "items" in decision && decision.items
-            ? { items: decision.items, excerpt: decision.excerpt }
-            : undefined;
-        const reviewReason =
-          decision && "noDurableFacts" in decision ? decision.noDurableFacts?.trim() : undefined;
+          legacyResult && "items" in legacyResult
+            ? legacyResult
+            : "items" in input && input.items
+              ? { items: input.items, excerpt: fromRow ? undefined : suppliedPassage }
+              : undefined;
+        const reviewReason = (
+          legacyResult && "noDurableFacts" in legacyResult
+            ? legacyResult.noDurableFacts
+            : "noDurableFacts" in input
+              ? input.noDurableFacts
+              : undefined
+        )?.trim();
         const check = input.operation === "check" ? input : undefined;
         let requestedFiles = check?.files;
         let dailyInventory: Promise<string[] | undefined> | undefined;
@@ -443,11 +446,11 @@ export function createKnowledgeService(
             const listedRow = sourcePath?.startsWith("lancedb:")
               ? await resolveListedMemoryRow(sourcePath, passage, observe)
               : undefined;
-            const sourceFile: CheckedMemorySource | undefined = listedRow ?? selectedFile;
+            const sourceFile: CheckedMemorySource | undefined = listedRow ?? reference;
             observedFile = sourceFile;
             const checkpointHash = input.operation === "complete" ? sourceFile?.sha256 : undefined;
             let row: LanceDbMemorySource | undefined;
-            if (sourceFile && decision) {
+            if (sourceFile && (legacyResult || learning || reviewReason !== undefined)) {
               if (
                 !hasMemorySourceSelection(selection) ||
                 (learning && sourceFile.path === "DREAMS.md")
@@ -596,7 +599,7 @@ export function createKnowledgeService(
           input.operation === "lancedb" && "files" in result
             ? { ...result, files: result.files?.map(({ path }) => ({ path })) }
             : result;
-        let source: { path: string; passage: number; text: string } | undefined;
+        let source: { path: string; passage: string; text: string } | undefined;
         let nextAction: unknown;
         if (typeof observe === "function") {
           nextAction = await observe(
@@ -610,14 +613,15 @@ export function createKnowledgeService(
             listDaily,
             reader
               ? (path: string, nextPassage: number, remaining: string, action: string) => {
+                  const shown = { path, passage: `#${nextPassage}` };
                   const text = fitMemoryImportPassage(remaining, budget, (excerpt) =>
                     JSON.stringify({
                       ...output,
                       nextAction: action,
-                      source: { path, passage: nextPassage, text: excerpt },
+                      source: { ...shown, text: excerpt },
                     }),
                   );
-                  source = { path, passage: nextPassage, text };
+                  source = { ...shown, text };
                   return text.length;
                 }
               : undefined,
@@ -636,9 +640,11 @@ export function createKnowledgeService(
               "If this was the last batch, call knowledge_memory_import_progress with nextCall exactly as shown. Otherwise save the next batch.",
             nextCall: {
               operation: "complete" as const,
-              file: observedFile.path,
-              sha256: observedFile.sha256,
-              excerpt: learning.excerpt,
+              file: {
+                path: observedFile.path,
+                sha256: observedFile.sha256,
+                passage: learning.excerpt,
+              },
               items: learning.items,
             },
           };

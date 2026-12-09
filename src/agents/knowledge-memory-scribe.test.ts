@@ -66,7 +66,9 @@ it("reports a saved workspace fact when the last batch has no further facts", as
   const listing = { files: [file], completed: [] };
   await work.observe(listing);
   const next = await work.observe({ completed: [], saved: 1 }, file);
-  expect(next).toContain('"operation":"complete","file":"MEMORY.md","sha256":"a","excerpt":');
+  expect(next).toContain(
+    '"operation":"complete","file":{"path":"MEMORY.md","sha256":"a","passage":',
+  );
   expect(work.formatReport("Scribe status: failed — Couldn’t finish the file.")).toMatch(
     /Couldn’t finish the file.*Saved facts from 1 file.*without a completed checkpoint/i,
   );
@@ -123,7 +125,7 @@ it("advances oversized saved rows one verified passage at a time", async () => {
     present,
   );
   expect(await work.observe(page, undefined, undefined, undefined, present)).toContain(
-    '"passage":2',
+    '"passage":"#2"',
   );
   expect(await work.observe({ hashForListedRow: row.path, passage: 2 })).toEqual({
     sha256: "a",

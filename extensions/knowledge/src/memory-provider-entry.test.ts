@@ -62,10 +62,12 @@ it("entry retains native tools, denies untrusted provider callers and prompt hon
   const params = (scope: unknown) =>
     toolsFor(scope).find((tool) => tool.name === memoryTool)!.parameters;
   const selected = params({ kind: "memory", sources: ["memory-md", "dreams"] });
-  const fileOnly = { operation: "complete", file: "MEMORY.md", sha256: bare.file.sha256 };
+  const fileOnly = { operation: "complete", file: { ...bare.file, passage: "" } };
   expect(Check(selected, bare)).toBe(false);
   expect(Check(selected, fileOnly)).toBe(false);
-  expect(Check(selected, { ...fileOnly, file: "DREAMS.md" })).toBe(true);
+  expect(Check(selected, { ...fileOnly, file: { ...fileOnly.file, path: "DREAMS.md" } })).toBe(
+    true,
+  );
   expect(Check(params("memory"), bare)).toBe(true);
   expect(names).not.toContain(memoryTool);
   for (const tool of conversationTools) {
@@ -466,8 +468,7 @@ it("publishes a daily fact with its own checkpoint and refuses a bare or mismatc
   expect(
     Check(SelectedMemoryImportProgressInput, {
       operation: "save",
-      file: file.path,
-      sha256: file.sha256,
+      file: { path: file.path, sha256: file.sha256 },
       items: result.items,
     }),
   ).toBe(false);
@@ -487,7 +488,11 @@ it("publishes a daily fact with its own checkpoint and refuses a bare or mismatc
   expect(savedBatch).toMatchObject({
     completed: [],
     saved: 1,
-    nextCall: { operation: "complete", file: file.path, sha256: file.sha256, ...result },
+    nextCall: {
+      operation: "complete",
+      file: { ...file, passage: result.excerpt },
+      items: result.items,
+    },
   });
   expect(observe.mock.lastCall?.[1]).toEqual(file);
   await expect(f.service.memory_import_progress(complete, f.tool)).rejects.toThrow(
@@ -563,14 +568,14 @@ it("keeps a saved decision’s original date and category alongside its explicit
   };
   const complete = {
     operation: "complete" as const,
-    file: rowRef,
+    file: { path: rowRef, passage: "#1" },
     items: [{ kind: "fact" as const, text: claim, occurred_at: "2022-03-02" }],
   };
   expect(Check(SelectedMemoryImportProgressInput, complete)).toBe(true);
   expect(
     Check(SelectedMemoryImportProgressInput, {
       ...complete,
-      sha256: "a".repeat(64),
+      file: { ...complete.file, sha256: "a".repeat(64) },
     }),
   ).toBe(false);
   await expect(f.service.memory_import_progress(complete, f.tool)).rejects.toThrow(
@@ -581,9 +586,8 @@ it("keeps a saved decision’s original date and category alongside its explicit
   expect(
     Check(SelectedMemoryImportProgressInput, {
       operation: "complete",
-      file: rowRef,
+      file: { path: rowRef, passage: text },
       items: complete.items,
-      excerpt: text,
     }),
   ).toBe(false);
   row.category = "other";
@@ -627,13 +631,12 @@ it("keeps a saved decision’s original date and category alongside its explicit
   expect(next.files?.[0]).not.toHaveProperty("text");
   const seen: string[] = [];
   for (const [index, statement] of [first, last].entries()) {
-    expect(passage?.passage).toBe(index + 1);
+    expect(passage?.passage).toBe(`#${index + 1}`);
     seen.push(passage!.text);
     const result = await f.service.memory_import_progress(
       {
         operation: "complete",
-        file: rowRef,
-        passage: index + 1,
+        file: { path: rowRef, passage: `#${index + 1}` },
         items: [{ kind: "decision", text: statement }],
       },
       f.tool,
