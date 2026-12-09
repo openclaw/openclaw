@@ -1,4 +1,3 @@
-import { sleepWithAbort } from "@openclaw/retry";
 import {
   GATEWAY_CLIENT_IDS,
   GATEWAY_CLIENT_MODES,
@@ -31,7 +30,6 @@ import {
 } from "./operator-role-enforcement.js";
 import { resolveOperatorRolePolicyForAssignment } from "./operator-role-policy.js";
 import type { GatewayClient } from "./server-methods/types.js";
-import { SessionMutationFactsUnavailableError } from "./session-sharing-preparation.js";
 
 const OPERATOR_ROLE = "operator";
 
@@ -147,26 +145,6 @@ export function listCurrentWebPushTargets(
   });
 }
 
-async function withRetriedNotificationSessionFacts<T>(
-  params: Parameters<typeof withNotificationSessionFacts<T>>[0] & {
-    retrySessionFactsDelayMs?: number;
-  },
-  run: Parameters<typeof withNotificationSessionFacts<T>>[1],
-): Promise<T> {
-  try {
-    return await withNotificationSessionFacts(params, run);
-  } catch (error) {
-    if (
-      !(error instanceof SessionMutationFactsUnavailableError) ||
-      params.retrySessionFactsDelayMs === undefined
-    ) {
-      throw error;
-    }
-    await sleepWithAbort(params.retrySessionFactsDelayMs);
-    return await withNotificationSessionFacts(params, run);
-  }
-}
-
 /** Keep both binding and pairing authority until the synchronous provider start. */
 export async function withCurrentWebPushAuthority<T>(
   params: {
@@ -175,7 +153,7 @@ export async function withCurrentWebPushAuthority<T>(
     sessionKeys?: readonly string[];
     agentId?: string;
     preparePublication?: () => Promise<void>;
-    retrySessionFactsDelayMs?: number;
+    retryUnavailableOnce?: boolean;
   },
   prepare: (authority: WebPushAuthority) => { start: () => T | Promise<T> } | undefined,
 ): Promise<T | undefined> {
@@ -184,7 +162,7 @@ export async function withCurrentWebPushAuthority<T>(
     prepareOpenClawIdTunnelPrincipalLookup(),
   ]);
   // Session discovery can wait on another store; keep browser registration outside that wait.
-  const delivery = await withRetriedNotificationSessionFacts(params, (sessions) =>
+  const delivery = await withNotificationSessionFacts(params, (sessions) =>
     withBoundWebPushSubscriptions(params.stateDir, async (subscriptions, assertCurrent) => {
       const options = params.stateDir
         ? { env: { ...process.env, OPENCLAW_STATE_DIR: params.stateDir } }

@@ -859,15 +859,67 @@ describe("event Web Push classification", () => {
       });
     });
 
-    it("retries agent-finished delivery after transient session facts unavailability", async () => {
-      setCompletionSession();
-      mocks.sessions.mockRejectedValueOnce(await sessionFactsUnavailable());
+    it("delivers through the production facts owner after an injected readiness failure", async () => {
+      const [profiles, preferences, sessions, roles, sharing] = await Promise.all([
+        vi.importActual<typeof import("../state/user-profile-list.js")>(
+          "../state/user-profile-list.js",
+        ),
+        vi.importActual<typeof import("../state/user-preferences.js")>(
+          "../state/user-preferences.js",
+        ),
+        vi.importActual<typeof import("./session-sharing-preparation.js")>(
+          "./session-sharing-preparation.js",
+        ),
+        vi.importActual<typeof import("./operator-role-policy.js")>("./operator-role-policy.js"),
+        vi.importActual<typeof import("./session-sharing.js")>("./session-sharing.js"),
+      ]);
+      mocks.profiles.mockImplementation(profiles.prepareUserProfileCatalog);
+      mocks.preferences.mockImplementation(preferences.getUserPreferenceValues);
+      mocks.rolePolicy.mockImplementation(roles.resolveOperatorRolePolicyForAssignment);
+      mocks.canReceive.mockImplementation(sharing.canReceiveSessionEvent);
 
-      finishAgent(undefined, { runId: "facts-retry-run" }, researchContext);
+      await withOpenClawTestState({ scenario: "minimal" }, async () => {
+        const recipient = ensureProfileForEmail("completion-retry@example.test");
+        setUserProfileRole(recipient.id, "admin");
+        const cfg: OpenClawConfig = {
+          gateway: {
+            roles: {
+              default: "reader",
+              definitions: {
+                admin: { scopes: ["operator.admin"], sessions: { others: "write" }, agents: "*" },
+                reader: { scopes: ["operator.read"], sessions: { others: "view" }, agents: "*" },
+              },
+            },
+          },
+        };
+        setRuntimeConfigSnapshot(cfg);
+        const sessionKey = "agent:main:completion-retry";
+        await upsertSessionEntryCore(
+          { agentId: "main", sessionKey },
+          {
+            sessionId: "completion-retry",
+            updatedAt: 1,
+            createdActor: { type: "human", source: "profile", id: recipient.id },
+          },
+        );
+        const subscription = makeSubscription("retry-browser", recipient.id);
+        setSubscriptions(subscription);
+        setPaired(pairedOperator("retry-browser", ["operator.admin"]));
+        mocks.sessions
+          .mockRejectedValueOnce(await sessionFactsUnavailable())
+          .mockImplementation(sessions.prepareSessionMutationFacts);
 
-      await expectPayload({ tag: "openclaw-agent-finished-facts-retry-run" });
-      expect(mocks.sessions).toHaveBeenCalledTimes(2);
-      expect(mocks.warn).not.toHaveBeenCalled();
+        finishAgent(
+          createDelivery(() => cfg),
+          { runId: "facts-retry-run" },
+          { agentId: "main", sessionKeys: [sessionKey] },
+        );
+
+        await expectPayload({ tag: "openclaw-agent-finished-facts-retry-run" });
+        expect(mocks.sessions).toHaveBeenCalledTimes(2);
+        expectSend({ subscriptions: [subscription] });
+        expect(mocks.warn).not.toHaveBeenCalled();
+      });
     });
 
     it("remains fail-closed when access is denied after session facts recover", async () => {

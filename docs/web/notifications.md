@@ -268,10 +268,11 @@ sharing.
 
 HTTP 404 and 410 responses remove the dead subscription unless a newer
 registration has replaced it. Re-enable notifications in that browser to
-subscribe again. Other failures retain the subscription. Agent-finished delivery
-defers once and reacquires current authority when session access facts are
-temporarily unavailable. It still fails closed when access is denied or facts
-remain unavailable. Other failed events are not automatically retried.
+subscribe again. Other failures retain the subscription. Agent-finished Web Push
+and linked direct-message delivery defer once and reacquire current authority
+when session access facts are temporarily unavailable. They still fail closed
+when access is denied or facts remain unavailable. Other failed events are not
+automatically retried.
 `retry=false` on a terminal warning records that no further retry will run. A
 cleanup warning means removal failed, so the stale subscription may be attempted
 on the next event. Correct the reported storage problem before testing again.

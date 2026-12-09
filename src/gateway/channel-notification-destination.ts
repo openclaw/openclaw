@@ -287,7 +287,12 @@ export function createChannelNotificationDestination(params: {
     }
     const { sendDurableMessageBatchCore } = await import("../channels/message/runtime.js");
     const prepared = await withNotificationSessionFacts(
-      { getRuntimeConfig, sessionKeys: intent.sessionKeys, agentId: intent.agentId },
+      {
+        getRuntimeConfig,
+        sessionKeys: intent.sessionKeys,
+        agentId: intent.agentId,
+        retryUnavailableOnce: intent.category === "agent-finished",
+      },
       async (facts) => {
         const catalog = await prepareUserProfileCatalog();
         try {

@@ -1,5 +1,6 @@
 // Shared per-recipient authority for notification destinations. Every destination
 // rechecks each recipient here, against current session facts, before it sends.
+import { sleepWithAbort } from "@openclaw/retry";
 import { buildControlUiSessionPath } from "@openclaw/session-url-contract";
 import type { NotificationSessionScope } from "../../packages/gateway-protocol/src/schema/push.js";
 import { resolveAgentIdentity } from "../agents/identity.js";
@@ -19,6 +20,7 @@ import type { SessionRowProjection } from "./session-row-projection.js";
 import type { PreparedSessionMutationFacts } from "./session-sharing-policy.js";
 import {
   prepareSessionMutationFacts,
+  SessionMutationFactsUnavailableError,
   type SessionFactsRead,
 } from "./session-sharing-preparation.js";
 import { prepareProjectedSessionSharing } from "./session-sharing-read.js";
@@ -40,8 +42,9 @@ export type NotificationSessionFacts = {
   publication: (prepare?: () => Promise<void>) => (() => Promise<void>) | undefined;
 };
 
-/** Holds session facts for the intent's sessions until `run` settles. */
-export async function withNotificationSessionFacts<T>(
+const SESSION_FACTS_RETRY_DELAY_MS = 50;
+
+async function withPreparedNotificationSessionFacts<T>(
   params: {
     getRuntimeConfig: () => OpenClawConfig;
     sessionKeys?: readonly string[];
@@ -83,6 +86,28 @@ export async function withNotificationSessionFacts<T>(
     for (const facts of sessions.values()) {
       facts.release();
     }
+  }
+}
+
+/** Holds session facts for the intent's sessions until `run` settles. */
+export async function withNotificationSessionFacts<T>(
+  params: {
+    getRuntimeConfig: () => OpenClawConfig;
+    sessionKeys?: readonly string[];
+    agentId?: string;
+    /** Completion delivery gets one bounded reacquisition before it records a terminal result. */
+    retryUnavailableOnce?: boolean;
+  },
+  run: (facts: NotificationSessionFacts) => Promise<T>,
+): Promise<T> {
+  try {
+    return await withPreparedNotificationSessionFacts(params, run);
+  } catch (error) {
+    if (!(error instanceof SessionMutationFactsUnavailableError) || !params.retryUnavailableOnce) {
+      throw error;
+    }
+    await sleepWithAbort(SESSION_FACTS_RETRY_DELAY_MS);
+    return await withPreparedNotificationSessionFacts(params, run);
   }
 }
 
