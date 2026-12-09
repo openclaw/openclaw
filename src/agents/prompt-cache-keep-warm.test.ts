@@ -1,16 +1,21 @@
+import { symlink } from "node:fs/promises";
 import path from "node:path";
 import { describe, expect, it, vi } from "vitest";
 import * as runtimeConfig from "../config/config.js";
 import { upsertSessionEntryCore } from "../config/sessions/session-accessor.js";
+import { readSessionEntryReadOnlyInWorker } from "../config/sessions/session-entry-read-runtime.js";
 import { rewritePreparedTranscriptMessageAtAnchor } from "../config/sessions/session-message-rewrite.js";
+import { captureSessionModelContextView } from "../config/sessions/session-model-context-view.js";
 import { readActiveTranscriptEntryAnchorAsync } from "../config/sessions/session-transcript-anchor-read.js";
 import * as sessionTargets from "../config/sessions/targets-runtime.js";
+import { captureSessionTranscriptTargetBinding } from "../config/sessions/transcript-target-binding.js";
 import * as hostMemory from "../infra/host-memory.js";
 import { resetGatewayWorkAdmission } from "../process/gateway-work-admission.js";
 import { makeResponsesModel } from "./openai-transport-stream.test-harness.js";
 import {
   notePromptCacheKeepWarmChange,
   promptCacheKeepWarmState,
+  type PromptCacheIdleCompaction,
 } from "./prompt-cache-keep-warm-candidates.js";
 import {
   readObservedPromptCacheTtlMs,
@@ -247,7 +252,7 @@ describe("keep-warm eligibility", () => {
           }
         : {}),
     });
-    const manager = SessionManager.open(scope);
+    const manager = await SessionManager.openAsync(scope);
     // Earlier turns give an idle summary history to compact before the kept tail.
     for (let turn = 0; turn < 3; turn++) {
       await manager.appendMessageAsync({
@@ -365,6 +370,64 @@ describe("keep-warm eligibility", () => {
   });
 
   it.each([
+    {
+      name: "a replacement transcript while an append is pending",
+      pending: "session",
+      promptTokens: 160_000,
+      pings: 1,
+      slot: "ping",
+    },
+    {
+      name: "a replacement store while an append is pending",
+      pending: "store",
+      promptTokens: 160_000,
+      pings: 2,
+      slot: "summary",
+    },
+    {
+      name: "the pending transcript through a store alias",
+      pending: "alias",
+      idleUnset: true,
+      promptTokens: 160_000,
+      pings: 2,
+      slot: "none",
+    },
+    ...(["prepared", "pending"] as const).map((firstSlot) => ({
+      name: `two physical stores when the first summary is ${firstSlot}`,
+      firstSlot,
+      promptTokens: 160_000,
+      pings: 2,
+      slot: "summary" as const,
+    })),
+    {
+      name: "a generator retired by keep-warm opt-out",
+      optOut: true,
+      promptTokens: 160_000,
+      pings: 2,
+      slot: "summary",
+    },
+    {
+      name: "multiple session rotations with an unresolved append",
+      rotate: true,
+      promptTokens: 160_000,
+      pings: 2,
+      slot: "summary",
+    },
+    ...(["database", "locator"] as const).map((receipt) => ({
+      name: `a cold foreground alias after a ${receipt} receipt`,
+      receipt,
+      promptTokens: 160_000,
+      pings: 2,
+      slot: "summary" as const,
+    })),
+    {
+      name: "a cold foreground alias after synchronous retarget",
+      receipt: "database",
+      sync: true,
+      promptTokens: 160_000,
+      pings: 2,
+      slot: "summary",
+    },
     { name: "a large session after two pings", promptTokens: 160_000, pings: 2, slot: "summary" },
     {
       name: "a large automation session",
@@ -486,9 +549,20 @@ describe("keep-warm eligibility", () => {
       promptCacheKeepWarmState.held.clear();
       const replyTs = 1_700_000_000_000;
       const sessionKey = "agent:main:dashboard:slot-session";
+      const target = captureSessionTranscriptTargetBinding({
+        ...scope,
+        ...("receipt" in row
+          ? { storePath: fixtureState.statePath("custom", "sessions.json") }
+          : {}),
+        sessionKey,
+        sessionId: "slot-sid",
+      });
+      const key = `main\u0000${sessionKey}`;
+      let pending: PromptCacheIdleCompaction | undefined;
+      let originalManager: SessionManager | undefined;
       try {
         const anchorEntryId = await seedKeepWarmCandidate({
-          storePath: scope.storePath,
+          storePath: target.storePath,
           sessionKey,
           sessionId: "slot-sid",
           promptTokens: row.promptTokens,
@@ -496,6 +570,22 @@ describe("keep-warm eligibility", () => {
           pings: row.pings,
           ...("automation" in row ? { automation: true as const } : {}),
         });
+        let foregroundPath: string | undefined;
+        if ("receipt" in row) {
+          const source = await readActiveTranscriptEntryAnchorAsync({
+            ...target,
+            entryId: anchorEntryId,
+          });
+          if (!source || source.storePath === target.storePath) {
+            throw new Error("Expected a physical anchor distinct from the custom store locator");
+          }
+          foregroundPath = row.receipt === "database" ? target.storePath : source.storePath;
+          const storePath = row.receipt === "database" ? source.storePath : target.storePath;
+          notePromptCacheKeepWarmChange(
+            { scope: "transcript", sessionKey, agentId: target.agentId, storePath },
+            replyTs,
+          );
+        }
         if ("heldBefore" in row) {
           const source = await readActiveTranscriptEntryAnchorAsync({
             ...scope,
@@ -506,7 +596,7 @@ describe("keep-warm eligibility", () => {
           if (!source) {
             throw new Error("Missing original reply");
           }
-          promptCacheKeepWarmState.held.set(`main\u0000${sessionKey}`, {
+          promptCacheKeepWarmState.held.set(key, target, {
             source,
             route: { provider: "openai", model: "gpt-5.6" },
             expiresAt: replyTs + 30 * 60_000,
@@ -516,6 +606,78 @@ describe("keep-warm eligibility", () => {
               firstKeptEntryId: anchorEntryId,
               tokensBefore: row.promptTokens,
             },
+          });
+        }
+        if ("pending" in row) {
+          const original = {
+            agentId: "main",
+            sessionKey,
+            sessionId: row.pending === "session" ? "original" : "slot-sid",
+            storePath:
+              row.pending === "store"
+                ? path.join(path.dirname(scope.storePath), "other", "sessions.json")
+                : scope.storePath,
+          };
+          const originalAnchor =
+            row.pending === "alias"
+              ? anchorEntryId
+              : await seedKeepWarmCandidate({
+                  ...original,
+                  promptTokens: row.promptTokens,
+                  replyTimestamp: replyTs,
+                });
+          const source = await readActiveTranscriptEntryAnchorAsync({
+            ...original,
+            entryId: originalAnchor,
+          });
+          if (!source) {
+            throw new Error("Missing original anchor");
+          }
+          originalManager = await SessionManager.openAsync(original);
+          pending = {
+            source,
+            route: { provider: "openai", model: "gpt-5.6" },
+            endedAt: replyTs,
+            expiresAt: replyTs,
+            applicationAttempted: true,
+            result: {
+              summary: "original",
+              firstKeptEntryId: originalAnchor,
+              tokensBefore: row.promptTokens,
+            },
+          };
+          promptCacheKeepWarmState.held.beginAppend(pending, {
+            itemId: "original-checkpoint",
+            before: captureSessionModelContextView(originalManager),
+          });
+          if (row.pending === "session") {
+            await upsertSessionEntryCore(
+              { agentId: original.agentId, sessionKey, storePath: original.storePath },
+              {
+                sessionId: "slot-sid",
+                updatedAt: replyTs,
+                lastInteractionAt: replyTs,
+                modelProvider: "openai",
+                model: "gpt-5.6",
+              },
+            );
+          }
+          let storePath = scope.storePath;
+          if (row.pending === "alias") {
+            const alias = fixtureState.statePath("store-alias");
+            await symlink(path.dirname(storePath), alias, "junction");
+            storePath = path.join(alias, path.basename(storePath));
+            const admitted = await SessionManager.openAsync({ ...original, storePath });
+            expect(admitted.getLeafId()).toBe(originalAnchor);
+            expect(promptCacheKeepWarmState.held.get(key, admitted.getSessionTarget())).toBe(
+              pending,
+            );
+          }
+          promptCacheKeepWarmState.candidates.set(key, {
+            agentId: "main",
+            sessionKey,
+            storePath,
+            dueAtMs: replyTs + 28 * 60_000,
           });
         }
         vi.spyOn(runtimeConfig, "getRuntimeConfig").mockReturnValue({
@@ -599,6 +761,15 @@ describe("keep-warm eligibility", () => {
               }));
               notePromptCacheKeepWarmChange({ ...params.source, scope: "transcript" }, Date.now());
             }
+            if ("optOut" in row) {
+              const cfg = runtimeConfig.getRuntimeConfig();
+              vi.mocked(runtimeConfig.getRuntimeConfig).mockReturnValue({
+                agents: { defaults: { promptCacheKeepWarm: false } },
+              });
+              await runPromptCacheKeepWarm(controller.signal);
+              vi.mocked(runtimeConfig.getRuntimeConfig).mockReturnValue(cfg);
+              notePromptCacheKeepWarmChange({ ...params.source, scope: "transcript" }, Date.now());
+            }
             if ("cancel" in row) {
               controller.abort();
             }
@@ -659,11 +830,106 @@ describe("keep-warm eligibility", () => {
         expect(sent).toEqual(
           row.slot === "none" ? [] : "retryHit" in row ? ["summary", "summary"] : [row.slot],
         );
-        const held = promptCacheKeepWarmState.held.get(`main\u0000${sessionKey}`);
+        if (foregroundPath) {
+          const other = { ...target, storePath: fixtureState.statePath("alternate.sqlite") };
+          await upsertSessionEntryCore(other, { sessionId: target.sessionId, updatedAt: replyTs });
+          const alternate =
+            "sync" in row ? SessionManager.open(other) : await SessionManager.openAsync(other);
+          expect(
+            promptCacheKeepWarmState.held.get(key, alternate.getSessionTarget()),
+          ).toBeUndefined();
+          const foregroundScope = { ...target, storePath: foregroundPath };
+          const foreground =
+            "sync" in row ? alternate : await SessionManager.openAsync(foregroundScope);
+          if ("sync" in row) {
+            foreground.setSessionTarget(foregroundScope);
+            const held = promptCacheKeepWarmState.held.get(key, foreground.getSessionTarget());
+            expect(held).toBeDefined();
+            const bounded = SessionManager.openBounded(foregroundScope, {
+              maxEvents: 2,
+              maxBytes: 4096,
+            });
+            expect(promptCacheKeepWarmState.held.get(key, bounded.getSessionTarget())).toBe(held);
+            expect(promptCacheKeepWarmState.held.get(key, foregroundScope)).toBeUndefined();
+          }
+          expect(foreground.getLeafId()).toBe(anchorEntryId);
+          const model = resolvedTestModel(200_000).model;
+          const { createTestSession, createAutoCompactionSettings } =
+            await import("./sessions/agent-session-loop-correctness.test-support.js");
+          const { createRequestBoundaryCompaction } =
+            await import("./embedded-agent-runner/run/request-boundary-compaction.js");
+          const { withSessionManagerWrite } =
+            await import("./sessions/session-manager-write-admission.js");
+          const { session } = await createTestSession({
+            model,
+            sessionManager: foreground,
+            settingsManager: createAutoCompactionSettings({
+              keepRecentTokens: 100,
+              reserveTokens: 2_000,
+            }),
+          });
+          try {
+            now.mockReturnValue(replyTs + 90 * 60_000);
+            const send = vi.fn(() => {
+              throw new Error("Unexpected cold provider request");
+            });
+            const compactBeforeRequest = createRequestBoundaryCompaction({
+              session,
+              contextTokenBudget: 200_000,
+              reserveTokens: 2_000,
+              timeoutMs: 30_000,
+              isToolBoundarySafe: () => true,
+              assertActive: () => {},
+              onCompacted: () => {},
+              withTranscriptWrite: (write) => withSessionManagerWrite(foreground, write),
+              postCompaction: {
+                agentId: target.agentId,
+                sessionKey,
+                sessionFile: "",
+                config: { agents: { defaults: { compaction: { idle: true } } } },
+              },
+            });
+            const { submitEmbeddedAttemptPrompt } =
+              await import("./embedded-agent-runner/run/attempt-prompt-submit.js");
+            const { createToolResultPromptProjectionState } =
+              await import("./embedded-agent-runner/session-prompt-state.js");
+            session.agent.streamFn = send;
+            await submitEmbeddedAttemptPrompt({
+              attempt: { sessionId: target.sessionId, sessionKey },
+              activeSession: session,
+              contextTokenBudget: 200_000,
+              compactBeforeRequest,
+              images: [],
+              modelPrompt: "Continue the greeting.",
+              transcriptPrompt: "Continue the greeting.",
+              onFinalPromptText: () => {},
+              persistToolResultProjections: async () => {},
+              withTranscriptWrite: (write) => withSessionManagerWrite(foreground, write),
+              promptActiveSession: (prompt, options) => session.prompt(prompt, options),
+              runtimeOnly: false,
+              systemPrompt: "Test session prompt",
+              toolResultAggregateMaxChars: 80_000,
+              toolResultMaxChars: 80_000,
+              toolResultPromptProjectionState: createToolResultPromptProjectionState(),
+              trajectoryRecorder: null,
+              transcriptLeafId: foreground.getLeafId(),
+            });
+            expect(send).not.toHaveBeenCalled();
+            expect(
+              foreground.getEntries().findLast((entry) => entry.type === "compaction")?.summary,
+            ).toContain("Answer the greeting.");
+            expect(forkSpy).toHaveBeenCalledTimes(1);
+          } finally {
+            session.dispose();
+          }
+          return;
+        }
+        const held = promptCacheKeepWarmState.held.get(key, target);
         if (
           row.slot === "summary" &&
           !("late" in row && row.late === "queued") &&
           !("rewrite" in row) &&
+          !("optOut" in row) &&
           !("cancel" in row)
         ) {
           if ("retryHit" in row) {
@@ -679,7 +945,7 @@ describe("keep-warm eligibility", () => {
             now.mockReturnValue(replyTs + 35 * 60_000);
             await runPromptCacheKeepWarm(new AbortController().signal);
             expect(forkSpy).toHaveBeenCalledTimes(1);
-            expect(promptCacheKeepWarmState.held.get(`main\u0000${sessionKey}`)).toBe(held);
+            expect(promptCacheKeepWarmState.held.get(key, target)).toBe(held);
           }
           expect(held?.result.summary).toContain("Answer the greeting.");
           expect(held?.endedAt).toBe(
@@ -687,10 +953,123 @@ describe("keep-warm eligibility", () => {
               ? lateAt
               : replyTs + 28 * 60_000 + 1_000 + ("retryHit" in row ? 20_000 : 0),
           );
-        } else {
+        } else if (!("pending" in row && row.pending === "alias")) {
           expect(held).toBeUndefined();
         }
+        if ("rotate" in row) {
+          if (!held) {
+            throw new Error("Missing prepared summary");
+          }
+          const manager = await SessionManager.openAsync(held.source);
+          pending = held;
+          promptCacheKeepWarmState.held.beginAppend(held, {
+            itemId: "unresolved-checkpoint",
+            before: captureSessionModelContextView(manager),
+          });
+          const other = {
+            ...target,
+            sessionId: "other-store",
+            storePath: path.join(path.dirname(target.storePath), "other", "sessions.json"),
+          };
+          const rotated: (typeof target)[] = [];
+          for (const binding of [
+            other,
+            { ...target, sessionId: "second" },
+            { ...target, sessionId: "third" },
+            { ...target, sessionId: "fourth" },
+          ]) {
+            const entryId = await seedKeepWarmCandidate({
+              ...binding,
+              replyTimestamp: replyTs,
+              promptTokens: row.promptTokens,
+              pings: row.pings,
+            });
+            await runPromptCacheKeepWarm(controller.signal);
+            expect(promptCacheKeepWarmState.held.get(key, binding)?.source.entryId).toBe(entryId);
+            expect(promptCacheKeepWarmState.held.get(key, target)).toBe(held);
+            expect(promptCacheKeepWarmState.held.get(key, other)?.source.sessionId).toBe(
+              "other-store",
+            );
+            for (const previous of rotated) {
+              expect(promptCacheKeepWarmState.held.get(key, previous)).toBeUndefined();
+            }
+            if (binding !== other) {
+              rotated.push(binding);
+            }
+          }
+          await manager.reloadPersistedTranscriptAsync();
+          expect(manager.getEntries().some((entry) => entry.type === "compaction")).toBe(false);
+          promptCacheKeepWarmState.held.settleAppend(held);
+          expect(promptCacheKeepWarmState.held.get(key, target)).toBe(held);
+        }
+        if ("firstSlot" in row) {
+          if (!held) {
+            throw new Error("Missing first prepared summary");
+          }
+          const manager = await SessionManager.openAsync(held.source);
+          if (row.firstSlot === "pending") {
+            pending = held;
+            pending.applicationAttempted = true;
+            promptCacheKeepWarmState.held.beginAppend(pending, {
+              itemId: "first-checkpoint",
+              before: captureSessionModelContextView(manager),
+            });
+          }
+          const operation = held.pendingAppend;
+          const secondTarget = {
+            ...target,
+            storePath: path.join(path.dirname(target.storePath), "other", "sessions.json"),
+          };
+          const secondAnchor = await seedKeepWarmCandidate({
+            ...secondTarget,
+            replyTimestamp: replyTs,
+            promptTokens: row.promptTokens,
+            pings: row.pings,
+          });
+          await runPromptCacheKeepWarm(controller.signal);
+          expect(forkSpy).toHaveBeenCalledTimes(2);
+          const second = promptCacheKeepWarmState.held.get(key, secondTarget);
+          expect(second?.source.entryId).toBe(secondAnchor);
+          expect(second?.result.summary).toContain("Answer the greeting.");
+          for (const [binding, anchor] of [
+            [target, anchorEntryId],
+            [secondTarget, secondAnchor],
+          ] as const) {
+            const stored = await readSessionEntryReadOnlyInWorker(binding);
+            expect(stored?.promptCacheKeepWarm).toMatchObject({ pings: 3, anchorEntryId: anchor });
+          }
+          expect(held.pendingAppend).toBe(operation);
+          if (operation) {
+            expect(promptCacheKeepWarmState.held.get(key, target)).toBe(held);
+            await manager.reloadPersistedTranscriptAsync();
+            expect(operation.before.isCurrent(manager)).toBe(true);
+            expect(manager.getEntries().some((entry) => entry.type === "compaction")).toBe(false);
+            promptCacheKeepWarmState.held.settleAppend(held);
+          }
+          expect(promptCacheKeepWarmState.held.get(key, target)).toBe(held);
+          promptCacheKeepWarmState.held.discard(key, held);
+          expect(promptCacheKeepWarmState.held.get(key, target)).toBeUndefined();
+          expect(promptCacheKeepWarmState.held.get(key, secondTarget)).toBe(second);
+        }
+        if (originalManager && pending) {
+          expect(promptCacheKeepWarmState.held.get(key, originalManager.getSessionTarget())).toBe(
+            pending,
+          );
+          vi.mocked(runtimeConfig.getRuntimeConfig).mockReturnValue({
+            agents: { defaults: { promptCacheKeepWarm: false } },
+          });
+          await runPromptCacheKeepWarm(new AbortController().signal);
+          expect(promptCacheKeepWarmState.held.get(key, originalManager.getSessionTarget())).toBe(
+            pending,
+          );
+          if (row.slot === "summary") {
+            expect(promptCacheKeepWarmState.held.get(key, target)).toBeUndefined();
+          }
+        }
       } finally {
+        if (pending) {
+          promptCacheKeepWarmState.held.settleAppend(pending);
+        }
         promptCacheKeepWarmState.candidates.clear();
         promptCacheKeepWarmState.held.clear();
         promptCacheKeepWarmState.recovered = recovered;

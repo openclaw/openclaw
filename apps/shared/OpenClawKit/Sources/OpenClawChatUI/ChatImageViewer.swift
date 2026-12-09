@@ -385,6 +385,9 @@ final class ChatImageViewerController: UIViewController,
         self.load = load
         self.currentIndex = index
         self.providedThumbnails = thumbnails
+            .merging(thumbnail.map { [items[index].artifactId: $0] } ?? [:]) { _, opened in
+                opened
+            }
         self.usesReducedThumbnails = usesReducedThumbnails
         super.init(nibName: nil, bundle: nil)
         self.pages[index] = ChatImageViewerPageController(
@@ -616,6 +619,14 @@ final class ChatImageViewerController: UIViewController,
     }
 
     func pageDidLoadImage(_ page: ChatImageViewerPageController) {
+        if self.items.count > 1, let index = self.index(of: page), let image = page.completedImage {
+            let id = self.items[index].artifactId
+            if self.stripThumbnail(for: id) == nil {
+                let ratio = min(1, 144 / max(image.size.width, image.size.height))
+                self.loadedStripThumbnails[id] = ratio < 1 ? image.preparingThumbnail(of: CGSize(
+                    width: image.size.width * ratio, height: image.size.height * ratio)) : image
+            }
+        }
         if page === self.currentPage {
             self.updateChrome()
         } else {
@@ -698,6 +709,7 @@ final class ChatImageViewerController: UIViewController,
             guard self.stripThumbnail(for: id) == nil else { continue }
             guard let image = await stripLoad(id), !Task.isCancelled else { continue }
             self.loadedStripThumbnails[id] = image
+            self.pages[index]?.showPreview(image)
             self.updateStrip()
         }
     }
@@ -707,14 +719,9 @@ final class ChatImageViewerController: UIViewController,
             ?? ChatMediaImageMemory.image(for: id) ?? ChatImageViewerSources.view(for: id)?.image
     }
 
-    /// The row's thumbnails: a page's image, the opener's, a small rendition fetched for the row, or
-    /// the transcript's memory and on-screen thumbnails.
     private func updateStrip() {
         guard ChatImageViewerFilmstrip.isShown(count: self.items.count) else { return }
-        self.chrome.strip = self.items.indices.map { index in
-            let id = self.items[index].artifactId
-            return self.pages[index]?.image ?? self.stripThumbnail(for: id)
-        }
+        self.chrome.strip = self.items.map { self.stripThumbnail(for: $0.artifactId) }
         self.chrome.stripIndex = self.currentIndex
     }
 
@@ -724,7 +731,7 @@ final class ChatImageViewerController: UIViewController,
     func showPage(_ index: Int) {
         guard index != self.currentIndex, let page = self.page(at: index) else { return }
         let direction: UIPageViewController.NavigationDirection = index > self.currentIndex ? .forward : .reverse
-        self.pager.setViewControllers([page], direction: direction, animated: !UIAccessibility.isReduceMotionEnabled)
+        self.pager.setViewControllers([page], direction: direction, animated: false)
         self.settle(on: index)
     }
 
@@ -751,10 +758,7 @@ final class ChatImageViewerController: UIViewController,
         let page = ChatImageViewerPageController(
             item: item,
             position: ChatImageViewerItem.positionText(index: index, count: self.items.count),
-            // The transcript's memory holds every image it decoded, on screen or not.
-            thumbnail: ChatMediaImageMemory.image(for: item.artifactId)
-                ?? ChatImageViewerSources.view(for: item.artifactId)?.image
-                ?? self.loadedStripThumbnails[item.artifactId],
+            thumbnail: self.stripThumbnail(for: item.artifactId),
             completedImage: completedImage,
             load: self.load,
             host: self)
@@ -815,6 +819,7 @@ final class ChatImageViewerPageController: UIViewController {
 
     fileprivate(set) var scrollView: ChatZoomableImageScrollView?
     private var loadTask: Task<Void, Never>?
+    private var placeholder: UIView?
 
     private var obstructedInsets: UIEdgeInsets = .zero
     /// While a comment is written the whole image fits between the bar and the field; otherwise it
@@ -890,6 +895,14 @@ final class ChatImageViewerPageController: UIViewController {
             // Hold the final frame so the image fades in where it will stay.
             self.installScrollView(image: nil, pixelSize: ChatImageViewerItem.displayPixelSize(pixelSize))
         }
+        if self.image == nil {
+            let activity = UIActivityIndicatorView(style: .medium)
+            activity.color = UIColor(OpenClawChatTheme.muted)
+            activity.isAccessibilityElement = true
+            activity.accessibilityLabel = String(localized: "Loading image…")
+            activity.startAnimating()
+            self.showPlaceholder(activity)
+        }
         self.loadFullImageIfNeeded()
     }
 
@@ -955,25 +968,33 @@ final class ChatImageViewerPageController: UIViewController {
         }
     }
 
+    fileprivate func showPreview(_ image: UIImage) {
+        guard self.image == nil else { return }
+        self.image = image
+        if self.isViewLoaded { self.display(image, fadesIn: false) }
+    }
+
     private func show(_ decoded: UIImage) {
         let hadImage = self.image != nil
         self.hasDecodedImage = true
         self.image = decoded
         self.shareImage = decoded
+        self.display(decoded, fadesIn: !hadImage)
+        self.host?.pageDidLoadImage(self)
+    }
+
+    private func display(_ image: UIImage, fadesIn: Bool) {
+        self.placeholder?.removeFromSuperview()
+        self.placeholder = nil
         if let scrollView {
-            scrollView.setImage(decoded)
-            if !hadImage, !UIAccessibility.isReduceMotionEnabled {
+            scrollView.setImage(image)
+            if fadesIn, !UIAccessibility.isReduceMotionEnabled {
                 scrollView.imageView.alpha = 0
                 UIView.animate(withDuration: 0.2) { scrollView.imageView.alpha = 1 }
             }
         } else {
-            self.installScrollView(
-                image: decoded,
-                pixelSize: CGSize(
-                    width: decoded.size.width * decoded.scale,
-                    height: decoded.size.height * decoded.scale))
+            self.installScrollView(image: image, pixelSize: self.layoutPixelSize(for: image))
         }
-        self.host?.pageDidLoadImage(self)
     }
 
     private func showUnavailable() {
@@ -984,12 +1005,19 @@ final class ChatImageViewerPageController: UIViewController {
         label.textColor = .secondaryLabel
         label.numberOfLines = 0
         label.textAlignment = .center
-        label.translatesAutoresizingMaskIntoConstraints = false
-        self.view.addSubview(label)
+        self.showPlaceholder(label)
+    }
+
+    private func showPlaceholder(_ placeholder: UIView) {
+        self.placeholder?.removeFromSuperview()
+        self.placeholder = placeholder
+        placeholder.translatesAutoresizingMaskIntoConstraints = false
+        self.view.addSubview(placeholder)
         NSLayoutConstraint.activate([
-            label.centerYAnchor.constraint(equalTo: self.view.centerYAnchor),
-            label.leadingAnchor.constraint(equalTo: self.view.readableContentGuide.leadingAnchor),
-            label.trailingAnchor.constraint(equalTo: self.view.readableContentGuide.trailingAnchor),
+            placeholder.centerXAnchor.constraint(equalTo: self.view.centerXAnchor),
+            placeholder.centerYAnchor.constraint(equalTo: self.view.centerYAnchor),
+            placeholder.leadingAnchor.constraint(greaterThanOrEqualTo: self.view.readableContentGuide.leadingAnchor),
+            placeholder.trailingAnchor.constraint(lessThanOrEqualTo: self.view.readableContentGuide.trailingAnchor),
         ])
     }
 }
