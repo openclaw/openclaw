@@ -359,7 +359,7 @@ struct ChatGatewayResources: Equatable {
     let isResolverReady: @MainActor () -> Bool
     /// The source context while it allows favicon fetches; favicon loads restart when it changes.
     let faviconContext: @MainActor () -> OpenClawChatSourceContext?
-    let loadFavicon: @MainActor @Sendable (String) async -> Data?
+    let loadFavicon: @MainActor @Sendable (String) async -> CGImage?
     let resolveWidgetResource: @MainActor @Sendable (
         String,
         OpenClawChatWidgetResource?) async -> OpenClawChatWidgetResource?
@@ -1078,7 +1078,8 @@ extension ChatMessageBubble {
 
     private func photoStack(_ album: ChatMessagePhotoAlbum) -> some View {
         ChatMessagePhotoStack(album: album)
-            .id(album.pages.map(\.item.artifactId))
+            .id(album.pages.map(\.previewID))
+            .id(self.inlineWidgetScope)
     }
 
     private func sentVideo(in attachments: [OpenClawChatMessageContent], at index: Int) -> OpenClawPendingAttachment? {
