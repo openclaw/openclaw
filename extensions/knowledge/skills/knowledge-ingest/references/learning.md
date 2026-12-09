@@ -127,8 +127,9 @@ completed path with the same hash is already covered. Leave all originals intact
    `sha256` and a verbatim `excerpt`. For a saved row, use its listed
    `lancedb:<id>` and the indicated `passage`; Knowledge copies the verified evidence.
    Keep an explicit event date. Otherwise use the daily note’s date or the row’s creation time.
-   Use `save` while another batch remains. Complete the file with its final
-   batch or send the supplied `nextCall` exactly as shown. A workspace save
+   Use `save` for extra batches of claims from the same file or passage.
+   Use `complete` for the last batch in each passage to advance to the next
+   passage. For a workspace file, send the final batch or the supplied `nextCall`. A workspace save
    without a hash retains facts without a checkpoint. Only when there are no
    durable facts, complete with a specific `noDurableFacts` reason.
 4. For `DREAMS.md`, save only grounded inferences with `knowledge_create_claim`,

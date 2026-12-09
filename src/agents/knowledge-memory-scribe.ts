@@ -294,13 +294,18 @@ export class MemoryScribeWork {
             if (recovery !== "migration-required") {
               return true;
             }
-            return ![
-              "lancedb migration required",
-              "lancedb migration is required",
-              "lancedb needs migration",
-              "memories processed",
-              "memories processed but not assigned to an agent",
-            ].includes(clause);
+            const isProgress =
+              /^(?:(?:\d+ )?(?:lancedb )?memor(?:y|ies) (?:were |was )?processed|processed \d+ (?:lancedb )?memor(?:y|ies))(?: but not assigned to an agent)?$/.test(
+                clause,
+              );
+            return (
+              !isProgress &&
+              ![
+                "lancedb migration required",
+                "lancedb migration is required",
+                "lancedb needs migration",
+              ].includes(clause)
+            );
           })
           .join(" ");
         return this.report(detail ? `${failure[1]} — ${detail}` : undefined);
@@ -330,7 +335,9 @@ export class MemoryScribeWork {
     const files = (count: number) => `${count} ${noun}${count === 1 ? "" : "s"}`;
     const morePages = typeof this.nextLanceDbCursor === "string";
     const uncheckedLanceDb =
-      this.sources?.includes("memory-md") && this.nextLanceDbCursor === null && !this.lanceDbStatus;
+      this.sources?.includes("memory-md") &&
+      this.nextLanceDbCursor === null &&
+      (!this.lanceDbStatus || this.lanceDbStatus === "unavailable");
     const missing = [
       this.missingWorkspace.has("MEMORY.md") ? "MEMORY.md" : undefined,
       this.missingWorkspace.has("DREAMS.md") ? "DREAMS.md" : undefined,

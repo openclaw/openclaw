@@ -89,6 +89,12 @@ it("reports a saved workspace fact when the last batch has no further facts", as
   );
   expect(migrated).toContain("Processed 1 file.");
   expect(migrated).not.toContain("memories processed");
+  const numbered = work.formatReport(
+    "Scribe status: failed — 12 memories processed. LanceDB needs migration. The index is busy.",
+  );
+  expect(numbered).not.toContain("12 memories");
+  expect(numbered).toContain("The index is busy.");
+  expect(numbered).toContain("Processed 1 file.");
   expect(migrated?.match(/openclaw doctor --fix/g)).toHaveLength(1);
   expect(migrated).toMatch(/restart OpenClaw/i);
 });
@@ -146,6 +152,8 @@ it("cannot report a file-only check as a completed saved-memory import", async (
         createEmbeddedRunTerminalRetryState(selection).completionCheck!.memoryScribe!;
       await noDatabase.observe({ files: [], completed: [] }, undefined, ["MEMORY.md"]);
       expect(noDatabase.report()).toBe("Scribe status: done — No Memory files to import.");
+      await noDatabase.observe({ ...firstLanceDbPage, lanceDbStatus: "unavailable" });
+      expect(noDatabase.report()).toMatch(/done.*LanceDB memories were skipped/);
     },
   );
   const work = createEmbeddedRunTerminalRetryState(selection, {
@@ -162,7 +170,7 @@ it("cannot report a file-only check as a completed saved-memory import", async (
   expect(work.formatReport(failure)).toContain(failure + " To import saved memories,");
   expect(work.continueIncomplete(failure)).toBeUndefined();
   await work.observe({ ...firstLanceDbPage, lanceDbStatus: "unavailable" });
-  expect(work.report()).toMatch(/done.*LanceDB memories were skipped/);
+  expect(work.report()).toMatch(/needs attention.*LanceDB memories were skipped/);
 });
 
 it("requires each selected workspace source, including missing fixed files and every listed daily note", async () => {
