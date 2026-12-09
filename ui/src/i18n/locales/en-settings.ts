@@ -1314,6 +1314,7 @@ const enSettings = {
       test: "Test access",
       testing: "Testing…",
       unavailable: "Update OpenClaw to test provider access.",
+      failed: "Could not verify access to {provider}.",
       latency: "Request round-trip: {ms} ms",
       status: {
         ok: "Access verified",

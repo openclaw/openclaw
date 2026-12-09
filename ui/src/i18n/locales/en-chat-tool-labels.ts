@@ -261,7 +261,7 @@ const enChatToolLabels = {
         reviewing: "{reviewer} reviewing",
         approved: "{reviewer} approved",
         denied: "{reviewer} denied",
-        timedOut: "{reviewer} timed out",
+        timedOut: "Review by {reviewer} timed out",
         aborted: "{reviewer} stopped",
         risk: "{level} risk",
         authorization: "{level} authorization",
