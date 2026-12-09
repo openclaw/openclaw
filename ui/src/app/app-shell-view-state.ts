@@ -290,6 +290,11 @@ export function readShellView(host: ShellViewHost) {
     get navigationCollapsed() {
       return navCollapsed();
     },
+    get sidebarAlongsidePage() {
+      return (
+        !nativeEmbed && !mobileNavLayout && !navCollapsed() && !onboarding && !settingsTakeover
+      );
+    },
     get navigationCollapsedByChoice() {
       return navigationSnapshot.navCollapsed && !host.desktopNavigationExpanded;
     },
