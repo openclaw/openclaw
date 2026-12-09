@@ -57,9 +57,26 @@ extension OpenClawClientDatabases {
 extension OpenClawWatchMessageJournal {
     static let legacyImportIdentifier = "client-state-watch-message-defaults-import-v1"
 
+    private struct UnresolvedLegacyCollision: Error {
+        let id: String
+    }
+
     /// Reconcile every captured snapshot: an older app may write again after import.
     /// Hash-only receipts survive Forget and never grant permission to send.
     public func importLegacy(_ prepared: OpenClawWatchMessageLegacyImport, nowMs: Int64) throws {
+        do {
+            try self.reconcileLegacy(prepared, nowMs: nowMs)
+        } catch let collision as UnresolvedLegacyCollision {
+            try self.queue.write { db in
+                try db.execute(
+                    sql: "DELETE FROM watch_message_journal WHERE command_id = ? AND expires_at_ms <= ?",
+                    arguments: [collision.id, nowMs])
+            }
+            throw Self.legacyImportConflict()
+        }
+    }
+
+    private func reconcileLegacy(_ prepared: OpenClawWatchMessageLegacyImport, nowMs: Int64) throws {
         guard nowMs >= 0, nowMs <= Int64.max - OpenClawWatchChatDeliveryCodec.lifetimeMs else {
             throw OpenClawWatchChatDeliveryError(code: "clock_error", message: "Check the date and time on iPhone.")
         }
@@ -185,7 +202,7 @@ extension OpenClawWatchMessageJournal {
               AND (expires_at_ms IS NULL OR expires_at_ms > ?)
             """,
             arguments: [id, nowMs])
-        if db.changesCount == 0, !retired { throw self.legacyImportConflict() }
+        if db.changesCount == 0, !retired { throw UnresolvedLegacyCollision(id: id) }
     }
 
     private static func legacyImportConflict() -> OpenClawWatchChatDeliveryError {

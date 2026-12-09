@@ -2697,8 +2697,8 @@ final class WatchMessageJournalStoreTests: ClientDatabaseTestSuite, @unchecked S
         } throws: { error in
             (error as? OpenClawWatchChatDeliveryError)?.code == "legacy_import_conflict"
         }
-        #expect(try await self.journal.pruneExpired(nowMs: command.expiresAtMs) == 1)
         try await self.journal.importLegacy(source, nowMs: command.expiresAtMs)
+        _ = try await self.journal.pruneExpired(nowMs: command.expiresAtMs)
         #expect(try await self.journal.entries().first?.displayText == note.text)
     }
 

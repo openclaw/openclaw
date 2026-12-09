@@ -73,7 +73,9 @@ This also recovers messages written by an older app after downgrade. Unprovable
 queued text becomes **Needs review**, never an automatic send. On an ID
 collision with a visible, unexpired message, the journal keeps the saved
 message, marks its `skipped_conflicting_copy` flag for display, and continues
-the import. An expired row still identifies a collision until it is pruned.
+the import. An expired row still identifies a collision. If it cannot win,
+the import rolls back and keeps the source. The journal then prunes only that
+expired ID, so the next preparation can retry the source under the usual rules.
 For a modern winner, the import receipt fingerprints the skipped legacy body.
 An unseen ID belonging to a previously forgotten Gateway rolls back the
 transaction, including after re-pairing. A different, unretired legacy body
