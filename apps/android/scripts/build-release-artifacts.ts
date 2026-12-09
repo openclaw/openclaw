@@ -1,8 +1,4 @@
 #!/usr/bin/env bun
-/**
- * Android release helper that builds signed release artifacts from the selected
- * version metadata, verifies signatures, and writes SHA-256 checksum files.
- */
 
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
@@ -343,7 +339,6 @@ function verifyApkSignature(path: string): string[] {
   }
 
   const fingerprints: string[] = [];
-  // Build-tools 37 prefixes unrotated signers with the verified signature scheme.
   for (const match of output.matchAll(
     /^(?:Signer #[0-9]+|V(?:1|2|3\.0) Signer(?: #[0-9]+)?:) certificate SHA-256 digest: ([a-fA-F0-9:]+)$/gmu,
   )) {
