@@ -274,11 +274,6 @@ describe("ensureConfigReady", () => {
       });
       await guard("gateway install", { serviceRefresh: true });
       expect(preflightMock).toHaveBeenCalledTimes(10);
-      resetConfigGuardStateForTests();
-      preflightMock.mockRejectedValueOnce(held).mockResolvedValueOnce(preflightResult());
-      readRuntime.mockResolvedValueOnce({ status: "running", pid: 42 });
-      await guard("update");
-      expect(preflightMock).toHaveBeenCalledTimes(12);
     } finally {
       resolve.mockRestore();
     }

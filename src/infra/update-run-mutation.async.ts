@@ -100,17 +100,25 @@ export async function recordUpdateRunMutationAsync(
       }
       command.input.pluginCohort = pluginCohort;
     }
-    return runOpenClawStateWorkerOperation(context, (scope) => scope.execute(command), {
-      // Existing update history must not initialize the candidate's runtime schema.
-      existingOnly:
-        command.type !== "updateRuns.create" || context.admission.identity.key.startsWith("file:"),
-      assertCurrent,
-      createAdmission: createSqliteWorkerWriteAdmission(
-        assertCurrent,
-        [context.admission.databasePath],
-        pluginCohort,
-      ),
-    });
+    const { readServiceStartupState } =
+      await import("../cli/daemon-cli/service-start-maintenance.js");
+    // A package hop restarts the service, whose startup migration briefly holds the database.
+    return readServiceStartupState(
+      () =>
+        runOpenClawStateWorkerOperation(context, (scope) => scope.execute(command), {
+          // Existing update history must not initialize the candidate's runtime schema.
+          existingOnly:
+            command.type !== "updateRuns.create" ||
+            context.admission.identity.key.startsWith("file:"),
+          assertCurrent,
+          createAdmission: createSqliteWorkerWriteAdmission(
+            assertCurrent,
+            [context.admission.databasePath],
+            pluginCohort,
+          ),
+        }),
+      "repair",
+    );
   })();
   const completion = pending.catch((error: unknown) => {
     if (hasSqliteWorkerOutcomeUnknown(error) && !hasCommandProcessCleanupError(error)) {

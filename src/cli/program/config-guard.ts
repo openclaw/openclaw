@@ -170,7 +170,7 @@ export async function ensureConfigReady(params: {
         ? withSuppressedNotes(runStartupConfigPreflight)
         : runStartupConfigPreflight();
     try {
-      if (isServiceStart || params.serviceRefresh || commandName === "update") {
+      if (isServiceStart || params.serviceRefresh) {
         const { readServiceStartupState } =
           await import("../daemon-cli/service-start-maintenance.js");
         preflightResult = await readServiceStartupState(
