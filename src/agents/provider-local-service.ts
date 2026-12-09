@@ -34,6 +34,17 @@ import { shouldDetachChildForProcessTree } from "../process/child-process-tree.j
 import { prepareOomScoreAdjustedSpawnPreservingExecEnv as prepareLocalServiceSpawn } from "../process/linux-oom-score.js";
 import { runInDetachedAsyncContext } from "../shared/detached-async-context.js";
 import { monotonicNow } from "../shared/monotonic-time.js";
+import {
+  checkLocalAiRouterHealth,
+  isSameOrigin,
+  resolveLocalAiModel,
+  resolvePublishedLocalAiRoute,
+  unloadIdleLocalAiModel,
+  unloadLocalAiModelsAtStop,
+  type LocalAiModel,
+  type LocalAiRoute,
+  type LocalAiRouterCallResult,
+} from "./llama-cpp-router.js";
 import { resolveLocalModelPolicy } from "./local-model-policy.js";
 import {
   captureLocalServiceOutput,
@@ -68,7 +79,10 @@ import {
   resolveConfiguredProviderLocalServiceTarget,
   resolveHealthUrl,
 } from "./provider-local-service-target.js";
-import { setManagedProviderLocalServicesStop } from "./provider-runtime-lifecycle.js";
+import {
+  setManagedProviderLocalServicesStop,
+  type ManagedProviderLocalServicesStopOptions,
+} from "./provider-runtime-lifecycle.js";
 import { unwrapHeadersInitSentinelsForProviderEgress } from "./provider-secret-egress.js";
 
 const log = createSubsystemLogger("provider-local-service");
@@ -121,9 +135,20 @@ type ManagedLocalService = {
   /** Owner of the last request that ended during a hold, for the last hold's release. */
   heldIdleStopMs?: (config: OpenClawConfig) => number | undefined;
   diagnostics?: LocalServiceDiagnostics;
+  localAi?: LocalAiModel;
+  localAiRoute?: LocalAiRoute;
+  localAiSent?: { authorization?: string };
+  firstUse?: object;
+  unloadFailed?: boolean;
+};
+
+export type LocalAiLease = {
+  release: (refused?: boolean) => void;
+  sent: (authorization?: string) => void;
 };
 
 const services = new Map<string, ManagedLocalService>();
+const localAiUnloads = new Map<string, Promise<boolean>>();
 /** Agent runs holding each service key; while held, finished requests start no unload time. */
 const runHolds = new Map<string, number>();
 let exitHandlerInstalled = false;
@@ -193,7 +218,7 @@ export async function ensureModelProviderLocalService(
     }
   }
 
-  return await ensureProviderLocalServiceWithDiagnostics(
+  const lease = await ensureProviderLocalServiceWithDiagnostics(
     attachProviderAuthAuthority(
       {
         providerId: model.provider,
@@ -207,6 +232,87 @@ export async function ensureModelProviderLocalService(
     signal,
     diagnosticHeaders,
   );
+  if (lease) {
+    return lease;
+  }
+  const localAi = resolveLocalAiModel(readIdlePolicyConfig(), model.provider, model.id);
+  if (!localAi || !isSameOrigin(model.baseUrl, localAi.baseUrl)) {
+    return undefined;
+  }
+  const authorization = headers?.get("authorization") ?? undefined;
+  const { release, sent } = await leaseLocalAiModel(localAi, signal);
+  return { release, dispatched: () => sent(authorization) };
+}
+
+async function leaseLocalAiModel(
+  model: LocalAiModel,
+  signal?: AbortSignal | null,
+): Promise<LocalAiLease> {
+  const key = localAiKey(model);
+  for (let unloading = localAiUnloads.get(key); unloading; unloading = localAiUnloads.get(key)) {
+    await waitForAbort(unloading, signal);
+  }
+  throwIfAborted(signal);
+  installIdlePolicyWatch();
+  const counted = services.get(key);
+  const managed: ManagedLocalService = counted ?? { active: 0 };
+  services.set(key, managed);
+  const firstUse = counted ? undefined : {};
+  managed.firstUse = firstUse;
+  setManagedProviderLocalServicesStop(stopManagedProviderLocalServices);
+  managed.localAi = model;
+  managed.localAiRoute = resolvePublishedLocalAiRoute(readIdlePolicyConfig(), model);
+  managed.unloadFailed = undefined;
+  clearIdleTimer(managed);
+  managed.active += 1;
+  let released = false;
+  return {
+    sent: (authorization) => {
+      managed.localAiSent = { authorization };
+    },
+    release: (refused = false) => {
+      if (released) {
+        return;
+      }
+      released = true;
+      managed.active -= 1;
+      if (
+        (refused && firstUse && managed.firstUse === firstUse) ||
+        (managed.active === 0 && !managed.localAiSent)
+      ) {
+        forgetLocalAiModel(key, managed);
+        return;
+      }
+      scheduleIdleStop(key, managed, noUnloadTimeOverride);
+    },
+  };
+}
+
+export async function leaseHealthyLocalAiModel(
+  model: LocalAiModel,
+  prepare: () => Promise<LocalAiRouterCallResult>,
+  signal?: AbortSignal,
+): Promise<{ lease: LocalAiLease } | { skip: string }> {
+  const checked = await prepare();
+  if ("skip" in checked) {
+    return checked;
+  }
+  if (!(await checkLocalAiRouterHealth(checked.call, signal))) {
+    return { skip: "the local server did not pass its health check" };
+  }
+  return { lease: await leaseLocalAiModel(model, signal) };
+}
+
+function localAiKey(model: LocalAiModel): string {
+  return JSON.stringify({
+    localAi: model.provider,
+    origin: new URL(model.baseUrl).origin,
+    model: model.id,
+  });
+}
+
+function noUnloadTimeOverride(): undefined {
+  return undefined;
 }
 
 /**
@@ -215,23 +321,30 @@ export async function ensureModelProviderLocalService(
  * of the returned function takes a hold and returns its release; all of them keep the unload-time
  * owner found now, also a hold taken again after an approval wait and a provider edit. The last
  * release uses the owner of the last request that ended while the service was held, if any.
- * Starts nothing: the run's model requests load the model as before. Undefined when the
- * model has no managed service.
+ * Starts nothing: the run's model requests load the model as before.
  */
 export function prepareModelProviderLocalServiceHold(
-  model: Pick<Model, "provider" | "baseUrl">,
+  model: Pick<Model, "provider" | "baseUrl" | "id">,
 ): (() => () => void) | undefined {
   const service = getModelProviderLocalService(model);
-  if (!service) {
-    return undefined;
+  let key: string;
+  let readIdleStopMs: (config: OpenClawConfig) => number | undefined;
+  if (service) {
+    key = localServiceKey(model.provider, service, resolveHealthUrl(service, model.baseUrl));
+    readIdleStopMs = idleStopMsForOwner(
+      readIdlePolicyConfig(),
+      key,
+      { providerId: model.provider, baseUrl: model.baseUrl },
+      service,
+    );
+  } else {
+    const localAi = resolveLocalAiModel(readIdlePolicyConfig(), model.provider, model.id);
+    if (!localAi || !isSameOrigin(model.baseUrl, localAi.baseUrl)) {
+      return undefined;
+    }
+    key = localAiKey(localAi);
+    readIdleStopMs = noUnloadTimeOverride;
   }
-  const key = localServiceKey(model.provider, service, resolveHealthUrl(service, model.baseUrl));
-  const readIdleStopMs = idleStopMsForOwner(
-    readIdlePolicyConfig(),
-    key,
-    { providerId: model.provider, baseUrl: model.baseUrl },
-    service,
-  );
   return () => {
     runHolds.set(key, (runHolds.get(key) ?? 0) + 1);
     const held = services.get(key);
@@ -477,10 +590,28 @@ function assertCurrentServiceAcquisition(
 }
 
 /** Stop all managed local services owned by this process. */
-export async function stopManagedProviderLocalServices(): Promise<void> {
-  await Promise.all(
-    [...services].map(([key, managed]) => stopManagedService(key, managed, "host-shutdown")),
-  );
+export async function stopManagedProviderLocalServices(
+  options?: ManagedProviderLocalServicesStopOptions,
+): Promise<void> {
+  const entries = [...services];
+  const localAi = options?.unloadLocalAiModels
+    ? entries.flatMap(([key, managed]) =>
+        managed.localAi && managed.localAiSent
+          ? [
+              {
+                model: managed.localAi,
+                route: managed.localAiRoute,
+                authorization: managed.localAiSent.authorization,
+                unloading: localAiUnloads.get(key),
+              },
+            ]
+          : [],
+      )
+    : [];
+  await Promise.all([
+    ...entries.map(([key, managed]) => stopManagedService(key, managed, "host-shutdown")),
+    unloadLocalAiModelsAtStop(localAi),
+  ]);
 }
 
 export function getManagedProviderLocalServiceDiagnosticsForTest(): LocalServiceDiagnostics[] {
@@ -684,7 +815,7 @@ function scheduleIdleStop(
   if (managed.active > 0) {
     return;
   }
-  if (!managed.process) {
+  if (!managed.process && !managed.localAi) {
     if (!managed.starting) {
       services.delete(key);
       setManagedProviderLocalServicesStop(
@@ -703,6 +834,9 @@ function scheduleIdleStop(
   managed.readIdleStopMs = readIdleStopMs;
   managed.heldIdleStopMs = undefined;
   const config = readIdlePolicyConfig();
+  if (retireUnpublishedLocalAi(key, managed, config)) {
+    return;
+  }
   // Watch first: subscribing can take a new reading, which must reach the deadline chosen next.
   syncPowerSourceWatch(config);
   armIdleStop(key, managed, config);
@@ -719,7 +853,7 @@ function armIdleStop(
   config: OpenClawConfig,
   confirmedSource?: HostPowerSource,
 ) {
-  if (managed.idleSince === undefined) {
+  if (managed.idleSince === undefined || localAiUnloads.has(key)) {
     return;
   }
   // 0 never unloads; a provider's own idleStopMs replaces the global setting. Once the process
@@ -755,6 +889,10 @@ function armIdleStop(
       );
       return;
     }
+    if (managed.localAi) {
+      unloadIdleLocalAi(key, managed, managed.localAi, managed.idleSince, config);
+      return;
+    }
     void stopManagedService(key, managed, "idle").catch((error: unknown) => {
       log.warn("idle local model service shutdown failed", {
         error: toErrorObject(error, "Local model service shutdown failed").message,
@@ -762,20 +900,75 @@ function armIdleStop(
     });
     return;
   }
+  armIdleCheck(key, managed, Math.min(remainingMs, IDLE_RECHECK_MS));
+}
+
+function armIdleCheck(key: string, managed: ManagedLocalService, delayMs: number) {
   managed.idleTimer = runInDetachedAsyncContext(() =>
-    setTimeout(
-      () => armIdleStop(key, managed, readIdlePolicyConfig()),
-      Math.min(remainingMs, IDLE_RECHECK_MS),
-    ),
+    setTimeout(() => armIdleStop(key, managed, readIdlePolicyConfig()), delayMs),
   );
   managed.idleTimer.unref();
+}
+
+function unloadIdleLocalAi(
+  key: string,
+  managed: ManagedLocalService,
+  model: LocalAiModel,
+  idleSince: number,
+  config: OpenClawConfig,
+) {
+  const unloading = unloadIdleLocalAiModel(
+    config,
+    model,
+    managed.localAiSent?.authorization,
+    Date.now() - idleSince,
+    managed.unloadFailed === true,
+  ).then((unloaded) => {
+    localAiUnloads.delete(key);
+    if (services.get(key) === managed) {
+      if (unloaded) {
+        forgetLocalAiModel(key, managed);
+      } else {
+        managed.unloadFailed = true;
+        armIdleCheck(key, managed, IDLE_RECHECK_MS);
+      }
+    }
+    return unloaded;
+  });
+  localAiUnloads.set(key, unloading);
+}
+
+function retireUnpublishedLocalAi(
+  key: string,
+  managed: ManagedLocalService,
+  config: OpenClawConfig,
+): boolean {
+  if (
+    !managed.localAi ||
+    managed.idleSince === undefined ||
+    resolvePublishedLocalAiRoute(config, managed.localAi)
+  ) {
+    return false;
+  }
+  forgetLocalAiModel(key, managed);
+  return true;
+}
+
+function forgetLocalAiModel(key: string, managed: ManagedLocalService) {
+  clearIdleTimer(managed);
+  services.delete(key);
+  setManagedProviderLocalServicesStop(
+    services.size > 0 ? stopManagedProviderLocalServices : undefined,
+  );
 }
 
 function rearmIdleServices(config: OpenClawConfig) {
   // Watch first, as at a release (scheduleIdleStop).
   syncPowerSourceWatch(config);
   for (const [key, managed] of services) {
-    armIdleStop(key, managed, config);
+    if (!retireUnpublishedLocalAi(key, managed, config)) {
+      armIdleStop(key, managed, config);
+    }
   }
 }
 
@@ -817,8 +1010,20 @@ function installIdlePolicyWatch() {
   // A new unload time also applies to services already idle, from the same release. Preparers
   // run before the publication, which can still be refused: apply the snapshot that published.
   registerRuntimeConfigSnapshotPreparer(() => {
-    queueMicrotask(() => rearmIdleServices(readIdlePolicyConfig()));
+    queueMicrotask(() => {
+      const config = readIdlePolicyConfig();
+      refreshLocalAiRoutes(config);
+      rearmIdleServices(config);
+    });
   });
+}
+
+function refreshLocalAiRoutes(config: OpenClawConfig) {
+  for (const managed of services.values()) {
+    if (managed.localAi) {
+      managed.localAiRoute = resolvePublishedLocalAiRoute(config, managed.localAi);
+    }
+  }
 }
 
 /** The service stopped being idle: a lease was taken or it is stopping. */

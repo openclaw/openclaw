@@ -35,7 +35,7 @@ export type ConfiguredProviderLocalServiceTarget = Omit<
 >;
 
 /** Lease returned for a started or already-running local provider service. */
-export type ProviderLocalServiceLease = { release: () => void };
+export type ProviderLocalServiceLease = { release: () => void; dispatched?: () => void };
 
 export function configuredLocalService(
   provider: Pick<ModelProviderConfig, "localService" | "name">,

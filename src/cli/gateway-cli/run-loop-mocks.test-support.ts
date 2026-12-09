@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, expect, vi } from "vitest";
 import "../../test-utils/prepare-compiled-subprocesses.js";
 import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js";
+import type { ManagedProviderLocalServicesStopOptions } from "../../agents/provider-runtime-lifecycle.js";
 import type * as CronActiveJobs from "../../cron/active-jobs.js";
 import type * as CronActiveRunCancellation from "../../cron/service/active-run-cancellation.js";
 import type { HostedGatewayStop } from "../../daemon/hosted-stop.js";
@@ -98,7 +99,9 @@ const resettableMocks = {
   >(() => ({ mode: "disabled", detail: "OPENCLAW_NO_RESPAWN" })),
   waitForGatewayHttpReadiness: vi.fn<typeof waitForGatewayHttpReadiness>(),
   hasManagedProviderLocalServices: vi.fn(() => false),
-  stopManagedProviderLocalServices: vi.fn(async () => {}),
+  stopManagedProviderLocalServices: vi.fn(
+    async (_options?: ManagedProviderLocalServicesStopOptions) => {},
+  ),
 };
 const m = {
   ...resettableMocks,
@@ -278,8 +281,10 @@ vi.mock("../../logging/diagnostic-stability-bundle.js", () => ({
 }));
 // mock-isolation: Fixture shutdown must not stop real managed provider processes.
 vi.mock("../../agents/provider-runtime-lifecycle.js", () => ({
-  stopActiveManagedProviderLocalServices: async () =>
-    m.hasManagedProviderLocalServices() ? m.stopManagedProviderLocalServices() : undefined,
+  stopActiveManagedProviderLocalServices: async (
+    options?: ManagedProviderLocalServicesStopOptions,
+  ) =>
+    m.hasManagedProviderLocalServices() ? m.stopManagedProviderLocalServices(options) : undefined,
 }));
 // mock-isolation: Retiring the fixture must not cancel unrelated channel reloads.
 vi.mock("../../gateway/server-reload-generation.js", () => ({

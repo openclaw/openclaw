@@ -8,6 +8,7 @@ import {
   validateSessionsViewerPresenceFocusedParams,
   validateSessionsViewerPresenceSetParams,
 } from "../../../packages/gateway-protocol/src/index.js";
+import { hasLocalAiProvider } from "../../agents/llama-cpp-router.js";
 import { parseAgentSessionKey } from "../../routing/session-key.js";
 import { preloadShownChatModel } from "../chat-open-preload.js";
 import { canSubscribeOperatorApprovals } from "../exec-approval-delivery.js";
@@ -56,8 +57,12 @@ async function preloadShownChats(
   >,
   chats: readonly ShownChatTarget[],
 ): Promise<void> {
-  const providers = Object.values(context.getRuntimeConfig().models?.providers ?? {});
-  if (chats.length === 0 || !providers.some((provider) => provider?.localService)) {
+  const cfg = context.getRuntimeConfig();
+  const providers = Object.values(cfg.models?.providers ?? {});
+  if (
+    chats.length === 0 ||
+    (!providers.some((provider) => provider?.localService) && !hasLocalAiProvider(cfg))
+  ) {
     return;
   }
   const request = ++shownChatRequests;

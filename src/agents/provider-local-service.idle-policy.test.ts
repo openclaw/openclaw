@@ -208,7 +208,7 @@ describe("provider local service unload timer", () => {
     };
     // A resolved model carries the provider config's service; `acquire` passes a caller's own.
     const model = attachModelProviderLocalService(
-      { provider: target.providerId, baseUrl },
+      { provider: target.providerId, id: "local-model", baseUrl },
       { ...target.service },
     );
     configure?.({ baseUrl, models: [], localService: target.service });
@@ -895,7 +895,7 @@ describe("provider local service unload timer", () => {
       publish("blue", MINUTE);
       const service = { ...localService, idleStopMs: MINUTE };
       const model = attachModelProviderLocalService(
-        { provider: PROVIDER_ID, baseUrl: origin + route },
+        { provider: PROVIDER_ID, id: "local-model", baseUrl: origin + route },
         service,
       );
       const { lease, pid } = await leaseOnlyServer(() =>

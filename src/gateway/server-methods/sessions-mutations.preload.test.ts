@@ -1,9 +1,13 @@
+import http from "node:http";
+import type { AddressInfo } from "node:net";
 import { expectDefined } from "@openclaw/normalization-core";
-import { beforeEach, expect, it, onTestFinished, vi } from "vitest";
+import { afterEach, beforeEach, expect, it, onTestFinished, vi } from "vitest";
 import { createAdmittedRunOperatorAuthority } from "../../agents/admitted-run-context.js";
 import type { ModelCatalogEntry } from "../../agents/model-catalog.types.js";
 import type { ProviderLocalServiceLease } from "../../agents/provider-local-service-target.js";
+import { stopManagedProviderLocalServices } from "../../agents/provider-local-service.js";
 import { upsertSessionEntryCore } from "../../config/sessions/session-accessor.js";
+import type { ModelProviderConfig } from "../../config/types.models.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import {
   registerActiveManagedProxyUrl,
@@ -68,6 +72,7 @@ const catalog: ModelCatalogEntry[] = [
   { provider: "spare", id: "small", name: "small" },
   { provider: "remote", id: "hosted", name: "hosted" },
   { provider: "anthropic", id: "claude-opus-5-5", name: "claude-opus-5-5" },
+  { provider: "llamacpp", id: "qwen", name: "qwen" },
 ];
 
 function modelRow(id: string) {
@@ -150,6 +155,33 @@ function withSpareServer(cfg: OpenClawConfig): OpenClawConfig {
   return cfg;
 }
 
+/** The config with the Windows app's Local AI router as one more provider. */
+function withLocalAi(baseUrl: string): OpenClawConfig {
+  const cfg = config();
+  cfg.models!.providers!.llamacpp = localAi(baseUrl);
+  return cfg;
+}
+
+/** The provider entry the Windows app writes for its Local AI router. */
+function localAi(baseUrl: string): ModelProviderConfig {
+  return { baseUrl, api: "openai-completions", apiKey: "router-key", models: [modelRow("qwen")] };
+}
+
+const servers: http.Server[] = [];
+/** The app's router, answering every call. */
+async function startRouter() {
+  const requests: string[] = [];
+  const server = http.createServer((req, res) => {
+    requests.push(`${req.method} ${req.url}`);
+    res.end("{}");
+  });
+  servers.push(server);
+  await new Promise<void>((resolve) => {
+    server.listen(0, "127.0.0.1", resolve);
+  });
+  return { baseUrl: `http://127.0.0.1:${(server.address() as AddressInfo).port}/v1`, requests };
+}
+
 async function patch(
   fields: Record<string, unknown>,
   cfg: OpenClawConfig,
@@ -195,6 +227,15 @@ beforeEach(async () => {
   preload.mockClear();
   preloadLog.mockClear();
 });
+afterEach(async () => {
+  await stopManagedProviderLocalServices();
+  for (const server of servers.splice(0)) {
+    server.closeAllConnections();
+    await new Promise<void>((resolve) => {
+      server.close(() => resolve());
+    });
+  }
+});
 
 it("loads a local model chosen for a chat on screen, once, after answering", () =>
   withState(async () => {
@@ -207,6 +248,18 @@ it("loads a local model chosen for a chat on screen, once, after answering", () 
       [{ providerId: "local", baseUrl: "http://127.0.0.1:18001/v1" }, closing],
     ]);
     expect(respond.mock.invocationCallOrder[0]).toBeLessThan(preload.mock.invocationCallOrder[0]!);
+  }));
+
+it("loads the Windows app's Local AI model chosen for a chat on screen", () =>
+  withState(async () => {
+    const router = await startRouter();
+    await upsertSessionEntryCore({ agentId: "main", sessionKey }, { sessionId: "s", updatedAt: 1 });
+
+    await patch({ model: "llamacpp/qwen" }, withLocalAi(router.baseUrl), true);
+
+    await preloadLine("finished: llamacpp/qwen");
+    expect(router.requests).toEqual(["GET /health", "POST /models/load", "GET /props?model=qwen"]);
+    expect(acquire).not.toHaveBeenCalled();
   }));
 
 it("loads a local model chosen for the global chat on screen", () =>
@@ -273,6 +326,19 @@ it.each([
     name: "an Anthropic model",
     model: "anthropic/claude-opus-5-5",
     cfg: config(),
+    line: "skipped: the model has no managed local server",
+  },
+  {
+    // A health check there would fail: the skip line shows nothing was asked of it.
+    name: "a llama.cpp model at a host name",
+    model: "llamacpp/qwen",
+    cfg: withLocalAi("http://localhost:18003/v1"),
+    line: "skipped: the model has no managed local server",
+  },
+  {
+    name: "a llama.cpp model on another computer",
+    model: "llamacpp/qwen",
+    cfg: withLocalAi("http://192.0.2.1:8080/v1"),
     line: "skipped: the model has no managed local server",
   },
   {

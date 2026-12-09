@@ -127,6 +127,10 @@ export function registerUpdateRespawnTests(f: UpdateRespawnFixtures): void {
           captureSignal("SIGUSR2")();
           await waitForCalls(completeUpdate);
           expectCallCount(1, close, lockRelease, f.stopManagedProviderLocalServices);
+          // The Gateway that hands over to its update unloads the app's Local AI models.
+          expect(f.stopManagedProviderLocalServices).toHaveBeenCalledWith({
+            unloadLocalAiModels: true,
+          });
           expectUncalled(respawn, runtime.exit);
           const consumedIntents = f.consumeGatewayRestartIntentPayload.mock.calls.length;
           captureSignal("SIGUSR2")();

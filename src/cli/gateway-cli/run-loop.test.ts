@@ -175,6 +175,20 @@ describe("runGatewayLoop", () => {
     }, true);
   });
 
+  it("unloads the Windows app's Local AI models at a hosted stop", async () => {
+    // A Windows service stop is a hosted stop (gateway.stop.request), not a signal.
+    mocks.hasManagedProviderLocalServices.mockReturnValue(true);
+    await mocks.withRunningGateway(async ({ start, exited }) => {
+      const host = start.mock.calls[0]?.[0]?.hostLifecycle;
+      await expect(host!.request("stop", () => {})).resolves.toMatchObject({ ok: true });
+      await expect(exited).resolves.toBe(0);
+      expect(mocks.hostedStopExecute).toHaveBeenCalledOnce();
+      expect(mocks.stopManagedProviderLocalServices).toHaveBeenCalledExactlyOnceWith({
+        unloadLocalAiModels: true,
+      });
+    }, true);
+  });
+
   registerHostedUpdateStopTests(fixtures);
 
   it.each([

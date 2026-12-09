@@ -1592,7 +1592,7 @@ describe("executeNodeHostCommand", () => {
       localModelHolds.held = 0;
       localModelHolds.taken = 0;
       const endRun = holdEmbeddedAttemptLocalModel({
-        model: { provider: "local", baseUrl: "http://127.0.0.1:8080/v1" },
+        model: { provider: "local", id: "local-model", baseUrl: "http://127.0.0.1:8080/v1" },
         runId: run.runId,
         sessionId: run.sessionId,
       });
@@ -1636,7 +1636,7 @@ describe("executeNodeHostCommand", () => {
     localModelHolds.held = 0;
     localModelHolds.taken = 0;
     const endRun = holdEmbeddedAttemptLocalModel({
-      model: { provider: "local", baseUrl: "http://127.0.0.1:8080/v1" },
+      model: { provider: "local", id: "local-model", baseUrl: "http://127.0.0.1:8080/v1" },
       ...run,
     });
     try {
@@ -1667,7 +1667,7 @@ describe("executeNodeHostCommand", () => {
     localModelHolds.taken = 0;
     localModelHolds.held = 0;
     const end = holdEmbeddedAttemptLocalModel({
-      model: { provider: "local", baseUrl: "http://127.0.0.1:8080/v1" },
+      model: { provider: "local", id: "local-model", baseUrl: "http://127.0.0.1:8080/v1" },
       ...run,
     });
     try {
