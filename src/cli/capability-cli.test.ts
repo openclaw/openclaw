@@ -5,6 +5,8 @@ import path from "node:path";
 import { Command } from "commander";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
+import { coerceConfig, resolveConfigForRead } from "../config/io.read-helpers.js";
+import { setConfigResolutionFacts } from "../config/resolution-facts.js";
 import type { inspectLocalAudioSelection } from "../media-understanding/local-audio.js";
 import { AsyncWorkScope } from "../shared/async-work-scope.js";
 import {
@@ -1089,7 +1091,10 @@ describe("capability cli", () => {
       capabilities: ["image"],
       ...(separate && { baseUrl: "https://selected.example", request }),
     };
-    mocks.loadConfig.mockReturnValue({ tools: { media: { image, models: [model] } } });
+    const read = resolveConfigForRead({ tools: { media: { image, models: [model] } } }, {});
+    const config = coerceConfig(read.resolvedConfigRaw);
+    setConfigResolutionFacts(config, read.resolutionFacts);
+    mocks.loadConfig.mockReturnValue(config);
     const { resolveCommandConfigWithSecrets } = await vi.importActual<
       typeof import("./command-config-resolution.js")
     >("./command-config-resolution.js");
