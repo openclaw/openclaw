@@ -1010,9 +1010,9 @@ final class ChatImageViewerPageController: UIViewController {
                     let image = await Task.detached(priority: .userInitiated) { ChatMediaImageDecoder.decode(
                         media.data,
                         maxPixelSize: ChatImageViewerItem.maximumPixelSize) }.value
-                    guard let image, !Task.isCancelled else { return }
+                    guard !Task.isCancelled else { return }
                     self.show(image)
-                    if replacing { self.host?.onReplacement?(artifactId) }
+                    if image != nil, replacing { self.host?.onReplacement?(artifactId) }
                 case .removed: self.host?.removeDisplayedImage(artifactId)
                 case .unavailable: if self.image == nil { self.showUnavailable() }
                 }
@@ -1027,11 +1027,7 @@ final class ChatImageViewerPageController: UIViewController {
                 }.value
             }()
             guard !Task.isCancelled, let self else { return }
-            if let decoded {
-                self.show(decoded)
-            } else if self.image == nil {
-                self.showUnavailable()
-            }
+            self.show(decoded)
         }
     }
 
@@ -1041,7 +1037,11 @@ final class ChatImageViewerPageController: UIViewController {
         if self.isViewLoaded { self.display(image, fadesIn: false) }
     }
 
-    private func show(_ decoded: UIImage) {
+    private func show(_ decoded: UIImage?) {
+        guard let decoded else {
+            if self.image == nil { self.showUnavailable() }
+            return
+        }
         self.unavailableLabel?.removeFromSuperview()
         self.unavailableLabel = nil
         let hadImage = self.image != nil

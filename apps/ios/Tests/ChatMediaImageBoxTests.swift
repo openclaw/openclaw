@@ -505,6 +505,79 @@ struct ChatMediaImageBoxTests {
 
 @MainActor
 final class TranscriptImageShareTests: XCTestCase {
+    func testManagedPortraitKeepsItsDimensionsOnRemountBeforeBytesArrive() async throws {
+        let id = "portrait-\(UUID().uuidString)"
+        let size = CGSize(width: 120, height: 240)
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = 1
+        let data = UIGraphicsImageRenderer(size: size, format: format).pngData { _ in }
+        let handled = expectation(description: "Cached portrait delivered")
+        let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+        let previous = scene.keyWindow
+        let window = UIWindow(windowScene: scene)
+        defer {
+            window.isHidden = true
+            window.rootViewController = nil
+            previous?.makeKey()
+        }
+        func portrait() -> ChatMediaImageAttachment {
+            ChatMediaImageAttachment(
+                artifactId: id,
+                label: "Portrait",
+                width: nil,
+                height: nil,
+                resolverReady: false,
+                load: { _ in nil })
+        }
+        let first = UIHostingController(rootView: portrait().environment(\.openClawChatGateway, ChatGatewayResources(
+            owner: ObjectIdentifier(window),
+            isResolverReady: { false },
+            faviconContext: { nil },
+            loadFavicon: { _ in nil },
+            resolveWidgetResource: { _, _ in nil },
+            loadMedia: { _, _, _ in nil },
+            displayImage: { _, _, receive in
+                await receive(.image(.init(data: data, mimeType: "image/png")))
+                handled.fulfill()
+                return true
+            })))
+        first.safeAreaRegions = []
+        window.rootViewController = first
+        window.makeKeyAndVisible()
+        first.view.layoutIfNeeded()
+        await fulfillment(of: [handled], timeout: 3)
+        let proposal = CGSize(width: 360, height: 852)
+        XCTAssertEqual(first.sizeThatFits(in: proposal).height, 320, accuracy: 0.5, "Initial portrait is displayed")
+        let reopened = UIHostingController(rootView: portrait())
+        reopened.safeAreaRegions = []
+        window.rootViewController = reopened
+        reopened.view.layoutIfNeeded()
+        let height = reopened.sizeThatFits(in: proposal).height
+        XCTAssertEqual(height, 320, accuracy: 0.5, "Remounted portrait before bytes arrive")
+    }
+
+    func testUndecodableManagedOriginalShowsTheViewerFailure() async throws {
+        let handled = expectation(description: "Managed response delivered")
+        let viewer = ChatImageViewerController(
+            items: [.init(artifactId: "undecodable", label: "Photo", title: nil, pixelSize: nil)],
+            index: 0,
+            thumbnail: nil,
+            display: { _, _, receive in
+                await receive(.image(.init(data: Data([0, 1, 2]), mimeType: "image/png")))
+                handled.fulfill()
+                return true
+            },
+            load: { _ in nil })
+        viewer.loadViewIfNeeded()
+        await fulfillment(of: [handled], timeout: 2)
+        let page = try XCTUnwrap(viewer.pager.viewControllers?.first)
+        XCTAssertTrue(
+            page.view.subviews.compactMap { $0 as? UILabel }
+                .contains { $0.text == String(localized: "Couldn’t load image.") },
+            "Undecodable original must show an error")
+        XCTAssertNil(viewer.chrome.shareImage)
+    }
+
     func testCachedStripDisplaysOtherThumbnailsWhileFirstRevalidationWaits() async throws {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: directory) }

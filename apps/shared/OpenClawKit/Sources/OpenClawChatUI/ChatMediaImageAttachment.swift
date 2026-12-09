@@ -406,6 +406,18 @@ struct ChatMediaImageAttachment: View {
         if case .loaded = self.state { return true }
         return false
     }
+
+    private func displayDecodedImage(_ image: UIImage?) {
+        guard !Task.isCancelled else { return }
+        guard let image else {
+            if !self.isLoaded { self.state = .unavailable }
+            return
+        }
+        let size = CGSize(width: image.size.width * image.scale, height: image.size.height * image.scale)
+        ChatMediaImageMemory.storeSize(size, for: self.artifactId)
+        self.rememberedSize = size
+        self.state = .loaded(image)
+    }
     #else
     private var legacyBody: some View {
         Group {
@@ -456,12 +468,12 @@ struct ChatMediaImageAttachment: View {
     private func loadImage() async {
         #if os(iOS)
         if let display = self.gateway?.displayImage, await display(self.artifactId, .intermediate, { update in
+            guard !Task.isCancelled else { return }
             switch update {
             case let .image(media, _):
                 let decoded = await Task.detached(priority: .userInitiated) { ChatMediaImageDecoder.decode(media.data) }
                     .value
-                guard !Task.isCancelled, let decoded else { return }
-                self.state = .loaded(decoded)
+                self.displayDecodedImage(decoded)
             case .removed: self.state = .removed
             case .unavailable: if !self.isLoaded { self.state = .unavailable }
             }
@@ -491,15 +503,8 @@ struct ChatMediaImageAttachment: View {
             }.value
             guard !Task.isCancelled else { return }
             #if os(iOS)
-            guard let image else {
-                self.state = .unavailable
-                return
-            }
-            ChatMediaImageMemory.storeSize(
-                CGSize(width: image.size.width * image.scale, height: image.size.height * image.scale),
-                for: self.artifactId)
             withAnimation(self.reduceMotion ? nil : .easeOut(duration: 0.2)) {
-                self.state = .loaded(image)
+                self.displayDecodedImage(image)
             }
             #else
             self.state = image.map(LoadState.loaded) ?? .unavailable

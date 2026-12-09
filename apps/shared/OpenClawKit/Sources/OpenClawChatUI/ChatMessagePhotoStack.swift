@@ -157,18 +157,22 @@ struct ChatMessagePhotoStack: View {
         guard !Task.isCancelled else { return }
         let local = ChatUserImageSource(page.content)?.local
         if local == nil, let display = self.gateway?.displayImage, await display(id, .thumbnail, { update in
+            guard !Task.isCancelled else { return }
             switch update {
             case let .image(media, _):
                 let decoded = await Task.detached(priority: .userInitiated) { ChatMediaImageDecoder.decode(
                     media.data,
                     maxPixelSize: 480) }.value
-                guard !Task.isCancelled, let decoded else { return }
+                guard !Task.isCancelled else { return }
+                guard let decoded else {
+                    self.markPreviewUnavailable(page)
+                    return
+                }
                 self.previews[page.previewID] = decoded
                 self.removedPreviews.remove(id)
                 self.failedPreviews.remove(id)
             case .removed: self.removePreview(id)
-            case .unavailable: if self.previews[page.previewID] == nil,
-                                  !self.removedPreviews.contains(id) { self.failedPreviews.insert(id) }
+            case .unavailable: self.markPreviewUnavailable(page)
             }
         }) { return }
         guard self.previews[page.previewID] == nil else { return }
@@ -206,6 +210,13 @@ struct ChatMessagePhotoStack: View {
         return await Task.detached(priority: .userInitiated) {
             ChatMediaImageDecoder.decode(media.data, maxPixelSize: 480)
         }.value
+    }
+
+    private func markPreviewUnavailable(_ page: ChatMessagePhotoAlbum.Page) {
+        let id = page.item.artifactId
+        if self.previews[page.previewID] == nil, !self.removedPreviews.contains(id) {
+            self.failedPreviews.insert(id)
+        }
     }
 
     private func removePreview(_ id: String) {
