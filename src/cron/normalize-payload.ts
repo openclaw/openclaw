@@ -169,7 +169,6 @@ export function normalizeCronPayload(
         `agentTurn payload.timeoutSeconds must be at least ${MIN_CRON_AGENT_TIMEOUT_SECONDS} seconds. Omit the override to use the default on creation or preserve the saved timeout on edit.`,
       );
     }
-    // The tool fills a kind-less edit from the stored job before RPC validation.
     if (kind === undefined) {
       next.timeoutSeconds = authoredTimeout;
     }
