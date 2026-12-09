@@ -726,3 +726,46 @@ it.skipIf(process.platform === "win32")(
     assert.equal(check(undefined, [], "1").status, 0);
   },
 );
+
+it.skipIf(process.platform === "win32").each(["0", "1"])(
+  "waits for the serving Gateway before completing lane setup (missingPath=%s)",
+  (missingPath) => {
+    const root = tempDirs.make("openclaw-first-hop-ready-");
+    fs.writeFileSync(path.join(root, "daemon.pid"), "42\n");
+    const source = fs.readFileSync(
+      "scripts/e2e/lib/upgrade-survivor/update-first-hop-compat.sh",
+      "utf8",
+    );
+    const steps = source.slice(
+      source.indexOf("  wait_service_active\n"),
+      source.indexOf("\n}\n\nstop_lane()"),
+    );
+    const result = runProcess("bash", [
+      "-c",
+      [
+        "set -eu",
+        'ARTIFACT_DIR="$1" missing_path="$2" lane=fixture port=18791 started=0',
+        'OPENCLAW_UPGRADE_SURVIVOR_SYSTEMCTL_SHIM_PID_FILE="$1/daemon.pid"',
+        'OPENCLAW_UPGRADE_SURVIVOR_SYSTEMCTL_SHIM_DAEMON_LOG="$1/gateway.log"',
+        "wait_service_active() { echo active; }",
+        "record_service_state() { echo recorded; }",
+        'openclaw_e2e_wait_gateway_ready() { test "$1" = 42 && test "$2" = "$ARTIFACT_DIR/gateway.log" && test "$4" = 18791 && echo ready; }',
+        'node() { test "$*" = "scripts/e2e/lib/upgrade-survivor/missing-load-path.mjs missing-load-path unavailable" && echo missing; }',
+        "first_hop_timing() { echo setup; }",
+        steps,
+      ].join("\n"),
+      "gateway-readiness",
+      root,
+      missingPath,
+    ]);
+    expect(result.status, result.stderr).toBe(0);
+    expect(result.stdout.trim().split("\n")).toEqual([
+      "active",
+      "recorded",
+      "ready",
+      ...(missingPath === "1" ? ["missing"] : []),
+      "setup",
+    ]);
+    expect(fs.readFileSync(path.join(root, "fixture-before.pid"), "utf8")).toBe("42\n");
+  },
+);
