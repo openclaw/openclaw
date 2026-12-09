@@ -662,19 +662,26 @@ it("shows a fast mode change as a note without taking over the activity headline
   expect(label()).toBe("Read files");
 });
 
-it("shows a fast mode change alone as a plain note, not an empty disclosure", async () => {
-  const fastOn: AgentActivityItem = {
-    itemId: "fast-mode-auto:on",
-    kind: "status",
-    title: "Fast",
-    phase: "update",
-    status: "running",
-    summary: "💨Fast: auto-on",
-  };
-  const message = createAssistantMessage([], { runId: "active-run", activity: [fastOn] });
-  await renderActivityFixture([entryGroup("reset", message)], { ...liveOptions, runActive: false });
-  expect(query("summary")).toBeNull();
-  expect(container.querySelector(".chat-status-note")?.textContent?.trim()).toBe(
-    "Fast mode is back on for the next run",
-  );
-});
+it.each([false, true])(
+  "shows a fast mode change alone as a plain note, not an empty disclosure (bubble mode: %s)",
+  async (bubbleMode) => {
+    const fastOn: AgentActivityItem = {
+      itemId: "fast-mode-auto:on",
+      kind: "status",
+      title: "Fast",
+      phase: "update",
+      status: "running",
+      summary: "💨Fast: auto-on",
+    };
+    const message = createAssistantMessage([], { runId: "active-run", activity: [fastOn] });
+    await renderActivityFixture([entryGroup("reset", message)], {
+      ...liveOptions,
+      runActive: false,
+      bubbleMode,
+    });
+    expect(query("summary")).toBeNull();
+    expect(container.querySelector(".chat-status-note")?.textContent?.trim()).toBe(
+      "Fast mode is back on for the next run",
+    );
+  },
+);

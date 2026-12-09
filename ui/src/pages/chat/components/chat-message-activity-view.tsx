@@ -249,11 +249,13 @@ function prepareActivityGroup(
   const stepInput =
     stepCall && resolveToolCallInput(stepCall.name, asNullableRecord(stepCall.args));
   const visibleCalls = new Set(visibleActivity.map((item) => item.toolCallId ?? item.itemId));
+  const statusOnly =
+    cardGroups.length === 0 &&
+    visibleActivity.length > 0 &&
+    visibleActivity.every((item) => item.kind === "status");
   const soleStep =
     (visibleActivity.length === 1 && visibleActivity[0]?.compaction && entries.length === 0) ||
-    (cardGroups.length === 0 &&
-      visibleActivity.length > 0 &&
-      visibleActivity.every((item) => item.kind === "status")) ||
+    statusOnly ||
     (!activeGroup &&
       !headline &&
       !reviewOutcome &&
@@ -297,6 +299,7 @@ function prepareActivityGroup(
     activeGroup,
     nestedOnly: cardGroups.length > 0 && cardGroups.every(({ card }) => card.parentToolCallId),
     soleStep,
+    statusOnly,
   };
 }
 
@@ -318,7 +321,7 @@ function ActivityGroupBody(props: {
   let disclosureContent: HTMLSpanElement | undefined;
   const syncOverflow = (event: Event) => syncToolDisclosureOverflow(event, disclosureContent);
   const state = () => props.state;
-  const soleStep = () => state().soleStep && !props.options.bubbleMode;
+  const soleStep = () => state().soleStep && (state().statusOnly || !props.options.bubbleMode);
   const exposed = () => soleStep() || props.inline;
   const compact = () => Boolean(props.options.bubbleMode);
   const liveBubble = () =>
