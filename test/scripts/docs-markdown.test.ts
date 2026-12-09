@@ -38,7 +38,7 @@ describe("docs Markdown rendering", () => {
       "<Note>",
       "  𝑥𝑦𝑧",
       "  [first][target]",
-      "  [second](/same)",
+      "  [second](./same.md)",
       "</Note>",
       "",
       '<Snippet file="snippet.md" />',
@@ -47,7 +47,7 @@ describe("docs Markdown rendering", () => {
       "",
       "[target]: /same",
     ].join("\n");
-    const options = { root, sourceFile: path.join(root, "index.md") };
+    const options = { root, sourceFile: path.join(root, "index.md"), pageRoute: "/index" };
     const published = parseDocsDocument(source, undefined, options);
     const projected = parseDocsDocument(source, undefined, { ...options, mapLink });
 
