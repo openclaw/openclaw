@@ -266,7 +266,7 @@ async function openWorkerSession(params: {
   let exclusive = false;
   let lost = false;
   let workerId: string | undefined;
-  let workerSessionId: string | undefined;
+  let workerCdpSession: string | undefined;
   const workerLost = createDeferred<never>();
   void workerLost.promise.catch(() => {});
   const markWorkerLost = () => {
@@ -301,7 +301,7 @@ async function openWorkerSession(params: {
       const attached = attachedSchema.parse(
         await send("Target.attachToTarget", { targetId: workerId, flatten: true }),
       );
-      workerSessionId = attached.sessionId;
+      workerCdpSession = attached.sessionId;
       // Runtime can expose a pre-script global: even timers do not run there.
       // Chromium emits workerScriptLoaded when the worker can execute async work.
       await send("Runtime.enable", {}, attached.sessionId);
@@ -317,7 +317,7 @@ async function openWorkerSession(params: {
       handshakeRetries: 0,
       onClose: markWorkerLost,
       onEvent: (event) => {
-        if (workerSessionId !== undefined && event.sessionId === workerSessionId) {
+        if (workerCdpSession !== undefined && event.cdpSession === workerCdpSession) {
           if (event.method === "Runtime.executionContextCreated") {
             const parsed = z
               .object({ context: z.object({ id: z.number() }) })
@@ -348,17 +348,16 @@ async function openWorkerSession(params: {
           }
         }
         const targetLoss = z.object({ targetId: z.string() }).safeParse(event.params);
-        const sessionLoss = z.object({ sessionId: z.string() }).safeParse(event.params);
         if (
           ((event.method === "Target.targetDestroyed" || event.method === "Target.targetCrashed") &&
             targetLoss.success &&
             targetLoss.data.targetId === workerId) ||
           (event.method === "Target.detachedFromTarget" &&
-            sessionLoss.success &&
-            sessionLoss.data.sessionId === workerSessionId) ||
+            workerCdpSession !== undefined &&
+            z.object({ sessionId: z.literal(workerCdpSession) }).safeParse(event.params).success) ||
           (event.method === "Inspector.detached" &&
-            workerSessionId !== undefined &&
-            event.sessionId === workerSessionId)
+            workerCdpSession !== undefined &&
+            event.cdpSession === workerCdpSession)
         ) {
           markWorkerLost();
           return;

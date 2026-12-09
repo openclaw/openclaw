@@ -240,7 +240,7 @@ function createCdpSender(ws: WebSocket, opts?: CdpSocketOptions) {
           opts?.onEvent?.({
             method: parsed.method,
             params: parsed.params,
-            sessionId: parsed.sessionId,
+            cdpSession: parsed.sessionId,
           });
         }
         return;
@@ -317,8 +317,11 @@ export function openCdpWebSocket(
 type CdpSocketOptions = {
   /** Observe socket loss even when no command is pending. */
   onClose?: () => void;
-  /** Optional event consumer; traffic is never logged by this transport. */
-  onEvent?: (event: { method: string; params?: unknown; sessionId?: string }) => void;
+  /**
+   * Optional event consumer; traffic is never logged by this transport. `cdpSession` is the
+   * flat-mode DevTools target session, not an OpenClaw chat session.
+   */
+  onEvent?: (event: { method: string; params?: unknown; cdpSession?: string }) => void;
   headers?: Record<string, string>;
   handshakeTimeoutMs?: number;
   commandTimeoutMs?: number;

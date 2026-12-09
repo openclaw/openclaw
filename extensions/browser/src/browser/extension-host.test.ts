@@ -104,6 +104,7 @@ it("keeps worker arguments out of source, maps tabs, fences browser routes and c
   let tabIds = [41];
   let disconnect = () => {};
   let destroyWorker = () => {};
+  let detachWorker = () => {};
   let replaceContext = () => {};
   let scriptLoaded = () => {};
   let runtimeEnabled = createDeferred<void>();
@@ -111,9 +112,14 @@ it("keeps worker arguments out of source, maps tabs, fences browser routes and c
     disconnect = () => options?.onClose?.();
     destroyWorker = () =>
       options?.onEvent?.({ method: "Target.targetDestroyed", params: { targetId: "worker-1" } });
+    detachWorker = () =>
+      options?.onEvent?.({
+        method: "Target.detachedFromTarget",
+        params: { sessionId: "worker-session" },
+      });
     let contextId = 1;
     const emit = (method: string, params?: unknown) =>
-      options?.onEvent?.({ method, params, sessionId: "worker-session" });
+      options?.onEvent?.({ method, params, cdpSession: "worker-session" });
     const contextCreated = () =>
       emit("Runtime.executionContextCreated", {
         context: { id: contextId, origin: `chrome-extension://${id}/background.js`, name: "" },
@@ -295,7 +301,13 @@ it("keeps worker arguments out of source, maps tabs, fences browser routes and c
     await staleRejected;
     expect(staleCallback).not.toHaveBeenCalled();
     profile.ensureTabAvailable = async () => tab;
-    for (const loss of ["socket", "worker", "context"] as const) {
+    const losses = {
+      socket: () => disconnect(),
+      worker: () => destroyWorker(),
+      detach: () => detachWorker(),
+      context: () => replaceContext(),
+    };
+    for (const loss of ["socket", "worker", "detach", "context"] as const) {
       const lostSession = await openRunningSession();
       const waiting = createDeferred<void>();
       const finish = createDeferred<void>();
@@ -305,7 +317,7 @@ it("keeps worker arguments out of source, maps tabs, fences browser routes and c
       });
       const rejected = expect(interrupted).rejects.toThrow("disconnected");
       await waiting.promise;
-      (loss === "socket" ? disconnect : loss === "worker" ? destroyWorker : replaceContext)();
+      losses[loss]();
       await rejected;
       await expect(
         runProfileContextOperation(profile, undefined, async () => "unsafe read"),
