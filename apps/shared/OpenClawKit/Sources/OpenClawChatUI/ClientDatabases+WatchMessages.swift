@@ -59,6 +59,7 @@ extension OpenClawWatchMessageJournal {
 
     private struct UnresolvedLegacyCollision: Error {
         let id: String
+        let checkedAtMs: Int64
     }
 
     /// Reconcile every captured snapshot: an older app may write again after import.
@@ -67,12 +68,17 @@ extension OpenClawWatchMessageJournal {
         do {
             try self.reconcileLegacy(prepared, nowMs: nowMs)
         } catch let collision as UnresolvedLegacyCollision {
-            try self.queue.write { db in
+            let suggestRetry = try self.queue.write { db in
                 try db.execute(
                     sql: "DELETE FROM watch_message_journal WHERE command_id = ? AND expires_at_ms <= ?",
-                    arguments: [collision.id, nowMs])
+                    arguments: [collision.id, collision.checkedAtMs])
+                guard db.changesCount > 0 else { return false }
+                return try Int.fetchOne(
+                    db,
+                    sql: "SELECT 1 FROM watch_message_legacy_imports WHERE command_id_hash = ?",
+                    arguments: [Self.legacyIDHash(collision.id)]) == nil
             }
-            throw Self.legacyImportConflict()
+            throw Self.legacyImportConflict(suggestRetry: suggestRetry)
         }
     }
 
@@ -195,21 +201,25 @@ extension OpenClawWatchMessageJournal {
     }
 
     private static func markConflictingCopySkipped(_ db: Database, id: String, retired: Bool, nowMs: Int64) throws {
+        let checkedAtMs = max(nowMs, Self.nowMs)
         try db.execute(
             sql: """
             UPDATE watch_message_journal SET skipped_conflicting_copy = 1
             WHERE command_id = ? AND (legacy_text IS NOT NULL OR command_json IS NOT NULL)
               AND (expires_at_ms IS NULL OR expires_at_ms > ?)
             """,
-            arguments: [id, nowMs])
-        if db.changesCount == 0, !retired { throw UnresolvedLegacyCollision(id: id) }
+            arguments: [id, checkedAtMs])
+        if db.changesCount == 0, !retired { throw UnresolvedLegacyCollision(id: id, checkedAtMs: checkedAtMs) }
     }
 
-    private static func legacyImportConflict() -> OpenClawWatchChatDeliveryError {
-        OpenClawWatchChatDeliveryError(
-            code: "legacy_import_conflict",
-            message: String(
-                localized: "Watch messages need recovery. Contact support; Reset Onboarding erases all local data."))
+    private static func legacyImportConflict(suggestRetry: Bool = false) -> OpenClawWatchChatDeliveryError {
+        let message = if suggestRetry {
+            String(localized: "A saved Watch message expired. Try again.")
+        } else {
+            String(
+                localized: "Watch messages need recovery. Contact support; Reset Onboarding erases all local data.")
+        }
+        return OpenClawWatchChatDeliveryError(code: "legacy_import_conflict", message: message)
     }
 
     static func hasImportedLegacyMessages(_ db: Database) throws -> Bool {

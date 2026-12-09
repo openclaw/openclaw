@@ -1685,6 +1685,7 @@
     {"path":"apps/android/app/src/main/java/ai/openclaw/app/ui/chat/ChatMediaPlayer.kt","kind":"ui-call","surface":"android","id":"native.android.44702a63bbd8e8d0","source":"Preparing playback…"},
     {"path":"apps/android/app/src/main/java/ai/openclaw/app/ui/chat/ChatMediaPlayer.kt","kind":"ui-call","surface":"android","id":"native.android.3e463214b65f9187","source":"Video"},
     {"path":"apps/android/app/src/main/java/ai/openclaw/app/ui/chat/ChatMediaPlayer.kt","kind":"ui-call","surface":"android","id":"native.android.5d7610fd72c5cf1b","source":"Voice note"},
+    {"path":"apps/shared/OpenClawKit/Sources/OpenClawChatUI/ClientDatabases+WatchMessages.swift","kind":"ui-localized-call","surface":"apple","id":"native.apple.1cb6941f2dff78ee","source":"A saved Watch message expired. Try again."},
     {"path":"apps/shared/OpenClawKit/Sources/OpenClawChatUI/ClientDatabases+WatchMessages.swift","kind":"ui-localized-call","surface":"apple","id":"native.apple.1a4b8ad7f9efd136","source":"Watch messages need recovery. Contact support; Reset Onboarding erases all local data."},
     {"path":"apps/ios/Sources/Chat/IOSGatewayChatTransport.swift","kind":"conditional-branch","surface":"apple","id":"native.apple.9c71a09951b3a446","source":"github.sessionDetail"},
     {"path":"apps/ios/Sources/Chat/IOSGatewayChatTransport.swift","kind":"conditional-branch","surface":"apple","id":"native.apple.6a0f0cbfd240da20","source":"github.sessionPreview"},

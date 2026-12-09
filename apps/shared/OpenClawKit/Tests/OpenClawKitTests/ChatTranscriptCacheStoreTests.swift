@@ -2685,19 +2685,30 @@ final class WatchMessageJournalStoreTests: ClientDatabaseTestSuite, @unchecked S
         #expect(retired.displayText == (hasModernCommand ? "modern command" : nil))
     }
 
-    @Test func `an expired modern row cannot win a legacy collision before pruning`() async throws {
-        let command = try await self.command()
-        _ = try await self.journal.admit(command, nowMs: self.now)
+    @Test(arguments: [false, true])
+    func `an expired modern row cannot win a legacy collision before pruning`(queuedBehindWriter: Bool) async throws {
+        let context = try await self.context()
+        let sampledAt = OpenClawWatchMessageJournal.nowMs
+        let submittedAt = queuedBehindWriter ? sampledAt - OpenClawWatchChatDeliveryCodec.lifetimeMs + 100 : sampledAt
+        let command = OpenClawWatchChatDeliveryCommand(
+            context: context, commandId: "watch-command", submittedAtMs: submittedAt, body: .chat(text: "modern"))
+        _ = try await self.journal.admit(command, nowMs: sampledAt)
         let note = OpenClawWatchMessageLegacyImport.Message(
             id: command.commandId, gatewayStableID: "gw-a", text: "Recover me", submittedAtMs: nil)
         let source = OpenClawWatchMessageLegacyImport(messages: [note], recentMessageIDs: [])
-
-        await #expect {
-            try await self.journal.importLegacy(source, nowMs: command.expiresAtMs)
-        } throws: { error in
-            (error as? OpenClawWatchChatDeliveryError)?.code == "legacy_import_conflict"
+        let importTime = queuedBehindWriter ? sampledAt : command.expiresAtMs
+        if queuedBehindWriter {
+            self.databases.stateQueue.asyncWriteWithoutTransaction { _ in
+                Thread.sleep(until: Date(timeIntervalSince1970: Double(command.expiresAtMs + 1) / 1000))
+            }
         }
-        try await self.journal.importLegacy(source, nowMs: command.expiresAtMs)
+        await #expect(throws: OpenClawWatchChatDeliveryError(
+            code: "legacy_import_conflict",
+            message: String(localized: "A saved Watch message expired. Try again.")))
+        {
+            try await self.journal.importLegacy(source, nowMs: importTime)
+        }
+        try await self.journal.importLegacy(source, nowMs: importTime)
         _ = try await self.journal.pruneExpired(nowMs: command.expiresAtMs)
         #expect(try await self.journal.entries().first?.displayText == note.text)
     }
@@ -2714,11 +2725,14 @@ final class WatchMessageJournalStoreTests: ClientDatabaseTestSuite, @unchecked S
         _ = try await self.journal.recordTerminal(claim, outcome: .uncertain(message: "Disconnected"), nowMs: self.now)
         try #require(try await self.journal.dismiss(id: command.commandId, exactOwner: claim.owner) == .applied)
         for now in [self.now, command.expiresAtMs] {
+            await #expect {
+                try await self.journal.importLegacy(legacy("different"), nowMs: now)
+            } throws: { error in
+                (error as? OpenClawWatchChatDeliveryError)?.message == String(
+                    localized: "Watch messages need recovery. Contact support; Reset Onboarding erases all local data.")
+            }
             _ = try await self.journal.pruneExpired(nowMs: now)
             try await self.journal.importLegacy(legacy("skipped"), nowMs: now)
-            await #expect(throws: OpenClawWatchChatDeliveryError.self) {
-                try await self.journal.importLegacy(legacy("different"), nowMs: now)
-            }
         }
         try await self.journal.importLegacy(
             .init(messages: legacy("different").messages, recentMessageIDs: [command.commandId]),
