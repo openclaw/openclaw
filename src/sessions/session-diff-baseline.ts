@@ -100,7 +100,7 @@ export async function ensureSessionDiffBaseline(params: {
           resolveSessionWorkStartError(sessionKey, persisted, {
             expectedSessionId: entry.sessionId,
           }) ?? `Session "${sessionKey}" changed while starting work. Retry.`,
-          { reason: "session_replaced" },
+          { reason: persisted ? "session_replaced" : "session_row_missing" },
         );
       }
       return persisted;

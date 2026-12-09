@@ -4,7 +4,10 @@ import {
   isSessionEntryDataSql,
   observeHostDataSql,
 } from "../../test/helpers/sqlite-statement-execution-counter.js";
-import { SessionWorkStartInvalidatedError } from "../config/sessions/lifecycle.js";
+import {
+  isSessionWorkStartInvalidatedError,
+  SessionWorkStartInvalidatedError,
+} from "../config/sessions/lifecycle.js";
 import {
   deleteSessionEntryLifecycle,
   loadSessionEntry,
@@ -201,6 +204,7 @@ it("invalidates capture completion after the authoritative row is deleted", asyn
   const outcome = expect(completion).rejects.toMatchObject({
     code: "SESSION_WORK_START_CHANGED",
     message: expect.stringMatching(/was deleted while starting work/i),
+    reason: "session_row_missing",
   });
   await capture.started;
   await deleteSessionEntryLifecycle({
@@ -211,5 +215,6 @@ it("invalidates capture completion after the authoritative row is deleted", asyn
   capture.resolve(baseline());
 
   await outcome;
+  await expect(completion).rejects.toSatisfy(isSessionWorkStartInvalidatedError);
   expect(f.read()).toBeUndefined();
 });
