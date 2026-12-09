@@ -9,6 +9,7 @@ export function escapeChatSelectionText(text: string): string {
 /** Quotes a transcript selection, followed by its comment, as message text. */
 export function formatChatSelectionQuote(annotation: ChatSelectionAnnotation): string {
   let paragraph = false;
+  let literal = false;
   const prepared = annotation.quoteText?.split("\n");
   const quote = annotation.text
     .trimEnd()
@@ -16,13 +17,25 @@ export function formatChatSelectionQuote(annotation: ChatSelectionAnnotation): s
     .map((line, index) => {
       if (!line.trim()) {
         paragraph = false;
+        literal = false;
         return ">";
       }
-      // Indented code cannot interrupt a paragraph. Its contents are already literal.
-      const indent = !paragraph && /^(?: {4}| {0,3}\t)/.exec(line);
+      const indent = /^(?: {4}| {0,3}\t)/.exec(line);
       if (indent) {
+        if (paragraph) {
+          // Indented code cannot interrupt a paragraph. End the paragraph so the
+          // code run keeps its original indentation as literal content.
+          paragraph = false;
+          literal = true;
+          return `>\n>     ${line}`;
+        }
+        if (literal) {
+          return `>     ${line}`;
+        }
+        // Standalone indented code: its leading marker is already literal.
         return `>     ${line.slice(indent[0].length)}`;
       }
+      literal = false;
       paragraph = true;
       return `> ${prepared?.[index] ?? escapeChatSelectionText(line)}`;
     })
