@@ -1,5 +1,5 @@
 import { flush } from "solid-js";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { userEvent } from "vitest/browser";
 import type {
   WebSearchStatusResult,
@@ -13,6 +13,7 @@ import type { JsonSchema } from "../../lib/config-form-utils.ts";
 import { REDACTED_SENTINEL } from "../../lib/config-form-utils.ts";
 import { createInitialConfigState } from "../../lib/config/config-state-model.ts";
 import { createRuntimeConfigCapability } from "../../lib/config/runtime-config-capability.ts";
+import "../../lib/toast-host.tsx";
 import { gatewayHelloForMethods } from "../../test-helpers/gateway-methods.ts";
 import { waitForSolid } from "../../test-helpers/solid-settle.ts";
 import {
@@ -751,8 +752,14 @@ describe("Search configuration lifecycle", () => {
     const writeStarted = createDeferred<{ raw: string; baseHash: string }>();
     const searchResponse = options.searchResponse ?? Promise.resolve(testResult);
     let statusResponse: Promise<WebSearchStatusResult> | undefined;
+    let configReadError: GatewayRequestError | undefined;
     const responses: Record<string, (params: unknown) => Promise<unknown>> = {
-      "config.get": async () => structuredClone(stored),
+      "config.get": async () => {
+        if (configReadError) {
+          throw configReadError;
+        }
+        return structuredClone(stored);
+      },
       "config.schema": async () => ({ schema, uiHints: {}, version: "test-1", generatedAt: "" }),
       "config.set": (params) => {
         writeStarted.resolve(params as { raw: string; baseHash: string });
@@ -799,11 +806,44 @@ describe("Search configuration lifecycle", () => {
         ),
       writeStarted,
       setStored: (patch: Partial<ConfigSnapshot>) => Object.assign(stored, patch),
+      setConfigReadError: (error: GatewayRequestError) => (configReadError = error),
       setStatusResponse: (next: Promise<WebSearchStatusResult> | undefined) => {
         statusResponse = next;
       },
     };
   }
+
+  it("explains failed reference Save and Cancel without replacing Search Settings feedback", async () => {
+    const page = await mount();
+    page.click("Use a secret reference: Example API key");
+    const modal = await waitForSolid(() => {
+      const dialog = page.element.querySelector("dialog[open]");
+      expect(dialog).not.toBeNull();
+      return dialog!;
+    });
+    const identifier = modal.querySelector<HTMLInputElement>('input[aria-label="Identifier"]')!;
+    editInput(identifier, "SYNTHETIC_SEARCH_REFERENCE", false);
+    flush();
+    page.click("Save");
+    await page.writeStarted.promise;
+    page.rejectSave();
+    const alert = () => modal.querySelector('.callout[role="alert"]')?.textContent;
+    await waitForSolid(() => {
+      expect(alert()).toContain("The Gateway rejected the save");
+      page.expectText("Synthetic save rejected");
+    });
+    page.setConfigReadError(
+      new GatewayRequestError({ code: "UNAVAILABLE", message: "Synthetic read failed" }),
+    );
+    page.click("Cancel");
+    await waitForSolid(() => {
+      expect(alert()).toContain("OpenClaw couldn’t reload the configuration");
+      page.expectText("Synthetic read failed");
+    });
+    expect(identifier.value).toBe("SYNTHETIC_SEARCH_REFERENCE");
+    expect(page.calls("config.set")).toHaveLength(1);
+    expect(modal.querySelector(".app-toast")).toBeNull();
+  });
 
   it.each([
     { label: "Search endpoint", value: "https://replacement.example.test" },
@@ -856,6 +896,9 @@ describe("Search configuration lifecycle", () => {
     { label: "Search endpoint", phase: "pending reverted" },
     { label: "Example API key", phase: "rejected" },
   ])("blocks tests for a $phase $label save while allowing repair", async ({ label, phase }) => {
+    const toastHost = document.createElement("openclaw-toast-host");
+    document.body.append(toastHost);
+    onTestFinished(() => toastHost.remove());
     const page = await mount();
     const field = page.edit(label, "synthetic-replacement");
     const committed = page.runtime.flushFormChanges();
@@ -884,6 +927,7 @@ describe("Search configuration lifecycle", () => {
         });
         page.expectText("Synthetic save rejected");
         expect(page.button("Retry")).toBeDefined();
+        expect(toastHost.toasts).toHaveLength(0);
       }
     } finally {
       if (phase !== "rejected") {
