@@ -17,6 +17,7 @@ import {
   attachManagedOutgoingMediaToMessage,
   createManagedOutgoingMediaBlocks,
 } from "../../gateway/managed-image-attachments.js";
+import { openOpenClawAgentDatabase } from "../../state/openclaw-agent-db.js";
 import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
 import { prepareSystemAgentRunAdmission } from "../admitted-run-context.js";
 import { createTestOperatorAuthority } from "../admitted-run-context.test-support.js";
@@ -173,6 +174,17 @@ describe("prepareHarnessContextMedia", () => {
         });
       } finally {
         await fs.rename(`${coldDir}.offline`, coldDir);
+      }
+      const { db } = openOpenClawAgentDatabase({ agentId: target.agentId, path: target.storePath });
+      db.exec(
+        "ALTER TABLE session_transcript_cold_archive_chunks RENAME COLUMN first_seq TO offline_first_seq",
+      );
+      try {
+        await expect(bind(nested)(request)).rejects.toThrow(/no such column: "?first_seq"?/i);
+      } finally {
+        db.exec(
+          "ALTER TABLE session_transcript_cold_archive_chunks RENAME COLUMN offline_first_seq TO first_seq",
+        );
       }
       for (const overrides of [
         { sessionId: "different-physical-session" },

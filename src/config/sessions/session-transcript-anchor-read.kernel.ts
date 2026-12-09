@@ -1,6 +1,5 @@
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { sql } from "kysely";
-import { isAbortError } from "../../infra/abort-signal.js";
 import { jsonPathValue, jsonType } from "../../infra/database-engine/json-values.js";
 import { iterateSqliteQuerySync } from "../../infra/kysely-sync.js";
 import { isPostgresSqlConnection } from "../../infra/sql-connection.js";
@@ -36,6 +35,7 @@ import {
 import { readTranscriptNavigationEvents } from "./session-accessor.sqlite-transcript-parent.js";
 import { readSessionTranscriptWatermarkInDatabase } from "./session-accessor.sqlite-transcript-watermark.js";
 import type { SessionEntrySummary } from "./session-accessor.types.js";
+import { SessionColdArchiveError } from "./session-cold-storage-codec.js";
 import { createSessionColdPayloadReader } from "./session-cold-storage-payload-read.js";
 import { readHotSessionTranscriptSnapshot } from "./session-cold-storage-state.js";
 import type {
@@ -92,11 +92,13 @@ function readInheritedImageHeader(
     const readPayload = createSessionColdPayloadReader(database, sessionId);
     return readPayload && JSON.parse(readPayload(0));
   } catch (error) {
-    if (isAbortError(error)) {
+    if (!(error instanceof SessionColdArchiveError) && !(error instanceof SyntaxError)) {
       throw error;
     }
     createSubsystemLogger("sessions/history-worker").warn(
-      "Could not verify the archive for an inherited image. Check the session archive and restore it from a verified backup if necessary.",
+      error instanceof SessionColdArchiveError
+        ? error.message
+        : "Cold transcript header is not valid JSON",
       { sessionId },
     );
     return undefined;
