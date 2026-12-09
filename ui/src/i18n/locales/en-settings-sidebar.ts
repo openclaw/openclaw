@@ -11,7 +11,7 @@ const enSettingsSidebar = {
     autoSaveDeferred: "Saved; waiting to apply",
     autoSavePaused: "Autosave paused after reconnect",
     saveNow: "Save",
-    autoSaveFailed: "Couldn’t save settings. Try again.",
+    autoSaveFailed: "Settings save needs attention",
     autoSaveRejected: "Couldn’t apply settings. Review your changes.",
     discardChanges: "Discard changes",
     discardChangesTitle: "Discard unsaved changes?",
