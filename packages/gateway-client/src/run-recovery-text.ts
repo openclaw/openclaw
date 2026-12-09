@@ -44,6 +44,7 @@ export async function recoverTerminalReply(params: {
     const toolResult =
       params.onMessage &&
       (role === "toolResult" ||
+        (role === "custom" && message.customType === "openclaw.nested-tool.v1") ||
         (role === "user" &&
           (hasNativeToolResults(content) ||
             (historyPage &&

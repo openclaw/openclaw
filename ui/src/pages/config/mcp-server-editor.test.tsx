@@ -133,7 +133,7 @@ describe("McpServerEditor", () => {
     expect(command.value).toBe("npx");
     const alert = container.querySelector('[role="alert"]');
     expect(alert?.textContent).toBe(
-      "This MCP server needs a command to start. The previous command was kept.",
+      "OpenClaw kept the previous command because this MCP server needs one to start. Enter a replacement command.",
     );
     expect(command.getAttribute("aria-describedby")).toBe(alert?.id);
     change(command, "uvx");
@@ -156,8 +156,11 @@ describe("McpServerEditor", () => {
   });
 
   it.each([
-    ["other", "already exists"],
-    ["bad name!", "letters, numbers"],
+    ["other", "An MCP server named “other” already exists. Choose an unused name."],
+    [
+      ".notes",
+      "Start the name with A–Z, a–z, or 0–9. After that, you can also use dots, dashes, and underscores.",
+    ],
   ])("refuses the name %s and restores the field", (next, reason) => {
     const { container, onFormPatch } = mountEditor(
       { docs: { url: "https://mcp.test" }, other: { url: "https://other.test" } },
@@ -167,7 +170,7 @@ describe("McpServerEditor", () => {
     change(name, next);
     expect(onFormPatch).not.toHaveBeenCalled();
     expect(name.value).toBe("docs");
-    expect(container.querySelector('[role="alert"]')?.textContent).toContain(reason);
+    expect(container.querySelector('[role="alert"]')?.textContent).toBe(reason);
   });
 
   it("does not carry a redacted credential to a new name", () => {

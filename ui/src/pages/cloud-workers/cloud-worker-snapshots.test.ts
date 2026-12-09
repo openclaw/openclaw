@@ -2,10 +2,12 @@
 import { expectDefined } from "@openclaw/normalization-core/expect";
 import { flush } from "solid-js";
 import { describe, expect, it, vi } from "vitest";
+import { retainGatewayResponsePayload } from "../../../../packages/gateway-client/src/protocol-request.js";
 import { createDeferred } from "../../../../test/helpers/promise.js";
 import { GatewayRequestError } from "../../api/gateway-connect-errors.ts";
 import type { GatewayBrowserClient } from "../../api/gateway.ts";
 import { showConfirmDialog } from "../../components/confirm-dialog.ts";
+import { showToast } from "../../lib/toast.ts";
 import { gatewayHelloForMethods } from "../../test-helpers/gateway-methods.ts";
 import { waitForSolid } from "../../test-helpers/solid-settle.ts";
 import {
@@ -563,6 +565,32 @@ const waitRebuild = (page: Element, disabled = false) =>
   waitForSolid(() => expect(rebuildButton(page).disabled).toBe(disabled));
 const prepareParams = { profileId: "linux-build", projectPath: "/projects/app" };
 
+it("points invalid rebuild sources to the OpenClaw host without reporting a build start", async () => {
+  const { page, request } = mountTestPage(buildMethods, {
+    result: localSnapshot(),
+    response: (method) => {
+      if (method === "environments.prepare") {
+        throw new GatewayRequestError({
+          code: "INVALID_REQUEST",
+          message: "Project must be an accessible local Git checkout root with committed files",
+          details: { code: "invalid_project" },
+        });
+      }
+      return undefined;
+    },
+  });
+
+  await waitRebuild(page);
+  rebuildButton(page).click();
+  await waitRequest(request, "environments.prepare", prepareParams);
+  await waitText(() => page, "Couldn’t build the snapshot.");
+  expect(page.querySelector('[role="alert"]')?.textContent).toBe(
+    "Couldn’t build the snapshot. On the computer running OpenClaw, check the repository’s root folder and make sure its latest commit contains files.",
+  );
+  expect(page.textContent).not.toContain("Build started");
+  await waitRebuild(page);
+});
+
 it.each(["completion", "reconnect", "inventory refresh"] as const)(
   "admits one native rebuild and retires its presentation after %s",
   async (mode) => {
@@ -610,6 +638,48 @@ it.each(["completion", "reconnect", "inventory refresh"] as const)(
     expect(page.textContent).not.toContain("Earlier rebuild failure");
   },
 );
+
+it.each([
+  { response: "confirmed", correlated: true, startTimeout: true },
+  { response: "unconfirmed", correlated: true, startTimeout: false },
+  { response: "local lookalike", correlated: false, startTimeout: true },
+])("presents a $response rebuild refusal once", async ({ correlated, startTimeout }) => {
+  const message = "The server could not start the request within 30 seconds. Please try again.";
+  const refusal = new GatewayRequestError({
+    code: "UNAVAILABLE",
+    message,
+    retryable: true,
+    ...(startTimeout ? { details: { reason: "request-start-timeout" } } : {}),
+  });
+  if (correlated) {
+    retainGatewayResponsePayload(refusal, undefined);
+  }
+  const { page, request } = mountTestPage(buildMethods, {
+    result: localSnapshot(),
+    response: (method) => {
+      if (method === "environments.prepare") {
+        throw refusal;
+      }
+      return undefined;
+    },
+  });
+  await waitRebuild(page);
+  rebuildButton(page).click();
+  await waitRequest(request, "environments.prepare", prepareParams);
+  if (correlated && startTimeout) {
+    await waitForSolid(() =>
+      expect(showToast).toHaveBeenCalledExactlyOnceWith({ severity: "error", message }),
+    );
+    expect(page.textContent).not.toContain(message);
+  } else {
+    await waitText(() => page, message);
+    expect(showToast).not.toHaveBeenCalled();
+  }
+  expect(request.mock.calls.filter(([method]) => method === "environments.prepare")).toHaveLength(
+    1,
+  );
+  await waitRebuild(page);
+});
 
 it("refreshes rebuild eligibility after a machine save and shows capacity failures", async () => {
   vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });

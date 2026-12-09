@@ -1,3 +1,5 @@
+import { ErrorCodes, isGatewayProtocolResponseError } from "@openclaw/gateway-client/browser";
+import { asNullableRecord } from "@openclaw/normalization-core/record-coerce";
 import type { JSX } from "@solidjs/web";
 import {
   action,
@@ -518,7 +520,14 @@ export function CloudWorkerEnvironments(props: { machines: () => JSX.Element }) 
         await mutate();
       } catch (error) {
         if (gateway.isCurrent(scope)) {
-          if (kind === "mutating") {
+          if (
+            kind === "mutating" ||
+            (kind === "preparing" &&
+              isGatewayProtocolResponseError(error) &&
+              error.gatewayCode === ErrorCodes.UNAVAILABLE &&
+              error.retryable &&
+              asNullableRecord(error.details)?.reason === "request-start-timeout")
+          ) {
             showToast({ severity: "error", message: formatUiError(error) });
           } else {
             const code =
