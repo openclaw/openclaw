@@ -69,7 +69,9 @@ final class LocationService: NSObject, CLLocationManagerDelegate, ConcurrentLoca
         isCurrent: @MainActor () -> Bool) async -> CLAuthorizationStatus
     {
         guard !Task.isCancelled, isCurrent() else { return self.authorizationStatus() }
-        guard CLLocationManager.locationServicesEnabled() else { return .denied }
+        let servicesEnabled = await Self.servicesEnabled()
+        guard !Task.isCancelled, isCurrent() else { return self.authorizationStatus() }
+        guard servicesEnabled else { return .denied }
 
         let status = self.authorizationStatus()
         if status == .notDetermined {
