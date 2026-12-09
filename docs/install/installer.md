@@ -226,9 +226,9 @@ Custom package specs still require a bundled pin. Re-running with a newer releas
 existing Gateway service selected by the active config without resetting configuration. On macOS, it updates the saved launch
 command, keeping the port and launchd settings. If the Gateway was running when installation began,
 the installer resumes and checks it unless you disabled it while Bun was replacing the package.
-When the LaunchAgent uses the release launcher, a newer Bun package goes through the normal update trial.
+When the release launcher serves an npm or Bun package, a newer global Bun package goes through the normal update trial.
 Restart keeps a newer selected release. A same-version rebuild requires an explicit `openclaw update`.
-Verification compares the Gateway’s build ID with the expected release. The installer reports when it can check only the version or, with an older CLI, only Gateway health.
+Verification compares the Gateway’s build ID with the expected release. If the CLI cannot report a build ID, the installer checks Gateway health and tells you that the build could not be verified.
 A Gateway that was already stopped stays stopped. Custom launchers are left in place.
 With an older CLI that cannot refresh a LaunchAgent offline, the installer keeps its saved runtime.
 It starts and checks that service only if it was running before replacement. On Linux, refreshing a

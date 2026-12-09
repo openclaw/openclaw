@@ -960,6 +960,13 @@ it.each([
       path.join(resident, "package.json"),
       JSON.stringify({ name: "openclaw", version: "2026.11.8" }),
     );
+    for (const [dir, buildId] of [
+      [frontend, "installed-build"],
+      [resident, "resident-build"],
+    ] as const) {
+      await fs.mkdir(path.join(dir, "dist"));
+      await fs.writeFile(path.join(dir, "dist", "build-info.json"), JSON.stringify({ buildId }));
+    }
     await switchLink(resident);
     const receipt = path.join(home.home, "resident-update.json");
     await fs.writeFile(
@@ -970,6 +977,7 @@ it.each([
     if (pending) {
       await createTrialPending({
         runId: "prepared-without-forwarding",
+        buildId: "pending-build",
         target: "releases/prepared/openclaw",
         previous: resident,
         version,
@@ -978,7 +986,7 @@ it.each([
     expect(
       await installationIdentity.resolveBunGatewayRestartRelease(frontend, true),
     ).toMatchObject({
-      version: pending || target ? version : "2026.11.8",
+      buildId: pending ? "pending-build" : target ? "installed-build" : "resident-build",
     });
     if (action) {
       vi.spyOn(openclawRoot, "resolveOpenClawPackageRoot").mockResolvedValue(frontend);
@@ -1016,17 +1024,16 @@ it.each([
   },
 );
 
-it("uses a normalized build ID or the package version to verify a direct Bun Gateway", async () => {
+it("uses only a normalized build ID to identify a direct Bun Gateway", async () => {
   const info = path.join(root, "dist", "build-info.json");
   await fs.mkdir(path.dirname(info));
   await fs.writeFile(path.join(root, "package.json"), JSON.stringify({ version: "1.2.3" }));
   for (const [fields, buildId] of [
     [{ buildId: "  distinct  " }, "distinct"],
-    [{ commit: "fixture" }, null],
+    [{ version: "1.2.2", commit: "fixture" }, null],
   ] as const) {
     await fs.writeFile(info, JSON.stringify(fields));
     expect(await installationIdentity.resolveBunGatewayRestartRelease(root, false)).toEqual({
-      version: "1.2.3",
       buildId,
     });
   }

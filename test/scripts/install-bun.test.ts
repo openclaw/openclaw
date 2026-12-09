@@ -420,7 +420,7 @@ describe("install.sh Bun runtime", () => {
   it.each([
     ["running", "running", "yes", "installed", "restart --preserve-definition"],
     ["running", "running", "yes", "installed", "restart --preserve-definition", "stale"],
-    ["running", "running", "yes", "installed", "restart --preserve-definition", "version-only"],
+    ["running", "running", "yes", "installed", "restart --preserve-definition", "no-build-id"],
     ["running", "unloaded", "yes", "installed", "start"],
     ["running", "disabled", "yes", "installed", ""],
     ["running", "unreadable", "no", "", ""],
@@ -456,14 +456,14 @@ describe("install.sh Bun runtime", () => {
         SERVING_BUILD: servingBuild,
         STAGE_RELEASE: JSON.stringify({
           version,
-          buildId: servingBuild === "version-only" ? null : "candidate",
+          buildId: servingBuild === "no-build-id" ? null : "candidate",
         }),
       });
       expect(run.status, output(run)).toBe(
         policy === "unreadable" || servingBuild === "stale" ? 1 : 0,
       );
-      if (servingBuild === "version-only") {
-        expect(output(run)).toContain("Verification checks the Gateway version only.");
+      if (servingBuild === "no-build-id") {
+        expect(output(run)).toContain("Checking Gateway health only.");
       }
       const calls = readFileSync(join(f.root, "effects"), "utf8")
         .split("\n")
@@ -479,7 +479,7 @@ describe("install.sh Bun runtime", () => {
         ...(resume ? [`cli:gateway ${resume}`] : []),
         ...(before === "running" && policy === "enabled"
           ? [
-              result === "installed"
+              result === "installed" && servingBuild !== "no-build-id"
                 ? "cli:gateway status --deep --require-rpc --json"
                 : "cli:gateway status --deep --require-rpc",
             ]

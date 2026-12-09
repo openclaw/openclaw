@@ -252,14 +252,6 @@ export async function checkUpdateInstallationSlot(
   }
 }
 
-async function readGatewayPackageRelease(root: string) {
-  const [version, buildId] = await Promise.all([
-    readPackageVersion(root),
-    readBuiltGatewayBuildId(root),
-  ]);
-  return { version, buildId };
-}
-
 /** Explicit local package adoption is not installation identity and never admits an RPC caller. */
 export async function resolveInstalledPackageFrontend(root: string) {
   const prefix = resolvePrefix();
@@ -292,12 +284,12 @@ export async function resolveInstalledPackageFrontend(root: string) {
   if (manager !== "npm" && manager !== "bun") {
     return undefined;
   }
-  const [installedRelease, selectedRelease] = await Promise.all([
-    readGatewayPackageRelease(root),
-    readGatewayPackageRelease(selected),
+  const [version, selectedVersion, buildId, selectedBuildId] = await Promise.all([
+    readPackageVersion(root),
+    readPackageVersion(selected),
+    readBuiltGatewayBuildId(root),
+    readBuiltGatewayBuildId(selected),
   ]);
-  const { version, buildId } = installedRelease;
-  const { version: selectedVersion, buildId: selectedBuildId } = selectedRelease;
   if (!version || !selectedVersion) {
     return undefined;
   }
@@ -309,14 +301,13 @@ export async function resolveInstalledPackageFrontend(root: string) {
   } else if (order !== 1 && !sameBuild) {
     keepHint = `CLI and active release have different or unknown builds. Run: ${formatCliCommand("openclaw update")}`;
   }
-  const restartRelease = order === 1 ? installedRelease : selectedRelease;
   return {
     root,
     version,
     selectedVersion,
     order,
     sameBuild,
-    restartRelease: { ...restartRelease, hint: keepHint },
+    restartRelease: { buildId: order === 1 ? buildId : selectedBuildId, hint: keepHint },
   };
 }
 
@@ -325,7 +316,7 @@ export async function resolveBunGatewayRestartRelease(root: string, resident: bo
   if (resident) {
     const pending = await readTrial();
     if (pending?.phase === "pending") {
-      return { version: pending.version, buildId: pending.buildId };
+      return { buildId: pending.buildId };
     }
     const frontend = await resolveInstalledPackageFrontend(root);
     if (frontend) {
@@ -333,5 +324,5 @@ export async function resolveBunGatewayRestartRelease(root: string, resident: bo
     }
     expectedRoot = path.join(resolvePrefix(), "openclaw");
   }
-  return await readGatewayPackageRelease(expectedRoot);
+  return { buildId: await readBuiltGatewayBuildId(expectedRoot) };
 }

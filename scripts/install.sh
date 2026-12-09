@@ -3550,8 +3550,7 @@ function servingLegacyRelease() {
 }
 let matches = false;
 try {
-  matches = rpc?.ok && service?.targetRole !== "diagnostic-only" && (expected.buildId ? rpc.server?.buildId === expected.buildId :
-    expected.version ? rpc.server?.version === expected.version : servingLegacyRelease());
+  matches = rpc?.ok && service?.targetRole !== "diagnostic-only" && (expected.buildId ? rpc.server?.buildId === expected.buildId : servingLegacyRelease());
 } catch {}
 if (!matches) {
   console.error("Could not verify that the Gateway is running the expected OpenClaw release.");
@@ -4114,13 +4113,8 @@ install_with_bun() {
                     if (reply.message) console.error(reply.message);
                     console.log(reply.result);
                     if (reply.result === "installed" && reply.gatewayRelease && process.argv[1] === "resume") {
-                        if (!reply.gatewayRelease.buildId && !reply.gatewayRelease.version) {
-                            console.error("The selected Gateway release has no version or build ID to verify.");
-                            process.exit(1);
-                        }
                         if (reply.gatewayRelease.hint) console.error(reply.gatewayRelease.hint);
-                        if (!reply.gatewayRelease.buildId) console.error("The selected package has no build ID. Verification checks the Gateway version only.");
-                        console.log(JSON.stringify(reply.gatewayRelease));
+                        if (reply.gatewayRelease.buildId) console.log(JSON.stringify({buildId: reply.gatewayRelease.buildId}));
                     }
                 } else {
                     if (reply?.error?.includes("service management skipped: non-default state dir or config path")) console.log("service-management-skipped");
@@ -4143,7 +4137,7 @@ install_with_bun() {
                 EXPECTED_GATEWAY_RELEASE="${result#*$'\n'}"
                 result=installed
             elif [[ "$result" == installed ]]; then
-                ui_info "This CLI can verify Gateway health only."
+                ui_info "The CLI did not report a build ID for the selected release. Checking Gateway health only."
             fi
             if [[ "$result" == installed || "$detail" != running ]]; then
                 resume_macos_gateway "$OPENCLAW_BIN" "$detail" || return 1
