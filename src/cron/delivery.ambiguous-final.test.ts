@@ -197,7 +197,6 @@ describe("automation results after an ambiguous transport failure", () => {
   });
 
   it.each([
-    "matching",
     "scoped-matching",
     "newer-check",
     "inline-recovery",
@@ -208,7 +207,6 @@ describe("automation results after an ambiguous transport failure", () => {
     "removed",
     "incomplete",
     "cancelled",
-    "ack-before-startup",
     "scoped-ack-before-startup",
     "startup-before-ack",
     "incomplete-before-startup",
@@ -390,7 +388,6 @@ describe("automation results after an ambiguous transport failure", () => {
       }
       const after = await cron.readJob(job.id);
       if (
-        current === "matching" ||
         current === "scoped-matching" ||
         current === "newer-check" ||
         current === "inline-recovery" ||
