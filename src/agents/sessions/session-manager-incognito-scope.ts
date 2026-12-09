@@ -6,7 +6,9 @@ import type {
   SessionActorLifetime,
   SessionActorStorage,
 } from "../../config/sessions/session-actor-contract.js";
+import type { MemorySessionActorOwner } from "../../config/sessions/session-actor-memory-owner-contract.js";
 import { memorySessionActorOwners } from "../../config/sessions/session-actor-memory-owner.js";
+import { readMemorySessionActorOwner } from "../../config/sessions/session-actor-memory-registry.js";
 import { acquireSessionActorStorage } from "../../config/sessions/session-actor-storage-acquisition.js";
 import {
   captureSessionActorStorageOwner,
@@ -14,6 +16,7 @@ import {
   runWithSessionActorStorage,
 } from "../../config/sessions/session-actor-storage-binding.js";
 import type { SessionActorStorageAuthority } from "../../config/sessions/session-actor-storage-contract.js";
+import { sessionModelContextMemoryOwner } from "../../config/sessions/session-model-context-view.js";
 import {
   sameSessionTranscriptTargetBinding,
   type SessionTranscriptTargetBinding,
@@ -34,6 +37,7 @@ export type SessionManagerMemoryBinding = Readonly<{
   authority: SessionActorStorageAuthority;
   database: Readonly<OpenClawAgentDatabaseOptions & { agentId: string; path: string }>;
   target: SessionTranscriptRuntimeTarget;
+  getMemoryOwner(): MemorySessionActorOwner["identity"] | undefined;
   acquire(create: boolean, lifetime?: SessionActorLifetime): Promise<SessionActor | undefined>;
 }>;
 
@@ -95,14 +99,15 @@ function selectedActor(target: SessionTranscriptRuntimeTarget) {
 }
 
 function retainAcquisition(
-  binding: Omit<SessionManagerMemoryBinding, "acquire">,
+  binding: Omit<SessionManagerMemoryBinding, "acquire" | "getMemoryOwner">,
   selected: { actor: SessionActor },
 ): SessionManagerMemoryBinding {
   const storage = selected.actor.storage!;
-  const sessionKey = selected.actor.target.sessionKey;
+  const { database, sessionKey } = selected.actor.target;
   const assertCurrent = () => binding.authority.assertCurrent();
   return {
     ...binding,
+    getMemoryOwner: () => (database.kind === "memory" ? database : undefined),
     // Storage retains the owner factory, not a live manager handle. A new caller lifetime
     // lets this manager survive release of the caller that originally opened it.
     acquire: (_create, lifetime) =>
@@ -163,6 +168,7 @@ export function captureSessionManagerIncognitoBinding(
     authority,
     target,
     database: { agentId, path, env: target.env },
+    getMemoryOwner: () => owner?.identity,
     async acquire(create, acquiredLifetime = lifetime) {
       owner ??= memorySessionActorOwners.read({ agentId, path });
       if (owner) {
@@ -178,9 +184,23 @@ export function captureSessionManagerIncognitoBinding(
         authority,
         create: true,
       });
+      if (acquired) {
+        owner = readMemorySessionActorOwner(acquired.actor);
+      }
       return acquired?.actor;
     },
   };
+}
+
+export function observeSessionManagerMemoryTarget(
+  manager: object,
+  target: SessionTranscriptTargetBinding,
+): void {
+  const binding = activeMemoryBindings.getStore()?.get(manager) ?? managerBindings.get(manager);
+  const owner = binding?.getMemoryOwner();
+  if (owner) {
+    Object.defineProperty(target, sessionModelContextMemoryOwner, { value: owner });
+  }
 }
 
 /** Managers retain owner acquisition, never an unreleased actor handle. */
@@ -189,8 +209,8 @@ export function installSessionManagerIncognitoBinding(
   binding: SessionManagerMemoryBinding | undefined,
 ): void {
   if (binding) {
-    const { kind, authority, database, target, acquire } = binding;
-    managerBindings.set(manager, { kind, authority, database, target, acquire });
+    const { kind, authority, database, target, acquire, getMemoryOwner } = binding;
+    managerBindings.set(manager, { kind, authority, database, target, acquire, getMemoryOwner });
   } else {
     managerBindings.delete(manager);
   }

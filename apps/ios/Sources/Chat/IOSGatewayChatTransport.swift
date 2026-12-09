@@ -816,9 +816,9 @@ ChatPRReaderTransport {
         let response = try await GatewayPayloadDecoding.decode(ArtifactsDownloadResult.self, from: bytes)
         guard response.artifact.id == artifactId,
               await self.gateway.currentRoute() == route else { throw CancellationError() }
-        let data = try await mediaArtifactLoader.tileThumbnail(from: response, expectedGatewayID: gatewayID)
+        let media = try await mediaArtifactLoader.tileThumbnail(from: response, expectedGatewayID: gatewayID)
         guard await self.gateway.currentRoute() == route else { throw CancellationError() }
-        return OpenClawChatMediaData(data: data, mimeType: "image/webp")
+        return media
     }
 
     func loadMediaArtifact(

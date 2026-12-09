@@ -172,6 +172,14 @@ export default {
         dialogTitle: "Import from Memory",
         submit: "Start import",
       },
+      notion: {
+        blurb:
+          "Reads the Notion pages you edited, or the ones you created, through the Notion plugin and saves their decisions, commitments and project state, keeping the people and projects in them up to date. It never changes anything in Notion. Run it once, or keep it learning as pages change.",
+        cadence: "Once or ongoing",
+        start: "Set up…",
+        dialogTitle: "Learn from Notion",
+        submit: "Start",
+      },
       slack: {
         blurb:
           "Reads the Slack channels your Slack bot is in and saves decisions, commitments, and project news. Run it once or keep it learning as new messages arrive.",
@@ -183,6 +191,8 @@ export default {
     },
     sessionNotCreated: "Couldn’t confirm that the scribe’s session was created.",
     scheduleRequired: "An ongoing scribe needs a schedule.",
+    missingTools:
+      "This agent cannot run this scribe. Required tools are unavailable: {tools}. Choose an agent with these tools enabled, or ask an administrator to review its tool policy. Nothing was started.",
     actionFailed: "Couldn’t complete this action.",
     refusals: {
       stopped: "Couldn’t start the run because the scheduler is stopped.",
@@ -248,6 +258,26 @@ export default {
         today: "Today (new meetings only)",
       },
       skipped: "Meetings already in Knowledge are skipped. Each meeting takes a few minutes.",
+    },
+    notion: {
+      ongoingHint: "Checks for new and edited pages every day at 6:00 AM.",
+      onceHint: "Works through the pages below, then stops.",
+      which: "Which pages",
+      connection:
+        "Reads through the Notion plugin’s connection, which belongs to the Gateway: every agent reads Notion as the account that signed in. The scribe only reads: it never changes anything in Notion.",
+      edited: "Pages you edited",
+      editedHint:
+        "Needs a Notion Business or Enterprise plan. On another plan the run stops and tells you to choose the option below.",
+      created: "Pages you created",
+      createdHint:
+        "Works on every Notion plan. Reads pages you created since the start date and follows each for up to 90 days. It misses pages someone else created that you only edited.",
+      since: {
+        "7d": "The last 7 days",
+        "30d": "The last 30 days",
+        today: "Today (from the start of today)",
+      },
+      sinceHint:
+        "Counts from when a page was edited (Pages you edited) or created (Pages you created). Pages already in Knowledge are read again only when they change.",
     },
     review: {
       weekly: "Weekly",

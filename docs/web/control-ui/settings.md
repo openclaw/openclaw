@@ -915,6 +915,8 @@ when those filters are active. Provider, account, and agent IDs match
 exactly. Date filters use UTC session start times, with an inclusive lower bound
 and exclusive upper bound. **Next page** continues the ordered results;
 **First page**, a filter change, or **Refresh** starts a new pagination pass.
+When results span multiple pages, returning from a meeting you opened after
+scrolling takes you back to that meeting if it is still on the same page.
 The reader opens **Summary** for both active and completed meetings. Select
 **Transcript** to read timestamped speech. An explicitly selected tab stays selected,
 including when capture ends. A URL with a transcript search and no explicit tab

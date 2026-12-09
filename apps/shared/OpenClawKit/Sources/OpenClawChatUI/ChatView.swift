@@ -777,7 +777,10 @@ extension OpenClawChatView {
         let spacing = ChatRowSpacing(cells, peers: inputs.peers)
         // Keep the newest durable reply on the ordinary path while it takes over from the stream.
         let lastDurableID = cells.last { $0.id != .live }?.id
-        ForEach(cells) { cell in
+        let ungroupedLiveCell = cells.last.flatMap { cell in
+            cell.id == .live && cell.group.runID == nil ? cell : nil
+        }
+        ForEach(cells.dropLast(ungroupedLiveCell == nil ? 0 : 1)) { cell in
             let isHistorical = cell.id != lastDurableID && !cell.group.includesLive &&
                 !(cell.part?.runID.map(runs.contains) ?? false)
             ChatDeferredContent {
@@ -790,6 +793,14 @@ extension OpenClawChatView {
                         isHistorical: isHistorical)
                 }
             }
+        }
+        if let ungroupedLiveCell {
+            self.transcriptListCell(
+                ungroupedLiveCell,
+                spacing: spacing,
+                transcript: transcript,
+                inputs: inputs,
+                isHistorical: false)
         }
         #else
         self.groupRows(shownGroups, transcript: transcript)
