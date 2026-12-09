@@ -505,11 +505,18 @@ checkout_git_openclaw_ref() {
     return 1
 }
 
+git_install_checkout_status() {
+    local repo_dir="$1" status
+    shift
+    status="$(git -C "$repo_dir" status --porcelain "$@")" || return $?
+    printf '%s\n' "$status" | sed '/^?? \.openclaw-launcher$/d'
+}
+
 classify_git_install_checkout() {
     local repo_dir="$1" ref="$2" status
     GIT_REF_KIND=""
     if [[ "$ref" =~ ^[[:xdigit:]]{40}$ ]]; then
-        if ! status="$(git -C "$repo_dir" status --porcelain --untracked-files=normal)"; then
+        if ! status="$(git_install_checkout_status "$repo_dir" --untracked-files=normal)"; then
             installer_error "Cannot install commit $ref: could not check the checkout for local changes."
             return 1
         fi
@@ -517,7 +524,7 @@ classify_git_install_checkout() {
         installer_error "Cannot install commit $ref: the checkout has local changes. Commit or stash them (including untracked files), or choose a clean --git-dir."
         return 1
     fi
-    [[ -n "$(git -C "$repo_dir" status --porcelain 2>/dev/null || true)" ]] || return 0
+    [[ -n "$(git_install_checkout_status "$repo_dir" 2>/dev/null || true)" ]] || return 0
     if git -C "$repo_dir" symbolic-ref --quiet HEAD >/dev/null; then
         GIT_REF_KIND="moving"
     else
