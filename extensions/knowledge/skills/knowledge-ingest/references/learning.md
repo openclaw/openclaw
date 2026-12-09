@@ -114,14 +114,14 @@ agent workspace.
 Start from the selected sources on every run, including after a restart. A
 completed path with the same hash is already covered. Leave all originals intact.
 
-1. Start with `knowledge_memory_import_progress` and `{"operation":"check"}`.
+1. Start with `knowledge_memory_import_sources` and `{"operation":"check"}`.
    It checks private write access and returns the selected workspace paths and hashes.
    Use the returned cursor to continue the same inventory. If a sandbox must list
    the files, supply their paths and observed hashes in batches of up to 100.
 2. Read each pending workspace file with `read`. When asked for saved memories,
    use `{"operation":"lancedb"}`. The tool lists this agent’s rows
    and supplies the exact text of one passage. Never open the database with shell or file tools.
-3. Finish one source per call. Use `operation: "complete"`, the source
+3. Finish one source per call with `knowledge_memory_import_progress`. Use `operation: "complete"`, the source
    in `file.path`, and the supported claims in `items`, including facts already
    known. For a workspace file, put its hash in `file.sha256` and its verbatim
    supporting quotation in `file.passage`. For a database row, use the listed
@@ -134,11 +134,11 @@ completed path with the same hash is already covered. Leave all originals intact
    passage and `complete` for its last batch to advance to the next passage.
    A workspace save without a hash retains facts without a checkpoint. Send a
    supplied `nextCall` only for the file’s final batch.
-   For a source with no durable facts, replace `items` with a specific
+   For a source with no durable facts, send `items: []` and a specific
    `noDurableFacts` reason. Use an empty workspace passage or the displayed
    database passage reference.
 4. For `DREAMS.md`, save only grounded inferences with `knowledge_create_claim`,
-   cite the diary entry, then complete its path and hash. A legacy file-only import exposing `knowledge_remember` starts with `{"operation":"check"}`, uses that memory writer for claims, and completes with its original `file: {path, sha256}` argument.
+   cite the diary entry, then complete its path and hash with an empty passage and `items: []`. A legacy file-only import exposing `knowledge_remember` starts with `knowledge_memory_import_progress` and `{"operation":"check"}`, uses that memory writer for claims, and completes with its original `file: {path, sha256}` argument.
 5. Follow each `nextAction`. Finish a LanceDB page before passing `nextCursor`
    as `cursor`, including after a page of completed rows. If a source cannot be
    read, finish any other available sources and identify the gap. End with

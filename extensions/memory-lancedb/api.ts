@@ -1,8 +1,7 @@
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import { asOptionalRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
-import { resolveExistingMemorySource } from "./existing-memory-source.js";
 import { isRecallableMemoryText } from "./memory-policy.js";
-import { readMemoryTable } from "./memory-stats.js";
+import { readMemoryTable, resolveExistingMemorySource } from "./memory-stats.js";
 
 export async function readMemoryImportPage(params: {
   config: OpenClawConfig;

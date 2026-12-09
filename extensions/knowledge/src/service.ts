@@ -406,7 +406,7 @@ export function createKnowledgeService(
         const learning =
           legacyResult && "items" in legacyResult
             ? legacyResult
-            : "items" in input && input.items
+            : "items" in input && input.items.length
               ? { items: input.items, excerpt: fromRow ? undefined : suppliedPassage }
               : undefined;
         const reviewReason = (
@@ -416,6 +416,36 @@ export function createKnowledgeService(
               ? input.noDurableFacts
               : undefined
         )?.trim();
+        if ("items" in input) {
+          if (
+            fromRow &&
+            (input.file.sha256 !== undefined || !/^#[1-9][0-9]*$/.test(input.file.passage))
+          ) {
+            throw new Error(
+              "Copy the listed row path and displayed passage number. Knowledge verifies the saved row’s hash.",
+            );
+          }
+          if (!fromRow && input.operation === "complete" && !input.file.sha256) {
+            throw new Error(
+              "Use the workspace hash returned by the source list to complete this file.",
+            );
+          }
+          if (input.noDurableFacts !== undefined && (learning || !reviewReason)) {
+            throw new Error(
+              "Send supported items or an empty list with a specific noDurableFacts reason.",
+            );
+          }
+          if (
+            !learning &&
+            (input.operation !== "complete" ||
+              (!fromRow && input.file.passage !== "") ||
+              (!reviewReason && sourcePath !== "DREAMS.md"))
+          ) {
+            throw new Error(
+              "Complete a reviewed source with an empty items list and its noDurableFacts reason.",
+            );
+          }
+        }
         const check = input.operation === "check" ? input : undefined;
         let requestedFiles = check?.files;
         let dailyInventory: Promise<string[] | undefined> | undefined;
@@ -452,7 +482,7 @@ export function createKnowledgeService(
             observedFile = sourceFile;
             const checkpointHash = input.operation === "complete" ? sourceFile?.sha256 : undefined;
             let row: LanceDbMemorySource | undefined;
-            if (sourceFile && (legacyResult || learning || reviewReason !== undefined)) {
+            if (sourceFile && (legacyResult || "items" in input)) {
               if (
                 !hasMemorySourceSelection(selection) ||
                 (learning && sourceFile.path === "DREAMS.md")
@@ -510,7 +540,7 @@ export function createKnowledgeService(
                   hasMemorySourceSelection(selection)
                 ) {
                   throw new Error(
-                    `Cannot complete ${path} without a source outcome. Pass result.excerpt and result.items to save its facts, including facts already known. For a source with no durable facts, give a specific result.noDurableFacts reason.`,
+                    `Cannot complete ${path} without a source outcome. Use the displayed passage to save its facts or supply a specific reason for finding none.`,
                   );
                 }
                 let counts;

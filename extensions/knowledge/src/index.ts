@@ -1,15 +1,52 @@
 import { defineFeaturePlugin } from "openclaw/plugin-sdk/feature-plugin";
-import { definePluginEntry, buildJsonPluginConfigSchema } from "openclaw/plugin-sdk/plugin-entry";
+import {
+  definePluginEntry,
+  buildJsonPluginConfigSchema,
+  type AnyAgentTool,
+  type OpenClawPluginToolContext,
+} from "openclaw/plugin-sdk/plugin-entry";
 import { isRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { getToolPluginMetadata, toolPluginMetadataSymbol } from "openclaw/plugin-sdk/tool-plugin";
+import { Check } from "typebox/value";
 import { contract } from "./contract.js";
-import { SelectedMemoryImportProgressInput } from "./memory-import-progress-contract.js";
+import { selectedMemoryImportTools } from "./memory-import-progress-contract.js";
 import { hasMemorySourceSelection, memoryImportReader } from "./memory-import-sources.js";
 import { createKnowledgeService } from "./service.js";
 import { PluginConfig, STORES_CONFIG_PATH } from "./stores-config.js";
 import { leanToolResults } from "./tool-results.js";
 
 const isMemoryScribe = (scope: unknown) => scope === "memory" || hasMemorySourceSelection(scope);
+
+function createMemoryImportTools(
+  tool: AnyAgentTool,
+  context: OpenClawPluginToolContext,
+): AnyAgentTool[] {
+  const reader = memoryImportReader(context);
+  return selectedMemoryImportTools.map((view) => ({
+    ...tool,
+    ...view,
+    execute: async (id, input, signal, onUpdate) => {
+      if (!Check(view.parameters, input)) {
+        throw new Error(`Input does not match its schema. ${view.description}`);
+      }
+      const result = await tool.execute(id, input, signal, onUpdate);
+      if (reader && isRecord(result.details)) {
+        const { files, completed, nextCursor, source } = result.details;
+        const rowRequest =
+          input.operation === "lancedb" ||
+          ("file" in input && input.file.path.startsWith("lancedb:"));
+        const hasIds =
+          (Array.isArray(files) && files.length > 0) ||
+          (Array.isArray(completed) && completed.length > 0) ||
+          nextCursor !== undefined;
+        if (source || (rowRequest && hasIds)) {
+          reader.markSourceResult(result);
+        }
+      }
+      return result;
+    },
+  }));
+}
 
 const feature = defineFeaturePlugin({
   contract,
@@ -73,47 +110,28 @@ const entry = definePluginEntry({
           api.registerTool(factory, options);
           return;
         }
-        api.registerTool((context) => {
-          const registered = factory(context);
-          const scribe = context.toolBindings?.knowledge_scribe;
-          if (registered && (isMemoryScribe(scribe) || scribe === "conversations")) {
-            // Grouped-operation policy metadata belongs to the original tool object.
-            for (const tool of Array.isArray(registered) ? registered : [registered]) {
-              tool.catalogMode = "direct-only";
-              if (
-                tool.name === "knowledge_memory_import_progress" &&
-                hasMemorySourceSelection(scribe)
-              ) {
-                tool.parameters = SelectedMemoryImportProgressInput;
-                const reader = memoryImportReader(context);
-                if (reader) {
-                  const execute = tool.execute;
-                  tool.execute = async (...args) => {
-                    const result = await execute(...args);
-                    if (isRecord(result.details)) {
-                      const { files, completed, nextCursor, source } = result.details;
-                      const rowRequest =
-                        isRecord(args[1]) &&
-                        (args[1].operation === "lancedb" ||
-                          (isRecord(args[1].file) &&
-                            typeof args[1].file.path === "string" &&
-                            args[1].file.path.startsWith("lancedb:")));
-                      const hasIds =
-                        (Array.isArray(files) && files.length > 0) ||
-                        (Array.isArray(completed) && completed.length > 0) ||
-                        nextCursor !== undefined;
-                      if (source || (rowRequest && hasIds)) {
-                        reader.markSourceResult(result);
-                      }
-                    }
-                    return result;
-                  };
+        api.registerTool(
+          (context) => {
+            const registered = factory(context);
+            const scribe = context.toolBindings?.knowledge_scribe;
+            if (registered && (isMemoryScribe(scribe) || scribe === "conversations")) {
+              // Grouped-operation policy metadata belongs to the original tool object.
+              for (const tool of Array.isArray(registered) ? registered : [registered]) {
+                tool.catalogMode = "direct-only";
+                if (
+                  tool.name === "knowledge_memory_import_progress" &&
+                  hasMemorySourceSelection(scribe)
+                ) {
+                  return createMemoryImportTools(tool, context);
                 }
               }
             }
-          }
-          return registered;
-        }, options);
+            return registered;
+          },
+          options?.name === "knowledge_memory_import_progress"
+            ? { ...options, names: ["knowledge_memory_import_sources"] }
+            : options,
+        );
       },
     });
   },

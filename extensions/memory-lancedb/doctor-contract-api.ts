@@ -5,7 +5,6 @@ import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import { normalizeAgentId } from "openclaw/plugin-sdk/routing";
 import type { PluginDoctorStateMigration } from "openclaw/plugin-sdk/runtime-doctor-migrations";
 import { escapeRegExp } from "openclaw/plugin-sdk/text-utility-runtime";
-import { resolveExistingMemorySource } from "./existing-memory-source.js";
 import { acquireMemoryTableUsage } from "./lancedb-custody.js";
 import {
   hasAgentScopeColumn,
@@ -14,6 +13,7 @@ import {
   MEMORY_TABLE_NAME,
   quoteLanceSqlString,
 } from "./lancedb-schema.js";
+import { resolveExistingMemorySource } from "./memory-stats.js";
 
 type LanceDbModule = typeof import("@lancedb/lancedb");
 type LanceDbConnection = Awaited<ReturnType<LanceDbModule["connect"]>>;

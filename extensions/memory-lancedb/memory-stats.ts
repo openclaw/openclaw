@@ -1,9 +1,15 @@
+import { existsSync } from "node:fs";
+import path from "node:path";
+import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import {
   resolveRuntimeWorkerArgv,
   resolveRuntimeWorkerUrl,
   runUtf8CommandWithTimeout,
 } from "openclaw/plugin-sdk/process-runtime";
 import { asOptionalRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
+import { resolveUserPath } from "openclaw/plugin-sdk/text-utility-runtime";
+import { resolveDefaultDbPath, resolveEnvVars } from "./config.js";
+import { resolveLocalTablePath } from "./lancedb-custody.js";
 import {
   legacyMemorySchemaError,
   memoryAgentPredicate,
@@ -15,6 +21,40 @@ export type MemoryStatsSource = {
   dbPath: string;
   storageOptions?: Record<string, string>;
 };
+
+export function resolveExistingMemorySource(params: {
+  config: OpenClawConfig;
+  env: NodeJS.ProcessEnv;
+  pluginRoot: string;
+  stateDir: string;
+}) {
+  const entry = asOptionalRecord(params.config.plugins?.entries?.["memory-lancedb"]?.config);
+  const configured = typeof entry?.dbPath === "string" ? entry.dbPath.trim() : "";
+  let dbPath = configured;
+  if (!configured) {
+    dbPath = resolveDefaultDbPath(params.stateDir);
+  } else if (!configured.includes("://")) {
+    dbPath = configured.startsWith("~")
+      ? resolveUserPath(configured, params.env)
+      : path.resolve(params.pluginRoot, configured);
+  }
+  const local = resolveLocalTablePath(dbPath);
+  if (local !== null && !existsSync(local)) {
+    return { dbPath, exists: false as const };
+  }
+  const options = asOptionalRecord(entry?.storageOptions);
+  const storageOptions = options
+    ? Object.fromEntries(
+        Object.entries(options).map(([key, value]) => {
+          if (typeof value !== "string") {
+            throw new Error(`memory-lancedb storageOptions.${key} must be a string`);
+          }
+          return [key, resolveEnvVars(value, params.env)];
+        }),
+      )
+    : undefined;
+  return { dbPath, exists: true as const, storageOptions };
+}
 
 export async function readMemoryTable(
   source: MemoryStatsSource,

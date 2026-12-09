@@ -217,7 +217,7 @@ export class MemoryScribeWork {
       if (file.row) {
         const row = file.row;
         const rowArg = { path, passage: `#${row.passage}` };
-        const action = `Use the accompanying source text. Call knowledge_memory_import_progress with ${JSON.stringify({ operation: "complete", file: rowArg, items: [{ kind: "<claim kind>", text: "<claim from this passage>" }] })}. If it contains no durable facts, replace items with noDurableFacts and give the reason.`;
+        const action = `Use the accompanying source text. Call knowledge_memory_import_progress with ${JSON.stringify({ operation: "complete", file: rowArg, items: [{ kind: "<claim kind>", text: "<claim from this passage>" }] })}. If it contains no durable facts, send an empty items array and give the reason in noDurableFacts.`;
         if (presentRow) {
           const length = presentRow(path, row.passage, row.text.slice(row.start, row.end), action);
           row.end = row.start + length;
@@ -227,17 +227,17 @@ export class MemoryScribeWork {
       const read = `Call read with ${JSON.stringify({ path })} and use that file’s contents.`;
       const fileArg = { path, sha256: file.sha256 };
       if (path === "DREAMS.md") {
-        return `${read} Save grounded inferences with knowledge_create_claim, then call knowledge_memory_import_progress with ${JSON.stringify({ operation: "complete", file: { ...fileArg, passage: "" } })}.`;
+        return `${read} Save grounded inferences with knowledge_create_claim, then call knowledge_memory_import_progress with ${JSON.stringify({ operation: "complete", file: { ...fileArg, passage: "" }, items: [] })}.`;
       }
-      return `${read} Use save for earlier batches and quotations. For the file’s final batch, call knowledge_memory_import_progress with ${JSON.stringify({ operation: "complete", file: { ...fileArg, passage: "<exact passage>" }, items: [{ kind: "fact", text: "<fact from that passage>" }] })}. Replace the example with this source’s evidence and items, including facts already known. If it contains no durable facts, set file.passage to the empty string and replace items with noDurableFacts explaining why.`;
+      return `${read} Use save for earlier batches and quotations. For the file’s final batch, call knowledge_memory_import_progress with ${JSON.stringify({ operation: "complete", file: { ...fileArg, passage: "<exact passage>" }, items: [{ kind: "fact", text: "<fact from that passage>" }] })}. Replace the example with this source’s evidence and items, including facts already known. If it contains no durable facts, set file.passage to the empty string and send an empty items array and explain why in noDurableFacts.`;
     }
     const missing = this.missingWorkspace.values().next().value;
     if (!this.workspaceChecked || (missing === "memory/" && !this.dailyInventory)) {
-      return 'Call knowledge_memory_import_progress with {"operation":"check"} to check the workspace sources selected in the import dialog.';
+      return 'Call knowledge_memory_import_sources with {"operation":"check"} to check the workspace sources selected in the import dialog.';
     }
     if (missing && missing !== "memory/") {
       const check = { operation: "check", files: [{ path: missing }] };
-      return `Call knowledge_memory_import_progress with ${JSON.stringify(check)} to check this selected source.`;
+      return `Call knowledge_memory_import_sources with ${JSON.stringify(check)} to check this selected source.`;
     }
     if (
       this.sources.includes("memory-md") &&
@@ -245,7 +245,7 @@ export class MemoryScribeWork {
       this.nextLanceDbCursor !== undefined
     ) {
       const page = { operation: "lancedb", cursor: this.nextLanceDbCursor ?? undefined };
-      return `Call knowledge_memory_import_progress with ${JSON.stringify(page)} to check this agent’s saved memories.`;
+      return `Call knowledge_memory_import_sources with ${JSON.stringify(page)} to check this agent’s saved memories.`;
     }
     return undefined;
   }

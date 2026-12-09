@@ -387,7 +387,7 @@ export const contract = defineFeatureContract({
     memory_import_progress: {
       kind: "action",
       description:
-        "Check the selected sources. Follow nextAction for one source at a time. Quote workspace text verbatim. Knowledge supplies the evidence for a saved row.",
+        "Learn from Memory. Start with check for the selected workspace files. Follow nextAction and nextCursor. Complete saves cited items and checkpoints the source. Use save for partial batches.",
       input: MemoryImportProgressInput,
       direct: { input: DirectMemoryImportProgressInput, output: MemoryImportProgressOutput },
       output: MemoryImportProgressOutput,

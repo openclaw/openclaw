@@ -41,6 +41,7 @@ import { replaceSessionEntrySync } from "../src/config/sessions/session-accessor
 import { resolveCronRunToolsAllow } from "../src/cron/tools-allow.js";
 import * as mcp from "../src/gateway/mcp-http-request.test-support.js";
 import { closeMcpLoopbackServer } from "../src/gateway/mcp-http.js";
+import { buildProviderToolCompatFamilyHooks } from "../src/plugin-sdk/provider-tools.js";
 
 const register = createToolResultsFixture();
 const history = "knowledge_history";
@@ -69,9 +70,14 @@ function savedCap(name: string) {
 it("publishes one source selector for a Memory completion across provider schemas", async () => {
   const f = await register();
   f.context.toolBindings = { knowledge_scribe: { kind: "memory", sources: ["memory-md"] } };
+  const tools = f.registeredTools();
   const tool = expectDefined(
-    f.registeredTools().find((t) => t.name === "knowledge_memory_import_progress"),
-    "selected Memory import tool",
+    tools.find((t) => t.name === "knowledge_memory_import_progress"),
+    "Memory writer",
+  );
+  const reader = expectDefined(
+    tools.find((t) => t.name === "knowledge_memory_import_sources"),
+    "Memory source list",
   );
   const file = "MEMORY.md",
     row = "lancedb:1756aa6e-723d-475e-9326-8bfd17306fdb";
@@ -95,12 +101,19 @@ it("publishes one source selector for a Memory completion across provider schema
   };
   const savedRow = { operation: "complete", file: { path: row, passage: "#1" }, items: rowItems };
   for (const modelProvider of ["openai", "anthropic", "google", "openai-compatible"]) {
-    const schema = normalizeToolParameterSchema(tool.parameters, {
+    const model = {
       modelProvider,
       ...(modelProvider === "openai-compatible"
         ? { modelCompat: { toolSchemaProfile: "llamacpp" } }
         : {}),
-    });
+    };
+    const schema = normalizeToolParameterSchema(tool.parameters, model);
+    const list = normalizeToolParameterSchema(reader.parameters, model);
+    expect(Check(list, { operation: "check" })).toBe(true);
+    expect(Check(list, { operation: "lancedb" })).toBe(true);
+    expect(Check(list, { operation: "complete" })).toBe(false);
+    expect(Check(schema, { operation: "complete" })).toBe(false);
+    expect(Check(schema, { operation: "complete", items })).toBe(false);
     expect(Check(schema, mixed)).toBe(false);
     expect(Check(schema, { ...workspace, row: mixed.row })).toBe(false);
     expect(Check(schema, { ...workspace, file: { ...workspace.file, row: mixed.row } })).toBe(
@@ -114,6 +127,20 @@ it("publishes one source selector for a Memory completion across provider schema
     expect(Check(schema, workspace)).toBe(true);
     expect(Check(schema, savedRow)).toBe(true);
   }
+  const deepseek = buildProviderToolCompatFamilyHooks("deepseek").normalizeToolSchemas!({
+    provider: "deepseek",
+    modelId: "deepseek",
+    modelApi: "openai-completions",
+    tools: [tool],
+  })[0]!.parameters;
+  expect(Check(deepseek, { operation: "complete" })).toBe(false);
+  expect(Check(deepseek, savedRow)).toBe(true);
+  await expect(tool.execute("missing-file", { operation: "complete" })).rejects.toThrow(
+    /does not match its schema/,
+  );
+  await expect(reader.execute("write-through-list", savedRow)).rejects.toThrow(
+    /does not match its schema/,
+  );
   await expect(tool.execute("mixed", mixed)).rejects.toThrow(/does not match its schema/);
 });
 

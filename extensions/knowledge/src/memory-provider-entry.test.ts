@@ -65,9 +65,9 @@ it("entry retains native tools, denies untrusted provider callers and prompt hon
   const fileOnly = { operation: "complete", file: { ...bare.file, passage: "" } };
   expect(Check(selected, bare)).toBe(false);
   expect(Check(selected, fileOnly)).toBe(false);
-  expect(Check(selected, { ...fileOnly, file: { ...fileOnly.file, path: "DREAMS.md" } })).toBe(
-    true,
-  );
+  expect(
+    Check(selected, { ...fileOnly, file: { ...fileOnly.file, path: "DREAMS.md" }, items: [] }),
+  ).toBe(true);
   expect(Check(params("memory"), bare)).toBe(true);
   expect(names).not.toContain(memoryTool);
   for (const tool of conversationTools) {
@@ -75,8 +75,11 @@ it("entry retains native tools, denies untrusted provider callers and prompt hon
   }
   expect(listed("conversations").toSorted()).toEqual([...names, ...conversationTools].toSorted());
   expect(listed("memory").toSorted()).toEqual([...names, memoryTool].toSorted());
-  expect(listed({ kind: "memory", sources: ["memory-md"] })).toEqual(
-    listed("memory").filter((name) => name !== "knowledge_remember"),
+  expect(listed({ kind: "memory", sources: ["memory-md"] }).toSorted()).toEqual(
+    [
+      ...listed("memory").filter((name) => name !== "knowledge_remember"),
+      "knowledge_memory_import_sources",
+    ].toSorted(),
   );
   expect(listed("slack")).toEqual(names);
   expect(capability!.recallToolNames).toStrictEqual([
