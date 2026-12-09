@@ -22,10 +22,12 @@ import { readCommandProcessStartTime } from "./command-process-identity.js";
 import {
   CommandProcessCleanupError,
   hasCommandProcessCleanupError,
+  recordCommandProcessCleanup,
   type SpawnResult,
 } from "./exec-result.js";
 import type { CommandProcessInvocationPolicy, SpawnCommandOptions } from "./exec-spawn.types.js";
 import { killProcessTree } from "./kill-tree.js";
+import { LinuxRelayChild } from "./linux-command-relay.js";
 import { prepareAgentCoreDumpLimit } from "./linux-core-dump.js";
 import { getAgentExecCgroup, type ProcessExecutionIntent } from "./linux-exec-cgroup.js";
 import {
@@ -87,6 +89,14 @@ function spawnBrokerCommand(
     })
     .finally(() => options.cancelSignal?.removeEventListener("abort", onAbort));
   void promise.catch(() => {});
+  return wrapCommandChild(child, promise, options.killSignal);
+}
+
+function wrapCommandChild<T>(
+  child: ChildProcess,
+  promise: Promise<T>,
+  killSignal?: NodeJS.Signals | number,
+) {
   void once(child, "spawn").then(
     () => {
       setImmediate(() => {
@@ -113,7 +123,7 @@ function spawnBrokerCommand(
     get stderr() {
       return child.stderr;
     },
-    kill: (signal?: NodeJS.Signals | number) => child.kill(signal ?? options.killSignal),
+    kill: (signal?: NodeJS.Signals | number) => child.kill(signal ?? killSignal),
   };
   const command = Object.assign(promise, properties);
   // Restore the accessors: child handles arrive after the promise is constructed.
@@ -154,6 +164,10 @@ export async function waitForCommandSpawn(
   child: { nodeChildProcess: ChildProcess } & PromiseLike<unknown>,
   captureStartTime = false,
 ): Promise<number | null | void> {
+  if (child.nodeChildProcess instanceof LinuxRelayChild) {
+    await child.nodeChildProcess.ready;
+    return await commandAdmissions.get(child.nodeChildProcess);
+  }
   if (child.nodeChildProcess instanceof BrokerChild) {
     try {
       await child.nodeChildProcess.ready();
@@ -355,6 +369,7 @@ function retainCommandProcess(
     }
   };
   const nativeChild = child.nodeChildProcess;
+  const relay = nativeChild instanceof LinuxRelayChild ? nativeChild : undefined;
   let observedExit = nativeChild.exitCode != null || nativeChild.signalCode != null;
   const onExit = () => {
     observedExit = true;
@@ -363,6 +378,10 @@ function retainCommandProcess(
   const closed = nativeChild instanceof BrokerChild ? nativeChild.waitForClose() : undefined;
   const stop = () => {
     stopRequested = true;
+    if (relay) {
+      relay.stopIfRunning();
+      return;
+    }
     if (stopped || pid === undefined || process.platform === "win32") {
       return;
     }
@@ -409,8 +428,10 @@ function retainCommandProcess(
       verifyAndSignal(getFileLockProcessStartTime(childPid));
     }
   };
-  const initialize = (): number | null | Promise<number | null> => {
-    pid = child.pid;
+  const initialize = (
+    owner: ChildProcess = nativeChild,
+  ): number | null | Promise<number | null> => {
+    pid = owner.pid;
     if (pid === undefined) {
       return null;
     }
@@ -430,15 +451,17 @@ function retainCommandProcess(
       return startedAt;
     };
     const observed =
-      process.platform === "win32"
+      process.platform === "win32" || (relay && !reservation)
         ? null
-        : readCommandProcessStartTime(childPid, { child: nativeChild });
+        : readCommandProcessStartTime(childPid, { child: owner });
     return observed instanceof Promise ? observed.then(bind) : bind(observed);
   };
   let bindingError: { error: unknown } | undefined;
   let readiness: Promise<number | null>;
-  if (nativeChild instanceof BrokerChild && child.pid === undefined) {
-    readiness = nativeChild.ready().then(initialize);
+  if (relay) {
+    readiness = relay.ownerReady.then((owner) => (owner ? initialize(owner) : null));
+  } else if (nativeChild instanceof BrokerChild && child.pid === undefined) {
+    readiness = nativeChild.ready().then(() => initialize());
   } else {
     try {
       readiness = Promise.resolve(initialize());
@@ -471,7 +494,11 @@ function retainCommandProcess(
       await initialized;
       await completed;
       await stopping;
-      if (pid === undefined) {
+      if (relay) {
+        if ((await relay.cleanup) === "uncertain") {
+          throw new CommandProcessCleanupError();
+        }
+      } else if (pid === undefined) {
         if (nativeChild instanceof BrokerChild && !nativeChild.notStarted) {
           throw new CommandProcessCleanupError();
         }
@@ -502,13 +529,18 @@ function retainCommandProcess(
     const neverStarted =
       pid === undefined && (!(nativeChild instanceof BrokerChild) || nativeChild.notStarted);
     if (
+      relay ||
       neverStarted ||
       (pid !== undefined &&
         process.platform !== "win32" &&
         !(await isChildProcessTreeAliveAsync({ pid })))
     ) {
       try {
-        settleCustody();
+        if (relay) {
+          await owned.settle();
+        } else {
+          settleCustody();
+        }
         scope.children.delete(owned);
       } catch (error) {
         scope.failure ??= { error };
@@ -571,11 +603,14 @@ function commandCreatesChildPipes(
   );
 }
 
+export type HostBoundTree = "release-on-success" | "require-extinction";
+
 export function spawnCommandWithInvocation<
   OptionsType extends SpawnCommandOptions = SpawnCommandOptions,
 >(
   argv: string[],
   options: OptionsType = {} as OptionsType,
+  hostBoundTree?: HostBoundTree,
 ): {
   child: CommandSubprocess<OptionsType>;
   invocation: ReturnType<typeof resolveSafeChildProcessInvocation>;
@@ -610,7 +645,10 @@ export function spawnCommandWithInvocation<
     ...execaOptions
   }: SpawnCommandOptions = options;
   const commandEnv = preparedEnv ?? resolveCommandEnv({ argv, baseEnv, env });
-  const command = resolveScopedCommand({ argv, cwd: execaOptions.cwd, env: commandEnv });
+  const command = scope?.invocationPolicy?.({ argv, cwd: execaOptions.cwd, env: commandEnv }) ?? {
+    argv,
+    env: commandEnv,
+  };
   const invocation = resolveSafeChildProcessInvocation({
     ...command,
     cwd: execaOptions.cwd,
@@ -648,27 +686,46 @@ export function spawnCommandWithInvocation<
   if (!scope) {
     recordUnobservedProcessExecution();
   }
-  const child: CommandSubprocess<CommandSpawnOptions> =
-    broker && remoteOptions
-      ? spawnBrokerCommand(
-          broker,
-          [limited.command, ...limited.args],
-          commandOptions,
-          remoteOptions,
-          executionIntent,
-          executionScopeKey,
-        )
-      : runWithMainThreadTask(
-          "process:spawn",
-          () =>
-            execa(
-              limited.command,
-              limited.args,
-              // SAFETY: Execa passes numeric descriptors through to Node despite its fd-0 type.
-              stdinFile ? { ...commandOptions, stdin: stdinFile.fd as 0 } : commandOptions,
-            ),
-          "command",
-        );
+  let child: CommandSubprocess<CommandSpawnOptions>;
+  if (hostBoundTree && process.platform === "linux" && !broker) {
+    const relayChild = new LinuxRelayChild(
+      limited.command,
+      limited.args,
+      {
+        ...commandOptions,
+        executionIntent,
+        executionScopeKey,
+        stdin: stdinFile?.fd ?? commandOptions.stdin,
+      },
+      hostBoundTree === "require-extinction" || Boolean(reservation),
+    );
+    child = recordCommandProcessCleanup(
+      wrapCommandChild(relayChild, relayChild.result, options.killSignal),
+      relayChild.cleanup,
+    );
+  } else {
+    child =
+      broker && remoteOptions
+        ? spawnBrokerCommand(
+            broker,
+            [limited.command, ...limited.args],
+            commandOptions,
+            remoteOptions,
+            executionIntent,
+            executionScopeKey,
+          )
+        : runWithMainThreadTask(
+            "process:spawn",
+            () =>
+              execa(
+                limited.command,
+                limited.args,
+                // SAFETY: Execa passes numeric descriptors through to Node despite its fd-0 type.
+                stdinFile ? { ...commandOptions, stdin: stdinFile.fd as 0 } : commandOptions,
+              ),
+            "command",
+          );
+  }
   recordChildProcessSpawn(
     invocation.command,
     child.nodeChildProcess,
@@ -689,9 +746,6 @@ export function spawnCommand<OptionsType extends SpawnCommandOptions = SpawnComm
 ): CommandSubprocess<OptionsType> {
   return spawnCommandWithInvocation(argv, options).child;
 }
-
-export const resolveScopedCommand: CommandProcessInvocationPolicy = (command) =>
-  commandProcessScope.getStore()?.invocationPolicy?.(command) ?? command;
 
 export function resolveCommandEnv(params: {
   argv: string[];

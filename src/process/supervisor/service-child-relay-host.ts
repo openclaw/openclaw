@@ -1,3 +1,4 @@
+import type { ChildProcess } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { performance } from "node:perf_hooks";
 import type { Duplex, Readable } from "node:stream";
@@ -40,7 +41,11 @@ import {
 } from "./service-child-relay-retirement.js";
 import type { AwaitedStdoutConsumer, ProcessAdapterStartup } from "./types.js";
 
-type RelayObservations = { outputEnd: () => void; treeReaped: () => void };
+type RelayObservations = {
+  attach: (owner: ChildProcess) => void;
+  signaled: (signal: "SIGTERM" | "SIGKILL") => void;
+  forceKillAfterDelay?: number;
+};
 
 export function createServiceChildRelayAdapter(
   params: ServiceChildRelayParams & { stdoutConsumption: "awaited" },
@@ -92,7 +97,7 @@ export async function createServiceChildRelayAdapter(
   };
   const stdoutRelay = createOutputRelay(
     child.stdout ?? undefined,
-    false,
+    Boolean(observations),
     params.stdoutConsumption === "awaited"
       ? () => requestedSignal !== "SIGKILL" && kill("SIGKILL")
       : undefined,
@@ -100,10 +105,11 @@ export async function createServiceChildRelayAdapter(
   );
   const stderrRelay = createOutputRelay(
     child.stderr ?? undefined,
-    Boolean(params.stderrDestination),
+    Boolean(params.stderrDestination || observations),
     undefined,
     (error) => outputFailure("stderr", error),
   );
+  observations?.attach(child);
   const unpipeStderr =
     child.stderr && params.stderrDestination
       ? pipeProcessOutput(child.stderr, params.stderrDestination, (error) =>
@@ -154,13 +160,8 @@ export async function createServiceChildRelayAdapter(
     cleanupDeadline.clear();
   });
 
-  let notifyOutputEnd = observations?.outputEnd;
   const settleWait = () => {
     retirement.reconcile();
-    if (notifyOutputEnd && stdoutRelay.ended && stderrRelay.ended) {
-      notifyOutputEnd();
-      notifyOutputEnd = undefined;
-    }
     // Authority loss cannot erase an already observed root result. Output must
     // still drain, while the independent extinction join keeps the failure.
     const error = resultError ?? (rootResult ? undefined : waitError);
@@ -277,6 +278,12 @@ export async function createServiceChildRelayAdapter(
     generation,
     nextSequence: () => ++outboundSequence,
   });
+
+  if (observations && params.terminateOnHostLoss) {
+    child.stdin?.once("finish", () => {
+      void sendControlMessage({ type: "stdin-end" }).catch(recordControlError);
+    });
+  }
 
   const handOff = createServiceChildHandOff(child, generation, sendControlMessage, {
     lineage,
@@ -530,9 +537,6 @@ export async function createServiceChildRelayAdapter(
       state = "closing";
       cleanupDeadline.begin();
       if (useLinuxSubreaper && closingReceipt === "linux-subreaper") {
-        if (!custody) {
-          observations?.treeReaped();
-        }
         retirement.request();
       }
       retirement.reconcile();
@@ -625,9 +629,8 @@ export async function createServiceChildRelayAdapter(
     if (message.generation !== generation) {
       return;
     }
-    if (message.type === "custody-closed" && custody) {
-      custody.confirm();
-      observations?.treeReaped();
+    if (message.type === "custody-closed") {
+      custody?.confirm();
     } else if (message.type === "relay-error") {
       if (!retirement.recordSignalError(new Error(message.error))) {
         loseIdentity(message.error);
@@ -689,27 +692,29 @@ export async function createServiceChildRelayAdapter(
       return;
     }
     const normalized = signal === "SIGTERM" ? "SIGTERM" : "SIGKILL";
-    cleanupDeadline.cancel(normalized);
+    const active = state === "active" && !custody?.confirmed;
+    cleanupDeadline.cancel(normalized, active ? observations?.forceKillAfterDelay : undefined);
     if (normalized === "SIGKILL") {
       retirement.request();
     }
     // A closing receipt retires group cancellation, not the retained relay handle.
     // Remember force requests until closure events permit anchor reaping and relay retirement.
-    if (state !== "active") {
+    if (!active) {
       return;
     }
     requestedSignal = normalized;
+    const sent = () => observations?.signaled(normalized);
     if (custody && normalized === "SIGKILL") {
       // Kill only the retained inner anchor. The outside owner must survive
       // long enough to adopt, terminate and reap its descendants.
-      void custody.force().catch(recordControlError);
+      void custody.force().then(sent, recordControlError);
       return;
     }
     // The host never converts the diagnostic command PID into group authority.
     void sendControlMessage({
       type: "cancel",
       signal: normalized,
-    }).catch((error: unknown) => {
+    }).then(sent, (error: unknown) => {
       // Delivery can fail after the anchor has already sent its closing receipt.
       if (state === "active") {
         recordAuthorityError(error, "service child cancellation failed");

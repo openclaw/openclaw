@@ -427,9 +427,9 @@ Delivered text is derived from process output: non-empty stdout wins; if stdout 
 
 When the run deadline stops a command, run history retains its captured output and command timeout reason after bounded process cleanup. Completion delivery does not start after that deadline.
 
-If the Gateway crashes while a Linux command is running without a spawn broker, the process owner stops the command and its descendants. With a spawn broker, cleanup covers the command’s original process group. The next Gateway records the interrupted run without replaying it.
+If a Linux Gateway crashes during a command, its native process owner stops the command and its descendants. With a spawn broker or a build that lacks the native owner, cleanup covers the command’s original process group. The next Gateway records the interrupted run without replaying it.
 
-An ordinary command can leave a detached background process running after it exits with code `0` and its output pipes close. Scheduled backups keep write custody until cleanup is confirmed.
+An ordinary command can leave a detached background process running after it exits with code `0` and its output pipes close. For scheduled backups, the Gateway waits for backup processes to stop before allowing maintenance to proceed.
 
 ### Script payloads
 

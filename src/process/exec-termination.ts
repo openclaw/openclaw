@@ -15,6 +15,7 @@ import {
   waitForCommandProcessGroupExit,
 } from "./exec-spawn.js";
 import { killProcessTree as terminateProcessTree } from "./kill-tree.js";
+import { LinuxRelayChild } from "./linux-command-relay.js";
 import { scheduleAdoptedChildZombieReapAfterExit } from "./scoped-child-reaper.js";
 
 const WINDOWS_TASKKILL_TIMEOUT_MS = 5_000;
@@ -38,6 +39,14 @@ export function createCommandTerminationController(params: {
   cancel: () => void;
   settle: () => Promise<"normal" | "cooperative" | "forced" | "uncertain">;
 } {
+  const child = params.child;
+  if (child instanceof LinuxRelayChild) {
+    return {
+      terminate: () => child.kill(params.killSignal ?? "SIGTERM"),
+      cancel: () => params.cancelController.abort(),
+      settle: () => child.cleanup,
+    };
+  }
   let processTreeSettlement: Promise<void> | undefined;
   let cleanup: "normal" | "cooperative" | "forced" | "uncertain" = "normal";
   const readOriginalStart = () =>

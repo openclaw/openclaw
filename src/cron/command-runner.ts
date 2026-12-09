@@ -5,7 +5,6 @@ import { resolveShellCommandLaunch } from "../infra/node-shell.js";
 import { hasCommandProcessCleanupError, type SpawnResult } from "../process/exec-result.js";
 import { withCommandProcessScope } from "../process/exec-spawn.js";
 import { runCommandWithTimeout } from "../process/exec.js";
-import { startLinuxCommandRelay } from "../process/linux-command-relay.js";
 import { isScheduledBackupCommand } from "./backup-command.js";
 import {
   buildCronCommandSummary,
@@ -143,8 +142,7 @@ export async function runCronCommandJob(params: {
           preserveOutputLine: isCronCommandActionCriticalLine,
           ...(params.abortSignal ? { signal: params.abortSignal } : {}),
           killProcessTree: true,
-          startLinuxRelay: (argv, options, signal, events) =>
-            startLinuxCommandRelay(argv, options, signal, events, Boolean(releaseCustody)),
+          hostBoundTree: releaseCustody ? "require-extinction" : "release-on-success",
         });
         return produced.result;
       });

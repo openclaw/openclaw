@@ -2024,6 +2024,7 @@ src/process/gateway-work-admission-state.ts
 src/process/gateway-work-admission.ts
 src/process/idle-io-priority.ts
 src/process/kill-tree.ts
+src/process/linux-command-relay.ts
 src/process/linux-core-dump.ts
 src/process/linux-exec-cgroup-controllers.ts
 src/process/linux-exec-cgroup-device.ts
@@ -2060,6 +2061,7 @@ src/process/spawn-to-file.ts
 src/process/spawn-utils.ts
 src/process/supervisor/cancellation-policy.ts
 src/process/supervisor/darwin-process-command.ts
+src/process/supervisor/inherited-process-lineage.ts
 src/process/supervisor/service-child-group-ownership.ts
 src/process/windows-command-line.ts
 src/process/windows-command.ts
