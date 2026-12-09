@@ -285,7 +285,7 @@ suite.define(() => {
               const incognito = page.getByRole("switch", { name: "Incognito" });
               await pollDisabled(incognito).toBe(true);
               expect(await incognito.getAttribute("title")).toBe(
-                "You don’t have permission to start an Incognito session.",
+                "You need admin access to start an Incognito session.",
               );
             }
             await submit.click({ force: true });
@@ -412,19 +412,22 @@ suite.define(() => {
 
   it("explains why a retained Incognito draft cannot start after losing admin scope", async () => {
     await withDraft(adminScopes, async ({ gateway, page }) => {
-      await page.getByRole("switch", { name: "Incognito" }).click();
+      const incognito = page.getByRole("switch", { name: "Incognito" });
+      await incognito.click();
       await gateway.setOperatorScopes(writeScopes);
       await gateway.closeLatest(1001, "permission scope downgraded");
       await expect.poll(async () => (await gateway.getRequests("connect")).length).toBe(2);
       const submit = page.getByRole("button", { name: "Start session" });
       await pollDisabled(submit).toBe(true);
+      await pollDisabled(incognito).toBe(true);
+      await pollAttribute(incognito, "aria-checked").toBe("true");
       await expect
         .poll(() => tooltipTitleText(submit))
-        .toBe("You don’t have permission to start an Incognito session.");
+        .toBe("You need admin access to start an Incognito session.");
       await page.locator(".new-session-page__message").press("Enter");
       await pollLocatorText(
         page.locator('.new-session-page__blocked-submit[role="status"]'),
-      ).toContain("You don’t have permission to start an Incognito session.");
+      ).toContain("You need admin access to start an Incognito session.");
       expect(await gateway.getRequests("sessions.create")).toHaveLength(0);
     });
   });
