@@ -1,4 +1,3 @@
-// Covers process-local dedupe cache behavior.
 import { describe, expect, it } from "vitest";
 import { createDedupeCache, rememberBoundedKey } from "./dedupe.js";
 
@@ -56,6 +55,33 @@ describe("createDedupeCache", () => {
     expect(cache.peek("a", 700)).toBe(false);
     expect(cache.peek("b", 700)).toBe(true);
     expect(cache.peek("c", 700)).toBe(true);
+  });
+
+  it("leaves misses unrecorded and preserves TTL and eviction order on peek", () => {
+    const cache = createDedupeCache({ ttlMs: 10, maxSize: 2 });
+    expect(cache.peek("missing", 0)).toBe(false);
+    expect(cache.size()).toBe(0);
+    cache.check("oldest", 0);
+    cache.check("second", 1);
+
+    expect(cache.peek("second", 9)).toBe(true);
+    expect(cache.peek("oldest", 9)).toBe(true);
+    cache.check("third", 9);
+    expect(cache.peek("oldest", 9)).toBe(false);
+    expect(cache.peek("second", 10)).toBe(true);
+    expect(cache.peek("second", 11)).toBe(false);
+  });
+
+  it("refreshes a duplicate without transferring the original claim", () => {
+    const cache = createDedupeCache({ ttlMs: 10, maxSize: 2 });
+    const owner = {};
+    const duplicateOwner = {};
+    expect(cache.check("claimed", 0, owner)).toBe(false);
+    expect(cache.check("claimed", 9, duplicateOwner)).toBe(true);
+    cache.delete("claimed", duplicateOwner);
+    expect(cache.peek("claimed", 10)).toBe(true);
+    cache.delete("claimed", owner);
+    expect(cache.peek("claimed", 10)).toBe(false);
   });
 
   it("clears itself when maxSize floors to zero", () => {
@@ -150,7 +176,6 @@ describe("createDedupeCache", () => {
     }
     expect(cache.check("current", now)).toBe(false);
 
-    // Observe eager pruning before a peek could delete a missed expired entry.
     expect(cache.size()).toBe(retained.length);
     for (const key of new Set([...entries.map((entry) => entry.key), "current"])) {
       expect(cache.peek(key, now)).toBe(retained.includes(key));
