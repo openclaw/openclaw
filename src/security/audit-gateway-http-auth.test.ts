@@ -21,7 +21,7 @@ describe("security audit gateway HTTP auth findings", () => {
       name: "scores loopback gateway HTTP no-auth as warn",
       cfg: config({ mode: "none" }),
       expectedFinding: { checkId: "gateway.http.no_auth", severity: "warn" as const },
-      detailIncludes: ["/tools/invoke", "/v1/chat/completions"],
+      detailIncludes: ['gateway.auth.mode="none"', "/tools/invoke", "/v1/chat/completions"],
     },
     {
       name: "scores remote gateway HTTP no-auth as critical",
@@ -30,12 +30,26 @@ describe("security audit gateway HTTP auth findings", () => {
         plugins: { entries: { "admin-http-rpc": { enabled: true } } },
       } satisfies OpenClawConfig,
       expectedFinding: { checkId: "gateway.http.no_auth", severity: "critical" as const },
-      detailIncludes: ["/api/v1/admin/rpc"],
+      detailIncludes: ['gateway.auth.mode="none"', "/api/v1/admin/rpc"],
     },
     {
       name: "does not report gateway.http.no_auth when auth mode is token",
       cfg: config({ mode: "token", token: "secret" }, { ...chat, ...responses }),
       expectedNoFinding: "gateway.http.no_auth",
+    },
+    {
+      name: "keeps no-auth escalation for Tailscale Serve",
+      cfg: {
+        gateway: { auth: { mode: "none" }, tailscale: { mode: "serve" } },
+      } satisfies OpenClawConfig,
+      expectedFinding: { checkId: "gateway.http.no_auth", severity: "critical" as const },
+    },
+    {
+      name: "keeps no-auth escalation for Tailscale Funnel",
+      cfg: {
+        gateway: { auth: { mode: "none" }, tailscale: { mode: "funnel" } },
+      } satisfies OpenClawConfig,
+      expectedFinding: { checkId: "gateway.http.no_auth", severity: "critical" as const },
     },
     {
       name: "does not report gateway.http.no_auth with runtime password auth override",
@@ -50,6 +64,7 @@ describe("security audit gateway HTTP auth findings", () => {
       name: "reports gateway.http.no_auth when runtime password mode lacks a password",
       cfg: config({ mode: "none" }),
       expectedFinding: { checkId: "gateway.http.no_auth", severity: "warn" as const },
+      detailIncludes: ['gateway.auth.mode="password"'],
       gatewayAuthOverride: {
         mode: "password" as const,
       },

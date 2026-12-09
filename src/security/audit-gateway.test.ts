@@ -69,7 +69,7 @@ describe("security audit gateway config findings", () => {
   it("does not allow Tailscale auth outside loopback", () => {
     const cfg: OpenClawConfig = {
       gateway: {
-        ...lan({ allowTailscale: true }).gateway,
+        ...lan({ mode: "none", allowTailscale: true }).gateway,
         tailscale: { mode: "serve" },
       },
     };
@@ -85,13 +85,16 @@ describe("security audit gateway config findings", () => {
     };
     const findings = collect(cfg);
     expect(findings).toContainEqual(finding(`gateway.${credential}_placeholder_value`, "critical"));
+    expect(findings).not.toContainEqual(finding("gateway.auth.token_missing"));
     // The placeholder finding replaces the misleading length-only warning.
     expect(findings).not.toContainEqual(finding(`gateway.${credential}_too_short`));
   });
 
   it("evaluates gateway auth presence and rate-limit guardrails", () => {
     const noAuth = finding("gateway.bind_no_auth");
-    expect(collect(lan({}))).toContainEqual(finding("gateway.bind_no_auth", "critical"));
+    expect(collect(lan({ mode: "none" }))).toContainEqual(
+      finding("gateway.bind_no_auth", "critical"),
+    );
 
     expect(collect(lan({ password: secretRef("OPENCLAW_GATEWAY_PASSWORD") }))).not.toContainEqual(
       noAuth,

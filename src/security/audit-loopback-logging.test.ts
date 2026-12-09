@@ -22,6 +22,32 @@ function hasLoggingFinding(
 }
 
 describe("security audit loopback and logging findings", () => {
+  it.each([
+    { name: "unset auth", auth: undefined },
+    { name: "token mode without a token", auth: { mode: "token" as const } },
+  ])("reports runtime token rotation instead of no auth for $name", async ({ auth }) => {
+    const findings = await collectSecurityAuditFindings(
+      { gateway: { bind: "loopback", auth } },
+      { env: {} },
+    );
+    for (const checkId of ["gateway.loopback_no_auth", "gateway.http.no_auth"]) {
+      expect(findings.map((finding) => finding.checkId)).not.toContain(checkId);
+    }
+    expect(findings.some((finding) => finding.detail.includes('gateway.auth.mode="none"'))).toBe(
+      false,
+    );
+    const runtimeTokenFindings = findings.filter(
+      (finding) => finding.checkId === "gateway.auth.token_missing",
+    );
+    expect(runtimeTokenFindings).toEqual([
+      expect.objectContaining({
+        severity: "info",
+        detail: expect.stringContaining("each restart generates a new token"),
+        remediation: expect.stringContaining("openclaw config set gateway.auth.token <token>"),
+      }),
+    ]);
+  });
+
   it("evaluates loopback control UI and logging exposure findings", async () => {
     await Promise.all([
       (async () => {
@@ -51,7 +77,7 @@ describe("security audit loopback and logging findings", () => {
             gateway: {
               bind: "loopback",
               controlUi: { enabled: true },
-              auth: {},
+              auth: { mode: "none" },
             },
           };
           expect(
