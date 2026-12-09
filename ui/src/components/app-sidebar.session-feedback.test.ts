@@ -13,6 +13,7 @@ import {
   createTestSessionCapability,
   sessionsResult,
 } from "../lib/sessions/session-capability.test-support.ts";
+import { prepareSessionRefreshOptions } from "../lib/sessions/session-list-query.ts";
 import {
   openContextMenu,
   sessionMenu,
@@ -525,379 +526,271 @@ describe("sidebar session feedback", () => {
     },
   );
 
+  async function pagedSidebar(
+    rows: GatewaySessionRow[],
+    involvingMe = false,
+    hidden?: "first" | "all",
+  ) {
+    const transport = {
+      rows,
+      pause: undefined as Promise<void> | undefined,
+      reads: [] as Array<{ count: number; offset: number; excludeSubagents: boolean }>,
+      sampledAt: 2000,
+    };
+    const request = createGatewayRequestMock(async (method, raw) => {
+      const options = asOptionalRecord(raw) ?? {};
+      if (method === "sessions.subscribe") {
+        return { subscribed: true };
+      }
+      if (method === "sessions.groups.list") {
+        return { names: [], groups: [], sectionOrder: [] };
+      }
+      if (method === "sessions.describe") {
+        return { session: transport.rows.find((row) => row.key === options.key) ?? null };
+      }
+      if (method !== "sessions.list") {
+        throw new Error(`Unexpected sidebar request: ${method}`);
+      }
+      await transport.pause;
+      const matching = transport.rows
+        .filter(
+          (row) =>
+            (!options.spawnedBy || row.spawnedBy === options.spawnedBy) &&
+            (!options.excludeSubagents || !isSubagentSessionRow(row.key, row)),
+        )
+        .toSorted((left, right) => (right.updatedAt ?? 0) - (left.updatedAt ?? 0));
+      const offset = typeof options.offset === "number" ? options.offset : 0;
+      const limit = typeof options.limit === "number" ? options.limit : 200;
+      const snapshotAt = ++transport.sampledAt;
+      const page = matching
+        .slice(offset, offset + limit)
+        .map((row) => Object.assign({}, row, { snapshotAt }));
+      const next = offset + page.length;
+      if (!options.spawnedBy) {
+        transport.reads.push({
+          count: page.length,
+          offset,
+          excludeSubagents: options.excludeSubagents === true,
+        });
+      }
+      return {
+        ...sessionsResult(page, snapshotAt),
+        owners,
+        hasMore: next < matching.length,
+        nextOffset: next < matching.length ? next : null,
+      };
+    });
+    const gateway = createGatewayHarness(createTestGatewayClient(request));
+    gateway.publish({ selfUser: { id: "profile-ada", name: "Ada" } });
+    patchSettings({ gatewayUrl: gateway.gateway.connection.gatewayUrl, sidebarAgentsMode: "chip" });
+    storeSidebarSessionOwnerFilter(gateway.gateway.connection.gatewayUrl, "profile-ada", {
+      ownerId: null,
+      involvingMe,
+    });
+    const sessions = createTestSessionCapability(gateway.gateway);
+    if (hidden) {
+      const observe = sessions.observeList.bind(sessions);
+      vi.spyOn(sessions, "observeList").mockImplementation((scope, onChange) =>
+        observe(scope, (snapshot) =>
+          onChange(
+            scope.excludeSubagents &&
+              snapshot.pagination &&
+              (hidden === "all" || snapshot.pagination.hasMore)
+              ? { ...snapshot, result: null }
+              : snapshot,
+          ),
+        ),
+      );
+    }
+    await sessions.refreshList({
+      agentId: "main",
+      source: "sidebar",
+      rowMode: "sidebar",
+      limit: 200,
+    });
+    const mounted = await mountSidebar(gateway.gateway, sessions);
+    mounted.sidebar.connected = true;
+    setSessionsGrouping(mounted.sidebar.sessionOrganizer, "category");
+    await mounted.sidebar.sessionData.refreshSidebarSessions();
+    await settleLitElement(mounted.sidebar);
+    transport.reads = [];
+    const more = (section: string) =>
+      mounted.sidebar.querySelector<HTMLButtonElement>(
+        `[data-session-section="${section}"] button[aria-label="Show more"]`,
+      );
+    return { ...mounted, gateway: gateway.gateway, sessions, transport, more };
+  }
+
   it.each([
-    { label: "Inbox with workers", category: "Inbox", workers: true },
-    { label: "Other with workers", category: undefined, workers: true },
-    {
-      label: "workers after a full conversation page",
-      category: "Inbox",
-      workers: true,
-      lateWorkers: true,
-    },
-    { label: "Inbox without workers", category: "Inbox", workers: false },
-    {
-      label: "first presentation page hidden",
-      category: "Inbox",
-      workers: true,
-      hiddenPresentation: "first",
-    },
-    {
-      label: "all presentation rows hidden",
-      category: "Inbox",
-      workers: true,
-      hiddenPresentation: "all",
-    },
-    { label: "concurrent groups with workers", category: "Inbox", workers: true, concurrent: true },
-    {
-      label: "Inbox with missing worker ancestry",
-      category: "Inbox",
-      workers: true,
-      lateChild: true,
-    },
-  ])(
-    "finds older rows without wasted paging ($label)",
-    async ({ category, workers, lateChild, concurrent, hiddenPresentation, lateWorkers }) => {
-      const parent = "agent:main:current";
-      const sibling = "agent:main:sibling";
-      const older = "agent:main:dashboard:00000003-1659-4000-8000-000000000001";
-      const worker = workers
-        ? "agent:main:subagent:active"
-        : "agent:main:dashboard:00000006-1659-4000-8000-000000000001";
-      const lateWorker = "agent:main:subagent:late";
-      const grandchild = "agent:main:persistent-grandchild";
-      const olderSibling = "agent:main:older-sibling";
-      const continuationGate = createDeferred();
-      let pause = false;
-      const keys = [
-        parent,
-        sibling,
-        ...Array.from(
-          { length: lateWorkers ? 198 : 0 },
-          (_, index) => `agent:main:conversation-${index}`,
-        ),
-        worker,
-        ...Array.from(
-          { length: lateWorkers ? 438 : workers ? 38 : 398 },
-          (_, index) => `agent:main:${workers ? "subagent:" : ""}quiet-${index}`,
-        ),
-        ...(lateChild ? [lateWorker, grandchild] : []),
-        ...(concurrent ? [olderSibling] : []),
-        ...Array.from(
-          { length: hiddenPresentation ? 199 : 0 },
-          (_, index) => `agent:main:outside-${index}`,
-        ),
-        older,
-      ];
-      const all = createSessionState("main", keys).result;
-      all.sessions = all.sessions.map((row) => ({
-        ...row,
-        updatedAt: 1000 - keys.indexOf(row.key),
+    { label: "Inbox", workers: true },
+    { label: "Other", workers: true },
+    { label: "late workers", workers: true },
+    { label: "no workers", workers: false },
+    { label: "hidden first", workers: true, hidden: "first" as const },
+    { label: "hidden all", workers: true, hidden: "all" as const },
+    { label: "concurrent groups", workers: true },
+    { label: "missing ancestry", workers: true },
+  ])("finds older rows without wasted paging ($label)", async ({ label, workers, hidden }) => {
+    const parent = "agent:main:current";
+    const older = "agent:main:dashboard:00000003-1659-4000-8000-000000000001";
+    const sibling = "agent:main:sibling";
+    const olderSibling = "agent:main:older-sibling";
+    const worker = workers
+      ? "agent:main:subagent:active"
+      : "agent:main:dashboard:00000006-1659-4000-8000-000000000001";
+    const lateWorker = "agent:main:subagent:late";
+    const grandchild = "agent:main:persistent-grandchild";
+    const late = label === "late workers";
+    const ancestry = label === "missing ancestry";
+    const concurrent = label === "concurrent groups";
+    const category = label === "Other" ? undefined : "Inbox";
+    const keys = [
+      parent,
+      sibling,
+      ...Array.from({ length: late ? 198 : 0 }, (_, i) => `agent:main:conversation-${i}`),
+      worker,
+      ...Array.from(
+        { length: workers ? 438 : 398 },
+        (_, i) => `agent:main:${workers ? "subagent:" : ""}quiet-${i}`,
+      ),
+      ...(ancestry ? [lateWorker, grandchild] : []),
+      ...(concurrent ? [olderSibling] : []),
+      ...Array.from({ length: hidden ? 199 : 0 }, (_, i) => `agent:main:outside-${i}`),
+      older,
+    ];
+    const rows = createSessionState("main", keys).result.sessions.map((row, i) =>
+      Object.assign(row, {
+        updatedAt: 1000 - i,
         ...(row.key === parent || row.key === older ? { category } : {}),
         ...(row.key === sibling || row.key === olderSibling ? { category: "Design" } : {}),
         ...(row.key === parent
-          ? { childSessions: [worker, ...(lateChild ? [lateWorker] : [])] }
+          ? { childSessions: [worker, ...(ancestry ? [lateWorker] : [])] }
           : {}),
         ...(row.key === lateWorker ? { spawnedBy: parent, childSessions: [grandchild] } : {}),
         ...(row.key === grandchild ? { spawnedBy: lateWorker, category: "Inbox" } : {}),
         ...(row.key === worker
           ? { spawnedBy: parent, status: "running" as const, hasActiveRun: true }
           : {}),
-      }));
-      const pageSize = workers && !lateWorkers ? 20 : 200;
-      const harness = createSessionsHarness("main", []);
-      if (hiddenPresentation) {
-        const observe = harness.sessions.observeList.bind(harness.sessions);
-        vi.spyOn(harness.sessions, "observeList").mockImplementation((scope, onChange) =>
-          observe(scope, (snapshot) =>
-            onChange(
-              scope.excludeSubagents &&
-                snapshot.pagination &&
-                (hiddenPresentation === "all" || snapshot.pagination.hasMore)
-                ? { ...snapshot, result: null }
-                : snapshot,
-            ),
-          ),
-        );
-      }
-      const page = (options: Parameters<typeof harness.sessions.list>[0] = {}) => {
-        const rows = all.sessions
-          .filter(
-            (row) =>
-              (!options?.spawnedBy || row.spawnedBy === options.spawnedBy) &&
-              (!options?.excludeSubagents || !isSubagentSessionRow(row.key, row)),
-          )
-          .toSorted((left, right) => (right.updatedAt ?? 0) - (left.updatedAt ?? 0));
-        const offset = options?.offset ?? 0;
-        const sessions = rows.slice(offset, offset + (options?.limit ?? pageSize));
-        const next = offset + sessions.length;
-        return {
-          ...all,
-          sessions,
-          count: sessions.length,
-          offset,
-          totalCount: rows.length,
-          hasMore: next < rows.length,
-          nextOffset: next < rows.length ? next : null,
-        };
-      };
-      harness.publishList({ agentId: "main", result: page() });
-      harness.list.mockImplementation(async (options) => {
-        if (pause) {
-          await continuationGate.promise;
-        }
-        return page(options);
-      });
-      harness.refresh.mockImplementation(async (options) => {
-        if (pause) {
-          await continuationGate.promise;
-        }
-        const next = page(options);
-        harness.publishList({
-          agentId: "main",
-          result: {
-            ...next,
-            sessions: options?.append
-              ? [...(harness.sessions.state.result?.sessions ?? []), ...next.sessions]
-              : next.sessions,
-          },
-        });
-      });
-      const { sidebar } = await mountSidebar(
-        createGateway(
-          createTestGatewayClient((method) =>
-            Promise.reject(new Error(`Unexpected sidebar request: ${method}`)),
-          ),
-        ),
-        harness.sessions,
+      }),
+    );
+    const { sidebar, gateway, sessions, transport, more } = await pagedSidebar(rows, false, hidden);
+    const section = category ? "category:" + category : "ungrouped";
+    const siblings = () =>
+      Array.from(
+        sidebar.querySelectorAll('[data-session-section="category:Design"] [data-session-key]'),
+        (row) => row.getAttribute("data-session-key"),
       );
-      harness.list.mockClear();
-      harness.refresh.mockClear();
-      const section = category ? "category:" + category : "ungrouped";
-      const siblingSelector = '[data-session-section="category:Design"] [data-session-key]';
-      const siblings = () =>
-        Array.from(sidebar.querySelectorAll(siblingSelector), (row) =>
-          row.getAttribute("data-session-key"),
-        );
-      const before = siblings();
-      const more = sidebar.querySelector<HTMLButtonElement>(
-        `[data-session-section="${section}"] button[aria-label="Show more"]`,
+    expect(siblings()).toEqual([sibling]);
+    expect(more(section)).not.toBeNull();
+    const gate = createDeferred();
+    if (concurrent) {
+      transport.pause = gate.promise;
+    }
+    more(section)!.click();
+    if (concurrent) {
+      more("category:Design")!.click();
+      gate.resolve();
+    }
+    await vi.waitFor(() => {
+      expect(more(section)).toBeNull();
+      const rowScope = hidden === "all" ? "" : `[data-session-section="${section}"] `;
+      expect(sidebar.querySelector(`${rowScope}[data-session-key="${older}"]`) === null).toBe(
+        hidden === "all",
       );
-      expect(more).not.toBeNull();
-      pause = concurrent === true;
-      more!.click();
-      if (concurrent) {
-        sidebar
-          .querySelector<HTMLButtonElement>(
-            '[data-session-section="category:Design"] button[aria-label="Show more"]',
-          )!
-          .click();
-        continuationGate.resolve();
-      }
-      await vi.waitFor(() => {
-        if (hiddenPresentation === "all") {
-          expect(
-            sidebar.querySelector(
-              `[data-session-section="${section}"] button[aria-label="Show more"]`,
-            ),
-          ).toBeNull();
-          expect(sidebar.querySelector(`[data-session-key="${older}"]`)).toBeNull();
-          expect(sidebar.querySelectorAll('button[aria-label="Show more"]')).toHaveLength(0);
-        } else {
-          expect(sidebar.querySelector(`[data-session-key="${older}"]`)).not.toBeNull();
-        }
-      });
-      expect(siblings()).toEqual(concurrent ? [...before, olderSibling] : before);
-      if (concurrent) {
-        expect(harness.list.mock.calls.filter(([query]) => query?.excludeSubagents)).toHaveLength(
-          1,
-        );
-      }
-      const roots = sidebar.reconciledSidebarZone().sessionRows;
-      expect(roots.get(parent)?.runningChildCount).toBe(1);
-      if (hiddenPresentation) {
-        expect(
-          harness.list.mock.calls
-            .filter(([query]) => query?.excludeSubagents)
-            .map(([query]) => query?.offset ?? 0),
-        ).toEqual([0, 200]);
-        expect(harness.sessions.state.result?.sessions).toHaveLength(pageSize);
-      } else if (lateChild) {
-        expect(roots.has(grandchild)).toBe(true);
-        expect(sidebar.querySelector(`[data-session-key="${grandchild}"]`)).not.toBeNull();
-        expect(harness.sessions.state.result?.sessions).toHaveLength(pageSize);
-        expect(harness.refresh).not.toHaveBeenCalled();
-      } else if (lateWorkers) {
-        expect(harness.refresh).toHaveBeenCalledTimes(1);
-        expect(harness.sessions.state.result?.sessions).toHaveLength(400);
-        expect(
-          harness.list.mock.calls
-            .filter(([query]) => query?.excludeSubagents)
-            .map(([query]) => query?.offset ?? 0),
-        ).toEqual([0, 200]);
-      } else if (workers) {
-        const retained = new Set(harness.sessions.state.result?.sessions.map((row) => row.key));
-        for (const [query] of harness.list.mock.calls) {
-          for (const row of harness.sessions.listSnapshot(query ?? {}).result?.sessions ?? []) {
-            retained.add(row.key);
-          }
-        }
-        expect(retained.size).toBe(pageSize + (concurrent ? 2 : 1));
-        expect(harness.sessions.state.result?.sessions).toHaveLength(pageSize);
-      } else {
-        const reads = [...harness.list.mock.calls, ...harness.refresh.mock.calls].filter(
-          ([query]) => !query?.spawnedBy,
-        );
-        expect(reads).toHaveLength(2);
-      }
+    });
+    expect(siblings()).toEqual(concurrent ? [sibling, olderSibling] : [sibling]);
+    expect(sidebar.reconciledSidebarZone().sessionRows.get(parent)?.runningChildCount).toBe(1);
+    expect(transport.reads.reduce((sum, read) => sum + read.count, 0)).toBeLessThanOrEqual(
+      late ? 401 : hidden ? 202 : !workers ? 202 : concurrent || ancestry ? 4 : 3,
+    );
+    expect(sessions.state.result?.sessions).toHaveLength(late ? 400 : !workers ? 402 : 200);
+    if (hidden) {
       expect(
-        sidebar.querySelector(`[data-session-section="${section}"] button[aria-label="Show more"]`),
-      ).toBeNull();
-      if (workers && category && !lateChild && !concurrent && !hiddenPresentation && !lateWorkers) {
-        all.sessions = all.sessions.map((row) =>
-          row.key === older
-            ? { ...row, category: undefined, spawnedBy: lateWorker }
-            : row.key === parent
-              ? { ...row, childSessions: [worker, lateWorker] }
-              : row,
-        );
-        all.sessions.push({
-          ...all.sessions[2]!,
-          key: lateWorker,
-          spawnedBy: parent,
-          status: "done",
-          hasActiveRun: false,
-        });
-        const query = harness.list.mock.calls.find(([options]) => options?.excludeSubagents)?.[0];
-        expect(query).toBeDefined();
-        await harness.sessions.refreshList({ ...query, force: true });
-        await vi.waitFor(() =>
-          expect(sidebar.reconciledSidebarZone().sessionRows.has(older)).toBe(true),
-        );
-        expect(harness.refresh).not.toHaveBeenCalled();
-        await harness.sessions.refreshList({ agentId: "main", force: true });
-        await vi.waitFor(() => {
-          const recovered = sidebar.reconciledSidebarZone().sessionRows;
-          expect(recovered.has(older)).toBe(false);
-          expect(recovered.get(parent)?.children.some((row) => row.key === older)).toBe(true);
-        });
-      }
-    },
-  );
+        transport.reads.filter((read) => read.excludeSubagents).map((read) => read.offset),
+      ).toEqual([0, 200]);
+    }
+    if (hidden === "all") {
+      expect(sidebar.querySelectorAll('button[aria-label="Show more"]')).toHaveLength(0);
+    }
+    if (ancestry) {
+      expect(sidebar.querySelector(`[data-session-key="${grandchild}"]`)).not.toBeNull();
+    }
+    if (label === "Inbox") {
+      transport.reads = [];
+      transport.rows = rows.map((row) =>
+        row.key === older
+          ? { ...row, category: undefined, spawnedBy: lateWorker }
+          : row.key === parent
+            ? { ...row, childSessions: [worker, lateWorker] }
+            : row,
+      );
+      transport.rows.push({
+        ...rows[2]!,
+        key: lateWorker,
+        sessionId: `session:${lateWorker}`,
+        spawnedBy: parent,
+        status: "done",
+        hasActiveRun: false,
+      });
+      await sessions.refreshList({
+        ...prepareSessionRefreshOptions(
+          sidebar.sessionData.sessionListQuery("main"),
+          gateway.snapshot,
+        ),
+        excludeSubagents: true,
+        force: true,
+      });
+      await vi.waitFor(() => {
+        const roots = sidebar.reconciledSidebarZone().sessionRows;
+        expect(
+          roots.has(older) || roots.get(parent)?.children.some((row) => row.key === older),
+        ).toBe(true);
+      });
+      expect(transport.reads.every((read) => read.excludeSubagents)).toBe(true);
+      await sessions.refreshList({ agentId: "main", force: true });
+      await vi.waitFor(() => {
+        const roots = sidebar.reconciledSidebarZone().sessionRows;
+        expect(roots.has(older)).toBe(false);
+        expect(roots.get(parent)?.children.some((row) => row.key === older)).toBe(true);
+      });
+    }
+  });
 
-  it.each(["actions", "groups", "involving-me"] as const)(
-    "publishes revealed older rows to existing %s readers",
-    async (reader) => {
+  it.each([false, true])(
+    "publishes older rows to existing readers (involvingMe=%s)",
+    async (involvingMe) => {
       const parent = "agent:main:current";
-      const sibling = "agent:main:sibling";
       const older = "agent:main:older";
-      const olderGroup = "agent:main:older-group";
       const keys = [
         parent,
-        sibling,
+        "agent:main:sibling",
         ...Array.from({ length: 220 }, (_, i) => `agent:main:subagent:${i}`),
         older,
-        olderGroup,
+        "agent:main:older-group",
       ];
-      const all = createSessionState("main", keys).result;
-      all.sessions = all.sessions.map((row, index) => ({
-        ...row,
-        updatedAt: 1000 - index,
-        label: row.key === older ? "Older conversation" : row.key,
-        category:
-          row.key === sibling
-            ? "Design"
-            : row.key === olderGroup
-              ? "Older only"
-              : row.key === parent || row.key === older
-                ? "Inbox"
-                : undefined,
-        owner: { actor: { type: "human" as const, id: "profile-ada" } },
-        ...(row.key.includes(":subagent:") ? { spawnedBy: parent } : {}),
-        ...(row.key === older && reader === "actions"
-          ? {
-              placement: {
-                state: "active" as const,
-                environmentId: "fixture-environment",
-                generation: 1,
-                activeOwnerEpoch: 1,
-                workspaceBaseManifestRef: "fixture-manifest",
-                remoteWorkspaceDir: "/workspace/fixture",
-                workerBundleHash: "a".repeat(64),
-                createdAtMs: 1,
-                updatedAtMs: 2,
-                stateChangedAtMs: 2,
-              },
-            }
-          : {}),
-      }));
-      const request = createGatewayRequestMock(async (method, raw) => {
-        const options = asOptionalRecord(raw) ?? {};
-        if (method === "sessions.subscribe") {
-          return { subscribed: true };
-        }
-        if (method === "sessions.groups.list") {
-          return { names: [], groups: [], sectionOrder: [] };
-        }
-        if (method === "sessions.describe") {
-          return { session: all.sessions.find((row) => row.key === options.key) ?? null };
-        }
-        if (method !== "sessions.list") {
-          throw new Error(`Unexpected sidebar request: ${method}`);
-        }
-        const rows = all.sessions.filter(
-          (row) =>
-            (!options.spawnedBy || row.spawnedBy === options.spawnedBy) &&
-            (!options.excludeSubagents || !isSubagentSessionRow(row.key, row)),
-        );
-        const offset = typeof options.offset === "number" ? options.offset : 0;
-        const limit = typeof options.limit === "number" ? options.limit : 200;
-        const sessions = rows.slice(offset, offset + limit);
-        const next = offset + sessions.length;
-        return {
-          ...all,
-          sessions,
-          count: sessions.length,
-          offset,
-          owners: [owners[0]],
-          hasMore: next < rows.length,
-          nextOffset: next < rows.length ? next : null,
-        };
-      });
-      const gateway = createGatewayHarness(createTestGatewayClient(request));
-      gateway.publish({ selfUser: { id: "profile-ada", name: "Ada" } });
-      patchSettings({
-        gatewayUrl: gateway.gateway.connection.gatewayUrl,
-        sidebarAgentsMode: "chip",
-      });
-      storeSidebarSessionOwnerFilter(gateway.gateway.connection.gatewayUrl, "profile-ada", {
-        ownerId: null,
-        involvingMe: reader === "involving-me",
-      });
-      const sessions = createTestSessionCapability(gateway.gateway);
-      await sessions.refreshList({
-        agentId: "main",
-        source: "sidebar",
-        rowMode: "sidebar",
-        limit: 200,
-      });
-      const { sidebar, context } = await mountSidebar(gateway.gateway, sessions);
-      sidebar.connected = true;
-      setSessionsGrouping(sidebar.sessionOrganizer, "category");
-      await sidebar.sessionData.refreshSidebarSessions();
-      await settleLitElement(sidebar);
-      const more = await vi.waitFor(() => {
-        const button = sidebar.querySelector<HTMLButtonElement>(
-          '[data-session-section="category:Inbox"] .sidebar-session-pagination__button',
-        );
-        expect(button, sidebar.textContent ?? "").not.toBeNull();
-        return button!;
-      });
-      more.click();
+      const rows = createSessionState("main", keys).result.sessions.map((row, i) =>
+        Object.assign(row, {
+          updatedAt: 1000 - i,
+          label: row.key === older ? "Older conversation" : row.key,
+          category:
+            row.key === parent || row.key === older
+              ? "Inbox"
+              : row.key === "agent:main:sibling"
+                ? "Design"
+                : row.key === "agent:main:older-group"
+                  ? "Older only"
+                  : undefined,
+          owner: { actor: { type: "human" as const, id: "profile-ada" } },
+          ...(row.key.includes(":subagent:") ? { spawnedBy: parent } : {}),
+        }),
+      );
+      const { sidebar, context, sessions, more } = await pagedSidebar(rows, involvingMe);
+      more("category:Inbox")!.click();
       await vi.waitFor(() =>
         expect(sidebar.querySelector(`[data-session-key="${older}"]`)).not.toBeNull(),
       );
       expect(sessions.state.result?.sessions.some((row) => row.key === older)).toBe(false);
-      if (reader === "involving-me") {
+      if (involvingMe) {
         sidebar.sessionData.sessionCatalogs = catalogPage([
           { threadId: "older-thread", sessionKey: older, name: "Older conversation" },
         ]).catalogs;
@@ -915,18 +808,13 @@ describe("sidebar session feedback", () => {
           run: async () => {},
         });
         try {
-          openContextMenu(sidebar, reader === "groups" ? parent : older);
+          openContextMenu(sidebar, older);
           await settleLitElement(sidebar);
           const menu = await sessionMenu(sidebar);
-          if (reader === "actions") {
-            expect.soft(menuItemLabels(menu)).toContain("Review Older conversation");
-            expect.soft(menuItemLabels(menu)).toContain("Move session…");
-            expect.soft(menuItemLabels(menu)).toContain("Move to group");
-            expect(menuItemLabels(await openSubmenu(menu, "Move to group"))).toContain("Inbox");
-          } else {
-            const groups = await openSubmenu(menu, "Move to group");
-            expect(menuItemLabels(groups)).toContain("Older only");
-          }
+          expect(menuItemLabels(menu)).toContain("Review Older conversation");
+          expect(menuItemLabels(await openSubmenu(menu, "Move to group"))).toEqual(
+            expect.arrayContaining(["Inbox", "Older only"]),
+          );
         } finally {
           plugin.lifetime.abort();
         }

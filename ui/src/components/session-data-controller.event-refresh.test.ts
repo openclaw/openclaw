@@ -520,7 +520,12 @@ describe("filtered sidebar session event refresh", () => {
     const next = createDeferred<Awaited<ReturnType<typeof list>>>();
     list.mockImplementation(() => next.promise);
     updateGateway({ phase: "connected" });
-    next.resolve(sessionPage(["agent:main:reconnected"]));
+    next.resolve({
+      ...sessionPage(["agent:main:reconnected"]),
+      totalCount: 1,
+      nextOffset: null,
+      hasMore: false,
+    });
     await controller.refreshSidebarSessions();
     expect(controller.sessionsResult?.sessions.map((row) => row.key)).toEqual([
       "agent:main:reconnected",
