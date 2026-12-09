@@ -6,6 +6,7 @@ import {
   createCodeModeTools,
 } from "./code-mode.js";
 import {
+  createCatalogCodeModeHarness,
   createCodeModeHarness,
   createHeadlessCodeModeHarness,
   expectCodeModeSharedBudget,
@@ -15,6 +16,7 @@ import {
   pluginToolWithExecute,
   resetCodeModeTestState,
   resultDetails,
+  resultText,
   testing,
   waitUntilCompleted,
   runUntilCompleted,
@@ -133,6 +135,33 @@ describe("Code Mode output provenance", () => {
       expect(result.toolCallCount).toBe(1);
     },
   );
+
+  it("renders shell results without dropping spill facts or command-authored footers", async () => {
+    const shell = pluginToolWithExecute("shell_like", "Shell-shaped result", async (_id, args) =>
+      jsonResult((args as { result: unknown }).result),
+    );
+    const h = createCatalogCodeModeHarness([shell]);
+    const render = async (result: Record<string, unknown>) =>
+      resultText(
+        await h.execute(`text(await shell_like(${JSON.stringify({ result })}));`, "render"),
+      );
+    expect(
+      await render({
+        status: "completed",
+        exitCode: 0,
+        aggregated: "(Command exited with code 7)",
+      }),
+    ).toBe("(Command exited with code 7)");
+    expect(
+      await render({
+        status: "completed",
+        exitCode: 0,
+        aggregated: "tail",
+        spill: { path: "/tmp/exec-full.txt", truncated: true },
+      }),
+    ).toBe("[earlier output omitted here; Full output: /tmp/exec-full.txt; file is partial]\ntail");
+    clearToolSearchCatalog(h.ctx);
+  });
 
   it("preserves emission-time conversion and marker-looking data", async () => {
     const literal = {

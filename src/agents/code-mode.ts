@@ -37,6 +37,7 @@ import { telemetry } from "./code-mode-state.js";
 import { captureAgentPluginRuntimeRefresh } from "./plugin-runtime-refresh.js";
 import type { AgentToolUpdateCallback } from "./runtime/index.js";
 import { executionTitleSchema } from "./schema/typebox.js";
+import { formatFullOutputFooter } from "./sessions/tools/tool-contracts.js";
 import { isCoreCodingSurfaceToolName } from "./tool-catalog.js";
 import { describeRequiredHumanActionTool } from "./tool-description-presets.js";
 import { resolveToolResultBudget } from "./tool-result-limits.js";
@@ -292,14 +293,19 @@ function renderModelValue(value: unknown): string {
     typeof value.aggregated === "string" &&
     "exitCode" in value
   ) {
+    const spill = isRecord(value.spill) ? value.spill : undefined;
     const notes =
       typeof value.output === "string"
         ? (/^(?:\[earlier output [^\n]*\]\n\n)+/u.exec(value.output)?.[0].trim() ?? "")
-        : "";
-    const lines = [
-      ...(notes ? [notes] : []),
-      value.aggregated.replace(/\n*\(Command exited with code -?\d+\)$/, "") || "(no output)",
-    ];
+        : typeof spill?.path === "string"
+          ? `[earlier output omitted here; ${formatFullOutputFooter(spill.path)}${spill.truncated ? "; file is partial" : ""}]`
+          : "";
+    const footer = `(Command exited with code ${String(value.exitCode)})`;
+    const output =
+      value.status === "completed" && value.exitCode !== 0 && value.aggregated.endsWith(footer)
+        ? value.aggregated.slice(0, -footer.length).replace(/\n{1,2}$/, "")
+        : value.aggregated;
+    const lines = [...(notes ? [notes] : []), output || "(no output)"];
     if (typeof value.exitCode === "number" && value.exitCode !== 0) {
       lines.push(`exit ${value.exitCode}`);
     } else if (value.exitSignal != null) {
