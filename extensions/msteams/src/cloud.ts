@@ -21,6 +21,8 @@ function normalizeOptionalServiceUrl(value: string | undefined): {
   if (!parsed) {
     return null;
   }
+  parsed.username = "";
+  parsed.password = "";
   parsed.hash = "";
   parsed.search = "";
   parsed.pathname = parsed.pathname.replace(/\/+$/, "");

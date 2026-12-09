@@ -714,5 +714,55 @@ describe("msteams graph helpers", () => {
       });
       expect(globalThis.fetch).toHaveBeenCalledTimes(2);
     });
+
+    it("redacts sensitive query parameters in Graph error messages", async () => {
+      mockTextFetchResponse("Unauthorized", { status: 401 });
+      const firstUrl = new URL("https://graph.microsoft.com/v1.0/items");
+      firstUrl.searchParams.set("sig", "qval-a");
+      firstUrl.searchParams.set("access_token", "qval-b");
+      firstUrl.searchParams.set("page", "2");
+      const err = await fetchGraphAbsoluteUrl({
+        token: graphToken,
+        url: firstUrl.href,
+      }).catch((e: unknown) => e);
+      expect(err).toBeInstanceOf(Error);
+      const message = (err as Error).message;
+      expect(message).toContain("graph.microsoft.com/v1.0/items");
+      expect(message).toContain("page=2");
+      expect(message).not.toContain("qval-a");
+      expect(message).not.toContain("qval-b");
+
+      mockTextFetchResponse("not-json", { status: 200 });
+      const secondUrl = new URL("https://graph.microsoft.com/v1.0/items");
+      secondUrl.searchParams.set("sig", "qval-c");
+      secondUrl.searchParams.set("token", "qval-d");
+      secondUrl.searchParams.set("page", "3");
+      const parseErr = await fetchGraphAbsoluteUrl({
+        token: graphToken,
+        url: secondUrl.href,
+      }).catch((e: unknown) => e);
+      expect(parseErr).toBeInstanceOf(Error);
+      const parseMessage = (parseErr as Error).message;
+      expect(parseMessage).toContain("graph.microsoft.com/v1.0/items");
+      expect(parseMessage).toContain("page=3");
+      expect(parseMessage).not.toContain("qval-c");
+      expect(parseMessage).not.toContain("qval-d");
+
+      mockTextFetchResponse("Bad Request", { status: 400 });
+      const relParams = new URLSearchParams();
+      relParams.set("sig", "qval-e");
+      relParams.set("token", "qval-f");
+      const relPath = `/teams?$filter=displayName%20eq%20'100%25%20Remote'&${relParams.toString()}`;
+      const encodedRelErr = await fetchGraphJson({
+        token: graphToken,
+        path: relPath,
+      }).catch((e: unknown) => e);
+      expect(encodedRelErr).toBeInstanceOf(Error);
+      const relMessage = (encodedRelErr as Error).message;
+      expect(relMessage).toContain("/teams");
+      expect(relMessage).not.toContain("Graph ***");
+      expect(relMessage).not.toContain("qval-e");
+      expect(relMessage).not.toContain("qval-f");
+    });
   });
 });

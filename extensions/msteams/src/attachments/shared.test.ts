@@ -13,6 +13,7 @@ import {
 } from "./html.js";
 import {
   encodeGraphShareId,
+  redactMSTeamsUrlForError,
   safeFetchWithPolicy,
   tryBuildGraphSharesUrlForSharedLink,
 } from "./shared.js";
@@ -88,6 +89,33 @@ function mockFetchWithRedirect(target: string, source = "https://teams.sharepoin
 }
 
 describe("safeFetch", () => {
+  it("redacts sensitive query params and userinfo when blocking initial URLs", async () => {
+    const fetchMock = vi.fn<typeof fetch>();
+    const blocked = new URL("https://evil.example.com/file.pdf");
+    blocked.username = "u1";
+    blocked.password = "p1";
+    blocked.searchParams.set("sig", "v1");
+    blocked.searchParams.set("token", "v2");
+    blocked.searchParams.set("view", "1");
+    const err = await safeFetch({ url: blocked.href, fetchFn: fetchMock }).catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(Error);
+    const message = (err as Error).message;
+    expect(message).toContain("Initial download URL blocked:");
+    expect(message).toContain("evil.example.com/file.pdf");
+    expect(message).toContain("view=1");
+    expect(message).not.toContain("p1");
+    expect(message).not.toContain("v1");
+    expect(message).not.toContain("v2");
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it("handles nullish or non-string URLs safely in redactMSTeamsUrlForError", () => {
+    expect(redactMSTeamsUrlForError(undefined)).toBe("undefined");
+    expect(redactMSTeamsUrlForError(null)).toBe("null");
+    expect(redactMSTeamsUrlForError(123)).toBe("123");
+    expect(redactMSTeamsUrlForError("")).toBe("");
+  });
+
   it.each([
     ["https://evil.example.com/steal", "allowlist"],
     ["http://internal.sharepoint.com/file", "https"],

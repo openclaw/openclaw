@@ -9,7 +9,7 @@ import {
 } from "openclaw/plugin-sdk/provider-http";
 import { fetchWithSsrFGuard, type OpenClawConfig } from "../runtime-api.js";
 import { resolveMSTeamsRuntimeAccount } from "./accounts.js";
-import { GRAPH_ROOT } from "./attachments/shared.js";
+import { GRAPH_ROOT, redactMSTeamsUrlForError } from "./attachments/shared.js";
 import { resolveMSTeamsSdkCloudOptions } from "./cloud.js";
 import {
   resolveMSTeamsRequestTimeoutMs,
@@ -61,6 +61,10 @@ export function escapeOData(value: string): string {
   return value.replace(/'/g, "''");
 }
 
+function formatGraphErrorLabel(prefix: string, target: unknown, baseUrl?: string): string {
+  return `${prefix} ${redactMSTeamsUrlForError(target, baseUrl)} failed`;
+}
+
 async function requestGraph(params: {
   token: string;
   path: string;
@@ -99,7 +103,11 @@ async function requestGraph(params: {
     if (!response.ok) {
       throw await createProviderHttpError(
         response,
-        `${params.errorPrefix ?? "Graph"} ${params.path} failed`,
+        formatGraphErrorLabel(
+          params.errorPrefix ?? "Graph",
+          params.path,
+          params.absoluteUrl ? undefined : (params.root ?? GRAPH_ROOT),
+        ),
       );
     }
     releaseInFinally = false;
@@ -134,7 +142,10 @@ export async function mutateGraphJson<T>(params: {
     root: params.beta ? GRAPH_BETA : undefined,
     errorPrefix,
   });
-  return readOptionalGraphJson<T>(response, `${errorPrefix} ${params.path} failed`);
+  return readOptionalGraphJson<T>(
+    response,
+    formatGraphErrorLabel(errorPrefix, params.path, params.beta ? GRAPH_BETA : GRAPH_ROOT),
+  );
 }
 
 export async function fetchGraphJson<T>(params: {
@@ -152,7 +163,10 @@ export async function fetchGraphJson<T>(params: {
       headers: params.headers,
       deadline: params.deadline,
     });
-    return await readOptionalGraphJson<T>(res, `Graph ${params.path} failed`);
+    return await readOptionalGraphJson<T>(
+      res,
+      formatGraphErrorLabel("Graph", params.path, GRAPH_ROOT),
+    );
   } finally {
     assertReadAuthority?.();
   }
@@ -170,7 +184,7 @@ export async function fetchGraphAbsoluteUrl<T>(params: { token: string; url: str
       path: params.url,
       absoluteUrl: params.url,
     });
-    return await readProviderJsonResponse<T>(response, `Graph ${params.url} failed`);
+    return await readProviderJsonResponse<T>(response, formatGraphErrorLabel("Graph", params.url));
   } finally {
     assertReadAuthority?.();
   }

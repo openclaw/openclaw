@@ -1,5 +1,6 @@
 import { Buffer } from "node:buffer";
 import { responseWithRelease } from "openclaw/plugin-sdk/fetch-runtime";
+import { redactSensitiveUrlLikeString } from "openclaw/plugin-sdk/gateway-runtime";
 import {
   buildHostnameAllowlistPolicyFromSuffixAllowlist as resolveMediaSsrfPolicy,
   isHttpsUrlAllowedByHostnameSuffixAllowlist as isUrlAllowed,
@@ -143,6 +144,18 @@ export function isRedirectStatus(status: number): boolean {
   return status === 301 || status === 302 || status === 303 || status === 307 || status === 308;
 }
 
+export function redactMSTeamsUrlForError(value: unknown, baseUrl?: string): string {
+  if (typeof value !== "string") {
+    return String(value);
+  }
+  if (baseUrl && value.startsWith("/")) {
+    const normalizedBase = baseUrl.replace(/\/+$/, "");
+    const redacted = redactSensitiveUrlLikeString(`${normalizedBase}${value}`);
+    return redacted.startsWith(normalizedBase) ? redacted.slice(normalizedBase.length) : redacted;
+  }
+  return redactSensitiveUrlLikeString(value);
+}
+
 /**
  * Fetch a URL with redirect: "manual", validating each redirect target
  * against the hostname allowlist and DNS-resolved IP (anti-SSRF).
@@ -163,7 +176,7 @@ export async function safeFetchWithPolicy(params: {
   const currentUrl = params.url;
 
   if (!isUrlAllowed(currentUrl, allowHosts)) {
-    throw new Error(`Initial download URL blocked: ${currentUrl}`);
+    throw new Error(`Initial download URL blocked: ${redactMSTeamsUrlForError(currentUrl)}`);
   }
 
   // Authorization is only allowed on explicitly auth-allowlisted hosts, including

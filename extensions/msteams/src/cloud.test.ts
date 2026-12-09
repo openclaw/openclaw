@@ -74,4 +74,36 @@ describe("proactive service URL boundary", () => {
       ).not.toThrow();
     },
   );
+
+  it("strips embedded userinfo credentials from service URLs in boundary errors", () => {
+    const storedUrl = new URL("https://other.example/teams");
+    storedUrl.username = "u1";
+    storedUrl.password = "p1";
+    storedUrl.searchParams.set("sig", "v1");
+    expect(() =>
+      validateMSTeamsProactiveServiceUrlBoundary({
+        cloud: "Public",
+        conversationId,
+        configuredServiceUrl: undefined,
+        storedServiceUrl: storedUrl.href,
+      }),
+    ).toThrow(/https:\/\/other\.example\/teams/);
+    const configuredUrl = new URL("https://msteams.botframework.azure.cn/teams");
+    configuredUrl.username = "u2";
+    configuredUrl.password = "p2";
+    try {
+      validateMSTeamsProactiveServiceUrlBoundary({
+        cloud: "Public",
+        conversationId,
+        configuredServiceUrl: configuredUrl.href,
+        storedServiceUrl: publicUrl,
+      });
+      expect.unreachable("expected boundary error");
+    } catch (err) {
+      const message = err instanceof Error ? err.message : String(err);
+      expect(message).toContain("https://msteams.botframework.azure.cn/teams");
+      expect(message).not.toContain("u2");
+      expect(message).not.toContain("p2");
+    }
+  });
 });
