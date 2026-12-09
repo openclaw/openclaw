@@ -17,6 +17,7 @@ public enum OpenClawChatMediaArtifactLoader {
         response: ArtifactsDownloadResult,
         kind: OpenClawChatMediaKind,
         playback: OpenClawChatPlaybackMode?,
+        identifyBufferedMedia: (@Sendable (Data) -> String?)? = nil,
         source: @Sendable (String) async throws -> Source) async throws -> OpenClawChatLoadedMedia
     {
         let declaredMIME = response.artifact.mimetype?.lowercased()
@@ -54,8 +55,15 @@ public enum OpenClawChatMediaArtifactLoader {
         guard (200..<300).contains(http.statusCode) else {
             throw LoadError.requestFailed(statusCode: http.statusCode)
         }
-        guard let mimeType = http.mimeType?.lowercased(), kind.acceptsMIMEType(mimeType) else {
-            throw LoadError.unsupportedMediaType
+        let mimeType: String
+        if let identifyBufferedMedia {
+            guard let identified = identifyBufferedMedia(data) else { throw LoadError.unsupportedMediaType }
+            mimeType = identified
+        } else {
+            guard let declared = http.mimeType?.lowercased(), kind.acceptsMIMEType(declared) else {
+                throw LoadError.unsupportedMediaType
+            }
+            mimeType = declared
         }
         if canStream {
             return .stream(OpenClawChatMediaStream(

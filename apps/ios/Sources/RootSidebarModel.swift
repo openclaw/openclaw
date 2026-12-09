@@ -116,16 +116,27 @@ extension NodeAppModel {
         // ui/src/lib/sessions/session-list-query.ts:54: lists ask for titles derived from the first message.
         var params = base.params
         params["includeDerivedTitles"] = AnyCodable(true)
-        let request = OpenClawChatGatewayRequest(
-            method: base.method, params: params, timeoutMs: base.timeoutMs)
+        if limit > 1 { params["ifRowsRevision"] = AnyCodable("") }
+        func requestPage(_ params: [String: AnyCodable]) async throws -> OpenClawChatSessionsListResponse {
+            try await self.operatorSession.request(
+                method: base.method,
+                params: params,
+                timeoutMs: base.timeoutMs,
+                ifCurrentRoute: route,
+                as: OpenClawChatSessionsListResponse.self)
+        }
         let response: Result<OpenClawChatSessionsListResponse, Error>
         do {
-            response = try await .success(self.operatorSession.request(
-                method: request.method,
-                params: request.params,
-                timeoutMs: request.timeoutMs,
-                ifCurrentRoute: route,
-                as: OpenClawChatSessionsListResponse.self))
+            do {
+                response = try await .success(requestPage(params))
+            } catch let error as GatewayResponseError where
+                params["ifRowsRevision"] != nil && error.method == "sessions.list" &&
+                error.code == "INVALID_REQUEST" &&
+                error.message == "invalid sessions.list params: at root: unexpected property 'ifRowsRevision'"
+            {
+                params.removeValue(forKey: "ifRowsRevision")
+                response = try await .success(requestPage(params))
+            }
         } catch {
             response = .failure(error)
         }
@@ -210,6 +221,8 @@ extension NodeAppModel {
 @Observable
 final class RootSidebarModel {
     static let sessionLimit = 200
+
+    @ObservationIgnored lazy var familyExpansion = SidebarFamilyExpansion()
 
     private(set) var sessions: [OpenClawChatSessionEntry] = [] {
         didSet {
