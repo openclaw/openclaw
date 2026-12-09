@@ -389,11 +389,18 @@ export async function buildProbeTargets(params: {
 
     for (const profileId of filteredProfiles) {
       const profile = store.profiles[profileId];
+      const profileModel = selectProbeModel({
+        provider: providerKey,
+        candidates,
+        catalog,
+        config: cfg,
+        profile,
+      });
       const mode = profile?.type;
       const label = resolveAuthProfileDisplayLabel({ cfg, store, profileId });
       const target: AuthProbeTarget = {
         provider: providerKey,
-        model,
+        model: profileModel,
         profileId,
         label,
         source: "profile",
@@ -463,7 +470,7 @@ export async function buildProbeTargets(params: {
         results.push(buildProbeResult(target, { status: "unknown", ...issue }));
         continue;
       }
-      if (selectedProfileApi && model) {
+      if (selectedProfileApi && profileModel) {
         // Only the pinned, saved Messages route has a verified single-request transport.
         if (
           profile?.provider === providerKey &&
@@ -473,12 +480,17 @@ export async function buildProbeTargets(params: {
           !store.runtimeExternalProfileIds?.includes(profileId)
         ) {
           target.recovery = {
-            ...prepareAuthProfileModelProbe({ store, profileId, modelId: model.model, agentDir }),
+            ...prepareAuthProfileModelProbe({
+              store,
+              profileId,
+              modelId: profileModel.model,
+              agentDir,
+            }),
             api: selectedProfileApi,
           };
         }
         const view = target.recovery?.authStore ?? store;
-        if (isProfileInCooldown(view, profileId, undefined, model.model)) {
+        if (isProfileInCooldown(view, profileId, undefined, profileModel.model)) {
           const reason =
             resolveProfilesUnavailableReason({ store, profileIds: [profileId] }) ?? "unknown";
           results.push(

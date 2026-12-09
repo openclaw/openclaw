@@ -25,6 +25,7 @@ import {
 } from "../plugins/plugin-native-reference.js";
 import { withPluginSourceCaptureDirectory } from "../plugins/plugin-package-metadata-capture.js";
 import { planRuntimePluginDiscovery } from "../plugins/provider-discovery.js";
+import { resolveLoadedProviderRuntimePlugin } from "../plugins/provider-hook-runtime.js";
 import { getLiveCatalogRetainedData } from "../plugins/provider-live-catalog-cache.js";
 import { restorePreparedSyntheticAuthFacts } from "../plugins/provider-synthetic-auth.js";
 import { manifestPluginResolvesRuntimeModelCatalogAugment } from "../plugins/providers.js";
@@ -522,6 +523,28 @@ async function runCatalogRequest(
       pluginCatalogs: source.pluginCatalogs,
       configuredRuntimeModels: facts.configuredRuntimeModels,
       credentials: catalogCredentials,
+      oauthRefreshProviders: withPluginRuntimeGenerationScope(pluginGenerationScope, () =>
+        [
+          ...new Set(
+            pluginGenerationScope.pluginRegistry.providers.flatMap(({ provider }) =>
+              provider.refreshOAuth ? [normalizeProviderId(provider.id)] : [],
+            ),
+          ),
+        ]
+          .toSorted()
+          .filter((provider) => {
+            try {
+              const owner = resolveLoadedProviderRuntimePlugin({
+                provider,
+                config: value.input.config,
+                workspaceDir: value.input.workspaceDir,
+              });
+              return typeof owner?.refreshOAuth === "function" && !owner.isOAuthRefreshConfigured;
+            } catch {
+              return false;
+            }
+          }),
+      ),
       providerAuthLabels:
         authLabelProviders.length === 0
           ? new Map()

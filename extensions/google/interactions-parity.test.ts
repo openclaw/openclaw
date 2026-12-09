@@ -76,6 +76,46 @@ describe("Google Interactions provider parity", () => {
     expect(headers.has("x-goog-api-key")).toBe(false);
   });
 
+  it("preserves a plan allowance decision and reset without rotating to an API key", async () => {
+    vi.stubEnv("GEMINI_API_KEYS", "synthetic-paid-key");
+    const fetch = vi.fn<typeof globalThis.fetch>(async () =>
+      Response.json(
+        {
+          error: {
+            code: 429,
+            message: "Request cannot be served.",
+            details: [
+              {
+                "@type": "type.googleapis.com/google.rpc.QuotaFailure",
+                violations: [{ quotaId: "PlanTokensPerMonth" }],
+              },
+              { "@type": "type.googleapis.com/google.rpc.RetryInfo", retryDelay: "1051200s" },
+            ],
+          },
+        },
+        { status: 429 },
+      ),
+    );
+    vi.stubGlobal("fetch", fetch);
+    const streamFn = select(model);
+    assert(streamFn);
+    const result = await (
+      await streamFn(model, context, { apiKey: JSON.stringify({ token: "synthetic-plan-token" }) })
+    ).result();
+    expect(result.retryAfterMs).toBe(1_051_200_000);
+    expect(
+      buildGoogleProvider().formatUserFacingError?.({
+        errorMessage: result.errorMessage ?? "",
+        code: result.errorCode,
+        errorType: result.errorType,
+      }),
+    ).toBe(
+      "You've used your Google AI Ultra plan allowance for Gemini in OpenClaw. It refreshes in 12 days, 4 hours. Until then, use a Gemini API key.",
+    );
+    expect(fetch).toHaveBeenCalledTimes(1);
+    expect(fetch.mock.calls[0]?.[0]).toContain("/interactions:createPerUserQuota");
+  });
+
   it.each([
     ["none", "none"],
     ["required", "any"],
