@@ -570,12 +570,12 @@ it("keeps a saved decision’s original date and category alongside its explicit
     );
     expect(result.completed).toEqual(index === 0 ? [] : [rowRef]);
     expect([...checkpoints.values()]).toEqual(index === 0 ? before : [listedHash]);
-    const { hits } = await f.service.grep(
+    const { hits: passageHits } = await f.service.grep(
       { query: index === 0 ? "Northfield" : "Solarrow", kind: "claim" },
       f.tool,
     );
     const read = await f.service.record_detail(
-      { id: hits[0]!.record.id, includeEvidence: true, maxEvidenceChars: 20000 },
+      { id: passageHits[0]!.record.id, includeEvidence: true, maxEvidenceChars: 20000 },
       f.tool,
     );
     expect(read.evidence?.[0]).toMatchObject({ verified: true, excerpt: passages?.[index] });

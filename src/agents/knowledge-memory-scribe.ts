@@ -123,7 +123,9 @@ export class MemoryScribeWork {
         file.passage === part.passage
       ) {
         file.passage++;
-        if (!progress.noDurableFacts) file.hasSavedPassage = true;
+        if (!progress.noDurableFacts) {
+          file.hasSavedPassage = true;
+        }
       }
     }
     if (completedFile) {
