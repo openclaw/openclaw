@@ -7,6 +7,7 @@ import {
   readStringValue,
 } from "@openclaw/normalization-core/string-coerce";
 import { z } from "zod";
+import { resolveStateDir } from "../config/state-dir.js";
 import { DEFAULT_AGENT_ID } from "../routing/session-key.js";
 import type {
   ExecApprovalsAgent,
@@ -16,7 +17,7 @@ import type {
   ExecSecurity,
 } from "./exec-approvals-core.js";
 import type { ExecAllowlistEntry } from "./exec-approvals.types.js";
-import { expandHomePrefix, resolveHomeRelativePath } from "./home-dir.js";
+import { resolveHomeRelativePath } from "./home-dir.js";
 
 const execSecuritySchema = z.enum(["allowlist", "full", "deny"]);
 const execAskSchema = z.enum(["always", "off", "on-miss"]);
@@ -95,7 +96,6 @@ export const DEFAULT_SECURITY: ExecSecurity = "full";
 export const DEFAULT_ASK: ExecAsk = "off";
 export const DEFAULT_EXEC_APPROVAL_ASK_FALLBACK: ExecSecurity = "deny";
 export const DEFAULT_AUTO_ALLOW_SKILLS = false;
-const DEFAULT_EXEC_APPROVALS_STATE_DIR = "~/.openclaw";
 const EXEC_APPROVALS_FILE = "exec-approvals.json";
 const EXEC_APPROVALS_SOCKET = "exec-approvals.sock";
 function resolveExecApprovalsStateDir(env: NodeJS.ProcessEnv = process.env): {
@@ -110,9 +110,10 @@ function resolveExecApprovalsStateDir(env: NodeJS.ProcessEnv = process.env): {
       displayPath: resolved,
     };
   }
+  const stateDir = resolveStateDir(env);
   return {
-    path: expandHomePrefix(DEFAULT_EXEC_APPROVALS_STATE_DIR, { env }),
-    displayPath: DEFAULT_EXEC_APPROVALS_STATE_DIR,
+    path: stateDir,
+    displayPath: env.OPENCLAW_HOME?.trim() ? stateDir : `~/${path.basename(stateDir)}`,
   };
 }
 
@@ -127,9 +128,7 @@ export function resolveExecApprovalsSocketPath(env: NodeJS.ProcessEnv = process.
 export function resolveExecApprovalsDisplayPath(env: NodeJS.ProcessEnv = process.env): string {
   const stateDir = resolveExecApprovalsStateDir(env).displayPath;
   const locator = path.join("state", "openclaw.sqlite#exec_approvals_config");
-  return stateDir === DEFAULT_EXEC_APPROVALS_STATE_DIR
-    ? `${stateDir}/${locator}`
-    : path.join(stateDir, locator);
+  return stateDir.startsWith("~/") ? `${stateDir}/${locator}` : path.join(stateDir, locator);
 }
 
 export function createFailClosedExecApprovalsFallback(): ExecApprovalsFile {
