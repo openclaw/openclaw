@@ -9,6 +9,7 @@ import {
 import { signalPtySessionTree } from "./kill-tree.js";
 import { prepareAgentCoreDumpLimit } from "./linux-core-dump.js";
 import { getAgentExecCgroup, type ProcessExecutionIntent } from "./linux-exec-cgroup.js";
+import { recordUnobservedProcessExecution } from "./process-execution-witness.js";
 import { resolvePtyTerminalName, setPtyTerminalName } from "./pty-terminal-name.js";
 import { getSpawnBroker } from "./spawn-broker/context.js";
 import { prepareChildProcessSpawnRecorder } from "./spawn-diagnostics.js";
@@ -104,6 +105,7 @@ export async function spawnTerminalPty(
     // The broker launches the existing helper, which owns PTY I/O and exec cgroup placement.
     const { spawnNodeTerminalPty } = await import("./terminal-pty-node.js");
     assertCurrent();
+    recordUnobservedProcessExecution();
     const pty = await spawnNodeTerminalPty(
       params,
       assertCurrent,
@@ -143,6 +145,7 @@ export async function prepareTerminalPty(
     // node-pty always exports the child's working directory as PWD.
     bunEnv.PWD = params.cwd ?? process.cwd();
     return () => {
+      recordUnobservedProcessExecution();
       const pty = spawnBunTerminalPty({
         ...params,
         file: limited.command,
@@ -187,6 +190,7 @@ export async function prepareTerminalPty(
     };
   })();
   return () => {
+    recordUnobservedProcessExecution();
     const pty = spawn(invocation.file, invocation.args, {
       name: terminalName,
       cols: params.cols,

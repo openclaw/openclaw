@@ -61,6 +61,7 @@ export function createWorkerEnvironmentService(options: WorkerEnvironmentService
   const scope = scheduler.scope();
   const warn = (message: string) => options.logger?.warn(message);
   const operations = new KeyedAsyncQueue();
+  const turnReceipts = new KeyedAsyncQueue();
   const activeOperations = new Set<Promise<unknown>>();
   const inferenceCancellations = new Set<Promise<unknown>>();
   const retainInferenceCancellation = (operation: Promise<unknown>) => {
@@ -254,7 +255,9 @@ export function createWorkerEnvironmentService(options: WorkerEnvironmentService
     inference,
     isStopping: () => stopping,
     now,
-    withLock,
+    // Live/transcript settlement stays FIFO without joining provider network waits.
+    withTurnLock: (environmentId, task) =>
+      trackOperation(turnReceipts.enqueue(environmentId, task)),
   });
 
   const reconcileEnvironmentCore = async (
@@ -705,12 +708,26 @@ export function createWorkerEnvironmentService(options: WorkerEnvironmentService
       abandonment?: WorkerEnvironmentAbandonment,
       forceAbandon?: () => Promise<void>,
       authorize?: () => void,
-    ) =>
-      environmentAccess.project(
+    ) => {
+      const cancellation = preparedPool.cancelActivePreparation(environmentId, authorize);
+      if (cancellation) {
+        await cancellation;
+      }
+      return environmentAccess.project(
         await providerLifecycle.destroy(environmentId, { abandonment, forceAbandon, authorize }),
-      ),
+      );
+    },
     reclaim: async (environmentId: string) =>
       environmentAccess.project(await providerLifecycle.reclaim(environmentId)),
+    recoverDisconnectedNode: (environmentId: string, ownerEpoch: number) =>
+      trackOperation(
+        providerLifecycle.recoverDisconnectedNode(environmentId, ownerEpoch).then((outcome) => {
+          if (outcome === "retired") {
+            schedulePreparedRefill();
+          }
+          return outcome;
+        }),
+      ),
     requestDestroy: async (environmentId: string) =>
       environmentAccess.project(
         await providerLifecycle.destroy(environmentId, { retryRequested: false }),

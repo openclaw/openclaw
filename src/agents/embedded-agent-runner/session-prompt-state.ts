@@ -291,27 +291,7 @@ export function readSessionPinnedToolNames(
   return known?.tools && new Set(known.tools.map((tool) => tool.name));
 }
 
-/**
- * Appends an on-demand tool, first called by name in this series, after the pinned definitions,
- * so the provider tool list changes once, at the next turn. Compaction, `/new`, `/reset` and a
- * model change start a new pin without it.
- */
-export function promoteSessionTool(
-  state: EmbeddedSessionPromptState,
-  tool: Pick<AnyAgentTool, "name" | "description" | "parameters">,
-): boolean {
-  const surface = state.pendingToolSurface ?? state.toolSurface;
-  if (!surface?.tools || surface.tools.some((pin) => pin.name === tool.name)) {
-    return false;
-  }
-  state.pendingToolSurface = {
-    ...surface,
-    tools: [...surface.tools, describeSessionToolDefinition(tool)],
-  };
-  return true;
-}
-
-/** Async discovery cannot rewrite an established listing before a config/tool refresh. */
+/** Discovery refreshes execution, not an established series' publication definition. */
 export function prepareSessionPublicationToolListing(
   params: Omit<ToolSurfaceInput, "entries"> & {
     getEntries: () => SessionEntry[];
@@ -328,27 +308,21 @@ export function prepareSessionPublicationToolListing(
     entries: params.getEntries(),
   });
   const previous = known?.publicationListing;
+  const pinnedDefinition = known?.tools?.find((tool) => tool.name === current.name);
   const listing =
-    previous && previous.scope === scope && !params.refresh
+    previous && (known?.tools !== undefined || (previous.scope === scope && !params.refresh))
       ? previous
       : {
           scope,
-          ...describeSessionToolDefinition(current),
+          ...(pinnedDefinition ?? describeSessionToolDefinition(current)),
           label: current.label,
           async: current.async,
           catalogMode: current.catalogMode,
         };
   if (listing !== previous) {
-    const { name, description, parameters } = listing;
     params.state.pendingToolSurface = {
-      routeKey: params.routeKey,
-      historyId,
-      toolPolicy: params.toolPolicy,
-      tools: known?.tools?.map((tool) =>
-        tool.name === name ? { name, description, parameters } : tool,
-      ),
+      ...(known ?? { routeKey: params.routeKey, historyId, toolPolicy: params.toolPolicy }),
       publicationListing: listing,
-      requesterMcpListingKey: known?.requesterMcpListingKey,
     };
   }
   const { scope: _scope, ...pin } = listing;
@@ -405,34 +379,20 @@ function describeToolDefinitionDrift(pin: ToolDefinition, tool: AnyAgentTool): s
  * A turn that builds a pinned tool differently is served the pinned bytes on every listing.
  */
 export function prepareSessionToolSurface(
-  params: ToolSurfaceInput & {
-    admitNewTools?: boolean;
-    sessionId?: string;
-    requesterMcpListingKey?: string;
-  },
+  params: ToolSurfaceInput & { sessionId?: string; requesterMcpListingKey?: string },
 ): AnyAgentTool[] {
   const { known, historyId } = resolveSessionToolSurface(params);
-  // A turn without a requester has no new account observation. Keep the declarations, not the executors.
+  // A turn without a requester has no new account observation. Keep declarations, not executors.
   const requesterMcpListingKey = params.requesterMcpListingKey ?? known?.requesterMcpListingKey;
   let pinned = requesterMcpListingKey === known?.requesterMcpListingKey ? known?.tools : undefined;
   const previous = new Map(pinned?.map((pin) => [pin.name, pin]));
-  // Surfaces that still filter per turn admit tools the pin lacks. A pinned name keeps the
-  // definition its series first sent until compaction, a route or tool policy change.
-  const admitted =
-    !pinned || params.admitNewTools ? params.tools.filter((tool) => !previous.has(tool.name)) : [];
   const reported = params.sessionId
     ? (reportedToolDefinitionDrift.get(params.sessionId) ?? new Set<string>())
     : new Set<string>();
   for (const tool of params.tools) {
     const pin = previous.get(tool.name);
-    // Computer discovery supplies live facts, never a new session definition. A promoted
-    // on-demand tool keeps the definition its first direct call sent.
-    if (
-      !pin ||
-      tool.name === "computer" ||
-      tool.catalogMode === "on-demand" ||
-      reported.has(tool.name)
-    ) {
+    // Computer discovery supplies live facts, never a new session definition.
+    if (!pin || tool.name === "computer" || reported.has(tool.name)) {
       continue;
     }
     const fields = describeToolDefinitionDrift(pin, tool);
@@ -448,12 +408,10 @@ export function prepareSessionToolSurface(
     reportedToolDefinitionDrift.set(params.sessionId, reported);
     pruneMapToMaxSize(reportedToolDefinitionDrift, MAX_SESSION_PROMPT_STATES);
   }
-  if (!pinned || admitted.length > 0) {
-    const definitions = new Map([
-      ...previous,
-      ...admitted.map((tool) => [tool.name, describeSessionToolDefinition(tool)] as const),
-    ]);
-    pinned = [...definitions.values()].toSorted((a, b) => a.name.localeCompare(b.name));
+  if (!pinned) {
+    pinned = params.tools
+      .map(describeSessionToolDefinition)
+      .toSorted((a, b) => a.name.localeCompare(b.name));
     params.state.pendingToolSurface = {
       routeKey: params.routeKey,
       historyId,

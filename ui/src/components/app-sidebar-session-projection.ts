@@ -7,6 +7,8 @@ import { rosterActivityStore } from "../lib/agents/roster-activity-store.ts";
 import type { SessionOwnerOption } from "../lib/session-owner.ts";
 import {
   groupSidebarSessionRows,
+  projectSessionGroupId,
+  splitSidebarProjectRows,
   type SidebarSessionSection,
   type SidebarSessionsGrouping,
 } from "../lib/sessions/grouping.ts";
@@ -64,6 +66,7 @@ type SidebarProjectionInput = {
   personalPins?: readonly SidebarRecentSession[];
   pinTime?: number;
   grouping: SidebarSessionsGrouping;
+  nestProjectGroups?: boolean;
   knownGroups: string[] | undefined;
   selfOwnerId?: string | null;
   catalogIds?: readonly string[];
@@ -160,6 +163,7 @@ function sameVisibleRows(a: readonly SidebarRecentSession[], b: readonly Sidebar
 }
 
 export class SidebarSessionProjection {
+  private readonly mainRowMemo = new SidebarProjectionMemo<GatewaySessionRow | null>();
   // Record frame admission only; owner.updated can precede child DOM bindings.
   #publishedSessionPresentation: readonly unknown[] | undefined;
   readonly #helloPresentation = new SidebarProjectionMemo<unknown>();
@@ -414,9 +418,10 @@ export class SidebarSessionProjection {
     lineage: GatewaySessionRow | null,
   ): GatewaySessionRow | null {
     return (
-      (lineage ? [...rows, lineage] : rows).find((row) =>
-        areUiSessionKeysEquivalent(row.key, mainKey),
-      ) ?? null
+      this.mainRowMemo.read(
+        () => [rows, mainKey],
+        () => rows.find((row) => areUiSessionKeysEquivalent(row.key, mainKey)) ?? null,
+      ) ?? (lineage && areUiSessionKeysEquivalent(lineage.key, mainKey) ? lineage : null)
     );
   }
 
@@ -669,7 +674,17 @@ export class SidebarSessionProjection {
       needsListButton &&= collapsed
         ? !flatOther || input.sortMode === "people"
         : !canReadRoster && visible.length === totalRowCount;
-      visibleRows.push(...visible);
+      if (input.nestProjectGroups && section.project && visible.length > 0) {
+        const { direct, groups } = splitSidebarProjectRows(visible);
+        visibleRows.push(...direct);
+        for (const [category, rows] of groups) {
+          if (!input.collapsedSections.has(projectSessionGroupId(section.project.path, category))) {
+            visibleRows.push(...rows);
+          }
+        }
+      } else {
+        visibleRows.push(...visible);
+      }
       this.#stickySections.set(section.id, new Set(visible.map((row) => row.key)));
       return Object.assign(section, {
         totalRowCount,

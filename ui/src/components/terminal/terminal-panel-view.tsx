@@ -76,7 +76,9 @@ function UploadLayer(props: { state: TerminalPanelViewState }) {
             >
               <span
                 class="tp-upload-progress__fill"
-                style={{ width: `${(current().completed / current().total) * 100}%` }}
+                style={{
+                  transform: `translateX(${(current().completed / current().total - 1) * 100}%)`,
+                }}
               />
               <Show when={current().state === "uploading"}>
                 <span class="tp-upload-progress__activity" />

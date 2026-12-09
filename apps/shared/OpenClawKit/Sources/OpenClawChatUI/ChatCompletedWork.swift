@@ -84,10 +84,11 @@ extension ChatTranscriptRow {
                   Self.isOpenAIWork(turn)
             else {
                 #if os(iOS)
-                if liveTurns.contains(index), !liveToolRunIDs.isEmpty {
+                if liveTurns.contains(index) {
+                    // Streaming reply text ends the working indicator's tool stretch, not earlier activity groups.
                     let parts = turn.flatMap { row -> [Self] in
                         guard case let .message(message) = row, let runID = message.workRunID,
-                              liveToolRunIDs.contains(runID) else { return [row] }
+                              activeRunIDs.contains(runID) else { return [row] }
                         return message.workPresentationParts.map(Self.message)
                     }
                     // Claude CLI history rows carry no run ID. Inside the turn the narrated run's input

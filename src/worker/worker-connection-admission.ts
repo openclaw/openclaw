@@ -26,6 +26,7 @@ import {
   WorkerConnectionEndpointError,
 } from "./worker-connection-endpoint.js";
 import { closeInvalidWorkerFrame } from "./worker-connection-frames.js";
+import { logWorkerStartupPhase } from "./worker-startup-timing.js";
 
 type WorkerConnectionAttemptOptions = {
   attemptTimeoutMs: number;
@@ -78,6 +79,7 @@ export function connectWorkerConnectionAttempt(
     ...target.options,
     maxPayload: WORKER_PROTOCOL_MAX_INFERENCE_PAYLOAD_BYTES,
   };
+  logWorkerStartupPhase("connect-start");
   const socket = connectionOptions.createSocket
     ? connectionOptions.createSocket(target.url, socketOptions)
     : new WebSocket(target.url, socketOptions);
@@ -127,6 +129,7 @@ export function connectWorkerConnectionAttempt(
       }
     });
     socket.on("open", () => {
+      logWorkerStartupPhase("socket-open");
       if (!isActive()) {
         socket.close();
         return;
@@ -149,13 +152,24 @@ export function connectWorkerConnectionAttempt(
             new WorkerConnectionInterruptedError(`admission send failed: ${error.message}`),
           );
           socket.terminate();
+        } else if (isActive()) {
+          connectionOptions.onHelloSent?.();
         }
       });
+      logWorkerStartupPhase("hello-sent");
     });
     socket.on("message", (data: RawData) => {
       // Closing sockets can still deliver buffered frames after local stop or invalid input.
       if (!isActive()) {
         return;
+      }
+      if (admission === "pending") {
+        logWorkerStartupPhase(
+          "hello-frame-received",
+          Array.isArray(data)
+            ? data.reduce((total, part) => total + part.byteLength, 0)
+            : data.byteLength,
+        );
       }
       const parsed = parseFrame(data);
       if (!parsed.ok) {
@@ -185,6 +199,7 @@ export function connectWorkerConnectionAttempt(
           rejectAttempt(new WorkerAdmissionError("invalid-handshake", false));
           return;
         }
+        logWorkerStartupPhase("hello-ok-received");
         admission = "accepted";
         if (attemptTimeout) {
           clearTimeout(attemptTimeout);

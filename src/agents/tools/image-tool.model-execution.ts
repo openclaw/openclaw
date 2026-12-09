@@ -197,7 +197,10 @@ export async function runImagePrompt(params: {
         // Keep a URL and its headers together. A profile-only match does not redirect the image.
         const endpointEntry =
           exact?.baseUrl?.trim() ||
-          (media?.image?.baseUrl?.trim() && (exact?.headers || exact?.request?.headers))
+          (media?.image?.baseUrl?.trim() &&
+            (exact?.headers ||
+              exact?.request?.headers ||
+              exact?.request?.auth?.mode === "authorization-bearer"))
             ? exact
             : matches?.find((entry) => !entry.model?.trim());
         // Endpoint and timeout defaults may match a whole provider; credentials belong to an exact model entry.

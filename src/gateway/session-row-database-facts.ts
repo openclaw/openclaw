@@ -25,6 +25,7 @@ import {
   type SessionRowStore,
 } from "./session-row-projection-record.js";
 import { prepareSessionRowSharedFacts } from "./session-row-projection-shared-facts.js";
+import { owesSessionRowTranscriptFacts } from "./session-row-transcript-preview.js";
 
 /** Worker read owners retain each physical source through current row-facts installation. */
 export async function withSessionRowDatabaseFacts(
@@ -37,6 +38,8 @@ export async function withSessionRowDatabaseFacts(
     cfg: OpenClawConfig;
     env: NodeJS.ProcessEnv;
     selected?: ReadonlySet<string>;
+    /** Exact display reads derive transcript facts the durable cache misses. */
+    transcript?: boolean;
   },
   consume: {
     refreshPending: (ids: readonly string[]) => boolean;
@@ -63,7 +66,8 @@ export async function withSessionRowDatabaseFacts(
     if (
       facts &&
       isPreparedSessionRowDatabaseFacts(facts) &&
-      canRetainSessionRowRuntimeOwnership(facts)
+      canRetainSessionRowRuntimeOwnership(facts) &&
+      !(owner.transcript && owesSessionRowTranscriptFacts(facts))
     ) {
       retained.set(id, facts);
     }
@@ -106,16 +110,23 @@ export async function withSessionRowDatabaseFacts(
       };
       groups.set(key, group);
     }
-    if (!row.retainedDatabaseFacts) {
+    // Retained publications keep shared facets but a display read may still owe transcript facts.
+    const previous = row.retainedDatabaseFacts;
+    if (!previous || (owner.transcript && owesSessionRowTranscriptFacts(previous))) {
       const facts = readSessionActorRowFacts({
         path: group.database.path,
         sessionKey: row.key,
       });
-      if (facts?.transcriptHasMessages !== undefined) {
+      if (
+        facts &&
+        (owner.transcript
+          ? !owesSessionRowTranscriptFacts(facts)
+          : facts.transcriptHasMessages !== undefined)
+      ) {
         actorFacts.set(identity(row), facts);
       } else {
-        // Entry-only actor receipts do not cover history presence. Prepare that
-        // required row fact here rather than publishing it later as enrichment.
+        // Entry-only actor receipts do not cover history. Prepare those required
+        // row facts here rather than publishing them later as enrichment.
         group.rows.push(row);
       }
     }
@@ -155,6 +166,7 @@ export async function withSessionRowDatabaseFacts(
           const reply = await databaseOwner.readRowFacts({
             env,
             sessionKeys: [...new Set(group.rows.map((row) => row.key))],
+            ...(owner.transcript ? { transcript: true as const } : {}),
           });
           const byKey = new Map(reply.rows.map((row) => [row.sessionKey, row]));
           for (const row of group.rows) {

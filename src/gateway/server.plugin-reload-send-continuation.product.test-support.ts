@@ -212,7 +212,11 @@ it.for(["resume", "followup", "failed-reload"] as const)(
         onRequest: async (request, response) => {
           try {
             const raw = await readRequestText(request);
-            const body = JSON.parse(raw) as { input?: InputItem[] };
+            const body = JSON.parse(raw) as {
+              input?: InputItem[];
+              tools?: Array<{ name?: string }>;
+            };
+            const agentTurn = (body.tools ?? []).some((tool) => tool.name === TOOL);
             const reply = (text: string) =>
               writeOpenAiResponsesText(response, {
                 text,
@@ -220,6 +224,10 @@ it.for(["resume", "followup", "failed-reload"] as const)(
                 responseId: randomUUID(),
               });
             if (raw.includes(ROOT)) {
+              if (!agentTurn) {
+                reply("Reload continuation proof");
+                return;
+              }
               if (!spawned) {
                 stage("spawn");
                 spawned = true;

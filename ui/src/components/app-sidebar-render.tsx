@@ -609,9 +609,11 @@ export function renderAppSidebarPluginEntry(
     const cached = readTab();
     return cached && !host.pluginNavigation().some((item) => item.key === key) ? cached : undefined;
   };
+  const tabEntry = createMemo(tab, { equals: (a, b) => Boolean(a) === Boolean(b) });
   return (
     <Show
-      when={tab()}
+      when={tabEntry()}
+      keyed
       fallback={
         <openclaw-plugin-contributions
           prop:kind={"navigation"}
@@ -622,7 +624,14 @@ export function renderAppSidebarPluginEntry(
         />
       }
     >
-      {(item) => renderAppSidebarPluginTab(host, item, () => current(key, section()), triggerRef)}
+      {(initialTab) =>
+        renderAppSidebarPluginTab(
+          host,
+          () => tab() ?? initialTab,
+          () => current(key, section()),
+          triggerRef,
+        )
+      }
     </Show>
   );
 }

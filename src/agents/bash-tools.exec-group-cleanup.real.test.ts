@@ -40,29 +40,6 @@ vi.mock("@openclaw/proc-safe/identity", async (importOriginal) => {
 vi.mock("../process/supervisor/index.js", () => ({
   getProcessSupervisor: () => supervisor,
 }));
-const memoryOwner = vi.hoisted(() => ({
-  resetBudget: () => {},
-  setBudget: (_bytes: number) => {},
-}));
-vi.mock("../shared/global-singleton.js", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("../shared/global-singleton.js")>();
-  return {
-    ...actual,
-    resolveGlobalSingleton: (...args: Parameters<typeof actual.resolveGlobalSingleton>) => {
-      const owner = actual.resolveGlobalSingleton(...args);
-      if (args[0] === Symbol.for("openclaw.hostExecMemory") && owner && typeof owner === "object") {
-        memoryOwner.resetBudget = () => {
-          Object.assign(owner, { budget: undefined });
-        };
-        memoryOwner.setBudget = (memoryBytes) => {
-          Object.assign(owner, { budget: { memoryBytes, swapBytes: 0 } });
-        };
-      }
-      return owner;
-    },
-  };
-});
-
 let supervisor: ReturnType<typeof createProcessSupervisor>;
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
 const started: number[] = [];
@@ -78,7 +55,6 @@ afterEach(async () => {
     }
   }
   await supervisor.shutdown();
-  memoryOwner.resetBudget();
   resetProcessRegistryForTests();
   vi.restoreAllMocks();
 });
@@ -802,7 +778,10 @@ it.skipIf(process.platform !== "linux")(
   async () => {
     const cwd = tempDirs.make("worker-exec-memory-");
     vi.stubGlobal("WORKER_DEPLOY_BUILD", true);
-    memoryOwner.setBudget(1);
+    // A 1-byte host budget: a quarter of 4 bytes of RAM, half of what the Gateway leaves.
+    vi.spyOn(os, "totalmem").mockReturnValue(4);
+    vi.spyOn(process, "constrainedMemory").mockReturnValue(0);
+    vi.spyOn(process.memoryUsage, "rss").mockReturnValue(2);
     try {
       await withEnvAsync(testEnv(cwd), async () => {
         for (const memoryBoundary of ["sandbox", undefined] as const) {

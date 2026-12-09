@@ -39,6 +39,8 @@ export type ExecToolDefaults = ExecToolRoutingDefaults & {
   scratchRoot?: string;
   hasCronTool?: boolean;
   mode?: ExecMode;
+  /** Explicit session consent retained by effective tool-policy preparation. */
+  sessionFullAccessConsent?: boolean;
   bypassHostApprovalFloors?: boolean;
   trigger?: string;
   pathPrepend?: string[];

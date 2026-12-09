@@ -20,7 +20,6 @@ import {
   readWireRequest,
   toolName,
   toolNames,
-  withoutTools,
   writeReply,
   type FakeReply as Reply,
   type FakeTransport as Api,
@@ -89,7 +88,7 @@ function randomJourney(seed: number, length = TURN_KINDS.length + 6): TurnKind[]
 }
 
 /** First change of `current` against `previous`, or undefined when it extends it. */
-function prefixChange(previous: WireRequest, current: WireRequest): string | undefined {
+export function prefixChange(previous: WireRequest, current: WireRequest): string | undefined {
   if (previous.system !== current.system) {
     let at = 0;
     while (previous.system[at] === current.system[at]) {
@@ -134,44 +133,6 @@ function prefixChange(previous: WireRequest, current: WireRequest): string | und
   }
   const around = (text: string) => text.slice(Math.max(0, at - 80), at + 120);
   return `message ${message}: ${own.slice(0, 120)} -> ${theirs.slice(0, 120)} @${at}: ${around(own)} -> ${around(theirs)}`;
-}
-
-// Tools added mid-session, per tool surface. The request must equal its predecessor once only these
-// tools are taken out, so the known change cannot hide another one. The default surface (Tool
-// Search on) lists the same tools from the first request and has no entry.
-const KNOWN_TOOL_ADDITIONS: ReadonlyArray<{
-  toolSearch: boolean;
-  tools: readonly string[];
-  owner: string;
-}> = [
-  // Designed exception: with Tool Search off, each turn lists the tools it builds (see
-  // docs/reference/prompt-caching.md#stable-tools-between-turns). After a switch to a second
-  // provider, turns started by a subagent completion or an inter-session message list two more
-  // tools than user turns do.
-  {
-    toolSearch: false,
-    tools: ["skills_read", "skills_search"],
-    owner: "https://github.com/openclaw/openclaw/pull/201710",
-  },
-];
-
-/** First change of `current` against `previous` that no known tool addition explains. */
-export function unknownChange(
-  previous: WireRequest,
-  current: WireRequest,
-  toolSearch: boolean,
-  matched?: Set<string>,
-): string | undefined {
-  let change = prefixChange(previous, current);
-  for (const known of KNOWN_TOOL_ADDITIONS.filter((entry) => entry.toolSearch === toolSearch)) {
-    const rest = prefixChange(previous, withoutTools(current, known.tools));
-    if (change?.startsWith("tools ") && !rest?.startsWith("tools ")) {
-      // Only the known tools changed the list; any other change still fails.
-      change = rest;
-      matched?.add(known.owner);
-    }
-  }
-  return change;
 }
 
 // A silent reply is dropped from replay, so the user turns around it merge into one message.
@@ -253,18 +214,13 @@ export function usePrefixRandomizedJourney(defaultSeeds: string) {
   // Known breaks matched across this file's seeds. A known break that no seed hits any more has
   // landed: remove its entry.
   const matched = new Set<string>();
-  let surface: { api: Api; toolSearch: boolean } | undefined;
+  let surface: Api | undefined;
   afterAll(() => {
     // Only a full default run proves an entry stale.
     const overridden =
       process.env.OPENCLAW_PREFIX_RANDOM_SEEDS || process.env.OPENCLAW_PREFIX_RANDOM_JOURNEY;
     if (surface && !overridden && completed.size === seeds.length) {
-      const known = [
-        ...KNOWN_TOOL_ADDITIONS.filter((entry) => entry.toolSearch === surface!.toolSearch).map(
-          (entry) => entry.owner,
-        ),
-        ...(SILENT_MERGE_APIS.has(surface.api) ? [SILENT_MERGE] : []),
-      ];
+      const known = SILENT_MERGE_APIS.has(surface) ? [SILENT_MERGE] : [];
       expect(known.filter((owner) => !matched.has(owner))).toEqual([]);
     }
   });
@@ -279,7 +235,7 @@ export function usePrefixRandomizedJourney(defaultSeeds: string) {
   });
   /** `toolSearch: false` runs the opt-out surface; the default surface lists tools through it. */
   const runJourney = async (api: Api, seed: number, { toolSearch = true } = {}) => {
-    surface = { api, toolSearch };
+    surface = api;
     const journey = process.env.OPENCLAW_PREFIX_RANDOM_JOURNEY
       ? (process.env.OPENCLAW_PREFIX_RANDOM_JOURNEY.split(",") as TurnKind[])
       : randomJourney(seed);
@@ -654,12 +610,7 @@ export function usePrefixRandomizedJourney(defaultSeeds: string) {
             // the change arrives as an appended directory and the prefix must still only grow.
             !toolSearch && current.kind === "toolsChanged" && firstOfStep
               ? historyChange(previous.request, current.request)
-              : unknownChange(
-                  previous.request,
-                  current.request,
-                  toolSearch,
-                  REBUILD_KINDS.has(current.kind) && firstOfStep ? undefined : matched,
-                );
+              : prefixChange(previous.request, current.request);
           const rebuild = REBUILD_KINDS.has(current.kind) && firstOfStep;
           const silentMerge =
             SILENT_MERGE_APIS.has(api) &&

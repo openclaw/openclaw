@@ -15,6 +15,7 @@ import { finalizeGroupThreadToolReply } from "../auto-reply/group-thread-context
 import { formatHookErrorForLog } from "../hooks/fire-and-forget.js";
 import { formatErrorMessage } from "../infra/errors.js";
 import { concatOptionalTextSegments } from "../shared/text/join-segments.js";
+import type { PluginHookToolRoute } from "./hook-agent-context.types.js";
 import { projectAgentEndEvent, withAgentRunId } from "./hook-agent-observations.js";
 import { mergeBeforeAgentFinalize } from "./hook-before-agent-finalize.js";
 import { createChannelIngressHookRunner } from "./hook-channel-ingress.js";
@@ -83,6 +84,7 @@ import {
   withPluginSubagentRequesterContext,
 } from "./runtime/subagent-requester-context.js";
 import { projectSessionEndTranscriptContext } from "./session-end-transcript.js";
+import { buildPluginToolMetadataKey } from "./tool-metadata.js";
 export type { VoidHookRunOptions } from "./hook-runner-types.js";
 export { getToolHookMatcherScope } from "./hook-registration-select.js";
 
@@ -705,7 +707,7 @@ export function createHookRunner(
   ): Promise<PluginHookBeforePromptBuildResult | undefined> {
     return runModifyingHook("before_prompt_build", event, ctx, {
       mergeResults: (acc, next, hook) => mergeBeforePromptBuild(acc, next, hook.pluginId, ctx),
-      includeRegistration: (registration) => registration.requiresToolAuthority !== true,
+      includeRegistration: (registration) => !registration.requiresToolAuthority,
     });
   }
 
@@ -716,6 +718,7 @@ export function createHookRunner(
     params: {
       toolAuthorityFingerprint: string;
       activeToolNames: readonly string[];
+      pluginToolRoutes?: ReadonlyMap<string, PluginHookToolRoute>;
       assertHostActive: () => void;
     },
   ): Promise<PluginHookBeforePromptBuildResult | undefined> {
@@ -739,10 +742,28 @@ export function createHookRunner(
         .update(sourceFingerprint)
         .update("\0")
         .update(activeToolNames.join("\0"))
+        .update(
+          params.pluginToolRoutes?.size
+            ? "\0" +
+                JSON.stringify(
+                  [...params.pluginToolRoutes].toSorted(([left], [right]) =>
+                    left.localeCompare(right, "en"),
+                  ),
+                )
+            : "",
+        )
         .digest("hex"),
       allows(toolName: string): boolean {
         assertActive();
         return activeToolNameSet.has(normalizeToolPolicyName(toolName));
+      },
+      routeForPluginTool(pluginId: string, toolName: string) {
+        assertActive();
+        const name = normalizeToolPolicyName(toolName);
+        const route = activeToolNameSet.has(name)
+          ? params.pluginToolRoutes?.get(buildPluginToolMetadataKey(pluginId, name))
+          : undefined;
+        return typeof route === "object" ? Object.freeze(route) : route;
       },
       list(): readonly string[] {
         assertActive();
@@ -757,7 +778,7 @@ export function createHookRunner(
         { ...ctx, toolAuthority: authority },
         {
           mergeResults: mergeAgentTurnPrepare,
-          includeRegistration: (registration) => registration.requiresToolAuthority === true,
+          includeRegistration: (registration) => Boolean(registration.requiresToolAuthority),
           assertHandlerBoundaryActive: assertActive,
         },
       );
@@ -976,11 +997,15 @@ export function createHookRunner(
     }),
     runBeforePromptBuild,
     runAuthorizedPromptBuild,
-    hasAuthorizedPromptBuildHooks: (ctx?: Partial<HookContext<"before_prompt_build">>): boolean =>
+    hasAuthorizedPromptBuildHooks: (
+      ctx?: Partial<HookContext<"before_prompt_build">>,
+      purpose?: "required-actions",
+    ): boolean =>
       registry.typedHooks.some(
         (hook) =>
           hook.hookName === "before_prompt_build" &&
-          hook.requiresToolAuthority === true &&
+          (hook.requiresToolAuthority === true ||
+            (hook.requiresToolAuthority === "after-prefilter" && purpose !== "required-actions")) &&
           (ctx === undefined || isHookContextEligible(hook, ctx)),
       ),
     runBeforeAgentReply: bindClaimingHook("before_agent_reply"),

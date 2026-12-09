@@ -17,10 +17,7 @@ import {
   isReplyPayloadNonTerminalToolErrorWarning,
   resolveSendableOutboundReplyParts,
 } from "openclaw/plugin-sdk/reply-payload";
-import {
-  isReplyPayloadStatusNotice,
-  isSingleUseReplyToMode,
-} from "openclaw/plugin-sdk/reply-reference";
+import { isReplyPayloadStatusNotice } from "openclaw/plugin-sdk/reply-reference";
 import type {
   GetReplyOptions,
   ReplyDispatchRuntimeInfo,
@@ -647,10 +644,13 @@ export async function processDiscordMessage(ctx: DiscordMessagePreflightContext)
         abortSignal,
         skillFilter: ctx.channelConfig?.skills,
         sourceReplyDeliveryMode,
-        queuedOriginReply:
-          isSingleUseReplyToMode(replyToMode) && sourceReplyToId
-            ? { source: "implicit", replyToId: sourceReplyToId, mode: "first" }
-            : undefined,
+        queuedOriginReply: sourceReplyToId
+          ? {
+              source: "implicit",
+              replyToId: sourceReplyToId,
+              mode: replyToMode === "all" ? "all" : "first",
+            }
+          : undefined,
         typingKeepalive: shouldDisableCoreTypingKeepalive ? false : undefined,
         // The primary turn already owns one correlation; each queued followup
         // needs a fresh owner so its eventual delivery clears room history.

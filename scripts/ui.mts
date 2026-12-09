@@ -498,11 +498,9 @@ async function buildAndPublishUi(
       }
     }
     const validators = [validator("check-control-ui-precompressed-assets.mts", staging)];
-    const enforceBudgets = env.OPENCLAW_CONTROL_UI_ENFORCE_BUDGETS === "1";
-    // A cache hit can skip a repeated report, but not an enforcement decision.
-    if (enforceBudgets || !reuseOutput) {
-      const mode = enforceBudgets ? [] : ["--report-only"];
-      validators.push(validator("check-control-ui-performance.mts", ...mode, "--dist", staging));
+    // Budgets are maintainer gates; `pnpm ui:check-performance` reports them on demand.
+    if (env.OPENCLAW_CONTROL_UI_ENFORCE_BUDGETS === "1") {
+      validators.push(validator("check-control-ui-performance.mts", "--dist", staging));
     }
     for (const call of validators) {
       const result = await run(call);

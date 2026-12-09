@@ -243,8 +243,11 @@ export function createCliLiveSessionCapability(params: {
   abortSignal: AbortSignal;
   requiredGeneration?: string;
   claimResources?: () => (() => Promise<void>) | undefined;
+  /** Called when this turn runs on a process an earlier turn started. */
+  onProcessReused?: () => void;
 }): CliBackendLiveSessionCapability {
   const ownerKey = buildCliLiveSessionKey(params.context);
+  let startedHandle: CliBackendLiveSessionHandle | undefined;
   const context = params.context;
   const managedGrant = context.preparedBackend.mcpClientGrantCapture;
   const normalizeGrantToken = params.env.OPENCLAW_MCP_TOKEN === managedGrant?.transportToken;
@@ -436,6 +439,7 @@ export function createCliLiveSessionCapability(params: {
           : {}),
       };
       liveSessions.set(ownerKey, record);
+      startedHandle = handle;
       retainCleanup(params.context, record);
       cliBackendLog.info(
         `cli live session start: provider=${params.context.backendResolved.id} model=${params.context.normalizedModel} activeSessions=${liveSessions.size}`,
@@ -454,6 +458,9 @@ export function createCliLiveSessionCapability(params: {
         params.beginCapture(record.capture.key);
       }
       retainCleanup(params.context, record);
+      if (handle !== startedHandle) {
+        params.onProcessReused?.();
+      }
       // Map order is least recently used first for idle eviction.
       liveSessions.delete(ownerKey);
       liveSessions.set(ownerKey, record);

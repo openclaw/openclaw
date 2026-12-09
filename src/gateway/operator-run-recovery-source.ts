@@ -1,4 +1,5 @@
 import { sha256Hex } from "@openclaw/normalization-core/node-crypto";
+import { GATEWAY_OWNER_PROFILE_ID } from "../../packages/gateway-protocol/src/schema/users.js";
 import {
   assertAdmittedRunOperatorAuthority,
   type AdmittedRunOperatorAuthority,
@@ -38,6 +39,19 @@ export function captureQueuedOperatorRecoverySource(
     // Only the sender is saved: each start admits it again from `commands.ownerAllowFrom`.
     const { channelId, accountId, senderId } = authority.channelOwner;
     captured = { kind: "channel-owner", sender: { channelId, accountId, senderId } };
+  } else if (authority.localOwner) {
+    const modelPolicy = captureOperatorModelPolicySnapshot(authority.modelPolicy);
+    if (authority.modelPolicy && !modelPolicy) {
+      return { kind: "unavailable", reason: "model-policy" };
+    }
+    captured = {
+      kind: "local-owner",
+      snapshot: {
+        profileId: GATEWAY_OWNER_PROFILE_ID,
+        scopes: [...authority.scopes],
+        ...(modelPolicy ? { modelPolicy } : {}),
+      },
+    };
   } else if (snapshot) {
     captured = {
       kind: "gateway",

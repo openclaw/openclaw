@@ -98,6 +98,39 @@ struct OpenClawTypographyTests {
         #expect(font.pointSize == 22)
     }
 
+    @MainActor
+    @Test func `UIKit appearance applies branded fonts across variable font roles`() throws {
+        defer { OpenClawType.installUIKitAppearance() }
+        let window = UIWindow()
+        let navigationBar = UINavigationBar()
+        let tabBar = UITabBar()
+        let tabBarItem = UITabBarItem(tabBarSystemItem: .favorites, tag: 0)
+        tabBar.items = [tabBarItem]
+        window.addSubview(navigationBar)
+        window.addSubview(tabBar)
+        UITraitCollection(preferredContentSizeCategory: .large).performAsCurrent {
+            OpenClawType.refreshUIKitAppearance(in: [window])
+        }
+
+        let inline = try #require(navigationBar.titleTextAttributes?[.font] as? UIFont)
+        let large = try #require(navigationBar.largeTitleTextAttributes?[.font] as? UIFont)
+        let tab = try #require(tabBarItem.titleTextAttributes(for: .normal)?[.font] as? UIFont)
+        let selectedTab = try #require(tabBarItem.titleTextAttributes(for: .selected)?[.font] as? UIFont)
+        let variationsKey = kCTFontVariationAttribute as UIFontDescriptor.AttributeName
+        let weightAxis = NSNumber(value: 2_003_265_652)
+
+        for (font, family, weight) in [
+            (inline, "Red Hat Display", 650),
+            (large, "Red Hat Display", 800),
+            (tab, "Inter", 500),
+            (selectedTab, "Inter", 600),
+        ] {
+            #expect(font.familyName == family)
+            let variations = font.fontDescriptor.object(forKey: variationsKey) as? [NSNumber: NSNumber]
+            #expect(variations?[weightAxis]?.intValue == weight)
+        }
+    }
+
     @Test func `Settings roles resolve to branded fonts`() throws {
         // `SettingsType` is the only font alias the scanner trusts by name, so audit its producer:
         // every role must return an `OpenClawType` font and nothing else.

@@ -666,7 +666,10 @@ export function createGatewaySubagentRuntime(
           runId: params.runId,
           ...(params.timeoutMs != null && { timeoutMs: params.timeoutMs }),
         },
-        { resolveGatewayContext },
+        {
+          resolveGatewayContext,
+          pluginRuntimeOwnerId: getPluginRuntimeGatewayRequestScope()?.pluginId,
+        },
       );
       const { status: waitStatus, error, ...metadata } = payload;
       const status =

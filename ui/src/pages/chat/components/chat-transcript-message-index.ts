@@ -1,3 +1,4 @@
+import { readMcpConnectAction } from "../../../../../src/agents/mcp-connect-action.js";
 import { fnv1aUtf16 } from "../../../../../src/shared/fnv1a.js";
 import type { GatewaySessionRow } from "../../../api/types.ts";
 import type { MessageGroup } from "../../../lib/chat/chat-types.ts";
@@ -35,6 +36,7 @@ import {
   resolveTurnRunDurations,
 } from "../chat-turn-presentation.ts";
 import { readLiveTerminalRevision } from "../terminal-message-identity.ts";
+import { collectRenderableActivityGroup } from "./chat-activity-projection.ts";
 import { prepareChatStreamRender } from "./chat-message-markdown-view.tsx";
 import { resolveMessageGroupSenderLabel } from "./chat-message-sender.ts";
 import type { StreamGroupPart } from "./chat-message-stream-view.tsx";
@@ -217,6 +219,35 @@ export function projectTranscriptChain(
     // A handoff boundary only shapes the grouping above; it has no row of its own.
     if (isHandoffBoundaryItem(item)) {
       return false;
+    }
+    const activity =
+      item.kind === "activity-run"
+        ? item
+        : item.kind === "agent-run-frame" &&
+            item.outcome.kind === "completed" &&
+            !item.outcome.actionOwner &&
+            !item.detachedGroups &&
+            item.parts.length === 1 &&
+            item.parts[0]?.kind === "activity-run"
+          ? item.parts[0]
+          : undefined;
+    if (activity && !activity.groups.some((group) => group.isStreaming)) {
+      // Don't reserve a row when the activity body renders nothing, even if
+      // the prompt is outside the history window. Frames can also own sign-in cards.
+      return (
+        Boolean(
+          collectRenderableActivityGroup(activity.groups, {
+            showToolCalls: options.showToolCalls,
+            showReasoning: false,
+          }),
+        ) ||
+        (item.kind === "agent-run-frame" &&
+          activity.groups.some((group) =>
+            group.messages.some(({ message }) =>
+              extractToolCardsCached(message).some(readMcpConnectAction),
+            ),
+          ))
+      );
     }
     const previous = collapsedItems[index - 1];
     const activeStatusParts =

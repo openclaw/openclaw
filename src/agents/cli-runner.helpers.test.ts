@@ -9,7 +9,6 @@ import { createSolidPngBuffer } from "../../test/helpers/image-fixtures.js";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import { stripInboundMetadata } from "../auto-reply/reply/strip-inbound-meta.js";
 import { resolvePreferredOpenClawTmpDir } from "../infra/tmp-openclaw-dir.js";
-import { getAgentScopedMediaLocalRoots } from "../media/local-roots.js";
 import { readPersistedMediaFacts } from "../media/media-facts.js";
 import { escapeRegExp } from "../shared/regexp.js";
 import { captureEnv, setTestEnvValue } from "../test-utils/env.js";
@@ -94,12 +93,12 @@ describe("prepareCliPromptImagePayload prompt references", () => {
     };
 
     try {
-      const localRoots = getAgentScopedMediaLocalRoots(config, "arthur");
       const prepared = await prepareCliPromptImagePayload({
         backend: { command: "claude", input: "stdin" },
         prompt: "describe the attachment",
         workspaceDir,
-        localRoots,
+        config,
+        agentId: "arthur",
         media: [{ path: imagePath, contentType: "image/png" }],
       });
 
@@ -110,7 +109,8 @@ describe("prepareCliPromptImagePayload prompt references", () => {
           backend: { command: "claude", input: "stdin" },
           prompt: "describe the attachment",
           workspaceDir,
-          localRoots,
+          config,
+          agentId: "arthur",
           media: [{ path: siblingImagePath, contentType: "image/png" }],
         }),
       ).rejects.toThrow("failed to hydrate 1 structured image attachment");

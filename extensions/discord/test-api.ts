@@ -1,4 +1,5 @@
 // Discord test API exposes transcript-provider fixtures without deep extension imports.
+export { beginDiscordActiveTurnThreadRoute } from "./src/active-turn-thread-route.js";
 export const loadDiscordDraftPreview = () =>
   import("./src/monitor/message-handler.draft-preview.js");
 export { RequestClient } from "./src/internal/discord.js";

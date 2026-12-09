@@ -2,10 +2,12 @@
 import { expectDefined } from "@openclaw/normalization-core/expect";
 import { flush } from "solid-js";
 import { describe, expect, it, vi } from "vitest";
+import { retainGatewayResponsePayload } from "../../../../packages/gateway-client/src/protocol-request.js";
 import { createDeferred } from "../../../../test/helpers/promise.js";
 import { GatewayRequestError } from "../../api/gateway-connect-errors.ts";
 import type { GatewayBrowserClient } from "../../api/gateway.ts";
 import { showConfirmDialog } from "../../components/confirm-dialog.ts";
+import { showToast } from "../../lib/toast.ts";
 import { gatewayHelloForMethods } from "../../test-helpers/gateway-methods.ts";
 import { waitForSolid } from "../../test-helpers/solid-settle.ts";
 import {
@@ -486,9 +488,23 @@ describe("Cloud environments", () => {
     expect(
       page.querySelector('.cloud-environments__sheet input[aria-label="Refresh after"]'),
     ).toBeNull();
-    change(input(page, "Refresh after"), "30m");
+    change(input(page, "Refresh after"), "59m");
+    change(input(page, "Retain unused"), "23h");
     click(page, "Save retention policy");
-    await waitText(() => page, "Use up to eight digits and m, h, or d; minimum 1h.");
+    const alert = () => page.querySelector('openclaw-cloud-worker-snapshot-policy [role="alert"]');
+    await waitForSolid(() =>
+      expect(alert()?.textContent).toBe(
+        "Enter 1h or more for Refresh after. Use up to 8 digits with no leading zero, immediately followed by m, h, or d.",
+      ),
+    );
+    expect(request.mock.calls.some(([method]) => method === "config.patch")).toBe(false);
+    change(input(page, "Refresh after"), "60m");
+    click(page, "Save retention policy");
+    await waitForSolid(() =>
+      expect(alert()?.textContent).toBe(
+        "Enter 1d or more for Retain unused. Use up to 8 digits with no leading zero, immediately followed by m, h, or d.",
+      ),
+    );
     expect(request.mock.calls.some(([method]) => method === "config.patch")).toBe(false);
     change(input(page, "Refresh after"), "2h");
     change(input(page, "Retain unused"), "3d");
@@ -597,6 +613,48 @@ it.each(["completion", "reconnect", "inventory refresh"] as const)(
   },
 );
 
+it.each([
+  { response: "confirmed", correlated: true, startTimeout: true },
+  { response: "unconfirmed", correlated: true, startTimeout: false },
+  { response: "local lookalike", correlated: false, startTimeout: true },
+])("presents a $response rebuild refusal once", async ({ correlated, startTimeout }) => {
+  const message = "The server could not start the request within 30 seconds. Please try again.";
+  const refusal = new GatewayRequestError({
+    code: "UNAVAILABLE",
+    message,
+    retryable: true,
+    ...(startTimeout ? { details: { reason: "request-start-timeout" } } : {}),
+  });
+  if (correlated) {
+    retainGatewayResponsePayload(refusal, undefined);
+  }
+  const { page, request } = mountTestPage(buildMethods, {
+    result: localSnapshot(),
+    response: (method) => {
+      if (method === "environments.prepare") {
+        throw refusal;
+      }
+      return undefined;
+    },
+  });
+  await waitRebuild(page);
+  rebuildButton(page).click();
+  await waitRequest(request, "environments.prepare", prepareParams);
+  if (correlated && startTimeout) {
+    await waitForSolid(() =>
+      expect(showToast).toHaveBeenCalledExactlyOnceWith({ severity: "error", message }),
+    );
+    expect(page.textContent).not.toContain(message);
+  } else {
+    await waitText(() => page, message);
+    expect(showToast).not.toHaveBeenCalled();
+  }
+  expect(request.mock.calls.filter(([method]) => method === "environments.prepare")).toHaveLength(
+    1,
+  );
+  await waitRebuild(page);
+});
+
 it("refreshes rebuild eligibility after a machine save and shows capacity failures", async () => {
   vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
   let enabled = false;
@@ -654,9 +712,9 @@ it("refreshes rebuild eligibility after a machine save and shows capacity failur
   await waitRebuild(page);
   rebuildButton(page).click();
   await waitRequest(request, "environments.prepare", prepareParams);
-  await waitText(() => page, "No cloud devices are available");
+  await waitText(() => page, "The cloud device pool has no room for this build");
   expect(page.querySelector('[role="alert"]')?.textContent).toBe(
-    "No cloud devices are available. Raise the pool limit or remove an unused cloud device, then try again.",
+    "The cloud device pool has no room for this build. Wait for space, or raise the pool limit under Advanced if you can edit it.",
   );
 });
 

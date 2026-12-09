@@ -134,14 +134,18 @@ struct ChatConnectionStatusTests {
 
     @Test(arguments: [false, true])
     @MainActor
-    func `background time does not spend the connection strip's wait`(previouslyConnected: Bool) {
+    func reconnection(previouslyConnected: Bool) {
         var now = ContinuousClock.now
         let strip = OpenClawChatStatusStrip(now: { now }, voiceOverRunning: { false })
         let model = NodeAppModel()
         let controller = GatewayConnectionController(appModel: model, startDiscovery: false)
-        func content(_ phase: ScenePhase, _ state: GatewayDisplayState) -> some View {
+        func content(
+            _ phase: ScenePhase,
+            _ state: GatewayDisplayState,
+            problem: GatewayConnectionProblem? = nil) -> some View
+        {
             Color.clear
-                .modifier(ChatConnectionStrip(strip: strip, input: self.input(state)))
+                .modifier(ChatConnectionStrip(strip: strip, input: self.input(state, problem: problem)))
                 .environment(model)
                 .environment(controller)
                 .environment(\.scenePhase, phase)
@@ -152,15 +156,19 @@ struct ChatConnectionStatusTests {
         window.makeKeyAndVisible()
         defer { window.isHidden = true }
         host.view.layoutIfNeeded()
-        func show(_ phase: ScenePhase, _ state: GatewayDisplayState) {
-            host.rootView = content(phase, state)
+        func show(
+            _ phase: ScenePhase,
+            _ state: GatewayDisplayState,
+            problem: GatewayConnectionProblem? = nil)
+        {
+            host.rootView = content(phase, state, problem: problem)
             host.view.setNeedsLayout()
             host.view.layoutIfNeeded()
         }
         show(.background, .connecting)
         now += .seconds(10)
         show(.inactive, .connecting)
-        let wait: Duration = previouslyConnected ? .seconds(1) : .seconds(3)
+        let wait: Duration = .seconds(3)
         #expect(strip.current == nil)
         now += .milliseconds(100)
         // Auto-connect briefly reports disconnected while restoring its route. These are
@@ -182,6 +190,21 @@ struct ChatConnectionStatusTests {
         #expect(strip.entries[ChatConnectionStatus.stripID]?.postedAt == firstPost)
         show(.active, .connected)
         #expect(strip.current == nil)
+
+        show(.active, .connecting)
+        now += .seconds(2)
+        #expect(strip.current == nil)
+        show(.active, .connected)
+        now += .seconds(2)
+        #expect(strip.current == nil)
+
+        for kind in [GatewayConnectionProblem.Kind.gatewayAuthTokenMismatch, .pairingRequired, .tlsPinMismatch] {
+            show(.active, .connecting)
+            show(.active, .error, problem: self.problem(kind))
+            #expect(strip.current?.priority == OpenClawChatStatusPriority.unreachable)
+            show(.active, .connected)
+            #expect(strip.current == nil)
+        }
     }
 
     @Test

@@ -91,6 +91,11 @@ const loadSubagentSpawnModule = createLazyPromise(
 );
 const loadVisibleSpawnModule = createLazyPromise(() => import("./sessions-spawn-visible.js"));
 
+function assertSpawnSource(signal: AbortSignal | undefined, assertSource: () => void): void {
+  signal?.throwIfAborted();
+  assertSource();
+}
+
 function recordAcceptedSessionSpawn(
   result: Record<string, unknown>,
   context: "fork" | "isolated" | undefined,
@@ -195,10 +200,7 @@ export function createSessionsSpawnTool(
         const senderIsOwner = opts?.senderIsOwner;
         const assertSourceActive = composeSessionSourceAssertion(
           [operatorSelection.assertCurrent, opts?.assertActive],
-          (assertSource) => {
-            executionSignal?.throwIfAborted();
-            assertSource();
-          },
+          assertSpawnSource.bind(undefined, executionSignal),
         );
         const params = args as Record<PropertyKey, unknown>;
         if (opts?.swarmCollector && params.collect !== true) {

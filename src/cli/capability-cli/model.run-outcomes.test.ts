@@ -228,15 +228,17 @@ it.each<[string, string, string, string | undefined, string | undefined]>([
   ["local", "stop", " ", undefined, reasoningOnly],
   ["local", "length", " ", undefined, reasoningOnly + limitHint],
   ["local", "error", " ", "socket hang up", `No text output returned ${target}: socket hang up.`],
+  ["local", "error", " ", "socket hang up.", `No text output returned ${target}: socket hang up.`],
   ["local", "aborted", " ", undefined, `No text output returned ${target}.`],
   ["local", "error", "partial", "socket hang up", `Model run failed ${target}: socket hang up.`],
+  ["local", "aborted", "partial", "Try again!", `Model run aborted ${target}: Try again!`],
   ["local", "aborted", "partial", undefined, `Model run aborted ${target}.`],
   ["gateway", "error", "stream failed", "failed", "stream failed"],
   ["gateway", "timeout", "", "aborted", "aborted"],
   ["gateway", "cancelled", "", undefined, "Gateway model run cancelled."],
   ["gateway", "ok", "", undefined, undefined],
   ["gateway", "completed", "", undefined, undefined],
-])("handles %s status %s (%j)", async (transport, status, text, detail, error) => {
+])("handles %s status %s (%j, detail %j)", async (transport, status, text, detail, error) => {
   mocks.complete.mockResolvedValue({
     role: "assistant",
     stopReason: status,

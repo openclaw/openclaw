@@ -578,10 +578,12 @@ class GatewaySession(
       val target = desired ?: return
       if (resumeAuthPaused) {
         target.reconnectPausedForAuthFailure = false
-      } else if (target.reconnectPausedForAuthFailure || currentConnection?.hasOpenTransport() == true) {
-        // Another network becoming available does not invalidate an open WebSocket.
-        // Its handshake may already have consumed a one-time setup code.
-        return
+      } else {
+        if (target.reconnectPausedForAuthFailure) return
+        if (currentConnection?.hasOpenTransport() == true) {
+          currentConnection?.probeAfterNetworkRestore()
+          return
+        }
       }
       connectionToClose = currentConnection
       connectionToClose?.retire()
@@ -1068,6 +1070,8 @@ class GatewaySession(
     @Volatile
     private var connectHandshakeJob: Job? = null
 
+    private var networkRestoreProbe: Job? = null
+
     @Volatile
     private var connectRequestId: String? = null
     val tlsConfig: GatewayTlsConfig? = buildGatewayTlsConfig(target.tls)
@@ -1266,6 +1270,8 @@ class GatewaySession(
         hostname = hostname,
         headers = mediaTransportHeaders(),
         credentials = controlUiReadCredentials,
+        dedicatedHeaderAvailable = GatewayHttpAuthorization.capability in advertisedCapabilities,
+        preserveProxyAuthorization = hasBasicProxyAuthorization,
         withEnqueue = withEnqueue,
       )
 
@@ -1284,6 +1290,8 @@ class GatewaySession(
         agentId = agentId,
         headers = mediaTransportHeaders(),
         credentials = controlUiReadCredentials,
+        dedicatedHeaderAvailable = GatewayHttpAuthorization.capability in advertisedCapabilities,
+        preserveProxyAuthorization = hasBasicProxyAuthorization,
         withEnqueue = withEnqueue,
       )
 
@@ -1504,6 +1512,32 @@ class GatewaySession(
 
     fun hasOpenTransport(): Boolean = state.get() != ConnectionState.CLOSED && connectHandshakeJob != null
 
+    fun probeAfterNetworkRestore() {
+      synchronized(lifecycleLock) {
+        if (!isReady() || networkRestoreProbe?.isActive == true) return
+        val probe =
+          connectionScope.launch(lifecycleDispatcher, start = CoroutineStart.LAZY) {
+            try {
+              request("health", buildJsonObject { put("probe", JsonPrimitive(false)) }, timeoutMs = 15_000)
+            } catch (err: CancellationException) {
+              throw err
+            } catch (_: Exception) {
+              currentCoroutineContext().ensureActive()
+              closeQuietly()
+            }
+          }
+        networkRestoreProbe = probe
+        probe.start()
+      }
+    }
+
+    private fun cancelNetworkRestoreProbe() {
+      synchronized(lifecycleLock) {
+        networkRestoreProbe?.cancel()
+        networkRestoreProbe = null
+      }
+    }
+
     fun markReady(hello: GatewayHelloSummary): Boolean {
       if (!state.compareAndSet(ConnectionState.CONNECTING, ConnectionState.READY)) return false
       advertisedMethods = hello.methods.orEmpty()
@@ -1514,6 +1548,7 @@ class GatewaySession(
     fun retire(): WebSocket? =
       synchronized(lifecycleLock) {
         if (state.getAndSet(ConnectionState.CLOSED) != ConnectionState.CLOSED) {
+          cancelNetworkRestoreProbe()
           retireIngressRequests()
           incomingMessages.close()
           connectDeferred.completeExceptionally(IllegalStateException("Gateway closed"))
@@ -1567,6 +1602,7 @@ class GatewaySession(
           message
         }
       val shouldNotify = state.getAndSet(ConnectionState.CLOSED) != ConnectionState.CLOSED
+      cancelNetworkRestoreProbe()
       retireIngressRequests()
       incomingMessages.close()
       if (overloadedSocket != null && !overloadedSocket.close(1013, "Gateway inbound backlog exceeded")) {
@@ -1705,6 +1741,7 @@ class GatewaySession(
         webSocket: WebSocket,
         text: String,
       ) {
+        cancelNetworkRestoreProbe()
         if (!admitIncomingMessage(text)) {
           val reason = "Gateway inbound backlog exceeded; reconnecting"
           finishTransport(reason, IllegalStateException(reason), overloadedSocket = webSocket)
@@ -1917,16 +1954,13 @@ class GatewaySession(
       val deviceToken = authObj?.get("deviceToken").asStringOrNull()
       val authRole = authObj?.get("role").asStringOrNull() ?: target.options.role
       val authSessionCap = authObj?.get("sessionCap").asStringOrNull()
-      // Image reads retain proxy Authorization; Gateway Bearer must never replace that login.
+      // Resource credentials belong to the accepted physical socket. The HTTP composer
+      // preserves the separately admitted proxy login, including on older Gateways.
       controlUiReadCredentials =
-        if (hasBasicProxyAuthorization) {
-          emptyList()
-        } else {
-          listOfNotNull(deviceToken, selectedAuth.authDeviceToken, selectedAuth.authToken, selectedAuth.authPassword)
-            .map(String::trim)
-            .filter(String::isNotEmpty)
-            .distinct()
-        }
+        listOfNotNull(deviceToken, selectedAuth.authDeviceToken, selectedAuth.authToken, selectedAuth.authPassword)
+          .map(String::trim)
+          .filter(String::isNotEmpty)
+          .distinct()
       val authScopes = authObj?.get("scopes").asStringList()
       val persistedRoles = mutableMapOf<String, Boolean>()
       if (!deviceToken.isNullOrBlank()) {
@@ -2133,6 +2167,7 @@ class GatewaySession(
                 recommendedNextStep = it["recommendedNextStep"].asStringOrNull(),
                 pauseReconnect = it["pauseReconnect"].asBooleanOrNull(),
                 reason = it["reason"].asStringOrNull() ?: it["authReason"].asStringOrNull(),
+                endCause = it["endCause"].asStringOrNull(),
                 method = it["method"].asStringOrNull(),
                 requestId = normalizeGatewayApprovalRequestId(it["requestId"].asStringOrNull()),
                 retryable = it["retryable"].asBooleanOrNull() == true || wireError.retryable == true,

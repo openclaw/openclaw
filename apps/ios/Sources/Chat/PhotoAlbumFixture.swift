@@ -65,7 +65,11 @@ enum PhotoAlbumFixture {
         } else if !args.contains("--openclaw-photo-album-no-text") {
             content.append(.init(type: "text", text: "Compare the first image with the last one."))
         }
-        return .init(role: user ? "user" : "assistant", content: content, timestamp: timestamp)
+        return .init(
+            role: user ? "user" : "assistant",
+            content: content,
+            timestamp: timestamp,
+            transcriptMessageID: "fixture-album")
     }
 
     static func image(id: String, side: Int) -> OpenClawChatMediaData? {

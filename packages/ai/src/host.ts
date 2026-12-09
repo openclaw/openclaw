@@ -265,7 +265,14 @@ const inertAiTransportHost: ActiveAiTransportHost = {
   requiresManagedTransport: () => false,
   inheritManagedTransport: (_source, target) => target,
   transformTransportMessages: (messages, model, normalizeToolCallId, options) =>
-    transformMessages(messages, model, normalizeToolCallId, undefined, options?.toolArgumentReplay),
+    transformMessages(
+      messages,
+      model,
+      normalizeToolCallId,
+      undefined,
+      options?.toolArgumentReplay,
+      getAiTransportHost().immutableData,
+    ),
   registerCustomApi: queueCustomApiRegistration,
   isLogEnabled: () => true,
   logDebug: () => {},

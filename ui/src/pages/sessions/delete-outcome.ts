@@ -14,7 +14,6 @@ export function resolveSessionDeleteOutcome(
   completedKeys: readonly string[],
   state: {
     selectedSessions: Map<string, SessionDeleteRow>;
-    expandedSessionKey: string | null;
     deepLinkSessionKey: string | null;
   },
 ) {
@@ -39,10 +38,6 @@ export function resolveSessionDeleteOutcome(
     : null;
   return {
     selectedSessions,
-    expandedSessionKey:
-      state.expandedSessionKey && deleted.has(state.expandedSessionKey)
-        ? null
-        : state.expandedSessionKey,
     deepLinkSessionKey:
       state.deepLinkSessionKey && deleted.has(state.deepLinkSessionKey)
         ? null

@@ -45,13 +45,10 @@ export type WorkshopView = () => {
   sort: WorkshopSort;
   tab: WorkshopTab;
   pendingAction: string | null;
-  actionError: string | null;
   mode: SkillWorkshopMode | null;
   modeBusy: boolean;
-  modeError: string | null;
   learningAccess: SessionMethodAccess;
   learningBusy: boolean;
-  learningError: string | null;
   onRetry: () => void;
   onSelectSkill: (name: string) => void;
   onSelectDraft: (draftId: string) => void;

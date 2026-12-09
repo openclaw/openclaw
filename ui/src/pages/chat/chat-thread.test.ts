@@ -134,6 +134,106 @@ function canvasBlock<P extends object>(preview: P) {
   };
 }
 
+it("keeps emitted widgets ahead of later prose as the next tool begins", () => {
+  const runId = "run-ordered-widgets";
+  const shown = {
+    ...resultMessage("first", "show_widget", canvasToolOutput("cv_first", "North Ridge", 180), 20),
+    runId,
+    __openclawToolStreamLive: true,
+    __openclawWidgetInputCompleted: true,
+  };
+  const pending = {
+    ...toolUseMessage("second", "show_widget", {}, 40),
+    runId,
+    toolCallId: "second",
+    __openclawToolStreamLive: true,
+    __openclawWidgetInputPreview: {
+      identity: JSON.stringify([runId, "second"]),
+      title: "Cedar Valley",
+      html: "<p>Open</p>",
+    },
+  };
+  const items = buildChatItems(
+    createProps({
+      runId,
+      showToolCalls: false,
+      runActive: true,
+      messages: [
+        nativeUser("routes", "Compare both routes", 10, { runId }),
+        nativeMessage("assistant", "Trail conditions", 15, { id: "first-prose", seq: 2, runId }),
+      ],
+      stream: "Next route",
+      streamStartedAt: 30,
+      toolMessages: [shown, pending],
+    }),
+  );
+  const visible = items.flatMap((item) => {
+    if (item.kind === "stream") {
+      return [item.text];
+    }
+    if (item.kind !== "group") {
+      return [];
+    }
+    return item.messages.flatMap(({ message }) =>
+      normalizeMessage(message).content.flatMap((block) =>
+        block.type === "canvas"
+          ? [block.preview.title ?? ""]
+          : block.type === "text"
+            ? [block.text]
+            : [],
+      ),
+    );
+  });
+  expect(visible).toEqual([
+    "Compare both routes",
+    "Trail conditions",
+    "North Ridge",
+    "Next route",
+    "Cedar Valley",
+  ]);
+});
+
+it("keeps the widget at its durable result when a live terminal repeats that view", () => {
+  const runId = "run-summary";
+  const result = resultMessage(
+    "first",
+    "show_widget",
+    canvasToolOutput("cv_first", "North Ridge", 180),
+    20,
+    { runId },
+  );
+  const summary = rememberLiveTerminalRun(
+    assistant(
+      [
+        canvasBlock({
+          viewId: "cv_first",
+          url: "/__openclaw__/canvas/documents/cv_first/index.html",
+          title: "North Ridge",
+        }),
+      ],
+      40,
+    ),
+    runId,
+  );
+  const terminalAlone = messageGroups({ messages: [summary], showToolCalls: false });
+  expect(
+    terminalAlone.flatMap(normalizedBlocks).filter((block) => block.type === "canvas"),
+  ).toHaveLength(1);
+  const groups = messageGroups({
+    messages: [
+      nativeUser("routes", "Compare both routes", 10, { runId }),
+      result,
+      nativeMessage("assistant", "More prose", 30, { id: "later", seq: 3, runId }),
+      summary,
+    ],
+    showToolCalls: false,
+  });
+  const labels = groups
+    .flatMap(normalizedBlocks)
+    .flatMap((b) => (b.type === "canvas" ? [b.preview.title] : b.type === "text" ? [b.text] : []));
+  expect(labels).toEqual(["Compare both routes", "North Ridge", "More prose"]);
+});
+
 function messageGroups(props: Partial<CachedChatItemsProps>): MessageGroup[] {
   return buildCachedChatItems(createProps(props)).filter((item) => item.kind === "group");
 }

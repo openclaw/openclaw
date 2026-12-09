@@ -128,17 +128,18 @@ suite.define(() => {
       const sidebar = page.locator("openclaw-app-sidebar");
       await pollLocatorText(sidebar.locator(".sidebar-agent-card__name")).toContain("Pacino");
       await hero.waitFor();
-      const welcomeEmoji = page.locator(".agent-chat__welcome-avatar .identity-avatar__text");
+      const welcomeEmoji = page.locator('.agent-arc__face[data-off="0"] .identity-avatar__text');
       await pollAttribute(welcomeEmoji, "data-avatar").toBe("🎬");
       await expect
         .poll(() => welcomeEmoji.evaluate((element) => getComputedStyle(element).fontSize))
-        .toBe("56px");
+        .toBe("51.84px"); // The arc glyph fills 54% of its 96px seat.
       await picker.locator(".agent-select__label").waitFor();
       await page.waitForLoadState("networkidle");
       expect(await gateway.getRequests("agent.identity.get")).toMatchObject([
         { params: { agentId: "main" } },
       ]);
-      await picker.locator(".agent-select__trigger").click();
+      await page.locator(".agent-arc__hit").click();
+      await pollAttribute(picker.locator(".agent-select__trigger"), "aria-expanded").toBe("true");
       await pollLocatorText(hero).toBe("Pacino");
       await pollLocatorText(picker.locator(".agent-select__label")).toBe("Pacino");
       const selectedAgent = picker.locator(
@@ -163,6 +164,9 @@ suite.define(() => {
       await longNameAgent.hover();
 
       await unnamedAgent.click();
+      await pollAttribute(page.locator('.agent-arc__face[data-off="0"]'), "data-agent-id").toBe(
+        "research",
+      );
       await pollLocatorText(hero).toBe("research");
       await pollLocatorText(picker.locator(".agent-select__label")).toBe("research");
       await picker.evaluate((element) => {

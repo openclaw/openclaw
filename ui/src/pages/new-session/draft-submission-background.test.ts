@@ -270,7 +270,7 @@ it("previews a background start on its route, retries in place, and admits the r
   refused.resolve(null);
   await submission;
   const failure = context.chatSubmissions.readCreateFor(key)?.failure;
-  expect(failure?.error).toBe("Couldn't create the session.");
+  expect(failure?.error).toBe("OpenClaw couldn’t confirm the session was created.");
   expect(flow.message).toBe("Fix the automation timing");
   expect(flow.pendingMessage).toBeNull();
   expect(creation?.admitted).toBe(false);

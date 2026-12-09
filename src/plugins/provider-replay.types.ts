@@ -26,6 +26,11 @@ export type ProviderReplayPolicy = {
   sanitizeThoughtSignatures?: {
     allowBase64Only?: boolean;
     includeCamelCase?: boolean;
+    /**
+     * Keep serialized `reasoning.encrypted` details, which Chat Completions routes replay as
+     * `reasoning_details` rather than as a Gemini thought signature.
+     */
+    keepEncryptedReasoningDetails?: boolean;
   };
   dropThinkingBlocks?: boolean;
   dropReasoningFromHistory?: boolean;

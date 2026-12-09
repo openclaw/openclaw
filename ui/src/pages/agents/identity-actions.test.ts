@@ -326,7 +326,7 @@ describe("agent identity actions", () => {
     expect(request).not.toHaveBeenCalled();
     expect((await state.identityOutcome)?.error).toContain(
       changed === "Connection"
-        ? "Couldn’t save the agent identity. Reconnect and try again."
+        ? "The connection changed. The identity update wasn’t sent."
         : "Access changed before the agent identity update started.",
     );
   });

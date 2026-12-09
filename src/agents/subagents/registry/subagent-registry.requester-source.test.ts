@@ -118,6 +118,8 @@ it("records the newly admitted requester when a completed child starts a new tas
     await under(original, originalLive.authority, () =>
       registerSubagentRun({
         runId: "original-task",
+        startedByPluginId: "worker-plugin",
+        label: "plugin:worker-plugin",
         childSessionKey,
         childAgentId: "main",
         sessionEntry: { sessionId: "new-requester-child" },
@@ -151,6 +153,8 @@ it("records the newly admitted requester when a completed child starts a new tas
       ),
     ).toBe(true);
     const rows = loadSubagentRegistryFromSqlite();
+    expect(rows.get("original-task")?.execution.startedByPluginId).toBe("worker-plugin");
+    expect(rows.get("next-task")?.execution.startedByPluginId).toBeUndefined();
     expect(rows.get("original-task")?.requesterOperatorSource).toEqual(
       captureQueuedOperatorRecoverySource(original.sourceAuthority),
     );

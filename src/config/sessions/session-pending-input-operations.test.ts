@@ -216,8 +216,12 @@ it("folds a shared turn's owed results into one stored row in one write", () =>
       kind: "exec" as const,
       text: "Exec completed (second)",
     };
-    await owe(first);
-    await owe(second);
+    const originFacts = {
+      sourceRunId: "launch-A",
+      operatorSource: { kind: "unavailable" as const, reason: "no-source" as const },
+    };
+    await owe({ ...first, originFacts });
+    await owe({ ...second, originFacts });
     await fold({ ...first, text: `${first.text}\n${second.text}` }, [second]);
     const stored = rows("session_pending_inputs", "idempotency_key, message_json") as Array<{
       idempotency_key: string;
@@ -227,6 +231,7 @@ it("folds a shared turn's owed results into one stored row in one write", () =>
     expect(JSON.parse(stored[0]!.message_json)).toMatchObject({
       content: "Exec completed (first)\nExec completed (second)",
       kind: "exec",
+      originFacts,
     });
   }));
 

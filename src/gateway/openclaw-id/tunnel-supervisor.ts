@@ -247,6 +247,7 @@ export function createTunnelSupervisor(params: {
       if (message.type === "state" && status.state === "running") {
         setStatus({
           ...status,
+          relayUrl: message.relayUrl ?? status.relayUrl,
           relayOnline: message.relayOnline,
           relayDenied: message.relayDenied ?? null,
           connections: message.connections,

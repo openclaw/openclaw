@@ -928,7 +928,7 @@ class OpenShellSandboxBackendImpl {
           excludeDirs: DEFAULT_OPEN_SHELL_MIRROR_EXCLUDE_DIRS,
         });
         if (baseline) {
-          await captureMirrorBaseline(stagedRoot, baseline);
+          await captureMirrorBaseline(stagedRoot, baseline, localPath);
         }
         for (const entry of (await fs.readdir(stagedRoot)).toSorted()) {
           await this.uploadFileToRemote(

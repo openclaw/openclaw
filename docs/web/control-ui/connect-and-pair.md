@@ -47,7 +47,7 @@ again. Rejecting one browser does not affect another browser's pending request.
 If the login screen says **Pairing link is no longer valid**, the one-time dashboard
 link may have expired or already been used. Run `openclaw dashboard` on the Gateway
 host and open the fresh link it opens or copies. Without browser or clipboard access
-on that host, run `openclaw dashboard --json` and open its `browserUrl` within ten
+on that host, run `openclaw dashboard --json --browser-only` and open its `browserUrl` within ten
 minutes. This error does not mean the shared Gateway token or password needs changing.
 
 If the browser retries pairing with changed auth details (role/scopes/public key), the previous pending request is superseded and a new `requestId` is created; re-run `openclaw devices list` before approving.
@@ -58,7 +58,7 @@ If this browser needs administrator access, open **Settings > Profile > Your acc
 
 Limited access does not appear in **Notifications**. If your assigned role cannot grant administrator access, this section explains the limit without offering **Request admin**. Ask a Gateway administrator to change the role, then reconnect. Once the role permits administrator access, **Request admin** becomes available for this browser; separate device approval is still required. Requesting access does not grant it automatically.
 
-If the device was previously approved for admin access but its token was later narrowed, approving the request preserves that token limit. The UI explains that pairing was approved without restoring the requested access, rather than reporting rejection or offering a retry that cannot lift the limit. Run `openclaw dashboard --json` on the Gateway host and open its fresh one-time `browserUrl` in the same browser to restore administrator access through the owner handoff.
+If the device was previously approved for admin access but its token was later narrowed, approving the request preserves that token limit. The UI explains that pairing was approved without restoring the requested access, rather than reporting rejection or offering a retry that cannot lift the limit. Run `openclaw dashboard --json --browser-only` on the Gateway host and open its fresh one-time `browserUrl` in the same browser to restore administrator access through the owner handoff.
 
 For a LAN or remote browser, keep the same Control UI origin and Gateway URL so the handoff repairs the existing browser identity. If `browserUrl` uses loopback, replace its base address with the current Control UI address and its `gatewayUrl` fragment parameter with the current Gateway WebSocket URL. Preserve the remaining one-time pairing fragment values, and open the link within ten minutes. Only use addresses for the same Gateway; do not send the pairing link to another host.
 

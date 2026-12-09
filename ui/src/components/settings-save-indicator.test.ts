@@ -52,6 +52,19 @@ afterEach(() => {
 });
 
 describe("settings save indicator", () => {
+  it("only offers read-only reload and confirmed discard for a field-reported unknown outcome", async () => {
+    const { onRetry, onRefresh, onReload } = await update({ status: "unconfirmed" });
+    expect(part("title")).toBeNull();
+    expect(part("reason")).toBeNull();
+    expect(button("Retry")).toBeUndefined();
+    expect(button("Discard changes")).toBeDefined();
+    button("Reload")?.click();
+    expect(onRefresh).toHaveBeenCalledOnce();
+    expect(onRetry).not.toHaveBeenCalled();
+    expect(onReload).not.toHaveBeenCalled();
+    expect(showConfirmDialog).not.toHaveBeenCalled();
+  });
+
   it("stays empty while idle and reports an autosave through a brief Saved", async () => {
     await update();
     expect(indicator.textContent?.trim()).toBe("");
@@ -91,14 +104,14 @@ describe("settings save indicator", () => {
       pending: true,
       savedNotice: true,
     });
-    expect(part("title")?.textContent).toBe("Couldn’t save settings. Try again.");
+    expect(part("title")?.textContent).toBe("Settings save needs attention");
     expect(indicator.textContent).not.toContain("Saving");
     expect(part("reason")?.textContent).toBe("permission denied");
     button("Discard changes")?.click();
     await waitForSolid(() => expect(showConfirmDialog).toHaveBeenCalledOnce());
     await Promise.resolve();
     expect(onReload).toHaveBeenCalledTimes(confirmed ? 1 : 0);
-    expect(part("title")?.textContent).toBe("Couldn’t save settings. Try again.");
+    expect(part("title")?.textContent).toBe("Settings save needs attention");
     expect(showConfirmDialog).toHaveBeenCalledWith(
       expect.objectContaining({ title: "Discard unsaved changes?", danger: true }),
     );
@@ -108,7 +121,7 @@ describe("settings save indicator", () => {
   it("offers only Discard when the Gateway could not restore the settings", async () => {
     const lastError = "Settings could not be restored. Your draft is kept.";
     await update({ status: "recovery", lastError });
-    expect(part("title")?.textContent).toBe("Couldn’t save settings. Try again.");
+    expect(part("title")?.textContent).toBe("Settings save needs attention");
     expect(part("reason")?.textContent).toBe(lastError);
     expect(button("Retry")).toBeUndefined();
     expect(button("Discard changes")).toBeDefined();
@@ -131,7 +144,11 @@ describe("settings save indicator", () => {
   });
 
   it.each([
-    ["error", "permission denied", "Couldn’t save settings. Try again."],
+    [
+      "error",
+      "The last configuration change could not be confirmed.",
+      "Settings save needs attention",
+    ],
     ["rejected", "logging.level: Invalid option", "Couldn’t apply settings. Review your changes."],
     ["deferred", "permission denied", "Saved; waiting to apply"],
   ] as const)(
@@ -201,11 +218,11 @@ describe("settings save indicator", () => {
   it("retires the previous failure during a manual save and shows the same error again", async () => {
     const lastError = "permission denied";
     await update({ status: "error", lastError });
-    expect(indicator.textContent).toContain("Couldn’t save settings. Try again.");
+    expect(indicator.textContent).toContain("Settings save needs attention");
     await update({ status: "error", saving: true, lastError: null });
     expect(indicator.textContent?.trim()).toBe("Saving…");
     await update({ status: "error", lastError });
-    expect(indicator.textContent).toContain("Couldn’t save settings. Try again.");
+    expect(indicator.textContent).toContain("Settings save needs attention");
     expect(part("reason")?.textContent).toBe(lastError);
   });
 

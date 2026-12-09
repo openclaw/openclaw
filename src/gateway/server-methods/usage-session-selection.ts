@@ -218,9 +218,9 @@ export async function selectUsageSessions(params: {
   endMs: number;
   visibilityFilter?: UsageSessionVisibility;
   /**
-   * Transcripts to select instead of the agents' whole discovery, each with the key of the
-   * stored session that owns it (a retained file names its `sessionFile`, a SQLite
-   * transcript none): selection then reads only those keys and no private sessions.
+   * Transcripts to select instead of the agents' whole discovery, each with the key of its
+   * row (a retained or ownerless transcript names its `sessionFile`, an owned SQLite
+   * transcript none): selection then reads only `keys` and no private sessions.
    */
   page?: {
     sessions: Array<{
@@ -288,18 +288,19 @@ export async function selectUsageSessions(params: {
   // historical sources, including retained JSONL artifacts beside SQLite windows.
   const discoveredSessions = params.page
     ? params.page.sessions.flatMap(({ key, ...session }) => {
+        if (session.sessionFile) {
+          return [{ ...session, sessionFile: session.sessionFile }];
+        }
         const target = targetsBySessionKey.get(key);
         return target
           ? [
               {
                 ...session,
-                sessionFile:
-                  session.sessionFile ??
-                  formatSqliteSessionFileMarker({
-                    agentId: session.agentId,
-                    sessionId: session.sessionId,
-                    storePath: target.storeTarget.storePath,
-                  }),
+                sessionFile: formatSqliteSessionFileMarker({
+                  agentId: session.agentId,
+                  sessionId: session.sessionId,
+                  storePath: target.storeTarget.storePath,
+                }),
               },
             ]
           : [];

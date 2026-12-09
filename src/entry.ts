@@ -4,6 +4,7 @@ import { fileURLToPath } from "node:url";
 import { format } from "node:util";
 import { formatErrorStackWithMessage } from "@openclaw/normalization-core/error-coercion";
 import { watchCliRespawnParent } from "../node-runtime-recovery.mjs";
+import { forwardToReleaseLauncher } from "../release-launcher-forward.mjs";
 import { resolveCliArgvInvocation } from "./cli/argv-invocation.js";
 import { isRootHelpInvocation } from "./cli/argv.js";
 import { parseCliContainerArgs, resolveCliContainerTarget } from "./cli/container-target.js";
@@ -120,7 +121,8 @@ const isEntryMain = isMainModule({
   currentFile: fileURLToPath(import.meta.url),
   wrapperEntryPairs: [...ENTRY_WRAPPER_PAIRS],
 });
-if (isEntryMain) {
+// A converted Git checkout's installer wrapper names this file; it runs the selected release.
+if (isEntryMain && !(await forwardToReleaseLauncher(new URL("../", import.meta.url)))) {
   try {
     await runEntryMain();
   } catch (error) {

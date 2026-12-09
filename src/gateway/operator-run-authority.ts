@@ -307,7 +307,7 @@ export async function prepareGatewayOperatorRunAuthority(
   ) {
     // An authless local socket is the local-host principal: the owner, with its own scopes.
     return retainGatewayOperatorInvocation(
-      await admitOwnerCredential(client, params.context),
+      await admitOwnerCredential(client, params.context, true),
       params.invocationAuthority,
     );
   }
@@ -578,9 +578,10 @@ export async function prepareGatewayHttpOperatorRunAuthority(
 async function admitOwnerCredential(
   client: GatewayClient,
   context: GatewayOperatorRunAdmissionInput["context"],
+  localOwner = false,
 ) {
   const facts = {
-    kind: "recorded",
+    kind: localOwner ? "local-owner" : "recorded",
     snapshot: {
       profileId: GATEWAY_OWNER_PROFILE_ID,
       scopes: client.connect.scopes ?? [],

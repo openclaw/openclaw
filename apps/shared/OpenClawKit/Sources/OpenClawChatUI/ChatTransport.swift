@@ -873,6 +873,8 @@ public struct OpenClawChatSwarmRouteLease: Sendable {
     }
 }
 
+public typealias OpenClawChatOpeningPage = @Sendable () async -> OpenClawChatHistoryPayload?
+
 public protocol OpenClawChatTransport: Sendable {
     /// A fixed agent fallback sharing the same Gateway connection and route guards.
     func scoped(toAgentID agentID: String) -> (any OpenClawChatTransport)?
@@ -1037,6 +1039,7 @@ public protocol OpenClawChatTransport: Sendable {
 
     func releaseActiveSessionSubscription() async
     func setActiveSessionKey(_ sessionKey: String) async throws
+    func subscribeWithOpeningPage(sessionKey: String) async throws -> OpenClawChatOpeningPage?
     func resetSession(sessionKey: String) async throws
     func compactSession(sessionKey: String) async throws
 }
@@ -1293,6 +1296,11 @@ extension OpenClawChatTransport {
             label: label,
             parentSessionKey: parentSessionKey,
             worktree: worktree)
+    }
+
+    public func subscribeWithOpeningPage(sessionKey: String) async throws -> OpenClawChatOpeningPage? {
+        try await self.setActiveSessionKey(sessionKey)
+        return nil
     }
 
     public func setActiveSessionKey(_: String) async throws {}

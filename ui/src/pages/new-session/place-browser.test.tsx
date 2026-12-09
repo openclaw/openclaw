@@ -70,7 +70,7 @@ it("keeps the focused folder input and retained rows through a failed refresh an
   await navigating;
   await waitForSolid(() =>
     expect(mounted.getByRole("alert").textContent).toContain(
-      "Couldn’t list that folder. Try again.",
+      "Couldn’t show the folder’s contents. Enter the folder path again.",
     ),
   );
   expect(mounted.queryByRole("status")).toBeNull();
@@ -88,7 +88,7 @@ it("keeps the focused folder input and retained rows through a failed refresh an
   await browsingWhileRegistering;
   await waitForSolid(() =>
     expect(mounted.getByRole("alert").textContent).toContain(
-      "Couldn’t list that folder. Try again.",
+      "Couldn’t show the folder’s contents. Enter the folder path again.",
     ),
   );
   expect(mounted.queryByRole("status")).toBeNull();

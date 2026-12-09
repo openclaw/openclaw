@@ -108,7 +108,7 @@ export function showUnlinkDialog(params: {
             clawId,
           });
         } catch (cause) {
-          setError(openClawIdUiError(cause, "setup"));
+          setError(openClawIdUiError(cause, "unlink"));
           return;
         } finally {
           unlinking = false;

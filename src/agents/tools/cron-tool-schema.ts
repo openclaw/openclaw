@@ -294,7 +294,9 @@ function createCronPayloadSchema(params: {
           Type.Boolean({ description: "Allow untrusted external content in prompt" }),
         ),
         fallbacks: nullableStringArraySchema("Fallback models, or null to clear"),
-        toolsAllow: nullableStringArraySchema("Allowed tool ids, or null to clear"),
+        toolsAllow: nullableStringArraySchema(
+          'Tool policy override. Omit on add or set null on update to use the default: plain agentTurn jobs store ["*"] and inherit their owner conversation policy; scripts, triggers, and captured app authority store creator tools. This normalization is expected, not a reason to edit or recreate the job. [] disables all tools; omit on update to preserve the existing policy.',
+        ),
       },
       { additionalProperties: true },
     ),
@@ -353,7 +355,7 @@ function createCronDeliverySchema(): TSchema {
         to: deliveryStringSchema("Delivery target"),
         threadId: Type.Optional(
           Type.Union([Type.String(), Type.Number(), Type.Null()], {
-            description: "Thread/topic id",
+            description: "Thread/topic id; set only when the user names that topic",
           }),
         ),
         bestEffort: Type.Optional(

@@ -1,11 +1,13 @@
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import type { SessionsPatchParams } from "../../packages/gateway-protocol/src/index.js";
 import type { SessionEntry } from "../config/sessions.js";
+import { applySessionPermissionSelection } from "../config/sessions/permission-selection.js";
 
 /** Projects validated execution preferences; admission and commit guards remain with the patch owner. */
 export function applySessionExecutionSettings(
   next: SessionEntry,
   patch: SessionsPatchParams,
+  recordFullAccessConsent = false,
 ): string | undefined {
   if (patch.execNode === null) {
     delete next.execNode;
@@ -32,11 +34,7 @@ export function applySessionExecutionSettings(
   } else if (patch.sandboxMode === null) {
     delete next.sandboxMode;
   }
-  if (patch.permissionMode === null) {
-    delete next.permissionMode;
-  } else if (patch.permissionMode !== undefined) {
-    next.permissionMode = patch.permissionMode;
-  }
+  applySessionPermissionSelection(next, patch.permissionMode, recordFullAccessConsent);
   if (
     patch.nativeRuntimeConsent === null ||
     next.permissionMode !== "full" ||

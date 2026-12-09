@@ -195,7 +195,12 @@ export function createArtifactTransferHttpCallback(
               }
               selection = Buffer.from(body, "base64");
             }
-            const prepared = await prepareArtifactDelta(file, selection, signal);
+            const prepared = await prepareArtifactDelta(
+              file,
+              selection,
+              signal,
+              req.headers["x-openclaw-artifact-compression"] === "zstd" ? "zstd" : "gzip",
+            );
             dispose = prepared.dispose;
             await file.handle.close();
             fileHandle = prepared.handle;

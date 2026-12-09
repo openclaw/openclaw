@@ -1,11 +1,9 @@
 import type { TranscriptsGetResult } from "@openclaw/gateway-protocol";
 import MarkdownIt from "markdown-it";
-import { Errored, Loading, Show } from "solid-js";
+import { Show } from "solid-js";
 import { toSanitizedMarkdownHtml } from "../../components/markdown.ts";
 import { SanitizedHtml } from "../../components/solid/sanitized-html.tsx";
-import { formatUiError } from "../../lib/format-error.ts";
 import { t } from "../../lib/reactive/i18n.ts";
-import type { TranscriptsViewProps } from "./view-types.ts";
 
 const summaryParser = new MarkdownIt("commonmark");
 
@@ -41,17 +39,7 @@ function summaryNotesMarkdown(markdown: string): string {
   return notes.join("\n");
 }
 
-export function MeetingSummary(props: {
-  page: TranscriptsGetResult;
-  generating: TranscriptsViewProps["summaryGenerating"];
-  completion: TranscriptsViewProps["summaryCompletion"];
-  read: TranscriptsViewProps["summaryRead"];
-  onRetry: TranscriptsViewProps["onSummaryRetry"];
-}) {
-  const completed = () => {
-    props.read?.();
-    return null;
-  };
+export function MeetingSummary(props: { page: TranscriptsGetResult; generating: boolean }) {
   const markdown = () => {
     const summary = props.page.summary;
     const titleLine = `# ${props.page.session.title || props.page.session.sessionId}\n`;
@@ -99,40 +87,21 @@ export function MeetingSummary(props: {
           </Show>
           <p class="transcripts-caption">{t("transcripts.summaryHint")}</p>
         </>
+      ) : props.generating ? (
+        <div class="meetings-loading" role="status" aria-live="polite">
+          <span class="btn__spinner" aria-hidden="true" />
+          <span>{t("transcripts.generatingSummary")}</span>
+        </div>
       ) : (
-        <Loading
-          on={props.completion}
-          fallback={
-            <div class="meetings-loading" role="status" aria-live="polite">
-              <span class="btn__spinner" aria-hidden="true" />
-              <span>{t("transcripts.generatingSummary")}</span>
-            </div>
-          }
-        >
-          <Errored
-            fallback={(error) => (
-              <div role="alert">
-                <p>
-                  {t("transcripts.summaryError")} {formatUiError(error())}
-                </p>
-                <button class="btn" onClick={() => props.onRetry?.()}>
-                  {t("common.retry")}
-                </button>
-              </div>
-            )}
-          >
-            {completed()}
-            <p role="status">
-              {t(
-                props.page.session.utteranceCount === 0
-                  ? props.page.session.active
-                    ? "meetings.waitingForSpeech"
-                    : "meetings.noSpeech"
-                  : "transcripts.noSummary",
-              )}
-            </p>
-          </Errored>
-        </Loading>
+        <p role="status">
+          {t(
+            props.page.session.utteranceCount === 0
+              ? props.page.session.active
+                ? "meetings.waitingForSpeech"
+                : "meetings.noSpeech"
+              : "transcripts.noSummary",
+          )}
+        </p>
       )}
     </section>
   );

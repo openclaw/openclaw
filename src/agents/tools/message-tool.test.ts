@@ -1220,6 +1220,114 @@ describe("message tool secret scoping", () => {
     },
   );
 
+  it.each([
+    {
+      name: "foreign targets on read",
+      action: "read",
+      accountId: "alternate",
+      route: { targets: ["slack:1"] },
+    },
+    {
+      name: "foreign target on send",
+      action: "send",
+      accountId: "alternate",
+      route: { target: "slack:1" },
+    },
+    {
+      name: "foreign targets on react",
+      action: "react",
+      accountId: "alternate",
+      route: { targets: ["slack:1"] },
+    },
+    {
+      name: "matching routed account",
+      action: "send",
+      accountId: "current",
+      route: { targets: ["slack:1"] },
+    },
+    {
+      name: "matching implicit account",
+      action: "send",
+      accountId: "current",
+      route: { target: undefined },
+    },
+    {
+      name: "explicit other provider",
+      action: "send",
+      accountId: "alternate",
+      route: { channel: "slack" },
+    },
+  ])("authorizes the executing provider for $name", async ({ action, accountId, route }) => {
+    const accounts = {
+      listAccountIds: () => ["current", "alternate"],
+      resolveAccount: () => ({ enabled: true }),
+    };
+    registerPlugins(
+      ...["googlechat", "slack"].map((id) =>
+        createChannelPlugin({
+          id,
+          actions: ["send", "read", "react"],
+          config: accounts,
+          outbound: { deliveryMode: "direct", sendText: vi.fn() as never },
+        }),
+      ),
+    );
+    const turn = {
+      agentId: "main",
+      runId: "run-1",
+      sessionKey: "agent:main:googlechat:current:space:current",
+      sessionId: "session-1",
+    };
+    const context = { currentChannelProvider: "googlechat", currentChannelId: "spaces/current" };
+    const token = mintMessageActionTurnCapability({
+      ...turn,
+      requesterAccountId: "current",
+      toolContext: context,
+    });
+    mintedTurnCapabilities.push(token);
+    mockSendResult({ channel: "googlechat", to: "spaces/other" });
+    const tool = createMessageTool({
+      agentId: turn.agentId,
+      runId: turn.runId,
+      agentSessionKey: turn.sessionKey,
+      sessionId: turn.sessionId,
+      messageActionTurnCapability: token,
+      config: {
+        channels: {
+          googlechat: {
+            accounts: accountSecrets("serviceAccount", { current: "one", alternate: "two" }),
+          },
+          slack: { accounts: accountSecrets("botToken", { current: "one", alternate: "two" }) },
+        },
+      } as never,
+      ...context,
+      agentAccountId: "current",
+    });
+    const invocation = tool.execute("1", {
+      action,
+      target: "spaces/other",
+      accountId,
+      message: "hi",
+      ...route,
+    });
+
+    if (accountId !== "current" && route.channel !== "slack") {
+      await expect(invocation).rejects.toThrow("does not match the trusted current account");
+      expect(mocks.resolveSecrets).not.toHaveBeenCalled();
+      expect(mocks.dispatch).not.toHaveBeenCalled();
+      return;
+    }
+    await expect(invocation).resolves.toBeDefined();
+    const expectedChannel = route.channel === "slack" ? "slack" : "googlechat";
+    expect(mocks.secretTargets).toHaveBeenCalledWith(
+      expect.objectContaining({ channel: expectedChannel, accountId }),
+    );
+    // An implicit source reply must keep its private-sink routing eligibility.
+    expect(firstAction()?.params?.channel).toBe(
+      route.target === undefined && "target" in route ? undefined : expectedChannel,
+    );
+  });
+
   it("does not resolve secrets for broadcast channels that reject the explicit account", async () => {
     const slackPlugin = createChannelPlugin({
       id: "slack",

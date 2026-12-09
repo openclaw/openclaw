@@ -574,7 +574,7 @@ export async function runAgentAttempt(params: AgentAttemptParams) {
                     }
 
                     log.warn(
-                      `CLI session stalled, arming forked recovery: provider=${sanitizeForLog(cliExecutionProvider)} sessionKey=${forkStoreParams.sessionKey}`,
+                      `CLI session failed (${retry.reason}), arming forked recovery: provider=${sanitizeForLog(cliExecutionProvider)} sessionKey=${forkStoreParams.sessionKey}`,
                     );
 
                     return applyBindingUpdate(await armCliSessionForkInStore(forkStoreParams));

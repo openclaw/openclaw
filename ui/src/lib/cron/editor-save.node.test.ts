@@ -252,7 +252,7 @@ describe("automation save editor ownership", () => {
       expect(state.cronForm).toBe(reopenedForm);
       expect(state.cronForm.name).toBe("Newer unsaved edit");
       expect(state.cronError).toBe("New editor feedback");
-      expect(state.cronBusy).toBe(false);
+      expect(state.cronMutations.size).toBe(0);
       expect(state.cronJobs).toEqual([updated]);
     },
   );

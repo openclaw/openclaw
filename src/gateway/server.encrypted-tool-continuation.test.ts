@@ -325,15 +325,7 @@ it(
               id,
               name: "read",
               arguments: { path: fixture },
-              ...(expectedDetail
-                ? {
-                    thoughtSignature: JSON.stringify({
-                      type: expectedDetail.type,
-                      data: expectedDetail.data,
-                      id: expectedDetail.id,
-                    }),
-                  }
-                : {}),
+              ...(expectedDetail ? { thoughtSignature: JSON.stringify(expectedDetail) } : {}),
             };
           }),
         ]);

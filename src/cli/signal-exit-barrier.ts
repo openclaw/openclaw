@@ -18,13 +18,16 @@ export function registerSignalExitOwner(owner: SignalExitOwner): () => void {
     throw new Error("A process signal exit owner is already registered");
   }
   processExitOwner.current = owner;
-  const lifetime = new DisposableStack();
-  lifetime.defer(() => {
+  let active = true;
+  return () => {
+    if (!active) {
+      return;
+    }
+    active = false;
     if (processExitOwner.current === owner) {
       processExitOwner.current = undefined;
     }
-  });
-  return () => lifetime.dispose();
+  };
 }
 
 // Gates let bounded mutations finish before signal cleanup begins; barriers
@@ -229,14 +232,17 @@ export function installCliSignalExitHandlers(): () => void {
     process.prependListener("SIGINT", cliSignalListeners.SIGINT);
     process.prependListener("SIGTERM", cliSignalListeners.SIGTERM);
   }
-  const lifetime = new DisposableStack();
-  lifetime.defer(() => {
+  let active = true;
+  return () => {
+    if (!active) {
+      return;
+    }
+    active = false;
     if (--cliSignalOwners === 0) {
       cliDoctorSignalOwner = false;
       detachCliSignalExitHandlers();
     }
-  });
-  return () => lifetime.dispose();
+  };
 }
 
 // Gateway run keeps its run loop's signal handling, which needs state custody. Until that

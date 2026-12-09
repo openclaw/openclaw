@@ -6,7 +6,7 @@ struct ChatMarkdownRendererTests {
     @Test @MainActor func `drawn streaming reveal keeps linked prose on the attributed path`() {
         let mixed = ChatMarkdownProse(markdown: "Plain **bold** שלום é مرحبًا", isComplete: false, preparesReveal: true)
         #expect(mixed.supportsDrawnReveal)
-        #expect(mixed.tail.compactMap(\.wordRange) == chatStreamingWordRanges(in: mixed.plainText))
+        #expect(mixed.tail.compactMap(\.wordRange) == chatStreamingWordRanges(in: mixed.revealInput.text))
 
         // A link in the already revealed prefix still needs its interaction and style.
         let linked = ChatMarkdownProse(
@@ -124,9 +124,9 @@ struct ChatMarkdownRendererTests {
             }
             #expect(list.items.count == 2)
         } else {
-            #expect(prose.plainText.hasPrefix(intro))
+            #expect(prose.revealInput.text.hasPrefix(intro))
             #expect((String(prose.prefix.characters) + prose.tail.map { String($0.attributed.characters) }.joined())
-                == prose.plainText)
+                == prose.revealInput.text)
         }
     }
 
@@ -196,7 +196,7 @@ struct ChatMarkdownRendererTests {
         #expect(earlier.attributed[bold].inlinePresentationIntent?.contains(.stronglyEmphasized) == true)
         let docs = try #require(earlier.attributed.range(of: "docs"))
         #expect(earlier.attributed[docs].link == URL(string: "https://example.com"))
-        #expect(earlier.plainText.isEmpty)
+        #expect(earlier.revealInput.text.isEmpty)
         #expect(earlier.prefix.characters.isEmpty)
         #expect(earlier.tail.isEmpty)
         #expect(earlier.inlineContent == nil)
@@ -207,13 +207,13 @@ struct ChatMarkdownRendererTests {
         #expect(String(latest.attributed.characters) == "Latest words")
         let words = try #require(latest.attributed.range(of: "words"))
         #expect(latest.attributed[words].inlinePresentationIntent?.contains(.emphasized) == true)
-        #expect(latest.plainText == "Latest words")
+        #expect(latest.revealInput.text == "Latest words")
         #expect(latest.prefix.characters.isEmpty)
         #expect(latest.tail.map { String($0.attributed.characters) }.joined() == "Latest words")
         #expect(latest.tail.compactMap(\.wordRange) == [0..<6, 7..<12])
         #expect(level == 1)
         #expect(String(heading.attributed.characters) == "End")
-        #expect(heading.plainText.isEmpty)
+        #expect(heading.revealInput.text.isEmpty)
         #expect(heading.tail.isEmpty)
     }
 
@@ -237,9 +237,8 @@ struct ChatMarkdownRendererTests {
                 return
             }
             #expect(String(prose.attributed.characters) == text)
-            #expect(prose.plainText == text)
+            #expect(prose.revealInput.text == text)
             #expect(prose.inlineContent == nil)
-            #expect(prose.inlineMathLatex.isEmpty)
             #expect(prose.tail.map { String($0.attributed.characters) }.joined() == text)
         }
     }
@@ -269,7 +268,7 @@ struct ChatMarkdownRendererTests {
         }
 
         #expect(String(disclosure.summary.attributed.characters) == "More detail")
-        #expect(disclosure.blocks.count == 2)
+        try #require(disclosure.blocks.count == 3)
 
         guard case let .prose(prose) = disclosure.blocks[0] else {
             Issue.record("expected renderable disclosure prose")
@@ -277,13 +276,21 @@ struct ChatMarkdownRendererTests {
         }
         let proseText = String(prose.attributed.characters)
         #expect(proseText.contains("I'm here to help with questions, projects, and practical tasks."))
-        #expect(proseText.contains("Clear answers"))
-        #expect(proseText.contains("Thoughtful assistance"))
-        #expect(prose.plainText.isEmpty)
+        #expect(prose.revealInput.text.isEmpty)
         #expect(prose.prefix.characters.isEmpty)
         #expect(prose.tail.isEmpty)
 
-        guard case let .code(code) = disclosure.blocks[1] else {
+        guard case let .list(list) = disclosure.blocks[1] else {
+            Issue.record("expected rendered disclosure list")
+            return
+        }
+        #expect(list.kind == .unordered)
+        #expect(list.items.map(\.content) == [
+            [.markdown("Clear answers")],
+            [.markdown("Thoughtful assistance")],
+        ])
+
+        guard case let .code(code) = disclosure.blocks[2] else {
             Issue.record("expected rendered disclosure code block")
             return
         }

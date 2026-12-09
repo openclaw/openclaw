@@ -79,7 +79,6 @@ export function createChatModelSearch() {
   const listId = (key: string) => `${prefix}-list-${encodeURIComponent(key)}`;
   return {
     query,
-    clearQuery: () => setQuery(""),
     open,
     optionId,
     listId,

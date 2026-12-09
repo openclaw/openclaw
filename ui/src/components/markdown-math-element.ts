@@ -18,6 +18,7 @@ export function getRenderedMarkdownMathSource(node: Node | null) {
 export function selectedMathParts(range: Range, readText = (part: Range) => part.toString()) {
   const parts: string[] = [];
   const part = range.cloneRange();
+  let previousDisplay = false;
   const ancestor = range.commonAncestorContainer;
   const root = ancestor instanceof Element ? ancestor : ancestor.parentElement;
   const enclosing = root?.closest("openclaw-markdown-math");
@@ -28,13 +29,17 @@ export function selectedMathParts(range: Range, readText = (part: Range) => part
     const math = getRenderedMarkdownMathSource(leaf);
     if (math && range.intersectsNode(leaf)) {
       part.setEndBefore(leaf);
-      parts.push(readText(part), math.literal);
+      const text = readText(part);
+      parts.push(previousDisplay && !text.startsWith("\n") ? `\n${text}` : text, math.literal);
+      previousDisplay = leaf.getAttribute("data-display") === "true";
       part.setStartAfter(leaf);
     }
   }
   if (parts.length) {
     part.setEnd(range.endContainer, range.endOffset);
-    parts.push(readText(part));
+    const text = readText(part);
+    // An isolated trailing range omits the display equation's block separator.
+    parts.push(previousDisplay && text && !text.startsWith("\n") ? `\n${text}` : text);
     return parts;
   }
   return undefined;

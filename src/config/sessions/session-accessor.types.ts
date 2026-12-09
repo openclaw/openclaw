@@ -738,8 +738,8 @@ export type SessionMessageCutMutationResult =
       key: string;
       entry: SessionEntry;
       editorText?: string;
-      editorAttachments?: Array<{ mimeType: string; data: string }>;
-      editorMediaRefs?: Array<{ path: string; contentType: string }>;
+      editorAttachments?: Array<{ mimeType: string; data: string; fileName?: string }>;
+      editorMediaRefs?: Array<{ path: string; contentType: string; fileName?: string }>;
     }
   | { status: "missing-session" }
   | { status: "missing-entry" }

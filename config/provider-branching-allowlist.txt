@@ -72,7 +72,6 @@ packages/ai/src/transports/simple-completion-transport.ts	9
 packages/llm-core/src/model-contracts/anthropic.ts	14
 src/agents/agent-auth-discovery.ts	1
 src/agents/agent-bundle-mcp-harness.ts	1
-src/agents/agent-tools.finalize.ts	3
 src/agents/ai-transport-runtime-host.ts	1
 src/agents/anthropic-payload-log.ts	1
 src/agents/btw-runtime.ts	1

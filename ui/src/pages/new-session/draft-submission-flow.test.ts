@@ -228,7 +228,7 @@ describe("DraftSubmissionFlow", () => {
           error:
             storage === "unavailable before create"
               ? "Couldn’t prepare session recovery. Your draft has been kept."
-              : "Couldn’t start this session. Retry setup. placement recovery storage is unavailable",
+              : "Check session setup. placement recovery storage is unavailable",
           message: "Keep my model and runtime",
         });
       }

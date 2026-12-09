@@ -15,7 +15,9 @@ import {
 } from "../config/sessions/session-message-cut-plan.js";
 import { createSessionTranscriptHeader } from "../config/sessions/transcript-header.js";
 import { selectBilledTranscriptEvents } from "./session-cost-usage-inherited.js";
+import { partitionUsageCostRollup } from "./session-cost-usage-partitions.js";
 import type { UsageCostRollupEntry } from "./session-cost-usage-rollup-codec.js";
+import { scanMemoryUsageCostRollup } from "./session-cost-usage-rollup-scan.js";
 import {
   createUsageCostTranscriptReader,
   scanUsageCostRollupInWorker,
@@ -69,6 +71,11 @@ async function scan(
   generation = "initial",
   readSequences?: number[],
   checkProgress?: () => void,
+  sqliteRollup: Parameters<typeof scanUsageCostRollupInWorker>[0]["sqliteRollup"] = {
+    kind: "exact",
+    startMs: Date.UTC(2026, 8, 23),
+    endMs: Date.UTC(2026, 8, 24) - 1,
+  },
 ) {
   const filePath = formatSqliteSessionFileMarker({
     agentId: "main",
@@ -87,6 +94,7 @@ async function scan(
       mtimeMs: timestamp,
     },
     previous,
+    sqliteRollup,
     pricingFingerprint: "synthetic-pricing",
     resolveCosts: async (pairs) => pairs.map(() => undefined),
     readGeneration: async () => generation,
@@ -619,6 +627,99 @@ it.each(timingCases)(
   },
 );
 
+it.each([
+  [
+    "duplicate cycle makes the canonical no-control fallback file-ordered",
+    [u("user", null, 0), a("dup", "user", 1), a("follower", "dup", 2), a("dup", "follower", 3)],
+  ],
+  [
+    "an invalid leaf stays transparent and untimestamped users shadow older turns",
+    [
+      u("user", null, 0),
+      a("root", "user", 1),
+      { type: "leaf", id: "invalid", parentId: "root", targetId: "missing", ...cut },
+      { type: "opaque", id: "opaque", parentId: "invalid" },
+      { ...userEvent("untimed", "opaque"), timestamp: undefined },
+      a("displaced", "untimed", 3),
+      leafRow("displaced", "root"),
+      a("resumed", "root", 4),
+    ],
+  ],
+  [
+    "a copied rewrite masks prior usage before inherited paths are removed",
+    [
+      { type: "session", inheritedThrough: ["replacement"] },
+      u("user", null, 0),
+      a("old", "user", 1),
+      { ...a("replacement", "user", 2), supersedesEntryId: "old" },
+      leafRow("replacement", "old"),
+      a("former", "old", 3),
+      { type: "reset", id: "reset", parentId: null },
+      { type: "leaf", id: "rewind", parentId: "reset", targetId: "old", ...cut },
+      a("new", "reset", 4),
+    ],
+  ],
+] satisfies Array<[string, Record<string, unknown>[]]>)(
+  "matches resident navigation: %s",
+  async (_name, events) => {
+    const rows = events.map((event, seq) => ({ seq, event }));
+    const durable = await scan(rows);
+    const resident = await scanMemoryUsageCostRollup({
+      file: { filePath: "memory", sourcePath: "memory", kind: "sqlite", size: 0, mtimeMs: 0 },
+      events: rows.map(({ seq, event }) => ({ seq, eventJson: JSON.stringify(event) })),
+      pricingFingerprint: "synthetic-pricing",
+      resolveCosts: async (pairs) => pairs.map(() => undefined),
+    });
+    expect(durable.rollup).toEqual(resident.rollup);
+    expect(durable.countedRecords).toBe(resident.countedRecords);
+    expect(durable.parsedRecords).toBe(resident.parsedRecords);
+    expect(durable.checkpoint).toMatchObject({
+      anchorHash: resident.checkpoint.anchorHash,
+      ...(resident.checkpoint.kind === "sqlite" && resident.checkpoint.visibleLeafId
+        ? { visibleLeafId: resident.checkpoint.visibleLeafId }
+        : {}),
+    });
+  },
+);
+
+it("folds same-millisecond replies before chronological quarter merge, including append", async () => {
+  const quarterMode = { kind: "quarters" } as const;
+  const series = [
+    u("user", null, 0),
+    ...Array.from({ length: 65 }, (_, i) => ({
+      ...a("reply-" + i, i === 0 ? "user" : "reply-" + (i - 1), i % 3),
+      message: { ...a("", "", 0).message, durationMs: (i * 37) % 65 },
+    })),
+  ].map((event, seq) => ({ seq, event }));
+  const prior = await scan(
+    series.slice(0, 40),
+    undefined,
+    "initial",
+    undefined,
+    undefined,
+    quarterMode,
+  );
+  const expectedAppend = await scan(series, structuredClone(prior));
+  const expectedFull = await scan(series);
+  const appendedQuarters = await scan(series, prior, "initial", undefined, undefined, quarterMode);
+  const full = await scan(series, undefined, "initial", undefined, undefined, quarterMode);
+  expect(Object.keys(full.rollup.buckets)).toEqual([String(timestamp)]);
+  expect(partitionUsageCostRollup(full).partitions).toEqual(
+    partitionUsageCostRollup(expectedFull).partitions,
+  );
+  expect(partitionUsageCostRollup(appendedQuarters).partitions).toEqual(
+    partitionUsageCostRollup(expectedAppend).partitions,
+  );
+  const exact = await scan(series, undefined, "initial", undefined, undefined, {
+    kind: "exact",
+    startMs: timestamp + 1_000,
+    endMs: timestamp + 1_000,
+  });
+  expect(exact.rollup.buckets).toEqual({
+    [timestamp + 1_000]: expectedFull.rollup.buckets[String(timestamp + 1_000)],
+  });
+});
+
 // A transcript without navigation ids is one flat branch, as its legacy appender
 // wrote it: the first scan keeps the user turn its appended reply measures from.
 it("times an appended reply against a flat transcript's cursor", async () => {
@@ -627,4 +728,18 @@ it("times an appended reply against a flat transcript's cursor", async () => {
   expect(first.rollup.lastUserTimestamp).toBe(timestamp);
   const tail = [...flat, { seq: 1, event: stamp(makeRow(1, "a1", null, 1).event, 2) }];
   expect(latencySamples(await scan(tail, first))).toEqual([2_000]);
+
+  const replyTime = timestamp + 2_000;
+  const flatReply = stamp({ type: "message", message: makeRow(1, "a1", null, 1).event.message }, 2);
+  const exact = await scan(
+    [...flat, { seq: 1, event: flatReply }],
+    undefined,
+    "initial",
+    undefined,
+    undefined,
+    { kind: "exact", startMs: replyTime, endMs: replyTime },
+  );
+  expect(Object.keys(exact.rollup.buckets)).toEqual([String(replyTime)]);
+  expect(latencySamples(exact)).toEqual([2_000]);
+  expect(exact.rollup.lastUserTimestamp).toBe(timestamp);
 });

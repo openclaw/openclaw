@@ -301,6 +301,7 @@ describe("sessions.patch", () => {
           });
           expectSuccess(respond, expect.any(Object));
           expect(readEntry(state.env, sessionKey)?.permissionMode).toBe("read-only");
+          expect(readEntry(state.env, sessionKey)?.fullAccessConsentSessionId).toBeUndefined();
           expect(handles[0]!.applyPermissionMode).toHaveBeenCalledTimes(selectedActive ? 1 : 0);
           expect(handles[1]!.applyPermissionMode).not.toHaveBeenCalled();
           for (const handle of handles) {
@@ -360,6 +361,30 @@ describe("sessions.patch", () => {
         clearActiveEmbeddedRun(sessionId, handle, sessionKey);
       }
     }));
+
+  it.each([false, true])(
+    "records same-mode Full consent only for the explicit operator (synthetic=%s)",
+    (synthetic) =>
+      withSessionMutationState(async (state) => {
+        const sessionId = "full-mode-reselection";
+        const sessionKey = `agent:main:${sessionId}`;
+        await seedEntry(state.env, sessionKey, { sessionId, permissionMode: "full" });
+        const requestClient = client();
+        requestClient.connect.scopes = ["operator.admin"];
+        if (synthetic) {
+          requestClient.internal = { ...requestClient.internal, syntheticClient: true };
+        }
+        const respond = await mutate(
+          "sessions.patch",
+          { key: sessionKey, permissionMode: "full" },
+          { client: requestClient },
+        );
+        expectSuccess(respond, expect.any(Object));
+        expect(readEntry(state.env, sessionKey)?.fullAccessConsentSessionId).toBe(
+          synthetic ? undefined : sessionId,
+        );
+      }),
+  );
 
   it("saves the mode beside a run that cannot apply it and leaves the run alone", () =>
     withSessionMutationState(async (state) => {
@@ -438,6 +463,7 @@ describe("sessions.patch", () => {
           expect(responses[0]).not.toHaveBeenCalled();
           expect(isSessionPermissionChangePending(sessionId)).toBe(true);
           expect(readEntry(state.env, sessionKey)?.permissionMode).toBe("full");
+          expect(readEntry(state.env, sessionKey)?.fullAccessConsentSessionId).toBe(sessionId);
           second = patch("read-only", 1);
           await Promise.resolve();
           expect(applyPermissionMode).toHaveBeenCalledTimes(1);

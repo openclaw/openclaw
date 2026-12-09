@@ -14,6 +14,12 @@ private actor ChatSendHydrationGateway {
         let timestamp: Double
     }
 
+    enum OpeningHistory: CaseIterable {
+        case bundled, unavailable, unsupported
+    }
+
+    private let openingHistory: OpeningHistory?
+    private(set) var subscriptionReads = 0
     private var holdNextHealth = false
     private var healthReleased = false
     private var heldHealth: (GatewayTestWebSocketTask, String)?
@@ -27,6 +33,7 @@ private actor ChatSendHydrationGateway {
     private let reportsHistoryIdentity: Bool
     private var historyRefusalsRemaining = 0
     private(set) var historyReads = 0
+    private(set) var historyCursors: [String] = []
     private var holdNextHistory = false
     private var heldHistory: (GatewayTestWebSocketTask, String, [String: Any])?
     private var historyEntered: CheckedContinuation<Void, Never>?
@@ -34,8 +41,10 @@ private actor ChatSendHydrationGateway {
     init(
         acknowledgesStartedRun: Bool = false,
         initialHistory: String? = nil,
-        reportsHistoryIdentity: Bool = true)
+        reportsHistoryIdentity: Bool = true,
+        openingHistory: OpeningHistory? = nil)
     {
+        self.openingHistory = openingHistory
         self.acknowledgesStartedRun = acknowledgesStartedRun
         self.initialHistory = initialHistory
         self.reportsHistoryIdentity = reportsHistoryIdentity
@@ -118,6 +127,9 @@ private actor ChatSendHydrationGateway {
                 return
             }
             payload = ["ok": self.healthReleased]
+        case "sessions.messages.subscribe":
+            try self.respondToSubscription(socket: socket, id: id, params: params)
+            return
         case "chat.history":
             try self.respondToHistory(socket: socket, id: id, params: params)
             return
@@ -155,8 +167,41 @@ private actor ChatSendHydrationGateway {
         try self.respond(socket: socket, id: id, payload: payload)
     }
 
+    private func respondToSubscription(
+        socket: GatewayTestWebSocketTask, id: String, params: [String: Any]) throws
+    {
+        self.subscriptionReads += 1
+        var payload: [String: Any] = ["subscribed": true]
+        if params["includeApprovals"] as? Bool == true {
+            payload["approvalReplay"] = ["participantApprovals": [["id": "opening-approval"]]]
+        }
+        if let openingHistory, params["initialHistory"] != nil {
+            switch openingHistory {
+            case .bundled:
+                let key = try XCTUnwrap(params["key"] as? String)
+                payload["key"] = key
+                payload["initialHistory"] = ["ok": true, "payload": [
+                    "sessionKey": key, "sessionId": "readiness-session", "deltaCursor": "opening-tip",
+                    "messages": self.historyMessages(sessionKey: "agent:main:main"),
+                ]] as [String: Any]
+            case .unavailable:
+                payload["initialHistory"] = ["ok": false, "error": ["code": "UNAVAILABLE"]] as [String: Any]
+            case .unsupported:
+                let frame: [String: Any] = ["type": "res", "id": id, "ok": false, "error": [
+                    "code": "INVALID_REQUEST",
+                    "message": "invalid sessions.messages.subscribe params: " +
+                        "at root: unexpected property 'initialHistory'",
+                ]]
+                try socket.emitReceiveSuccess(.data(JSONSerialization.data(withJSONObject: frame)))
+                return
+            }
+        }
+        try self.respond(socket: socket, id: id, payload: payload)
+    }
+
     private func respondToHistory(socket: GatewayTestWebSocketTask, id: String, params: [String: Any]) throws {
         self.historyReads += 1
+        if let cursor = params["cursor"] as? String { self.historyCursors.append(cursor) }
         if self.historyRefusalsRemaining > 0 {
             self.historyRefusalsRemaining -= 1
             let frame: [String: Any] = [
@@ -244,6 +289,69 @@ final class ChatSendHydrationTests: XCTestCase {
         for transition in TranscriptTransition.allCases where transition != .rapidSwitch {
             try await self.checkTranscriptHandoff(transition)
         }
+    }
+
+    func testOpeningChatConsumesHistoryOnlyFromANewSuccessfulSubscription() async throws {
+        for outcome in ChatSendHydrationGateway.OpeningHistory.allCases {
+            for approvals in [false, true] {
+                try await self.checkOpeningChat(outcome: outcome, approvals: approvals)
+            }
+        }
+    }
+
+    private func checkOpeningChat(
+        outcome: ChatSendHydrationGateway.OpeningHistory, approvals: Bool) async throws
+    {
+        let fixture = ChatSendHydrationGateway(initialHistory: "Stored reply", openingHistory: outcome)
+        let socket = GatewayTestWebSocketTask(sendHook: { socket, message, _ in
+            try await fixture.receive(socket: socket, message: message)
+        }, receiveHook: { socket, index in
+            if index == 0 { return .data(GatewayWebSocketTestSupport.connectChallengeData()) }
+            return .data(GatewayWebSocketTestSupport.connectOkData(
+                id: socket.snapshotConnectRequestID() ?? "connect",
+                scopes: approvals ? ["operator.approvals"] : []))
+        })
+        let gateway = GatewayNodeSession()
+        var options = GatewayWebSocketTestSupport.identityFreeOperatorConnectOptions
+        options.allowStoredDeviceAuth = false
+        try await gateway.connect(
+            url: XCTUnwrap(URL(string: "ws://127.0.0.1:29474")),
+            credentials: .init(),
+            connectOptions: options,
+            sessionBox: WebSocketSessionBox(session: GatewayTestWebSocketSession(taskFactory: { socket })),
+            onConnected: {},
+            onDisconnected: { _ in },
+            onInvoke: { BridgeInvokeResponse(id: $0.id, ok: true) })
+        let replayed = XCTestExpectation(description: "Approval replay survives bundled history and fallback")
+        let events = await gateway.subscribeServerEvents()
+        let observer = Task {
+            for await event in events where event.event == "session.approval" {
+                replayed.fulfill()
+                return
+            }
+        }
+        defer { observer.cancel() }
+        let model = OpenClawChatViewModel(sessionKey: "main", transport: IOSGatewayChatTransport(gateway: gateway))
+        model.load()
+        await model.bootstrapTask?.value
+        let subscriptions = await fixture.subscriptionReads
+        let standalone = await fixture.historyReads
+        XCTAssertEqual(subscriptions, outcome == .unsupported ? 2 : 1, "subscription frames: \(outcome)")
+        XCTAssertEqual(standalone, outcome == .bundled ? 0 : 1, "standalone history frames: \(outcome)")
+        XCTAssertEqual(model.messages.flatMap { $0.content.compactMap(\.text) }, ["Stored reply"])
+        if approvals { await self.fulfillment(of: [replayed], timeout: 2) }
+        print("Opening RPCs: \(outcome), approvals=\(approvals), subscribe=\(subscriptions), history=\(standalone)")
+
+        model.load()
+        await model.bootstrapTask?.value
+        let repeatedSubscriptions = await fixture.subscriptionReads
+        let repeatedReads = await fixture.historyReads
+        let cursors = await fixture.historyCursors
+        XCTAssertEqual(repeatedSubscriptions, subscriptions)
+        XCTAssertEqual(repeatedReads, standalone + 1, "A same-session reload must read fresh history")
+        XCTAssertEqual(cursors, outcome == .bundled ? ["opening-tip"] : [])
+        model.detachTransport()
+        await gateway.disconnect()
     }
 
     func testOpeningChatRecoversTransientHistoryAndKeepsRowsOnPersistentFailure() async throws {

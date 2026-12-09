@@ -1,4 +1,4 @@
-import { spawn } from "node:child_process";
+import { spawnOomScoreAdjusted } from "openclaw/plugin-sdk/process-runtime";
 
 type SignInContext = {
   openUrl: (url: string) => Promise<void>;
@@ -119,7 +119,8 @@ export async function runNativeCliSignIn(params: {
   const { ctx } = params;
   ctx.signal.throwIfAborted();
   const [command = "", ...args] = params.command;
-  const child = spawn(command, args, {
+  const child = spawnOomScoreAdjusted(command, args, {
+    shell: false,
     env: signInEnvironment({
       allow: params.agentProcessEnvAllow,
       block: params.agentProcessEnvBlock,
@@ -180,6 +181,9 @@ export async function runNativeCliSignIn(params: {
       throw error;
     }
     ctx.assertCurrent();
+    if (!child.stdin) {
+      throw new Error(`${params.label} sign-in input is unavailable. Start sign-in again.`);
+    }
     child.stdin.end(`${answer.trim()}\n`);
     const code = await exited;
     ctx.signal.throwIfAborted();

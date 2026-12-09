@@ -118,7 +118,7 @@ it("keeps other plugin migrations available after a dependency link cannot be cr
         type: "module",
         ...(index === 0 ? { dependencies: { "broken-dependency": "*" } } : {}),
       },
-      "doctor-contract-api.mjs": `export const stateMigrations = [{
+      "doctor-contract-api.mjs": `${index === 0 ? "import 'broken-dependency';\n" : ""}export const stateMigrations = [{
         id: 'repair', label: 'Repair fixture',
         detectLegacyState() { return { preview: ['fixture'] }; },
         migrateLegacyState() { return { changes: ['healthy migration ran'], warnings: [] }; }

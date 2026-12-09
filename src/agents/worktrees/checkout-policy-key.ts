@@ -40,8 +40,6 @@ export async function validateWorktreeTemplateStatus(
   return !failure;
 }
 
-// Path-dependent filters and sparse configuration need a fresh checkout.
-// Hash effective checkout configuration so policy changes retire the cache.
 export async function resolveWorktreeCheckoutKey(
   options: {
     destination: string;
@@ -49,6 +47,7 @@ export async function resolveWorktreeCheckoutKey(
     commit: string;
     git: WorktreeGitPolicy;
     gitOptions: GitCommandOptions;
+    previousContentKey?: string;
   },
   scope: "template" | "prompt" = "template",
 ): Promise<string | undefined> {
@@ -163,7 +162,19 @@ export async function resolveWorktreeCheckoutKey(
       return undefined;
     }
   }
-  return createHash("sha256")
-    .update(`source-v2\n${git.sourceOnly}\n${commit}\n${checkoutConfig.join("\0")}`)
-    .digest("hex");
+  const hash = (fields: string[]) =>
+    createHash("sha256")
+      .update(`source-v2\n${git.sourceOnly}\n${commit}\n${fields.join("\0")}`)
+      .digest("hex");
+  const contentKey = hash(
+    checkoutConfig.filter(
+      (field) => !/^remote\..+\.(?:fetch|push|pushurl|url)(?:\n|$)/iu.test(field),
+    ),
+  );
+  const { previousContentKey } = options;
+  return previousContentKey &&
+    previousContentKey !== contentKey &&
+    hash(checkoutConfig) === previousContentKey
+    ? previousContentKey
+    : contentKey;
 }

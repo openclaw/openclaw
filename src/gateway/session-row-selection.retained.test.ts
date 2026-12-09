@@ -48,7 +48,6 @@ function fixture() {
       },
       false,
       () => context,
-      true,
     );
   const selection = create();
   const rows = new Map<string, EntryRow>();

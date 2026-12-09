@@ -13,6 +13,8 @@ export type HostedWorkerEndpoint = {
   close?: () => void | Promise<void>;
   /** Isolate state became untrusted; the main thread replaces the whole host. */
   fail(reason: string): void;
+  /** Marks active endpoint work so graceful sibling stop deadlines can defer while the isolate is busy. */
+  trackActiveWork?: <T>(run: () => T) => T;
   /** Standalone workers keep this channel isolate-global; hosted endpoints keep their own. */
   admissionUpstream?: { port: MessagePort; closed: boolean };
 };

@@ -23,6 +23,7 @@ export async function transcribeOpenAiAudio(params: AudioTranscriptionRequest) {
   const model = params.model?.trim() || OPENAI_DEFAULT_AUDIO_TRANSCRIPTION_MODEL;
   return await transcribeOpenAiCompatibleAudio({
     ...params,
+    language: params.language?.trim() === "auto" ? undefined : params.language,
     provider: "openai",
     defaultBaseUrl: OPENAI_API_BASE_URL,
     defaultModel: OPENAI_DEFAULT_AUDIO_TRANSCRIPTION_MODEL,

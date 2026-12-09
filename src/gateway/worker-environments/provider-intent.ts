@@ -75,7 +75,6 @@ export type WorkerProviderIntentPreparationOptions = {
   runSetupScript?: boolean;
   signal?: AbortSignal;
   setupAuthorized?: boolean;
-  /** Presence may reuse a reserve's admission for the same repository recipe. */
   reusePreparedSetup?: true;
   beforeProvision?: () => void;
   provisionSource?: QueuedOperatorRecoverySource;
@@ -102,6 +101,7 @@ function allocationSnapshot(
 export function createWorkerProviderIntent(options: WorkerProviderIntentOptions) {
   // Config publication replaces the source generation. Within it, retain only
   // immutable content under the exact profile, agent, commit and credential scope.
+  // Allocation selectors do not change repository metadata or recipe contents.
   const repositorySources = new WeakMap<
     ReturnType<typeof options.getConfig>,
     Map<string, RepositorySourceFacts>
@@ -289,7 +289,7 @@ export function createWorkerProviderIntent(options: WorkerProviderIntentOptions)
           retainCredentialCleanup: createOptions.retainCredentialCleanup,
           signal,
           retainedSources: {
-            scope: stableStringify([profileId, providerId, resolved.profileSnapshot]),
+            scope: stableStringify([profileId, providerId]),
             entries,
           },
           knownRecipe: (admittedProject) => {
@@ -346,12 +346,24 @@ export function createWorkerProviderIntent(options: WorkerProviderIntentOptions)
         const setupRecipe = recipe?.identity;
         const runSetupScript =
           profile.runSetupScript === false ? false : createOptions.runSetupScript;
+        const inheritedProject =
+          createOptions.reusePreparedSetup && createOptions.inherited
+            ? projects.readWorkerProjectSnapshot(createOptions.inherited.profileSnapshot.project)
+            : undefined;
+        const inheritedPreparation = inheritedProject
+          ? prep.readWorkerProjectPreparation(createOptions.inherited?.profileSnapshot.project)
+          : undefined;
         const setupAuthorized =
           createOptions.setupAuthorized === true ||
           (createOptions.reusePreparedSetup === true &&
             project &&
             "source" in project &&
             setupRecipe !== undefined &&
+            (!createOptions.inherited ||
+              (inheritedProject?.key === project.key &&
+                inheritedProject.baseCommit === project.baseCommit &&
+                inheritedPreparation?.setupRecipe === setupRecipe &&
+                inheritedPreparation.runSetupScript !== false)) &&
             store.list().some((record) => {
               const previous = prep.readWorkerProjectPreparation(record.profileSnapshot.project);
               return (
@@ -360,6 +372,9 @@ export function createWorkerProviderIntent(options: WorkerProviderIntentOptions)
                 record.preparation?.purpose === "reserve" &&
                 projects.readWorkerProjectSnapshot(record.profileSnapshot.project)?.key ===
                   project.key &&
+                (!createOptions.inherited ||
+                  projects.readWorkerProjectSnapshot(record.profileSnapshot.project)?.baseCommit ===
+                    project.baseCommit) &&
                 previous?.setupRecipe === setupRecipe &&
                 previous.runSetupScript !== false
               );

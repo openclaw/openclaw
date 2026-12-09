@@ -438,6 +438,16 @@ try {
   const globalHash = fileHash(globalManifest);
   const gateway = await startGateway("gateway");
   const positive = await startNode("node-positive", proxyUrl);
+  // Runtimes left by earlier automatic updates: activation keeps one for rollback.
+  const positiveReleases = path.join(positive.env.OPENCLAW_STATE_DIR, "node-runtime/releases");
+  const seededReleases = ["2026.1.1", "2026.2.1", "2026.3.1"].map(
+    (version) => `${version}-${"0".repeat(64)}`,
+  );
+  for (const name of seededReleases) {
+    fs.mkdirSync(path.join(positiveReleases, name, "lib/node_modules/openclaw"), {
+      recursive: true,
+    });
+  }
   const stockCommand = await cli(
     "node-stock-command-preflight",
     [
@@ -548,6 +558,13 @@ try {
   }
   assert(updatedArguments.includes("--no-tls"));
   assert(updatedArguments.includes("--no-share-installed-apps"));
+  const prunedReleases = await waitFor("old node runtimes removed", () => {
+    const names = fs.readdirSync(positiveReleases).toSorted();
+    return names.length === 2 ? names : undefined;
+  });
+  assert.equal(prunedReleases[0], seededReleases[2]);
+  assert(prunedReleases[1].startsWith(`${versions[0]}-`));
+  record("old-runtimes-pruned", { seeded: seededReleases, retained: prunedReleases });
   record("automatic-update-reconnected", {
     before: manifest.version,
     after: updated.version,
@@ -579,6 +596,47 @@ try {
     globalVersion: manifest.version,
   });
   await stop(positive);
+  // A restarted supervisor past the activation interval takes a second update.
+  const backdated = new Date(Date.now() - 13 * 60 * 60 * 1000);
+  fs.lutimesSync(currentPath, backdated, backdated);
+  selectedVersion = versions[1];
+  const restarted = await startNode(positive.name, proxyUrl, { sharedEnv: positive.env });
+  const secondUpdate = await waitFor(
+    "second automatic activation",
+    () => nodeRow(positive.name, versions[1]),
+    300_000,
+    () => readNodeUpdateFailure(restarted.logPath),
+  );
+  assert.equal(secondUpdate.nodeId, positive.row.nodeId);
+  assert(JSON.stringify(await invoke(secondUpdate.nodeId)).includes("NODE_UPDATE_PING_OK"));
+  const secondReleases = await waitFor("rollback release kept after a second update", () => {
+    const names = fs.readdirSync(positiveReleases).toSorted();
+    return names.length === 2 && !names.includes(seededReleases[2]) ? names : undefined;
+  });
+  assert(secondReleases[0].startsWith(`${versions[0]}-`));
+  assert(secondReleases[1].startsWith(`${versions[1]}-`));
+  assert(fs.readlinkSync(currentPath).includes(`${versions[1]}-`));
+  record("second-update-pruned", { retained: secondReleases });
+  await stop(restarted);
+  const backupPath = path.join(root, "node-backup.tar.gz");
+  await command(
+    "node-backup-create",
+    process.execPath,
+    [cliEntry, "backup", "create", "--no-include-workspace", "--verify", "--output", backupPath],
+    positive.env,
+    600_000,
+  );
+  const archivedReleases = new Set(
+    execFileSync("tar", ["-tzf", backupPath], { encoding: "utf8", maxBuffer: 1 << 30 })
+      .split("\n")
+      .flatMap((entry) => /node-runtime\/releases\/([^/]+)\//u.exec(entry)?.[1] ?? []),
+  );
+  assert.deepEqual([...archivedReleases].toSorted(), secondReleases);
+  record("node-backup-after-prune", {
+    bytes: fs.statSync(backupPath).size,
+    archivedReleases: [...archivedReleases],
+  });
+  selectedVersion = versions[0];
 
   const legacyRoot = path.join(root, "legacy-plugin");
   fs.mkdirSync(legacyRoot);
@@ -809,7 +867,7 @@ try {
   gatewayEnv = primaryGateway.env;
   gatewayPort = primaryGateway.port;
 
-  const publishedVersion = "2026.9.4";
+  const publishedVersion = process.env.OPENCLAW_NODE_UPDATE_PUBLISHED_DRIVER ?? "2026.9.4";
   const publishedPrefix = path.join(root, "published-driver-prefix");
   const publishedPackage = path.join(publishedPrefix, "lib/node_modules/openclaw");
   const publishedPortProbe = http.createServer();
@@ -919,6 +977,9 @@ try {
       "legacy-plugin-retained-work-deferral",
       "legacy-plugin-missing-idle-hook-deferral",
       "idle-activation",
+      "old-runtimes-pruned",
+      "second-update-pruned",
+      "node-backup-after-prune",
       "default-plugins-idle-activation",
       "pairing-preserved",
       "launch-surface-preserved",

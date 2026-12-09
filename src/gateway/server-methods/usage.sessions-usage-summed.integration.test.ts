@@ -274,6 +274,7 @@ it("sums the unfiltered overview in SQL exactly like per-session rows", async ()
           },
           // The retained owner of main-4's history sorts off the page; main-4 is selected.
           { sort: "tokens", selectedSessions: ["agent:main:dashboard:summed-main-4"] },
+          { sort: "cost", selectedSessions: ["agent:main:summed-main-8-earlier"] },
           // A one-day range (Today) has a single day bucket.
           { startDate: today, endDate: today },
         ]) {
@@ -283,11 +284,11 @@ it("sums the unfiltered overview in SQL exactly like per-session rows", async ()
           const results = await Promise.all(worker.mock.results.map((result) => result.value));
           worker.mockRestore();
           const label = JSON.stringify({ groupBy, ...order });
-          // Families fold their history; instance rows refuse unowned history.
+          // Both groupings sum in SQL; instance rows include unowned history as its own rows.
           expect(
             results.filter((result) => result.kind === "overview-sql" && "report" in result),
             label,
-          ).toHaveLength(groupBy === "family" ? 2 : 0);
+          ).toHaveLength(2);
           expect(comparable(summed), label).toEqual(comparable(await perSession(params)));
         }
       }
@@ -630,6 +631,62 @@ it("reports archives the refresh has not summarized yet as pending", async () =>
         expect(complete.cacheStatus).toMatchObject({ pendingFiles: 0, status: "fresh" });
         expect(complete.partial).toBeUndefined();
       } finally {
+        uncached.mockRestore();
+      }
+    } finally {
+      await sessionRows.dispose();
+    }
+  });
+});
+
+it("reports every session as pending before the usage tables exist", async () => {
+  await withOpenClawTestState({ label: "usage-summed-no-tables" }, async (state) => {
+    await state.writeConfig({ plugins: { enabled: false } });
+    await captureRuntimeConfigAsyncReader()();
+    try {
+      const storePath = path.join(state.sessionsDir("main"), "sessions.json");
+      const at = Date.now() - 60_000;
+      for (const sessionId of ["upgraded-0", "upgraded-1", "upgraded-2"]) {
+        const scope = {
+          agentId: "main",
+          sessionKey: `agent:main:dashboard:${sessionId}`,
+          sessionId,
+          storePath,
+        };
+        await upsertSessionEntryCore(scope, { sessionId, updatedAt: at });
+        await persistSessionTranscriptTurn(scope, {
+          cwd: state.workspaceDir,
+          updateMode: "none",
+          messages: [{ message: usageMessage(100, at, 0.01), now: at }],
+        });
+      }
+      // A store an older build wrote: no usage refresh has created the usage tables yet.
+      expect(
+        openOpenClawAgentDatabase({ agentId: "main" })
+          .db.prepare(
+            "SELECT count(*) AS count FROM sqlite_master WHERE name LIKE 'session_usage_%'",
+          )
+          .get(),
+      ).toEqual({ count: 0 });
+      const uncached = vi
+        .spyOn(usageResultCache, "loadSessionsUsageSnapshotCached")
+        .mockImplementation((snapshot) => snapshot.load());
+      const worker = vi.spyOn(usageWorkerRuntime, "runUsageCostWorker");
+      try {
+        const reply = await readUsage({ projection: "overview", range: "7d", mode: "specific" });
+        const results = await Promise.all(worker.mock.results.map((result) => result.value));
+        expect(
+          results.filter((result) => result.kind === "overview-sql" && "report" in result),
+        ).toHaveLength(1);
+        expect(reply.partial?.reason).toBe("summarizing");
+        expect(reply.cacheStatus).toMatchObject({ pendingFiles: 3 });
+        expect(reply.sessions.map((session) => session.key).toSorted()).toEqual([
+          "agent:main:dashboard:upgraded-0",
+          "agent:main:dashboard:upgraded-1",
+          "agent:main:dashboard:upgraded-2",
+        ]);
+      } finally {
+        worker.mockRestore();
         uncached.mockRestore();
       }
     } finally {

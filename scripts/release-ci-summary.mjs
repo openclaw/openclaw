@@ -102,7 +102,6 @@ import {
   isWaived,
   readReleaseValidationWaivers,
   readReleaseValidationWaiversAsync,
-  RELEASE_VALIDATION_WAIVERS_PATH,
 } from "./lib/release-validation-waivers.mjs";
 import {
   resolveQualificationAdmissionDescriptor,
@@ -2340,19 +2339,12 @@ export function createReleaseEvidenceClient(repository = DEFAULT_REPO, { immutab
       return readImmutableSourceFile(sha, sourceWorkflowPath);
     },
     getWorkflowSource(sha, sourceWorkflowPath = ".github/workflows/full-release-validation.yml") {
+      // Callers bind the expected source identity. Only constrain the GitHub route's syntax here.
       if (
-        ![
-          ".github/workflows/full-release-validation.yml",
-          ".github/workflows/plugin-npm-release.yml",
-          ".github/workflows/ci.yml",
-          ".github/workflows/full-release-receipt-recovery.yml",
-          ".github/workflows/openclaw-performance.yml",
-          ".github/workflows/plugin-prerelease.yml",
-          RELEASE_VALIDATION_WAIVERS_PATH,
-          ".github/workflows/openclaw-release-checks.yml",
-        ].includes(sourceWorkflowPath)
+        !/^[\w.-]+(?:\/[\w.-]+)*$/u.test(sourceWorkflowPath) ||
+        sourceWorkflowPath.split("/").some((segment) => segment === "." || segment === "..")
       ) {
-        throw new Error("Unsupported immutable release workflow path");
+        throw new Error("Invalid immutable release workflow path");
       }
       return readImmutableSourceFile(sha, sourceWorkflowPath);
     },
@@ -4011,7 +4003,7 @@ async function validateReleaseEvidenceGraph(
     if (reuse || qualificationReuse || reuseRequest) {
       throw new Error("Fast-track binds the original direct FRV, not reused qualification.");
     }
-    const { authenticateFastTrackPolicy, parseFastTrackPacket } =
+    const { authenticateFastTrackPolicy } =
       await import("./lib/release-fast-track-publication.mts");
     const executionPlan = sourcePlans.get(currentEvidence.manifest.runId);
     const jobs = [];
@@ -4100,37 +4092,17 @@ async function validateReleaseEvidenceGraph(
       });
       await collect(run, child.runId, boundAttempt, child.runAttempt);
     }
-    const packet = parseFastTrackPacket(fastTrackRequest);
     const repositoryRoot = fileURLToPath(new URL("../", import.meta.url));
-    // Beta-prerelease fast-tracks carry no reference and skip delta measurement.
-    if (packet.request.policy === "approved-fast-track-v1" && packet.request.reference) {
-      if (
-        execFileSync("git", ["-C", repositoryRoot, "rev-parse", "--is-shallow-repository"], {
-          encoding: "utf8",
-        }).trim() === "true"
-      ) {
-        execFileSync("git", ["-C", repositoryRoot, "fetch", "--unshallow", "--no-tags", "origin"], {
-          stdio: "pipe",
-        });
-      }
-      for (const commit of [packet.request.candidateSha, packet.request.reference.targetSha]) {
-        try {
-          execFileSync("git", ["-C", repositoryRoot, "cat-file", "-e", commit + "^{commit}"], {
-            stdio: "ignore",
-          });
-        } catch {
-          execFileSync("git", ["-C", repositoryRoot, "fetch", "--no-tags", "origin", commit], {
-            stdio: "pipe",
-          });
-        }
-      }
-    }
     const fastTrack = await authenticateFastTrackPolicy({
       packet: fastTrackRequest,
       publication: fastTrackPublication,
       manifest: currentEvidence.manifestJson,
       jobs,
       repositoryRoot,
+      readComparison: (reference, candidate) =>
+        evidenceClient.readWorkloadIdentity(
+          "compare/" + reference + "..." + candidate + "?per_page=1&page=2",
+        ),
       readPublishedRelease: (tag) => {
         const release = evidenceClient.readWorkloadIdentity(
           "releases/tags/" + encodeURIComponent(tag),

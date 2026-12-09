@@ -145,6 +145,9 @@ export function createWorkerPlacementDispatchStartup(options: {
     };
     for (const environment of environments.getPreparedCandidates(params.intent)) {
       if (
+        (params.request.reusePreparedSetup &&
+          readWorkerProjectSnapshot(environment.profileSnapshot.project)?.baseCommit !==
+            params.intent.profileSnapshot.project?.baseCommit) ||
         !environment.nodeDeviceId ||
         !environment.leaseId ||
         !environment.bootstrapReceipt ||

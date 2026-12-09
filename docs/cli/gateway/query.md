@@ -281,7 +281,7 @@ status does not bypass the live Gateway's artifact-publication safeguards.
 <a id="param-require-rpc"></a>
 
 <ParamField path="--require-rpc" type="boolean">
-  Upgrade the connectivity check to a read check and exit non-zero if it fails. Cannot combine with `--no-probe`.
+  Upgrade the connectivity check to a read check and exit non-zero if it fails. If an implicit local check fails during startup, wait using the shared diagnostic readiness allowance before retrying RPC. An explicit `--timeout` limits this allowance; the retry receives only the remaining probe budget. This does not start or restart the Gateway. Cannot combine with `--no-probe`.
 </ParamField>
 
 <AccordionGroup>

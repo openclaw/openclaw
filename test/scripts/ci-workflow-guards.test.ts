@@ -4543,7 +4543,7 @@ server.listen(0, "127.0.0.1", () => {
   });
 
   it("retains fetch deadlines in other standalone workflows", () => {
-    const workflowPaths = [[".github/workflows/crabbox-hydrate.yml", "30s"]] as const;
+    const workflowPaths = [[".github/workflows/crabbox-hydrate.yml", "120s"]] as const;
 
     for (const [workflowPath, timeoutSeconds] of workflowPaths) {
       const workflow = readFileSync(workflowPath, "utf8");

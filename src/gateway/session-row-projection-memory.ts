@@ -137,6 +137,7 @@ export async function withMemorySessionRows<T>(
               authority,
             ) > 0,
           transcriptAssistantMessage: "unknown",
+          transcriptPreview: title.fields.lastMessagePreview,
           activitySummaryWatermark: readSessionActivitySummary(entry)
             ? snapshot.transcript.watermark
             : undefined,
@@ -148,6 +149,12 @@ export async function withMemorySessionRows<T>(
                 await readRegistryWorktree(captureWorktreeRunEndContext(env), entry.worktree.id),
                 env,
                 assertCurrent,
+                {
+                  sessionKey: query.key,
+                  binding: entry.worktree,
+                  createdAt: entry.createdAt,
+                  updatedAt: entry.updatedAt,
+                },
               )
             : null,
           repositoryWorkspace:

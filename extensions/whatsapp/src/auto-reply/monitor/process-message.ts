@@ -452,7 +452,8 @@ export async function processMessage(params: {
           turnAdmission.kind === "dispatch" &&
           !result.dispatchResult.commandReply &&
           !result.dispatchResult.queueCapRejected &&
-          !result.dispatchResult.collaborativeSteeringRefused
+          !result.dispatchResult.collaborativeSteeringRefused &&
+          !result.dispatchResult.beforeAgentRunBlocked
         ) {
           historySnapshot.markConsumed();
         }

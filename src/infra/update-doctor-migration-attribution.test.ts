@@ -479,44 +479,87 @@ function legacyGeneration(file: string): string {
     .digest("hex");
 }
 
-it("migrates beside a retained legacy ledger reader without authorizing rollback over another write", async () => {
-  const env = {
-    ...process.env,
-    OPENCLAW_STATE_DIR: fs.realpathSync(directories.make("legacy-ledger-")),
-  };
-  const shared = resolveOpenClawStateSqlitePath(env);
-  fs.mkdirSync(path.dirname(shared), { recursive: true });
-  using parent = new DatabaseSync(shared);
-  parent.exec(
-    "PRAGMA journal_mode=WAL; CREATE TABLE retained(value); INSERT INTO retained VALUES (7)",
-  );
-  const { physical: generations } = await readUpdateSqliteDatabaseGenerationPairIsolated([shared], {
-    env,
-  });
-  const { receipt } = await runWithDoctorMigrationBackup(captureFreshDoctorMigrationTables, () =>
-    withCapture(env, generations, async () => {
-      using writer = new DatabaseSync(shared);
-      await runUpdateSqliteMigrationAsync(writer, shared, () =>
-        sqliteTransactions.runSqliteImmediateTransactionSync(writer, () => {
-          const backup = getDoctorMigrationBackup(writer, {
-            path: shared,
-            env,
-            tables: ["retained"],
-          });
-          expect(backup && fs.existsSync(backup.backupPath)).toBe(true);
-          writer.exec("ALTER TABLE retained ADD COLUMN migrated; UPDATE retained SET migrated=1");
-        }),
+it.each([
+  { format: "physical", companion: "none" },
+  { format: "committed", companion: "none" },
+  { format: "committed", companion: "created" },
+  { format: "committed", companion: "changed" },
+] as const)(
+  "migrates beside a retained ledger reader without unsafe rollback: %j",
+  async ({ format, companion }) => {
+    const env = {
+      ...process.env,
+      OPENCLAW_STATE_DIR: fs.realpathSync(directories.make("legacy-ledger-")),
+    };
+    const shared = resolveOpenClawStateSqlitePath(env);
+    const companionPath = path.join(env.OPENCLAW_STATE_DIR, "credentials.sqlite");
+    fs.mkdirSync(path.dirname(shared), { recursive: true });
+    using parent = new DatabaseSync(shared);
+    parent.exec(
+      "PRAGMA journal_mode=WAL; CREATE TABLE retained(value); INSERT INTO retained VALUES (7)",
+    );
+    const paths = companion === "none" ? [shared] : [shared, companionPath];
+    const observations = await readUpdateSqliteDatabaseGenerationPairIsolated(paths, { env });
+    const generations = observations[format];
+    const { receipt } = await runWithDoctorMigrationBackup(captureFreshDoctorMigrationTables, () =>
+      withCapture(env, generations, async () => {
+        using writer = new DatabaseSync(shared);
+        using credentials = companion === "none" ? undefined : new DatabaseSync(companionPath);
+        if (credentials && companion === "changed") {
+          credentials.exec("CREATE TABLE copied(value); INSERT INTO copied VALUES (99)");
+        }
+        const runMigration = () =>
+          runUpdateSqliteMigrationAsync(
+            writer,
+            shared,
+            () =>
+              sqliteTransactions.runSqliteImmediateTransactionSync(writer, () => {
+                const backup = getDoctorMigrationBackup(writer, {
+                  path: shared,
+                  env,
+                  tables: ["retained"],
+                });
+                expect(backup && fs.existsSync(backup.backupPath)).toBe(true);
+                writer.exec(
+                  "ALTER TABLE retained ADD COLUMN migrated; UPDATE retained SET migrated=1",
+                );
+                credentials?.exec("CREATE TABLE copied(value); INSERT INTO copied VALUES (7)");
+              }),
+            {
+              companions: credentials
+                ? [{ database: credentials, path: companionPath, created: true }]
+                : [],
+            },
+          );
+        if (companion === "changed") {
+          await expect(runMigration()).rejects.toThrow(
+            "Created SQLite migration family is no longer empty",
+          );
+          expect(parent.prepare("SELECT * FROM retained").all()).toEqual([{ value: 7 }]);
+        } else {
+          await runMigration();
+          parent.exec("INSERT INTO retained(value) VALUES (99)");
+        }
+      }),
+    );
+    expect(receipt).toMatchObject({ unchanged: false, fromGenerations: generations });
+    if (companion !== "changed") {
+      using verified = new DatabaseSync(shared, { readOnly: true });
+      expect(verified.prepare("SELECT value, migrated FROM retained ORDER BY value").all()).toEqual(
+        [
+          { value: 7, migrated: 1 },
+          { value: 99, migrated: null },
+        ],
       );
-      parent.exec("INSERT INTO retained(value) VALUES (99)");
-    }),
-  );
-  expect(receipt).toMatchObject({ unchanged: false, fromGenerations: generations });
-  using verified = new DatabaseSync(shared, { readOnly: true });
-  expect(verified.prepare("SELECT value, migrated FROM retained ORDER BY value").all()).toEqual([
-    { value: 7, migrated: 1 },
-    { value: 99, migrated: null },
-  ]);
-});
+    }
+    if (companion !== "none") {
+      using verified = new DatabaseSync(companionPath, { readOnly: true });
+      expect(verified.prepare("SELECT value FROM copied").all()).toEqual([
+        { value: companion === "changed" ? 99 : 7 },
+      ]);
+    }
+  },
+);
 
 it.each(["unchanged", "changed data", "same-content commit", "replaced file"])(
   "verifies a 2026.9.34 inventory through migration and native close: %s",

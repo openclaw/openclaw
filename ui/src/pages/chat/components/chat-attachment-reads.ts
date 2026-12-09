@@ -1,4 +1,5 @@
 import type { ApplicationConfigCapability } from "../../../app/config.ts";
+import { retryControlUiImport } from "../../../app/stale-chunk-reload.ts";
 import { t } from "../../../i18n/index.ts";
 import { registerChatComposerEnglish } from "../../../i18n/locales/en-chat-composer.ts";
 import type { ChatAttachment } from "../../../lib/chat/chat-types.ts";
@@ -389,7 +390,7 @@ export function readChatAttachmentFile(
       entry.compress = undefined;
       entry.preparation = "compressing";
       reads.updateProgress(entry, 0);
-      void import("./chat-attachment-video.ts")
+      void retryControlUiImport(() => import("./chat-attachment-video.ts"))
         .then(({ compressChatAttachmentVideo }) =>
           compressChatAttachmentVideo(file, videoLimit, preparation.signal, (progress) =>
             reads.updateProgress(entry, Math.max(entry.progress ?? 0, progress * 0.95)),

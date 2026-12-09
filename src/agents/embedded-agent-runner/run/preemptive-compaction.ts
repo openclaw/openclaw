@@ -258,12 +258,17 @@ export function estimateProjectedRequestTokenPressure(params: {
             ),
         )
     : messages;
+  // The anchor is measured; only content appended after it carries the estimator margin.
+  // A request with no measurement yet keeps nominal occupancy for hard admission.
   const estimate = createFreshLlmBoundaryTokenEstimator({
     ...(anchor
       ? {}
-      : { ...context, retainCompletionUsage: true, fixedTokenPressure: params.fixedTokenPressure }),
-    // Maintenance owns headroom; hard admission prices the request itself.
-    safetyMargin: 1,
+      : {
+          ...context,
+          retainCompletionUsage: true,
+          fixedTokenPressure: params.fixedTokenPressure,
+          safetyMargin: 1,
+        }),
     estimateMessage: requestImagePressure(params.model).message,
   });
   return {

@@ -614,13 +614,12 @@ export function createGatewayHttpRequestHandler(
       addAdmittedStage(
         configSnapshot.mcp?.apps?.enabled === true &&
           (mcpAppRoute === "shell" || mcpAppRoute === "view"),
-        async () => {
-          const standalone = await getMcpAppStandaloneModule();
-          return await standalone.handleMcpAppStandaloneHttpRequest(req, res, {
+        async () =>
+          (await getMcpAppStandaloneModule()).handleMcpAppStandaloneHttpRequest(req, res, {
             sandboxPort: configSnapshot.mcp?.apps?.sandboxPort,
             sandboxOrigin: configSnapshot.mcp?.apps?.sandboxOrigin,
-          });
-        },
+            policyContext: opts.getGatewayRequestContext?.(),
+          }),
       );
       // Core and recovery routes run first, then plugin routes, then read-only Control UI
       // surfaces. Non-GET requests the SPA does not claim reach the startup 503 before final 404.

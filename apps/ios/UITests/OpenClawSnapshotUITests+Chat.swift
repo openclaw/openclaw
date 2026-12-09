@@ -595,6 +595,42 @@ extension OpenClawSnapshotUITests {
         self.verifyComposerAddSheet(in: app)
     }
 
+    func testAddSheetCloseRestoresOnlyPriorDraftFocus() throws {
+        self.launchApp(for: Self.chatScreenshotTarget, additionalArguments: ["--openclaw-empty-chat-fixture"])
+        let app = try XCTUnwrap(self.app)
+        let input = self.chatMessageInput(in: app)
+        let keyboard = app.keyboards.firstMatch
+        let add = app.buttons["chat-attachment-picker"]
+        let close = app.buttons["chat-composer-add-close"]
+        XCTAssertTrue(input.waitForExistence(timeout: 8))
+        XCTAssertFalse(keyboard.exists)
+
+        add.tap()
+        XCTAssertTrue(close.waitForExistence(timeout: 3))
+        close.tap()
+        XCTAssertTrue(close.waitForNonExistence(timeout: 3))
+        XCTAssertFalse(keyboard.waitForExistence(timeout: 2), "Closing Add must not create draft focus")
+        self.attachScreenshot(named: "add-close-without-prior-focus")
+
+        input.tap()
+        XCTAssertTrue(keyboard.waitForExistence(timeout: 3))
+        let introduction = keyboard.buttons["Continue"]
+        if introduction.exists { introduction.tap() }
+        input.typeText("Test ")
+        add.tap()
+        XCTAssertTrue(close.waitForExistence(timeout: 3))
+        XCTAssertTrue(keyboard.waitForNonExistence(timeout: 3))
+        self.attachScreenshot(named: "add-close-before-x")
+        close.tap()
+        XCTAssertTrue(close.waitForNonExistence(timeout: 3))
+        XCTAssertTrue(keyboard.waitForExistence(timeout: 3))
+        self.attachScreenshot(named: "add-close-after-x")
+        let letter = keyboard.keys["q"]
+        XCTAssertTrue(letter.waitForExistence(timeout: 3))
+        letter.tap()
+        self.waitForValue("Test q", of: input)
+    }
+
     func testChatComposerAddSheetPutsASkillInFrontOfTheDraft() throws {
         self.launchApp(for: ScreenshotTarget(
             initialTab: "chat", initialDestination: "chat", name: "chat-composer-add-skill"))

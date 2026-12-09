@@ -41,7 +41,7 @@ describe("chat pane publication", () => {
     worktree: { id: "garden-workspace", branch: "openclaw/garden", repoRoot: "/synthetic/garden" },
   } as GatewaySessionRow;
 
-  it.each(["removed-snapshot", "removed-fresh"] as const)(
+  it.each(["removed-snapshot", "removed-fresh", "unavailable"] as const)(
     "does not read publication options while the workspace is %s",
     (worktreeState) => {
       const { attach } = synchronize({ ...row, worktreeState });

@@ -370,7 +370,8 @@ export async function handleDirectiveOnly(
   const queueAck = maybeHandleQueueDirective({
     directives,
     cfg: params.cfg,
-    channel: provider,
+    channel: params.messageProvider ?? params.ctx?.Provider ?? params.surface ?? provider,
+    chatType: params.ctx?.ChatType,
     sessionEntry,
   });
   if (queueAck) {

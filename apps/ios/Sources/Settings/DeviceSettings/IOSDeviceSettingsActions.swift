@@ -157,14 +157,13 @@ enum IOSDeviceSettingsActions {
         return status
     }
 
-    /// Native Settings asks iOS first, then obtains relay consent before enabling enrollment.
     static func activateNativeNotifications(
+        authorization: UNAuthorizationStatus,
         confirmDisclosure: @MainActor () async -> Bool,
         isCurrent: @escaping @MainActor @Sendable () -> Bool) async -> UNAuthorizationStatus?
     {
         guard !Task.isCancelled, isCurrent() else { return nil }
-        var status = await UNUserNotificationCenter.current().notificationSettings().authorizationStatus
-        guard !Task.isCancelled, isCurrent() else { return nil }
+        var status = authorization
         if status == .notDetermined {
             guard let requestedStatus = await authorizeNotifications(
                 enableServing: false, isCurrent: isCurrent)

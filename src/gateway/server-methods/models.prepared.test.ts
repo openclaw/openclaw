@@ -1,10 +1,12 @@
 import { DatabaseSync } from "node:sqlite";
 import { expect, it, vi } from "vitest";
 import type { ModelsListResult } from "../../../packages/gateway-protocol/src/schema/model-catalog.js";
+import { createDeferred } from "../../../test/helpers/promise.js";
 import type { AuthProfileStore } from "../../agents/auth-profiles/types.js";
 import { modelDefinition } from "../../agents/model-auth.fixtures.test-support.js";
 import { apiKey, harnessRegistry } from "../../agents/model-catalog-fixtures.test-support.js";
 import { bindPreparedModelRuntimeAuth } from "../../agents/prepared-model-runtime-auth.js";
+import { createPreparedAccountCatalogAccess } from "../../agents/prepared-model-runtime.catalog-auth.js";
 import {
   clearRuntimeConfigSnapshot,
   setRuntimeConfigSnapshot,
@@ -51,6 +53,92 @@ function modelsReader(
     return call?.[1] as ModelsListResult | undefined;
   };
 }
+
+it.each(["owner", "account"] as const)(
+  "reprojects an in-flight models.list after %s publication",
+  async (publication) => {
+    await withOpenClawTestState(
+      { layout: "state-only", prefix: "model-list-replacement-" },
+      async (state) => {
+        const config: OpenClawConfig = {
+          agents: {
+            entries: { main: {} },
+            defaults: { model: "test/first@test:prepared", modelPolicy: { allow: ["test/*"] } },
+          },
+        };
+        const pluginRegistry = createEmptyPluginRegistry();
+        const context = createModelsListTestContext({
+          cfg: config,
+          pluginRegistry,
+          agentDir: state.agentDir(),
+          workspaceDir: state.workspaceDir,
+          catalog: [providerCatalogEntry("test", "first")],
+        });
+        const harness = createChatMetadataHarness(config, { useDefaultProjection: true });
+        let current = true;
+        const credential = apiKey("test", "synthetic-key");
+        const accountCatalog = createPreparedAccountCatalogAccess(() => current);
+        harness.setAuthStore({ version: 1, profiles: { "test:prepared": credential } });
+        harness.setOwner({
+          ...createChatMetadataOwner(config, "first", {}, "test", "openai-completions"),
+          pluginRegistry,
+          accountCatalog,
+          isCurrent: () => current,
+        });
+        context.readPreparedModelsList = harness.runtime.readModelsList;
+        const entered = createDeferred();
+        const release = createDeferred();
+        const prepare = modelsListResult.prepareModelsListResult;
+        using projection = vi
+          .spyOn(modelsListResult, "prepareModelsListResult")
+          .mockImplementationOnce(async (params) => {
+            const prepared = await prepare(params);
+            entered.resolve();
+            await release.promise;
+            return prepared;
+          });
+        await harness.runtime.refresh();
+        const reading = modelsReader(context, { agentId: "main", view: "all" })();
+        void reading.catch(() => {});
+        try {
+          await entered.promise;
+          if (publication === "owner") {
+            current = false;
+            harness.setOwner({
+              ...createChatMetadataOwner(config, "second", {}, "test", "openai-completions"),
+              pluginRegistry,
+            });
+            await harness.runtime.refresh();
+          } else {
+            await accountCatalog.acquire({
+              profileId: "test:prepared",
+              credential,
+              allowDiscovery: true,
+              load: async () => [
+                { provider: "test", profileId: "test:prepared", status: "auth-rejected" },
+              ],
+            });
+          }
+          release.resolve();
+          const result = await reading;
+          expect(result?.models.map(({ id }) => id)).toEqual([
+            publication === "owner" ? "second" : "first",
+          ]);
+          if (publication === "account") {
+            expect(result?.models[0]).toMatchObject({
+              available: false,
+              unavailableReason: "auth-failed",
+            });
+          }
+          expect(projection).toHaveBeenCalledTimes(2);
+        } finally {
+          release.resolve();
+          await Promise.allSettled([reading, harness.runtime.stop()]);
+        }
+      },
+    );
+  },
+);
 
 it.each(["ambient", "configured", "personal"] as const)(
   "defers required-worker auth without hiding %s account failures",

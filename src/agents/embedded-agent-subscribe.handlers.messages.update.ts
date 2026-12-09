@@ -134,7 +134,9 @@ export function handleMessageUpdate(
     });
     return undefined;
   }
-  ctx.state.commentaryStreams = undefined;
+  if (!isResponsesTextEvent) {
+    ctx.state.commentaryStreams = undefined;
+  }
   ctx.state.commentaryAppend = undefined;
   const suppressDeterministicApprovalOutput = shouldSuppressDeterministicApprovalOutput(ctx.state);
   const suppressSourceReplyOutput = shouldSuppressSourceReplyOutput(ctx);

@@ -1,3 +1,4 @@
+import { ErrorCodes, isGatewayProtocolResponseError } from "@openclaw/gateway-client/browser";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { GatewayRequestError } from "../../api/gateway-connect-errors.ts";
 import type { GatewayBrowserClient } from "../../api/gateway.ts";
@@ -8,6 +9,7 @@ import type {
 } from "../../api/types.ts";
 import type { AgentCapability } from "../../lib/agents/index.ts";
 import { formatUiError } from "../../lib/format-error.ts";
+import { showToast } from "../../lib/toast.ts";
 
 type AgentFileVersion = { hash: string } | { missing: true };
 
@@ -97,7 +99,7 @@ async function requestAgentFile(
   name: string,
   operation:
     | { kind: "read"; force?: boolean; resolution?: "draft" | "hash" }
-    | { kind: "write"; content: string },
+    | { kind: "write"; content: string; canToastStartTimeout?: () => boolean },
 ): Promise<boolean> {
   const saving = operation.kind === "write";
   const busy = saving ? "agentFileSaving" : "agentFilesLoading";
@@ -192,7 +194,20 @@ async function requestAgentFile(
   } catch (err) {
     if (isCurrent()) {
       state.agentFileOutcome = completion.promise;
-      completion.resolve({ error: formatUiError(err) });
+      const message = formatUiError(err);
+      if (
+        operation.kind === "write" &&
+        isGatewayProtocolResponseError(err) &&
+        err.gatewayCode === ErrorCodes.UNAVAILABLE &&
+        err.retryable &&
+        isRecord(err.details) &&
+        err.details.reason === "request-start-timeout" &&
+        operation.canToastStartTimeout?.()
+      ) {
+        showToast({ severity: "error", message });
+        return false;
+      }
+      completion.resolve({ error: message });
       if (
         err instanceof GatewayRequestError &&
         isRecord(err.details) &&
@@ -356,9 +371,21 @@ export function createAgentFilePanel(
         }
         const content =
           state.agentFileEditors[name]?.draft ?? state.agentFileEditors[name]?.content ?? "";
-        return overwrite
-          ? overwriteAgentFile(state, selectedAgentId, name, content)
-          : requestAgentFile(state, selectedAgentId, name, { kind: "write", content });
+        if (overwrite) {
+          return overwriteAgentFile(state, selectedAgentId, name, content);
+        }
+        return requestAgentFile(state, selectedAgentId, name, {
+          kind: "write",
+          content,
+          canToastStartTimeout:
+            state.agentFileConflict === name
+              ? undefined
+              : () =>
+                  state.agentsPanel === "files" &&
+                  state.agentFileActive === name &&
+                  state.agentFileConflict !== name &&
+                  isAgentFileDirty(state.agentFileEditors[name]),
+        });
       }
       return {
         listRead: state.agents.files(selectedAgentId).read,

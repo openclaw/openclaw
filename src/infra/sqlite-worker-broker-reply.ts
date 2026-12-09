@@ -23,7 +23,6 @@ import { createPostgresPoolEndpoints, postgresPoolTransferList } from "./postgre
 import {
   captureSqliteDatabaseAdmissions,
   createSqliteDatabaseAdmissionCursor,
-  getSqliteDatabaseAdmissionIdentityForPath,
   prepareSqliteDatabaseAdmissionAsync,
   retainPreparedSqliteDatabaseAdmissionLocation,
   resolveSqliteDatabaseFilePath,
@@ -234,18 +233,16 @@ export async function dispatchSqliteWorkerJob(
         ])) {
           const physicalLocation = resolveSqliteDatabaseFilePath(location);
           const expected = job.request.databaseIdentity;
-          const recorded = getSqliteDatabaseAdmissionIdentityForPath(physicalLocation);
-          const identity = expected?.databasePath === physicalLocation ? expected : recorded;
+          const identity = expected?.databasePath === physicalLocation ? expected : undefined;
           if (
-            identity &&
-            retainPreparedSqliteDatabaseAdmissionLocation(physicalLocation, identity)
+            retainPreparedSqliteDatabaseAdmissionLocation(physicalLocation, identity ?? "recorded")
           ) {
             continue;
           }
           await prepareSqliteDatabaseAdmissionAsync({
             location: physicalLocation,
             assertCurrent: assertDispatchable,
-            ...(expected?.databasePath === physicalLocation ? { expectedIdentity: expected } : {}),
+            expectedIdentity: identity,
           });
           assertDispatchable();
         }

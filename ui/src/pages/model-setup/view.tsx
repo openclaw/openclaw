@@ -326,13 +326,14 @@ function SetupLoading() {
 
 function ModelSetupBody(props: ModelSetupViewProps & { detection: () => null }) {
   const ready = () => (props.page.phase === "ready" ? props.page.result : undefined);
+  const readyEntry = createMemo(ready, { equals: (a, b) => Boolean(a) === Boolean(b) });
   return (
     <Switch>
-      <Match when={ready()}>
-        {(result) => (
+      <Match when={readyEntry()} keyed>
+        {(initialResult) => (
           <Ready
             {...props}
-            result={result()}
+            result={ready() ?? initialResult}
             actionsDisabled={props.actionsDisabled || props.activationUnresolved === true}
           />
         )}
@@ -437,6 +438,10 @@ function FirstRunSummary(props: ModelSetupViewProps) {
   const result = () => (props.page.phase === "ready" ? props.page.result : undefined);
   // A configured model is verified on request; once it answers, first run hands off to onboarding.
   // Verification names the model that actually answered, which can differ from the scan.
+  const candidatesEntry = createMemo(
+    () => (props.canAdmin && !props.gatewayTooOld ? result() : undefined),
+    { equals: (a, b) => Boolean(a) === Boolean(b) },
+  );
   const configuredModel = () =>
     props.activation.phase !== "success" && result()?.configuredModel
       ? props.verify.phase === "ok"
@@ -485,11 +490,11 @@ function FirstRunSummary(props: ModelSetupViewProps) {
             </SettingsSection>
           )}
         </Show>
-        <Show when={props.canAdmin && !props.gatewayTooOld ? result() : undefined}>
-          {(ready) => (
+        <Show when={candidatesEntry()} keyed>
+          {(initialResult) => (
             <CandidateRows
               {...props}
-              result={ready()}
+              result={result() ?? initialResult}
               actionsDisabled={props.actionsDisabled || props.activationUnresolved === true}
             />
           )}

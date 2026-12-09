@@ -199,6 +199,7 @@ export async function finishGatewayStartup(params: {
       activateGatewayAgentDatabaseStartup({
         admission: databaseStartupAdmission,
         context: gatewayRequestContext,
+        defaultWorkspaceDir,
         preparationReady: databasePreparationReady.promise,
         waitForPostReadyWork: params.waitForPostReadyWork,
         scheduleSessionFactsBackfill,
@@ -412,7 +413,13 @@ export async function finishGatewayStartup(params: {
       : await startupTrace.measure("runtime.worker-pool-metrics", collectGatewayWorkerPoolMetrics)),
   ]);
   await logGatewayReady(
-    { getReadiness, log, startupTrace, isClosing: () => lifecycle.closePreludeStarted },
+    {
+      getReadiness,
+      log,
+      startupTrace,
+      isClosing: () => lifecycle.closePreludeStarted,
+      waitForAgentPreparation: databaseStartupAdmission?.waitForAgentPreparation,
+    },
     opts.updateCanary,
   );
   finishGatewayRestartTrace("restart.ready", collectGatewayProcessMemoryUsageMb());

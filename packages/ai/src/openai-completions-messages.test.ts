@@ -239,6 +239,14 @@ it("counts every reply when labeling sparse images from an unnamed tool", () => 
   };
   const converted = convert(context, imageModel);
 
+  expect(converted.map((message) => message.role)).toEqual([
+    "assistant",
+    "tool",
+    "tool",
+    "tool",
+    "tool",
+    "user",
+  ]);
   expect(
     converted.filter((message) => message.role === "tool").map((message) => message.tool_call_id),
   ).toEqual(callIds);

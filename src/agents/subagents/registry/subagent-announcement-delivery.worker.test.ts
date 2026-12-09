@@ -29,9 +29,14 @@ import { subagentRuns } from "./subagent-registry-memory.js";
 import { restoreSubagentRunsFromDisk } from "./subagent-registry-persistence.js";
 import { subscribeSubagentRunChanges } from "./subagent-registry-publication.js";
 import * as registryReads from "./subagent-registry-read-cache.js";
+import { markSubagentRunPausedAfterYield } from "./subagent-registry-run-pause.js";
 import { loadSubagentRegistryFromSqlite } from "./subagent-registry-state.fixture.test-support.js";
 import * as registryState from "./subagent-registry-state.js";
-import { prepareSubagentSessionCleanupRevocation, resumeSubagentRun } from "./subagent-registry.js";
+import {
+  adoptPausedSubagentRunForFollowUp,
+  prepareSubagentSessionCleanupRevocation,
+  resumeSubagentRun,
+} from "./subagent-registry.js";
 import { rowToSubagentRunRecord } from "./subagent-registry.store.codec.js";
 import type { SubagentRunRecord } from "./subagent-registry.types.js";
 
@@ -231,9 +236,13 @@ it("defers registered parent delivery until its descendant settles", async () =>
   });
 });
 
-it.each([false, true])(
-  "delivers the private parent's conclusion from its child review (private leaf: %s)",
-  async (privateLeaf) => {
+it.each([
+  { privateLeaf: false, resumed: false },
+  { privateLeaf: true, resumed: false },
+  { privateLeaf: false, resumed: true },
+])(
+  "delivers the private parent's conclusion from its child review (private leaf: $privateLeaf, resumed: $resumed)",
+  async ({ privateLeaf, resumed }) => {
     await withEnvAsync({ OPENCLAW_TEST_READ_SUBAGENT_RUNS_FROM_SQLITE: "1" }, async () => {
       const parent = await registerCompletion("private-reviewer");
       await updateRun(parent.runId, (row) => {
@@ -322,7 +331,22 @@ it.each([false, true])(
       completeRegistered(parent, "Waiting for my child.");
       await fixture.settle();
       expect(storedAnnouncement(parent.runId)?.wakeOnDescendantSettle).toBe(true);
-      completeRegistered(child, "Leaf data only.");
+      let finishingChild = child;
+      if (resumed) {
+        await updateRun(child.runId, (entry) => {
+          markSubagentRunPausedAfterYield({ entry });
+        });
+        const runId = `${child.runId}-resumed`;
+        expect(
+          await adoptPausedSubagentRunForFollowUp({
+            childSessionKey: child.childSessionKey,
+            runId,
+            task: "Continue the grandchild.",
+          }),
+        ).toBe(true);
+        finishingChild = currentRun(runId)!;
+      }
+      completeRegistered(finishingChild, "Leaf data only.");
       await fixture.settle();
       const rootInputs = turns.start.mock.calls
         .map(([turn]) => turn.preflight.request)

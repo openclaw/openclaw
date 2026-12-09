@@ -206,6 +206,12 @@ wait for the placement to settle, then retry. Agent main sessions remain
 protected. Already archived sessions are successful no-ops. Use `--dry-run` to
 validate every key and preview the result without changing session state.
 
+If a reply, terminal, or worker cannot finish stopping, Archive reports the
+blocker and leaves the session and its saved files available. Follow the
+recovery step in the error before archiving again. A Gateway administrator can
+use the reported run or claim ID to look up the stalled cleanup in
+[`openclaw logs`](/cli/logs).
+
 Archive reasons are assigned automatically and displayed as human-readable text
 in the Control UI. Explicit archive commands record `manual`; maintenance-owned
 archives record their owning trigger. Missing reasons remain protected as legacy

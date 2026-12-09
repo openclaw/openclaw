@@ -14,6 +14,7 @@ import {
   appendTranscriptMessages,
   bindSessionPendingInputSources,
   listSessionPendingInputs,
+  listSessionPendingInputReceipts,
   patchSessionEntryCore,
   stageSessionPendingInput,
   upsertSessionEntryCore,
@@ -707,6 +708,8 @@ it.each(["chat.history", "chat.startup"] as const)(
       const call = (params: Record<string, unknown> = {}) =>
         read(context, { sessionKey: scope.sessionKey, ...params }, method);
       await using inputs = pendingInputs(scope);
+      const direct = await inputs.stage("direct", { content: "Direct input outside the page" });
+      await direct.run(() => appendTranscriptMessage(scope, { message: direct.message }));
       const sources = [];
       for (const runId of ["source-a", "source-b"]) {
         sources.push(await inputs.stage(runId));
@@ -726,17 +729,28 @@ it.each(["chat.history", "chat.startup"] as const)(
       await appendTranscriptMessage(scope, {
         message: { role: "assistant", content: "Later reply" },
       });
-      const inputRunIds = ["source-a", "missing"];
+      const inputRunIds = ["source-a", "direct", "missing"];
       const page = await call({ inputRunIds, limit: 1 });
       const expected = [
         { runId: "source-a", state: "consumed", consumedByEventId: aggregate.inputId },
+        { runId: "direct", state: "consumed", consumedByEventId: direct.inputId },
       ];
       expect([page.inputReceipts, page.inputConsumptions, page.pendingInputs]).toEqual([
         expected,
-        [{ runId: "source-a", consumedByEventId: aggregate.inputId }],
+        [
+          { runId: "source-a", consumedByEventId: aggregate.inputId },
+          { runId: "direct", consumedByEventId: direct.inputId },
+        ],
         { items: [], total: 0, queuedCount: 0 },
       ]);
       expect(JSON.stringify(page.messages)).not.toContain("Collected inputs");
+      expect(JSON.stringify(page.messages)).not.toContain("Direct input outside the page");
+      expect(
+        await listSessionPendingInputReceipts(
+          { ...scope, sessionKey: "agent:main:other" },
+          { runIds: ["direct"] },
+        ),
+      ).toEqual([]);
       const delta = await call({ inputRunIds, cursor: page.deltaCursor });
       expect(delta).toMatchObject({ kind: "delta", messages: [], inputReceipts: expected });
       for (let index = 0; index < 21; index += 1) {

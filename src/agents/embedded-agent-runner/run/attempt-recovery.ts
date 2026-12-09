@@ -63,8 +63,6 @@ type SessionPromptState = Awaited<ReturnType<typeof createEmbeddedRunSessionProm
 type FailoverRetryController = ReturnType<typeof createEmbeddedRunFailoverRetryController>;
 type CompactionRuntime = ReturnType<typeof createEmbeddedRunCompactionRuntime>;
 
-export { MAX_PREPARED_RUNTIME_SUPERSEDED_RETRIES };
-
 export async function recoverEmbeddedRunAttempt(input: {
   runInput: PreparedEmbeddedRunInput;
   preparedRuntime: PreparedRuntime;
@@ -304,6 +302,13 @@ export async function recoverEmbeddedRunAttempt(input: {
       ? undefined
       : settledEvidence.allToolsProvenSettled && toolsAllowContinuation,
   );
+  const currentAuthProfileId = runtime.lastProfileId ?? preparedRuntime.preferredProfileId;
+  const currentAuthProfileIdSource =
+    currentAuthProfileId && currentAuthProfileId === preparedRuntime.lockedProfileId
+      ? "user"
+      : runtime.lastProfileId
+        ? "auto"
+        : params.authProfileIdSource;
   const requestedSelection = await shouldSwitchToLiveModel({
     cfg: params.config,
     sessionPersistence: params.sessionPersistence,
@@ -314,8 +319,9 @@ export async function recoverEmbeddedRunAttempt(input: {
     currentProvider: preparedRuntime.provider,
     currentModel: preparedRuntime.modelId,
     currentAgentRuntimeOverride: params.agentHarnessRuntimeOverride,
-    currentAuthProfileId: preparedRuntime.preferredProfileId,
-    currentAuthProfileIdSource: params.authProfileIdSource,
+    currentAgentRuntime: runtime.agentHarness?.id,
+    currentAuthProfileId,
+    currentAuthProfileIdSource,
   });
   if (
     currentAttemptReplaySafe &&
@@ -464,6 +470,9 @@ export async function recoverEmbeddedRunAttempt(input: {
   if (boundaryCompacted && !aborted && !signalOwnedInterruption) {
     if (attempt.engineCompactionRequested) {
       await compactForEngineRequest(commonRecoveryInput);
+      if (params.onContextEngineTurnCandidate) {
+        sessionPromptState.activePrompt.resumeAfterEngineCompaction = true;
+      }
     }
     sessionPromptState.markOwnedTranscriptRetry();
     sessionPromptState.continueFromCurrentTranscript();

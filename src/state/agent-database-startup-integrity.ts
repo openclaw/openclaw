@@ -1,5 +1,6 @@
 import type { DatabaseSync } from "node:sqlite";
 import { formatErrorMessage } from "../infra/errors.js";
+import { readSqliteDatabaseIntegrityVerification } from "../infra/sqlite-database-admission.js";
 import { readSqliteIntegrityFileIdentityAsync } from "../infra/sqlite-file-generation.js";
 import { repairCanonicalSqliteIndexes } from "../infra/sqlite-index-schema.js";
 import {
@@ -179,7 +180,13 @@ export function prepareAgentDatabaseStartupVerification(
         identity,
         statePath,
         signal: input.signal,
-        status: prepared?.integrityVerifiedAt !== undefined ? "settled" : "pending",
+        // Deferred startup has no worker receipt; the host's full verification is the same proof.
+        status:
+          (prepared
+            ? prepared.integrityVerifiedAt
+            : readSqliteDatabaseIntegrityVerification(pathname)) !== undefined
+            ? "settled"
+            : "pending",
         assertCurrent() {
           input.signal.throwIfAborted();
           if (pending.get(key) !== owner || !activation.isCurrent()) {

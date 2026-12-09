@@ -167,6 +167,24 @@ it("repairs historical leading projection loss without rewriting durable events 
     expect(readSessionTranscriptBoundedMessageTailPage(scope, options).totalMessages).toBe(3);
   }));
 
+it("saves the next message after repairing a position beyond the saved message count", () =>
+  withState({ label: "transcript-message-position" }, async ({ env }) => {
+    const { scope, db, write } = projectionFixture(env);
+    write((database) => appendEvents(database, scope, entries));
+    db()
+      .prepare(
+        "UPDATE session_transcript_active_events SET message_position = 3 WHERE session_id = ? AND message_position = 2",
+      )
+      .run(sessionId);
+    await reconcileSessionTranscriptIndexes(scope);
+    const turn = await persistSessionTranscriptTurn(scope, {
+      messages: [
+        { eventId: "next", parentId: "answer", message: { role: "user", content: "next" } },
+      ],
+    });
+    expect(turn.messages[0]?.appended).toBe(true);
+  }));
+
 async function prepareDirtyProjection(env: NodeJS.ProcessEnv, label: string) {
   const f = projectionFixture(env);
   if (label === "invalid-leaf") {

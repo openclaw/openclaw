@@ -21,15 +21,8 @@
   }
 }
 
-[data-mobile-composer]
-  .agent-chat__input--chat
-  .chat-send-btn:is(.chat-send-btn--stop, .chat-talk-control .chat-send-btn--voice) {
-  width: var(--chat-composer-send-size);
-  height: var(--chat-composer-send-size);
-}
-
 /* Native mobile presentation is supplied by the pane, independently of width. */
-[data-mobile-composer] {
+.agent-chat__composer-shell[data-mobile-composer="true"] {
   --chat-composer-bottom-gap: 10px;
   --chat-composer-top-margin: 0px;
 
@@ -39,7 +32,7 @@
   font-family: var(--font-body);
 }
 
-[data-mobile-composer]
+.agent-chat__composer-shell[data-mobile-composer="true"]
   .agent-chat__disabled-banner:has(> .agent-chat__disabled-banner-icon--archive) {
   display: grid;
   grid-template-columns: 18px minmax(0, 1fr) auto;
@@ -54,7 +47,11 @@
     display: contents;
   }
 
-  .agent-chat__disabled-banner-title,
+  .agent-chat__disabled-banner-title {
+    grid-column: 2;
+    grid-row: 1;
+  }
+
   .agent-chat__disabled-banner-detail {
     grid-column: 2;
     grid-row: 1;
@@ -73,7 +70,7 @@
 
 /* One floating stack retains native notices/questions/recovery above the mobile
    presenters. The transcript owner consumes its bounds for end clearance. */
-[data-mobile-composer] > .agent-chat__composer-float {
+.agent-chat__composer-shell[data-mobile-composer="true"] > .agent-chat__composer-float {
   position: absolute;
   inset-inline: 0;
   bottom: calc(100% + 6px);
@@ -88,19 +85,20 @@
   pointer-events: none;
 }
 
-[data-mobile-composer] > .agent-chat__composer-float > * {
+.agent-chat__composer-shell[data-mobile-composer="true"] > .agent-chat__composer-float > * {
   pointer-events: auto;
 }
 
-[data-mobile-composer] > .agent-chat__composer-float:has(> .agent-chat__mobile-approval) {
+.agent-chat__composer-shell[data-mobile-composer="true"]
+  > .agent-chat__composer-float:has(> .agent-chat__mobile-approval) {
   bottom: calc(100% + 8px);
 }
 
-[data-mobile-composer] .chat-activity-pills {
+.agent-chat__composer-shell[data-mobile-composer="true"] .chat-activity-pills {
   flex: 0 0 auto;
 }
 
-[data-mobile-composer] .agent-chat__mobile-approval {
+.agent-chat__composer-shell[data-mobile-composer="true"] .agent-chat__mobile-approval {
   flex: 0 1 auto;
   min-height: 0;
   overflow-y: auto;
@@ -109,7 +107,7 @@
 
 /* Only the resting one-line presentation (unfocused, no draft) overrides the native surface.
    Editing inherits composer-surface.css, including its textarea autogrow. */
-[data-composer-resting] {
+.agent-chat__composer-shell[data-mobile-composer="true"][data-composer-resting="true"] {
   .agent-chat__input {
     --chat-composer-radius: calc(22px * var(--openclaw-corner-radius-scale));
     --chat-composer-min-height: 52px;
@@ -125,7 +123,7 @@
     align-content: start;
     align-items: center;
     gap: 0 2px;
-    padding: 7px var(--chat-mobile-inset, 8px);
+    padding: 7px 8px;
     border-radius: calc(28px * var(--openclaw-corner-radius-scale));
   }
 
@@ -142,7 +140,7 @@
   }
 
   .agent-chat__composer-lede > .composer-context-strip {
-    margin-inline: calc(-1 * var(--chat-mobile-inset, 8px));
+    margin-inline: -8px;
     margin-block-end: 6px;
   }
 
@@ -153,20 +151,21 @@
   /* The rail already carries the editor inset and remove-target slop; cancel
    the one-line row padding so the chips sit where editing places them. */
   .agent-chat__composer-lede > .chat-attachments-preview {
-    width: calc(100% + 2 * var(--chat-mobile-inset, 8px));
+    width: calc(100% + 16px);
     max-width: none;
-    margin: calc(-7px - var(--chat-attachment-hit-slop)) calc(-1 * var(--chat-mobile-inset, 8px)) 0;
+    margin: calc(-7px - var(--chat-attachment-hit-slop)) -8px 0;
   }
 }
 
-[data-composer-resting] .agent-chat__composer-input-row {
+.agent-chat__composer-shell[data-mobile-composer="true"][data-composer-resting="true"]
+  .agent-chat__composer-input-row {
   grid-column: 2;
   grid-row: var(--chat-composer-action-row, 2);
   align-self: center;
   padding: 0;
 }
 
-[data-composer-resting]
+.agent-chat__composer-shell[data-mobile-composer="true"][data-composer-resting="true"]
   .agent-chat__composer-combobox
   > :is(textarea, .agent-chat__composer-placeholder, .agent-chat__composer-prediction, .cm-editor) {
   height: 24px;
@@ -177,7 +176,7 @@
   line-height: var(--chat-composer-editor-line);
 }
 
-[data-composer-resting]
+.agent-chat__composer-shell[data-mobile-composer="true"][data-composer-resting="true"]
   .agent-chat__composer-combobox
   > :is(textarea, .agent-chat__plugin-draft-overlay, .cm-editor) {
   overflow: hidden;
@@ -190,32 +189,39 @@
   display: contents;
 }
 
-[data-composer-resting] .agent-chat__composer-lead > :first-child {
+.agent-chat__composer-shell[data-mobile-composer="true"][data-composer-resting="true"]
+  .agent-chat__composer-lead
+  > :first-child {
   grid-column: 1;
   grid-row: var(--chat-composer-action-row, 2);
 }
 
-[data-composer-resting] .agent-chat__composer-actions {
+.agent-chat__composer-shell[data-mobile-composer="true"][data-composer-resting="true"]
+  .agent-chat__composer-actions {
   grid-column: 3;
   grid-row: var(--chat-composer-action-row, 2);
   justify-self: end;
 }
 
 /* Keep dictation status clear of the one-line draft and its buttons. */
-[data-composer-resting] .agent-chat__dictation-status {
+.agent-chat__composer-shell[data-mobile-composer="true"][data-composer-resting="true"]
+  .agent-chat__dictation-status {
   grid-column: 1 / -1;
   grid-row: 2;
   padding-block-end: 4px;
 }
 
-[data-composer-resting] .agent-chat__composer-context,
-[data-composer-resting]
+.agent-chat__composer-shell[data-mobile-composer="true"][data-composer-resting="true"]
+  .agent-chat__composer-context,
+.agent-chat__composer-shell[data-mobile-composer="true"][data-composer-resting="true"]
   :is(.agent-chat__composer-lead > :not(:first-child), .agent-chat__composer-controls) {
   display: none;
 }
 
 /* Predictions size the compact composer to their complete text and inline hint. */
-[data-composer-resting] .agent-chat__composer-combobox > .agent-chat__composer-prediction {
+.agent-chat__composer-shell[data-mobile-composer="true"][data-composer-resting="true"]
+  .agent-chat__composer-combobox
+  > .agent-chat__composer-prediction {
   height: auto;
   max-height: none;
 }
@@ -224,7 +230,7 @@
    draft to three lines, then scrolls: declared on the editor itself, the cap
    outranks the short-pane line cap an open keyboard would otherwise apply, and
    the measured pane limit still lowers it when space runs out. */
-[data-mobile-composer]
+.agent-chat__composer-shell[data-mobile-composer="true"]
   .agent-chat__composer-combobox
   > :is(textarea, .agent-chat__composer-placeholder, .cm-editor) {
   --chat-composer-editor-max-lines: 3;
@@ -233,12 +239,12 @@
 }
 
 /* The editable row uses its final geometry during the surface reveal. */
-[data-mobile-composer] .agent-chat__composer-input-row {
+.agent-chat__composer-shell[data-mobile-composer="true"] .agent-chat__composer-input-row {
   flex-shrink: 0;
 }
 
 /* Give the prediction or dictation status a row above the compact controls. */
-[data-composer-resting]
+.agent-chat__composer-shell[data-mobile-composer="true"][data-composer-resting="true"]
   .agent-chat__input:has(
     .agent-chat__composer-combobox[data-prediction],
     .agent-chat__dictation-status
@@ -249,7 +255,7 @@
   grid-template-rows: max-content max-content 36px;
 }
 
-[data-composer-resting]
+.agent-chat__composer-shell[data-mobile-composer="true"][data-composer-resting="true"]
   .agent-chat__input:not(:has(.agent-chat__dictation-status))
   .agent-chat__composer-input-row:has(.agent-chat__composer-combobox[data-prediction]) {
   grid-column: 1 / -1;
@@ -258,20 +264,22 @@
   transform: none;
 }
 
-[data-mobile-composer] .chat-queue {
+.agent-chat__composer-shell[data-mobile-composer="true"] .chat-queue {
   --chat-queue-row-height: 36px;
 
   min-height: 36px;
   font-family: var(--font-body);
 }
 
-[data-mobile-composer] .chat-queue__scroll[data-scrollable="true"] {
+.agent-chat__composer-shell[data-mobile-composer="true"]
+  .chat-queue__scroll[data-scrollable="true"] {
   height: auto;
   max-height: min(28dvh, 149px);
   overscroll-behavior: contain;
 }
 
-[data-composer-resting] .agent-chat__input-btn--attach {
+.agent-chat__composer-shell[data-mobile-composer="true"][data-composer-resting="true"]
+  .agent-chat__input-btn--attach {
   width: 32px;
   min-width: 32px;
   height: 36px;
@@ -280,7 +288,9 @@
   box-shadow: none;
 }
 
-[data-composer-resting] .agent-chat__input-btn--attach svg {
+.agent-chat__composer-shell[data-mobile-composer="true"][data-composer-resting="true"]
+  .agent-chat__input-btn--attach
+  svg {
   width: var(--chat-composer-plus-icon-size);
   height: var(--chat-composer-plus-icon-size);
 }

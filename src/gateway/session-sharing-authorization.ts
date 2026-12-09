@@ -13,6 +13,7 @@ import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { toAgentStoreSessionKey } from "../routing/session-key.js";
 import type { SessionOperatorScope } from "../shared/session-method-scopes-base.js";
 import { readParticipantPublicationAuthority } from "./github-publication-participation.js";
+import { operatorRefusalText } from "./operator-refusal.js";
 import { resolveGatewayOperatorRoleActor } from "./operator-role-policy.js";
 import {
   authenticatedProfileUnavailableError,
@@ -188,6 +189,10 @@ export function prepareSessionMutationAuthorizationRequest(
         // Restoring a removed workspace is the same creator-or-admin action as unarchiving.
         params.method === "worktrees.restore",
       ownerAction: requiresCommunicationAuthority ? "change communication settings" : undefined,
+      ownerRefusalMessage:
+        params.method === "worktrees.restore"
+          ? operatorRefusalText("workspace-not-owned", "restore this workspace")
+          : undefined,
     },
   };
 }
@@ -239,9 +244,13 @@ export function resolveOwnSessionProfileAuthorization(params: {
 
 export function sessionMutationTargetChanged(method: string, sessionKey: string) {
   return new SessionMutationAuthorizationChangedError(
-    errorShape(ErrorCodes.INVALID_REQUEST, `session changed before ${method}; retry the request`, {
-      details: { code: "SESSION_MUTATION_AUTHORIZATION_CHANGED", method, sessionKey },
-    }),
+    errorShape(
+      ErrorCodes.INVALID_REQUEST,
+      `session changed before ${method}; ${method === "sessions.dispatch" ? "retry dispatch" : "retry the request"}`,
+      {
+        details: { code: "SESSION_MUTATION_AUTHORIZATION_CHANGED", method, sessionKey },
+      },
+    ),
   );
 }
 

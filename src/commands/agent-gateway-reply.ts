@@ -371,7 +371,8 @@ export function createYieldFollower(params: {
         writeRuntimeJson(runtime, formatCliJsonFailure(failure));
       }
       runtime.error?.(message);
-      process.exitCode = 1;
+      // The subagents' work continues; 75 (EX_TEMPFAIL) tells scripts to check the session later.
+      process.exitCode = outcome.kind === "timeout" || outcome.kind === "disconnected" ? 75 : 1;
     },
   };
 }

@@ -137,15 +137,21 @@ export function createChannelSetup(deps: {
     startSetup,
     close,
     /** Approves the first person who texts a separate number; resolves whether it took. */
-    allowWhatsApp: async (request: ChannelsPairingRequest) =>
-      (await deps.channels.approvePairing({
-        channel: request.channel,
-        accountId: request.accountId,
-        requestId: request.requestId,
-        // The sender learns they can talk to the agent now.
-        notify: request.notifySupported,
-        bootstrapCommandOwner: false,
-      })) !== null,
+    allowWhatsApp: async (request: ChannelsPairingRequest) => {
+      try {
+        return (
+          (await deps.channels.approvePairing({
+            channel: request.channel,
+            accountId: request.accountId,
+            requestId: request.requestId,
+            notify: request.notifySupported,
+            bootstrapCommandOwner: false,
+          })) !== null
+        );
+      } catch {
+        return false;
+      }
+    },
     openWhatsAppChat: (agentId?: string) => {
       close();
       deps.openChat(agentId);

@@ -62,9 +62,10 @@ export function showWorkRow(
     (!props.pullRequests.length &&
       (retainedPublication(props.publication) ||
         (!props.branchDismissed &&
-          props.publication?.canPublishShared &&
-          !props.publication.canPublishPersonal &&
-          props.publication.options?.shared))),
+          (props.publication?.choosingNewPublication ||
+            (props.publication?.canPublishShared &&
+              !props.publication.canPublishPersonal &&
+              props.publication.options?.shared))))),
   );
 }
 

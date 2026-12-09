@@ -130,6 +130,11 @@ export async function buildContextEngineCompactionSessionTarget(params: {
     ? await readSessionEntrySummariesInWorker({
         agentId: marker.agentId,
         storePath: marker.storePath,
+        sessionId: marker.sessionId,
+        sessionKeys: candidateSessionKey
+          ? [resolveSqliteSessionKey(candidateSessionKey, marker.agentId)]
+          : [],
+        fields: [],
       })
     : [];
   const suppliedEntry = markerEntries.find(

@@ -5,7 +5,6 @@ import type { ChatComposerSnapshot } from "./session-message-cache.ts";
 
 export function ChatPaneModelControl(props: {
   model: Parameters<typeof ChatModelControls>[0] & { snapshot?: ChatComposerSnapshot };
-  mobileComposer?: boolean;
 }) {
   const snapshot = createMemo(() => props.model.snapshot);
   const sessionKey = createMemo(() => props.model.sessionKey);
@@ -18,7 +17,6 @@ export function ChatPaneModelControl(props: {
     >
       <ChatModelControls
         {...props.model}
-        mobileComposer={props.mobileComposer}
         connected={props.model.snapshot ? false : props.model.connected}
         modelCatalog={savedModel()?.catalog ?? props.model.modelCatalog}
         modelCatalogState={savedModel()?.catalogState ?? props.model.modelCatalogState}

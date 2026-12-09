@@ -8,6 +8,7 @@ import * as runtimePaths from "../../daemon/runtime-paths.js";
 import { withDaemonRuntimePinStore } from "../../daemon/runtime-pin-store.js";
 import { ServiceStartRefusalError } from "../../daemon/service-inspection-error.js";
 import type {
+  GatewayService,
   GatewayServiceCommandConfig,
   GatewayServiceInstallArgs,
 } from "../../daemon/service-types.js";
@@ -16,6 +17,7 @@ import {
   withGatewayServiceUpdateAuthority,
 } from "../../daemon/service-update-authority.js";
 import { mockSystemAccountHome } from "../../daemon/service.test-helpers.js";
+import { StateDatabaseOfflineMaintenanceError } from "../../infra/gateway-state-owner-errors.js";
 import { ExitError } from "../../runtime.js";
 import { addGatewayServiceCommands } from "./register-service-commands.js";
 import { createDaemonActionContext } from "./response.js";
@@ -33,6 +35,7 @@ const service = vi.hoisted(() => ({
   notLoadedText: "not loaded",
   install: vi.fn<(args: GatewayServiceInstallArgs) => Promise<void>>(),
   isLoaded: vi.fn(async () => true),
+  readRuntime: vi.fn<GatewayService["readRuntime"]>(),
   readCommand: vi.fn<() => Promise<GatewayServiceCommandConfig | null>>(),
   readDefinitionMutationCapability: vi.fn(async () => ({ kind: "writable" as const })),
 }));
@@ -182,6 +185,7 @@ beforeEach(async () => {
   executor.current = true;
   service.install.mockReset().mockResolvedValue(undefined);
   service.readCommand.mockReset().mockResolvedValue(null);
+  service.readRuntime.mockReset();
   await fs.writeFile(
     path.join(state, "openclaw.json"),
     JSON.stringify({ gateway: { mode: "local", bind: "loopback", auth: { mode: "none" } } }),
@@ -217,6 +221,33 @@ function supplyExecutorInput(rebind = false) {
     return undefined;
   });
 }
+
+it("retries the forced refresh config read before replacing the loaded service", async () => {
+  const io = await import("../../config/io.js");
+  const state = process.env.OPENCLAW_STATE_DIR;
+  if (!state) {
+    throw new Error("missing test state directory");
+  }
+  const read = vi
+    .spyOn(io, "readConfigFileSnapshotForWrite")
+    .mockRejectedValueOnce(
+      new StateDatabaseOfflineMaintenanceError(
+        path.join(state, "gateway.sqlite"),
+        "startup maintenance",
+        42,
+        true,
+      ),
+    );
+  service.readRuntime.mockResolvedValueOnce({ status: "running", pid: 42 });
+
+  await parseInstall(["--force", "--port", "29453", "--json"]);
+
+  expect(read.mock.calls.length).toBeGreaterThanOrEqual(2);
+  expect(read).toHaveBeenCalledBefore(service.readRuntime);
+  expect(service.readRuntime).toHaveBeenCalledBefore(service.install);
+  expect(service.install).toHaveBeenCalledOnce();
+  expect(JSON.parse(runtimeLogs.at(-1) ?? "null")).toMatchObject({ ok: true });
+});
 
 it.each([false, true])("retains a pre-write install refusal (rebind=%s)", async (rebind) => {
   supplyExecutorInput(rebind);

@@ -5,8 +5,6 @@ import { unwrapToolCallForDisplay } from "../../../../../src/agents/tool-display
 import { fnv1aUtf16 } from "../../../../../src/shared/fnv1a.js";
 import { Icon } from "../../../components/solid/icon.tsx";
 import type { MessageGroup as MessageGroupData, ToolCard } from "../../../lib/chat/chat-types.ts";
-import { normalizeMessage } from "../../../lib/chat/message-normalizer.ts";
-import { resolveMessageVisibleContent } from "../../../lib/chat/message-visibility.ts";
 import {
   readToolApprovalReviewOutcome,
   readToolApprovalReviews,
@@ -34,7 +32,8 @@ import {
 import { descendantCards, isExecutedCommandCard } from "./chat-activity-operations.ts";
 import {
   segmentActivityGroup,
-  collectActivityGroup,
+  collectRenderableActivityGroup,
+  hasActivityMedia,
   type ActivityGroupData,
   type ProjectedActivity,
 } from "./chat-activity-projection.ts";
@@ -293,13 +292,6 @@ function prepareActivityGroup(
     nestedOnly: cardGroups.length > 0 && cardGroups.every(({ card }) => card.parentToolCallId),
     soleStep,
   };
-}
-
-function hasActivityMedia(entries: ActivityGroupData["entries"]) {
-  return entries.some(
-    ({ message }) =>
-      resolveMessageVisibleContent(message, normalizeMessage(message)) === "non-text",
-  );
 }
 
 type ActivityState = NonNullable<ReturnType<typeof prepareActivityGroup>>;
@@ -574,22 +566,7 @@ function ActivityOperationSegments(props: ActivityGroupContentProps & { data: Ac
 }
 
 export function ActivityGroupContent(props: ActivityGroupContentProps) {
-  const data = createMemo(() => {
-    const group = collectActivityGroup(props.groups, props.options);
-    if (
-      group &&
-      (group.cardGroups.length ||
-        group.visibleActivity.length ||
-        group.cards.some(
-          ({ details }) =>
-            readToolApprovalReviews(details).length || readToolApprovalReviewOutcome(details),
-        ) ||
-        hasActivityMedia(group.entries))
-    ) {
-      return group;
-    }
-    return undefined;
-  });
+  const data = createMemo(() => collectRenderableActivityGroup(props.groups, props.options));
   const body = () => <ActivityOperationSegments {...props} data={data()!} />;
 
   return (

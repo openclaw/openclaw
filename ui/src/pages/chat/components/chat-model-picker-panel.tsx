@@ -1,26 +1,10 @@
 import type { JSX } from "@solidjs/web";
-import {
-  createMemo,
-  createSignal,
-  createUniqueId,
-  Errored,
-  For,
-  onSettled,
-  Show,
-  useContext,
-} from "solid-js";
+import { createMemo, createSignal, Errored, For, onSettled, Show, useContext } from "solid-js";
 import { providerDisplayLabel as defaultProviderLabel } from "../../../components/provider-icon-data.ts";
 import { Icon } from "../../../components/solid/icon.tsx";
 import { useScrollState } from "../../../components/solid/scroll-state.ts";
-import { Tabs } from "../../../components/solid/tabs.tsx";
 import { registerModelProviderAuthEnglish } from "../../../i18n/locales/en-model-provider-auth.ts";
 import { i18nRevision, t } from "../../../lib/reactive/i18n.ts";
-import { ChatEffortPickerPanel } from "./chat-effort-picker-panel.tsx";
-import {
-  createChatEffortPickerView,
-  formatEffortLabel,
-  type ChatEffortPickerParams,
-} from "./chat-effort-picker.tsx";
 import {
   ChatModelAccountOptions,
   ChatModelAccountSectionView,
@@ -89,24 +73,6 @@ export function ChatModelPickerPanel(panel: ChatModelPickerPanelProps) {
   const owner = createChatModelFavoritesScope(() => panel.params.sessionKey);
   const favorites = createChatModelFavorites(owner);
   const search = useContext(ChatModelSearchContext);
-  const mobile = () => Boolean(panel.params.mobileSheet);
-  const [sheetTab, setSheetTab] = createSignal(() => {
-    // The catalog is retained, but each open starts on Models.
-    search?.open();
-    return "models";
-  });
-  const [searchExpanded, setSearchExpanded] = createSignal(() => {
-    search?.open();
-    return false;
-  });
-  const preferences = () => panel.params.sessionPreferences;
-  const hasPreferences = () =>
-    Boolean(preferences()?.thinking.options.length || preferences()?.fastMode.supported);
-  const preferencesActive = () => mobile() && hasPreferences() && sheetTab() === "preferences";
-  const tabId = createUniqueId();
-  const modelsTabId = tabId + "-models";
-  const preferencesTabId = tabId + "-preferences";
-  let searchButton: HTMLButtonElement | undefined;
   // Restart CSS without remounting the list or disturbing a focused model row.
   const [providerTransition, setProviderTransition] = createSignal(false);
   // Parent controls also publish effort and copy changes; retain unchanged model facts.
@@ -166,9 +132,6 @@ export function ChatModelPickerPanel(panel: ChatModelPickerPanelProps) {
       state().hasOptions ||
       (panel.params.accountSection && !isModelCatalogLoading(panel.params.modelCatalogState)),
   );
-  const canSearch = () =>
-    !modelSelectionLocked() &&
-    (showBrowser() || isModelCatalogLoading(panel.params.modelCatalogState));
   const accounts = createMemo(() =>
     panel.params.accountSection?.viewProps(
       state().orderedOptions.length + state().targetOptionCount,
@@ -248,24 +211,7 @@ export function ChatModelPickerPanel(panel: ChatModelPickerPanelProps) {
     };
   });
   const searchView =
-    search &&
-    createChatModelSearchView(
-      search,
-      catalog,
-      (key) => window.reveal(key),
-      () => !preferencesActive(),
-    );
-  const closeSearch = () => {
-    searchView?.highlight(undefined);
-    search?.clearQuery();
-    setSearchExpanded(false);
-  };
-  const reasoning = () => preferences()?.thinking;
-  const speed = () => preferences()?.fastMode;
-  function PreferencesPanel(props: { value: ChatEffortPickerParams }) {
-    const view = createChatEffortPickerView(() => props.value);
-    return <ChatEffortPickerPanel {...props.value} view={view()} embedded />;
-  }
+    search && createChatModelSearchView(search, catalog, (key) => window.reveal(key));
   const prefetchAccounts = () => {
     const provider = state().activeProvider;
     return search?.open() &&
@@ -321,7 +267,6 @@ export function ChatModelPickerPanel(panel: ChatModelPickerPanelProps) {
         ?.selectable()
         .slice(0, 9)
         .map(({ row }) => row.key) ?? [],
-    () => !mobile(),
   );
   const scrollState = useScrollState(false, true, { revision: window.height });
   const renderRow = window.renderRow;
@@ -359,9 +304,7 @@ export function ChatModelPickerPanel(panel: ChatModelPickerPanelProps) {
       entry.runtimeOverride ??
         (entry.isDefault || entry.agentRuntime !== undefined ? null : undefined),
     );
-    if (!mobile()) {
-      searchView?.closeAfterSelection(event);
-    }
+    searchView?.closeAfterSelection(event);
   };
   const selectTarget = (groupId: string, value: string, event: MouseEvent) => {
     event.stopPropagation();
@@ -543,233 +486,11 @@ export function ChatModelPickerPanel(panel: ChatModelPickerPanelProps) {
       </section>
     );
   }
-  function ModelsPanel() {
-    return (
-      <div
-        class="chat-controls__sheet-models"
-        id={mobile() && hasPreferences() ? modelsTabId + "-panel" : undefined}
-        role={mobile() && hasPreferences() ? "tabpanel" : undefined}
-        aria-labelledby={mobile() && hasPreferences() ? modelsTabId : undefined}
-        hidden={preferencesActive()}
-      >
-        {modelSelectionLocked() ? (
-          <div
-            class="chat-controls__locked-model"
-            aria-label={t("chat.selectors.modelLockedLabel")}
-          >
-            <span class="chat-controls__locked-model-value">{panel.params.triggerModelLabel}</span>
-            <span class="chat-controls__locked-model-badge">{t("chat.selectors.modelLocked")}</span>
-          </div>
-        ) : (
-          <>
-            {canSearch() && (!mobile() || searchExpanded()) ? (
-              <div
-                id={mobile() ? tabId + "-search" : undefined}
-                class="chat-controls__model-search-wrap"
-              >
-                <Icon name="search" />
-                <input
-                  ref={searchView?.inputRef()}
-                  class="chat-controls__model-search"
-                  data-chat-model-search="true"
-                  type="search"
-                  role="combobox"
-                  aria-autocomplete="list"
-                  aria-controls={searchView?.controls()}
-                  aria-expanded={search?.open() ? "true" : "false"}
-                  aria-activedescendant={
-                    search?.highlighted() ? search.optionId(search.highlighted()!) : undefined
-                  }
-                  value={search?.query() ?? ""}
-                  autocomplete="off"
-                  spellcheck="false"
-                  placeholder={t("chat.modelControls.searchModels")}
-                  aria-label={t("chat.modelControls.searchModels")}
-                  disabled={disabled()}
-                  onInput={(event: InputEvent) =>
-                    // SAFETY: This input handler belongs to the model search input.
-                    updateModelSearch(event.currentTarget as HTMLInputElement)
-                  }
-                  onKeyDown={handleModelSearchKeydown}
-                />
-              </div>
-            ) : undefined}
-            <Show when={favorites.snapshot().error}>
-              <div role="alert">
-                {favorites.snapshot().error}
-                <button type="button" onClick={() => favorites.retry()}>
-                  {t("common.retry")}
-                </button>
-              </div>
-            </Show>
-            <Show when={!favorites.saving()}>
-              <Errored fallback={(error) => <div role="alert">{String(error())}</div>}>
-                {favorites.outcome()}
-              </Errored>
-            </Show>
-            {!showBrowser() ? <CatalogStatus /> : undefined}
-            {showBrowser() ? (
-              <>
-                <div
-                  class="chat-controls__model-browser"
-                  data-single-provider={catalog().providers.length === 1 ? "" : undefined}
-                >
-                  <Show when={catalog().providers.length !== 1 && !searchView?.filtering()}>
-                    <ChatModelProviderRail
-                      favorites={state().orderedProviderGroups.some(
-                        ([provider]) => provider === FAVORITES_GROUP,
-                      )}
-                      providers={state()
-                        .orderedProviderGroups.filter(([provider]) => provider !== FAVORITES_GROUP)
-                        .map(([provider]) => provider)}
-                      presentation={providerPresentation}
-                      mobile={mobile()}
-                      activeSurface={search?.open() && !preferencesActive()}
-                      targets={state().targetGroups}
-                      active={catalog().providers.find((provider) =>
-                        searchView?.providerOpen(provider),
-                      )}
-                      disabled={disabled()}
-                      onSelect={(provider) => {
-                        saveModelPickerFavoritesTab(provider === FAVORITES_GROUP);
-                        if (!searchView?.providerOpen(provider)) {
-                          setProviderTransition((previous) => !previous);
-                        }
-                        searchView?.toggleProvider(provider);
-                      }}
-                    />
-                  </Show>
-                  <div
-                    class="chat-controls__model-pane"
-                    data-provider-transition={providerTransition() ? "a" : "b"}
-                    data-auth-blocked={activeAuth() ? "" : undefined}
-                  >
-                    <div
-                      ref={[window.bind, scrollState]}
-                      class="chat-controls__model-options"
-                      data-chat-model-window
-                    >
-                      <div
-                        class="chat-controls__model-virtual-content"
-                        style={{ height: `${window.height()}px` }}
-                      >
-                        <For each={state().orderedProviderGroups} keyed={(group) => group[0]}>
-                          {(group) => (
-                            <ProviderGroup
-                              provider={group()[0]}
-                              lead={group()[1].lead}
-                              more={group()[1].more}
-                            />
-                          )}
-                        </For>
-                        <Show when={searchView?.filtering() && accounts()}>
-                          {(account) => (
-                            <ChatModelAccountOptions {...account()} renderRow={renderRow} />
-                          )}
-                        </Show>
-                        <For each={state().targetGroups} keyed={(group) => group.id}>
-                          {(group) => {
-                            const id = createMemo(() => group().id);
-                            return (
-                              <section
-                                class="chat-controls__provider-model-group"
-                                data-chat-model-target-group={group().id}
-                                aria-label={group().label}
-                              >
-                                {renderRow(`heading:target:${id()}`, () => (
-                                  <div class="chat-controls__provider-heading">
-                                    <span>{group().label}</span>
-                                  </div>
-                                ))}
-                                <ChatModelPickerTargets
-                                  group={group()}
-                                  disabled={disabled()}
-                                  startIndex={state().orderedOptions.length}
-                                  window={window}
-                                  onSelect={selectTarget}
-                                  onRetry={panel.params.onTargetRetry}
-                                />
-                              </section>
-                            );
-                          }}
-                        </For>
-                      </div>
-                    </div>
-                    <Show when={activeAuth()}>
-                      {(auth) => <ChatModelAuthState state={auth()} onSetup={onModelSetup()} />}
-                    </Show>
-                    <Show
-                      when={!searchView?.filtering() && !searchView?.providerOpen(FAVORITES_GROUP)}
-                    >
-                      <ChatModelSettings
-                        params={panel.params}
-                        providers={providerOptions()}
-                        provider={catalog().providers.find((provider) =>
-                          searchView?.providerOpen(provider),
-                        )}
-                        runtime={providerRuntime}
-                        onRuntimeSelect={(provider, runtime, entry) => {
-                          if (entry?.disabled) {
-                            onModelSetup()?.(provider);
-                            return;
-                          }
-                          if (
-                            entry &&
-                            entry.value ===
-                              (selectedModelValue() ||
-                                modelOptions().find((option) => option.isDefault)?.value)
-                          ) {
-                            void panel.params.onModelSelect(
-                              entry.commitValue,
-                              panel.params.sessionKey,
-                              entry.runtimeOverride ?? null,
-                            );
-                          } else {
-                            setRuntimeOverrides((previous) => ({
-                              ...previous,
-                              [provider]: runtime,
-                            }));
-                          }
-                        }}
-                      />
-                    </Show>
-                    <div
-                      class="chat-controls__model-search-empty"
-                      data-chat-model-search-empty
-                      hidden={!searchView?.empty()}
-                    >
-                      {t("chat.modelControls.noMatchingModels")}
-                    </div>
-                    <CatalogStatus />
-                  </div>
-                </div>
-              </>
-            ) : undefined}
-          </>
-        )}
-        {modelSelectionLocked() && panel.params.accountSection ? (
-          <div class="chat-controls__model-settings-block">
-            <ChatModelAccountSectionView {...accounts()!} startIndex={0} />
-          </div>
-        ) : undefined}
-        {panel.params.modelCatalogState?.modelSelectionPolicy?.restricted &&
-        (modelSelectionLocked() || state().hasOptions) ? (
-          <div class="chat-controls__model-policy-note" data-chat-model-policy>
-            {t("chat.modelControls.restrictedModelsHelp")}
-          </div>
-        ) : undefined}
-        <Show when={!hasPreferences() && preferences()?.accessProgram && preferences()}>
-          {(value) => <PreferencesPanel value={value()} />}
-        </Show>
-      </div>
-    );
-  }
   return (
     <div
       class="chat-controls__inline-select-menu chat-controls__model-menu"
       aria-label={t("chat.selectors.model")}
       data-chat-model-filtering={searchView?.filtering() ? "" : undefined}
-      data-mobile-model-sheet={mobile() ? "" : undefined}
       data-chat-model-compact={
         modelSelectionLocked() ||
         (!state().hasOptions &&
@@ -786,96 +507,201 @@ export function ChatModelPickerPanel(panel: ChatModelPickerPanelProps) {
           return null;
         }}
       </Show>
-      <Show when={mobile() && (hasPreferences() || canSearch())}>
-        <div class="chat-controls__sheet-top">
-          <Show when={hasPreferences()}>
-            <Tabs
-              ariaLabel={t("chat.selectors.model")}
-              class="chat-controls__sheet-tabs"
-              active={preferencesActive() ? "preferences" : "models"}
-              onSelect={(value) => {
-                setSheetTab(value);
-                if (value === "preferences") {
-                  closeSearch();
+      {modelSelectionLocked() ? (
+        <div class="chat-controls__locked-model" aria-label={t("chat.selectors.modelLockedLabel")}>
+          <span class="chat-controls__locked-model-value">{panel.params.triggerModelLabel}</span>
+          <span class="chat-controls__locked-model-badge">{t("chat.selectors.modelLocked")}</span>
+        </div>
+      ) : (
+        <>
+          {showBrowser() || isModelCatalogLoading(panel.params.modelCatalogState) ? (
+            <div class="chat-controls__model-search-wrap">
+              <Icon name="search" />
+              <input
+                ref={searchView?.inputRef()}
+                class="chat-controls__model-search"
+                data-chat-model-search="true"
+                type="search"
+                role="combobox"
+                aria-autocomplete="list"
+                aria-controls={searchView?.controls()}
+                aria-expanded={search?.open() ? "true" : "false"}
+                aria-activedescendant={
+                  search?.highlighted() ? search.optionId(search.highlighted()!) : undefined
                 }
-              }}
-              items={[
-                {
-                  value: "models",
-                  label: t("chat.modelControls.modelsTab"),
-                  id: modelsTabId,
-                  panelId: modelsTabId + "-panel",
-                },
-                {
-                  value: "preferences",
-                  id: preferencesTabId,
-                  panelId: preferencesTabId + "-panel",
-                  label: (
-                    <>
-                      {reasoning()?.options.length
-                        ? formatEffortLabel(reasoning()!.selection.displayLabel)
-                        : undefined}
-                      <Show when={speed()?.supported && speed()}>
-                        {(value) => (
-                          <>
-                            {reasoning()?.options.length ? " · " : ""}
-                            <Icon name="zap" />
-                            {value().currentOverride === "auto"
-                              ? value().label
-                              : t(
-                                  value().currentOverride === "ultrafast"
-                                    ? "chat.modelControls.ultrafast"
-                                    : value().active
-                                      ? "chat.modelControls.fast"
-                                      : "chat.modelControls.standard",
-                                )}
-                          </>
+                value={search?.query() ?? ""}
+                autocomplete="off"
+                spellcheck="false"
+                placeholder={t("chat.modelControls.searchModels")}
+                aria-label={t("chat.modelControls.searchModels")}
+                disabled={disabled()}
+                onInput={(event: InputEvent) =>
+                  // SAFETY: This input handler belongs to the model search input.
+                  updateModelSearch(event.currentTarget as HTMLInputElement)
+                }
+                onKeyDown={handleModelSearchKeydown}
+              />
+            </div>
+          ) : undefined}
+          <Show when={favorites.snapshot().error}>
+            <div role="alert">
+              {favorites.snapshot().error}
+              <button type="button" onClick={() => favorites.retry()}>
+                {t("common.retry")}
+              </button>
+            </div>
+          </Show>
+          <Show when={!favorites.saving()}>
+            <Errored fallback={(error) => <div role="alert">{String(error())}</div>}>
+              {favorites.outcome()}
+            </Errored>
+          </Show>
+          {!showBrowser() ? <CatalogStatus /> : undefined}
+          {showBrowser() ? (
+            <>
+              <div
+                class="chat-controls__model-browser"
+                data-single-provider={catalog().providers.length === 1 ? "" : undefined}
+              >
+                <Show when={catalog().providers.length !== 1 && !searchView?.filtering()}>
+                  <ChatModelProviderRail
+                    favorites={state().orderedProviderGroups.some(
+                      ([provider]) => provider === FAVORITES_GROUP,
+                    )}
+                    providers={state()
+                      .orderedProviderGroups.filter(([provider]) => provider !== FAVORITES_GROUP)
+                      .map(([provider]) => provider)}
+                    presentation={providerPresentation}
+                    targets={state().targetGroups}
+                    active={catalog().providers.find((provider) =>
+                      searchView?.providerOpen(provider),
+                    )}
+                    disabled={disabled()}
+                    onSelect={(provider) => {
+                      saveModelPickerFavoritesTab(provider === FAVORITES_GROUP);
+                      if (!searchView?.providerOpen(provider)) {
+                        setProviderTransition((previous) => !previous);
+                      }
+                      searchView?.toggleProvider(provider);
+                    }}
+                  />
+                </Show>
+                <div
+                  class="chat-controls__model-pane"
+                  data-provider-transition={providerTransition() ? "a" : "b"}
+                  data-auth-blocked={activeAuth() ? "" : undefined}
+                >
+                  <div
+                    ref={[window.bind, scrollState]}
+                    class="chat-controls__model-options"
+                    data-chat-model-window
+                  >
+                    <div
+                      class="chat-controls__model-virtual-content"
+                      style={{ height: `${window.height()}px` }}
+                    >
+                      <For each={state().orderedProviderGroups} keyed={(group) => group[0]}>
+                        {(group) => (
+                          <ProviderGroup
+                            provider={group()[0]}
+                            lead={group()[1].lead}
+                            more={group()[1].more}
+                          />
+                        )}
+                      </For>
+                      <Show when={searchView?.filtering() && accounts()}>
+                        {(account) => (
+                          <ChatModelAccountOptions {...account()} renderRow={renderRow} />
                         )}
                       </Show>
-                    </>
-                  ),
-                },
-              ]}
-            />
-          </Show>
-          <Show when={!preferencesActive() && canSearch()}>
-            <button
-              ref={(node) => (searchButton = node)}
-              class="chat-controls__sheet-search"
-              type="button"
-              aria-label={t("chat.modelControls.searchModels")}
-              aria-expanded={searchExpanded() ? "true" : "false"}
-              aria-controls={searchExpanded() ? tabId + "-search" : undefined}
-              disabled={disabled()}
-              onClick={() => {
-                if (searchExpanded()) {
-                  closeSearch();
-                  searchButton?.focus({ preventScroll: true });
-                } else {
-                  setSearchExpanded(true);
-                  search?.focusOnOpen();
-                }
-              }}
-            >
-              <Icon name={searchExpanded() ? "x" : "search"} />
-            </button>
-          </Show>
+                      <For each={state().targetGroups} keyed={(group) => group.id}>
+                        {(group) => {
+                          const id = createMemo(() => group().id);
+                          return (
+                            <section
+                              class="chat-controls__provider-model-group"
+                              data-chat-model-target-group={group().id}
+                              aria-label={group().label}
+                            >
+                              {renderRow(`heading:target:${id()}`, () => (
+                                <div class="chat-controls__provider-heading">
+                                  <span>{group().label}</span>
+                                </div>
+                              ))}
+                              <ChatModelPickerTargets
+                                group={group()}
+                                disabled={disabled()}
+                                startIndex={state().orderedOptions.length}
+                                window={window}
+                                onSelect={selectTarget}
+                                onRetry={panel.params.onTargetRetry}
+                              />
+                            </section>
+                          );
+                        }}
+                      </For>
+                    </div>
+                  </div>
+                  <Show when={activeAuth()}>
+                    {(auth) => <ChatModelAuthState state={auth()} onSetup={onModelSetup()} />}
+                  </Show>
+                  <Show
+                    when={!searchView?.filtering() && !searchView?.providerOpen(FAVORITES_GROUP)}
+                  >
+                    <ChatModelSettings
+                      params={panel.params}
+                      providers={providerOptions()}
+                      provider={catalog().providers.find((provider) =>
+                        searchView?.providerOpen(provider),
+                      )}
+                      runtime={providerRuntime}
+                      onRuntimeSelect={(provider, runtime, entry) => {
+                        if (entry?.disabled) {
+                          onModelSetup()?.(provider);
+                          return;
+                        }
+                        if (
+                          entry &&
+                          entry.value ===
+                            (selectedModelValue() ||
+                              modelOptions().find((option) => option.isDefault)?.value)
+                        ) {
+                          void panel.params.onModelSelect(
+                            entry.commitValue,
+                            panel.params.sessionKey,
+                            entry.runtimeOverride ?? null,
+                          );
+                        } else {
+                          setRuntimeOverrides((previous) => ({ ...previous, [provider]: runtime }));
+                        }
+                      }}
+                    />
+                  </Show>
+                  <div
+                    class="chat-controls__model-search-empty"
+                    data-chat-model-search-empty
+                    hidden={!searchView?.empty()}
+                  >
+                    {t("chat.modelControls.noMatchingModels")}
+                  </div>
+                  <CatalogStatus />
+                </div>
+              </div>
+            </>
+          ) : undefined}
+        </>
+      )}
+      {modelSelectionLocked() && panel.params.accountSection ? (
+        <div class="chat-controls__model-settings-block">
+          <ChatModelAccountSectionView {...accounts()!} startIndex={0} />
         </div>
-      </Show>
-      <ModelsPanel />
-      <Show when={preferencesActive() && preferences()}>
-        {(value) => (
-          <div
-            id={preferencesTabId + "-panel"}
-            role="tabpanel"
-            aria-labelledby={preferencesTabId}
-            class="chat-controls__sheet-preferences"
-          >
-            <div class="chat-controls__sheet-active-model">{panel.params.triggerModelLabel}</div>
-            <PreferencesPanel value={value()} />
-          </div>
-        )}
-      </Show>
+      ) : undefined}
+      {panel.params.modelCatalogState?.modelSelectionPolicy?.restricted &&
+      (modelSelectionLocked() || state().hasOptions) ? (
+        <div class="chat-controls__model-policy-note" data-chat-model-policy>
+          {t("chat.modelControls.restrictedModelsHelp")}
+        </div>
+      ) : undefined}
     </div>
   );
 }

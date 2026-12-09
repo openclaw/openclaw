@@ -147,6 +147,7 @@ vi.mock("../chrome-mcp.js", () => ({
 // mock-isolation: Route screenshots through the synthetic MCP target used by this suite.
 vi.mock("../chrome-mcp-actions.js", () => ({
   takeChromeMcpScreenshotOnTarget: async (params: unknown) => await screenshotMock(params),
+  takeChromeMcpSnapshotOnTarget: async () => await snapshotMock(),
 }));
 
 vi.mock("../chrome-mcp-routing.js", async (importOriginal) => ({

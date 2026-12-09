@@ -205,10 +205,7 @@ export function DevicePage() {
                   fallback={(error) => (
                     <>
                       <br />
-                      <span role="alert">
-                        {t("configPage.deviceSettings.keepGatewayRunningFailed")}{" "}
-                        {formatUiError(error())}
-                      </span>
+                      <span role="alert">{formatUiError(error())}</span>
                     </>
                   )}
                 >

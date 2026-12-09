@@ -1,4 +1,4 @@
-import { createMemo, Errored, For, Loading, Show } from "solid-js";
+import { createMemo, For, Show } from "solid-js";
 // DM sender access request queue shared by the Channels hub and detail panels.
 import type { ChannelsPairingAccount, ChannelsPairingRequest } from "../../api/types.ts";
 import { Picker } from "../../components/select-picker.ts";
@@ -15,8 +15,6 @@ import {
   SettingsSection,
   SettingsStatus,
 } from "../../components/solid/settings-ui.tsx";
-import type { ChannelRead, ChannelsState } from "../../lib/channels/index.ts";
-import { formatUiError } from "../../lib/format-error.ts";
 import { formatRelativeTimestamp } from "../../lib/format.ts";
 import { t } from "../../lib/reactive/i18n.ts";
 import { ChannelRefresh } from "./view.shared.tsx";
@@ -156,50 +154,6 @@ function PairingRequest(props: ChannelsProps & { request: ChannelsPairingRequest
   );
 }
 
-function PairingReadCompletion(props: { receipt: ChannelRead }) {
-  const complete = createMemo(async () => {
-    const error = await props.receipt.completion;
-    if (error !== null) {
-      throw new Error(error);
-    }
-    return null;
-  });
-  return <>{complete()}</>;
-}
-
-function PairingReadFeedback(props: { channels: ChannelsState; prompt?: boolean }) {
-  return (
-    // Only stateless feedback is replaced; filters, request rows and dialogs keep their owners.
-    <Show when={props.channels.pairingRead} keyed>
-      {(receipt) => (
-        <Errored
-          fallback={(error) =>
-            props.prompt ? (
-              <InlineAlert tone="danger" role="alert">
-                {formatUiError(error())}
-              </InlineAlert>
-            ) : (
-              <div class="settings-row channels-pairing-feedback" role="alert" data-settings-info>
-                <SettingsStatus kind="danger" label={formatUiError(error())} />
-              </div>
-            )
-          }
-        >
-          <Loading
-            fallback={
-              <Show when={!props.prompt && !props.channels.pairingSnapshot}>
-                <SettingsLoadingSkeleton rows={2} />
-              </Show>
-            }
-          >
-            <PairingReadCompletion receipt={receipt} />
-          </Loading>
-        </Errored>
-      )}
-    </Show>
-  );
-}
-
 export function renderChannelPairingQueue(props: ChannelsProps) {
   const snapshot = createMemo(() =>
     props.canManagePairing ? props.channels.pairingSnapshot : null,
@@ -232,14 +186,9 @@ export function renderChannelPairingQueue(props: ChannelsProps) {
           </div>
         ) : (
           <>
-            <Show when={props.channels.pairingError}>
-              {(label) => (
-                <div class="settings-row channels-pairing-feedback" role="alert" data-settings-info>
-                  <SettingsStatus kind="danger" label={label()} />
-                </div>
-              )}
+            <Show when={props.channels.pairingLoading && !snapshot()}>
+              <SettingsLoadingSkeleton rows={2} />
             </Show>
-            <PairingReadFeedback channels={props.channels} />
             <Show when={props.pairingNotice}>
               {(label) => (
                 <div
@@ -439,12 +388,6 @@ function PairingPromptContent(params: {
           <InlineAlert tone={approving() ? "info" : "warning"} role="none">
             {t(`channels.pairing.${params.prompt.kind}Explanation`)}
           </InlineAlert>
-          {params.props.channels.pairingError ? (
-            <InlineAlert tone="danger" role="alert">
-              {params.props.channels.pairingError}
-            </InlineAlert>
-          ) : undefined}
-          <PairingReadFeedback channels={params.props.channels} prompt />
           {approving() && request().notifySupported
             ? option("notify", t("channels.pairing.notifyRequester"))
             : undefined}

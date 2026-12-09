@@ -116,9 +116,7 @@ for (let session = 0; session < sessions; session++) {
     const before = getHeapStatistics().total_allocated_bytes;
     const cpu = process.threadCpuUsage();
     const time = performance.now();
-    const cleanups: Array<(reason: string) => Promise<void>> = [];
     const finalized = finalizeAgentTools({
-      registerRunCleanup: (cleanup) => cleanups.push(cleanup),
       tools: sourceTools.map((tool) => Object.assign({}, tool)),
       modelProvider: "openai",
       modelId: "synthetic",
@@ -153,9 +151,6 @@ for (let session = 0; session < sessions; session++) {
           warmSchemaMisses++;
         }
       });
-    }
-    for (const cleanup of cleanups) {
-      await cleanup("settled");
     }
     const used = process.threadCpuUsage(cpu);
     measurements.push({

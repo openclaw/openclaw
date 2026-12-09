@@ -1,3 +1,4 @@
+import { isGatewayProtocolResponseError } from "@openclaw/gateway-client/browser";
 import {
   action,
   createMemo,
@@ -10,6 +11,7 @@ import {
   Show,
 } from "solid-js";
 import type { AgentsAvatarGenerateResult } from "../../../../packages/gateway-protocol/src/index.js";
+import { retryControlUiImport } from "../../app/stale-chunk-reload.ts";
 import { LobsterSvg } from "../../components/lobster-pet-artwork.tsx";
 import { canonicalLobsterLook, lobsterLookStyle } from "../../components/lobster-pet-identity.ts";
 import { lobsterPaletteName } from "../../components/lobster-pet-lore.ts";
@@ -21,12 +23,13 @@ import { AgentIdentityAvatar } from "../../components/solid/identity-avatar.tsx"
 import { registerSettingsEnglish } from "../../i18n/locales/en-settings.ts";
 import { formatUiError } from "../../lib/format-error.ts";
 import { registerEnglishCatalog, t } from "../../lib/reactive/i18n.ts";
+import { showToast } from "../../lib/toast.ts";
+import "./avatar-picker.css";
 import {
   imageToAvatarDataUrl,
   svgToAvatarDataUrl,
   type AvatarDataUrlResult,
 } from "./avatar-image.ts";
-import "./avatar-picker.css";
 
 registerEnglishCatalog(registerSettingsEnglish);
 
@@ -92,9 +95,11 @@ export function AvatarPicker(props: AvatarPickerProps) {
     generated: Boolean(candidate()),
     busy: busy(),
   });
-  const prepare = async (request: Preparation): Promise<PreparedAvatar> => {
+  const prepare = async (request: Preparation, current: number): Promise<PreparedAvatar | null> => {
     if ("paletteId" in request) {
-      const { loadLobsterImage } = await import("../../components/lobster-image.ts");
+      const { loadLobsterImage } = await retryControlUiImport(
+        () => import("../../components/lobster-image.ts"),
+      );
       const image = await loadLobsterImage(request.paletteId);
       if (!image) {
         throw new Error(t("agents.identity.imageUnusable"));
@@ -106,7 +111,18 @@ export function AvatarPicker(props: AvatarPickerProps) {
         ),
       };
     }
-    const generated = await props.onGenerate(request.prompt);
+    let generated: GeneratedAvatar;
+    try {
+      generated = await props.onGenerate(request.prompt);
+    } catch (error) {
+      if (!isGatewayProtocolResponseError(error)) {
+        throw error;
+      }
+      if (operation === current && !props.disabled) {
+        showToast({ severity: "error", message: formatUiError(error) });
+      }
+      return null;
+    }
     return {
       name: generated.name,
       description: generated.description,
@@ -120,10 +136,13 @@ export function AvatarPicker(props: AvatarPickerProps) {
     const [busy, setBusy] = createOptimistic(false);
     const [completion, setCompletion] = createSignal<Promise<void>>();
     const result = createMemo(() => completion()?.then(() => null));
-    const perform = action(function* (preparation: Promise<PreparedAvatar>, current: number) {
+    const perform = action(function* (
+      preparation: Promise<PreparedAvatar | null>,
+      current: number,
+    ) {
       setBusy(true);
-      const prepared: PreparedAvatar = yield preparation;
-      if (operation !== current || props.disabled) {
+      const prepared: PreparedAvatar | null = yield preparation;
+      if (!prepared || operation !== current || props.disabled) {
         return;
       }
       if ("paletteId" in prepared) {
@@ -143,7 +162,7 @@ export function AvatarPicker(props: AvatarPickerProps) {
       run(request: Preparation) {
         const current = ++operation;
         setCandidate(null);
-        const preparation = prepare(request);
+        const preparation = prepare(request, current);
         const pending = perform(preparation, current);
         // The result reader mounts after the action settles; handle rejection until then.
         void pending.catch(() => undefined);

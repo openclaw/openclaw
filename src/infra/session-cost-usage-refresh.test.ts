@@ -182,6 +182,51 @@ function makeRefreshFixture(agentId: string, files: [string, string]) {
   };
 }
 
+it("backs off a refresh that exhausted its worker without delaying a different session", async () => {
+  await withRefreshFixture(async ({ files: [first, second], refresh, request }) => {
+    refresh.mockRejectedValueOnce(
+      Object.assign(new Error("Worker terminated due to reaching memory limit"), {
+        code: "ERR_WORKER_OUT_OF_MEMORY",
+      }),
+    );
+    refresh.mockResolvedValue("refreshed");
+    request({ sessionFiles: [first] });
+    await tick(0, 1);
+
+    request({ sessionFiles: [first] });
+    request();
+    await tick(60_000, 1);
+    request({ sessionFiles: [second] });
+    await tick(0, 2);
+    expect(refresh.mock.lastCall?.[0].sessionFiles).toEqual([second]);
+
+    await tick(4 * 60_000, 2);
+    request({ sessionFiles: [first] });
+    await tick(0, 3);
+    expect(refresh.mock.lastCall?.[0].sessionFiles).toEqual([first]);
+  });
+});
+
+it("keeps targeted refreshes paused after a full refresh exhausts its worker", async () => {
+  await withRefreshFixture(async ({ files: [first], refresh, request }) => {
+    refresh.mockRejectedValueOnce(
+      Object.assign(new Error("Worker terminated due to reaching memory limit"), {
+        code: "ERR_WORKER_OUT_OF_MEMORY",
+      }),
+    );
+    refresh.mockResolvedValue("refreshed");
+    request();
+    await tick(0, 1);
+    request({ sessionFiles: [first] });
+    await tick(60_000, 1);
+
+    await tick(4 * 60_000, 1);
+    request({ sessionFiles: [first] });
+    await tick(0, 2);
+    expect(refresh.mock.lastCall?.[0].sessionFiles).toEqual([first]);
+  });
+});
+
 async function withRefreshFixture(
   run: (fixture: ReturnType<typeof makeRefreshFixture>) => Promise<void>,
   { fileCount = 2, fakeTimers = true, firstRecord = userLine } = {},
@@ -492,6 +537,7 @@ test.for(["completes", "slow", "cancelled", "rollback"] as const)(
 );
 
 test("returns the committed overview while its refresh is still pending", async ({
+  signal,
   usage: { agentId, files, refresh, hold, request, newScope },
 }) => {
   const refreshOwner = newScope();
@@ -499,7 +545,6 @@ test("returns the committed overview while its refresh is still pending", async 
   refresh.mockReturnValue(release.promise);
   request({ sessionFiles: [files[0]] }, refreshOwner);
   await tick(0, 1);
-  const settled = vi.fn();
   const reading = newScope().track(() =>
     loadOverview({
       config,
@@ -509,10 +554,7 @@ test("returns the committed overview while its refresh is still pending", async 
       endMs: Date.UTC(2026, 8, 19) - 1,
     }),
   );
-  void reading.then(settled, settled);
-  // A report must return its explicit partial state without waiting for a transcript scan.
-  await vi.waitFor(() => expect(settled).toHaveBeenCalled(), { timeout: 1_000 });
-  expect(await reading).toMatchObject({
+  expect(await withinTest(reading, signal)).toMatchObject({
     computing: [true],
     summarizing: 1,
     cacheStatus: { status: "refreshing", pendingFiles: 1 },

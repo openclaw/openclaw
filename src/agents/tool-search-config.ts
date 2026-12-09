@@ -3,7 +3,7 @@ import type { OpenClawConfig } from "../config/types.openclaw.js";
 import type { ToolSearchConfig as AuthoredToolSearchConfig } from "../config/types.tools.js";
 import { isCronRunSessionKey } from "../sessions/session-key-utils.js";
 import type { ModelProfileToolSearchDefaults } from "./model-profile.types.js";
-import { BASE_TOOL_SEARCH_DEFAULTS } from "./model-profiles/built-in.js";
+import { BASE_TOOL_SEARCH_DEFAULTS } from "./model-profiles/base.generated.js";
 import { MAX_TOOL_SEARCH_RESULTS, type ToolSearchConfig } from "./tool-search-protocol.js";
 
 /** A session lists one tool set; an isolated cron run or a sessionless call has none to share. */

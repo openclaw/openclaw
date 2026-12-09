@@ -139,6 +139,7 @@ export const createTelegramMessageProcessor = (
     replyChain,
     promptContext,
     resolveSenderMedia,
+    resolveBufferedReplyMedia,
   }) => {
     const turnCfg = turnContext.cfg;
     const turnTelegramCfg = turnContext.telegramCfg;
@@ -159,6 +160,7 @@ export const createTelegramMessageProcessor = (
       replyChain,
       promptContext,
       resolveSenderMedia,
+      resolveBufferedReplyMedia,
       storeAllowFrom,
       options,
       cfg: turnCfg,

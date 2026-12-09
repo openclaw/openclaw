@@ -707,26 +707,13 @@ assert.equal(process.env.OPENCLAW_FIXTURE_LAZY_LOADED, "yes");
       const root = fs.realpathSync(createTempDir("openclaw-tsdown-setup-"));
       const sdkSpecifier = "openclaw/plugin-sdk/ssrf-runtime-internal";
       fs.writeFileSync(path.join(root, "package.json"), '{"type":"module"}');
-      for (const [name, exports, source] of [
-        [
-          "openclaw",
-          { "./plugin-sdk/ssrf-runtime-internal": "./index.js" },
-          "export const identity = Symbol();",
-        ],
-        [
-          "setup-private-dependency",
-          { ".": "./index.js" },
-          'export const value = "bundled plugin dependency";',
-        ],
-      ] as const) {
-        const packageRoot = path.join(root, "node_modules", name);
-        fs.mkdirSync(packageRoot, { recursive: true });
-        fs.writeFileSync(
-          path.join(packageRoot, "package.json"),
-          JSON.stringify({ name, type: "module", exports }),
-        );
-        fs.writeFileSync(path.join(packageRoot, "index.js"), source);
-      }
+      const dependency = path.join(root, "node_modules/setup-private-dependency");
+      fs.mkdirSync(dependency, { recursive: true });
+      fs.writeFileSync(path.join(dependency, "package.json"), '{"exports":"./index.js"}');
+      fs.writeFileSync(
+        path.join(dependency, "index.js"),
+        'export const value = "bundled plugin dependency";',
+      );
       const entry = path.join(root, "setup-api.ts");
       fs.writeFileSync(
         entry,
@@ -764,10 +751,14 @@ assert.equal(process.env.OPENCLAW_FIXTURE_LAZY_LOADED, "yes");
             chunk.fileName.startsWith(`${path.dirname(entryName)}/.setup/`),
           ),
         ).toBe(true);
-        fs.rmSync(path.join(root, "node_modules/setup-private-dependency"), { recursive: true });
+        fs.rmSync(dependency, { recursive: true });
+        // No node_modules/openclaw: an installed release has none above it.
+        const sdkEntry = "./dist/plugin-sdk/ssrf-runtime-internal.js";
+        fs.mkdirSync(path.join(root, "dist/plugin-sdk"), { recursive: true });
+        fs.writeFileSync(path.join(root, sdkEntry), "export const identity = Symbol();");
         const script = `
         import assert from "node:assert/strict";
-        import { identity } from ${JSON.stringify(sdkSpecifier)};
+        import { identity } from ${JSON.stringify(sdkEntry)};
         import { probe } from "./dist/${entryName}.js";
         const [direct, lazy, value] = await probe();
         assert.equal(direct, identity);
@@ -1100,6 +1091,24 @@ assert.equal(process.env.OPENCLAW_FIXTURE_LAZY_LOADED, "yes");
       outDir: root,
       dts: false,
       logLevel: "silent",
+      plugins: [
+        selected?.plugins,
+        {
+          name: "test:retained-doctor-gateway-config-boundary",
+          moduleParsed({ id, importedIds, dynamicallyImportedIds }) {
+            if (id.replaceAll("\\", "/").endsWith("/src/plugin-sdk/gateway-config-runtime.ts")) {
+              // Check before tree-shaking and pruning can hide the runtime edge.
+              const sessionRun = [...importedIds, ...dynamicallyImportedIds].find((dependency) =>
+                dependency.replaceAll("\\", "/").endsWith("/src/gateway/operator-session-run.ts"),
+              );
+              expect(
+                sessionRun,
+                "Gateway config facade must not import session execution",
+              ).toBeUndefined();
+            }
+          },
+        },
+      ],
     });
     try {
       const chunks = new Map(
@@ -1172,6 +1181,21 @@ assert.equal(process.env.OPENCLAW_FIXTURE_LAZY_LOADED, "yes");
           ),
         ).toEqual([]);
       }
+      const reachable = new Set(
+        [...chunks.values()].filter((chunk) => chunk.isEntry).map((chunk) => chunk.fileName),
+      );
+      for (const name of reachable) {
+        const chunk = chunks.get(name);
+        if (!chunk) {
+          throw new Error("Missing reachable retained config chunk: " + name);
+        }
+        for (const dependency of [...chunk.imports, ...chunk.dynamicImports]) {
+          if (chunks.has(dependency)) {
+            reachable.add(dependency);
+          }
+        }
+      }
+      expect(chunks.size).toBe(reachable.size);
       const script = `
         import assert from "node:assert/strict";
         import path from "node:path";
@@ -1630,7 +1654,7 @@ worker.once("message", value => { assert.equal(value, 42); console.log("relocate
       const temporaryRoot = fs.realpathSync(createTempDir("openclaw-tsdown-fs-safe-"));
       const sourceRoot = path.join(temporaryRoot, "build");
       const relocatedRoot = path.join(temporaryRoot, "relocated");
-      fs.mkdirSync(sourceRoot);
+      fs.mkdirSync(sourceRoot, { mode: 0o700 });
       fs.writeFileSync(path.join(sourceRoot, "package.json"), '{"type":"module"}');
       const worker = target === "worker";
       const require = createRequire(import.meta.url);
@@ -1737,7 +1761,7 @@ worker.once("message", value => { assert.equal(value, 42); console.log("relocate
           override: NodeJS.ProcessEnv = {},
         ) => {
           const rootDir = path.join(relocatedRoot, name);
-          fs.mkdirSync(rootDir);
+          fs.mkdirSync(rootDir, { mode: 0o700 });
           const result = await runNodeFixture(
             [
               "--input-type=module",

@@ -15,6 +15,7 @@ const pathMocks = vi.hoisted(() => ({
 }));
 
 const pwMocks = vi.hoisted(() => ({
+  getCurrentHistoryUrlViaPlaywright: vi.fn(async () => "http://127.0.0.1:8080/admin"),
   armDialogViaPlaywright: vi.fn(async () => {}),
   armFileUploadViaPlaywright: vi.fn(async () => {}),
   uploadViaPlaywright: vi.fn(async () => {}),

@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   classifyFailoverReason,
+  classifyFailoverSignal,
   isLikelyContextOverflowError,
   isProviderRequestSizeCeilingError,
 } from "./classify.js";
@@ -11,6 +12,10 @@ const GROQ_OVERSIZED_REQUEST_413 =
   "413 Request too large for model `openai/gpt-oss-120b` in organization `org_x` " +
   "service tier `on_demand` on tokens per minute (TPM): Limit 8000, Requested 8098, " +
   "please reduce your message size and try again.";
+const OMLX_PREFILL_MEMORY_MESSAGES = [
+  "oMLX memory guard aborted this request mid-prefill: ... process memory limit exceeded ...",
+  "400 oMLX prefill memory guard rejected this prompt ...",
+] as const;
 describe("isProviderRequestSizeCeilingError", () => {
   it("does not read an RPM pair when TPM is only mentioned elsewhere", () => {
     // Groq states the throttled unit in the same clause as its figures. A message whose only
@@ -55,4 +60,48 @@ describe("provider request-size ceilings worded as TPM limits", () => {
       expect(classifyFailoverReason(message)).toBe("rate_limit");
     },
   );
+});
+
+describe("oMLX prefill memory pressure", () => {
+  it.each(OMLX_PREFILL_MEMORY_MESSAGES)(
+    "classifies the provider memory-guard message as recoverable context overflow: %s",
+    (message) => {
+      expect(isContextOverflowError(message)).toBe(true);
+      expect(isLikelyContextOverflowError(message)).toBe(true);
+      expect(classifyFailoverReason(message)).toBe("context_overflow");
+    },
+  );
+
+  it.each([200, 400])("recognizes oMLX prefill rejection at HTTP %s", (status) => {
+    expect(
+      classifyFailoverSignal(
+        { status, message: OMLX_PREFILL_MEMORY_MESSAGES[0] },
+        { providerPlugin: null },
+      ),
+    ).toEqual({ kind: "context_overflow" });
+  });
+
+  it("does not let a quoted prefill error override an HTTP 500", () => {
+    expect(isContextOverflowError(`500 ${OMLX_PREFILL_MEMORY_MESSAGES[0]}`)).toBe(false);
+    expect(
+      classifyFailoverSignal(
+        {
+          status: 500,
+          message: "Internal server error",
+          details: [OMLX_PREFILL_MEMORY_MESSAGES[0]],
+        },
+        { providerPlugin: null },
+      ),
+    ).toEqual({ kind: "reason", reason: "server_error" });
+  });
+
+  it("does not classify generic memory failures as context overflow", () => {
+    expect(isContextOverflowError("process ran out of memory while loading model weights")).toBe(
+      false,
+    );
+    expect(isContextOverflowError("oMLX memory guard rejected model loading before decode")).toBe(
+      false,
+    );
+    expect(isContextOverflowError("context length exceeded")).toBe(true);
+  });
 });

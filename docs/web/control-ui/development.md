@@ -63,7 +63,7 @@ cost.
 JavaScript is limited to 9 initial-entry requests, 27 complete chat boot requests,
 and 22 complete New Session boot requests. These caps catch facade regressions
 caused by top-level await disabling chunk optimization. `pnpm ui:check-performance` enforces the route byte and request
-limits locally and in CI; `pnpm ui:build` reports them without rejecting the build.
+limits locally and in CI; `pnpm ui:build` does not check them.
 Worker scripts and other URL assets remain available in the offline cache without
 being modulepreloaded into the document.
 

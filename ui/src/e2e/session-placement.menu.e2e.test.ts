@@ -142,7 +142,7 @@ async function openMenu(page: Page, surface: Surface) {
   const row =
     surface === "sidebar"
       ? page.locator('openclaw-app-sidebar [data-session-key="' + sessionKey + '"]')
-      : page.locator("openclaw-sessions-page tr").filter({ hasText: label });
+      : page.locator("openclaw-sessions-page .session-row").filter({ hasText: label });
   await row.click({ button: "right" });
   return page.locator("openclaw-session-menu");
 }

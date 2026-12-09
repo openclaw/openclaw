@@ -226,7 +226,6 @@ export {
   findTranscriptEvent,
   hasSessionTranscriptMessage,
   inspectTranscriptEventsSync,
-  loadTranscriptEventRowsAfterSeqSync,
   loadTranscriptEvents,
   loadTranscriptEventsSync,
   loadTranscriptHeaderSync,

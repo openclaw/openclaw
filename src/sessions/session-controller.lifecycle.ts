@@ -103,6 +103,7 @@ export {
   collectSessionControllerTargets,
   captureGatewaySessionControllerWork,
   getSessionControllerWorkCount,
+  listSessionControllerWorkHolders,
   getSessionMutationCount,
   isSessionMutationActive,
   hasOnlySessionMutationKindActive,

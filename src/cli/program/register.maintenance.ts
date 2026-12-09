@@ -382,12 +382,14 @@ export function registerMaintenanceCommands(
     .addHelpText("after", () => formatDocsHelp("/cli/dashboard"))
     .option("--no-open", "Print URL but do not launch a browser")
     .option("--json", "Output dashboard connection details as JSON", false)
+    .option("--browser-only", "Omit shared Gateway credentials from JSON (requires --json)", false)
     .option("--yes", "Start/install the gateway without prompting when needed", false)
     .action(async (opts) => {
       await runCommandWithRuntime(defaultRuntime, async () => {
         const { dashboardCommand } = await import("../../commands/dashboard.js");
         await dashboardCommand(defaultRuntime, {
           json: Boolean(opts.json),
+          browserOnly: Boolean(opts.browserOnly),
           noOpen: opts.open === false,
           yes: Boolean(opts.yes),
         });

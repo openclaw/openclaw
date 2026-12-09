@@ -149,7 +149,7 @@ export function installCriticalPathProbe(bootRoute: "chat" | "new" | "sessions" 
       case "cold-sessions":
       case "sessions":
         ready = Boolean(
-          visible("openclaw-sessions-page .session-link") && enabled(".sessions-toolbar__refresh"),
+          visible("openclaw-sessions-page .session-row__main") && enabled(".sessions-select"),
         );
         break;
       case "cold-settings":

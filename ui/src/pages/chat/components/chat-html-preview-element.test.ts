@@ -295,7 +295,9 @@ describe("ordinary HTML preview transport", () => {
       path: "/sender/report/index.html",
       refs: ["a.png", "missing.png"],
     });
-    expect(assetStatus(view)?.textContent).toContain("Couldn’t load 1 assets. Try again.");
+    expect(assetStatus(view)?.textContent).toContain(
+      "Linked files missing from Preview: 1. Switch to Source to see the HTML.",
+    );
     expect(view.html).toBe(html);
   });
 
@@ -544,7 +546,7 @@ describe("ordinary HTML preview transport", () => {
     );
     expect(view.html).toBe(html);
     await waitForSolid(() =>
-      expect(assetStatus(view)?.textContent).toContain("Use Source or Download"),
+      expect(assetStatus(view)?.textContent).toContain("Switch to Source to see the HTML."),
     );
     expect(request.mock.calls.map(([method]) => method)).toEqual([
       "canvas.document.preview",
@@ -562,7 +564,7 @@ describe("ordinary HTML preview transport", () => {
       const [transfer] = await transferFrom(await frameFor(view));
       expect(transfer.params.html).toBe(html);
       if (relative) {
-        expect(assetStatus(view)?.textContent).toContain("Use Source or Download");
+        expect(assetStatus(view)?.textContent).toContain("Switch to Source to see the HTML.");
       } else {
         expect(assetStatus(view)).toBeNull();
       }

@@ -1,13 +1,18 @@
+import assert from "node:assert/strict";
+import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
+import { once } from "node:events";
 import { existsSync } from "node:fs";
 import fs from "node:fs/promises";
 import http from "node:http";
 import os from "node:os";
 import path from "node:path";
+import { Duplex } from "node:stream";
 import { buffer } from "node:stream/consumers";
 import * as timers from "node:timers/promises";
 import { pathToFileURL } from "node:url";
 import { gunzipSync, gzipSync } from "node:zlib";
+import * as tar from "tar/raw";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   fixtureReceiptClientSource,
@@ -17,6 +22,10 @@ import {
 import { withinTest } from "../../test/helpers/promise.js";
 import { prepareArtifactDelta } from "../gateway/worker-environments/artifact-transfer-delta.js";
 import * as openclawRoot from "../infra/openclaw-root.js";
+import { resolveRuntimeProcessEntrypointUrl } from "../infra/runtime-process-url.js";
+import { resolveRuntimeWorkerArgv } from "../infra/runtime-worker-url.js";
+import { readLines } from "../process/supervisor/service-child-group-anchor.preparation.test-support.js";
+import type { ServiceChildStart } from "../process/supervisor/service-child-protocol.js";
 import { createDeferredCore } from "../shared/deferred.js";
 import {
   extractWorkerBundleArchive,
@@ -30,6 +39,7 @@ import {
   type BundleFixture,
   type BundleFixtureOptions,
 } from "./node-worker-bundle-installer.test-support.js";
+import { requireNodeWorkerProcessIdentity } from "./node-worker-process-identity.js";
 import { listen } from "./node-worker-transfer-client.test-support.js";
 
 const bundleWarnings = vi.hoisted(() => vi.fn());
@@ -172,6 +182,7 @@ describe("node worker bundle installer", () => {
     "unreadable archive",
     "manifest tamper",
     "payload tamper",
+    "unexpected delta tamper",
   ])("assembles a changed worker from verified retained files (%s)", async (retained) => {
     const previous = await bundleFixture({
       fixtureName: "previous",
@@ -236,6 +247,11 @@ describe("node worker bundle installer", () => {
               source,
               selection,
               new AbortController().signal,
+              kind === "files" &&
+                !retained.includes("tamper") &&
+                req.headers["x-openclaw-artifact-compression"] === "zstd"
+                ? "zstd"
+                : "gzip",
             );
             let body = await buffer(
               representation.handle.createReadStream({ start: 0, autoClose: false }),
@@ -250,9 +266,21 @@ describe("node worker bundle installer", () => {
               body = gzipSync(text);
             }
             if (kind === "files" && retained === "payload tamper") {
-              const tar = gunzipSync(body);
-              tar.write("null", tar.indexOf("true"));
-              body = gzipSync(tar);
+              const contents = gunzipSync(body);
+              contents.write("null", contents.indexOf("true"));
+              body = gzipSync(contents);
+            }
+            if (kind === "files" && retained === "unexpected delta tamper") {
+              const pack = new tar.Pack({ gzip: true, noMtime: true, portable: true });
+              const packed = buffer(pack);
+              pack.add(
+                new tar.WriteEntry(
+                  { path: "unexpected.mjs", type: "File", size: 1, mode: 0o700 },
+                  Buffer.from("x"),
+                ),
+              );
+              pack.end();
+              body = await packed;
             }
             res
               .writeHead(200, {
@@ -860,7 +888,7 @@ describe("node worker bundle installer", () => {
     ).resolves.toContain(fixture.input.build.bundleHash);
   });
 
-  it("reuses the prewarmed bundle when the host requests a relative compile cache", async () => {
+  it("reuses a relative compile cache and prewarms the complete host anchor graph", async () => {
     await using cache = await fs.mkdtempDisposable(path.join(process.cwd(), ".worker-cache-"));
     const fixture = await bundleFixture({ bundlePrewarm: 1 });
     const served = await serve(fixture);
@@ -870,6 +898,77 @@ describe("node worker bundle installer", () => {
     await ensure();
     await ensure();
     expect(served.requests).toHaveBeenCalledOnce();
+    if (process.platform === "win32" || process.versions.bun) {
+      return;
+    }
+
+    const env: NodeJS.ProcessEnv = {
+      ...process.env,
+      NODE_COMPILE_CACHE: cache.path,
+      NODE_DEBUG_NATIVE: "COMPILE_CACHE",
+    };
+    delete env.NODE_DISABLE_COMPILE_CACHE;
+    delete env.NODE_OPTIONS;
+    const argv = resolveRuntimeWorkerArgv(
+      resolveRuntimeProcessEntrypointUrl("serviceChildGroupAnchor"),
+    );
+    const child = spawn(process.execPath, argv, {
+      env,
+      detached: true,
+      stdio: ["ignore", "pipe", "pipe", "pipe", "pipe", "ipc"],
+    });
+    const closed = once(child, "close");
+    const control = child.stdio[3];
+    const lineage = child.stdio[4];
+    assert(control instanceof Duplex && lineage instanceof Duplex);
+    let stderr = "";
+    child.stdout!.resume();
+    child.stderr!.on("data", (chunk) => {
+      stderr += String(chunk);
+    });
+    lineage.resume();
+    const databasePath = path.join(root, "must-not-exist.sqlite");
+    const start: ServiceChildStart = {
+      type: "prepare",
+      generation: "prewarm-regression",
+      command: process.execPath,
+      args: ["-e", "throw new Error('prewarm must not launch the worker')"],
+      stdinMode: "pipe-closed",
+      controlFd: 3,
+      lineageFd: 4,
+      acknowledgeClosing: true,
+      ownedWorker: true,
+      cleanupBinding: {
+        databasePath,
+        externallySupervised: false,
+        launchId: "prewarm-regression",
+        planHash: "a".repeat(64),
+        supervisor: requireNodeWorkerProcessIdentity(process.pid),
+      },
+      ...(process.platform === "linux" ? { treeOwnership: "linux-subreaper" } : {}),
+    };
+    let prepared = false;
+    readLines(control, (line) => {
+      const message = JSON.parse(line);
+      if (message.type === "prepared" || message.type === "startup-error") {
+        prepared = message.type === "prepared";
+        process.kill(-child.pid!, "SIGKILL");
+      }
+    });
+    try {
+      child.send(start);
+      await closed;
+      expect(prepared, stderr).toBe(true);
+      expect(stderr).toContain("[compile cache] reading cache");
+      expect(stderr).not.toContain("no such file or directory");
+      expect(stderr).not.toContain("cache was rejected");
+      await expect(fs.access(databasePath)).rejects.toMatchObject({ code: "ENOENT" });
+    } finally {
+      if (child.exitCode === null && child.signalCode === null) {
+        process.kill(-child.pid!, "SIGKILL");
+      }
+      await closed;
+    }
   });
 
   it("prewarms a downloaded worker with the standalone executable's generic runtime", async () => {

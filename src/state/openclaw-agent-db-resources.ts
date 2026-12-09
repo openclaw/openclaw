@@ -83,6 +83,45 @@ export function isAgentDatabaseClosing(
   );
 }
 
+/** Snapshot active database close fences so background maintenance skips closing agents. */
+export function listClosingAgentDatabaseTargets(): {
+  hasGlobalFence: boolean;
+  agentIds: ReadonlySet<string>;
+  paths: ReadonlySet<string>;
+  pathOnlyPaths: ReadonlySet<string>;
+  rootPaths: ReadonlySet<string>;
+} {
+  let hasGlobalFence = false;
+  const agentIds = new Set<string>();
+  const paths = new Set<string>();
+  const pathOnlyPaths = new Set<string>();
+  const rootPaths = new Set<string>();
+  for (const selection of resources.selections.keys()) {
+    if (
+      selection.agentId === undefined &&
+      selection.path === undefined &&
+      selection.rootPath === undefined
+    ) {
+      hasGlobalFence = true;
+      continue;
+    }
+    if (selection.agentId !== undefined) {
+      agentIds.add(normalizeAgentId(selection.agentId));
+    }
+    if (selection.path !== undefined) {
+      const resolvedPath = path.resolve(selection.path);
+      paths.add(resolvedPath);
+      if (selection.agentId === undefined) {
+        pathOnlyPaths.add(resolvedPath);
+      }
+    }
+    if (selection.rootPath !== undefined) {
+      rootPaths.add(path.resolve(selection.rootPath));
+    }
+  }
+  return { hasGlobalFence, agentIds, paths, pathOnlyPaths, rootPaths };
+}
+
 export { matchesAgentDatabaseReadCandidatePath };
 
 registerAgentDatabaseReaderCloser(async (candidates, retainedPaths) => {

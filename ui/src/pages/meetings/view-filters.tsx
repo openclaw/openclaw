@@ -147,7 +147,7 @@ export function Filters(props: TranscriptsViewProps & { phone: boolean; queryToo
               popover = handle;
             }}
             label={t("transcripts.advancedFilters")}
-            class="transcripts-filter-popover"
+            class="transcripts-filter-popover oc-date-fields"
             placement="bottom-end"
             onOpenChange={(open) => {
               // Focus the surface, not the first field, so a tap doesn't raise the keyboard.

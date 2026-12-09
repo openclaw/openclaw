@@ -272,7 +272,7 @@ describe("registerQrCli", () => {
 
     await runQr(["--no-ascii"]);
 
-    expect(runtimeLog).toHaveBeenCalledWith(
+    expect(runtime.writeStdout).toHaveBeenCalledWith(
       expect.stringContaining(
         `  ${command} devices list\n  ${command} devices approve <requestId>`,
       ),

@@ -305,8 +305,6 @@ export function usePrefixStabilityJourney() {
       });
     });
     let gateway: Awaited<ReturnType<typeof startGatewayWithClient>> | undefined;
-    // The Gateway reports a steer once the target run's queue holds it.
-    let steersTaken = 0;
     let transportEnv: ReturnType<typeof captureEnv> | undefined;
     try {
       const origin = await listenProofProvider(server);
@@ -385,16 +383,6 @@ export function usePrefixStabilityJourney() {
         configPath: fixture.configPath,
         token: TOKEN,
         clientDisplayName: "prefix-stability",
-        onEvent: ({ event, payload }) => {
-          const change = payload as { reason?: string; sessionKey?: string } | undefined;
-          if (
-            event === "sessions.changed" &&
-            change?.reason === "agent.input.steering" &&
-            change.sessionKey === TARGET
-          ) {
-            steersTaken++;
-          }
-        },
       });
       const client = gateway.client;
       // Background work (exec wakes, child completions) settles once requests stop arriving.
@@ -548,30 +536,40 @@ export function usePrefixStabilityJourney() {
         await until(() => targetRequests.some((r) => lastMessage(r).includes("INTER-SESSION")));
         // A user message steers into the run while its tool call is still running.
         step = "steer";
-        await client.request("sessions.subscribe", {});
+        const steerAt = targetRequests.length;
         const steered = await start(TARGET, "STEP-SLOW steer target");
-        await reached(() => sentToTarget("STEP-SLOW steer target"));
+        const steerGate = path.join(fixture.workspaceDir, "release-1");
+        await reached(() =>
+          fs.access(`${steerGate}.entered`).then(
+            () => true,
+            () => false,
+          ),
+        );
         // A steer from the chat composer with a document; the tool is held until the run has
         // taken it. Later runs must replay the document text the model saw, not drop it.
-        await start(TARGET, "STEER-INPUT arrives mid tool call", "steer", [
-          {
-            type: "file",
-            mimeType: "text/plain",
-            fileName: "steer-notes.txt",
-            content: Buffer.from("STEER-DOC-BODY notes for the steered run").toString("base64"),
-          },
-        ]);
-        await reached(() => steersTaken > 0);
-        await fs.writeFile(path.join(fixture.workspaceDir, "release-1"), "");
+        try {
+          await start(TARGET, "STEER-INPUT arrives mid tool call", "steer", [
+            {
+              type: "file",
+              mimeType: "text/plain",
+              fileName: "steer-notes.txt",
+              content: Buffer.from("STEER-DOC-BODY notes for the steered run").toString("base64"),
+            },
+          ]);
+          await reached(() => sentToTarget("STEER-INPUT"));
+          const steerInput = lastMessage(targetRequests.at(-1)!);
+          expect(containsToolResult(steerInput.slice(0, steerInput.indexOf("STEER-INPUT")))).toBe(
+            true,
+          );
+          expect(steerInput).toMatch(/STEER-INPUT[\s\S]*STEER-DOC-BODY/);
+          expect(steerInput).not.toContain("slow-finished");
+        } finally {
+          await fs.writeFile(steerGate, "");
+        }
         await wait("steer", steered);
-        await until(() => sentToTarget("STEER-INPUT"));
-        // The steered input joins the same run, right after the tool result it waited for, with
-        // its document text.
-        expect(
-          targetRequests.some((r) =>
-            /slow-finished[\s\S]*STEER-INPUT[\s\S]*STEER-DOC-BODY/.test(lastMessage(r)),
-          ),
-        ).toBe(true);
+        await until(() =>
+          targetRequests.slice(steerAt).some((r) => lastMessage(r).includes("slow-finished")),
+        );
         step = "cron";
         const cronJob = {
           agentId: "main",
@@ -585,44 +583,36 @@ export function usePrefixStabilityJourney() {
           payload: { kind: "agentTurn", message: "CRON-TICK scheduled turn" },
           delivery: { mode: "none" },
         };
-        if (api === "bedrock-converse-stream") {
-          // Intended behavior: a scheduled job needs a stored inference account, and a provider
-          // that authenticates through the AWS SDK has none, so cron.add refuses it.
-          await expect(client.request("cron.add", cronJob)).rejects.toThrow(
-            /requires a stored inference account/,
-          );
-        } else {
-          // A scheduled job comes due and runs in the target chat (`cron.run` would skip the
-          // trigger).
-          const cronDeadline = Date.now() + 60_000;
-          const job = await client.request<{ id: string }>("cron.add", cronJob);
-          await reached(() => sentToTarget("CRON-TICK"));
-          // The scheduled run settles (its result reaches the chat) before the next step.
-          for (let runs: { entries: unknown[] } = { entries: [] }; runs.entries.length === 0;) {
-            expect(Date.now(), seen.join("\n")).toBeLessThan(cronDeadline);
-            await new Promise((resolve) => {
-              setTimeout(resolve, 200);
-            });
-            runs = await client.request("cron.runs", { id: job.id, limit: 1 });
-          }
-          await settle();
-          await client.request("cron.remove", { id: job.id });
-          step = "cron-first chat";
-          const first = await client.request<{ id: string }>("cron.add", {
-            ...cronJob,
-            sessionTarget: `session:${CRON_FIRST}`,
-            schedule: { kind: "at", at: new Date(Date.now() + 3_000).toISOString() },
+        // A scheduled job comes due and runs in the target chat (`cron.run` would skip the
+        // trigger).
+        const cronDeadline = Date.now() + 60_000;
+        const job = await client.request<{ id: string }>("cron.add", cronJob);
+        await reached(() => sentToTarget("CRON-TICK"));
+        // The scheduled run settles (its result reaches the chat) before the next step.
+        for (let runs: { entries: unknown[] } = { entries: [] }; runs.entries.length === 0;) {
+          expect(Date.now(), seen.join("\n")).toBeLessThan(cronDeadline);
+          await new Promise((resolve) => {
+            setTimeout(resolve, 200);
           });
-          await reached(() => cronFirstRequests.length > 0);
-          await settle();
-          await client.request("cron.remove", { id: first.id });
-          await send(CRON_FIRST, "OWNER turn after a scheduled first turn");
-          const owner = cronFirstRequests.at(-1)!;
-          expect(owner.text).toContain("OWNER turn after a scheduled first turn");
-          // Whole declarations in order: the owner turn lists the scheduled turn's tools.
-          const cronFirstBreaks = prefixBreaks(cronFirstRequests);
-          expect(cronFirstBreaks, JSON.stringify(cronFirstBreaks, null, 2)).toEqual([]);
+          runs = await client.request("cron.runs", { id: job.id, limit: 1 });
         }
+        await settle();
+        await client.request("cron.remove", { id: job.id });
+        step = "cron-first chat";
+        const first = await client.request<{ id: string }>("cron.add", {
+          ...cronJob,
+          sessionTarget: `session:${CRON_FIRST}`,
+          schedule: { kind: "at", at: new Date(Date.now() + 3_000).toISOString() },
+        });
+        await reached(() => cronFirstRequests.length > 0);
+        await settle();
+        await client.request("cron.remove", { id: first.id });
+        await send(CRON_FIRST, "OWNER turn after a scheduled first turn");
+        const ownerRequest = cronFirstRequests.at(-1)!;
+        expect(ownerRequest.text).toContain("OWNER turn after a scheduled first turn");
+        // Whole declarations in order: the owner turn lists the scheduled turn's tools.
+        const cronFirstBreaks = prefixBreaks(cronFirstRequests);
+        expect(cronFirstBreaks, JSON.stringify(cronFirstBreaks, null, 2)).toEqual([]);
         // An unrelated chat on a small window: its tool results fill the window inside one run,
         // and the pressure check before the next request acts.
         step = "other chat overflow";

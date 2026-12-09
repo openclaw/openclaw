@@ -412,7 +412,7 @@ it("preserves an over-budget preparer's custody and running record", async ({ si
   }
 });
 
-it.each(["pending", "trial", "restoring"] as const)(
+it.each(["trial", "restoring"] as const)(
   "explains a %s trial published before the preparation lock is acquired",
   async (phase) => {
     vi.stubEnv("OPENCLAW_STATE_DIR", path.join(root, "state"));
@@ -442,7 +442,7 @@ it.each(["pending", "trial", "restoring"] as const)(
         status: "failed",
         reason: "update-running",
         message:
-          "Another update is switching releases; if no Gateway is starting, it is waiting for one. Restart the service with `openclaw gateway restart`, or if you run it yourself, stop it if it is running, then start it with `openclaw gateway run`; then update again.",
+          "Another update is switching releases. Wait for the Gateway to finish starting, then update again.",
       });
       expect(await readTrial()).toMatchObject({ runId: trialRun.runId, phase });
     } finally {
@@ -538,6 +538,13 @@ it.each([
     const state = openOpenClawStateDatabase({ env: process.env });
     const foreign = await createUpdateRunAsync({ trigger: "cli" });
     const run = await createUpdateRunAsync({ trigger: "cli" });
+    // A refused update must keep the prepared release it would otherwise supersede.
+    const pending = await createTrialPending({
+      runId: foreign.runId,
+      target: "releases/prepared/openclaw",
+      previous: "releases/old/openclaw",
+      version: VERSION,
+    });
     if (guard === "restore-directory") {
       await fs.mkdir(path.join(path.dirname(state.path), ".openclaw-restore-fixture"));
     } else {
@@ -580,6 +587,7 @@ it.each([
     ).toMatchObject({ status: "failed" });
     expect(target).not.toHaveBeenCalled();
     expect(await getUpdateRunAsync(foreign.runId)).toMatchObject({ status: "running" });
+    expect(await readTrial()).toEqual(pending);
     expect(
       (await getUpdateRunAsync(run.runId))?.steps.find((step) => step.step === "outcome")?.detail,
     ).toContain(
@@ -670,7 +678,6 @@ it.each([
         });
       } else {
         expect(staging).toHaveBeenCalledOnce();
-        expect(staging).toHaveBeenCalledWith({ kind: "package" }, resolvePrefix());
         expect(outcome).toMatchObject({ status: "failed", reason: "update-failed" });
         const record = await getUpdateRunAsync(run.runId);
         expect(record?.steps.find((step) => step.step === "outcome")?.detail).toContain(

@@ -17,6 +17,7 @@ import { GRACEFUL_CANCEL_TIMEOUT_MS } from "../supervisor/cancellation-policy.js
 import {
   isOwnProcfs,
   isOwnProcfsAsync,
+  readLiveProcessGroups,
   readProcessGroupMembers,
   readLinuxProcessGroupMembersAsync,
   readLinuxProcessGroupMemberAsync,
@@ -30,8 +31,14 @@ export type BrokerChildGroupIdentity = {
   isLeaderAlive?: () => boolean;
 };
 
-/** Once the original group is absent or its leader identity changes, never signal its number again. */
-export function isBrokerChildGroupAlive(identity: BrokerChildGroupIdentity): boolean {
+/**
+ * Once the original group is absent or its leader identity changes, never signal its number again.
+ * A caller checking many groups passes one shared census as `liveGroups`.
+ */
+export function isBrokerChildGroupAlive(
+  identity: BrokerChildGroupIdentity,
+  liveGroups: () => ReadonlySet<number> | undefined = readLiveProcessGroups,
+): boolean {
   if (isProcessGroupGone(identity.pid)) {
     return false;
   }
@@ -43,6 +50,11 @@ export function isBrokerChildGroupAlive(identity: BrokerChildGroupIdentity): boo
     }
     // After the native exit, a live positive PID can only be a replacement.
     if (!isPidDefinitelyDead(identity.pid)) {
+      return false;
+    }
+    // Zombies keep a group alive for kill(-pgid, 0); under a PID 1 that never reaps
+    // orphans they would hold this custody until the broker restarts.
+    if (liveGroups()?.has(identity.pid) === false) {
       return false;
     }
     return identity.startedAt === null || current === null || current === identity.startedAt;

@@ -2,7 +2,7 @@ import type { WorkboardChange } from "@openclaw/workboard-contract";
 import type { GatewayBrowserClient } from "../../api/gateway.ts";
 import { WORKBOARD_DRAFT_DEFAULTS } from "./card-state.ts";
 import { normalizeWorkboardChange } from "./change-payload.ts";
-import { WORKBOARD_STATUSES, type WorkboardUiState } from "./types.ts";
+import { WORKBOARD_STATUSES, type WorkboardRefreshSource, type WorkboardUiState } from "./types.ts";
 
 export type WorkboardHost = object;
 
@@ -26,6 +26,7 @@ type WorkboardRuntime = {
   loadPromise?: Promise<boolean>;
   loadClient?: GatewayBrowserClient;
   loadError?: string;
+  loadSource?: WorkboardRefreshSource;
   liveLastChange?: WorkboardChange;
   liveRefreshPending?: boolean;
   liveRefreshPromise?: Promise<void>;

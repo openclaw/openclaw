@@ -105,6 +105,22 @@ export function readAgentRunAbortCause(reason: unknown): ChatAbortDiagnosticReas
   return isSignalTimeoutReason(reason) ? "timeout" : "external_signal";
 }
 
+/** Tool-call abort text that tells the model why its run stopped. */
+export function createAgentRunToolAbortError(reason: unknown): Error {
+  const cause = readAgentRunAbortCause(reason);
+  const why =
+    cause === "subagent-kill"
+      ? ": the requesting session cancelled this subagent"
+      : cause === "user-stop" || cause === "stop" || cause === "rpc"
+        ? ": the run was stopped"
+        : cause === "restart"
+          ? ": the Gateway is restarting"
+          : cause === "timeout"
+            ? ": the run timed out"
+            : "";
+  return createAbortError(`Aborted${why}`, { cause: reason });
+}
+
 export function isAgentRunDirectAbortReason(value: unknown): boolean {
   return hasAgentRunAbortCode(value, AGENT_RUN_DIRECT_ABORT_ERROR_CODE);
 }

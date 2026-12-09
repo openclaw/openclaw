@@ -1,6 +1,8 @@
+import { createSubsystemLogger } from "../logging/subsystem.js";
 import { createBoundedLineFramer } from "../process/bounded-line-framer.js";
 import {
   appendCapturedOutput,
+  appendPreservedOutputLines,
   createCapturedOutputBuffers,
   finalizeCapturedOutput,
 } from "../process/exec-output.js";
@@ -8,6 +10,7 @@ import {
   parseWorkerProcessMessage,
   type WorkerProcessMessage,
 } from "../worker/worker-process-protocol.js";
+import { parseWorkerStartupPhase } from "../worker/worker-startup-timing.js";
 import type { NodeWorkerTerminalState } from "./node-worker-launch-store.js";
 import type { NodeWorkerChildAdapter } from "./node-worker-launch-transport.js";
 import {
@@ -17,6 +20,8 @@ import {
   sanitizeNodeWorkerDiagnostic,
   type NodeWorkerCredentialScrubber,
 } from "./node-worker-output.js";
+
+const log = createSubsystemLogger("node/worker");
 
 export type NodeWorkerTerminalOutcome = Readonly<{
   state: NodeWorkerTerminalState;
@@ -176,8 +181,24 @@ async function observeNodeWorkerChildOutput(
   void consumption.catch(recordOutputError);
   active.adapter.onStderr((chunk) => {
     if (!observationEnded) {
+      const capture = currentStderr();
+      appendPreservedOutputLines({
+        capture,
+        chunk,
+        stream: "stderr",
+        maxPendingLineBytes: 256,
+        maxPreservedOutputLines: 64,
+        preserveOutputLine: (line) => {
+          const phase = parseWorkerStartupPhase(line);
+          if (!phase) {
+            return false;
+          }
+          log.debug("worker startup", phase);
+          return true;
+        },
+      });
       appendCapturedOutput(
-        currentStderr(),
+        capture,
         chunk,
         NODE_WORKER_STDERR_MAX_BYTES + active.scrubber.maxRepresentationBytes,
         "tail",

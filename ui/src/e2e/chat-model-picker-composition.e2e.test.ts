@@ -358,11 +358,11 @@ suite.define(() => {
   });
 
   it.each([
-    { width: 1280, height: 900, mobile: false },
-    { width: 390, height: 844, mobile: true },
+    { width: 1280, height: 900 },
+    { width: 390, height: 844 },
   ])(
     "switches provider tabs and searches across all models at $width pixels",
-    async ({ width, height, mobile }) => {
+    async ({ width, height }) => {
       await suite.withPage({ viewport: { width, height } }, async ({ page }) => {
         const models = [
           { id: "shared-alpha", name: "Shared Alpha", provider: "openai" },
@@ -381,7 +381,6 @@ suite.define(() => {
         });
         await page.goto(`${suite.server.baseUrl}chat`);
         const { picker, trigger, search, option } = modelPicker(page);
-        const searchButton = picker.getByRole("button", { name: "Search models", exact: true });
         const alpha = option("openai/shared-alpha");
         const beta = option("anthropic/shared-beta");
         const openai = picker.locator('[data-chat-model-provider-toggle="openai"]');
@@ -406,7 +405,7 @@ suite.define(() => {
         await expect.poll(favoriteIconFill).not.toBe("none");
         await favorites.click();
         await expect.poll(favoriteIconFill).not.toBe("none");
-        await favorites.press("Escape");
+        await search.press("Escape");
         await polledAttribute(picker, "open").toBeNull();
         await trigger.click();
         await polledAttribute(favorites, "aria-selected").toBe("true");
@@ -419,15 +418,12 @@ suite.define(() => {
         expect(await beta.isVisible()).toBe(false);
         expect(await openai.getAttribute("aria-selected")).toBe("true");
         await openai.focus();
-        await page.keyboard.press(mobile ? "ArrowRight" : "ArrowDown");
+        await page.keyboard.press("ArrowDown");
         await polledVisible(beta).toBe(true);
         await polledVisible(alpha).toBe(false);
-        await page.keyboard.press(mobile ? "ArrowLeft" : "ArrowUp");
+        await page.keyboard.press("ArrowUp");
         await polledVisible(alpha).toBe(true);
         expect(await beta.isVisible()).toBe(false);
-        if (!(await search.isVisible())) {
-          await searchButton.click();
-        }
         await search.fill("shared");
         await polledVisible(beta).toBe(true);
         for (const query of ["shared-beta", "ANTHROPIC/SHARED-BETA"]) {
@@ -456,13 +452,9 @@ suite.define(() => {
         // A browsed provider without the selected model never survives closing.
         await polledVisible(alpha).toBe(true);
         expect(await openai.getAttribute("aria-selected")).toBe("true");
-        if (!(await search.isVisible())) {
-          await polledAttribute(searchButton, "aria-expanded").toBe("false");
-          await searchButton.click();
-        }
         expect(await search.inputValue()).toBe("");
         await search.fill("shared");
-        if (!mobile) {
+        if (width === 1280) {
           const highlighted = await search.getAttribute("aria-activedescendant");
           expect(highlighted).toBeTruthy();
           // Keep app-level key ownership and RPC admission alongside the component matrix.
@@ -496,10 +488,6 @@ suite.define(() => {
         await search.press("Enter");
         const patch = await gateway.waitForRequest("sessions.patch");
         expect(patch.params).toMatchObject({ model: "anthropic/shared-beta" });
-        if (mobile) {
-          await polledAttribute(picker, "open").not.toBeNull();
-          await searchButton.press("Escape");
-        }
         await polledAttribute(picker, "open").toBeNull();
         await trigger.click();
         await polledVisible(beta).toBe(true);

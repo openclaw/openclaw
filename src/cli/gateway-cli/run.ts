@@ -389,11 +389,11 @@ async function runGatewayCommandOnce(opts: GatewayRunOpts, hooks: GatewayRunRunt
       startupTrace,
     });
   if (
-    !enforceGatewayRunFutureConfigGuard({
+    !(await enforceGatewayRunFutureConfigGuard({
       opts,
       runtime: defaultRuntime,
       snapshot,
-    })
+    }))
   ) {
     return;
   }
@@ -422,7 +422,7 @@ async function runGatewayCommandOnce(opts: GatewayRunOpts, hooks: GatewayRunRunt
   };
   let finalConfigAllowed: boolean;
   try {
-    finalConfigAllowed = enforceGatewayRunFutureConfigGuard({
+    finalConfigAllowed = await enforceGatewayRunFutureConfigGuard({
       opts,
       runtime: defaultRuntime,
       snapshot,

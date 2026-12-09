@@ -213,7 +213,16 @@ function extractCurrentRuntimeContextCarriers(input: ResponsesInputItem[]): stri
   if (!turn) {
     return [];
   }
-  return input.slice(turn.index + 1).flatMap((item) => {
+  const preceding = input[turn.index - 1];
+  const precedingTurn = input[turn.index - 2];
+  const start =
+    isInternalRuntimeContextCarrierText(extractInputText(preceding?.content)) &&
+    (classifyScenarioContinuation(turn.text) === "continue" ||
+      !precedingTurn ||
+      !isUserTurn(precedingTurn))
+      ? turn.index - 1
+      : turn.index + 1;
+  return input.slice(start).flatMap((item) => {
     const text = extractInputText(item.content);
     return isInternalRuntimeContextCarrierText(text) ? [text] : [];
   });
@@ -294,7 +303,12 @@ export function resolveMockSubagentTurn(input: ResponsesInputItem[]):
     const kickoff = QA_SUBAGENT_TERMINAL_MATRIX_PROMPT_RE.exec(current)?.[1]?.toLowerCase();
     // Explicit recovery resumes the preceding task; a fresh unrelated user turn
     // fences history even when old turns mention one of these QA scenarios.
-    if (!privateWorker && !worker && !kickoff && isSubagentRecoveryText(current)) {
+    if (
+      !privateWorker &&
+      !worker &&
+      !kickoff &&
+      classifyScenarioContinuation(current) === "continue"
+    ) {
       continue;
     }
     return {

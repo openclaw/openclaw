@@ -1,6 +1,7 @@
 import path from "node:path";
 import type { StreamFn } from "openclaw/plugin-sdk/agent-core";
 import { createLazyRuntimeModule } from "openclaw/plugin-sdk/lazy-runtime";
+import type { OpenClawConfig } from "openclaw/plugin-sdk/plugin-entry";
 import { defineSingleProviderPluginEntry } from "openclaw/plugin-sdk/provider-entry";
 import { APPLE_FM_LOCAL_AUTH_MARKER, APPLE_FM_PROVIDER_ID } from "./defaults.js";
 import manifest from "./openclaw.plugin.json" with { type: "json" };
@@ -38,8 +39,13 @@ export default defineSingleProviderPluginEntry({
         });
       },
     });
-    const nativeStream: StreamFn = async (...args) =>
-      (await loadStream()).createAppleFmStream(await loadNative())(...args);
+    const nativeStream =
+      ({ config }: { config?: OpenClawConfig }): StreamFn =>
+      async (...args) =>
+        (await loadStream()).createAppleFmStream(
+          await loadNative(),
+          config?.models?.providers?.[APPLE_FM_PROVIDER_ID]?.timeoutSeconds,
+        )(...args);
     return {
       label: "Apple Foundation Models",
       docsPath: "/plugins/apple-fm",
@@ -80,8 +86,8 @@ export default defineSingleProviderPluginEntry({
           : undefined,
       buildMissingAuthMessage: () =>
         "Run openclaw onboard and select Apple Foundation Models on a supported Mac to prepare local inference. No API key is required.",
-      createStreamFn: () => nativeStream,
-      wrapSimpleCompletionStreamFn: () => nativeStream,
+      createStreamFn: nativeStream,
+      wrapSimpleCompletionStreamFn: nativeStream,
     };
   },
 });

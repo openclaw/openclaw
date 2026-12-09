@@ -336,7 +336,6 @@ describe("worker Gateway move recovery", () => {
       }
       await placements.acceptWorkspaceResult(claim);
       await placements.handoffWorkspaceResultRecovery(claim);
-      const pending = await placements.listPendingWorkspaceResultsAsync();
       const entry = { sessionId: active.sessionId, updatedAt: 1 };
       const target = {
         storePath: resolveSessionStorePathCore(undefined, { agentId: active.agentId }),
@@ -365,16 +364,6 @@ describe("worker Gateway move recovery", () => {
         stopping.markEnvironmentDestroyed();
       }
       setRuntimeConfigSnapshot({ cloudWorkers: { requiredProfile: "development" } });
-      // Wake the real recovery owner at the real claim-wait boundary, without timers.
-      const waitForRelease = placements.waitForTurnClaimRelease;
-      vi.spyOn(placements, "waitForTurnClaimRelease").mockImplementation(
-        async (sessionId, options) => {
-          expect(await placements.listPendingWorkspaceResultsAsync()).toEqual(pending);
-          await stopping.service.reconcileActive(active.environmentId);
-          expect(placements.get(active.sessionId)?.turnClaim).toBeNull();
-          await waitForRelease(sessionId, options);
-        },
-      );
 
       await expect(stopping.service.reclaim(REQUEST)).resolves.toMatchObject({
         state: "reclaimed",

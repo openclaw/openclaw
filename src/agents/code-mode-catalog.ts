@@ -10,8 +10,6 @@ type CompactCatalogEntry = {
   description: string;
   input?: string;
   output?: string;
-  /** Set for on-demand tools, which run only as their own top-level call. */
-  call?: string;
 };
 
 export type CodeModeCatalogBinding = Omit<CompactCatalogEntry, "id"> & {
@@ -98,7 +96,7 @@ export function createCodeModeCatalogBindings(
       callableName = suffixedCallableName(candidate.base, candidate.entry.id, used);
     }
     used.add(callableName);
-    const { id, source, name, label, description, input, output, call } = candidate.entry;
+    const { id, source, name, label, description, input, output } = candidate.entry;
     const binding: CodeModeCatalogBinding = {
       id,
       source,
@@ -109,7 +107,7 @@ export function createCodeModeCatalogBindings(
       output,
       callableName,
     };
-    bindings.push(call ? { ...binding, call } : binding);
+    bindings.push(binding);
   }
   bindings.sort((left, right) => left.callableName.localeCompare(right.callableName));
   return bindings;

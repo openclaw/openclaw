@@ -1,7 +1,9 @@
+import { configureAiTransportHost, getAiTransportHost } from "@openclaw/ai";
 import { DEFAULT_MISSING_TOOL_RESULT_TEXT } from "@openclaw/llm-core/types";
 import type { Api, Context } from "openclaw/plugin-sdk/llm";
 import { expect, it } from "vitest";
 import { transformMessages } from "../../packages/ai/src/transcript-transform.js";
+import { buildAnthropicRequest } from "../../packages/ai/src/transports/anthropic-messages.js";
 import { makeAgentAssistantMessage } from "./test-helpers/agent-message-fixtures.js";
 import { makeAssistantMessageFixture } from "./test-helpers/assistant-message-fixtures.js";
 import { makeProviderModelFixture } from "./test-helpers/provider-model-fixture.js";
@@ -166,6 +168,71 @@ it("preserves unframed tool results only for a selected compaction replay window
     ),
   ).toHaveLength(1);
 });
+
+it.each(["provider", "transport"] as const)(
+  "keeps only valid narration signatures when a deployment is retargeted (%s)",
+  async (profile) => {
+    const originalHost = getAiTransportHost();
+    configureAiTransportHost({ ...originalHost, transformTransportMessages });
+    try {
+      const api = "anthropic-messages";
+      const provider = "microsoft-foundry";
+      const id = "test-deployment";
+      const sourceModel = "claude-fable-5-1";
+      const note = "Public progress";
+      const signature = "synthetic-narration";
+      const saved = thinkingMessage(
+        { api, provider, model: id, responseModel: sourceModel },
+        "private",
+        "synthetic-thinking",
+      );
+      const assistant: AssistantMessage = {
+        ...saved,
+        content: [
+          ...saved.content,
+          {
+            ...text(note),
+            textSignature: JSON.stringify({ v: 1, anthropicProgressUpdate: signature }),
+          },
+        ],
+      };
+      const context = {
+        messages: [userMessage("start", 0), assistant, userMessage("continue", 2)],
+      };
+      const originalContent = structuredClone(assistant.content);
+      for (const canonicalModelId of [sourceModel, "claude-sonnet-5-5"]) {
+        const model = makeProviderModelFixture<"anthropic-messages">({
+          api,
+          provider,
+          id,
+          baseUrl: "https://example.test",
+          reasoning: true,
+          params: { canonicalModelId },
+        });
+        const { params } = await buildAnthropicRequest(
+          model,
+          context,
+          { thinkingEnabled: true, cacheRetention: "none" },
+          profile,
+          false,
+          false,
+        );
+        const replay = params.messages.find((message) => message.role === "assistant");
+        expect(replay?.content).toEqual(
+          canonicalModelId === sourceModel
+            ? [
+                { type: "thinking", thinking: "private", signature: "synthetic-thinking" },
+                { type: "thinking", thinking: note, signature },
+              ]
+            : [text(note)],
+        );
+      }
+      expect(assistant.content).toEqual(originalContent);
+    } finally {
+      configureAiTransportHost(originalHost);
+    }
+  },
+);
 
 // Unbound Claude thinking crosses model switches; prefix-bound thinking stays with its model.
 // Live-verified 2026-09-02: equivalent response-model bindings retain usable reasoning.

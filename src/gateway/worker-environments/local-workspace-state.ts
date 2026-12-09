@@ -81,6 +81,7 @@ export function projectionOperations(
 ) {
   let checkpointPreparation: LocalWorkspacePreparedEntry[] | undefined;
   let checkpointObjects: Array<[string, string]> | undefined;
+  let oversizedFiles: Map<string, boolean> | undefined;
   let refreshStartedHere = false;
   const signal = store.signal;
   let row = initialRow;
@@ -220,9 +221,11 @@ export function projectionOperations(
       observation,
       preparedEntries: _preparedEntries,
       existingObjects,
+      oversizedFiles: observedOversizedFiles,
       ...checkpoint
     } = snapshot;
     checkpointObjects = existingObjects;
+    oversizedFiles = observedOversizedFiles && new Map(observedOversizedFiles);
     if (observation) {
       // Admit host paths and unchanged-file identities without materializing the tree here.
       row = await store.accept(observation, owner.workerAuthority);
@@ -530,6 +533,7 @@ export function projectionOperations(
     },
     capture,
     buildCacheInputs,
+    oversizedFileIsCanonical: (entryPath: string) => oversizedFiles?.get(entryPath),
     baselineDocument,
     probeUnchanged,
     prepare,
@@ -595,8 +599,8 @@ export function projectionOperations(
       await settle(true);
     },
     finishRestore: cleanupAccepted,
-    prepareArchive: async () => {
-      await settle();
+    assertArchiveReady: async () => {
+      rejection.assertNotRejected();
       const merge = await runGit(
         owner.worktree.path,
         ["rev-parse", "--verify", "--quiet", "MERGE_HEAD"],
@@ -604,48 +608,48 @@ export function projectionOperations(
       );
       if (merge.code !== 1) {
         throw new Error(
-          "Workspace integration is pending; finish the original github_publish prepare_pr or refresh_base action before archiving this worktree. Saved files and merge state were preserved.",
+          "Workspace integration is pending. Finish the original github_publish prepare_pr or refresh_base action before archiving this worktree. Saved files and merge state were preserved.",
         );
       }
-      return async (snapshotCommit: string) => {
-        await assertLocalWorkspaceDirectory(sourcePath("canonical"));
-        const archive = await readManifest({
-          kind: "archive",
-          canonicalRoot: owner.worktree.path,
-          archiveRoot: owner.worktree.repoRoot,
-          snapshotCommit,
+    },
+    archiveSnapshot: async (snapshotCommit: string) => {
+      await assertLocalWorkspaceDirectory(sourcePath("canonical"));
+      const archive = await readManifest({
+        kind: "archive",
+        canonicalRoot: owner.worktree.path,
+        archiveRoot: owner.worktree.repoRoot,
+        snapshotCommit,
+      });
+      if (archive.kind !== "archive") {
+        throw new Error("Local workspace archive preparation is missing");
+      }
+      if (!archive.overlay) {
+        return;
+      }
+      const { base: archiveBase, accepted } = archive.overlay;
+      const resultRef = workerWorkspaceResultRef(randomUUID());
+      // Keep accepted directory membership until the receipt owns it. Recovery
+      // must not mistake derived children for deletion after interrupted staging.
+      await update({
+        pending_ref: resultRef,
+        pending_target: "canonical",
+        checkpoint_json: null,
+      });
+      await rejection.settle(async () => {
+        await workerWorkspaceResultStaging.stageWorkerWorkspaceResult({
+          root: owner.worktree.repoRoot,
+          stagingRoot: current().projection_path,
+          stagedResultRef: resultRef,
+          baseManifestRaw: archiveBase.rawManifest,
+          baseManifestRef: archiveBase.manifestRef,
+          currentManifestRaw: accepted.rawManifest,
+          currentManifestRef: accepted.manifestRef,
+          buildCacheInputs: await buildCacheInputs(),
+          assertCurrent,
+          workerAuthority,
         });
-        if (archive.kind !== "archive") {
-          throw new Error("Local workspace archive preparation is missing");
-        }
-        if (!archive.overlay) {
-          return;
-        }
-        const { base: archiveBase, accepted } = archive.overlay;
-        const resultRef = workerWorkspaceResultRef(randomUUID());
-        // Keep accepted directory membership until the receipt owns it. Recovery
-        // must not mistake derived children for deletion after interrupted staging.
-        await update({
-          pending_ref: resultRef,
-          pending_target: "canonical",
-          checkpoint_json: null,
-        });
-        await rejection.settle(async () => {
-          await workerWorkspaceResultStaging.stageWorkerWorkspaceResult({
-            root: owner.worktree.repoRoot,
-            stagingRoot: current().projection_path,
-            stagedResultRef: resultRef,
-            baseManifestRaw: archiveBase.rawManifest,
-            baseManifestRef: archiveBase.manifestRef,
-            currentManifestRaw: accepted.rawManifest,
-            currentManifestRef: accepted.manifestRef,
-            buildCacheInputs: await buildCacheInputs(),
-            assertCurrent,
-            workerAuthority,
-          });
-        }, current().baseline_ref ?? undefined);
-        current();
-      };
+      }, current().baseline_ref ?? undefined);
+      current();
     },
     expire: async (retireSnapshot?: (assertCurrent: () => void) => Promise<void>) => {
       const selected = rejection.assertNotRejected();

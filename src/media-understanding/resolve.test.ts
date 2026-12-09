@@ -48,7 +48,7 @@ describe("resolveModelEntries", () => {
       expect(pinned([])).toEqual(requested);
       expect(pinned([other])).toEqual(requested);
       expect(pinned([other, exact])).toEqual([
-        { entry: exact, secretOwnerId: "media-model:shared:1" },
+        { entry: exact, configuredModelIndex: 1, secretOwnerId: "media-model:shared:1" },
       ]);
     },
   );

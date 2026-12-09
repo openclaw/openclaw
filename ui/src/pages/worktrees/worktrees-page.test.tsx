@@ -381,7 +381,7 @@ describe("WorktreesPage lifecycle", () => {
     await waitForSolid(() => expect(page.model.records).toEqual([record]));
     await settle();
     expect(page.query(".callout.info")?.textContent).toContain(
-      "You can view managed worktrees, but only admins can change them.",
+      "You need write access to view worktrees and admin access to change them on this page.",
     );
     expectDisabled(page, ["New worktree", "Clean up now", "Delete"]);
 

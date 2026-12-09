@@ -217,7 +217,11 @@ export abstract class ChatPaneRetainedPresentation extends ChatPaneBoard {
         gateway: () => this.context.gateway,
         currentCard: () => this.detailsProgressCardPresentation?.card,
         clearSaved: (card) => this.clearSavedProgressCard(card),
-        openSettings: () => this.context.navigate("appearance"),
+        openSettings: () =>
+          this.context.navigate("appearance", {
+            search: "?from=task-progress",
+            hash: "#local.chatShowTaskProgress",
+          }),
       },
       canWrite,
     );

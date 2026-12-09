@@ -668,6 +668,7 @@ function createStandardNativeApprovalRoutingAsync(
 export function createApproverRestrictedNativeApprovalCapabilityFromForwardingRoutesAsync(
   params: ApproverRestrictedNativeApprovalCommonParams &
     Omit<ApproverRestrictedNativeApprovalRoutedParams, "createNativeRuntime"> & {
+      authorizeActorActionAsync?: ChannelApprovalCapability["authorizeActorActionAsync"];
       createNativeRuntime?: (
         routing: StandardNativeApprovalRoutingAsync,
       ) => ChannelApprovalCapability["nativeRuntimeAsync"];
@@ -677,6 +678,7 @@ export function createApproverRestrictedNativeApprovalCapabilityFromForwardingRo
   return {
     capability: createChannelApprovalCapability({
       authorizeActorAction: params.authorizeActorAction,
+      authorizeActorActionAsync: params.authorizeActorActionAsync,
       getActionAvailabilityState: routing.getActionAvailabilityState,
       getExecInitiatingSurfaceState: routing.getExecInitiatingSurfaceState,
       describeExecApprovalSetup: params.describeExecApprovalSetup,

@@ -150,6 +150,7 @@ describe("browser server-context ensureBrowserAvailable", () => {
     const running = mockLaunchedChrome(chrome.launch, 1203);
     chrome.reachable.mockImplementation(async () => runtime.running === running);
     const readPages = vi.spyOn(cdp, "fetchJson").mockResolvedValue([blankPage("warmup-tab")]);
+    vi.spyOn(cdpActions, "getCurrentHistoryUrlViaCdp").mockResolvedValue("about:blank");
 
     await expect(dispatch({ method: "POST", path: "/prewarm" })).resolves.toMatchObject({
       status: 200,
@@ -175,6 +176,7 @@ describe("browser server-context ensureBrowserAvailable", () => {
     const running = mockLaunchedChrome(chrome.launch, 1203);
     chrome.reachable.mockImplementation(async () => runtime.running === running);
     vi.spyOn(cdp, "fetchJson").mockResolvedValue([blankPage("warmup-tab")]);
+    vi.spyOn(cdpActions, "getCurrentHistoryUrlViaCdp").mockResolvedValue("about:blank");
     const { entered, result } = deferResult(vi.spyOn(cdpActions, "captureScreenshot"));
     await profile.ensureBrowserAvailable({ prewarm: true });
 

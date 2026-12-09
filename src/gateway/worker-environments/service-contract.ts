@@ -236,6 +236,7 @@ export type WorkerPlacementDispatchRequest = WorkerSessionPlacementDispatchIdent
   requiredProfile?: string;
   /** Current dispatch caller's setup authority; never inherited by a new caller. */
   runSetupScript?: boolean;
+  reusePreparedSetup?: true;
   /** Current request only; never persisted or sent over RPC. */
   readNativeCredential?: GitHubCredentialReader;
   devicePlacement?: DevicePlacementRequirement;

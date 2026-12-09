@@ -9,6 +9,7 @@ import {
   readNonBlankString,
 } from "@openclaw/normalization-core/string-coerce";
 import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
+import { readNodePermissionRequest } from "../../../../packages/gateway-protocol/src/node-permissions.js";
 import { unwrapToolCallForDisplay } from "../../../../src/agents/tool-display-call.js";
 import {
   extractCanvasFromDetails,
@@ -221,6 +222,20 @@ export function resolveToolCardOutcome(
     return "succeeded";
   }
   return "unrecorded";
+}
+
+export function isRoutineWidgetReceipt(card: ToolCard): boolean {
+  const call = unwrapToolCallForDisplay(card);
+  return (
+    call.name.trim().toLowerCase() === "show_widget" &&
+    (card.preview?.surface === "assistant_message" ||
+      (card.outputText === undefined &&
+        asNullableRecord(asNullableRecord(call.args)?.presentation)?.target !== "node_panel")) &&
+    !readNodePermissionRequest(asNullableRecord(card.details)?.permissionMissing) &&
+    !isToolCardError(card) &&
+    card.activity?.status !== "failed" &&
+    card.activity?.status !== "blocked"
+  );
 }
 
 /** Preserve view incompleteness when adapting card outcomes to shared activity. */

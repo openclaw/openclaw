@@ -158,6 +158,28 @@ describe("applyProviderAuthConfigPatchWithNormalization", () => {
     expect(next.models?.providers?.fixture?.request?.headers).toEqual({ "X-Route": "keep" });
   });
 
+  it("accepts input-only model overrides without materializing catalog defaults", () => {
+    const result: ProviderAuthResult = {
+      profiles: [],
+      configPatch: {
+        models: {
+          providers: {
+            fixture: { models: [{ id: "local-model", name: "Local", input: ["text", "image"] }] },
+          },
+        },
+      },
+    };
+    const config: OpenClawConfig = {
+      models: { providers: { fixture: { baseUrl: "http://127.0.0.1:8000/v1", models: [] } } },
+    };
+    const next = applySdkAuthPatch(config, result.configPatch);
+    expect(next.models?.providers?.fixture).toEqual({
+      baseUrl: "http://127.0.0.1:8000/v1",
+      models: [{ id: "local-model", name: "Local", input: ["text", "image"] }],
+    });
+    expect(config.models?.providers?.fixture?.models).toEqual([]);
+  });
+
   it("accepts authored config input without materializing unrelated providers", () => {
     const materialized: OpenClawConfig = {
       models: { providers: { fixture: { baseUrl: "https://provider.example/v1", models: [] } } },

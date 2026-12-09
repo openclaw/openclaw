@@ -93,6 +93,31 @@ class ChatControllerAbortTest {
     }
 
   @Test
+  fun stopTargetsAdvertisedActivityWithoutAdoptingRemoteRuns() =
+    runTest {
+      for (runId in listOf("run-remote", null)) {
+        val fixture = Fixture(this)
+        fixture.controller.switchSession("thread-1", "research")
+        runCurrent()
+        val advertisedIds = runId?.let { "\"$it\"" }.orEmpty()
+        fixture.controller.handleGatewayEvent(
+          "sessions.changed",
+          """{"reason":"patch","session":{"key":"thread-1","agentId":"research","hasActiveRun":true,"activeRunIds":[$advertisedIds]}}""",
+        )
+        assertEquals(1, fixture.controller.selectedActiveRunPresentation.value.count)
+        assertEquals(0, fixture.controller.pendingRunCount.value)
+        fixture.controller.abort()
+        runCurrent()
+        val call = fixture.aborts.single()
+        assertEquals("gateway-test", call.gatewayId)
+        assertEquals("research", call.params["agentId"]?.jsonPrimitive?.content)
+        assertEquals("thread-1", call.params["sessionKey"]?.jsonPrimitive?.content)
+        assertEquals(runId, call.params["runId"]?.jsonPrimitive?.content)
+        assertEquals(0, fixture.controller.pendingRunCount.value)
+      }
+    }
+
+  @Test
   fun navigationDuringStopDoesNotRetargetRemainingRequests() =
     runTest {
       val fixture = Fixture(this)

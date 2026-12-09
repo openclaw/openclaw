@@ -243,6 +243,10 @@ export type CliRuntimeAuthDirectories = {
 type RuntimeAuthAliasParams = {
   cfg?: OpenClawConfig;
   preparedAuthStore?: AuthProfileStore;
+  readPreparedAuthStore?: (
+    agentId: string,
+    directories: CliRuntimeAuthDirectories,
+  ) => AuthProfileStore | undefined;
   preparedAuthDirectories?: CliRuntimeAuthDirectories;
   metadataSnapshot?: ProviderAuthAliasLookupParams["metadataSnapshot"];
 };
@@ -267,21 +271,24 @@ function resolveCliRuntimeFromAuthProfile(
   },
 ): string | undefined {
   const configuredProfiles = params.cfg?.auth?.profiles ?? {};
-  const env = params.preparedAuthDirectories?.env ?? process.env;
+  const { agentId, preparedAuthDirectories, readPreparedAuthStore } = params;
+  const env = preparedAuthDirectories?.env ?? process.env;
   // Login and auth-order commands own the credential store, not config metadata.
   // Reuse its published snapshot without reopening SQLite on a request path.
   const store =
     params.preparedAuthStore ??
-    getPreparedRuntimeAuthProfileStoreSnapshotCore(
-      params.preparedAuthDirectories?.agentDir ??
-        (params.agentId ? resolveAgentDir(params.cfg ?? {}, params.agentId) : undefined),
-      resolveLegacyInheritedAuthDir(
-        params.cfg ?? {},
-        env,
-        () => params.preparedAuthDirectories?.inheritedAuthDir,
-      ),
-      env,
-    );
+    (readPreparedAuthStore && agentId && preparedAuthDirectories
+      ? readPreparedAuthStore(agentId, preparedAuthDirectories)
+      : getPreparedRuntimeAuthProfileStoreSnapshotCore(
+          preparedAuthDirectories?.agentDir ??
+            (agentId ? resolveAgentDir(params.cfg ?? {}, agentId) : undefined),
+          resolveLegacyInheritedAuthDir(
+            params.cfg ?? {},
+            env,
+            () => preparedAuthDirectories?.inheritedAuthDir,
+          ),
+          env,
+        ));
   if (params.authProfileId?.trim()) {
     const profileId = params.authProfileId.trim();
     return resolveCliRuntimeProfileAlias({

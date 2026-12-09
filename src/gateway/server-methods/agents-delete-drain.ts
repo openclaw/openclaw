@@ -144,6 +144,7 @@ export async function drainAgentDeletionRuns(
     for (const { sessionKey, entry } of await readSessionEntrySummariesInWorker({
       agentId,
       storePath,
+      fields: ["lifecycleRevision"],
     })) {
       const owner = resolvePersistedSessionStoreOwnerForKey(cfg, sessionKey);
       if (

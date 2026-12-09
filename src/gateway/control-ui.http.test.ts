@@ -1225,6 +1225,39 @@ it("keeps JSON-Accept requests for explicit assets and plugin recovery routes", 
   expect(recovery.text).toContain("plugin-recovery");
 });
 
+it("serves hashed assets from the other trial release after a switch or rollback", async () => {
+  const state = testTempDirs.make("openclaw-ui-releases-");
+  const prefix = path.join(state, "git-install");
+  const uiRoot = (id: string) =>
+    path.join(prefix, "releases", id, "openclaw", "dist", "control-ui");
+  await writeAssetFile(uiRoot("old"), "old-AbCd1234.js", "old chunk\n");
+  await writeAssetFile(uiRoot("new"), "new-EfGh5678.js", "new chunk\n");
+  await writeAssetFile(uiRoot("older"), "older-IjKl9012.js", "older chunk\n");
+  await writeFile(uiRoot("new"), "stale.txt", "not hashed\n");
+  await writeFile(
+    prefix,
+    "releases/.trial",
+    JSON.stringify({ target: "releases/new/openclaw", previous: "releases/old/openclaw" }),
+  );
+  const request = (root: string, url: string) =>
+    runControlUiRequest(uiRoot(root), url, { rootKind: "bundled" });
+
+  await withEnvAsync({ OPENCLAW_STATE_DIR: state }, async () => {
+    const rolledBack = await request("old", "/assets/new-EfGh5678.js");
+    const committed = await request("new", "/assets/old-AbCd1234.js");
+    const unrelated = await request("new", "/assets/older-IjKl9012.js");
+    const unhashed = await request("old", "/stale.txt");
+
+    expectStatus(rolledBack);
+    expect(rolledBack.text).toBe("new chunk\n");
+    expect(rolledBack.headers["Cache-Control"]).toBe("public, max-age=31536000, immutable");
+    expectStatus(committed);
+    expect(committed.text).toBe("old chunk\n");
+    expectStatus(unrelated, 404);
+    expect(unhashed.text).not.toBe("not hashed\n");
+  });
+});
+
 it("clamps future filesystem mtimes so validators cannot postdate the response", async () => {
   const tmp = await createControlUiRoot();
   const fontPath = await writeFile(tmp, "fonts/lora-latin.woff2", "wOF2-mock-bytes");

@@ -66,7 +66,6 @@ describe("handleSendChat browser annotation context", () => {
       expect(host.request).toHaveBeenCalledWith("sessions.abort", {
         userInitiated: true,
         key: "agent:main",
-        clearQueued: true,
       });
       expect(host.request.mock.calls.some(([method]) => method === "chat.send")).toBe(false);
     },

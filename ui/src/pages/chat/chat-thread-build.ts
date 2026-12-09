@@ -46,6 +46,7 @@ import {
 } from "./chat-system-notice.ts";
 import type { BuildChatItemsProps } from "./chat-thread-build.types.ts";
 import {
+  attachCanvasToTurn,
   canvasAssistantItemKey,
   collectCanvasTurns,
   reconcileLiveCanvasPreviews,
@@ -65,8 +66,6 @@ import {
   canvasPreviewBaseIdentity,
   createCanvasAssistantMessage,
   extractChatMessagePreview,
-  findCanvasInsertionIndex,
-  findNearestAssistantMessage,
   hasRenderableNormalizedMessage,
   insertionIndexesForBounds,
   type ChatProjection,
@@ -403,7 +402,14 @@ export function buildChatItems(
     );
     return pending ? { ...bounds, beforeKey: pending.key } : (bounds ?? undefined);
   };
-  for (const { projection, preview, afterSend } of toolItems) {
+  const widgetTails: ChatProjection[] = [];
+  const completedWidgets: Array<{
+    widget: ChatProjection;
+    tool: ChatProjection;
+    runId?: string;
+    callId?: string;
+  }> = [];
+  for (const { projection, preview, afterSend, runId, callId } of toolItems) {
     if (!preview) {
       continue;
     }
@@ -417,48 +423,32 @@ export function buildChatItems(
     const canvasBounds = boundToPendingInputs(
       resolveRunBounds(canvasRunBounds, projection.item.message.runId, afterSend),
     );
-    const { minimum: canvasMinimumIndex, maximum: canvasMaximumIndex } = insertionIndexesForBounds(
-      items,
-      canvasBounds ?? undefined,
-    );
-    const assistant = findNearestAssistantMessage(
-      items,
-      preview.timestamp,
-      canvasMinimumIndex,
-      canvasMaximumIndex,
-    );
-    if (assistant) {
-      items[assistant.index] = {
-        ...assistant.item,
-        message: appendCanvasBlockToAssistantMessage(
-          assistant.item.message,
-          preview.preview,
-          preview.text,
-        ),
+    const inputKey =
+      preview.preview.render === "input" ? preview.preview.viewId : preview.preview.inputViewId;
+    if (inputKey && !searchFiltering) {
+      // The pending tool can still be introduced by the live tail. After its
+      // result arrives, place the widget with the call rather than later prose.
+      const widget: ChatProjection = {
+        item: {
+          kind: "message",
+          key: `widget:${inputKey}`,
+          message: createCanvasAssistantMessage(preview, preview.timestamp),
+        },
+        bounds: canvasBounds,
       };
+      if (preview.preview.render === "input") {
+        widgetTails.push(widget);
+      } else {
+        completedWidgets.push({
+          widget,
+          tool: projection,
+          runId,
+          callId: preview.parentToolCallId ?? callId,
+        });
+      }
       continue;
     }
-    if (searchFiltering) {
-      continue;
-    }
-    const insertionIndex = findCanvasInsertionIndex(
-      items,
-      preview.timestamp,
-      canvasMinimumIndex,
-      canvasMaximumIndex,
-    );
-    const nextItem = items[insertionIndex];
-    const nextTimestamp =
-      nextItem?.kind === "message" ? rawMessageTimestamp(nextItem.message) : null;
-    const timestamp =
-      preview.timestamp != null && nextTimestamp != null
-        ? Math.min(preview.timestamp, nextTimestamp)
-        : preview.timestamp;
-    items.splice(insertionIndex, 0, {
-      kind: "message",
-      key: canvasAssistantItemKey(projection.item.message, preview, projection.item.key),
-      message: createCanvasAssistantMessage(preview, timestamp),
-    });
+    attachCanvasToTurn(items, projection.item, preview, canvasBounds, searchFiltering);
   }
   const projections: ChatProjection[] = [];
   const keyedSegments = segments.filter(streamSegmentHasItemId);
@@ -526,10 +516,11 @@ export function buildChatItems(
     projections,
     resolveProjectionBounds,
   );
-  // A boundary owns its tool even when Gateway and browser clocks disagree. Only keyed commentary can precede a saved call.
-  const recordedToolKey = keyedSegments.some((segment) => segment.toolCallId)
-    ? createRecordedToolKeyLookup(historyItems)
-    : undefined;
+  // Durable invocation order wins over browser and Gateway timestamps.
+  const recordedToolKey =
+    completedWidgets.length > 0 || keyedSegments.some((segment) => segment.toolCallId)
+      ? createRecordedToolKeyLookup(historyItems)
+      : undefined;
   const appendToolPreamble = (
     segment: (typeof segments)[number],
     id: string | number,
@@ -653,6 +644,19 @@ export function buildChatItems(
       });
     }
   }
+  for (const { widget, tool, runId, callId } of completedWidgets) {
+    let bounds = tool.bounds ?? widget.bounds;
+    const invocationKey = recordedToolKey?.(runId, callId);
+    if (invocationKey) {
+      const { minimum, maximum } = insertionIndexesForBounds(items, bounds);
+      const index = items.findIndex((item) => item.key === invocationKey);
+      if (index >= minimum && index < maximum) {
+        // The live frame may precede the saved row's timestamp, but not its prose.
+        bounds = { ...bounds, afterKey: invocationKey };
+      }
+    }
+    projections.push({ ...widget, bounds, predecessorKey: tool.predecessorKey });
+  }
   insertChatItemsByTimestamp(items, projections);
 
   // The active claw is telemetry, not a placeholder: it stays through visible
@@ -707,6 +711,9 @@ export function buildChatItems(
       ...optionalRunIdentity(liveRunId),
     });
   }
+  for (const { item, bounds } of widgetTails) {
+    items.splice(insertionIndexesForBounds(items, bounds).maximum, 0, item);
+  }
   if (showWorkingIndicator) {
     const workingProgress = resolveProgress();
     const workingRunId = props.runId ?? workingProgress.runId;
@@ -716,7 +723,14 @@ export function buildChatItems(
       startedAt: workingProgress.startedAt,
       ...optionalRunIdentity(workingRunId),
     };
-    if (facts && !activeReasoning && !searchFiltering) {
+    // A cached onset uses the indicator slot; with widgets there, rebuild on the first token.
+    if (
+      facts &&
+      !activeReasoning &&
+      !searchFiltering &&
+      !widgetTails.length &&
+      !completedWidgets.length
+    ) {
       streamOnset = prepareChatStreamOnset(props, items, indicator, hasEmptyLiveStream);
     }
     appendActiveRunItem(items, activeTurnBounds, indicator);

@@ -22,6 +22,7 @@ import { basename, dirname, isAbsolute, join } from "node:path";
 import { performance } from "node:perf_hooks";
 import { DatabaseSync } from "node:sqlite";
 import { parseArgs } from "node:util";
+import { inflateSync } from "node:zlib";
 import { z } from "zod";
 import {
   crabboxArtifactEvidenceSchema,
@@ -61,6 +62,7 @@ import {
 import { verifyNoStagingUsers } from "./crabbox-staging-users.mts";
 import {
   selectSourceWitness,
+  verifyCapsuleIndex,
   verifySourceWitness,
   type FrozenSource,
   type SourceWitness,
@@ -1816,7 +1818,67 @@ function inspectStaging(
   return { entries, incomplete, nextCursor, elapsedMs: performance.now() - started };
 }
 
-function validatePayload(root: string, receipt: Receipt, manifest: Manifest) {
+function capsuleTransport(manifest: Manifest) {
+  const bundlePath = ".openclaw-crabbox-changed-gate.bundle";
+  const bundle = manifest.entries.find((entry) => entry.path === "source/" + bundlePath);
+  if (bundle?.kind !== "file" || bundle.mode !== "100644" || !bundle.blob) {
+    return undefined;
+  }
+  const files: FrozenSource["files"] = [
+    ...manifest.source.files,
+    { path: bundlePath, mode: bundle.mode, blob: bundle.blob },
+  ];
+  const directories = new Map<string, { name: string; mode: string; blob: string }[]>([["", []]]);
+  for (const file of files) {
+    const parts = file.path.split("/");
+    const name = parts.pop()!;
+    for (let count = 1; count <= parts.length; count++) {
+      const directory = parts.slice(0, count).join("/");
+      if (!directories.has(directory)) {
+        directories.set(directory, []);
+      }
+    }
+    directories.get(parts.join("/"))!.push({ name, mode: file.mode, blob: file.blob });
+  }
+  // Only the final root tree can be added by native sync: all child trees were
+  // already written for the source carrier before the root-level bundle existed.
+  for (const directory of [...directories.keys()].toSorted((a, b) => b.length - a.length)) {
+    const entries = directories.get(directory)!;
+    entries.sort((a, b) =>
+      Buffer.compare(
+        Buffer.from(a.name + (a.mode === "40000" ? "/" : "")),
+        Buffer.from(b.name + (b.mode === "40000" ? "/" : "")),
+      ),
+    );
+    const content = Buffer.concat(
+      entries.flatMap(({ name, mode, blob: oid }) => [
+        Buffer.from(`${mode} ${name}\0`),
+        Buffer.from(oid, "hex"),
+      ]),
+    );
+    const bytes = Buffer.concat([Buffer.from(`tree ${content.length}\0`), content]);
+    const hash = createHash("sha1").update(bytes).digest("hex");
+    if (!directory) {
+      const objectDirectory = "source/.git/objects/" + hash.slice(0, 2);
+      return { files, bytes, objectDirectory, objectPath: objectDirectory + "/" + hash.slice(2) };
+    }
+    const parent = dirname(directory);
+    directories.get(parent === "." ? "" : parent)!.push({
+      name: basename(directory),
+      mode: "40000",
+      blob: hash,
+    });
+  }
+  return undefined;
+}
+
+function validatePayload(
+  root: string,
+  receipt: Receipt,
+  manifest: Manifest,
+  witness: SourceWitness,
+  retainedOutputs: Entry[],
+) {
   const payload = join(root, "payload");
   const present = lstatSync(payload, { throwIfNoEntry: false });
   if (!present && receipt.state === "removing") {
@@ -1826,28 +1888,50 @@ function validatePayload(root: string, receipt: Receipt, manifest: Manifest) {
   const entries = manifest.artifacts
     ? manifest.entries.filter((entry) => !artifactPath(entry.path))
     : manifest.entries;
-  const expected = new Map(entries.map((entry) => [entry.path, entry]));
+  const expected = new Map([...entries, ...retainedOutputs].map((entry) => [entry.path, entry]));
   if (
-    expected.size !== entries.length ||
+    expected.size !== entries.length + retainedOutputs.length ||
     [...expected.keys()].some((path) => !safeRelative(path))
   ) {
     throw new Error("staging manifest contains duplicate or unsafe paths");
   }
   const actual = inventory(payload, new Map(), Boolean(manifest.artifacts));
+  const transport = receipt.kind === "capsule" ? capsuleTransport(manifest) : undefined;
+  const addedTree = transport && actual.some((entry) => entry.path === transport.objectPath);
+  let changedIndex = false;
   for (const entry of actual) {
     const frozen = expected.get(entry.path);
-    if (
-      !frozen ||
-      frozen.kind !== entry.kind ||
-      frozen.mode !== entry.mode ||
-      frozen.blob !== entry.blob
-    ) {
+    if (!frozen && transport && addedTree) {
+      if (entry.path === transport.objectDirectory && entry.kind === "directory") {
+        continue;
+      }
+      if (entry.path === transport.objectPath && entry.kind === "file" && entry.mode === "100644") {
+        const bytes = inflateSync(readBounded(join(payload, entry.path), manifestLimit), {
+          maxOutputLength: transport.bytes.length,
+        });
+        if (!bytes.equals(transport.bytes)) {
+          throw new Error("staging transport tree no longer matches the sealed source and bundle");
+        }
+        continue;
+      }
+    }
+    if (!frozen || frozen.kind !== entry.kind || frozen.mode !== entry.mode) {
       throw new Error("staging contents changed or gained an entry: " + entry.path);
+    }
+    if (frozen.blob !== entry.blob) {
+      if (transport && entry.path === "source/.git/index" && entry.kind === "file") {
+        changedIndex = true;
+      } else {
+        throw new Error("staging contents changed or gained an entry: " + entry.path);
+      }
     }
     expected.delete(entry.path);
   }
   if (expected.size && receipt.state !== "removing") {
     throw new Error("staging contents are missing before disposal");
+  }
+  if (changedIndex && transport) {
+    verifyCapsuleIndex(witness.gitDir, join(payload, "source/.git/index"), transport.files);
   }
   return JSON.stringify(actual);
 }
@@ -2182,8 +2266,40 @@ async function recoverStaging(syncRoot: string, id: string, options: RecoveryOpt
         });
       }
     }
+    const retainedOutputs: Entry[] = [];
+    const outputFiles: FrozenSource["files"] = [];
+    const outputDirectories: string[] = [];
+    if (
+      receipt.users === "settled" &&
+      lstatSync(join(root, "payload"), { throwIfNoEntry: false })
+    ) {
+      const sealed = new Set(manifest.entries.map((entry) => entry.path));
+      const actual = inventory(join(root, "payload"), new Map(), Boolean(manifest.artifacts));
+      for (const entry of actual) {
+        if (
+          sealed.has(entry.path) ||
+          !entry.path.startsWith("source/") ||
+          entry.path.split("/").some((part) => part.toLowerCase() === ".git")
+        ) {
+          continue;
+        }
+        if (entry.kind === "directory") {
+          outputDirectories.push(entry.path.slice(7));
+        } else if (
+          entry.kind === "file" &&
+          (entry.mode === "100644" || entry.mode === "100755") &&
+          entry.blob
+        ) {
+          outputFiles.push({ path: entry.path.slice(7), mode: entry.mode, blob: entry.blob });
+        } else {
+          continue;
+        }
+        retainedOutputs.push(entry);
+      }
+    }
     const witness = await verifySourceWitness({
-      source: manifest.source,
+      source: { ...manifest.source, files: [...manifest.source.files, ...outputFiles] },
+      directories: outputDirectories,
       witness: selectedWitness!,
       payloadRoot: root,
       signal: options.signal,
@@ -2204,7 +2320,7 @@ async function recoverStaging(syncRoot: string, id: string, options: RecoveryOpt
     options.signal?.throwIfAborted();
     // Both asynchronous readers have settled. Recheck all remaining bytes and
     // authority immediately before recording disposal and removing this payload.
-    validatePayload(root, receipt, manifest);
+    validatePayload(root, receipt, manifest, witness.witness, retainedOutputs);
     if (manifest.artifacts) {
       verifyPreservedCrabboxArtifacts(
         source,

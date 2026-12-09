@@ -37,7 +37,7 @@ it.each([
   ["WAL", false],
   ["WAL", true],
 ] as const)(
-  "checks old-schema state without migrating or writing artifacts (%s, legacy config: %s)",
+  "checks old-schema state without migrating or changing stored data (%s, legacy config: %s)",
   async (journalMode, legacyConfig) => {
     if (legacyConfig) {
       const heartbeat = { every: "4h" };
@@ -68,7 +68,20 @@ it.each([
     expect(result.surfaces).toContainEqual({ plugin: "openai", surface: "manifest" });
     expect(await fs.readFile(file)).toEqual(before);
     expect(await fs.readFile(configPath)).toEqual(configBefore);
-    expect(listDirectoryTreeStrictSync(root)).toEqual(filesBefore);
+    const filesAfter = listDirectoryTreeStrictSync(root);
+    if (journalMode === "WAL") {
+      // Reading a stopped WAL database initializes SQLite's coordination sidecars.
+      expect((await fs.stat(`${file}-wal`)).size).toBe(0);
+      expect(
+        filesAfter.filter(
+          ({ relativePath }) =>
+            relativePath !== "state/openclaw.sqlite-wal" &&
+            relativePath !== "state/openclaw.sqlite-shm",
+        ),
+      ).toEqual(filesBefore);
+    } else {
+      expect(filesAfter).toEqual(filesBefore);
+    }
   },
 );
 

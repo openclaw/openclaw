@@ -8,6 +8,9 @@ import {
   createDeferred,
   withinTest,
 } from "../../test/helpers/promise.js";
+import { finalizeInboundContext } from "../auto-reply/reply/inbound-context.js";
+import { resolveReplySessionInitializationOptions } from "../auto-reply/reply/session-initialization-admission.js";
+import { initSessionState } from "../auto-reply/reply/session.js";
 import { getRuntimeConfig } from "../config/io.js";
 import type { SessionEntry } from "../config/sessions.js";
 import {
@@ -26,6 +29,7 @@ import { createDeferredCore } from "../shared/deferred.js";
 import { ensureProfileForEmail } from "../state/user-profiles.js";
 import { createTestGatewayScheduler } from "../test-utils/gateway-scheduler-clock.js";
 import { createMentionInbox } from "./mention-inbox.js";
+import * as chatInputAdmission from "./server-methods/chat-send-goal-admission.js";
 import * as chatSession from "./server-methods/chat-send-session.js";
 import { identifiedClient } from "./server-methods/sessions-sharing.test-support.js";
 import type { GatewayClient } from "./server-methods/types.js";
@@ -256,6 +260,59 @@ test("chat.send names its session before startup or progress", async ({ signal }
     ws.close();
   }
 });
+
+test.for([false, true])(
+  "chat.send saves a title on the first iOS turn (runtime approval: %s)",
+  async (gated, { signal }) => {
+    using approval = vi.spyOn(chatInputAdmission, "requiresRuntimeApprovedChatInput");
+    approval.mockReturnValue(gated);
+    const { storePath } = await createSessionStoreDir();
+    const sessionKey = "agent:main:ios-first-chat";
+    const scope = { storePath, agentId: "main", sessionKey };
+    await upsertSessionEntryCore(
+      { ...scope, sessionKey: "agent:main:main" },
+      sessionStoreEntry("main-session"),
+    );
+    const { ws } = await openClient();
+    onTestFinished(() => closeGatewayTestWebSocket(ws));
+    const saved = createDeferredCore();
+    onTestFinished(observeTitle(storePath, sessionKey, saved));
+    const approved = createDeferredCore();
+    dispatchInboundMessageMock.mockImplementationOnce(async ({ cfg, ctx, replyOptions }) => {
+      try {
+        const binding = await initSessionState({
+          ...resolveReplySessionInitializationOptions(replyOptions),
+          cfg,
+          ctx: finalizeInboundContext(ctx),
+          commandAuthorized: true,
+        });
+        replyOptions?.onSessionPrepared?.(binding);
+        expect(dashboardTitleScheduleMocks.schedule).not.toHaveBeenCalled();
+        const input = await replyOptions?.userTurnTranscriptRecorder?.persistApproved();
+        expect(input?.admission.sessionId).toBe(binding.sessionId);
+        approved.resolve();
+      } catch (error) {
+        approved.reject(error);
+        throw error;
+      }
+      return { queuedFinal: false, counts: { block: 0, final: 0, tool: 0 } };
+    });
+    const text = "Plan the release agenda";
+    const attachment = { mimeType: "text/plain", content: Buffer.from(text).toString("base64") };
+    const sent = await rpcReq(ws, "chat.send", {
+      sessionKey,
+      idempotencyKey: `ios-first-send-${gated}`,
+      message: gated ? "" : text,
+      attachments: gated ? [attachment] : [],
+    });
+    expect(sent.ok, JSON.stringify(sent.error)).toBe(true);
+    await withinTest(Promise.all([approved.promise, saved.promise]), signal);
+    expect(dashboardTitleGenerationMocks.generate).toHaveBeenCalledWith(
+      expect.objectContaining({ userMessage: text }),
+    );
+    expect(loadSessionEntry(scope)?.displayName).toBe("Generated Dashboard Title");
+  },
+);
 
 test("chat.send retries a title that failed during its turn once that turn settles", async () => {
   const { storePath } = await createSessionStoreDir();

@@ -5,7 +5,7 @@ import type { ResolvedCliBackend } from "../cli-backends.js";
 import { resolveContextWindowInfo } from "../context-window-guard.js";
 import { resolveContextTokensForModel } from "../context.js";
 import { DEFAULT_CONTEXT_TOKENS } from "../defaults.js";
-import { findModelCatalogEntry } from "../model-catalog-lookup.js";
+import { findModelCatalogEntry, modelSupportsInput } from "../model-catalog-lookup.js";
 import { loadManifestModelCatalog, overlayConfiguredModelCatalog } from "../model-catalog.js";
 import type { ModelCatalogEntry } from "../model-catalog.types.js";
 import { resolveModelContextWindowProfile } from "../model-context-window.js";
@@ -44,6 +44,7 @@ function resolveCliCatalogCapabilities(params: {
   }
   return {
     selectableContextEntry,
+    modelHasVision: thinkingEntry ? modelSupportsInput(thinkingEntry, "image") : undefined,
     providerThinkingLevel: resolveProviderThinkingLevel({
       provider: thinkingEntry?.provider ?? params.modelProvider ?? params.provider,
       model: thinkingEntry?.id ?? params.normalizedModel,
@@ -84,6 +85,7 @@ export function resolveCliModelCapabilities(params: {
         model,
         modelContextWindow: params.run.modelContextWindow,
         modelContextTokens: params.run.modelContextTokens,
+        claudeCli1M: params.run.contextWindow === "1m",
         allowAsyncLoad: false,
         // A same-name API model may have a different native window from this CLI runtime.
         allowUnscopedModelLookup: false,
@@ -93,6 +95,9 @@ export function resolveCliModelCapabilities(params: {
   let modelContextTokens = contextTokenCandidates.length
     ? Math.min(...contextTokenCandidates)
     : DEFAULT_CONTEXT_TOKENS;
+  if (params.backend.id === "claude-cli" && params.run.contextWindow === "200k") {
+    modelContextTokens = Math.min(modelContextTokens, 200_000);
+  }
   // Session-selectable context windows (catalog `contextWindows`, e.g. Claude
   // CLI 200k/1m) cap the resolved window here: the fixed provider contract in
   // resolveAnthropicFixedContextWindow deliberately ignores catalog scalars,
@@ -106,15 +111,16 @@ export function resolveCliModelCapabilities(params: {
     config: params.runConfig,
     workspaceDir: params.workspaceDir,
   });
-  const { selectableContextEntry, providerThinkingLevel } = resolveCliCatalogCapabilities({
-    catalog: modelCatalog,
-    provider: params.run.provider,
-    modelProvider: params.backend.modelProvider,
-    modelId: params.modelId,
-    normalizedModel: params.normalizedModel,
-    agentRuntime: params.backend.id,
-    thinkLevel: params.run.thinkLevel,
-  });
+  const { selectableContextEntry, providerThinkingLevel, modelHasVision } =
+    resolveCliCatalogCapabilities({
+      catalog: modelCatalog,
+      provider: params.run.provider,
+      modelProvider: params.backend.modelProvider,
+      modelId: params.modelId,
+      normalizedModel: params.normalizedModel,
+      agentRuntime: params.backend.id,
+      thinkLevel: params.run.thinkLevel,
+    });
   if (selectableContextEntry) {
     const contextWindowProfile = resolveModelContextWindowProfile({
       catalogEntry: selectableContextEntry,
@@ -139,5 +145,5 @@ export function resolveCliModelCapabilities(params: {
     resolvedContextWindowInfo.tokens > modelContextTokens
       ? { tokens: modelContextTokens, source: "model" as const }
       : resolvedContextWindowInfo;
-  return { contextWindowInfo, providerThinkingLevel };
+  return { contextWindowInfo, providerThinkingLevel, modelHasVision };
 }

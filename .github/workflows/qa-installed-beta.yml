@@ -1,0 +1,63 @@
+name: QA Lab Installed Beta
+
+on:
+  workflow_run: # zizmor: ignore[dangerous-triggers] read-only QA; workflow-SHA checkout, exact public OpenClaw version, no PR artifacts or secrets
+    workflows: [OpenClaw NPM Release]
+    types: [completed]
+  workflow_dispatch:
+    inputs:
+      version:
+        description: Exact published version, or beta to resolve once
+        type: string
+        default: beta
+
+permissions:
+  contents: read
+
+jobs:
+  installed_beta:
+    if: >-
+      github.repository == 'openclaw/openclaw' &&
+      (github.event_name == 'workflow_dispatch' ||
+       (github.event.workflow_run.conclusion == 'success' &&
+        github.event.workflow_run.head_repository.full_name == github.repository &&
+        contains(github.event.workflow_run.display_title, '-beta.') &&
+        contains(github.event.workflow_run.display_title, '] publish parent=')))
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          ref: ${{ github.workflow_sha }}
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 24.22.1
+          package-manager-cache: false
+      - name: Pin the published beta
+        id: target
+        env:
+          REQUESTED_VERSION: ${{ inputs.version }}
+        run: |
+          node --input-type=module <<'NODE'
+          import assert from 'node:assert/strict';
+          import { appendFileSync, readFileSync } from 'node:fs';
+          const event = JSON.parse(readFileSync(process.env.GITHUB_EVENT_PATH, 'utf8'));
+          const version = process.env.GITHUB_EVENT_NAME === 'workflow_dispatch'
+            ? process.env.REQUESTED_VERSION
+            : /^openclaw-npm-release\.yml \[v(20\d{2}\.\d+\.\d+-beta\.\d+)\] publish parent=/u.exec(event.workflow_run.display_title)?.[1];
+          assert(version === 'beta' || /^20\d{2}\.\d+\.\d+(?:-beta\.\d+)?$/u.test(version ?? ''), 'No exact published beta identity');
+          appendFileSync(process.env.GITHUB_OUTPUT, 'version=' + version + '\n');
+          NODE
+      - name: Run installed-product QA
+        env:
+          BETA_VERSION: ${{ steps.target.outputs.version }}
+        run: python3 test/e2e/qa-lab/runtime/installed-beta.py --version "$BETA_VERSION" --output-dir .artifacts/qa-e2e/installed-beta
+      - name: Retain beta verdict and logs
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: installed-beta-${{ github.run_id }}-${{ github.run_attempt }}
+          path: .artifacts/qa-e2e/installed-beta
+          if-no-files-found: error
+          retention-days: 14

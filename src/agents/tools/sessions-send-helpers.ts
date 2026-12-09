@@ -35,7 +35,7 @@ export function sendFailure(
 }
 
 export function sendReplyResult(
-  receipt: { runId: string; sessionKey: string; watched?: boolean },
+  receipt: { runId: string; sessionKey: string },
   result: { replyText?: string; replyTruncated?: true; sourceReplyDelivered?: boolean },
 ) {
   const { replyText: reply, replyTruncated, sourceReplyDelivered } = result;

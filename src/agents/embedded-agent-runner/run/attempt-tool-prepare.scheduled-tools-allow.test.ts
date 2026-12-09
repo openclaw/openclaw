@@ -14,8 +14,10 @@ import {
   readRunOperatorAuthority,
   prepareSystemAgentRunAdmission,
 } from "../../admitted-run-context.js";
+import { getAgentToolAvailabilityBinding } from "../../agent-tool-availability.js";
 import { rewrapToolWithBeforeToolCallHook } from "../../agent-tools.before-tool-call.wrapper.js";
 import { runWithAgentRingZeroTools } from "../../agent-tools.ring-zero-context.js";
+import { getBeforeToolCallSourceTool } from "../../before-tool-call-metadata.js";
 import { DEFAULT_PARTICIPATION_TOOLS } from "../../participation-ceiling.js";
 import { prepareParticipationTestRun } from "../../participation-ceiling.test-support.js";
 import { createStubTool } from "../../test-helpers/agent-tool-stubs.js";
@@ -180,6 +182,7 @@ async function prepareTools(
           .toSorted()
       : undefined,
     tools,
+    catalogEntries: result.toolSurfaceRuntime.toolSearchCatalogRef?.current?.entries ?? [],
   };
 }
 
@@ -622,6 +625,27 @@ it.each([{ tools: undefined }, { tools: [] }, { tools: ["read", "sessions_list",
       expect(ordinary.listed).toEqual(
         expect.arrayContaining(["message", "sessions_spawn", "world__calendar_list"]),
       );
+    }
+  },
+);
+
+it.each([sessionKey, "agent:main:cron:nightly:run:r1"])(
+  "catalog reuses the hook wrappers the run already bound (%s)",
+  async (runSessionKey) => {
+    const run = await prepareTools({
+      runId: "reuse",
+      trigger: "user",
+      senderIsOwner: true,
+      sessionKey: runSessionKey,
+    });
+    const listed = new Map(run.tools.map((tool) => [tool.name, tool]));
+    const bound = run.catalogEntries.filter((entry) => {
+      const tool = listed.get(entry.name);
+      return tool && getBeforeToolCallSourceTool(tool) && !getAgentToolAvailabilityBinding(tool);
+    });
+    expect(bound.map((entry) => entry.name)).toEqual(expect.arrayContaining(["read", "write"]));
+    for (const entry of bound) {
+      expect(entry.tool, entry.name).toBe(listed.get(entry.name));
     }
   },
 );

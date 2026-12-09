@@ -119,7 +119,10 @@ export async function measureGatewayBootstrapStep<T>(
   run: () => T | Promise<T>,
   metrics?: () => Readonly<Record<string, number | string>>,
 ): Promise<T> {
-  const traceEnabled = isGatewayStartupTraceEnabled();
+  const traceEnabled =
+    isGatewayStartupTraceEnabled() ||
+    (process.env.OPENCLAW_GATEWAY_STARTUP_TRACE === "doctor-sections" &&
+      name.startsWith("doctor."));
   const progressEnabled =
     BOOTSTRAP_PROGRESS_PHASES.has(name) ||
     (isForegroundGatewayRunArgv(process.argv) &&

@@ -31,13 +31,9 @@ export type TranscriptsViewProps = {
   listError: unknown;
   reader: TranscriptReadState;
   readerTab: "text" | "summary";
-  summaryGenerating?: boolean;
-  summaryCompletion?: Promise<void> | null;
-  summaryRead?: () => boolean;
-  onSummaryRetry?: () => void;
+  summaryGenerating: boolean;
   exporting: boolean;
-  exportCompletion: Promise<void> | null;
-  exportRead: () => boolean;
+  downloadStarted: boolean;
   onNavigate: (patch: Record<string, string | null>) => void;
   onOpenCaptureSettings: () => void;
   onRefresh: () => void;

@@ -1,6 +1,11 @@
+import type { DatabaseSync } from "node:sqlite";
 import { expressionBuilder, sql } from "kysely";
-import { transcriptEventJsonSql } from "../config/sessions/transcript-payload.js";
+import {
+  transcriptEventFieldsSql,
+  transcriptEventFieldSql,
+} from "../config/sessions/transcript-payload.js";
 import type { DB } from "../state/openclaw-agent-db.generated.js";
+import { jsonPathValue } from "./database-engine/json-values.js";
 import { engineUnboundedRowLimit } from "./database-engine/row-limit.js";
 import { engineGreatest } from "./database-engine/scalar.js";
 import {
@@ -16,6 +21,12 @@ type LatencyDatabase = Pick<
   DB,
   "transcript_events" | "transcript_event_identities" | "session_windows"
 >;
+type CandidateLatencyEvent = Pick<
+  DB["session_windows"],
+  "session_id" | "updated_at" | "transcript_updated_at"
+> &
+  Pick<DB["transcript_events"], "seq" | "created_at"> & { payload_fields: string };
+type CandidateLatencyDatabase = LatencyDatabase & { candidate_events: CandidateLatencyEvent };
 
 /** Timed turns a range p95 reads at most; a range with fewer is exact. */
 const USAGE_LATENCY_P95_SAMPLE = 10_000;
@@ -45,15 +56,14 @@ function hasBody(alias: "event" | "parent") {
 }
 
 // Usage counts message time, which can precede the transcript envelope's created_at.
-function usageTimestamp(db: EngineConnection, alias: "event" | "parent") {
+// The correlated previous-user timestamp remains a one-field read; candidate assistant fields
+// are grouped below so each compressed event is decoded once.
+function usageTimestamp(db: DatabaseSync, alias: "event" | "parent") {
   const eb = expressionBuilder<Record<typeof alias, DB["transcript_events"]>, typeof alias>();
-  const args = [transcriptEventJsonSql(db, alias), eb.val("$.message.timestamp")];
-  return eb
-    .case()
-    .when(eb.fn<string>("json_type", args), "in", ["integer", "real"])
-    .then(eb.fn<number>("json_extract", args))
-    .else(eb.ref(`${alias}.created_at`))
-    .end();
+  return eb.fn.coalesce(
+    transcriptEventFieldSql<number>(db, alias, "$.message.timestamp", { number: true }),
+    eb.ref(`${alias}.created_at`),
+  );
 }
 
 /**
@@ -62,17 +72,15 @@ function usageTimestamp(db: EngineConnection, alias: "event" | "parent") {
  * Turns billing does not count are left out: rewrite copies and inherited history.
  */
 function readP95(
-  db: EngineConnection,
+  db: DatabaseSync,
   params: { startMs?: number; endMs?: number; sessionIds?: string[]; sample?: number },
 ): number | undefined {
   if (params.sessionIds?.length === 0) {
     return undefined;
   }
-  const payload = transcriptEventJsonSql(db, "event");
-  const eventTime = usageTimestamp(db, "event");
   // CROSS JOIN keeps windows outer: the walk follows the window index, never every event.
-  const kysely = getNodeSqliteKysely<LatencyDatabase>(db);
-  let query = kysely
+  const kysely = getNodeSqliteKysely<CandidateLatencyDatabase>(db);
+  let candidates = kysely
     .selectFrom("session_windows as w")
     // Header and cut belong to the window, not each reply. Keep copied fork turns out of its sample.
     .leftJoin("transcript_event_identities as cut", (join) =>
@@ -86,12 +94,7 @@ function readP95(
               h
                 .case()
                 .when(hasBody("parent"))
-                .then(
-                  h.fn<string | null>("json_extract", [
-                    transcriptEventJsonSql(db, "parent"),
-                    h.val("$.inheritedThrough[0]"),
-                  ]),
-                )
+                .then(transcriptEventFieldSql<string>(db, "parent", "$.inheritedThrough[0]"))
                 .end()
                 .as("id"),
             )
@@ -102,54 +105,33 @@ function readP95(
       ),
     )
     .crossJoin("transcript_events as event")
-    .where((eb) => eb("event.seq", ">", eb.fn.coalesce("cut.seq", eb.val(-1))))
-    .select((eb) => {
-      const field = (path: string) => eb.fn<number | null>("json_extract", [payload, eb.val(path)]);
-      const previousUser = eb
-        .selectFrom("transcript_events as parent")
-        .select((p) =>
-          p.case().when(hasBody("parent")).then(usageTimestamp(db, "parent")).end().as("at"),
-        )
-        .whereRef("parent.session_id", "=", "event.session_id")
-        .whereRef("parent.seq", "<", "event.seq")
-        .where("parent.message_role", "=", "user")
-        .orderBy("parent.seq", "desc")
-        .limit(1);
-      // `coalesce` stops at the first value: the user lookup runs only for untimed replies.
-      // The lookup takes the previous user row in stored order, not the reply's branch ancestor.
-      return eb.fn
-        .coalesce(
-          field("$.message.durationMs"),
-          field("$.durationMs"),
-          engineGreatest(db, [eb.val(0), eb(eventTime, "-", previousUser)]),
-        )
-        .as("ms");
-    })
     .whereRef("event.session_id", "=", "w.session_id")
+    .where((eb) => eb("event.seq", ">", eb.fn.coalesce("cut.seq", eb.val(-1))))
     .where("event.message_role", "=", "assistant")
-    // Accepted edge: the sample can include turns on branches left by in-session branch
-    // navigation, and on branches displaced by controls written before 2026-11-15; billing
-    // excludes those. History a fork inherited and rewrite copies are excluded from both.
-    // Cold archival keeps the row but drops its body; such turns are outside p95.
     .where(hasBody("event"))
-    // A rewrite copy carries `supersedesEntryId`; the turn it copies is already sampled.
-    .where((eb) => eb(eb.fn("json_extract", [payload, eb.val("$.supersedesEntryId")]), "is", null))
     .where(
       /* kysely-allow-raw: the overview's internal-session predicate. */ sql<boolean>`NOT ${internalKey()}`,
+    )
+    .select([
+      "w.session_id as session_id",
+      "w.updated_at as updated_at",
+      "w.transcript_updated_at as transcript_updated_at",
+      "event.seq as seq",
+      "event.created_at as created_at",
+    ])
+    .select(
+      transcriptEventFieldsSql(db, "event", [
+        { name: "messageTimestamp", path: "$.message.timestamp", number: true },
+        { name: "messageDurationMs", path: "$.message.durationMs" },
+        { name: "durationMs", path: "$.durationMs" },
+        { name: "supersedesEntryId", path: "$.supersedesEntryId" },
+      ]).as("payload_fields"),
     );
-  const { startMs, endMs } = params;
-  if (startMs !== undefined && endMs !== undefined) {
-    query = query.where((eb) => eb.between(eventTime, startMs, endMs));
-  } else if (startMs !== undefined) {
-    query = query.where(eventTime, ">=", startMs);
-  } else if (endMs !== undefined) {
-    query = query.where(eventTime, "<=", endMs);
-  }
   if (params.sessionIds) {
     // One JSON bind for any population size. On the sampled range read, the unary `+` keeps
     // the walk in window `updated_at` order instead of a session_id lookup of every member.
     const sessionIds = params.sessionIds;
-    query = query.where((eb) =>
+    candidates = candidates.where((eb) =>
       eb(
         params.sample === undefined
           ? eb.ref("w.session_id")
@@ -159,12 +141,78 @@ function readP95(
       ),
     );
   }
+  if (params.sample !== undefined && params.startMs !== undefined) {
+    candidates = candidates.where("w.transcript_updated_at", ">=", params.startMs);
+  }
+  if (params.sample !== undefined) {
+    candidates = candidates.orderBy("w.updated_at", "desc").orderBy("event.seq", "desc");
+  }
+  // Keep the grouped projection as a non-flattened candidate stream; range filters and the
+  // sample limit consume it in order instead of materializing every eligible event first.
+  const candidateEvents = candidates
+    .limit(engineUnboundedRowLimit(db))
+    .offset(0)
+    .as("candidate_events");
+  // Reuse the narrow field object for timestamp, duration, and rewrite checks without returning
+  // the decoded event body to SQLite.
+  const field = <T>(name: string) =>
+    jsonPathValue<T>(
+      db,
+      /* kysely-allow-raw: fixed literal subquery column holding only the projected scalars. */ sql.ref(
+        "candidate_events.payload_fields",
+      ),
+      sql.val(`$.${name}`),
+    );
+  const candidateExpression = expressionBuilder<
+    Record<"candidate_events", CandidateLatencyEvent>,
+    "candidate_events"
+  >();
+  const eventTime = candidateExpression.fn.coalesce(
+    field<number>("messageTimestamp"),
+    candidateExpression.ref("candidate_events.created_at"),
+  );
+  let query = kysely
+    .selectFrom(candidateEvents)
+    .select((eb) => {
+      const previousUser = eb
+        .selectFrom("transcript_events as parent")
+        .select((p) =>
+          p.case().when(hasBody("parent")).then(usageTimestamp(db, "parent")).end().as("at"),
+        )
+        .whereRef("parent.session_id", "=", "candidate_events.session_id")
+        .whereRef("parent.seq", "<", "candidate_events.seq")
+        .where("parent.message_role", "=", "user")
+        .orderBy("parent.seq", "desc")
+        .limit(1);
+      // `coalesce` stops at the first value: the user lookup runs only for untimed replies.
+      // The lookup takes the previous user row in stored order, not the reply's branch ancestor.
+      return eb.fn
+        .coalesce(
+          field<number>("messageDurationMs"),
+          field<number>("durationMs"),
+          engineGreatest(db, [eb.val(0), eb(eventTime, "-", previousUser)]),
+        )
+        .as("ms");
+    })
+    // A rewrite copy carries `supersedesEntryId`; the turn it copies is already sampled.
+    .where((eb) => eb(field<string>("supersedesEntryId"), "is", null));
+  // Accepted edge: the sample can include turns on branches left by in-session branch
+  // navigation, and on branches displaced by controls written before 2026-11-15; billing
+  // excludes those. History a fork inherited and rewrite copies are excluded from both.
+  // Cold archival keeps the row but drops its body; such turns are outside p95.
+  const { startMs, endMs } = params;
+  if (startMs !== undefined && endMs !== undefined) {
+    query = query.where((eb) => eb.between(eventTime, startMs, endMs));
+  } else if (startMs !== undefined) {
+    query = query.where(eventTime, ">=", startMs);
+  } else if (endMs !== undefined) {
+    query = query.where(eventTime, "<=", endMs);
+  }
   if (params.sample !== undefined) {
     // Newest session activity first, then newest turn; the walk stops at `sample` turns.
-    if (params.startMs !== undefined) {
-      query = query.where("w.transcript_updated_at", ">=", params.startMs);
-    }
-    query = query.orderBy("w.updated_at", "desc").orderBy("event.seq", "desc");
+    query = query
+      .orderBy("candidate_events.updated_at", "desc")
+      .orderBy("candidate_events.seq", "desc");
   }
   // OFFSET 0 keeps SQLite from flattening this ordered stream and evaluating the duration
   // (including its previous-user lookup) again after testing the latency bound.

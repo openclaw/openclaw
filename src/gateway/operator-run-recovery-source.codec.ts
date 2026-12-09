@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { GATEWAY_OWNER_PROFILE_ID } from "../../packages/gateway-protocol/src/schema/user-profile-constants.js";
 import { boundSessionParticipationSchema } from "../config/sessions/session-participation-source.js";
 import type { GatewayOperatorRoleDefinition } from "../config/types.gateway.js";
 import { GatewayOperatorRoleDefinitionSchema } from "../config/zod-schema.gateway-roles.js";
@@ -137,6 +138,14 @@ export type OperatorRecoveryUnavailableReason = z.infer<typeof recoveryUnavailab
 const queuedSourceSchema = z.discriminatedUnion("kind", [
   z.strictObject({ kind: z.literal("gateway"), snapshot: operatorRunRecoverySnapshotSchema }),
   z.strictObject({ kind: z.literal("channel"), snapshot: channelSnapshotSchema }),
+  z.strictObject({
+    kind: z.literal("local-owner"),
+    snapshot: z.strictObject({
+      profileId: z.literal(GATEWAY_OWNER_PROFILE_ID),
+      scopes: handshakeRecoverySnapshotSchema.shape.scopes,
+      modelPolicy: handshakeRecoverySnapshotSchema.shape.modelPolicy,
+    }),
+  }),
   // A configured channel owner: only the sender, admitted again from current config.
   z.strictObject({
     kind: z.literal("channel-owner"),

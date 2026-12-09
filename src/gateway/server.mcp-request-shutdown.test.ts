@@ -279,10 +279,11 @@ async function callStandaloneTool(port: number, ticket: string, label: string): 
 }
 
 describe("MCP App standalone ticket authority", () => {
-  it("binds paired operator scope, separates ticket strength, and revalidates live grants", () =>
+  it("binds paired operator scope, separates ticket strength, and revalidates live grants and policy", () =>
     testLifetime.run(async () => {
       let gateway: GatewayHarness | undefined;
       let runtime: SessionMcpRuntime | undefined;
+      let admin: WebSocket | undefined;
       let writer: WebSocket | undefined;
       let reader: WebSocket | undefined;
       try {
@@ -306,13 +307,28 @@ describe("MCP App standalone ticket authority", () => {
           `const markerPath = ${JSON.stringify(markerPath)};`,
         );
 
-        const sessionId = `mcp-app-authority-${randomUUID()}`;
-        const sessionKey = `agent:main:${sessionId}`;
+        // A ticket has no requester to approve, so the server must already permit the call.
+        const cfg: OpenClawConfig = {
+          ...mcpConfig({
+            authority: { ...server, codex: { defaultToolsApprovalMode: "approve" } },
+          }),
+          tools: { profile: "coding" },
+        };
+        await writeConfigFile(cfg);
+        admin = await gateway.openWs();
+        await connectOk(admin, { scopes: ["operator.admin"] });
+        const sessionKey = `agent:main:mcp-app-authority-${randomUUID()}`;
+        const created = await rpcReq<{ sessionId: string }>(admin, "sessions.create", {
+          agentId: "main",
+          key: sessionKey,
+        });
+        expect(created, JSON.stringify(created.error)).toMatchObject({ ok: true });
+        const sessionId = expectDefined(created.payload, "created authority session").sessionId;
         runtime = await getOrCreateSessionMcpRuntime({
           sessionId,
           sessionKey,
           workspaceDir: root,
-          cfg: mcpConfig({ authority: server }),
+          cfg,
         });
         const prepared = await prepareView(runtime, "authority", "mutate");
 
@@ -349,10 +365,26 @@ describe("MCP App standalone ticket authority", () => {
           getMcpAppViewLease(prepared.viewId, runtime),
           "live MCP App view",
         );
+        const authorizeAppInteraction = liveView.authorizeAppInteraction;
         liveView.authorizeAppInteraction = async () => false;
         await standalone(writerTicket, "revoked-writer", 403);
         await expectCalls('{"label":"standalone-writer"}\n');
+        liveView.authorizeAppInteraction = authorizeAppInteraction;
+
+        // The ticket keeps its view, but a later session deny still decides the call.
+        const denied = await rpcReq(admin, "sessions.patch", {
+          key: sessionKey,
+          toolOverrides: { mcpToolsDeny: { authority: ["mutate"] } },
+        });
+        expect(denied, JSON.stringify(denied.error)).toMatchObject({ ok: true });
+        const deniedCall = await standalone(writerTicket, "denied-writer", 403);
+        expect(await deniedCall.json()).toEqual({
+          ok: false,
+          error: "MCP App tool is denied by current policy",
+        });
+        await expectCalls('{"label":"standalone-writer"}\n');
       } finally {
+        admin?.terminate();
         writer?.terminate();
         reader?.terminate();
         await runtime?.dispose();

@@ -25,7 +25,8 @@ const enSessionNavigation = {
       deleteSessionTitle: "Delete this external session?",
       deleteSessionConfirm:
         "Make sure it isn’t in use elsewhere. Beamed sessions are deleted permanently. Sessions kept by another tool, such as Codex, are archived there and may be restorable.",
-      terminalUnavailable: "Terminal opening is unavailable for this session.",
+      terminalUnavailable:
+        "You can’t open this session in a terminal from this menu. Choose Open in OpenClaw instead.",
     },
     sessionSuggestions: {
       suggest: "Suggest",
@@ -38,10 +39,11 @@ const enSessionNavigation = {
       bootDraftRecovery: "Copy any text below before opening another session.",
       homeUnavailableTitle: "Start a session",
       homeUnavailableBody:
-        "This Home is unavailable. Start a new session, or open one from Sessions.",
+        "OpenClaw couldn’t open Home. Choose New session or open another session from Sessions.",
       startConversation: "New session",
       catalogShareUnavailable: "This shared session route is unavailable.",
-      catalogShareInvalid: "This {catalog} share URL is invalid.",
+      catalogShareInvalid:
+        "The session ID in this {catalog} link has the wrong length or characters. Ask whoever shared it for a fresh link.",
     },
   },
 } satisfies TranslationMap;

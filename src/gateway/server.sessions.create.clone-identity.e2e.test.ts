@@ -50,6 +50,9 @@ test.each(
   "sessions.create fences $operation Git effects when its identity is $identity",
   async ({ operation, identity }) => {
     const git = await fixture({ setupRecipe: false });
+    const remote = path.join(git.root, "remote.git");
+    await requireGit(remote, ["config", "uploadpack.allowFilter", "true"]);
+    await requireGit(remote, ["config", "uploadpack.allowAnySHA1InWant", "true"]);
     vi.stubEnv("OPENCLAW_STATE_DIR", git.root);
     vi.stubEnv("GH_TOKEN", "");
     vi.stubEnv("GITHUB_TOKEN", "");

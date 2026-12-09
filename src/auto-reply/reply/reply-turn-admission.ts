@@ -347,6 +347,7 @@ export async function admitReplyTurn(
                   {
                     allowPendingWorkspace: workspaceReadiness ? true : undefined,
                     providerReviewAcknowledgment: params.providerReviewAcknowledgment,
+                    ...(params.resetTriggered ? { purpose: "lifecycle-reset" as const } : {}),
                   },
                 );
                 if (archivedSessionError) {

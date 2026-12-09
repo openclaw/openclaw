@@ -35,7 +35,7 @@ import {
 } from "../github-publication-availability.js";
 import { refreshManagedWorkspaceBase } from "../github-publication-base-refresh.js";
 import { GitHubPublicationKnownFailure } from "../github-publication-failure.js";
-import { performSessionGitHubInspection } from "../github-publication-inspect.js";
+import { performSelectedGitHubPullRequestAction } from "../github-publication-inspect.js";
 import {
   GitHubToolCommentParamsSchema,
   postSessionGitHubProjectItem,
@@ -43,6 +43,10 @@ import {
 } from "../github-publication-issue.js";
 import { readParticipantPublicationAuthority } from "../github-publication-participation.js";
 import { readGitHubPublicationReadiness } from "../github-publication-readiness.js";
+import {
+  GitHubToolRebaseParamsSchema,
+  type GitHubToolRebaseParams,
+} from "../github-publication-rebase.js";
 import { isGitHubPublicationSuperseded } from "../github-publication-relevance.js";
 import {
   prepareGitHubPublicationRequesterV2,
@@ -71,7 +75,9 @@ import { resolveWriteScopedManagedWorktree } from "./worktrees.js";
 type SessionGitHubMethod = Extract<keyof GatewayCoreRequestParams, `sessions.github.${string}`>;
 type SessionGitHubMethodParams<Method extends SessionGitHubMethod> =
   | GatewayCoreRequestParams[Method]
-  | (Method extends "sessions.github.action" ? GitHubToolCommentParams : never);
+  | (Method extends "sessions.github.action"
+      ? GitHubToolCommentParams | GitHubToolRebaseParams
+      : never);
 
 const validateGitHubAction: Validator<SessionGitHubMethodParams<"sessions.github.action">> = (
   params,
@@ -81,7 +87,8 @@ const validateGitHubAction: Validator<SessionGitHubMethodParams<"sessions.github
   return (
     valid ||
     (getGatewayToolCallerIdentity() !== undefined &&
-      Value.Check(GitHubToolCommentParamsSchema, params))
+      (Value.Check(GitHubToolCommentParamsSchema, params) ||
+        Value.Check(GitHubToolRebaseParamsSchema, params)))
   );
 };
 const GITHUB_OPTIONS_TIMEOUT_MS = 5_000;
@@ -240,8 +247,8 @@ export const sessionsGitHubHandlers: GatewayRequestHandlers = {
         await performSessionGitHubPreparation({ ...options, params });
         return;
       }
-      if (params.action === "inspect_pr") {
-        await performSessionGitHubInspection({ ...options, params });
+      if (params.action === "inspect_pr" || params.action === "rebase") {
+        await performSelectedGitHubPullRequestAction({ ...options, params });
         return;
       }
       if (params.action !== "refresh_base") {

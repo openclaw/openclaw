@@ -43,6 +43,10 @@ import {
   setSecretsRuntimeSourceSnapshotIfCurrent,
 } from "../secrets/runtime-state.js";
 import { sessionChanges } from "../sessions/session-row-changes.js";
+import {
+  setCanonicalUserProfileDisplayName,
+  setCanonicalUserProfileRole,
+} from "../state/user-profile-writes.js";
 import { linkEmail, setDisplayName } from "../state/user-profile-writes.worker.js";
 import { ensureProfileForEmail } from "../state/user-profiles.js";
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
@@ -405,7 +409,7 @@ it("reuses descendants after parent progress while keeping inherited models curr
   });
 });
 
-it("refreshes profile display fields on selected live and archived rows without rereading entries", async () => {
+it("refreshes profile displays without rereads and fences disclosure only for sharing changes", async () => {
   await withOpenClawTestState({ scenario: "minimal" }, async () => {
     const cfg = { agents: { entries: { main: {} } } };
     const owner = ensureProfileForEmail("owner@example.com");
@@ -435,8 +439,11 @@ it("refreshes profile display fields on selected live and archived rows without 
 
     await list(allPeople, true);
     const reads = vi.spyOn(materialization, "readSessionRowEntry");
+    const beforeRename = projection.disclosureRevision;
+    expect(beforeRename).toBeDefined();
     setDisplayName(owner.id, "Current owner");
-    setDisplayName(participant.id, "Current participant");
+    await setCanonicalUserProfileDisplayName(participant.id, "Current participant");
+    expect(projection.disclosureRevision).toBe(beforeRename);
     const result = await list(allPeople, true);
     expect(result.owners?.map((actor) => actor.label)).toEqual(["Current owner"]);
     expect(result.people).toEqual([
@@ -464,7 +471,9 @@ it("refreshes profile display fields on selected live and archived rows without 
       }
     }
     expect(reads).not.toHaveBeenCalled();
+    const beforeMerge = projection.disclosureRevision;
     linkEmail("participant@example.com", owner.id);
+    expect(projection.disclosureRevision).not.toBe(beforeMerge);
     const merged = await list({
       ...allPeople,
       profileRelation: { profileId: participant.id, relationship: "involving" },
@@ -473,6 +482,10 @@ it("refreshes profile display fields on selected live and archived rows without 
     expect(merged.people).toEqual([expectedPerson(owner.id, "Current owner")]);
     expect(merged.sessions.every((row) => row.participants === undefined)).toBe(true);
     expect(reads).not.toHaveBeenCalled();
+
+    const beforeRole = projection.disclosureRevision;
+    await setCanonicalUserProfileRole(owner.id, "guest");
+    expect(projection.disclosureRevision).not.toBe(beforeRole);
   });
 });
 

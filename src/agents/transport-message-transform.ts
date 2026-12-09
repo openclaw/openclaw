@@ -3,8 +3,11 @@
  * unsafe failed turns, maps tool-call ids across model boundaries, and fills
  * strict provider tool-result gaps when supported.
  */
-import type { AiTransformTransportMessages } from "@openclaw/ai";
-import { prepareModelBoundThinkingReplay } from "@openclaw/ai/internal/anthropic";
+import { getAiTransportHost, type AiTransformTransportMessages } from "@openclaw/ai";
+import {
+  prepareModelBoundThinkingReplay,
+  withoutAnthropicProgressUpdateSignature,
+} from "@openclaw/ai/internal/anthropic";
 import { OPENAI_RESPONSES_APIS } from "@openclaw/ai/internal/openai-responses-payload-policy";
 import {
   boundToolCallArgumentsForReplay,
@@ -44,6 +47,7 @@ export function transformTransportMessages(
     : DEFAULT_MISSING_TOOL_RESULT_TEXT;
   const toolCallIdMap = new Map<string, string>();
   const thinkingReplay = prepareModelBoundThinkingReplay(model);
+  const immutable = getAiTransportHost().immutableData;
   let hasCrossModelAsyncCalls = false;
   const transformed = messages.map((msg) => {
     if (msg.role === "toolResult") {
@@ -72,7 +76,7 @@ export function transformTransportMessages(
         : result;
     }
     if (msg.role === "user") {
-      return projectLegacyRuntimeContextMessage(msg);
+      return projectLegacyRuntimeContextMessage(msg, immutable);
     }
     if (msg.role !== "assistant") {
       return msg;
@@ -107,7 +111,15 @@ export function transformTransportMessages(
         continue;
       }
       if (block.type === "text") {
-        content.push(isSameModel ? block : { type: "text", text: block.text });
+        if (isSameModel) {
+          content.push(
+            modelBoundThinkingReplayMode === "drop"
+              ? withoutAnthropicProgressUpdateSignature(block)
+              : block,
+          );
+        } else {
+          content.push({ type: "text", text: block.text });
+        }
         continue;
       }
       if (block.type !== "toolCall") {

@@ -1,18 +1,18 @@
 import { createSandboxPersistentExecOwner } from "../agents/sandbox/persistent-exec.js";
-import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { cronStoreKey } from "../cron/store/key.js";
 import { cronStreamScheduleKey } from "../cron/stream-schedule.js";
 import type { CronStoredJob } from "../cron/types.js";
 import type { GatewayScheduler } from "../infra/gateway-scheduler.js";
 import type { CronStreamOwnerParams } from "./cron-stream-owner-types.js";
 import { prepareCronStreamSandboxAuthority } from "./cron-stream-sandbox-authority.js";
+import type { GatewayRequestContext } from "./server-methods/types.js";
 
 /** Adapts the cron source owner to the sandbox's persistent-process custody owner. */
 export function createCronStreamSandboxExecutor(params: {
   scheduler: GatewayScheduler;
   storePath: string;
   storeKey?: string;
-  getRuntimeConfig: () => OpenClawConfig;
+  resolveGatewayContext?: () => GatewayRequestContext | undefined;
   getJob: (id: string) => CronStoredJob | undefined;
   assertCurrent: () => void;
 }) {
@@ -47,9 +47,13 @@ export function createCronStreamSandboxExecutor(params: {
         throw new Error("Sandbox stream source changed before execution.");
       }
     };
+    const context = params.resolveGatewayContext?.();
+    if (!context) {
+      throw new Error("Sandbox stream requires its live Gateway context.");
+    }
     const authority = await prepareCronStreamSandboxAuthority({
       job,
-      getRuntimeConfig: params.getRuntimeConfig,
+      context,
       assertCurrent,
       signal: input.signal,
     });

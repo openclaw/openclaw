@@ -316,6 +316,7 @@ async function synchronizeSelectedSessionMessageSubscription(
               state.connected &&
               canSubscribeSessionApprovals(state.hello, state.client?.instanceId, state.selfUser),
             initialHistory: params ? initialHistory : undefined,
+            signal,
           },
           opts?.beforeHello ? { beforeHello: true } : undefined,
         );

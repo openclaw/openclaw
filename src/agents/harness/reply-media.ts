@@ -18,7 +18,7 @@ export function bindHarnessReplyMedia(params: {
     cfg: params.config ?? {},
     workspaceDir: attempt.workspaceDir,
     agentId: attempt.agentId,
-    sessionKey: attempt.sessionKey ?? attempt.sessionId,
+    sessionKey: attempt.sandboxSessionKey ?? attempt.sessionKey ?? attempt.sessionId,
     messageProvider: attempt.messageChannel ?? attempt.messageProvider,
     accountId: attempt.agentAccountId,
     groupId: attempt.groupId ?? undefined,

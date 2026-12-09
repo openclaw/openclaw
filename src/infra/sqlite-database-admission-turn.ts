@@ -79,11 +79,11 @@ function prepareAdmissionTurn(
         assertCurrent();
         keys.add(`family:${physical}`);
       }
-      const readIdentities = new Map(prepared?.readIdentities);
       for (const location of locations) {
         // Discovery returns physical facts; an explicit read scope still requests FIFO custody.
+        const identityHint = prepared?.readIdentities?.get(location);
         if (
-          (typeof preparationSource === "function" || !prepared?.readIdentities?.has(location)) &&
+          (typeof preparationSource === "function" || !identityHint) &&
           hasPublishedSchema(location)
         ) {
           continue;
@@ -92,7 +92,7 @@ function prepareAdmissionTurn(
         try {
           identity = await prepareSqliteDatabaseAdmissionAsync({
             location,
-            identity: prepared?.readIdentities?.get(location),
+            identity: identityHint,
             assertCurrent,
           });
         } catch (error) {
@@ -105,14 +105,13 @@ function prepareAdmissionTurn(
         assertCurrent();
         keys.add(`path:${canonicalPath}`);
         if (identity) {
-          readIdentities.set(location, identity);
           keys.add(`${identity.key}:${identity.birthtime ?? ""}`);
         }
         if (!identity || !hasSqliteDatabaseSchemaAdmissionForIdentity(identity)) {
           keys.add(`family:${path.dirname(canonicalPath)}`);
         }
       }
-      return { turn: reserveAdmissionTurn(keys), prepared: { readIdentities } };
+      return reserveAdmissionTurn(keys);
     } finally {
       turns.discovering--;
     }
@@ -139,7 +138,7 @@ export function acquireSqliteDatabaseAdmissionTurn(
   ) {
     return undefined;
   }
-  return prepareAdmissionTurn(paths, families, prepared, assertCurrent).then(async ({ turn }) => {
+  return prepareAdmissionTurn(paths, families, prepared, assertCurrent).then(async (turn) => {
     await turn?.ready;
     return turn?.release ?? (() => {});
   });
@@ -148,24 +147,21 @@ export function acquireSqliteDatabaseAdmissionTurn(
 /** Known database locators are captured by their task owner before dispatch, never inferred from IPC. */
 export function runWithSqliteDatabaseAdmissionTurn<T>(
   locations: readonly string[],
-  operation: (prepared?: PreparedSqliteReadAdmission) => Promise<T>,
+  operation: () => Promise<T>,
   families: readonly string[] = [],
   signal?: AbortSignal,
   prepared?: AdmissionPreparation,
   assertCurrent?: () => void,
 ): Promise<T> {
   if (current.getStore()?.active || !canShareSqliteDatabaseAdmissions()) {
-    return typeof prepared === "function" ? prepared().then(operation) : operation(prepared);
+    return typeof prepared === "function" ? prepared().then(() => operation()) : operation();
   }
-  const run = (
-    turn: ReturnType<typeof reserveAdmissionTurn>,
-    facts: PreparedSqliteReadAdmission | undefined,
-  ) => {
+  const run = (turn?: ReturnType<typeof reserveAdmissionTurn>) => {
     // Warm dispatch can lose schema admission while queued; nested work still belongs to this turn.
     const scope: AdmissionTurnScope = { active: true };
     return current.run(scope, async () => {
       try {
-        return await operation(facts);
+        return await operation();
       } finally {
         scope.active = false;
         turn?.release();
@@ -173,25 +169,23 @@ export function runWithSqliteDatabaseAdmissionTurn<T>(
     });
   };
   if (!turns.discovering && !prepared && !families.length && locations.every(hasPublishedSchema)) {
-    return run(undefined, undefined);
+    return run();
   }
   const assertPreparing = () => {
     signal?.throwIfAborted();
     assertCurrent?.();
   };
-  return prepareAdmissionTurn(locations, families, prepared, assertPreparing).then(
-    ({ turn, prepared: facts }) => {
-      if (!turn) {
-        return run(undefined, facts);
-      }
-      return racePromiseWithAbortSignal(turn.ready, signal, (aborted) => aborted.reason).then(
-        () => run(turn, facts),
-        (error: unknown) => {
-          // A cancelled waiter still carries its predecessors for later reservations.
-          void turn.ready.then(turn.release);
-          throw error;
-        },
-      );
-    },
-  );
+  return prepareAdmissionTurn(locations, families, prepared, assertPreparing).then((turn) => {
+    if (!turn) {
+      return run();
+    }
+    return racePromiseWithAbortSignal(turn.ready, signal, (aborted) => aborted.reason).then(
+      () => run(turn),
+      (error: unknown) => {
+        // A cancelled waiter still carries its predecessors for later reservations.
+        void turn.ready.then(turn.release);
+        throw error;
+      },
+    );
+  });
 }

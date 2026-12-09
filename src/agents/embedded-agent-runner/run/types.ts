@@ -281,6 +281,7 @@ export type EmbeddedRunAttemptParams = EmbeddedRunAttemptBase & {
   permissionChange?: {
     readonly owner: object;
     readonly baseExecOverrides: Readonly<NonNullable<RunEmbeddedAgentParams["execOverrides"]>>;
+    readonly fullAccessConsentSessionId?: string;
     readonly notice?: string;
     request: (
       mode: NonNullable<RunEmbeddedAgentParams["permissionMode"]> | null,
@@ -302,6 +303,8 @@ export type EmbeddedRunAttemptParams = EmbeddedRunAttemptBase & {
   toolAuthProfileStore?: AuthProfileStore;
   modelRegistry: ModelRegistry;
   thinkLevel: ThinkLevel;
+  /** On host-prepared plugin routes, the admitted effort before host defaults or retry adjustments. */
+  requestedThinkLevel?: ThinkLevel;
   fastMode?: EmbeddedRunFastModeParam;
   /** True when this attempt is running the auto fast-mode policy. */
   fastModeAuto?: boolean;

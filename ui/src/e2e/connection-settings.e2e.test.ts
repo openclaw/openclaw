@@ -46,7 +46,10 @@ suite.define(() => {
       await host.waitFor();
       const top = await host.evaluate((element) => element.getBoundingClientRect().top);
       await gateway.rejectDeferred("last-heartbeat", { message: "Ping failed" });
-      await page.getByRole("status").filter({ hasText: "Last ping failed." }).waitFor();
+      await page
+        .getByRole("status")
+        .filter({ hasText: /^The last Gateway ping failed\. OpenClaw will try again\.$/ })
+        .waitFor();
       expect(await host.evaluate((element) => element.getBoundingClientRect().top)).toBe(top);
     });
   });

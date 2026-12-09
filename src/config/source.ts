@@ -89,9 +89,9 @@ export function createConfigSource(opts: {
         acceptedRevision = revision;
       }
     },
-    readSnapshot(current = observation): Promise<ConfigFileSnapshot> {
+    readSnapshot(current = observation, read = opts.readSnapshot): Promise<ConfigFileSnapshot> {
       // All consumers of an observation share its resolved bytes and include provenance.
-      return (current.snapshot ??= opts.readSnapshot());
+      return (current.snapshot ??= read());
     },
     observePaths: files.observePaths,
     acceptPaths: files.acceptPaths,

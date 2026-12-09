@@ -223,10 +223,10 @@ export function isPreparedReservationWithinCapacity(
   if (!owned) {
     return false;
   }
-  // Cleanup retains capacity for new allocations without retiring an already leased reserve.
-  const reserved = owned.leaseId
-    ? reservations.filter((row) => row.cleanupOrder === 1)
-    : reservations;
+  const reserved =
+    owned.leaseId || owned.state === "provisioning"
+      ? reservations.filter((row) => row.cleanupOrder === 1)
+      : reservations;
   const index = reserved.findIndex((row) => row.environmentId === input.environmentId);
   if (index < 0 || index >= input.maxTotal) {
     return false;

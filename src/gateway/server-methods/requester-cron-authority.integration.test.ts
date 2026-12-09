@@ -3,7 +3,10 @@ import path from "node:path";
 import { expectDefined } from "@openclaw/normalization-core";
 import { describe, expect, it, vi } from "vitest";
 import { awaitGateBeforeSettlement, createDeferred } from "../../../test/helpers/promise.js";
-import { resolveAdmittedRunActiveAssertion } from "../../agents/admitted-run-context.js";
+import {
+  resolveAdmittedRunActiveAssertion,
+  type AdmittedRunOperatorAuthority,
+} from "../../agents/admitted-run-context.js";
 import { bindCronManagementGrant } from "../../agents/cron-creator-authority-context.js";
 import * as hostFileWrite from "../../agents/host-file-write.js";
 import { makeSettledChild } from "../../agents/subagents/announce/subagent-announce.requester-settle-wake.test-support.js";
@@ -29,9 +32,13 @@ import {
   clearGatewayContextResolver,
 } from "../../plugins/runtime/gateway-request-scope.js";
 import { captureOpenClawStateWorkerContext } from "../../state/openclaw-state-worker-context.js";
+import { ensureCanonicalGatewayOwnerProfile } from "../../state/user-profile-writes.js";
 import type { AgentRuntimeIdentity } from "../agent-runtime-identity-token.js";
+import { captureAgentTurnPrincipal } from "../agent-turn/principal.js";
 import { revokeMcpLoopbackClientGrant } from "../mcp-grant-store.js";
 import { closeMcpLoopbackServer, ensureMcpLoopbackServer } from "../mcp-http.js";
+import { prepareGatewayOperatorRunAuthority } from "../operator-run-authority.js";
+import { recoveryFixture } from "../operator-run-recovery.test-support.js";
 import { dispatchGatewayRequestInProcess } from "../server-in-process-dispatch.js";
 import {
   coreGatewayHandlers,
@@ -66,6 +73,7 @@ async function withSuccessor<T>(
   admin: boolean | "channel-owner",
   run: RequesterRun<T>,
   personalProfileId?: string,
+  operatorAuthority?: AdmittedRunOperatorAuthority,
 ) {
   const originalRunId = "original-requester";
   const requesterTurn = {
@@ -99,8 +107,11 @@ async function withSuccessor<T>(
   if (admin === "channel-owner") {
     setRuntimeConfigSnapshot({ ...cfg, commands: { ownerAllowFrom: ["discord:owner-1"] } });
   }
-  await inRun(originalRunId, admitted && { ...admitted, personalProfileId }, () =>
-    markRequesterTurnYieldedWithAuthority({ ...requesterTurn, runs, transfer }),
+  await inRun(
+    originalRunId,
+    admitted && { ...admitted, personalProfileId },
+    () => markRequesterTurnYieldedWithAuthority({ ...requesterTurn, runs, transfer }),
+    operatorAuthority,
   );
   await settleRequesterTurnAfterSessionSpawns({
     ...requesterTurn,
@@ -157,6 +168,7 @@ async function withSuccessor<T>(
         );
         return await run(identity, admittedRun, creator);
       },
+      operatorAuthority,
     ),
   );
 }
@@ -608,10 +620,25 @@ describe("automation stream exec policy at persistence", () => {
         }
         return [];
       }, config);
-      const operator = createSyntheticPluginRuntimeClient({ scopes: ["operator.admin"] });
-      // The connection boundary admits an ordinary local operator; mutations
-      // below still run through a separately admitted agent identity.
-      operator.internal = { isLocalClient: true, operatorRoleActor: { kind: "system" } };
+      const owner = await ensureCanonicalGatewayOwnerProfile("Stream policy owner");
+      const requester = await recoveryFixture(stateDir, owner.id, {
+        context: fixture.context,
+        config,
+        sessionKey: SESSION,
+        sessionId: SESSION_ID,
+        localOperator: true,
+        sourceIngress: "internal",
+      });
+      const operator = requester.client;
+      const liveRequester = expectDefined(
+        await prepareGatewayOperatorRunAuthority({
+          client: expectDefined(captureAgentTurnPrincipal(operator), "requester principal"),
+          context: fixture.context,
+          sourceAuthority: null,
+        }),
+        "live stream requester",
+      );
+      using _ = { [Symbol.dispose]: liveRequester.release };
       const rpc = <T>(method: string, params: unknown) =>
         withoutGatewayToolCallerIdentity(() =>
           dispatchGatewayRequestInProcess<T>(method, params, {
@@ -726,13 +753,14 @@ describe("automation stream exec policy at persistence", () => {
         }
       };
       if (stored) {
-        await withSuccessor(true, exercise);
+        await withSuccessor(true, exercise, undefined, liveRequester.authority);
       } else {
         const runId = "stream-policy-creator";
         await inRun(
           runId,
           expectDefined(admission(runId, operator), "local stream creator admission"),
           exercise,
+          liveRequester.authority,
         );
       }
       if (pendingLegacyApprovals) {

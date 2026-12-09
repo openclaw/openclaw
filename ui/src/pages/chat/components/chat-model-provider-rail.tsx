@@ -4,7 +4,6 @@ import {
   type ProviderPresentation,
 } from "../../../components/provider-icon-data.ts";
 import { Icon } from "../../../components/solid/icon.tsx";
-import { useScrollState } from "../../../components/solid/scroll-state.ts";
 import { t } from "../../../lib/reactive/i18n.ts";
 import { createMediaQuery } from "../../../lib/reactive/platform.ts";
 import { createTabList } from "../../../lib/tabs.ts";
@@ -14,16 +13,13 @@ import { loadModelProviderOrder, saveModelProviderOrder } from "./model-provider
 export function ChatModelProviderRail(props: {
   providers: string[];
   favorites?: boolean;
-  mobile?: boolean;
-  activeSurface?: boolean;
   presentation: (provider: string) => ProviderPresentation | undefined;
   targets: readonly { id: string; label: string }[];
   active?: string;
   disabled: boolean;
   onSelect: (provider: string) => void;
 }) {
-  const narrow = createMediaQuery("(max-width: 640px)");
-  const horizontal = () => props.mobile || narrow();
+  const horizontal = createMediaQuery("(max-width: 640px)");
   const [order, setOrder] = createSignal(loadModelProviderOrder());
   const providers = createMemo(() => [
     ...order().filter((id) => props.providers.includes(id)),
@@ -65,29 +61,11 @@ export function ChatModelProviderRail(props: {
     saveModelProviderOrder(next);
     announce(`${providerDisplayLabel(id, props.presentation(id))}, ${to + 1} / ${next.length}`);
   };
-  const scrollState = useScrollState(true, true, { revision: items });
   const tabs = createTabList(
-    () => ({
-      active: props.mobile && !props.activeSurface ? null : (props.active ?? null),
-      onSelect: (id) => props.onSelect(id),
-    }),
+    () => ({ active: props.active ?? null, onSelect: (id) => props.onSelect(id) }),
     () => items().map(({ id }) => ({ value: id, disabled: props.disabled })),
     () => root,
-    {
-      revealActive: (tab) => {
-        if (!props.mobile) {
-          tab.scrollIntoView({ block: "nearest", inline: "nearest" });
-          return;
-        }
-        const rail = root.getBoundingClientRect();
-        const icon = tab.getBoundingClientRect();
-        const offset =
-          icon.left < rail.left ? icon.left - rail.left : Math.max(0, icon.right - rail.right);
-        if (offset) {
-          root.scrollBy({ left: offset });
-        }
-      },
-    },
+    { revealActive: true },
   );
   const shift = (id: string) => {
     const current = drag();
@@ -109,7 +87,7 @@ export function ChatModelProviderRail(props: {
   return (
     <>
       <div
-        ref={[(element) => (root = element), scrollState]}
+        ref={(element) => (root = element)}
         class="chat-controls__provider-rail"
         data-dragging={drag() ? "" : undefined}
         style={{

@@ -166,6 +166,17 @@ it.each(["chromium", "webkit"] as const)(
         ),
       ).toBe(true);
       expect(await composer.inputValue()).toBe("Keep this draft available beside the app.");
+      await page.getByRole("button", { name: "Close tab: Excalidraw", exact: true }).click();
+      await expect.poll(() => host.getAttribute("display-mode")).toBe("inline");
+      await host.evaluate((view) => {
+        const row = view.closest(".chat-virtual-row")!;
+        const marker = document.createComment("move");
+        row.parentNode!.replaceChild(marker, row);
+        marker.parentNode!.insertBefore(row, marker);
+        marker.remove();
+      });
+      await app.getByRole("button", { name: "Edit", exact: true }).click();
+      await expect.poll(() => host.getAttribute("data-sidebar-ready")).toBe("");
     } finally {
       await context.close();
       await browser.close();

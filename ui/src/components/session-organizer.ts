@@ -3,6 +3,7 @@ import {
   serializeSidebarEntry,
   type SidebarZoneEntry,
 } from "../app-navigation.ts";
+import { retryControlUiImport } from "../app/stale-chunk-reload.ts";
 import {
   readSessionDragData,
   readSidebarSectionDragData,
@@ -73,7 +74,7 @@ export class SessionOrganizer {
     scope: SidebarSessionMutationScope,
   ): Promise<SessionOrganizerOperations | null> {
     try {
-      return await import("./session-organizer-operations.runtime.ts");
+      return await retryControlUiImport(() => import("./session-organizer-operations.runtime.ts"));
     } catch (error) {
       this.deps.sessionData.publishSessionMutationError(scope, error);
       return null;

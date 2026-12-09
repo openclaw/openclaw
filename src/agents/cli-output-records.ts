@@ -568,7 +568,7 @@ export function parseClaudeCliJsonlResult(params: {
       return null;
     }
     // Tool-only turns may have an empty result and still carry continuity and usage.
-    text = unwrapNestedCliResultText(params.parsed.result).trim();
+    text = unwrapNestedCliResultText(params.parsed.result).trimEnd();
   }
   const childReceipt = isClaudeStreamJsonDialect(params)
     ? params.parsed.openclaw_child_runs

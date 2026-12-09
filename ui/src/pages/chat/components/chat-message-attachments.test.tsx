@@ -1,5 +1,6 @@
 import { expectDefined } from "@openclaw/normalization-core";
 /* @vitest-environment jsdom */
+import { getAllByRole, getByRole } from "@solidjs/testing-library";
 import { createMemo, createSignal } from "solid-js";
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { makeStallingStream } from "../../../../../src/infra/http-body.test-support.js";
@@ -296,6 +297,31 @@ describe("attachment sidebar source ownership", () => {
 
     expect(container.querySelector("openclaw-chat-svg-attachment")).not.toBeNull();
     expect(imageNode()).toBeNull();
+  });
+
+  it("names Retry for each unavailable SVG without naming other attachment retries", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () => Response.json({ available: false, retryable: true })),
+    );
+    draw([
+      svgAttachment("/workspace/chart.svg", "chart.svg"),
+      svgAttachment("/workspace/map.svg", "map.svg"),
+      makeAttachment("/workspace/notes.txt", "notes.txt", "text/plain"),
+    ]);
+
+    const retryButtons = () => getAllByRole(container, "button", { name: /^Retry(?: |$)/u });
+    await waitForSolid(() => expect(retryButtons()).toHaveLength(3));
+    expect(
+      ["Retry chart.svg", "Retry map.svg", "Retry"].map((name) =>
+        getByRole(container, "button", { name }),
+      ),
+    ).toEqual(retryButtons());
+    expect(retryButtons().map((button) => button.textContent?.trim())).toEqual([
+      "Retry",
+      "Retry",
+      "Retry",
+    ]);
   });
 
   it("does not let an SVG-shaped label override a document MIME type", () => {

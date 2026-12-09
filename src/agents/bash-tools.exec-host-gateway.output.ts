@@ -148,6 +148,7 @@ export function buildGatewayExecAllowlistDeniedMessage(evaluation: ExecAllowlist
 
 export function buildGatewayExecApprovalDeniedToolResult(params: {
   approvalId?: string;
+  policyDenied?: boolean;
   deniedReason: string;
   command: string;
   cwd: string;
@@ -161,6 +162,7 @@ export function buildGatewayExecApprovalDeniedToolResult(params: {
     details: {
       status: "failed",
       exitCode: null,
+      ...(params.policyDenied === false ? {} : { code: "SYSTEM_RUN_DENIED" }),
       durationMs: 0,
       aggregated: text,
       timedOut: params.deniedReason.includes("timeout"),
@@ -224,9 +226,14 @@ export function publishGatewayGuardianReview(
 export function createGatewayExecDenial(
   params: Pick<ProcessGatewayAllowlistParams, "command" | "workdir">,
 ) {
-  return (deniedReason: string, approvalId?: string): ProcessGatewayAllowlistResult => ({
+  return (
+    deniedReason: string,
+    approvalId?: string,
+    { policyDenied = true } = {},
+  ): ProcessGatewayAllowlistResult => ({
     deniedResult: buildGatewayExecApprovalDeniedToolResult({
       approvalId,
+      policyDenied,
       deniedReason,
       command: params.command,
       cwd: params.workdir,

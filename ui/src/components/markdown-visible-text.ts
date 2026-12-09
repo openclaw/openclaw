@@ -26,6 +26,8 @@ type VisibleTextOptions = Pick<MarkdownRenderOptions, "mode"> & {
   assistant?: boolean;
   userSkillCommands?: readonly SlashCommandDef[];
 };
+type SessionLinkReference = { key: string; href: string };
+type VisibleTexts = { texts: readonly string[]; sessionLinks: readonly SessionLinkReference[] };
 const visibleTexts = new WeakMap<
   object,
   {
@@ -33,7 +35,7 @@ const visibleTexts = new WeakMap<
     document: boolean;
     assistant: boolean;
     userSkillCommands: VisibleTextOptions["userSkillCommands"];
-    texts: readonly string[];
+    visible: VisibleTexts;
   }
 >();
 
@@ -41,12 +43,21 @@ function collectVisibleText(
   tokens: readonly Token[],
   parts: string[],
   trees: [number, string][] | undefined,
+  sessionLinks: SessionLinkReference[],
 ): void {
   for (const token of tokens) {
     switch (token.type) {
       case "inline":
-        collectVisibleText(token.children ?? [], parts, trees);
+        collectVisibleText(token.children ?? [], parts, trees, sessionLinks);
         break;
+      case "link_open": {
+        const key = String(token.attrGet("data-session-key") ?? "");
+        const href = String(token.attrGet("data-session-href") ?? "");
+        if (key || href) {
+          sessionLinks.push({ key, href });
+        }
+        break;
+      }
       case "text":
       case "skill_reference":
       case "hex_color":
@@ -100,7 +111,7 @@ export function markdownVisibleTexts(
   owner: unknown,
   markdown: string,
   options: VisibleTextOptions = {},
-): readonly string[] {
+): VisibleTexts {
   // Recovered views may wrap the same saved message in a new expansion. Its
   // immutable source owns the selected mention offsets for these exact bytes.
   const prepared = options.prepared?.displayMarkdown === markdown ? options.prepared : undefined;
@@ -117,8 +128,9 @@ export function markdownVisibleTexts(
     cached.assistant === assistant &&
     cached.userSkillCommands === options.userSkillCommands
   ) {
-    return cached.texts;
+    return cached.visible;
   }
+  const sessionLinks: SessionLinkReference[] = [];
   let raw = markdown;
   let tree: string | undefined;
   // Selected mention offsets belong to the same immutable message as this cache.
@@ -151,7 +163,7 @@ export function markdownVisibleTexts(
       });
       environment.humanMentionTokens = selected.tokens;
       const trees: [number, string][] | undefined = assistant ? [] : undefined;
-      collectVisibleText(parser.parse(source, environment), parts, trees);
+      collectVisibleText(parser.parse(source, environment), parts, trees, sessionLinks);
       raw = parts.join("");
       if (trees?.length) {
         for (const [index, text] of trees) {
@@ -167,14 +179,15 @@ export function markdownVisibleTexts(
   if (tree !== undefined && tree !== raw) {
     texts.push(tree.normalize("NFC"));
   }
+  const visible = { texts, sessionLinks };
   if (cacheOwner) {
     visibleTexts.set(cacheOwner, {
       markdown,
       document,
       assistant,
       userSkillCommands: options.userSkillCommands,
-      texts,
+      visible,
     });
   }
-  return texts;
+  return visible;
 }

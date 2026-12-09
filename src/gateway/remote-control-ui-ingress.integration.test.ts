@@ -452,6 +452,23 @@ describe("remote Control UI ingress production composition", () => {
       assistantAgentId: "main",
       assistantAvatar: expect.stringContaining("/claw/avatar/main"),
     });
+    const credentialed = await ingress!.request({
+      surface: "control-ui",
+      method: "HEAD",
+      pathAndQuery: configPath,
+      headers: [
+        ["authorization", "Basic cHJvb2Y6cHJvb2Y="],
+        ["x-openclaw-gateway-authorization", `Bearer ${SHARED_TOKEN}`],
+      ],
+      signal: grantLifetime.signal,
+    });
+    expect(credentialed.response.status).toBe(401);
+    expect(credentialed.response.headers.has("X-OpenClaw-Gateway-Authorization-Accepted")).toBe(
+      false,
+    );
+    expect(credentialed.response.headers.get("X-OpenClaw-Gateway-Authorization-Rejected")).toBe(
+      "v1",
+    );
     for (const pathname of [configPath, imagePaths[2]!]) {
       await expectStatus(fetch(`${directOrigin}${pathname}`), 401);
     }

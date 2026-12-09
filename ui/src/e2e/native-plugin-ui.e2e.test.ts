@@ -733,9 +733,12 @@ suite.define(() => {
       await waitForPendingPluginInitializer(page);
       await page.clock.fastForward(15_000);
       await page
-        .getByText("Plugin UI initialization timed out. Check the plugin and reload its UI.", {
-          exact: false,
-        })
+        .getByText(
+          "The plugin’s interface took too long to load. Check the plugin and select Retry.",
+          {
+            exact: false,
+          },
+        )
         .waitFor();
       await expect.poll(() => reload.isEnabled()).toBe(true);
       await returnFromCustomizeUi(page);

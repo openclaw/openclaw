@@ -49,7 +49,11 @@ import {
   type FeishuReplyDeliveryResultWithFinalization,
   type FeishuReplyDeliverySource,
 } from "./reply-delivery-result.js";
-import { streamingStartBackoffUntilByAccount } from "./reply-dispatcher-state.js";
+import {
+  activeFeishuReplySenders,
+  streamingStartBackoffUntilByAccount,
+  type FeishuActiveReplySender,
+} from "./reply-dispatcher-state.js";
 import { getFeishuRuntime } from "./runtime.js";
 import {
   chunkFeishuCardMarkdown,
@@ -59,7 +63,7 @@ import {
 } from "./send.js";
 import { FeishuStreamingSession } from "./streaming-card.js";
 import { queueFeishuStreamingUpdate } from "./streaming-update.js";
-import { resolveReceiveIdType } from "./targets.js";
+import { normalizeFeishuTarget, resolveReceiveIdType } from "./targets.js";
 import { addTypingIndicator, removeTypingIndicator, type TypingIndicatorState } from "./typing.js";
 
 function mergeStreamingFinalText(
@@ -111,6 +115,7 @@ type CreateFeishuReplyDispatcherParams = {
   runtime: RuntimeEnv;
   chatId: string;
   sendTarget: string;
+  sourceTarget?: string;
   allowReasoningPreview?: boolean;
   replyToMessageId?: string;
   typingTargetMessageId?: string;
@@ -1331,10 +1336,67 @@ export function createFeishuReplyDispatcher(params: CreateFeishuReplyDispatcherP
     onError: handleDeliveryError as NonNullable<ChannelInboundTurnPlan["delivery"]["onError"]>,
   };
 
+  const activeReplyKey = params.sessionKey
+    ? JSON.stringify([account.accountId, params.sessionKey])
+    : undefined;
+  const currentSendTarget = normalizeFeishuTarget(sendTarget) ?? sendTarget;
+  const sourceTarget = normalizeFeishuTarget(params.sourceTarget ?? sendTarget);
+  const sendMessageToolReply: FeishuActiveReplySender = async (send) => {
+    const target = normalizeFeishuTarget(send.to);
+    const implicitSourceReply =
+      send.replyToIdSource === "implicit" &&
+      !send.replyInThread &&
+      send.replyToMessageId === replyToMessageId;
+    if (
+      (target !== currentSendTarget && target !== chatId && target !== sourceTarget) ||
+      (!implicitSourceReply &&
+        (send.replyToMessageId !== sendReplyToMessageId ||
+          send.replyInThread !== Boolean(effectiveReplyInThread)))
+    ) {
+      return undefined;
+    }
+    // Claim before any await so parallel final sends cannot overwrite one another.
+    if (activeReplyKey) {
+      activeFeishuReplySenders.delete(activeReplyKey);
+    }
+    let result = await delivery.deliver({ text: send.text }, { kind: "final" });
+    if (result?.finalization) {
+      const finalization = result.finalization;
+      // The tool needs the finalized provider receipt before it can complete the run.
+      // Close errors are retained in that receipt, not replaced with a second send.
+      void queueIdleSideEffects().catch(() => {});
+      result = await finalization;
+    }
+    if (!result?.visibleReplySent || !result.receipt?.primaryPlatformMessageId) {
+      throw createFeishuPartialReplyDeliveryError(
+        new Error("Feishu reply did not return an accepted message receipt"),
+        result ?? noVisibleFeishuReplyDelivery,
+      );
+    }
+    return {
+      messageId: result.receipt.primaryPlatformMessageId,
+      chatId: target ?? currentSendTarget,
+      receipt: result.receipt,
+    };
+  };
+
   return {
     dispatcherOptions,
     delivery,
     replyOptions: {
+      onPreparedAgentRunStart: () => {
+        if (streamingEnabled && activeReplyKey) {
+          activeFeishuReplySenders.set(activeReplyKey, sendMessageToolReply);
+        }
+      },
+      onAgentRunTerminalOutcome: () => {
+        if (
+          activeReplyKey &&
+          activeFeishuReplySenders.get(activeReplyKey) === sendMessageToolReply
+        ) {
+          activeFeishuReplySenders.delete(activeReplyKey);
+        }
+      },
       onModelSelected,
       disableBlockStreaming: !coreBlockStreamingEnabled,
       preserveProgressCallbackStartOrder: previewStreamingEnabled ? true : undefined,

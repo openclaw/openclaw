@@ -259,6 +259,14 @@ export abstract class AppSidebarBase {
   protected willUpdate(): void {}
   protected updated(): void {}
 
+  get sessionOwnerFilterPending(): boolean {
+    return !this.sidebarSnapshot && this.sessionOwnerFilter.awaitingProfile;
+  }
+
+  get sessionOwnerSelfId(): string | undefined {
+    return this.sessionOwnerFilter.selfUserId;
+  }
+
   get sessionInvolvingMeFilterActive(): boolean {
     return this.sidebarSnapshot?.involvingMe ?? this.sessionOwnerFilter.read().involvingMe;
   }

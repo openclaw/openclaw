@@ -142,13 +142,44 @@ export function captureReplyToolAuthorityContinuation({
       }
       return () => assertIssuedOperatorAuthority(shared);
     })();
+  const ingressChannel = continuation && readReplyInputChannel(continuation.caller);
+  const origin = snapshot.run.requesterOrigin;
+  const completionRequester =
+    continuation &&
+    ingressChannel &&
+    !snapshot.disableTools &&
+    !snapshot.toolsAllow &&
+    isSubagentCompletionTurn(snapshot) &&
+    isSameReplyToolAuthorityConversation(
+      origin
+        ? {
+            ...snapshot,
+            run: {
+              ...snapshot.run,
+              messageProvider: origin.messageProvider ?? snapshot.run.messageProvider,
+              agentAccountId: origin.accountId ?? undefined,
+              conversationId: origin.conversationId ?? undefined,
+              messageThreadId: origin.messageThreadId ?? undefined,
+            },
+          }
+        : snapshot,
+      { ...continuation.caller, messageProvider: ingressChannel },
+    ) &&
+    requesterPrincipalKey &&
+    requesterPrincipalKey ===
+      resolveRequesterPrincipalKey({
+        ...continuation.caller,
+        messageChannel: continuation.caller.originatingChannel,
+      });
   const continuationKind = backgroundOwner
     ? "owner-guidance"
     : matchingProfile
       ? "verified-profile"
       : sharedOwner
         ? "shared-owner"
-        : undefined;
+        : completionRequester
+          ? "completion-requester"
+          : undefined;
   // Continuation permits guidance across scopes, not automatic question
   // answers or image cancellation under the incumbent's question authority.
   const allowPendingUserInputAnswer: false | undefined =
@@ -157,6 +188,7 @@ export function captureReplyToolAuthorityContinuation({
     "kind" in caller &&
     (backgroundOwner ||
       sharedOwner ||
+      completionRequester ||
       !isSameReplyToolAuthorityConversation(snapshot, caller.caller) ||
       requesterPrincipalKey !==
         resolveRequesterPrincipalKey({
@@ -208,6 +240,7 @@ export function projectReplyToolAuthorityInput(
     participant &&
     !("requesterOrigin" in participant) &&
     participant.allowCollaborativeSteering &&
+    !isSubagentCompletionTurn(snapshot) &&
     requesterPrincipalKey &&
     incomingRequester &&
     incomingRequester !== requesterPrincipalKey &&
@@ -426,6 +459,14 @@ export function resolveInboundConversationToolPolicy(params: {
     accountId: facts.agentAccountId,
     conversationPolicy: facts.conversationToolPolicy,
   });
+}
+
+function isSubagentCompletionTurn(snapshot: ReplyToolAuthorityInput): boolean {
+  const provenance = snapshot.run.inputProvenance;
+  return (
+    provenance?.kind === "inter_session" &&
+    (provenance.sourceTool === "subagent_announce" || provenance.sourceTool === "subagent_settle")
+  );
 }
 
 /** Session sharing alone does not establish that two inputs belong to the same conversation. */

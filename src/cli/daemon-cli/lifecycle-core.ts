@@ -525,13 +525,23 @@ export async function runServiceRestart(params: {
     json,
   });
   const warn = json ? (message: string) => warnings.push(message) : undefined;
-  const renderRestartFailureHints = (error: unknown) =>
-    error instanceof GatewayRestartPreparationError && error.reason === "serving-owner"
+  const renderRestartFailureHints = (error: unknown) => {
+    if (
+      error instanceof GatewayRestartPreparationError &&
+      error.reason === "legacy-serving-owner"
+    ) {
+      return [
+        formatCliCommand("openclaw gateway stop --force"),
+        formatCliCommand("openclaw gateway start"),
+      ];
+    }
+    return error instanceof GatewayRestartPreparationError && error.reason === "serving-owner"
       ? [
           formatCliCommand("openclaw gateway status --deep"),
           `Fix the reported startup failure, then run \`${formatCliCommand("openclaw gateway start")}\` to wait for readiness without restarting the process.`,
         ]
       : params.renderStartHints();
+  };
   const restartIntent = params.opts?.restartIntent;
   const gatewayRestartAudit = createServiceLifecycleMutationAudit({
     serviceNoun: params.serviceNoun,

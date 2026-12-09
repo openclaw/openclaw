@@ -928,8 +928,10 @@ describe("renderSkills", () => {
     await waitForFast(() => expect(normalizeText(dialog)).toContain("Refreshing"));
     expect(normalizeText(dialog)).not.toContain("Verdicts temporarily unavailable");
     retry.resolve({});
-    await waitForFast(() => expect(normalizeText(dialog)).toContain("Unavailable"));
-    expect(verdictLabels().filter((label) => label === "Unavailable")).toHaveLength(2);
+    await waitForFast(() => expect(normalizeText(dialog)).toContain("Security result unavailable"));
+    expect(verdictLabels().filter((label) => label === "Security result unavailable")).toHaveLength(
+      2,
+    );
     expect(query(".plugins-item")).toBe(row);
     expect(query('input[name="skills-filter"]')).toBe(search);
     expect(await renderedPage(container)).toBe(dialog);
@@ -951,7 +953,7 @@ describe("renderSkills", () => {
       container.querySelector(".skill-page .plugin-catalog-detail__security"),
       "security fact",
     );
-    expect(normalizeText(security.querySelector("dd")!)).toContain("Unavailable");
+    expect(normalizeText(security.querySelector("dd")!)).toBe("Security result unavailable");
     expect(normalizeText(security)).not.toContain("Clean");
     expect(security.classList.contains("plugin-catalog-detail__security--pass")).toBe(false);
   });

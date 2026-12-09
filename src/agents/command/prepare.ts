@@ -29,6 +29,7 @@ import {
   AGENT_HARNESS_MODEL_RUN_FORBIDDEN_MESSAGE,
   resolveAgentHarnessSessionContextError,
 } from "../../sessions/agent-harness-session-key.js";
+import { isInterSessionInputProvenance } from "../../sessions/input-provenance.js";
 import {
   assertAgentDatabaseAdmitted,
   evaluateAgentDatabaseAdmissions,
@@ -425,6 +426,8 @@ export async function prepareAgentCommandExecution(
             binding: sessionEntryRaw.worktree,
             label: sessionEntryRaw.label ?? sessionEntryRaw.displayName,
             sessionKey,
+            createdAt: sessionEntryRaw.createdAt,
+            updatedAt: sessionEntryRaw.updatedAt,
             assertCurrent: assertPreparationCurrent,
             turn: true,
           }).then((prepared) =>
@@ -448,12 +451,16 @@ export async function prepareAgentCommandExecution(
         sessionKey: sessionKey ?? undefined,
         sessionEntry: sessionEntryRaw ?? undefined,
       });
-      // A one-shot run has no later turn to finish the bootstrap ritual, so it seeds nothing;
-      // the first run that can continue the conversation seeds the workspace.
+      // The bootstrap ritual is a conversation with the user. One-shot runs have no later turn
+      // to finish it; subagent runs and their completion wakes are not user turns.
       await ensureAgentWorkspace({
         dir: agentWorkspaceDir,
         ensureBootstrapFiles:
-          !agentCfg?.skipBootstrap && !opts.deferWorkspaceBootstrap && !opts.oneShotCliRun,
+          !agentCfg?.skipBootstrap &&
+          !opts.deferWorkspaceBootstrap &&
+          !opts.oneShotCliRun &&
+          !isSubagentLane &&
+          !isInterSessionInputProvenance(opts.inputProvenance),
         skipOptionalBootstrapFiles: agentCfg?.skipOptionalBootstrapFiles,
         provisioning: workspaceProvisioning,
         guard: { assertHost: assertAcpPreparationCurrent },

@@ -34,6 +34,7 @@ suite.define(() => {
           const composer = page.locator(".new-session-page__composer");
           const trigger = composer.locator("[data-chat-model-select]");
           const label = trigger.locator(".chat-controls__inline-select-label");
+          const effort = composer.locator(".chat-controls__effort-trigger");
           const chevrons = composer.locator(
             ".chat-controls__model-settings .chat-controls__inline-select-chevron:visible",
           );
@@ -42,7 +43,7 @@ suite.define(() => {
           await page.evaluate(() => document.fonts.ready);
           await captureUiProof(suite, page, `model-defaults-${width}-pending.png`);
           const pendingLabel = await label.textContent();
-          expect(await label.boundingBox()).not.toBeNull();
+          const pendingEffort = await effort.boundingBox();
           const pendingChevrons = await chevrons.count();
           const actionsBefore = await actions.boundingBox();
           await gateway.resolveDeferred("agents.list");
@@ -56,14 +57,15 @@ suite.define(() => {
           const catalogPendingChevrons = await chevrons.count();
           await gateway.resolveDeferred("models.list");
           await pollText(trigger).toContain("gpt-5.5");
+          await effort.waitFor();
           await captureUiProof(suite, page, `model-defaults-${width}-ready.png`);
           expect(await actions.boundingBox()).toEqual(actionsBefore);
           expect(pendingLabel).not.toContain("Default model");
           expect(catalogPendingLabel).toBe("");
+          expect(pendingEffort).not.toBeNull();
           expect(pendingChevrons).toBe(0);
           expect(catalogPendingChevrons).toBe(0);
-          await trigger.click();
-          await composer.getByRole("option").first().waitFor();
+          await pollCount(chevrons).toBe(2);
         },
       );
     },

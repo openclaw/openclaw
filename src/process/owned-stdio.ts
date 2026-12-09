@@ -1,6 +1,7 @@
 import type { Writable } from "node:stream";
 import { formatErrorMessage } from "@openclaw/normalization-core/error-coercion";
 import { settlesWithin } from "../shared/settle-within.js";
+import { recordUnobservedProcessExecution } from "./process-execution-witness.js";
 import { createChildAdapter } from "./supervisor/adapters/child.js";
 import type {
   AwaitedStdoutConsumer,
@@ -42,6 +43,7 @@ export function createOwnedStdioProcess(
 export async function createOwnedStdioProcess(
   params: OwnedStdioProcessOptions,
 ): Promise<OwnedStdioProcess> {
+  recordUnobservedProcessExecution();
   let startupCleanup: Promise<{ failure?: unknown }> | undefined;
   try {
     const { adapter, ready } = await createChildAdapter({

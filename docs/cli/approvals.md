@@ -317,10 +317,10 @@ For remote host approvals, use `openclaw approvals set --gateway` or `openclaw a
 
 - The node host must advertise `system.execApprovals.get/set` (macOS app, headless node host, or Windows companion).
 - Generated grants became directory-bound in `2026.8.1`. After upgrading from `2026.7.1` or earlier, run `openclaw doctor --fix` if the update did not already do so. Doctor removes only inactive generated grants; manual allowlist rules stay in place. Rerun affected workflows to approve them in the intended directory.
-- Approvals are stored per host in
-  `$OPENCLAW_STATE_DIR/state/openclaw.sqlite#exec_approvals_config`, or
-  `~/.openclaw/state/openclaw.sqlite#exec_approvals_config` when the variable is
-  unset. The suffix identifies the singleton SQLite row.
+- For SQLite, approvals are stored per host in
+  `$OPENCLAW_STATE_DIR/state/openclaw.sqlite#exec_approvals_config`, or in the
+  active profile's state directory (`~/.openclaw` or `~/.openclaw-<profile>`) when
+  the variable is unset. The suffix identifies the singleton SQLite row.
 
 ## Related
 

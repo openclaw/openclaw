@@ -150,6 +150,14 @@ async function resolveCachedCandidate(
   return undefined;
 }
 
+function shouldEnableLocalMemory(config: ProviderAuthContext["config"]): boolean {
+  return (
+    !config.models?.providers?.[LLAMA_CPP_PROVIDER_ID]?.localService &&
+    config.memory?.search === undefined &&
+    Object.values(config.agents?.entries ?? {}).every((agent) => agent.memory?.search === undefined)
+  );
+}
+
 function buildSetupResult(params: {
   config: ProviderAppGuidedSetupContext["config"];
   managed: ManagedLlamaServer;
@@ -161,9 +169,13 @@ function buildSetupResult(params: {
   const existing = params.config.models?.providers?.[LLAMA_CPP_PROVIDER_ID];
   const switchingFromExternal = Boolean(existing && !existing.localService);
   const compatible = preserveLlamaCppEmbeddingModel(params.config);
+  const selected =
+    params.plan === "chat" && params.embeddingModel && shouldEnableLocalMemory(params.config)
+      ? { ...compatible, memory: { ...compatible.memory, search: { provider: "local" } } }
+      : compatible;
   const explicit = params.embeddingModel
-    ? pinImplicitLlamaCppEmbeddingModel(compatible, params.embeddingModel, true)
-    : compatible;
+    ? pinImplicitLlamaCppEmbeddingModel(selected, params.embeddingModel, true)
+    : selected;
   return {
     profiles: [],
     ...(params.defaultModel ? { defaultModel: params.defaultModel } : {}),
@@ -289,6 +301,9 @@ export async function runLlamaCppSetup(input: LlamaCppSetupContext): Promise<Pro
   });
   const embeddingModel = models[0] ?? resolveLlamaCppEmbeddingModel({ modelCacheDir: cacheDir });
   const localMemoryIntent = models.length > 0;
+  const activationQuestion = shouldEnableLocalMemory(sourceConfig)
+    ? "then use this chat model and enable local memory search?"
+    : "then use this model?";
   if (models.some((candidate) => candidate.source !== embeddingModel.source)) {
     await ctx.prompter.note(
       "Configured agents resolve to different local embedding models. Set memory.search.local.modelPath and any per-agent overrides to the same value, then retry llama.cpp setup.",
@@ -360,7 +375,7 @@ export async function runLlamaCppSetup(input: LlamaCppSetupContext): Promise<Pro
         return undefined;
       }
       const consent = await ctx.prompter.confirm({
-        message: `${runtimeNote ? `${runtimeNote}\n` : ""}Download ${candidate.model.name} (${size ? `${(size / BYTES_PER_GB).toFixed(1)} GB` : "size unknown"}), ${describeEmbeddingDownload(embeddingModelIsDefault)}, and the verified ${asset.backend.toUpperCase()} runtime on Gateway host ${os.hostname()}, then use this model?`,
+        message: `${runtimeNote ? `${runtimeNote}\n` : ""}Download ${candidate.model.name} (${size ? `${(size / BYTES_PER_GB).toFixed(1)} GB` : "size unknown"}), ${describeEmbeddingDownload(embeddingModelIsDefault)}, and the verified ${asset.backend.toUpperCase()} runtime on Gateway host ${os.hostname()}, ${activationQuestion}`,
         initialValue: false,
       });
       return consent ? { kind: "chat", candidate } : undefined;
@@ -413,8 +428,8 @@ export async function runLlamaCppSetup(input: LlamaCppSetupContext): Promise<Pro
       const consent = await ctx.prompter.confirm({
         message: `${recommendationSummary}\n\n${
           cachedPath
-            ? `Use cached ${recipe.model.name}, download any missing embedding and ${asset.backend.toUpperCase()} runtime files, then use this model?`
-            : `Download ${recipe.model.name} (${(recipe.sizeBytes / BYTES_PER_GB).toFixed(1)} GB), ${describeEmbeddingDownload(embeddingModelIsDefault)}, and the verified ${asset.backend.toUpperCase()} runtime, then use this model?`
+            ? `Use cached ${recipe.model.name}, download any missing embedding and ${asset.backend.toUpperCase()} runtime files, ${activationQuestion}`
+            : `Download ${recipe.model.name} (${(recipe.sizeBytes / BYTES_PER_GB).toFixed(1)} GB), ${describeEmbeddingDownload(embeddingModelIsDefault)}, and the verified ${asset.backend.toUpperCase()} runtime, ${activationQuestion}`
         }`,
         initialValue: false,
       });

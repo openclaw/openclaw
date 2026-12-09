@@ -4,6 +4,7 @@ import { serverFS } from "typescript/fs";
 import { API, type Diagnostic } from "typescript/sync";
 import { createDeclarationFileSystem } from "./native-declaration-filesystem.mts";
 import { formatNativeTypeScriptDiagnostics } from "./native-typescript-diagnostics.mts";
+import { resolveInstalledNativeTypeScriptCompiler } from "./native-typescript.mts";
 
 /** Read config roots/options without loading their semantic source graph. */
 export function readNativeTypeScriptConfig(options: {
@@ -38,6 +39,7 @@ export function createNativeTypeScriptConfigReader(options: {
   let parsing = true;
   const api = new API({
     cwd,
+    tsserverPath: resolveInstalledNativeTypeScriptCompiler().executable,
     fs: {
       directoryExists: serverFS.useOS,
       fileExists: serverFS.useOS,

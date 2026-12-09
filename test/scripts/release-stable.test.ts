@@ -394,6 +394,26 @@ describe("release:stable CLI", () => {
     ]);
   });
 
+  it("does not sign an untagged candidate when its final notes audit is stale", () => {
+    const release = publishing(publishState());
+    const result = release.run([
+      step("pnpm", ["release:candidate", "--", "--tag", `v${RELEASE}`]),
+      step("git", ["ls-remote", "--tags", "origin", `v${RELEASE}`, `v${RELEASE}^{}`]),
+      step(
+        "node",
+        ["scripts/check-release-notes-range.mts", `v${RELEASE}`, CUT_SHA, REPOSITORY],
+        "",
+        {
+          exit: 1,
+          stderr: "A late product change needs a decision.",
+        },
+      ),
+    ]);
+    expect(result.status).toBe(2);
+    expect(result.stderr).toContain("A late product change needs a decision.");
+    expect(result.calls.some((call) => call.args[0] === "tag")).toBe(false);
+  });
+
   it.each([false, true])("requires a signed local final tag (resigned=%s)", (resigned) => {
     const state = publishState();
     state.operator.publicationApproved = null;
@@ -401,6 +421,7 @@ describe("release:stable CLI", () => {
     const result = release.run([
       step("pnpm", ["release:candidate", "--", "--tag", `v${RELEASE}`]),
       step("git", ["ls-remote", "--tags", "origin", `v${RELEASE}`, `v${RELEASE}^{}`]),
+      step("node", ["scripts/check-release-notes-range.mts", `v${RELEASE}`, CUT_SHA, REPOSITORY]),
       step("git", ["tag", "-s", `v${RELEASE}`, CUT_SHA, "-m", `OpenClaw ${RELEASE}`], "", {
         exit: 1,
       }),

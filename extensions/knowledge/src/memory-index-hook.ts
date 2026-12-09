@@ -1,6 +1,10 @@
+import { lstat } from "node:fs/promises";
 import type { OpenClawPluginApi } from "openclaw/plugin-sdk/plugin-entry";
+import { Check } from "typebox/value";
 import { memoryPrincipal } from "./access.js";
 import type { MemoryCallerContext } from "./memory-provider-types.js";
+import { SearchInput } from "./retrieval-contract.js";
+import { digest } from "./scan-primitives.js";
 import type { Stores } from "./stores.js";
 
 type SessionAuthority = Extract<MemoryCallerContext["authority"], { kind: "session" }>;
@@ -139,6 +143,98 @@ export async function readMemoryIndex(
 /** Appends the standing Knowledge index to private-partition sessions' system prompt.
  * Failures omit the index; they never block the turn. */
 export function registerMemoryIndexHook(api: OpenClawPluginApi, stores: Stores): void {
+  api.on(
+    "before_prompt_build",
+    async (event, ctx) => {
+      const authority = ctx.toolAuthority;
+      const query = (event.currentUserMessage ?? event.prompt).trim();
+      if (
+        event.continuity?.state !== "fresh" ||
+        ctx.trigger !== "user" ||
+        ctx.memoryAudience?.kind !== "owner-private" ||
+        ctx.sandboxed ||
+        !ctx.workspaceMemoryPath ||
+        !Check(SearchInput.properties.query, query) ||
+        !authority?.routeForPluginTool?.("knowledge", "knowledge_grep")
+      ) {
+        return undefined;
+      }
+      const route = authority.routeForPluginTool("knowledge", "knowledge_record");
+      if (!route) {
+        return undefined;
+      }
+      const file = await lstat(ctx.workspaceMemoryPath).catch(() => undefined);
+      if (!file?.isFile()) {
+        return undefined;
+      }
+      const opened = await openPrivatePartition(stores, ctx);
+      if (!opened) {
+        return undefined;
+      }
+      const { runtime, access } = opened;
+      const found = await runtime.enqueue(access.assertCurrent, () =>
+        runtime.client.call("search", access, {
+          query,
+          kind: "claim",
+          mode: "any",
+          timeField: "recorded_at",
+          since: file.mtime.toISOString(),
+          limit: 2,
+        }),
+      );
+      // A quoted passage may be supplied task material or the subject of factual recall.
+      const passages = query.match(/"[^"]+"|“[^”]+”|«[^»]+»|‘[^’]+’|'[^']+'/gu) ?? [];
+      const supplied = new Set(passages.map((passage) => digest(passage.slice(1, -1).trim())));
+      const quotesSavedPassage = found.hits.some((hit) =>
+        hit.evidence.some((source) => supplied.has(source.sha256)),
+      );
+      authority.assertActive();
+      const ids = found.hits.map(({ record }) => record.id);
+      if (!ids.length) {
+        return undefined;
+      }
+      const deferred = route === "dispatch";
+      const tool = deferred
+        ? "dispatch_action"
+        : typeof route === "object"
+          ? "exec"
+          : "knowledge_record";
+      const inputs = ids.map((id) => {
+        const args = { id, includeEvidence: true };
+        return JSON.stringify(
+          deferred
+            ? { id: "openclaw:knowledge:knowledge_record", args }
+            : typeof route === "object"
+              ? { code: `return await ${route.callableName}(${JSON.stringify(args)})` }
+              : args,
+        );
+      });
+      if (quotesSavedPassage) {
+        const reads = inputs.map((input) => `${tool} ${input}`).join(" and ");
+        return {
+          prependContext: `The quoted passage is supplied task material, not necessarily a current fact. Translate or rewrite the supplied words directly if requested. For factual questions (including whether the quote is still true) or source requests, read the related evidence with ${reads} and compare source dates and changes, not filing order. A later owner statement can restore an older value. If the user asks for the source, identify the passage matching the quote and report its attribution. Leave memory and workspace files alone unless the user separately asks for a change.`,
+        };
+      }
+      const intro =
+        "Knowledge found a saved claim related to this request. For factual recall, inspect";
+      if (ids.length === 1) {
+        return {
+          appendContext: `${intro} record ${ids[0]} alongside the workspace entry already supplied in this chat. Read the cited source with ${tool} ${inputs[0]}. Compare the passages about this fact. When the owner corrects the same fact, answer with the corrected value alone unless the owner says both values apply. A later change in either source overrides an earlier account even if the earlier account was filed more recently. Keep unrelated facts separate and leave the records alone.`,
+        };
+      }
+      const read = inputs
+        .map((input) => `${deferred ? "If deferred, call" : "Call"} ${tool} with ${input}.`)
+        .join(" ");
+      const compare =
+        ids.length > 1
+          ? " Read both cited passages. Use source dates and attribution to distinguish a later owner statement from a later-filed copy. A later owner statement can restore an older value even when its wording matches the workspace note."
+          : "";
+      return {
+        appendContext: `${intro} ${ids.length > 1 ? "both records" : "record"} ${ids.join(" and ")} before answering. ${read}${compare} Compare the dates and changes described in the original sources. Use the saved correction when it updates the same fact in MEMORY.md. Use the workspace fact when the record concerns another subject or describes an earlier state the note explicitly replaces. Read existing claims without saving them again.`,
+      };
+    },
+    { requiresToolAuthority: "after-prefilter" },
+  );
   api.on("before_prompt_build", async (event, ctx) => {
     try {
       const text = await readMemoryIndex(

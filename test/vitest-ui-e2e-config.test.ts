@@ -34,7 +34,7 @@ const qaLabFiles = [
   "extensions/qa-lab/src/control-ui-openclaw-delegation.real-gateway.e2e.test.ts",
 ] as const;
 const serialGatewayFiles =
-  `browser-pair-code browser-talk-end-detach chat-github-tool-surface chat-provider-failure-cause chat-send-leaf-ancestor chat-steer-deferred-custody chat-stop-external-run chat-steer-send-now chat-yield-pending-reply deepseek-search desktop-resize gateway-fresh-visit guest-owner-filter labs-graduation plugin-inline-view session-management.new-nested theme-startup template-upload`
+  `browser-pair-code browser-talk-end-detach chat-github-tool-surface chat-provider-failure-cause chat-send-leaf-ancestor chat-steer-deferred-custody chat-stop-external-run chat-steer-send-now chat-video-original chat-yield-pending-reply deepseek-search desktop-resize gateway-fresh-visit guest-owner-filter labs-graduation plugin-inline-view session-management.new-nested theme-startup template-upload`
     .split(/\s+/u)
     .concat(
       "required-human-action",
@@ -425,9 +425,13 @@ describe("Control UI E2E resource ownership", () => {
     );
     // These HTTP/plugin fixtures share the invocation's native worker build.
     const workerBorrowers = new Set([
+      "extensions/team-reports/browser/avatar.e2e.test.ts",
+      "extensions/team-reports/browser/navigation.e2e.test.ts",
+      "ui/src/e2e/chat-cli-history-redaction.e2e.test.ts",
       "ui/src/e2e/post-deploy-session-entry.e2e.test.ts",
       "ui/src/e2e/plugin-panel-icons.e2e.test.ts",
       "ui/src/e2e/route-asset-requests.e2e.test.ts",
+      "ui/src/e2e/sidebar-publication-tasks.e2e.test.ts",
       "ui/src/e2e/team-scale-cold-load.e2e.test.ts",
     ]);
     expect(

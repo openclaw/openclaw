@@ -23,6 +23,8 @@ const SENTENCES = {
     "I did not start this request. Your role on this Gateway does not include this agent. Choose an allowed agent, or ask a Gateway admin to add it to your role.",
   "sandbox-required":
     "I did not start this request. Your role requires a sandboxed session. Create a new sandboxed session, then start the task there.",
+  "automation-host-sandbox-required":
+    "I did not start this request. This automation runs on the computer running OpenClaw, but your role requires a sandbox. Create an agent-turn automation in a sandboxed session.",
   "tool-policy-denies":
     "I did not start this request. This session's current tool policy does not allow it. Ask a Gateway admin to change the session's tool policy, or use another session.",
   "channel-access-ended":

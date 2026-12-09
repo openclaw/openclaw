@@ -568,7 +568,6 @@ describe("prepared worker dispatch", () => {
   ] as const)(
     "enforces %s setup policy through real runtime-image checkout commands",
     async (scenario, runSetupScript, admin) => {
-      vi.stubEnv("OPENCLAW_STATE_DIR", support.testState.root);
       onTestFinished(() => {
         vi.unstubAllEnvs();
         vi.unstubAllGlobals();
@@ -734,7 +733,6 @@ printf executed > ${JSON.stringify(effectFile)}
   ] as const)(
     "checks %s repository policy at real prepared Git/checkpoint effects (setup=%s)",
     async (scenario, runSetupScript) => {
-      vi.stubEnv("OPENCLAW_STATE_DIR", support.testState.root);
       onTestFinished(() => {
         vi.unstubAllEnvs();
       });

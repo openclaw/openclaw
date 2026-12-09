@@ -18,6 +18,7 @@ import { freezeJsonSnapshot } from "../shared/immutable-data.js";
 import * as records from "./session-row-projection-record.js";
 import { observeSessionRowProjectionRetention } from "./session-row-projection-retention.js";
 import type { createSessionRowProjectionRevisions } from "./session-row-projection-revisions.js";
+import { needsSessionRowFallbackTitle } from "./session-row-transcript-preview.js";
 
 /** Apply committed metadata before observers without reacquiring it from SQLite. */
 export function createSessionRowPublication(owner: {
@@ -185,6 +186,12 @@ export function createSessionRowPublication(owner: {
             transcriptTerminalModel: sameTranscript
               ? previousFacts.transcriptTerminalModel
               : undefined,
+            // A title-fallback publication owes the first-message title from the next exact read.
+            fallbackTitle:
+              sameTranscript &&
+              (previousFacts.fallbackTitle !== undefined || !needsSessionRowFallbackTitle(entry))
+                ? previousFacts.fallbackTitle
+                : undefined,
             runtimeOwnership: sameRuntimeOwner ? previousFacts.runtimeOwnership : undefined,
             runtimeOwnershipDependencies: sameRuntimeOwner
               ? previousFacts.runtimeOwnershipDependencies
@@ -388,6 +395,7 @@ export function subscribeSessionRowPublications({
             if (!row || row.storedEntry?.worktree?.id !== worktree.id) {
               continue;
             }
+            row.missingWorktree = undefined;
             const previous = row.retainedDatabaseFacts?.worktree?.record;
             if (
               previous &&
@@ -418,6 +426,7 @@ export function subscribeSessionRowPublications({
           ) {
             continue;
           }
+          row.missingWorktree = undefined;
           records.invalidateDatabaseFacts(
             row,
             row.retainedDatabaseFacts && { ...row.retainedDatabaseFacts, worktree: undefined },

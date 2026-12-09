@@ -19,9 +19,9 @@ import {
   readSessionKeyBySessionIdInDatabase,
 } from "./session-accessor.sqlite-entry-read.js";
 import {
+  hasSessionPendingInputAppend,
   readSessionPendingInputWorkerReceipt,
   runWithSessionPendingInputWorkerCustody,
-  resolveSessionPendingInputAppend,
 } from "./session-accessor.sqlite-pending-inputs.js";
 import { prepareSessionEntryReplacementPublication } from "./session-accessor.sqlite-replacement-publication.js";
 import { readTranscriptMessageByScopedIdempotencyKey } from "./session-accessor.sqlite-transcript-identity.js";
@@ -197,13 +197,11 @@ export function prepareSessionTurn(
             input.options.messages.map((append) => {
               const key = readMessageIdempotencyKey(append.message);
               return {
-                pending: Boolean(
-                  resolveSessionPendingInputAppend(
-                    database,
-                    scope,
-                    append.message,
-                    resident?.pendingInputs,
-                  ),
+                pending: hasSessionPendingInputAppend(
+                  database,
+                  scope,
+                  append.message,
+                  resident?.pendingInputs,
                 ),
                 existing:
                   key &&

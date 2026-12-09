@@ -3,6 +3,10 @@ import type { SessionsResolveParams } from "../../packages/gateway-protocol/src/
 import { resolveAgentMainSessionKey } from "../config/sessions/main-session.js";
 import { isIncognitoSessionKey } from "../routing/session-key.js";
 import type { GatewayClient } from "./server-methods/types.js";
+import {
+  awaitSessionProjectionPreparation,
+  sessionProjectionNotReady,
+} from "./session-projection-work.js";
 import type { SessionRowProjection } from "./session-row-projection.js";
 import {
   resolveSessionKeyFromResolveParams,
@@ -103,11 +107,24 @@ export async function resolveControlUiSessionPath(params: {
     });
   }
   // Never disclose candidates, names, or the difference between hidden and absent rows.
-  return result.ok && "key" in result
-    ? {
-        key: result.key,
-        agentId: result.agentId,
-        isCurrent,
-      }
-    : null;
+  if (!result.ok || !("key" in result)) {
+    return null;
+  }
+  // A document's currency reads projected sharing; prepare it once, bounded while cold.
+  // Still-pending facts are a retryable refusal, never an access denial.
+  if (
+    !isIncognitoSessionKey(result.key) &&
+    projection.sharingTargetState(result).status === "pending"
+  ) {
+    if (projection.needsMembershipPreparation()) {
+      await awaitSessionProjectionPreparation(
+        projection.prepareMembership(),
+        () => !projection.membershipPublished,
+      );
+    }
+    if (projection.sharingTargetState(result).status === "pending") {
+      throw sessionProjectionNotReady();
+    }
+  }
+  return { key: result.key, agentId: result.agentId, isCurrent };
 }

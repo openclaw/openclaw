@@ -24,7 +24,7 @@ Invalid option values are reported by the argument parser before a run starts.
 | `qa differential --candidate <tarball>`             | Compare packaged update, onboarding, and Doctor journeys with the last release.                                                                                                                                                                                     |
 | `qa confidence-report`                              | Classify QA proof artifacts against a manifest into a zero-unknown confidence report.                                                                                                                                                                               |
 | `qa confidence-self-test`                           | Write seeded negative-control canaries proving the confidence gate detects drift.                                                                                                                                                                                   |
-| `qa jsonl-replay`                                   | Replay curated JSONL transcripts through the runtime parity replay harness.                                                                                                                                                                                         |
+| `qa jsonl-replay`                                   | List curated JSONL transcripts and user turns. Neither runtime runs, and the command exits with status `1` after writing the inventory.                                                                                                                             |
 | `qa character-eval`                                 | Run the character QA scenario across multiple live models with a judged report. See [Reporting](/concepts/qa-e2e-automation/qa-reporting#reporting).                                                                                                                |
 | `qa manual`                                         | Run a one-off prompt against the selected provider/model lane.                                                                                                                                                                                                      |
 | `qa ui`                                             | Start the QA debugger UI and local QA bus (alias: `pnpm qa:lab:ui`).                                                                                                                                                                                                |
@@ -41,6 +41,33 @@ Invalid option values are reported by the argument parser before a run starts.
 | `qa telegram`                                       | Live transport lane against a real private Telegram group.                                                                                                                                                                                                          |
 | `qa whatsapp`                                       | Live transport lane against real WhatsApp Web accounts.                                                                                                                                                                                                             |
 | `qa mantis`                                         | Before/after verification runner for live transport bugs, with Discord status-reactions evidence, Crabbox desktop/browser smoke, and Slack-in-VNC smoke. See [Mantis](/concepts/mantis) and [Mantis Slack Desktop Runbook](/concepts/mantis-slack-desktop-runbook). |
+
+### Check a published beta installation and upgrade
+
+On a disposable Linux x64 test machine with a supported Node runtime and Python 3.11 or newer, run:
+
+```bash
+pnpm openclaw qa installed-beta
+```
+
+The check resolves npm’s `beta` tag once, verifies the public archive’s integrity,
+then tests that exact package in a fresh home and through the published
+`2026.11.13` updater with retained config, a workspace file, a disabled cron job,
+and its run history. Both Gateways must serve the same version and build.
+The existing managed SecretRef, Bonjour import, and background cron child probes
+run against the installed package. No live provider or vault credentials are used.
+
+Use `--version <exact-version>` to replay a published package and
+`--output-dir <empty-directory>` to choose the evidence directory. The
+`installed-beta.json` verdict and command logs remain after temporary installs
+and Gateways are removed. Native service restart, real vault/provider access,
+and multicast discovery are not covered.
+
+`QA Lab Installed Beta` runs this same check after each successful beta npm
+publication, using the publisher’s exact version rather than a moving dist-tag.
+It runs independently of publication, so a failed QA result does not change the
+publisher’s receipt or republish anything. It has read-only repository access and
+can also be dispatched manually. There is no polling schedule.
 
 ### Compare a candidate with the last release
 

@@ -1038,10 +1038,7 @@ private struct ChatActivityChildRow: View {
                 VStack(alignment: .leading, spacing: 2) {
                     Text(verbatim: self.child.name).font(OpenClawChatTypography.settingsBody)
                         .foregroundStyle(.primary).lineLimit(2)
-                    TimelineView(.periodic(from: .now, by: self.child.state.isFinished ? 60 : 1)) { context in
-                        self.metadata(at: context.date).font(OpenClawChatTypography.settingsFootnote)
-                            .foregroundStyle(.secondary).monospacedDigit()
-                    }
+                    self.rowMetadata
                 }
                 Spacer(minLength: 0)
                 Image(systemName: "chevron.forward").font(.footnote.weight(.semibold))
@@ -1115,20 +1112,29 @@ private struct ChatActivityChildRow: View {
         return ChatProviderMarks.assetName(for: mark)
     }
 
-    /// The status (when it is news), then the model with its provider's mark, then the time. Only the model
-    /// and time truncate.
-    private func metadata(at date: Date) -> some View {
-        let now = date.timeIntervalSince1970 * 1000
-        let time: String?
-        if !self.child.state.isFinished {
-            time = self.child.startedAt.map { ChatWorkingDurationFormatter.compact(milliseconds: now - $0) }
-        } else if let end = self.child.endedAt {
-            let age = Duration.seconds(max(0, (now - end) / 1000)).formatted(.units(
-                allowed: [.days, .hours, .minutes, .seconds], width: .narrow, maximumUnitCount: 1))
-            time = String(format: String(localized: "%@ ago"), age)
+    @ViewBuilder
+    private var rowMetadata: some View {
+        let isFinished = self.child.state.isFinished
+        if let timestamp = isFinished ? self.child.endedAt : self.child.startedAt {
+            TimelineView(.periodic(from: .now, by: isFinished ? 60 : 1)) { context in
+                self.metadata(time: self.timeLabel(since: timestamp, at: context.date))
+            }
         } else {
-            time = nil
+            self.metadata(time: nil)
         }
+    }
+
+    private func timeLabel(since timestamp: Double, at date: Date) -> String {
+        let elapsed = date.timeIntervalSince1970 * 1000 - timestamp
+        if !self.child.state.isFinished {
+            return ChatWorkingDurationFormatter.compact(milliseconds: elapsed)
+        }
+        let age = Duration.seconds(max(0, elapsed / 1000)).formatted(.units(
+            allowed: [.days, .hours, .minutes, .seconds], width: .narrow, maximumUnitCount: 1))
+        return String(format: String(localized: "%@ ago"), age)
+    }
+
+    private func metadata(time: String?) -> some View {
         let model = self.modelChoice?.name ?? self.child.model
         let facts = [model, time].compactMap(\.self).joined(separator: " · ")
         let showsStatus = self.child.state != .done && self.child.state != .working
@@ -1151,6 +1157,9 @@ private struct ChatActivityChildRow: View {
             Text(verbatim: facts).lineLimit(1).truncationMode(.tail).layoutPriority(-1)
         }
         .lineLimit(1)
+        .font(OpenClawChatTypography.settingsFootnote)
+        .foregroundStyle(.secondary)
+        .monospacedDigit()
     }
 }
 

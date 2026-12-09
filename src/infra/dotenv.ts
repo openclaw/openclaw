@@ -141,6 +141,9 @@ const BLOCKED_WORKSPACE_DOTENV_KEYS = new Set([
   "NO_PROXY",
   "NPM_CONFIG_PREFIX",
   "NPM_EXECPATH",
+  // npm derives its default global prefix and global npmrc from these aliases.
+  "DESTDIR",
+  "PREFIX",
   "PNPM_HOME",
   "OPENAI_API_KEYS",
   "PATH",

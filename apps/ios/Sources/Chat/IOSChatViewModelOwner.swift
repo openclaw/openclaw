@@ -7,6 +7,56 @@ import UIKit
 @MainActor
 @Observable
 final class IOSChatViewModelOwner {
+    struct ActiveSessionPresentation: Equatable {
+        struct Header: Equatable {
+            let isMain: Bool
+            let title: String?
+            let project: String?
+
+            init(_ entry: OpenClawChatSessionEntry) {
+                self.isMain = entry.isMain == true
+                self.title = SessionPresentation.title(entry, includesRoutingFallback: false)
+                self.project = ChatSessionSidebarModel.projectName(for: entry)
+            }
+        }
+
+        /// A checkout may exist without a branch name.
+        struct Checkout: Equatable {
+            let branch: String?
+        }
+
+        let target: OpenClawChatSessionTarget
+        let isMain: Bool
+        let reasoningVisible: Bool
+        let header: Header?
+        let checkout: Checkout?
+
+        @MainActor
+        init(_ model: OpenClawChatViewModel) {
+            let current = model.currentSessionEntry()
+            let active = current ?? model.activeSessionEntry()
+            self.target = model.currentSessionTarget
+            self.isMain = current?.isMain == true
+            self.reasoningVisible = active?.reasoningLevel == "on"
+            self.header = active.map(Header.init)
+            if let current, current.worktree != nil || current.repository != nil {
+                self
+                    .checkout = Checkout(branch: current.worktree?.branch ?? current.repository?["branch"]?
+                        .value as? String)
+            } else {
+                self.checkout = nil
+            }
+        }
+    }
+
+    private var activeSessionFacts: ActiveSessionPresentation?
+
+    var activeSessionPresentation: ActiveSessionPresentation? {
+        guard let facts = self.activeSessionFacts,
+              facts.target == self.viewModel?.currentSessionTarget else { return nil }
+        return facts
+    }
+
     private(set) var viewModel: OpenClawChatViewModel?
     private(set) var presentationID = UUID()
     private(set) var ownerID = ""
@@ -123,8 +173,23 @@ final class IOSChatViewModelOwner {
         if let previousPresentation { viewModel.inheritTranscriptPresentation(from: previousPresentation) }
         viewModel.statusStrip.toasts = appModel.toasts
         self.viewModel = viewModel
+        self.observeActiveSessionPresentation(viewModel)
         self.hydratedComposerModel = previousComposer?.handOffComposerDraft(to: viewModel)
         viewModel.load()
+    }
+
+    /// Keep roster changes out of the view's observation dependencies. One-shot tracking reads the
+    /// settled session state after each change without keeping the old model or owner alive.
+    private func observeActiveSessionPresentation(_ model: OpenClawChatViewModel) {
+        let next = withObservationTracking {
+            ActiveSessionPresentation(model)
+        } onChange: { [weak self, weak model] in
+            Task { @MainActor [weak self, weak model] in
+                guard let self, let model, self.viewModel === model else { return }
+                self.observeActiveSessionPresentation(model)
+            }
+        }
+        if self.activeSessionFacts != next { self.activeSessionFacts = next }
     }
 
     private func observePendingSend(appModel: NodeAppModel) {

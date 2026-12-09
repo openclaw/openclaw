@@ -173,6 +173,8 @@ export function buildPassthroughGeminiSanitizingReplayPolicy(
           sanitizeThoughtSignatures: {
             allowBase64Only: true,
             includeCamelCase: true,
+            // Stored history must replay the encrypted reasoning the previous run sent.
+            keepEncryptedReasoningDetails: true,
           },
         }
       : {}),

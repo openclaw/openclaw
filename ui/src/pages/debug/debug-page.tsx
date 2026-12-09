@@ -12,6 +12,7 @@ import {
 } from "solid-js";
 import type { ApplicationContext } from "../../app/context.ts";
 import { isNativeEmbedHost } from "../../app/native-web-chrome.ts";
+import { hasOperatorReadAccess } from "../../app/operator-access.ts";
 import { highlightJsonHtml } from "../../components/markdown-code-blocks.ts";
 import { KeyboardShortcut, ShortcutText } from "../../components/solid/kbd.tsx";
 import { SanitizedHtml } from "../../components/solid/sanitized-html.tsx";
@@ -33,6 +34,7 @@ import {
 } from "../../lib/gateway-diagnostics.ts";
 import { KEYBOARD_SHORTCUT_COMBOS } from "../../lib/keyboard-shortcut-contract.ts";
 import { createPageRequest } from "../../lib/page-request.ts";
+import { formatMissingOperatorReadScopeMessage } from "../../lib/permission-error.ts";
 import { formatEventPayload } from "../../lib/presenter.ts";
 import { projectGateway, projectGatewayEventLog } from "../../lib/reactive/application.ts";
 import { useApplication } from "../../lib/reactive/context.ts";
@@ -177,6 +179,13 @@ export function DebugPage() {
     if (!scope || diagnostics.pending) {
       return;
     }
+    if (!hasOperatorReadAccess(context.gateway.snapshot.hello?.auth ?? null)) {
+      // These diagnostics need operator.read; show the Gateway's denial without the calls.
+      needsRefresh = false;
+      state.diagnosticsError = formatMissingOperatorReadScopeMessage("gateway diagnostics");
+      publish();
+      return;
+    }
     live.cancel();
     needsRefresh = false;
     await diagnostics.run([scope.client, context.settingsAgentSelection.state.selectedId]);
@@ -184,7 +193,13 @@ export function DebugPage() {
 
   async function loadLiveDiagnostics() {
     const scope = lifecycle.capture();
-    if (!scope || diagnostics.pending || live.pending || document.visibilityState === "hidden") {
+    if (
+      !scope ||
+      diagnostics.pending ||
+      live.pending ||
+      document.visibilityState === "hidden" ||
+      !hasOperatorReadAccess(context.gateway.snapshot.hello?.auth ?? null)
+    ) {
       return;
     }
     await live.run(scope.client);

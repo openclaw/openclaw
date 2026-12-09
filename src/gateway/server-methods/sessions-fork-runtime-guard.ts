@@ -7,13 +7,12 @@ import { listRegisteredAgentHarnesses } from "../../agents/harness/registry.js";
 import type { AgentHarness, AgentHarnessImplementation } from "../../agents/harness/types.js";
 import { resolveSessionModelRef } from "../../agents/session-model-ref.js";
 import { prepareSessionCapabilityRead } from "../../agents/subagents/spawn/subagent-session-store.js";
-import { readRetainedSessionEntryFacts } from "../../config/sessions/session-entry-read-facts.js";
-import { captureSessionEntryMetadataRead } from "../../config/sessions/session-entry-source-authority.js";
 import type { SessionUpstreamLink } from "../../sessions/session-upstream-links.js";
 import { authorizeGatewaySessionCreation, resolveCreatorSandbox } from "../operator-role-policy.js";
 import { resolveSessionCreateVisibility } from "../session-create-visibility.js";
 import { resolveOperatorSessionCreation } from "../session-creation-provenance.js";
 import { SessionMutationAuthorizationChangedError } from "../session-sharing.js";
+import { retainGatewaySessionEntryReadOnly } from "../session-utils-read-lifetime.js";
 import type { GatewaySessionEntryRead } from "../session-utils-store.js";
 import { resolveSessionNativeRuntimeRestriction } from "./sessions-patch-model-selection.js";
 import type { GatewayClient, GatewayRequestContext } from "./types.js";
@@ -99,27 +98,17 @@ export async function prepareUpstreamForkCurrentGuard(params: {
   if (!expectedEntry) {
     throw new Error(`Session ${params.sessionKey} changed during fork initialization`);
   }
-  const sourceMetadata = captureSessionEntryMetadataRead(
-    {
-      agentId: params.source.agentId,
-      sessionKey: params.source.canonicalKey,
-      storePath: params.source.storePath,
-    },
-    params.commitGuard,
+  const source = await retainGatewaySessionEntryReadOnly(
+    params.sessionKey,
+    params.requestedAgentId,
+    () => true,
+    params.context.getRuntimeConfig(),
+    { prepared: params.source },
   );
   const assertCurrent = () => {
     params.commitGuard();
     const currentConfig = params.context.getRuntimeConfig();
-    const source = params.source;
-    const sourceEntry = sourceMetadata
-      ? sourceMetadata.readCurrent()
-      : readRetainedSessionEntryFacts(
-          {
-            agentId: source.readSource?.agentId ?? source.agentId,
-            path: source.readSource?.path ?? source.storePath,
-          },
-          { sessionKeys: [source.canonicalKey] },
-        )?.entries.find((row) => row.sessionKey === source.canonicalKey)?.entry;
+    const sourceEntry = source.isCurrentAtResponse() ? source.readRetainedEntry() : undefined;
     if (
       !sourceEntry ||
       sourceEntry.sessionId !== expectedEntry.sessionId ||
@@ -176,12 +165,23 @@ export async function prepareUpstreamForkCurrentGuard(params: {
       throw new SessionMutationAuthorizationChangedError(restriction);
     }
   };
-  const prepared = await prepareSessionCapabilityRead(assertCurrent);
-  return {
-    assertCurrent: prepared.read,
-    release: prepared.release,
-    // After capture, the child initializer and plugin own rollback independently;
-    // their target, registry, binding, and thread fences replace forward authority.
-    assertRollbackCurrent: () => undefined,
-  };
+  try {
+    const prepared = await prepareSessionCapabilityRead(assertCurrent);
+    return {
+      assertCurrent: prepared.read,
+      release: () => {
+        try {
+          prepared.release();
+        } finally {
+          source.release();
+        }
+      },
+      // After capture, the child initializer and plugin own rollback independently;
+      // their target, registry, binding, and thread fences replace forward authority.
+      assertRollbackCurrent: () => undefined,
+    };
+  } catch (error) {
+    source.release();
+    throw error;
+  }
 }

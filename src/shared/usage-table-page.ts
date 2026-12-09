@@ -71,7 +71,7 @@ function compareUsageOverviewSessions(
     direction *
     (value(b) - value(a) ||
       (b.updatedAt ?? 0) - (a.updatedAt ?? 0) ||
-      (a.label || a.key).localeCompare(b.label || b.key));
+      (a.key < b.key ? -1 : a.key > b.key ? 1 : 0));
 }
 
 /** Page an already-filtered roster, optionally reading metrics from its packed usage. */

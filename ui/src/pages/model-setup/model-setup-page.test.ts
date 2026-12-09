@@ -148,7 +148,7 @@ describe("ModelSetupPage catalog icons", () => {
 
     await waitForFast(() => {
       expect(page.textContent).toContain(
-        "Couldn’t find a usable local model from llama.cpp. Review the setup result, then try again.",
+        "Couldn’t find a usable local model from llama.cpp. Close this dialog and choose Check again.",
       );
     });
     expect(page.textContent).not.toContain("llama-cpp/persisted-before-verification");

@@ -201,7 +201,7 @@ export function resolveLoginFailureFeedback(
         "stepOpen",
         {
           key: "stepJson",
-          commands: ["openclaw dashboard --json"],
+          commands: ["openclaw dashboard --json --browser-only"],
         },
       ],
       docsHref: "https://docs.openclaw.ai/cli/dashboard",

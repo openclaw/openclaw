@@ -67,6 +67,8 @@ export async function preparedHarness(
       ? {
           requiresNodeEnrollment: true,
           resolveWorkspace: async () => ({ kind: "repository", repository: options.repository! }),
+          runReclaimBarrier: async ({ begin, reclaim }) =>
+            reclaim({ kind: "repository", repository: options.repository! }, await begin()),
         }
       : {}),
     isCurrentNodePlacement: (proof, requirement, mode) =>

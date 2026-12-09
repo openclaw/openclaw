@@ -2791,12 +2791,16 @@ openclaw-chat-ci-details {
     --chat-composer-primary-icon-size: var(--chat-mobile-row-icon-size);
   }
 
-  .agent-chat__input--chat .chat-desktop-primary-action:not(:empty) {
+  .agent-chat__input--chat .chat-mobile-primary-action {
     display: inline-flex;
     margin-inline-start: var(--chat-mobile-row-action-gap);
   }
 
-  .agent-chat__input--chat .chat-desktop-primary-action .chat-send-btn {
+  .agent-chat__input--chat .chat-desktop-primary-action:not(.chat-mobile-primary-action) {
+    display: none;
+  }
+
+  .agent-chat__input--chat .chat-mobile-primary-action .chat-send-btn {
     border: 0;
     background-clip: border-box;
     padding: var(--chat-mobile-row-action-padding);
@@ -2824,11 +2828,6 @@ openclaw-chat-ci-details {
     fill: currentColor;
     stroke: none;
   }
-}
-
-.chat-send-btn[data-microphone-hold] {
-  -webkit-touch-callout: none;
-  user-select: none;
 }
 
 .agent-chat__input--chat .chat-talk-control .chat-talk-input-picker:focus-within {

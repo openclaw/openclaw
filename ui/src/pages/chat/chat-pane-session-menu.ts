@@ -1,5 +1,6 @@
 import type { GatewayBrowserClient } from "../../api/gateway.ts";
 import type { GatewaySessionRow } from "../../api/types.ts";
+import { retryControlUiImport } from "../../app/stale-chunk-reload.ts";
 import type {
   SidebarSessionMutationResult,
   SidebarSessionMutationScope,
@@ -108,7 +109,9 @@ export abstract class ChatPaneSessionMenu extends ChatPaneContext {
     const capturedRow = { ...row };
     void (async () => {
       try {
-        const { runHeaderSessionMutation } = await import("./chat-pane-session-menu-actions.ts");
+        const { runHeaderSessionMutation } = await retryControlUiImport(
+          () => import("./chat-pane-session-menu-actions.ts"),
+        );
         await runHeaderSessionMutation(this, { kind: "toggle-archived" }, capturedRow, {
           scope,
           owner,
@@ -146,7 +149,9 @@ export abstract class ChatPaneSessionMenu extends ChatPaneContext {
     const signal = this.headerSessionDraftAbortController.signal;
     const owner = this.headerOutcomeOwner;
     try {
-      const { openHeaderSessionGroup } = await import("./chat-pane-session-menu-actions.ts");
+      const { openHeaderSessionGroup } = await retryControlUiImport(
+        () => import("./chat-pane-session-menu-actions.ts"),
+      );
       if (this.ownsHeaderOutcome(owner)) {
         await openHeaderSessionGroup(this, moveToGroup, signal);
       }
@@ -223,7 +228,9 @@ export abstract class ChatPaneSessionMenu extends ChatPaneContext {
       state.currentSessionId === sessionId &&
       areUiSessionKeysEquivalent(state.sessionKey, row.key) &&
       resolveChatAgentId(state) === agentId;
-    const { runHeaderSessionMutation } = await import("./chat-pane-session-menu-actions.ts");
+    const { runHeaderSessionMutation } = await retryControlUiImport(
+      () => import("./chat-pane-session-menu-actions.ts"),
+    );
     if (!isCurrent()) {
       return "cancelled";
     }
@@ -386,7 +393,9 @@ export abstract class ChatPaneSessionMenu extends ChatPaneContext {
   protected async revealHeaderWorkspace(row: GatewaySessionRow): Promise<void> {
     const owner = this.headerOutcomeOwner;
     try {
-      const { revealHeaderWorkspace } = await import("./chat-pane-session-menu-actions.ts");
+      const { revealHeaderWorkspace } = await retryControlUiImport(
+        () => import("./chat-pane-session-menu-actions.ts"),
+      );
       await revealHeaderWorkspace(this, row, owner);
     } catch (error) {
       this.publishHeaderError(error, owner);

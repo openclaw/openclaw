@@ -39,7 +39,12 @@ process.on("message", (message) => {
     process.send(
       mode === "denied"
         ? { type: "state", relayOnline: false, connections: 0, relayDenied: "not authorized" }
-        : { type: "state", relayOnline: true, connections: 2 },
+        : {
+            type: "state",
+            relayOnline: true,
+            connections: 2,
+            ...(mode === "home-change" ? { relayUrl: "https://relay2.example.test/" } : {}),
+          },
     );
     return;
   }

@@ -217,7 +217,9 @@ describe("login gate failure recovery", () => {
     expectText(failure, "command--hero code", true).toBe("openclaw dashboard");
     const steps = part(failure, "failure-steps");
     expect(steps?.textContent).toContain("browserUrl");
-    expect(steps.querySelector("code")?.textContent?.trim()).toBe("openclaw dashboard --json");
+    expect(steps.querySelector("code")?.textContent?.trim()).toBe(
+      "openclaw dashboard --json --browser-only",
+    );
     expect(failure?.textContent).not.toMatch(/Gateway secret rejected|Replace the Gateway secret/);
     expect(element.props.onConnect).not.toHaveBeenCalled();
   });

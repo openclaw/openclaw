@@ -38,7 +38,7 @@ type ScheduledParentRef = ScheduledParentLink &
 
 export type ScheduledRequesterRef =
   | Readonly<{ kind: "operator-source"; source: RestartRecoveryOperatorSource }>
-  | Readonly<{ kind: "channel"; requester: CronAuthenticatedChannelRequester }>
+  | Readonly<{ kind: "channel"; requester: CronAuthenticatedChannelRequester; profileId?: string }>
   | Readonly<{ kind: "profile"; profileId: string }>
   | Readonly<{ kind: "unknown" }>;
 
@@ -209,11 +209,11 @@ export function resolveScheduledRequester(
       source: decodeGatewayOperatorRecoverySource(job.operatorSource.source),
     };
   }
+  const profileId = job.ownerProfileId ?? profileIdOf(job.createdActor);
   const channelRequester = job.toolsAllowProvenance?.channelRequester;
   if (channelRequester) {
-    return { kind: "channel", requester: channelRequester };
+    return { kind: "channel", requester: channelRequester, ...(profileId ? { profileId } : {}) };
   }
-  const profileId = job.ownerProfileId ?? profileIdOf(job.createdActor);
   // The parent row's creator records who opened the conversation, not who
   // authorized this job, so it is never a fallback.
   return profileId ? { kind: "profile", profileId } : { kind: "unknown" };

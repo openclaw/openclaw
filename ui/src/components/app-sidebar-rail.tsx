@@ -34,12 +34,14 @@ import {
 } from "./app-sidebar-render.tsx";
 import type { SidebarRecentSession } from "./app-sidebar-session-types.ts";
 import { personActivityLink, personActivityRouting } from "./person-activity-link.ts";
+import { resolveSessionYieldWaitLabel } from "./session-leading-indicator.ts";
 import { Icon } from "./solid/icon.tsx";
 import { Popover, type PopoverHandle } from "./solid/popover.tsx";
 import { SessionOwnerAvatar } from "./solid/session-owner-chip.tsx";
 import {
   SessionGlyph,
   SessionIcon,
+  SessionMessageWaitIcon,
   renderSessionUnreadBadge,
 } from "./solid/session-presentation.tsx";
 
@@ -642,6 +644,13 @@ function RailSessionGlyph(props: { session: SidebarRecentSession; label: string 
     () => (props.session.subagentSummary?.runningChildCount ?? props.session.runningChildCount) > 0,
   );
   const ownRunActive = () => props.session.isRunVisuallyActive ?? props.session.hasActiveRun;
+  const waitLabel = createMemo(() => resolveSessionYieldWaitLabel(props.session.yieldWaitReasons));
+  const awaitingMessage = () =>
+    !ownRunActive() && props.session.yieldWaitReasons?.includes("message");
+  const runningLabel = () => {
+    const label = waitLabel();
+    return !ownRunActive() && label ? t(label) : undefined;
+  };
   const initials = () =>
     (props.label.match(/[\p{L}\p{N}]+/gu) ?? [])
       .slice(0, 2)
@@ -651,7 +660,9 @@ function RailSessionGlyph(props: { session: SidebarRecentSession; label: string 
   return (
     <SessionGlyph
       content={
-        props.session.icon ? (
+        awaitingMessage() ? (
+          <SessionMessageWaitIcon />
+        ) : props.session.icon ? (
           <SessionIcon icon={props.session.icon} inlineGlyph />
         ) : (
           <span class="sidebar-rail__monogram" aria-hidden="true">
@@ -659,7 +670,10 @@ function RailSessionGlyph(props: { session: SidebarRecentSession; label: string 
           </span>
         )
       }
-      running={ownRunActive() || subagentsWorking()}
+      running={
+        ownRunActive() || (!awaitingMessage() && (Boolean(waitLabel()) || subagentsWorking()))
+      }
+      runningLabel={runningLabel()}
       queued={ownRunActive() && props.session.status === "queued" && !subagentsWorking()}
       badge={props.session.unread ? renderSessionUnreadBadge() : undefined}
     />

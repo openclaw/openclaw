@@ -1,3 +1,4 @@
+import { DEFAULT_GATEWAY_REQUEST_TIMEOUT_MS } from "@openclaw/gateway-client/browser";
 import { describe, expect, it, vi } from "vitest";
 import type { ChannelsStatusResult } from "../../../../packages/gateway-protocol/src/schema/channels.ts";
 import type { GatewayBrowserClient } from "../../api/gateway.ts";
@@ -50,7 +51,8 @@ function harness(params: {
         return { status: "ok", body };
     }
   });
-  const state = new ChatAppNotificationsState(() => {});
+  const onActionError = vi.fn();
+  const state = new ChatAppNotificationsState(() => {}, onActionError);
   state.sync({
     phase: "connected",
     client: { request } as unknown as GatewayBrowserClient,
@@ -63,7 +65,7 @@ function harness(params: {
       },
     },
   } as unknown as ApplicationGatewaySnapshot);
-  return { state, request };
+  return { state, request, onActionError };
 }
 
 describe("chat app notification settings", () => {
@@ -119,10 +121,14 @@ describe("chat app notification settings", () => {
 
     await state.linkPrompt();
 
-    expect(request).toHaveBeenCalledWith("users.linkChannelIdentity", {
-      profileId: "alice",
-      identity: { channelId: "telegram", accountId: "default", senderId: "42" },
-    });
+    expect(request).toHaveBeenCalledWith(
+      "users.linkChannelIdentity",
+      {
+        profileId: "alice",
+        identity: { channelId: "telegram", accountId: "default", senderId: "42" },
+      },
+      { timeoutMs: DEFAULT_GATEWAY_REQUEST_TIMEOUT_MS },
+    );
   });
 
   it("never prompts after dismissal, for linked people, or for non-admins", async () => {
@@ -175,18 +181,93 @@ describe("chat app notification settings", () => {
     ).toBeUndefined();
   });
 
-  it("stores the dismissal and per-account switches in the preference record", async () => {
+  it("keeps the current prompt after an unconfirmed dismissal unless a read confirms it", async () => {
+    const { state, request, onActionError } = harness({
+      links: [],
+      allowFrom: ["42"],
+      admin: true,
+    });
+    await vi.waitFor(() => expect(state.prompt?.senderId).toBe("42"));
+    request.mockRejectedValueOnce(new Error("Acknowledgement timed out"));
+
+    const pending = state.dismissPrompt();
+    expect(state.prompt?.senderId).toBe("42");
+    await pending;
+
+    expect(onActionError).toHaveBeenCalledExactlyOnceWith({ kind: "unconfirmed" });
+    expect(state.prompt?.senderId).toBe("42");
+    expect(state.readError).toBeNull();
+    expect(request.mock.calls.map(([method]) => method)).toEqual([
+      "channels.status",
+      "users.channelIdentity",
+      "users.prefs.get",
+      "users.prefs.set",
+      "channels.status",
+      "users.channelIdentity",
+      "users.prefs.get",
+    ]);
+  });
+
+  it("uses confirmed preferences without reporting a lost acknowledgement as an error", async () => {
+    const key = '["telegram","default","42"]';
+    const params = {
+      links: ["42"],
+      allowFrom: [],
+      admin: false,
+      stored: { accounts: { [key]: { enabled: true, detailLevel: "private" } } },
+    };
+    const { state, request, onActionError } = harness(params);
+    await vi.waitFor(() => expect(state.accounts).toHaveLength(1));
+    const account = state.accounts[0]!;
+    request.mockRejectedValueOnce(new Error("Acknowledgement timed out"));
+    params.stored = { accounts: { [key]: { detailLevel: "detailed", enabled: true } } };
+
+    await state.update(account, { detailLevel: "detailed" });
+
+    expect(state.settingsFor(account).detailLevel).toBe("detailed");
+    expect(onActionError).not.toHaveBeenCalled();
+    expect(request.mock.calls.filter(([method]) => method === "users.prefs.set")).toHaveLength(1);
+  });
+
+  it("holds the last confirmed detail level if an unconfirmed write cannot be read back", async () => {
+    const { state, request, onActionError } = harness({
+      links: ["42"],
+      allowFrom: [],
+      admin: false,
+      stored: {
+        accounts: { '["telegram","default","42"]': { enabled: true, detailLevel: "private" } },
+      },
+    });
+    await vi.waitFor(() => expect(state.accounts).toHaveLength(1));
+    const account = state.accounts[0]!;
+    request
+      .mockRejectedValueOnce(new Error("Acknowledgement timed out"))
+      .mockRejectedValueOnce(new Error("Channel status unavailable"));
+
+    await state.update(account, { detailLevel: "detailed" });
+    expect(state.readError).toBe("Channel status unavailable");
+    expect(state.settingsFor(account)).toEqual({ enabled: true, detailLevel: "private" });
+    expect(onActionError).toHaveBeenCalledExactlyOnceWith({ kind: "unconfirmed" });
+    await state.update(account, { enabled: false });
+    expect(request.mock.calls.filter(([method]) => method === "users.prefs.set")).toHaveLength(1);
+  });
+
+  it("stores per-account switches in the preference record", async () => {
     const { state, request } = harness({ links: ["42"], allowFrom: [], admin: false });
     await vi.waitFor(() => expect(state.accounts).toHaveLength(1));
 
     await state.update(state.accounts[0]!, { enabled: true });
 
-    expect(request).toHaveBeenLastCalledWith("users.prefs.set", {
-      entries: {
-        [CHAT_APP_NOTIFICATIONS_KEY]: {
-          accounts: { '["telegram","default","42"]': { enabled: true } },
+    expect(request).toHaveBeenLastCalledWith(
+      "users.prefs.set",
+      {
+        entries: {
+          [CHAT_APP_NOTIFICATIONS_KEY]: {
+            accounts: { '["telegram","default","42"]': { enabled: true } },
+          },
         },
       },
-    });
+      { timeoutMs: DEFAULT_GATEWAY_REQUEST_TIMEOUT_MS },
+    );
   });
 });

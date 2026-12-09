@@ -137,12 +137,12 @@ it("preserves exact scores for nonadjacent repeated terms and sparse document po
   const single = (Math.log(2) * 2.2) / (1 + 1.2 * 1.75);
   const repeated = (Math.log(2) * (2 * 2.2)) / (2 + 1.2 * 1.75);
   expect(scoreLexical(index, [{ term: "alpha", weight: 1 }])).toEqual([
-    { value: "alpha-heavy", score: repeated, matchedLiteral: true },
-    { value: "beta-heavy", score: single, matchedLiteral: true },
+    { value: "alpha-heavy", score: repeated, literalMatches: 1 },
+    { value: "beta-heavy", score: single, literalMatches: 1 },
   ]);
   expect(scoreLexical(index, [{ term: "beta", weight: 1 }])).toEqual([
-    { value: "alpha-heavy", score: single, matchedLiteral: true },
-    { value: "beta-heavy", score: repeated, matchedLiteral: true },
+    { value: "alpha-heavy", score: single, literalMatches: 1 },
+    { value: "beta-heavy", score: repeated, literalMatches: 1 },
   ]);
   expect(scoreLexical(index, [{ term: "absent", weight: 1 }])).toEqual([]);
 });
@@ -159,8 +159,8 @@ it("marks literal overlap so callers can rank it ahead of expansion-only hits", 
   const hits = scoreLexical(index, tokenizeQuery("weather"));
   const web = hits.find((hit) => hit.value === "web");
 
-  expect(hits.filter((hit) => hit.matchedLiteral).map((hit) => hit.value)).toEqual(["weather"]);
-  expect(web?.matchedLiteral).toBe(false);
+  expect(hits.filter((hit) => hit.literalMatches > 0).map((hit) => hit.value)).toEqual(["weather"]);
+  expect(web?.literalMatches).toBe(0);
 });
 
 it("never traverses parameters from the untrusted client source", async () => {
@@ -312,10 +312,10 @@ it.each([
     ];
     // The spy retains built indexes, as another active catalog view would.
     const build = vi.spyOn(ranking, "buildLexicalIndex");
-    for (let turn = 0; turn < 2; turn++) {
-      expect(await names(runtime(catalog), "retention")).toEqual(["oversized_revision"]);
-    }
-    expect(build).toHaveBeenCalledTimes(1);
+    expect(await names(runtime(catalog), "retention")).toEqual(["oversized_revision"]);
+    const builds = build.mock.calls.length;
+    expect(await names(runtime(catalog), "retention")).toEqual(["oversized_revision"]);
+    expect(build).toHaveBeenCalledTimes(builds);
   },
 );
 
@@ -355,6 +355,39 @@ it("preserves ranked exact-match order when the limit excludes other exact match
 
 it("expands reminder toward schedule/cron", async () => {
   expect(await names(runtime(), "reminder")).toContain("cron_create");
+});
+
+it.each(["openclaw", "mcp"] as const)(
+  "keeps a %s operation relevant when the query adds context words",
+  async (source) => {
+    const search = catalogRuntime([
+      {
+        source,
+        name: "service_status",
+        description: "Show service usage, time, cost, and task details.",
+      },
+      { source, name: "schedule", description: "Check current service tasks and status." },
+    ]);
+    expect(await names(search, "check current service status", { limit: 1 })).toEqual([
+      "service_status",
+    ]);
+  },
+);
+
+it("keeps task descriptions ahead of incidental single-term name matches", async () => {
+  const search = catalogRuntime([
+    {
+      name: "chat_history",
+      description:
+        "Read messages from a previous chat. Includes authors, timestamps, attached images, " +
+        "delivery details, continuation cursors, archived threads, and links to the original " +
+        "conversation. Supports bounded excerpts rather than returning an entire transcript.",
+    },
+    { name: "message", description: "Read a message from a chat." },
+  ]);
+  expect(await names(search, "read messages from a previous chat", { limit: 1 })).toEqual([
+    "chat_history",
+  ]);
 });
 
 it.each([

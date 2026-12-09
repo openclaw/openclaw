@@ -68,7 +68,8 @@ beforeAll(async () => {
   timeoutResolverPath = path.join(stagedResolverRoot, "onepassword-timeout-resolver.js");
   fs.writeFileSync(timeoutResolverPath, timeoutResolverSource);
   // Build the real SDK once; each request still gets a fresh process and real op execution.
-  // Keep native dependencies external and use the production schema-asset transform.
+  // Keep declared runtime dependencies external, bundle workspace-owned dependencies,
+  // and use the production schema-asset transform.
   const compiledRoot = path.join(stagedResolverRoot, "compiled");
   await build({
     config: false,
@@ -79,7 +80,6 @@ beforeAll(async () => {
     outExtensions: () => ({ js: ".js" }),
     dts: false,
     deps: {
-      neverBundle: true,
       alwaysBundle: [/^openclaw\//, /^@openclaw\/(?!fs-safe(?:\/|$))/],
     },
     plugins: [createStateSchemaInlinePlugin()],

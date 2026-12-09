@@ -92,6 +92,10 @@ export function runWithToolResultDelivery<T>(
   return toolResultDelivery.run(delivery, action);
 }
 
+export function isToolResultValueDelivery(): boolean {
+  return toolResultDelivery.getStore() === "value";
+}
+
 export function assertCompleteToolResult(text: string, budget?: ToolResultBudget): void {
   if (
     toolResultDelivery.getStore() !== "value" &&
