@@ -231,7 +231,7 @@ export function renderProjectsView(model: ProjectsModel, view: () => ProjectsMod
             <Show
               when={agent()}
               fallback={
-                <span class="projects-row__icon">
+                <span class="session-row__agent projects-row__icon">
                   <Icon name="folder" />
                 </span>
               }
