@@ -215,8 +215,6 @@ describe("requester-settle processing survives later user turns", () => {
     await upsertSessionEntryCore(scope(), entry);
   });
 
-  // An interrupted or unknown-status child produces no display completion, so the
-  // announce handoff arrives with an empty list. It still owes the requester a receipt.
   it.each(["completed", "stopped", "transient"] as const)(
     "retains an interrupted child's direct completion receipt across %s",
     async (outcome) => {
