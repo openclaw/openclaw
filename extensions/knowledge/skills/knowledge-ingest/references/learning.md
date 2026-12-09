@@ -134,11 +134,12 @@ completed path with the same hash is already covered. Leave all originals intact
    passage and `complete` for its last batch to advance to the next passage.
    If Knowledge cannot verify a workspace hash, a save retains grounded facts without a checkpoint. Send a
    supplied `nextCall` only for the file’s final batch.
-   For a source with no durable facts, send `items: []` and a specific
-   `noDurableFacts` reason. Use an empty workspace passage or the displayed
-   database passage reference.
+   Include standing preferences and decisions even when they concern the user.
+   Give an omitted detail `kind: "skip"` and explain why in its `text`. A skip
+   never cancels a supported claim. If the whole source is non-durable, send
+   one skip item with the reason. Use the reviewed passage when available.
 4. For `DREAMS.md`, save only grounded inferences with `knowledge_create_claim`,
-   cite the diary entry, then complete its path with an empty passage and `items: []`. A legacy file-only import exposing `knowledge_remember` starts with `knowledge_memory_import_progress` and `{"operation":"check"}`, uses that memory writer for claims, and completes with its original `file: {path, sha256}` argument.
+   cite the diary entry, then complete its path with an empty passage and one skip item explaining the diary review. A legacy file-only import exposing `knowledge_remember` starts with `knowledge_memory_import_progress` and `{"operation":"check"}`, uses that memory writer for claims, and completes with its original `file: {path, sha256}` argument.
 5. Follow each `nextAction`. Finish a LanceDB page before passing `nextCursor`
    as `cursor`, including after a page of completed rows. If a source cannot be
    read, finish any other available sources and identify the gap. End with

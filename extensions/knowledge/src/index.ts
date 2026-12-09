@@ -15,6 +15,7 @@ import {
   memoryImportReader,
   rejectMemoryImportInput,
 } from "./memory-import-sources.js";
+import { schemaErrors } from "./model.js";
 import { createKnowledgeService } from "./service.js";
 import { PluginConfig, STORES_CONFIG_PATH } from "./stores-config.js";
 import { leanToolResults } from "./tool-results.js";
@@ -27,9 +28,10 @@ function bindSelectedMemoryImport(tool: AnyAgentTool, context: OpenClawPluginToo
   tool.parameters = SelectedMemoryImportProgressInput;
   tool.execute = async (id, input, signal, onUpdate) => {
     if (!Check(SelectedMemoryImportProgressInput, input)) {
+      const issue = schemaErrors(SelectedMemoryImportProgressInput, input)[0];
       return rejectMemoryImportInput(
         context,
-        'To list sources, send {"operation":"check"} or {"operation":"lancedb"}. To write, put the operation, displayed file and items inside write.',
+        `${issue}. Call knowledge_memory_import_progress with exactly {"operation":"check"}, then follow nextAction and keep the supported claims.`,
       );
     }
     const { write, operation, files, cursor } = input;

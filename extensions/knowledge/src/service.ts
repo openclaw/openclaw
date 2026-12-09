@@ -28,6 +28,7 @@ import { buildKnowledgeMemoryFlushPlan } from "./memory-flush.js";
 import type {
   CheckedMemorySource,
   LanceDbMemorySource,
+  MemoryImportClaim,
 } from "./memory-import-progress-contract.js";
 import {
   assertMemoryImportPathsSelected,
@@ -405,43 +406,26 @@ export function createKnowledgeService(
         const observe = tool.toolBindings?.knowledge_memory_import_progress;
         let observedFile: CheckedMemorySource | undefined;
         const legacyResult = "result" in input ? input.result : undefined;
+        const outcomes = "items" in input ? input.items : undefined;
+        const claims = outcomes?.filter((item): item is MemoryImportClaim => item.kind !== "skip");
         const learning =
           legacyResult && "items" in legacyResult
             ? legacyResult
-            : "items" in input && input.items.length
-              ? { items: input.items, excerpt: fromRow ? undefined : suppliedPassage }
+            : claims?.length
+              ? { items: claims, excerpt: fromRow ? undefined : suppliedPassage }
               : undefined;
         const reviewReason = (
           legacyResult && "noDurableFacts" in legacyResult
             ? legacyResult.noDurableFacts
-            : "noDurableFacts" in input
-              ? input.noDurableFacts
+            : claims?.length === 0
+              ? outcomes?.[0]?.text
               : undefined
         )?.trim();
-        if ("items" in input) {
-          if (fromRow && !/^#[1-9][0-9]*$/.test(input.file.passage)) {
-            return rejectMemoryImportInput(
-              tool,
-              "Use the displayed passage number for this saved memory.",
-            );
-          }
-          if (input.noDurableFacts !== undefined && (learning || !reviewReason)) {
-            return rejectMemoryImportInput(
-              tool,
-              "Send supported items or an empty list with a specific noDurableFacts reason.",
-            );
-          }
-          if (
-            !learning &&
-            (input.operation !== "complete" ||
-              (!fromRow && input.file.passage !== "") ||
-              (!reviewReason && sourcePath !== "DREAMS.md"))
-          ) {
-            return rejectMemoryImportInput(
-              tool,
-              "Complete a reviewed source with an empty items list and its noDurableFacts reason.",
-            );
-          }
+        if (outcomes && fromRow && !/^#[1-9][0-9]*$/.test(suppliedPassage ?? "")) {
+          return rejectMemoryImportInput(
+            tool,
+            "Use the displayed passage number for this saved memory.",
+          );
         }
         const check = input.operation === "check" ? input : undefined;
         let requestedFiles = check?.files;
@@ -502,7 +486,7 @@ export function createKnowledgeService(
               const verified = await verifyMemoryImportSource(
                 tool,
                 sourceFile,
-                learning?.excerpt,
+                learning?.excerpt ?? (fromRow ? undefined : suppliedPassage || undefined),
                 context.signal,
               );
               observedFile = verified.file;

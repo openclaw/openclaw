@@ -67,7 +67,11 @@ it("entry retains native tools, denies untrusted provider callers and prompt hon
   expect(Check(selected, { write: fileOnly })).toBe(false);
   expect(
     Check(selected, {
-      write: { ...fileOnly, file: { path: "DREAMS.md", passage: "" }, items: [] },
+      write: {
+        ...fileOnly,
+        file: { path: "DREAMS.md", passage: "" },
+        items: [{ kind: "skip", text: "The diary was reviewed." }],
+      },
     }),
   ).toBe(true);
   expect(Check(params("memory"), bare)).toBe(true);
@@ -426,7 +430,10 @@ it("keeps workspace checkpoints usable while LanceDB is pending or unavailable",
 it("publishes a daily fact with its own checkpoint and refuses a bare or mismatched completion", async () => {
   const f = await memoryFixture(tempDirs);
   const workspace = tempDirs.make("knowledge-daily-notes-");
-  const text = "Orchidglass release notes require two signatures.";
+  const fact = "Orchidglass release notes require two signatures.";
+  const preference =
+    "My standing preference is to use the Cedarorbit notebook for field observations.";
+  const text = [fact, preference].join("\n");
   const file = {
     path: "memory/2026-12-07.md",
     sha256: createHash("sha256").update(text).digest("hex"),
@@ -468,7 +475,7 @@ it("publishes a daily fact with its own checkpoint and refuses a bare or mismatc
     ),
   ).rejects.toThrow(/not selected/);
   const complete = { operation: "complete" as const, file };
-  const result = { excerpt: text, items: [{ kind: "fact" as const, text }] };
+  const result = { excerpt: text, items: [{ kind: "fact" as const, text: fact }] };
   expect(
     Check(SelectedMemoryImportProgressInput, {
       write: {
@@ -508,8 +515,24 @@ it("publishes a daily fact with its own checkpoint and refuses a bare or mismatc
   );
   expect(await checkpoints.entries()).toHaveLength(0);
   await expect(
-    f.service.memory_import_progress(savedBatch.nextCall!.write, f.tool),
-  ).resolves.toMatchObject({ completed: [file.path] });
+    f.service.memory_import_progress(
+      {
+        ...savedBatch.nextCall!.write,
+        items: [
+          ...result.items,
+          { kind: "preference", text: preference },
+          { kind: "skip", text: "No additional durable facts." },
+        ],
+      },
+      f.tool,
+    ),
+  ).resolves.toMatchObject({ completed: [file.path], saved: 1, alreadyKnown: 1 });
+  expect((await f.service.grep({ query: "Cedarorbit", kind: "claim" }, f.tool)).hits).toHaveLength(
+    1,
+  );
+  expect(
+    (await f.service.grep({ query: "No additional durable facts", kind: "claim" }, f.tool)).hits,
+  ).toHaveLength(0);
   expect((await f.service.grep({ query: "Orchidglass", kind: "claim" }, f.tool)).hits).toHaveLength(
     1,
   );

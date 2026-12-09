@@ -223,7 +223,7 @@ export class MemoryScribeWork {
       if (file.row) {
         const row = file.row;
         const rowArg = { path, passage: `#${row.passage}` };
-        const action = `Use the accompanying source text. Call knowledge_memory_import_progress with ${JSON.stringify({ write: { operation: "complete", file: rowArg, items: [{ kind: "<claim kind>", text: "<claim from this passage>" }] } })}. If it contains no durable facts, send an empty items array and give the reason in noDurableFacts.`;
+        const action = `Use the accompanying source text. Call knowledge_memory_import_progress with ${JSON.stringify({ write: { operation: "complete", file: rowArg, items: [{ kind: "<claim kind>", text: "<claim from this passage>" }] } })}. Include supported facts, preferences and decisions. For a detail to omit, use kind "skip" and its specific reason as text.`;
         if (presentRow) {
           const length = presentRow(path, row.passage, row.text.slice(row.start, row.end), action);
           row.end = row.start + length;
@@ -232,9 +232,9 @@ export class MemoryScribeWork {
       }
       const read = `Call read with ${JSON.stringify({ path })} and use that file’s contents.`;
       if (path === "DREAMS.md") {
-        return `${read} Save grounded inferences with knowledge_create_claim, then call knowledge_memory_import_progress with ${JSON.stringify({ write: { operation: "complete", file: { path, passage: "" }, items: [] } })}.`;
+        return `${read} Save grounded inferences with knowledge_create_claim, then call knowledge_memory_import_progress with ${JSON.stringify({ write: { operation: "complete", file: { path, passage: "" }, items: [{ kind: "skip", text: "<explain the diary review>" }] } })}.`;
       }
-      return `${read} Use save for earlier batches and quotations. For the file’s final batch, call knowledge_memory_import_progress with ${JSON.stringify({ write: { operation: "complete", file: { path, passage: "<exact passage>" }, items: [{ kind: "fact", text: "<fact from that passage>" }] } })}. Replace the example with this source’s evidence and items, including facts already known. If it contains no durable facts, set file.passage to the empty string and send an empty items array and explain why in noDurableFacts.`;
+      return `${read} Use save for earlier batches and quotations. For the file’s final batch, call knowledge_memory_import_progress with ${JSON.stringify({ write: { operation: "complete", file: { path, passage: "<exact passage>" }, items: [{ kind: "fact", text: "<fact from that passage>" }] } })}. Replace the example with this source’s evidence and items, including facts already known. Standing preferences and decisions are durable. Only use kind "skip" for an omitted detail, with its reason as text.`;
     }
     const missing = this.missingWorkspace.values().next().value;
     if (!this.workspaceChecked || (missing === "memory/" && !this.dailyInventory)) {

@@ -1,4 +1,4 @@
-import { ArrayOptions, Type, type Static } from "typebox";
+import { ArrayOptions, ObjectOptions, Type, type Static } from "typebox";
 import { RememberInput } from "./remember-contract.js";
 
 const workspacePathPattern = "^(?:MEMORY\\.md|DREAMS\\.md|memory/[0-9]{4}-[0-9]{2}-[0-9]{2}\\.md)$";
@@ -79,6 +79,21 @@ const checkedQuote = Type.Object({
   path: MemoryImportPath,
   passage: learning.properties.excerpt,
 });
+const claim = items.items;
+export type MemoryImportClaim = Static<typeof claim>;
+const importItem = Type.Object(
+  {
+    ...claim.properties,
+    kind: Type.Enum([...claim.properties.kind.anyOf.map((choice) => choice.const), "skip"], {
+      type: "string",
+    }),
+    text: Type.With(claim.properties.text, {
+      pattern: "\\S",
+      description: "The supported claim, or a specific reason for skipping this detail.",
+    }),
+  },
+  ObjectOptions(claim),
+);
 const writeBatch = Type.Object(
   {
     operation: Type.Enum(["save", "complete"], { type: "string" }),
@@ -94,8 +109,8 @@ const writeBatch = Type.Object(
       },
       { additionalProperties: false },
     ),
-    items: Type.Array(items.items, { ...ArrayOptions(items), minItems: 0 }),
-    noDurableFacts: Type.Optional(reviewed.properties.noDurableFacts),
+    items: Type.Array(importItem, ArrayOptions(items)),
+    noDurableFacts: Type.Optional(Type.Null()),
     row: retiredRow,
   },
   { additionalProperties: false },
@@ -113,7 +128,7 @@ export const SelectedMemoryImportProgressInput = Type.Object(
   {
     additionalProperties: false,
     description:
-      "List workspace files with check or saved memories with lancedb. To save or complete one source, send write by itself with its operation, file and items.",
+      "List workspace files with check or saved memories with lancedb. For one write, include its operation, file and items. Classify each item once. Save supported facts, decisions and preferences; use skip only for details to omit.",
   },
 );
 

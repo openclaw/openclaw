@@ -99,6 +99,8 @@ it("publishes one source selector for a Memory completion across provider schema
     items,
   };
   const savedRow = { operation: "complete", file: { path: row, passage: "#1" }, items: rowItems };
+  const skipped = { kind: "skip", text: "No additional durable facts." };
+  const preference = { kind: "preference", text: "The user prefers the Cedarorbit notebook." };
   for (const modelProvider of ["openai", "anthropic", "google", "openai-compatible"]) {
     const model = {
       modelProvider,
@@ -112,6 +114,7 @@ it("publishes one source selector for a Memory completion across provider schema
       { write: { operation: "complete" } },
       { write: { operation: "complete", items } },
       mixed,
+      { write: { ...workspace, items: [preference], noDurableFacts: skipped.text } },
       { write: workspace, row: mixed.row },
       { write: { ...workspace, row: mixed.row } },
       { write: { ...workspace, file: { ...workspace.file, row: mixed.row } } },
@@ -125,6 +128,8 @@ it("publishes one source selector for a Memory completion across provider schema
       { operation: "check" },
       { operation: "lancedb" },
       { write: workspace },
+      { write: { ...workspace, items: [preference, skipped] } },
+      { write: { ...workspace, items: [skipped] } },
       { write: savedRow },
     ]) {
       expect(Check(schema, valid)).toBe(true);
@@ -143,7 +148,7 @@ it("publishes one source selector for a Memory completion across provider schema
   );
   await expect(
     tool.execute("missing-write-file", { write: { operation: "complete", items } }),
-  ).rejects.toThrow(/displayed file/);
+  ).rejects.toThrow(/"operation":"check"/);
   await expect(tool.execute("mixed", mixed)).rejects.toThrow(/Nothing was saved/);
   await expect(
     tool.execute("list-and-write", { operation: "lancedb", write: savedRow }),
