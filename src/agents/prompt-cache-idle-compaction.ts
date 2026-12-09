@@ -1,5 +1,8 @@
 import type { SessionTranscriptRuntimeTarget } from "../config/sessions/session-accessor.types.js";
-import { matchesSessionTranscriptAddress } from "../config/sessions/transcript-store-identity.js";
+import {
+  findSessionTranscriptPrefixAnchor,
+  matchesSessionTranscriptAddress,
+} from "../config/sessions/transcript-store-identity.js";
 import type { PromptCacheIdleCompaction } from "./prompt-cache-keep-warm-candidates.js";
 import { sessionManagerReadMessageAnchor } from "./sessions/session-manager-message-anchor.js";
 import type { SessionEntry, SessionManager } from "./sessions/session-manager.js";
@@ -10,10 +13,12 @@ export function matchesIdleCompactionHistory(
   manager: SessionManager,
   branch: readonly SessionEntry[],
 ): boolean {
-  if (
-    manager.getSessionId() !== idle.source.sessionId ||
-    manager.getTranscriptSnapshotVersion()?.generation !== idle.source.generation
-  ) {
+  const anchorIndex = findSessionTranscriptPrefixAnchor(idle.source, {
+    sessionId: manager.getSessionId(),
+    version: manager.getTranscriptSnapshotVersion(),
+    branch,
+  });
+  if (anchorIndex < 0) {
     return false;
   }
   if (!matchesSessionTranscriptAddress(scope, idle.source)) {
@@ -23,7 +28,6 @@ export function matchesIdleCompactionHistory(
       return false;
     }
   }
-  const anchorIndex = branch.findIndex((entry) => entry.id === idle.source.entryId);
   const firstKeptIndex = branch.findIndex((entry) => entry.id === idle.result.firstKeptEntryId);
   return (
     firstKeptIndex >= 0 &&
