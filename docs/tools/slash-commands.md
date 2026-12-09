@@ -312,22 +312,28 @@ plugins, and installed skills.
     | `/stop` | Abort the current run |
     | `/session idle <duration\|off>` | Manage thread-binding idle expiry |
     | `/session max-age <duration\|off>` | Manage thread-binding max-age expiry |
-    | `/export-session [path]` | Owner-only. Export the current session to HTML inside the workspace. Alias: `/export` |
+    | `/export-session [path]` | Download Markdown in the Control UI without a path. The Gateway's owner-only export writes HTML inside the workspace. Both accept `/export`. |
     | `/export-trajectory [path]` | Export a JSONL trajectory bundle for the current session. Alias: `/trajectory` |
 
     `/session idle` and `/session max-age` wait for the channel's binding update
     before confirming success. A failed update does not produce a success reply.
 
-    Explicit `/export-session` paths replace existing files inside the
-    workspace. Omit the path to generate a collision-safe filename.
+    In the Control UI, enter `/export-session` or `/export` without a path.
+    Your browser downloads a Markdown file with the available chat history,
+    including messages you haven't scrolled into view. Review the file before
+    sharing it. See the [Control UI session menu](/web/control-ui/sessions-and-sidebar#session-menu).
+
+    In clients that use the Gateway's HTML export, an explicit path replaces
+    an existing file inside the workspace. Omit the path to generate a
+    collision-safe filename.
 
     HTML exports preserve inline Markdown formatting in list items, including
     bold text, links, and inline code.
 
-    HTML conversation cards omit messages marked hidden. The sidebar's **All**
-    filter includes these records with a **[hidden]** label for debugging.
+    HTML conversation cards omit messages marked hidden. The HTML export's
+    sidebar includes these records under **All** with a **[hidden]** label.
     Message counts describe the raw archive. The HTML file and its JSONL download
-    still contain hidden records. Hiding a message does not redact the export.
+    still contain hidden records. Review both files before sharing them.
 
     <Note>
       Control UI intercepts typed `/new` to create and switch to a fresh
