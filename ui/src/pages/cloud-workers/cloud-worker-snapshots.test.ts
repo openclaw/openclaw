@@ -486,9 +486,23 @@ describe("Cloud environments", () => {
     expect(
       page.querySelector('.cloud-environments__sheet input[aria-label="Refresh after"]'),
     ).toBeNull();
-    change(input(page, "Refresh after"), "30m");
+    change(input(page, "Refresh after"), "59m");
+    change(input(page, "Retain unused"), "23h");
     click(page, "Save retention policy");
-    await waitText(() => page, "Use up to eight digits and m, h, or d; minimum 1h.");
+    const alert = () => page.querySelector('openclaw-cloud-worker-snapshot-policy [role="alert"]');
+    await waitForSolid(() =>
+      expect(alert()?.textContent).toBe(
+        "Enter 1h or more for Refresh after. Use up to 8 digits with no leading zero, immediately followed by m, h, or d.",
+      ),
+    );
+    expect(request.mock.calls.some(([method]) => method === "config.patch")).toBe(false);
+    change(input(page, "Refresh after"), "60m");
+    click(page, "Save retention policy");
+    await waitForSolid(() =>
+      expect(alert()?.textContent).toBe(
+        "Enter 1d or more for Retain unused. Use up to 8 digits with no leading zero, immediately followed by m, h, or d.",
+      ),
+    );
     expect(request.mock.calls.some(([method]) => method === "config.patch")).toBe(false);
     change(input(page, "Refresh after"), "2h");
     change(input(page, "Retain unused"), "3d");
@@ -654,9 +668,9 @@ it("refreshes rebuild eligibility after a machine save and shows capacity failur
   await waitRebuild(page);
   rebuildButton(page).click();
   await waitRequest(request, "environments.prepare", prepareParams);
-  await waitText(() => page, "No cloud devices are available");
+  await waitText(() => page, "The cloud device pool has no room for this build");
   expect(page.querySelector('[role="alert"]')?.textContent).toBe(
-    "No cloud devices are available. Raise the pool limit or remove an unused cloud device, then try again.",
+    "The cloud device pool has no room for this build. Wait for space, or raise the pool limit under Advanced if you can edit it.",
   );
 });
 
