@@ -18,6 +18,7 @@ export type LivePayloadOptions = {
   dropIfSlow?: boolean;
   liveText?: GatewayBroadcastOpts["liveText"];
   notificationRun?: GatewayBroadcastOpts["notificationRun"];
+  onChatFrameSent?: GatewayBroadcastOpts["onChatFrameSent"];
 };
 
 export function createAgentTextDelivery({

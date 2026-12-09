@@ -18,6 +18,7 @@ import {
   resolveInboundReplyHookTarget,
 } from "../../hooks/message-hook-mappers.js";
 import { formatErrorMessage, toErrorObject } from "../../infra/errors.js";
+import { createFirstVisibleReplyTimer } from "../../infra/first-visible-reply.js";
 import {
   applyMessageSendingHook,
   type ReplyPayloadSuppressedObserver,
@@ -41,6 +42,7 @@ import {
 } from "../../infra/outbound/payloads.js";
 import type { OutboundPayloadPlan } from "../../infra/outbound/reply-payload-parts.js";
 import { getGlobalHookRunner } from "../../plugins/hook-runner-global.js";
+import { isHostGeneratedInputProvenance } from "../../sessions/input-provenance.js";
 import { copyChannelParticipantAdmissionEvidence } from "../message-access/admission-evidence.js";
 import { resolveMessageReceiptPrimaryId } from "../message/receipt.js";
 import { createChannelReplyPipeline } from "../message/reply-pipeline.js";
@@ -386,6 +388,34 @@ async function dispatchChannelTurnWithDeliveryOwner(
   const [params, ownership] = args;
   const replyPipeline = resolveAssembledReplyPipeline(params);
   const adoption = params.turnAdoptionLifecycle ?? params.replyOptions?.turnAdoptionLifecycle;
+  const ctx = params.ctxPayload;
+  const receivedAtMs = adoption?.receivedAtMs ?? params.receivedAtMs;
+  const firstVisibleReply =
+    params.admission?.kind === "observeOnly" ||
+    ctx.SenderIsBot ||
+    ctx.InboundEventKind === "room_event" ||
+    ctx.InternalTurnSource ||
+    params.botLoopProtection ||
+    isHostGeneratedInputProvenance(ctx.InputProvenance)
+      ? undefined
+      : (params.onFirstVisibleReply ??
+        (receivedAtMs === undefined
+          ? undefined
+          : createFirstVisibleReplyTimer(params.channel, receivedAtMs)));
+  const observeVisibleReceipt = (receipt: ChannelDeliveryOutcome | void) => {
+    if (
+      receipt &&
+      !isReplyDispatchDeliveryPending(receipt) &&
+      (receipt.visibleReplySent ?? Boolean(resolveChannelDeliveryMessageId(receipt)))
+    ) {
+      firstVisibleReply?.();
+    }
+  };
+  const observePartial = (error: unknown) => {
+    if (isChannelPartialDeliveryError(error)) {
+      observeVisibleReceipt(error.deliveryResult);
+    }
+  };
   const delivery: AnyChannelDeliveryAdapter =
     params.admission?.kind === "observeOnly"
       ? { deliver: async () => ({ visibleReplySent: false }) }
@@ -495,8 +525,12 @@ async function dispatchChannelTurnWithDeliveryOwner(
       if (durable.status === "failed" && isPlatformMessageNotDispatchedError(durable.error)) {
         await settleFailedPendingFinalDelivery(preparedPayload, durable.error);
       }
+      if (durable.status === "failed") {
+        observePartial(durable.error);
+      }
       throwIfDurableInboundReplyDeliveryFailed(durable);
       if (isDurableInboundReplyDeliveryHandled(durable)) {
+        observeVisibleReceipt(durable.delivery);
         // Durable sends emit canonical message_sent after outbound hooks settle.
         await runChannelDeliveryObserver({
           onDelivered: delivery.onDelivered,
@@ -562,6 +596,7 @@ async function dispatchChannelTurnWithDeliveryOwner(
       }
     } catch (error: unknown) {
       try {
+        observePartial(error);
         if (error instanceof PendingFinalDeliveryNotOwnedError) {
           // Leave the earlier attempt's ambiguous or terminal custody untouched.
           return { visibleReplySent: false };
@@ -575,6 +610,7 @@ async function dispatchChannelTurnWithDeliveryOwner(
         releaseCustody?.();
       }
     }
+    observeVisibleReceipt(result);
     const attempt: PendingChannelDeliveryAttempt = {
       payload: effectivePayload,
       info: directInfo,
@@ -584,7 +620,7 @@ async function dispatchChannelTurnWithDeliveryOwner(
     };
     if (result?.finalization) {
       // Observe rejection while the dispatcher unwinds; settlement awaits the same promise.
-      void result.finalization.catch(() => undefined);
+      void result.finalization.then(observeVisibleReceipt, observePartial);
       pendingAttempts.push(attempt);
     } else {
       await settleChannelDeliveryAttempt(attempt, delivery.onDelivered);

@@ -233,6 +233,10 @@ export function createDiagnosticsMetrics(
       "message.duration_ms",
       "Message processing duration",
     ),
+    firstVisibleReplyHistogram: createDurationHistogram(
+      "message.first_visible_reply_ms",
+      "Time from human channel ingress to the first visible acknowledgement or reply",
+    ),
     messageDeliveryStartedCounter: createCounter(
       "message.delivery.started",
       "Outbound message delivery attempts started",

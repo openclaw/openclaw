@@ -21,6 +21,7 @@ const DIAGNOSTIC_EVENT_POLICIES = [
   { ...ASYNC_EVENT, name: "skill.used" },
   { ...ASYNC_EVENT, name: "exec.process.completed" },
   { ...ASYNC_EVENT, name: "exec.approval.followup_suppressed" },
+  { ...ASYNC_EVENT, name: "message.first_visible_reply" },
   { ...ASYNC_EVENT, name: "message.delivery.started" },
   { ...ASYNC_EVENT, name: "message.delivery.completed" },
   { ...ASYNC_EVENT, name: "message.delivery.error" },

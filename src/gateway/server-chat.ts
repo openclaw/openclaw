@@ -407,6 +407,9 @@ export function createAgentEventHandler({
             agentId: terminalAgentId,
             controlUiVisible: isControlUiVisible,
             firstAssistantTimingEntry: finished,
+            onChatFrameSent:
+              finished?.onChatFrameSent ??
+              chatRunState.registry.peek(terminalRunId)?.onChatFrameSent,
             ...(notificationRun ? { notificationRun } : {}),
           };
           const terminalError = terminalOutcome.error ?? evt.data?.error;
@@ -673,12 +676,14 @@ export function createAgentEventHandler({
         canvasBlocks ?? [],
       ),
     };
-    emitFirstAssistantChatSendTiming(
-      delivery.firstAssistantTimingEntry ?? chatRunState.registry.peek(sourceRunId),
-    );
+    const registration =
+      delivery.firstAssistantTimingEntry ?? chatRunState.registry.peek(sourceRunId);
+    emitFirstAssistantChatSendTiming(registration);
     sendLivePayload("chat", sessionKey, payload, {
       agentId,
       controlUiVisible: delivery.controlUiVisible ?? true,
+      onChatFrameSent:
+        registration?.onChatFrameSent ?? chatRunState.registry.peek(clientRunId)?.onChatFrameSent,
       dropIfSlow: true,
       liveText: liveTextDelivery(
         chatRunState,
@@ -792,6 +797,7 @@ export function createAgentEventHandler({
           : undefined,
       sessionKeys: deliverySessionKeys,
       ...(opts?.notificationRun ? { notificationRun: opts.notificationRun } : {}),
+      ...(opts?.onChatFrameSent ? { onChatFrameSent: opts.onChatFrameSent } : {}),
       liveText:
         liveText &&
         event === "chat" &&

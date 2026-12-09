@@ -4,6 +4,7 @@ import type { Bot } from "grammy";
 import type { Message, Update } from "grammy/types";
 import type { OpenClawConfig, TelegramGroupConfig } from "openclaw/plugin-sdk/config-contracts";
 import * as conversationRuntime from "openclaw/plugin-sdk/conversation-runtime";
+import * as diagnosticRuntime from "openclaw/plugin-sdk/diagnostic-runtime";
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
 import { clearInternalHooks, registerInternalHook } from "openclaw/plugin-sdk/hook-runtime";
 import {
@@ -13,6 +14,7 @@ import {
 } from "openclaw/plugin-sdk/plugin-test-runtime";
 import { upsertSessionEntry } from "openclaw/plugin-sdk/session-store-runtime";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { recordTelegramUpdateReceivedAt } from "./bot-processing-outcome.js";
 import { makeDirectTelegramConfig } from "./bot.config.test-support.js";
 import {
   apiCalls,
@@ -593,6 +595,25 @@ it.each(["denied DM", "empty DM"])("does not type for %s input", async (kind) =>
   await receive(await inputBot(cfg), textMessage(kind === "empty DM" ? "" : "quiet input", false));
   expect(harness.replySpy).not.toHaveBeenCalled();
   expect(apiCalls).not.toHaveBeenCalledWith("sendChatAction", expect.anything());
+});
+
+it("times a human reaction from the local spool receipt, not the Telegram message date", async () => {
+  const observe = vi.fn();
+  const start = vi
+    .spyOn(diagnosticRuntime, "createFirstVisibleReplyTimer")
+    .mockReturnValue(observe);
+  const cfg = config();
+  cfg.messages = { ackReaction: "👍", ackReactionScope: "direct" };
+  const bot = await inputBot(cfg);
+  const message = textMessage("hello", false);
+  const update = { update_id: ++updateId, message };
+  const receivedAt = Date.now() - 1_234;
+  recordTelegramUpdateReceivedAt(update, receivedAt);
+  await bot.handleUpdate(update);
+  await vi.waitFor(() => expect(observe).toHaveBeenCalled());
+  expect(start).toHaveBeenCalledExactlyOnceWith("telegram", receivedAt);
+  await receive(bot, { ...textMessage("bot echo", false), from: telegramBotInfoForTest });
+  expect(start).toHaveBeenCalledTimes(1);
 });
 
 it.each<[string, boolean, string, string]>([

@@ -284,6 +284,11 @@ export function createUsageRecorders(runtime: DiagnosticsRecorderRuntime) {
       const traceContext = runtime.internalOrTrustedTraceContext(evt, metadata);
       runtime.completeTrackedLifecycleSpan(trackedSpan ? traceContext : undefined, span, evt.ts);
     },
+    "message.first_visible_reply"(evt) {
+      runtime.firstVisibleReplyHistogram.record(evt.durationMs, {
+        "openclaw.channel": normalizeDiagnosticValue(evt.channel),
+      });
+    },
     "message.delivery.started"(evt) {
       runtime.messageDeliveryStartedCounter.add(1, messageDeliveryAttrs(evt));
     },

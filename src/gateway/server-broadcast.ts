@@ -706,6 +706,7 @@ export function createGatewayBroadcaster(params: {
           });
           state.socket.terminate();
         } else {
+          opts?.onChatFrameSent?.(c.connId, payload);
           delivery.drain(state);
         }
       };

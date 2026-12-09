@@ -581,6 +581,9 @@ export async function deliverFallback(turn: Turn, reply: ReplyPayload, silent: b
       silent,
       mediaLoader: loadWebMedia,
     });
+    if (result.delivered) {
+      turn.context.onFirstVisibleReply?.();
+    }
     if (result.delivered && !turn.previewLifecycle.finalDelivered) {
       await observeFinalDelivery(turn, { visibleReplySent: true, receipt: result.receipt }, true);
     } else if (result.delivered) {
@@ -592,6 +595,7 @@ export async function deliverFallback(turn: Turn, reply: ReplyPayload, silent: b
     const accepted = isChannelPartialDeliveryError(error) ? error.deliveryResult : undefined;
     turn.previewLifecycle.observeFailure(accepted);
     if (accepted) {
+      turn.context.onFirstVisibleReply?.();
       turn.deliveryState.markDelivered();
     }
     turn.runtime.error?.(`telegram fallback delivery failed: ${formatErrorMessage(error)}`);

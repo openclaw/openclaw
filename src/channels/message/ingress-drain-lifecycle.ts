@@ -3,6 +3,8 @@ import type { ChannelIngressQueueRecord } from "./ingress-queue.types.js";
 
 /** Full pre-adoption -> adoption ownership lifecycle for one claimed event. */
 export type ChannelIngressDispatchLifecycle = {
+  /** Gateway receipt time of the durable inbound, including its wait in the ingress queue. */
+  receivedAtMs?: number;
   /** Pre-adoption only. After adopt the drain treats this signal as inert. */
   abortSignal: AbortSignal;
   /**
@@ -53,6 +55,7 @@ export function bindIngressLifecycleToReplyOptions(lifecycle: ChannelIngressDisp
   return {
     turnAdoptionLifecycle: {
       admission: "exclusive",
+      receivedAtMs: lifecycle.receivedAtMs,
       onAdopted: lifecycle.onAdopted,
       onDeferred: lifecycle.onDeferred,
       onDeferredHeartbeat: lifecycle.onDeferredHeartbeat,

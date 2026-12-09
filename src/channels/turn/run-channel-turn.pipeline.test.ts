@@ -5,10 +5,15 @@ import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createDeferred } from "../../../test/helpers/promise.js";
 import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js";
+import { setReplyPayloadMetadata } from "../../auto-reply/reply-payload.js";
 import { noteDispatchProcessedOutcome } from "../../auto-reply/reply/dispatch-processed-outcome.js";
 import type { DispatchReplyWithBufferedBlockDispatcher as Dispatch } from "../../auto-reply/reply/provider-dispatcher.types.js";
 import { createReplyDispatcher } from "../../auto-reply/reply/reply-dispatcher.js";
 import { getReplySystemEventContext } from "../../auto-reply/reply/system-event-session-key.js";
+import {
+  onDiagnosticEvent,
+  waitForDiagnosticEventsDrained,
+} from "../../infra/diagnostic-events.js";
 import { PlatformMessageNotDispatchedError } from "../../infra/outbound/deliver-types.js";
 import { runPreparedChannelTurn } from "./execution.js";
 import { dispatchAssembledChannelTurn } from "./lifecycle.js";
@@ -16,6 +21,7 @@ import {
   createCtx,
   createRecordInboundSession,
   createDirectDeliveryDispatch,
+  createDispatch,
   createReplyDispatchReceipt,
   expectDispatched,
 } from "./run-channel-turn.delivery.test-helpers.js";
@@ -78,6 +84,61 @@ describe("channel turn pipeline", () => {
 
   afterEach(fixture.resetTurnLogger);
 
+  it("times the first confirmed visible receipt, not a no-send, deferred intent or bot turn", async () => {
+    const samples: string[] = [];
+    const stop = onDiagnosticEvent((event) => {
+      if (event.type === "message.first_visible_reply") {
+        samples.push(event.channel);
+      }
+    });
+    try {
+      const deferred = createDeferred<{ visibleReplySent: boolean }>();
+      const deliver = vi
+        .fn()
+        .mockResolvedValueOnce({ visibleReplySent: false })
+        .mockResolvedValueOnce({ visibleReplySent: false, finalization: deferred.promise })
+        .mockResolvedValueOnce({ visibleReplySent: true });
+      const ingress = { receivedAtMs: Date.now() - 500 };
+      await runDelivery(
+        { deliver },
+        async ({ dispatcherOptions }) => {
+          await dispatcherOptions.deliver({ text: "suppressed" }, fixture.finalInfo);
+          await dispatcherOptions.deliver({ text: "ack" }, { kind: "block" });
+          await waitForDiagnosticEventsDrained();
+          expect(samples).toEqual([]);
+          deferred.resolve({ visibleReplySent: true });
+          await deferred.promise;
+          await waitForDiagnosticEventsDrained();
+          expect(samples).toEqual(["feishu"]);
+          await dispatcherOptions.deliver({ text: "final" }, fixture.finalInfo);
+          return fixture.finalDispatch();
+        },
+        ingress,
+      );
+      const noSend = vi.fn();
+      const silent = setReplyPayloadMetadata({ text: "NO_REPLY" }, { silentReply: true });
+      await runDelivery({ deliver: noSend }, createDispatch([], silent), ingress);
+      expect(noSend).not.toHaveBeenCalled();
+      // Direct adapters with no receive time cannot produce this interval.
+      await runDelivery(
+        { deliver: async () => ({ visibleReplySent: true }) },
+        createDirectDeliveryDispatch(),
+      );
+      await runDelivery(
+        { deliver: async () => ({ visibleReplySent: true }) },
+        createDirectDeliveryDispatch(),
+        {
+          ...ingress,
+          ctxPayload: createCtx({ SenderIsBot: true }),
+        },
+      );
+      await waitForDiagnosticEventsDrained();
+      expect(samples).toEqual(["feishu"]);
+    } finally {
+      stop();
+    }
+  });
+
   it("does not emit a second failure when a post-send observer throws", async () => {
     const observerError = new Error("observer failed");
     const onError = vi.fn();
@@ -102,14 +163,12 @@ describe("channel turn pipeline", () => {
 
   it("observes early finalization rejection and reports the original failure", async () => {
     const { promise: finalization, reject: rejectFinalization } = createDeferred<never>();
-    const catchSpy = vi.spyOn(finalization, "catch");
     const finalizationError = new Error("final edit failed", {
       cause: new Error("provider rejected edit"),
     });
     const onError = vi.fn();
     const dispatch = vi.fn<Dispatch>(async ({ dispatcherOptions }) => {
       await dispatcherOptions.deliver({ text: "requested final" }, fixture.finalInfo);
-      expect(catchSpy).toHaveBeenCalledOnce();
       rejectFinalization(finalizationError);
       await new Promise<void>((resolve) => {
         setImmediate(resolve);

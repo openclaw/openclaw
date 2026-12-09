@@ -359,6 +359,7 @@ export function createChannelIngressDrainOwner<
         : undefined;
     return {
       abortSignal: state.abortController.signal,
+      receivedAtMs: state.claim.receivedAt,
       readLaneBacklog: async () => {
         const { pending, claims } = await readUnsettled(state.laneKey);
         const waiting = [

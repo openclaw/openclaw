@@ -90,6 +90,7 @@ export function createDraftState(params: TurnConfig): TelegramDraftStateSlice {
       linkPreview: params.telegramCfg.linkPreview,
       minInitialChars: DRAFT_MIN_INITIAL_CHARS,
       renderText: renderDraftText,
+      onPreviewVisible: params.context.onFirstVisibleReply,
       onRetainedPage: (page) => {
         lanes[laneName].retainedPromptContextPages.push({
           messageId: page.messageId,

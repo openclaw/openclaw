@@ -502,6 +502,12 @@ clock defaults to `Date.now`. Formatting produces comma-separated
 `name:durationMs@elapsedMs` entries (with `ms` units) or `none`. Callers retain
 ownership of log labels, warning thresholds, and when to emit a summary.
 
+Channel adapters can use `createFirstVisibleReplyTimer(channel, receivedAtMs?)` from
+`openclaw/plugin-sdk/diagnostic-runtime`. Capture the Gateway's receive time, not
+the provider's message timestamp. Share the returned callback across sends for
+that human input and call it only on confirmed visible publication, not typing,
+transport acceptance, or suppressed output. Only the first call emits a sample.
+
 For process-scoped performance logging,
 `openclaw/plugin-sdk/diagnostic-runtime` exports
 `areDiagnosticsEnabledForProcess(): boolean` and `createSubsystemLogger`. This

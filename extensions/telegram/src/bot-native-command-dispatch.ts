@@ -13,6 +13,7 @@ import { resolveTelegramAccount } from "./accounts.js";
 import { withTelegramApiErrorLogging } from "./api-logging.js";
 import { resolveTelegramEffectiveDmPolicy } from "./bot-access.js";
 import { resolveTelegramMessageTurnSettings } from "./bot-message.js";
+import { getTelegramFirstVisibleReply } from "./bot-processing-outcome.js";
 import type { TelegramBotOptions } from "./bot.types.js";
 import {
   buildTelegramThreadParams,
@@ -290,6 +291,7 @@ async function resolveTelegramCommandAuth(params: {
           threadParams ?? {},
         ),
     });
+    getTelegramFirstVisibleReply(msg)?.();
     return null;
   };
 
@@ -416,6 +418,7 @@ export async function prepareTelegramCommandDispatch(
             auth.threadParams ?? {},
           ),
       });
+      getTelegramFirstVisibleReply(params.msg)?.();
       return null;
     }
   }
@@ -472,6 +475,7 @@ export async function prepareTelegramCommandDispatch(
     deliveryOptions,
     loadDeliveryRuntime: loadTelegramNativeCommandDeliveryRuntime,
     recordDeliveredReply: async (commandText, replyText, replyId) => {
+      getTelegramFirstVisibleReply(params.msg)?.();
       const result = await nativeCommandRuntime.recordDeliveredCommandExchange({
         config: runtimeCfg,
         agentId: route.agentId,

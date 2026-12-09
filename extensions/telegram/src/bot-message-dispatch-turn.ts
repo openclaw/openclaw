@@ -66,7 +66,10 @@ export async function runTelegramDispatchTurn(turn: Turn) {
       {
         outboundTo: context.historyKey || String(context.chatId),
         outboundAccountId: context.route.accountId,
-        markInboundEventDelivered: turn.deliveryState.markDelivered,
+        markInboundEventDelivered: () => {
+          context.onFirstVisibleReply?.();
+          turn.deliveryState.markDelivered();
+        },
       },
       { inboundEventKind: context.ctxPayload.InboundEventKind },
     );
@@ -121,6 +124,7 @@ export async function runTelegramDispatchTurn(turn: Turn) {
           },
           ctxPayload: context.ctxPayload,
           record: context.turn.record,
+          onFirstVisibleReply: context.onFirstVisibleReply,
           botLoopProtection: resolveTelegramBotLoopProtection({
             cfg: turn.cfg,
             accountId: context.route.accountId,
@@ -255,6 +259,7 @@ function createTelegramDispatchReplyOptions(
     queuedDeliveryCorrelations: isRoomEvent ? [{ begin: beginDeliveryCorrelation }] : undefined,
     suppressTyping: isRoomEvent,
     onObservedReplyDelivery: async () => {
+      context.onFirstVisibleReply?.();
       turn.previewLifecycle.beginFinalDelivery();
       await turn.draftEventQueue;
       turn.deliveryState.markDelivered();

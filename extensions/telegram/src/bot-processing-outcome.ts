@@ -1,6 +1,8 @@
 import { AsyncLocalStorage } from "node:async_hooks";
+import type { Message, Update } from "grammy/types";
 import type { ChannelIngressMonitorLifecycle } from "openclaw/plugin-sdk/channel-outbound";
 import { createDeferred } from "openclaw/plugin-sdk/concurrency-runtime";
+import { createFirstVisibleReplyTimer } from "openclaw/plugin-sdk/diagnostic-runtime";
 import { isRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 
 export type TelegramMessageProcessingResult =
@@ -51,6 +53,30 @@ const telegramUpdateProcessingFrames = new AsyncLocalStorage<TelegramUpdateProce
 const telegramSpooledReplayFrames = new AsyncLocalStorage<TelegramSpooledReplayFrame>();
 const telegramSpooledReplayUpdates = new WeakSet<object>();
 const telegramUpdateReceivedAtMs = new WeakMap<object, number>();
+
+type TelegramFirstVisibleReplyTimer = ReturnType<typeof createFirstVisibleReplyTimer>;
+const firstVisibleReplyTimers = new WeakMap<Message, TelegramFirstVisibleReplyTimer>();
+
+export function beginTelegramFirstVisibleReply(update: Update): void {
+  const message = update.message;
+  if (
+    message?.from?.is_bot === false &&
+    !message.sender_chat &&
+    !message.sender_business_bot &&
+    !message.is_from_offline
+  ) {
+    firstVisibleReplyTimers.set(
+      message,
+      createFirstVisibleReplyTimer("telegram", telegramUpdateReceivedAtMs.get(update)),
+    );
+  }
+}
+
+export function getTelegramFirstVisibleReply(
+  message?: Message,
+): TelegramFirstVisibleReplyTimer | undefined {
+  return message && firstVisibleReplyTimers.get(message);
+}
 
 /** Records the durable spool receipt time so replayed updates keep their original arrival time. */
 export function recordTelegramUpdateReceivedAt(update: object, receivedAtMs: number): void {
