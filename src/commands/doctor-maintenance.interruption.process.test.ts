@@ -22,8 +22,8 @@ type InterruptionOptions = {
   closedChildStdin?: boolean;
 };
 
-// Keep the maintenance, restoration, signal, and console owners real. Native
-// service and database adapters record effects only in this process's fixture.
+// Keep the CLI command scope and the maintenance, restoration, signal, console and Linux foreground
+// recovery owners real. Native service and database adapters record effects only in this fixture.
 function interruptionScript(eventsPath: string, options: InterruptionOptions) {
   const { pendingApproval, restoringApproval, progress, archiveSignal, closedChildStdin } = options;
   return `
@@ -51,7 +51,7 @@ function interruptionScript(eventsPath: string, options: InterruptionOptions) {
         return stopped;
       },
       repair: async cfg => { await fixture.approve(); return cfg; },
-      service: { readCommand: async () => command, restart: async () => record("restart"), start: async () => record("restart") },
+      service: { readCommand: async () => command, restart: async args => { await recoverForegroundGatewayForService(fixture.service, args); record("restart"); }, start: async () => record("restart") },
       state: { installed: true, running: false, env, command, loadState: { status: "loaded" }, runtime: { status: "stopped" } },
     };
     const overrides = new Map([
@@ -82,6 +82,7 @@ function interruptionScript(eventsPath: string, options: InterruptionOptions) {
     } });
     const { enableConsoleCapture } = await import(${JSON.stringify(new URL("../../logging/console.js", registrar).href)});
     const { beginDoctorMaintenance } = await import(${JSON.stringify(new URL("../../commands/doctor-maintenance.js", registrar).href)});
+    const { recoverForegroundGatewayForService } = await import(${JSON.stringify(new URL("../../daemon/service-foreground-recovery.js", registrar).href)});
     const { createNonExitingRuntime, ExitError } = await import(${JSON.stringify(new URL("../../runtime.js", registrar).href)});
     enableConsoleCapture();
     fixture.runDoctor = async () => {
@@ -181,16 +182,14 @@ function interruptionScript(eventsPath: string, options: InterruptionOptions) {
       await maintenance.release();
     }
     };
-    const { installCliSignalExitHandlers } = await import(${JSON.stringify(new URL("../signal-exit-barrier.js", registrar).href)});
-    const { withCliProcessScope } = await import(${JSON.stringify(new URL("../runtime-cleanup-scope.js", registrar).href)});
+    const { withCliCommandCleanup, withCliProcessScope } = await import(${JSON.stringify(new URL("../runtime-cleanup-scope.js", registrar).href)});
     const { registerMaintenanceCommands } = await import(${JSON.stringify(registrar.href)});
     const { Command } = await import("commander");
-    installCliSignalExitHandlers();
     const program = new Command();
     registerMaintenanceCommands(program);
     // The synthetic prompt has no native input handle; retain its parent-control channel.
     process.channel.ref();
-    try { await withCliProcessScope(() => program.parseAsync(["node", "openclaw", "doctor", "--fix", "--non-interactive"])); }
+    try { await withCliProcessScope(() => withCliCommandCleanup(false, cleanup => cleanup.pluginResources.run(() => program.parseAsync(["node", "openclaw", "doctor", "--fix", "--non-interactive"])))); }
     catch (error) { if (!(error instanceof ExitError) || error.code !== 0) throw error; }
     finally { if (process.connected) process.disconnect(); }
   `;

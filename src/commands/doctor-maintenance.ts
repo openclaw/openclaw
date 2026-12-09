@@ -1,4 +1,5 @@
 import { formatCliCommand } from "../cli/command-format.js";
+import { getCliPluginInvocationResources } from "../cli/runtime-cleanup-scope.js";
 import type { PreManagedServiceStop } from "../cli/update-cli/update-command-service-maintenance.js";
 import { isDefaultInstallIdentity } from "../config/paths.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
@@ -317,16 +318,21 @@ export async function beginDoctorMaintenance(params: DoctorMaintenanceParams) {
     assertRestoreAdmission?: () => void,
   ) => {
     const { finishDoctorGatewayMaintenance } = await import("./doctor-maintenance-restoration.js");
-    await finishDoctorGatewayMaintenance({
-      state,
-      stopped: stopped?.stopped === true,
-      config: initialConfig,
-      assertCustody,
-      release: releaseAndRestoreAutoStart,
-      restore: (cfg, assertCurrent) =>
-        restoreGateway(cfg, assertCurrent, writeConfig, assertRestoreAdmission),
-      isCleanupUncertain: () => cleanupFailure !== undefined,
-    });
+    const restore = () =>
+      finishDoctorGatewayMaintenance({
+        state,
+        stopped: stopped?.stopped === true,
+        config: initialConfig,
+        assertCustody,
+        release: releaseAndRestoreAutoStart,
+        restore: (cfg, assertCurrent) =>
+          restoreGateway(cfg, assertCurrent, writeConfig, assertRestoreAdmission),
+        isCleanupUncertain: () => cleanupFailure !== undefined,
+      });
+    // A signal cancels the CLI's command work before Doctor's exit gate restores;
+    // restoration is the cleanup that exit waits for, so it must not inherit that cancellation.
+    const resources = getCliPluginInvocationResources();
+    await (resources ? resources.runCleanup(restore) : restore());
   };
   const admitRepair = async () => {
     inspectingActivation = false;
