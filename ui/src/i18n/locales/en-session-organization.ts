@@ -15,10 +15,10 @@ const enSessionOrganization = {
     actionRequiresOwnership: en.sessionsView.actionRequiresOwnership,
     removePreservedWorktreeTitle: "Remove worktree {branch}?",
     deletePreservedReasons: {
-      "owner-mismatch": "owned elsewhere",
-      busy: "live run or cleanup active",
+      "owner-mismatch": "couldn’t verify that the workspace belongs to this session",
+      busy: "workspace is busy",
       "foreign-lock": "foreign Git lock",
-      "snapshot-failed": "OpenClaw could not create a safety snapshot",
+      "snapshot-failed": "couldn’t save a recovery snapshot of the workspace",
       "cleanup-failed": "cleanup failed",
     },
     draftCleanupFailed: en.sessionsView.draftCleanupFailed,
@@ -222,7 +222,8 @@ const enSessionOrganization = {
     archiveGroupSessionOne: "1 session",
     archiveGroupSessionOther: "{count} sessions",
     archiveGroupEmpty: "There are no unarchived sessions in this group.",
-    archiveGroupListFailed: "Couldn’t load all sessions in the group. Try again.",
+    archiveGroupListFailed:
+      "OpenClaw couldn’t load every session in this group, so it didn’t archive any. Choose Archive all again.",
     automationPauseArchiveOne: "This session’s automations will pause.",
     automationPauseArchiveOther:
       "Automations are bound to {count} of these conversations. Archiving a conversation pauses its automations.",
@@ -243,7 +244,7 @@ const enSessionOrganization = {
     archiveRunningSessionConfirm:
       "Active work in this session stops. Other sessions aren’t archived.",
     archiveTreeChanged:
-      "The session tree changed. Nothing was archived. Open the menu and try again.",
+      "OpenClaw couldn’t verify which sessions to archive. This attempt didn’t archive any. Open the menu and try again.",
     sessionMovedToTopLevel: "Session moved to top level",
     moveFrom: "From",
     moveServerCloud: "Server & cloud",
@@ -422,6 +423,28 @@ const enSessionOrganization = {
     accessSaveFailed: "Couldn’t save access for {role}. Try again.",
     accessRoleMissing: "The role {role} is no longer configured.",
     accessAllProjects: "The role {role} already uses all projects.",
+    actionErrors: {
+      adminRequired: "The Gateway denied access. Ask a Gateway admin to make this change.",
+      projectMissing:
+        "The Gateway couldn’t find this project. Reload this page to see the current list.",
+      checkoutInUse:
+        "A session, worktree, or agent workspace still uses this checkout. Choose Remove to keep it on disk, or remove the references before deleting it.",
+      renameRejected: "Couldn’t rename {name}.",
+      removeRejected: "Couldn’t remove {name}.",
+      deleteCheckoutRejected: "Couldn’t delete the checkout for {name}.",
+      writeUnconfirmed: "Couldn’t confirm changes to {name}.",
+      checkProject: "Reload this page and check the project before trying again.",
+      checkCheckout: "Check the project and its checkout on the Gateway before trying again.",
+      refreshFailed: "Change saved, but the project list didn’t refresh.",
+      reloadList: "Reload this page to see the current project list.",
+      dialogFailed: "Couldn’t open the project dialog.",
+      reloadDialog: "Reload this page, then open the dialog again.",
+      accessUnconfirmed: "Couldn’t confirm project access for {role}.",
+      checkAccess: "Check the role’s access in Settings before trying again.",
+      accessConflict:
+        "Reload this page to get the latest Gateway settings, then check the role’s access before trying again.",
+      accessDeferred: "Project access for {role} was saved but hasn’t taken effect yet.",
+    },
   },
 } satisfies TranslationMap;
 

@@ -9,6 +9,11 @@ import {
   getNodeSqliteKysely,
   sqliteStringSet,
 } from "../../infra/kysely-sync.js";
+import {
+  SQLITE_BYTE_PAGE_BYTES,
+  SQLITE_BYTE_PAGE_ROWS,
+  takeSqliteBytePage,
+} from "../../infra/sqlite-byte-page.js";
 import { runSqliteReadSnapshotSync } from "../../infra/sqlite-transaction.js";
 import { normalizeAgentId, parseAgentSessionKey } from "../../routing/session-key.js";
 import { isPromptCacheRecoveryCandidate } from "../../sessions/prompt-cache-recovery.js";
@@ -49,8 +54,6 @@ import {
 import { LEGACY_SESSION_ENTRY_STATE_FIELDS } from "./session-entry-state-format.js";
 import type { SessionEntrySnapshotRow } from "./session-entry-storage.types.js";
 
-const PAGE_ROWS = 128;
-const PAGE_BYTES = 8 * 1024 * 1024;
 const RESTART_RECOVERY_ROW_BYTES = 64 * 1024;
 const sessionEntryJson = expressionBuilder<DB, "session_nodes">().ref("entry_json");
 const canonicalFields = {
@@ -112,7 +115,10 @@ function readSessionEntryPage(
   const exactKeys =
     scope.sessionKeys ?? (keySelection?.kind === "exact" ? keySelection.keys : undefined);
   const after = scope.afterSessionKey ?? cronRetention?.afterSessionKey;
-  const limit = Math.min(PAGE_ROWS, Math.max(1, cronRetention?.limit ?? PAGE_ROWS));
+  const limit = Math.min(
+    SQLITE_BYTE_PAGE_ROWS,
+    Math.max(1, cronRetention?.limit ?? SQLITE_BYTE_PAGE_ROWS),
+  );
   const cron = cronRetention || expiredCronRuns;
   const filtered =
     exactKeys !== undefined ||
@@ -261,24 +267,12 @@ function readSessionEntryPage(
             })
             .orderBy("session_key"),
         ).rows;
-  const accepted: string[] = [];
-  let remaining = PAGE_BYTES;
-  let deferred = false;
-  for (const row of sizes) {
-    if (row.bytes > (restartRecovery ? RESTART_RECOVERY_ROW_BYTES : PAGE_BYTES)) {
-      if (accepted.length === 0) {
-        throw new Error("Session listing metadata exceeds its worker row byte budget");
-      }
-      deferred = true;
-      break;
-    }
-    if (row.bytes > remaining) {
-      deferred = true;
-      break;
-    }
-    remaining -= row.bytes;
-    accepted.push(row.session_key);
-  }
+  const { rows, deferred } = takeSqliteBytePage(
+    sizes,
+    () => new Error("Session listing metadata exceeds its worker row byte budget"),
+    restartRecovery ? RESTART_RECOVERY_ROW_BYTES : SQLITE_BYTE_PAGE_BYTES,
+  );
+  const accepted = rows.map((row) => row.session_key);
 
   const entries: ListPage["entries"] = [];
   const promptCacheKeys: string[] = [];

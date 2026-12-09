@@ -392,7 +392,7 @@ export async function prepareCronJobMutation(
   source: ReturnType<typeof captureCronJobMutationSource>,
   mutation: CronJobMutation,
   snapshot: CronJobMutationSnapshot,
-  prepareFailureAlert?: Parameters<typeof planCronJobMutation>[3],
+  prepareDelivery?: Parameters<typeof planCronJobMutation>[3],
 ): Promise<CronJobMutationPlan> {
   // Config validation can await a write publication after the operation's initial load.
   await ensureLoaded(state, { deferQuarantinePersist: !state.deps.cronEnabled });
@@ -404,7 +404,7 @@ export async function prepareCronJobMutation(
       ...snapshot.scheduler?.config,
       nowMs: snapshot.nowMs,
     },
-    prepareFailureAlert,
+    prepareDelivery,
   );
   // Operators may pause an existing blocked job without changing what it runs.
   const disablesOnly =

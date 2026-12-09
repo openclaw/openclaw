@@ -38,6 +38,7 @@ import { SettingsWorkspace } from "../../components/solid/settings-workspace.tsx
 import { i18n } from "../../i18n/lib/translate.ts";
 import { registerRouteSubtitlesEnglish } from "../../i18n/locales/en-route-subtitles.ts";
 import { registerSettingsEnglish } from "../../i18n/locales/en-settings.ts";
+import type { ConfigFieldFailureReporter } from "../../lib/config/config-gateway-operations.ts";
 import { configSecretFields } from "../../lib/config/config-secret-fields.ts";
 import { currentConfigObject } from "../../lib/config/config-state-model.ts";
 import { formatUiError, UserFacingError } from "../../lib/format-error.ts";
@@ -303,6 +304,7 @@ export function SearchPage() {
     scope: GatewayConnectionScope | null,
     path: Array<string | number>,
     value: unknown,
+    reportFailure?: ConfigFieldFailureReporter,
   ): Promise<boolean> {
     if (!scope || !gateway.isCurrent(scope) || !canEdit() || busy()) {
       return false;
@@ -314,7 +316,7 @@ export function SearchPage() {
     } else {
       runtime.patchForm(path, value);
     }
-    const saved = await runtime.flushFormChanges();
+    const saved = await runtime.flushFormChanges(reportFailure);
     if (gateway.isCurrent(scope) && saved) {
       await load();
     }
@@ -701,9 +703,9 @@ export function SearchPage() {
                             canEdit={canEdit}
                             busy={busy}
                             secretFields={configSecretFields(context)}
-                            commit={(path, value) =>
+                            commit={(path, value, reportFailure) =>
                               provider().id === setupProvider()
-                                ? patch(renderScope, path, value)
+                                ? patch(renderScope, path, value, reportFailure)
                                 : Promise.resolve(false)
                             }
                           />

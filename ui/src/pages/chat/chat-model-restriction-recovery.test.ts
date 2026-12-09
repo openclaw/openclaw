@@ -282,6 +282,18 @@ it.each([
   },
 );
 
+it("explains remote execution configuration without offering native permission recovery", async () => {
+  const { host, select } = fixture({
+    details: { reason: "remote-execution", recovery: undefined },
+  });
+  await expect(select()).resolves.toBe(false);
+  expect(host.chatError).toContain(
+    "This session is configured to run commands on a remote device. OpenCode runs only on the computer running the Gateway.",
+  );
+  expect(document.querySelector("openclaw-modal-dialog")).toBeNull();
+  expectRequestCounts(host.request, { "sessions.patch": 1, "config.get": 0, "chat.send": 0 });
+});
+
 it("requires confirmation when only the UI-selected agent remembers consent", async () => {
   const sessionKey = "agent:other-agent:chat";
   const { host, selection, modal } = await selecting({

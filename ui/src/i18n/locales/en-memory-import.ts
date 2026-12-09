@@ -46,6 +46,31 @@ const enMemoryImport = {
     errorDetailsUnavailable: "No error details available.",
     backfillNotAdvancing: "The import stopped making progress. Try again.",
     backfillIncomplete: "Some sessions still need to be imported. Try again.",
+    actionToast: {
+      importForbidden: "You don’t have permission to import memory.",
+      rollbackForbidden: "You don’t have permission to roll back session memory.",
+      checkAccess: "Ask a Gateway admin to check your access.",
+      importRejected: "The Gateway rejected the memory import request.",
+      reviewImportPlan:
+        "Cancel, choose Refresh, and review the destination agent and selected files.",
+      importUnconfirmed: "Couldn’t confirm the memory import.",
+      checkImportDestination:
+        "Check the destination workspace or migration report before starting another import.",
+      backfillRejected: "The Gateway rejected the session memory import request.",
+      reviewBackfillRange: "Review the destination agent and session date range.",
+      backfillStopped: "Session memory import stopped.",
+      backfillPartialAccess:
+        "Earlier batches were processed. Ask a Gateway admin to check your access.",
+      backfillPartialReview:
+        "Earlier batches were processed. Review the destination agent and session date range.",
+      backfillStalled: "Session memory import stopped making progress.",
+      backfillCompletionUnverified: "Couldn’t verify that the session memory import finished.",
+      backfillUnconfirmed: "Couldn’t confirm the session memory import.",
+      rollbackRejected: "The Gateway rejected the session memory rollback request.",
+      reviewRollbackAgent: "Cancel, choose Refresh, and review the destination agent.",
+      rollbackUnconfirmed: "Couldn’t confirm the session memory rollback.",
+      checkShortTermMemory: "Check this agent’s short-term memory before making more changes.",
+    },
     title: "Import agent memory",
     subtitle:
       "Review Codex consolidated memory and Claude Code auto-memory before copying it into OpenClaw.",
