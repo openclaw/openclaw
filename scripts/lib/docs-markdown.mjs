@@ -433,7 +433,6 @@ function prepareDocument(input, { sourceFile, root, seen = new Set() }, firstLin
   return text.replace(placeholder, (_, index) => saved[Number(index)], false);
 }
 
-// Published documentation anchors retain these transliterations across slugify upgrades.
 const publishedSlugReplacements = [
   ["'", "-"],
   ["إ", "i"],
@@ -459,7 +458,6 @@ function publishedBaseSlug(title, options) {
     customReplacements: publishedSlugReplacements,
   });
   if (options.decamelize) {
-    // The published acronym rule keeps APIUsage joined but splits APISection.
     value = value
       .replace(/([A-Z]{2})(\d)/g, "$1-$2")
       .replace(/([a-z\d])([A-Z])/g, "$1-$2")
@@ -468,7 +466,6 @@ function publishedBaseSlug(title, options) {
   if (options.lowercase !== false) {
     value = value.toLowerCase();
   }
-  // Published anchors join these suffixes before counting duplicates.
   return value.replace(/([a-zA-Z\d]+)-([ts])(-|$)/g, "$1$2$3");
 }
 function publishedSlug(title, counter = slugifyWithCounter()) {
@@ -697,8 +694,6 @@ export function parseDocsDocument(markdown, md = createDocsMarkdown(), options =
       })),
     );
   }
-  // Published headings and authored HTML/component IDs win regardless of order.
-  // Aliases never steal them; ambiguous aliases are omitted and reported.
   const aliasOwners = new Map();
   for (const candidate of candidates) {
     if (candidate.alias === candidate.id || !candidate.alias) {
@@ -735,8 +730,6 @@ export function parseDocsDocument(markdown, md = createDocsMarkdown(), options =
       component.token.children[0].content = component.token.content;
     }
   }
-  // Translation preserves URLs. Give those URLs real targets without changing the
-  // localized IDs that existing bookmarks, the TOC, and copy-link buttons use.
   const outline = parsed.data["x-i18n"]?.source_headings;
   if (
     Array.isArray(outline) &&

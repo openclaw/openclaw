@@ -32,6 +32,9 @@ describe("docs Markdown rendering", () => {
     const { html, document } = render(
       outline + '## 模式\n\n## 设置\n\n### 查找\n\n<a id="search" />',
     );
+    expect(render(outline + "## 模式\n\n### 设置\n\n## 查找").html).not.toMatch(
+      /id="(?:modes(?:-1)?|search)"/,
+    );
     expect(html).toMatch(
       /<h2 [^>]*id="%E6%A8%A1%E5%BC%8F"[^>]*>[^]*?<span id="modes"[^>]*><\/span>[^]*?模式<\/h2>/,
     );
@@ -76,6 +79,49 @@ describe("docs Markdown rendering", () => {
     );
 
     expect(document.ids).toEqual(ids);
+  });
+
+  it("counts duplicate accordion IDs after joining apostrophe suffixes", () => {
+    const accordions = ["Can't find a user's key", "Cant find a users key"].map(
+      (title) => `<Accordion title="${title}">Details</Accordion>`,
+    );
+    expect(parseDocsDocument(accordions.join("\n\n")).ids).toEqual([
+      "cant-find-a-users-key",
+      "cant-find-a-users-key-1",
+    ]);
+  });
+
+  it("keeps authored IDs and omits ambiguous heading aliases", () => {
+    const document = parseDocsDocument(
+      [
+        '<a id="setup"></a>',
+        "## Setup!",
+        "## Gateway!",
+        '<Accordion id="gateway" title="More">',
+        "## Retry!",
+        "</Accordion>",
+        "## Retry?",
+        "## Cache!",
+      ].join("\n\n"),
+    );
+    const aliases = document.tokens
+      .filter((token) => token.type === "heading_open" && token.meta?.anchorAlias)
+      .map((token) => [token.attrGet("id"), token.meta?.anchorAlias]);
+
+    expect([...document.ids].sort()).toEqual([
+      "cache",
+      "cache!",
+      "gateway",
+      "gateway!",
+      "retry!",
+      "retry%3F",
+      "setup",
+      "setup!",
+    ]);
+    expect(document.collisions).toEqual(
+      ["setup", "gateway", "retry"].map((id) => ({ id, reason: "compatibility alias collision" })),
+    );
+    expect(aliases).toEqual([["cache!", "cache"]]);
   });
 
   it.each(["html", "jsx"])("keeps quoted list fences after multiline %s", (kind) => {
