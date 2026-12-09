@@ -274,6 +274,7 @@ it("sums the unfiltered overview in SQL exactly like per-session rows", async ()
           },
           // The retained owner of main-4's history sorts off the page; main-4 is selected.
           { sort: "tokens", selectedSessions: ["agent:main:dashboard:summed-main-4"] },
+          { sort: "cost", selectedSessions: ["agent:main:summed-main-8-earlier"] },
           // A one-day range (Today) has a single day bucket.
           { startDate: today, endDate: today },
         ]) {
@@ -283,11 +284,11 @@ it("sums the unfiltered overview in SQL exactly like per-session rows", async ()
           const results = await Promise.all(worker.mock.results.map((result) => result.value));
           worker.mockRestore();
           const label = JSON.stringify({ groupBy, ...order });
-          // Families fold their history; instance rows refuse unowned history.
+          // Both groupings sum in SQL; instance rows include unowned history as its own rows.
           expect(
             results.filter((result) => result.kind === "overview-sql" && "report" in result),
             label,
-          ).toHaveLength(groupBy === "family" ? 2 : 0);
+          ).toHaveLength(2);
           expect(comparable(summed), label).toEqual(comparable(await perSession(params)));
         }
       }

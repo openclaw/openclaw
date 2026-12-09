@@ -3173,10 +3173,7 @@ install_openclaw_from_git() {
         ui_error "Node.js runtime not found after build"
         return 1
     fi
-    if ! "$node_bin" "${repo_dir}/dist/entry.js" --version >/dev/null 2>&1; then
-        ui_error "Git replacement failed CLI verification"
-        return 1
-    fi
+    activate_git_checkout_cli "$node_bin" "$repo_dir"
     printf -v node_bin_quoted "%q" "$node_bin"
     printf -v entry_path_quoted "%q" "${repo_dir}/dist/entry.js"
 
@@ -3389,6 +3386,28 @@ gateway_service_refresh_plan() {
         status_runtime="$BUN_PATH"
     fi
     gateway_service_status_json "$claw" | "$status_runtime" -e '
+function unloadedLaunchAgentPlan(service, enabled, disabled) {
+  try {
+    const label = JSON.stringify(require("node:path").basename(service.command.sourcePath, ".plist"));
+    const overrides = require("node:child_process").execFileSync(
+      "launchctl", ["print-disabled", "gui/" + process.getuid()],
+      {encoding: "utf8", timeout: Number(process.argv[3]) * 1000});
+    const entry = overrides.split("\n").map(line => line.trim()).find(line => line.startsWith(label));
+    const policy = entry?.slice(label.length).trim();
+    if (policy === "=> disabled" || policy === "=> true") return disabled;
+    if (!entry || policy === "=> enabled" || policy === "=> false") return enabled;
+  } catch {}
+  return "policy-unknown";
+}
+function macosBunRefreshPlan(service, before) {
+  if (service?.targetRole === "diagnostic-only" && typeof service.loaded === "boolean") return "diagnostic-only";
+  if (before === "running") {
+    if (service?.loaded === true) return "resume " + (service.runtime?.status ?? "unknown");
+    return service?.loaded === false ? unloadedLaunchAgentPlan(service, "resume unloaded", "stage") : "unknown";
+  }
+  if (!service?.command) return service?.loaded === false ? "unloaded" : "unknown";
+  return before === "stopped" || service.runtime?.status === "stopped" ? "stage" : "unknown";
+}
 try {
   const { service, gateway } = JSON.parse(require("fs").readFileSync(0, "utf8"));
   const port = gateway?.portSource === "service args" ? " " + gateway.port : "";
@@ -3396,8 +3415,10 @@ try {
   const autoRestarting = state === "activating" && service.runtime.subState === "auto-restart";
   const verifyDisabled = process.platform === "linux" && service?.loaded === false && (state === "active" || state === "failed" || autoRestarting);
   const before = service?.layout?.packageRootReal === process.argv[2] && !service?.installationDrift ? process.argv[1] : "";
-  if (before === "running" && service?.loaded === false && service.command && service.targetRole !== "diagnostic-only") console.log("load");
-  else if (service?.loaded !== true && !verifyDisabled) console.log(service?.loaded === false ? "unloaded" : "unknown");
+  if (process.argv[4] === "macos/bun") console.log(macosBunRefreshPlan(service, process.argv[1]));
+  else if (before === "running" && service?.loaded === false && service.command && service.targetRole !== "diagnostic-only") {
+    console.log(unloadedLaunchAgentPlan(service, "load", "disabled"));
+  } else if (service?.loaded !== true && !verifyDisabled) console.log(service?.loaded === false ? "unloaded" : "unknown");
   else if (service.targetRole === "diagnostic-only") console.log("diagnostic-only");
   else if (verifyDisabled) console.log("verify");
   else if (before === "stopped" && service.runtime?.status === "stopped" && service.command && require("fs").existsSync(service.layout.entrypointReal ?? "")) console.log("stopped");
@@ -3408,7 +3429,7 @@ try {
 } catch {
   console.log("unknown");
 }
-' "${gateway_before_install:-}" "${gateway_install_root:-}"
+' "${gateway_before_install:-}" "${gateway_install_root:-}" "${OPENCLAW_INSTALL_PROBE_TIMEOUT_SECONDS:-5}" "${OS:-}/$INSTALL_RUNTIME"
 }
 
 resume_macos_gateway() {
@@ -3421,6 +3442,11 @@ resume_macos_gateway() {
 
 report_unmanaged_gateway_service() {
     ui_info "This install leaves the Gateway service unchanged, so nothing needs fixing."
+}
+
+report_unknown_gateway_startup_setting() {
+    ui_error "OpenClaw is installed. The Gateway was left stopped because its startup setting could not be checked."
+    ui_info "To check the startup setting, run launchctl print-disabled \"gui/\$(id -u)\""
 }
 
 refresh_gateway_service_if_loaded() {
@@ -3551,7 +3577,7 @@ verify_installation() {
 
     if [[ "$verify_gateway" != "true" ]]; then
         ui_info "Setup not complete; skipping gateway service check"
-    elif [[ -n "$NPM_GATEWAY_RELEASE" ]] || {
+    elif [[ -n "$NPM_GATEWAY_RELEASE" && "$mode" != disabled ]] || {
         if [[ -z "$mode" ]]; then read -r mode _ < <(gateway_service_refresh_plan "$claw") || mode=unknown; fi
         [[ "$mode" == restart || "$mode" == resume || "$mode" == verify ]]
     }; then
@@ -3882,20 +3908,6 @@ try {
 ' "${2:-}"
 }
 
-macos_bun_gateway_refresh_plan() {
-    gateway_service_status_json "$1" | "$BUN_PATH" -e '
-try {
-  const { service } = JSON.parse(require("fs").readFileSync(0, "utf8"));
-  if (service?.targetRole === "diagnostic-only" && typeof service.loaded === "boolean") console.log("diagnostic-only");
-  else if (process.argv[1] === "running") {
-    if (service?.loaded === true) console.log("resume " + (service.runtime?.status ?? "unknown"));
-    else console.log(service?.loaded === false ? "resume unloaded" : "unknown");
-  } else if (!service?.command) console.log(service?.loaded === false ? "unloaded" : "unknown");
-  else console.log(process.argv[1] === "stopped" || service.runtime?.status === "stopped" ? "stage" : "unknown");
-} catch { console.log("unknown"); }
-' "$2"
-}
-
 supports_macos_bun_gateway_refresh() {
     # Older CLIs also accept the probe for Linux. Only the macOS capability permits a plist refresh.
     "$1" gateway install --stage-only --update-executor check </dev/null 2>/dev/null | "$BUN_PATH" -e '
@@ -4077,11 +4089,7 @@ install_with_bun() {
         ui_info "Bun bin directory now takes precedence over ${old_claw} in this session."
     fi
     local mode detail
-    if [[ "$OS" == macos ]]; then
-        read -r mode detail < <(macos_bun_gateway_refresh_plan "$OPENCLAW_BIN" "$gateway_before_install") || mode=unknown
-    else
-        read -r mode detail < <(gateway_service_refresh_plan "$OPENCLAW_BIN") || mode=unknown
-    fi
+    read -r mode detail < <(gateway_service_refresh_plan "$OPENCLAW_BIN") || mode=unknown
     # Service installation persists TMPDIR; never record installer scratch.
     if [[ -n "$caller_tmpdir_set" ]]; then
         TMPDIR="$caller_tmpdir"
@@ -4092,7 +4100,7 @@ install_with_bun() {
     if [[ -n "$detail" && "$mode" != resume ]]; then pin_args+=(--port "$detail"); fi
     if [[ "$mode" == stage && "$OS" == linux ]]; then
         refresh_gateway_service_if_loaded --runtime bun --runtime-path "$BUN_PATH"
-    elif [[ "$mode" == stage || "$mode" == resume ]]; then
+    elif [[ "$mode" == stage || "$mode" == resume || "$mode" == policy-unknown ]]; then
         local result=""
         if supports_macos_bun_gateway_refresh "$OPENCLAW_BIN"; then
             ui_info "Pinning saved Gateway to Bun"
@@ -4123,6 +4131,9 @@ install_with_bun() {
                 resume_macos_gateway "$OPENCLAW_BIN" "$detail" || return 1
             fi
             VERIFY_INSTALL=1
+        elif [[ "$mode" == policy-unknown ]]; then
+            report_unknown_gateway_startup_setting
+            return 1
         fi
     elif [[ "$mode" == restart ]]; then
         run_quiet_step "Pinning existing Gateway to Bun" "$OPENCLAW_BIN" "${pin_args[@]}"
@@ -4348,7 +4359,14 @@ main() {
         if [[ -n "$claw" ]]; then
             read -r mode _ < <(gateway_service_refresh_plan "$claw") || mode=unknown
         fi
-        if [[ "$gateway_before_install" == running && "$mode" != diagnostic-only ]]; then verify_mode=resume; fi
+        if [[ "$mode" == policy-unknown ]]; then
+            report_unknown_gateway_startup_setting
+            return 1
+        elif [[ "$mode" == disabled ]]; then
+            verify_mode=disabled
+        elif [[ "$gateway_before_install" == running && "$mode" != diagnostic-only ]]; then
+            verify_mode=resume
+        fi
         if [[ "$mode" == load ]]; then
             resume_macos_gateway "$claw" unloaded || return 1
         elif [[ "$mode" == resume ]]; then

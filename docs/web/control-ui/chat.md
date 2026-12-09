@@ -177,10 +177,11 @@ the agent speaking: it appears as ordinary assistant text at the end of that
 reply, with Markdown, and stays there after the agent resumes. Put answers in
 normal assistant text; the acknowledgment is meant as a brief waiting status.
 
-While a confirmed handoff waits on child sessions, its status reads **Wait for
-subagents**. This status belongs to the turn that actually handed off; it has no
-parent-idle elapsed clock. Child activity by itself does not create a waiting
-status on a completed parent turn.
+While a confirmed handoff waits on child sessions, chat shows **Waiting for
+subagents** and the parent keeps its sidebar activity ring, whether its children
+are visible sessions or hidden runs. The chat status belongs to the turn that
+handed off; it has no parent-idle elapsed clock. A busy child by itself does not
+make a completed parent turn a wait.
 
 When the parent resumes, the handoff records a **Resumed** rule with the duration
 of that completed handoff. Its duration stays the same after reload. Expanding
@@ -201,9 +202,11 @@ after reload.
 
 The parent’s own working indicator remains visible while the parent is actively
 working. There is no additional waiting-status line above the composer. Tool rows
-you opened stay open through the handoff. A `sessions_yield` waiting for an
-incoming message without an acknowledgment shows the centered status **Waiting
-for a message** until it resumes. Private continuation context stays hidden.
+you opened stay open through the handoff. A session that yielded to wait for a
+background command keeps its sidebar ring and shows **Waiting for a background
+command** in chat. A child task waiting for an incoming continuation instead
+shows **Waiting for a message** with a static sidebar pause indicator. Private
+continuation context stays hidden.
 Turns with only tool calls use the usual activity rows; entries with nothing
 displayable do not leave an empty assistant reply.
 
@@ -1083,7 +1086,7 @@ When a reply fails and its thread notice is unavailable, the card above the comp
 
 <AccordionGroup>
   <Accordion title="Send and history semantics">
-    - With the composer caret at the start, ArrowUp recalls earlier prompts and ArrowDown returns to your draft. Reloading a regular chat while browsing earlier prompts restores your unsent draft, not the prompt on display. Each new traversal includes newly loaded history; an active traversal keeps its order. Recall keeps the latest 100 loaded user inputs; assistant replies and tool activity do not count toward that limit.
+    - With the composer caret at the start, ArrowUp recalls earlier prompts and ArrowDown returns to your draft. Reloading a regular chat while browsing earlier prompts restores your unsent draft, not the prompt on display. Each new traversal includes newly loaded history; an active traversal keeps its order. Recall keeps the latest 100 loaded user inputs; assistant replies and tool activity do not count toward that limit. While disconnected, recall skips prompts whose complete text still needs to be fetched; those prompts become available again after reconnecting.
     - `chat.send` is **non-blocking**: it acknowledges admission with `{ runId, status: "started" }` and the response streams via `chat` events. An optional `messageSeq` identifies an already committed transcript position; it is omitted when input remains only in accepted custody. Trusted Control UI clients may also receive optional ACK timing metadata for local diagnostics.
     - A submitted message stays pending until the Gateway acknowledges it or returns a duplicate response. While disconnected, it shows **Waiting for reconnect**, not a delivery-review state. After reconnecting with the same identity and recovery scope, attempted pending messages resend in queue order with their original submission keys, including the first message of a new session. A rejection shows **Not sent** with **Retry** and **Discard**. Discarding a pending copy does not undo or cancel accepted Gateway work. See [Offline and reconnect](/web/control-ui/offline-and-reconnect).
     - Chat uploads accept images, videos, and other files. Images keep the native image path; other files are stored as managed media and shown in history as attachment links. Files appear in their final composer slots as soon as preparation starts, with a per-file progress fill and an in-place error icon if reading fails. Before sending, use **Remove attachment** at the corner of a staged attachment, including one still being prepared; the control supports touch and keyboard input in both Chat and New session.
@@ -1219,7 +1222,9 @@ deny rules still apply. See [Tool access configuration](/gateway/config-tools).
 
 Select a card to open its listing inside the Control UI: plugins open in
 **Plugins**, and skills open in **Skills**. In a narrow chat, the information button
-opens the same listing as **Details**. On an official plugin card,
+opens the same listing as **Details**. Each line of a card stays on one line: a name,
+publisher, or status too long for the card ends in an ellipsis. Hover over a
+shortened name to read it in full. On an official plugin card,
 **Install** starts the installation in the conversation: the card shows
 **Installing**, then the result, and you stay in the chat. On community plugin
 and skill cards, **Install** opens the capability details; select **Install**
@@ -1251,16 +1256,12 @@ designation, and the Gateway checks installation status; the agent cannot assign
 those badges. A search with no official match or an unavailable catalog returns
 an explanation in chat.
 
-For a named app, the agent sends `{"query": "Gmail", "kind": "app"}`. An
-official plugin whose title names the app comes first: **Gmail for OpenClaw**
+For a named app, the agent sends `{"query": "Gmail", "kind": "app"}`. Only an
+official plugin whose title names the app is offered: **Gmail for OpenClaw**
 qualifies, but a mention of Gmail in another plugin's description does not.
-If no such title is found in the search results, ClawHub can identify a
-verified connector. The chat explains which plugin connects the app and shows
-its normal card. If the connector is already installed, the chat says so
-instead of offering to install it again. An incomplete connection lookup is
-reported separately from a search with no matches. The app lookup uses the name
-ClawHub resolves for an alias, such as **Google Calendar** for `gcal`. Its
-outcome appears alongside any message the agent sent with the search.
+If no such title is found in the search results, the chat says so, shows no
+card, and suggests searching by capability or naming the exact plugin package.
+That outcome appears alongside any message the agent sent with the search.
 
 Only `kind: "app"` selects title matching. A plugin search for a capability
 such as **email automation** still includes matches from descriptions, even if
@@ -1293,7 +1294,8 @@ each time it opens; the full-file view includes all lines. Press Escape to
 dismiss it.
 
 A paste longer than 1,000 characters into a draft that already has text appears
-as a file-sized card in the composer. The card is only a composer view: when you
+as a file-sized card in the composer. Like any paste, it replaces selected text,
+so a paste over the whole draft goes into the text field instead. The card is only a composer view: when you
 send, its exact text is appended to your message, as **Show in text field**
 would, so the model receives it as your own words with no file upload.
 

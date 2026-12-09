@@ -647,11 +647,12 @@ export function compileDynamicConsumerEdges(source, filePath, scriptEntrypoints 
     .match(
       /\bbroker\.open(?:<[^>]+>)?\(\s*\{\s*moduleUrl:\s*new URL\(\s*["']([^"'\r\n]+)["']\s*,\s*self\s*\)/u,
     )?.[1];
-  const creationFactory = fs
+  const workerFactories = fs
     .readFileSync("src/infra/sqlite-store.worker.ts", "utf8")
     .match(
-      /\bconst factoryName\s*=\s*request\.existingIdentity\s*\?\s*["'][^"'\r\n]+["']\s*:\s*["']([^"'\r\n]+)["']/u,
-    )?.[1];
+      /\bconst factoryName\s*=\s*request\.existingIdentity\s*\?\s*["']([^"'\r\n]+)["']\s*:\s*["']([^"'\r\n]+)["']/u,
+    );
+  const creationFactory = workerFactories?.[2];
   if (poolFixtureSpecifier && creationFactory) {
     imports.push(
       namedImport(
@@ -663,6 +664,59 @@ export function compileDynamicConsumerEdges(source, filePath, scriptEntrypoints 
     );
   }
 
+  const admissionBenchmarkPath = "scripts/perf/session-entry-patch-admission-measure.mjs";
+  const admissionFixtureSpecifier = fs
+    .readFileSync(admissionBenchmarkPath, "utf8")
+    .match(
+      /\bopenSqliteWorkerStore\(\s*\{\s*moduleUrl:\s*new URL\(\s*["']([^"'\r\n]+)["']\s*,\s*import\.meta\.url\s*\)\s*,\s*databasePath:\s*[^,\r\n]+,\s*existingOnly:\s*true\s*,/u,
+    )?.[1];
+  const existingFactory = workerFactories?.[1];
+  if (admissionFixtureSpecifier && existingFactory) {
+    addNamedImport(
+      [existingFactory],
+      path.resolve(path.dirname(admissionBenchmarkPath), admissionFixtureSpecifier),
+    );
+  }
+
+  const directTestSeams = [
+    [
+      "src/agents/embedded-agent-runner/run/request-boundary-compaction.test.ts",
+      "./request-boundary-compaction.js",
+      "createEngineRequestedCompactionBoundary",
+    ],
+    [
+      "src/gateway/session-row-projection.list-page.test.ts",
+      "./session-projection-work.js",
+      "yieldSessionListBackgroundWork",
+    ],
+    [
+      "src/gateway/session-row-transcript-backfill.test.ts",
+      "./session-row-transcript-backfill.js",
+      "backfillSessionRowTranscriptFields",
+    ],
+  ];
+  for (const [testFile, specifier, symbol] of directTestSeams) {
+    if (importedNames(fs.readFileSync(testFile, "utf8"), specifier).includes(symbol)) {
+      addNamedImport([symbol], path.resolve(path.dirname(testFile), specifier));
+    }
+  }
+
+  const workerFrameBenchmark = fs.readFileSync(
+    "scripts/perf/worker-frame-receive-measure.mjs",
+    "utf8",
+  );
+  const workerFrameProtocol = workerFrameBenchmark.match(
+    /\bconst ([A-Za-z_$][\w$]*) = await import\(source\("(src\/worker\/node-supervisor-protocol\.ts)"\)\);/u,
+  );
+  if (workerFrameProtocol) {
+    const [, namespace, target] = workerFrameProtocol;
+    const calls = /\b([A-Za-z_$][\w$]*)\.([A-Za-z_$][\w$]*)\(/gu;
+    const members = [...workerFrameBenchmark.matchAll(calls)]
+      .filter((match) => match[1] === namespace)
+      .map((match) => match[2]);
+    addNamedImport([...new Set(members)], target);
+  }
+
   const publishedUpgradeScenarioPath =
     ".agents/skills/telegram-e2e-userbot/scripts/published-upgrade-scenario.mjs";
   const publishedUpgradeScenario = fs.readFileSync(publishedUpgradeScenarioPath, "utf8");
@@ -672,6 +726,7 @@ export function compileDynamicConsumerEdges(source, filePath, scriptEntrypoints 
     imports.push(namedImport([...names], targetFile, filePath, imports.length));
   }
 
+  /** @type {Array<[string, string, string[]?]>} */
   const lazyRuntimeConsumers = [
     ["extensions/codex/src/native-plugin-tool.ts", "./app-server/binding-connection.js"],
     ["extensions/codex/src/native-thread-tool.ts", "./app-server/binding-connection.js"],
@@ -682,10 +737,17 @@ export function compileDynamicConsumerEdges(source, filePath, scriptEntrypoints 
     ["extensions/codex/src/session-catalog-control.ts", "./app-server/shared-client.js"],
     ["src/plugins/runtime/index.ts", "../../tts/tts.js"],
     ["src/plugins/runtime/index.ts", "../../tts/tts-request.js"],
+    [
+      "src/infra/outbound/message-gateway-options.ts",
+      "./message.gateway.runtime.js",
+      ["src/infra/outbound/message-action-execution.ts", "src/infra/outbound/message.ts"],
+    ],
   ];
   const lazyRuntimeEdges = new Map();
-  for (const [consumerPath, targetSpecifier] of lazyRuntimeConsumers) {
-    const consumerSource = fs.readFileSync(consumerPath, "utf8");
+  for (const [consumerPath, targetSpecifier, additionalConsumers = []] of lazyRuntimeConsumers) {
+    const consumerSource = [consumerPath, ...additionalConsumers]
+      .map((consumer) => fs.readFileSync(consumer, "utf8"))
+      .join("\n");
     for (const [targetFile, memberNames] of lazyRuntimeModuleMemberEdges(
       consumerSource,
       consumerPath,

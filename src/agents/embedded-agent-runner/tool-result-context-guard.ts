@@ -11,6 +11,11 @@ import type {
   ContextEngineSessionTarget,
 } from "../../context-engine/types.js";
 import { formatErrorMessage } from "../../infra/errors.js";
+import {
+  runWithPreparedMemoryPromptSection,
+  type MemoryPromptSectionParams,
+  type PreparedMemoryPromptSection,
+} from "../../plugins/memory-state.js";
 import { projectRecordedModelPrompt } from "../../sessions/user-turn-transcript.message.js";
 import type { UserTurnTranscriptAdmissionReceipt } from "../../sessions/user-turn-transcript.types.js";
 import { mapArrayIfChanged } from "../../shared/map-array-if-changed.js";
@@ -248,6 +253,7 @@ export function installContextEngineLoopHook(params: {
   retryAdmission?: UserTurnTranscriptAdmissionReceipt;
   getCurrentUserIdempotencyKey?: () => string | undefined;
   onAfterTurnCheckpoint?: (messageCount: number) => void;
+  memoryPrompt?: Omit<MemoryPromptSectionParams, "availableTools" | "agentSessionKey">;
   deferredTurn?: { prompt: string; readonly availableTools: Set<string> };
   getRuntimeContext?: (params: {
     messages: AgentMessage[];
@@ -270,6 +276,7 @@ export function installContextEngineLoopHook(params: {
   let lastSourceMessages: AgentMessage[] | null = null;
   // The view the previous request carried, which its measured usage describes.
   let lastSentView: AgentMessage[] | null = null;
+  const memoryCache: { section?: PreparedMemoryPromptSection } = {};
   const projectsActiveTurn = contextEngine.info.activeTurnProjection === "tool-results";
 
   mutableAgent.transformContext = async (messages, signal) => {
@@ -385,6 +392,7 @@ export function installContextEngineLoopHook(params: {
           ...(projecting ? structuredClone(pendingMessages) : []),
         ],
         ...params.deferredTurn,
+        citationsMode: params.memoryPrompt?.citationsMode,
         tokenBudget:
           budget &&
           resolveMidTurnHistoryTokenBudget({
@@ -401,8 +409,22 @@ export function installContextEngineLoopHook(params: {
         runtimeContext,
         budget,
       };
+      const assemble = () => {
+        signal?.throwIfAborted();
+        return contextEngine.assemble(assemblyInput);
+      };
       const assembled = await runWithSessionTranscriptReadFence(params.retryAdmission, () =>
-        contextEngine.assemble(assemblyInput),
+        contextEngine.info.id === "legacy"
+          ? assemble()
+          : runWithPreparedMemoryPromptSection(
+              {
+                ...params.memoryPrompt,
+                agentSessionKey: sessionKey,
+                availableTools: assemblyInput.availableTools ?? new Set(),
+              },
+              assemble,
+              memoryCache,
+            ),
       );
       signal?.throwIfAborted();
       if (!contextEngine.info.ownsCompaction) {
@@ -467,6 +489,7 @@ export function installContextEngineLoopHook(params: {
 
   return () => {
     mutableAgent.transformContext = originalTransformContext;
+    memoryCache.section = undefined;
     // The removed hook stays reachable from retained run callbacks; drop its assembled history.
     lastAssembledView = null;
     lastSourceMessages = null;

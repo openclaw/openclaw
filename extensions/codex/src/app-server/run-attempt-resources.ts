@@ -546,7 +546,9 @@ export function prepareCodexAttemptResources(prompt: CodexAttemptPrompt) {
           let bindingReleased = false;
           try {
             bindingReleased =
-              !isIncognitoSessionKey(params.sessionKey) || (await clearThreadBinding(thread));
+              !isIncognitoSessionKey(params.sessionKey) ||
+              thread.lifecycle.preserveExistingBinding === true ||
+              (await clearThreadBinding(thread));
           } finally {
             if (bindingReleased || thread.liveThreadOwnership) {
               await releaseThreadSubscription();

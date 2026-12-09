@@ -6,6 +6,7 @@ import { resolveSessionToolContext } from "../../agents/tools/sessions-helpers.j
 import { getRuntimeConfigSnapshotMetadata } from "../../config/runtime-snapshot.js";
 import { resolvePersistedSessionStoreOwner } from "../../config/sessions/session-store-owner.js";
 import { compareSessionTranscriptSearchHits } from "../../config/sessions/session-transcript-search-policy.js";
+import { measureSessionSearchPhase } from "../../config/sessions/session-transcript-search-timing.js";
 import { searchSessionTranscripts } from "../../config/sessions/session-transcript-search.js";
 import {
   resolveConfiguredSessionStoreTargets,
@@ -223,7 +224,7 @@ export async function searchRecallSessionTranscripts(params: {
     );
   const limit = params.limit ?? 10;
   for (let attempt = 0; attempt < 2; attempt++) {
-    const { targets, revision } = await prepareTargets();
+    const { targets, revision } = await measureSessionSearchPhase("visibilityMs", prepareTargets);
     const pages: Array<{
       target: SessionStoreTarget;
       page: Awaited<ReturnType<typeof searchSessionTranscripts>>;
@@ -232,7 +233,7 @@ export async function searchRecallSessionTranscripts(params: {
       const page = await searchSessionTranscripts(
         { ...target, query: params.query, limit },
         undefined,
-        (keys) => filter(target, keys),
+        (keys) => measureSessionSearchPhase("visibilityMs", () => filter(target, keys)),
       );
       pages.push({ target, page });
     }

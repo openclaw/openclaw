@@ -231,10 +231,10 @@ public actor OpenClawChatSQLiteTranscriptCache: OpenClawChatTranscriptCache,
         let gatewayID = self.gatewayID
         do {
             let sidebarJSON = try sidebar.map(Self.encodeJSON)
-            let replacement = updatingPinsOnly ? nil : try Self.encodedSessionRows(
+            let sidebarReplacement = sidebar == nil || updatingPinsOnly ? nil : try Self.encodedSessionRows(
                 sessions, agentID: normalizedAgentID, sidebar: sidebar)
             try await self.databases.cacheQueue.write { db in
-                var rows = replacement
+                var rows = sidebarReplacement
                 if updatingPinsOnly, let sidebar {
                     // A pin change can update only the confirmed roster still present in this transaction.
                     guard let cached = try Self.readSidebarSessions(
@@ -250,18 +250,17 @@ public actor OpenClawChatSQLiteTranscriptCache: OpenClawChatTranscriptCache,
                         agentID: normalizedAgentID,
                         sidebar: sidebar)
                 }
-                guard let rows else { return }
-                if sidebar == nil, try Bool.fetchOne(
-                    db,
-                    sql: """
-                    SELECT EXISTS(SELECT 1 FROM cached_session_rosters
-                        WHERE gateway_id = ? AND agent_id = ? AND sidebar_json IS NOT NULL)
-                    """,
-                    arguments: [gatewayID, normalizedAgentID]) == true
-                {
-                    // Chat refreshes its bounded window and may write after the drawer.
-                    return
+                if sidebar == nil {
+                    guard try Bool.fetchOne(
+                        db,
+                        sql: """
+                        SELECT EXISTS(SELECT 1 FROM cached_session_rosters
+                            WHERE gateway_id = ? AND agent_id = ? AND sidebar_json IS NOT NULL)
+                        """,
+                        arguments: [gatewayID, normalizedAgentID]) != true else { return }
+                    rows = try Self.encodedSessionRows(sessions, agentID: normalizedAgentID, sidebar: nil)
                 }
+                guard let rows else { return }
                 // The legacy gateway-wide rows cannot represent agent ownership.
                 // Keep them empty so a downgraded client cannot paint a mixed roster.
                 try db.execute(
