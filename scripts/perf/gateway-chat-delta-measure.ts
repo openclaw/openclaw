@@ -43,10 +43,13 @@ const managedMediaUrls = ["./plot.png"];
 const deltaChunk = "Synthetic response prose for benchmark replay.    ";
 assert.equal(deltaChunk.length, 50);
 
-function allocatedUnder(node: HeapProfiler.SamplingHeapProfileNode, name: string): number {
-  return node.callFrame.functionName === name
+function allocatedUnder(
+  node: HeapProfiler.SamplingHeapProfileNode,
+  matches: (frame: HeapProfiler.SamplingHeapProfileNode["callFrame"]) => boolean,
+): number {
+  return matches(node.callFrame)
     ? sumSampledHeapBytes(node)
-    : node.children.reduce((sum, child) => sum + allocatedUnder(child, name), 0);
+    : node.children.reduce((sum, child) => sum + allocatedUnder(child, matches), 0);
 }
 
 function buildStream(size: number, mixed: boolean) {
@@ -237,8 +240,12 @@ for (const clientCount of clientList.split(",").map(Number)) {
         let bufferBytes: number | undefined;
         if (mode === "alloc") {
           const { profile } = await inspector.post("HeapProfiler.stopSampling");
-          bytes = sumSampledHeapBytes(profile.head) - allocatedUnder(profile.head, "buildStream");
-          bufferBytes = allocatedUnder(profile.head, "updateBuffer");
+          bytes =
+            sumSampledHeapBytes(profile.head) -
+            allocatedUnder(profile.head, (frame) => frame.functionName === "buildStream");
+          bufferBytes = allocatedUnder(profile.head, (frame) =>
+            frame.url.endsWith("/src/gateway/server-chat-buffer.ts"),
+          );
           writeFileSync(
             resolve(root, `${label}-${name}-${sample}.heapprofile`),
             JSON.stringify(profile),
