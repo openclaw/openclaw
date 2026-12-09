@@ -19,6 +19,24 @@ struct SessionFamilyRowsTests {
         rows.map(\.id)
     }
 
+    @Test func `sidebar family choices survive relaunch`() throws {
+        let suite = UUID().uuidString
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let scope = SidebarFamilyExpansion.scope(gatewayID: "home", profileID: "owner")
+        let otherGateway = SidebarFamilyExpansion.scope(gatewayID: "work", profileID: "owner")
+        let otherProfile = SidebarFamilyExpansion.scope(gatewayID: "home", profileID: "guest")
+        let first = SidebarFamilyExpansion(defaults: defaults)
+        #expect(first.parents(in: scope).isEmpty)
+        first.toggle("parent", in: scope)
+        let reopened = SidebarFamilyExpansion(defaults: defaults)
+        #expect(reopened.parents(in: scope) == ["parent"])
+        #expect(reopened.parents(in: otherGateway).isEmpty)
+        #expect(reopened.parents(in: otherProfile).isEmpty)
+        reopened.toggle("parent", in: scope)
+        #expect(SidebarFamilyExpansion(defaults: defaults).parents(in: scope).isEmpty)
+    }
+
     @Test func `flattened rows keep identity when a group moves or collapses`() {
         let family = Self.family(children: 7)
         let recent = SessionListSection.ID.group(.recent)
