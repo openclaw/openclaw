@@ -1,4 +1,5 @@
 import Foundation
+import ImageIO
 import Observation
 import OpenClawKit
 import SwiftUI
@@ -79,12 +80,18 @@ struct ChatAttachmentRailTests {
         let named = Self.attachment("beach.png", "image/png", bytes: 5, preview: Self.photo)
         let pdf = Self.attachment("notes.pdf", "application/pdf", bytes: 2048)
         var failed = OpenClawPreparingAttachment(
-            id: UUID(), fileName: "photo-3F2A91C4.heic", mimeType: "image/heic",
-            preview: Self.photo, durationSeconds: nil)
+            id: UUID(),
+            fileName: "photo-3F2A91C4.heic",
+            mimeType: "image/heic",
+            preview: Self.photo,
+            durationSeconds: nil)
         failed.failure = "Couldn’t attach photo-3F2A91C4.heic."
         let preparing = OpenClawPreparingAttachment(
-            id: UUID(), fileName: "photo-5C77A0B9.heic", mimeType: "image/heic",
-            preview: Self.photo, durationSeconds: nil)
+            id: UUID(),
+            fileName: "photo-5C77A0B9.heic",
+            mimeType: "image/heic",
+            preview: Self.photo,
+            durationSeconds: nil)
         let tiles = [picked, pdf, named].map(ChatAttachmentTileModel.init)
             + [failed, preparing].map(ChatAttachmentTileModel.init)
 
@@ -255,6 +262,132 @@ struct ChatAttachmentRailTests {
         ])
         #expect(model.preparingAttachments.allSatisfy { $0.retry == nil })
         #expect(model.errorText == nil)
+    }
+
+    @Test func `composer images keep small previews and original draft bytes`() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let databases = try OpenClawClientDatabases(directoryURL: directory)
+        defer { try? databases.close() }
+        let store = databases.store(gatewayID: "attachment-preview-test")
+        let model = OpenClawChatViewModel(
+            sessionKey: "agent:main:preview",
+            transport: IOSGatewayChatTransport(gateway: GatewayNodeSession()),
+            outbox: store)
+        defer { model.detachTransport() }
+        model.syncComposerDraftKey()
+        await model.composerDraftSync.load?.value
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = 1
+        let input = UIGraphicsImageRenderer(size: CGSize(width: 2400, height: 1800), format: format)
+            .jpegData(withCompressionQuality: 0.9) { context in
+                UIColor.systemBlue.setFill()
+                context.fill(CGRect(x: 0, y: 0, width: 2400, height: 1800))
+                UIColor.systemYellow.setFill()
+                context.fill(CGRect(x: 0, y: 0, width: 600, height: 450))
+            }
+        let expected = try ChatImageProcessor.processForUpload(data: input)
+        for index in 0..<6 {
+            model.addImageAttachment(data: input, fileName: "photo-\(index).jpg", mimeType: "image/jpeg")
+            await Self.settled(model)
+        }
+        #expect(model.attachments.count == 6)
+        #expect(model.attachments.allSatisfy { $0.data == expected })
+        let pixels = model.attachments.compactMap { $0.preview?.cgImage }.reduce(0) {
+            $0 + $1.width * $1.height
+        }
+        #expect(pixels == 6 * 224 * 168)
+        let gallery = ChatAttachmentTileModel.viewerGallery(model.attachments.map(ChatAttachmentTileModel.init))
+        #expect(gallery.media.count == 6)
+        #expect(gallery.media.values.allSatisfy { $0.data == expected })
+        model.input = "saved text"
+        model.flushComposerDraftText()
+        await model.composerDraftWrites?.value
+        model.detachTransport()
+        await model.composerDraftWrites?.value
+
+        let restored = OpenClawChatViewModel(
+            sessionKey: "agent:main:preview",
+            transport: IOSGatewayChatTransport(gateway: GatewayNodeSession()),
+            outbox: store)
+        defer { restored.detachTransport() }
+        restored.syncComposerDraftKey()
+        restored.input = "typed during load"
+        await restored.composerDraftSync.load?.value
+        #expect(restored.input == "saved text\n\ntyped during load")
+        #expect(restored.attachments.count == 6)
+        #expect(restored.attachments.allSatisfy { $0.data == expected })
+        let restoredPixels = restored.attachments.compactMap { $0.preview?.cgImage }.reduce(0) {
+            $0 + $1.width * $1.height
+        }
+        #expect(restoredPixels == 6 * 224 * 168)
+        await restored.composerDraftWrites?.value
+        restored.attachments = []
+        restored.input = "new thought"
+        restored.flushComposerDraftText()
+        await restored.composerDraftWrites?.value
+        let command = OpenClawChatOutboxCommand(
+            id: UUID().uuidString,
+            sessionKey: restored.sessionKey,
+            agentID: "main",
+            text: "queued thought",
+            attachments: [.init(type: "file", mimeType: "image/jpeg", fileName: "queued.jpg", data: expected)],
+            thinking: "off",
+            createdAt: Date().timeIntervalSince1970,
+            status: .queued,
+            retryCount: 0,
+            lastError: nil)
+        #expect(await store.enqueueCommand(command))
+        let moved = await restored.moveOutboxCommandToComposerDraft(
+            command, key: restored.visibleComposerKey, restoring: nil, notice: nil, isStillAllowed: { true })
+        guard case .moved = moved else {
+            Issue.record("The queued image did not return to the composer")
+            return
+        }
+        #expect(restored.input == "new thought\n\nqueued thought")
+        #expect(restored.attachments.map(\.data) == [expected])
+        #expect(restored.attachments.first?.preview?.cgImage?.width == 224)
+        #expect(restored.attachments.first?.preview?.cgImage?.height == 168)
+        await restored.composerDraftWrites?.value
+    }
+
+    @Test func `composer preview keeps panoramas small sources and orientation`() throws {
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = 1
+        for size in [
+            CGSize(width: 1600, height: 1600), CGSize(width: 1600, height: 1200),
+            CGSize(width: 1600, height: 800), CGSize(width: 1500, height: 500),
+            CGSize(width: 1600, height: 200), CGSize(width: 200, height: 1600),
+            CGSize(width: 80, height: 60), CGSize(width: 60, height: 80),
+        ] {
+            let data = UIGraphicsImageRenderer(size: size, format: format).jpegData(withCompressionQuality: 0.9) {
+                UIColor.systemBlue.setFill()
+                $0.fill(CGRect(origin: .zero, size: size))
+            }
+            let image = try #require(ChatMediaImageDecoder.decodeComposerPreview(data)?.cgImage)
+            #expect(min(image.width, image.height) >= min(Int(min(size.width, size.height)), 168))
+            #expect(max(image.width, image.height) <= Int(max(size.width, size.height)))
+            #expect(abs(Double(image.width) / Double(image.height) - size.width / size.height) < 0.01)
+        }
+        let source = UIGraphicsImageRenderer(size: CGSize(width: 1600, height: 1200), format: format).image {
+            UIColor.systemBlue.setFill()
+            $0.fill(CGRect(x: 0, y: 0, width: 1600, height: 1200))
+            UIColor.systemYellow.setFill()
+            $0.fill(CGRect(x: 0, y: 0, width: 800, height: 600))
+        }
+        for orientation in [1, 6, 8] {
+            let bytes = NSMutableData()
+            let destination = try #require(CGImageDestinationCreateWithData(bytes, "public.jpeg" as CFString, 1, nil))
+            try CGImageDestinationAddImage(
+                destination, #require(source.cgImage), [kCGImagePropertyOrientation: orientation] as CFDictionary)
+            #expect(CGImageDestinationFinalize(destination))
+            let image = try #require(ChatMediaImageDecoder.decodeComposerPreview(bytes as Data))
+            #expect(image.imageOrientation == .up)
+            #expect(image.cgImage?.width == (orientation == 1 ? 224 : 168))
+            #expect(image.cgImage?.height == (orientation == 1 ? 168 : 224))
+        }
+        #expect(ChatMediaImageDecoder.decodeComposerPreview(Data()) == nil)
+        #expect(ChatMediaImageDecoder.decodeComposerPreview(Data("not an image".utf8)) == nil)
     }
 
     /// Waits for staging to end by observing the count, without timers.
