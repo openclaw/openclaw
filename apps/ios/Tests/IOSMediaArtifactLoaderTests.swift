@@ -521,6 +521,58 @@ struct IOSMediaArtifactLoaderTests {
 
 @MainActor
 final class TranscriptImageDownloadTests: XCTestCase {
+    func testOriginalRevalidationUsesItsOwnValidator() async throws {
+        let config = IOSMediaArtifactLoaderTests.config()
+        let result = ArtifactsDownloadResult(
+            artifact: ArtifactSummary(
+                id: "id",
+                type: "image",
+                title: "Photo",
+                mimetype: "image/png",
+                download: ["mode": AnyCodable("url")]),
+            url: "/api/chat/media/outgoing/main/id/full?mediaTicket=sample")
+        let loader = IOSMediaArtifactLoader(connectionProvider: {
+            .init(config: config, gatewayID: "test", customHeaders: [:])
+        }, requestFactory: { _, _ in
+            { request in
+                let current = "\"b\""
+                let match = request.value(forHTTPHeaderField: "If-None-Match") == current
+                let url = try XCTUnwrap(request.url)
+                let response = try XCTUnwrap(HTTPURLResponse(
+                    url: url,
+                    statusCode: match ? 304 : 200,
+                    httpVersion: nil,
+                    headerFields: ["Content-Type": "image/png", "ETag": current]))
+                return (match ? Data() : Data([2]), response)
+            }
+        })
+        let (media, variant) = try await loader.imageRepresentation(
+            result,
+            variant: .original,
+            cachedVariant: .original,
+            etag: "\"a\"",
+            gatewayID: "test")
+        XCTAssertTrue(variant == .original && media.data == Data([2]) && media.etag == "\"b\"")
+        do {
+            _ = try await loader.imageRepresentation(
+                result,
+                variant: .original,
+                cachedVariant: .original,
+                etag: media.etag,
+                gatewayID: "test")
+            XCTFail("Expected an unchanged representation")
+        } catch let error as IOSMediaArtifactLoader.LoadError {
+            XCTAssertEqual(error, .requestFailed(statusCode: 304))
+        }
+        let (separate, _) = try await loader.imageRepresentation(
+            result,
+            variant: .original,
+            cachedVariant: .thumbnail,
+            etag: media.etag,
+            gatewayID: "test")
+        XCTAssertTrue(separate.data == media.data)
+    }
+
     func testPreviewAndMissingRenditionUseTheExpectedRepresentation() async throws {
         let config = IOSMediaArtifactLoaderTests.config()
         let response = ArtifactsDownloadResult(

@@ -100,8 +100,11 @@ ChatPRReaderTransport {
     private let widgetGateway: GatewayNodeSession?
     private(set) var globalAgentId: String?
     let outboxGatewayID: String?
-    private let mediaArtifactLoader: IOSMediaArtifactLoader?
-    private let sourceResourceLoader: IOSSourceResourceLoader?
+    typealias ImageCacheContext = (databases: OpenClawClientDatabases, gatewayID: String, binding: String)
+    typealias ImageCacheProvider = @MainActor @Sendable () async -> ImageCacheContext?
+    let imageCacheProvider: ImageCacheProvider?
+    let mediaArtifactLoader: IOSMediaArtifactLoader?
+    let sourceResourceLoader: IOSSourceResourceLoader?
 
     var outboxRequiresSessionRoutingContract: Bool {
         true
@@ -119,6 +122,7 @@ ChatPRReaderTransport {
         globalAgentId: String? = nil,
         outboxGatewayID: String? = nil,
         mediaArtifactLoader: IOSMediaArtifactLoader? = nil,
+        imageCacheProvider: ImageCacheProvider? = nil,
         sourceResourceLoader: IOSSourceResourceLoader? = nil,
         subscriptions: IOSChatMessageSubscriptions = IOSChatMessageSubscriptions(),
         viewers: IOSChatSessionViewers = IOSChatSessionViewers())
@@ -128,6 +132,7 @@ ChatPRReaderTransport {
         self.globalAgentId = globalAgentId?.trimmedNonEmpty?.lowercased()
         self.outboxGatewayID = GatewayStableIdentifier.exact(outboxGatewayID)
         self.mediaArtifactLoader = mediaArtifactLoader
+        self.imageCacheProvider = imageCacheProvider
         self.sourceResourceLoader = sourceResourceLoader
         self.subscriptions = subscriptions
         self.viewers = viewers

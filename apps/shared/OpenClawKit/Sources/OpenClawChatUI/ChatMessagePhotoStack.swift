@@ -68,6 +68,7 @@ struct ChatMessagePhotoStack: View {
     @Environment(\.openClawChatColumn) private var column
     @Environment(\.imageComment) private var imageComment
     @State private var previews: [String: UIImage] = [:]
+    @State private var removedPreviews: Set<String> = []
     @State private var failedPreviews: Set<String> = []
     @State private var retryGenerations: [String: Int] = [:]
     let album: ChatMessagePhotoAlbum
@@ -91,6 +92,13 @@ struct ChatMessagePhotoStack: View {
         VStack(spacing: 0) {
             self.galleryButton(side: side, ready: ready)
             // Separate controls: the full gallery remains available even if its cover didn’t load.
+            if self.album.pages.prefix(Self.cards.count)
+                .contains(where: { self.removedPreviews.contains($0.item.artifactId) })
+            {
+                Text(String(localized: "Image removed."))
+                    .font(OpenClawChatTypography.footnote)
+                    .foregroundStyle(.secondary)
+            }
             if !failed.isEmpty {
                 ChatImageLoadFailure {
                     for id in failed {
@@ -146,8 +154,24 @@ struct ChatMessagePhotoStack: View {
 
     private func loadPreview(_ page: ChatMessagePhotoAlbum.Page, ready: Bool) async {
         let id = page.item.artifactId
-        guard self.previews[page.previewID] == nil, !Task.isCancelled else { return }
+        guard !Task.isCancelled else { return }
         let local = ChatUserImageSource(page.content)?.local
+        if local == nil, let display = self.gateway?.displayImage, await display(id, .thumbnail, { update in
+            switch update {
+            case let .image(media, _):
+                let decoded = await Task.detached(priority: .userInitiated) { ChatMediaImageDecoder.decode(
+                    media.data,
+                    maxPixelSize: 480) }.value
+                guard !Task.isCancelled, let decoded else { return }
+                self.previews[page.previewID] = decoded
+                self.removedPreviews.remove(id)
+                self.failedPreviews.remove(id)
+            case .removed: self.removePreview(id)
+            case .unavailable: if self.previews[page.previewID] == nil,
+                                  !self.removedPreviews.contains(id) { self.failedPreviews.insert(id) }
+            }
+        }) { return }
+        guard self.previews[page.previewID] == nil else { return }
         let gateway = ready ? self.gateway : nil
         guard local != nil || gateway != nil else { return }
         let preview: UIImage?
@@ -184,6 +208,14 @@ struct ChatMessagePhotoStack: View {
         }.value
     }
 
+    private func removePreview(_ id: String) {
+        guard let page = self.album.pages.prefix(Self.cards.count).first(where: { $0.item.artifactId == id })
+        else { return }
+        self.previews.removeValue(forKey: page.previewID)
+        self.failedPreviews.remove(id)
+        self.removedPreviews.insert(id)
+    }
+
     private func openGallery() {
         let pages = self.album.pages
         let id = pages[0].item.artifactId
@@ -201,6 +233,8 @@ struct ChatMessagePhotoStack: View {
             // Every page closes back into the cover: the cards behind it are partly hidden and
             // later pages have no card at all.
             zoomSourceID: id,
+            onReplacement: { self.retryGenerations[$0, default: 0] &+= 1 },
+            onRemoval: self.removePreview,
             stripLoad: { [gateway] id in
                 guard let page = pages.first(where: { $0.item.artifactId == id }) else { return nil }
                 return try? await Self.preview(
@@ -208,6 +242,7 @@ struct ChatMessagePhotoStack: View {
                     local: ChatUserImageSource(page.content)?.local,
                     gateway: gateway?.isResolverReady() == true ? gateway : nil)
             },
+            display: self.gateway?.displayImage,
             load: { [gateway] id in
                 if let page = pages.first(where: { $0.item.artifactId == id }),
                    let local = ChatUserImageSource(page.content)?.local { return .data(local) }
