@@ -1024,7 +1024,9 @@ describe("ModelProvidersPage agent scope", () => {
       ),
     );
     expect(toast.querySelector("details")).toBeNull();
-    expect(row.textContent).toContain("Access failed");
+    expect(row.querySelector(".provider-row__status")?.textContent?.trim()).toBe(
+      "Access check failed",
+    );
     expect(row.textContent).not.toContain("Connection interrupted");
     expect(row.textContent).not.toContain("Could not verify access to Studio Models.");
   });
