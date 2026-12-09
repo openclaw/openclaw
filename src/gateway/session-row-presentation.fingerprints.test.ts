@@ -259,10 +259,12 @@ it("retains nested publication facts across real transcript writes without hidin
     vi.mocked(hash).mockClear();
     previous = await read(true);
     for (const { delivery } of previous) {
-      expect(delivery.payload?.session).toEqual(
+      expect(delivery.payload).toEqual(
         expect.objectContaining({
-          set: { updatedAt: Date.now(), snapshotAt: Date.now() },
-          remove: [],
+          session: expect.objectContaining({
+            set: { updatedAt: Date.now(), snapshotAt: Date.now() },
+            remove: [],
+          }),
         }),
       );
     }

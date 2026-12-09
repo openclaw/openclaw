@@ -258,7 +258,7 @@ export function prepareSessionEventProjection(
     >();
     const audiences: Array<typeof contentAudiences | undefined> = [];
     const diff = createSessionRowDeltaDiffer();
-    const fields = {
+    const deltaFields = {
       identity: record.materialized.publicationIdentity,
       rows: new WeakMap<SessionRow, SessionRowDeltaFields>(),
     };
@@ -355,7 +355,7 @@ export function prepareSessionEventProjection(
           rowDeltas ? diff : undefined,
           // Rosters skip recaps, so a full recap row cannot certify a later reference.
           event !== "sessions.changed" || source.reason !== "activity-summary",
-          fields,
+          deltaFields,
         );
         const envelope: PublicationEnvelope = audience.envelope ?? {
           variants: [],
