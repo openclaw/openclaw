@@ -162,8 +162,6 @@ export function buildTemplateMessageFromPayload(
       });
       const visibleColumns = columns.slice(0, 10);
       const first = visibleColumns[0];
-      // Thumbnail consistency belongs to normalizeLineMessage; only text and
-      // action shape can require a plain-text fallback here.
       if (
         !first ||
         visibleColumns.some(
@@ -188,7 +186,6 @@ export function buildTemplateMessageFromPayload(
             })
             .filter((line) => line !== ""),
         ].join("\n");
-        // An empty carousel contributes nothing; other parts of the reply can still send.
         return text ? { type: "text", text } : null;
       }
       return {

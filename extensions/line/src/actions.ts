@@ -400,7 +400,6 @@ export function normalizeLineMessage(message: Message): Message {
         : template.type === "buttons"
           ? [template]
           : [];
-    // Template carousel columns must agree on image presence; a partial strip is invalid.
     if (columns.some((column) => !isHttpsUrl(column.thumbnailImageUrl))) {
       for (const column of columns) {
         delete column.thumbnailImageUrl;

@@ -1,4 +1,3 @@
-// Line tests cover provider-valid carousel normalization and fallback behavior.
 import { describe, expect, it } from "vitest";
 import { buildTemplateMessageFromPayload } from "./template-messages.js";
 import type { LineTemplateMessagePayload } from "./types.js";
@@ -66,6 +65,16 @@ describe("LINE carousel normalization", () => {
         altText,
       }),
     ).toEqual({ type: "text", text: `${"a".repeat(1500)}\nA` });
+  });
+
+  it("preserves authored alt text when a carousel has no columns", () => {
+    const render = (altText: string) =>
+      buildTemplateMessageFromPayload({ type: "carousel", columns: [], altText });
+    expect(render("Choose a time")).toEqual({ type: "text", text: "Choose a time" });
+    const limit = "a".repeat(1500);
+    expect(render(`${limit}b`)).toEqual({ type: "text", text: limit });
+    const prefix = "a".repeat(1499);
+    expect(render(`${prefix}📅`)).toEqual({ type: "text", text: prefix });
   });
 
   it("filters blank labels before applying the three-action provider cap", () => {
