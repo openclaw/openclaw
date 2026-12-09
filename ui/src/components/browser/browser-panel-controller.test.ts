@@ -46,6 +46,85 @@ function documentRoutes(read: () => ReturnType<typeof stableTab>) {
 }
 
 describe("BrowserPanel tab and lifecycle ownership", () => {
+  it.each(["/tabs/open", "/navigate"])(
+    "admits one matching address submission through %s and allows retry after rejection",
+    async (path) => {
+      const existing = path === "/navigate";
+      const first = createDeferred<unknown>();
+      const write = vi
+        .fn()
+        .mockImplementationOnce(() => first.promise)
+        .mockRejectedValue(new Error("Retry rejected"));
+      const { controller, calls } = panelScenario(
+        existing ? "stable-tab" : undefined,
+        INITIAL_URL,
+        {
+          [path]: write,
+        },
+      );
+      if (existing) {
+        controller.tabs = [remoteTab("stable-tab", INITIAL_URL, "Page")];
+      }
+      controller.urlDraft = NEW_URL;
+      expect(controller.commitUrlDraft()).toBe(true);
+      expect(controller.commitUrlDraft()).toBe(true);
+      await flush();
+      expect(calls(path)).toHaveLength(1);
+
+      first.reject(new Error("First navigation rejected"));
+      await waitForFast(() => expect(controller.loading).toBe(false));
+      expect(calls(path)).toHaveLength(1);
+      expect(controller.errorText).toContain("First navigation rejected");
+
+      expect(controller.commitUrlDraft()).toBe(true);
+      await waitForFast(() => expect(controller.errorText).toContain("Retry rejected"));
+      expect(calls(path)).toHaveLength(2);
+    },
+  );
+
+  it.each(["URL", "target", "explicit new tab"])(
+    "admits a different address intent by %s while the first is pending",
+    async (change) => {
+      const first = createDeferred<unknown>();
+      const second = createDeferred<unknown>();
+      const { controller, calls } = panelScenario("stable-tab", INITIAL_URL, {
+        "/navigate": ({ body }) =>
+          body?.targetId === "stable-tab" && body.url === NEW_URL ? first.promise : second.promise,
+        "/tabs/open": () => second.promise,
+      });
+      controller.tabs = [remoteTab("stable-tab", INITIAL_URL, "Page")];
+      controller.urlDraft = NEW_URL;
+      controller.commitUrlDraft();
+      expect(controller.addressNavigationPending).toBe(true);
+
+      if (change === "explicit new tab") {
+        controller.beginNewTab();
+        controller.urlDraft = NEW_URL;
+      } else if (change === "target") {
+        controller.setState("activeTargetId", "other-tab");
+      } else {
+        controller.urlDraft = LATEST_URL;
+      }
+      expect(controller.addressNavigationPending).toBe(false);
+      controller.commitUrlDraft();
+      first.reject(new Error("Superseded navigation rejected"));
+      await waitForFast(() => {
+        if (change === "explicit new tab") {
+          expect(calls("/tabs/open").map(({ body }) => body?.url)).toEqual([NEW_URL]);
+        } else {
+          expect(calls("/navigate").map(({ body }) => [body?.targetId, body?.url])).toEqual([
+            ["stable-tab", NEW_URL],
+            change === "target" ? ["other-tab", NEW_URL] : ["stable-tab", LATEST_URL],
+          ]);
+          expect(controller.addressNavigationPending).toBe(true);
+        }
+      });
+      second.reject(new Error("Current navigation rejected"));
+      await waitForFast(() => expect(controller.loading).toBe(false));
+      expect(controller.addressNavigationPending).toBe(false);
+    },
+  );
+
   it("reports a display failure after the screenshot data reaches the image element", async () => {
     stubScreenshotMedia();
     const decode = vi.fn();

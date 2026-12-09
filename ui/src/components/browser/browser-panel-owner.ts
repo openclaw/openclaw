@@ -53,6 +53,11 @@ export function createBrowserPanel(host: BrowserPanelHost, notify: () => void) {
   let errorFromAction = false;
   const operations = createBrowserPanelOperations(host);
   const pendingInput = new BrowserPanelPendingInput();
+  const pendingAddresses = new Set<{
+    client: BrowserRequestClient;
+    targetId: string | null;
+    url: string;
+  }>();
   const panel = {
     ...initialBrowserPanelState(),
     host,
@@ -322,7 +327,10 @@ export function createBrowserPanel(host: BrowserPanelHost, notify: () => void) {
       }, false);
     },
 
-    async openUrl(url: string, options: { newTab: boolean; native?: boolean }): Promise<void> {
+    async openUrl(
+      url: string,
+      options: { newTab: boolean; native?: boolean; fromAddress?: boolean },
+    ): Promise<void> {
       if (host.fixedTab && (options.newTab || options.native || !panel.activeTargetId)) {
         panel.reportError(t("browser.tabUnavailable"));
         return;
@@ -337,6 +345,16 @@ export function createBrowserPanel(host: BrowserPanelHost, notify: () => void) {
       const client = operations.captureClient();
       if (!client) {
         return;
+      }
+      const address = options.fromAddress
+        ? { client, targetId: options.newTab ? null : panel.activeTargetId, url }
+        : null;
+      if (address) {
+        if (hasPendingAddress(address.url, address.targetId)) {
+          return;
+        }
+        pendingAddresses.add(address);
+        notify();
       }
       const invocation = operations.beginMutation(client);
       panel.setState("loading", true);
@@ -410,6 +428,10 @@ export function createBrowserPanel(host: BrowserPanelHost, notify: () => void) {
           panel.reportError(error);
         }
       } finally {
+        if (address) {
+          pendingAddresses.delete(address);
+          notify();
+        }
         if (invocation.isCurrent()) {
           panel.setState("loading", false);
         }
@@ -642,6 +664,16 @@ export function createBrowserPanel(host: BrowserPanelHost, notify: () => void) {
       void panel.runAction((client) => goBrowserHistory(client, { targetId, delta }));
     },
 
+    get addressNavigationPending(): boolean {
+      if (!pendingAddresses.size || panel.pendingNewTab) {
+        return false;
+      }
+      const url = resolveBrowserAddressInput(panel.urlDraft);
+      return (
+        url !== null && hasPendingAddress(url, panel.tabs.length ? panel.activeTargetId : null)
+      );
+    },
+
     /**
      * Opens the draft, or `address` when the toolbar's "Go to" option is picked.
      * Returns false when the draft can be neither opened nor searched, so the toolbar can say so.
@@ -659,6 +691,7 @@ export function createBrowserPanel(host: BrowserPanelHost, notify: () => void) {
       // Chrome pages always get their own tab, so a tab the agent uses never turns into one.
       void panel.openUrl(url, {
         newTab: chromePage !== null || panel.pendingNewTab || panel.tabs.length === 0,
+        fromAddress: chromePage === null && !panel.pendingNewTab,
       });
       return true;
     },
@@ -742,6 +775,19 @@ export function createBrowserPanel(host: BrowserPanelHost, notify: () => void) {
   const native = createBrowserPanelNative(panel);
   const viewport = new BrowserPanelViewportOwner(panel);
   const snapshots = createBrowserPanelSnapshot(panel);
+
+  function hasPendingAddress(url: string, targetId: string | null): boolean {
+    for (const address of pendingAddresses) {
+      if (
+        address.url === url &&
+        address.targetId === targetId &&
+        operations.isLive(operations.epoch, address.client)
+      ) {
+        return true;
+      }
+    }
+    return false;
+  }
 
   function invalidateViewOperations(): void {
     download.cancel();

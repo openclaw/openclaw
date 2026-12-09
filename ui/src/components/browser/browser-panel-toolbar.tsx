@@ -73,6 +73,7 @@ export function BrowserToolbar(
       Boolean(props.controller.urlDraft.trim()) &&
       (props.controller.pendingNewTab || props.controller.urlDraft !== activeUrl()),
   );
+  const goPending = () => addressEdited() && props.controller.addressNavigationPending;
   // A bare name ("devbox") searches; this keeps the address it used to open one pick away.
   const bareAddress = createMemo(() =>
     addressEdited() ? bareNameAddress(props.controller.urlDraft) : null,
@@ -419,9 +420,21 @@ export function BrowserToolbar(
           class={["bp-icon", { "session-panel-rail__button": !props.mobilePresentation }]}
           label={t(addressEdited() ? "browser.go" : stopping() ? "browser.stop" : "browser.reload")}
           title={false}
-          icon={<Icon name={addressEdited() ? "arrowRight" : stopping() ? "x" : "refresh"} />}
-          busy={!addressEdited() && !nativeTab() && props.controller.loading}
-          disabled={!addressEdited() && !props.controller.activeTargetId}
+          icon={
+            <Icon
+              name={
+                goPending()
+                  ? "loader"
+                  : addressEdited()
+                    ? "arrowRight"
+                    : stopping()
+                      ? "x"
+                      : "refresh"
+              }
+            />
+          }
+          busy={goPending() || (!addressEdited() && !nativeTab() && props.controller.loading)}
+          disabled={goPending() || (!addressEdited() && !props.controller.activeTargetId)}
           onClick={() => {
             props.controller.urlDraftEditing = false;
             if (addressEdited()) {
