@@ -186,16 +186,20 @@ type ModelProviderConfigMutationOwner = {
   setMessage: (message: ModelProviderRowMessage | null) => void;
 };
 
-export function runModelProviderDefaultsMutation(
+type ModelProviderGlobalMutationOwner = Omit<
+  ModelProviderConfigMutationOwner,
+  "runtimeConfig" | "isCurrentClient"
+> & { busy: boolean };
+
+/** Writes a setting for all agents; null when the page can't write config now. */
+export function runModelProviderGlobalMutation(
   context: ApplicationContext,
   gateway: Pick<GatewayPageBinding, "capture" | "isCurrent">,
-  owner: Omit<ModelProviderConfigMutationOwner, "runtimeConfig" | "isCurrentClient"> & {
-    defaults: DefaultsDraft;
-    busy: boolean;
-  },
+  owner: ModelProviderGlobalMutationOwner,
+  params: ModelProviderConfigMutation,
 ): Promise<boolean | null> {
   const scope = gateway.capture();
-  // Global defaults remain editable when the configured roster is empty.
+  // Global settings remain editable when the configured roster is empty.
   if (
     !scope ||
     owner.busy ||
@@ -204,7 +208,6 @@ export function runModelProviderDefaultsMutation(
   ) {
     return Promise.resolve(null);
   }
-  const params = owner.defaults;
   return runModelProviderConfigMutation(
     {
       runtimeConfig: context.runtimeConfig,
@@ -213,52 +216,61 @@ export function runModelProviderDefaultsMutation(
       setBusy: owner.setBusy,
       setMessage: owner.setMessage,
     },
-    {
-      raw: {
-        agents: {
-          defaults: {
-            ...(params.runtimeEdit
-              ? {
-                  models: {
-                    [params.runtimeEdit.model]: {
-                      agentRuntime: { id: params.runtimeEdit.id },
-                      ...(params.runtimeEdit.pickerRuntimes
-                        ? { pickerRuntimes: params.runtimeEdit.pickerRuntimes }
-                        : {}),
-                    },
+    params,
+  );
+}
+
+export function runModelProviderDefaultsMutation(
+  context: ApplicationContext,
+  gateway: Pick<GatewayPageBinding, "capture" | "isCurrent">,
+  owner: ModelProviderGlobalMutationOwner & { defaults: DefaultsDraft },
+): Promise<boolean | null> {
+  const params = owner.defaults;
+  return runModelProviderGlobalMutation(context, gateway, owner, {
+    raw: {
+      agents: {
+        defaults: {
+          ...(params.runtimeEdit
+            ? {
+                models: {
+                  [params.runtimeEdit.model]: {
+                    agentRuntime: { id: params.runtimeEdit.id },
+                    ...(params.runtimeEdit.pickerRuntimes
+                      ? { pickerRuntimes: params.runtimeEdit.pickerRuntimes }
+                      : {}),
                   },
-                }
-              : {}),
-            ...(params.primary
-              ? {
-                  model:
-                    params.fallbacks.length > 0
-                      ? { primary: params.primary, fallbacks: [...params.fallbacks] }
-                      : params.primary,
-                }
-              : {}),
-            utilityModel: modelSettingPatch(params.utilityModel),
-            ...(params.decisionModel !== undefined ? { decisionModel: params.decisionModel } : {}),
-            // Untouched and unset stays out of the patch, so no empty subagents object is written.
-            ...(params.subagentModel !== undefined
-              ? { subagents: { model: modelSettingPatch(params.subagentModel) } }
-              : {}),
-            thinkingDefault:
-              params.thinkingOverridden && params.thinkingLevel ? params.thinkingLevel : null,
-            fastModeDefault:
-              params.fastModeOverridden && params.fastMode !== undefined ? params.fastMode : null,
-          },
+                },
+              }
+            : {}),
+          ...(params.primary
+            ? {
+                model:
+                  params.fallbacks.length > 0
+                    ? { primary: params.primary, fallbacks: [...params.fallbacks] }
+                    : params.primary,
+              }
+            : {}),
+          utilityModel: modelSettingPatch(params.utilityModel),
+          ...(params.decisionModel !== undefined ? { decisionModel: params.decisionModel } : {}),
+          // Untouched and unset stays out of the patch, so no empty subagents object is written.
+          ...(params.subagentModel !== undefined
+            ? { subagents: { model: modelSettingPatch(params.subagentModel) } }
+            : {}),
+          thinkingDefault:
+            params.thinkingOverridden && params.thinkingLevel ? params.thinkingLevel : null,
+          fastModeDefault:
+            params.fastModeOverridden && params.fastMode !== undefined ? params.fastMode : null,
         },
       },
-      note: t("modelProviders.notes.defaultModel"),
-      replacePaths: params.runtimeEdit?.pickerRuntimes
-        ? [
-            ...DEFAULT_MODELS_REPLACE_PATHS,
-            `agents.defaults.models.${params.runtimeEdit.model}.pickerRuntimes`,
-          ]
-        : DEFAULT_MODELS_REPLACE_PATHS,
     },
-  );
+    note: t("modelProviders.notes.defaultModel"),
+    replacePaths: params.runtimeEdit?.pickerRuntimes
+      ? [
+          ...DEFAULT_MODELS_REPLACE_PATHS,
+          `agents.defaults.models.${params.runtimeEdit.model}.pickerRuntimes`,
+        ]
+      : DEFAULT_MODELS_REPLACE_PATHS,
+  });
 }
 
 export function modelProviderConfigMutationBlockedReason(

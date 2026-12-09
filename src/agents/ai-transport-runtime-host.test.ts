@@ -16,6 +16,7 @@ import { attachModelProviderLocalServiceReconciler as attachReconciler } from ".
 import {
   attachModelProviderLocalService,
   ensureModelProviderLocalService,
+  getModelProviderLocalService,
   stopManagedProviderLocalServices,
 } from "./provider-local-service.js";
 import {
@@ -170,6 +171,8 @@ it("reconciles the current source before fetching with a structured-cloned proje
     events.push("current reconcile");
   });
   const projected = getAiTransportHost().inheritManagedTransport(currentSource, cloned);
+  // The same provider config, so the projection's uses follow that provider's unload time.
+  expect(getModelProviderLocalService(projected)).toBe(service);
   const fetchSpy = vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
     const url = input instanceof Request ? input.url : String(input);
     if (url === `${baseUrl}/health`) {

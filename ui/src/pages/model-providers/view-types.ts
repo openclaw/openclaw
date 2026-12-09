@@ -25,6 +25,8 @@ export type ModelProvidersViewProps = SharedModelProvidersProps & {
   catalogDiscoveryError: string | null;
   providerDetailsReady?: boolean;
   installedAgents: JSX.Element | typeof undefined;
+  /** Loading and unloading of the local models OpenClaw manages, under the defaults on top. */
+  localModels?: JSX.Element | typeof undefined;
   accountRecovery?: JSX.Element | typeof undefined;
   /** First-run recovery and detected models, above the catalog. */
   firstRunSetup?: JSX.Element | typeof undefined;

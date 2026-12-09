@@ -213,6 +213,11 @@ export const iconData = {
     "m19.07 10.93-4.24 4.24",
   ),
   zap: strokeIconData([["polygon", { points: ZAP_POINTS }]]),
+  // Lucide battery (ISC).
+  battery: strokeIconData([
+    ["path", { d: "M22 14v-4" }],
+    ["rect", { x: "2", y: "6", width: "16", height: "12", rx: "2" }],
+  ]),
   zapDouble: {
     ...strokeIconData([
       [

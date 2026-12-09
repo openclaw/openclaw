@@ -12,7 +12,6 @@ export const LLAMA_CPP_PROVIDER_LABEL = "llama.cpp";
 export const LLAMA_CPP_LOCAL_AUTH_MARKER = "llama-cpp-local";
 export const LLAMA_CPP_DEFAULT_PORT = 19_432;
 const LLAMA_CPP_READY_TIMEOUT_MS = 30_000;
-const LLAMA_CPP_IDLE_STOP_MS = 10 * 60_000;
 
 export const DEFAULT_LLAMA_CPP_MODEL_ID = "gemma-4-e4b-it-q4_k_m";
 export const DEFAULT_LLAMA_CPP_MODEL_URI =
@@ -207,12 +206,13 @@ export function buildLlamaCppProviderConfig(
     ...(managed
       ? {
           localService: {
+            // An existing idleStopMs stays; without one, models.localModels.unloadAfterMs
+            // decides when the router unloads (default: never).
             ...existing?.localService,
             command: managed.command,
             args: managed.args,
             healthUrl: managed.healthUrl,
             readyTimeoutMs: existing?.localService?.readyTimeoutMs ?? LLAMA_CPP_READY_TIMEOUT_MS,
-            idleStopMs: existing?.localService?.idleStopMs ?? LLAMA_CPP_IDLE_STOP_MS,
           },
         }
       : {}),

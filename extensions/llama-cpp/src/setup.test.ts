@@ -535,6 +535,25 @@ describe("llama.cpp managed setup", () => {
     });
   });
 
+  it("leaves unloading to models.localModels on a new managed setup", async () => {
+    const result = await runLlamaCppSetup(authContext(true));
+    const managed = result.configPatch?.models?.providers?.[LLAMA_CPP_PROVIDER_ID];
+    expect(managed?.localService?.command).toBe(path.join(tempRoot, "llama-server"));
+    expect(managed?.localService).not.toHaveProperty("idleStopMs");
+  });
+
+  it.each([1_234, 600_000])(
+    "keeps idleStopMs %i when refreshing an existing managed server",
+    async (idleStopMs) => {
+      const ctx = authContext(true);
+      providerFor(ctx.config).localService = { ...localService("old-"), idleStopMs };
+      const result = await runLlamaCppSetup(ctx);
+      const managed = result.configPatch?.models?.providers?.[LLAMA_CPP_PROVIDER_ID];
+      expect(managed?.localService?.command).toBe(path.join(tempRoot, "llama-server"));
+      expect(managed?.localService?.idleStopMs).toBe(idleStopMs);
+    },
+  );
+
   it("replaces external endpoint state when switching to managed setup", async () => {
     const ctx = authContext(true);
     ctx.agentDir = path.join(tempRoot, "agent");

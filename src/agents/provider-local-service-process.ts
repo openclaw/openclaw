@@ -1,5 +1,5 @@
 import type { ChildProcess } from "node:child_process";
-import { sleepWithAbort } from "@openclaw/retry";
+import { racePromiseWithAbortSignal, sleepWithAbort } from "@openclaw/retry";
 import {
   isChildProcessTreeAlive,
   isChildProcessTreeAliveAsync,
@@ -158,4 +158,65 @@ export function hasLocalServiceProcessExited(
   child: Pick<ChildProcess, "exitCode" | "signalCode">,
 ): boolean {
   return child.exitCode !== null || child.signalCode !== null;
+}
+
+export function toAbortError(signal?: AbortSignal | null): Error {
+  if (signal?.reason instanceof Error) {
+    return signal.reason;
+  }
+  const error = new Error("The operation was aborted.");
+  error.name = "AbortError";
+  return error;
+}
+
+export function throwIfAborted(signal?: AbortSignal | null): void {
+  if (signal?.aborted) {
+    throw toAbortError(signal);
+  }
+}
+
+export function isAbortForSignal(error: unknown, signal?: AbortSignal | null): boolean {
+  return (
+    Boolean(signal?.aborted) &&
+    (error === signal?.reason || (error instanceof Error && error.name === "AbortError"))
+  );
+}
+
+export function waitForAbort<T>(promise: Promise<T>, signal?: AbortSignal | null): Promise<T> {
+  throwIfAborted(signal);
+  if (!signal) {
+    return promise;
+  }
+  return racePromiseWithAbortSignal(promise, signal, toAbortError);
+}
+
+export function waitForSpawnResult(
+  child: ChildProcess,
+  signal?: AbortSignal | null,
+): Promise<Error | undefined> {
+  throwIfAborted(signal);
+  return new Promise((resolve) => {
+    let settled = false;
+    const finish = (error?: Error) => {
+      if (settled) {
+        return;
+      }
+      settled = true;
+      child.off("error", onError);
+      child.off("spawn", onSpawn);
+      signal?.removeEventListener("abort", onAbort);
+      resolve(error);
+    };
+    const onError = (error: Error) => finish(error);
+    const onSpawn = () => finish();
+    const onAbort = () => finish(toAbortError(signal));
+    child.once("error", onError);
+    child.once("spawn", onSpawn);
+    signal?.addEventListener("abort", onAbort, { once: true });
+    setImmediate(() => {
+      if (child.pid) {
+        finish();
+      }
+    });
+  });
 }

@@ -12,9 +12,18 @@ import {
   modelProviderErrorMessage,
   runModelProviderApiKeyMutation,
   runModelProviderDefaultsMutation,
+  runModelProviderGlobalMutation,
   type ModelDefaultsSaveField,
   type ModelProviderRowMessage,
 } from "./config-mutation.ts";
+import type { DefaultsDraft } from "./data.ts";
+import {
+  applyLocalModelChange,
+  localModelPatch,
+  readLocalModelSettings,
+  readProviderUnloadOverrides,
+  type LocalModelChange,
+} from "./local-models.ts";
 import type { ModelProvidersState } from "./page-state.ts";
 
 export function createModelProviderConfigActions(deps: {
@@ -301,6 +310,74 @@ export function createModelProviderConfigActions(deps: {
     }
   }
 
+  function stageDefaults(
+    configured: DefaultsDraft,
+    patch: Partial<DefaultsDraft>,
+    field: ModelDefaultsSaveField = "defaults",
+  ) {
+    state.defaultsDraft = {
+      ...(state.defaultsDraft ?? configured),
+      ...patch,
+    };
+    setMessage("defaults", null);
+    void saveDefaults(field);
+  }
+
+  /**
+   * The one owner of the pending Local models write: it counts while the connection it was sent
+   * on is current. A reconnect, another Gateway, lost write access or the page closing ends that
+   * connection and retires the write; an agent switch does not (the setting is global).
+   */
+  function pendingLocalModelChange(): LocalModelChange | null {
+    const pending = state.localModelChange;
+    return pending && gateway.isCurrent(pending.scope) ? pending.change : null;
+  }
+
+  // One write at a time; its control shows the new value until the config owner settles it.
+  async function changeLocalModel(change: LocalModelChange) {
+    const scope = gateway.capture();
+    if (!scope || pendingLocalModelChange()) {
+      return;
+    }
+    state.localModelChange = { change, scope };
+    setMessage("localModels", null);
+    // The config mutation reports its own failure; it does not reject.
+    await runModelProviderGlobalMutation(
+      context,
+      gateway,
+      {
+        busy: Boolean(state.busy.localModels),
+        isCurrentAgent: () => pendingLocalModelChange() === change,
+        setBusy: (busy) => setBusy("localModels", busy),
+        setMessage: (message) => setMessage("localModels", message),
+      },
+      { raw: localModelPatch(change), note: t("modelProviders.notes.localModels") },
+    );
+    // Saved, failed or refused: the control returns to the config owner's value.
+    if (state.localModelChange?.change === change) {
+      state.localModelChange = null;
+    }
+  }
+
+  /** The Local models section: editable on the same terms as the defaults. */
+  function localModelsView(page: {
+    defaultsMutationBlockedReason: string | null;
+    configBusy: boolean;
+  }) {
+    const config = mutations.configObject();
+    const saving = pendingLocalModelChange();
+    return {
+      settings: applyLocalModelChange(readLocalModelSettings(config), saving),
+      providerOverrides: readProviderUnloadOverrides(config),
+      saving,
+      pending: config === null,
+      disabled: page.defaultsMutationBlockedReason !== null || page.configBusy,
+      title: page.defaultsMutationBlockedReason,
+      message: state.messages.localModels,
+      onChange: (change: LocalModelChange) => void changeLocalModel(change),
+    };
+  }
+
   // The add dialog's actions; Save activates the key when the agent has no usable model yet.
   const addProviderActions = {
     onAddProviderToggle: () => {
@@ -337,5 +414,5 @@ export function createModelProviderConfigActions(deps: {
     },
   };
 
-  return { closeKeyEditor, mutateApiKey, saveDefaults, addProviderActions };
+  return { closeKeyEditor, mutateApiKey, stageDefaults, localModelsView, addProviderActions };
 }

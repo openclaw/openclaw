@@ -4,6 +4,7 @@ import type { ApplicationContext } from "../../app/context-types.ts";
 import { useApplication } from "../../lib/reactive/context.ts";
 import { t } from "../../lib/reactive/i18n.ts";
 import { modelCatalogRef } from "./data.ts";
+import { LocalModels } from "./local-models-view.tsx";
 import { buildLoginProviders } from "./login-providers.ts";
 import { ModelProviderAccountRecovery, ModelProviderLoginView } from "./login-view.tsx";
 import { createModelProviders, type ModelProvidersOwner } from "./model-providers-controller.ts";
@@ -49,6 +50,7 @@ export function ModelProvidersContent(props: {
     );
   const Discovery = () => props.controller.discovery.render(discoveryData);
   const installedAgents = <InstalledAgents />;
+  const localModels = <LocalModels {...current().localModels} />;
   // First-run setup owns local discovery, so its activations keep their recovery receipt.
   const [firstRunDiscovery, setFirstRunDiscovery] = createSignal(false);
   // First-run state: an unresolved activation may still commit, so no catalog attempt may
@@ -125,6 +127,7 @@ export function ModelProvidersContent(props: {
           firstRunSetup={firstRunSetup}
           firstRunUnresolved={firstRunState().unresolved}
           installedAgents={current().installedAgentsAvailable ? installedAgents : undefined}
+          localModels={localModels}
           agentModel={agentModel()}
           catalogReceipt={agentFailuresOnly() ? undefined : current().props.catalogReceipt}
           catalogDiscoveryError={agentFailuresOnly() ? null : current().props.catalogDiscoveryError}

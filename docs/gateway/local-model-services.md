@@ -17,11 +17,11 @@ title: "Local model services"
 4. On a failed check, OpenClaw reuses its live managed process if another request still holds a lease on that process and no startup or stop is in progress. Otherwise, it restarts an unhealthy managed process or spawns `command` with `args`.
 5. OpenClaw polls the health endpoint until `readyTimeoutMs` expires.
 6. The request goes through the normal model or embedding transport.
-7. If OpenClaw started the process and `idleStopMs` is set, it stops the process after the last in-flight request has been idle that long.
+7. If OpenClaw started the process, it stops the process once it has been idle for the unload time after the last in-flight request and agent reply: `idleStopMs` when the provider sets it, otherwise `models.localModels.unloadAfterMs` for the current power source (see [Unloading idle models](#unloading-idle-models)). Neither set means the process keeps running until OpenClaw exits.
 
 OpenClaw does not install launchd, systemd, Docker, or any daemon for this. The server is a plain child process of whichever OpenClaw process first needed it.
 
-Startup is serialized per configured provider and command/argument/env set, so concurrent chat and embedding requests for the same service do not spawn duplicate servers. Each request holds its own lease until response handling completes, so idle shutdown waits for every in-flight model and embedding request. Configured provider aliases remain distinct: two aliases can point at different GPU hosts without collapsing onto the same Ollama, LM Studio, or OpenAI-compatible adapter id.
+Startup is serialized per configured provider and command/argument/env set, so concurrent chat and embedding requests for the same service do not spawn duplicate servers. Each request holds its own lease until response handling completes, so idle shutdown waits for every in-flight model and embedding request. An agent reply also holds its model's service while it runs tools between model requests (see [Unloading idle models](#unloading-idle-models)). Configured provider aliases remain distinct: two aliases can point at different GPU hosts without collapsing onto the same Ollama, LM Studio, or OpenAI-compatible adapter id.
 
 A failed health check does not interrupt another request that already holds an issued lease on a live managed process. Requests still waiting to acquire a lease do not prevent recovery: concurrent requests to an idle unhealthy server share one restart. If the server is genuinely hung, it stays running while a stuck request holds a lease; that request's own timeout releases the lease. After all leases are released, the next request can restart the unhealthy server. An exited process is still replaced even if older leases have not been released. Those older leases do not prevent recovery of an idle, unhealthy replacement.
 
@@ -70,6 +70,65 @@ router through the normal OpenAI-compatible transports.
 Do not copy a generated command path between machines. Run llama.cpp setup on
 each Gateway host so OpenClaw selects and verifies the matching platform build.
 See [llama.cpp Provider](/plugins/llama-cpp).
+
+Setup leaves `idleStopMs` unset, so `models.localModels.unloadAfterMs` decides
+when the router stops. Earlier releases wrote `idleStopMs: 600000` (10 minutes);
+setup keeps an existing value, and that value still wins over
+`models.localModels`. Remove it with
+`openclaw config unset models.providers.llama-cpp.localService.idleStopMs` to
+use the shared setting.
+
+## Unloading idle models
+
+`models.localModels` holds one setting for every local model server that
+OpenClaw manages on this computer, with one value while plugged in and one on
+battery:
+
+```json5
+{
+  models: {
+    localModels: {
+      // Unload this many milliseconds after the last reply; 0 never unloads.
+      unloadAfterMs: { pluggedIn: 0, onBattery: 900000 },
+    },
+  },
+}
+```
+
+Both values of `unloadAfterMs` default to `0`, so a model stays loaded until
+OpenClaw exits. With a value set:
+
+- The countdown starts when the last in-flight request to the server finishes
+  and no agent reply is using the model, and stops while any request or reply
+  holds the server. Each new request or reply starts it again from the full
+  time.
+- A reply holds its model from start to end, also while it runs a tool between
+  two model requests. While it waits for you to approve a command that runs on
+  the Gateway host, it lets go, so the wait counts toward the unload time, as
+  after a finished reply. Other approval waits (plugin tools, commands on a
+  paired node) keep the model loaded until they are answered or expire.
+- A changed setting applies right away, and a change of power source within a
+  minute. Both count from the same moment; if that much time has already
+  passed, the server stops at once.
+- Time asleep counts. After the computer wakes, a server whose time ran out
+  during sleep stops within a minute.
+- A provider's own `localService.idleStopMs` replaces the setting for that
+  provider and does not change with the power source. Editing it also applies
+  to a loaded server while the provider still names that server: by its
+  `healthUrl`, or without one by the `baseUrl` (its own or a model's) that the
+  server's last request used, written the same way apart from slashes at the
+  end. Any other server of the provider, such as one at an address from the
+  model catalog, keeps the time it had at its last request; if it had none, it
+  stays loaded while the provider sets a time of its own. Settings → Models
+  names each provider that sets its own time under **Local models**, with that
+  time.
+
+OpenClaw reads the power source from `/sys/class/power_supply` on Linux (where
+supplies that belong to a peripheral do not count), from `pmset -g ps` on
+macOS, and from the Windows AC line status. A computer without a battery, or
+one whose power source cannot be read, counts as plugged in. While a loaded
+server waits to unload and the two values differ, OpenClaw checks the power
+source once a minute, and once more right before it unloads the model.
 
 ## Config shape
 
@@ -122,7 +181,7 @@ During `memory_search`, managed embedding startup uses `readyTimeoutMs` instead 
 | `env`            | no       | Environment variables merged over the OpenClaw process environment.                                                                  |
 | `healthUrl`      | no       | Readiness URL. Defaults to `baseUrl` with `/models` appended (`http://127.0.0.1:8000/v1` becomes `http://127.0.0.1:8000/v1/models`). |
 | `readyTimeoutMs` | no       | Startup readiness deadline. Default: `120000`.                                                                                       |
-| `idleStopMs`     | no       | Idle shutdown delay for an OpenClaw-started process. `0` or omitted keeps it alive until OpenClaw exits.                             |
+| `idleStopMs`     | no       | Idle shutdown delay for an OpenClaw-started process. `0` keeps it alive until OpenClaw exits. Omitted: `models.localModels` decides. |
 
 ## llmman example
 

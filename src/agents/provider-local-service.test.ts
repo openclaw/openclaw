@@ -6,7 +6,6 @@ import net from "node:net";
 import path from "node:path";
 import { setTimeout as waitForProcessTick } from "node:timers/promises";
 import { expectDefined } from "@openclaw/normalization-core";
-import { MAX_TIMER_TIMEOUT_MS } from "@openclaw/normalization-core/number-coercion";
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { withinTest } from "../../test/helpers/promise.js";
 import { createTempDirTracker } from "../../test/helpers/temp-dir.js";
@@ -34,6 +33,7 @@ import {
   getManagedProviderLocalServiceDiagnosticsForTest,
   stopManagedProviderLocalServices,
 } from "./provider-local-service.js";
+import { withSpawnReadyHealthProbe } from "./provider-local-service.spawn-probe.test-support.js";
 import {
   createProviderLocalServiceTestFixture,
   ONE_SHOT_HOST_READY_KIND,
@@ -156,46 +156,6 @@ async function waitForProbeFailure(url: string): Promise<void> {
   await expect
     .poll(async () => !(await fetch(url).catch(() => null)), { timeout: 2_000, interval: 50 })
     .toBe(true);
-}
-
-async function withSpawnReadyHealthProbe<T>(run: () => Promise<T>): Promise<T> {
-  const realFetch = globalThis.fetch;
-  const fetchSpy = vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
-    try {
-      return await realFetch(input, init);
-    } catch (initialError) {
-      const requestUrl = input instanceof Request ? input.url : input.toString();
-      const spawned = getManagedProviderLocalServiceDiagnosticsForTest().some(
-        (diagnostics) => diagnostics.healthUrl === requestUrl && diagnostics.pid !== undefined,
-      );
-      if (!spawned || init?.signal?.aborted) {
-        throw initialError;
-      }
-
-      // Production probes before and after spawn. Once diagnostics prove the
-      // fixture child exists, wait for its real socket instead of its 250ms retry.
-      const deadline = Date.now() + 1_000;
-      let latestError = initialError;
-      while (Date.now() < deadline) {
-        await waitForProcessTick(5);
-        try {
-          return await realFetch(input, init);
-        } catch (error) {
-          latestError = error;
-          if (init?.signal?.aborted) {
-            break;
-          }
-        }
-      }
-      throw latestError;
-    }
-  });
-
-  try {
-    return await run();
-  } finally {
-    fetchSpy.mockRestore();
-  }
 }
 
 describe("provider local service", () => {
@@ -332,24 +292,21 @@ describe("provider local service", () => {
     );
   });
 
-  it("caps oversized local service idle stop timers", async () => {
-    const setTimeoutSpy = vi.spyOn(globalThis, "setTimeout");
+  it("keeps a service with an oversized idle stop time running", async () => {
     const port = await fixture.claimPort();
+    const healthUrl = `http://127.0.0.1:${port}/v1/models`;
     const model = serviceModel(
       port,
       "local-huge-idle",
       localService(port, { idleStopMs: Number.MAX_SAFE_INTEGER }),
     );
+    const lease = await withSpawnReadyHealthProbe(() => ensureModelProviderLocalService(model));
 
-    try {
-      const lease = await withSpawnReadyHealthProbe(() => ensureModelProviderLocalService(model));
+    expectDefined(lease, "Expected local service lease").release();
 
-      expectDefined(lease, "Expected local service lease").release();
-
-      expect(setTimeoutSpy).toHaveBeenCalledWith(expect.any(Function), MAX_TIMER_TIMEOUT_MS);
-    } finally {
-      setTimeoutSpy.mockRestore();
-    }
+    // Node fires a timer longer than its maximum delay after 1 ms.
+    await waitForProcessTick(100);
+    expect((await fetch(healthUrl)).ok).toBe(true);
   });
 
   it("sends provider request headers on local service health probes", async () => {
