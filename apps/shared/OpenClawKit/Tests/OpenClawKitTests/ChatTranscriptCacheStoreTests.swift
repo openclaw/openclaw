@@ -2686,31 +2686,33 @@ final class WatchMessageJournalStoreTests: ClientDatabaseTestSuite, @unchecked S
     }
 
     @Test(arguments: [false, true])
-    func `an expired modern row cannot win a legacy collision before pruning`(queuedBehindWriter: Bool) async throws {
-        let context = try await self.context()
-        let sampledAt = OpenClawWatchMessageJournal.nowMs
-        let submittedAt = queuedBehindWriter ? sampledAt - OpenClawWatchChatDeliveryCodec.lifetimeMs + 100 : sampledAt
-        let command = OpenClawWatchChatDeliveryCommand(
-            context: context, commandId: "watch-command", submittedAtMs: submittedAt, body: .chat(text: "modern"))
-        _ = try await self.journal.admit(command, nowMs: sampledAt)
+    func `an expired modern row cannot win a legacy collision before pruning`(expiresDuringImport: Bool) async throws {
+        let command = try await self.command()
+        _ = try await self.journal.admit(command, nowMs: self.now)
+        let live = Date(timeIntervalSince1970: Double(command.submittedAtMs) / 1000)
+        let expired = Date(timeIntervalSince1970: Double(command.expiresAtMs) / 1000 + 1)
+        var config = Configuration()
+        config.transactionClock = .custom { db in
+            expiresDuringImport && db.totalChangesCount > 0 ? expired : live
+        }
+        let writer = try DatabaseQueue(path: self.databases.stateQueue.path, configuration: config)
+        let journal = OpenClawWatchMessageJournal(queue: writer)
+        try #require(try await writer.read { $0.totalChangesCount } == 0)
+        let first = OpenClawWatchMessageLegacyImport.Message(
+            id: "independent", gatewayStableID: "gw-a", text: "First note", submittedAtMs: nil)
         let note = OpenClawWatchMessageLegacyImport.Message(
             id: command.commandId, gatewayStableID: "gw-a", text: "Recover me", submittedAtMs: nil)
-        let source = OpenClawWatchMessageLegacyImport(messages: [note], recentMessageIDs: [])
-        let importTime = queuedBehindWriter ? sampledAt : command.expiresAtMs
-        if queuedBehindWriter {
-            self.databases.stateQueue.asyncWriteWithoutTransaction { _ in
-                Thread.sleep(until: Date(timeIntervalSince1970: Double(command.expiresAtMs + 1) / 1000))
-            }
-        }
+        let source = OpenClawWatchMessageLegacyImport(messages: [first, note], recentMessageIDs: [])
+        let importTime = expiresDuringImport ? self.now : command.expiresAtMs
         await #expect(throws: OpenClawWatchChatDeliveryError(
             code: "legacy_import_conflict",
             message: String(localized: "A saved Watch message expired. Try again.")))
         {
-            try await self.journal.importLegacy(source, nowMs: importTime)
+            try await journal.importLegacy(source, nowMs: importTime)
         }
-        try await self.journal.importLegacy(source, nowMs: importTime)
-        _ = try await self.journal.pruneExpired(nowMs: command.expiresAtMs)
-        #expect(try await self.journal.entries().first?.displayText == note.text)
+        try await journal.importLegacy(source, nowMs: importTime)
+        _ = try await journal.pruneExpired(nowMs: command.expiresAtMs)
+        #expect(try await journal.entries().first { $0.commandId == note.id }?.displayText == note.text)
     }
 
     @Test func `a modern collision suppresses only the skipped legacy body after dismissal and expiry`() async throws {

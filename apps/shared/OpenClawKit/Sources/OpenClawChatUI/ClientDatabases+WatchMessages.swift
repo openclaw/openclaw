@@ -201,7 +201,8 @@ extension OpenClawWatchMessageJournal {
     }
 
     private static func markConflictingCopySkipped(_ db: Database, id: String, retired: Bool, nowMs: Int64) throws {
-        let checkedAtMs = max(nowMs, Self.nowMs)
+        let decisionDate = try db.configuration.transactionClock.now(db)
+        let checkedAtMs = max(nowMs, Int64(decisionDate.timeIntervalSince1970 * 1000))
         try db.execute(
             sql: """
             UPDATE watch_message_journal SET skipped_conflicting_copy = 1
