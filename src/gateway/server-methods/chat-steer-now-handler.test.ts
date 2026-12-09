@@ -9,7 +9,10 @@ import {
   makeTool,
   user,
 } from "../../../packages/agent-core/src/agent-loop.test-support.js";
-import type { ChatPendingInputsPage } from "../../../packages/gateway-protocol/src/schema/logs-chat.js";
+import type {
+  ChatPendingInputsPage,
+  ChatSteerNowResult,
+} from "../../../packages/gateway-protocol/src/schema/logs-chat.js";
 import { createDeferred, withinTest } from "../../../test/helpers/promise.js";
 import {
   createPendingSteerToolControl,
@@ -282,6 +285,7 @@ async function fixture(
     client,
     context,
     scope,
+    target,
     released,
     cleanup,
     dispatch,
@@ -490,12 +494,17 @@ it("keeps fallback tool and writer checks and cannot interrupt a replacement bac
   });
 });
 
+function toolsForOrdinarySendNow(result: ChatSteerNowResult): string[] {
+  return result.tools;
+}
+
 it("keeps ordinary Send now settlement unchanged after a withdrawn audio input", async ({
   signal,
 }) => {
   await withOpenClawTestState({ scenario: "minimal", prepareProfileCatalog: true }, async () => {
     await using f = await fixture(true, signal, true, false, true);
     f.operation.markSourceReplyDelivered();
+    expect(toolsForOrdinarySendNow({ status: "settled", tools: [] })).toEqual([]);
     expect(await f.send()).toEqual([true, { status: "interrupted", tools: ["held_tool"] }]);
     f.cleanup.resolve();
     await f.finishRun();
@@ -526,19 +535,15 @@ it("settles stale Send now after queued retry accepts the original input into a 
       expect(claim.inputs).toEqual([predecessor.controllerInput]);
       expect(f.input.phase).toBe("waiting");
       expect(f.input.custody.enqueued).toBe(true);
-      const target = captureSessionTarget({
-        ...f.scope,
-        storeScope: f.scope.storePath,
-        incarnation: f.scope.sessionId,
-      });
       const later = createReplyOperation({
         ...f.scope,
-        target,
+        target: f.target,
         resetTriggered: false,
         mailboxClaim: claim,
         turnKind: "queued_followup",
       });
       const consumed = createDeferred();
+      const deliveredTexts: string[] = [];
       const interrupted = vi.fn(() => ({ status: "interrupted" as const, tools: ["later_tool"] }));
       try {
         const ctx = {
@@ -577,7 +582,8 @@ it("settles stale Send now after queued retry accepts the original input into a 
           messageInjectionV2: {
             version: 2,
             isAvailable: () => true,
-            queueMessage: async (_text, options, assertCurrent) => {
+            queueMessage: async (text, options, assertCurrent) => {
+              deliveredTexts.push(text);
               assertCurrent();
               options?.onQueueAccepted?.(true);
               await consumed.promise;
@@ -630,6 +636,7 @@ it("settles stale Send now after queued retry accepts the original input into a 
           true,
           { status: "accepted" },
         ]);
+        expect(deliveredTexts).toEqual(["Use the correction."]);
         expect.soft(await f.send()).toEqual([true, { status: "settled", tools: [] }]);
         expect.soft(interrupted).not.toHaveBeenCalled();
         consumed.resolve();

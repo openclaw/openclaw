@@ -51,6 +51,19 @@ afterEach(async () => {
   vi.unstubAllGlobals();
 });
 
+function pendingSteerFixture(requestHandlers: Record<string, unknown> = {}) {
+  const queued = { ...input, state: "queued" as const, queued: true as const };
+  const page = { items: [queued], total: 1, queuedCount: 1 };
+  const host = makeChatPageHost({
+    sessionKey,
+    currentSessionId: sessionId,
+    chatMessage: "Unsent draft",
+    requestHandlers: { "chat.history": { sessionId, pendingInputs: page }, ...requestHandlers },
+  });
+  applyChatPendingInputs(host, page);
+  return { queued, host, view: getChatPendingInputs(host)! };
+}
+
 describe("chat composer steering queue", () => {
   it("highlights selected people and known skills without promoting plain tokens", async () => {
     const originalCommands = [...SLASH_COMMANDS];
@@ -188,15 +201,7 @@ describe("chat composer steering queue", () => {
         }
         return module;
       });
-      const queued = { ...input, state: "queued" as const, queued: true as const };
-      const host = makeChatPageHost({
-        sessionKey,
-        currentSessionId: sessionId,
-        chatMessage: "Unsent draft",
-        requestHandlers: {},
-      });
-      applyChatPendingInputs(host, { items: [queued], total: 1, queuedCount: 1 });
-      const view = getChatPendingInputs(host)!;
+      const { queued, host, view } = pendingSteerFixture();
       const retry = host.steerQueuedChatMessage(`pending-input:${input.id}`);
       await loaded.promise;
       expect(host.request).not.toHaveBeenCalled();
@@ -216,15 +221,7 @@ describe("chat composer steering queue", () => {
     async (navigated) => {
       const load = createDeferred<never>();
       vi.spyOn(chunkImports, "retryControlUiImport").mockImplementationOnce(() => load.promise);
-      const queued = { ...input, state: "queued" as const, queued: true as const };
-      const host = makeChatPageHost({
-        sessionKey,
-        currentSessionId: sessionId,
-        chatMessage: "Unsent draft",
-        requestHandlers: {},
-      });
-      applyChatPendingInputs(host, { items: [queued], total: 1, queuedCount: 1 });
-      const view = getChatPendingInputs(host)!;
+      const { queued, host, view } = pendingSteerFixture();
       const retry = host.steerQueuedChatMessage(`pending-input:${input.id}`);
       if (navigated) {
         host.sessionKey = "agent:main:other";
@@ -242,21 +239,8 @@ describe("chat composer steering queue", () => {
   );
 
   it("steers the original server input and preserves its queue on refusal", async () => {
-    const queued = { ...input, state: "queued" as const, queued: true as const };
-    const page = { items: [queued], total: 1, queuedCount: 1 };
     const steer = vi.fn(async () => ({ status: "queued", reason: "incompatible" }));
-    const host = makeChatPageHost({
-      sessionKey,
-      currentSessionId: sessionId,
-      agentsSelectedId: "main",
-      chatMessage: "Unsent draft",
-      requestHandlers: {
-        "chat.steerNow": steer,
-        "chat.history": { sessionId, pendingInputs: page },
-      },
-    });
-    applyChatPendingInputs(host, page);
-    const view = getChatPendingInputs(host)!;
+    const { queued, host, view } = pendingSteerFixture({ "chat.steerNow": steer });
     const props = () => ({
       queue: [],
       canAbort: true,

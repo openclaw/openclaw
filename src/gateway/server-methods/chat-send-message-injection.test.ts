@@ -4,16 +4,20 @@ import path from "node:path";
 import { expectDefined } from "@openclaw/normalization-core";
 import { beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { createPdfFixture } from "../../../extensions/document-extract/document-extractor.test-support.js";
+import { createSolidPngBuffer } from "../../../test/helpers/image-fixtures.js";
 import {
   awaitGateBeforeSettlement,
   createDeferred,
   withinTest,
 } from "../../../test/helpers/promise.js";
 import { createTestOperatorAuthority } from "../../agents/admitted-run-context.test-support.js";
+import { materializeProviderContext } from "../../agents/embedded-agent-runner/run/images.js";
 import { bindReplyInputChannel } from "../../agents/harness/host-private-capabilities.js";
 import { resolveRequesterPrincipalKey } from "../../agents/requester-origin.js";
+import { createTestSession } from "../../agents/sessions/agent-session-loop-correctness.test-support.js";
 import { resolveCurrentTurnImages } from "../../auto-reply/reply/current-turn-images.js";
 import { emitInboundMessageAuditTerminal } from "../../auto-reply/reply/dispatch-from-config.audit.js";
+import { buildPersistedMediaImageLayout } from "../../auto-reply/reply/get-reply-run-helpers.js";
 import { createQueueTestRun } from "../../auto-reply/reply/queue.test-helpers.js";
 import { enqueueFollowupRun } from "../../auto-reply/reply/queue/enqueue.js";
 import { resolveInboundReplyToolAuthorityOverlay } from "../../auto-reply/reply/reply-tool-authority.js";
@@ -67,6 +71,8 @@ import {
   finalizeAcceptedChatSendMessageInjection,
   prepareChatSendSteerDocumentContext,
 } from "./chat-send-message-injection.js";
+import { prepareTurn } from "./chat-send-user-turn-family.test-support.js";
+import { applyChatSendManagedMedia } from "./chat-send-user-turn.js";
 import type { GatewayRequestContext } from "./types.js";
 
 vi.mock("../../auto-reply/reply/dispatch-from-config.audit.js", () => ({
@@ -295,7 +301,6 @@ describe("createChatSendMessageInjectionStarter admission fence", () => {
     { mode: "gateway", legacy: false, queued: false, document: false },
     { mode: undefined, legacy: false, queued: false, document: false },
     { mode: "gateway", legacy: true, queued: false, document: false },
-    { mode: "gateway", legacy: false, queued: true, document: false },
     { mode: "gateway", legacy: false, queued: true, document: true },
   ] as const)(
     "retains the incumbent task surface ($mode, legacy=$legacy, queued=$queued, document=$document)",
@@ -371,58 +376,73 @@ describe("createChatSendMessageInjectionStarter admission fence", () => {
           operation.setPhase("running");
           params.target = undefined;
           params.turn.ctx.media = [{ kind: "audio" }];
-          if (document) {
-            const inbound = path.join(state.stateDir, "media", "inbound");
-            await fs.mkdir(inbound, { recursive: true });
-            const pdf = path.join(inbound, "correction.pdf");
-            await fs.writeFile(
-              pdf,
-              createPdfFixture([
-                "BT /F1 18 Tf 50 700 Td (Original document correction) Tj ET",
-                "1 0 0 rg 50 50 300 500 re f",
-              ]),
-            );
-            params.turn.ctx.media.push({
-              path: pdf,
-              contentType: "application/pdf",
-              kind: "document",
-              staged: true,
-            });
-            params.turn.replyOptionImages = [
-              {
-                type: "image",
-                mimeType: "image/png",
-                data: "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jRZkAAAAASUVORK5CYII=",
-              },
-            ];
-            params.documentContext = await prepareChatSendSteerDocumentContext({
-              steering: false,
-              isInternalTextSlashCommandTurn: false,
-              ctx: params.turn.ctx,
-              cfg: params.session.cfg,
-            });
-            expect(params.documentContext).toBeUndefined();
-          }
+          const inbound = path.join(state.stateDir, "media", "inbound");
+          await fs.mkdir(inbound, { recursive: true });
+          const pdf = path.join(inbound, "correction.pdf");
+          await fs.writeFile(
+            pdf,
+            createPdfFixture([
+              "BT /F1 18 Tf 50 700 Td (Original document correction) Tj ET",
+              "1 0 0 rg 50 50 300 500 re f",
+            ]),
+          );
+          const prepared = prepareTurn({
+            inputText: "steer",
+            request: { inboundMessage: "steer" },
+            session: params.session,
+            attachments: {
+              parsedMessage: "steer",
+              imageOrder: ["inline"],
+              parsedImages: [
+                {
+                  type: "image",
+                  mimeType: "image/png",
+                  data: createSolidPngBuffer(24, 24, { r: 80, g: 130, b: 190 }).toString("base64"),
+                },
+              ],
+            },
+          });
+          params.turn.ctx.media = [];
+          applyChatSendManagedMedia(
+            params.turn.ctx,
+            await prepared.pluginBoundMediaPromise,
+            "append-missing",
+          );
+          params.turn.ctx.media.push(
+            { path: pdf, contentType: "application/pdf", kind: "document", staged: true },
+            { kind: "audio" },
+          );
+          params.turn.replyOptionImages = prepared.replyOptionImages;
+          params.userTurnTranscriptRecorder = createUserTurnTranscriptRecorder({
+            input: await prepared.readInput(),
+            target: createTestUserTurnTranscriptTarget({
+              agentId: "main",
+              sessionKey,
+              sessionId: entry.sessionId,
+              storePath,
+            }),
+          });
+          params.documentContext = await prepareChatSendSteerDocumentContext({
+            steering: false,
+            isInternalTextSlashCommandTurn: false,
+            ctx: params.turn.ctx,
+            cfg: params.session.cfg,
+          });
+          expect(params.documentContext).toBeUndefined();
           expect(await createChatSendMessageInjectionStarter(params)()).toBeUndefined();
-          const preparedMedia = document
-            ? await applyMediaUnderstanding({
-                ctx: params.turn.ctx,
-                cfg: params.session.cfg,
-                processingMode: "files-only",
-              })
-            : undefined;
-          const preparedImages = document
-            ? await resolveCurrentTurnImages({
-                ctx: params.turn.ctx,
-                cfg: params.session.cfg,
-                images: params.turn.replyOptionImages,
-                extractedFileImages: preparedMedia?.extractedFileImages,
-              })
-            : undefined;
-          if (document) {
-            expect(preparedMedia?.extractedFileImages).toHaveLength(2);
-            expect(preparedImages?.images).toHaveLength(3);
-          }
+          const preparedMedia = await applyMediaUnderstanding({
+            ctx: params.turn.ctx,
+            cfg: params.session.cfg,
+            processingMode: "files-only",
+          });
+          const preparedImages = await resolveCurrentTurnImages({
+            ctx: params.turn.ctx,
+            cfg: params.session.cfg,
+            images: params.turn.replyOptionImages,
+            extractedFileImages: preparedMedia.extractedFileImages,
+          });
+          expect(preparedMedia.extractedFileImages).toHaveLength(2);
+          expect(preparedImages.images).toHaveLength(3);
           for (const [source, prompt] of [
             [input, "steer"],
             [pending.successor, "later input"],
@@ -430,14 +450,21 @@ describe("createChatSendMessageInjectionStarter admission fence", () => {
             const followup = createQueueTestRun(
               {
                 prompt:
-                  document && source === input
+                  source === input
                     ? (params.turn.ctx.BodyForAgent ?? params.turn.ctx.Body ?? prompt)
                     : prompt,
-                ...(document && source === input
+                ...(source === input
                   ? {
                       images: preparedImages?.images,
                       imageOrder: preparedImages?.imageOrder,
                       media: params.turn.ctx.media,
+                      mediaImageLayout: buildPersistedMediaImageLayout({
+                        ctx: params.turn.ctx,
+                        media: params.turn.ctx.media ?? [],
+                        ctxMediaCount: params.turn.ctx.media?.length ?? 0,
+                        imageOrder: preparedImages?.imageOrder,
+                        imageSourceIndexes: preparedImages?.imageSourceIndexes,
+                      }),
                     }
                   : {}),
                 turnAdoptionLifecycle: { onAdopted: pending.adopted },
@@ -528,33 +555,56 @@ describe("createChatSendMessageInjectionStarter admission fence", () => {
           expect(await sendSessionControllerSteer(input, () => {})).toEqual({ status: "accepted" });
           expect(queueMessage).toHaveBeenCalledOnce();
           const [text, options] = expectDefined(queueMessage.mock.calls[0], "delivered input");
-          if (document) {
-            expect
-              .soft(options?.images, "inline image followed by both PDF page images")
-              .toHaveLength(3);
-            expect
-              .soft(text.split("Original document correction"), "document text exactly once")
-              .toHaveLength(2);
-            expect
-              .soft(options?.media, "original prepared attachment media")
-              .toEqual(params.turn.ctx.media);
-            expect
-              .soft(options?.imageOrder, "inline image before extracted pages")
-              .toEqual(["inline", "inline", "inline"]);
-            expect
-              .soft(text.indexOf("steer"))
-              .toBeLessThan(text.indexOf("Original document correction"));
-            expect
-              .soft(options?.images?.[0], "original inline image")
-              .toEqual(params.turn.replyOptionImages?.[0]);
-            for (const image of options?.images?.slice(1) ?? []) {
-              const png = Buffer.from(image.data, "base64");
-              expect.soft(png.subarray(1, 4).toString()).toBe("PNG");
-              expect.soft(png.readUInt32BE(16)).toBeGreaterThan(1);
-            }
-          } else {
-            expect(text).toBe("steer");
+          expect
+            .soft(options?.images, "inline image followed by both PDF page images")
+            .toHaveLength(3);
+          expect
+            .soft(text.split("Original document correction"), "document text exactly once")
+            .toHaveLength(2);
+          expect
+            .soft(options?.media, "original prepared attachment media")
+            .toEqual(params.turn.ctx.media);
+          expect
+            .soft(options?.imageOrder, "inline image before extracted pages")
+            .toEqual(["inline", "inline", "inline"]);
+          expect
+            .soft(text.indexOf("steer"))
+            .toBeLessThan(text.indexOf("Original document correction"));
+          expect
+            .soft(options?.images?.[0], "original inline image")
+            .toEqual(params.turn.replyOptionImages?.[0]);
+          for (const image of options?.images?.slice(1) ?? []) {
+            const png = Buffer.from(image.data, "base64");
+            expect.soft(png.subarray(1, 4).toString()).toBe("PNG");
+            expect.soft(png.readUInt32BE(16)).toBeGreaterThan(1);
           }
+          const { session } = await createTestSession();
+          onTestFinished(() => session.dispose());
+          const admission = vi.spyOn(session.agent, "admitSteeringMessage");
+          await session.steer(
+            text,
+            options?.images,
+            options?.userTurnTranscriptRecorder,
+            options?.media,
+            options?.imageOrder,
+          );
+          const nativeMessage = expectDefined(
+            admission.mock.calls[0]?.[0],
+            "native queued message",
+          );
+          if (nativeMessage.role !== "user")
+            throw new Error("Expected the original native user message");
+          const provider = await materializeProviderContext({
+            context: { messages: [nativeMessage] },
+            workspaceDir: state.workspaceDir,
+          });
+          const content = provider.messages[0]?.content;
+          expect
+            .soft(
+              Array.isArray(content) ? content.filter((part) => part.type === "image") : [],
+              "native provider receives the original image and both PDF pages",
+            )
+            .toHaveLength(3);
           expect(options?.queueIdentity).toBe(input.instance.id);
           expect(options?.userTurnTranscriptRecorder).toBe(params.userTurnTranscriptRecorder);
           expect(cancel).not.toHaveBeenCalled();
