@@ -440,6 +440,26 @@ export async function runEmbeddedAttemptPromptPhase(
                 isToolBoundarySafe: () => preparedStreamRuntime.isToolBoundarySafe?.() ?? false,
                 timeoutMs: input.sessionLock.compactionTimeoutMs,
                 authProfileId: attempt.runtimePlan?.auth.forwardedAuthProfileId,
+                ...(attempt.beforeRecoveryCompaction
+                  ? {
+                      // Same reply-owned checkpoint recovery uses, before a threshold
+                      // summary rewrites the context this request measured.
+                      beforeBoundaryCompaction: async () =>
+                        await attempt.beforeRecoveryCompaction!({
+                          sessionId: attempt.sessionId,
+                          provider: attempt.provider,
+                          model: attempt.modelId,
+                          ...(attempt.runtimePlan?.auth.forwardedAuthProfileId
+                            ? {
+                                authProfileId: attempt.runtimePlan.auth.forwardedAuthProfileId,
+                              }
+                            : {}),
+                          authProfileIdSource:
+                            attempt.runtimePlan?.auth.forwardedAuthProfileSource ?? "auto",
+                          contextTokenBudget: promptContext.contextTokenBudget,
+                        }),
+                    }
+                  : {}),
                 ...(attempt.sessionKey
                   ? {
                       hookContext: {

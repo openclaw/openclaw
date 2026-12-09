@@ -17,6 +17,7 @@ import { recordSessionModelUsage } from "../../sessions/session-model-usage.js";
 import type { runCompactionHooks, runPostCompactionSideEffects } from "../compaction-hooks.js";
 import { log } from "../logger.js";
 import type { MeasuredRequestContext } from "../prompt-cache-request-observer.js";
+import { outsideExecutionCapacity } from "./execution-capacity.js";
 import {
   estimateToolSchemaTokenPressure,
   resolveProjectedRequestPressure,
@@ -86,6 +87,8 @@ export function createRequestBoundaryCompaction(params: {
   withTranscriptWrite: <T>(write: () => Promise<T>) => Promise<T>;
   /** Called before the signal that ends this attempt after a committed compaction. */
   onCompacted: () => void;
+  /** Reply-owner memory checkpoint; runs before a threshold compaction rewrites the context. */
+  beforeBoundaryCompaction?: () => Promise<string>;
   hookContext?: Pick<
     Parameters<typeof runCompactionHooks>[0],
     | "sessionId"
@@ -235,6 +238,21 @@ export function createRequestBoundaryCompaction(params: {
     }
     // The warm request may differ only outside the cached prefix. Where the protocol keeps
     // `tool_choice` out of its cache key, forbid a tool call the summary would never run.
+    const memoryCheckpoint = params.beforeBoundaryCompaction;
+    if (memoryCheckpoint) {
+      // Checkpoint before the summary rewrites the history; the reply owner's guard
+      // keeps this to one attempt per turn across boundary retries.
+      let outcome: string;
+      try {
+        outcome = await outsideExecutionCapacity(() => memoryCheckpoint());
+      } catch {
+        assertActive();
+        log.warn("Threshold memory checkpoint failed; continuing compaction");
+        outcome = "failed";
+      }
+      assertActive();
+      log.info(`[memory-flush] threshold checkpoint ${outcome}`);
+    }
     const summaryOptions = isToolChoiceCacheNeutral(model.api)
       ? { ...requestOptions, toolChoice: "none" as const }
       : requestOptions;
