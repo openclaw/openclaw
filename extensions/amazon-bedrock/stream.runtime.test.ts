@@ -519,6 +519,13 @@ describe("Bedrock prompt cache ownership", () => {
     [nova, "none", "none", true],
     [`${arnPrefix}:foundation-model/${novaModelId}`, "short", "short", false],
     [`${arnPrefix}000000000000:inference-profile/us.${novaModelId}`, "short", "short", false],
+    [`arn:aws-cn:bedrock:cn-north-1::foundation-model/${novaModelId}`, "short", "short", false],
+    [
+      `arn:aws-us-gov:bedrock:us-gov-west-1:000000000000:inference-profile/us.${novaModelId}`,
+      "short",
+      "short",
+      false,
+    ],
     [
       `${arnPrefix}000000000000:application-inference-profile/${novaModelId}`,
       "short",
