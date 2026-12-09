@@ -376,17 +376,23 @@ export class ToolSearchRuntime {
       return undefined;
     }
     let replaced = false;
-    const text = JSON.stringify(root, (_key, value: unknown) => {
-      if (value === root || typeof value !== "object" || value === null) {
-        return value;
+    const render = (value: unknown): string => {
+      if (typeof value !== "object" || value === null) {
+        return JSON.stringify(value);
       }
-      const nested = this.toolResultText.get(fingerprintToolValue(JSON.stringify(value)));
-      if (!nested) {
-        return value;
+      const json = JSON.stringify(value);
+      const own = value === root ? undefined : this.toolResultText.get(fingerprintToolValue(json));
+      if (own) {
+        replaced = true;
+        return parseJsonContainer(own) === undefined ? JSON.stringify(own) : own;
       }
-      replaced = true;
-      return parseJsonContainer(nested) ?? nested;
-    });
+      return Array.isArray(value)
+        ? `[${value.map(render).join(",")}]`
+        : `{${Object.entries(value)
+            .map(([key, entry]) => `${JSON.stringify(key)}:${render(entry)}`)
+            .join(",")}}`;
+    };
+    const text = render(root);
     return replaced ? text : undefined;
   }
 

@@ -167,6 +167,19 @@ describe("Code Mode output provenance", () => {
     clearToolSearchCatalog(h.ctx);
   });
 
+  it("keeps a substituted tool text opaque to other tools' texts", async () => {
+    const own = JSON.stringify({ payload: { ok: true } });
+    const h = createCatalogCodeModeHarness([
+      pluginToolWithExecute("a", "A", async () =>
+        textResult(own, { payload: { ok: true }, debug: "long diagnostic data" }),
+      ),
+      pluginToolWithExecute("b", "B", async () => textResult("Saved", { ok: true })),
+    ]);
+    const response = await h.execute(`const r = await a({}); await b({}); return { r };`, "render");
+    expect(resultText(response)).toBe(`{"r":${own}}`);
+    clearToolSearchCatalog(h.ctx);
+  });
+
   it("renders equal values from calls with different texts as JSON", async () => {
     let call = 0;
     const h = createCatalogCodeModeHarness([
