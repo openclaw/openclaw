@@ -1,5 +1,8 @@
 import { parseStrictPositiveInteger } from "@openclaw/normalization-core/number-coercion";
-import { consumeRootOptionToken } from "../../infra/cli-root-options.js";
+import {
+  consumeRootOptionToken,
+  getCommandPositionalsWithRootOptions,
+} from "../../infra/cli-root-options.js";
 import { hasFlag } from "../argv.js";
 import { parseGatewayPortOption } from "../gateway-port-option.js";
 
@@ -9,8 +12,15 @@ export const POLL_READY_USAGE =
 export function isPollReadyCommand(path: readonly string[], argv: string[]): boolean {
   return (
     (path[0] === "gateway" || path[0] === "daemon") &&
-    path[1] === "status" &&
-    hasFlag(argv, "--require-ready")
+    hasFlag(argv, "--require-ready") &&
+    (path[1] === "status" ||
+      getCommandPositionalsWithRootOptions(argv, {
+        commandPath: [path[0]],
+        booleanFlags: ["--require-ready"],
+        valueFlags: ["--port", "--timeout"],
+        maxPositionals: 1,
+        mode: "command-path",
+      })?.[0] === "status")
   );
 }
 
@@ -47,7 +57,7 @@ export function validPollReadyArgv(argv: string[], commandPath: string[]): boole
       pathIndex++;
       continue;
     }
-    if (pathIndex === 0) {
+    if (pathIndex === 0 || (pathIndex === 1 && arg !== "--port" && !arg.startsWith("--port="))) {
       return false;
     }
     if (arg === "--require-ready") {

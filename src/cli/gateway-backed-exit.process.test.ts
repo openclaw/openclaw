@@ -102,6 +102,21 @@ it.each([
   },
 );
 
+it.each([
+  "gateway --require-ready status",
+  "gateway --timeout 500 status --require-ready",
+  "daemon --require-ready status",
+  "daemon --timeout=500 status --require-ready",
+])("rejects misplaced readiness options: %s", async (command) => {
+  const fixture = await prepareGatewayCliFixture(tempDirs.make("openclaw-poll-position-"), {});
+  const result = await runIsolatedGatewayCli({ ...fixture, args: command.split(" ") });
+  expect(result).toMatchObject({
+    code: 2,
+    stdout: "",
+    stderr: expect.stringContaining("--require-ready"),
+  });
+});
+
 function expectGuidance(stderr: string, message: string) {
   expect(stderr).toContain(message);
   expect(stderr).not.toMatch(
