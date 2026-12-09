@@ -8,6 +8,7 @@ import * as sessionStore from "openclaw/plugin-sdk/session-store-runtime";
 import { beforeAll, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import type { deliverSlackSlashReplies } from "./replies.js";
 import {
+  buildPreparedModelsProviderDataMock,
   createArgMenusHarness,
   createSlashCommand,
   encodeValue,
@@ -284,6 +285,122 @@ describe("Slack native command argument menus", () => {
     expect(values).toContain("ultra");
   });
 
+  it("offers only the routed agent's allowed /model choices", async () => {
+    const sessionEntry = {
+      sessionId: "model-menu",
+      updatedAt: 1,
+      providerOverride: "fixture",
+      modelOverride: "allowed",
+      authProfileOverride: "profile-1",
+      authProfileOverrideSource: "user" as const,
+    };
+    const reader = vi.spyOn(sessionStore, "getSessionEntryAsync").mockResolvedValue(sessionEntry);
+    onTestFinished(() => reader.mockRestore());
+    buildPreparedModelsProviderDataMock.mockResolvedValueOnce({
+      providers: ["fixture"],
+      byProvider: new Map([["fixture", new Set(["allowed", "also-allowed"])]]),
+      modelNames: new Map([
+        ["fixture/allowed", "Allowed"],
+        ["fixture/also-allowed", "Also Allowed"],
+      ]),
+      modelCatalog: [],
+    });
+    const testHarness = createArgMenusHarness({
+      commands: { native: true, nativeSkills: false },
+      agents: {
+        defaults: {
+          model: "fixture/allowed",
+          models: { "fixture/allowed": {}, "fixture/also-allowed": {}, "fixture/embed": {} },
+        },
+      },
+    });
+    await registerCommands(testHarness.ctx, testHarness.account);
+    await expect(getCommandArgMenuValues(command("model", testHarness))).resolves.toEqual([
+      "fixture/allowed",
+      "fixture/also-allowed",
+    ]);
+    expect(buildPreparedModelsProviderDataMock).toHaveBeenCalledWith(expect.anything(), "main", {
+      sessionEntry,
+    });
+  });
+
+  it("keeps large /model menus searchable when one reference exceeds select limits", async () => {
+    const longModel = `long-${"x".repeat(160)}`;
+    const catalog = [
+      ...Array.from({ length: 300 }, (_value, index) => ({
+        provider: "fixture",
+        id: `model-${String(index + 1).padStart(3, "0")}`,
+        name: `Model ${String(index + 1).padStart(3, "0")}`,
+      })),
+      { provider: "fixture", id: longModel, name: longModel },
+    ];
+    buildPreparedModelsProviderDataMock.mockResolvedValueOnce({
+      providers: ["fixture"],
+      byProvider: new Map([["fixture", new Set(catalog.map((entry) => entry.id))]]),
+      modelNames: new Map(catalog.map((entry) => [`${entry.provider}/${entry.id}`, entry.name])),
+      modelCatalog: [],
+    });
+    const models = Object.fromEntries(
+      catalog.map((entry) => [`${entry.provider}/${entry.id}`, {}]),
+    );
+    const testHarness = createArgMenusHarness({
+      commands: { native: true, nativeSkills: false },
+      agents: { defaults: { model: "fixture/model-001", models } },
+    });
+    await registerCommands(testHarness.ctx, testHarness.account);
+    const { payload, blockId } = await runCommandAndResolveActionsBlock(
+      command("model", testHarness),
+    );
+    expect(findFirstActionsBlock(payload)?.elements?.[0]).toMatchObject({
+      type: "external_select",
+    });
+    expect(blockId).toMatch(/^openclaw_cmdarg_ext:[A-Za-z0-9_-]{24}$/);
+
+    const optionsHandler = requireHandler(
+      testHarness.options,
+      "openclaw_cmdarg",
+      "model arg-menu options",
+    );
+    const deniedAck = vi.fn().mockResolvedValue(undefined);
+    await optionsHandler({
+      ack: deniedAck,
+      body: { user: { id: "U2" }, value: "model-300", actions: [{ block_id: blockId }] },
+    });
+    expect(deniedAck).toHaveBeenCalledWith({ options: [] });
+
+    const allowedAck = vi.fn().mockResolvedValue(undefined);
+    await optionsHandler({
+      ack: allowedAck,
+      body: { user: { id: "U1" }, value: "model-300", actions: [{ block_id: blockId }] },
+    });
+    const lateOption = firstCallPayload(allowedAck, "model options ack") as {
+      options: Array<{ value: string }>;
+    };
+    expect(lateOption.options).toHaveLength(1);
+    expect(lateOption.options[0]?.value.length).toBeLessThanOrEqual(150);
+
+    const longAck = vi.fn().mockResolvedValue(undefined);
+    await optionsHandler({
+      ack: longAck,
+      body: { user: { id: "U1" }, value: "long-", actions: [{ block_id: blockId }] },
+    });
+    const longOption = firstCallPayload(longAck, "long model options ack") as {
+      options: Array<{ value: string }>;
+    };
+    expect(longOption.options).toHaveLength(1);
+    expect(longOption.options[0]?.value.length).toBeLessThanOrEqual(150);
+
+    const actionHandler = requireHandler(
+      testHarness.actions,
+      /^openclaw_cmdarg/,
+      "model arg-menu action",
+    );
+    await runArgMenuAction(actionHandler, {
+      action: { selected_option: { value: longOption.options[0]?.value } },
+    });
+    expectSingleDispatchedSlashBody(`/model fixture/${longModel}`);
+  });
+
   it("falls back to static menus when app.options() throws during registration", async () => {
     const testHarness = createArgMenusHarness();
     const runtimeLog = vi.fn();
@@ -360,7 +477,13 @@ describe("Slack native command argument menus", () => {
   });
 
   it("caps large button fallback menus to Slack's block limit", async () => {
-    const { payload, actions: actionBlocks } = await menu("reporthugebutton");
+    const fallbackHarness = createArgMenusHarness();
+    fallbackHarness.ctx.runtime = { log: vi.fn() };
+    fallbackHarness.app.options = () => {
+      throw new Error("external menus unavailable");
+    };
+    await registerCommands(fallbackHarness.ctx, fallbackHarness.account);
+    const { payload, actions: actionBlocks } = await menu("reporthugebutton", fallbackHarness);
     expect(payload.blocks).toHaveLength(50);
     expect(actionBlocks).toHaveLength(47);
     expect(actionBlocks.at(-1)?.elements).toHaveLength(5);
@@ -485,13 +608,17 @@ describe("Slack native command argument menus", () => {
     };
     const served = optionsPayload.options ?? [];
     expect(served).toHaveLength(1);
-    expect(decodeURIComponent(served[0]?.value?.split("|")[3] ?? "")).toBe("emoji-overflow");
+    expect(served[0]?.value?.length).toBeLessThanOrEqual(150);
     const text = served[0]?.text?.text ?? "";
     expect(text.length).toBeGreaterThan(0);
     expect(text.length).toBeLessThanOrEqual(75);
     expect(
       /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/.test(text),
     ).toBe(false);
+    await runArgMenuAction(argMenuHandler, {
+      action: { selected_option: { value: served[0]?.value } },
+    });
+    expectSingleDispatchedSlashBody("/reportexternal emoji-overflow");
   });
 
   it("rejects external_select option requests without user identity", async () => {
