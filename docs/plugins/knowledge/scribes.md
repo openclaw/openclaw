@@ -106,9 +106,8 @@ checks.
   project state in them, updating the people, companies, and projects involved.
   Ongoing runs check for new and edited pages daily at 6:00 AM in your time
   zone. Pages already in Knowledge are read again only when they change. It
-  keeps a checkpoint page, `Knowledge scribe checkpoint · Learn from Notion`,
-  with each page it read and its outcome, so a run continues where the last one
-  stopped. Defaults are the pages you edited in the last 7 days.
+  saves each page's outcome as [scribe progress](#scribe-progress), so a run
+  continues where the last one stopped without growing a vault note. Defaults are the pages you edited in the last 7 days.
 - **Learn from Slack** reads Slack channels through the
   [Slack plugin](#the-slack-plugin) and saves the decisions, commitments, and
   project news discussed there, updating the people, companies, and projects
@@ -122,7 +121,7 @@ checks.
 
 ### Scribe progress
 
-Learn from Slack, Mail and Granola, and Knowledge Consolidation, save their
+Learn from Slack, Mail, Granola and Notion, and Knowledge Consolidation, save their
 progress with `knowledge_scribe_checkpoint`: one small entry per channel,
 thread, meeting or reviewed page. The entries live in the private store's
 `state.sqlite`, separately for each agent, not on vault pages, so they never
@@ -132,7 +131,7 @@ dropped 90 days after the thread's newest message. Date-only expiry lasts throug
 the named day in the `timezone` passed to checkpoint reads and records (an IANA
 zone; UTC when omitted). Scribes pass the owner's configured time zone.
 
-Earlier versions kept this progress on a vault note page,
+Earlier versions of Slack, Mail, Granola and Knowledge Consolidation kept this progress on a vault note page,
 `Knowledge scribe checkpoint · <scribe>`. The first run after an update imports
 that page once and then leaves it unchanged; you can archive it afterwards.
 
@@ -248,7 +247,7 @@ them, even though their tools are available to the agent.
 change the `Notion connection:` line in the **Prompt** before starting, or in
 the run message on the Automations page, to name another Notion MCP server,
 that scribe reads the named server from then on and keeps a separate checkpoint
-for it, `Knowledge scribe checkpoint · Learn from Notion · <name>`. For an
+for it in the store's SQLite database. For an
 ongoing scribe the Scribes tab then shows `Run message edited by hand, so its
 settings can't be read`, offers no **Change…** next to **Settings**, and offers
 **Reset…**, which replaces the whole message with the one Knowledge generates
@@ -311,14 +310,13 @@ listing may only have been unshared, so it is never treated as deleted. Signed
 file, cover, and icon links are removed before anything is saved, and the saved
 document keeps the page's stable Notion link.
 
-The checkpoint page records the connection, the workspace and the Notion user
-the scribe started with (the first run reads them from the connection; you never
-enter an ID), the coverage, the edit time read through (`Edited through`), days listed
-only in part (`Capped days`), for **Pages you created** the date from which
-pages are still followed when that is less than 90 days (`Followed from`), and
-recent pages with their outcome. A page that fails three times is left until it
-changes again, and that run reports `needs attention`. After each later change
-it is read once more.
+The checkpoint metadata records the connection, the workspace and the Notion
+user the scribe started with (the first run reads them from the connection;
+you never enter an ID), coverage and listing progress. Each page outcome and
+partially listed day has its own entry. A page that fails three times is left
+until it changes again, and that run reports `needs attention`. After each
+later change it is read once more. Recent outcomes are not limited to 250 pages;
+outcomes older than two days before the completed listing cursor are removed.
 
 When Notion keeps failing (a search still asks to retry later after two
 retries or fails twice, or three pages in a row can't be read), the run stops
@@ -332,8 +330,15 @@ pages of such an outage are not counted as failed.
 A scribe stays with one workspace and one Notion user. If its connection is
 later signed in to another workspace, or as another person, runs stop and say
 so. Either sign the original account in again, or, to follow the new one: turn the scribe off (**Remove automation…**),
-ask the agent to withdraw the checkpoint page (see
-[Corrections](/plugins/knowledge/corrections)), then start the scribe again.
+wait until any active run has stopped, then ask the agent to reset only that
+connection's progress with `knowledge_scribe_checkpoint` (`scribe: "notion"`).
+Compute `connectionKey` as the lowercase hexadecimal SHA-256 of the exact
+UTF-8 connection name (without a newline or case folding).
+Read `page/<connectionKey>/` and `capped/<connectionKey>/`, following every `next` cursor, and
+remove their explicit keys in batches of at most 100; remove `meta/<connectionKey>`
+last. Then start the scribe again. Other connections' progress and the Knowledge
+already learned remain intact; withdrawing a Knowledge page does not reset this
+checkpoint.
 
 ### The Slack plugin
 
@@ -543,7 +548,7 @@ uses at most 40 saved searches. In **Pages you edited** a longer listing
 continues on the next run; a one-time run stops at the dates it listed, and can
 be started again. In **Pages you created** the scribe then follows only the
 pages it could list, newest first: it writes the date on the checkpoint
-(`Followed from`), does not follow pages created before it, and names the date
+(`followedFrom`), does not follow pages created before it, and names the date
 in each run's result. That date only moves later.
 
 A scheduled Learn from Slack run works toward ingesting 6 channels with new
@@ -563,8 +568,8 @@ A Learn from Notion run reports `needs attention` when a day held 50 or more
 results (the first time that day is seen), when a page failed for the third
 time, when the created listing first needs more than 40 searches and again when
 a later listing is over the limit and the days it can still follow have fallen
-by half, or when more than 250 pages changed within a day. A run that stops with
-`Scribe status: failed` after it added a day to `Capped days` or after a page
+by half. A run that stops with
+`Scribe status: failed` after it recorded a partially listed day or after a page
 failed for the third time adds those reasons to its failed line as
 `; also: <reasons>`, because no later run reports them.
 
@@ -608,14 +613,14 @@ error, and reopening the scribe shows its current state.
   out. The Learn from Notion scribe narrows its date windows down to a single
   day. A day that still holds 50 (for example after a bulk edit or import of
   database rows, which count toward the 50) is read in part and recorded on the
-  checkpoint under `Capped days`. Pages beyond the 50 are not read until they
+  checkpoint as a separate capped-date entry. Pages beyond the 50 are not read until they
   change again.
 - **Pages you created** follows a page for up to 90 days, and for fewer in a
   workspace where listing 90 days of pages you created (database rows included)
-  needs more than 40 searches. The checkpoint's `Followed from` line names the
+  needs more than 40 searches. The checkpoint's `followedFrom` field names the
   date, and you are told when it first applies and again when a later listing
   is over the limit and the days it covers have fallen by half. The date only
-  moves later, and the line is removed once its date is more than 91 days old.
+  moves later, and the field is cleared once its date is more than 91 days old.
   No setting changes this.
 - An edit that Notion's search shows more than a day late can be missed until
   the page is edited again.
@@ -628,12 +633,6 @@ error, and reopening the scribe shows its current state.
 - A very large page can come back from Notion in part; the saved document says
   how many blocks were left out. Page text beyond 400,000 bytes is cut, and the
   saved document says so.
-- More than 250 pages changed within one day is more than a scheduled run keeps
-  track of. The run says so. To catch up: open the scribe, choose **Remove
-  automation…**, wait two days, start it again as **Once** with the same "Which
-  pages" choice, and when it is done set it up to keep learning again. Started
-  sooner, the scheduled runs would list the same pages again and stall. A different "Which
-  pages" choice would start the listing over.
 - When you withdraw or correct a claim that came from a Notion page and the page
   is edited later, the scribe looks for the earlier claim before it saves that
   statement again, and leaves it out. It finds the earlier claim by searching

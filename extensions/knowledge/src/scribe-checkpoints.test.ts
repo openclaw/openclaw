@@ -1,8 +1,11 @@
+import { createHash } from "node:crypto";
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
+import { Check } from "typebox/value";
 import { afterEach, beforeEach, expect, it } from "vitest";
 import { SqliteIdentityStore } from "./identity-store.js";
+import { ScribeCheckpointInput } from "./scribe-checkpoint-contract.js";
 import { scribeCheckpoint } from "./scribe-checkpoints.worker.js";
 
 let dir: string;
@@ -164,4 +167,150 @@ it.each([
       Date.parse(after),
     ),
   ).toEqual({ recorded: 1, removed: 1 });
+});
+
+it("runs the Notion checkpoint instructions against the store without a page-count cap", async () => {
+  const skill = await fs.readFile(
+    new URL("../skills/knowledge-source-ingest/references/scribe-runs.md", import.meta.url),
+    "utf8",
+  );
+  const notion = skill.split("## Learn from Notion")[1];
+  expect(notion).toBeDefined();
+  const checkpoint = notion.split("2. **Checkpoint.**")[1].split("3. **List.**")[0];
+  expect(checkpoint).toContain("knowledge_scribe_checkpoint");
+  expect(checkpoint).not.toMatch(/knowledge_lookup|knowledge_save_page|knowledge_edit_body/);
+  const record = notion.split("8. **Record.**")[1].split("9. **Snapshot.**")[0];
+  expect(record).toContain("knowledge_scribe_checkpoint");
+  expect(record).not.toMatch(/knowledge_edit_body|Keep at most 250/);
+  const example = checkpoint.match(/```json\s*([\s\S]*?)```/);
+  expect(example).not.toBeNull();
+  const input: unknown = JSON.parse(example![1]);
+  if (!Check(ScribeCheckpointInput, input)) {
+    throw new Error("The Notion checkpoint example must satisfy the tool input schema.");
+  }
+  expect(run(input)).toEqual({ recorded: 1 });
+  const connectionKey = createHash("sha256").update("notion", "utf8").digest("hex");
+  const metadata = run({ operation: "read", scribe: "notion", keys: [`meta/${connectionKey}`] })
+    .entries![0];
+  expect(metadata.state).toEqual({
+    start: "2026-12-01",
+    connection: "notion",
+    workspace: "workspace-example",
+    user: "user-example",
+    coverage: "edited",
+  });
+
+  for (let batch = 0; batch < 3; batch++) {
+    const request = {
+      ...input,
+      entries: Array.from({ length: 100 }, (_, n) => ({
+        key: `page/${connectionKey}/${String(batch * 100 + n).padStart(3, "0")}`,
+        state: { edited: "2026-12-07T17:00Z", outcome: "ingested" },
+      })),
+    };
+    expect(Check(ScribeCheckpointInput, request)).toBe(true);
+    expect(run(request)).toEqual({ recorded: 100 });
+  }
+  run({
+    ...input,
+    entries: [
+      {
+        key: `page/${connectionKey}/300`,
+        state: { edited: "2026-12-07T17:00Z", outcome: "unchanged (recheck)" },
+      },
+      {
+        key: `page/${connectionKey}/301`,
+        state: { edited: "2026-12-07T17:00Z", outcome: "failed (read)", tries: 2 },
+      },
+    ],
+  });
+  const first = run({ operation: "read", scribe: "notion", prefix: `page/${connectionKey}/` });
+  expect(first.entries).toHaveLength(200);
+  expect(first.next).toBe(`page/${connectionKey}/199`);
+  const second = run({
+    operation: "read",
+    scribe: "notion",
+    prefix: `page/${connectionKey}/`,
+    after: first.next,
+  });
+  expect(second.entries).toHaveLength(102);
+  expect(second.next).toBeUndefined();
+  expect(second.entries!.slice(-2).map((entry) => entry.state)).toEqual([
+    { edited: "2026-12-07T17:00Z", outcome: "unchanged (recheck)" },
+    { edited: "2026-12-07T17:00Z", outcome: "failed (read)", tries: 2 },
+  ]);
+
+  run({
+    ...input,
+    entries: [
+      {
+        key: metadata.key,
+        state: {
+          ...metadata.state,
+          coverage: "created",
+          editedThrough: "2026-12-07T17:00Z",
+          followedFrom: "2026-12-02",
+          reportedDays: 5,
+        },
+      },
+    ],
+  });
+  run({ ...input, entries: [{ key: metadata.key, state: metadata.state }] });
+  expect(
+    run({ operation: "read", scribe: "notion", keys: [metadata.key] }).entries![0].state,
+  ).toEqual(metadata.state);
+  const previous = second.entries!.slice(-1)[0];
+  run({
+    ...input,
+    entries: [
+      { key: previous.key, state: { ...previous.state, tries: 3 } },
+      {
+        key: `page/${connectionKey}/302`,
+        state: { edited: "2026-12-07T17:00Z", outcome: "failed (read)", tries: 1 },
+      },
+    ],
+  });
+  run({ ...input, entries: [{ key: previous.key, state: previous.state }] });
+  run({ operation: "remove", scribe: "notion", keys: [`page/${connectionKey}/302`] });
+  expect(
+    run({ operation: "read", scribe: "notion", keys: [previous.key, `page/${connectionKey}/302`] })
+      .entries,
+  ).toEqual([previous]);
+  const otherKeys = ["notion/team", "notion~work"]
+    .map((name) => {
+      const key = createHash("sha256").update(name, "utf8").digest("hex");
+      const request = {
+        ...input,
+        entries: [
+          { key: `meta/${key}`, state: { ...metadata.state, connection: name, workspace: name } },
+          { key: `page/${key}/000`, state: { edited: "2026-12-07T17:00Z", outcome: "gone" } },
+          { key: `capped/${key}/2026-12-07`, state: { date: "2026-12-07" } },
+        ],
+      };
+      expect(Check(ScribeCheckpointInput, request)).toBe(true);
+      run(request);
+      return request.entries.map((entry) => entry.key);
+    })
+    .flat();
+  const others = run({ operation: "read", scribe: "notion", keys: otherKeys });
+  let after: string | undefined;
+  do {
+    const page = run({
+      operation: "read",
+      scribe: "notion",
+      prefix: `page/${connectionKey}/`,
+      after,
+    });
+    const keys = page.entries!.map((entry) => entry.key);
+    for (let i = 0; i < keys.length; i += 100) {
+      run({ operation: "remove", scribe: "notion", keys: keys.slice(i, i + 100) });
+    }
+    after = page.next;
+  } while (after);
+  run({ operation: "remove", scribe: "notion", keys: [metadata.key] });
+  expect(
+    run({ operation: "read", scribe: "notion", prefix: `page/${connectionKey}/` }).entries,
+  ).toEqual([]);
+  expect(run({ operation: "read", scribe: "notion", keys: otherKeys })).toEqual(others);
+  expect(others.entries).toHaveLength(6);
 });

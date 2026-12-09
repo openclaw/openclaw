@@ -11,7 +11,7 @@ Notion connection the prompt names (the Notion plugin's, unless it names
 another); never create, edit, move, comment on or delete anything in Notion.
 
 Progress lives in `knowledge_scribe_checkpoint`, not in the vault: one entry
-per source item, under the scribe's ID (`slack` or `mail`). `record` an entry
+per source item, under the scribe's ID (`slack`, `mail` or `notion`). `record` an entry
 only after the outcome it states is final; `read` with a key prefix to see one
 kind or one source at a time, following `next`. Dates are `YYYY-MM-DD` in the
 owner's time zone. Pass the prompt's IANA time zone as `timezone` on every
@@ -19,7 +19,7 @@ checkpoint read and record so expiry follows that calendar day, not UTC.
 Entries record outcomes only: never resume notes, plans or
 instructions for a later run.
 
-**Earlier checkpoint page.** When a `read` with prefix `meta` returns nothing
+**Earlier Slack or Mail checkpoint page.** When a `read` with prefix `meta` returns nothing
 and the vault has the note page the scribe's section names, import it once:
 `record` each of its lines as the entry below that carries the same values,
 100 per call, then `meta` last. Skip lines the format below would already have
@@ -368,66 +368,101 @@ that is cut short.
    `filters.last_edited_date_range`, stop with the plan status line of step 3.
    (Check the keys: the tool's `status` reads `available` on every plan.) A
    missing tool or entry is not a stop: step 3 checks again.
-2. **Checkpoint.** `knowledge_lookup` the checkpoint note. For the
-   connection `notion` its title is
-   `Knowledge scribe checkpoint · Learn from Notion`; for a connection with
-   any other name it is
-   `Knowledge scribe checkpoint · Learn from Notion · <name>`. So two
-   connections never share a checkpoint. Its first lines are
-   `Start: YYYY-MM-DD` (the start date the prompt set when the page was
-   created), `Connection: <name>`, `Workspace: <workspace id>`,
-   `User: <user id>` and `Coverage: edited` or `Coverage: created`; then, once known,
-   `Edited through: <time>`, `Capped days: <dates>` and, for `created` pages
-   only, `Followed from: <date> · not reported` or
-   `Followed from: <date> · reported <n> days` (step 3 explains both). Then
-   one line per page:
-   `<page id> · edited <time> · <outcome>`. Times are minutes as
-   `candidates` prints them (`YYYY-MM-DDTHH:MMZ`); a page line's time is its
-   candidate's `last_edited_at`, never the longer time `page` prints. An outcome is `ingested`, `ingested (recheck)`,
-   `unchanged`, `unchanged (recheck)`, `skipped (<reason>)`, `gone` or
-   `failed (<reason>) · tries <n>`. A line is **settled** when its outcome is
-   `ingested`, `unchanged`, `skipped`, `gone`, or `failed` with three tries or
-   more. `ingested (recheck)` and `unchanged (recheck)` are not settled: the
-   next run fetches the page again. Lines record outcomes only: never write resume notes, plans or
-   instructions for a later run on the page. Create the page with
-   `knowledge_save_page` (type `note`) on the first run, writing the prompt's
-   start date, the connection, the workspace, the user and the coverage.
-   - Before creating it, make sure no other connection already follows this
-     workspace in this store: `knowledge_grep` for notes whose title starts
-     `Knowledge scribe checkpoint · Learn from Notion` and read their first
-     lines. If one with another `Connection:` has the same `Workspace:`, do
-     not create a second checkpoint; stop with
-     `Scribe status: failed — the Notion workspace of connection <name> is already followed through connection <other>`.
-     Two scribes on one workspace would read every page twice.
-   - `Workspace` names another workspace than step 1 found: stop with
+2. **Checkpoint.** Use `knowledge_scribe_checkpoint` with `scribe: "notion"`
+   and the prompt's `timezone` on every call. Do not create or edit a Knowledge
+   note for progress. Compute `connectionKey` once as the lowercase hexadecimal
+   SHA-256 of the exact UTF-8 connection name from the prompt, without a newline
+   or case folding. Use a program, not a model-written hash. For example, with
+   the exact name in the shell variable `name`:
+
+   ```bash
+   node -e 'process.stdout.write(require("node:crypto").createHash("sha256").update(process.argv[1], "utf8").digest("hex"))' -- "$name"
+   ```
+
+   Use this digest, not the raw name, in every key and prefix below. This keeps
+   names containing `/` or `~` separate and within the checkpoint key limits.
+   Keep the actual connection name in metadata for identity and error messages:
+   - `meta/<connectionKey>`: `{start, connection, workspace, user, coverage}`, plus
+     `editedThrough`, `followedFrom` and `reportedDays` when known. `start`
+     is the first run's start date, not a date recalculated on later runs.
+     `followedFrom` applies only to `created` coverage; an absent `reportedDays`
+     means its narrowed coverage has not been reported yet.
+   - `page/<connectionKey>/<page id>`: `{edited, outcome}`, plus `tries` for a failure.
+     `edited` is the candidate's `last_edited_at`, in minutes as `candidates`
+     prints it (`YYYY-MM-DDTHH:MMZ`), never the longer time `page` prints.
+     `outcome` is `ingested`, `ingested (recheck)`, `unchanged`,
+     `unchanged (recheck)`, `skipped (<reason>)`, `gone` or `failed (<reason>)`.
+     An entry is **settled** when its outcome is `ingested`, `unchanged`,
+     `skipped`, `gone`, or `failed` with `tries` at least 3. Neither recheck
+     outcome is settled: the next run fetches the page again.
+   - `capped/<connectionKey>/<date>`: `{date}`, a day whose listing held 50 or more hits.
+
+   Values are flat primitives, not nested objects or arrays. `record`
+   replaces the entire state of each supplied key: carry forward unchanged
+   fields, and omit a field to clear it. Write at most 100 entries per call.
+   `read` exact `keys` in batches of at most 100, or a `prefix`, following
+   every returned `next` as `after` with the same prefix. To delete entries,
+   use `remove` with explicit `keys`, at most 100 per call; a prefix alone
+   does not remove anything. These entries have no calendar expiry: step 8
+   prunes page outcomes relative to the completed listing cursor.
+
+   Read all `meta/` entries before creating `meta/<connectionKey>`. If another
+   connection already has the workspace from step 1, stop with
+   `Scribe status: failed — the Notion workspace of connection <name> is already followed through connection <other>`.
+   Two scribes on one workspace would read every page twice. For an existing
+   `meta/<connectionKey>`, compare its `workspace` and `user` to step 1 before changing
+   any checkpoint or reading pages:
+   - Another workspace: stop with
      `Scribe status: failed — the Notion connection <name> is signed in to another workspace than this scribe started with`.
-     A connection belongs to one workspace for the life of its scribe; this
-     is what keeps one workspace from being read into another's checkpoint.
-   - `User` names another Notion user than step 1 found: stop with
+   - Another Notion user: stop with
      `Scribe status: failed — the Notion connection <name> is signed in as another Notion user than this scribe started with`.
-     Every listing filters by the signed-in user, so another user's
-     `Edited through` and `Followed from` would skip their pages. A
-     checkpoint without a `User` line gets one now.
-   - `Coverage` differs from the settings: write the new one and remove
-     `Edited through`, `Capped days` and `Followed from`. The listing then
-     starts from `Start` again; pages already in Knowledge come back
-     `unchanged`.
+     Listing filters belong to that user; reusing another user's cursor
+     would skip pages.
+   - Different `coverage`: remove this connection's `capped/<connectionKey>/` entries,
+     then record its metadata with the new coverage, omitting `editedThrough`,
+     `followedFrom` and `reportedDays`. Keep `start`, identity and page outcomes.
+     The listing starts from `start` again; already-ingested pages remain known.
+
+   If no metadata exists, record it with the prompt's start date and coverage
+   and the connection, workspace and user from step 1. Do not import old
+   development checkpoint notes. For example, recording initial metadata uses
+   this shape (replace the example identity and dates with step 1's values):
+
+   ```json
+   {
+     "operation": "record",
+     "scribe": "notion",
+     "timezone": "America/Los_Angeles",
+     "entries": [
+       {
+         "key": "meta/31f61ed3e6e210c5f3f729345968bdbcf267cf0fbfec31eac02ed9966ba1d067",
+         "state": {
+           "start": "2026-12-01",
+           "connection": "notion",
+           "workspace": "workspace-example",
+           "user": "user-example",
+           "coverage": "edited"
+         }
+       }
+     ]
+   }
+   ```
+
 3. **List.** Pick the dates:
    - `--from`, for `edited` pages: two days before the date of
-     `Edited through`; without one, one day before `Start`. Never earlier
-     than one day before `Start`.
-   - `--from`, for `created` pages: first remove a `Followed from` line
-     whose date is more than 91 days before today; it no longer narrows
-     anything. Then, on every run, the latest of one day before `Start`, 91
-     days before today, and the date on `Followed from` when the page has
-     that line. The windows are creation dates here, so `Edited through`
-     never moves it: the scribe follows each page for up to 90 days after it
-     was created.
+     `editedThrough`; without one, one day before `start`. Never earlier
+     than one day before `start`.
+   - `--from`, for `created` pages: first clear `followedFrom` and
+     `reportedDays` in metadata when that date is more than 91 days before
+     today; it no longer narrows anything. Then take the latest of one day
+     before `start`, 91 days before today, and `followedFrom` when present.
+     The windows are creation dates here, so `editedThrough` never moves it:
+     the scribe follows each page for up to 90 days after it was created.
    - `--through`: two days after today's date in UTC.
-   - `--changed-after`: the later of `Edited through` minus one day and
-     midnight of `Start` in the owner's time zone (with its offset). Without
-     `Edited through`, midnight of `Start`. The scribe never reads a page
-     whose last edit is before `Start`.
+   - `--changed-after`: the later of `editedThrough` minus one day and
+     midnight of `start` in the owner's time zone (with its offset). Without
+     `editedThrough`, midnight of `start`. The scribe never reads a page
+     whose last edit is before `start`.
 
    Run
    `node scripts/notion-read-normalize.mjs candidates --coverage <coverage> --from <date> --through <date> --dir <folder> --changed-after <time>`.
@@ -476,31 +511,30 @@ that is cut short.
      candidates the script printed; they come from the dates in `covered`.
      For `edited` pages the next run continues from there. For `created`
      pages the scribe can no longer follow every page of the last 90 days.
-     Record that now, with `knowledge_edit_body`, before any fetch, so the
-     line is on the checkpoint before `Edited through` can move:
-     - No `Followed from` line yet: write
-       `Followed from: <covered.start> · not reported`.
-     - A line exists: move its date to `covered.start` (the date only moves
-       later) and keep its ending. But when it ends `reported <n> days` and
-       the followed span (today minus `covered.start`, in days) is now less
-       than half of `<n>`, change the ending to `not reported`.
+     Record that now in `meta/<connectionKey>`, before any fetch, so the narrower
+     coverage is saved before `editedThrough` can move:
+     - No `followedFrom` yet: set it to `covered.start` and omit `reportedDays`.
+     - Otherwise move `followedFrom` to `covered.start` only when later.
+       Keep `reportedDays`, unless the followed span (today minus
+       `followedFrom`, in days) is less than half of it; then omit it.
 
      Pages created before that date are not followed: a first run never
      reads them, and a later run stops following them. Later listings start
-     there. A line that ends `not reported` means the owner has not been told
-     yet, whichever run wrote it; step 10 tells them.
+     there. Missing `reportedDays` means the owner has not been told yet,
+     whichever run wrote it; step 10 tells them.
 
    - `truncated` names dates that held 50 or more results. Their results are
-     used; pages beyond the 50 are not seen. Add a date to `Capped days` when
-     it is not there yet and, once the line holds 20 dates, only when it is
-     later than the oldest of them. Keep the newest 20.
+     used; pages beyond the 50 are not seen. Read this connection's `capped/<connectionKey>/`
+     entries. Add a new date when it is among the newest 20, then remove older
+     entries beyond those 20, keeping only the newest 20 dates.
 
-4. **Compare.** Take `candidates` oldest edit first. A candidate whose page
-   line is settled and has the same `edited` time is done: leave it. A page
+4. **Compare.** Take `candidates` oldest edit first. Read the candidates'
+   exact `page/<connectionKey>/<page id>` keys in batches. A candidate whose
+   entry is settled and has the same `edited` time is done: leave it. A page
    settled earlier in this run stays settled for steps 8 and 10 even after its
-   line was removed. Work through the others in order, steps 5 to 8 for one
+   entry was removed. Work through the others in order, steps 5 to 8 for one
    page before the next: never fetch the next page, or several pages at
-   once, before this page's line is written, so a run that is stopped
+   once, before this page's entry is recorded, so a run that is stopped
    leaves its progress on the checkpoint. A scheduled run's message sets how many pages it
    ingests and the most it fetches; without one, work through every
    candidate. Every `notion-fetch` call counts toward the most it fetches,
@@ -516,10 +550,10 @@ that is cut short.
    The script uses `--edited` only when the result itself has no last-edited
    time. Run `page` for one page at a time: two runs that share a rows file
    can lose a row.
-   - `skip`: write the line `skipped (<reason>)`.
+   - `skip`: record `outcome: "skipped (<reason>)"`.
    - `partial: true`: Notion left part of a very large page out. Ingest the
      document as it is; it says that it was read in part.
-   - Problem `gone`: write `gone`. The page was deleted or is no longer
+   - Problem `gone`: record `outcome: "gone"`. The page was deleted or is no longer
      shared with the owner. Never treat it as deleted: leave Knowledge as it
      is.
    - Problem `temporary`: wait as in step 3 and fetch again, up to twice.
@@ -527,15 +561,16 @@ that is cut short.
      more, save the new result (never the earlier copy again) and run `page`
      on it. That fetch counts toward the run's fetches; a copy that fails is
      not a failure to read.
-   - A problem that is left: write `failed (read) · tries <n>` for
-     `temporary` and `notion-error`, or `failed (copy) · tries <n>` for
-     `incomplete-copy` and `bad-result`. `<n>` is one more than the number on
-     the page's current line when that line is a `failed` line with the same
+   - A problem that is left: record `outcome: "failed (read)"` and `tries: <n>` for
+     `temporary` and `notion-error`, or `outcome: "failed (copy)"` and `tries: <n>` for
+     `incomplete-copy` and `bad-result`. `<n>` is one more than the stored `tries` in
+     the page's current entry when it has a `failed` outcome with the same
      reason, whatever its `edited` time; otherwise 1. Go on to the next
      candidate.
    - If three candidates in a row end `failed (read)`, Notion is down: put
-     those three lines back to what they were before this run, so the outage
-     is not counted against them (`Edited through` has not moved past them:
+     those three entries back to what they were before this run: `record` the
+     saved previous states, and `remove` keys absent before this run. The outage
+     is not counted against them (`editedThrough` has not moved past them:
      step 8; a count that went back is no reason for step 10), and stop with
      `Scribe status: failed — Notion could not be read for three pages in a row; nothing was counted against them: run the scribe again later (Run now, or Start again… for a once scribe), and if it fails the same way, check that the Notion connection <name> is still signed in (<where>)`,
      with `<where>` as in step 3.
@@ -553,13 +588,13 @@ that is cut short.
      record from the receipt comes back `not-current`, read it
      (`knowledge_record`, `knowledge_history`): if it was withdrawn or
      superseded, that is a later decision, so leave it and never publish it
-     again. When nothing else is wrong, write the line `unchanged`, or
+     again. When nothing else is wrong, record `outcome: "unchanged"`, or
      `unchanged (recheck)` when the script printed `recheck: true`; it does
      not count toward the pages the run ingests. Otherwise repair with the
      list under **Once a batch of this page has been bound** in step 7,
      reusing the evidence already on the records (`knowledge_record` with
      `includeEvidence: true`); do not retain or extract the page again. When
-     the repair verifies, write that line too.
+     the repair verifies, record that outcome too.
    - `changed` or `missing`: `knowledge_grep` the key and the page's URL
      before writing anything. `missing` does not prove the page was never
      ingested: a source page and records that an interrupted run published
@@ -618,32 +653,27 @@ that is cut short.
      - a record that was withdrawn or superseded: never recreated.
    - Remove the document from the workspace folder when the page is done.
    - A failure in step 6 or 7 that is still there after one fix attempt
-     (retaining, publishing or verifying) gets the line
-     `failed (ingest) · tries <n>`, counted like the failures of step 5; go
+     (retaining, publishing or verifying) gets
+     `outcome: "failed (ingest)"` and `tries: <n>`, counted like the failures of step 5; go
      on to the next candidate.
-8. **Record.** Write the page's line with `knowledge_edit_body` as soon as
-   its outcome is known: `ingested`, or `ingested (recheck)` when the script
-   printed `recheck: true` (the page was read less than ten minutes after its
-   edit, so the next run reads it once more). Then move `Edited through`
-   forward, never back: to the `edited` time of the newest candidate up to
-   which every candidate, in order, is settled. Do the same after a line
-   that step 5, 6 or 7 wrote, except a `failed (read)` line: that one never
-   moves `Edited through`. Once that page is settled, the next page's line
-   with another outcome, or step 10, moves it past that page. So when step 5
-   puts three `failed (read)` lines back after an outage, `Edited through`
-   has not moved past any of them, and the next listing finds them again.
-   Keep at most 250 page lines:
-   first remove lines, settled or not, edited more than two days before
-   `Edited through`; then the oldest settled lines. A removed line costs one
-   more fetch later, never a duplicate. If a write to the page is refused for
-   its size, remove page lines and write again; never split the page. If a
-   scheduled run had to remove a line edited after `Edited through` minus one
-   day, it ends with
-   `Scribe status: needs attention — more than 250 pages changed within a day; remove this scribe's automation, wait two days, run it once with the same pages, then set it up again`.
-   The wait matters: a one-time run that settles every page ends with
-   `Edited through` no earlier than a day before it listed, so the next
-   listing starts after changes more than two days old. Sooner, the scheduled runs list the same
-   pages again and cannot keep their lines.
+8. **Record.** Use `knowledge_scribe_checkpoint` to record the page entry
+   as soon as its outcome is known, before fetching the next page. Include
+   the candidate's minute-resolution `edited` and the outcome from steps 5–7;
+   use `ingested (recheck)` or `unchanged (recheck)` when the script printed
+   `recheck: true` (the page was read less than ten minutes after its edit).
+   Omit `tries` for non-failures. Advance `editedThrough` in `meta/<connectionKey>` only
+   after that page entry is saved, never back: to the newest candidate up to
+   which every candidate, in order, is settled. A `failed (read)` outcome
+   never advances it, even at three tries. Once that page is settled, a later
+   outcome or step 10 can advance it. Thus step 5 can restore three failed
+   reads after an outage without the cursor skipping them.
+
+   Read `page/<connectionKey>/`, following every page, and remove entries edited more
+   than two days before `editedThrough`. There is no 250-entry cap and no
+   vault-page size limit. Keep every newer outcome, including unresolved and
+   recheck entries; never discard them to make room for another page. Removing
+   an old outcome can cost a later fetch, not another ingestion of the same bytes.
+
 9. **Snapshot.** When the run ingested a page: find or create the canonical
    source page for `notion:<workspace id>` (steps 1 and 3 of the procedure),
    and run `scripts/source-manifest.mjs snapshot` over `rows.jsonl` with
@@ -656,32 +686,28 @@ that is cut short.
    There is no `plan` step: each page is one hashed document, which step 6
    already compared.
 10. **Finish.** When every candidate is settled and the script printed a
-    `listed_through`, set `Edited through` to the later of its value and
-    `listed_through`. Count pages listed, already read, left out (by
-    reason), ingested, failed and left for a later run, the days on
-    `Capped days`, and pages and claims written. When the checkpoint has a
-    `Followed from` line, the sentence also says since which date pages are
+    `listed_through`, record `meta/<connectionKey>` with `editedThrough` set to the later
+    of its value and `listed_through`. Count pages listed, already read, left
+    out (by reason), ingested, failed and left for a later run, the
+    `capped/<connectionKey>/` days, and pages and claims written. When metadata has
+    `followedFrom`, the sentence also says since which date pages are
     followed. The status line gives counts and dates only: never a title,
     path or page text. End with `Scribe status: needs attention — <why>`
     instead of `on` or `done`, naming every reason that applies, when:
-    - the `Followed from` line ends `not reported`. The reason is
+    - `followedFrom` exists without `reportedDays`. The reason is
       `listing the pages you created needs more than 40 searches; pages created before <date> are not followed`,
       so a run with only this reason ends with
       `Scribe status: needs attention — listing the pages you created needs more than 40 searches; pages created before <date> are not followed`.
-      As the last write before the reply, change the line's ending to
-      `reported <n> days`, with `<n>` today minus that date, in days. A
-      run that stops with `failed` never gets here and leaves the line as it
+      As the last write before the reply, record the metadata with
+      `reportedDays` set to today minus `followedFrom`, in days. A
+      run that stops with `failed` never gets here and leaves the metadata as it
       is, so the next run reports it;
-    - this run added a date to `Capped days`;
-    - this run wrote a `failed` line whose count became 3 in this run (a
-      count that goes on to 4 or more on a later edit is not a new reason);
-    - in a scheduled run, step 8 had to remove a line edited after
-      `Edited through` minus one day; the reason is the text of step 8's
-      status line. A one-time run works through every candidate, the way
-      the status line's catch-up asks, so this reason never applies to it.
+    - this run added a `capped/<connectionKey>/<date>` entry;
+    - this run recorded a `failed` outcome whose `tries` became 3 in this run (a
+      count that goes on to 4 or more on a later edit is not a new reason).
 
-    A run that stops with `failed` after it added a date to `Capped days` or
-    wrote a line whose count became 3 adds those reasons after its failed
+    A run that stops with `failed` after it added a capped-date entry or
+    recorded a failure whose `tries` became 3 adds those reasons after its failed
     line, as `; also: <reasons>`, because no later run reports them.
 
     Remove the working folders before writing the status line.
