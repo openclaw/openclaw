@@ -277,12 +277,16 @@ export function readSessionCatalogCandidateKeys(
   const candidates = Array.from(ids, (id) => rows.get(id)!).sort(
     (left, right) => left.catalogOrder! - right.catalogOrder!,
   );
-  return new Map(
-    Array.from(
-      Map.groupBy(candidates, (row) => row.agentId),
-      ([agentId, entries]) => [agentId, new Set(entries.map((row) => row.key))],
-    ),
-  );
+  const keysByAgent = new Map<string, Set<string>>();
+  for (const { agentId, key } of candidates) {
+    const keys = keysByAgent.get(agentId);
+    if (keys) {
+      keys.add(key);
+    } else {
+      keysByAgent.set(agentId, new Set([key]));
+    }
+  }
+  return keysByAgent;
 }
 
 export function indexSessionRow(
@@ -356,9 +360,15 @@ export function indexSessionRow(
   if (before !== after) {
     const oldKeys = catalogIndexes(before);
     const newKeys = catalogIndexes(after);
-    const changes = oldKeys === newKeys ? noCatalogIndexes : oldKeys.symmetricDifference(newKeys);
-    for (const key of changes) {
-      updateIndex(byKey, key, !newKeys.has(key));
+    for (const key of oldKeys) {
+      if (!newKeys.has(key)) {
+        updateIndex(byKey, key, true);
+      }
+    }
+    for (const key of newKeys) {
+      if (!oldKeys.has(key)) {
+        updateIndex(byKey, key);
+      }
     }
   }
   const uuid = parseAgentSessionKey(row.key)?.rest.match(SESSION_UUID_SUFFIX_RE)?.[1];
