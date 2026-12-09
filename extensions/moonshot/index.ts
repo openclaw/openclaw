@@ -98,7 +98,6 @@ export default defineSingleProviderPluginEntry({
       ) {
         return undefined;
       }
-      // Cold CN preparation keeps known manifest models outside the runtime registry.
       const definition = buildMoonshotProvider().models.find(({ id }) => id === ctx.modelId);
       return definition
         ? {

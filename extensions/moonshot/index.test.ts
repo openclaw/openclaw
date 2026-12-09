@@ -19,6 +19,7 @@ import {
 import { createCapturedThinkingConfigStream } from "openclaw/plugin-sdk/provider-test-contracts";
 import { withServer } from "openclaw/plugin-sdk/test-env";
 import { beforeAll, describe, expect, it, vi } from "vitest";
+import { createProviderDynamicModelContext } from "../test-support/provider-model-test-helpers.js";
 import plugin from "./index.js";
 import { wrapMoonshotStream } from "./native-video.js";
 import manifest from "./openclaw.plugin.json" with { type: "json" };
@@ -75,6 +76,27 @@ describe("moonshot provider plugin", () => {
       [MOONSHOT_DEFAULT_MODEL_REF]: { alias: "Kimi" },
     });
     expect(await applyConfig(methodId, config)).toEqual(config);
+  });
+
+  it("keeps the cold CN catalog fallback out of replace mode", () => {
+    const modelId = "kimi-k3.1-pro-highspeed";
+    const baseUrl = `${MOONSHOT_CN_BASE_URL}/`;
+    const context = {
+      ...createProviderDynamicModelContext({ provider: "moonshot", modelId, models: [] }),
+      providerConfig: { baseUrl, models: [] },
+    };
+    expect(
+      provider.resolveDynamicModel?.({ ...context, config: { models: { mode: "merge" } } }),
+    ).toMatchObject({
+      id: modelId,
+      provider: "moonshot",
+      api: "openai-completions",
+      baseUrl,
+      input: ["text", "image"],
+    });
+    expect(
+      provider.resolveDynamicModel?.({ ...context, config: { models: { mode: "replace" } } }),
+    ).toBeUndefined();
   });
 
   it("declares shipped Moonshot provider aliases in runtime and manifest metadata", () => {
