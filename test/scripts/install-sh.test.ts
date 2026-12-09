@@ -3271,32 +3271,33 @@ esac
     expect(existsSync(`${openclawBin}.diagnostic-only`)).toBe(false);
   });
 
-  it.each(["checkout", "release"])(
-    "preserves a stopped Git Gateway still pointing at the %s",
-    (binding) => {
-      const result = runInstallShell(`
+  it("keeps a stopped Gateway idle across Git release and checkout bindings", () => {
+    const result = runInstallShell(`
       source "${SCRIPT_PATH}"
-      INSTALL_METHOD=git
-      checkout="$(cd "$HOME" && pwd -P)/checkout"
-      prefix="$HOME/git-install"
-      mkdir -p "$checkout/.git" "$checkout/dist" "$prefix/releases/selected/openclaw/dist"
-      ln -s releases/selected/openclaw "$prefix/openclaw"
-      touch "$prefix/openclaw-launcher.mjs" "$checkout/dist/index.js" "$prefix/openclaw/dist/index.js"
-      echo "$prefix/openclaw-launcher.mjs" > "$checkout/.git/openclaw-launcher"
-      root="$(cd "$prefix/openclaw" && pwd -P)"
-      drift=false
-      status() { printf '{"service":{"loaded":true,"runtime":{"status":"stopped"},"command":{},"installationDrift":%s,"layout":{"packageRootReal":"%s","entrypointReal":"%s/dist/index.js"}}}\\n' "$drift" "$root" "$root"; }
-      bounded_probe_output() { status; }
-      capture_gateway_status_before_install /usr/bin/true "$checkout"
-      rm "$checkout/.git/openclaw-launcher"
-      gateway_before_install="$(macos_gateway_runtime_from_status node "$gateway_install_root" "\${gateway_release_root:-}" < "$gateway_status_before")"
-      ${binding === "checkout" ? 'root="$checkout"' : "drift=true"}
+      cd -P "$HOME"
+      git init -q checkout
+      mkdir -p checkout/dist
+      touch checkout/dist/index.js
+      git -C checkout add dist/index.js
+      git -C checkout -c user.name=test -c user.email=test@example.invalid commit -qm base
+      release="$PWD/git-install/releases/selected/openclaw"
+      git -C checkout worktree add -q --detach "$release"
+      git init -q other
+      gateway_install_root="$PWD/checkout"
+      status() { printf '{"service":{"loaded":true,"runtime":{"status":"%s"},"command":{},"layout":{"packageRootReal":"%s","entrypointReal":"%s/dist/index.js"}}}' "$state" "$root" "$root"; }
+      state=stopped; root="$release"
+      gateway_before_install="$(status | macos_gateway_runtime_from_status node "$gateway_install_root" git)"
       gateway_service_refresh_plan status
+      root="$gateway_install_root"
+      gateway_service_refresh_plan status
+      root="$release"
+      status | macos_gateway_runtime_from_status node "$PWD/other" git
+      state=running
+      status | macos_gateway_runtime_from_status node "$gateway_install_root" git
     `);
-      expect(result.status, result.stderr).toBe(0);
-      expect(result.stdout.trim()).toBe("stopped");
-    },
-  );
+    expect(result.status, result.stderr).toBe(0);
+    expect(result.stdout.trim().split("\n")).toEqual(["stopped", "stopped", "unknown", "unknown"]);
+  });
 
   it.each([
     ["stopped", true, "enabled", "stopped"],

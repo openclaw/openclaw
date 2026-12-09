@@ -3416,8 +3416,9 @@ try {
   const verifyDisabled = process.platform === "linux" && service?.loaded === false && (state === "active" || state === "failed" || autoRestarting);
   const root = service?.layout?.packageRootReal;
   const sameInstall = root === process.argv[2] && !service?.installationDrift;
-  const sameStoppedRelease = process.argv[1] === "stopped" && root && root === process.argv[5];
-  const before = sameInstall || sameStoppedRelease ? process.argv[1] : "";
+  const previous = process.argv[1];
+  const sameStoppedRelease = root && previous === "stopped " + root;
+  const before = sameInstall || sameStoppedRelease ? previous.split(" ", 1)[0] : "";
   if (process.argv[4] === "macos/bun") console.log(macosBunRefreshPlan(service, process.argv[1]));
   else if (before === "running" && service?.loaded === false && service.command && service.targetRole !== "diagnostic-only") {
     console.log(unloadedLaunchAgentPlan(service, "load", "disabled"));
@@ -3432,7 +3433,7 @@ try {
 } catch {
   console.log("unknown");
 }
-' "${gateway_before_install:-}" "${gateway_install_root:-}" "${OPENCLAW_INSTALL_PROBE_TIMEOUT_SECONDS:-5}" "${OS:-}/$INSTALL_RUNTIME" "${gateway_release_root:-}"
+' "${gateway_before_install:-}" "${gateway_install_root:-}" "${OPENCLAW_INSTALL_PROBE_TIMEOUT_SECONDS:-5}" "${OS:-}/$INSTALL_RUNTIME"
 }
 
 resume_macos_gateway() {
@@ -3885,15 +3886,6 @@ gateway_service_status_json() {
 
 capture_gateway_status_before_install() {
     gateway_install_root="$(cd "$2" && pwd -P)"
-    if [[ "$INSTALL_METHOD" == git ]]; then
-        local marker launcher
-        for marker in "$2/.openclaw-launcher" "$2/.git/openclaw-launcher"; do
-            if [[ -f "$marker" ]] && IFS= read -r launcher < "$marker" && [[ -f "$launcher" ]]; then
-                gateway_release_root="$(cd "${launcher%/*}/openclaw" 2>/dev/null && pwd -P)" || gateway_release_root=""
-                break
-            fi
-        done
-    fi
     mktempfile gateway_status_before
     if [[ -x "$1" ]]; then
         bounded_probe_output "openclaw daemon status" "$1" daemon status --no-probe --json >"$gateway_status_before" || : >"$gateway_status_before"
@@ -3911,13 +3903,23 @@ macos_gateway_runtime_before_install() {
 
 macos_gateway_runtime_from_status() {
     "$1" -e '
-try {
-  const { service } = JSON.parse(require("fs").readFileSync(0, "utf8"));
-  const roots = process.argv.slice(1).filter(Boolean);
-  if (roots.length && (service?.targetRole === "diagnostic-only" || !roots.includes(service?.layout?.packageRootReal))) console.log("unknown");
-  else console.log(service?.loaded === false ? "stopped" : service?.loaded === true ? service.runtime?.status ?? "unknown" : "unknown");
-} catch { console.log("unknown"); }
-' "${@:2}"
+function runtime() {
+  const fs = require("node:fs");
+  const { service } = JSON.parse(fs.readFileSync(0, "utf8"));
+  const [installRoot, method] = process.argv.slice(1);
+  const state = service?.loaded === false ? "stopped" : service?.loaded === true ? service.runtime?.status ?? "unknown" : "unknown";
+  if (!installRoot) return state;
+  if (service?.targetRole === "diagnostic-only") return "unknown";
+  const root = service?.layout?.packageRootReal;
+  if (root === installRoot) return state;
+  if (method !== "git" || !service?.loaded || state !== "stopped" || !/\/git-install\/releases\/[^/]+\/openclaw$/.test(root)) return "unknown";
+  const commonDir = dir => fs.realpathSync(require("node:child_process").execFileSync("git",
+    ["--git-dir", dir + "/.git", "rev-parse", "--path-format=absolute", "--git-common-dir"],
+    {encoding: "utf8", stdio: ["ignore", "pipe", "ignore"]}).trimEnd());
+  return commonDir(root) === commonDir(installRoot) ? "stopped " + root : "unknown";
+}
+try { console.log(runtime()); } catch { console.log("unknown"); }
+' "${2:-}" "${3:-}"
 }
 
 supports_macos_bun_gateway_refresh() {
@@ -4241,7 +4243,7 @@ main() {
     fi
 
     # Check for existing installation
-    local is_upgrade=false gateway_status_before="" gateway_install_root="" gateway_release_root="" gateway_before_install=""
+    local is_upgrade=false gateway_status_before="" gateway_install_root="" gateway_before_install=""
     if check_existing_openclaw; then
         is_upgrade=true
         VERIFY_INSTALL=1
@@ -4300,8 +4302,8 @@ main() {
     warn_duplicate_openclaw_global_installs || true
 
     if [[ -n "$gateway_install_root" && -s "$gateway_status_before" ]]; then
-        gateway_before_install="$(macos_gateway_runtime_from_status node "$gateway_install_root" "$gateway_release_root" < "$gateway_status_before")"
-        if [[ "$gateway_before_install" == running || "$gateway_before_install" == stopped ]]; then
+        gateway_before_install="$(macos_gateway_runtime_from_status node "$gateway_install_root" "$INSTALL_METHOD" < "$gateway_status_before")"
+        if [[ "$gateway_before_install" == running || "${gateway_before_install%% *}" == stopped ]]; then
             is_upgrade=true
             VERIFY_INSTALL=1
         fi
