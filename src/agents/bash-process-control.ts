@@ -52,10 +52,11 @@ export function registerOneShotExecScopeCleanup(
   // Sandbox runtimes retain their configured lifetime; host commands still
   // need tree cleanup, including elevated commands from sandboxed sessions.
   const cleanupScope = supervisor.acquireScopeCleanup(scopeKey, { processTree: "owned-only" });
-  options.registerRunCleanup(async () => {
-    // Explicit services outlive the one-shot run. Hand them off first; the
-    // scope cleanup then stops only in-flight work and whatever could not be handed off.
+  options.registerRunCleanup(async (reason) => {
     const services = await releaseIndependentExecServices(scopeKey);
+    if (reason === "completion") {
+      await waitForExecScope(scopeKey);
+    }
     // Transport closure can precede backend finalization. Join both owners
     // before their local artifacts or the invocation state can be released.
     const settled = await Promise.allSettled([cleanupScope(), waitForExecScope(scopeKey)]);
