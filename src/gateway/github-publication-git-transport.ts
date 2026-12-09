@@ -322,7 +322,15 @@ export async function requireGitHubPublicationCommit(
 export const TREE_LISTING_MAX_OUTPUT_BYTES = 64 * 1024 * 1024;
 
 function unsupportedGitTransportConfiguration(result: GitCommandResult): Error {
-  const keys = [...new Set(result.stdout.toString("utf8").split("\n").filter(Boolean))];
+  const keys = [
+    ...new Set(
+      result.stdout
+        .toString("utf8")
+        .split("\n")
+        .filter(Boolean)
+        .map((key) => key.replace(/^([^.]+)\..+\.([^.]+)$/su, "$1.*.$2")),
+    ),
+  ];
   return new Error(
     keys.length
       ? `GitHub publication workspace has unsupported Git transport configuration: ${keys.join(", ")}`

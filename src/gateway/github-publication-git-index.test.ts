@@ -719,15 +719,18 @@ it("names refused transport keys and publishes past local push settings", async 
   await fs.writeFile(signer, `#!/bin/sh\nprintf signed > "${marker}"\nexit 1\n`, { mode: 0o755 });
   await git(remote, ["init", "--bare"]);
   await f.git("config", "--local", "http.proxy", "http://127.0.0.1:9");
+  const secretUrl = "https://alice:synthetic-secret@example.test/";
+  await f.git("config", "--local", `url.${secretUrl}.insteadOf`, "https://github.com/");
   const refusal = await assertSafeGitPublicationWorkspace(f.cwd, runPublicationCommand).catch(
     (error: unknown) => error,
   );
   expect(resolveGitHubPublicationFailure(refusal)).toEqual({
     code: "workspace_changed",
     nextAction:
-      "GitHub publication workspace has unsupported Git transport configuration: http.proxy. Remove it from the session worktree, then retry.",
+      "GitHub publication workspace has unsupported Git transport configuration: http.proxy, url.*.insteadof. Remove it from the session worktree, then retry.",
   });
   await f.git("config", "--local", "--unset", "http.proxy");
+  await f.git("config", "--local", "--unset", `url.${secretUrl}.insteadOf`);
   for (const [key, value] of [
     ["push.default", "simple"],
     ["push.gpgSign", "true"],
