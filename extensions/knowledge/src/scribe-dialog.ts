@@ -1,6 +1,7 @@
 import { t } from "./i18n/index.js";
 /** Scribe dialogs: the start dialog with each scribe's options and prompt, and the turn-off confirmation. */
 import { button, choice, el } from "./page-dom.js";
+import { gbrainFields } from "./scribe-gbrain-fields.js";
 import { mailFields } from "./scribe-mail-fields.js";
 import { slackFields } from "./scribe-slack-fields.js";
 import { ScribeActionError } from "./scribes-actions.js";
@@ -35,6 +36,7 @@ export type StartDialogInput = {
   scribe: ScribeDefinition;
   agentName: string;
   detection: ScribeDetection;
+  loadGBrainSources?: Parameters<typeof gbrainFields>[0];
   canWrite: boolean;
   /** An ongoing scribe is an automation, which only an administrator writes. */
   canAdmin: boolean;
@@ -510,11 +512,12 @@ function effectText(input: StartDialogInput, mode: ScribeMode) {
  * an ongoing scribe receives. It follows the choices until the operator types in it; then it
  * keeps their text until they ask for the generated one again or switch between once and ongoing.
  */
-function promptField(generate: () => string, changed: () => void) {
+function promptField(generate: () => string, changed: () => void, editable = true) {
   const details = el("details", undefined, "scribe-prompt");
   const text = el("textarea", undefined, "scribe-prompt-text");
   text.rows = 14;
   text.spellcheck = false;
+  text.readOnly = !editable;
   text.setAttribute("aria-label", t("knowledge.scribeDialog.prompt"));
   const note = el("small");
   let edited = false;
@@ -522,9 +525,11 @@ function promptField(generate: () => string, changed: () => void) {
     if (!edited) {
       text.value = generate();
     }
-    note.textContent = edited
-      ? t("knowledge.scribeDialog.promptEdited")
-      : t("knowledge.scribeDialog.promptGenerated");
+    note.textContent = !editable
+      ? t("knowledge.scribeDialog.gbrain.promptFromSelection")
+      : edited
+        ? t("knowledge.scribeDialog.promptEdited")
+        : t("knowledge.scribeDialog.promptGenerated");
     reset.hidden = !edited;
   };
   const reset = button(
@@ -537,6 +542,9 @@ function promptField(generate: () => string, changed: () => void) {
     "knowledge-quiet knowledge-small",
   );
   text.addEventListener("input", () => {
+    if (!editable) {
+      return;
+    }
     if (!edited) {
       edited = true;
       sync();
@@ -572,8 +580,8 @@ export function openStartDialog(input: StartDialogInput) {
     () => void run(),
     "knowledge-button knowledge-primary",
   );
-  // A needed plugin must be ready. A hand-edited prompt then only needs text; a generated one
-  // needs valid choices.
+  // A needed plugin must be ready. Editable prompts can supply their own choices; GBrain's
+  // prompt is generated at submission so it always names exactly the checked sources.
   const ready = () => pluginReady && (prompt.edited() ? Boolean(prompt.value().trim()) : valid());
   const allowed = () => input.canWrite && (input.canAdmin || mode() === "once");
   const refresh = () => {
@@ -591,10 +599,8 @@ export function openStartDialog(input: StartDialogInput) {
         : t("knowledge.scribes.needsAdmin");
   };
   const setup = () => scribeSetup(scribe.id, mode(), options());
-  const prompt = promptField(
-    () => (mode() === "once" ? setupPrompt(setup()) : runPrompt(setup())),
-    refresh,
-  );
+  const generatedPrompt = () => (mode() === "once" ? setupPrompt(setup()) : runPrompt(setup()));
+  const prompt = promptField(generatedPrompt, refresh, scribe.id !== "gbrain");
   // A changed choice regenerates the prompt unless it was edited by hand; switching between
   // once and ongoing changes what the text is, so it discards a hand edit.
   let shownMode = mode();
@@ -620,6 +626,19 @@ export function openStartDialog(input: StartDialogInput) {
     frame.body.append(...fields.nodes);
     mode = fields.mode;
     options = fields.options;
+  } else if (scribe.id === "gbrain") {
+    const fields = gbrainFields(
+      input.loadGBrainSources ?? (() => Promise.reject(new Error("GBrain inventory unavailable"))),
+      changed,
+      {
+        canAdmin: input.canAdmin,
+        basePath: input.basePath,
+      },
+    );
+    frame.body.append(...fields.nodes);
+    mode = fields.mode;
+    options = fields.options;
+    valid = fields.valid;
   } else if (scribe.id === "granola") {
     const fields = granolaFields(changed);
     frame.body.append(...fields.nodes);
@@ -659,7 +678,7 @@ export function openStartDialog(input: StartDialogInput) {
     frame.feedback.textContent = "";
     frame.feedback.className = "knowledge-dialog-feedback";
     try {
-      await input.start(setup(), prompt.value());
+      await input.start(setup(), scribe.id === "gbrain" ? generatedPrompt() : prompt.value());
       frame.close();
     } catch (error) {
       frame.feedback.textContent =

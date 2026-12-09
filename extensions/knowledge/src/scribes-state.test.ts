@@ -517,6 +517,7 @@ describe("scribes state", () => {
     expect(snapshots.map((s) => [s.scribe.id, s.status, s.session?.key, s.job?.id])).toEqual([
       ["claim-consolidation", "on", "s-review", "job-review"],
       ["conversations", "available", undefined, undefined],
+      ["gbrain", "available", undefined, undefined],
       ["granola", "available", undefined, undefined],
       ["mail", "available", undefined, undefined],
       ["memory", "done", "s-memory", undefined],

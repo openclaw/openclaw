@@ -4,6 +4,7 @@ import type { IconName } from "./ui-icons.js";
 export type ScribeId =
   | "claim-consolidation"
   | "conversations"
+  | "gbrain"
   | "granola"
   | "mail"
   | "memory"
@@ -14,6 +15,7 @@ export type ConversationSince = "30d" | "90d" | "all" | "today";
 export type MemorySource = "memory-md" | "daily-notes" | "dreams";
 /** Granola meetings to learn from: the owner's own, or every meeting the account can read. */
 export type GranolaMeetings = "mine" | "all";
+export type GBrainSince = "30d" | "all" | "today";
 export type GranolaSince = "7d" | "30d" | "today";
 export type SlackSince = "7d" | "30d" | "today";
 export type MailSince = "7d" | "30d" | "today";
@@ -23,6 +25,7 @@ export type ReviewSchedule = typeof REVIEW_WEEKLY_SCHEDULE | typeof REVIEW_NIGHT
 export type ScribeOptions = {
   "claim-consolidation": { schedule: ReviewSchedule };
   conversations: { scope: ConversationScope; since: ConversationSince; schedule?: string };
+  gbrain: { brains: string[]; since: GBrainSince; schedule?: string };
   granola: { meetings: GranolaMeetings; since: GranolaSince; schedule?: string };
   /** `sent` also lists threads with mail the owner sent, not only mail they received. */
   mail: { since: MailSince; sent: boolean; schedule?: string };
@@ -65,6 +68,7 @@ export type ScribeDefinition = {
   title: string;
   skill:
     | "knowledge-claim-consolidation"
+    | "knowledge-gbrain-ingest"
     | "knowledge-ingest"
     | "knowledge-meeting-ingest"
     | "knowledge-source-ingest";
@@ -77,6 +81,9 @@ export type ScribeDefinition = {
 
 /** Schedule an ongoing conversations scribe uses: daily at 4:00 AM in the operator's timezone. */
 export const CONVERSATIONS_SCHEDULE = "0 4 * * *";
+/** Catch up minute by minute, and let idle runs defer the next check by up to an hour. */
+export const GBRAIN_SCHEDULE = "* * * * *";
+export const GBRAIN_IDLE_CHECK = "1h";
 /** Schedule an ongoing Granola scribe uses: weekdays at 10 AM, 2 PM and 6 PM. */
 export const GRANOLA_SCHEDULE = "0 10,14,18 * * 1-5";
 /** Schedule an ongoing Slack scribe uses: weekdays at 9:30 AM, 1:30 PM and 5:30 PM. */
@@ -103,6 +110,14 @@ export const SCRIBES: readonly ScribeDefinition[] = [
     skill: "knowledge-ingest",
     icon: "messageSquare",
     tone: "teal",
+    modes: ["ongoing", "once"],
+  },
+  {
+    id: "gbrain",
+    title: "Learn from GBrain",
+    skill: "knowledge-gbrain-ingest",
+    icon: "brain",
+    tone: "green",
     modes: ["ongoing", "once"],
   },
   {
@@ -184,6 +199,7 @@ export function defaultOptions<Id extends ScribeId>(id: Id): ScribeOptions[Id] {
   const defaults: ScribeOptions = {
     "claim-consolidation": { schedule: REVIEW_WEEKLY_SCHEDULE },
     conversations: { scope: "active", since: "30d", schedule: CONVERSATIONS_SCHEDULE },
+    gbrain: { brains: [], since: "30d", schedule: GBRAIN_SCHEDULE },
     granola: { meetings: "mine", since: "7d", schedule: GRANOLA_SCHEDULE },
     mail: { since: "7d", sent: true, schedule: MAIL_SCHEDULE },
     memory: { sources: ["memory-md", "daily-notes"] },
@@ -210,6 +226,7 @@ const SCHEDULE_WORDS: Record<string, string> = {
   [REVIEW_WEEKLY_SCHEDULE]: "weekly, Sundays at 3:45 AM",
   [REVIEW_NIGHTLY_SCHEDULE]: "nightly at 3:45 AM",
   [CONVERSATIONS_SCHEDULE]: "daily at 4:00 AM",
+  [GBRAIN_SCHEDULE]: "every minute while catching up, hourly when idle",
   [GRANOLA_SCHEDULE]: "weekdays at 10:00 AM, 2:00 PM and 6:00 PM",
   [SLACK_SCHEDULE]: "weekdays at 9:30 AM, 1:30 PM and 5:30 PM",
   [MAIL_SCHEDULE]: "weekdays at 8:00 AM, 12:00 PM and 4:00 PM",
@@ -219,6 +236,11 @@ const SINCE_WORDS: Record<ConversationSince, string> = {
   "90d": "from the last 90 days",
   all: "from any time",
   today: "from today on (new conversations only)",
+};
+const GBRAIN_SINCE_WORDS: Record<GBrainSince, string> = {
+  "30d": "changed in the last 30 days",
+  all: "every page, whenever it last changed",
+  today: "changed from today on (new and changed pages only)",
 };
 const GRANOLA_SINCE_WORDS: Record<GranolaSince, string> = {
   "7d": "from the last 7 days",
@@ -261,6 +283,7 @@ const MEMORY_WORDS: Record<MemorySource, string> = {
 export const SCHEDULE_CHOICES: Partial<Record<ScribeId, readonly string[]>> = {
   "claim-consolidation": [REVIEW_WEEKLY_SCHEDULE, REVIEW_NIGHTLY_SCHEDULE],
   conversations: [CONVERSATIONS_SCHEDULE],
+  gbrain: [GBRAIN_SCHEDULE],
   granola: [GRANOLA_SCHEDULE],
   mail: [MAIL_SCHEDULE],
 };
@@ -301,6 +324,19 @@ function workSettings(setup: ScribeSetup, wording = CURRENT_WORDING, amounts = t
   if ("scope" in options) {
     const which = options.scope === "all" ? "active and archived" : "active only";
     return [`Conversations: ${which}, ${SINCE_WORDS[options.since] ?? options.since}.`];
+  }
+  if ("brains" in options) {
+    return [
+      `GBrain pages: ${GBRAIN_SINCE_WORDS[options.since]}.`,
+      `GBrain brains: ${JSON.stringify(options.brains)}.`,
+      `GBrain time zone: ${setup.timezone}.`,
+      ...(setup.mode === "ongoing" ? [`${EACH_RUN} read 15 pages with the model.`] : []),
+      ...(setup.mode === "ongoing" && options.schedule === GBRAIN_SCHEDULE
+        ? [
+            `When no page is left: ask for this automation's next check in ${GBRAIN_IDLE_CHECK} (automations tool, action next_check, in ${GBRAIN_IDLE_CHECK}).`,
+          ]
+        : []),
+    ];
   }
   if ("meetings" in options) {
     const since = GRANOLA_SINCE_WORDS[options.since] ?? options.since;
@@ -346,6 +382,8 @@ const PURPOSE: Record<ScribeId, string> = {
     "This scribe keeps Knowledge consolidated: it files each claim that names no page on the right page (creating pages for subjects that deserve one), retires duplicates and replaced claims, retires written Timelines, and reviews a few pages each run, folding outcomes into page State.",
   conversations:
     "This scribe reads the owner's conversations and saves the decisions, preferences, commitments and lessons in them to Knowledge.",
+  gbrain:
+    "This scribe imports pages, decisions and commitments from the selected GBrain MCP servers into Knowledge. It leaves GBrain unchanged.",
   granola:
     "This scribe reads the owner's Granola meetings through the Granola plugin and turns each one into a meeting page, updated people and project pages, and the decisions and commitments in it.",
   mail: "This scribe reads the owner's Gmail, read-only, through the Composio CLI, decides which threads are worth remembering (with the agent's decision model when one is set), and saves their decisions, commitments in both directions and news to Knowledge, keeping the people and projects in them up to date.",
@@ -361,6 +399,8 @@ const WORK: Record<ScribeId, string> = {
     'Follow every step of the "Scribe runs" section of the knowledge-claim-consolidation skill: link and retire unlinked claims, retire written Timelines, and review pages. Do each step even when no claim is left to link.',
   conversations:
     'Follow "Learn from conversations" in the "Scribe runs" section of the knowledge-ingest skill, for the conversations in the settings.',
+  gbrain:
+    'Follow "Learn from GBrain" in the "Scribe runs" section of the knowledge-gbrain-ingest skill. Read only the explicitly selected servers, using list_pages and get_page. Never write to GBrain.',
   granola:
     'Follow "Learn from Granola" in the "Scribe runs" section of the knowledge-meeting-ingest skill, for the Granola meetings in the settings.',
   mail: 'Follow "Learn from Mail" in the "Scribe runs" section of the knowledge-source-ingest skill, for the Gmail threads in the settings. Read Gmail only through the skill\'s gmail-read.mjs script; never send, draft, label, archive or delete mail.',
@@ -375,6 +415,7 @@ const COUNTS: Record<ScribeId, string> = {
   "claim-consolidation":
     "claims examined, linked, superseded, withdrawn and left; Timelines retired and left; pages reviewed, changed and left unchanged",
   conversations: "conversations learned and skipped, claims and pages written",
+  gbrain: "GBrain pages read, imported, unchanged, skipped and left pending, and claims written",
   granola:
     "meetings ingested, already in Knowledge, left pending and without a transcript, pages and claims written",
   mail: "threads listed, left out by the prefilter, triaged, skipped, ingested and left for a later run, pages and claims written",
@@ -495,7 +536,7 @@ export function runPrompt(setup: ScribeSetup, wording = CURRENT_WORDING, amounts
     "Steps:",
     ...numbered([
       accessStep("A repair from the Scribes page fixes it.", wording),
-      `${wording.work?.[scribe.id] ?? WORK[scribe.id]} This run can't change automations: if its setup looks broken, say a repair is needed.`,
+      `${wording.work?.[scribe.id] ?? WORK[scribe.id]} ${scribe.id === "gbrain" ? "Only request a next check if the settings say to. Do not edit this automation." : "This run can't change automations: if its setup looks broken, say a repair is needed."}`,
       endStep(
         "on",
         `one sentence with counts: ${wording.counts?.[scribe.id] ?? COUNTS[scribe.id]}`,
@@ -550,6 +591,7 @@ const choicesOf = <K extends string>(table: Record<K, unknown>) =>
 /** The scribes whose settings an administrator can change once started: which sources they read. */
 export const EDITABLE_SETTINGS: ReadonlySet<ScribeId> = new Set([
   "conversations",
+  "gbrain",
   "granola",
   "mail",
   "slack",
@@ -559,6 +601,9 @@ export const EDITABLE_SETTINGS: ReadonlySet<ScribeId> = new Set([
 export function settingsSummary(options: ScribeOptions[ScribeId]) {
   if ("scope" in options) {
     return options.scope === "all" ? "Active and archived conversations" : "Active conversations";
+  }
+  if ("brains" in options) {
+    return options.brains.join(", ");
   }
   if ("meetings" in options) {
     return options.meetings === "all" ? "Every meeting you can read" : "Your meetings";
@@ -575,7 +620,9 @@ export function settingsSummary(options: ScribeOptions[ScribeId]) {
   return undefined;
 }
 
-function settingsChoices(id: ScribeId): ScribeOptions[ScribeId][] {
+function settingsChoices(
+  id: Exclude<ScribeId, "gbrain">,
+): ScribeOptions[Exclude<ScribeId, "gbrain">][] {
   if (id === "conversations") {
     return (["active", "all"] as const).flatMap((scope) =>
       choicesOf(SINCE_WORDS).map((since) => ({ scope, since })),
@@ -620,7 +667,7 @@ export type RunMessageCheck =
   | { state: "differs"; current: string };
 
 /** The part of an automation's schedule a run message check reads. */
-export type RunSchedule = { kind: string; expr?: string };
+export type RunSchedule = { kind: string; expr?: string; tz?: string };
 
 /** Compare a scribe automation's run message with every message each version generated. */
 export function checkRunMessage(
@@ -628,6 +675,45 @@ export function checkRunMessage(
   message: string,
   schedule?: RunSchedule,
 ): RunMessageCheck {
+  if (id === "gbrain") {
+    // MCP server names are open-ended. Only an exact regeneration proves we own this prompt.
+    const prefix = "- GBrain brains: ";
+    const line = message.split("\n").find((entry) => entry.startsWith(prefix));
+    const encoded = line?.endsWith(".") ? line.slice(prefix.length, -1) : undefined;
+    if (!encoded) {
+      return { state: "custom" };
+    }
+    let brains: unknown;
+    try {
+      brains = JSON.parse(encoded);
+    } catch {
+      return { state: "custom" };
+    }
+    if (
+      !Array.isArray(brains) ||
+      !brains.length ||
+      !brains.every((name): name is string => typeof name === "string" && name.length > 0)
+    ) {
+      return { state: "custom" };
+    }
+    const expr =
+      schedule === undefined
+        ? GBRAIN_SCHEDULE
+        : schedule.kind === "cron"
+          ? schedule.expr
+          : undefined;
+    for (const since of choicesOf(GBRAIN_SINCE_WORDS)) {
+      const options = { brains, since, schedule: expr };
+      const zoneLine = message
+        .split("\n")
+        .find((entry) => entry.startsWith("- GBrain time zone: "));
+      const zone = zoneLine?.slice("- GBrain time zone: ".length, -1);
+      if (zone && message === runPrompt(scribeSetup("gbrain", "ongoing", options, zone))) {
+        return { state: "current", options };
+      }
+    }
+    return { state: "custom" };
+  }
   // The automation's own schedule comes first, so an earlier message that names no amounts is
   // brought up to the amounts of the schedule it runs on.
   const all = settingsChoices(id);
@@ -698,7 +784,14 @@ export function rescheduledRunMessage(
   from: RunSchedule,
   to: RunSchedule,
 ) {
-  const state = checkRunMessage(id, message, from).state;
+  const check = checkRunMessage(id, message, from);
+  if (id === "gbrain" && check.state === "current" && "brains" in check.options) {
+    const schedule = to.kind === "cron" ? to.expr : undefined;
+    return runPrompt(
+      scribeSetup("gbrain", "ongoing", { ...check.options, schedule }, to.tz ?? from.tz ?? "UTC"),
+    );
+  }
+  const { state } = check;
   if (id !== "claim-consolidation" || (state !== "current" && state !== "outdated")) {
     return message;
   }

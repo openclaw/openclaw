@@ -148,6 +148,14 @@ export default {
         dialogTitle: "Learn from chat history",
         submit: "Start",
       },
+      gbrain: {
+        blurb:
+          "Imports pages, decisions and commitments from your GBrain notes. Run it once or keep it learning as pages change. It never writes to GBrain.",
+        cadence: "Once or ongoing",
+        start: "Set up…",
+        dialogTitle: "Learn from GBrain",
+        submit: "Start",
+      },
       granola: {
         blurb:
           "Turns your Granola meetings into meeting pages, keeps the people and projects in them up to date, and saves their decisions and commitments. Run it once, or keep it learning as new meetings finish.",
@@ -196,6 +204,32 @@ export default {
     },
   },
   scribeDialog: {
+    gbrain: {
+      howOften: "How often",
+      ongoing: "Keep learning",
+      ongoingHint: "Catches up in batches, then checks for changed pages hourly.",
+      once: "Once",
+      onceHint: "Works through the selected brains, then stops.",
+      which: "GBrain sources",
+      loading: "Checking this agent’s MCP connections…",
+      unavailable: "Couldn’t check this agent’s MCP connections. Reopen setup to try again.",
+      empty:
+        "No GBrain sources found. Connect a GBrain MCP server that exposes list_pages and get_page, then send the agent a message and reopen setup.",
+      readOnly: "Select the brains to import. This scribe only reads from them.",
+      promptFromSelection: "Generated from the selected GBrain sources.",
+      mcpSettings: "Open MCP settings",
+      pending: "Tools not listed yet. The scribe checks this server before reading it.",
+      savedUnavailable: "Saved source; not found in this agent’s current MCP inventory.",
+      starting: "Starting from",
+      since: {
+        "30d": "The last 30 days",
+        all: "All pages",
+        today: "Today (new or changed pages only)",
+      },
+      chooseSettings: "Choose sources…",
+      existingPrompt:
+        "Choose the GBrain sources for future runs. Saving replaces the current run message, not the schedule or anything you’ve already imported.",
+    },
     plugin: {
       missing: "The {plugin} plugin isn’t installed",
       disabled: "Needs the {plugin} plugin, which is turned off",

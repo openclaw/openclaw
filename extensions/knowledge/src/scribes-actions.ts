@@ -5,6 +5,8 @@ import { t } from "./i18n/index.js";
 import {
   checkRunMessage,
   defaultOptions,
+  GBRAIN_IDLE_CHECK,
+  GBRAIN_SCHEDULE,
   rescheduledRunMessage,
   runPrompt,
   SCRIBE_SESSION_TARGET,
@@ -116,15 +118,35 @@ async function declareScribe(
     enabled,
     schedule: declaration.schedule,
   };
+  const defaultGBrainPacing =
+    scribe.id === "gbrain" && declaration.schedule.expr === GBRAIN_SCHEDULE
+      ? { max: GBRAIN_IDLE_CHECK }
+      : undefined;
+  const clearGBrainPacing =
+    scribe.id === "gbrain" &&
+    !defaultGBrainPacing &&
+    keep?.schedule.expr === GBRAIN_SCHEDULE &&
+    isRecord(keep.pacing) &&
+    keep.pacing.min === undefined &&
+    keep.pacing.max === GBRAIN_IDLE_CHECK;
   const result = keep
     ? await host.request("cron.update", {
         id: keep.id,
-        patch: { ...definition, payload: { kind: "agentTurn", message: declaration.runMessage } },
+        patch: {
+          ...definition,
+          ...(defaultGBrainPacing && keep.pacing === undefined
+            ? { pacing: defaultGBrainPacing }
+            : clearGBrainPacing
+              ? { pacing: null }
+              : {}),
+          payload: { kind: "agentTurn", message: declaration.runMessage },
+        },
         ...(keep.configRevision ? { expectedConfigRevision: keep.configRevision } : {}),
       })
     : await host.request("cron.add", {
         delivery: { mode: "none" },
         failureAlert: { after: 2 },
+        ...(defaultGBrainPacing ? { pacing: defaultGBrainPacing } : {}),
         ...declaration.saved?.job,
         ...definition,
         agentId,
