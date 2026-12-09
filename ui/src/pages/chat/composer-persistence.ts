@@ -242,7 +242,7 @@ export class ChatComposerPersistence {
       durable.text,
       state.chatMentions,
     );
-    const { result } = await writeDurableComposerSnapshot({
+    const { result, payloadUnavailable } = await writeDurableComposerSnapshot({
       ...durable,
       expectedWriteId: durable.expectedRevision ? this.#lastPersisted?.durable?.writeId : undefined,
       consumeDictation: { recordingId, isCurrent: current },
@@ -257,9 +257,12 @@ export class ChatComposerPersistence {
       }
       return undefined;
     }
-    if (result.status !== "persisted") {
+    if (result.status !== "persisted" && result.status !== "payload-too-large") {
       reportChatComposerDraftStorageError(state, "save");
       return undefined;
+    }
+    if (payloadUnavailable || result.status === "payload-too-large") {
+      reportChatComposerDraftStorageError(state, "save");
     }
     if (!current()) {
       return "handled";

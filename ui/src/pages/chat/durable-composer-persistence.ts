@@ -108,9 +108,9 @@ export async function hydrateDurableComposerAttachments(
 export async function writeDurableComposerSnapshot(snapshot: DurableChatComposerSnapshot) {
   const { writeDurableComposerDraft } = await loadDurableComposerStore();
   const payloadUnavailable = snapshot.storedAttachments === null;
-  if (payloadUnavailable && snapshot.consumeDictation) {
-    return { result: { status: "storage-failed" as const }, payloadUnavailable };
-  }
+  // If attachment bytes are unavailable, dictation still commits its text and
+  // pending ID together. The open composer keeps its existing attachments.
+  const preserveText = !payloadUnavailable || snapshot.consumeDictation !== undefined;
   const result = await writeDurableComposerDraft(
     snapshot.scope,
     {
@@ -118,8 +118,8 @@ export async function writeDurableComposerSnapshot(snapshot: DurableChatComposer
       ...(snapshot.attachmentVersion !== undefined
         ? { attachmentVersion: snapshot.attachmentVersion }
         : {}),
-      text: payloadUnavailable ? "" : snapshot.text,
-      ...(snapshot.mentions?.length && !payloadUnavailable ? { mentions: snapshot.mentions } : {}),
+      text: preserveText ? snapshot.text : "",
+      ...(snapshot.mentions?.length && preserveText ? { mentions: snapshot.mentions } : {}),
       ...(snapshot.goalMode ? { goalMode: snapshot.goalMode } : {}),
       ...(snapshot.replyTarget ? { replyTarget: snapshot.replyTarget } : {}),
       ...(snapshot.modelSelection ? { modelSelection: snapshot.modelSelection } : {}),

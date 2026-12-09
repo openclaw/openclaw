@@ -563,9 +563,6 @@ export async function writeDurableComposerDraft(
     return total + attachment.blob.size;
   }, 0);
   if (payloadBytes > MAX_DURABLE_DRAFT_ATTACHMENT_BYTES) {
-    if (options.consumeDictation) {
-      return { status: "payload-too-large" };
-    }
     const fallbackResult = await writeDurableComposerDraft(
       scope,
       { ...draft, attachments: [] },

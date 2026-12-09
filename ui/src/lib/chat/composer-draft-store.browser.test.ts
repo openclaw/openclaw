@@ -1,5 +1,8 @@
 import { expect, it, onTestFinished } from "vitest";
-import { releaseChatAttachmentPayloads } from "../../pages/chat/attachment-payload-store.ts";
+import {
+  registerChatAttachmentPayload,
+  releaseChatAttachmentPayloads,
+} from "../../pages/chat/attachment-payload-store.ts";
 import * as composer from "../../pages/chat/composer-persistence.ts";
 import * as chatPersistence from "../../pages/chat/durable-composer-persistence.ts";
 import * as newSession from "../../pages/new-session/draft-persistence.ts";
@@ -127,6 +130,53 @@ it("reconciles recovery against the winning tab and inserts after an explicit ch
   expect(state.chatMessage).toBe("Second recovery and live dictated text");
   expect(await recovery.list()).toEqual([]);
 });
+
+it.each(["oversized", "missing payload"])(
+  "keeps live attachments when dictation consumes its ID with %s",
+  async (kind) => {
+    type State = NonNullable<
+      ReturnType<ConstructorParameters<typeof composer.ChatComposerPersistence>[0]>
+    >;
+    const state: State = {
+      settings: { gatewayUrl: namespace + ":dictation-attachment:" + kind },
+      sessionKey: "agent:main:dictation-attachment",
+      chatMessage: "",
+      chatAttachments: [],
+      chatQueue: [],
+      client: { recoveryScope: "dictation-owner", recoveryScopeReady: true },
+      connected: true,
+      selectedChatSessionIncognito: false,
+    };
+    const persistence = new composer.ChatComposerPersistence(() => state);
+    persistence.start();
+    onTestFinished(() => persistence.stop());
+    await persistence.restoring;
+    const recovery = persistence.dictationRecovery("session", () => true)!;
+    expect(await recovery.track("recording", () => true)).toBe(true);
+    const attachment = { id: "live-attachment-" + kind, mimeType: "image/png" };
+    if (kind === "oversized") {
+      registerChatAttachmentPayload({
+        attachment,
+        dataUrl: "data:image/png;base64,AA==",
+        file: new File([new Uint8Array(26 * 1024 * 1024)], "large.png", { type: "image/png" }),
+      });
+      onTestFinished(() => releaseChatAttachmentPayloads([attachment]));
+    }
+    state.chatAttachments = [attachment];
+    const prepare = () => "Keep this dictated text";
+    await expect(recovery.commit("recording", prepare, () => true)).resolves.toBe("saved");
+    expect(state.chatMessage).toBe(prepare());
+    expect(state.chatAttachments).toEqual([attachment]);
+    await expect(
+      draftApi.readDurableComposerDraft(persistence.durableScope!),
+    ).resolves.toMatchObject({
+      status: "found",
+      draft: { text: prepare(), attachments: [] },
+    });
+    expect(await recovery.list()).toEqual([]);
+    await expect(recovery.commit("recording", prepare, () => true)).resolves.toBe("handled");
+  },
+);
 
 it("recovers saved attachments with a newer caption after an interrupted write, but not after removal", async () => {
   type State = NonNullable<
