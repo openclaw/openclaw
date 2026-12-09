@@ -1,6 +1,6 @@
 /** @jsxImportSource @solidjs/web */
 import type { JSX } from "@solidjs/web";
-import { createMemo } from "solid-js";
+import { createEffect, createMemo } from "solid-js";
 import { SettingsRow } from "./components.tsx";
 import type { Translator } from "./i18n/index.ts";
 import type { NostrProfile as NostrProfileType } from "./types.ts";
@@ -60,7 +60,29 @@ export function createNostrProfileForm(t: Translator) {
     callbacks: NostrProfileFormCallbacks;
     accountId: string;
     connected: boolean;
+    usernameRef: (input: HTMLInputElement) => void;
   }): JSX.Element {
+    const controls = new Map<keyof NostrProfileType, HTMLInputElement | HTMLTextAreaElement>();
+    let saveButton!: HTMLButtonElement;
+    createEffect(
+      () => params.state.saving,
+      (saving, wasSaving) => {
+        if (saving || !wasSaving) {
+          return;
+        }
+        const { activeElement, body } = saveButton.ownerDocument;
+        if (activeElement !== body && activeElement !== saveButton) {
+          return;
+        }
+        for (const [field] of [...BASIC_FIELDS, ...ADVANCED_FIELDS]) {
+          const control = controls.get(field);
+          if (params.state.fieldErrors[field] && control?.isConnected) {
+            control.focus();
+            break;
+          }
+        }
+      },
+    );
     const isDirty = createMemo(() =>
       [...BASIC_FIELDS, ...ADVANCED_FIELDS].some(
         ([field]) => params.state.values[field] !== params.state.original[field],
@@ -81,6 +103,9 @@ export function createNostrProfileForm(t: Translator) {
       const multiline = type === "textarea";
       const control = multiline ? (
         <textarea
+          ref={(element) => {
+            controls.set(field, element);
+          }}
           id={inputId}
           class="settings-input"
           value={value()}
@@ -94,6 +119,12 @@ export function createNostrProfileForm(t: Translator) {
         />
       ) : (
         <input
+          ref={(element) => {
+            controls.set(field, element);
+            if (field === "name") {
+              params.usernameRef(element);
+            }
+          }}
           id={inputId}
           class="settings-input"
           type={type}
@@ -197,8 +228,13 @@ export function createNostrProfileForm(t: Translator) {
           <div class="settings-row__control">
             <button
               class="btn primary"
+              ref={(element) => {
+                saveButton = element;
+              }}
               onClick={() => params.callbacks.onSave()}
-              disabled={!params.connected || params.state.saving || !isDirty()}
+              disabled={
+                !params.connected || params.state.saving || params.state.importing || !isDirty()
+              }
             >
               {params.state.saving ? t("common.saving") : t("channels.nostr.saveAndPublish")}
             </button>
