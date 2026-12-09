@@ -16,7 +16,7 @@ import {
   withinTest,
 } from "../../../test/helpers/promise.js";
 import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js";
-import * as commandExec from "../../process/exec-runner.js";
+import * as commandExec from "../../process/exec.js";
 import { isPidAlive } from "../../shared/pid-alive.js";
 import {
   clearCronJobActive,
@@ -79,12 +79,12 @@ describe("scheduled command timeouts", () => {
       const source = path.join(tempDirs.make("cron-output-"), "pid");
       const outputReady = createDeferred();
       const captured = { stdout: "", stderr: "" };
-      const realRun = commandExec.runHostBoundCommandWithTimeout;
+      const realRun = commandExec.runCommandWithTimeout;
       const observeOutput = vi
-        .spyOn(commandExec, "runHostBoundCommandWithTimeout")
+        .spyOn(commandExec, "runCommandWithTimeout")
         .mockImplementation((argv, options) =>
           realRun(argv, {
-            ...options,
+            ...(typeof options === "number" ? { timeoutMs: options } : options),
             onOutputChunk(chunk, stream) {
               captured[stream] += chunk.toString();
               if (

@@ -609,7 +609,8 @@ export function spawnCommandWithInvocation<
     stdinFile,
     ...execaOptions
   }: SpawnCommandOptions = options;
-  const command = resolveScopedCommand(argv, { cwd: execaOptions.cwd, baseEnv, env, preparedEnv });
+  const commandEnv = preparedEnv ?? resolveCommandEnv({ argv, baseEnv, env });
+  const command = resolveScopedCommand({ argv, cwd: execaOptions.cwd, env: commandEnv });
   const invocation = resolveSafeChildProcessInvocation({
     ...command,
     cwd: execaOptions.cwd,
@@ -689,19 +690,8 @@ export function spawnCommand<OptionsType extends SpawnCommandOptions = SpawnComm
   return spawnCommandWithInvocation(argv, options).child;
 }
 
-export function resolveScopedCommand(
-  argv: string[],
-  options: Pick<SpawnCommandOptions, "cwd" | "baseEnv" | "env" | "preparedEnv">,
-) {
-  const env =
-    options.preparedEnv ?? resolveCommandEnv({ argv, baseEnv: options.baseEnv, env: options.env });
-  return (
-    commandProcessScope.getStore()?.invocationPolicy?.({ argv, cwd: options.cwd, env }) ?? {
-      argv,
-      env,
-    }
-  );
-}
+export const resolveScopedCommand: CommandProcessInvocationPolicy = (command) =>
+  commandProcessScope.getStore()?.invocationPolicy?.(command) ?? command;
 
 export function resolveCommandEnv(params: {
   argv: string[];

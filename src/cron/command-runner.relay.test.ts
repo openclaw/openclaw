@@ -1,5 +1,5 @@
 import { setImmediate as nextTurn } from "node:timers/promises";
-import { afterEach, expect, it, vi } from "vitest";
+import { afterEach, expect, it, onTestFinished, vi } from "vitest";
 import { awaitGateBeforeSettlement, createDeferred } from "../../test/helpers/promise.js";
 import * as spawn from "../process/spawn-utils.js";
 import type { ServiceChildControlMessage } from "../process/supervisor/service-child-protocol.js";
@@ -17,46 +17,39 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
-async function openCommandPeer(
-  options: { input?: string; abortSignal?: AbortSignal; timeoutSeconds?: number } = {},
-) {
+async function openCommandPeer({
+  abortSignal,
+  ...payload
+}: { input?: string; abortSignal?: AbortSignal; timeoutSeconds?: number } = {}) {
   mockProcessPlatform("linux");
-  const prepared = createDeferred();
-  const launched = createDeferred();
+  const launched = createDeferred<ReturnType<typeof relayPeer>>();
+  let peer: ReturnType<typeof relayPeer>;
   const stub = createWritableRelayChild((chunk: Buffer, _encoding, done) => {
     const message: ServiceChildControlMessage = JSON.parse(chunk.toString());
     if (message.type === "launch") {
-      launched.resolve();
+      launched.resolve(peer);
     }
     done();
   });
   const send = stub.sendMock.getMockImplementation()!;
   stub.sendMock.mockImplementationOnce((...args) => {
-    const accepted = send(...args);
-    prepared.resolve();
-    return accepted;
+    peer = relayPeer(stub);
+    peer.emit({ type: "prepared" });
+    return send(...args);
   });
   vi.spyOn(spawn, "spawnProcess").mockReturnValueOnce(stub.child);
   const run = runCronCommandJob({
     job: cronTestJob({
       id: "relay-fixture",
-      payload: {
-        kind: "command",
-        argv: ["fixture-command"],
-        input: options.input,
-        timeoutSeconds: options.timeoutSeconds,
-      },
+      payload: { kind: "command", argv: ["fixture-command"], ...payload },
     }),
-    abortSignal: options.abortSignal,
+    abortSignal,
   });
-  await awaitGateBeforeSettlement(
-    prepared.promise,
+  const { start, emit } = await awaitGateBeforeSettlement(
+    launched.promise,
     run,
-    "Command settled before preparing its relay",
+    "Command settled before launch",
   );
-  const { start, emit } = relayPeer(stub);
-  emit({ type: "prepared" });
-  await awaitGateBeforeSettlement(launched.promise, run, "Command settled before launch");
   const ready = () => emit({ type: "ready", commandPid: 9876, anchorPid: 9875 });
   const exit = (code: number | null, signal: NodeJS.Signals | null = null) =>
     emit({ type: "root-result", code, signal });
@@ -89,49 +82,32 @@ it.each(["root exit", "timeout"] as const)(
   async (outcome) => {
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
     const peer = await openCommandPeer({ timeoutSeconds: 1 });
+    onTestFinished(() => closeStub(peer.stub));
     peer.ready();
     await nextTurn();
     peer.stub.stdout.write("original output");
     if (outcome === "root exit") {
       peer.exit(7);
+      await vi.advanceTimersByTimeAsync(200);
+      peer.stub.stdout.write("after drain");
     } else {
       await vi.advanceTimersByTimeAsync(1000);
     }
     peer.emit({ type: "closing", reason: "cancel" });
     await vi.runAllTimersAsync();
     await nextTurn();
-    try {
-      const result = await peer.run;
-      expect(result).toMatchObject({
-        error: outcome === "root exit" ? "command exited with code 7" : "command timed out",
-        summary: "original output",
-        diagnostics: {
-          entries: expect.arrayContaining([
-            expect.objectContaining({ message: expect.stringContaining("cleanup") }),
-          ]),
-        },
-      });
-    } finally {
-      closeStub(peer.stub);
-    }
+    const result = await peer.run;
+    expect(result).toMatchObject({
+      error: outcome === "root exit" ? "command exited with code 7" : "command timed out",
+      summary: "original output",
+      diagnostics: {
+        entries: expect.arrayContaining([
+          expect.objectContaining({ message: expect.stringContaining("cleanup") }),
+        ]),
+      },
+    });
   },
 );
-
-it("bounds failed-root output while cleanup is still running", async () => {
-  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
-  const peer = await openCommandPeer();
-  peer.ready();
-  await nextTurn();
-  peer.stub.stdout.write("before exit");
-  peer.exit(7);
-  await vi.advanceTimersByTimeAsync(200);
-  peer.stub.stdout.write("after drain");
-  await peer.close();
-  expect(await peer.run).toMatchObject({
-    error: "command exited with code 7",
-    summary: "before exit",
-  });
-});
 
 it("escalates a cancelled command after the ordinary command grace period", async () => {
   vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
@@ -140,15 +116,12 @@ it("escalates a cancelled command after the ordinary command grace period", asyn
   peer.ready();
   await nextTurn();
   controller.abort();
+  const force = expect.objectContaining({ type: "cancel", signal: "SIGKILL" });
   try {
-    const forced = () =>
-      peer.stub.sendMock.mock.calls.some(
-        ([m]) => typeof m === "object" && m !== null && "signal" in m && m.signal === "SIGKILL",
-      );
     await vi.advanceTimersByTimeAsync(299);
-    expect(forced()).toBe(false);
+    expect(peer.stub.sendMock).not.toHaveBeenCalledWith(force, expect.any(Function));
     await vi.advanceTimersByTimeAsync(1);
-    expect(forced()).toBe(true);
+    expect(peer.stub.sendMock).toHaveBeenCalledWith(force, expect.any(Function));
   } finally {
     peer.exit(null, "SIGKILL");
     await peer.close();

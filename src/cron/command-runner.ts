@@ -3,8 +3,8 @@ import { prepareAgentRunTerminalReply } from "../agents/agent-run-terminal-reply
 import { beginLifecycleWriteCustody } from "../infra/lifecycle-write-custody.js";
 import { resolveShellCommandLaunch } from "../infra/node-shell.js";
 import { hasCommandProcessCleanupError, type SpawnResult } from "../process/exec-result.js";
-import { runHostBoundCommandWithTimeout } from "../process/exec-runner.js";
 import { withCommandProcessScope } from "../process/exec-spawn.js";
+import { runCommandWithTimeout } from "../process/exec.js";
 import { startLinuxCommandRelay } from "../process/linux-command-relay.js";
 import { isScheduledBackupCommand } from "./backup-command.js";
 import {
@@ -130,8 +130,7 @@ export async function runCronCommandJob(params: {
     try {
       result = await withCommandProcessScope(async () => {
         const launch = resolveShellCommandLaunch(payload.argv);
-        produced.result = await runHostBoundCommandWithTimeout(launch.argv, {
-          start: startLinuxCommandRelay,
+        produced.result = await runCommandWithTimeout(launch.argv, {
           ...(launch.windowsVerbatimArguments ? { windowsVerbatimArguments: true } : {}),
           timeoutMs: secondsToMs(payload.timeoutSeconds) ?? DEFAULT_COMMAND_TIMEOUT_MS,
           ...(payload.cwd ? { cwd: payload.cwd } : {}),
@@ -143,6 +142,8 @@ export async function runCronCommandJob(params: {
             : {}),
           preserveOutputLine: isCronCommandActionCriticalLine,
           ...(params.abortSignal ? { signal: params.abortSignal } : {}),
+          killProcessTree: true,
+          startLinuxRelay: startLinuxCommandRelay,
         });
         return produced.result;
       });

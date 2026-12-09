@@ -45,9 +45,11 @@ export function createServiceChildRelayAdapter(
 ): Promise<ProcessAdapterStartup<ServiceChildRelayAdapter & AwaitedStdoutConsumer>>;
 export function createServiceChildRelayAdapter(
   params: ServiceChildRelayParams,
+  onOutputEnd?: () => void,
 ): Promise<ProcessAdapterStartup<ServiceChildRelayAdapter>>;
 export async function createServiceChildRelayAdapter(
   params: ServiceChildRelayParams,
+  onOutputEnd?: () => void,
 ): Promise<ProcessAdapterStartup<ServiceChildRelayAdapter>> {
   const generation = randomUUID();
   using preparation = prepareServiceChildRelay(params);
@@ -150,12 +152,12 @@ export async function createServiceChildRelayAdapter(
     cleanupDeadline.clear();
   });
 
-  let onOutputEnd = params.onOutputEnd;
+  let notifyOutputEnd = onOutputEnd;
   const settleWait = () => {
     retirement.reconcile();
-    if (onOutputEnd && stdoutRelay.ended && stderrRelay.ended) {
-      onOutputEnd();
-      onOutputEnd = undefined;
+    if (notifyOutputEnd && stdoutRelay.ended && stderrRelay.ended) {
+      notifyOutputEnd();
+      notifyOutputEnd = undefined;
     }
     // Authority loss cannot erase an already observed root result. Output must
     // still drain, while the independent extinction join keeps the failure.

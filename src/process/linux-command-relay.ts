@@ -1,8 +1,11 @@
 import { expectDefined } from "@openclaw/normalization-core";
-import { createDeferredCore } from "../shared/deferred.js";
 import { getProcessInstanceStartTime } from "../shared/pid-alive.js";
 import type { CommandOutputStream } from "./exec-output.js";
-import { reserveCommandProcessCustody, resolveScopedCommand } from "./exec-spawn.js";
+import {
+  reserveCommandProcessCustody,
+  resolveCommandEnv,
+  resolveScopedCommand,
+} from "./exec-spawn.js";
 import { getSpawnBroker } from "./spawn-broker/context-state.js";
 import type { SpawnProcessAdapter } from "./supervisor/types.js";
 
@@ -12,6 +15,8 @@ export function startLinuxCommandRelay(
   signal: AbortSignal,
   events: {
     exit: (code: number | null, exitSignal: NodeJS.Signals | null) => void;
+    outputEnd: () => void;
+    failure: (error: unknown) => void;
     stdout: (chunk: Buffer) => void;
     stderr: (chunk: Buffer) => void;
     error: (error: Error, stream: CommandOutputStream) => void;
@@ -20,48 +25,45 @@ export function startLinuxCommandRelay(
   if (process.platform !== "linux" || getSpawnBroker()) {
     return undefined;
   }
-  const command = resolveScopedCommand(argv, options);
+  const command = resolveScopedCommand({
+    argv,
+    cwd: options.cwd,
+    env: resolveCommandEnv({ argv, env: options.env }),
+  });
   const reservation = reserveCommandProcessCustody(command.argv);
-  const rootExit = createDeferredCore();
-  const outputEnd = createDeferredCore();
   let owner: SpawnProcessAdapter | undefined;
   let extinction: Promise<unknown> | undefined;
   let requested: "SIGTERM" | "SIGKILL" | undefined;
-  const fail = (error: unknown) => {
-    rootExit.reject(error);
-    outputEnd.reject(error);
-  };
   const ready = (async () => {
     const { createServiceChildRelayAdapter } =
       await import("./supervisor/service-child-relay-host.js");
     signal.throwIfAborted();
-    const started = await createServiceChildRelayAdapter({
-      command: expectDefined(command.argv[0], "command executable"),
-      args: command.argv.slice(1),
-      cwd: options.cwd,
-      env: command.env,
-      input: options.input,
-      stdinMode: options.input === undefined ? "inherit" : "pipe-closed",
-      retainNativeCustody: true,
-      terminateOnHostLoss: true,
-      oomScoreWrapperSelected: false,
-      initiateSpawn: (launch) => {
-        signal.throwIfAborted();
-        return launch();
+    const started = await createServiceChildRelayAdapter(
+      {
+        command: expectDefined(command.argv[0], "command executable"),
+        args: command.argv.slice(1),
+        cwd: options.cwd,
+        env: command.env,
+        input: options.input,
+        stdinMode: options.input === undefined ? "inherit" : "pipe-closed",
+        retainNativeCustody: true,
+        terminateOnHostLoss: true,
+        oomScoreWrapperSelected: false,
+        initiateSpawn: (launch) => {
+          signal.throwIfAborted();
+          return launch();
+        },
+        prepareInput: () => signal.throwIfAborted(),
+        onSpawnCleanup: (cleanup) => {
+          extinction = cleanup;
+          void cleanup.catch(events.failure);
+        },
       },
-      prepareInput: () => signal.throwIfAborted(),
-      onOutputEnd: outputEnd.resolve,
-      onSpawnCleanup: (cleanup) => {
-        extinction = cleanup;
-        void cleanup.catch(fail);
-      },
-    });
+      events.outputEnd,
+    );
     const { adapter } = started;
     owner = adapter;
-    adapter.onExit((code, exitSignal) => {
-      events.exit(code, exitSignal);
-      rootExit.resolve();
-    });
+    adapter.onExit(events.exit);
     adapter.onError((error, source) => {
       if (source === "stdout" || source === "stderr") {
         events.error(error, source);
@@ -69,10 +71,7 @@ export function startLinuxCommandRelay(
     });
     adapter.onStdout(() => {}, events.stdout);
     adapter.onStderr(() => {}, events.stderr);
-    void adapter.wait().catch(fail);
-    if (requested) {
-      adapter.kill(requested);
-    }
+    void adapter.wait().catch(events.failure);
     const ownerPid = adapter.memoryRootPid ?? adapter.pid;
     if (reservation && ownerPid !== undefined) {
       reservation.spawned({ pid: ownerPid, startedAt: getProcessInstanceStartTime(ownerPid) });
@@ -84,8 +83,6 @@ export function startLinuxCommandRelay(
   })();
   return {
     ready,
-    rootExit: rootExit.promise,
-    outputEnd: outputEnd.promise,
     get pid() {
       return owner?.pid;
     },
