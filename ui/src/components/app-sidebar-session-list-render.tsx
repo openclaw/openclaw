@@ -1,5 +1,5 @@
 import type { JSX } from "@solidjs/web";
-import { createMemo, createSignal, For, Show } from "solid-js";
+import { createMemo, createSignal, For, onSettled, Show } from "solid-js";
 import { readPresenceEntries, resolveCurrentSelfUser } from "../app/user-profile.ts";
 import {
   presenceViewerActivity,
@@ -31,8 +31,17 @@ function RosterLoadMore(props: {
   host: SidebarSessionListHost;
   hasMore: boolean;
   loading: boolean;
+  focusList: () => void;
 }) {
   const [button, setButton] = createSignal<HTMLButtonElement>();
+  const label = () =>
+    t(
+      props.loading
+        ? "common.loading"
+        : props.host.effectiveSessionsGrouping() === "none"
+          ? "chat.selectors.loadMoreSessions"
+          : "chat.selectors.loadMoreRosterSessions",
+    );
   // One page per entry into view: the button has to leave and come back before
   // the next load, so a page whose rows land off-screen or a failed load never
   // turns into a request loop. The button stays as the manual fallback.
@@ -63,13 +72,29 @@ function RosterLoadMore(props: {
           ref={setButton}
           type="button"
           class="sidebar-session-pagination__button"
-          aria-label={props.loading ? t("common.loading") : t("chat.selectors.loadMoreSessions")}
+          aria-label={label()}
           disabled={props.loading}
           aria-busy={props.loading ? "true" : "false"}
-          onClick={() => void props.host.loadMoreSidebarSessions()}
+          onClick={async (event) => {
+            const trigger = event.currentTarget;
+            const document = trigger.ownerDocument;
+            const hadFocus = document.activeElement === trigger;
+            await props.host.loadMoreSidebarSessions();
+            if (hadFocus) {
+              onSettled(() => {
+                if (document.activeElement === document.body) {
+                  if (trigger.isConnected) {
+                    trigger.focus({ preventScroll: true });
+                  } else {
+                    props.focusList();
+                  }
+                }
+              });
+            }
+          }}
         >
           {props.loading ? <span class="session-run-spinner" aria-hidden="true" /> : undefined}
-          {props.loading ? t("common.loading") : t("chat.selectors.loadMoreSessions")}
+          {label()}
         </button>
       </div>
     </Show>
@@ -139,14 +164,16 @@ export function renderSessionList(params: {
   catalogRenderer: SessionCatalogGroupsRenderer;
 }) {
   const host = createMemo(() => params.host);
+  let list: HTMLDivElement;
   return renderSessionListFrame(
     host,
-    <div class="sidebar-recent-sessions">
+    <div ref={(element) => (list = element)} class="sidebar-recent-sessions" tabindex={-1}>
       {renderSessionListBody(params)}
       <RosterLoadMore
         host={host()}
         hasMore={params.nativeSessionsHaveMore}
         loading={params.nativeSessionsLoading}
+        focusList={() => list.focus({ preventScroll: true })}
       />
       {renderPersonalSessionEmpty(
         host(),
