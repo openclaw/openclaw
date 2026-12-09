@@ -57,29 +57,27 @@ type FailureNoticeProps = {
 
 export function ChatRunFailureNotice(props: FailureNoticeProps) {
   return (
-    <Switch>
-      <Match
-        when={
-          props.onRetry &&
-          props.cause?.failoverReason === "rate_limit" &&
-          props.cause.rateLimitResetAt !== undefined &&
-          props.retryTarget
-        }
-      >
-        {(target) => (
-          <ChatScheduledRetry
-            sessionKey={target().sessionKey}
-            agentId={target().agentId}
-            runId={target().runId}
-            sessionModelRevision={props.sessionModelRevision}
-            resetAt={props.cause!.rateLimitResetAt!}
-          >
-            {(schedule) => <FailureLine {...props} schedule={schedule()} />}
-          </ChatScheduledRetry>
-        )}
-      </Match>
-      <Match when={props}>{(notice) => <FailureLine {...notice()} />}</Match>
-    </Switch>
+    <Show
+      when={
+        props.onRetry &&
+        props.cause?.failoverReason === "rate_limit" &&
+        props.cause.rateLimitResetAt !== undefined &&
+        props.retryTarget
+      }
+      fallback={<FailureLine {...props} />}
+    >
+      {(target) => (
+        <ChatScheduledRetry
+          sessionKey={target().sessionKey}
+          agentId={target().agentId}
+          runId={target().runId}
+          sessionModelRevision={props.sessionModelRevision}
+          resetAt={props.cause!.rateLimitResetAt!}
+        >
+          {(schedule) => <FailureLine {...props} schedule={schedule()} />}
+        </ChatScheduledRetry>
+      )}
+    </Show>
   );
 }
 

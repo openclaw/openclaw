@@ -70,7 +70,7 @@ export function Popover(props: {
       positionAnchor: props.positionAnchor,
       placement: props.placement,
     }),
-    { sameRoot: initialIdentity.sameRoot, lazy: Boolean(initialIdentity.lazy) },
+    { sameRoot: initialIdentity.sameRoot, lazy: true },
   );
   onSettled(() => {
     overlay.bindSurface(surface);
