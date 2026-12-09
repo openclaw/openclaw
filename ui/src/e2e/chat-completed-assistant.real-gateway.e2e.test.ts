@@ -76,7 +76,12 @@ const suite = createControlUiE2eSuite({
   },
 });
 
-async function holdOlderHistory(page: Page, key: string, holdRefresh = false) {
+async function holdHistoryResponse(
+  page: Page,
+  key: string,
+  holdRefresh = false,
+  method = "chat.history",
+) {
   let heldId: string | undefined;
   let refreshId: string | undefined;
   const held = Promise.withResolvers<() => void>();
@@ -88,7 +93,7 @@ async function holdOlderHistory(page: Page, key: string, holdRefresh = false) {
       const params = asOptionalRecord(frame?.params);
       if (
         !heldId &&
-        frame?.method === "chat.history" &&
+        frame?.method === method &&
         typeof frame.id === "string" &&
         params?.sessionKey === key &&
         (params.cursor || (holdRefresh && params.messageId)) &&
@@ -143,16 +148,18 @@ suite.define(() => {
       { viewport, colorScheme: "light", serviceWorkers: "block" },
       async ({ page }) => {
         await pairFixture(page, instance);
+        const history = await holdHistoryResponse(page, key, true, "chat.message.get");
         await page.goto(controlUiSessionUrl(suite.server.baseUrl, key));
         await waitForControlUiGatewayReady(page);
         await page.locator(".chat-group.user").waitFor();
         const { composer } = chatControls(page);
         await composer.fill(draft);
+        await composer.press("Control+Home");
+        await composer.press("ArrowUp");
+        await withTimeout(history.received, 10_000);
         await instance.stopGateway();
         try {
           await waitForControlUiGatewayReconnecting(page);
-          await composer.press("Control+Home");
-          await composer.press("ArrowUp");
           await page
             .locator(".chat-error")
             .getByText("Couldn’t load the full prompt.", { exact: true })
@@ -210,7 +217,7 @@ suite.define(() => {
     });
     const page = await context.newPage();
     await pairFixture(page, instance);
-    const history = await holdOlderHistory(page, key, true);
+    const history = await holdHistoryResponse(page, key, true);
     await page.goto(controlUiSessionUrl(suite.server.baseUrl, key));
     await waitForControlUiGatewayReady(page);
     await assertServedUi(page, suite.server.baseUrl);
@@ -491,7 +498,7 @@ suite.define(() => {
       { viewport: { width: 1280, height: 800 }, colorScheme: "light", serviceWorkers: "block" },
       async ({ page }) => {
         await pairFixture(page, instance);
-        const history = await holdOlderHistory(page, key);
+        const history = await holdHistoryResponse(page, key);
         await page.goto(controlUiSessionUrl(suite.server.baseUrl, key));
         await waitForControlUiGatewayReady(page);
         await assertServedUi(page, suite.server.baseUrl);
@@ -594,7 +601,7 @@ suite.define(() => {
     try {
       const page = await context.newPage();
       await pairFixture(page, instance);
-      const history = await holdOlderHistory(page, key);
+      const history = await holdHistoryResponse(page, key);
       await page.goto(controlUiSessionUrl(suite.server.baseUrl, key));
       await waitForControlUiGatewayReady(page);
       await assertServedUi(page, suite.server.baseUrl);

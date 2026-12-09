@@ -8,8 +8,10 @@ export function installModelPickerLayout() {
     return;
   }
   installed = true;
-  const height = Object.getOwnPropertyDescriptor(HTMLElement.prototype, "offsetHeight")!;
-  const width = Object.getOwnPropertyDescriptor(HTMLElement.prototype, "offsetWidth")!;
+  const height = Object.getOwnPropertyDescriptor(HTMLElement.prototype, "offsetHeight")!.get!;
+  const width = Object.getOwnPropertyDescriptor(HTMLElement.prototype, "offsetWidth")!.get!;
+  const readHeight = vi.isMockFunction(height) ? height.getMockImplementation()! : height;
+  const readWidth = vi.isMockFunction(width) ? width.getMockImplementation()! : width;
   const heightMock = vi
     .spyOn(HTMLElement.prototype, "offsetHeight", "get")
     .mockImplementation(function (this: HTMLElement) {
@@ -18,12 +20,12 @@ export function installModelPickerLayout() {
       }
       return this.classList.contains("chat-controls__model-virtual-row")
         ? 32
-        : height.get!.call(this);
+        : readHeight.call(this);
     });
   const widthMock = vi
     .spyOn(HTMLElement.prototype, "offsetWidth", "get")
     .mockImplementation(function (this: HTMLElement) {
-      return this.hasAttribute("data-chat-model-window") ? 340 : width.get!.call(this);
+      return this.hasAttribute("data-chat-model-window") ? 340 : readWidth.call(this);
     });
   onTestFinished(() => {
     installed = false;
