@@ -124,9 +124,11 @@ export function parseScribesAnswer(answer: unknown, contributor: string): Scribe
 export async function discoverScribes(
   host: Pick<ControlUiHost, "request">,
 ): Promise<ScribeDefinition[]> {
-  const descriptors = await host
-    .request<{ methodOwners?: unknown }>("plugins.uiDescriptors", {})
-    .catch(() => undefined);
+  const describe = (params: Record<string, unknown>) =>
+    host
+      .request<{ generation?: unknown; methodOwners?: unknown }>("plugins.uiDescriptors", params)
+      .catch(() => undefined);
+  const descriptors = await describe({ methodOwners: true });
   const owners = isRecord(descriptors?.methodOwners) ? descriptors.methodOwners : {};
   const answers = await Promise.all(
     Object.entries(owners).flatMap(([method, owner]) => {
@@ -147,6 +149,13 @@ export async function discoverScribes(
         : [];
     }),
   );
+  if (
+    answers.length === 0 ||
+    typeof descriptors?.generation !== "number" ||
+    (await describe({}))?.generation !== descriptors.generation
+  ) {
+    return [];
+  }
   const ids = new Set<string>();
   return answers.flat().filter((scribe) => !ids.has(scribe.id) && ids.add(scribe.id));
 }

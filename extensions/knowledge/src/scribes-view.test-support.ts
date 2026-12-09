@@ -44,9 +44,11 @@ export function fixture(world: {
   granola?: { installed: boolean; enabled: boolean; authorized?: boolean };
   supplied?: Record<string, unknown>;
   owners?: Record<string, string>;
+  reloads?: boolean;
 }) {
   installScribeDialogStub();
   const calls: Call[] = [];
+  let generation = 1;
   const request = vi.fn(async (method: string, params?: Record<string, unknown>) => {
     calls.push([method, params]);
     if (world.supplied && Object.hasOwn(world.supplied, method)) {
@@ -55,6 +57,7 @@ export function fixture(world: {
     switch (method) {
       case "plugins.uiDescriptors":
         return {
+          generation: world.reloads ? generation++ : generation,
           methodOwners:
             world.owners ??
             Object.fromEntries(Object.keys(world.supplied ?? {}).map((m) => [m, m.split(".")[0]])),

@@ -206,10 +206,9 @@ it("hot-applies Labs and the native UI opt-out through config.patch without rest
             }),
           ],
     );
-    const descriptors = await gateway.request<PluginsUiDescriptorsResult>(
-      "plugins.uiDescriptors",
-      {},
-    );
+    const descriptors = await gateway.request<PluginsUiDescriptorsResult>("plugins.uiDescriptors", {
+      methodOwners: true,
+    });
     expect(descriptors.controlUiWidgetKinds?.some((entry) => entry.pluginId === PLUGIN_ID)).toBe(
       enabled,
     );

@@ -3,6 +3,7 @@
 import { afterEach, expect, it } from "vitest";
 import { parseScribesAnswer } from "./scribe-contributions.js";
 import {
+  checkRunMessage,
   defaultOptions,
   ongoingSetup,
   runPrompt,
@@ -162,12 +163,48 @@ it("keeps each plugin's automation its own through removal and offers newer inst
   expect(heldA!.textContent).toContain("Its plugin isn’t available");
   expect(freeC!.textContent).toContain("Set up…");
 
+  const reloaded = fixture({
+    jobs: [job],
+    sessions,
+    history,
+    supplied: { "notes-a.knowledgeScribes.v1": answer("Notes C", scribe("Read every note.")) },
+    reloads: true,
+  });
+  reloaded.ui.s.scribe = "notes-a:daily";
+  const reloadedDetail = (await reloaded.render()).textContent;
+  expect(reloadedDetail).toContain("isn’t available right now");
+  expect(reloadedDetail).not.toContain("New run instructions available");
+
   const late = fixture({ jobs: [job], sessions, history, supplied: pluginB });
   late.ui.s.scribe = "notes-a:missing";
   late.ui.live = () => false;
   await late.render();
   expect(late.ui.s.scribe).toBe("notes-a:missing");
-  expect([both, onlyB, newer, older, taken, late].flatMap((world) => writes(world.calls))).toEqual(
-    [],
+  expect(
+    [both, onlyB, newer, older, taken, reloaded, late].flatMap((world) => writes(world.calls)),
+  ).toEqual([]);
+});
+
+it("keeps a saved choice whose words begin with another choice's when the instructions change", () => {
+  const settings = [
+    {
+      id: "notes",
+      label: "Notes",
+      line: "Notes",
+      choices: [
+        { value: "plain", label: "Every note", words: "every note" },
+        { value: "archived", label: "With archived", words: "every note. Include archived notes" },
+      ],
+    },
+  ];
+  const [saved] = parseScribesAnswer(answer("Notes A", scribe(WORK, { settings })), "notes-a");
+  const [next] = parseScribesAnswer(
+    answer("Notes A", scribe("Read every note.", { settings })),
+    "notes-a",
   );
+  const message = runPrompt(
+    ongoingSetup(saved!, { choices: { notes: "archived" }, schedule: "0 * * * *" }),
+  );
+  const check = checkRunMessage(next!, message, { kind: "cron", expr: "0 * * * *" });
+  expect(check.state === "differs" && check.current).toContain("Include archived notes");
 });

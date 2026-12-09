@@ -852,10 +852,11 @@ export function checkRunMessage(
   );
   // A differing message keeps its settings when it still names a generated settings line.
   // Matched by its source settings alone, so a message from before run amounts keeps them.
+  const lines = new Set(message.split("\n"));
   const named = choices.find((options) =>
     workSettings(ongoingSetup(scribe, options), {
       access: CURRENT_WORDING.access,
-    }).every((line) => message.includes(`- ${line}`)),
+    }).every((line) => lines.has(`- ${line}`)),
   );
   const target = named ?? scheduled ?? defaultOptions(scribe);
   if (scribe.supplied) {

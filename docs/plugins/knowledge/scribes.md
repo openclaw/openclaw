@@ -523,9 +523,13 @@ skill it follows.
 
 The plugin registers a Gateway method whose name ends in
 `.knowledgeScribes.v1`, with `operator.read` scope. Each time the Scribes tab
-loads, the page reads `methodOwners` from `plugins.uiDescriptors`, which maps
-each plugin Gateway method to the plugin that registered it. It calls each
-such method with `{ "version": 1 }` and expects this answer:
+loads, the page calls `plugins.uiDescriptors` with `{ "methodOwners": true }`,
+whose `methodOwners` maps each plugin Gateway method to the plugin that
+registered it; without that parameter the reply leaves the map out. It calls
+each such method with `{ "version": 1 }` and expects the answer below. If the
+Gateway's plugin `generation` changed while it asked, because a plugin reloaded
+in between, the page uses none of the answers and lists the supplied scribes as
+unavailable until it loads again.
 
 ```json
 {
@@ -580,8 +584,9 @@ such method with `{ "version": 1 }` and expects this answer:
 - A scribe with a field Knowledge can't read, `null` included, is left out
   whole, and an answer that is not version 1 supplies nothing.
 
-The run message an automation saves is what later runs follow, so it keeps
-working when the plugin changes or goes away:
+The run message an automation saves is what later runs follow, so the
+automation is kept when the plugin changes or goes away, though its runs still
+need the plugin:
 
 - When the saved run message differs from what the plugin's current text
   generates, for any reason, Knowledge keeps it. The scribe's detail shows

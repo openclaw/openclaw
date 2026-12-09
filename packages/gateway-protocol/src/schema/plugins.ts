@@ -107,7 +107,9 @@ export const PluginControlUiDescriptorSchema = closedObject({
   requiredScopes: Type.Optional(Type.Array(NonEmptyString)),
 });
 
-export const PluginsUiDescriptorsParamsSchema = closedObject({});
+export const PluginsUiDescriptorsParamsSchema = closedObject({
+  methodOwners: Type.Optional(Type.Literal(true)),
+});
 
 export const ControlUiPluginTabSchema = closedObject({
   pluginId: NonEmptyString,
