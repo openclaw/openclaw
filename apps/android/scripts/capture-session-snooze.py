@@ -21,7 +21,6 @@ def run(*args):
 def tree():
     raw = run("exec-out", "uiautomator", "dump", "/dev/tty").decode()
     (output / "last-ui-dump.txt").write_text(raw)
-    # During Activity startup UIAutomator can succeed before a root is available.
     if "<?xml" not in raw or "</hierarchy>" not in raw:
         return None, raw
     xml = raw[raw.index("<?xml"):raw.rindex("</hierarchy>") + len("</hierarchy>")]
