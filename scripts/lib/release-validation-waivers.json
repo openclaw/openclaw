@@ -1,4 +1,68 @@
 {
   "schema": "openclaw.release-validation-waivers/v1",
-  "waivers": []
+  "waivers": [
+    {
+      "targetVersion": "2026.12.9-beta.1",
+      "targetSha": "afa0d8c8aa706fe4eebd9d706ec9b2b80de51c4c",
+      "childRole": "releaseChecksCandidate",
+      "jobName": "Run package acceptance / Docker product acceptance (artifact-only) / Docker E2E targeted lanes (update-first-hop-compat-2026.12.1-beta.2)",
+      "reason": "Harness race: baseline updater started before the source Gateway released its startup SQLite maintenance lease; fixed on main by #216510."
+    },
+    {
+      "targetVersion": "2026.12.9-beta.1",
+      "targetSha": "afa0d8c8aa706fe4eebd9d706ec9b2b80de51c4c",
+      "childRole": "releaseChecksCandidate",
+      "jobName": "Run package acceptance / Docker product acceptance (artifact-only) / Docker E2E targeted lanes (update-first-hop-compat-2026.12.6-beta.1)",
+      "reason": "Harness race: baseline updater started before the source Gateway released its startup SQLite maintenance lease; fixed on main by #216510."
+    },
+    {
+      "targetVersion": "2026.12.9-beta.1",
+      "targetSha": "afa0d8c8aa706fe4eebd9d706ec9b2b80de51c4c",
+      "childRole": "releaseChecksCandidate",
+      "jobName": "Run package acceptance / Docker product acceptance (artifact-only) / Docker E2E targeted lanes (update-first-hop-compat-2026.12.6-beta.2)",
+      "reason": "Harness race: baseline updater started before the source Gateway released its startup SQLite maintenance lease; fixed on main by #216510."
+    },
+    {
+      "targetVersion": "2026.12.9-beta.1",
+      "targetSha": "afa0d8c8aa706fe4eebd9d706ec9b2b80de51c4c",
+      "childRole": "releaseChecksCandidate",
+      "jobName": "Run package acceptance / Verify package acceptance",
+      "reason": "Aggregate of the three waived first-hop harness-race lanes only."
+    },
+    {
+      "targetVersion": "2026.12.9-beta.1",
+      "targetSha": "afa0d8c8aa706fe4eebd9d706ec9b2b80de51c4c",
+      "childRole": "releaseChecksCandidate",
+      "jobName": "Verify release checks",
+      "reason": "Aggregate of the waived package-acceptance first-hop lanes only."
+    },
+    {
+      "targetVersion": "2026.12.9-beta.1",
+      "targetSha": "afa0d8c8aa706fe4eebd9d706ec9b2b80de51c4c",
+      "childRole": "normalCi",
+      "jobName": "checks-ui (2/3)",
+      "reason": "chat-transcript-duration test clock race (test-only); fix already on main in #215200."
+    },
+    {
+      "targetVersion": "2026.12.9-beta.1",
+      "targetSha": "afa0d8c8aa706fe4eebd9d706ec9b2b80de51c4c",
+      "childRole": "normalCi",
+      "jobName": "checks-node-compact-large-5 (node)",
+      "reason": "Cron trigger-script account-policy test hit its evaluation timeout on a hosted runner; passes locally."
+    },
+    {
+      "targetVersion": "2026.12.9-beta.1",
+      "targetSha": "afa0d8c8aa706fe4eebd9d706ec9b2b80de51c4c",
+      "childRole": "normalCi",
+      "jobName": "checks-node-compact-large-43 (node)",
+      "reason": "Discord CLI grant read integration test timed out on a hosted runner; passes locally."
+    },
+    {
+      "targetVersion": "2026.12.9-beta.1",
+      "targetSha": "afa0d8c8aa706fe4eebd9d706ec9b2b80de51c4c",
+      "childRole": "normalCi",
+      "jobName": "openclaw/ci-gate",
+      "reason": "Aggregate of the three waived test-only CI shard failures only."
+    }
+  ]
 }
