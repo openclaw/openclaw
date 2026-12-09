@@ -237,7 +237,7 @@ class HostAdmissionTests(unittest.TestCase):
             tempfile.TemporaryDirectory() as directory,
             mock.patch.object(aot.sys, "platform", "darwin"),
             mock.patch.object(aot, "platform") as host,
-            mock.patch.object(aot, "subprocess") as commands,
+            mock.patch.object(aot.subprocess, "check_output") as check_output,
             mock.patch.object(aot.shutil, "disk_usage") as disk_usage,
             mock.patch.dict(os.environ, {"MIN_MEMORY_GIB": "32"}),
             mock.patch("sys.stdout", new_callable=io.StringIO),
@@ -248,18 +248,31 @@ class HostAdmissionTests(unittest.TestCase):
             host.mac_ver.return_value = ("27.0", (), "arm64")
             host.platform.return_value = "macOS fixture"
             physical = 32 * aot.GIB
-            observation = "System-wide memory free percentage: 5%\n"
-            commands.check_output.side_effect = [str(physical).encode(), "Xcode fixture"] * 2
-            commands.run.return_value = subprocess.CompletedProcess(
-                ["memory_pressure", "-Q"], 1, stdout=observation
-            )
+            replies = {
+                ("sysctl", "-n", "hw.memsize"): str(physical).encode(),
+                ("xcodebuild", "-version"): "Xcode fixture",
+            }
+            check_output.side_effect = lambda argv, **kwargs: replies[tuple(argv)]
             disk_usage.return_value.free = 25 * aot.GIB
 
-            aot.admit(root)
-            record = json.loads((root / "evidence/host-admissions.jsonl").read_text())
-            self.assertEqual(record["physicalMemoryBytes"], physical)
-            self.assertEqual(record["memoryPressureReport"], observation)
-            self.assertEqual(record["memoryPressureExitCode"], 1)
+            probe = root / "memory_pressure"
+            probe.write_text(
+                '#!/bin/sh\nprintf "%s\\n" "$AOT_TEST_PRESSURE"\nexit "$AOT_TEST_PRESSURE_STATUS"\n',
+                encoding="utf-8",
+            )
+            probe.chmod(0o755)
+            os.environ["PATH"] = str(root) + os.pathsep + os.environ["PATH"]
+            for exit_code, percent in ((1, 5), (0, 5), (0, 80)):
+                with self.subTest(exit_code=exit_code, percent=percent):
+                    observation = f"System-wide memory free percentage: {percent}%"
+                    os.environ["AOT_TEST_PRESSURE"] = observation
+                    os.environ["AOT_TEST_PRESSURE_STATUS"] = str(exit_code)
+                    aot.admit(root)
+                    lines = (root / "evidence/host-admissions.jsonl").read_text().splitlines()
+                    record = json.loads(lines[-1])
+                    self.assertEqual(record["physicalMemoryBytes"], physical)
+                    self.assertEqual(record["memoryPressureReport"], observation + "\n")
+                    self.assertEqual(record["memoryPressureExitCode"], exit_code)
 
             os.environ["MIN_MEMORY_GIB"] = "33"
             with self.assertRaisesRegex(ValueError, "Physical RAM"):
