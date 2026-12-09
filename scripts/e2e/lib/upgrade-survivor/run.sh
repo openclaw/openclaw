@@ -2794,6 +2794,20 @@ if [ "$SCENARIO" = "legacy-operator-state" ]; then
   phase start-legacy-operator-mock start_legacy_operator_mock
 fi
 phase apply-baseline-config-recipe apply_baseline_config_recipe
+if [ "$SCENARIO" = "feishu-channel" ]; then
+  # Release-aware first-hop upgrades start at 2026.12.1. Record this fresh
+  # webhook with baseline Doctor before the updater adds historical-installation
+  # evidence and the launcher starts the candidate.
+  prepare_feishu_baseline="$(node --input-type=module -e '
+    import { compareReleaseVersions } from "./scripts/lib/release-version.mjs";
+    const comparison = compareReleaseVersions(process.argv[1], "2026.12.1");
+    if (comparison === null) throw new Error("Invalid Feishu baseline version: " + process.argv[1]);
+    console.log(comparison >= 0);
+  ' -- "$baseline_version")"
+  if [ "$prepare_feishu_baseline" = true ]; then
+    DOCTOR_LOG="$BASELINE_DOCTOR_LOG" phase prepare-feishu-webhook-baseline run_doctor
+  fi
+fi
 run_missing_load_path_fixture seed
 if [ "$SCENARIO" = "watchos-direct-node" ]; then
   phase configure-watchos-tls configure_watchos_tls_fixture
