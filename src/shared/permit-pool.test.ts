@@ -1,3 +1,4 @@
+import { getEventListeners } from "node:events";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { createPermitPool } from "./permit-pool.js";
 
@@ -27,6 +28,31 @@ it("removes cancelled and expired waiters without revoking acquired permits", as
   await expect(Promise.all([cancelled, expired])).resolves.toEqual([null, null]);
   expect(admitted).not.toHaveBeenCalled();
   release?.();
+  await releaseAcquired(next);
+});
+
+it("detaches a promoted waiter's cancellation and deadline while it holds the permit", async () => {
+  const pool = createPermitPool(1);
+  const owner = pool.tryAcquire();
+  const controller = new AbortController();
+  const onAbort = vi.fn();
+  controller.signal.addEventListener("abort", onAbort, { once: true });
+  const queued = pool.acquire({ signal: controller.signal, deadlineAtMs: Date.now() + 10 });
+  expect(getEventListeners(controller.signal, "abort")).toHaveLength(2);
+  expect(vi.getTimerCount()).toBe(1);
+
+  owner?.();
+  const promoted = await queued;
+  expect(promoted).toBeTypeOf("function");
+  expect(getEventListeners(controller.signal, "abort")).toEqual([onAbort]);
+  expect(vi.getTimerCount()).toBe(0);
+
+  const next = pool.acquire();
+  controller.abort();
+  await vi.advanceTimersByTimeAsync(10);
+  expect(onAbort).toHaveBeenCalledOnce();
+  expect(pool.pendingCount).toBe(1);
+  promoted?.();
   await releaseAcquired(next);
 });
 
