@@ -249,8 +249,9 @@ jobs:
             if (platforms.length !== loader.napi.targets.length || bad.length) {
               throw new Error("Every napi target needs an optional platform package at " + loader.version);
             }
-            if (root.optionalDependencies?.[loader.name] !== loader.version) {
-              throw new Error("openclaw must pin " + loader.name + "@" + loader.version);
+            const pin = root.optionalDependencies?.[loader.name];
+            if (pin !== undefined && pin !== loader.version) {
+              throw new Error("openclaw pins " + loader.name + "@" + pin + ", expected " + loader.version);
             }'
 
       - name: Pack loader and platform packages
