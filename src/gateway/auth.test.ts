@@ -18,6 +18,7 @@ import {
   authorizeHttpGatewayConnect,
   authorizeControlUiReadHttpGatewayConnect,
   authorizeWsControlUiGatewayConnect,
+  authorizeWsGatewayConnect,
   resolveGatewayAuth,
 } from "./auth.js";
 import { markGatewayIngressTransport } from "./ingress-attribution.js";
@@ -261,6 +262,19 @@ describe("gateway auth", () => {
       browserOriginPolicy: { requestHost: host, origin },
     });
     expect(result).toEqual(expected);
+  });
+
+  it("preserves none-mode WebSocket admission when Serve identity is enabled", async () => {
+    const whois = vi.fn(lookupTailscaleIdentity);
+    await expect(
+      authorizeWsControlUiGatewayConnect({
+        auth: { mode: "none", allowTailscale: true },
+        connectAuth: null,
+        req: createTailscaleForwardedReq(),
+        tailscaleWhois: whois,
+      }),
+    ).resolves.toEqual({ ok: true, method: "none" });
+    expect(whois).not.toHaveBeenCalled();
   });
 
   it("reports missing password config even when a token is configured", async () => {
@@ -571,6 +585,239 @@ describe("gateway auth", () => {
   });
 });
 
+describe("mixed Cloudflare Access and managed Tailscale Serve", () => {
+  const trustedProxy = {
+    userHeader: "cf-access-authenticated-user-email",
+    requiredHeaders: ["cf-access-jwt-assertion"],
+    allowLoopback: true,
+    allowUsers: ["alice@example.test"],
+  };
+  const auth = { mode: "trusted-proxy" as const, allowTailscale: true, trustedProxy };
+  const proxyOptions = { trustedProxies: ["127.0.0.1"] };
+
+  it("keeps Cloudflare's required headers and allowlist mandatory", async () => {
+    const cfReq = (headers: Record<string, string>) =>
+      request({ "x-forwarded-for": "203.0.113.5", ...headers });
+    const authorize = (headers: Record<string, string>) =>
+      authorizeWsControlUiGatewayConnect({
+        auth,
+        connectAuth: null,
+        req: cfReq(headers),
+        ...proxyOptions,
+      });
+    await expect(
+      authorize({
+        "cf-access-jwt-assertion": "signed-jwt-fixture",
+        "cf-access-authenticated-user-email": "alice@example.test",
+      }),
+    ).resolves.toMatchObject({ ok: true, method: "trusted-proxy", user: "alice@example.test" });
+    // Opting in to Serve must not add a Serve-specific Fetch Metadata
+    // requirement to existing Cloudflare-authenticated Control UI reads.
+    await expect(
+      authorizeControlUiReadHttpGatewayConnect({
+        auth,
+        connectAuth: null,
+        req: cfReq({
+          "cf-access-jwt-assertion": "signed-jwt-fixture",
+          "cf-access-authenticated-user-email": "alice@example.test",
+        }),
+        browserOriginPolicy: { requestHost: "gateway.local" },
+        ...proxyOptions,
+      }),
+    ).resolves.toMatchObject({ ok: true, method: "trusted-proxy", user: "alice@example.test" });
+
+    await expect(
+      authorize({ "cf-access-authenticated-user-email": "alice@example.test" }),
+    ).resolves.toEqual({
+      ok: false,
+      reason: "trusted_proxy_missing_header_cf-access-jwt-assertion",
+    });
+    await expect(
+      authorize({
+        "cf-access-jwt-assertion": "signed-jwt-fixture",
+        "cf-access-authenticated-user-email": "mallory@example.test",
+      }),
+    ).resolves.toEqual({ ok: false, reason: "trusted_proxy_user_not_allowed" });
+    await expect(
+      authorize({
+        "cf-access-jwt-assertion": "signed-jwt-fixture",
+      }),
+    ).resolves.toEqual({ ok: false, reason: "trusted_proxy_user_missing" });
+  });
+
+  it("rejects forged Cloudflare headers from an untrusted listener", async () => {
+    const req = request(
+      {
+        "x-forwarded-for": "203.0.113.5",
+        "cf-access-authenticated-user-email": "alice@example.test",
+        "cf-access-jwt-assertion": "attacker-controlled-assertion",
+      },
+      "10.0.0.99",
+    );
+    await expect(
+      authorizeWsControlUiGatewayConnect({
+        auth,
+        connectAuth: null,
+        req,
+        ...proxyOptions,
+      }),
+    ).resolves.toEqual({ ok: false, reason: "proxy_attribution_required" });
+  });
+
+  it("accepts verified managed Serve for operator UI without Cloudflare headers", async () => {
+    await expect(
+      authorizeWsControlUiGatewayConnect({
+        auth,
+        connectAuth: null,
+        req: createTailscaleForwardedReq(),
+        tailscaleWhois: lookupTailscaleIdentity,
+        ...proxyOptions,
+      }),
+    ).resolves.toMatchObject({ ok: true, method: "tailscale", user: "peter@github" });
+  });
+
+  it.each([
+    { name: "no whois identity", whois: async () => null, missingLogin: false },
+    {
+      name: "mismatched whois identity",
+      whois: async () => ({ login: "mallory@github", name: "Mallory" }),
+      missingLogin: false,
+    },
+    { name: "missing Serve identity header", whois: lookupTailscaleIdentity, missingLogin: true },
+  ])("rejects $name on managed Serve", async ({ whois, missingLogin }) => {
+    const req = createTailscaleForwardedReq();
+    if (missingLogin) {
+      delete req.headers["tailscale-user-login"];
+    }
+    await expect(
+      authorizeWsControlUiGatewayConnect({
+        auth,
+        connectAuth: null,
+        req,
+        tailscaleWhois: whois,
+        ...proxyOptions,
+      }),
+    ).resolves.toEqual({ ok: false, reason: "tailscale_user_missing" });
+  });
+
+  it("rejects forged Serve headers from the ordinary listener", async () => {
+    const whois = vi.fn(lookupTailscaleIdentity);
+    await expect(
+      authorizeWsControlUiGatewayConnect({
+        auth,
+        connectAuth: null,
+        req: createTailscaleForwardedReq(false),
+        trustedProxies: ["10.0.0.1"],
+        tailscaleWhois: whois,
+      }),
+    ).resolves.toEqual({ ok: false, reason: "proxy_attribution_required" });
+    expect(whois).not.toHaveBeenCalled();
+  });
+
+  it("respects allowTailscale=false and does not grant Serve to nodes or generic HTTP", async () => {
+    const whois = vi.fn(lookupTailscaleIdentity);
+    const authorize = authorizeWsControlUiGatewayConnect({
+      auth: { ...auth, allowTailscale: false },
+      connectAuth: null,
+      req: createTailscaleForwardedReq(),
+      tailscaleWhois: whois,
+      ...proxyOptions,
+    });
+    await expect(authorize).resolves.toMatchObject({ ok: false });
+    await expect(
+      authorizeWsGatewayConnect({
+        auth,
+        connectAuth: null,
+        req: createTailscaleForwardedReq(),
+        tailscaleWhois: whois,
+        ...proxyOptions,
+      }),
+    ).resolves.toEqual({
+      ok: false,
+      reason: "trusted_proxy_missing_header_cf-access-jwt-assertion",
+    });
+    await expect(
+      authorizeHttpGatewayConnect({
+        auth,
+        connectAuth: null,
+        req: createTailscaleForwardedReq(),
+        tailscaleWhois: whois,
+        ...proxyOptions,
+      }),
+    ).resolves.toEqual({
+      ok: false,
+      reason: "trusted_proxy_missing_header_cf-access-jwt-assertion",
+    });
+    expect(whois).not.toHaveBeenCalled();
+  });
+
+  it("limits repeated unverified Serve requests independently of valid identity", async () => {
+    const limiter = createSingleAttemptLimiter();
+    const reject = () =>
+      authorizeWsControlUiGatewayConnect({
+        auth,
+        connectAuth: null,
+        req: createTailscaleForwardedReq(),
+        tailscaleWhois: async () => null,
+        rateLimiter: limiter,
+        ...proxyOptions,
+      });
+    try {
+      await expect(reject()).resolves.toEqual({ ok: false, reason: "tailscale_user_missing" });
+      await expect(reject()).resolves.toMatchObject({ ok: false, reason: "rate_limited" });
+      await expect(
+        authorizeWsControlUiGatewayConnect({
+          auth,
+          connectAuth: null,
+          req: createTailscaleForwardedReq(),
+          tailscaleWhois: lookupTailscaleIdentity,
+          rateLimiter: limiter,
+          ...proxyOptions,
+        }),
+      ).resolves.toMatchObject({ ok: true, method: "tailscale" });
+      expect(limiter.check("100.64.0.1", "shared-secret").allowed).toBe(true);
+    } finally {
+      limiter.dispose();
+    }
+  });
+
+  it("applies same-origin browser protection to read-only Control UI HTTP", async () => {
+    const req = createTailscaleForwardedReq();
+    await expect(
+      authorizeControlUiReadHttpGatewayConnect({
+        auth,
+        connectAuth: null,
+        req,
+        tailscaleWhois: lookupTailscaleIdentity,
+        browserOriginPolicy: {
+          requestHost: req.headers.host,
+          fetchSite: "same-origin",
+        },
+        ...proxyOptions,
+      }),
+    ).resolves.toMatchObject({ ok: true, method: "tailscale" });
+
+    const crossSite = createTailscaleForwardedReq();
+    crossSite.headers.origin = "https://evil.example.test";
+    crossSite.headers["sec-fetch-site"] = "cross-site";
+    await expect(
+      authorizeControlUiReadHttpGatewayConnect({
+        auth,
+        connectAuth: null,
+        req: crossSite,
+        tailscaleWhois: lookupTailscaleIdentity,
+        browserOriginPolicy: {
+          requestHost: crossSite.headers.host,
+          origin: crossSite.headers.origin,
+          fetchSite: crossSite.headers["sec-fetch-site"],
+          allowedOrigins: ["*"],
+        },
+        ...proxyOptions,
+      }),
+    ).resolves.toEqual({ ok: false, reason: "origin_not_allowed" });
+  });
+});
+
 describe("trusted-proxy auth", () => {
   const trustedProxy = {
     userHeader: "x-forwarded-user",
@@ -725,6 +972,43 @@ describe("trusted-proxy auth", () => {
           },
         }),
       ).resolves.toEqual({ ok: false, reason: `trusted_proxy_access_${reason}` });
+    });
+
+    it("preserves Cloudflare JWT verification with independent managed Serve enabled", async () => {
+      const mixedAuth = { ...withAccessJwt(), allowTailscale: true };
+      const authorizeBrowser = (assertion: string) =>
+        authorizeWsControlUiGatewayConnect({
+          auth: mixedAuth,
+          connectAuth: null,
+          trustedProxies: ["10.0.0.1"],
+          req: request(
+            {
+              host: "gateway.local",
+              "x-forwarded-for": "203.0.113.10",
+              ...identityHeaders,
+              "cf-access-jwt-assertion": assertion,
+            },
+            "10.0.0.1",
+          ),
+        });
+      await expect(authorizeBrowser(jwt(userClaims))).resolves.toEqual({
+        ok: true,
+        method: "trusted-proxy",
+        user: "nick@example.com",
+      });
+      await expect(authorizeBrowser(jwt(userClaims, attackerKey.privateKey))).resolves.toEqual({
+        ok: false,
+        reason: "trusted_proxy_access_invalid",
+      });
+      await expect(
+        authorizeWsControlUiGatewayConnect({
+          auth: mixedAuth,
+          connectAuth: null,
+          req: createTailscaleForwardedReq(),
+          trustedProxies: ["127.0.0.1"],
+          tailscaleWhois: lookupTailscaleIdentity,
+        }),
+      ).resolves.toMatchObject({ ok: true, method: "tailscale", user: "peter@github" });
     });
 
     it("admits a verified user and keeps service tokens and outages distinct", async () => {
@@ -968,6 +1252,39 @@ it.each([undefined, "https://linked-claw.example.test"])(
     }
   },
 );
+
+// OpenClaw ID tunnel nodes use peer-key admission on the non-UI WebSocket
+// surface. Ambient Serve user identity must remain disallowed on that surface.
+it("preserves OpenClaw ID tunnel node admission on non-UI WebSockets", async () => {
+  const peerKey = `iroh:${"ab".repeat(32)}`;
+  const principal = { kind: "node" as const, peerKey };
+  setOpenClawIdTunnelPrincipalResolver(async () => principal);
+  const req = request({ host: "linked-claw.example.test" });
+  markGatewayIngressTransport(req, { kind: "openclaw-id-tunnel", peerKey, clientIp: "fd69::1" });
+  const options = {
+    auth: {
+      mode: "trusted-proxy" as const,
+      allowTailscale: true,
+      trustedProxy: { userHeader: "x-user", allowLoopback: true },
+    },
+    connectAuth: null,
+    req,
+    trustedProxies: ["127.0.0.1"],
+  };
+  try {
+    await expect(authorizeWsGatewayConnect(options)).resolves.toMatchObject({
+      ok: true,
+      method: "trusted-proxy",
+      openclawId: principal,
+    });
+    await expect(authorizeHttpGatewayConnect(options)).resolves.toMatchObject({
+      ok: false,
+      reason: "openclaw_id_node_role_required",
+    });
+  } finally {
+    setOpenClawIdTunnelPrincipalResolver(undefined);
+  }
+});
 
 it("allows owner ingress with definitions alone but refuses it with a named-role default", () => {
   const cfg: OpenClawConfig = {

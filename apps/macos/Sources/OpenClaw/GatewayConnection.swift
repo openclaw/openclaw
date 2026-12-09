@@ -411,7 +411,8 @@ actor GatewayConnection: Observable {
         params: [String: AnyCodable]?,
         timeoutMs: Double? = nil,
         retryTransportFailures: Bool = true,
-        preflightRoute: Route? = nil) async throws -> Data
+        preflightRoute: Route? = nil,
+        reportDeferredIdentityRejection: Bool = false) async throws -> Data
     {
         let shutdownGeneration = shutdownGeneration
         let endpoint = try await currentEndpoint()
@@ -429,7 +430,11 @@ actor GatewayConnection: Observable {
             activationBindingKey: self.configuredConnection?.activationBindingKey)
 
         do {
-            return try await client.request(method: method, params: params, timeoutMs: timeoutMs)
+            return try await client.request(
+                method: method,
+                params: params,
+                timeoutMs: timeoutMs,
+                reportDeferredIdentityRejection: reportDeferredIdentityRejection)
         } catch {
             try Task.checkCancellation()
             if GatewayCompatibilityIssue(error: error) != nil { throw error }

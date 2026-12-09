@@ -4,6 +4,12 @@ import OpenClawProtocol
 struct GatewayConnectFailureBackoff {
     private var milliseconds: Double = 500
     private var retryNotBefore: ContinuousClock.Instant?
+    private var identityRejection: GatewayConnectAuthError?
+
+    var deferredIdentityRejection: GatewayConnectAuthError? {
+        guard let retryNotBefore, ContinuousClock().now < retryNotBefore else { return nil }
+        return self.identityRejection
+    }
 
     var deadline: ContinuousClock.Instant? {
         self.retryNotBefore
@@ -12,6 +18,7 @@ struct GatewayConnectFailureBackoff {
     mutating func clear(deadline: ContinuousClock.Instant) {
         if self.retryNotBefore == deadline {
             self.retryNotBefore = nil
+            self.identityRejection = nil
         }
     }
 
@@ -29,6 +36,9 @@ struct GatewayConnectFailureBackoff {
             self.reset()
             return
         }
+        let rejection = error as? GatewayConnectAuthError
+        self.identityRejection = rejection?.detail == .authIdentityHeaderRequired && !pendingDeviceTokenRetry
+            ? rejection : nil
         let delayMs = pendingDeviceTokenRetry ? min(self.milliseconds, 250) : self.milliseconds
         let clock = ContinuousClock()
         self.retryNotBefore = clock.now.advanced(by: .milliseconds(Int64(delayMs.rounded(.up))))
@@ -38,6 +48,7 @@ struct GatewayConnectFailureBackoff {
     mutating func reset() {
         self.milliseconds = 500
         self.retryNotBefore = nil
+        self.identityRejection = nil
     }
 
     private static func isCancellation(_ error: Error) -> Bool {
