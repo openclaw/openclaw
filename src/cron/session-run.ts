@@ -6,7 +6,6 @@ import {
 } from "../auto-reply/reply/session-event-handoff.js";
 import { getLoadedChannelPluginForRead } from "../channels/plugins/registry-loaded.js";
 import { getRuntimeConfig } from "../config/config.js";
-import { isSessionRunFailureCurrent } from "../config/sessions/session-transcript-match.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 /** Scheduled shared-session turns use the ordinary reply admission and delivery owners. */
 import { isOperatorAuthorityUnavailable } from "../infra/operator-authority-error.js";
@@ -29,7 +28,6 @@ import { resolveCronAgentErrorClassification } from "./run-error-reason.js";
 import { appendCronJobScratchPrompt, buildCronCommandBody } from "./run-prompt.js";
 import { isCronScratchEffectivelyEmpty } from "./scratch-contract.js";
 import { readCronScratchSnapshot } from "./scratch-read.js";
-import { isChatRetryJob } from "./service/one-shot-schedule.js";
 import type { CronServiceDeps } from "./service/state.js";
 import { resolveCronDeliverySessionKey } from "./session-target.js";
 import { resolveCronJobsStorePathFromConfigAsync } from "./store.js";
@@ -132,30 +130,6 @@ export async function runCronSessionTurn(
       assertCurrent,
     });
     assertCurrent();
-    if (isChatRetryJob(job)) {
-      const current = await isSessionRunFailureCurrent({
-        cfg: params.cfg,
-        target: {
-          agentId: params.agentId,
-          sessionKey: params.sessionKey,
-          sessionId: expectedTarget.sessionId,
-          storePath: expectedTarget.storePath,
-        },
-        lifecycleRevision: expectedTarget.lifecycleRevision,
-        source: job.sourceConversation,
-        runId: job.declarationKey!.slice("chat-retry:".length),
-        signal: params.abortSignal,
-        assertCurrent,
-      });
-      if (!current) {
-        return {
-          status: "skipped",
-          error: "Scheduled continuation superseded by chat activity or Stop.",
-          errorClassification: { kind: "aborted" },
-          executionStarted: false,
-        };
-      }
-    }
     const admission = job.operatorSource ? await restoreOperator(params.abortSignal) : undefined;
     const requestedChat = delivery?.deliveryRequested && delivery.deliveryPlan.mode !== "webhook";
     const deliverySessionKey = resolveCronDeliverySessionKey(job);

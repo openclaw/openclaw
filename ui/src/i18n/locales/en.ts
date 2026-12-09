@@ -1509,8 +1509,6 @@ const startupEnglish = {
       tryAt: "Try at {time}",
       tryingAt: "Trying again at {time}",
       limitResetsAt: "limit resets at {time}",
-      scheduledRetryName: "Try again after usage limit",
-      retryScheduleUnavailable: "Couldn’t check scheduled retry. Try again.",
       startNewSession: "Start a new session",
       harnessUpdatePrompt:
         "My last message in another session failed with this error:\n\n{summary}\n\nDo the update it asks for on this machine, confirm the installed version, and tell me if I still need to restart the OpenClaw Gateway.",

@@ -43,7 +43,6 @@ import {
   type CronNotificationIntent,
   type ResolvedFailureAlert,
 } from "./notification-intents.js";
-import { isChatRetryJob } from "./one-shot-schedule.js";
 import type { CronJobPolicyContext, DeferredCronNotifications } from "./state.js";
 
 const DEFAULT_FAILURE_ALERT_AFTER = 1;
@@ -689,7 +688,7 @@ export function finalizeCronFailureNotifications(
     resolveFailureIncident(params.job);
     return;
   }
-  if (isChatRetryJob(params.job) || params.result.errorClassification?.kind === "aborted") {
+  if (params.result.errorClassification?.kind === "aborted") {
     return;
   }
   recordUnresolvedFailure(params.job, params.result.failureNotificationDetail);

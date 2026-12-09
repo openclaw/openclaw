@@ -224,6 +224,21 @@ export function normalizeChatSendRequest(params: {
   ) {
     return reject("Provider continuation no longer matches the reviewed input.");
   }
+  if (p.retryAt !== undefined && !p.retryOf) {
+    return reject("A timed retry requires the failed-run identity.");
+  }
+  if (
+    p.retryOf &&
+    (p.idempotencyKey !== `retry:${p.retryOf}` ||
+      p.intent ||
+      p.queueMode ||
+      p.attachments?.length ||
+      p.systemInputProvenance ||
+      p.systemProvenanceReceipt ||
+      p.message.trim().startsWith("/"))
+  ) {
+    return reject("Retry must use its failed-run identity and an ordinary continuation.");
+  }
   const suppressCommandInterpretation = p.suppressCommandInterpretation === true;
   // Agent-authored widget prompts are conversational text with the operator's
   // click as their only human gesture; they can never become commands or

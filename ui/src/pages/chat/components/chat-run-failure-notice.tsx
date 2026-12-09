@@ -1,3 +1,4 @@
+import type { JSX } from "@solidjs/web";
 import { createMemo, createSignal, Match, onSettled, Show, Switch } from "solid-js";
 import type { ControlUiSurfaceProps } from "../../../../../src/plugin-sdk/control-ui.js";
 import {
@@ -20,7 +21,9 @@ import { readVisibleTime } from "../../../lib/reactive/visible-clock.ts";
 import { PluginSurface } from "../../../plugins/control-ui-view.solid.tsx";
 import { openModelProviderSettings } from "../../model-providers/navigation.ts";
 import { ChatRetryStatus } from "./chat-retry-status.tsx";
-import { ChatScheduledRetry, type ScheduledRetryLine } from "./chat-scheduled-retry.tsx";
+import type { ChatThreadProps } from "./chat-thread-interactions.ts";
+
+type ScheduledRetryLine = { waiting: boolean; resetAt: number; time: string; control: JSX.Element };
 
 let nextPanelId = 0;
 // A rejected key or billing problem is fixed under Models, not by another attempt.
@@ -52,33 +55,51 @@ type FailureNoticeProps = {
   onRetry?: () => void;
   retryTarget?: { sessionKey: string; agentId: string; runId: string };
   onStartNewSession?: () => void;
-  sessionModelRevision?: string;
+  retryTimer?: ChatThreadProps["retryTimer"];
 };
 
 export function ChatRunFailureNotice(props: FailureNoticeProps) {
-  return (
-    <Show
-      when={
-        props.onRetry &&
-        props.cause?.failoverReason === "rate_limit" &&
-        props.cause.rateLimitResetAt !== undefined &&
-        props.retryTarget
-      }
-      fallback={<FailureLine {...props} />}
-    >
-      {(target) => (
-        <ChatScheduledRetry
-          sessionKey={target().sessionKey}
-          agentId={target().agentId}
-          runId={target().runId}
-          sessionModelRevision={props.sessionModelRevision}
-          resetAt={props.cause!.rateLimitResetAt!}
+  const schedule = createMemo((): ScheduledRetryLine | undefined => {
+    const resetAt = props.cause?.rateLimitResetAt;
+    const target = props.retryTarget;
+    const timer = props.retryTimer;
+    if (
+      !props.onRetry ||
+      !target ||
+      !timer ||
+      resetAt === undefined ||
+      props.cause?.failoverReason !== "rate_limit"
+    ) {
+      return undefined;
+    }
+    const waiting = timer.runId === target.runId;
+    if (!waiting && resetAt <= readVisibleTime(1_000)) {
+      return undefined;
+    }
+    const time = new Date(resetAt).toLocaleTimeString(undefined, {
+      hour: "numeric",
+      minute: "2-digit",
+    });
+    return {
+      waiting,
+      resetAt,
+      time,
+      control: (
+        <button
+          type="button"
+          class="btn btn--sm btn--ghost chat-run-failure__retry"
+          title={new Date(resetAt).toLocaleString()}
+          onClick={() => (waiting ? timer.cancel() : timer.schedule(target.runId, resetAt))}
         >
-          {(schedule) => <FailureLine {...props} schedule={schedule()} />}
-        </ChatScheduledRetry>
-      )}
-    </Show>
-  );
+          <Show when={!waiting}>
+            <Icon name="clock" />
+          </Show>
+          {waiting ? t("common.cancel") : t("chat.recovery.tryAt", { time })}
+        </button>
+      ),
+    };
+  });
+  return <FailureLine {...props} schedule={schedule()} />;
 }
 
 function FailureLine(props: FailureNoticeProps & { schedule?: ScheduledRetryLine }) {

@@ -37,6 +37,7 @@ export async function requestChatSend(
     agentId?: string;
     queueMode?: QueueMode;
     intent?: ChatSendIntent;
+    retry?: { runId: string; resetAt?: number };
     useTalkSettings?: true;
     sessionId?: string;
     replyToId?: string;
@@ -114,6 +115,7 @@ export async function requestChatSend(
         ...(params.mentions?.length ? { mentions: params.mentions } : {}),
         ...(params.useTalkSettings ? { useTalkSettings: true } : {}),
         ...(params.intent ? { intent: params.intent } : {}),
+        ...(params.retry ? { retryOf: params.retry.runId, retryAt: params.retry.resetAt } : {}),
         deliver: false,
         ...(params.replyToId ? { replyToId: params.replyToId } : {}),
         ...(params.queueMode ? { queueMode: params.queueMode } : {}),

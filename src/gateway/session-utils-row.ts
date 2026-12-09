@@ -10,7 +10,6 @@ import { resolveFastModeState } from "../agents/fast-mode.js";
 import type { AgentHarnessSessionRuntimeOwnership } from "../agents/harness/types.js";
 import type { ModelCatalogEntry } from "../agents/model-catalog.types.js";
 import { resolveModelContextWindowProfile } from "../agents/model-context-window.js";
-import { resolveSessionSubmittedModelRef } from "../agents/session-model-ref.js";
 import { buildSubagentRunReadIndexFromRuns } from "../agents/subagents/registry/subagent-registry-queries.js";
 import { readLiveSessionSubagentYieldWait } from "../agents/subagents/registry/subagent-registry-read.js";
 import { buildSessionSwarmSummary } from "../agents/subagents/registry/subagent-session-swarm-summary.js";
@@ -503,7 +502,6 @@ export function materializeSessionRow(
     }).mode,
     ...definedSessionRowField("modelProvider", input.rowModelIdentity.provider),
     ...definedSessionRowField("model", input.rowModelIdentity.model),
-    ...definedSessionRowField("lastSubmittedModel", resolveSessionSubmittedModelRef(entry)),
     ...definedSessionRowField("modelDisplayName", input.thinkingProjection.catalogEntry?.name),
     ...definedSessionRowField(
       "modelOverrideSource",

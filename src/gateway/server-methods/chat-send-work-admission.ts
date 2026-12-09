@@ -592,7 +592,7 @@ export function assertChatSendExclusiveAdmission(
   request: NormalizedChatSendRequest,
   session: PreparedChatSendSession,
 ): void {
-  if (!request.goalOperation && !request.providerReviewAcknowledgment) {
+  if (!request.goalOperation && !request.providerReviewAcknowledgment && !request.p.retryOf) {
     return;
   }
   const { storePath, sessionKey, backingSessionId, activeRunScopeKey } = session;
@@ -608,7 +608,7 @@ export function assertChatSendExclusiveAdmission(
     })
   ) {
     throw new Error(
-      request.providerReviewAcknowledgment
+      request.providerReviewAcknowledgment || request.p.retryOf
         ? "The session still has active work. Review its status before continuing."
         : "goal-session-busy",
     );

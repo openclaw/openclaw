@@ -1,9 +1,9 @@
 import path from "node:path";
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import type { SessionTranscriptEventMatch } from "../../sessions/transcript-visible-record.js";
+import { readRunFailureCause } from "../../shared/run-failure-notice.js";
 import { resolveOpenClawAgentSqlitePath } from "../../state/openclaw-agent-db.paths.js";
 import { captureOpenClawStateWorkerContext } from "../../state/openclaw-state-worker-context.js";
-import type { OpenClawConfig } from "../types.openclaw.js";
 import { hasSessionActiveAutoModelFallback } from "./model-override-provenance.js";
 import type {
   SessionTranscriptReadScope,
@@ -21,6 +21,7 @@ import type { SessionTranscriptMatchCaller } from "./session-history-read.types.
 import { isSessionTranscriptProjectionUnavailableError } from "./session-transcript-projection-error.js";
 import { withSessionHistoryWorkerDatabase } from "./session-transcript-worker-runtime.js";
 import { captureSessionTranscriptStorageEnvironment } from "./transcript-target-binding.js";
+import type { SessionEntry } from "./types.js";
 
 /** Disk reads and matching belong to the existing read-only history worker. */
 export async function findTranscriptEvent(
@@ -84,32 +85,34 @@ export async function findTranscriptEvent(
 
 export async function isSessionRunFailureCurrent(params: {
   target: SessionTranscriptRuntimeScope;
-  cfg: OpenClawConfig;
-  lifecycleRevision?: string;
-  source?: { sessionId: string; lifecycleRevision?: string };
+  resolveModel: (
+    entry: SessionEntry | undefined,
+  ) => Promise<{ provider: string; model: string } | undefined>;
   runId: string;
+  resetAt?: number;
   signal?: AbortSignal;
   assertCurrent: () => void;
 }): Promise<boolean> {
-  const { target, source } = params;
-  const { resolveSessionModelRef, resolveSessionSubmittedModelRef } =
-    await import("../../agents/session-model-ref.js");
+  const { target } = params;
+  const { resolveSessionSubmittedModelRef } = await import("../../agents/session-model-ref.js");
   const entry = await readSessionEntryReadOnlyInWorker(target, params.assertCurrent);
   const submitted = resolveSessionSubmittedModelRef(entry);
-  const selected = resolveSessionModelRef(params.cfg, entry, target.agentId);
+  const selected = params.resetAt === undefined ? undefined : await params.resolveModel(entry);
   const latest = asOptionalRecord(
     (await findTranscriptEvent(target, { kind: "latest" }, params.signal))?.event,
   );
   params.assertCurrent();
+  const details = asOptionalRecord(latest?.details);
+  const cause = readRunFailureCause(details?.cause);
   return (
     !entry?.abortedLastRun &&
-    (hasSessionActiveAutoModelFallback(entry) ||
-      (submitted?.provider === selected?.provider && submitted?.model === selected?.model)) &&
-    (!source ||
-      (source.sessionId === target.sessionId &&
-        source.lifecycleRevision === params.lifecycleRevision)) &&
     latest?.type === "custom_message" &&
     latest.customType === "run-failed-before-reply" &&
-    asOptionalRecord(latest.details)?.runId === params.runId
+    details?.runId === params.runId &&
+    (params.resetAt === undefined ||
+      (cause?.rateLimitResetAt === params.resetAt &&
+        Date.now() >= params.resetAt &&
+        (hasSessionActiveAutoModelFallback(entry) ||
+          (submitted?.provider === selected?.provider && submitted?.model === selected?.model))))
   );
 }

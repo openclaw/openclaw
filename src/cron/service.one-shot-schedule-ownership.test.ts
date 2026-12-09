@@ -669,38 +669,3 @@ it("recovers an overdue interrupted replacement without deleting it", async () =
     cron.stop();
   }
 });
-
-it("runs a scheduled chat continuation only once after failure", async () => {
-  const runSessionEvent = vi
-    .fn<NonNullable<CronServiceDeps["runSessionEvent"]>>()
-    .mockResolvedValue({ status: "error", error: "503 overloaded" });
-  const sendCronFailureAlert = vi.fn<NonNullable<CronServiceDeps["sendCronFailureAlert"]>>(
-    async ({ onDeliverySettled }) => onDeliverySettled({ delivered: true, status: "delivered" }),
-  );
-  const runCronFailureRepair = vi.fn<NonNullable<CronServiceDeps["runCronFailureRepair"]>>();
-  const { cron } = createCron({
-    runSessionEvent,
-    sendCronFailureAlert,
-    runCronFailureRepair,
-    cronConfig: { failureAlert: { enabled: true, after: 1 } },
-  });
-  try {
-    await cron.start();
-    cron.pauseScheduling();
-    const job = await addOneShot(cron, "Scheduled chat retry", clock.clock.now(), {
-      declarationKey: "chat-retry:failed-turn",
-      agentId: "main",
-      sessionTarget: "session:agent:main:retry-proof",
-      deleteAfterRun: true,
-      owner: { agentId: "main", sessionKey: "agent:main:retry-proof" },
-    });
-    await cron.run(job.id, "due");
-    clock.setTime(clock.clock.now() + 600_000);
-    await cron.run(job.id, "due");
-    expect(runSessionEvent).toHaveBeenCalledTimes(1);
-    expect(sendCronFailureAlert).not.toHaveBeenCalled();
-    expect(runCronFailureRepair).not.toHaveBeenCalled();
-  } finally {
-    cron.stop();
-  }
-});

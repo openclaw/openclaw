@@ -457,6 +457,8 @@ export const ChatSendParamsSchema = closedObject({
   ),
   workContext: Type.Optional(ChatWorkContextSchema),
   intent: Type.Optional(ChatSendIntentSchema),
+  retryOf: Type.Optional(NonEmptyString),
+  retryAt: Type.Optional(Type.Integer({ minimum: 1 })),
   // Resolve the server-configured run preferences for a split Talk turn.
   useTalkSettings: Type.Optional(Type.Literal(true)),
   thinking: Type.Optional(Type.String()),

@@ -1,6 +1,7 @@
 import { captureSessionMcpRuntimeRetirement } from "../../agents/agent-bundle-mcp-manager-cleanup.js";
 import { captureExecRequestCancellation } from "../../agents/bash-process-control.js";
 import type { SubagentRequestSessionOrigin } from "../../agents/subagents/registry/subagent-exec-request-ownership.js";
+import { markSessionAbortTarget } from "../../config/sessions/session-accessor.js";
 import { getAgentEventLifecycleGeneration } from "../../infra/agent-events.js";
 import { isCurrentSessionControllerTurnInput } from "../../sessions/session-controller.context.js";
 import type { ReplyOperation } from "../../sessions/session-controller.contracts.js";
@@ -43,6 +44,7 @@ import {
 } from "./chat-abort-authorization.js";
 import type { ChatSessionAbortParams, ChatSessionAbortResult } from "./chat-abort-runtime.types.js";
 import { createSessionAbortPersistence } from "./session-abort-persistence.js";
+import { emitSessionsChanged } from "./session-change-event.js";
 
 /** Resolve once at the cancellation boundary; persist captured partials only after Stop. */
 export function prepareChatSessionAbort(
@@ -454,6 +456,35 @@ export function prepareChatSessionAbort(
         return cancel();
       },
       afterParent,
+      recordAbortTarget: async () => {
+        if (
+          !result.aborted &&
+          canRunLifecycleCleanup &&
+          !selectedRunId &&
+          params.stopSource === "client-session" &&
+          params.announceRunStopped &&
+          session?.entry?.status === "failed"
+        ) {
+          const stopped = await markSessionAbortTarget({
+            scope: {
+              agentId: session.agentId,
+              sessionKey: session.canonicalKey,
+              storePath: session.storePath,
+            },
+            expectedTarget: session.entry,
+          });
+          if (stopped?.persisted === false) {
+            throw new Error(stopped.persistenceError ?? "Could not save the Stop request.");
+          }
+          if (stopped?.persisted) {
+            emitSessionsChanged(params.context, {
+              sessionKey: session.canonicalKey,
+              agentId: session.agentId,
+              reason: "abort",
+            });
+          }
+        }
+      },
     } satisfies Omit<SessionStopRequest, "source" | "mutation">;
     stopExecution =
       params.stopSource === "mutation"

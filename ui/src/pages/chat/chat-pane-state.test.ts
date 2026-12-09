@@ -435,6 +435,7 @@ describe("failed run recovery actions", () => {
       canSend: true,
       isCurrent: () => current,
       latestFailedRunId: () => "run-a",
+      retry: state.handleSendChat,
     });
     actions.onRetryRun?.("old-run");
     expect(state.handleSendChat).not.toHaveBeenCalled();
@@ -459,6 +460,7 @@ describe("failed run recovery actions", () => {
         canSend: false,
         isCurrent: () => true,
         latestFailedRunId: () => "run-a",
+        retry: state.handleSendChat,
       }),
     ).toEqual({ onRetryRun: undefined });
   });

@@ -46,8 +46,9 @@ import { ChatConversationMobile } from "./components/chat-conversation-presentat
 import { isImageLightboxEvent, openInlineChatImage } from "./components/chat-image-lightbox.ts";
 import { ChatLazyBoundary } from "./components/chat-lazy-boundary.tsx";
 import { ChatPullRequests } from "./components/chat-pull-requests.tsx";
-import { ChatSelectionAnnotations } from "./components/chat-selection-annotations.tsx";
+import { createChatRetryTimer } from "./components/chat-scheduled-retry.tsx";
 import "../../components/resizable-divider.ts";
+import { ChatSelectionAnnotations } from "./components/chat-selection-annotations.tsx";
 import {
   getTranscriptState,
   toggleTranscriptSearch,
@@ -414,9 +415,17 @@ function ChatContent(input: {
   });
   const presentation = createMemo(() => projectPresentation(input.props.presented ?? true));
   const presented = () => presentation().read();
+  const retry = createChatRetryTimer(
+    () => input.sessionChat ?? input.props,
+    presented,
+    () => {
+      const current = gateway?.read();
+      return `${current?.connectionRevision}:${current?.snapshot.phase}:${current?.snapshot.client?.connectionGeneration}`;
+    },
+  );
   const frame = createMemo(() => {
     return createChatViewFrame(
-      input.sessionChat ?? input.props,
+      merge(input.sessionChat ?? input.props, retry),
       (replacement) => {
         const replacementElement = replacement && replacementComposer.read();
         const footer = getComposerFooter();
@@ -431,21 +440,25 @@ function ChatContent(input: {
       },
       // This view mounts only while its pane's question source exists.
       input.questions.source()!.asyncQuestions,
-      () => input.props,
+      () => merge(input.props, retry),
     );
   });
-  const viewProps = () => ({
-    questions: input.questions,
-    props: input.props,
-    frame: frame(),
-    // Full chat owns these in Details; the assistant dock has no fallback cards.
-    showComposerSessionCards: !input.props.detailsEnabled && !input.props.hideComposerSessionCards,
-    presented: presented(),
-    application,
-    bindTranscriptViewport,
-    getTranscriptElement,
-    getScrollToLatestElement,
-  });
+  const viewProps = () => {
+    const props = merge(input.props, retry);
+    return {
+      questions: input.questions,
+      props,
+      frame: frame(),
+      // Full chat owns these in Details; the assistant dock has no fallback cards.
+      showComposerSessionCards:
+        !input.props.detailsEnabled && !input.props.hideComposerSessionCards,
+      presented: presented(),
+      application,
+      bindTranscriptViewport,
+      getTranscriptElement,
+      getScrollToLatestElement,
+    };
+  };
   const historyMessage = () => {
     const state = frame().historyLoadState;
     return state?.phase === "failed" ? state.message : "";

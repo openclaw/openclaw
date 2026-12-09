@@ -9,7 +9,6 @@ import type { SessionEntry } from "../config/sessions/types.js";
 import { createInternalHookEvent, triggerInternalHook } from "../hooks/internal-hooks.js";
 import { getAgentRunContext } from "../infra/agent-run-registry.js";
 import { throwCollectedErrors } from "../infra/error-graph-internal.js";
-import { getPluginRuntimeGatewayRequestScope } from "../plugins/runtime/gateway-request-scope.js";
 import {
   type ReplyOperation,
   type CapturedSessionControllerEffect,
@@ -518,16 +517,6 @@ function resolveStopOutcome(
 /** Applies the source policy to one captured, caller-authorized stop request. */
 export function stopSession(request: SessionStopRequest): SessionStopExecution {
   const sourcePolicy = SESSION_STOP_POLICY[request.source];
-  const scope = getPluginRuntimeGatewayRequestScope();
-  const explicitStop = ["channel-user", "client-session", "client-run", "talk"].includes(
-    request.source,
-  );
-  const gateway = explicitStop
-    ? scope?.resolveGatewayContext
-      ? scope.resolveGatewayContext()
-      : scope?.context
-    : undefined;
-  const retryOwner = gateway?.localEmbedded ? undefined : gateway?.cron;
   const policy =
     request.source === "mutation"
       ? {
@@ -612,18 +601,6 @@ export function stopSession(request: SessionStopRequest): SessionStopExecution {
         const hookContext = request.hookContext;
         if (!hookContext) {
           throw new Error(`Stop source ${request.source} requires command hook context`);
-        }
-        if (retryOwner && gateway) {
-          const { resolveSessionAgentId } = await import("../agents/agent-scope.js");
-          const { removePendingChatRetries } = await import("../cron/job-session-bindings.js");
-          await removePendingChatRetries({
-            cron: retryOwner,
-            agentId: resolveSessionAgentId({
-              config: gateway.getRuntimeConfig(),
-              sessionKey: hookContext.sessionKey,
-            }),
-            sessionKey: hookContext.sessionKey,
-          });
         }
         request.assertCurrent?.();
         await triggerInternalHook(
