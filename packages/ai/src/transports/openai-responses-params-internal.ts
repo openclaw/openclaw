@@ -19,7 +19,6 @@ import { clampMaxTokensToModel } from "../providers/simple-options.js";
 import { prepareSystemPrompt } from "../utils/system-prompt-cache-boundary.js";
 import { hasMutableModelPayloadHook } from "./model-request-body.js";
 import { usesNativeOpenAICodexResponsesBackend } from "./openai-completions-compat.js";
-import type { OpenAIResponsesReplayMode } from "./openai-responses-compaction-replay.js";
 import {
   OPENAI_CODEX_RESPONSES_DEFAULT_INSTRUCTIONS,
   OPENAI_CODEX_RESPONSES_EMPTY_INPUT_TEXT,
@@ -27,6 +26,7 @@ import {
   type OpenAIResponsesOptions,
   type OpenAIResponsesRequestParams,
 } from "./openai-responses-contracts.js";
+import type { OpenAIResponsesReplayMode } from "./openai-responses-item-recovery.js";
 import {
   applyOpenAIResponsesPayloadPolicy,
   resolveOpenAIResponsesPayloadPolicy,
@@ -84,27 +84,16 @@ function buildOpenAIResponsesInstructionsText(context: Context): string | undefi
   return prepareSystemPrompt(context.systemPrompt, context.preparedSystemPrompt).instructions;
 }
 
-// xAI /responses/compact needs the system prompt first in input, not instructions:
-// https://docs.x.ai/developers/advanced-api-usage/context-compaction
-export function buildOpenAIResponsesCompactSystemMessage(model: Model, instructions: string) {
-  const compat = getCompat(model);
-  const role = model.reasoning && compat.supportsDeveloperRole ? "developer" : "system";
-  return buildResponsesInputMessage(role, [{ type: "input_text", text: instructions }]);
-}
-
 export function buildOpenAIResponsesParams(
   model: Model,
   context: Context,
   options: OpenAIResponsesOptions | undefined,
   metadata?: Record<string, string>,
-  replayMode: OpenAIResponsesReplayMode = "checkpoint",
-  retainUserProvenance = false,
+  replayMode?: OpenAIResponsesReplayMode,
   onItemRecovery?: () => void,
-  nativeCompactEndpoint = false,
 ) {
   const payloadPolicy = resolveOpenAIResponsesPayloadPolicy(model, {
     storeMode: "transport-default",
-    nativeCompactEndpoint,
   });
   const policyAllowsReplayIds =
     payloadPolicy.explicitStore !== false && !payloadPolicy.shouldStripStore;
@@ -118,7 +107,6 @@ export function buildOpenAIResponsesParams(
     mutableInput: hasMutableModelPayloadHook(options?.onPayload),
     sessionId: options?.sessionId,
     replayMode,
-    retainUserProvenance,
     onItemRecovery,
   };
   const messages = convertResponsesMessages(

@@ -218,3 +218,10 @@ Operator approval notifications can deep-link to a [standalone approval document
 - Opening an approval document requires the same gateway auth as the rest of the Control UI (token/password, Tailscale Serve identity, or trusted-proxy identity); credentials are never part of the approval URL.
 - When Control UI serving is disabled, requests to the namespace return `404` instead of falling through to plugin handlers.
 - Signing in on an approval document is ephemeral for that page: it does not overwrite the gateway selection or settings saved by the full Control UI in the same browser.
+
+For an OpenClaw configuration change, **Review change** opens the complete
+pending request. The card shows a bounded summary and marks shortened text.
+The review document loads the full reviewer-safe text for that exact approval
+and proposal hash; invisible characters appear as visible escapes. If the
+pending request is no longer available, refresh the page or deny the request.
+Resolved approvals retain their existing summary and outcome.

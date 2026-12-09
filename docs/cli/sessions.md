@@ -95,7 +95,10 @@ configured agent roots or a templated `session.store` root. Legacy selector
 paths must resolve inside the agent root; symlinks and out-of-root paths are
 skipped.
 
-`openclaw sessions --all-agents --json`:
+`openclaw sessions --all-agents --json` (selected session fields):
+
+`modelProvider` identifies the provider, and `model` contains that provider's model ID.
+Model IDs can contain slashes.
 
 ```json
 {
@@ -111,8 +114,18 @@ skipped.
   "hasMore": false,
   "activeMinutes": null,
   "sessions": [
-    { "agentId": "main", "key": "agent:main:main", "model": "openai/gpt-5.6-sol" },
-    { "agentId": "work", "key": "agent:work:main", "model": "anthropic/claude-sonnet-4-6" }
+    {
+      "agentId": "main",
+      "key": "agent:main:main",
+      "modelProvider": "openai",
+      "model": "gpt-5.6-sol"
+    },
+    {
+      "agentId": "work",
+      "key": "agent:work:main",
+      "modelProvider": "anthropic",
+      "model": "claude-sonnet-4-6"
+    }
   ]
 }
 ```
@@ -192,6 +205,12 @@ without proof that its environment is gone, the session remains unarchived;
 wait for the placement to settle, then retry. Agent main sessions remain
 protected. Already archived sessions are successful no-ops. Use `--dry-run` to
 validate every key and preview the result without changing session state.
+
+If a reply, terminal, or worker cannot finish stopping, Archive reports the
+blocker and leaves the session and its saved files available. Follow the
+recovery step in the error before archiving again. A Gateway administrator can
+use the reported run or claim ID to look up the stalled cleanup in
+[`openclaw logs`](/cli/logs).
 
 Archive reasons are assigned automatically and displayed as human-readable text
 in the Control UI. Explicit archive commands record `manual`; maintenance-owned

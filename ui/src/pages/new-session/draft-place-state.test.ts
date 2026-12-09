@@ -608,13 +608,13 @@ describe("DraftPlaceState repository selection", () => {
     async (projectSelected) => {
       const { state, browser } = createRepositoryFixture({ workspaceGit: true, unavailable: true });
       if (projectSelected) {
-        vi.spyOn(browser, "selectedProject").mockReturnValue({
+        const project = {
           id: "workspace",
           displayName: "Workspace",
           repoRoot: "/workspace",
-          source: "workspace",
-        });
-        browser.selectProject({ kind: "local", id: "workspace" });
+          source: "workspace" as const,
+        };
+        browser.selectProject({ kind: "local", project });
       }
 
       state.adoptAgentDefaults();

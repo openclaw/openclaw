@@ -44,6 +44,7 @@ export type TranscriptsSessionEntry = {
 export type TranscriptArtifactKind = "all" | "metadata" | "summary" | "transcript";
 
 export type MaterializedTranscriptArtifacts = {
+  unreadableSummaryJson?: true;
   sessionDir: string;
   metadataPath: string;
   transcriptPath: string;

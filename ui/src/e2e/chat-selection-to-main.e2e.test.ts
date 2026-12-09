@@ -7,6 +7,7 @@ import {
   installMockGateway,
 } from "../test-helpers/control-ui-e2e.ts";
 import { waitForChatScrollIdle } from "./chat-flow.test-support.ts";
+import { selectTextAndReleasePointer } from "./chat-presentation.test-support.ts";
 import { createControlUiE2eSuite } from "./control-ui-e2e-suite.test-support.ts";
 import { catalog, pluginModule } from "./native-plugin-ui.test-support.ts";
 import { pollText, pollValue, pollCount } from "./new-session-page.test-support.ts";
@@ -108,14 +109,7 @@ async function selectText(text: Locator) {
   await waitForChatScrollIdle(text.page());
   await text.scrollIntoViewIfNeeded();
   await waitForChatScrollIdle(text.page());
-  await text.evaluate((element) => {
-    const range = document.createRange();
-    range.selectNodeContents(element);
-    const selection = window.getSelection();
-    selection?.removeAllRanges();
-    selection?.addRange(range);
-  });
-  await text.dispatchEvent("pointerup", { button: 0, pointerType: "mouse" });
+  await selectTextAndReleasePointer(text);
 }
 
 suite.define(() => {

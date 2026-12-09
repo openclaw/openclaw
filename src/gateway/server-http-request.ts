@@ -449,6 +449,12 @@ export function createGatewayHttpRequestHandler(
         handleProviderOAuthCallback(req, res),
       );
       addAdmittedStage(
+        scopedRequestPath === "/api/chat/video-upload" ||
+          scopedRequestPath === `${controlUiRouteBasePath}/api/chat/video-upload`,
+        async () => (await import("./chat-video-upload.js")).receiveChatVideo(req, res, clients),
+        "video-upload",
+      );
+      addAdmittedStage(
         scopedRequestPath.startsWith(ARTIFACT_DOWNLOAD_PATH) ||
           (controlUiRouteBasePath.length > 0 &&
             scopedRequestPath.startsWith(`${controlUiRouteBasePath}${ARTIFACT_DOWNLOAD_PATH}`)),
@@ -485,7 +491,10 @@ export function createGatewayHttpRequestHandler(
         (await getEmbeddingsHttpModule()).handleOpenAiEmbeddingsHttpRequest(req, res, routeAuth),
       );
       addAdmittedStage(scopedRequestPath === "/tools/invoke", async () =>
-        (await getToolsInvokeHttpModule()).handleToolsInvokeHttpRequest(req, res, operatorAuth()),
+        (await getToolsInvokeHttpModule()).handleToolsInvokeHttpRequest(req, res, {
+          ...operatorAuth(),
+          isStartupPluginRuntimeReady: opts.isStartupPluginRuntimeReady,
+        }),
       );
       addAdmittedStage(/^\/sessions\/[^/]+\/kill$/.test(scopedRequestPath), async () =>
         (await getSessionKillHttpModule()).handleSessionKillHttpRequest(req, res, routeAuth),
@@ -605,13 +614,12 @@ export function createGatewayHttpRequestHandler(
       addAdmittedStage(
         configSnapshot.mcp?.apps?.enabled === true &&
           (mcpAppRoute === "shell" || mcpAppRoute === "view"),
-        async () => {
-          const standalone = await getMcpAppStandaloneModule();
-          return await standalone.handleMcpAppStandaloneHttpRequest(req, res, {
+        async () =>
+          (await getMcpAppStandaloneModule()).handleMcpAppStandaloneHttpRequest(req, res, {
             sandboxPort: configSnapshot.mcp?.apps?.sandboxPort,
             sandboxOrigin: configSnapshot.mcp?.apps?.sandboxOrigin,
-          });
-        },
+            policyContext: opts.getGatewayRequestContext?.(),
+          }),
       );
       // Core and recovery routes run first, then plugin routes, then read-only Control UI
       // surfaces. Non-GET requests the SPA does not claim reach the startup 503 before final 404.

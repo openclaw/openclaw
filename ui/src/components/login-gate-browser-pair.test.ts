@@ -154,9 +154,9 @@ describe("browser pairing", () => {
 
   it("explains administrator pairing on the Gateway host", async () => {
     const gate = await mountWaitingGate();
-    expect(gate.element.textContent).toContain("Run on the Gateway host");
+    expect(gate.element.textContent).toContain("Run on the computer running OpenClaw");
     expect(gate.element.textContent).toContain("administrator access");
-    expect(gate.element.textContent).toContain("not a guest invitation");
+    expect(gate.element.textContent).toContain("Never share the code");
     expect(gate.element.querySelector(".login-gate__command--hero code")?.textContent).toBe(
       "openclaw pair work:ABCD-EFGH",
     );

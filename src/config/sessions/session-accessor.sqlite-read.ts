@@ -39,10 +39,10 @@ import {
   toDatabaseOptions,
   type ResolvedTranscriptReadScope,
 } from "./session-accessor.sqlite-scope.js";
-import { loadTranscriptEventRowsAfterSeqInDatabase } from "./session-accessor.sqlite-transcript-incremental-read.js";
 import {
   findTranscriptEventInRows,
   readLatestAssistantTextFromDatabase,
+  readTranscriptEventAtSeqInTransaction,
   readTranscriptHeaderFromDatabase,
 } from "./session-accessor.sqlite-transcript-metadata-read.js";
 import { canRebasePreparedAssistantInTransaction } from "./session-accessor.sqlite-transcript-parent.js";
@@ -72,13 +72,15 @@ import {
   transcriptEventResetNavigationSql,
 } from "./transcript-payload.js";
 
+export { readTranscriptEventAtSeqInTransaction };
+
 export type SqliteTranscriptSnapshotRow = {
   eventJson: string;
   seq: number;
 };
 
 export type SqliteTranscriptSnapshotState =
-  | { kind: "current"; rows: SqliteTranscriptSnapshotRow[] }
+  | { kind: "current"; digest: SqliteTranscriptSnapshotDigest }
   | { kind: "stale" };
 
 export type SqliteTranscriptStorageRow = SqliteTranscriptSnapshotRow & {
@@ -258,16 +260,6 @@ export function loadTranscriptHeaderSync(scope: SessionTranscriptReadScope): unk
   return readTranscriptHeaderFromDatabase(database, resolved.sessionId);
 }
 
-/** Loads additive transcript rows after one durable sequence checkpoint. */
-export function loadTranscriptEventRowsAfterSeqSync(
-  scope: SessionTranscriptReadScope,
-  afterSeq: number,
-): SessionTranscriptEventRow[] {
-  const resolved = resolveSqliteTranscriptReadScope(scope);
-  const database = openOpenClawAgentDatabase(toDatabaseOptions(resolved));
-  return loadTranscriptEventRowsAfterSeqInDatabase(database, resolved.sessionId, afterSeq);
-}
-
 /** Reads one checkpoint row so incremental consumers can reject transcript rewrites. */
 export function readTranscriptEventAtSeqSync(
   scope: SessionTranscriptReadScope,
@@ -278,28 +270,6 @@ export function readTranscriptEventAtSeqSync(
   return readHotSessionTranscriptSnapshot(database, resolved.sessionId, "checkpoint", () => {
     return readTranscriptEventAtSeqInTransaction(database, resolved.sessionId, seq);
   });
-}
-
-/** Reads one raw row within the caller's already validated transcript snapshot. */
-export function readTranscriptEventAtSeqInTransaction(
-  database: Pick<OpenClawAgentDatabase, "db">,
-  sessionId: string,
-  seq: number,
-): SessionTranscriptEventRow | undefined {
-  const row = executeSqliteQueryTakeFirstSync(
-    database.db,
-    getSessionKysely(database.db)
-      .selectFrom("transcript_events")
-      .select(["event_json", "event_zstd", "event_utf8_bytes", "seq"])
-      .where("session_id", "=", sessionId)
-      .where("seq", "=", seq),
-  );
-  return row
-    ? {
-        event: JSON.parse(readTranscriptPayload(row)) as TranscriptEvent,
-        seq: sqliteNumber(row.seq),
-      }
-    : undefined;
 }
 
 /** Select the same fenced rows for synchronous materialization and worker transfer. */
@@ -369,12 +339,12 @@ function readTranscriptEventsFromDatabase<T>(
 export function readTranscriptSnapshot(
   database: Pick<OpenClawAgentDatabase, "db">,
   sessionId: string,
-): { events: TranscriptEvent[]; rows: SqliteTranscriptSnapshotRow[] } {
-  const rows = readTranscriptEventRows(database, sessionId);
-  return {
-    events: rows.map((row) => JSON.parse(row.eventJson) as TranscriptEvent),
-    rows,
-  };
+): { events: TranscriptEvent[]; digest: SqliteTranscriptSnapshotDigest } {
+  const events: TranscriptEvent[] = [];
+  const digest = readTranscriptEventRowsDigest(database, sessionId, (row) => {
+    events.push(JSON.parse(row.eventJson) as TranscriptEvent);
+  });
+  return { events, digest };
 }
 
 /** Reads canonical transcript text without parsing JSON for snapshot comparison. */
@@ -409,7 +379,34 @@ function visitTranscriptEventRows(
   });
 }
 
-export type SqliteTranscriptSnapshotDigest = { count: number; sha256: string };
+export type SqliteTranscriptSnapshotDigest = {
+  count: number;
+  lastSeq: number | null;
+  sha256: string;
+};
+
+const emptyTranscriptSnapshotDigest: SqliteTranscriptSnapshotDigest = {
+  count: 0,
+  lastSeq: null,
+  sha256: createHash("sha256").update("openclaw-transcript-snapshot-v1").digest("hex"),
+};
+
+export function createEmptySqliteTranscriptSnapshotDigest(): SqliteTranscriptSnapshotDigest {
+  return { ...emptyTranscriptSnapshotDigest };
+}
+
+export function appendSqliteTranscriptSnapshotDigestRow(
+  digest: SqliteTranscriptSnapshotDigest,
+  row: SqliteTranscriptSnapshotRow,
+): SqliteTranscriptSnapshotDigest {
+  return {
+    count: digest.count + 1,
+    lastSeq: row.seq,
+    sha256: createHash("sha256")
+      .update(JSON.stringify([digest.sha256, digest.count, row.seq, row.eventJson]))
+      .digest("hex"),
+  };
+}
 
 /** Keep byte/sequence stale-write checks without retaining the discarded transcript. */
 export function readTranscriptEventRowsDigest(
@@ -417,14 +414,30 @@ export function readTranscriptEventRowsDigest(
   sessionId: string,
   visit?: (row: SqliteTranscriptSnapshotRow) => void,
 ): SqliteTranscriptSnapshotDigest {
-  const hash = createHash("sha256");
-  let count = 0;
+  let digest = createEmptySqliteTranscriptSnapshotDigest();
   visitTranscriptEventRows(database, sessionId, (row) => {
-    hash.update(JSON.stringify([row.seq, row.eventJson]));
-    count++;
+    digest = appendSqliteTranscriptSnapshotDigestRow(digest, row);
     visit?.(row);
   });
-  return { count, sha256: hash.digest("hex") };
+  return digest;
+}
+
+/** Extends a snapshot already verified in this transaction with only newly appended rows. */
+export function extendSqliteTranscriptDigest(
+  database: Pick<OpenClawAgentDatabase, "db">,
+  sessionId: string,
+  previous: SqliteTranscriptSnapshotDigest,
+): SqliteTranscriptSnapshotDigest {
+  let digest = previous;
+  visitTranscriptEventRows(
+    database,
+    sessionId,
+    (row) => {
+      digest = appendSqliteTranscriptSnapshotDigestRow(digest, row);
+    },
+    previous.lastSeq ?? undefined,
+  );
+  return digest;
 }
 
 export function assertSqliteTranscriptDigestUnchanged(
@@ -432,13 +445,54 @@ export function assertSqliteTranscriptDigestUnchanged(
   sessionId: string,
   expected: SqliteTranscriptSnapshotDigest,
 ): void {
-  const current = readTranscriptEventRowsDigest(database, sessionId);
-  if (current.count !== expected.count || current.sha256 !== expected.sha256) {
+  if (!isSqliteTranscriptDigestUnchanged(database, sessionId, expected)) {
     throw new SqliteTranscriptMutationConflictError(sessionId);
   }
 }
 
+export function isSqliteTranscriptDigestUnchanged(
+  database: Pick<OpenClawAgentDatabase, "db">,
+  sessionId: string,
+  expected: SqliteTranscriptSnapshotDigest,
+): boolean {
+  const current = readTranscriptEventRowsDigest(database, sessionId);
+  return (
+    current.count === expected.count &&
+    current.lastSeq === expected.lastSeq &&
+    current.sha256 === expected.sha256
+  );
+}
+
 /** Reads exact transcript storage rows for guarded doctor rewrites. */
+export function readTranscriptStorageRowsDigest(
+  database: OpenClawAgentDatabase,
+  sessionId: string,
+  visit?: (row: SqliteTranscriptStorageRow) => void,
+): SqliteTranscriptSnapshotDigest {
+  return readHotSessionTranscriptSnapshot(database, sessionId, "storage rows", () => {
+    const hash = createHash("sha256");
+    let count = 0;
+    let lastSeq: number | null = null;
+    const query = getSessionKysely(database.db)
+      .selectFrom("transcript_events")
+      .select(["created_at", "event_json", "event_zstd", "event_utf8_bytes", "seq"])
+      .where("session_id", "=", sessionId)
+      .orderBy("seq", "asc");
+    for (const row of iterateSqliteQuerySync(database.db, query)) {
+      const storageRow = {
+        createdAt: sqliteNumber(row.created_at),
+        eventJson: readTranscriptPayload(row),
+        seq: sqliteNumber(row.seq),
+      };
+      hash.update(JSON.stringify([storageRow.createdAt, storageRow.eventJson, storageRow.seq]));
+      count++;
+      lastSeq = storageRow.seq;
+      visit?.(storageRow);
+    }
+    return { count, lastSeq, sha256: hash.digest("hex") };
+  });
+}
+
 export function readTranscriptStorageRows(
   database: OpenClawAgentDatabase,
   sessionId: string,
@@ -483,7 +537,12 @@ export function findTranscriptEventInDatabase(
   {
     malformed = "skip",
     diagnostics,
-  }: { malformed?: "skip" | "throw"; diagnostics?: SessionTranscriptMatchDiagnostics } = {},
+    afterSeq,
+  }: {
+    malformed?: "skip" | "throw";
+    diagnostics?: SessionTranscriptMatchDiagnostics;
+    afterSeq?: number;
+  } = {},
 ): { event: TranscriptEvent } | undefined {
   return readHotSessionTranscriptSnapshot(database, sessionId, "match", () => {
     const events = getSessionKysely(database.db)
@@ -492,13 +551,13 @@ export function findTranscriptEventInDatabase(
     const selection = navigationMatch
       ? transcriptEventNavigationSql(database.db)
       : transcriptEventJsonSql(database.db);
-    for (const row of iterateSqliteQuerySync(
-      database.db,
-      events
-        .select(["seq", selection.as("event_json")])
-        .select((eb) => eb("navigation_json", "is not", null).as("projected"))
-        .orderBy("seq", "desc"),
-    )) {
+    let query = events
+      .select(["seq", selection.as("event_json")])
+      .select((eb) => eb("navigation_json", "is not", null).as("projected"));
+    if (afterSeq !== undefined) {
+      query = query.where("seq", ">", afterSeq);
+    }
+    for (const row of iterateSqliteQuerySync(database.db, query.orderBy("seq", "desc"))) {
       if (diagnostics) {
         diagnostics.rowsVisited++;
         if (row.projected) {
@@ -534,6 +593,7 @@ export function findAssistantTranscriptEventInDatabase(
   database: Pick<OpenClawAgentDatabase, "db">,
   sessionId: string,
   idempotencyKey?: string,
+  afterSeq?: number,
 ): { event: TranscriptEvent } | undefined {
   const matches = (event: TranscriptEvent) => {
     const message = readTranscriptEventMessage(event);
@@ -542,7 +602,7 @@ export function findAssistantTranscriptEventInDatabase(
       (idempotencyKey === undefined || message.idempotencyKey === idempotencyKey)
     );
   };
-  return findTranscriptEventInDatabase(database, sessionId, matches, matches);
+  return findTranscriptEventInDatabase(database, sessionId, matches, matches, { afterSeq });
 }
 
 export function readTranscriptEventMessage(
@@ -558,29 +618,4 @@ export function readTranscriptEventId(event: TranscriptEvent): string | undefine
 
 export function readEventTimestamp(event: unknown): number | undefined {
   return parseDateFirstTimestampMs(asOptionalRecord(event)?.timestamp);
-}
-
-export function isSqliteTranscriptSnapshotUnchanged(
-  database: OpenClawAgentDatabase,
-  sessionId: string,
-  expected: readonly SqliteTranscriptSnapshotRow[],
-): boolean {
-  const current = readTranscriptEventRows(database, sessionId);
-  return (
-    current.length === expected.length &&
-    current.every(
-      (row, index) =>
-        row.seq === expected[index]?.seq && row.eventJson === expected[index]?.eventJson,
-    )
-  );
-}
-
-export function assertSqliteTranscriptSnapshotUnchanged(
-  database: OpenClawAgentDatabase,
-  sessionId: string,
-  expected: readonly SqliteTranscriptSnapshotRow[],
-): void {
-  if (!isSqliteTranscriptSnapshotUnchanged(database, sessionId, expected)) {
-    throw new SqliteTranscriptMutationConflictError(sessionId);
-  }
 }

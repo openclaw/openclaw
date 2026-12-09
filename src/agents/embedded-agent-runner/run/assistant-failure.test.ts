@@ -3,18 +3,27 @@ import type { AddressInfo } from "node:net";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { Context } from "../../../../packages/ai/src/types.js";
 import { projectProviderError } from "../../../../packages/ai/src/utils/provider-error.js";
+import {
+  buildExternalRunFailureReply,
+  resolveReplyFailureSummary,
+} from "../../../auto-reply/reply/agent-runner-failure-reply.js";
 import type { OpenClawConfig } from "../../../config/types.openclaw.js";
+import { formatErrorMessage } from "../../../infra/errors.js";
 import {
   type AssistantMessage,
   PROVIDER_FAILURE_WITH_OUTPUT_ERROR_CODE,
   PROVIDER_POST_DISPATCH_AMBIGUITY_ERROR_CODE,
 } from "../../../llm/types.js";
+import type { OpenClawPluginDefinition } from "../../../plugins/types.js";
 import { buildRealtimeVoiceAgentErrorProviderResult } from "../../../talk/agent-run-control.js";
+import { loadBundledPluginFacade } from "../../../test-utils/bundled-plugin-public-surface.js";
 import { withEnvAsync } from "../../../test-utils/env.js";
+import { createCapturedPluginRegistration } from "../../../test-utils/plugin-registration.js";
 import { buildAgentRunTerminalOutcomeFromLifecycleEvent } from "../../agent-run-terminal-outcome.js";
 import { createApiKeyCredential } from "../../auth-profiles/credential-fixtures.test-support.js";
 import { classifyAssistantFailoverReason } from "../../embedded-agent-helpers/assistant-message-failures.js";
 import { FailoverError } from "../../failover-error.js";
+import { resolveReplyFailoverFacts } from "../../failover/request-error-facts.js";
 import { runWithModelFallback } from "../../model-fallback-runner.js";
 import { resolveAgentRunErrorLifecycleFields } from "../../run-termination.js";
 import {
@@ -30,6 +39,7 @@ import {
   makeAssistantFailureInput,
   type AssistantFailureInput,
 } from "./assistant-failure.test-support.js";
+import { resolveAuthProfileFailureReason } from "./auth-profile-failure-policy.js";
 import { resolveEmbeddedRunAttemptTerminalState } from "./terminal-outcome.js";
 
 const providerRuntimeMocks = vi.hoisted(() => ({
@@ -282,6 +292,119 @@ describe("handleEmbeddedAssistantFailure", () => {
     expect(fixture.advanceAuthProfile).not.toHaveBeenCalled();
     expect(fixture.maybeMarkAuthProfileFailure).not.toHaveBeenCalled();
   });
+
+  it("shows a refused local Ollama as not responding in the reply", async () => {
+    const input = makeAssistantFailureInput(
+      {
+        provider: "ollama",
+        model: "local-test",
+        content: [],
+        errorMessage: "connect ECONNREFUSED",
+        errorCode: "ECONNREFUSED",
+        errorType: "local_daemon_connection_refused",
+      },
+      { fallbackConfigured: false },
+    );
+    input.providerOwner = {
+      id: "ollama",
+      classifyFailoverReason: (error) =>
+        error.errorType === "local_daemon_connection_refused" ? "route_unavailable" : undefined,
+    };
+    const error = await runWithModelFallback({
+      cfg: {},
+      provider: "ollama",
+      model: "local-test",
+      skipAuthProfileRuntime: true,
+      run: async () => {
+        await handleEmbeddedAssistantFailure(input);
+        throw new Error("expected the refused route to surface");
+      },
+    }).catch((err: unknown) => err);
+    const message = formatErrorMessage(error);
+    const failoverFacts = resolveReplyFailoverFacts(error, message);
+    expect(
+      buildExternalRunFailureReply(
+        { message, error },
+        {
+          failoverFacts,
+          failureSummary: resolveReplyFailureSummary({ error, message, facts: failoverFacts }),
+        },
+      ).text,
+    ).toBe("Ollama isn’t responding. Check that it’s running.");
+  });
+
+  it.each(["none", "succeeds", "fails"] as const)(
+    "surfaces model memory failure or falls back without rotating or cooling credentials (fallback=%s)",
+    async (fallback) => {
+      const fallbackConfigured = fallback !== "none";
+      const input = makeAssistantFailureInput(
+        {
+          provider: "ollama",
+          model: "local-test",
+          content: [],
+          errorMessage: "500 Internal Server Error",
+          errorBody: JSON.stringify({
+            error: "model requires more system memory (10.2 GiB) than is available (5.1 GiB)",
+            private: "PRIVATE_MEMORY_CANARY",
+          }),
+        },
+        { fallbackConfigured, profileId: "ollama:primary" },
+      );
+      // Exercise the real credential-health policy, not the fixture's null stub.
+      input.failover.resolveAuthProfileFailureReason = (failoverReason, options) =>
+        resolveAuthProfileFailureReason({ failoverReason, ...options });
+      input.failover.advanceAuthProfile = vi.fn(async () => true);
+      const candidates: string[] = [];
+      const result = await runWithModelFallback({
+        cfg: {},
+        provider: "ollama",
+        model: "local-test",
+        fallbacksOverride: fallbackConfigured ? ["fallback/small"] : [],
+        skipAuthProfileRuntime: true,
+        run: async (provider, model) => {
+          candidates.push(`${provider}/${model}`);
+          if (provider === "fallback") {
+            if (fallback === "fails") {
+              throw new FailoverError("503 FALLBACK_RAW_CANARY", {
+                provider,
+                model,
+                reason: "server_error",
+                status: 503,
+                userMessage: "FALLBACK_COPY_CANARY",
+                providerAuthoredUserMessage: true,
+              });
+            }
+            return "Fallback answered";
+          }
+          await handleEmbeddedAssistantFailure(input);
+          throw new Error("Expected memory failure to leave the current model immediately");
+        },
+      }).catch((error: unknown) => error);
+      expect(input.failover.advanceAuthProfile).not.toHaveBeenCalled();
+      expect(input.failover.maybeMarkAuthProfileFailure).not.toHaveBeenCalled();
+      expect(candidates).toEqual(
+        fallbackConfigured ? ["ollama/local-test", "fallback/small"] : ["ollama/local-test"],
+      );
+      if (fallback === "succeeds") {
+        expect(result).toMatchObject({
+          outcome: "completed",
+          provider: "fallback",
+          model: "small",
+          result: "Fallback answered",
+        });
+        return;
+      }
+      expect(result).toBeInstanceOf(FailoverError);
+      if (!(result instanceof FailoverError)) {
+        throw new Error("Expected a classified failure");
+      }
+      expect(result.reason).toBe(fallback === "fails" ? "server_error" : "route_unavailable");
+      const reply = buildExternalRunFailureReply({ message: result.message, error: result });
+      expect(reply.text).toContain("ran out of memory");
+      expect(reply.text).toContain("smaller model");
+      expect(reply.text).not.toMatch(/10\.2|5\.1|CANARY|Internal Server Error/);
+    },
+  );
 
   it("surfaces storage failure without replaying the run or rotating credentials", async () => {
     const fixture = makeExhaustedCredentialFailureInput();
@@ -692,6 +815,55 @@ describe("handleEmbeddedAssistantFailure", () => {
 });
 
 describe("assistant failure fallback guards", () => {
+  beforeEach(() => {
+    providerRuntimeMocks.classifyProviderFailoverSignalWithPlugin.mockReset();
+  });
+
+  it.each(["Model is not cached at", "Model file is damaged or incomplete at"])(
+    "surfaces llama.cpp cache repair once without empty-error retries: %s",
+    async (problem) => {
+      const { default: plugin } = await loadBundledPluginFacade<{
+        default: OpenClawPluginDefinition;
+      }>({ pluginId: "llama-cpp", artifactBasename: "index.js" });
+      const { api, providers } = createCapturedPluginRegistration({ id: "llama-cpp" });
+      plugin.register?.(api);
+      const errorMessage =
+        `${problem} /models/chat.gguf. ` +
+        "Run openclaw models auth login --provider llama-cpp --method local to download and verify the model.";
+      const input = makeAssistantFailureInput(
+        {
+          provider: "llama-cpp",
+          model: "qwen3.5-4b-q4_k_m",
+          content: [],
+          errorMessage,
+        },
+        { fallbackConfigured: false },
+      );
+      input.providerOwner = providers.find((provider) => provider.id === "llama-cpp");
+      expect(input.providerOwner).toBeDefined();
+      providerRuntimeMocks.classifyProviderFailoverSignalWithPlugin.mockImplementation(
+        ({ context }) => input.providerOwner?.classifyFailoverReason?.(context),
+      );
+      await expect(handleEmbeddedAssistantFailure(input)).rejects.toMatchObject({
+        reason: "model_not_found",
+        userMessage: errorMessage,
+        providerAuthoredUserMessage: true,
+      });
+      expect(input.traceAttempts).toEqual([
+        {
+          provider: "llama-cpp",
+          model: "qwen3.5-4b-q4_k_m",
+          result: "error",
+          reason: "model_not_found",
+          stage: "assistant",
+          status: 404,
+        },
+      ]);
+      expect(input.preparedRuntime.maybeRefreshRuntimeAuthForAuthError).not.toHaveBeenCalled();
+      expect(input.failover.maybeMarkAuthProfileFailure).not.toHaveBeenCalled();
+    },
+  );
+
   async function failureFor(input: AssistantFailureInput): Promise<FailoverError> {
     const failure: unknown = await handleEmbeddedAssistantFailure(input).catch(
       (error: unknown) => error,

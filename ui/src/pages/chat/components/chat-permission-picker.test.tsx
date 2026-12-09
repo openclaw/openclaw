@@ -237,3 +237,26 @@ it.each(["guarded", "read-only"] as const)(
     ).toEqual(mode === "guarded" ? ["read-only", "guarded"] : ["read-only"]);
   },
 );
+
+it("shows the next-turn note only while the active run keeps its mode", async () => {
+  const [appliesNextTurn, setAppliesNextTurn] = createSignal(true);
+  const { container } = mountSolid(() => (
+    <ChatPermissionPicker
+      mode="guarded"
+      canSelectFull
+      appliesNextTurn={appliesNextTurn()}
+      onSelect={() => {}}
+    />
+  ));
+  flush();
+  container.querySelector<HTMLButtonElement>("[data-chat-permission-select]")!.click();
+  const menu = container.querySelector<HTMLElement>('[role="menu"]')!;
+  await waitForSolid(() =>
+    expect(menu.querySelector("[data-chat-permission-next-turn]")?.textContent).toBe(
+      "Applies from the next turn.",
+    ),
+  );
+  setAppliesNextTurn(false);
+  flush();
+  expect(menu.querySelector("[data-chat-permission-next-turn]")).toBeNull();
+});

@@ -10,6 +10,7 @@ import type { createSubsystemLogger } from "../../logging/subsystem.js";
 import {
   getWebhookLegacyListener,
   isLegacyPluginRouteHandoff,
+  markPluginHttpRequestClientIp,
   permitsLegacyPluginRoute,
 } from "../../plugins/http-legacy-listener.js";
 import {
@@ -202,21 +203,28 @@ function createPluginRouteRuntimeScope(params: {
 }): PluginRouteRuntimeScope {
   const ingress = getRemoteControlUiIngressContext(params.req);
   assertRemoteControlUiIngressCurrent(ingress);
+  if (params.gatewayRequestClientIp) {
+    markPluginHttpRequestClientIp(params.req, params.gatewayRequestClientIp);
+  }
+  // A route without Gateway auth has no caller: its work runs as a polling channel's does.
   const requestAuth = params.route.auth === "gateway" ? params.gatewayRequestAuth : undefined;
-  const runtimeScopes =
-    params.route.auth !== "gateway"
-      ? []
-      : requestAuth?.controlUiPluginGrant
-        ? params.gatewayRequestOperatorScopes!
-        : params.route.gatewayRuntimeScopeSurface === "trusted-operator"
-          ? resolvePluginRouteRuntimeOperatorScopes(params.req, requestAuth!, "trusted-operator")
-          : params.gatewayRequestOperatorScopes!;
-  const runtimeClient = createPluginRouteRuntimeClient(
-    runtimeScopes,
-    params.gatewayRequestClientIp,
-    requestAuth,
-    ingress,
-  );
+  const runtimeClient =
+    params.route.auth === "gateway"
+      ? createPluginRouteRuntimeClient(
+          requestAuth?.controlUiPluginGrant
+            ? params.gatewayRequestOperatorScopes!
+            : params.route.gatewayRuntimeScopeSurface === "trusted-operator"
+              ? resolvePluginRouteRuntimeOperatorScopes(
+                  params.req,
+                  requestAuth!,
+                  "trusted-operator",
+                )
+              : params.gatewayRequestOperatorScopes!,
+          params.gatewayRequestClientIp,
+          requestAuth,
+          ingress,
+        )
+      : undefined;
   const operatorAccessAuthority = runtimeClient?.internal?.operatorAccessAuthority;
   const hasCurrentClientAuthority = () =>
     hasCurrentRemoteControlUiIngress(ingress) &&

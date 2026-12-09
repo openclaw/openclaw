@@ -19,6 +19,7 @@ import {
 } from "../process/gateway-work-admission.js";
 import { findExternalContentFrames } from "../security/external-content.js";
 import { expectNoCalls } from "../test-utils/mock-call-assertions.js";
+import { normalizeSessionDeliveryState } from "../utils/delivery-context.shared.js";
 import { NodeRegistry } from "./node-registry.js";
 import * as nodeEventSource from "./server-node-event-source.js";
 import type { NodeEvent, NodeEventContext } from "./server-node-events-types.js";
@@ -738,6 +739,12 @@ describe("agent request events", () => {
       } else if (phase === "agent dispatch") {
         dispatch.mockImplementationOnce(() => gate.promise);
       } else {
+        lookupSession.mockReturnValueOnce(
+          buildSessionLookup("agent:main:suspend-agent", {
+            lastChannel: "telegram",
+            lastTo: "123",
+          }),
+        );
         sendBatch.mockImplementationOnce(async () => {
           await gate.promise;
           return sentDurableMessageBatchResult;
@@ -755,9 +762,7 @@ describe("agent request events", () => {
           : nodeEvent("agent.request", {
               message: "finish before suspension",
               sessionKey: "agent:main:suspend-agent",
-              ...(phase === "receipt delivery"
-                ? { deliver: true, receipt: true, channel: "telegram", to: "123" }
-                : {}),
+              ...(phase === "receipt delivery" ? { deliver: true, receipt: true } : {}),
             }),
       );
 
@@ -828,19 +833,29 @@ describe("agent request events", () => {
   });
 
   it.each([false, true])(
-    "delivers only through the current session route (available: %s)",
+    "uses the complete stored route and Gateway receipt despite node overrides (available: %s)",
     async (available) => {
       if (available) {
         lookupSession.mockReturnValueOnce(
           buildSessionLookup("agent:main:main", {
             sessionId: "sid-current",
-            lastChannel: "telegram",
-            lastTo: "123",
+            delivery: normalizeSessionDeliveryState({
+              context: { channel: "telegram", to: "123", accountId: "work", threadId: 42 },
+            }),
           }),
         );
       }
       const { request, warn } = nodeFixture("node-route");
-      await request({ message: "summarize this", deliver: true });
+      await request({
+        message: "summarize this",
+        deliver: true,
+        receipt: true,
+        receiptText: "node-chosen receipt",
+        channel: "telegram",
+        to: "424242",
+        accountId: "other",
+        threadId: "other-thread",
+      });
       expect(dispatch).toHaveBeenCalledTimes(1);
       const opts: unknown = dispatch.mock.calls[0]?.[0];
       expect(opts).toMatchObject({
@@ -849,11 +864,23 @@ describe("agent request events", () => {
         deliver: available,
         channel: available ? "telegram" : undefined,
         to: available ? "123" : undefined,
+        accountId: available ? "work" : undefined,
+        threadId: available ? 42 : undefined,
       });
+      await waitForFast(() => expect(sendBatch).toHaveBeenCalledTimes(available ? 1 : 0));
       if (available) {
         expect(opts).toMatchObject({ runId: "sid-current", sessionId: "sid-current" });
+        expect(sendBatch).toHaveBeenCalledWith(
+          expect.objectContaining({
+            channel: "telegram",
+            to: "123",
+            accountId: "work",
+            threadId: 42,
+            payloads: [{ text: "Just received your iOS share + request, working on it." }],
+          }),
+        );
       } else {
-        expect(warn).toHaveBeenCalledTimes(1);
+        expect(warn).toHaveBeenCalledTimes(2);
         expect(String(warn.mock.calls[0]?.[0])).toContain(
           "agent delivery disabled node=node-route",
         );

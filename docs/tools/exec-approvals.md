@@ -126,13 +126,17 @@ not that the command may have run.
 ## Settings and storage
 
 Approval policy lives in the selected shared state database on the execution host.
-For SQLite, `OPENCLAW_STATE_DIR` selects the state directory; otherwise the default
-OpenClaw state directory is used:
+For SQLite, `OPENCLAW_STATE_DIR` selects the state directory. When it is unset,
+OpenClaw uses the active profile's state directory (`~/.openclaw` for the default
+profile or `~/.openclaw-<profile>` for a named profile such as
+`OPENCLAW_PROFILE=work`).
 
 ```text
 $OPENCLAW_STATE_DIR/state/openclaw.sqlite#exec_approvals_config
-# otherwise
+# Default profile without an override
 ~/.openclaw/state/openclaw.sqlite#exec_approvals_config
+# Named profile without an override
+~/.openclaw-<profile>/state/openclaw.sqlite#exec_approvals_config
 ```
 
 The `#exec_approvals_config` suffix is a display locator for the singleton row,
@@ -167,9 +171,9 @@ display; it cannot authorize execution.
 Socket paths and authentication tokens live separately in the local
 `client/credentials.sqlite` store under the resolved client state root. They never
 enter the shared policy row or its compare-and-swap hash. The default approval
-socket follows that local root:
-`$OPENCLAW_STATE_DIR/exec-approvals.sock`, or
-`~/.openclaw/exec-approvals.sock` when the variable is unset.
+socket is `$OPENCLAW_STATE_DIR/exec-approvals.sock` when the variable is set.
+Otherwise, `exec-approvals.sock` is in the active profile's state directory
+(`~/.openclaw` or `~/.openclaw-<profile>`).
 
 The native policy cutover does not change the shared schema or move policy data.
 Keep the app and local CLI compatible when updating or rolling back. An older
@@ -506,6 +510,10 @@ Patterns can be resolved binary path globs or bare command-name globs.
 Bare names match only commands invoked through `PATH`, so `rg` can match
 `/opt/homebrew/bin/rg` when the command is `rg`, but **not** `./rg` or
 `/tmp/rg`. Use a path glob to trust one specific binary location.
+For `host=node`, the Gateway checks node allowlists without its own `PATH`, so a
+bare command such as `git push` never matches a node allowlist entry. Have the agent
+invoke the binary by its path, for example `/opt/homebrew/bin/git push`, or
+choose **Always allow here** on the approval card.
 
 Saved policies that still use the legacy `agents.default` key or `commandText`
 fields are not converted on load. OpenClaw refuses them until
@@ -522,6 +530,13 @@ Examples:
 - `~/path/to/**/bin/peekaboo`
 - `~/.local/bin/*`
 - `/opt/homebrew/bin/rg`
+
+Ordinary spaces, tabs, and line feeds remain eligible for automatic allowlist
+matching. Commands with syntax the parser cannot fully analyze cannot satisfy
+automatic allowlist matching, but OpenClaw still checks the commands it recovers
+for protected operations before normal approval handling. Some commands are
+rejected before allowlist matching in every security mode; see
+[Exec tool](/tools/exec#parameters).
 
 ### Restricting arguments with argPattern
 

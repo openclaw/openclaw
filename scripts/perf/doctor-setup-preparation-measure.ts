@@ -1,6 +1,6 @@
 /**
- * Isolated Doctor setup preparation, including fresh callbacks and awaited phase cleanup.
- * Run the same file on each revision with --route legacy or --route prepared.
+ * Isolated Doctor contract reads, including fresh callbacks and awaited phase cleanup.
+ * Each phase uses one awaited registry read for selection, preparation and values.
  * Use the pinned Bun, serial A/A and alternating A/B processes, and new --output directories.
  * The default small fixture uses --files; --fixture large captures 26 synthetic dependencies.
  * These phase times exclude fixture creation/imports and are not whole-Doctor timings.
@@ -34,7 +34,6 @@ assert(isMainThread, "Doctor measurements must use the application main thread")
 const { values } = parseArgs({
   options: {
     output: { type: "string" },
-    route: { type: "string" },
     fixture: { type: "string", default: "small" },
     files: { type: "string", default: "128" },
     phases: { type: "string", default: "3" },
@@ -45,10 +44,6 @@ assert(
   "--output must be a new absolute directory",
 );
 assert(
-  values.route === "legacy" || values.route === "prepared",
-  "--route must be legacy or prepared",
-);
-assert(
   values.fixture === "small" || values.fixture === "large",
   "--fixture must be small or large",
 );
@@ -56,16 +51,6 @@ const files = Number(values.files);
 const phases = Number(values.phases);
 assert(Number.isSafeInteger(files) && files > 0);
 assert(Number.isSafeInteger(phases) && phases > 0);
-const preparation = fs.existsSync(
-  new URL("../../src/plugins/doctor-contract-preparation.ts", import.meta.url),
-)
-  ? await import("../../src/plugins/doctor-contract-preparation.js")
-  : undefined;
-const prepare = preparation?.preparePluginDoctorContractModules;
-assert(
-  values.route !== "prepared" || prepare,
-  "Prepared Doctor entry point is missing on this revision",
-);
 const output = values.output;
 fs.mkdirSync(output, { mode: 0o700 });
 const sourceRoot = path.join(output, "source");
@@ -242,10 +227,9 @@ const run = () =>
           {
             await using cache = createPluginCache();
             await withPluginCache(cache, async () => {
-              if (values.route === "prepared") {
-                await prepare!({ inventory, surfaces: ["stateMigrations"] });
-              }
-              const entry = doctor.listPluginDoctorStateMigrationEntries({ inventory })[0];
+              const entry = (
+                await doctor.readPluginDoctorContracts({ inventory, surface: "stateMigrations" })
+              )[0];
               assert(entry, "Doctor contribution must not be silently skipped");
               const result = await entry.migration.migrateLegacyState(fixture.input);
               assert.deepEqual(result.changes.slice(0, 3), [
@@ -316,7 +300,7 @@ if (large) {
   assert.deepEqual(inspectFixture(), original, "Callbacks must preserve all original source bytes");
 }
 const result = {
-  route: values.route,
+  route: "prepared",
   ...(large ? { fixture: values.fixture } : {}),
   isMainThread,
   runtime: process.versions,

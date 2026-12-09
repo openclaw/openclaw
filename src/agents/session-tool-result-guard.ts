@@ -45,6 +45,7 @@ import type {
 } from "./sessions/session-compaction-persistence.js";
 import { withSessionManagerAppend } from "./sessions/session-manager-append-admission.js";
 import { prepareSessionManagerSync } from "./sessions/session-manager-incognito-scope.js";
+import { boundSessionToolResult } from "./sessions/session-tool-result-preparation.js";
 import {
   extractToolCallsFromAssistant,
   extractToolResultId,
@@ -84,6 +85,15 @@ type AppendRequest = {
   message: AgentMessage;
   options?: AppendMessageOptions;
 };
+/** A guarded write appends messages; a tool result is bounded first, after the write hooks ran. */
+type GuardStep = { append: AppendRequest } | { bound: AgentMessage };
+type GuardStepResult = { receipt: AppendReceipt } | { bounded: AgentMessage };
+type GuardOperation<T> = Generator<GuardStep, T, GuardStepResult>;
+
+function* boundForPersistence(message: AgentMessage): GuardOperation<AgentMessage> {
+  const result = yield { bound: message };
+  return "bounded" in result ? result.bounded : message;
+}
 
 // Aborted/error turns can contain incomplete calls that cannot receive synthetic results.
 function extractPendingAssistantToolCalls(message: AgentMessage) {
@@ -213,22 +223,39 @@ export function installSessionToolResultGuard(
           : request.options;
       return append(request.message as never, appendOptions);
     });
-  const runSync = <T>(operation: Generator<AppendRequest, T, AppendReceipt>): T => {
+  // The synchronous adapter can only cut; the awaited path saves the full text like a live result.
+  const runSync = <T>(operation: GuardOperation<T>): T => {
     let next = operation.next();
     while (!next.done) {
-      next = operation.next(appendRequest(next.value, originalAppendWithTranscriptAnchor));
+      const step = next.value;
+      next = operation.next(
+        "bound" in step
+          ? { bounded: capToolResultForPersistence(step.bound, maxToolResultChars) }
+          : { receipt: appendRequest(step.append, originalAppendWithTranscriptAnchor) },
+      );
     }
     return next.value;
   };
-  const runAsync = async <T>(operation: Generator<AppendRequest, T, AppendReceipt>): Promise<T> => {
+  const runAsync = async <T>(operation: GuardOperation<T>): Promise<T> => {
     let next = operation.next();
     while (!next.done) {
-      const request = next.value;
-      next = operation.next(
-        await withCurrentRuntimeUserTurnTranscriptRecorder(request.message, () =>
+      const step = next.value;
+      if ("bound" in step) {
+        const bounded =
+          step.bound.role === "toolResult"
+            ? await boundSessionToolResult(sessionManager, step.bound)
+            : step.bound;
+        next = operation.next({
+          bounded: capToolResultForPersistence(bounded, maxToolResultChars),
+        });
+        continue;
+      }
+      const request = step.append;
+      next = operation.next({
+        receipt: await withCurrentRuntimeUserTurnTranscriptRecorder(request.message, () =>
           appendRequest(request, originalAppendWithTranscriptAnchorAsync),
         ),
-      );
+      });
     }
     return next.value;
   };
@@ -283,23 +310,23 @@ export function installSessionToolResultGuard(
     context: MessageWriteContext,
     options?: AppendMessageOptions,
     acknowledgementSource: AgentMessage = message,
-  ): Generator<
-    AppendRequest,
-    {
-      anchor?: TranscriptEntryAnchor;
-      appended: boolean;
-      entryId: string;
-      lifecycleRevision?: string;
-      message: AgentMessage;
-      messageSeq?: number;
-      sessionTarget?: ReturnType<SessionManager["getSessionTarget"]>;
-    },
-    AppendReceipt
-  > {
+  ): GuardOperation<{
+    anchor?: TranscriptEntryAnchor;
+    appended: boolean;
+    entryId: string;
+    lifecycleRevision?: string;
+    message: AgentMessage;
+    messageSeq?: number;
+    sessionTarget?: ReturnType<SessionManager["getSessionTarget"]>;
+  }> {
     const assistantSource = readAgentAssistantSource(acknowledgementSource);
     const runOwnedMessage = attachSessionTranscriptRunId(message, context.runId);
     const parentEntryId = sessionManager.getLeafId();
     const originalTarget = sessionManager.getSessionTarget();
+    const result = yield { append: { message: runOwnedMessage, options } };
+    if (!("receipt" in result)) {
+      throw new Error("A guarded append step received no append receipt.");
+    }
     const {
       entryId,
       anchor,
@@ -307,7 +334,7 @@ export function installSessionToolResultGuard(
       lifecycleRevision,
       message: persistedMessage,
       viewWasSuperseded,
-    } = yield { message: runOwnedMessage, options };
+    } = result.receipt;
     const sessionTarget = anchor
       ? {
           agentId: anchor.agentId,
@@ -415,9 +442,7 @@ export function installSessionToolResultGuard(
       : { message: msg, changed: false };
   };
 
-  function* flushPendingToolResultsOperation(
-    context: MessageWriteContext,
-  ): Generator<AppendRequest, void, AppendReceipt> {
+  function* flushPendingToolResultsOperation(context: MessageWriteContext): GuardOperation<void> {
     if (pending.size === 0) {
       return;
     }
@@ -442,7 +467,7 @@ export function installSessionToolResultGuard(
               ? rewriteToolResultIds({ message: flushed.message, resolveId: () => id })
               : flushed.message;
           yield* appendMessageAndCacheTranscriptSeq(
-            capToolResultForPersistence(canonical, maxToolResultChars),
+            yield* boundForPersistence(canonical),
             context,
             {
               invalidateSerializedPrefixCache:
@@ -470,7 +495,7 @@ export function installSessionToolResultGuard(
     message: AgentMessage,
     context: MessageWriteContext,
     callerOptions?: AppendMessageOptions,
-  ): Generator<AppendRequest, string | undefined, AppendReceipt> {
+  ): GuardOperation<string | undefined> {
     const callerInvalidatesCache = callerOptions?.invalidateSerializedPrefixCache === true;
     // Publish the owning run before storage clones the message or hooks project it.
     // Already-admitted immutable replay messages retain their recorded envelope.
@@ -501,11 +526,11 @@ export function installSessionToolResultGuard(
         toolName,
         id ?? undefined,
       );
-      // Apply hard size cap before persistence to prevent oversized tool results
-      // from consuming the entire context window on subsequent LLM calls.
+      // Write hooks see compact details but the whole text: the text bound runs once, after
+      // them, so a result recorded without the live bound keeps its full text in a file.
       const persistedToolResult = persistMessage(normalizedToolResult, context);
-      const capped = capToolResultForPersistence(persistedToolResult, maxToolResultChars);
-      const transformed = persistToolResult(capped, {
+      const compacted = capToolResultForPersistence(persistedToolResult, Number.POSITIVE_INFINITY);
+      const transformed = persistToolResult(compacted, {
         toolCallId: id ?? undefined,
         toolName,
         isSynthetic: false,
@@ -516,7 +541,7 @@ export function installSessionToolResultGuard(
       }
       // A generated missing-result row or a discarded write cannot settle a shell call.
       const key = shellCallResultKey(message, context.runId, id ?? undefined);
-      const finalResult = capToolResultForPersistence(persisted.message, maxToolResultChars);
+      const finalResult = yield* boundForPersistence(persisted.message);
       const accepted =
         key && finalResult.role === "toolResult" && finalResult.toolCallId === id
           ? { ...finalResult, idempotencyKey: key }

@@ -202,6 +202,24 @@ class WearGatewayRepositoryTest {
     }
 
   @Test
+  fun notificationLookupIsExplicitAndNegotiated() =
+    runTest {
+      val requester = RecordingRequester { _, _ -> json.parseToJsonElement("""{"sessions":[],"selectedSessionValid":true,"selectedSessionAgentId":"main","gatewayRoute":"gateway-a"}""") }
+      val repository = WearGatewayRepository(requester)
+      val selected = WearSession("agent:main:notification", null, null, false, "phone", gatewayRoute = "gateway-a")
+      for ((notification, supported) in listOf(false to true, true to false, true to true)) {
+        val capabilities =
+          buildSet {
+            add(WearProxyCapability.ScopedSessionSelectionLookup)
+            if (supported) add(WearProxyCapability.NotificationSessionSelectionLookup)
+          }
+        val result = repository.sessions(expectedNodeId = "phone", selectedSession = selected, fromNotification = notification, expectedGatewayRoute = "gateway-a", capabilities = capabilities)
+        assertEquals(notification && supported, requester.calls.last().second["notification"] == JsonPrimitive(true))
+        assertEquals("main", result.selectedSessionAgentId)
+      }
+    }
+
+  @Test
   fun rosterLookupDoesNotDiscloseAKeyToAnotherGatewayOrAnUnscopedPeer() =
     runTest {
       val requester = RecordingRequester { _, _ -> json.parseToJsonElement("""{"sessions":[],"selectedSessionValid":true}""") }
@@ -259,7 +277,7 @@ class WearGatewayRepositoryTest {
       assertFalse(status.connected)
       assertEquals("main", status.activeAgentId)
       assertEquals("openai/gpt-test", status.selectedModelRef)
-      assertEquals(capabilities - WearProxyCapability.SessionScopedModelCatalog - WearProxyCapability.ScopedSessionSelectionLookup, status.capabilities)
+      assertEquals(capabilities - WearProxyCapability.SessionScopedModelCatalog - WearProxyCapability.ScopedSessionSelectionLookup - WearProxyCapability.NotificationSessionSelectionLookup, status.capabilities)
       assertEquals(
         listOf(WearRpcMethod.AgentsList, WearRpcMethod.AgentsSelect, WearRpcMethod.GatewayDisconnect),
         requester.calls.map(Pair<WearRpcMethod, JsonObject>::first),
@@ -306,7 +324,7 @@ class WearGatewayRepositoryTest {
       val requester =
         RecordingRequester { _, _ ->
           json.parseToJsonElement(
-            """{"connected":true,"status":"Connected","capabilities":["agent-controls","future-capability","gateway-controls","model-controls","model-catalog-search","session-scoped-model-catalog","session-selection-lookup","scoped-session-selection-lookup","session-search-pagination","agent-pulse","attempt-scoped-realtime-audio","reply-text"]}""",
+            """{"connected":true,"status":"Connected","capabilities":["agent-controls","future-capability","gateway-controls","model-controls","model-catalog-search","session-scoped-model-catalog","session-selection-lookup","scoped-session-selection-lookup","notification-session-selection-lookup","session-search-pagination","agent-pulse","attempt-scoped-realtime-audio","reply-text"]}""",
           )
         }
 
@@ -520,6 +538,7 @@ class WearGatewayRepositoryTest {
       )
 
       tracker.markSucceeded(retry)
+      tracker.markDisconnected("phone-1")
       assertEquals("wear-second", tracker.begin("session-1", "hello", "phone-1").idempotencyKey)
     }
 
@@ -641,8 +660,8 @@ class WearGatewayRepositoryTest {
     val tracker = WearHistoryLoadTracker()
     val token = tracker.start("session-1")
 
-    tracker.observeDelta("other-session", text = "wrong", complete = true, runId = "other")
-    tracker.observeDelta("session-1", text = "Hello world", complete = true, runId = "run-1")
+    tracker.observeStream("other-session", text = "wrong", complete = true, runId = "other")
+    tracker.observeStream("session-1", text = "Hello world", complete = true, runId = "run-1")
 
     assertTrue(tracker.isCurrent(token))
     assertEquals(

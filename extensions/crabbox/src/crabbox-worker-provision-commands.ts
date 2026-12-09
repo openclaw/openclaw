@@ -370,8 +370,10 @@ export async function runProvisionSetup(
     timeoutMs?: number;
     forwardedEnv?: Record<string, string>;
     assertCurrent?: () => void;
+    /** The fork owner joins parallel preparation before stopping its lease. */
+    deferCleanup?: boolean;
   },
-): Promise<void> {
+): Promise<string> {
   try {
     const run =
       params.phase === "profile setup" ||
@@ -412,7 +414,7 @@ export async function runProvisionSetup(
               ),
             }),
           );
-    crabboxCommandOutput(params.phase, result);
+    const stdout = crabboxCommandOutput(params.phase, result);
     const output = `${result.stdout}\n${result.stderr}`;
     for (const match of output.matchAll(
       /^CRABBOX_TIMING:(openclaw-bootstrap-[a-z-]+):(\d+)\r?$/gmu,
@@ -426,11 +428,15 @@ export async function runProvisionSetup(
         `Cloud worker ${params.inspect.id}: using unlocked runtime install (${match[1]})`,
       );
     }
+    params.signal?.throwIfAborted();
+    return stdout;
   } catch (error) {
     params.signal?.throwIfAborted();
+    if (params.deferCleanup) {
+      throw error;
+    }
     return await failProvisionAfterCleanup({ ...params, id: params.inspect.id }, error);
   }
-  params.signal?.throwIfAborted();
 }
 
 export async function prepareProvisionDesktop(

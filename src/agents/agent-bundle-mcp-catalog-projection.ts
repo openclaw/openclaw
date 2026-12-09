@@ -3,6 +3,7 @@ import type { Client, Tool } from "@modelcontextprotocol/client";
 import type { SessionToolOverrides } from "../config/sessions/types.js";
 import type { McpServerConfig } from "../config/types.mcp.js";
 import { logWarn } from "../logger.js";
+import { levenshteinDistance } from "../shared/levenshtein-distance.js";
 import type {
   McpCatalogTool,
   McpServerCatalog,
@@ -100,6 +101,40 @@ export function projectBundleMcpServerCatalog({
   ) {
     logWarn(
       `bundle-mcp: server "${serverName}" toolFilter selected none of its ${listedTools.length} advertised tools; check include/exclude entries and use raw MCP tool names or unambiguous names from "openclaw mcp probe".`,
+    );
+  }
+  // A server that renames a tool leaves the old exact include entry matching nothing, while
+  // the include list hides the new name. Name both so the fix needs no guessing.
+  const offeredNames = [
+    ...listedTools.map((tool) => tool.name.trim()),
+    ...(capabilities.resources ? ["resources_list", "resources_read"] : []),
+    ...(capabilities.prompts ? ["prompts_list", "prompts_get"] : []),
+  ];
+  const hiddenToolNames = listedTools
+    .map((tool) => tool.name.trim())
+    .filter((name) => !isToolAllowed(name));
+  for (const entry of toolFilter?.include ?? []) {
+    if (entry.includes("*")) {
+      continue;
+    }
+    const matchesEntry = createListedMcpToolFilter(
+      { include: [entry] },
+      safeServerName,
+      listedTools,
+      capabilities,
+    );
+    if (offeredNames.some(matchesEntry)) {
+      continue;
+    }
+    const closest = hiddenToolNames
+      .toSorted(
+        (left, right) =>
+          levenshteinDistance(entry, left) - levenshteinDistance(entry, right) ||
+          left.localeCompare(right),
+      )
+      .slice(0, 3);
+    logWarn(
+      `bundle-mcp: server "${serverName}" toolFilter.include names "${entry}", which the server does not offer${closest.length > 0 ? `; tools the filter hides include ${closest.map((name) => `"${name}"`).join(", ")}` : ""}.`,
     );
   }
   const serverEntry: McpServerCatalog = {
