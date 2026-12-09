@@ -338,39 +338,80 @@ it("commits full-refresh repairs before expanding the next batch of transcripts"
     await expect(refreshing).resolves.toBe("refreshed");
     expect(current.get()).toEqual({ count: targets.length });
     for (const target of targets) {
-      const events = readTranscriptEventRows(database, target.sessionId);
-      const sessionFile = `sqlite:main:${target.sessionId}:${database.path}`;
-      const replay = await scanMemoryUsageCostRollup({
-        file: {
-          kind: "sqlite",
-          filePath: sessionFile,
-          sourcePath: sessionFile,
-          size: 0,
-          mtimeMs: 0,
-          eventCount: events.length,
-          maxSeq: events.at(-1)!.seq,
-        },
-        events,
-        pricingFingerprint: "unpriced",
-        resolveCosts: async (pairs) => pairs.map(() => undefined),
-      });
-      const expected = partitionUsageCostRollup(replay);
-      for (const table of ["quarters", "models", "tools"] as const) {
-        const actual = database.db
-          .prepare(`SELECT row.* FROM session_usage_${table} row
-          JOIN session_usage_sources s USING (source_id) WHERE s.session_id = ?`)
-          .all(target.sessionId)
-          .map(({ source_id: _sourceId, ...row }) => row);
-        expect(actual).toEqual([
-          ...expected.untimestampedRows[table],
-          ...expected.partitions.flatMap((partition) => partition.rows[table]),
-        ]);
-      }
+      await expectRowsReplayTranscript(database, target.sessionId);
     }
   } finally {
     release.resolve();
     await settled;
     observer.mockRestore();
+  }
+});
+
+async function expectRowsReplayTranscript(
+  database: ReturnType<typeof openOpenClawAgentDatabase>,
+  sessionId: string,
+) {
+  const events = readTranscriptEventRows(database, sessionId);
+  const sessionFile = `sqlite:main:${sessionId}:${database.path}`;
+  const replay = await scanMemoryUsageCostRollup({
+    file: {
+      kind: "sqlite",
+      filePath: sessionFile,
+      sourcePath: sessionFile,
+      size: 0,
+      mtimeMs: 0,
+      eventCount: events.length,
+      maxSeq: events.at(-1)!.seq,
+    },
+    events,
+    pricingFingerprint: "unpriced",
+    resolveCosts: async (pairs) => pairs.map(() => undefined),
+  });
+  const expected = partitionUsageCostRollup(replay);
+  for (const table of ["quarters", "models", "tools"] as const) {
+    const actual = database.db
+      .prepare(`SELECT row.* FROM session_usage_${table} row
+        JOIN session_usage_sources s USING (source_id) WHERE s.session_id = ?`)
+      .all(sessionId)
+      .map(({ source_id: _sourceId, ...row }) => row);
+    expect(actual, `${sessionId} ${table}`).toEqual([
+      ...expected.untimestampedRows[table],
+      ...expected.partitions.flatMap((partition) => partition.rows[table]),
+    ]);
+  }
+}
+
+it("repairs usage rows behind their transcript even when the rollup row is current", async ({
+  usage: { scope },
+}) => {
+  const database = openOpenClawAgentDatabase(scope);
+  const targets = ["lagging", "current"].map((sessionId) =>
+    resolveSqliteTranscriptScope({
+      ...scope,
+      sessionKey: `agent:main:${sessionId}`,
+      sessionId,
+      storePath: database.path,
+    }),
+  );
+  for (const target of targets) {
+    replaceSessionEntrySync(target, { sessionId: target.sessionId, updatedAt: Date.now() });
+    write(
+      (owner) =>
+        append(owner, target, [{ type: "session", version: 1, id: target.sessionId }, usageEvent], {
+          scheduleProjectionReconcile: false,
+        }),
+      { ...scope, path: database.path },
+    );
+  }
+  await refreshed({ ...scope, config: {} });
+  // The rows miss the last event's usage; the rollup row still records the whole transcript.
+  database.db.exec(`UPDATE session_usage_quarters SET input = 0, output = 0, total_tokens = 0,
+      total_cost = 0, input_cost = 0, output_cost = 0
+    WHERE source_id IN (SELECT source_id FROM session_usage_sources WHERE session_id = 'lagging');
+    UPDATE session_usage_sources SET applied_seq = applied_seq - 1 WHERE session_id = 'lagging';`);
+  await refreshed({ ...scope, config: {} });
+  for (const target of targets) {
+    await expectRowsReplayTranscript(database, target.sessionId);
   }
 });
 

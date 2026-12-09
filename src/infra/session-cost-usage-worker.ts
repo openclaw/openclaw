@@ -38,6 +38,7 @@ import {
   type UsageCostPartition,
 } from "./session-cost-usage-partitions.js";
 import {
+  listBehindSessionUsageSourcesInDatabase,
   readSessionCostUsageRollupWithPartitionsInDatabase,
   readSessionUsageSourceUpdatesInDatabase,
   type SessionUsageRowsWrite,
@@ -390,15 +391,20 @@ export async function executeUsageCostWorker(
   );
   // Read upgrade gaps before selecting expensive inputs; old live sources still own cache rows.
   const gapIds = operation.sessionFiles ? requestedFiles.map((file) => file.filePath) : undefined;
-  const [quarterGaps, sourceUpdates] = await readCacheOrEmpty<
-    readonly [Set<string>, Map<string, number> | undefined]
+  const [quarterGaps, sourceUpdates, behind] = await readCacheOrEmpty<
+    readonly [Set<string>, Map<string, number> | undefined, Set<string>]
   >(
     (db) => [
       listUsageCostQuarterGapsInDatabase(db, gapIds),
       readSessionUsageSourceUpdatesInDatabase(db, gapIds),
+      operation.sessionFiles ? new Set<string>() : listBehindSessionUsageSourcesInDatabase(db),
     ],
-    () => [new Set<string>(), undefined],
+    () => [new Set<string>(), undefined, new Set<string>()],
   );
+  // Lagging usage rows are gaps: rebuilt from a current rollup row, otherwise from the transcript.
+  for (const key of behind) {
+    quarterGaps.add(key);
+  }
   const minMtimeMs = operation.sessionFiles ? undefined : operation.startMs;
   const maxFiles =
     operation.maxFiles !== undefined &&
@@ -439,11 +445,14 @@ export async function executeUsageCostWorker(
       }
     }
   }
-  const selectedSources = [...sourcesByPath].filter(
-    ([key, source]) =>
-      quarterGaps.has(key) ||
-      (!currentSqlite.has(key) && (minMtimeMs === undefined || source.mtimeMs >= minMtimeMs)),
-  );
+  // Sources whose usage rows lag their transcript go first.
+  const selectedSources = [...sourcesByPath]
+    .filter(
+      ([key, source]) =>
+        quarterGaps.has(key) ||
+        (!currentSqlite.has(key) && (minMtimeMs === undefined || source.mtimeMs >= minMtimeMs)),
+    )
+    .toSorted(([left], [right]) => Number(behind.has(right)) - Number(behind.has(left)));
   const deferredSources = maxFiles ? selectedSources.splice(maxFiles) : [];
   const files = operation.sessionFiles
     ? requestedFiles

@@ -356,6 +356,47 @@ export function readSessionUsageSourceUpdatesInDatabase(
   return updates;
 }
 
+/**
+ * Sources whose usage rows lag their SQLite transcript: a rewrite since they were counted, or
+ * events after `applied_seq` (a failed usage write, or appends by a build without the
+ * write-through). A full refresh repairs these before anything else.
+ */
+export function listBehindSessionUsageSourcesInDatabase(db: EngineConnection): Set<string> {
+  if (
+    isPostgresSqlConnection(db) ||
+    !hasSessionUsageTables(db) ||
+    !tableHasColumn(db, "session_usage_sources", "applied_seq")
+  ) {
+    return new Set();
+  }
+  const kysely = getNodeSqliteKysely<
+    UsageTablesDatabase &
+      Pick<DB, "session_windows" | "transcript_rewrite_watermarks" | "transcript_events">
+  >(db);
+  // Per live window: its source by key, a watermark lookup, and one indexed max(seq) seek.
+  const query = kysely
+    .selectFrom("session_usage_sources as s")
+    .innerJoin("session_windows as w", "w.session_id", "s.session_id")
+    .leftJoin("transcript_rewrite_watermarks as rw", "rw.session_id", "s.session_id")
+    .select("s.rollup_key")
+    .where("s.rollup_key", "like", "sqlite:%")
+    .where((eb) =>
+      eb.or([
+        eb("s.checkpoint_generation", "is not", eb.ref("rw.generation")),
+        eb("s.applied_seq", "is", null),
+        eb(
+          "s.applied_seq",
+          "<",
+          eb
+            .selectFrom("transcript_events as e")
+            .select((inner) => inner.fn.max("e.seq").as("seq"))
+            .whereRef("e.session_id", "=", "s.session_id"),
+        ),
+      ]),
+    );
+  return new Set(executeSqliteQuerySync(db, query).rows.map((row) => row.rollup_key));
+}
+
 /** A source's validity and freshness, decided in SQL from its fact columns. */
 export type SessionUsageSourceState = {
   rollupKey: string;
