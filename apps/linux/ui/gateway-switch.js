@@ -48,14 +48,14 @@
       runtimeNotice.setAttribute("role", "region");
       runtimeNotice.setAttribute("aria-label", "Bundled runtime update");
       runtimeNotice.setAttribute("data-openclaw-bundled-runtime-notice", "true");
-      runtimeNotice.style.cssText = "position:fixed;top:56px;right:12px;z-index:9999;max-width:min(360px,90vw);box-sizing:border-box;padding:12px 44px 12px 12px;border:1px solid var(--border-strong,currentColor);border-radius:10px;background:var(--card,var(--bg,#0e1015));color:var(--text,#f6f7fb);box-shadow:var(--shadow-dialog,0 4px 16px rgba(0,0,0,.28));font:13px/1.5 var(--font-body,system-ui,sans-serif);gap:10px;overflow-wrap:anywhere";
+      runtimeNotice.style.cssText = "position:fixed;bottom:16px;right:16px;z-index:9999;max-width:min(360px,90vw);box-sizing:border-box;padding:12px 44px 12px 14px;border:1px solid var(--border-strong,#2e3040);border-radius:10px;background:var(--card,var(--bg,#161920));color:var(--text,#f4f4f5);box-shadow:var(--shadow-dialog,0 8px 28px rgba(0,0,0,.38));font:13px/1.5 var(--font-body,system-ui,sans-serif);gap:10px;overflow-wrap:anywhere";
       runtimeMessage = document.createElement("span");
       const actions = document.createElement("div");
       actions.style.cssText = "display:flex;gap:8px;align-items:center";
       const adopt = document.createElement("button");
       adopt.type = "button";
       adopt.textContent = "Use bundled runtime…";
-      adopt.style.cssText = "padding:6px 10px;border:1px solid currentColor;border-radius:6px;background:transparent;color:inherit;font:inherit;font-weight:600;cursor:pointer";
+      adopt.style.cssText = "padding:6px 12px;border:1px solid var(--border-strong,#3b4052);border-radius:8px;background:var(--bg-elevated,#1f2330);color:inherit;font:inherit;font-weight:600;cursor:pointer";
       adopt.addEventListener("click", () => {
         if (token) void post({ type: "adopt-bundled-runtime" });
       });
