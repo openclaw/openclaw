@@ -23,7 +23,6 @@ export type GatewayConfigReloadCandidate = {
 
 export type GatewayConfigReloadTransactionOwnership = {
   isCurrent: () => boolean;
-  /** Observation can advance while a committed transaction still owns its tail. */
   hasNewerSourceObservation: () => boolean;
   checkpoint: () => Promise<void>;
   withRestartPreparation: <T>(
