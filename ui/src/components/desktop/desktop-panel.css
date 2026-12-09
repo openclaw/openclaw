@@ -826,13 +826,15 @@ openclaw-desktop-panel {
   .desktop-environment__label,
   .desktop-environment__qualifier {
     display: block;
+  }
+  .desktop-environment__label:not([data-identifier="true"]) {
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
   }
-  /* Machine IDs share long prefixes. Clip the start, not the identifying end. */
   .desktop-environment__label[data-identifier="true"],
   .desktop-environment__qualifier {
+    overflow-wrap: anywhere;
     direction: rtl;
     text-align: match-parent;
   }
