@@ -212,9 +212,10 @@ export function createSqliteUsageSelection(database: DatabaseSync, checkProgress
               }
               const fields: unknown =
                 typeof row.fields === "string" ? JSON.parse(row.fields) : null;
+              const parent: unknown =
+                typeof row.parent === "string" ? JSON.parse(row.parent) : null;
               return {
-                parentId:
-                  typeof row.parent === "string" ? (JSON.parse(row.parent) as string) : null,
+                parentId: typeof parent === "string" ? parent : null,
                 isReset: isRecord(fields) && fields.type === "reset",
               };
             },

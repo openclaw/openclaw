@@ -181,7 +181,12 @@ describe("memory actor fork and cut", () => {
       { type: "leaf", parentId: "u3", targetId: "a2", undoResetId: boundary.id },
     ]);
     const branch = await readMemory(current, "session.parentFork.source", {});
-    expect(branch?.branchEntries.map(({ id }) => id)).toEqual(["u1", "a1", "u2", "a2"]);
+    expect(branch?.branchEntries).toMatchObject([
+      { id: "u1" },
+      { id: "a1" },
+      { id: "u2" },
+      { id: "a2" },
+    ]);
   });
 
   it.each([false, true])(

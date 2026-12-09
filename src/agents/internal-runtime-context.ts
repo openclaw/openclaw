@@ -433,21 +433,26 @@ function isUserMessage(message: unknown): message is { role: "user"; idempotency
   );
 }
 
+export function historyLengthBeforeUser(messages: readonly unknown[], key: string | undefined) {
+  const index = key
+    ? messages.findLastIndex((message) => isUserMessage(message) && message.idempotencyKey === key)
+    : -1;
+  return index < 0 ? messages.length : index;
+}
+
 /** Budget and submission share the carrier projection for the exact recorded turn. */
 export function resolvePendingRuntimeContextReplay<T>(params: {
   messages: readonly unknown[];
   pendingContextMessages: T[];
   persistedUserIdempotencyKey?: string;
 }) {
-  const persistedUserIndex = params.persistedUserIdempotencyKey
-    ? params.messages.findLastIndex(
-        (message) =>
-          isUserMessage(message) && message.idempotencyKey === params.persistedUserIdempotencyKey,
-      )
-    : -1;
+  const historyLength = historyLengthBeforeUser(
+    params.messages,
+    params.persistedUserIdempotencyKey,
+  );
+  const persistedUserIndex = historyLength < params.messages.length ? historyLength : -1;
   let replayPersistedCarrier = false;
-  const replayStart = persistedUserIndex >= 0 ? persistedUserIndex + 1 : params.messages.length;
-  for (let index = replayStart; index < params.messages.length; index++) {
+  for (let index = historyLength + 1; index < params.messages.length; index++) {
     const message = params.messages[index];
     if (!message || typeof message !== "object" || Reflect.get(message, "role") !== "custom") {
       break;

@@ -20,6 +20,7 @@ The app requires iOS 26.2 or iPadOS 26.2 or later.
 ## What it does
 
 - Connects to a Gateway over WebSocket (LAN or tailnet).
+- Connection notices (reconnecting or not connected) appear after three seconds, including when returning to the app. Connection attempts are not delayed. Sign-in, pairing, and certificate problems appear immediately.
 - Exposes node capabilities: Screen snapshot, Camera capture, Location, Talk mode, Voice wake, and opt-in Health summaries.
 - Receives `node.invoke` commands and reports node status events.
 - Browses the selected agent's workspace read-only from the Agents surface (Files): directory drill-down, syntax-highlighted text previews, image previews, and share-sheet export. No write operations; previews are size-capped by the Gateway.
@@ -803,7 +804,7 @@ A wake that finds the node still connected skips the beacon while the last recor
 
 The app treats a background wake as successfully recorded only when the Gateway response includes `handled: true`. Older Gateways may acknowledge `node.event` with `{ "ok": true }`; that response is compatible but does not count as a durable last-seen update.
 
-Background refresh wakes are requested through the system BackgroundTasks scheduler whenever the app moves to the background, after a silent push that could not be applied, and again after each refresh run; iOS decides when they actually execute. They stop if Background App Refresh is turned off for OpenClaw in iOS Settings, leaving push and significant-location wakes.
+The app requests a background refresh when it moves to the background or cannot apply a silent push. A delivered refresh normally requests the next one. If you explicitly disconnect from the Gateway, a refresh delivered in that app session still finishes but does not request another until a new connection attempt begins. iOS decides when requests run. Turning off Background App Refresh for OpenClaw in iOS Settings stops these refreshes, but not push or significant-location wakes.
 
 Compatibility note:
 

@@ -299,8 +299,6 @@ to a context engine, and memory-flush turns. Manual `/compact` and overflow
 recovery send a separate summary request that carries the full history. See
 [Compaction](/concepts/compaction#when-compaction-runs).
 
-<a id="idle-keep-warm" />
-
 ## Idle keep-warm
 
 When an interactive session goes idle with a large cached prompt, the Gateway
@@ -366,8 +364,6 @@ same record as a cache touch, so a prewarmed cache is not pruned as expired.
 
 Set `agents.defaults.promptCacheKeepWarm: false` to turn it off.
 
-<a id="idle-summary" />
-
 ### Idle summary
 
 Idle summaries are off by default. Turn them on in the Control UI under
@@ -391,16 +387,18 @@ prewarm. That slot sends the
 [warm compaction request](#warm-compaction-requests) as a background session
 fork: the session's own request plus the compaction instruction, with the same
 cache key, service tier and thinking settings, `tool_choice: none` and no tool
-execution. It reads the cached prefix like a prewarm and counts as one in the
-prewarm record. A reply that fails the checkpoint check is asked for once more;
-no separate cold summary request is ever sent. A miss, an error or a second
-failed check holds nothing.
+execution. A reply that fails the checkpoint check is asked for once more;
+no separate cold summary request is ever sent. The last response must report
+a cache hit for the summary slot to count in the prewarm record. An error or a second failed
+check holds nothing. A cache miss stops the prewarm series, but a valid
+summary is kept. A miss or missing usage does not extend the previous cache
+deadline. If generation needed a second response, the deadline follows the
+last response that actually reported a cache hit.
 
 The Gateway keeps the summary in memory and sends no more prewarms. When the
 session's next request starts:
 
-- **The cache has expired** (one cache lifetime after the summary response
-  ended): OpenClaw commits the summary as an automatic compaction, then sends
+- **The cache has expired** (after the last confirmed cache touch plus its lifetime): OpenClaw commits the summary as an automatic compaction, then sends
   the request on the compacted history. The returning message and anything
   that arrived since stay in the kept tail. The Gateway logs `Idle compaction
   applied` with `precomputed: true`.

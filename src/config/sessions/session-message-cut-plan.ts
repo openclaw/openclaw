@@ -625,7 +625,7 @@ function extractEditorAttachments(
 
 function extractEditorMediaRefs(
   message: Record<string, unknown>,
-): Array<{ path: string; contentType: string }> | undefined {
+): Array<{ path: string; contentType: string; fileName?: string }> | undefined {
   const media = asRecord(message["__openclaw"])?.media;
   if (!Array.isArray(media)) {
     return undefined;
@@ -642,8 +642,14 @@ function extractEditorMediaRefs(
           ? mediaUrl
           : "";
     const contentType = record?.contentType;
-    return mediaPath && typeof contentType === "string" && contentType.startsWith("image/")
-      ? [{ path: mediaPath, contentType }]
+    return mediaPath && typeof contentType === "string" && contentType.trim()
+      ? [
+          {
+            path: mediaPath,
+            contentType,
+            ...(typeof record?.fileName === "string" ? { fileName: record.fileName } : {}),
+          },
+        ]
       : [];
   });
   return refs.length > 0 ? refs : undefined;

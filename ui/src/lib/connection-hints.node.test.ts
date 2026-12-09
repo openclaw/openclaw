@@ -78,6 +78,8 @@ describe("resolveAuthHintKind", () => {
   it.each([
     [Codes.AUTH_TOKEN_MISSING, {}, "required"],
     [Codes.AUTH_DEVICE_TOKEN_MISMATCH, {}, "required"],
+    [Codes.AUTH_DEVICE_TOKEN_STALE, {}, "required"],
+    [Codes.AUTH_DEVICE_TOKEN_LEGACY, {}, "required"],
     [Codes.AUTH_TOKEN_MISMATCH, { hasToken: true }, "failed"],
     [Codes.AUTH_BOOTSTRAP_TOKEN_INVALID, {}, "failed"],
     [Codes.AUTH_DEVICE_TOKEN_MISMATCH, { hasToken: true }, "failed"],
