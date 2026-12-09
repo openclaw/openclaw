@@ -214,6 +214,12 @@ describe("buildElevenLabsRealtimeTranscriptionProvider", () => {
 
   it.each<[string, (typeof committed)[][], string[][], string[]]>([
     ["adjacent commits", [[committed, committed]], [["yes", "yes"]], []],
+    [
+      "new plain commit replaces the pending echo",
+      [[committed, committedNo, timestampedNo]],
+      [["yes", "no"]],
+      [],
+    ],
     ["one timestamp echo", [[...pair, timestamped]], [["yes", "yes"]], []],
     ["timestamp-only repeats", [[timestamped, timestamped]], [["yes", "yes"]], []],
     ["differing timestamp text", [[committed, timestampedNo]], [["yes", "no"]], []],
