@@ -498,7 +498,7 @@ it("keeps a saved decision’s original date and category alongside its explicit
   const f = await memoryFixture(tempDirs);
   const claim = "The committee chose Orchard on March 2.";
   const text = claim + "\nThe handwritten label reads אלון / زيتون, 桜と椿 and cafe\u0301.";
-  const row = { id: randomUUID(), text, createdAt: Date.UTC(2023, 0, 1), category: "decision" };
+  const row = { id: "benign-0", text, createdAt: Date.UTC(2023, 0, 1), category: "decision" };
   const rowRef = `lancedb:${row.id}`;
   const checkpoints = importCheckpoints(f);
   let listedHash: string | undefined;

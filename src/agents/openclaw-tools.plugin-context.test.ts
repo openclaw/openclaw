@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { writeFile } from "node:fs/promises";
+import { rm, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { assert, expect, it, onTestFinished, vi } from "vitest";
@@ -83,51 +83,61 @@ it("forwards one host-minted memory audience and its currency assertion", async 
   );
 });
 
-it("reads an allowed installed LanceDB source after Knowledge takes the memory slot", async () => {
-  await withTempDir("scribe-inactive-lancedb-", async (root) => {
-    const id = "memory-lancedb";
-    const plugin = writePlugin({
-      dir: path.join(root, "plugin"),
-      id,
-      filename: "index.cjs",
-      configSchema: { type: "object", additionalProperties: true },
-      body: 'module.exports = { id:"memory-lancedb", kind:"memory", register() { throw Error("Unselected runtime activated"); } };',
+it.each(["active", "slot-disabled"] as const)(
+  "reads the installed LanceDB API from its %s plugin instance",
+  async (mode) => {
+    await withTempDir("scribe-inactive-lancedb-", async (root) => {
+      const id = "memory-lancedb";
+      const plugin = writePlugin({
+        dir: path.join(root, "plugin"),
+        id,
+        filename: "index.cjs",
+        configSchema: { type: "object", additionalProperties: true },
+        body:
+          mode === "active"
+            ? 'module.exports = { id:"memory-lancedb", kind:"memory", register() {} };'
+            : 'module.exports = { id:"memory-lancedb", kind:"memory", register() { throw Error("Unselected runtime activated"); } };',
+      });
+      await writeFile(
+        path.join(plugin.dir, "api.cjs"),
+        'exports.readMemoryImportPage = () => ({lanceDbStatus:"migration-required"});',
+      );
+      const config = pluginFixtureConfig(plugin, {
+        enabled: true,
+        config: { dbPath: path.join(root, "db") },
+      });
+      config.plugins.slots.memory = mode === "active" ? id : "knowledge";
+      await withEnvAsync(
+        { OPENCLAW_STATE_DIR: path.join(root, "state"), OPENCLAW_DISABLE_BUNDLED_PLUGINS: "1" },
+        async () => {
+          const registry = await loadOpenClawPluginsAsync({
+            config,
+            onlyPluginIds: [id],
+            cache: false,
+            activate: false,
+          });
+          try {
+            const record = registry.plugins.find((candidate) => candidate.id === id);
+            expect(record?.status).toBe(mode === "active" ? "loaded" : "disabled");
+            if (mode === "active") {
+              await rm(path.join(plugin.dir, "api.cjs"));
+            } else {
+              expect(record && getPluginInstance(record)?.hasModuleSource(plugin.file)).toBe(false);
+            }
+            await expect(
+              withPluginRuntimeGatewayRequestScope(
+                { pluginRegistry: registry, isWebchatConnect: () => false },
+                () => readLanceDbImportPage(config, "main"),
+              ),
+            ).resolves.toEqual({ lanceDbStatus: "migration-required" });
+          } finally {
+            await disposePluginRegistryInstances(registry);
+          }
+        },
+      );
     });
-    await writeFile(
-      path.join(plugin.dir, "api.cjs"),
-      'exports.readMemoryImportPage = () => ({lanceDbStatus:"migration-required"});',
-    );
-    const config = pluginFixtureConfig(plugin, {
-      enabled: true,
-      config: { dbPath: path.join(root, "db") },
-    });
-    config.plugins.slots.memory = "knowledge";
-    await withEnvAsync(
-      { OPENCLAW_STATE_DIR: path.join(root, "state"), OPENCLAW_DISABLE_BUNDLED_PLUGINS: "1" },
-      async () => {
-        const registry = await loadOpenClawPluginsAsync({
-          config,
-          onlyPluginIds: [id],
-          cache: false,
-          activate: false,
-        });
-        try {
-          const record = registry.plugins.find((candidate) => candidate.id === id);
-          expect(record?.status).toBe("disabled");
-          expect(record && getPluginInstance(record)?.hasModuleSource(plugin.file)).toBe(false);
-          await expect(
-            withPluginRuntimeGatewayRequestScope(
-              { pluginRegistry: registry, isWebchatConnect: () => false },
-              () => readLanceDbImportPage(config, "main"),
-            ),
-          ).resolves.toEqual({ lanceDbStatus: "migration-required" });
-        } finally {
-          await disposePluginRegistryInstances(registry);
-        }
-      },
-    );
-  });
-});
+  },
+);
 
 it.each([
   [" local ", " model ", "local", "model", "local/model"],

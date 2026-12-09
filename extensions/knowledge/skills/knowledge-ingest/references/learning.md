@@ -128,7 +128,7 @@ completed path with the same hash is already covered. Leave all originals intact
 3. Finish one source at a time. Call `knowledge_memory_import_progress` with
    `operation: "complete"`. For a workspace file, pass `file: {path, sha256}`
    and `result: {excerpt, items}` with a verbatim quote from that file. For a
-   saved database row, pass its listed `lancedb:<uuid>` as `row` with `items`.
+   saved database row, pass its listed `lancedb:<id>` as `row` with `items`.
    Knowledge checks the row and copies its evidence. The tool supplies one passage with each next action. For a longer row, finish
    its numbered passages in order. Use the indicated
    `row: {path, passage}` for each. Give each supported decision, preference, fact, commitment or

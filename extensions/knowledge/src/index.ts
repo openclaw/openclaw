@@ -90,8 +90,16 @@ const entry = definePluginEntry({
                   const execute = tool.execute;
                   tool.execute = async (...args) => {
                     const result = await execute(...args);
-                    if (isRecord(result.details) && result.details.source) {
-                      reader.markSourceResult(result);
+                    if (isRecord(result.details)) {
+                      const { files, nextCursor, source } = result.details;
+                      // Legacy row IDs and cursors also come from the saved database.
+                      const listedRows =
+                        isRecord(args[1]) &&
+                        args[1].operation === "lancedb" &&
+                        (nextCursor !== undefined || (Array.isArray(files) && files.length > 0));
+                      if (source || listedRows) {
+                        reader.markSourceResult(result);
+                      }
                     }
                     return result;
                   };

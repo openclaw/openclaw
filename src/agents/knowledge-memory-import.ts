@@ -15,6 +15,7 @@ import {
   getPluginSetupModuleLoader,
   withPreparedPluginSetupRead,
 } from "../plugins/plugin-setup-module.js";
+import { loadValidatedPublicSurfaceModule } from "../plugins/public-surface-loader.js";
 import { resolvePluginRootPublicSurfaceLocation } from "../plugins/public-surface-runtime.js";
 import { resolvePluginRootArtifactPath } from "../plugins/root-artifact-path.js";
 import { resolvePluginRuntimeRecord } from "../plugins/runtime-context.js";
@@ -28,11 +29,11 @@ function resolveReaderLocation(plugin: PluginManifestRecord, slot: string | null
     origin: plugin.origin,
     artifactBasename: "api.js",
   };
+  const owner = resolvePluginRuntimeRecord(surface);
   const runtime = resolvePluginRootPublicSurfaceLocation(surface);
   if (runtime) {
-    return runtime;
+    return { ...runtime, active: owner?.status === "loaded" };
   }
-  const owner = resolvePluginRuntimeRecord(surface);
   if (owner?.status === "disabled" && owner.activationReason && slot && slot !== plugin.id) {
     const decision = resolveMemorySlotDecision({
       id: plugin.id,
@@ -45,7 +46,7 @@ function resolveReaderLocation(plugin: PluginManifestRecord, slot: string | null
       // inventory still owns this explicitly trusted, separately captured setup read.
       const entry = path.parse(plugin.source);
       const modulePath = resolvePluginRootArtifactPath(entry.dir, ["api" + entry.ext, "api.js"]);
-      return modulePath && { modulePath, boundaryRoot: plugin.rootDir };
+      return modulePath && { modulePath, boundaryRoot: plugin.rootDir, active: false };
     }
   }
   return null;
@@ -75,27 +76,38 @@ export async function readLanceDbImportPage(
     if (passesManifestOwnerBasePolicy(policy) && isManifestOwnerTrustedForInspection(policy)) {
       const location = resolveReaderLocation(plugin, policy.normalizedConfig.slots.memory);
       if (location) {
+        const read = (reader: unknown) =>
+          isRecord(reader) && typeof reader.readMemoryImportPage === "function"
+            ? reader.readMemoryImportPage({
+                config,
+                agentId,
+                cursor,
+                idFilter,
+                signal,
+                stateDir,
+                pluginRoot: plugin.rootDir,
+              })
+            : { lanceDbStatus: "plugin-required" };
+        const surfaceLabel = "LanceDB memory import reader";
+        if (location.active) {
+          return read(
+            loadValidatedPublicSurfaceModule({
+              ...location,
+              surfaceLabel,
+              origin: plugin.origin,
+              pluginId: id,
+            }),
+          );
+        }
         const source = preparePluginModule({
           ...location,
           boundaryLabel: "plugin root",
-          surfaceLabel: "LanceDB memory import reader",
+          surfaceLabel,
           rejectHardlinks: shouldRejectHardlinkedPluginFiles(plugin),
         }).modulePath;
-        return await withPreparedPluginSetupRead(() => {
+        return withPreparedPluginSetupRead(() => {
           const loader = getPluginSetupModuleLoader(plugin, source, location.boundaryRoot);
-          const reader = loader.initialize(() => loader(source));
-          if (!isRecord(reader) || typeof reader.readMemoryImportPage !== "function") {
-            return { lanceDbStatus: "plugin-required" };
-          }
-          return reader.readMemoryImportPage({
-            config,
-            agentId,
-            cursor,
-            idFilter,
-            signal,
-            stateDir,
-            pluginRoot: plugin.rootDir,
-          });
+          return read(loader.initialize(() => loader(source)));
         });
       }
     }

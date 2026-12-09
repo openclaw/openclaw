@@ -4,8 +4,8 @@ import { RememberInput } from "./remember-contract.js";
 const MemoryImportPath = Type.String({
   pattern: "^(?:MEMORY\\.md|DREAMS\\.md|memory/[0-9]{4}-[0-9]{2}-[0-9]{2}\\.md)$",
 });
-const uuid = "[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}";
-const rowPath = Type.String({ pattern: `^lancedb:${uuid}$` });
+// Older tables keep their original string IDs when Doctor assigns their agent.
+const rowPath = Type.String({ pattern: "^lancedb:" });
 const rowFile = Type.Object(
   { path: rowPath, passage: Type.Optional(Type.Integer({ minimum: 1 })) },
   { additionalProperties: false },
@@ -14,7 +14,7 @@ const rowReference = Type.Union([rowPath, rowFile]);
 const source = Type.Union([MemoryImportPath, rowPath]);
 const hash = Type.String({ pattern: "^[a-f0-9]{64}$" });
 export const MEMORY_IMPORT_CHECK_LIMIT = 100;
-const cursor = Type.String({ pattern: `^${uuid}$` });
+const cursor = Type.String();
 const rememberedItems = RememberInput.properties.items;
 // The Scribe supplies source-specific instructions. Share the writer's constraints
 // without repeating its conversation-tool prose in each import operation.
@@ -167,7 +167,7 @@ export const MemoryImportProgressOutput = Type.Object({
   alreadyKnown: Type.Optional(Type.Integer({ minimum: 0 })),
   noDurableFacts: Type.Optional(reviewed.properties.noDurableFacts),
   unchanged: Type.Optional(Type.Literal(true)),
-  nextCursor: Type.Optional(Type.Union([cursor, MemoryImportPath])),
+  nextCursor: Type.Optional(cursor),
   lanceDbStatus: Type.Optional(
     Type.Union([Type.Literal("unavailable"), Type.Literal("failed"), lanceDbRecovery]),
   ),
