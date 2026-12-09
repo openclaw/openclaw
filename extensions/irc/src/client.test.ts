@@ -760,6 +760,18 @@ describe("IRC formatted text on the wire", () => {
     expect(server.lines.filter((line) => line.startsWith("PRIVMSG "))).toEqual([expected]);
   });
 
+  it("preserves row labels and headers when a table spans messages", async () => {
+    const textLimit = 16;
+    cfg.channels!.irc!.markdown = { tables: "bullets" };
+    await send("| Name | State |\n| --- | --- |\n| docs | ready |\n| site | waiting |", {
+      formatting: { textLimit },
+    });
+    const parts = messages().map((line) => line.slice(prefix.length));
+    expect(parts.length).toBeGreaterThan(1);
+    expect(parts.every((part) => part.length > 0 && part.length <= textLimit)).toBe(true);
+    expect(parts.join(" ")).toBe("docs \u2022 State: ready site \u2022 State: waiting");
+  });
+
   it.each([
     ["fenced literals across chunks", `\`\`\`text\n${padding}\n**KEEP_LITERAL**\n\`\`\``, literal],
     ["a closing fence beyond chunks", `\`\`\`text\n${"x".repeat(345)}\n\`\`\``, "x".repeat(345)],
