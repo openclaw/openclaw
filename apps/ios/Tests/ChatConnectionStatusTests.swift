@@ -86,7 +86,7 @@ struct ChatConnectionStatusTests {
             retryable: false,
             pauseReconnect: true)
         let status = ChatConnectionStatus.problem(rejected)
-            .strip(host: "Studio", waitBeforeShowing: .zero, recovery: recovery) {}
+            .strip(waitBeforeShowing: .zero, recovery: recovery) {}
         #expect(status.text == "Gateway rejected the connection")
         #expect(status.systemImage == "exclamationmark.triangle")
         #expect(status.action?.title == "Details")
@@ -125,7 +125,7 @@ struct ChatConnectionStatusTests {
     @MainActor
     func `no button while the app is still trying on its own, Try again once it stops`() {
         func action(_ status: ChatConnectionStatus) -> String? {
-            status.strip(host: "Studio", waitBeforeShowing: .zero, recovery: nil) {}.action?.title
+            status.strip(waitBeforeShowing: .zero, recovery: nil) {}.action?.title
         }
         #expect(action(.reconnecting) == nil)
         #expect(action(.unreachable) == nil)
@@ -136,17 +136,18 @@ struct ChatConnectionStatusTests {
     @MainActor
     func `connection status labels omit periods and keep progress ellipses`() {
         func text(_ status: ChatConnectionStatus, first: Bool = false) -> String {
-            status.strip(host: "Studio", waitBeforeShowing: .zero, isFirstConnect: first, recovery: nil) {}.text
+            status.strip(waitBeforeShowing: .zero, isFirstConnect: first, recovery: nil) {}.text
         }
-        #expect(text(.reconnecting, first: true) == "Connecting to Studio…")
-        #expect(text(.reconnecting) == "Reconnecting to Studio…")
-        #expect(text(.notConnected) == "Not connected to Studio")
-        #expect(text(.unreachable) == "Can’t reach Studio")
-        #expect(text(.signIn(self.problem(.gatewayAuthTokenMismatch))) == "Sign in to Studio again")
+        #expect(text(.reconnecting, first: true) == "Connecting…")
+        #expect(text(.reconnecting) == "Reconnecting…")
+        #expect(text(.notConnected) == "Not connected to OpenClaw")
+        #expect(text(.unreachable) == "Can’t reach OpenClaw")
+        #expect(text(.signIn(self.problem(.gatewayAuthTokenMismatch))) == "Sign-in needed")
         let device = UIDevice.current.userInterfaceIdiom == .pad ? "iPad" : "iPhone"
-        #expect(text(.pairing(self.problem(.pairingRequired))) == "Approve this \(device) on Studio")
-        #expect(text(.certificate(self.problem(.tlsPinMismatch, owner: .network))) == "Verify Studio again")
-        #expect(text(.certificate(self.problem(.tlsCertificateUntrusted, owner: .network))) == "Can’t verify Studio")
+        #expect(text(.pairing(self.problem(.pairingRequired))) == "This \(device) needs approval")
+        #expect(text(.certificate(self.problem(.tlsPinMismatch, owner: .network))) == "Certificate changed")
+        #expect(text(.certificate(self.problem(.tlsCertificateUntrusted, owner: .network))) ==
+            "Certificate not trusted")
     }
 
     @Test

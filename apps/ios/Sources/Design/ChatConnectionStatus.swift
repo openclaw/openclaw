@@ -111,10 +111,10 @@ enum ChatConnectionStatus: Equatable {
 
     /// `waitBeforeShowing` holds back a waiting state (not a failure), so the connect at launch and a quick
     /// reconnect never flash in the strip. `recovery` is the app's own action for a rejected connection.
-    /// `isFirstConnect` says "Connecting" until the chat has connected once.
+    /// `isFirstConnect` says "Connecting" until the chat has connected once. Each sentence fits the strip's one
+    /// line; the Gateway's name is in the details sheet.
     @MainActor
     func strip(
-        host: String,
         waitBeforeShowing: Duration,
         isFirstConnect: Bool = false,
         recovery: GatewayProblemRecovery?,
@@ -122,7 +122,7 @@ enum ChatConnectionStatus: Equatable {
     {
         func status(
             _ priority: Int,
-            _ format: String,
+            _ text: String,
             tone: OpenClawChatStatus.Tone,
             systemImage: String? = nil,
             action: OpenClawChatStatus.Action? = nil,
@@ -131,8 +131,7 @@ enum ChatConnectionStatus: Equatable {
             OpenClawChatStatus(
                 id: Self.stripID,
                 priority: priority,
-                text: String(format: format, host),
-                truncatable: host,
+                text: text,
                 tone: tone,
                 systemImage: systemImage,
                 action: action,
@@ -145,26 +144,26 @@ enum ChatConnectionStatus: Equatable {
             // An approval answer failed while the app is still reconnecting: nothing to press, the card stays.
             return status(
                 OpenClawChatStatusPriority.unreachable,
-                String(localized: "Can’t reach %@"),
+                String(localized: "Can’t reach OpenClaw"),
                 tone: .info)
         case .notConnected:
             // The app stopped trying; this is where the retry belongs.
             return status(
                 OpenClawChatStatusPriority.notConnected,
-                String(localized: "Not connected to %@"),
+                String(localized: "Not connected to OpenClaw"),
                 tone: .error,
                 action: tryAgain,
                 delay: waitBeforeShowing)
         case .reconnecting:
             return status(
                 OpenClawChatStatusPriority.reconnecting,
-                isFirstConnect ? String(localized: "Connecting to %@…") : String(localized: "Reconnecting to %@…"),
+                isFirstConnect ? String(localized: "Connecting…") : String(localized: "Reconnecting…"),
                 tone: .progress,
                 delay: waitBeforeShowing)
         case let .signIn(problem):
             return status(
                 OpenClawChatStatusPriority.unreachable,
-                String(localized: "Sign in to %@ again"),
+                String(localized: "Sign-in needed"),
                 tone: .error,
                 systemImage: Self.symbol(for: problem),
                 action: recovery?.action(for: problem, retry: tryAgain))
@@ -172,8 +171,8 @@ enum ChatConnectionStatus: Equatable {
             return status(
                 OpenClawChatStatusPriority.unreachable,
                 UIDevice.current.userInterfaceIdiom == .pad
-                    ? String(localized: "Approve this iPad on %@")
-                    : String(localized: "Approve this iPhone on %@"),
+                    ? String(localized: "This iPad needs approval")
+                    : String(localized: "This iPhone needs approval"),
                 tone: .error,
                 systemImage: Self.symbol(for: problem),
                 action: recovery?.action(for: problem, retry: tryAgain))
@@ -181,20 +180,18 @@ enum ChatConnectionStatus: Equatable {
             return status(
                 OpenClawChatStatusPriority.unreachable,
                 problem.kind == .tlsPinMismatch
-                    ? String(localized: "Verify %@ again")
-                    : String(localized: "Can’t verify %@"),
+                    ? String(localized: "Certificate changed")
+                    : String(localized: "Certificate not trusted"),
                 tone: .error,
                 systemImage: Self.symbol(for: problem),
                 action: recovery?.action(for: problem, retry: tryAgain))
         case let .problem(problem):
-            return OpenClawChatStatus(
-                id: Self.stripID,
-                priority: OpenClawChatStatusPriority.unreachable,
-                text: problem.localizedTitle,
+            return status(
+                OpenClawChatStatusPriority.unreachable,
+                problem.localizedTitle,
                 tone: .error,
                 systemImage: Self.symbol(for: problem),
-                action: recovery?.details,
-                scope: .app)
+                action: recovery?.details)
         }
     }
 }
@@ -245,7 +242,6 @@ extension EnvironmentValues {
 /// Feeds the connection into the chat's status strip. When the connection is back the strip just leaves:
 /// the normal working state says nothing.
 struct ChatConnectionStrip: ViewModifier {
-    @Environment(NodeAppModel.self) private var appModel
     @Environment(GatewayConnectionController.self) private var gatewayController
     @Environment(\.gatewayProblemRecovery) private var recovery
     @Environment(\.scenePhase) private var scenePhase
@@ -263,7 +259,6 @@ struct ChatConnectionStrip: ViewModifier {
                 return
             }
             let message = status.strip(
-                host: self.hostName,
                 waitBeforeShowing: .seconds(3),
                 isFirstConnect: !self.hasConnected,
                 recovery: self.recovery)
@@ -272,11 +267,6 @@ struct ChatConnectionStrip: ViewModifier {
             }
             self.strip.post(message, continuingWait: true)
         }
-    }
-
-    /// Read only when the connection changes, not on every render.
-    private var hostName: String {
-        ChatConnectionStatus.hostName(appModel: self.appModel, state: self.input.state)
     }
 }
 
