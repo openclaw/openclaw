@@ -231,11 +231,12 @@ it("sends typed Interactions records again after a strict proxy retry with a war
     });
   });
   await run(native, "gemini-record-retry", false);
-  expect(send.mock.calls.map(([url]) => String(url))).toEqual(
+  const requests = send.mock.calls.map(([input, init]) => new Request(input, init));
+  expect(requests.map((request) => request.url)).toEqual(
     [baseUrl, remoteUrl, baseUrl].map((root) => root + "/interactions?alt=sse"),
   );
-  for (const [index, [, init]] of send.mock.calls.entries()) {
-    const body: unknown = JSON.parse(String(init?.body));
+  for (const [index, request] of requests.entries()) {
+    const body: unknown = await request.json();
     expect
       .soft(body)
       .toHaveProperty(
