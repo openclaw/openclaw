@@ -24,9 +24,11 @@ async function openCommandPeer({
 }: { input?: string; abortSignal?: AbortSignal; timeoutSeconds?: number } = {}) {
   mockProcessPlatform("linux");
   const launched = createDeferred<ReturnType<typeof relayPeer>>();
+  const controlMessage = vi.fn<(message: ServiceChildControlMessage) => void>();
   let peer: ReturnType<typeof relayPeer>;
   const stub = createWritableRelayChild((chunk: Buffer, _encoding, done) => {
     const message: ServiceChildControlMessage = JSON.parse(chunk.toString());
+    controlMessage(message);
     if (message.type === "launch") {
       launched.resolve(peer);
     }
@@ -46,7 +48,7 @@ async function openCommandPeer({
     }),
     abortSignal,
   });
-  const { start, emit } = await awaitGateBeforeSettlement(
+  const { emit } = await awaitGateBeforeSettlement(
     launched.promise,
     run,
     "Command settled before launch",
@@ -58,14 +60,13 @@ async function openCommandPeer({
     stub.stdout.end();
     stub.stderr.end();
     emit({ type: "closing", reason: "cancel" });
-    stub.child.emit("message", { type: "custody-closed", generation: start.generation });
     await afterReaping?.();
     stub.lineage.end();
     stub.control.push(null);
     await nextTurn();
     closeStub(stub);
   }
-  return { stub, run, ready, exit, emit, close };
+  return { stub, run, ready, exit, emit, close, controlMessage };
 }
 
 it("keeps a fast nonzero exit reported alongside readiness with explicit stdin", async () => {
@@ -121,9 +122,9 @@ it("escalates a cancelled command after the ordinary command grace period", asyn
   const force = expect.objectContaining({ type: "cancel", signal: "SIGKILL" });
   try {
     await vi.advanceTimersByTimeAsync(299);
-    expect(peer.stub.sendMock).not.toHaveBeenCalledWith(force, expect.any(Function));
+    expect(peer.controlMessage).not.toHaveBeenCalledWith(force);
     await vi.advanceTimersByTimeAsync(1);
-    expect(peer.stub.sendMock).toHaveBeenCalledWith(force, expect.any(Function));
+    expect(peer.controlMessage).toHaveBeenCalledWith(force);
   } finally {
     peer.exit(null, "SIGKILL");
     await peer.close();
@@ -143,6 +144,9 @@ it("keeps TERM cleanup cooperative when the reaped tree's relay retires late", a
   await peer.close(async () => {
     await nextTurn();
     await vi.advanceTimersByTimeAsync(300);
+    expect(peer.controlMessage).not.toHaveBeenCalledWith(
+      expect.objectContaining({ type: "cancel", signal: "SIGKILL" }),
+    );
   });
   await peer.run;
   expect(await execute.mock.results[0]?.value).toMatchObject({ cleanup: "cooperative" });

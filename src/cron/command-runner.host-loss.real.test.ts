@@ -23,7 +23,7 @@ it.runIf(process.platform === "linux")(
     import { spawn } from "node:child_process";
     ${fixtureReceiptClientSource(receipts.endpoint)}
     const role = process.argv[1];
-    if (role === "parent") spawn(process.execPath, [...process.execArgv, "child"], { stdio: "ignore" });
+    if (role === "parent") spawn(process.execPath, [...process.execArgv, "child"], { detached: true, stdio: "ignore" });
     sendReceipt(role, "ready");
     await awaitRelease(role, "finish");
   `;

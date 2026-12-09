@@ -143,7 +143,8 @@ export async function runCronCommandJob(params: {
           preserveOutputLine: isCronCommandActionCriticalLine,
           ...(params.abortSignal ? { signal: params.abortSignal } : {}),
           killProcessTree: true,
-          startLinuxRelay: startLinuxCommandRelay,
+          startLinuxRelay: (argv, options, signal, events) =>
+            startLinuxCommandRelay(argv, options, signal, events, Boolean(releaseCustody)),
         });
         return produced.result;
       });

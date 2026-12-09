@@ -741,7 +741,7 @@ export function runServiceChildGroupAnchor(): void {
       rootResultDelivery = send({ type: "root-result", code, signal });
       rootExited.resolve();
       void settleRoot();
-      if (start?.releaseOnRootExit && state === "active") {
+      if (start?.releaseOnRootExit && !start.terminateOnHostLoss && state === "active") {
         // Root exit ends foreground ownership. Deliver its result and output tail
         // within the host's completion grace, then hand off what still runs.
         void (async () => {

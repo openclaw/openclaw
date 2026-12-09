@@ -40,16 +40,18 @@ import {
 } from "./service-child-relay-retirement.js";
 import type { AwaitedStdoutConsumer, ProcessAdapterStartup } from "./types.js";
 
+type RelayObservations = { outputEnd: () => void; treeReaped: () => void };
+
 export function createServiceChildRelayAdapter(
   params: ServiceChildRelayParams & { stdoutConsumption: "awaited" },
 ): Promise<ProcessAdapterStartup<ServiceChildRelayAdapter & AwaitedStdoutConsumer>>;
 export function createServiceChildRelayAdapter(
   params: ServiceChildRelayParams,
-  onOutputEnd?: () => void,
+  observations?: RelayObservations,
 ): Promise<ProcessAdapterStartup<ServiceChildRelayAdapter>>;
 export async function createServiceChildRelayAdapter(
   params: ServiceChildRelayParams,
-  onOutputEnd?: () => void,
+  observations?: RelayObservations,
 ): Promise<ProcessAdapterStartup<ServiceChildRelayAdapter>> {
   const generation = randomUUID();
   using preparation = prepareServiceChildRelay(params);
@@ -152,7 +154,7 @@ export async function createServiceChildRelayAdapter(
     cleanupDeadline.clear();
   });
 
-  let notifyOutputEnd = onOutputEnd;
+  let notifyOutputEnd = observations?.outputEnd;
   const settleWait = () => {
     retirement.reconcile();
     if (notifyOutputEnd && stdoutRelay.ended && stderrRelay.ended) {
@@ -528,6 +530,9 @@ export async function createServiceChildRelayAdapter(
       state = "closing";
       cleanupDeadline.begin();
       if (useLinuxSubreaper && closingReceipt === "linux-subreaper") {
+        if (!custody) {
+          observations?.treeReaped();
+        }
         retirement.request();
       }
       retirement.reconcile();
@@ -620,8 +625,9 @@ export async function createServiceChildRelayAdapter(
     if (message.generation !== generation) {
       return;
     }
-    if (message.type === "custody-closed") {
-      custody?.confirm();
+    if (message.type === "custody-closed" && custody) {
+      custody.confirm();
+      observations?.treeReaped();
     } else if (message.type === "relay-error") {
       if (!retirement.recordSignalError(new Error(message.error))) {
         loseIdentity(message.error);

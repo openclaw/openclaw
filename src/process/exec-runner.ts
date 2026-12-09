@@ -275,6 +275,7 @@ async function runCommandWithOutputEncoding(
   let terminatingOutputError: Error | undefined;
 
   let relayOutputEnded = false;
+  let relayTreeReaped = false;
   function startRelay(command: HostBoundCommandOptions) {
     const result = createDeferredCore();
     let released = false;
@@ -300,6 +301,9 @@ async function runCommandWithOutputEncoding(
         if (childExitState) {
           result.resolve();
         }
+      },
+      treeReaped() {
+        relayTreeReaped = true;
       },
       failure: result.reject,
       stdout: (chunk) => write(outputStreams[0], chunk),
@@ -409,8 +413,10 @@ async function runCommandWithOutputEncoding(
             relayCleanup = "cooperative";
             launch.transport.kill("SIGTERM");
             escalation = setTimeout(() => {
-              relayCleanup = "forced";
-              launch.transport.kill("SIGKILL");
+              if (!relayTreeReaped) {
+                relayCleanup = "forced";
+                launch.transport.kill("SIGKILL");
+              }
             }, resolvedKillGraceMs);
           }
         },
@@ -420,10 +426,20 @@ async function runCommandWithOutputEncoding(
         },
         async settle() {
           if (!escalation) {
-            launch.transport.kill("SIGKILL");
+            const cleanExit =
+              childExitState?.code === 0 &&
+              childExitState.signal === null &&
+              !termination &&
+              relayOutputEnded;
+            const survivors = cleanExit
+              ? await launch.transport.release?.().catch(() => undefined)
+              : undefined;
+            if (survivors === undefined && !relayTreeReaped) {
+              launch.transport.kill("SIGKILL");
+            }
           }
           try {
-            await launch.transport.waitForExtinction();
+            await launch.transport.waitForCleanup();
             return relayCleanup;
           } catch {
             return "uncertain" as const;

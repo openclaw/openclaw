@@ -7,6 +7,7 @@ import {
   resolveScopedCommand,
 } from "./exec-spawn.js";
 import { getSpawnBroker } from "./spawn-broker/context-state.js";
+import { getInheritedProcessLineageFds } from "./supervisor/inherited-process-lineage.js";
 import type { SpawnProcessAdapter } from "./supervisor/types.js";
 
 export function startLinuxCommandRelay(
@@ -16,11 +17,13 @@ export function startLinuxCommandRelay(
   events: {
     exit: (code: number | null, exitSignal: NodeJS.Signals | null) => void;
     outputEnd: () => void;
+    treeReaped: () => void;
     failure: (error: unknown) => void;
     stdout: (chunk: Buffer) => void;
     stderr: (chunk: Buffer) => void;
     error: (error: Error, stream: CommandOutputStream) => void;
   },
+  holdsWriteCustody = false,
 ) {
   if (process.platform !== "linux" || getSpawnBroker()) {
     return undefined;
@@ -32,12 +35,14 @@ export function startLinuxCommandRelay(
   });
   const reservation = reserveCommandProcessCustody(command.argv);
   let owner: SpawnProcessAdapter | undefined;
-  let extinction: Promise<unknown> | undefined;
+  let cleanup: Promise<unknown> | undefined;
   let requested: "SIGTERM" | "SIGKILL" | undefined;
   const ready = (async () => {
     const { createServiceChildRelayAdapter } =
       await import("./supervisor/service-child-relay-host.js");
     signal.throwIfAborted();
+    const requiresCustody =
+      holdsWriteCustody || Boolean(reservation) || getInheritedProcessLineageFds().length > 0;
     const started = await createServiceChildRelayAdapter(
       {
         command: expectDefined(command.argv[0], "command executable"),
@@ -46,7 +51,7 @@ export function startLinuxCommandRelay(
         env: command.env,
         input: options.input,
         stdinMode: options.input === undefined ? "inherit" : "pipe-closed",
-        retainNativeCustody: true,
+        ...(requiresCustody ? { retainNativeCustody: true } : { releaseOnRootExit: true }),
         terminateOnHostLoss: true,
         oomScoreWrapperSelected: false,
         initiateSpawn: (launch) => {
@@ -54,12 +59,12 @@ export function startLinuxCommandRelay(
           return launch();
         },
         prepareInput: () => signal.throwIfAborted(),
-        onSpawnCleanup: (cleanup) => {
-          extinction = cleanup;
-          void cleanup.catch(events.failure);
+        onSpawnCleanup: (completion) => {
+          cleanup = completion;
+          void completion.catch(events.failure);
         },
       },
-      events.outputEnd,
+      events,
     );
     const { adapter } = started;
     owner = adapter;
@@ -86,13 +91,16 @@ export function startLinuxCommandRelay(
     get pid() {
       return owner?.pid;
     },
+    get release() {
+      return owner?.release;
+    },
     kill(stopSignal: "SIGTERM" | "SIGKILL") {
       requested = stopSignal;
       owner?.kill(stopSignal);
     },
-    async waitForExtinction() {
+    async waitForCleanup() {
       try {
-        await extinction;
+        await cleanup;
         reservation?.settled();
       } finally {
         owner?.dispose();
