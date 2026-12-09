@@ -131,11 +131,11 @@ const cycle = async () => {
     const index = (sequence - 1) % targets.length;
     const round = Math.floor((sequence - 1) / targets.length);
     const sessionKey = target.target.canonicalKey;
-    const source = { env, agentId: target.agentId, storePath: target.storePath };
+    const sessionSource = { env, agentId: target.agentId, storePath: target.storePath };
     const operation = (round + index) % 3;
     if (operation === 0) {
       const appended = await mixed.appendTranscriptMessage(
-        { ...source, sessionKey, sessionId: `${target.agentId}-42` },
+        { ...sessionSource, sessionKey, sessionId: `${target.agentId}-42` },
         { message: { role: "user", content: label, timestamp: sequence } },
       );
       assert(appended);
@@ -144,7 +144,7 @@ const cycle = async () => {
     if (operation === 2) {
       const freshKey = `agent:${target.agentId}:session-${43 + (round % 100)}`;
       const result = await mixed.readEntries({
-        ...source,
+        ...sessionSource,
         sessionKeys: [sessionKey, freshKey],
         includeAuthorization: true,
         includeMembers: true,
@@ -379,7 +379,8 @@ async function countAdmissionWork() {
     }
     increment(
       counts.incomingChangeHistogram,
-      [...fields].sort().join(",") || (incoming.length ? "same" : "empty"),
+      [...fields].toSorted((left, right) => left.localeCompare(right)).join(",") ||
+        (incoming.length ? "same" : "empty"),
     );
     installing = true;
     try {

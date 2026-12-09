@@ -282,8 +282,8 @@ export function createSqliteDatabaseDescriptorOwner(
         ? state.registry.forLocation(location)
         : undefined;
     const expected = expectedIdentity === "recorded" ? bound?.physicalIdentity : expectedIdentity;
-    const identity = observedLocation?.identity ?? bound?.identity;
-    const custody = identity && state.registry.getDescriptorCustody(identity);
+    const custodyIdentity = observedLocation?.identity ?? bound?.identity;
+    const custody = custodyIdentity && state.registry.getDescriptorCustody(custodyIdentity);
     if (!custody || !seals.isLoaded(custody)) {
       return false;
     }
