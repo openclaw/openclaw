@@ -3436,17 +3436,20 @@ try {
 ' "${gateway_before_install:-}" "${gateway_install_root:-}" "${OPENCLAW_INSTALL_PROBE_TIMEOUT_SECONDS:-5}" "${OS:-}/$INSTALL_RUNTIME"
 }
 
-capture_gateway_resume_json() {
-    local reply="$1"
+capture_step_output() {
+    local output="$1"
     shift
-    "$@" --json >"$reply" || { cat "$reply" >&2; return 1; }
+    "$@" >"$output"
 }
 
 resume_macos_gateway() {
     local -a command=("$1" gateway restart --preserve-definition)
     if [[ "$2" == unloaded ]]; then command=("$1" gateway start); fi
-    if [[ -n "${3:-}" ]]; then command=(capture_gateway_resume_json "$3" "${command[@]}"); fi
-    run_quiet_step "Resuming gateway service" "${command[@]}"
+    if [[ -n "${3:-}" ]]; then command=(capture_step_output "$3" "${command[@]}" --json); fi
+    run_quiet_step "Resuming gateway service" "${command[@]}" || {
+        [[ -z "${3:-}" ]] || cat "$3" >&2
+        return 1
+    }
 }
 
 report_unmanaged_gateway_service() {
@@ -3511,9 +3514,13 @@ refresh_gateway_service_if_loaded() {
 }
 
 verify_gateway_release() {
-    local runtime=node
+    local runtime=node status
     if [[ "$INSTALL_RUNTIME" == bun ]]; then runtime="$BUN_PATH"; fi
-    "$1" gateway status --deep --require-rpc --json | "$runtime" -e '
+    if ! status="$("$1" gateway status --deep --require-rpc --json)"; then
+        [[ -z "$status" ]] || printf '%s\n' "$status"
+        return 1
+    fi
+    printf '%s\n' "$status" | "$runtime" -e '
 const fs = require("node:fs");
 const {execFileSync} = require("node:child_process");
 const {rpc, service, port, gateway} = JSON.parse(fs.readFileSync(0, "utf8"));
@@ -3568,7 +3575,8 @@ if (!matches && expected.buildId && rpc?.ok && rpc.server?.buildId && service?.t
   let reply;
   try { reply = JSON.parse(fs.readFileSync(process.argv[3], "utf8")); } catch {}
   const retained = reply?.retainedNewerRelease;
-  if (reply?.ok === true && retained?.installedBuildId === expected.buildId && retained.buildId === rpc.server.buildId &&
+  if (reply?.ok === true && (reply.result === "started" || reply.result === "restarted") &&
+      retained?.installedBuildId === expected.buildId && retained.buildId === rpc.server.buildId &&
       retained.version && retained.version === rpc.server.version) {
     console.log("The Gateway kept its newer release %s. %s", retained.version, switchHint);
     matches = true;
@@ -3618,18 +3626,21 @@ verify_installation() {
         if [[ "$mode" == restart ]]; then
             run_quiet_step "Waiting for gateway service" "$claw" gateway start || return 1
         fi
-        local -a probe=(run_quiet_step "Checking gateway service" "$claw" gateway status --deep --require-rpc)
+        local -a probe=("$claw" gateway status --deep --require-rpc)
+        local output=""
         if [[ -n "$expected_release" ]]; then
-            ui_info "Checking gateway service"
-            probe=(verify_gateway_release "$claw" "$expected_release" "${4:-}")
+            mktempfile output
+            probe=(capture_step_output "$output" verify_gateway_release "$claw" "$expected_release" "${4:-}")
         fi
-        "${probe[@]}" || {
+        run_quiet_step "Checking gateway service" "${probe[@]}" || {
+            [[ -z "$output" ]] || cat "$output" >&2
             local user_claw
             user_claw="$(openclaw_command_for_user "$claw")"
             ui_error "Could not verify the running Gateway"
             ui_info "Run: ${user_claw} gateway status --deep --require-rpc"
             return 1
         }
+        [[ -z "$output" ]] || cat "$output"
     else
         ui_info "Skipping gateway health check"
     fi

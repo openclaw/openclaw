@@ -224,7 +224,6 @@ export async function runServiceStart(params: {
   const { stdout, warnings, emitMessage, fail } = createDaemonActionContext({
     action: "start",
     json,
-    retainedNewerRelease: params.retainedNewerRelease,
   });
   const warn = json ? (message: string) => warnings.push(message) : undefined;
   let postCheckFailed = false;
@@ -252,6 +251,7 @@ export async function runServiceStart(params: {
     emitMessage({
       ok: true,
       result: "started",
+      retainedNewerRelease: result.loaded ? params.retainedNewerRelease : undefined,
       message: result.message,
       warnings: mergeWarnings(warnings, result.reportedWarnings),
       service: buildDaemonServiceSnapshot(params.service, result.loaded),
@@ -527,7 +527,6 @@ export async function runServiceRestart(params: {
   const { stdout, warnings, emitMessage, fail } = createDaemonActionContext({
     action: "restart",
     json,
-    retainedNewerRelease: params.retainedNewerRelease,
   });
   const warn = json ? (message: string) => warnings.push(message) : undefined;
   const renderRestartFailureHints = (error: unknown) => {
@@ -768,6 +767,10 @@ export async function runServiceRestart(params: {
     emitMessage({
       ok: true,
       result: "restarted",
+      retainedNewerRelease:
+        (loaded && !handledRecovery) || recoveredLoadedState === true
+          ? params.retainedNewerRelease
+          : undefined,
       readiness: postRestartResult ? postRestartResult.readiness : undefined,
       message: handledRecovery?.message ?? handledRepair?.message,
       service: buildDaemonServiceSnapshot(params.service, loaded || recoveredLoadedState === true),

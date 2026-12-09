@@ -95,7 +95,7 @@ case "$1" in
             fi ;;
           'gateway restart --preserve-definition --json'|'gateway start --json')
             if [[ "\${RETAINED_NEWER:-0}" == 1 ]]; then
-              echo '{"ok":true,"retainedNewerRelease":{"installedBuildId":"candidate","version":"2026.11.1","buildId":"retained"}}'
+              printf '{"ok":true,"result":"%s","retainedNewerRelease":{"installedBuildId":"candidate","version":"2026.11.1","buildId":"retained"}}' "\${RESTART_RESULT:-restarted}"
             else
               echo '{"ok":true}'
             fi ;;
@@ -428,6 +428,7 @@ describe("install.sh Bun runtime", () => {
     ["running", "running", "yes", "installed", "restart --preserve-definition", "previous"],
     ["running", "running", "yes", "installed", "restart --preserve-definition", "rebuilt"],
     ["running", "running", "yes", "installed", "restart --preserve-definition", "retained"],
+    ["running", "running", "yes", "installed", "restart --preserve-definition", "scheduled"],
     ["running", "running", "yes", "installed", "restart --preserve-definition", "other"],
     ["running", "running", "yes", "installed", "restart --preserve-definition", "pending"],
     ["running", "running", "yes", "installed", "restart --preserve-definition", "missing"],
@@ -455,6 +456,7 @@ describe("install.sh Bun runtime", () => {
       const printDisabled =
         policy === "unreadable" ? "exit 1" : `echo '"ai.openclaw.work" => ${policy}'`;
       executable(join(f.root, "bin/launchctl"), `#!/bin/sh\n${printDisabled}\n`);
+      const rpcBuild = servingBuild === "scheduled" ? "retained" : servingBuild;
       const run = f.run(["--runtime", "bun", "--no-onboard"], {
         OSTYPE: "darwin",
         OPENCLAW_SQLITE_LIBRARY: join(f.root, "bun.zip"),
@@ -463,13 +465,14 @@ describe("install.sh Bun runtime", () => {
         SERVICE_LOADED: String(!unloaded),
         STAGE_SUPPORTED: support,
         STAGE_RESULT: result,
-        SERVING_BUILD: servingBuild,
-        SERVING_VERSION: ["retained", "other", "pending"].includes(servingBuild)
+        SERVING_BUILD: rpcBuild,
+        RESTART_RESULT: servingBuild === "scheduled" ? "scheduled" : "restarted",
+        SERVING_VERSION: ["retained", "other", "pending"].includes(rpcBuild)
           ? "2026.11.1"
           : servingBuild === "previous"
             ? "2026.9.9"
             : version,
-        RETAINED_NEWER: ["retained", "other", "missing"].includes(servingBuild) ? "1" : "0",
+        RETAINED_NEWER: ["retained", "other", "missing"].includes(rpcBuild) ? "1" : "0",
       });
       const cli = join(f.home, ".bun/bin/openclaw").replaceAll(" ", "\\ ");
       if (servingBuild === "retained") {
@@ -481,7 +484,7 @@ describe("install.sh Bun runtime", () => {
       if (servingBuild !== "candidate") {
         expect(run.status, output(run)).toBe(1);
         expect(output(run)).toContain(
-          `Installed build: candidate\nServing build: ${servingBuild === "missing" ? "unknown" : servingBuild}`,
+          `Installed build: candidate\nServing build: ${servingBuild === "missing" ? "unknown" : rpcBuild}`,
         );
         const hint =
           servingBuild === "missing"

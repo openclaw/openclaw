@@ -84,7 +84,6 @@ export function mergeWarnings(
 export function createDaemonActionContext(params: {
   action: DaemonAction;
   json: boolean;
-  retainedNewerRelease?: RetainedNewerRelease;
   definitionBackup?: () => GatewayServiceDefinitionBackupReceipt | undefined;
 }) {
   const warnings: string[] = [];
@@ -96,9 +95,6 @@ export function createDaemonActionContext(params: {
     const definitionBackup = params.definitionBackup?.();
     const payloadWithContext: DaemonActionResponse = {
       action: params.action,
-      ...(payload.ok && params.retainedNewerRelease
-        ? { retainedNewerRelease: params.retainedNewerRelease }
-        : {}),
       ...(definitionBackup ? { definitionBackup } : {}),
       ...payload,
       hintItems:
