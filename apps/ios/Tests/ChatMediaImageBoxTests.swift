@@ -505,6 +505,61 @@ struct ChatMediaImageBoxTests {
 
 @MainActor
 final class TranscriptImageShareTests: XCTestCase {
+    func testCachedStripDisplaysOtherThumbnailsWhileFirstRevalidationWaits() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let cache = OpenClawChatMediaCache(directoryURL: directory)
+        defer { try? cache.close() }
+        let items = ["first", "second"].map {
+            ChatImageViewerItem(artifactId: $0, label: "Photo", title: nil, pixelSize: nil)
+        }
+        func key(_ id: String) -> OpenClawChatMediaCacheKey {
+            OpenClawChatMediaCacheKey(
+                gatewayID: "gateway",
+                credentialBinding: "binding",
+                sessionKey: "chat",
+                agentID: nil,
+                artifactID: id,
+                variant: .thumbnail)
+        }
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = 1
+        for (index, item) in items.enumerated() {
+            let size = CGSize(width: 4 * (index + 1), height: 3)
+            let data = UIGraphicsImageRenderer(size: size, format: format).pngData { _ in }
+            try await cache.storeMedia(.init(data: data, mimeType: "image/png"), for: key(item.artifactId))
+        }
+        let release = AsyncStream<Void>.makeStream()
+        var waiting = false
+        let viewer = ChatImageViewerController(
+            items: items,
+            index: 0,
+            thumbnail: nil,
+            stripLoad: { _ in XCTFail("Expected cached thumbnails")
+                return nil
+            },
+            display: { id, variant, receive in
+                guard variant == .thumbnail, let cached = try? await cache.cachedMedia(key(id)) else { return false }
+                await receive(.image(cached))
+                if id == "first" {
+                    waiting = true
+                    for await _ in release.stream {
+                        break
+                    }
+                }
+                return true
+            },
+            load: { _ in nil })
+        let load = Task { await viewer.loadStripThumbnails(visible: [0, 1]) }
+        for _ in 0..<150 where !waiting || viewer.chrome.strip.count != 2 || viewer.chrome.strip[1] == nil {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        XCTAssertTrue(waiting)
+        XCTAssertEqual(viewer.chrome.strip.map { $0?.cgImage?.width }, [4, 8], "Both cached tiles before the reply")
+        release.continuation.finish()
+        await load.value
+    }
+
     func testRevalidationPreservesZoomAndReleasesRemovedPixels() async throws {
         let updates = AsyncStream<OpenClawChatImageUpdate>.makeStream()
         defer { updates.continuation.finish() }

@@ -712,31 +712,42 @@ final class ChatImageViewerController: UIViewController,
         self.loadedStripThumbnails = self.loadedStripThumbnails.filter { ids.contains($0.key) }
         self.updateStrip()
         let visibleRange = first...last
-        for index in Array(visibleRange) + window.filter({ !visibleRange.contains($0) }) {
-            guard !Task.isCancelled else { return }
-            let id = self.items[index].artifactId
-            if let display, await display(id, .thumbnail, { [weak self] update in
-                guard let self else { return }
-                switch update {
-                case let .image(media, replacing):
-                    let image = await Task.detached(priority: .userInitiated) { ChatMediaImageDecoder.decode(
-                        media.data,
-                        maxPixelSize: 480) }.value
-                    guard !Task.isCancelled, let image else { return }
-                    self.loadedStripThumbnails[id] = image
-                    self.providedThumbnails.removeValue(forKey: id)
-                    if replacing { self.onReplacement?(id) }
-                case .removed: self.removeDisplayedImage(id)
-                case .unavailable: break
-                }
-                self.updateStrip()
-            }) { continue }
-            guard self.stripThumbnail(for: id) == nil else { continue }
-            guard let image = await stripLoad(id), !Task.isCancelled else { continue }
-            self.loadedStripThumbnails[id] = image
-            self.pages[index]?.showPreview(image)
-            self.updateStrip()
+        await withTaskGroup(of: Void.self) { group in
+            for index in visible {
+                group.addTask { await self.loadStripThumbnail(at: index, using: stripLoad) }
+            }
         }
+        for index in window where !visibleRange.contains(index) {
+            guard !Task.isCancelled else { return }
+            await self.loadStripThumbnail(at: index, using: stripLoad)
+        }
+    }
+
+    private func loadStripThumbnail(at index: Int, using stripLoad: StripLoad) async {
+        guard !Task.isCancelled else { return }
+        let id = self.items[index].artifactId
+        if let display, await display(id, .thumbnail, { [weak self] update in
+            guard let self, !Task.isCancelled else { return }
+            switch update {
+            case let .image(media, replacing):
+                let image = await Task.detached(priority: .userInitiated) { ChatMediaImageDecoder.decode(
+                    media.data,
+                    maxPixelSize: 480) }.value
+                guard !Task.isCancelled, let image else { return }
+                self.loadedStripThumbnails[id] = image
+                self.pages[index]?.showPreview(image)
+                self.providedThumbnails.removeValue(forKey: id)
+                if replacing { self.onReplacement?(id) }
+            case .removed: self.removeDisplayedImage(id)
+            case .unavailable: break
+            }
+            self.updateStrip()
+        }) { return }
+        guard !Task.isCancelled, self.stripThumbnail(for: id) == nil else { return }
+        guard let image = await stripLoad(id), !Task.isCancelled else { return }
+        self.loadedStripThumbnails[id] = image
+        self.pages[index]?.showPreview(image)
+        self.updateStrip()
     }
 
     private var removedImages = Set<String>()
