@@ -608,6 +608,13 @@ export const contract = defineFeatureContract({
       }),
       tool: { name: "knowledge_diagnostics", label: "Vault diagnostics" },
     },
+    scribe_preflight: {
+      kind: "query",
+      description:
+        "Check the selected agent's required Scribe tools without starting work or changing policy.",
+      input: Type.Object({ agent: text(64), scribe: text(64) }, { additionalProperties: false }),
+      output: Type.Object({ missing: Type.Array(text(128)) }, { additionalProperties: false }),
+    },
     maintenance_status: {
       kind: "query",
       description:
