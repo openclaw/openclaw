@@ -172,6 +172,22 @@ describe("durable session tab registry", () => {
     expect(closeTab).not.toHaveBeenCalled();
   });
 
+  it("keeps an existing durable association intact and refuses another destination", async () => {
+    const registry = await freshRegistry("handoff-existing-durable");
+    const tab = owned("CLI-NATIVE", "CLI-NATIVE", { aliases: ["t1"], now: 1_000 });
+    await registry.trackSessionBrowserTab(tab);
+    await registry.handoffManagedSessionBrowserTab(identity("CLI-NATIVE"));
+    for (const targetId of ["CLI-NATIVE", "replacement"]) {
+      await expect(
+        registry.handoffManagedSessionBrowserTab({
+          ...identity(targetId, "agent:main:other"),
+          aliases: targetId === "replacement" ? ["t1"] : [],
+        }),
+      ).rejects.toThrow("already associated");
+    }
+    expectRows(record("CLI-NATIVE"));
+  });
+
   it("keeps browser-bridge aliases isolated from host-browser durable records", async () => {
     const registry = await freshRegistry("bridge-alias-isolation");
     await registry.trackSessionBrowserTab(owned("shared-target", "NATIVE-HOST", { now: 1_000 }));

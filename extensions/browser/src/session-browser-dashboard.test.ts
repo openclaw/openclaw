@@ -114,6 +114,14 @@ afterEach(async () => {
   );
 });
 
+it("does not reserve unrelated targets for an inspected dashboard", async () => {
+  const { resource: inspected } = await access(owner, { operation: "inspect" });
+  expect(inspected.mayOwnTarget(definition.profile, "ordinary-tab")).toBe(false);
+  const { resource: opened } = await access(owner);
+  expect(opened.mayOwnTarget(definition.profile, "ordinary-tab")).toBe(false);
+  expect(opened.mayOwnTarget(definition.profile, "owned-tab")).toBe(true);
+});
+
 it("rejects a delayed old URL read without replacing the newer collaborator's context", async () => {
   const replacement = { ...definition, url: "https://current.example.test/" };
   const oldReadStarted = createDeferred<void>();

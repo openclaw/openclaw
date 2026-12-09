@@ -545,6 +545,43 @@ describe("session tab scope", () => {
     },
   );
 
+  it("hands off only the selected managed tab to the named session", async () => {
+    const ordinary = { targetId: "ordinary", tabId: "t1", url: "https://example.com" };
+    const unrelated = { targetId: "unrelated", tabId: "t2", url: "https://example.org" };
+    const listing = { running: true, tabs: [ordinary, unrelated] };
+    const listFor = async (chat: string) =>
+      reply(
+        (await runRequest("/tabs", { target: "host", tabScope: { sessionKey: chat } })).respond,
+      );
+    hostResponse(ordinary);
+    const opened = await runRequest("/tabs/open", {
+      target: "host",
+      method: "POST",
+      body: { url: ordinary.url },
+    });
+    expect(reply(opened.respond)).toEqual([true, ordinary]);
+    hostResponse(listing);
+    const empty = [true, { running: true, tabs: [] }];
+    expect(await listFor(sessionKey)).toEqual(empty);
+    expect(await listFor(otherSessionKey)).toEqual(empty);
+
+    const { respond, nodeRegistry } = await runRequest("/tabs/handoff", {
+      method: "POST",
+      body: { targetId: "t1", sessionKey },
+    });
+    expect(reply(respond)).toEqual([true, { targetId: "ordinary", sessionKey }]);
+    expect(nodeRegistry.invoke).not.toHaveBeenCalled();
+    expect(m.dispatch).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        method: "GET",
+        path: "/tabs",
+        query: { managedOnly: true },
+      }),
+    );
+    expect(await listFor(sessionKey)).toEqual([true, { running: true, tabs: [ordinary] }]);
+    expect(await listFor(otherSessionKey)).toEqual(empty);
+  });
+
   it("closes a newly opened tab on its resolved profile when cleanup tracking fails", async () => {
     hostResponse({
       targetId: "opened/target",

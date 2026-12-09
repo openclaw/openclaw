@@ -51,11 +51,11 @@ import {
 } from "../browser/request-policy.js";
 import { createBrowserRouteDispatcher } from "../browser/routes/dispatcher.js";
 import type { BrowserRequest } from "../browser/routes/types.js";
-import { resolveBrowserSessionKey } from "../browser/session-tab-identity.js";
 import * as registry from "../browser/session-tab-registry.js";
 import { startBrowserControlServiceFromConfig } from "../control-service.js";
 import { describeBrowserControlUnavailable } from "../plugin-enabled.js";
 import { withTimeout } from "../sdk-node-runtime.js";
+import { handoffSchema, handoffBrowserTab } from "./browser-request-handoff.js";
 
 const logger = createSubsystemLogger("browser");
 const dashboardRequestSchema = z.object({
@@ -66,15 +66,7 @@ const dashboardRequestSchema = z.object({
 });
 
 const browserTabScopeSchema = z.strictObject({
-  sessionKey: z
-    .string()
-    .trim()
-    .min(1)
-    .max(512)
-    .refine(
-      (value) => Boolean(resolveBrowserSessionKey(value)),
-      "Browser tab scope requires an agent-qualified session key",
-    ),
+  sessionKey: handoffSchema.shape.sessionKey,
   referencedTabs: z
     .array(
       z
@@ -89,7 +81,6 @@ const browserTabScopeSchema = z.strictObject({
     .max(64)
     .optional(),
 });
-
 type BrowserRequestParams = {
   target?: "host" | "node";
   node?: string;
@@ -163,6 +154,12 @@ export async function handleBrowserGatewayRequest({
     return;
   }
   const tabScope = parsedTabScope?.data;
+  const handoff =
+    methodRaw === "POST" && path === "/tabs/handoff" ? handoffSchema.safeParse(body) : undefined;
+  if (handoff && (!handoff.success || tabScope || typed.dashboard !== undefined)) {
+    reject(ErrorCodes.INVALID_REQUEST, "Expected an unscoped tab handoff to an agent session");
+    return;
+  }
 
   // Apply session membership only after the execution owner has completed the route.
   const applyTabScope = async (scopeParams: {
@@ -401,11 +398,18 @@ export async function handleBrowserGatewayRequest({
   }
   const cfg = getRuntimeConfig();
   const configuredNode = normalizeOptionalString(cfg.gateway?.nodes?.browser?.node);
+  if (handoff && configuredNode && cfg.gateway?.nodes?.browser?.mode !== "off") {
+    reject(
+      ErrorCodes.INVALID_REQUEST,
+      "Tab handoff requires the chat panel to use the Gateway browser",
+    );
+    return;
+  }
   // System-profile listing and import can only run where the local Keychain and
   // Chrome profiles live, so they must never route to a browser node. Force
   // host-local dispatch even when gateway.nodes.browser auto-selects a node.
   const forceHostLocal =
-    Boolean(assertDashboardCurrent) || isBrowserHostLocalRoute(methodRaw, path);
+    handoff || Boolean(assertDashboardCurrent) || isBrowserHostLocalRoute(methodRaw, path);
   if (forceHostLocal && explicitNode) {
     reject(ErrorCodes.INVALID_REQUEST, "this browser route must run on the Gateway host");
     return;
@@ -660,10 +664,10 @@ export async function handleBrowserGatewayRequest({
   };
   const dispatch = (timeoutSignal?: AbortSignal) =>
     dispatcher.dispatch({
-      method: methodRaw,
-      path,
-      query,
-      body,
+      method: handoff ? "GET" : methodRaw,
+      path: handoff ? "/tabs" : path,
+      query: handoff ? { ...query, managedOnly: true } : query,
+      body: handoff ? undefined : body,
       signal:
         timeoutSignal && requestSignal
           ? AbortSignal.any([timeoutSignal, requestSignal])
@@ -693,6 +697,17 @@ export async function handleBrowserGatewayRequest({
   }
 
   try {
+    if (handoff?.success) {
+      const receipt = await handoffBrowserTab({
+        ...handoff.data,
+        listing: result.body,
+        profile: resolvedProfile,
+        defaultProfile: ready.resolved.defaultProfile,
+        assertCurrent: assertRequesterCurrent,
+      });
+      respond(true, receipt);
+      return;
+    }
     const scopedResult = tabScope
       ? await applyTabScope({
           result: result.body,
@@ -717,7 +732,7 @@ export async function handleBrowserGatewayRequest({
       : result.body;
     respond(true, scopedResult);
   } catch (error) {
-    reject(ErrorCodes.UNAVAILABLE, String(error));
+    reject(handoff ? ErrorCodes.INVALID_REQUEST : ErrorCodes.UNAVAILABLE, String(error));
   }
 }
 

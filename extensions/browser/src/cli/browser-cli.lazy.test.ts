@@ -43,6 +43,14 @@ describe("registerBrowserCli lazy browser subcommands", () => {
     ).toBe(machine);
   });
 
+  it("loads handoff through the lazy command group", async () => {
+    const call = await run("browser handoff t1 --session agent:main:chat-a");
+    expect(call?.[2]).toMatchObject({
+      path: "/tabs/handoff",
+      body: { targetId: "t1", sessionKey: "agent:main:chat-a" },
+    });
+  });
+
   it("loads browser doctor from the manage group so --deep is available", async () => {
     gateway.mockResolvedValueOnce({ status: { enabled: true, running: true }, checks: [] });
     gateway.mockResolvedValueOnce({ profiles: [] });

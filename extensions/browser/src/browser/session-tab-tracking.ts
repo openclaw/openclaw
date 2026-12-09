@@ -210,6 +210,10 @@ export function resolveVolatile(
   return { tab, tabKey: target.tabKey, isExact: Boolean(exactMatch.target) };
 }
 
+function durableAliasKey(identity: InteractionIdentity) {
+  return readDurableTabAlias(identity, "exact").target ?? readDurableTabAlias(identity).target;
+}
+
 /** Reads session membership without changing activity, aliases, or cleanup state. */
 export async function filterTrackedSessionBrowserTabs<
   T extends { targetId: string; tabId?: string },
@@ -248,8 +252,7 @@ export async function filterTrackedSessionBrowserTabs<
       if (resolveVolatile(identity, { readOnly: true })) {
         return true;
       }
-      const storageKey =
-        readDurableTabAlias(identity, "exact").target ?? readDurableTabAlias(identity).target;
+      const storageKey = durableAliasKey(identity);
       return (
         (storageKey !== undefined && durableKeys.has(storageKey)) ||
         (profile !== undefined &&
@@ -348,6 +351,57 @@ export function withBrowserDashboardRegistration<T, Authority extends BrowserSes
     },
   };
   return withBrowserSessionTabOperation(registration, current, () => register(current));
+}
+
+/** Adds one process-local association without converting an existing durable record. */
+export async function handoffManagedSessionBrowserTab(
+  input: Pick<SessionTabParams, "aliases" | "authority"> & {
+    sessionKey: string;
+    targetId: string;
+    profile: string;
+  },
+): Promise<void> {
+  const params = captureSessionTabParams(input);
+  const identity = resolveInteractionIdentity(params);
+  if (!identity) {
+    throw new Error("Tab handoff requires a session and target");
+  }
+  const durable = await readDurableTabs(undefined, params.authority, { readOnly: true });
+  params.authority.assertCurrent?.();
+  const targets = [
+    identity.targetId,
+    ...(params.aliases ?? []).filter((id): id is string => Boolean(id)),
+  ];
+  const registrations = [
+    ...durable.filter(
+      (entry) =>
+        (entry.profile === identity.profile ||
+          (identity.profile && entry.profileAliases?.includes(identity.profile))) &&
+        targets.some(
+          (targetId) =>
+            entry.nativeTargetId === targetId ||
+            entry.storageKey ===
+              durableAliasKey({ ...identity, sessionKey: entry.sessionKey, targetId }),
+        ),
+    ),
+    ...Array.from(volatileTabsBySession().keys()).flatMap((sessionKey) =>
+      targets.flatMap(
+        (targetId) =>
+          resolveVolatile({ ...identity, sessionKey, targetId }, { readOnly: true })?.tab ?? [],
+      ),
+    ),
+  ];
+  if (
+    registrations.some(
+      (entry) =>
+        entry.sessionKey !== identity.sessionKey || ("dashboard" in entry && entry.dashboard),
+    )
+  ) {
+    throw new Error("Tab is already associated with another session or dashboard");
+  }
+  if (registrations.length === 0) {
+    upsertVolatile(identity, params.aliases ?? [], [], undefined, Date.now());
+  }
 }
 
 export async function trackSessionBrowserTab(
