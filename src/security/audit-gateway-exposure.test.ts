@@ -258,6 +258,91 @@ function absent(cfg: OpenClawConfig, ...ids: string[]) {
 }
 
 describe("security audit trust model findings", () => {
+  it.each<{
+    name: string;
+    global?: string[];
+    agents: NonNullable<OpenClawConfig["agents"]>["entries"];
+    expected: boolean;
+  }>([
+    {
+      name: "agent cannot grant without global allowlist",
+      global: undefined,
+      agents: { home: { tools: { elevated: { allowFrom: { telegram: ["*"] } } } } },
+      expected: false,
+    },
+    {
+      name: "all agents disable elevated",
+      global: ["*"],
+      agents: { home: { tools: { elevated: { enabled: false } } } },
+      expected: false,
+    },
+    {
+      name: "empty agent allowlist",
+      global: ["*"],
+      agents: { home: { tools: { elevated: { allowFrom: { telegram: [] } } } } },
+      expected: false,
+    },
+    {
+      name: "agent allowlist for another provider",
+      global: ["*"],
+      agents: { home: { tools: { elevated: { allowFrom: { discord: ["*"] } } } } },
+      expected: false,
+    },
+    {
+      name: "both global and agent allowlists",
+      global: ["123"],
+      agents: { home: { tools: { elevated: { allowFrom: { telegram: ["*"] } } } } },
+      expected: true,
+    },
+    {
+      name: "another agent inherits global allowlist",
+      global: ["*"],
+      agents: { home: { tools: { elevated: { enabled: false } } }, work: {} },
+      expected: true,
+    },
+    { name: "blank global entries", global: [" "], agents: { home: {} }, expected: false },
+    {
+      name: "blank agent entries",
+      global: ["*"],
+      agents: { home: { tools: { elevated: { allowFrom: { telegram: [" "] } } } } },
+      expected: false,
+    },
+  ])("checks elevated agent restrictions: $name", ({ global, agents, expected }) => {
+    const cfg: OpenClawConfig = {
+      channels: { telegram: { groupPolicy: "open" } },
+      tools: { elevated: { allowFrom: { telegram: global } } },
+      agents: { entries: agents },
+    };
+    if (expected) {
+      check(cfg, elevated, { ...critical, detail: ['"*"', "channels.telegram.groupPolicy"] });
+    } else {
+      absent(cfg, elevated);
+    }
+  });
+
+  it("lists only open policy paths with elevated access on their provider", () => {
+    check(
+      {
+        channels: {
+          telegram: { groupPolicy: "open", accounts: { work: { dmPolicy: "open" } } },
+          discord: { groupPolicy: "open" },
+        },
+        tools: { elevated: { allowFrom: { telegram: ["*"] } } },
+      },
+      elevated,
+      {
+        ...critical,
+        detail: [
+          "channels.telegram.groupPolicy",
+          "channels.telegram.accounts.work.dmPolicy",
+          "tools.elevated.allowFrom.telegram",
+          '"*"',
+        ],
+        notDetail: ["channels.discord"],
+      },
+    );
+  });
+
   it.each([
     { name: "inherited", groupPolicy: undefined, expected: true },
     { name: "explicitly disabled", groupPolicy: "disabled", expected: false },
@@ -373,6 +458,7 @@ describe("security audit trust model findings", () => {
     check(
       {
         channels: { discord: { dmPolicy: "allowlist", accounts: { work: { dmPolicy: "open" } } } },
+        tools: { elevated: { allowFrom: { discord: ["*"] } } },
       },
       elevated,
       {
@@ -381,15 +467,25 @@ describe("security audit trust model findings", () => {
       },
     );
     check(
-      { channels: { discord: { dm: { policy: "open" } } } } as unknown as OpenClawConfig,
+      {
+        channels: { discord: { dm: { policy: "open" } } },
+        tools: { elevated: { allowFrom: { discord: ["*"] } } },
+      } as unknown as OpenClawConfig,
       elevated,
       { detail: ["channels.discord.dm.policy"] },
     );
-    check({ channels: { matrix: { dm: { policy: "open" } } } }, elevated, {
-      detail: ["channels.matrix.dm.policy"],
-      remediation: ["each listed group/DM policy"],
-      notRemediation: ["dmPolicy"],
-    });
+    check(
+      {
+        channels: { matrix: { dm: { policy: "open" } } },
+        tools: { elevated: { allowFrom: { matrix: ["*"] } } },
+      },
+      elevated,
+      {
+        detail: ["channels.matrix.dm.policy"],
+        remediation: ["each listed group/DM policy"],
+        notRemediation: ["dmPolicy"],
+      },
+    );
     const canonical = trustAudit({
       channels: { discord: { dmPolicy: "allowlist", dm: { policy: "open" } } },
     } as unknown as OpenClawConfig);

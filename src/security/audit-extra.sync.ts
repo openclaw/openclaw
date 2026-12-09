@@ -3,6 +3,7 @@ import {
   normalizeOptionalString,
   normalizeStringifiedOptionalString,
 } from "@openclaw/normalization-core/string-coerce";
+import { normalizeStringEntries } from "@openclaw/normalization-core/string-normalization";
 import { listAgentEntries } from "../agents/agent-scope-config.js";
 import { resolveConfiguredToolPolicies } from "../agents/agent-tools.policy.js";
 import { resolveSandboxConfigForAgent } from "../agents/sandbox/config.js";
@@ -840,15 +841,48 @@ export function collectExposureMatrixFindings(
     return findings;
   }
 
-  const elevatedEnabled = cfg.tools?.elevated?.enabled !== false;
-  if (elevatedEnabled) {
+  const agents = listAgentEntries(cfg);
+  const wildcardAllowlists = new Set<string>();
+  const elevatedOpenPolicies = openInboundPolicies.filter((policyPath) => {
+    if (cfg.tools?.elevated?.enabled === false) {
+      return false;
+    }
+    const provider = policyPath.split(".")[1] ?? "";
+    const globalAllowFrom = normalizeStringEntries(cfg.tools?.elevated?.allowFrom?.[provider]);
+    if (globalAllowFrom.length === 0) {
+      return false;
+    }
+    const allowedAgents = agents.filter((agent) => {
+      const elevated = agent.tools?.elevated;
+      return (
+        elevated?.enabled !== false &&
+        (!elevated?.allowFrom || normalizeStringEntries(elevated.allowFrom[provider]).length > 0)
+      );
+    });
+    if (agents.length > 0 && allowedAgents.length === 0) {
+      return false;
+    }
+    if (globalAllowFrom.includes("*")) {
+      wildcardAllowlists.add(`tools.elevated.allowFrom.${provider}`);
+    }
+    for (const agent of allowedAgents) {
+      if (agent.tools?.elevated?.allowFrom?.[provider]?.some(isWildcardEntry)) {
+        wildcardAllowlists.add(`agents.entries.${agent.id}.tools.elevated.allowFrom.${provider}`);
+      }
+    }
+    return true;
+  });
+  if (elevatedOpenPolicies.length > 0) {
     findings.push({
       checkId: "security.exposure.open_groups_with_elevated",
       severity: "critical",
       title: "Open group/DM policy with elevated tools enabled",
       detail:
-        `Found inbound policy="open" at:\n${openInboundPolicies.map((p) => `- ${p}`).join("\n")}\n` +
-        "With tools.elevated enabled, a prompt injection in those conversations can become a high-impact incident.",
+        `Found inbound policy="open" at:\n${elevatedOpenPolicies.map((p) => `- ${p}`).join("\n")}\n` +
+        (wildcardAllowlists.size > 0
+          ? `Elevated allowlists containing "*":\n${[...wildcardAllowlists].map((p) => `- ${p}`).join("\n")}\n`
+          : "") +
+        "With elevated sender access enabled, a prompt injection in those conversations can become a high-impact incident.",
       remediation:
         'Set each listed group/DM policy to "allowlist" and keep elevated allowlists extremely tight.',
     });

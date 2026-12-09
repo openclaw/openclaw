@@ -5,6 +5,7 @@ import { promisify } from "node:util";
 import { expectDefined } from "@openclaw/normalization-core/expect";
 import { afterAll, afterEach, beforeEach, describe, expect, it } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
+import { resolveElevatedPermissions } from "../auto-reply/reply/reply-elevated.js";
 import type { OpenClawConfig } from "../config/config.js";
 import { saveExecApprovals } from "../infra/exec-approvals-store.test-support.js";
 import { captureEnv } from "../test-utils/env.js";
@@ -200,6 +201,51 @@ describe("security audit exec surface findings", () => {
     ).toBe(false);
   });
 
+  it.each([
+    { name: "no elevated config", elevated: undefined, allowed: false },
+    { name: "empty provider allowlist", elevated: { allowFrom: { telegram: [] } }, allowed: false },
+    { name: "another provider only", elevated: { allowFrom: { discord: ["*"] } }, allowed: false },
+    {
+      name: "wildcard provider allowlist",
+      elevated: { allowFrom: { telegram: ["*"] } },
+      allowed: true,
+    },
+    { name: "specific sender", elevated: { allowFrom: { telegram: ["123"] } }, allowed: true },
+    {
+      name: "disabled globally",
+      elevated: { enabled: false, allowFrom: { telegram: ["*"] } },
+      allowed: false,
+    },
+  ])("audits open Telegram elevated access with $name", async ({ elevated, allowed }) => {
+    const cfg: OpenClawConfig = {
+      channels: { telegram: { groupPolicy: "open" } },
+      tools: { elevated },
+    };
+    const permissions = resolveElevatedPermissions({
+      cfg,
+      agentId: "main",
+      provider: "telegram",
+      ctx: { ChatType: "group", SenderId: "123", From: "telegram:group:-456" },
+    });
+    expect(permissions.allowed).toBe(allowed);
+    const findings = await collectSecurityAuditFindings(cfg);
+    const finding = findings.find(
+      (entry) => entry.checkId === "security.exposure.open_groups_with_elevated",
+    );
+    if (allowed) {
+      expect(finding).toMatchObject({ severity: "critical" });
+      expect(finding?.detail).toContain("channels.telegram.groupPolicy");
+      if (elevated?.allowFrom?.telegram?.includes("*")) {
+        expect(finding?.detail).toContain('"*"');
+      }
+    } else {
+      expect(finding).toBeUndefined();
+    }
+    requireFinding(findings, "security.exposure.open_groups_with_runtime_or_fs", {
+      severity: "critical",
+    });
+  });
+
   it("uses configured plugin and selected channel policies throughout the audit", async () => {
     const stateDir = path.join(process.env.OPENCLAW_HOME!, ".openclaw");
     const pluginDir = path.join(stateDir, "extensions", "audit-fixture");
@@ -256,7 +302,10 @@ describe("security audit exec surface findings", () => {
         },
         "top-policy-fixture": { dmPolicy: "disabled", dm: { policy: "open" } },
       },
-      tools: { exec: { mode: "full" } },
+      tools: {
+        exec: { mode: "full" },
+        elevated: { allowFrom: { "audit-fixture": ["*"] } },
+      },
     });
     const openPaths = [
       "channels.audit-fixture.accounts.work.groups.room.groupPolicy",

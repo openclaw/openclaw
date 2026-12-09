@@ -61,6 +61,7 @@ Run `openclaw doctor --fix` to rotate a persisted reused `hooks.token`, then upd
 - Warns when `gateway.nodes.commands.allow` explicitly enables dangerous node commands.
 - Warns when global `tools.profile="minimal"` is overridden by agent tool profiles.
 - Warns when write/edit tools are disabled but `exec` is still available without a constraining sandbox filesystem boundary.
+- Reports open DMs or groups with elevated access as critical only when the same provider has a non-empty `tools.elevated.allowFrom` list and at least one agent permits elevated access. Per-agent elevated settings can further restrict access; wildcard `"*"` allowlists are named in the finding.
 - Warns when open DMs or groups expose runtime/filesystem tools without sandbox/workspace guards. Summary and exposure findings share channel-owned DM policy precedence, including named accounts and nested scopes.
 - Warns when installed plugin tools may be reachable under permissive tool policy, including restrictive profiles widened with `tools.alsoAllow: ["group:plugins"]`.
 
