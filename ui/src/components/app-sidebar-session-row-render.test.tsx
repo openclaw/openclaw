@@ -116,7 +116,7 @@ function mountObservedHost(
   return observed.update;
 }
 
-it("keeps independent child-load retries beside a filtered pin error when expanded", async () => {
+it("keeps ordinary child-load retries for folded children when expanded", async () => {
   const key = "agent:main:thread";
   const folded = "agent:main:subagent:research";
   const child = {
@@ -129,14 +129,16 @@ it("keeps independent child-load retries beside a filtered pin error when expand
       children: [child],
       childSessionKeys: [child.key],
       childLoadParentKeys: [key, folded],
-      childLoadError: "Could not load matching child chats",
     },
   );
-  host.sessionData.childSessionErrorsByParent = new Map([[folded, "Could not load child chats"]]);
+  host.sessionData.childSessionErrorsByParent = new Map([
+    [key, "Could not load child chats"],
+    [folded, "Could not load child chats"],
+  ]);
   const retry = vi.spyOn(host.sessionData, "retryChildSessions").mockImplementation(() => {});
   const button = (parentKey: string) =>
     container.querySelector<HTMLButtonElement>(`[data-retry-child-sessions="${parentKey}"]`);
-  await waitForSolid(() => expect(button(key)).not.toBeNull());
+  await waitForSolid(() => expect(button(key)).toBeNull());
   expect(button(folded)).toBeNull();
   host.sessionProjection.children.toggle(key);
   setCurrent({ ...current() });

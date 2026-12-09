@@ -232,7 +232,6 @@ export type SidebarRecentSession = Readonly<{
   children: readonly SidebarRecentSession[];
   isChild: boolean;
   loadingChildren: boolean;
-  childLoadError?: string;
   containsActiveDescendant: boolean;
   /** Loaded descendant work, excluding queue-only and unclassified Gateway activity. */
   hasRunningDescendant?: boolean;

@@ -134,6 +134,7 @@ export function createSidebarPinnedSessions(
 ) {
   let source: ApplicationContext["sessions"] | undefined;
   let scope: SessionConnectionScope | null = null;
+  let lastInvolvingMe: boolean | undefined;
   type Read = {
     observation?: ReturnType<ApplicationContext["sessions"]["observeRow"]>;
     settled: boolean;
@@ -186,6 +187,7 @@ export function createSidebarPinnedSessions(
     projectionScope = undefined;
     source = undefined;
     scope = null;
+    lastInvolvingMe = undefined;
   }
   function synchronizeSource() {
     const nextSource = host.sessionDataContext?.sessions;
@@ -198,6 +200,8 @@ export function createSidebarPinnedSessions(
   }
   function synchronize() {
     synchronizeSource();
+    const filterChanged = lastInvolvingMe !== host.sessionInvolvingMeFilterActive;
+    lastInvolvingMe = host.sessionInvolvingMeFilterActive;
     const pins = savedSessionReferences(host.sidebarEntries);
     for (const key of reads.keys()) {
       if (!pins.has(key)) {
@@ -219,6 +223,14 @@ export function createSidebarPinnedSessions(
       // including while another owner filter is displayed.
       if (!pins.get(key)) {
         retireBranch(key, branch);
+      } else if (filterChanged) {
+        for (const [parentKey, read] of branch) {
+          const snapshot = source?.listSnapshot(read.query);
+          if (snapshot?.error && !snapshot.result) {
+            read.observation?.dispose();
+            branch.delete(parentKey);
+          }
+        }
       }
     }
     return source;
@@ -515,27 +527,11 @@ export function createSidebarPinnedSessions(
     } else {
       branches.delete(rootKey);
     }
-    let pending = false;
-    const errors = new Map<string, string>();
-    for (const [key, read] of branch) {
+    const pending = [...branch.values()].some((read) => {
       const snapshot = read.observation && sessions?.listSnapshot(read.query);
-      if (!snapshot?.result) {
-        pending ||= !snapshot?.error;
-        if (snapshot?.error) {
-          errors.set(key, snapshot.error);
-        }
-      }
-    }
-    const projectErrors = (row: SidebarRecentSession): SidebarRecentSession => {
-      const projectedChildren = row.children.map(projectErrors);
-      const childLoadError = errors.get(row.key);
-      return childLoadError ||
-        projectedChildren.some((child, index) => child !== row.children[index])
-        ? { ...row, children: projectedChildren, childLoadError }
-        : row;
-    };
-    const projected = errors.size ? projectErrors(session) : session;
-    return pending ? { ...projected, loadingChildren: true } : projected;
+      return !snapshot?.result && !snapshot?.error;
+    });
+    return pending ? { ...session, loadingChildren: true } : session;
   }
   function observedRow(key: string) {
     synchronizeSource();
