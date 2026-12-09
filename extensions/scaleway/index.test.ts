@@ -108,7 +108,7 @@ it("admits the account's chat models with vendor metadata and keeps ID-evidenced
 });
 
 it("resolves the stored API key onto a usable provider and lists project-scoped deployments from their own endpoint", async () => {
-  const projectScopedBaseUrl = "https://api.scaleway.ai/11223344-5566-7788-99aa-bbccddeeff00/v1";
+  const projectScopedBaseUrl = "https://api.scaleway.ai/test-project-id/v1";
   const provider = await runScalewayCatalog({
     models: { providers: { scaleway: { baseUrl: projectScopedBaseUrl, models: [] } } },
   });
