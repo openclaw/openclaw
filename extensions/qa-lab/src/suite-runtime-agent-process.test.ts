@@ -191,6 +191,15 @@ describe("qa suite runtime agent process helpers", () => {
     let gatewayRunning = true;
     const operations: string[] = [];
     const result = { results: [{ text: "ORBIT-10" }] };
+    const status = [
+      {
+        agentId: "qa",
+        status: {
+          model: "embedding-a",
+          custom: { indexIdentity: { status: "valid" }, searchMode: "hybrid" },
+        },
+      },
+    ];
     const env = {
       ...QA_CLI_ENV,
       gateway: {
@@ -210,7 +219,13 @@ describe("qa suite runtime agent process helpers", () => {
       expect(gatewayRunning, command + " Gateway ownership").toBe(command === "search");
       operations.push(command!);
       options.onOutputChunk?.(
-        Buffer.from(command === "search" ? JSON.stringify(result) : "indexed"),
+        Buffer.from(
+          command === "status"
+            ? JSON.stringify(status)
+            : command === "search"
+              ? JSON.stringify(result)
+              : "indexed",
+        ),
         "stdout",
       );
       return commandResult();
@@ -219,7 +234,7 @@ describe("qa suite runtime agent process helpers", () => {
     await expect(
       forceMemoryIndex({ env, query: "orbit", expectedNeedle: "ORBIT-10" }),
     ).resolves.toEqual(result);
-    expect(operations).toEqual(["stop", "index", "restart", "search"]);
+    expect(operations).toEqual(["stop", "index", "status", "restart", "search"]);
   });
 
   it.each([true, false])("routes agent delivery with task tracking=%s", async (taskTracking) => {

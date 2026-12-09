@@ -153,6 +153,20 @@ describe("CI changed Node test plan", () => {
   });
 
   it.each([
+    [
+      "src/agents/agent-bundle-mcp-runtime-modules.ts",
+      "test/scripts/check-deadcode-exports.test.ts",
+    ],
+    ["scripts/e2e/lib/new-helper.sh", "test/scripts/build-and-run-mac.test.ts"],
+  ])("selects the tooling reader when %s changes", (input, reader) => {
+    const cwd = createSourceFixture("changed-tooling-reader-", { [input]: "", [reader]: "" });
+    expect(resolveChangedNodeTestTargets([input], { cwd, selectionMode: "aggressive" })).toEqual([
+      reader,
+    ]);
+    expect(resolvePolicyTestTargets([`${input}.unrelated`], { cwd })).not.toContain(reader);
+  });
+
+  it.each([
     ["extensions/ollama/openclaw.plugin.json", "src/config/defaults.ollama-output-cap.test.ts"],
     ["test/fixtures/hooks-install/tar-evil-id.tar", "src/hooks/install.test.ts"],
     [
@@ -271,6 +285,7 @@ describe("CI changed Node test plan", () => {
         "src/auto-reply/reply/commands-acp.owner.test.ts",
         "src/auto-reply/reply/commands-plugin.channel-native.test.ts",
         "src/auto-reply/reply/commands-plugin.native-subagents.test.ts",
+        "src/gateway/cron-stream-source-authority.test.ts",
         "src/gateway/operator-run-recovery.channel.test.ts",
         "src/gateway/operator-run-recovery.start-grant.test.ts",
         "src/gateway/operator-run-recovery.test.ts",
@@ -827,6 +842,18 @@ describe("CI changed Node test plan", () => {
         [
           "test/scripts/ocm-npm-workspace-deps.test.ts",
           "test/scripts/control-ui-performance.test.ts",
+        ],
+      ],
+      [
+        [
+          "src/infra/daemon-runtime-probe.entry.ts",
+          "src/infra/daemon-runtime-probe.generated.mjs",
+          "src/infra/runtime-process-manifest.ts",
+          "src/infra/sqlite-runtime-version.ts",
+        ],
+        [
+          "test/scripts/runtime-script-assets.test.ts",
+          "test/scripts/installed-terminal-observer.test.ts",
         ],
       ],
       [

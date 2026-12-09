@@ -13,13 +13,13 @@ import type { ImageLightboxItem } from "../../components/image-lightbox.types.ts
 import type {
   ChatAttachment,
   ChatQueueItem,
+  ChatSelectionAnnotation,
   ChatSelectionSource,
 } from "../../lib/chat/chat-types.ts";
 import { formatUiError } from "../../lib/format-error.ts";
 import { isSessionRunVisuallyActive } from "../../lib/session-run-state.ts";
 import { areUiSessionKeysEquivalent } from "../../lib/sessions/session-key.ts";
 import { showToast } from "../../lib/toast.ts";
-import { releaseChatAttachmentPayloads } from "./attachment-payload-store.ts";
 import { getChatHistoryLoadState } from "./chat-history-state.ts";
 import {
   buildPendingInputQueueItems,
@@ -33,13 +33,13 @@ import { isChatRunWorking } from "./chat-run-working.ts";
 import type { ChatState } from "./chat-state-contract.ts";
 import type { ChatPlacementStartupNoticeProps } from "./chat-view-notices.tsx";
 import type { AsyncQuestionPresentation } from "./components/chat-async-question.types.ts";
-import {
-  createChatAttachmentDropHandlers,
-  stagedAttachmentBytes,
-} from "./components/chat-attachments.ts";
+import { createChatAttachmentDropHandlers } from "./components/chat-attachments.ts";
 import type { ChatComposerProps } from "./components/chat-composer-types.ts";
 import type { ChatDetailsProps } from "./components/chat-details-types.ts";
-import { createChatSelectionAttachment } from "./components/chat-selection-attachment.ts";
+import {
+  createChatSelectionAttachment,
+  stageChatSelectionComment,
+} from "./components/chat-selection-attachment.ts";
 import { showChatAnnotationEditor } from "./components/chat-selection-popup.tsx";
 import type { SidebarContent, SidebarOpenResult } from "./components/chat-sidebar-content-types.ts";
 import { getTranscriptState, type ChatThreadProps } from "./components/chat-thread-interactions.ts";
@@ -52,6 +52,7 @@ import type { WorkspaceResultConflict } from "./workspace-conflict.ts";
 export type ChatProps = Omit<
   ChatThreadProps,
   | "pendingInputs"
+  | "canResend"
   | "runActive"
   | "runWorking"
   | "runFinalizing"
@@ -171,6 +172,7 @@ export function createChatViewFrame(
   props: ChatProps,
   focusComposer: (replacement?: boolean) => void,
   asyncQuestions: AsyncQuestionPresentation,
+  presentation?: () => ChatProps,
 ) {
   // The request session hosts the card; only sourceSessionKey names the requester.
   const approvalSourceSessionKey = props.inlineApproval?.sourceSessionKey;
@@ -192,9 +194,8 @@ export function createChatViewFrame(
   const openSelectionComment = async (
     selection: ChatSelectionSource,
     anchorRect: DOMRect,
-    stage: (attachment: ChatAttachment) => boolean,
+    stage: (annotation: ChatSelectionAnnotation) => boolean,
     onCancel?: () => void,
-    selectionContextOnly = false,
     widget?: WidgetCommentEditorScope,
   ) => {
     const readSignal = props.readSignal;
@@ -222,19 +223,7 @@ export function createChatViewFrame(
             if (!current()) {
               return true;
             }
-            const attachment = createChatSelectionAttachment(
-              { ...selection, comment, sessionKey: props.sessionKey },
-              { attachmentLimits: props.attachmentLimits, selectionContextOnly },
-              stagedAttachmentBytes(props),
-            );
-            if (!attachment) {
-              return false;
-            }
-            if (!stage(attachment)) {
-              releaseChatAttachmentPayloads([attachment]);
-              return false;
-            }
-            return true;
+            return stage({ ...selection, comment, sessionKey });
           },
         },
         current,
@@ -279,13 +268,14 @@ export function createChatViewFrame(
   const startupLabel = createMemo(() =>
     chatStartupStatusLabel(props.startupStatus, placementStartup, props.environmentStartStatus),
   );
-  const threadProps: ChatThreadProps = merge(props, {
+  const threadProps: ChatThreadProps = merge(presentation ?? props, {
     asyncQuestions,
     loading: props.loading && !placementStartup,
     streamStartedAt: placementStartup?.startedAt ?? props.streamStartedAt,
     queue,
     initialTurnId: props.placementStartup?.initialTurn?.id,
     pendingInputs: displayedPendingInputs,
+    canResend: props.canSend && !props.suggestionComposer,
     runActive: props.runActive === true,
     runWorking,
     runFinalizing: !isSessionRunVisuallyActive(true, props.startupStatus?.phase),
@@ -314,25 +304,25 @@ export function createChatViewFrame(
     resolveHomeAgentSelection:
       props.canSend && !props.suggestionComposer
         ? (sourceNode) => {
-            const dock = props.applicationContext?.assistantDock;
-            return dock?.canAttachHomeSelection(sourceNode)
-              ? (selection) => {
-                  dock.attachHomeSelection(selection.text);
-                }
+            const stage = props.applicationContext?.assistantDock?.resolveHomeSelection(sourceNode);
+            return stage
+              ? (selection, anchorRect) => void openSelectionComment(selection, anchorRect, stage)
               : undefined;
           }
         : undefined,
     onCompanionSelection:
       props.canSend && !props.suggestionComposer && props.onCompanionStageAttachment
         ? (selection, anchorRect) =>
-            void openSelectionComment(
-              selection,
-              anchorRect,
-              (attachment) =>
-                props.onCompanionStageAttachment?.(attachment, props.sessionKey) ?? false,
-              undefined,
-              true,
-            )
+            void openSelectionComment(selection, anchorRect, (annotation) => {
+              const attachment = createChatSelectionAttachment(
+                annotation,
+                { selectionContextOnly: true },
+                0,
+              );
+              return Boolean(
+                attachment && props.onCompanionStageAttachment?.(attachment, props.sessionKey),
+              );
+            })
         : undefined,
     onNewSessionSelection: (selection) => {
       const attachment = createChatSelectionAttachment(
@@ -352,23 +342,14 @@ export function createChatViewFrame(
             void openSelectionComment(
               selection,
               anchorRect,
-              (attachment) => {
-                if (!props.onAttachmentsChange) {
-                  return false;
-                }
-                if (
-                  props.onAttachmentsChange([
-                    ...(props.getAttachments?.() ?? props.attachments ?? []),
-                    attachment,
-                  ]) === false
-                ) {
+              (annotation) => {
+                if (!stageChatSelectionComment(annotation, props)) {
                   return false;
                 }
                 focusComposer();
                 return true;
               },
               widget?.onCancel ?? focusComposer,
-              false,
               widget,
             )
         : undefined,

@@ -10,11 +10,29 @@ import UIKit
 
 enum ChatMediaImageDecoder {
     static let maximumThumbnailPixels = 2048
+    static let composerPreviewShortSidePixels = 56 * 3
 
     static func decode(_ data: Data, maxPixelSize: Int = maximumThumbnailPixels) -> OpenClawPlatformImage? {
         guard let source = CGImageSourceCreateWithData(data as CFData, nil),
               CGImageSourceGetCount(source) > 0
         else { return nil }
+        return self.decode(source, maxPixelSize: maxPixelSize)
+    }
+
+    static func decodeComposerPreview(_ data: Data) -> OpenClawPlatformImage? {
+        guard let source = CGImageSourceCreateWithData(data as CFData, nil),
+              let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
+              let width = properties[kCGImagePropertyPixelWidth] as? Int,
+              let height = properties[kCGImagePropertyPixelHeight] as? Int,
+              width > 0, height > 0
+        else { return nil }
+        let shortSide = min(width, height)
+        let target = min(shortSide, self.composerPreviewShortSidePixels)
+        let maxPixelSize = (max(width, height) * target + shortSide - 1) / shortSide
+        return self.decode(source, maxPixelSize: maxPixelSize)
+    }
+
+    private static func decode(_ source: CGImageSource, maxPixelSize: Int) -> OpenClawPlatformImage? {
         let options: [CFString: Any] = [
             kCGImageSourceCreateThumbnailFromImageAlways: true,
             kCGImageSourceCreateThumbnailWithTransform: true,
@@ -32,9 +50,6 @@ enum ChatMediaImageDecoder {
 }
 
 #if os(iOS)
-/// Decoded transcript images and their pixel sizes, per artifact, for the life of the process. A
-/// row that scrolls back or a chat that reopens draws its image on the first frame instead of
-/// downloading it again. Memory only: the app keeps no media on disk.
 @MainActor
 enum ChatMediaImageMemory {
     private static let images: NSCache<NSString, UIImage> = {
@@ -43,25 +58,55 @@ enum ChatMediaImageMemory {
         return cache
     }()
 
-    /// Sizes outlive evicted images, so an evicted image still reserves its own shape.
-    private static var sizes: [String: CGSize] = [:]
+    private static var sizes = ChatMediaImageSizes(capacity: 512)
 
     static func image(for artifactId: String) -> UIImage? {
         self.images.object(forKey: artifactId as NSString)
     }
 
     static func size(for artifactId: String) -> CGSize? {
-        self.sizes[artifactId]
+        self.sizes[artifactId] ?? self.image(for: artifactId).map(self.pixelSize(of:))
     }
 
     static func storeSize(_ size: CGSize, for artifactId: String) {
-        self.sizes[artifactId] = size
+        self.sizes.store(size, for: artifactId)
     }
 
     static func store(_ image: UIImage, for artifactId: String) {
         let pixels = image.size.width * image.scale * image.size.height * image.scale
         self.images.setObject(image, forKey: artifactId as NSString, cost: Int(pixels) * 4)
-        self.sizes[artifactId] = CGSize(width: image.size.width * image.scale, height: image.size.height * image.scale)
+        self.storeSize(self.pixelSize(of: image), for: artifactId)
+    }
+
+    private static func pixelSize(of image: UIImage) -> CGSize {
+        CGSize(width: image.size.width * image.scale, height: image.size.height * image.scale)
+    }
+}
+
+struct ChatMediaImageSizes {
+    private let capacity: Int
+    private var entries: [String: CGSize] = [:]
+    private var keys: [String] = []
+    private var next = 0
+
+    init(capacity: Int) {
+        precondition(capacity > 0)
+        self.capacity = capacity
+    }
+
+    subscript(key: String) -> CGSize? {
+        self.entries[key]
+    }
+
+    mutating func store(_ size: CGSize, for key: String) {
+        if self.entries.updateValue(size, forKey: key) != nil { return }
+        if self.keys.count < self.capacity {
+            self.keys.append(key)
+        } else {
+            self.entries.removeValue(forKey: self.keys[self.next])
+            self.keys[self.next] = key
+            self.next = (self.next + 1) % self.capacity
+        }
     }
 }
 
@@ -133,7 +178,7 @@ struct ChatUserImageSource {
     static func pageID(_ att: OpenClawChatMessageContent) -> String? {
         guard att.mediaKind == .image else { return nil }
         if let source = OpenClawChatInboundMedia.canonicalSource(att.url) { return source }
-        return att.content?.stringValue?.isEmpty == false ? self.alias(att) : nil
+        return att.hasInlineImagePayload ? self.alias(att) : nil
     }
 
     private static func alias(_ att: OpenClawChatMessageContent) -> String {
@@ -148,7 +193,7 @@ struct ChatUserImageSource {
             self.loadID = source
             self.memoryAlias = alias
             self.local = nil
-        } else if let encoded = att.content?.stringValue, let data = Data(base64Encoded: encoded) {
+        } else if let data = att.localImageData {
             self.loadID = alias
             self.memoryAlias = nil
             self.local = OpenClawChatMediaData(data: data, mimeType: att.mimeType ?? "image/jpeg")
@@ -235,10 +280,10 @@ struct ChatMediaImageAttachment: View {
     let loadingLabel: String?
     /// The viewer's loader, when the transcript's reads a smaller rendition than the original.
     let viewerLoad: (@MainActor @Sendable (String) async throws -> OpenClawChatLoadedMedia?)?
-    /// A size remembered from an earlier load, read once when the row appears: adopting it later
-    /// would reshape a box that is already on screen.
+    /// Keeps the last known size while an evicted image reloads.
     @State private var rememberedSize: CGSize?
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.imageComment) private var imageComment
     #endif
 
     @State private var state: LoadState
@@ -299,10 +344,12 @@ struct ChatMediaImageAttachment: View {
 
     #if os(iOS)
     private var pixelSize: CGSize? {
-        self.gatewaySize ?? self.rememberedSize
+        if let known = self.gatewaySize ?? self.rememberedSize { return known }
+        guard case let .loaded(image) = self.state else { return nil }
+        return image.size
     }
 
-    /// Loading, the image fade, and retry all occupy the same box.
+    /// When dimensions are missing, only the placeholder uses the 3:2 fallback.
     private var boxedImage: some View {
         // The bubble's corner: the Control UI pairs 20 px images with 18 px bubbles
         // (ui/src/styles/chat/message-layout.css:546-553, grouped.css:2089-2097).
@@ -326,15 +373,15 @@ struct ChatMediaImageAttachment: View {
                                 label: self.label),
                             artifactId: self.artifactId,
                             thumbnail: image,
+                            usesReducedThumbnails: self.viewerLoad != nil,
+                            comment: self.imageComment,
                             load: self.viewerLoad ?? self.load)
                     } label: {
-                        // The UIKit thumbnail is the zoom transition's source. A known size or a
-                        // tile fills its own box; an unknown size keeps the 3:2 box. It takes no
-                        // touches, so the clear overlay gives the button its hit area.
+                        // The UIKit thumbnail is the zoom source; the overlay gives the button its hit area.
                         ChatImageViewerThumbnail(
                             image: image,
                             artifactId: self.artifactId,
-                            fillsProposal: self.pixelSize != nil || self.tileSide != nil)
+                            fillsProposal: true)
                             .allowsHitTesting(false)
                             .frame(maxWidth: .infinity, maxHeight: .infinity)
                             .overlay { Color.clear.contentShape(Rectangle()) }

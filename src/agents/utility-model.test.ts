@@ -54,11 +54,16 @@ describe("resolveConfiguredSetupModelForAgent", () => {
       utilityModel: " local-utility/tiny@local-utility:setup ",
       expected: { modelRef: "local-utility/tiny@local-utility:setup", modelTarget: "utility" },
     },
+    {
+      utilityModel: "local-utility/unmarked",
+      unmarked: true,
+      expected: { modelRef: "local-utility/unmarked", modelTarget: "utility" },
+    },
   ])(
     "uses only an enabled utility setting for setup: %j",
-    ({ utilityModel, expected, agentId = "main" }) => {
+    ({ utilityModel, expected, agentId = "main", unmarked = false }) => {
       const cfg: OpenClawConfig = {
-        meta: { migrations: { utilityModelSeparation: true } },
+        meta: unmarked ? undefined : { migrations: { utilityModelSeparation: true } },
         agents: {
           ownership: "explicit",
           defaults: { utilityModel },

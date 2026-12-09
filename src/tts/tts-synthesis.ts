@@ -129,11 +129,12 @@ export async function synthesizeTalkSpeech(
   params: SpeechSynthesisParams,
 ): Promise<TtsSynthesisResult> {
   assertSecretOwnerAvailable("capability", "talk:speech");
-  return synthesizeSpeechInternal(params);
+  return synthesizeSpeechInternal(params, true);
 }
 
 async function synthesizeSpeechInternal(
   params: SpeechSynthesisParams,
+  isTalk = false,
 ): Promise<TtsSynthesisResult> {
   return await withOwnedTtsRequest(
     {
@@ -154,6 +155,7 @@ async function synthesizeSpeechInternal(
       const target = resolveTtsSynthesisTarget(params.channel);
       return await executeTtsProviderAttempts({
         ...setup,
+        isTalk,
         synthesisText: normalizeSpeechText(params.text),
         providerOverrides: params.overrides?.providerOverrides,
         timeoutMs: params.timeoutMs,

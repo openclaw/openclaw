@@ -62,6 +62,32 @@ struct ChatModelPickerPhoneTests {
         #expect(ChatProviderMarks.assetName(for: "azure-openai") == nil)
     }
 
+    @Test func `composer mark identifies selected route`() async throws {
+        let transport = LocalFixtureChatTransport(fixture: .appScreenshots)
+        let model = OpenClawChatViewModel(sessionKey: "main", transport: transport)
+        try #require(model.startNewChatDraft())
+        await model.bootstrapTask?.value
+        await model.loadComposerCapabilities()
+
+        let direct = OpenClawChatModelChoice(
+            modelID: "claude-opus-4-5", name: "Claude Opus 4.5", provider: "anthropic", contextWindow: nil)
+        let routed = OpenClawChatModelChoice(
+            modelID: direct.selectionID, name: direct.name, provider: "clawrouter", contextWindow: nil)
+        let unbranded = OpenClawChatModelChoice(
+            modelID: direct.selectionID, name: direct.name, provider: "custom", contextWindow: nil)
+        model.modelChoices = [routed, direct, unbranded]
+
+        let cases: [(OpenClawChatModelChoice, String?)] = [
+            (routed, "ProviderIcon-clawrouter"), (direct, "ProviderIcon-claude"), (unbranded, nil),
+        ]
+        for (choice, asset) in cases {
+            model.selectModel(choice.selectionID)
+            await model.waitForPendingSessionSettings(for: model.currentModelPatchTarget())
+            #expect(model.composerInlineModelMarkAsset == asset)
+            #expect(model.composerInlineModelLabel == direct.name)
+        }
+    }
+
     @Test func `effort levels read as the Control UI writes them`() {
         let labels = ["off", "minimal", "low", "medium", "high", "xhigh", "max", "ultra", "adaptive", "turbo"]
             .map { OpenClawChatThinkingLevelOption(id: $0, label: $0).displayLabel }

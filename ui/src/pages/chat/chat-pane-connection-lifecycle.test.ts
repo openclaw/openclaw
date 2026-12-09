@@ -304,8 +304,8 @@ describe("chat pane connection lifecycle", () => {
           retryable: true,
           message:
             cause === "session change"
-              ? "This session changed before OpenClaw could finish checking for updates. Try again."
-              : "Couldn’t load the conversation in time. Try again.",
+              ? "The session changed while OpenClaw was connecting to live updates. Try again."
+              : "The request didn’t finish in time. Try again.",
         }),
       );
       expect(h.state.chatSessionMessageSubscription?.key).toBe(h.state.sessionKey);
@@ -500,7 +500,7 @@ describe("chat pane connection lifecycle", () => {
 
   it("keeps explicit mobile Outputs available during pending history only while presented", async () => {
     const { pane, state, request } = reconnectPane(new Promise<ChatHistoryResult>(() => {}));
-    getPaneTestRuntime(pane).mergedChrome = true;
+    getPaneTestRuntime(pane).viewport = { mergedChrome: true };
     pane.connectedClient = null;
     pane.presented = false;
     pane.applyGatewaySnapshot(pane.context.gateway.snapshot);

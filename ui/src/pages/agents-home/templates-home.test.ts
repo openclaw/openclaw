@@ -1,6 +1,7 @@
 /* @vitest-environment jsdom */
 
 import { setImmediate as nextTurn } from "node:timers/promises";
+import { within } from "@solidjs/testing-library";
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { createDeferredCore } from "../../../../src/shared/deferred.js";
 import { GatewayRequestError } from "../../api/gateway-connect-errors.ts";
@@ -65,51 +66,29 @@ function openCertifiedShelf() {
 }
 
 describe("Templates discovery", () => {
-  it("opens the complete workspace inventory from Personality and reads the selected file", async () => {
-    const names = [
-      "AGENTS.md",
-      "SOUL.md",
-      "USER.md",
-      "BOOTSTRAP.md",
-      "templates/AGENTS.md",
-      "fixtures/request.json",
-      "schemas/report.json",
-      "avatars/agent.svg",
-    ];
-    const { detail, request } = createDetail({ templatesEnabled: true, workspaceFileNames: names });
-    await vi.waitFor(() =>
-      expect(detail.querySelector(".templates-personality__file")?.textContent).toBe("SOUL.md"),
+  it("shows SOUL.md as a label without opening the workspace files", async () => {
+    const { detail, request } = createDetail({
+      templatesEnabled: true,
+      workspaceFileNames: ["SOUL.md", "AGENTS.md", "fixtures/request.json"],
+    });
+    const label = await within(detail).findByText("SOUL.md", { exact: true });
+    expect(within(detail).queryByRole("button", { name: "SOUL.md" })).toBeNull();
+    expect(label.tabIndex).toBe(-1);
+    label.click();
+    flush();
+    expect(detail.querySelector("openclaw-file-preview-modal")).toBeNull();
+    expect(request.mock.calls.some(([method]) => method === "templates.catalog.preview")).toBe(
+      false,
     );
-    detail.querySelector<HTMLButtonElement>(".templates-personality__file")!.click();
-    await vi.waitFor(() =>
-      expect(request).toHaveBeenCalledWith(
-        "templates.catalog.preview",
-        expect.objectContaining({ name: "SOUL.md" }),
-      ),
-    );
-    const preview = detail.querySelector("openclaw-file-preview-modal")!;
-    expect(preview.files.map((file) => file.path)).toEqual(names);
-    for (const name of names.filter((fileName) => fileName !== "SOUL.md")) {
-      preview.dispatchEvent(
-        new CustomEvent("file-preview-select", { detail: name, bubbles: true }),
-      );
-      await vi.waitFor(() =>
-        expect(request).toHaveBeenCalledWith(
-          "templates.catalog.preview",
-          expect.objectContaining({ name }),
-        ),
-      );
-    }
+    expect(within(detail).getByText("Keep the owner informed.")).toBeTruthy();
   });
 
-  it("releases a closed preview before transport settles and isolates its replacement", async () => {
+  it("releases a closed skill preview before transport settles and isolates its replacement", async () => {
     const { detail, request } = createDetail({ templatesEnabled: true });
-    await waitForSolid(() =>
-      expect(detail.querySelector(".templates-personality__file")).not.toBeNull(),
-    );
+    const skill = await within(detail).findByRole("button", { name: "@openclaw/research" });
     const retired = createDeferredCore<unknown>();
     request.mockReturnValueOnce(retired.promise);
-    detail.querySelector<HTMLButtonElement>(".templates-personality__file")!.click();
+    skill.click();
     await waitForSolid(() =>
       expect(detail.querySelector("openclaw-file-preview-modal")).not.toBeNull(),
     );
@@ -124,17 +103,17 @@ describe("Templates discovery", () => {
 
     const replacement = createDeferredCore<unknown>();
     request.mockReturnValueOnce(replacement.promise);
-    detail.querySelector<HTMLButtonElement>(".templates-personality__file")!.click();
+    skill.click();
     await waitForSolid(() =>
       expect(
         detail.querySelector("openclaw-file-preview-modal .body")?.getAttribute("aria-busy"),
       ).toBe("true"),
     );
-    retired.resolve({ preview: { kind: "instruction", name: "SOUL.md", content: "Retired" } });
+    retired.resolve({ preview: { kind: "skill", name: "@openclaw/research", content: "Retired" } });
     await nextTurn();
     expect(detail.textContent).not.toContain("Retired");
     replacement.resolve({
-      preview: { kind: "instruction", name: "SOUL.md", content: "\tCurrent preview" },
+      preview: { kind: "skill", name: "@openclaw/research", content: "\tCurrent preview" },
     });
     await waitForSolid(() =>
       expect(detail.querySelector(".detail-body pre code")?.textContent).toBe("Current preview\n"),
@@ -328,6 +307,70 @@ describe("Templates discovery", () => {
     search!.dispatchEvent(new Event("input", { bubbles: true }));
     await vi.waitFor(() => expect(page.querySelectorAll("[data-templates-entry]")).toHaveLength(1));
   });
+
+  it.each([false, true])(
+    "returns from Template details with the correct filters (Gateway identity changed: %s)",
+    async (identityChanged) => {
+      const { detail, find, request, showExplore, setPackageName, setRecoveryScope } = createDetail(
+        {
+          templatesEnabled: true,
+        },
+      );
+      const chip = (name: string) =>
+        [...detail.querySelectorAll<HTMLButtonElement>(".plugin-catalog-chip")].find(
+          (button) => button.textContent?.trim() === name,
+        );
+      const searches = () =>
+        request.mock.calls.filter(([method]) => method === "templates.catalog.search");
+      await vi.waitFor(() => expect(find(".plugin-capabilities")).not.toBeNull());
+
+      showExplore();
+      await vi.waitFor(() =>
+        expect(detail.querySelectorAll("[data-templates-entry]")).toHaveLength(1),
+      );
+      expect(chip("All")?.getAttribute("aria-pressed")).toBe("true");
+      chip("Productivity")!.click();
+      await vi.waitFor(() => expect(find("[data-templates-results]")).not.toBeNull());
+      const search = find("[data-templates-search]") as HTMLInputElement;
+      search.value = "workflow";
+      search.dispatchEvent(new Event("input", { bubbles: true }));
+      await vi.waitFor(() =>
+        expect(request).toHaveBeenCalledWith("templates.catalog.search", {
+          query: "workflow",
+          category: "productivity",
+        }),
+      );
+      await vi.waitFor(() => expect(find("[data-templates-results]")).not.toBeNull());
+
+      setPackageName(workflowOperator.packageName);
+      await vi.waitFor(() => expect(find(".plugin-capabilities")).not.toBeNull());
+      expect(find("[data-templates-explore]")).toBeNull();
+      if (identityChanged) {
+        setRecoveryScope("another-gateway-identity");
+        flush();
+      }
+      const before = searches().length;
+
+      showExplore();
+      if (identityChanged) {
+        await vi.waitFor(() => expect(find("[data-templates-entry]")).not.toBeNull());
+        expect(chip("All")?.getAttribute("aria-pressed")).toBe("true");
+        expect((find("[data-templates-search]") as HTMLInputElement).value).toBe("");
+        expect(searches().slice(before)).toEqual([
+          ["templates.catalog.search", { overview: true, limit: 4, includeCategoryEntries: true }],
+        ]);
+        return;
+      }
+      await vi.waitFor(() => expect(find("[data-templates-results]")).not.toBeNull());
+      expect(chip("Productivity")?.getAttribute("aria-pressed")).toBe("true");
+      expect(chip("All")?.getAttribute("aria-pressed")).toBe("false");
+      expect((find("[data-templates-search]") as HTMLInputElement).value).toBe("workflow");
+      // Returning reads the retained selection directly, without reloading the overview.
+      expect(searches().slice(before)).toEqual([
+        ["templates.catalog.search", { query: "workflow", category: "productivity" }],
+      ]);
+    },
+  );
 
   it("retries the selected package's detail read while retaining its route", async () => {
     const { request, setTemplatesEnabled, find } = createDetail({ templatesEnabled: false });

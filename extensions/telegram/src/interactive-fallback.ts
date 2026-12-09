@@ -23,10 +23,12 @@ import {
   type TelegramButtonBuildOptions,
   type TelegramDroppedControl,
 } from "./button-types.js";
-import { escapeTelegramHtml } from "./format-html.js";
+import { escapeTelegramHtml, escapeTelegramHtmlAttr } from "./format-html.js";
 import { buildInlineKeyboard } from "./inline-keyboard.js";
 
 const TELEGRAM_CONTROL_ONLY_FALLBACK = "Choose an option.";
+/** ASCII punctuation, backslash-escaped so CommonMark reads it literally. */
+const MARKDOWN_PUNCTUATION = /[!-/:-@[-`{-~]/gu;
 
 const TELEGRAM_PRESENTATION_CAPABILITIES = {
   supported: true,
@@ -37,6 +39,7 @@ const TELEGRAM_PRESENTATION_CAPABILITIES = {
   // Native table blocks require the account's Bot API 10.3 rich-message path;
   // per-account capability resolution flips this on when richMessages is enabled.
   tables: false,
+  titleLinks: true,
   limits: {
     actions: {
       maxActions: 100,
@@ -156,7 +159,7 @@ export const applyTextToPayload = (payload: ReplyPayload, text: string): ReplyPa
 /** Convert portable presentation into the one Telegram payload shape used by every send funnel. */
 export function canonicalizeTelegramPresentationPayload(
   payload: ReplyPayload,
-  options?: { allowWebAppButtons?: boolean; richTables?: boolean },
+  options?: { allowWebAppButtons?: boolean; richTables?: boolean; htmlText?: boolean },
 ): ReplyPayload {
   const telegramData = payload.channelData?.telegram as
     | (Record<string, unknown> & {
@@ -252,10 +255,26 @@ export function canonicalizeTelegramPresentationPayload(
   );
   const buttons = existingButtons ?? presentationButtons;
 
-  const fallbackPresentation = { ...presentation, blocks: fallbackBlocks };
-  const fallbackText = richTables
-    ? renderTelegramRichFallbackText(fallbackPresentation)
-    : renderMessagePresentationFallbackText({ presentation: fallbackPresentation });
+  // A linked title is a bold link in the text's own syntax. Markdown text is parsed again
+  // before sending, so its title is escaped as literal Markdown, never as HTML.
+  const { title, titleUrl, ...untitled } = presentation;
+  const linkedTitle =
+    title && titleUrl
+      ? options?.htmlText === true
+        ? `<b><a href="${escapeTelegramHtmlAttr(titleUrl)}">${escapeTelegramHtml(title)}</a></b>`
+        : `**[${title.replace(MARKDOWN_PUNCTUATION, "\\$&")}](<${titleUrl.replace(/[<>\s]/gu, encodeURIComponent)}>)**`
+      : undefined;
+  const fallbackPresentation = linkedTitle
+    ? { ...untitled, blocks: fallbackBlocks }
+    : { ...presentation, blocks: fallbackBlocks };
+  const fallbackText = [
+    linkedTitle,
+    richTables
+      ? renderTelegramRichFallbackText(fallbackPresentation)
+      : renderMessagePresentationFallbackText({ presentation: fallbackPresentation }),
+  ]
+    .filter(Boolean)
+    .join("\n\n");
   const currentText =
     resolveLegacyInteractiveTextFallback({ text: payload.text, interactive })?.trim() ?? "";
   const textIsFallback = payload.presentationTextMode === "fallback";

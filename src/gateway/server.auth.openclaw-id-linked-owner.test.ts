@@ -6,8 +6,10 @@ import { EventEmitter } from "node:events";
 import http, { type IncomingMessage } from "node:http";
 import { afterAll, beforeAll, expect, test, vi } from "vitest";
 import { writeConfigFile } from "../config/config.js";
+import { setCanonicalUserPreferences } from "../state/user-preferences.js";
 import { linkCanonicalOpenClawIdUserProfile } from "../state/user-profile-openclaw-id.js";
 import { ensureCanonicalUserProfileForTailscaleIdentity } from "../state/user-profile-writes.js";
+import { CONTROL_UI_BOOTSTRAP_CONFIG_PATH } from "./control-ui-bootstrap-contract.js";
 import { markGatewayIngressTransport } from "./ingress-attribution.js";
 import { setDeviceTokenBindingOwner } from "./openclaw-id/device-token-binding.js";
 import { setOpenClawIdOwnerAccountResolver } from "./openclaw-id/owner-account.js";
@@ -67,7 +69,7 @@ beforeAll(async () => {
       },
     },
   });
-  started = await createGatewaySuiteHarness();
+  started = await createGatewaySuiteHarness({ serverOptions: { controlUiEnabled: true } });
   setOpenClawIdTunnelPrincipalResolver(async (peerKey) =>
     peerKey === OWNER_KEY ? OWNER : undefined,
   );
@@ -159,5 +161,36 @@ test("a linked owner device keeps owner authority under its person's restricted 
     expect((await rpcReq(ws, "exec.approvals.get", {})).ok).toBe(true);
   } finally {
     ws.close();
+  }
+});
+
+test("a linked owner device's document names the same person as its connection", async () => {
+  const person = await ensureCanonicalUserProfileForTailscaleIdentity({
+    login: "document-owner@example.test",
+    name: "Document Owner",
+  });
+  expect(
+    await linkCanonicalOpenClawIdUserProfile({
+      profileId: person.id,
+      accountId: "acct_document_owner",
+      email: null,
+    }),
+  ).toMatchObject({ ok: true });
+  await setCanonicalUserPreferences(person.id, { "ui.theme": "phosphor", "ui.themeMode": "dark" });
+  setOpenClawIdOwnerAccountResolver(() => "acct_document_owner");
+  try {
+    // The document seeds the first paint; a different profile here repaints its appearance
+    // until the connection confirms the person.
+    const response = await fetch(
+      `http://127.0.0.1:${started!.port}${CONTROL_UI_BOOTSTRAP_CONFIG_PATH}`,
+      { headers: { [TEST_PEER_HEADER]: OWNER_KEY } },
+    );
+    expect(response.status).toBe(200);
+    expect((await response.json()).preferences).toMatchObject({
+      profileId: person.id,
+      entries: { "ui.theme": "phosphor", "ui.themeMode": "dark" },
+    });
+  } finally {
+    setOpenClawIdOwnerAccountResolver(() => "acct_owner");
   }
 });

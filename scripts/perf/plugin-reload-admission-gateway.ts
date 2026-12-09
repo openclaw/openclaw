@@ -213,7 +213,7 @@ await refreshPersistedInstalledPluginIndex({
 });
 const { resolvePluginArtifactDeclaredSurface } =
   await import("../../src/plugins/capability-artifact.js");
-const { computeDeclaredSurfaceHash } = await import("../../src/plugins/capability-summary.js");
+const { computeDeclaredSurfaceHash } = await import("../../src/plugins/declared-surface-hash.js");
 const { resolvePluginCapabilityConsent } = await import("../../src/plugins/capability-consent.js");
 for (const id of pluginIds) {
   await resolvePluginCapabilityConsent({

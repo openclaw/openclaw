@@ -15,6 +15,11 @@ import { normalizeAgentId } from "openclaw/plugin-sdk/routing";
 import type { OpenClawPluginApi } from "../api.js";
 import { buildCallBriefInstructions } from "./call-brief.js";
 import { createCallDeliveryRuntime } from "./call-delivery-runtime.js";
+import {
+  ensureRequiredCallSession,
+  readCallSessionCreation,
+  resolveCallSessionCreation,
+} from "./call-session-creation.js";
 import type { VoiceCallConfig } from "./config.js";
 import {
   resolveVoiceCallEffectiveConfig,
@@ -319,6 +324,24 @@ export async function createVoiceCallRuntime(params: {
           };
           await assertRealtimeVoiceAgentConsultModelSelectionUnlockedAsync(modelLockParams);
           assertCallCurrent();
+          const sessionCreation = readCallSessionCreation(call);
+          if (sessionCreation) {
+            await ensureRequiredCallSession({
+              agentRuntime,
+              agentId,
+              storePath: agentRuntime.session.resolveStorePath(cfg.session?.store, { agentId }),
+              sessionKey,
+              creation: sessionCreation,
+              // The consult stamps a missing row itself from a required requester row.
+              createMissing: !(await resolveCallSessionCreation({
+                cfg,
+                agentRuntime,
+                agentId,
+                requesterSessionKey,
+              })),
+            });
+            assertCallCurrent();
+          }
           const fastContext = await resolveRealtimeVoiceFastContextConsult({
             cfg,
             agentId,
@@ -454,7 +477,7 @@ export async function createVoiceCallRuntime(params: {
   // Wrap remaining initialization in try/catch so the webhook server is
   // properly stopped if any subsequent step fails.  Without this, the server
   // keeps the port bound while the runtime promise rejects, causing
-  // EADDRINUSE on the next attempt.  See: #32387
+  // EADDRINUSE on the next attempt.
   try {
     // Determine public URL - priority: config.publicUrl > tunnel > legacy tailscale
     let publicUrl: string | null = config.publicUrl ?? null;

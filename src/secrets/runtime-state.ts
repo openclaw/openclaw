@@ -1192,4 +1192,3 @@ export function clearSecretsRuntimeSnapshotState(): void {
   clearAuthProfileMigrationDiagnostics();
   providerAuthActivation = null;
 }
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

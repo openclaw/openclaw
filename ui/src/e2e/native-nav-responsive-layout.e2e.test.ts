@@ -83,7 +83,7 @@ suite.define(() => {
   });
 
   it.each([false, true])(
-    "keeps the compact chat drawer free of rail search (phone: %s)",
+    "opens global Search from the compact chat drawer and keyboard (phone: %s)",
     async (phone) => {
       const page = await openPage(
         phone ? { hasTouch: true, height: 852, phone, width: 393 } : { width: 900 },
@@ -101,24 +101,22 @@ suite.define(() => {
       await (phone ? drawerButton.tap() : drawerButton.click());
       await shellHas(page, "shell--nav-drawer-open");
 
-      // #203440 hides the desktop-only rail control on every mobile page, so the drawer is
-      // no longer a search surface. The count guard keeps this from passing on a page that
-      // failed to render; the hiding mechanism itself is covered by
-      // form-controls.browser.test.ts, so this only asserts the observable result.
       const drawerSearch = page.locator(".shell-nav .sidebar-brand__search");
       await expect.poll(() => drawerSearch.count()).toBe(1);
-      expect(await drawerSearch.isVisible()).toBe(false);
+      await expect.poll(() => drawerSearch.isVisible()).toBe(true);
+      await (phone ? drawerSearch.tap() : drawerSearch.click());
+      const paletteInput = page.locator("openclaw-command-palette .cmd-palette__input");
+      await paletteInput.waitFor({ state: "visible" });
 
-      // The open drawer traps focus and swallows the palette chord on purpose
-      // (`handleNavDrawerKeydown`), so the search case no longer reaches the palette from
-      // inside it. Close the drawer and prove the palette chord still works, so this case
-      // fails if the rail change also took the palette away.
+      // Backdrop dismissal avoids restoring keyboard focus to the Search tooltip.
+      await (phone ? page.touchscreen.tap(1, 1) : page.mouse.click(1, 1));
+      await paletteInput.waitFor({ state: "hidden" });
+      await page.locator(".cmd-palette-overlay > dialog").waitFor({ state: "hidden" });
       await page.keyboard.press("Escape");
       await shellHas(page, "shell--nav-drawer-open", false);
       await page.keyboard.press(
         (await page.evaluate(() => navigator.platform)).startsWith("Mac") ? "Meta+k" : "Control+k",
       );
-      const paletteInput = page.locator(".cmd-palette__input");
       await paletteInput.waitFor({ state: "visible" });
       if (phone) {
         await expect

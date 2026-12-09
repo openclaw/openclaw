@@ -641,6 +641,8 @@ describe("chat abort transcript persistence", () => {
             ...(exact && !legacy ? { runId: "run-work-global" } : {}),
           },
           respond,
+          // Owner routing is under test; these runs record no owner, which only an admin may stop.
+          { connect: { scopes: ["operator.admin"] } } as never,
         );
       } finally {
         unsubscribe();
@@ -719,25 +721,21 @@ describe("chat abort transcript persistence", () => {
 
 describe("chat.abort session identity matching", () => {
   it.each([true, false])(
-    "matches only the stored session identity (matches=%s)",
-    async (matches) => {
+    "does not stop another chat's run that shares the stored session id (shared=%s)",
+    async (shared) => {
       const sessionId = "stored-session";
       setMockSessionEntry({ transcriptPath: "", storePath: "", sessionId });
       const runId = "embedded-run";
       const active = createActiveRun("agent:main:other-key", {
-        sessionId: matches ? sessionId : "different-session",
+        sessionId: shared ? sessionId : "different-session",
       });
       const context = createChatAbortContext({ sources: [[runId, active]] });
       const respond = vi.fn();
       await abort(context, { sessionKey: "main" }, respond);
-      if (matches) {
-        expectAborted(respond, [runId]);
-      } else {
-        const [ok, payload] = requireLastRespondCall(respond);
-        expect(ok).toBe(true);
-        expect(payload).toEqual({ ok: true, aborted: false, runIds: [] });
-      }
-      expect(active.input.abortSignal.aborted).toBe(matches);
+      const [ok, payload] = requireLastRespondCall(respond);
+      expect(ok).toBe(true);
+      expect(payload).toEqual({ ok: true, aborted: false, runIds: [] });
+      expect(active.input.abortSignal.aborted).toBe(false);
     },
   );
 });

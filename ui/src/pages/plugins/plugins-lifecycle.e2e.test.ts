@@ -1,4 +1,5 @@
 import { afterAll, beforeAll, expect, it } from "vitest";
+import { pathForPluginCatalogEntry } from "../../app-route-paths.ts";
 import {
   calendarDiscoveryPlugin,
   calendarInspection,
@@ -11,7 +12,10 @@ import {
   initialInventory,
   installPolicyWarning,
   inventory,
+  localCalendarDisabled,
+  localOnlyDiscoveryPlugin,
   mobileViewport,
+  pluginMethods,
   server,
   setupPluginPage,
   setupPluginsE2e,
@@ -47,6 +51,10 @@ describeControlUiE2e("Control UI plugin lifecycle", () => {
       });
       await expect.poll(() => toggle.getAttribute("aria-disabled")).toBe("true");
       await captureScreenshot(page, `lifecycle-${enabled ? "enable" : "disable"}-pending.png`);
+      const status = page.locator(".plugin-catalog-detail__enabled").getByRole("status");
+      expect(await toggle.isChecked()).toBe(!enabled);
+      expect(await status.textContent()).toBe(enabled ? "Enabling" : "Disabling");
+      expect(await status.locator(".btn__spinner").isVisible()).toBe(true);
       const snapshot = inventory([plugin], index + 1);
       const descriptors = {
         ...enabledWorkboardCapabilities(),
@@ -62,6 +70,7 @@ describeControlUiE2e("Control UI plugin lifecycle", () => {
       await gateway.waitForRequest("plugins.list", { after: inventoryReads });
       expect(await toggle.getAttribute("aria-disabled")).toBe("true");
       expect(await toggle.isEnabled()).toBe(false);
+      expect(await toggle.isChecked()).toBe(!enabled);
       expect(await gateway.getRequests("plugins.setEnabled")).toHaveLength(writes + 1);
       const listReads = (await gateway.getRequests("plugins.list")).length;
       await gateway.deferNext("config.get");
@@ -83,6 +92,8 @@ describeControlUiE2e("Control UI plugin lifecycle", () => {
       await gateway.resolveDeferred("plugins.list", snapshot);
       await expect.poll(() => toggle.isChecked()).toBe(enabled);
       await expect.poll(() => toggle.isEnabled()).toBe(true);
+      expect(await status.textContent()).toBe(enabled ? "Enabled" : "Disabled");
+      expect(await status.locator(".btn__spinner").count()).toBe(0);
       expect(await page.locator(".plugins-row-message--success").count()).toBe(0);
     }
     await page.locator(".settings-sidebar").getByRole("button", { name: "Back to app" }).click();
@@ -102,6 +113,57 @@ describeControlUiE2e("Control UI plugin lifecycle", () => {
     expect(await gateway.getRequests("connect")).toHaveLength(connects);
     expect(await gateway.getRequests("gateway.restart.request")).toHaveLength(0);
   });
+
+  it.each([
+    { name: "desktop", viewport: undefined },
+    { name: "mobile", viewport: mobileViewport },
+  ])(
+    "offers Sign in instead of the Enabled switch until the account connects on $name",
+    async ({ name, viewport }) => {
+      const installedCalendar = { ...calendarPlugin, catalogId: calendarDiscoveryPlugin.id };
+      const inspection = (state: "requires-authorization" | "authorized") => ({
+        ...calendarInspection,
+        plugin: installedCalendar,
+        mcpAuth: [{ serverName: "calendar-plus", state }],
+      });
+      const { page, gateway } = await setupPluginPage(
+        { "mcp.authLogin": { done: true, status: "done" } },
+        { featureMethods: [...pluginMethods, "mcp.authLogin"] },
+        viewport,
+      );
+      await page.goto(`${server.baseUrl}plugins/${calendarDiscoveryPlugin.id}`);
+      await gateway.deferNext("plugins.install");
+      await page.getByRole("button", { name: "Install", exact: true }).click();
+      await gateway.waitForRequest("plugins.install");
+      await gateway.setMethodResponse(
+        "plugins.list",
+        inventory([...initialInventory.plugins, installedCalendar]),
+      );
+      await gateway.setMethodResponse("plugins.inspect", inspection("requires-authorization"));
+      await gateway.resolveDeferred("plugins.install", {
+        ok: true,
+        plugin: installedCalendar,
+        restartRequired: false,
+      });
+      const actions = page.locator(".plugin-catalog-detail__actions");
+      const signIn = actions.getByRole("button", { name: "Sign in to calendar-plus", exact: true });
+      const enabled = page.getByRole("switch", { name: "Calendar Plus", exact: true });
+      await signIn.waitFor();
+      await captureScreenshot(page, `sign-in-required-${name}.png`);
+      expect(await enabled.count()).toBe(0);
+      expect(await actions.locator(".plugin-catalog-detail__enabled").count()).toBe(0);
+      await gateway.setMethodResponse("plugins.inspect", inspection("authorized"));
+      await signIn.click();
+      await gateway.waitForRequest("mcp.authLogin");
+      await enabled.waitFor();
+      expect(await enabled.isChecked()).toBe(true);
+      expect(await signIn.count()).toBe(0);
+      expect(await actions.locator(".plugin-catalog-detail__enabled").textContent()).toContain(
+        "Enabled",
+      );
+      await captureScreenshot(page, `signed-in-${name}.png`);
+    },
+  );
 
   it.each([
     { withWarnings: false, inspection: "before" },
@@ -363,35 +425,40 @@ describeControlUiE2e("Control UI plugin lifecycle", () => {
   );
 
   it.each([
-    { surface: "hub", heading: "Calendar Plus" },
-    { surface: "settings", heading: "Plugins" },
-  ] as const)(
-    "keeps keyboard focus on the $surface page after canceling and confirming removal",
-    async ({ surface, heading }) => {
-      const installedCalendar = { ...calendarPlugin, catalogId: calendarDiscoveryPlugin.id };
-      const { page, gateway } = await setupPluginPage();
+    { surface: "hub", catalogBacked: true },
+    { surface: "settings", catalogBacked: true },
+    { surface: "settings", catalogBacked: false },
+  ])(
+    "keeps keyboard focus after canceling and confirming removal from $surface (ClawHub: $catalogBacked)",
+    async ({ surface, catalogBacked }) => {
+      const installedCalendar = catalogBacked
+        ? {
+            ...calendarPlugin,
+            catalogId: calendarDiscoveryPlugin.id,
+            clawhubPackage: calendarPlugin.packageName,
+          }
+        : {
+            ...localCalendarDisabled,
+            catalogId: localOnlyDiscoveryPlugin.id,
+            origin: "global" as const,
+            removable: true,
+          };
+      const { page, gateway } = await setupPluginPage({
+        "plugins.list": inventory([...initialInventory.plugins, installedCalendar]),
+      });
       const hasFocus = (locator: ReturnType<typeof page.locator>) =>
         locator.evaluate((element) => element === document.activeElement);
-      await page.goto(`${server.baseUrl}plugins/${calendarDiscoveryPlugin.id}`);
-      await gateway.deferNext("plugins.install");
-      await page.getByRole("button", { name: "Install", exact: true }).click();
-      await gateway.waitForRequest("plugins.install");
-      await gateway.setMethodResponse(
-        "plugins.list",
-        inventory([...initialInventory.plugins, installedCalendar]),
+      const catalogPath = pathForPluginCatalogEntry(calendarDiscoveryPlugin.id);
+      await page.goto(
+        new URL(
+          surface === "hub" ? catalogPath : `/settings/plugins/${installedCalendar.id}`,
+          server.baseUrl,
+        ).href,
       );
-      await gateway.resolveDeferred("plugins.install", {
-        ok: true,
-        plugin: installedCalendar,
-        restartRequired: false,
+      const trigger = page.getByRole("button", {
+        name: `Uninstall ${installedCalendar.name}`,
+        exact: true,
       });
-      await page
-        .getByRole("switch", { name: "Calendar Plus", checked: true, exact: true })
-        .waitFor();
-      if (surface === "settings") {
-        await page.goto(`${server.baseUrl}settings/plugins/calendar-plus`);
-      }
-      const trigger = page.getByRole("button", { name: "Uninstall Calendar Plus", exact: true });
       const dialog = page.locator("openclaw-modal-dialog");
       await trigger.focus();
       await page.keyboard.press("Enter");
@@ -406,21 +473,31 @@ describeControlUiE2e("Control UI plugin lifecycle", () => {
       const remove = dialog.getByRole("button", { name: "Remove", exact: true });
       await remove.focus();
       await page.keyboard.press("Enter");
-      await gateway.waitForRequest("plugins.uninstall");
+      expect((await gateway.waitForRequest("plugins.uninstall")).params).toEqual({
+        pluginId: installedCalendar.id,
+      });
       await gateway.setMethodResponse("plugins.list", initialInventory);
       await gateway.setMethodResponse("config.get", configSnapshot(false));
+      const warning = `Template planner still references ${installedCalendar.id}.`;
       await gateway.resolveDeferred("plugins.uninstall", {
         ok: true,
-        pluginId: "calendar-plus",
+        pluginId: installedCalendar.id,
         removed: ["config entry", "install record"],
-        warnings: [],
+        warnings: [warning],
       });
-      const title = page.getByRole("heading", { level: 1, name: heading, exact: true });
+      const title = page.getByRole("heading", {
+        level: 1,
+        name: catalogBacked ? installedCalendar.name : "Plugins",
+        exact: true,
+      });
       await expect.poll(() => hasFocus(title)).toBe(true);
       expect(await trigger.count()).toBe(0);
-      expect(new URL(page.url()).pathname).toBe(
-        surface === "hub" ? `/plugins/${calendarDiscoveryPlugin.id}` : "/settings/plugins",
-      );
+      expect(new URL(page.url()).pathname).toBe(catalogBacked ? catalogPath : "/settings/plugins");
+      await page
+        .locator(".plugins-row-message--warning")
+        .getByText(warning, { exact: true })
+        .waitFor();
+      expect(await gateway.getRequests("plugins.uninstall")).toHaveLength(1);
     },
   );
 

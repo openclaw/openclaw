@@ -42,6 +42,13 @@ can be rebased onto repository-relative identities. Global setup dependencies
 apply to every file. A cache shared across incompatible runtime or pool
 identities is treated as missing.
 
+Dependencies under `.artifacts/vitest-workers/` describe generated modules,
+not their complete source inputs. Any file that reaches one of these modules
+keeps its execution outcome but exports `null` dependencies. Historical graphs
+with these paths are also treated as unknown by selection and dependency-based
+model features. This keeps affected files in the shadow candidate set until a
+compiler-owned source projection is available.
+
 The export contains repository-relative source identities, counts, outcomes,
 durations, and dependencies. It does not copy test titles, errors, or log text.
 
@@ -193,7 +200,9 @@ bound comparison; it does not substitute the launch record's comparison base.
 Exact configuration, lock, environment and runtime identities must match. The
 test checkout can remain shallow; no test process fetches history or calls GitHub.
 Unknown source, dirty checkout, stale bundle or incompatible inputs
-produce an explicit fallback. Different shard membership can still prevent a
+produce an explicit fallback. Context incompatibility is reported before
+decoding the prior graph; compatible contexts still require valid graph data.
+Different shard membership can still prevent a
 match; graph-input comparability alone does not relax the selector.
 
 The frozen decision records prior provenance, changed paths, graph candidates

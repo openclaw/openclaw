@@ -60,7 +60,6 @@ export type ChatHistoryResult = {
     textThroughEventSeq?: number;
     textFromMessage?: number | number[];
     startedAt?: number;
-    sessionAbortable?: boolean;
     events?: AgentEventPayload[];
     plan?: { steps: Array<{ step: string; status: string }>; explanation?: string };
   };

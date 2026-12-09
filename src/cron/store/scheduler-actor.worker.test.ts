@@ -12,6 +12,7 @@ import {
   createOpenClawTestState,
   type OpenClawTestState,
 } from "../../test-utils/openclaw-test-state.js";
+import { resolveStaleCronDeliveryError } from "../isolated-agent/delivery-dispatch-policy.js";
 import { projectCronRunHistoryPage } from "../run-history.js";
 import type { CronJob } from "../types.js";
 import { loadCronStoreFromDatabase } from "./load.kernel.js";
@@ -188,6 +189,104 @@ function storedScheduler(label: string, jobs: CronJob[]) {
 const singleJobScheduler = (id: string, dueAtMs: number, overrides: Partial<CronJob> = {}) =>
   storedScheduler(id, [job(id, dueAtMs, overrides)]);
 
+it("moves only the user-window retry into the newly active minute on timezone refresh", () => {
+  const due = now - 2 * minute;
+  const deferred = {
+    reason: "Outside this automation's active hours",
+    sinceMs: due,
+    attempts: 3,
+    retryAtMs: now + 90_000,
+  };
+  const waiting = (id: string, timezone?: string, reason = deferred.reason) =>
+    job(id, due, {
+      schedule: { kind: "at", at: new Date(due).toISOString() },
+      activeHours: { start: "12:00", end: "12:01", timezone },
+      state: { nextRunAtMs: due, admissionDeferred: { ...deferred, reason } },
+    });
+  const scheduler = storedScheduler("user-timezone-change", [
+    waiting("user"),
+    waiting("fixed", "America/New_York"),
+    waiting("busy", "user", "Automation deferred while its agent is busy"),
+    job("malformed", now, {
+      schedule: { kind: "cron", expr: "0 7 * * *", tz: "Invalid/Timezone" },
+      state: {},
+    }),
+  ]);
+  const inZone = (userTimezone: string) => ({ config: { ...snapshot.config, userTimezone } });
+  scheduler.start(now - 30_000, { snapshot: inZone("America/New_York") });
+  expect(scheduler.job("malformed").state.scheduleErrorCount).toBe(1);
+  const { nextWakeAtMs } = scheduler.refresh({
+    nowMs: now - 20_000,
+    monotonicMs: 10_000,
+    snapshot: inZone("UTC"),
+  });
+  expect(nextWakeAtMs).toBe(now);
+  expect(scheduler.job("malformed").state.scheduleErrorCount).toBe(2);
+  expect(scheduler.job("malformed").enabled).toBe(true);
+  expect(scheduler.job("user").state).toMatchObject({
+    nextRunAtMs: due,
+    admissionDeferred: { ...deferred, retryAtMs: now },
+  });
+  for (const id of ["fixed", "busy"]) {
+    expect(scheduler.job(id).state.admissionDeferred?.retryAtMs).toBe(deferred.retryAtMs);
+  }
+  expect(jobIds(scheduler.tick(now, 30_000).launches)).toEqual(["user"]);
+});
+
+it.each([
+  ["America/Los_Angeles", undefined, false],
+  ["UTC", undefined, true],
+  [undefined, undefined, true],
+  ["America/Los_Angeles", "UTC", true],
+] as const)(
+  "retains delivery eligibility across timezone publication from %s (fixed: %s, stale: %s)",
+  (previousTimezone, fixedTimezone, stale) => {
+    const due = Date.parse("2026-12-08T09:00:00Z");
+    const changedAt = due + 5 * 60 * minute;
+    const scheduler = singleJobScheduler(
+      `timezone-delivery-${previousTimezone ?? "startup"}-${fixedTimezone ?? "user"}`,
+      due,
+      {
+        schedule: { kind: "at", at: new Date(due).toISOString() },
+        activeHours: { start: "09:00", end: "17:00", timezone: fixedTimezone ?? "user" },
+        state: {
+          nextRunAtMs: due,
+          admissionDeferred: {
+            reason: "Outside this automation's active hours",
+            sinceMs: due,
+            attempts: 1,
+            retryAtMs: due + 30_000,
+          },
+        },
+      },
+    );
+    const inZone = (userTimezone: string) => ({ config: { ...snapshot.config, userTimezone } });
+    if (previousTimezone) {
+      scheduler.start(due, { snapshot: inZone(previousTimezone) });
+    }
+    if (previousTimezone) {
+      scheduler.tick(changedAt, 5 * 60 * minute, { snapshot: inZone("UTC") });
+    } else {
+      scheduler.start(changedAt, { snapshot: inZone("UTC") });
+    }
+    const startedAt = changedAt + 2_000;
+    const result = scheduler.tick(startedAt, 5 * 60 * minute + 2_000);
+    expect(result.launches).toHaveLength(1);
+    const launched = result.launches[0]!.job;
+    expect(launched.state.nextRunAtMs).toBe(due);
+    const error = resolveStaleCronDeliveryError({
+      job: launched,
+      runStartedAt: startedAt,
+      cfgWithAgentDefaults: { agents: { defaults: { userTimezone: "UTC" } } },
+    });
+    if (stale) {
+      expect(error).toContain("skipping stale delivery");
+    } else {
+      expect(error).toBeUndefined();
+    }
+  },
+);
+
 function observeWakes(channelName: string) {
   const receiver = new BroadcastChannel(channelName);
   const posted = vi.spyOn(BroadcastChannel.prototype, "postMessage");
@@ -204,6 +303,56 @@ function observeWakes(channelName: string) {
     },
   };
 }
+
+it.each(["same reminder", "fixed-UTC sibling"] as const)(
+  "keeps the earlier wake for the %s when the user timezone changes just before closing",
+  async (earlier) => {
+    const wake = now + 59_000;
+    const changedAt = wake - 500;
+    const due = now + (earlier === "same reminder" ? 29_000 : 35_000);
+    const window = { start: "12:00", end: "12:01" };
+    const jobs = [
+      job("user", due, {
+        schedule: { kind: "at", at: new Date(due).toISOString() },
+        activeHours: { ...window, timezone: "user" },
+        state: {
+          nextRunAtMs: due,
+          admissionDeferred: {
+            reason: "Outside this automation's active hours",
+            sinceMs: due,
+            attempts: 1,
+            retryAtMs: due + 30_000,
+          },
+        },
+      }),
+    ];
+    if (earlier === "fixed-UTC sibling") {
+      jobs.push(
+        job("fixed", wake, {
+          schedule: { kind: "at", at: new Date(wake).toISOString() },
+          activeHours: { ...window, timezone: "UTC" },
+        }),
+      );
+    }
+    const scheduler = storedScheduler(earlier, jobs);
+    using wakes = observeWakes(scheduler.channelName);
+    vi.setSystemTime(due);
+    scheduler.start(due, {
+      snapshot: { config: { ...snapshot.config, userTimezone: "America/New_York" } },
+    });
+    await vi.advanceTimersByTimeAsync(changedAt - due);
+    scheduler.refresh({
+      nowMs: changedAt,
+      monotonicMs: changedAt - due,
+      snapshot: { config: { ...snapshot.config, userTimezone: "UTC" } },
+    });
+    await vi.advanceTimersByTimeAsync(wake - changedAt);
+    expect(wakes.posted).toHaveBeenCalledOnce();
+    expect(jobIds(scheduler.tick(Date.now(), wake - due).launches).toSorted()).toEqual(
+      jobs.map((entry) => entry.id).toSorted(),
+    );
+  },
+);
 
 it.each([
   { label: "backward-clock catch-up", skip: false, runOffset: 1_000 },
@@ -360,6 +509,51 @@ it("persists the five-immediate limit, overflow staggering, and pending requests
       .filter(({ state }) => state.startupCatchupAtMs !== undefined)
       .toReversed(),
   ).toEqual(deferred);
+});
+
+it("retains a one-shot retry deadline while startup overflow waits for its batch", () => {
+  const retryAt = now - minute;
+  const attemptedAt = now - 4 * 60 * minute;
+  const scheduler = storedScheduler("retry-overflow", [
+    job("immediate", now - 2 * minute),
+    job("retry", retryAt, {
+      schedule: { kind: "at", at: new Date(attemptedAt).toISOString() },
+      state: { lastRunAtMs: attemptedAt, lastRunStatus: "error", nextRunAtMs: retryAt },
+    }),
+  ]);
+  const started = scheduler.start(now, immediate(1));
+  expect(jobIds(started.launches)).toEqual(["immediate"]);
+  expect(scheduler.tick(now + 6_000, 6_000).launches).toEqual([]);
+  finishRun(scheduler.storeKey, started.launches[0]!, now + 6_000);
+  expect(scheduler.tick(now + 10_999, 10_999).launches).toEqual([]);
+  const retried = scheduler.tick(now + 11_000, 11_000).launches;
+  expect(jobIds(retried)).toEqual(["retry"]);
+  expect(retried[0]?.job.state.nextRunAtMs).toBe(retryAt);
+  finishRun(scheduler.storeKey, retried[0]!, now + 11_001);
+  expect(scheduler.job("retry").enabled).toBe(false);
+});
+
+it("preserves an interrupted one-shot retry while startup admission waits", () => {
+  const retryAt = now - 1_000;
+  const scheduler = singleJobScheduler("interrupted-retry", retryAt, {
+    schedule: { kind: "at", at: new Date(now - 5_000).toISOString() },
+    payload: { kind: "agentTurn", message: "synthetic interrupted task" },
+    state: {
+      lastRunAtMs: now - 4_000,
+      lastRunStatus: "error",
+      lastDurationMs: 1_000,
+      nextRunAtMs: retryAt,
+      startupCatchupAtMs: retryAt,
+    },
+  });
+  expect(scheduler.start(now, { deferAgentWork: true }).launches).toEqual([]);
+  expect(scheduler.job("interrupted-retry").state.nextRunAtMs).toBe(retryAt);
+  expect(scheduler.tick(now + 119_999, 119_999).launches).toEqual([]);
+  const retried = scheduler.tick(now + 120_000, 120_000).launches;
+  expect(jobIds(retried)).toEqual(["interrupted-retry"]);
+  expect(retried[0]?.job.state.nextRunAtMs).toBe(retryAt);
+  finishRun(scheduler.storeKey, retried[0]!, now + 120_001);
+  expect(scheduler.job("interrupted-retry").enabled).toBe(false);
 });
 
 it("defers missed isolated and main-session work for two minutes without blocking command work", () => {
@@ -531,8 +725,8 @@ it("keeps scheduling for an active subscriber and resumes after every subscriber
 
   expect(
     scheduler.refresh({ paused: false, nowMs: deadline, monotonicMs: minute }).nextWakeAtMs,
-  ).toBe(deadline);
-  expect(jobIds(scheduler.tick(deadline, minute).accepted)).toEqual(["shared"]);
+  ).toBe(deadline + 2_000);
+  expect(jobIds(scheduler.tick(deadline + 2_000, minute + 2_000).accepted)).toEqual(["shared"]);
   expect(scheduler.receipts()).toHaveLength(1);
 });
 it("parks empty and disabled actors until an explicit row/config refresh", async () => {

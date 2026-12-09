@@ -301,14 +301,24 @@ it("observes resolution changes made while checking cached output bytes", async 
   }
 });
 
-it("invalidates changed input bytes even when the timestamp is unchanged", async () => {
+it("rejects changed input bytes before scanning outputs even when the timestamp is unchanged", async () => {
   const f = fixture();
   await f.seed();
   f.nextInvocation();
   const original = fs.statSync(path.join(f.root, "src/value.js"));
   f.write("src/value.js", 'export const value = "other";\n');
   fs.utimesSync(path.join(f.root, "src/value.js"), original.atime, original.mtime);
-  expect(await f.restore()).toBeUndefined();
+  const readdir = vi.spyOn(fs.promises, "readdir");
+  try {
+    expect(await f.restore()).toBeUndefined();
+    expect(
+      readdir.mock.calls.filter(([directory]) =>
+        String(directory).startsWith(path.join(f.cached, "outputs")),
+      ),
+    ).toHaveLength(0);
+  } finally {
+    readdir.mockRestore();
+  }
   f.expectAbsent("dist/probe.js");
 });
 

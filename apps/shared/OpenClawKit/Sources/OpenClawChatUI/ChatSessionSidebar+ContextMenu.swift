@@ -87,8 +87,7 @@ private struct ChatSessionSidebarRowMenu: View {
                     Text(reason)
                 }
             }
-            // Snooze shares Pin's root-session eligibility.
-            if ChatSessionSidebarEligibility.canPin(self.session, isChild: self.isChild), !self.session.isArchived,
+            if !self.session.isArchived,
                ChatSessionSidebarEligibility.canArchive(
                    self.session, mainSessionKey: self.viewModel.selectedAgentMainSessionKey)
             {

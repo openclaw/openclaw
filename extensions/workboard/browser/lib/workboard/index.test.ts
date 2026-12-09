@@ -4,9 +4,13 @@ import { GatewayProtocolRequestError } from "@openclaw/gateway-client/browser";
 import { createDeferred } from "openclaw/plugin-sdk/concurrency-runtime";
 import { expect, it } from "vitest";
 import { getWorkboardDependencyState } from "./card-state.ts";
-import { getWorkboardLifecycle } from "./lifecycle.ts";
+import { getWorkboardLifecycle, indexWorkboardSessions } from "./lifecycle.ts";
 import { loadWorkboard, refreshWorkboard } from "./loading.ts";
-import { moveWorkboardCard, updateWorkboardCardProperties } from "./mutations.ts";
+import {
+  dispatchWorkboard,
+  moveWorkboardCard,
+  updateWorkboardCardProperties,
+} from "./mutations.ts";
 import { getWorkboardState, resetWorkboardConnectionState } from "./runtime.ts";
 import {
   createGatewaySession,
@@ -21,12 +25,16 @@ function setup(responses: Parameters<typeof createWorkboardTestClient>[0] = {}) 
   return { ctx: { host, client }, state: getWorkboardState(host), methods };
 }
 
-it("loads another bounded page on demand and refreshes the held window", async () => {
+it("keeps loaded pages current across refresh and dispatch", async () => {
   const first = createWorkboardCard();
-  const second = createWorkboardCard({ id: "card-2", position: 2000 });
+  const second = createWorkboardCard({ id: "card-2", position: 2000, status: "ready" });
   const cursor = { id: first.id, position: first.position, createdAt: first.createdAt };
   let firstTitle = first.title;
-  const { ctx, state, methods } = setup((_method, params) => {
+  const { ctx, state, methods } = setup((method, params) => {
+    if (method === "workboard.cards.dispatch") {
+      second.status = "running";
+      return { started: [second] };
+    }
     // SAFETY: this fixture receives only the cards-list request shape.
     const { after } = params as { after?: typeof cursor };
     return after
@@ -43,6 +51,9 @@ it("loads another bounded page on demand and refreshes the held window", async (
   firstTitle = "Fresh title";
   await refreshWorkboard({ ...ctx, source: "manual" });
   expect(state.cards.map((card) => card.title)).toEqual([firstTitle, second.title]);
+  expect(state.nextCursor).toBeNull();
+  await dispatchWorkboard(ctx);
+  expect(state.cards.find((card) => card.id === second.id)?.status).toBe("running");
   expect(state.nextCursor).toBeNull();
 });
 
@@ -223,5 +234,5 @@ it.each([
 ] as const)("derives %s lifecycle from the native session", (status, expected) => {
   const session = createGatewaySession({ status, hasActiveRun: status === "running" });
   const card = createWorkboardCard({ sessionKey: session.key });
-  expect(getWorkboardLifecycle(card, [session]).state).toBe(expected);
+  expect(getWorkboardLifecycle(card, indexWorkboardSessions([session])).state).toBe(expected);
 });

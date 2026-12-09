@@ -586,7 +586,7 @@ describe("agents delete command", () => {
   it.for(["files gone", "directory remains", "unknown id"] as const)(
     "retires an unconfigured agent that is still registered (%s)",
     async (shape, { state }) => {
-      // A retired agent removed from config by hand keeps its registry row (#205927).
+      // A retired agent removed from config by hand keeps its registry row.
       await state.setup();
       const agentDir = path.join(state.stateDir, "agents", "retired", "agent");
       if (shape !== "unknown id") {

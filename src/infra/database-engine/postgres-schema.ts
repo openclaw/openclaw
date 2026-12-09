@@ -15,6 +15,7 @@ import {
   type PostgresCatalogFact,
 } from "./postgres-catalog.js";
 import { postgresSearchSql } from "./postgres-search-schema.js";
+import { isValidSchemaMinReader } from "./schema-floor.js";
 
 export type { PostgresCapabilities } from "./physical-facts-contract.js";
 
@@ -99,12 +100,7 @@ export function readPostgresSchema(db: PostgresSqlConnection, namespace: string,
     search_extensions?: string;
   } = JSON.parse(row.metadata);
   const minReader = metadata.min_reader ?? metadata.version;
-  if (
-    !Number.isSafeInteger(metadata.version) ||
-    !Number.isSafeInteger(minReader) ||
-    minReader < (metadata.version === 0 ? 0 : 1) ||
-    minReader > metadata.version
-  ) {
+  if (!isValidSchemaMinReader(metadata.version, minReader)) {
     throw new Error(`Invalid PostgreSQL schema version or minimum reader. ${recovery}`);
   }
   return { catalog: readPostgresCatalog(JSON.parse(row.catalog)), metadata, minReader };
@@ -177,6 +173,7 @@ export function postgresSchemaSql(
       schema.postgresVectorDecoderVersion,
       schema.postgresVectorSearchVersion,
       schema.postgresTextSearchVersion,
+      schema.id === "agent" && definition === schema.search ? schema.version : undefined,
     );
     shared.text ||= Object.keys(definition.text ?? {}).length > 0;
     shared.vector ||=

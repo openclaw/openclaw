@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import {
+  isObservationDependencyPath,
   isObservationPath,
   observationContext,
   observationFile,
@@ -59,7 +60,7 @@ export function planAdaptiveSelection(observations, request, recommendations = n
       const id = observationFileId(file);
       const rows = history.get(id) ?? [];
       const dependencies =
-        Array.isArray(row.dependencies) && row.dependencies.every(isObservationPath)
+        Array.isArray(row.dependencies) && row.dependencies.every(isObservationDependencyPath)
           ? row.dependencies
           : null;
       // The exporter already includes terminal-run checks in each file's completeness.

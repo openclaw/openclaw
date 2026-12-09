@@ -17,9 +17,10 @@ import { useSessionMenuEntries } from "../../../components/session-menu-view.tsx
 import { createSessionOwnerMenu } from "../../../components/session-owner-menu.ts";
 import { sessionMenuPlacementAction } from "../../../components/session-placement-action.ts";
 import { Icon, type IconName } from "../../../components/solid/icon.tsx";
-import type { MenuControls, MenuEntry, MenuItem } from "../../../components/solid/menu.tsx";
+import type { MenuEntry, MenuItem } from "../../../components/solid/menu.tsx";
+import { registerChatSessionOptionalEnglish } from "../../../i18n/locales/en-chat-session-optional.ts";
 import { formatRelativeTimestamp } from "../../../lib/format.ts";
-import { t } from "../../../lib/reactive/i18n.ts";
+import { registerEnglishCatalog, t } from "../../../lib/reactive/i18n.ts";
 import { listen } from "../../../lib/reactive/listener.ts";
 import { readSessionMethodAccess } from "../../../lib/session-method-access.ts";
 import { collectKnownSessionGroups } from "../../../lib/sessions/grouping.ts";
@@ -42,7 +43,10 @@ import { ChatPaneNativeSessionActions } from "../chat-pane-native-session-action
 import { runChatHeaderSessionAction } from "../chat-pane-session-menu-actions.ts";
 import type { HeaderMenuAction, HeaderMenuActionKind } from "../chat-pane-session-menu-contract.ts";
 import { buildContinueInTerminalCommand } from "../continue-in-terminal-command.ts";
-import { createMobileHeaderSessionMenu } from "./chat-header-session-menu-mobile.tsx";
+import {
+  createMobileHeaderSessionMenu,
+  createHeaderMenuPresentation,
+} from "./chat-header-session-menu-mobile.tsx";
 import type {
   HeaderMenuContentProps,
   HeaderMenuProps,
@@ -52,6 +56,8 @@ import type {
 import { useChatQuickActionEntries } from "./chat-quick-action.tsx";
 import { useChatSessionSharingMenu } from "./chat-session-sharing-menu.tsx";
 import { canManageChatSessionSharing } from "./chat-session-sharing-shared.tsx";
+
+registerEnglishCatalog(registerChatSessionOptionalEnglish);
 
 const COMPACT_MENU_VIEW_BY_VALUE: Record<string, CompactMenuView> = {
   "compact:open-sharing": "sharing",
@@ -169,13 +175,9 @@ export function ChatHeaderSessionMenuContent(inputs: HeaderMenuContentProps) {
         !isNativeCatalogAdoptionSessionKey(row.key) && canDeleteSessionRows([row], mainKey),
     };
   });
-  const props = merge(() => inputs.menuProps, panePresentation);
-  const controls: MenuControls = {
-    get elements() {
-      return inputs.controls.elements;
-    },
-    ref: () => inputs.controls.ref(),
-  };
+  const header = createHeaderMenuPresentation(() => inputs.menuProps.readPresentationActions?.());
+  const props = merge(() => inputs.menuProps, panePresentation, header.props);
+  const controls = inputs.controls;
   const presented = () => inputs.presented;
   const onAction = (action: HeaderMenuAction) => {
     if (props.onAction && props.onAction(action) !== false) {
@@ -202,7 +204,7 @@ export function ChatHeaderSessionMenuContent(inputs: HeaderMenuContentProps) {
           )
         : [];
     const actions = native.length ? [...native, ...props.sessionActions] : props.sessionActions;
-    return props.composeSessionActions?.(actions) ?? actions;
+    return header.sessionActions(actions);
   });
   const quickActions = useChatQuickActionEntries(sessionActions, false, "quick:");
   const viewActions = useChatQuickActionEntries(() => props.viewActions ?? [], true, "layout:");

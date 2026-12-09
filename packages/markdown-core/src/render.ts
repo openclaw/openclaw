@@ -370,14 +370,18 @@ export function renderMarkdownWithMarkers(
         end: span.end,
         open: typeof marker.open === "function" ? marker.open(span) : marker.open,
         close: marker.close,
+        // Inline code opens innermost: targets show its text literally, so a
+        // same-range emphasis marker must wrap it, never land inside it.
         rank:
-          (STRUCTURAL_STYLES.has(span.style) ? 0 : STYLE_ORDER.length + 2) +
-          (STYLE_RANK.get(span.style) ?? 0),
+          span.style === "code"
+            ? STYLE_ORDER.length * 2 + 2
+            : (STRUCTURAL_STYLES.has(span.style) ? 0 : STYLE_ORDER.length + 2) +
+              (STYLE_RANK.get(span.style) ?? 0),
       });
     }
 
     if (openingItems.length > 0) {
-      // Structural styles enclose annotations, links, then ordinary styles.
+      // Structural styles enclose annotations, links, ordinary styles, then inline code.
       // Equal ranks retain source order for annotations and links.
       openingItems.sort((a, b) => b.end - a.end || a.rank - b.rank);
 

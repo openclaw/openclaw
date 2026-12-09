@@ -23,7 +23,7 @@ function renderComposer({
 }: ComposerOverrides & {
   session?: Partial<GatewaySessionRow>;
   authProfileId?: string | null;
-} = {}) {
+}) {
   const controls = createComposerControlsFixture();
   controls.model.accountSelection = {
     kind: "shared",
@@ -88,7 +88,7 @@ function planProvider(
 const planUsage = (providers: ModelAuthStatusProvider[]) => ({
   modelAuthStatusResult: { ts: Date.now(), providers },
 });
-const assistant = (overrides: Record<string, unknown> = {}) => ({
+const assistant = (overrides: Record<string, unknown>) => ({
   role: "assistant",
   content: "hello",
   provider: "openai",

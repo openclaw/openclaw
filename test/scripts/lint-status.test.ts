@@ -10,7 +10,6 @@ import { awaitGateBeforeSettlement, createDeferred, withinTest } from "../helper
 import { runNodeScript } from "../helpers/run-node-script.js";
 import { prepareCopiedSourceModules } from "./copied-source-modules.test-support.js";
 import { formatShimResult } from "./direct-run-entrypoints.test-support.js";
-import { copyOxlintConfigFixture } from "./test-helpers.js";
 
 const fixture = createFixtureLifetime();
 afterEach(() => fixture.cleanup());
@@ -351,14 +350,21 @@ describe.skipIf(process.platform === "win32")("lint failure reporting boundary",
         fs.rmSync(bin, { force: true });
         fs.symlinkSync(path.resolve("node_modules/.bin", name), bin);
       }
-      copyOxlintConfigFixture(root);
+      writeAt(
+        root,
+        ".oxlintrc.json",
+        JSON.stringify({
+          categories: { correctness: "off" },
+          rules: { "max-statements": ["error", 1], "no-var": "error" },
+        }),
+      );
       fs.mkdirSync(path.join(root, "extensions/sample"), { recursive: true });
       fs.writeFileSync(
         path.join(root, "extensions/tsconfig.json"),
         JSON.stringify({ compilerOptions: { strict: true }, include: ["**/*.ts"] }),
       );
-      const source = path.join(root, "extensions/sample/oversized.ts");
-      const warningSource = `export const values = [\n${"  0,\n".repeat(700)}];\n`;
+      const source = path.join(root, "extensions/sample/example.ts");
+      const warningSource = "export function f() { const value = 1; return value; }\n";
       const args = ["--tsconfig", "extensions/tsconfig.json", "extensions"];
       for (const hasError of [false, true]) {
         fs.writeFileSync(source, warningSource + (hasError ? "export var legacy = 1;\n" : ""));
@@ -373,7 +379,7 @@ describe.skipIf(process.platform === "win32")("lint failure reporting boundary",
         const details = formatShimResult(result);
         expect(result.error, details).toBeUndefined();
         expect(result.status, details).toBe(hasError ? 1 : 0);
-        expect(result.stdout, details).toContain("eslint(max-lines)");
+        expect(result.stdout, details).toContain("eslint(max-statements)");
         expect(result.stdout, details).toContain("warning");
         expect(result.stdout, details).toContain(hasError ? "1 error" : "0 errors");
         expect(result.stdout, details).toContain("1 warning");

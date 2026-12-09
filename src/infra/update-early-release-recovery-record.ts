@@ -65,28 +65,36 @@ export async function recordOutcome(outcome: RecoveryOutcome) {
     outcome.runId === undefined
       ? await openHeldRun(outcome.plan)
       : { runId: outcome.runId, lock: undefined };
-  try {
-    await recordUpdateRunStepAsync(runId, {
-      step: "early-release-recovery",
-      status: outcome.status === "succeeded" ? "completed" : "failed",
-      endedAtMs: Date.now(),
-      detail: outcome.detail,
-    });
-    await finishUpdateRunAsync(runId, {
-      status: outcome.status,
-      reason: outcome.reason,
-      ...(outcome.nextAction ? { nextAction: outcome.nextAction } : {}),
-      ...(outcome.status === "succeeded"
-        ? { after: { version: VERSION, sha: outcome.plan.target } }
-        : {}),
-      ...(outcome.downtimeMs === undefined ? {} : { downtimeMs: outcome.downtimeMs }),
-    });
-  } finally {
-    // A finishing child records its parent's run; only the acquiring process releases custody.
-    if (lock?.acquired) {
-      await lock.release();
-    }
-  }
+  // A failed detail write must not leave the known outcome running. Record it
+  // before releasing local custody; a finishing child never releases its parent's lock.
+  await settleWithCleanup(
+    settleWithCleanup(
+      recordUpdateRunStepAsync(runId, {
+        step: "early-release-recovery",
+        status: outcome.status === "succeeded" ? "completed" : "failed",
+        endedAtMs: Date.now(),
+        detail: outcome.detail,
+      }),
+      async () => {
+        await finishUpdateRunAsync(runId, {
+          status: outcome.status,
+          reason: outcome.reason,
+          ...(outcome.nextAction ? { nextAction: outcome.nextAction } : {}),
+          ...(outcome.status === "succeeded"
+            ? { after: { version: VERSION, sha: outcome.plan.target } }
+            : {}),
+          ...(outcome.downtimeMs === undefined ? {} : { downtimeMs: outcome.downtimeMs }),
+        });
+      },
+      "Recovery detail and outcome recording both failed",
+    ),
+    async () => {
+      if (lock?.acquired) {
+        await lock.release();
+      }
+    },
+    "Recovery recording and lock release both failed",
+  );
 }
 
 async function openRun(plan: RecoveryPlan): Promise<string> {

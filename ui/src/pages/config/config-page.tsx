@@ -24,6 +24,7 @@ import { defaultConfigSelection, type ConfigPageId } from "./config-sections.ts"
 import { mcpSettingsSchema, readMcpAppsEnabled } from "./mcp-schema.ts";
 import { memorySettingsSchema } from "./memory-schema.ts";
 import type { ConfigRouteData } from "./route-data.ts";
+import { talkSettingsSchema } from "./talk-schema.ts";
 import { preloadConfigSection } from "./view-lazy.ts";
 import { ConfigReadError, ConfigReadLoading } from "./view-readiness.tsx";
 import type { ConfigProps } from "./view-types.ts";
@@ -98,11 +99,7 @@ function renderConfigPageSubtitle(pageId: ConfigPageId) {
         </>
       );
     case "talk":
-      return (
-        <>
-          {t("subtitles.talk")} <LearnMoreLink url="https://docs.openclaw.ai/nodes/talk" />
-        </>
-      );
+      return <LearnMoreLink url="https://docs.openclaw.ai/nodes/talk" />;
     default:
       return subtitleForRoute(pageId);
   }
@@ -179,6 +176,17 @@ function ConfigBody(props: {
     <Config
       {...config()}
       schema={schema}
+      uiHints={
+        section === "talk"
+          ? {
+              ...config().uiHints,
+              "talk.realtime.speakerVoiceId": {
+                ...config().uiHints["talk.realtime.speakerVoiceId"],
+                advanced: false,
+              },
+            }
+          : config().uiHints
+      }
       activeSection={section}
       activeSubsection={null}
       showModeToggle={false}
@@ -198,6 +206,7 @@ function ConfigBody(props: {
           statusRead={props.state.updates.read()}
           onCheckStatus={props.state.updates.refresh}
           captureCommandPresentation={props.state.updates.captureCommandPresentation}
+          full={props.routeData?.tab === "history"}
         />
       </Show>
       <Show when={props.pageId === "memory"}>
@@ -217,8 +226,10 @@ function ConfigBody(props: {
         <TalkSettingsPage
           presentationRetired={props.config.presentationRetired}
           configObject={props.configObject}
+          settingsDisclosed={props.config.configReadAccess !== "denied"}
           mutationDisabled={props.state.mutationDisabled()}
-          buildEditor={() => editor("talk", t("tabs.talk"))}
+          schema={config().schema}
+          buildEditor={() => editor("talk", t("tabs.talk"), talkSettingsSchema(config().schema))}
         />
       </Show>
       <Show when={props.pageId === "mcp"}>

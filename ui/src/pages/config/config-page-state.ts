@@ -5,7 +5,7 @@ import type { GatewayBrowserClient } from "../../api/gateway.ts";
 import { titleForRoute } from "../../app-navigation.ts";
 import { pathForRoute, sameRouteLocation } from "../../app-route-paths.ts";
 import type { ApplicationContext } from "../../app/context-types.ts";
-import { hasOperatorAdminAccess, hasOperatorReadAccess } from "../../app/operator-access.ts";
+import { hasOperatorAdminAccess } from "../../app/operator-access.ts";
 import {
   normalizeCatalogOpenTarget,
   normalizeTextScale,
@@ -413,9 +413,11 @@ export function createConfigPage(
       issues: configState.configIssues,
       loading: configState.configLoading,
       configLoaded: configState.configSnapshot !== null,
+      // config.get sends the settings document only to operator.admin; other readers get the
+      // Gateway's public display projection, whose absent values are undisclosed, not unset.
       configReadAccess: !context.gateway.snapshot.hello
         ? ("pending" as const)
-        : hasOperatorReadAccess(context.gateway.snapshot.hello.auth)
+        : hasOperatorAdminAccess(context.gateway.snapshot.hello.auth)
           ? ("available" as const)
           : ("denied" as const),
       appearanceDataRequested,
@@ -612,7 +614,6 @@ export function createConfigPage(
         ...mediaDevices.microphone,
         selectedDeviceId: settings().realtimeTalkInputDeviceId ?? "",
       },
-      composerHoldToRecord: settings().composerHoldToRecord !== false,
       onMicrophoneRefresh: () => void mediaDeviceOwner.refresh("microphone", true),
       onMicrophoneSelect: (deviceId: string) =>
         preferences.apply({ realtimeTalkInputDeviceId: deviceId.trim() || undefined }),

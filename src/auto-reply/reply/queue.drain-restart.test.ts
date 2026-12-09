@@ -52,7 +52,7 @@ beforeEach(() => {
 });
 afterEach(() => {
   vi.useRealTimers();
-  clearFollowupQueue(key);
+  clearFollowupQueue(key, "reset");
   resetGatewayWorkAdmission();
 });
 const nextTurn = () =>
@@ -97,7 +97,7 @@ it.each(
     const retry = async (run: FollowupRun) => {
       // Stop a broken wake consumer before it can starve the fake clock.
       if (attempts > 2) {
-        clearFollowupQueue(key);
+        clearFollowupQueue(key, "reset");
         return;
       }
       if (stillClosed) {
@@ -158,7 +158,7 @@ it("parks queued input when database admission closes until a fresh drain is req
     attempts += 1;
     // Bound the broken implementation so the regression cannot starve Vitest.
     if (closing && attempts > 1) {
-      clearFollowupQueue(key);
+      clearFollowupQueue(key, "reset");
     }
     try {
       assertAgentDatabaseResourceAdmission(target);
@@ -198,7 +198,7 @@ it("keeps debounce dormant and does not acquire a root after the queue is cleare
   enqueueFollowupRun(key, run, { ...defaults, debounceMs: 60_000 });
   scheduleFollowupDrain(key, execute);
   expect(getActiveGatewayRootWorkCount()).toBe(0);
-  clearFollowupQueue(key);
+  clearFollowupQueue(key, "reset");
   await run.controllerInput!.settlement.promise;
   await vi.advanceTimersByTimeAsync(60_000);
   expect(execute).not.toHaveBeenCalled();
@@ -263,7 +263,7 @@ it("restarts an idle drain across distinct enqueue and drain module instances wh
 
     expect(calls.map((run) => run.prompt)).toEqual(["before-idle", "after-idle"]);
   } finally {
-    clearFollowupQueue(key);
+    clearFollowupQueue(key, "reset");
 
     resetRecentQueuedMessageIdDedupe();
   }
@@ -338,7 +338,7 @@ it.each(["followup", "collect"] as const)(
       expect(getExistingFollowupQueue(queueKey)).toBeUndefined();
     } finally {
       signal.rollback();
-      clearFollowupQueue(queueKey);
+      clearFollowupQueue(queueKey, "reset");
       resetGatewayWorkAdmission();
     }
   },
@@ -413,7 +413,7 @@ it.each(["old", "new"] as const)(
     }
     if (queuedState()) {
       forcedCleanup = true;
-      clearFollowupQueue(key);
+      clearFollowupQueue(key, "reset");
     }
     await timer;
     await waitForRoots();
@@ -519,7 +519,7 @@ it.each(["outside the turn", "inside the turn"] as const)(
       operation.complete();
       releaseSessionControllerClaim(claim);
       await claim.settlement.promise;
-      clearFollowupQueue(otherKey);
+      clearFollowupQueue(otherKey, "reset");
     }
   },
 );

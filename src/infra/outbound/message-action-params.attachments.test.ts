@@ -339,7 +339,7 @@ describe("runMessageAction media behavior", () => {
   });
 
   describe("reply hydration", () => {
-    // Regression #79864: hydrate reply paths before plugin dispatch, enforcing
+    // Hydrate reply paths before plugin dispatch, enforcing
     // media policy without synthesizing attachment captions from reply text.
     const handleActionMock = vi.fn();
     const replyPlugin = mediaPlugin("replychat", ["reply"], async ({ params }) => {

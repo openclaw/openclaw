@@ -1,7 +1,7 @@
 // Drains outlive their enqueue request. Inheriting its closed AsyncWorkScope
 // would reject tracked work and silently retry the queued turn forever.
 import { AsyncLocalStorage } from "node:async_hooks";
-import { expect, it } from "vitest";
+import { expect, it, vi } from "vitest";
 import {
   resetGatewayWorkAdmission,
   tryBeginGatewayRootWorkAdmission,
@@ -14,6 +14,7 @@ import {
 import { createReplyOperation } from "../../sessions/session-controller.operation.js";
 import { AsyncWorkScope, captureAsyncWorkTracker } from "../../shared/async-work-scope.js";
 import { createDeferredCore } from "../../shared/deferred.js";
+import { buildInboundUserContext } from "./inbound-meta.js";
 import type { FollowupRun, QueueSettings } from "./queue.js";
 import { enqueueFollowupRun, scheduleFollowupDrain } from "./queue.js";
 import {
@@ -22,8 +23,82 @@ import {
 } from "./queue.test-helpers.js";
 import { handoffCompletedSourceReply } from "./queue/drain.js";
 import { clearFollowupQueue } from "./queue/state.js";
+import { bindQueuedGroupHistory } from "./queue/types.js";
 
 installQueueRuntimeErrorSilencer();
+
+it("carries visible quiet rows across speakers without replacing the queued reply note", async () => {
+  const key = "agent:main:whatsapp:group:pending-group-history";
+  const owner = Symbol("test-group-history");
+  const makeRequest = (senderId: string, bodies: string[], limit: number) => {
+    const entries = bodies.map((body) => ({ sender: "Room", body }));
+    const { text, pendingGroupHistory } = buildInboundUserContext(
+      { ChatType: "group", ReplyToBody: "quote-" + senderId, InboundHistory: entries },
+      undefined,
+      undefined,
+      {
+        owner,
+        key,
+        rowCount: entries.length,
+        senders: new WeakMap(entries.map((e) => [e, [e.body]])),
+        limit,
+        includesSender: (ids) => senderId === "Alice" || !ids.includes("hidden"),
+      },
+    );
+    const run = createRun(
+      {
+        prompt: "ask-" + senderId,
+        originatingChannel: "whatsapp",
+        originatingTo: "group",
+        originatingChatType: "group",
+        currentInboundContext: { text },
+      },
+      { agentId: "main", sessionKey: key, senderId, sourceReplyDeliveryMode: "message_tool_only" },
+    );
+    bindQueuedGroupHistory(run, pendingGroupHistory);
+    return run;
+  };
+  const evicted = makeRequest("Alice", ["too-old", "quiet", "hidden"], 3);
+  const survivor = makeRequest("Bob", ["newest"], 2);
+  const disposition = vi.fn();
+  evicted.onQueueDisposition = disposition;
+  const operation = createReplyOperation({
+    agentId: "main",
+    sessionKey: key,
+    sessionId: evicted.run.sessionId,
+    resetTriggered: false,
+  });
+  const settings = { mode: "followup", cap: 1, dropPolicy: "old", debounceMs: 0 } as const;
+  try {
+    expect(enqueueFollowupRun(key, evicted, settings)).toBe(true);
+    const input = evicted.controllerInput!;
+    handoffCompletedSourceReply(operation, evicted); // replaces the source context before eviction
+    expect(enqueueFollowupRun(key, survivor, settings)).toBe(true);
+    expect(survivor.controllerInput!.mailbox).toBe(input.mailbox);
+    expect(disposition).toHaveBeenCalledWith("queue-cap-old");
+    await input.settlement.promise;
+    handoffCompletedSourceReply(operation, survivor); // replaces the recipient context before drain
+    const calls: FollowupRun[] = [];
+    scheduleFollowupDrain(key, async (run) => {
+      calls.push(run);
+    });
+    operation.complete();
+    await survivor.controllerInput!.settlement.promise;
+    expect(calls.map((run) => run.prompt)).toEqual(["ask-Bob"]);
+    const context = calls[0]!.currentInboundContext!;
+    expect(context.text).toMatch(/messages omitted[\s\S]*Room: quiet[\s\S]*Room: newest/);
+    expect(context.text).toContain("preceding turn already delivered");
+    expect(context.text).toContain("quote-Bob");
+    expect(context.text).not.toMatch(/too-old|hidden|quote-Alice|ask-Alice/);
+    expect(context.fragments?.[0]).toMatchObject({
+      kind: "conversation-data",
+      text: expect.stringContaining("Room: quiet"),
+    });
+  } finally {
+    operation.complete();
+    clearFollowupQueue(key, "reset");
+  }
+});
 
 it.each([
   {},
@@ -71,7 +146,7 @@ it.each([
     ]);
   } finally {
     operation.complete();
-    clearFollowupQueue(key);
+    clearFollowupQueue(key, "reset");
   }
 });
 
@@ -98,7 +173,7 @@ it.each([
       expect(source.admissionSessionId).toBeUndefined();
       await source.controllerInput?.claim?.settlement.promise;
     } finally {
-      clearFollowupQueue(key);
+      clearFollowupQueue(key, "reset");
     }
   },
 );
@@ -155,7 +230,7 @@ it("drained followup turn keeps tracked work accepted after the triggering scope
   } finally {
     scopeClosed.resolve();
     requestRoot.release();
-    clearFollowupQueue(key);
+    clearFollowupQueue(key, "reset");
     resetGatewayWorkAdmission();
   }
 });
@@ -202,6 +277,6 @@ it("admits a queued successor without borrowing the retiring turn that wakes its
     await expect(outcome.promise).resolves.toBe("successor completed");
   } finally {
     previous.complete();
-    clearFollowupQueue(key);
+    clearFollowupQueue(key, "reset");
   }
 });

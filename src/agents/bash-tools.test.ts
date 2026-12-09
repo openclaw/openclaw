@@ -97,7 +97,7 @@ vi.mock("../process/supervisor/index.js", async () => {
     getProcessSupervisor: () => ({
       spawn: async (input: Partial<Extract<SpawnInput, { mode: "child" }>>) => {
         const exitGate = takeHeldSupervisorExit();
-        const command = input.argv?.at(-1) ?? "";
+        const command = input.env?.OPENCLAW_EXEC_SCRIPT ?? input.argv?.at(-1) ?? "";
         const output = commandOutput(command, input.env);
         const exitCode = splitCommands(command).includes("exit 1") ? 1 : 0;
         const stagedOutput = command.includes("after")
@@ -372,6 +372,7 @@ describe("background completion notifications", () => {
     });
     expect(result.details).toMatchObject({ status: "running" });
     await waitForExecScope(scopeKey);
+    await vi.waitFor(() => expect(receipts).toHaveLength(1), { timeout: 5_000 });
     const receipt = expectDefined(receipts[0], "completion receipt");
     await expect(receipt.accepted).resolves.toEqual({ ok: true });
     expect(peekSystemEventEntries(sessionKey)).toContainEqual(
@@ -408,7 +409,7 @@ describe("background completion notifications", () => {
     );
     const finished = expectDefined(getFinishedSession(id), "finished process");
     expect(finished).toMatchObject({ id, terminalStatus: "completed", exitCode: 0 });
-    expect(receipts).toHaveLength(emits ? 1 : 0);
+    await vi.waitFor(() => expect(receipts).toHaveLength(emits ? 1 : 0), { timeout: 5_000 });
     if (emits) {
       const receipt = expectDefined(receipts[0], "completion receipt");
       await expect(receipt.accepted).resolves.toEqual({ ok: true });

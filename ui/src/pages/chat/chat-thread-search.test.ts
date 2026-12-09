@@ -9,6 +9,7 @@ import {
 } from "./chat-thread-fixtures.test-support.ts";
 import { createProps, type CachedChatItemsProps } from "./chat-thread.test-support.ts";
 import { buildCachedChatItems, resetChatThreadState } from "./chat-thread.ts";
+import { compileTranscriptSearch } from "./chat-transcript-query.ts";
 
 beforeEach(() => resetChatThreadState());
 const user = chatMessage.bind(null, "user");
@@ -33,7 +34,11 @@ it.each([
   ["hex color", "Use #ffffff now", "**Use** #ffffff now"],
   ["link label", "see the docs", "See [the docs](https://docs.openclaw.ai/chat)"],
   ["link target", "docs.openclaw.ai/chat", "See [the docs](https://docs.openclaw.ai/chat)"],
-  ["html block", "proof steps", "<details>\n<summary>Proof</summary>\n\nsteps\n</details>"],
+  [
+    "html block",
+    "proof steps",
+    "<details>\n<summary><strong>Proof</strong></summary>\n\nsteps\n</details>",
+  ],
   ["shortened file link", "open foo.ts now", "Open `/tmp/src/foo.ts` now"],
 ])("matches transcript search across %s", (_case, query, source) => {
   const texts = messageGroups({
@@ -108,6 +113,23 @@ it("finds a sent skill by its current display name without labeling literal refe
   expect(messageGroups(props)).toEqual([]);
   expect(messagesOf(messageGroups({ ...props, skillCommands }))).toEqual([sent]);
   expect(messageGroups(props)).toEqual([]);
+});
+
+it("finds a session link by the title it displays and keeps its reference searchable", () => {
+  const linked = assistant("For the release, see agent:main:design-notes.", 1_000);
+  const props = { messages: [linked, assistant("Unrelated", 1_001)], searchOpen: true };
+  const find = (query: string) =>
+    messagesOf(
+      messageGroups({
+        ...props,
+        searchQuery: compileTranscriptSearch(query, (key) =>
+          key === "agent:main:design-notes" ? "Design notes" : undefined,
+        ),
+      }),
+    );
+  expect(find("design notes")).toEqual([linked]);
+  expect(find("agent:main:design-notes")).toEqual([linked]);
+  expect(find("Release review")).toEqual([]);
 });
 
 it("keeps selected mention labels literal while searching surrounding formatting", () => {

@@ -4,11 +4,10 @@ import { getAgentRunContext } from "../../infra/agent-run-registry.js";
 import {
   getRpcSourceForGateway,
   getRpcSourceIdentity,
-  isRpcSourceQueued,
+  isEnqueuedRpcSource,
 } from "../../sessions/session-controller.rpc-sources.js";
 import type { GatewayRequestContext } from "../server-methods/types.js";
 import { pendingChatSendDedupeKey } from "../server-shared.js";
-import { getSessionRowProjection } from "../session-row-projection-access.js";
 import { resolveAgentWaitSource } from "./agent-dedupe.js";
 import {
   captureAgentJobSession,
@@ -16,10 +15,13 @@ import {
   projectAgentJobObservation,
   waitForAgentJob,
 } from "./agent-job.js";
-import type { AgentJobSession } from "./types.js";
+import type { AgentJobObservation } from "./types.js";
 
 type AgentWaitContext = Pick<GatewayRequestContext, "dedupe"> &
-  Partial<Pick<GatewayRequestContext, "resolveGatewayContext" | "sessionRowProjectionOwner">>;
+  Partial<Pick<GatewayRequestContext, "resolveGatewayContext">>;
+
+/** How long `agent.wait` waits for a run's result when the caller names no `timeoutMs`. */
+export const AGENT_WAIT_DEFAULT_TIMEOUT_MS = 30_000;
 
 /** Turn observation preserves byte-exact protocol run IDs. */
 export function prepareExactAgentTurnWait(context: AgentWaitContext, params: AgentWaitParams) {
@@ -33,12 +35,12 @@ export function prepareAgentWaitForTurn(
   options: { exactTurnSource?: boolean } = {},
 ) {
   const runId = options.exactTurnSource ? params.runId : params.runId.trim();
-  const timeoutMs = params.timeoutMs ?? 30_000;
+  const timeoutMs = params.timeoutMs ?? AGENT_WAIT_DEFAULT_TIMEOUT_MS;
   const source = resolveAgentWaitSource(context, runId);
   const lifecycleGeneration = getAgentEventLifecycleGeneration();
   const queuedResult = () => {
     const queued = getRpcSourceForGateway(runId, context.resolveGatewayContext);
-    return queued && queued.input.custody.enqueued === true && isRpcSourceQueued(queued)
+    return queued && isEnqueuedRpcSource(queued)
       ? {
           session: captureAgentJobSession({
             ...getRpcSourceIdentity(queued),
@@ -60,7 +62,12 @@ export function prepareAgentWaitForTurn(
     queuedBeforeWait?.session ??
     getAgentJobSession(runId, source === "chat" ? "chat" : undefined) ??
     captureAgentJobSession(runContext);
-  const wait = async (canReadRestoredSession?: (session: AgentJobSession) => Promise<boolean>) => {
+  const wait = async (
+    readRestoredCompletion?: (
+      runId: string,
+      lifecycleGeneration: string,
+    ) => Promise<AgentJobObservation | undefined> | undefined,
+  ) => {
     if (queuedBeforeWait) {
       return queuedBeforeWait;
     }
@@ -70,7 +77,7 @@ export function prepareAgentWaitForTurn(
       timeoutMs,
       source,
       canRestoreCompletion: () =>
-        canReadRestoredSession !== undefined &&
+        readRestoredCompletion !== undefined &&
         !source &&
         !runContext &&
         !getAgentRunContext(runId) &&
@@ -78,21 +85,7 @@ export function prepareAgentWaitForTurn(
         !context.dedupe.has(pendingChatSendDedupeKey(runId)) &&
         !context.dedupe.has(`chat:${runId}`) &&
         !context.dedupe.has(`agent:${runId}`),
-      readRestoredCompletion: () =>
-        getSessionRowProjection(context)
-          ?.readRestoredCompletion(runId)
-          ?.then(async (entry) => {
-            const session = entry && captureAgentJobSession({ ...entry, lifecycleGeneration });
-            if (!session || !(await canReadRestoredSession?.(session))) {
-              return undefined;
-            }
-            return {
-              status: "ok" as const,
-              startedAt: entry.startedAt,
-              endedAt: entry.endedAt,
-              session,
-            };
-          }),
+      readRestoredCompletion: () => readRestoredCompletion?.(runId, lifecycleGeneration),
       stopWaiting: () => {
         queuedDuringWait = queuedResult();
         return queuedDuringWait !== undefined;

@@ -75,7 +75,10 @@ agent to:
   preferences, corrections, commitments, explicit remember requests and final
   outcomes) with `knowledge_remember` before the final reply, without being
   prompted, worded no more broadly than the supporting excerpt, in one call with
-  a fresh `requestId` and the claims in `items`. The user's own words come
+  the claims in `items`. Omit `requestId` for an ordinary new save. To retry a
+  known save, pass its original ID and identical input. If recovery must work
+  even when the reply is lost, generate and retain a UUID before the first call
+  and pass it on each attempt. The user's own words come
   before the agent's observations, which are saved only when they are a final
   outcome. Progress toward an outcome (steps taken, intermediate results,
   routine waiting, "as of" snapshots) is not saved, as claims or page content;
@@ -143,6 +146,17 @@ searching first. Knowledge adds it through `before_prompt_build`
 
 The index is not owner-approved recall. It injects only labels and clipped
 claim headlines, never page bodies or evidence.
+
+### Fresh-chat evidence hints
+
+In a fresh owner-private chat with permitted Knowledge read tools, the plugin can
+offer read instructions for up to two matching claims saved since `MEMORY.md`
+was last edited. The hint keeps every retrieved candidate, even when a source
+passage matches the workspace note or a quotation in the question. The agent
+compares original source dates and attribution, not filing order, using the
+workspace note already supplied in the chat rather than a reader inferred from
+its tool name. A quotation alone is neither a current fact nor permission to
+change saved memory.
 
 ## Automatic recall
 
@@ -368,8 +382,19 @@ writes disabled the provider returns no flush plan, which also prevents a
   or as their owner grant directs; a read-only grant's flush saves nothing.
   The flush grants no additional authority.
 - During a flush, `knowledge_save_page` and `knowledge_remember` may omit
-  `requestId`. Knowledge derives a stable ID from the host flush ID and the page
-  title or claim texts, so an identical retry returns the original receipt.
+  `requestId`. Pages use the host flush ID and normalized title. Remembered
+  claims use a separate key for the full input, including attribution,
+  excerpt, and each item's kind and dates. Exact redelivery reuses its receipt. When the flush omits
+  the request ID, an older batch-only receipt cannot confirm the full input.
+  Knowledge reports the original ID for explicit recovery. For an older receipt
+  that verifies the full input, Knowledge recovers an inserted claim's original
+  subject from its stored entity ID, even if that page has since been withdrawn.
+  When an exact published replay cannot reconstruct an unlinked subject or a
+  duplicate target, it returns the original receipt with an empty item list.
+  An interrupted legacy flush reuses its retained excerpt when its bytes and
+  attribution match the redelivery.
+  Use `knowledge_resume` with that ID to recover the publication, or supply a
+  fresh ID for a deliberate new save.
 
 The flush never runs for CLI-backend sessions such as `claude-cli/*`, or for
 backends that compact natively. For those sessions, the prompt's "before your

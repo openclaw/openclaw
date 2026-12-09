@@ -35,6 +35,7 @@ export type ProviderBrowserLoginOptions = {
   bootstrap?: ProviderBrowserLoginBootstrap;
   /** First run: no chosen model, only an available local one (like a running llama.cpp). */
   firstRun?: boolean;
+  beforeModelListing?: () => Promise<void>;
   agents?: OpenClawConfig["agents"];
 };
 
@@ -120,6 +121,7 @@ export async function startProviderBrowserLoginFixture(options: ProviderBrowserL
             return response.writeHead(401).end();
           }
           if (url.pathname === "/models") {
+            await options.beforeModelListing?.();
             json([
               {
                 id: "ready",

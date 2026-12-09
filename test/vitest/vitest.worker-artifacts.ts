@@ -3,6 +3,7 @@ import type { Plugin } from "vite";
 // The runner config loader closes before hooks run; capture the native parser while loading.
 import { parseCLI, type Vitest } from "vitest/node";
 import { parseVitestExecutionArgs } from "../../scripts/lib/vitest-cli.mts";
+import { batchVitestWork, sendVitestWork } from "../../scripts/lib/vitest-work-progress.mts";
 import {
   isVitestWorkerDeclaration,
   requestVitestWorkerArtifacts,
@@ -23,7 +24,7 @@ const declarationNames = new Set(
 );
 const ownerKey = Symbol.for("openclaw.vitest.compiled-subprocess-owner");
 const declarationPrefix = "\0openclaw:compiled-subprocess:";
-type WorkerOwner = { acquire: () => Promise<string> };
+type WorkerOwner = { acquire: () => Promise<string>; transformed: () => void };
 type WorkerVitest = Vitest & { [ownerKey]?: WorkerOwner };
 
 export function compiledSubprocessesPlugin(): Plugin {
@@ -53,6 +54,7 @@ export function compiledSubprocessesPlugin(): Plugin {
       const instance = vitest as WorkerVitest;
       if (!instance[ownerKey]) {
         const directory = supplied.directory;
+        const transforms = batchVitestWork(sendVitestWork);
         let preparation: Promise<string> | undefined;
         let failure: unknown;
         const ownerDisconnected = () => {
@@ -68,6 +70,7 @@ export function compiledSubprocessesPlugin(): Plugin {
         process.once("disconnect", ownerDisconnected);
         process.channel?.unref();
         instance[ownerKey] = {
+          transformed: transforms.record,
           acquire() {
             return (preparation ??= (async () => {
               await requestVitestWorkerArtifacts().catch((error: unknown) => {
@@ -86,10 +89,18 @@ export function compiledSubprocessesPlugin(): Plugin {
         // The outer owner verifies before lending and after every borrower closes.
         // Rechecking here races pool shutdown and consumes Vitest's teardown deadline.
         vitest.onClose(() => {
+          transforms.stop();
           process.off("disconnect", ownerDisconnected);
         });
       }
       owner = instance[ownerKey];
+    },
+    transform: {
+      order: "post",
+      handler() {
+        owner?.transformed();
+        return null;
+      },
     },
     async resolveId(source, importer, options) {
       if (owner && source.startsWith(declarationPrefix)) {

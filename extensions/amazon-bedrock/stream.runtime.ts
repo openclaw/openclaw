@@ -2,7 +2,6 @@ import {
   type CachePointBlock,
   CacheTTL,
   type BedrockRuntimeClient,
-  BedrockRuntimeServiceException,
   type ContentBlock,
   type ContentBlockDeltaEvent,
   type ContentBlockStartEvent,
@@ -75,6 +74,7 @@ import {
 } from "openclaw/plugin-sdk/provider-transport-runtime";
 import { asOptionalRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { createBedrockStreamClient, getConfiguredBedrockRegion } from "./bedrock-client.js";
+import { formatBedrockError, readBedrockRejectedEarlierItem } from "./bedrock-error.js";
 import {
   resolveBedrockCachePoint,
   resolveBedrockCacheRetention,
@@ -83,8 +83,9 @@ import {
 } from "./bedrock-options.js";
 import { buildBedrockSystemPrompt } from "./prompt-cache.runtime.js";
 import {
+  isAmazonErgoModel,
   isClaude5BedrockModel,
-  resolveBedrockClaudeThinkingProfile,
+  resolveBedrockThinkingProfile,
   supportsBedrockNativeMaxEffort,
 } from "./thinking-policy.js";
 
@@ -358,6 +359,7 @@ function streamBedrock(
     }
 
     let client: BedrockRuntimeClient | undefined;
+    let sentMessages = 0;
     try {
       options.signal?.throwIfAborted();
       client = await createBedrockStreamClient(model, options, transport);
@@ -394,6 +396,7 @@ function streamBedrock(
       };
       const nextCommandInput = await applyProviderPayloadHook(options, commandInput, model);
       commandInput = nextCommandInput as typeof commandInput;
+      sentMessages = commandInput.messages?.length ?? 0;
       const command = new ConverseStreamCommand(commandInput);
 
       const response = await client.send(command, { abortSignal: options.signal });
@@ -511,6 +514,13 @@ function streamBedrock(
           }
           // Keep the name-prefixed message that downstream matchers rely on.
           output.errorMessage = formatBedrockError(error);
+          const rejectedEarlierItem =
+            output.stopReason === "error"
+              ? readBedrockRejectedEarlierItem(output.errorMessage, sentMessages)
+              : undefined;
+          if (rejectedEarlierItem) {
+            output.rejectedEarlierItem = rejectedEarlierItem;
+          }
         },
       });
     } finally {
@@ -520,29 +530,6 @@ function streamBedrock(
   })();
 
   return stream;
-}
-
-/**
- * Human-readable prefixes for Bedrock SDK exception names.
- * The downstream retry logic in agent-session matches patterns like
- * `server.?error` and `service.?unavailable`, so we preserve the legacy
- * prefix format rather than using the raw SDK exception name.
- */
-const BEDROCK_ERROR_PREFIXES: Record<string, string> = {
-  InternalServerException: "Internal server error",
-  ModelStreamErrorException: "Model stream error",
-  ValidationException: "Validation error",
-  ThrottlingException: "Throttling error",
-  ServiceUnavailableException: "Service unavailable",
-};
-
-function formatBedrockError(error: unknown): string {
-  const message = error instanceof Error ? error.message : JSON.stringify(error);
-  if (error instanceof BedrockRuntimeServiceException) {
-    const prefix = BEDROCK_ERROR_PREFIXES[error.name] ?? error.name;
-    return `${prefix}: ${message}`;
-  }
-  return message;
 }
 
 export const streamSimpleBedrock: StreamFunction<"bedrock-converse-stream", SimpleStreamOptions> = (
@@ -671,9 +658,8 @@ function requiresMandatoryAdaptiveThinking(model: Model<"bedrock-converse-stream
 
 function resolveMandatoryAdaptiveDefault(model: Model<"bedrock-converse-stream">): ThinkingLevel {
   const defaultLevel =
-    resolveBedrockClaudeThinkingProfile(model.id, model.params).defaultLevel ??
-    resolveBedrockClaudeThinkingProfile(resolveClaudeProfileNameModelId(model.name) ?? "")
-      .defaultLevel;
+    resolveBedrockThinkingProfile(model.id, model.params).defaultLevel ??
+    resolveBedrockThinkingProfile(resolveClaudeProfileNameModelId(model.name) ?? "").defaultLevel;
   switch (defaultLevel) {
     case "minimal":
     case "low":
@@ -1068,6 +1054,13 @@ function buildAdditionalModelRequestFields(
   model: Model<"bedrock-converse-stream">,
   options: BedrockOptions,
 ): DocumentType | undefined {
+  if (isAmazonErgoModel(model)) {
+    const effort = options.reasoning;
+    // Ergo always reasons; lower unsupported off/minimal requests, never send "none".
+    return effort
+      ? { reasoning_config: effort === "off" || effort === "minimal" ? "low" : effort }
+      : undefined;
+  }
   // Mandatory-adaptive Claude routes preserve the public `off` control by
   // lowering effort instead of silently falling back to the route's default.
   const mandatoryAdaptiveThinking = requiresMandatoryAdaptiveThinking(model);
@@ -1165,5 +1158,3 @@ function decodeBedrockBase64(data: string, errorMessage: string): Uint8Array {
   }
   return bytes;
 }
-
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

@@ -1,7 +1,7 @@
 import { elementScroll, observeElementOffset, type Virtualizer } from "@tanstack/virtual-core";
 import { listen } from "../../../lib/reactive/listener.ts";
 import { isTranscriptScrollKey, isTranscriptScrollWheel } from "../chat-scroll-input.ts";
-import { CHAT_TRANSCRIPT_END_THRESHOLD_PX, type ChatScrollToEndOptions } from "../scroll.ts";
+import type { ChatScrollToEndOptions } from "../scroll.ts";
 import type { TranscriptEndAnchor } from "./chat-transcript-end-anchor.ts";
 import { maxTranscriptScrollOffset } from "./chat-transcript-geometry.ts";
 import {
@@ -11,18 +11,22 @@ import {
 import type { TranscriptLayoutOwner } from "./chat-transcript-layout-owner.ts";
 import type { TranscriptPrependAnchor } from "./chat-transcript-prepend-anchor.ts";
 import {
+  CHAT_TRANSCRIPT_END_THRESHOLD_PX,
   publishTranscriptScroll,
   subscribeTranscriptScroll,
   type TranscriptScrollObservation,
 } from "./chat-transcript-scroll-events.ts";
-import type { ChatTranscriptPendingScrollOffset } from "./chat-transcript-session.ts";
+import type {
+  ChatTranscriptPendingScrollOffset,
+  TranscriptMessageTarget,
+} from "./chat-transcript-session.ts";
 
 /** State shared by native input observation and transcript commands. */
 export class TranscriptOffsetState {
   pendingScrollOffset: ChatTranscriptPendingScrollOffset | null = null;
   scrollCommand:
     | { behavior: ScrollBehavior; target: "end" | "message-offset"; offset?: number }
-    | { behavior: ScrollBehavior; target: "message"; messageId: string }
+    | { behavior: ScrollBehavior; target: "message"; message: TranscriptMessageTarget }
     | null = null;
   touching = false;
   touchScrolling = false;
@@ -35,6 +39,7 @@ export class TranscriptOffsetState {
   maintenanceScrollOffset: number | null = null;
   pendingInteractionAnchor: ChatTranscriptInteractionAnchor | null = null;
   syncNativeOffset: ((measurement?: boolean) => void) | null = null;
+  readNativeOffset: (() => number | null) | null = null;
   measuringOffset = false;
   recordProgrammaticScroll: ((before: number, after: number, maintenance: boolean) => void) | null =
     null;
@@ -245,9 +250,9 @@ export function observeTranscriptOffset(
   let maintenanceFrame: number | null = null;
   let nativeScrollEvent: Event | undefined;
   let touchY: number | undefined;
-  const contactIds = new Set<number>();
+  const contacts = new Map<number, AbortController>();
   const localTouchY = (event: TouchEvent) =>
-    Array.from(event.touches).find((touch) => contactIds.has(touch.identifier))?.clientY;
+    Array.from(event.touches).find((touch) => contacts.has(touch.identifier))?.clientY;
   const publish = (event: TranscriptScrollObservation) => {
     if (element) {
       publishTranscriptScroll(element, event);
@@ -259,9 +264,9 @@ export function observeTranscriptOffset(
   const publishReaderIntent = (towardEnd?: boolean) => {
     owner.endAnchor.clear();
     owner.onReaderScroll(towardEnd);
-    // Downward input at the physical end need not emit another offset event.
+    // Native movement may precede wheel delivery; capture the return even without another offset.
     if (towardEnd && owner.canFollowEnd()) {
-      owner.endAnchor.capture(element);
+      owner.endAnchor.capture(element, CHAT_TRANSCRIPT_END_THRESHOLD_PX);
     }
   };
   const settleMessageReveal = () => {
@@ -366,9 +371,10 @@ export function observeTranscriptOffset(
     const programmatic = owner.isProgrammaticScroll();
     // The follow threshold releases pane policy before a command's last pixels settle.
     const readerDelta = programmatic || owner.state.scrollCommand !== null ? 0 : delta;
-    const reachedRecordedEnd = owner.endAnchor.isRecordedEnd(offset);
+    const tolerance = inputGesture && delta > 0 ? CHAT_TRANSCRIPT_END_THRESHOLD_PX : 1;
+    const reachedRecordedEnd = owner.endAnchor.isRecordedEnd(offset, tolerance);
     // Capture arrival before the new window can grow the native extent.
-    const atEnd = owner.endAnchor.recordViewport(element);
+    const atEnd = owner.endAnchor.recordViewport(element, tolerance);
     if (delta !== 0 && !programmatic) {
       if (inputGesture) {
         owner.state.nativeInputActive = true;
@@ -378,12 +384,12 @@ export function observeTranscriptOffset(
         owner.onReaderScroll(true);
       }
       if (delta > 0 && owner.canFollowEnd()) {
-        owner.endAnchor.capture(element);
+        owner.endAnchor.captureRecordedOffset(atEnd);
       } else {
         owner.endAnchor.clear();
       }
       // A synchronous or idle read can see reader movement before the scroll event.
-      owner.prependAnchor.moveWithReader(delta);
+      owner.prependAnchor.moveWithReader(delta, readerDelta !== 0 && owner.state.nativeInputActive);
     }
     publish({
       type: "offset",
@@ -433,13 +439,16 @@ export function observeTranscriptOffset(
     }
   };
   owner.state.syncNativeOffset = syncOffset;
+  owner.state.readNativeOffset = () =>
+    element && element === owner.getScrollElement() ? nativeOffset : null;
   owner.prependAnchor.syncBeforeCapture = () => syncOffset(true);
   const finishTouch = (event: TouchEvent) => {
     const wasTouchActive = owner.state.touchActive;
     for (const touch of event.changedTouches) {
-      contactIds.delete(touch.identifier);
+      contacts.get(touch.identifier)?.abort();
+      contacts.delete(touch.identifier);
     }
-    owner.state.touching = contactIds.size > 0;
+    owner.state.touching = contacts.size > 0;
     if (owner.state.touching) {
       touchY = localTouchY(event);
       publishInput(event);
@@ -518,12 +527,24 @@ export function observeTranscriptOffset(
     if (event.type === "touchstart" && event instanceof TouchEvent) {
       // Global touches include fingers on other panes. Only contacts that
       // began within this transcript can hold its pending history projection.
-      for (const touch of event.changedTouches) {
-        if (touch.target instanceof Node && element.contains(touch.target)) {
-          contactIds.add(touch.identifier);
+      for (const { identifier, target } of event.changedTouches) {
+        if (target instanceof Node && element.contains(target)) {
+          const lifetime = new AbortController();
+          contacts.set(identifier, lifetime);
+          const finishContact = (release: Event) => {
+            if (
+              release instanceof TouchEvent &&
+              Array.from(release.changedTouches).some((touch) => touch.identifier === identifier)
+            ) {
+              finishTouch(release);
+            }
+          };
+          for (const type of ["touchend", "touchcancel"]) {
+            listen(target, type, finishContact, { passive: true, signal: lifetime.signal });
+          }
         }
       }
-      owner.state.touching = contactIds.size > 0;
+      owner.state.touching = contacts.size > 0;
       touchY = localTouchY(event);
     }
     const wheelDelta = event instanceof WheelEvent ? wheelForecastDelta(event) : 0;
@@ -616,8 +637,6 @@ export function observeTranscriptOffset(
     }
     listen(element, "keydown", interrupt, { signal: listeners.signal });
     listen(element, "scrollend", finishScroll, passive);
-    listen(element, "touchend", finishTouch, passive);
-    listen(element, "touchcancel", finishTouch, passive);
   }
   const cleanup = observeElementOffset(instance, (offset, scrolling) => {
     const event = nativeScrollEvent;
@@ -670,6 +689,7 @@ export function observeTranscriptOffset(
     }
     if (owner.state.syncNativeOffset === syncOffset) {
       owner.state.syncNativeOffset = null;
+      owner.state.readNativeOffset = null;
       owner.prependAnchor.syncBeforeCapture = null;
     }
     if (owner.state.recordProgrammaticScroll === recordVirtualizerScroll) {
@@ -678,7 +698,10 @@ export function observeTranscriptOffset(
     }
     cleanup?.();
     stopCorrections?.();
-    contactIds.clear();
+    for (const lifetime of contacts.values()) {
+      lifetime.abort();
+    }
+    contacts.clear();
     owner.state.touching = false;
     owner.state.touchScrolling = false;
     owner.state.nativeInputActive = false;

@@ -26,9 +26,20 @@ import type {
   TransitionInput,
 } from "./store-write-types.js";
 
+export type UnreadableWorkerEnvironment = {
+  kind: "unreadable";
+  environmentId: string;
+  reason: string;
+};
+
+export type WorkerEnvironmentRowResult =
+  | { kind: "readable"; record: WorkerEnvironmentRecord }
+  | UnreadableWorkerEnvironment;
+
 export type WorkerEnvironmentFacts = {
   ids: string[];
   environments: WorkerEnvironmentRecord[];
+  unreadable?: UnreadableWorkerEnvironment[];
   credentials: WorkerCredentialRecord[];
   attachments: WorkerEnvironmentAttachmentRecord[];
   placements?: WorkerSessionPlacementRecord[];
@@ -128,6 +139,14 @@ export type WorkerEnvironmentMutationMethods = {
     profileSnapshot: WorkerProfile;
     assertCurrent?: () => void;
   }): WorkerEnvironmentRecord;
+  refreshIdlePreparedProject(input: {
+    environmentId: string;
+    ownerEpoch: number;
+    preparationKey: string;
+    profileSnapshot: WorkerProfile;
+    phase: "begin" | "complete";
+    assertCurrent?: () => void;
+  }): WorkerEnvironmentRecord | undefined;
   requestPreparedDestroy(input: {
     environmentId: string;
     ownerEpoch: number;

@@ -32,7 +32,10 @@ the existing hashed service identity, with exact versioned `value_json` and
 reports an error instead of treating them as unpinned. The single-row
 `daemon_runtime_pin_migration` receipt records version 1, the source state path,
 `copied` or `complete`, and its update time. A pending receipt is never unpinned.
-Profile setup and Gateway startup record the completed no-work receipt when shared
+The additive `launchd_operator_disables` table records operator stops by native
+launchd service target. The daemon creates it on the first explicit disable;
+older stores without the table have no recorded operator stops. It shares the
+daemon service lock and local store with runtime selection. Profile setup and Gateway startup record the completed no-work receipt when shared
 state has no legacy runtime pins, before the Gateway serves. They preserve existing
 receipts, including interrupted copies and receipts for another source.
 
@@ -337,8 +340,7 @@ allowing unchanged metadata writes to drift. Explicit Doctor shared-state
 repair rebuilds all derived totals
 atomically, preserving event JSON text, identifiers, timestamps, and sequence.
 Repair does not prune history. The next ordinary session write applies the
-existing caps and eviction order, so corrected Unicode history may trim sooner
-and use transcript fallback when loaded.
+existing caps and eviction order, so corrected Unicode history may trim sooner.
 
 Normal runtime opens and automatic startup schema preparation leave existing
 accounting columns unchanged, including after the application version changes. If
@@ -871,6 +873,26 @@ written. Subsequent preparation, activation, and recovery reject unsupported
 generations before drain. Status and preview do not adopt the policy or migrate
 the control database. The inventory does not enable collection, disk-space
 reclamation, or host-maintenance deletion.
+
+### Session usage totals
+
+SQLite agent stores keep four usage tables beside the existing `cache_entries` rollup storage.
+The usage refresh creates them on first use; they do not change the numeric agent schema version,
+and builds that do not know them ignore them:
+
+- `session_usage_sources` maps each unique rollup key to a source ID, pricing fingerprint, and rollup update time.
+- `session_usage_quarters` stores token, cost, message, tool, error, latency, and timed-usage totals per source and quarter-hour.
+- `session_usage_models` stores model call counts and token and cost totals per source, quarter-hour, provider, and model.
+- `session_usage_tools` stores tool call counts per source, quarter-hour, and tool name.
+
+A quarter time of `-1` represents usage without timestamps. Empty provider and model strings represent missing values.
+The usage refresh writes a source's rows in the same transaction as its rollup and partitions, replacing only the
+months it rewrites. A source's rows count only while `rollup_updated_at` equals the `updated_at` of its
+`session-cost-usage-rollup-v3` cache row; the refresh rebuilds missing or mismatched rows (first use, or a rollup
+rewritten by an older build) from the stored partitions without a transcript scan. Pruning a rollup deletes its rows.
+A port skips the tables; a SQLite destination rebuilds them on its next refresh. PostgreSQL agent stores have no
+usage tables: PostgreSQL admission requires the generated agent catalog, so a new table needs a schema step there,
+and PostgreSQL usage reports keep reading the stored quarter partitions.
 
 ### Usage-ranked tool index
 

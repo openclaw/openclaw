@@ -7,6 +7,7 @@ import { execGhJson, workflowRunsApiArgs } from "./lib/plain-gh.mjs";
 import {
   createPrRollupReader,
   FAILURE_CONCLUSIONS,
+  isOptionalCancelledCheck,
   RollupPageSchema,
   type RollupCheck,
   type RollupPayload,
@@ -212,6 +213,8 @@ export function classifyRollup(
     0,
     (rollup?.contexts?.totalCount ?? rawNodes.length) - rawNodes.length,
   );
+  // An ignored cancellation must not supersede another check with the same name.
+  const relevantNodes = rawNodes.filter((check) => !isOptionalCancelledCheck(check));
   const isReconciledPlaceholder = (check: RollupCheck) =>
     check.databaseId !== undefined &&
     check.name !== undefined &&
@@ -220,7 +223,7 @@ export function classifyRollup(
     check.conclusion === null &&
     reconciledChecks.get(check.databaseId) === check.name;
   const bestByJob = new Map<string, JobIdentity & { reconciled: boolean }>();
-  for (const check of rawNodes) {
+  for (const check of relevantNodes) {
     const identity = checkRunIdentity(check);
     if (!identity) {
       continue;
@@ -239,7 +242,7 @@ export function classifyRollup(
   let reconciledCount = 0;
   // GitHub CLI deduplicates same-name checks within a workflow/event on the shared SHA.
   // Unique jobs, including cancellations, need exact same-PR run/suite replacement proof.
-  const nodes = rawNodes.filter((check) => {
+  const nodes = relevantNodes.filter((check) => {
     const identity = checkRunIdentity(check);
     if (!identity) {
       return true;
@@ -626,7 +629,10 @@ function readPrRollup(
     // Pending evidence belongs only to these exact observations, never a later
     // check state or a different workflow/event sharing its run ID.
     pendingEvidence.clear();
-    for (const check of pr.statusCheckRollup?.contexts?.nodes ?? []) {
+    const checks = (pr.statusCheckRollup?.contexts?.nodes ?? []).filter(
+      (check) => !isOptionalCancelledCheck(check),
+    );
+    for (const check of checks) {
       const identity = checkRunIdentity(check);
       if (
         identity &&
@@ -638,7 +644,7 @@ function readPrRollup(
         // Matrix placeholders have no same-name successor. Require a complete,
         // successful newer run of this workflow, bound to the same PR and head.
         let successor: { runId: number; suiteId: number } | undefined;
-        for (const node of pr.statusCheckRollup?.contexts?.nodes ?? []) {
+        for (const node of checks) {
           const next = checkRunIdentity(node);
           const suiteId = node.checkSuite?.databaseId;
           if (

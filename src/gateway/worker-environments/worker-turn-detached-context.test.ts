@@ -303,7 +303,6 @@ describe("worker detached model-context branch parity", () => {
       const runId = "worker-model-fallback";
       const inputRecorder = recorder();
       const committer = createWorkerTranscriptCommitter({
-        getConfig: () => ({ session: { store: sessionTarget.storePath } }),
         store: createWorkerTranscriptCommitStore({ database }),
       });
       const identity = { ...createTranscriptCommitIdentity(SESSION_ID, 3), runId };

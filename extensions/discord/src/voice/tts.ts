@@ -11,6 +11,7 @@ export async function synthesizeVoiceReplyAudio(params: {
   override?: TtsConfig;
   replyText: string;
   speakerLabel: string;
+  buffered?: boolean;
 }) {
   const runtime = getDiscordRuntime();
   const prepared = await runtime.tts.prepareTtsRequest({
@@ -46,11 +47,10 @@ export async function synthesizeVoiceReplyAudio(params: {
     channel: "discord",
     overrides: directive.overrides,
   };
-  const streamResult = await runtime.tts.textToSpeechStream({
-    ...request,
-    disableFallback: true,
-  });
-  if (streamResult.success && streamResult.audioStream) {
+  const streamResult = params.buffered
+    ? undefined
+    : await runtime.tts.textToSpeechStream({ ...request, disableFallback: true });
+  if (streamResult?.success && streamResult.audioStream) {
     return {
       status: "ok" as const,
       mode: "stream" as const,
@@ -58,9 +58,10 @@ export async function synthesizeVoiceReplyAudio(params: {
       release: streamResult.release,
     };
   }
-  const streamFailure = !streamResult.success
-    ? streamResult.attempts?.findLast((attempt) => attempt.outcome === "failed")
-    : undefined;
+  const streamFailure =
+    streamResult?.success === false
+      ? streamResult.attempts?.findLast((attempt) => attempt.outcome === "failed")
+      : undefined;
 
   const result = await runtime.tts.textToSpeech(request);
   if (!result.success || !result.audioPath) {

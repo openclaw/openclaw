@@ -310,6 +310,7 @@ suite.define(() => {
           await openAutomations(page);
         }
         await row.waitFor();
+        const stop = pane.getByRole("button", { name: "Stop", exact: true });
         const run = async (outcome: QuietOutcome, inspectPending = false) => {
           proof.stage = "run " + outcome;
           provider.next(outcome);
@@ -330,13 +331,14 @@ suite.define(() => {
                 updatedAt: active.updatedAt,
               });
               await save();
-              expect(active.activeRunIds ?? []).toHaveLength(0);
+              expect(active.hasActiveRun).toBe(true);
+              expect(active.updatedAt).toBe(before.updatedAt);
               const startup = await rpc<{ inFlightRun?: unknown }>("chat.history", {
                 sessionKey: fixture.key,
                 limit: 100,
               });
-              expect(startup.inFlightRun).toBeUndefined();
-              expect(await pane.getByRole("button", { name: "Stop", exact: true }).count()).toBe(0);
+              expect(startup.inFlightRun).toMatchObject({ text: "" });
+              await stop.waitFor({ state: "visible" });
               expect(await pane.getByText(fixture.prompt, { exact: false }).count()).toBe(0);
             }
           } finally {
@@ -479,6 +481,8 @@ suite.define(() => {
             updatedAt: afterQuiet.updatedAt,
           });
           await save();
+          expect(afterQuiet.hasActiveRun).toBe(false);
+          await stop.waitFor({ state: "hidden" });
           expect(afterQuiet.updatedAt).toBe(before.updatedAt);
           expect(afterQuiet.unread).toBe(before.unread);
           expect(afterQuiet.lastMessagePreview).toBe(before.lastMessagePreview);
@@ -537,7 +541,7 @@ suite.define(() => {
           count: 2,
           recencyUnchanged: true,
           messageCountUnchanged: true,
-          noActiveProjection: true,
+          stoppableWhileRunning: true,
           retainedMeaningfulResult: meaningful,
         };
         await screenshot(page, "desktop-blocked-after-quiet-checks", fixture.name);

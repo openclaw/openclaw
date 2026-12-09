@@ -1,6 +1,22 @@
 import XCTest
 
 extension OpenClawSnapshotUITests {
+    func testTranscriptSessionLinkOpensTargetOrShowsUnavailable() throws {
+        self.launchApp(for: Self.chatScreenshotTarget, additionalArguments: [
+            "--openclaw-chat-switch-fixture", "--openclaw-session-links-fixture",
+        ])
+        let app = try XCTUnwrap(self.app)
+        let missing = app.links["Previous plan"]
+        XCTAssertTrue(missing.waitForExistence(timeout: 8))
+        missing.tap()
+        let toast = app.staticTexts["Toast.Text"]
+        XCTAssertTrue(toast.waitForExistence(timeout: 4))
+        XCTAssertEqual(toast.label, "Couldn’t open this session.")
+        XCTAssertTrue(missing.exists, "The source chat stays open")
+        app.links["Launch plan"].tap()
+        XCTAssertTrue(app.staticTexts["The launch plan is ready for review."].waitForExistence(timeout: 8))
+    }
+
     private static let sessionRowsTarget = ScreenshotTarget(
         initialTab: "control",
         initialDestination: "sessions",

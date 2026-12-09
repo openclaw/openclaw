@@ -1,6 +1,7 @@
 import { expect, it, vi } from "vitest";
 import { getActiveGatewayRootWorkCount } from "../../../process/gateway-work-admission.js";
 import * as admission from "../../../state/agent-database-admission.js";
+import { SubagentCompletionSourceChangedError } from "../completion/subagent-completion-admission.store.js";
 import * as lifecycle from "./subagent-registry-lifecycle-controller.test-support.js";
 import type { SubagentLifecycleOptions } from "./subagent-registry-lifecycle.js";
 import { observeRootWork } from "./subagent-registry.browser-cleanup.test-support.js";
@@ -94,4 +95,29 @@ export function registerRequesterDatabaseAdmissionTests({
       });
     },
   );
+
+  // The source check before continuation admission throws this type when a newer owner took
+  // the batch. The lifecycle owner yields to that owner: no failure warning, no settlement.
+  it("yields a superseded wake attempt without a failure warning or settlement", async () => {
+    const { entry, controller, warn, settleWake, read } = fixture();
+    settleWake.mockImplementation(async () => {
+      throw new SubagentCompletionSourceChangedError(
+        "Requester completion source changed before continuation admission.",
+      );
+    });
+    const join = observeRootWork();
+    await controller.completeCleanupBookkeeping({
+      runId: entry.runId,
+      entry,
+      cleanup: "keep",
+      completedAt: 5_000,
+    });
+    // The wake's rejection reaches the owner's catch inside this root work.
+    await join();
+    expect(settleWake).toHaveBeenCalledOnce();
+    expect(warn.mock.calls.map(([message]) => message)).not.toContain(
+      "requester settle wake failed",
+    );
+    expect(read().requesterSettleWake).toBeDefined();
+  });
 }

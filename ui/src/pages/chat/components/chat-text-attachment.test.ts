@@ -385,9 +385,8 @@ it.each([
 });
 
 type RejectedAttachment = {
-  failure: "metadata" | "advertised" | "streamed" | "bytes" | "unavailable" | "timeout";
+  failure: "metadata" | "streamed" | "bytes" | "unavailable" | "timeout";
   content?: Partial<Extract<SidebarContent, { kind: "attachment" }>>;
-  limit?: number;
   bytes?: Uint8Array<ArrayBuffer>;
 };
 
@@ -397,7 +396,6 @@ const htmlFile = { title: "page.html", mimeType: "text/html" };
 it.each<RejectedAttachment>([
   { failure: "metadata", content: plainFile },
   { failure: "metadata", content: { ...htmlFile, plainText: true } },
-  { failure: "advertised", content: plainFile },
   { failure: "streamed", content: plainFile },
   { failure: "bytes", bytes: new Uint8Array([0xff]) },
   { failure: "bytes", bytes: new Uint8Array([0x61, 0x00, 0x62]) },
@@ -405,15 +403,14 @@ it.each<RejectedAttachment>([
   { failure: "timeout" },
 ])(
   "preserves the download fallback for $failure: $content $bytes",
-  async ({ failure, content, limit = 256 * 1024, bytes }) => {
+  async ({ failure, content, bytes }) => {
+    const limit = 256 * 1024;
     const fetchMock = vi.fn<typeof fetch>();
     const cancel = vi.fn();
-    if (failure === "advertised" || failure === "streamed") {
-      fetchMock.mockResolvedValue(
-        new Response(makeStallingStream([new Uint8Array(limit + 1)], cancel), {
-          headers: failure === "advertised" ? { "Content-Length": String(limit + 1) } : {},
-        }),
-      );
+    if (failure === "streamed") {
+      // An excerpt would render this prefix, not reject it as binary.
+      const text = new TextEncoder().encode("a".repeat(limit + 1));
+      fetchMock.mockResolvedValue(new Response(makeStallingStream([text], cancel)));
     } else if (failure === "bytes") {
       fetchMock.mockResolvedValue(new Response(bytes));
     } else if (failure === "unavailable") {
@@ -434,14 +431,11 @@ it.each<RejectedAttachment>([
       );
     }
     vi.stubGlobal("fetch", fetchMock);
+    const src = "/__openclaw__/assistant-media?mediaTicket=text-preview";
     const panel = await mountAttachment({
+      src,
       ...content,
-      sizeBytes:
-        failure === "metadata"
-          ? limit + 1
-          : failure === "advertised" || failure === "streamed"
-            ? 1
-            : undefined,
+      sizeBytes: failure === "metadata" ? limit + 1 : failure === "streamed" ? 1 : undefined,
     });
     if (failure === "timeout") {
       await vi.advanceTimersByTimeAsync(10_000);
@@ -456,9 +450,9 @@ it.each<RejectedAttachment>([
     } else {
       expect(panel.querySelector("pre")).toBeNull();
     }
-    if (failure === "advertised" || failure === "streamed") {
+    if (failure === "streamed") {
       expect(cancel).toHaveBeenCalledOnce();
-      expect(panel.querySelector("a[download]")).not.toBeNull();
+      expect(panel.querySelector("a[download]")?.getAttribute("href")).toBe(src);
     }
   },
 );

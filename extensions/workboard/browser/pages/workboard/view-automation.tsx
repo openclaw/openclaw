@@ -84,6 +84,16 @@ function automationSchedule(job: CronJob): string {
   return t("workboard.automationStream", { command: schedule.command.join(" ") });
 }
 
+export function boardAutomationLabel(automation: BoardAutomationState): string {
+  return automation.status === "loaded"
+    ? (automation.job.displayName ?? automation.job.name)
+    : t(
+        automation.status === "loading"
+          ? "workboard.automationLoading"
+          : "workboard.automationUnavailable",
+      );
+}
+
 export function BoardAutomationHeading(props: {
   automation: BoardAutomationState | undefined;
   revision?: number;
@@ -144,11 +154,7 @@ function BoardAutomationHeadingContent(props: {
               {icons.clock}
             </span>
             <span class="workboard-heading__automation-label">
-              {t(
-                automation().status === "loading"
-                  ? "workboard.automationLoading"
-                  : "workboard.automationUnavailable",
-              )}
+              {boardAutomationLabel(automation())}
             </span>
           </span>
         }
@@ -167,7 +173,7 @@ function BoardAutomationHeadingContent(props: {
                 {icons.clock}
               </span>
               <span class="workboard-heading__automation-label">
-                {loaded().displayName ?? loaded().name}
+                {boardAutomationLabel(automation())}
               </span>
             </a>
             <div
@@ -256,13 +262,7 @@ function BoardAutomationContent(props: {
             when={job()}
             fallback={
               <>
-                <strong>
-                  {t(
-                    props.automation.status === "loading"
-                      ? "workboard.automationLoading"
-                      : "workboard.automationUnavailable",
-                  )}
-                </strong>
+                <strong>{boardAutomationLabel(props.automation)}</strong>
                 <span>{props.automation.jobId}</span>
                 {props.automation.status === "unavailable" ? (
                   <small>{props.automation.error}</small>
@@ -272,7 +272,7 @@ function BoardAutomationContent(props: {
           >
             {(loaded) => (
               <>
-                <strong>{loaded().displayName ?? loaded().name}</strong>
+                <strong>{boardAutomationLabel(props.automation)}</strong>
                 <span>{automationSchedule(loaded())}</span>
                 {!loaded().enabled ? (
                   <small>{t("workboard.automationDisabled")}</small>

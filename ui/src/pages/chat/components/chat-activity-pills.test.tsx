@@ -9,6 +9,7 @@ import { restorePropertyDescriptor } from "../../../test-helpers/property-descri
 import { flush } from "../../../test-helpers/solid-settle.ts";
 import type { ChatActivityPillsProps } from "./chat-activity-pills-types.ts";
 import { ChatActivityPills } from "./chat-activity-pills.tsx";
+import { publication } from "./chat-pull-requests.test-support.ts";
 
 const goal = createSessionGoalFixture("release-goal", "Verify the release");
 const fontsDescriptor = Object.getOwnPropertyDescriptor(document, "fonts");
@@ -65,6 +66,40 @@ it("reports a pursuing goal only after execution is confirmed and opens its curr
   expect(view.queryByRole("button", { name: /Pursuing goal/ })).toBeNull();
 });
 
+it("keeps an unconfirmed goal resume openable", () => {
+  const onOpen = vi.fn();
+  const view = mountPills({
+    goal: {
+      value: goal,
+      executionConfirmed: false,
+      recovery: { pending: false, goalId: goal.id, action: "resume", onCheck: async () => false },
+      onOpen,
+    },
+  });
+  const button = view.button("Couldn’t confirm the goal resumed: Verify the release");
+  button.click();
+  expect(onOpen).toHaveBeenCalledExactlyOnceWith(button);
+});
+
+it("opens a retained pull request when the update fails", () => {
+  const pr = {
+    number: 42,
+    owner: "example",
+    repo: "test",
+    branch: "release",
+    title: "Verify the release",
+    url: "https://github.com/example/test/pull/42",
+    state: "open" as const,
+  };
+  const onOpen = vi.fn();
+  const view = mountPills({ pullRequests: { items: [pr], status: "unavailable", onOpen } });
+  const button = view.button(
+    /example\/test #42, Verify the release, .*showing the last known details because the update failed/,
+  );
+  button.click();
+  expect(onOpen).toHaveBeenCalledExactlyOnceWith(pr, button);
+});
+
 it("preserves Markdown-only progress refresh outcomes and clears them after recovery", () => {
   const onOpen = vi.fn();
   const progress: NonNullable<ChatActivityPillsProps["progress"]> = {
@@ -74,6 +109,7 @@ it("preserves Markdown-only progress refresh outcomes and clears them after reco
       updatedAt: 1,
       markdown: "Release notes preserved",
     },
+    pane: { selectedSession: { key: "agent:main:test", kind: "direct" } },
     hasActiveRun: false,
     onOpen,
   };
@@ -84,7 +120,7 @@ it("preserves Markdown-only progress refresh outcomes and clears them after reco
     const status =
       refresh === "pending"
         ? "Updating saved progress"
-        : "Couldn’t update progress. Try again; your last plan is saved.";
+        : "Couldn’t update progress. Your last plan is saved. Try again.";
     expect(view.button(`Task progress, ${status}`)).toBeTruthy();
   }
   view.update({ progress });
@@ -124,6 +160,47 @@ it("retains the goal action while approval hides subagent activity, then restore
   const subagentButton = view.button("1 working");
   subagentButton.click();
   expect(onSubagents).toHaveBeenCalledExactlyOnceWith(subagentButton);
+});
+
+it("names a failed publication options read in the pill’s accessible badge", () => {
+  const view = mountPills({
+    publication: {
+      view: publication({
+        error: "Options response unavailable",
+        optionsUnavailable: true,
+        selection: null,
+        onPublish: undefined,
+      }),
+      onOpen: vi.fn(),
+    },
+  });
+  const button = view.button("Publication unavailable, Couldn’t load publishing options");
+  expect(button.textContent?.trim()).toBe("Publication unavailable");
+});
+
+it("names the last known PR details when an update fails", () => {
+  const view = mountPills({
+    pullRequests: {
+      items: [
+        {
+          owner: "example",
+          repo: "project",
+          number: 42,
+          branch: "change-42",
+          title: "Review change",
+          url: "https://github.com/example/project/pull/42",
+          state: "open",
+        },
+      ],
+      status: "unavailable",
+      onOpen: vi.fn(),
+    },
+  });
+  const name =
+    "example/project #42, Review change, open, showing the last known details because the update failed";
+  const button = view.button(name);
+  expect(button.title).toBe(name);
+  expect(button.textContent?.trim()).toBe("#42");
 });
 
 it("follows the current pill order after pull requests move or leave the strip", () => {

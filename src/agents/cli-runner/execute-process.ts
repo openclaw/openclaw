@@ -20,7 +20,11 @@ import { getProcessSupervisor } from "../../process/supervisor/index.js";
 import type { RunExit } from "../../process/supervisor/types.js";
 import { truncateUtf8Suffix } from "../../utils/utf8-truncate.js";
 import { resolveSessionAgentId } from "../agent-scope.js";
-import type { CliOutput, CliTerminalInterruption } from "../cli-output-contracts.js";
+import type {
+  CliNativeReplyCallbacks,
+  CliOutput,
+  CliTerminalInterruption,
+} from "../cli-output-contracts.js";
 import { transformCliResultText } from "../cli-output-results.js";
 import { createCliJsonlStreamingParser } from "../cli-output-stream.js";
 import { formatCliOutputError, parseCliOutput } from "../cli-output.js";
@@ -28,6 +32,7 @@ import { EMBEDDED_RUN_LANE_TIMEOUT_GRACE_MS } from "../embedded-agent-runner/run
 import { FailoverError, resolveFailoverStatus } from "../failover-error.js";
 import { classifyFailoverReason } from "../failover/classify.js";
 import { CLI_PARTIAL_OUTPUT_REJECTED_ERROR_CODE } from "../failover/error.js";
+import { applyPluginTextReplacements } from "../plugin-text-transforms.js";
 import { createCliContextPublisher } from "./context-usage.js";
 import type { CliEventHandlers } from "./execute-events.js";
 import { createCliAbortError, executeNodeClaudeRun } from "./execute-node-claude.js";
@@ -38,10 +43,12 @@ import {
   createCliExitFailoverError,
   createCliFailoverError,
   createCliStreamRefusalError,
+  markCliReusedProcessAuthFailure,
   resolveCliResumeAtError,
 } from "./exit-error.js";
 import { cliBackendLog, formatCliBackendOutputDigest } from "./log.js";
 import type { createClaudeCliModelCallDiagnostics } from "./model-call-diagnostics.js";
+import { rememberNativeReplyPrompt } from "./native-session-system-prompt.js";
 import {
   createCliTimeoutError,
   resolveCliNoOutputTimeoutDecision,
@@ -52,7 +59,7 @@ import type { NodeClaudePlacement, PreparedCliRunContext } from "./types.js";
 const CLI_RUNNER_OUTPUT_PARSE_BYTES = 1024 * 1024;
 const CLI_RUNNER_OUTPUT_TAIL_BYTES = 64 * 1024;
 
-type ExecuteCliProcessOptions = {
+type ExecuteCliProcessOptions = CliNativeReplyCallbacks & {
   onPhase?: (phase: "send" | "resolve" | "cleanup") => void;
 };
 
@@ -161,6 +168,12 @@ export async function executeCliProcess(params: {
     });
   };
   const hasJsonlOutput = params.outputMode === "jsonl";
+  // Live turns pinned to a warm generation cannot move to a fresh process.
+  const requiredLiveGeneration = params.cliSessionIdToUse
+    ? context.requiredClaudeLiveSessionGeneration
+    : undefined;
+  let reusedLiveProcess = false;
+  let sawNativeReply = false;
   const eventDelivery =
     runParams.sourceReplyDeliveryMode === "message_tool_only" ||
     getAgentRunContext(runParams.runId)?.sessionEventDelivery === false
@@ -230,8 +243,27 @@ export async function executeCliProcess(params: {
             ? params.events.emitCliCommentaryText
             : undefined,
         onSessionId: params.observeForkSuccessor,
-        onNativeTools: context.preparedBackend.mcpClientGrantCapture?.captureNativeTools,
-        onAssistantMessage: params.diagnostics?.observeAssistantMessage,
+        onNativeTools: params.toolTracking.onNativeTools,
+        onAssistantMessage: (message) => {
+          params.toolTracking.onAssistantRecord();
+          params.diagnostics?.observeAssistantMessage(message);
+        },
+        onNativeReplyRejected: params.options?.onNativeReplyRejected,
+        onNativeReply: (reply) => {
+          sawNativeReply = true;
+          if (!params.nodePlacement && !runParams.controlOperation) {
+            rememberNativeReplyPrompt(context, reply.cliSessionId, reply.externalId);
+          }
+          if (!params.toolTracking.shouldSuppressAssistantOutput()) {
+            params.options?.onNativeReply?.({
+              ...reply,
+              text: applyPluginTextReplacements(
+                reply.text,
+                context.backendResolved.textTransforms?.output,
+              ),
+            });
+          }
+        },
         onUsage: params.diagnostics?.observeUsage,
         onContextTokens: contextPublisher?.observe,
         onAttributedSubagentProgress: (parentToolUseId) => {
@@ -302,6 +334,16 @@ export async function executeCliProcess(params: {
     model: context.modelId,
     backend: context.backendResolved.id,
   });
+  const interruptedOutput = () => {
+    streamingParser?.finish();
+    const output = streamingParser?.getOutput();
+    if (output?.partialOutputRejected && output.errorText) {
+      throw refuseStream(output.errorText, output, {
+        code: CLI_PARTIAL_OUTPUT_REJECTED_ERROR_CODE,
+      });
+    }
+    return output;
+  };
   let managedRunPid: number | undefined;
   let nodeRunAbortSignal: AbortSignal | undefined;
   let nodeRunTruncated = false;
@@ -372,13 +414,7 @@ export async function executeCliProcess(params: {
           pluginTimeout.error = error;
         },
         onInterrupted: (reason) => {
-          streamingParser?.finish();
-          const partialOutput = streamingParser?.getOutput();
-          if (partialOutput?.partialOutputRejected && partialOutput.errorText) {
-            throw refuseStream(partialOutput.errorText, partialOutput, {
-              code: CLI_PARTIAL_OUTPUT_REJECTED_ERROR_CODE,
-            });
-          }
+          const partialOutput = interruptedOutput();
           if (
             !partialOutput?.text.trim() ||
             partialOutput.errorText ||
@@ -399,9 +435,10 @@ export async function executeCliProcess(params: {
         ...(params.useManagedClaudeLiveSession
           ? {
               liveSession: {
-                requiredGeneration: params.cliSessionIdToUse
-                  ? context.requiredClaudeLiveSessionGeneration
-                  : undefined,
+                requiredGeneration: requiredLiveGeneration,
+                onProcessReused: () => {
+                  reusedLiveProcess = true;
+                },
               },
             }
           : {}),
@@ -458,7 +495,7 @@ export async function executeCliProcess(params: {
             cwd: context.cwd ?? context.workspaceDir,
             env: params.env,
             input: params.stdin ?? "",
-            secretInput: runParams.nativeAuthOnly ? undefined : context.preparedBackend.secretInput,
+            secretInput: context.preparedBackend.secretInput,
             captureOutput: false,
             onStdout: consumeStdout,
             onStderr: consumeStderr,
@@ -492,6 +529,7 @@ export async function executeCliProcess(params: {
     result.reason === "manual-cancel" &&
     !terminalInterruption
   ) {
+    interruptedOutput();
     throw createCliAbortError(runParams.abortSignal);
   }
   params.options?.onPhase?.("resolve");
@@ -688,6 +726,19 @@ export async function executeCliProcess(params: {
   const parsed = parsedStructuredOutput ?? parseOutput();
   const parsedError = createOutputFailoverError(parsed);
   if (parsedError) {
+    // A warm process keeps the credential it started with. When it is refused before the
+    // model or any tool ran, a fresh process can retry this turn with the current login.
+    if (
+      parsedError.reason === "auth" &&
+      reusedLiveProcess &&
+      !requiredLiveGeneration &&
+      params.useResume &&
+      !sawNativeReply &&
+      params.events.getToolSummary().calls === 0 &&
+      !params.events.hasObservedCliActivity()
+    ) {
+      markCliReusedProcessAuthFailure(parsedError);
+    }
     throw parsedError;
   }
   const rawText = parsed.text;

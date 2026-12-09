@@ -88,7 +88,7 @@ it("opens Discussion in the current presentation after a retained desktop header
     desktop.header.panelMenuActions?.find((action) => action.id === "discussion"),
   ).toBeDefined();
 
-  runtime.mergedChrome = true;
+  runtime.viewport = { mergedChrome: true };
   runtime.mobilePresentation.open = false;
   runtime.mobilePresentation.suspended = true;
   const mobile = renderHeader();

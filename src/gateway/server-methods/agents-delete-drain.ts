@@ -144,6 +144,7 @@ export async function drainAgentDeletionRuns(
     for (const { sessionKey, entry } of await readSessionEntrySummariesInWorker({
       agentId,
       storePath,
+      fields: ["lifecycleRevision"],
     })) {
       const owner = resolvePersistedSessionStoreOwnerForKey(cfg, sessionKey);
       if (
@@ -209,7 +210,7 @@ export async function drainAgentDeletionRuns(
       return startAgentWorkAdmissionInterruption({
         agentId,
         assertCurrent,
-        reason: createAgentRunDirectAbortError(),
+        reason: createAgentRunDirectAbortError("agent-delete"),
       }).released;
     });
     const terminals = Promise.resolve().then(async () => {

@@ -867,7 +867,12 @@ gc_pr_worktrees() {
           removed=$((removed + 1))
           selected_status=0
         else
-          echo "skipping $dir (cleanup incomplete)"
+          if [ "$PR_WORKTREE_CLEANUP_REMOVED" = true ]; then
+            echo "removed $dir (PR #$pr state=$state); local branch cleanup incomplete"
+            removed=$((removed + 1))
+          else
+            echo "skipping $dir (cleanup incomplete)"
+          fi
         fi
         ;;
     esac

@@ -1,4 +1,5 @@
 import type { ErrorShape } from "../../../packages/gateway-protocol/src/index.js";
+import type { ChatAbortDiagnosticReason } from "../../agents/run-termination.js";
 import type { abortControlledSubagents } from "../../agents/subagents/cancel-descendants.js";
 import type { SessionTarget } from "../../sessions/session-controller.lifecycle.js";
 import type { RpcSourceRef } from "../../sessions/session-controller.rpc-sources.js";
@@ -24,7 +25,7 @@ export type ChatSessionAbortParams = {
   session?: ChatAbortSessionSnapshot;
   defaultAgentId?: string;
   stopReason?: string;
-  userInitiated?: boolean;
+  diagnosticReason: ChatAbortDiagnosticReason;
   stopSource: SessionStopSource;
   hookContext?: SessionStopHookContext;
   controllerTargets?: readonly SessionTarget[];
@@ -37,6 +38,8 @@ export type ChatSessionAbortParams = {
   announceRunStopped?: true;
   preserveSideRuns?: boolean;
   cascadeDescendants?: true;
+  /** Key-only sessions.abort without clearQueued: Stop ends the turn and waiting inputs run next. */
+  keepQueued?: true;
   /** Current session lifecycle owner; reporting only, never descendant selection. */
   yieldedRequesterRunId?: string;
   /** Exact lifecycle owners may include hidden and side runs for this one session. */
@@ -62,6 +65,7 @@ export type ChatAbortLifecycle = {
     result: NonNullable<Awaited<ReturnType<typeof abortControlledSubagents>>>,
   ) => void;
   cascadeDescendants?: true;
+  keepQueued?: true;
   yieldedRequesterRunId?: string;
   hookContext?: SessionStopHookContext;
 };

@@ -129,7 +129,7 @@ export function resolveEmbeddedRunTerminalTimeout(input: {
         message: timeoutText,
         fallbackSafe: false,
       },
-      toolSummary: input.terminalPrepared.attemptToolSummary,
+      toolSummary: input.terminalPrepared.runToolSummary,
       ...(input.terminalPrepared.failureSignal
         ? { failureSignal: input.terminalPrepared.failureSignal }
         : {}),

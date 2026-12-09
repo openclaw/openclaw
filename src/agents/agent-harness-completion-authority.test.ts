@@ -6,7 +6,7 @@ import {
   prepareGoalContinuationContext,
   recordGoalContinuationSettlement,
 } from "../auto-reply/reply/goal-continuation-return.js";
-import { enqueueGoalContinuation } from "../auto-reply/reply/goal-continuation.js";
+import { enqueueTurnSuccessor } from "../auto-reply/reply/goal-continuation.js";
 import * as queue from "../auto-reply/reply/queue/enqueue.js";
 import { setRuntimeConfigSnapshot } from "../config/runtime-snapshot.js";
 import { createSessionGoal } from "../config/sessions/goals.js";
@@ -450,8 +450,9 @@ it("resumes only the Goal nudge displaced by an acknowledged native result", () 
               expect((await deliver("sibling")).delivered).toBe(true);
               expect(enqueue).not.toHaveBeenCalled();
             } else if (ending !== "no displaced turn") {
-              await enqueueGoalContinuation({
+              await enqueueTurnSuccessor({
                 base,
+                goalActive: true,
                 result,
                 operation,
                 sessionKey,

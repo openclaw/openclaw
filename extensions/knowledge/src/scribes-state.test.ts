@@ -61,9 +61,12 @@ describe("scribes catalog", () => {
     const memory = setupPrompt(
       scribeSetup("memory", "once", { sources: ["memory-md", "dreams"] }, "UTC"),
     );
-    expect(memory).toContain("- Memory files: MEMORY.md and the Dreaming diary (DREAMS.md).");
+    expect(memory).toContain("- Memory sources: MEMORY.md and the Dreaming diary (DREAMS.md).");
     expect(memory).toContain("`Scribe status: done — <one sentence with counts");
-    expect(memory).not.toMatch(/Run message|automations tool/);
+    expect(memory).toContain(
+      '1. Start with knowledge_memory_import_progress using {"operation":"check"}',
+    );
+    expect(memory).not.toMatch(/knowledge_status|Run message|automations tool/);
   });
 
   it("moves a generated consolidation run message to the new schedule's run amounts", () => {
@@ -212,7 +215,7 @@ describe("scribes catalog", () => {
     // A changed digest means existing scribes' run messages no longer read as generated, so the
     // Scribes page can't read or change their settings. Add the replaced wording to RUN_WORDINGS
     // in scribes-catalog.ts (unless only new choices were added), then update this digest.
-    expect(digest).toBe("99594f4913f9a95a6043db03a03328e51e5dc1de6782b2e27ac8d266370d758c");
+    expect(digest).toBe("ff835d73ac10e9f97db41fda8c71e4c40db7d6bfcc7039a665f1f407296b585e");
   });
 
   it("recognizes run messages earlier versions generated and keeps edited ones", () => {
@@ -369,6 +372,12 @@ describe("scribes catalog", () => {
   it("reads a status line tolerantly", () => {
     const cases: [string, string?, string?][] = [
       ["Filed.\nScribe status: on — 9 filed, 2 left", "on", "9 filed, 2 left"],
+      [
+        "All sources processed. Scribe status: done — 3 files read. No duplicates.",
+        "done",
+        "3 files read. No duplicates.",
+      ],
+      ["Waiting for Scribe status: done."],
       ["**Scribe status:** Done – 12 saved", "done", "12 saved"],
       ["`Scribe status: failed - not writable`", "failed", "not writable"],
       ["_Scribe status: on — next run America/Los_Angeles_", "on", "next run America/Los_Angeles"],

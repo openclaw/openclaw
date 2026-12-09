@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from "node:async_hooks";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { setRuntimeConfigSnapshot } from "openclaw/plugin-sdk/runtime-config-snapshot";
@@ -318,6 +319,42 @@ it("makes no further model call once learning leaves auto mode mid-diet", async 
     return reply;
   };
   expect(await diet(revoking)).toBeUndefined();
+  expect(calls).toEqual(["plan"]);
+  expect((await live()).content).toBe(LIVE);
+  expect(await listWorkshopChanges("main", { limit: 10 })).toEqual([]);
+});
+
+it("rechecks Workshop's live config from the completion harness before sending each prompt", async () => {
+  await seed();
+  // The harness invokes the caller's guard in its own async context.
+  const inHarness = AsyncLocalStorage.snapshot();
+  const { complete, calls } = scripted({ audits: [clean] });
+  const host = await import("openclaw/plugin-sdk/skill-workshop-host-runtime");
+  const utility = await host.loadUtilityCompletion();
+  vi.spyOn(host, "loadUtilityCompletion").mockResolvedValue({
+    ...utility,
+    runUtilityCompletion: async (request) =>
+      inHarness(async () => {
+        if (calls.length > 0) {
+          setRuntimeConfigSnapshot(workshopPluginConfig({ autonomous: { mode: "off" } }));
+        }
+        request.assertCurrent?.();
+        return {
+          text: await complete(request),
+          provider: request.provider,
+          model: request.model,
+          owner: { kind: "harness", id: "fixture" },
+        };
+      }),
+  });
+
+  const result = await runWorkshopSkillDiet({
+    config: { agents: { defaults: { model: { primary: "fixture/model" } } } },
+    agentId: "main",
+    nowMs: NOW_MS,
+    abortSignal: new AbortController().signal,
+  });
+  expect(result).toBeUndefined();
   expect(calls).toEqual(["plan"]);
   expect((await live()).content).toBe(LIVE);
   expect(await listWorkshopChanges("main", { limit: 10 })).toEqual([]);
