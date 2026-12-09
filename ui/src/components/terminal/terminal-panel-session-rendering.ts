@@ -103,57 +103,6 @@ export async function replaceTerminalController(
   return true;
 }
 
-export function enableTerminalReplayTouchScroll(tab: TerminalPanelSessionTab): void {
-  const { host } = tab;
-  if (host.classList.contains("tp-host--replay")) {
-    return;
-  }
-  host.classList.add("tp-host--replay");
-  let gesture: { x: number; y: number; scrolling: boolean } | undefined;
-  host.addEventListener(
-    "touchstart",
-    (event) => {
-      const touch = event.touches.item(0);
-      gesture =
-        event.touches.length === 1 && touch
-          ? { x: touch.clientX, y: touch.clientY, scrolling: false }
-          : undefined;
-    },
-    { passive: true },
-  );
-  host.addEventListener(
-    "touchmove",
-    (event) => {
-      const touch = event.touches.item(0);
-      if (event.touches.length !== 1 || !touch) {
-        gesture = undefined;
-        return;
-      }
-      if (!gesture) {
-        return;
-      }
-      const delta = gesture.y - touch.clientY;
-      if (!gesture.scrolling) {
-        if (Math.abs(delta) < Math.max(8, Math.abs(gesture.x - touch.clientX))) {
-          return;
-        }
-        gesture.scrolling = true;
-      }
-      const terminal = tab.controller.terminal;
-      const lineHeight = terminal.renderer?.getMetrics().height;
-      if (!lineHeight) {
-        return;
-      }
-      const lines = Math.trunc(delta / lineHeight);
-      if (lines) {
-        terminal.scrollLines(lines);
-        gesture.y -= lines * lineHeight;
-      }
-    },
-    { passive: true },
-  );
-}
-
 export function repaintTerminalSession(tab: TerminalPanelSessionTab | undefined): void {
   if (tab) {
     tab.controller.fit();

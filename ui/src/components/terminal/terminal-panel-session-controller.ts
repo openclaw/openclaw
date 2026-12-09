@@ -16,7 +16,6 @@ import {
 } from "./terminal-panel-session-boot.ts";
 import { TerminalPanelSessionRecovery } from "./terminal-panel-session-recovery.ts";
 import {
-  enableTerminalReplayTouchScroll,
   focusTerminalSession,
   repaintTerminalSession,
 } from "./terminal-panel-session-rendering.ts";
@@ -289,7 +288,6 @@ export function createTerminalPanelSessions(host: TerminalPanelSessionHost) {
     recovery.retireTab(tab);
     ownedReadiness.stop(tab);
     tab.controller.setReadOnly(true);
-    enableTerminalReplayTouchScroll(tab);
     delete tab.pendingOpen;
     if (info.error?.trim()) {
       api.setError(formatUiExternalText(info.error));

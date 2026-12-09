@@ -542,7 +542,7 @@ openclaw-terminal-panel {
     padding: 6px 8px;
     caret-color: transparent;
   }
-  .tp-host--replay {
+  .tp-viewport--replay .tp-host {
     touch-action: pan-x pinch-zoom;
   }
   .tp-error {
