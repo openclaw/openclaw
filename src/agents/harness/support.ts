@@ -26,11 +26,10 @@ import type {
   AgentRuntimeAuthPlan,
 } from "../runtime-plan/types.js";
 import { resolveAgentHarnessAutoSelectionHint } from "./auto-selection.js";
-import { AgentHarnessPreflightError } from "./errors.js";
+import { AgentHarnessToolPolicyError } from "./errors.js";
 import { listRegisteredAgentHarnesses } from "./registry.js";
 import { resolveAgentHarnessSupport } from "./route-support.js";
 import type {
-  AgentHarness,
   AgentHarnessImplementation,
   AgentHarnessPreparedAuthSupport,
   AgentHarnessSupport,
@@ -113,7 +112,6 @@ export function buildAgentHarnessSupportContext(
     /** Prepared provider facts take precedence over config rediscovery. */
     modelProvider?: AgentHarnessSupportContext["modelProvider"];
     requestedRuntime: AgentHarnessSupportContext["requestedRuntime"];
-    contextManagement?: AgentHarness["contextManagement"];
     config?: OpenClawConfig;
     /** Finalized route/auth selection; missing runtimePolicy stays undeclared. */
     preparedModelProvider?: boolean;
@@ -148,10 +146,12 @@ export function buildAgentHarnessSupportContext(
       ? "present"
       : "none");
   const agentId = resolveAgentRuntimePolicyAgentId(params);
-  const hasConfiguredProviderRequestParams = hasAuthoredProviderRequestParams(
-    { config: params.config, provider: params.provider, modelId: params.modelId, agentId },
-    { nativeContextManagement: params.contextManagement === "native" },
-  );
+  const hasConfiguredProviderRequestParams = hasAuthoredProviderRequestParams({
+    config: params.config,
+    provider: params.provider,
+    modelId: params.modelId,
+    agentId,
+  });
   const configuredModelProvider = providerConfig
     ? {
         api: modelConfig?.api ?? providerConfig.api ?? "openai-responses",
@@ -319,12 +319,9 @@ export function assertPluginHarnessConversationToolPolicySupport(
     restricted &&
     harness.conversationToolPolicySupport !== "exact"
   ) {
-    throw new AgentHarnessPreflightError(
+    throw new AgentHarnessToolPolicyError(
       `${harness.label} cannot enforce this conversation's tool policy. Use the embedded runtime or ask in the main conversation.`,
-      {
-        scope: "harness",
-        userMessage: `${harness.label} cannot run with this chat's tool restrictions. Choose a different model provider or update the tool settings.`,
-      },
+      harness.label,
     );
   }
 }

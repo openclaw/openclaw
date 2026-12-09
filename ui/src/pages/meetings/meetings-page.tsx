@@ -25,7 +25,9 @@ import { isArchiveAccessDeniedError } from "../../lib/gateway-errors.ts";
 import { createPageRequest } from "../../lib/page-request.ts";
 import { projectGateway } from "../../lib/reactive/application.ts";
 import { useApplication } from "../../lib/reactive/context.ts";
+import { t } from "../../lib/reactive/i18n.ts";
 import { listen } from "../../lib/reactive/listener.ts";
+import { showToast } from "../../lib/toast.ts";
 import { SETTINGS_SEARCH_TARGETS } from "../config/settings-targets.ts";
 import {
   transcriptListParams,
@@ -111,27 +113,20 @@ export function MeetingsPage(props: { routeSearch?: string }) {
   const [summary, setSummary] = createSignal<TranscriptsGetResult | null>(null, {
     ownedWrite: true,
   });
-  let summaryAttempted = false;
-  const [summaryCompletion, setSummaryCompletion] = createSignal<Promise<void> | null>(null, {
-    ownedWrite: true,
-  });
-  const summaryCompleted = createMemo(() => summaryCompletion()?.then(() => true) ?? false);
+  // Keep the attempt until the selection changes or the operator explicitly retries.
   let summaryOperation: Operation | null = null;
   const [generating, setGenerating] = createOptimistic(false);
   const presentSummary = action(function* (completion: Promise<void>) {
     setGenerating(true);
-    yield completion.catch(() => {});
+    yield completion;
   });
   const [readerPages, setReaderPages] = createStore<TranscriptsGetResult[]>([]);
-  const [exportCompletion, setExportCompletion] = createSignal<Promise<void> | null>(null, {
-    ownedWrite: true,
-  });
-  const exportCompleted = createMemo(() => exportCompletion()?.then(() => true) ?? false);
+  const [downloadStarted, setDownloadStarted] = createSignal(false, { ownedWrite: true });
   let exportOperation: Operation | null = null;
   const [exporting, setExporting] = createOptimistic(false);
   const presentExport = action(function* (completion: Promise<void>) {
     setExporting(true);
-    yield completion.catch(() => {});
+    yield completion;
   });
   let focusSelection = false;
   const focusTargets: Partial<Record<"search" | "reader-title" | "reader-error", HTMLElement>> = {};
@@ -189,7 +184,7 @@ export function MeetingsPage(props: { routeSearch?: string }) {
         onSettled(() => {
           focusCurrentTarget();
           if (current()) {
-            void generateMissingSummary(false, result);
+            void generateMissingSummary(result);
           }
         });
       },
@@ -361,7 +356,7 @@ export function MeetingsPage(props: { routeSearch?: string }) {
     exportOperation = null;
     previous?.abort.abort();
     previous?.completion.resolve();
-    setExportCompletion(null);
+    setDownloadStarted(false);
   }
 
   function cancelSummaryGeneration() {
@@ -369,11 +364,9 @@ export function MeetingsPage(props: { routeSearch?: string }) {
     summaryOperation = null;
     previous?.abort.abort();
     previous?.completion.resolve();
-    summaryAttempted = false;
-    setSummaryCompletion(null);
   }
 
-  async function generateMissingSummary(retry = false, page = summary()) {
+  async function generateMissingSummary(page = summary()) {
     const client = requestClient();
     const { selector } = selection();
     const requestScope = captureArchiveRequest(client);
@@ -386,8 +379,7 @@ export function MeetingsPage(props: { routeSearch?: string }) {
       !page ||
       page.summary ||
       page.session.utteranceCount === 0 ||
-      summaryOperation !== null ||
-      (!retry && summaryAttempted)
+      summaryOperation !== null
     ) {
       return;
     }
@@ -396,10 +388,6 @@ export function MeetingsPage(props: { routeSearch?: string }) {
       completion: Promise.withResolvers<void>(),
     };
     summaryOperation = operation;
-    summaryAttempted = true;
-    void setSummaryCompletion(operation.completion.promise);
-    // A hidden or retired summary may never consume its error boundary.
-    void operation.completion.promise.catch(() => {});
     const current = () =>
       !operation.abort.signal.aborted &&
       summaryOperation === operation &&
@@ -422,14 +410,22 @@ export function MeetingsPage(props: { routeSearch?: string }) {
         }
         summaryTask.abort();
         setSummary(result);
-      } catch (error) {
+      } catch {
         if (current()) {
-          operation.completion.reject(error);
+          showToast({
+            severity: "error",
+            message: t("transcripts.summaryError"),
+            actionLabel: t("common.retry"),
+            signal: operation.abort.signal,
+            onAction: () => {
+              if (summaryOperation === operation && selection().selector === selector) {
+                cancelSummaryGeneration();
+                void generateMissingSummary();
+              }
+            },
+          });
         }
       } finally {
-        if (summaryOperation === operation) {
-          summaryOperation = null;
-        }
         operation.completion.resolve();
       }
     })();
@@ -513,9 +509,7 @@ export function MeetingsPage(props: { routeSearch?: string }) {
       completion: Promise.withResolvers<void>(),
     };
     exportOperation = operation;
-    void setExportCompletion(operation.completion.promise);
-    // The error boundary owns feedback, including after the action has settled.
-    void operation.completion.promise.catch(() => {});
+    setDownloadStarted(false);
     const current = () => exportOperation === operation && !operation.abort.signal.aborted;
     const completed = (async () => {
       try {
@@ -536,6 +530,7 @@ export function MeetingsPage(props: { routeSearch?: string }) {
               anchor.download = result.filename;
               document.body.append(anchor);
               anchor.click();
+              setDownloadStarted(true);
             } finally {
               anchor.remove();
               // Allow the browser to consume the object URL before releasing the bytes.
@@ -543,9 +538,9 @@ export function MeetingsPage(props: { routeSearch?: string }) {
             }
           },
         });
-      } catch (error) {
+      } catch {
         if (current()) {
-          operation.completion.reject(error);
+          showToast({ severity: "error", message: t("transcripts.exportError") });
         }
       } finally {
         if (exportOperation === operation) {
@@ -682,12 +677,8 @@ export function MeetingsPage(props: { routeSearch?: string }) {
         }}
         readerTab={readerTab()}
         summaryGenerating={generating()}
-        summaryCompletion={summaryCompletion()}
-        summaryRead={summaryCompleted}
-        onSummaryRetry={() => void generateMissingSummary(true)}
         exporting={exporting()}
-        exportCompletion={exportCompletion()}
-        exportRead={exportCompleted}
+        downloadStarted={downloadStarted()}
         onNavigate={navigate}
         onOpenCaptureSettings={() => {
           const target = SETTINGS_SEARCH_TARGETS.meetingCapture;

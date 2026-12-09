@@ -17,7 +17,7 @@ import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { CONTROL_UI_OPERATOR_SCOPES } from "../../../src/gateway/control-ui-bootstrap-contract.js";
 import { reportBrowserAccessDenied } from "../app/browser-http.ts";
 import { trackForegroundActivity } from "../app/foreground-activity.ts";
-import { NativeGatewayAuthUnavailableError } from "../app/native-gateway-auth.ts";
+import { NativeGatewayAuthUnavailableError } from "../app/native-gateway-auth-contract.ts";
 import { isRemoteControlUiIngress } from "../app/remote-ingress.ts";
 import { formatConnectionErrorSummary } from "../lib/connection-error.ts";
 import { clearDeviceAuthToken, storeDeviceAuthToken } from "../lib/nodes/index.ts";
@@ -145,6 +145,10 @@ export class GatewayBrowserClient {
                   code: "UNAVAILABLE",
                   message: formatConnectionErrorSummary(error),
                   retryable: error instanceof NativeGatewayAuthUnavailableError,
+                  retryAfterMs:
+                    error instanceof NativeGatewayAuthUnavailableError
+                      ? error.retryAfterMs
+                      : undefined,
                 });
           return {
             closeCode: CONNECT_FAILED_CLOSE_CODE,

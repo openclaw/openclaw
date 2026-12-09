@@ -39,6 +39,7 @@ import {
   snapshotStructuredInput,
 } from "../agents/harness/structured-input.js";
 import type { SandboxFsBridge } from "../agents/sandbox/fs-bridge.js";
+import { filterToolOperations } from "../agents/tool-operation-policy.js";
 import { createToolPolicyMatcher } from "../agents/tool-policy-match.js";
 import { expandToolGroups } from "../agents/tool-policy-shared.js";
 import {
@@ -740,11 +741,13 @@ export {
 export {
   estimateRenderedLlmBoundaryTokenPressure,
   formatPrePromptPrecheckLog,
-  PREEMPTIVE_OVERFLOW_ERROR_TEXT,
   shouldPreemptivelyCompactBeforePrompt,
   type LlmBoundaryTokenPressure,
   type PreemptiveCompactionDecision,
 } from "../agents/embedded-agent-runner/run/preemptive-compaction.js";
+/** Kept for shipped plugins; the runner no longer raises this precheck error. */
+export const PREEMPTIVE_OVERFLOW_ERROR_TEXT =
+  "Context overflow: prompt too large for the model (precheck).";
 export { resolveContextEngineOwnerPluginId } from "../context-engine/registry.js";
 export {
   runAgentHarnessAfterToolCallHook,
@@ -820,4 +823,8 @@ export function classifyAgentHarnessTerminalOutcome(
   return "empty";
 }
 
-export const toolPolicy = Object.freeze({ createToolPolicyMatcher, expandToolGroups });
+export const toolPolicy = Object.freeze({
+  createToolPolicyMatcher,
+  expandToolGroups,
+  filterToolOperations,
+});

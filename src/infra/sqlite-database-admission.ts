@@ -21,6 +21,7 @@ import {
   publishSqliteDatabaseFact,
   admitSqliteDatabaseFactValue,
   revokeSqliteDatabaseAdmissionFacts,
+  isSqliteDatabaseAdmissionFactCurrent,
   isSqliteDatabaseAdmissionRetired as isRetired,
   type Admission,
   type AdmissionFactValue,
@@ -185,7 +186,7 @@ export function settleSqliteDatabaseAdmissionPublication(database: DatabaseSync)
   }
   const record = admission(database);
   if (record) {
-    exchange(record, undefined, true);
+    exchange(record, undefined, "changed");
   }
   return true;
 }
@@ -254,7 +255,7 @@ function retainConnection(database: DatabaseSync, record: Admission): Admission 
       let retained = false;
       try {
         if (publish) {
-          exchange(current);
+          exchange(current, undefined, "references");
         }
         if (!isRetired(current)) {
           state.connections.set(database, current);
@@ -299,14 +300,14 @@ export function releaseSqliteDatabaseAdmission(database: DatabaseSync): void {
 
 function retainReference(record: Admission): void {
   if (state.registry.changeReferences(record, 1)) {
-    exchange(record);
+    exchange(record, undefined, "references");
   }
 }
 
 function releaseReference(record: Admission): void {
   if (state.registry.changeReferences(record, -1)) {
     state.localSchemaRevisions.delete(record.identity);
-    exchange(record);
+    exchange(record, undefined, "references");
   }
 }
 
@@ -561,8 +562,28 @@ export function revokeSqliteDatabaseAdmissions(database: DatabaseSync): void {
   state.local.delete(database);
 }
 
-export function revokeSqliteDatabaseAdmissionsForPath(location: string): void {
-  revoke(pathAdmission(location), location);
+/** A transactional schema owner may keep a live full verification; it checks what it changes. */
+export function revokeSqliteDatabaseAdmissionsForPath(
+  location: string,
+  options: { keepFullVerification?: boolean } = {},
+): void {
+  const record = pathAdmission(location);
+  const verified = options.keepFullVerification
+    ? record?.facts.get(integrityVerificationKey.name)
+    : undefined;
+  const verifiedAt =
+    record && verified && isSqliteDatabaseAdmissionFactCurrent(record, verified)
+      ? verified.value
+      : undefined;
+  revoke(record, location);
+  if (record && verifiedAt !== undefined) {
+    publishFact(
+      record,
+      integrityVerificationKey,
+      { value: verifiedAt },
+      readSqliteDatabaseFactRevision(record, false),
+    );
+  }
 }
 
 /** Closed connections can lose their published admission while the host still owns the file. */

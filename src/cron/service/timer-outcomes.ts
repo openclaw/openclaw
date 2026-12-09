@@ -57,15 +57,13 @@ function resolveCronRunScheduleOwnership(params: {
     : "current";
 }
 
-/** Keeps trigger state owned by the exact script/once definition that evaluated it. */
 function resolveCronRunTriggerOwnership(params: {
   admittedJob: CronJob;
   currentJob: CronJob;
   activeJobMarker?: Pick<CronActiveJobMarker, "triggerMutated">;
 }): CronTriggerOwnership {
   return params.activeJobMarker?.triggerMutated === true ||
-    params.admittedJob.trigger?.script !== params.currentJob.trigger?.script ||
-    params.admittedJob.trigger?.once !== params.currentJob.trigger?.once
+    params.admittedJob.trigger?.script !== params.currentJob.trigger?.script
     ? "stale"
     : "current";
 }
@@ -246,6 +244,9 @@ export function applyJobResult(
   const shouldDelete =
     ownsSchedule &&
     isOneShotSchedule &&
+    (job.schedule.kind !== "on-exit" ||
+      opts.scheduleMode !== "preserve" ||
+      opts.onExitWatcherCompletion === true) &&
     !preserveOneShotSchedule &&
     !oneShotNextCheck &&
     job.deleteAfterRun === true &&
@@ -335,13 +336,12 @@ export function applyJobResult(
     job.state.pacedNextRunAtMs = previousScheduleState.pacedNextRunAtMs;
     job.state.forcePreservedNextRunAtMs = previousScheduleState.forcePreservedNextRunAtMs;
   } else if (!shouldDelete) {
-    // A timed command that actually exited uses the one-shot retry-on-enable path below.
-    const timedCommandExit =
-      job.schedule.kind === "at" && result.failureNotificationDetail?.kind === "command-exit";
     if (
       result.status === "error" &&
       result.errorClassification?.kind === "permanent" &&
-      (isPluginCommandCronJob(job) || (job.operatorSource && !timedCommandExit))
+      (isPluginCommandCronJob(job) ||
+        (job.operatorSource &&
+          !(job.schedule.kind === "at" && result.errorClassification.retryOnEnable)))
     ) {
       // Keep permanent failures such as source refusal or uncertain cleanup stopped.
       job.enabled = false;

@@ -5,6 +5,7 @@ import {
   saveChatSessionScrollPosition,
   type ChatScrollToEndOptions,
 } from "../scroll.ts";
+import type { SearchTablePans } from "./chat-search-table-pans.ts";
 import type { ChatSessionScrollPosition } from "./chat-transcript-scroll-events.ts";
 import type {
   ChatTranscriptSession,
@@ -71,6 +72,9 @@ export function createChatTranscript(
     get hasMessageRows(): boolean {
       return sessionVirtualizer?.hasMessageRows ?? false;
     },
+    get observedScrollTop(): number | null {
+      return sessionVirtualizer?.observedScrollTop ?? null;
+    },
     get isPositionSettled(): boolean {
       return sessionVirtualizer?.isPositionSettled ?? false;
     },
@@ -83,8 +87,10 @@ export function createChatTranscript(
     ): void {
       sessionVirtualizer?.restoreScrollOffset(offset, onSettled);
     },
-    rememberTablePan(viewport: Element, before: number): void {
-      sessionVirtualizer?.prependAnchor.rememberTablePan(viewport, before);
+    trackSearchTables(pans: SearchTablePans): void {
+      if (sessionVirtualizer) {
+        sessionVirtualizer.prependAnchor.tablePans = pans;
+      }
     },
     revealMessage(target: TranscriptMessageTarget): boolean {
       return sessionVirtualizer?.revealMessage(target) ?? false;

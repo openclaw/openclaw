@@ -127,12 +127,19 @@ and output schemas. `defineFeaturePlugin` implements them through
 action transport. Queries require `operator.read`; actions require
 `operator.write`.
 
-An operation with a `tool` declaration also registers an agent tool. Optional
-command adapters parse the actual command context and format the result. The
+An operation with a `tool` declaration also registers an agent tool. Returning `false`
+from `isToolAvailable(operation, toolContext)` prevents the factory from building it.
+A session can still show a previously pinned definition until its tool list is refreshed;
+the pinned definition cannot execute an unavailable tool. Session actions and grants do not change.
+Optional command adapters parse the actual command context and format the result. The
 handler receives a discriminated invocation context: `source` is
 `session-action`, `tool`, or `command`, with the original context for that
 surface. Tool policy, authenticated command handling, and Gateway scope checks
 remain owned by their existing execution paths.
+
+To present several existing operations as one tool, set `toolRoutes[operation]` in the backend definition. Each route maps the presented input to the target's input, or returns `undefined` when it does not match. Routes are tried in order **among the admitted operations**. Use `direct.input` for the original operation's narrower input when its tool schema includes selectors. Every selected target still validates its canonical input. Keep targets in the same plugin and of the same kind (queries or actions). Tools with an `action` field use the existing Gateway action policy rather than grouping.
+
+Declare the additional operation IDs in `toolMetadata.<tool>.policyOperations`. For example, `["revision"]` on `knowledge_history` keeps `knowledge_revision` as an independent policy name. An exact allow of `knowledge_history` does not grant revision reads, and a revision-only allow can use the same tool presentation without gaining the list operation. Plugin groups still cover their admitted operations. No saved policy or job needs rewriting.
 
 Operation count is not tool count: a custom UI can use many typed session
 actions without exposing them to the agent. Contracts have no operation-count,
@@ -200,6 +207,15 @@ after a newer refresh or view disposal. It does not poll.
 Export `defineControlUiPlugin({ id, activate(host) })` from the browser entry.
 Its id must match the plugin manifest. Register contributions through
 `host.ui`; each registration returns a disposer.
+
+Use `host.ui.showToast({ message, severity, placement })` for a transient
+plain-text outcome. Choose `severity: "error"` for failures or `"info"` for
+informational results, and `placement: "action"` for a user action or
+`"background"` for an unsolicited notice. The host owns placement (including
+inside host dialogs), announcements, dismissal, and timing. Report each outcome
+once; don't report it again when a view redraws or a dialog closes. Supply an
+optional `signal` to remove a notice on recovery. Keep field validation and
+recovery for unusable views in the view itself.
 
 | Registration                            | Host placement                                                                                                                          |
 | --------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------- |

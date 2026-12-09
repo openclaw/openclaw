@@ -261,7 +261,8 @@ final class ShareViewController: UIViewController {
                 password: config.password),
             connectOptions: ShareGatewayRelaySettings.connectOptions(gatewayStableID: config.gatewayStableID),
             sessionBox: ShareGatewayRelaySettings.webSocketSessionBox(
-                tlsFingerprintSHA256: config.tlsFingerprintSHA256),
+                tlsFingerprintSHA256: config.tlsFingerprintSHA256,
+                requiresSystemTrust: config.basicProxyLogin != nil),
             extraHeadersProvider: { try ShareGatewayRelaySettings.currentCustomHeaders(for: config) },
             onConnected: {},
             onDisconnected: { _ in },

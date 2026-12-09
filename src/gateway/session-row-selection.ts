@@ -113,7 +113,6 @@ export function createSessionRowSelection(
   scope: SelectionScope,
   activeOnly: boolean,
   getContext: () => SessionListRowContext,
-  indexCreators = false,
 ) {
   // Singleton rows live only in winners; retain physical competitors only when needed.
   const groups = new Map<string, Map<string, IndexedTarget>>();
@@ -158,7 +157,7 @@ export function createSessionRowSelection(
   const creatorOrders = new Map<string, IndexedTarget[]>();
   const updateCreator = (target: IndexedTarget | undefined, remove = false) => {
     const profileId = target && sessionCreatorProfileId(target.row.entry.createdActor);
-    if (!indexCreators || !target || !profileId) {
+    if (!target || !profileId) {
       return;
     }
     const entries = creators.get(profileId) ?? new Map<string, IndexedTarget>();
@@ -382,7 +381,7 @@ export function createSessionRowSelection(
         }
       }
     },
-    createdEntries(profileIds: ReadonlySet<string>): Iterable<SelectionTarget> {
+    createdEntries: (profileIds: ReadonlySet<string>): Iterable<SelectionTarget> => {
       assertCanonical();
       const profileOrders = Array.from(profileIds, (profileId) => {
         let entries = creatorOrders.get(profileId);

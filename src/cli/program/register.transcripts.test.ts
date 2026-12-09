@@ -141,20 +141,29 @@ describe("transcripts CLI", () => {
     }
   });
 
-  it("sanitizes stored summary control bytes at the show boundary", async () => {
-    await writeSession("legacy-summary");
+  it("exports Markdown with malformed summary JSON and sanitizes control bytes for display", async () => {
+    const sessionDir = await writeSession("legacy-summary");
+    await runCli(["path", "legacy-summary", "--dir"]);
+    const jsonPath = path.join(sessionDir, "summary.json");
+    const originalJson = await fs.readFile(jsonPath);
+    const markdown = "# Old\n\n- x\ty\n- \u001b[2J\u001b[31mAPPROVED\u001b[0m";
     const database = openOpenClawStateDatabase();
     const db = getNodeSqliteKysely<OpenClawStateKyselyDatabase>(database.db);
     executeSqliteQuerySync(
       database.db,
       db
         .updateTable("meeting_transcript_summaries")
-        .set({ markdown: "# Old\n\n- x\ty\n- \u001b[2J\u001b[31mAPPROVED\u001b[0m" })
+        .set({ markdown, summary_json: "{malformed" })
         .where("session_id", "=", "legacy-summary"),
     );
 
-    const output = await runCli(["show", "legacy-summary"]);
+    const stderr = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
+    expect((await runJson("path", "legacy-summary", "--dir")).path).toBe(sessionDir);
+    expect(stderr).toHaveBeenCalledWith(expect.stringMatching(/summary\.json.*earlier export/));
+    expect(await fs.readFile(path.join(sessionDir, "summary.md"), "utf8")).toBe(`${markdown}\n`);
+    expect(await fs.readFile(jsonPath)).toEqual(originalJson);
 
+    const output = await runCli(["show", "legacy-summary"]);
     expect(output).toContain("# Old\n\n- x\\ty\n- APPROVED");
     expect(output).not.toContain("\u001b");
   });

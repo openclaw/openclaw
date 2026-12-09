@@ -79,7 +79,6 @@ export type SessionControllerWatchdog = {
   describeStop(): { staleReason: "no_activity" | "rate_limited"; error: Error };
   beginFinalization(): void;
   beginTerminal(deadlineAtMs?: number): void;
-  beginRecoveryCompactionWindow(this: void, timeoutMs: number): () => void;
   beginExecution(
     getDeadlineAtMs?: () => number | undefined,
     recoverDeadline?: () => Promise<boolean>,

@@ -15,6 +15,7 @@ import {
   createControlUiE2eSuite,
   createControlUiE2eContextOptions,
 } from "./control-ui-e2e-suite.test-support.ts";
+import { installNativeWebChrome } from "./native-nav.test-support.ts";
 
 const suite = createControlUiE2eSuite({
   name: "Control UI Ask OpenClaw panel toggle mocked Gateway E2E",
@@ -162,6 +163,21 @@ suite.define(() => {
         0,
       );
       expect(await gateway.getRequests("openclaw.chat")).toHaveLength(0);
+    });
+  });
+
+  it("continues the Mac titlebar across the right assistant dock", async () => {
+    await suite.withPage(contextOptions, async ({ page }) => {
+      await installNativeWebChrome(page);
+      const { panel } = await openHome(page, custodianScenario);
+      const background = (selector: string) =>
+        page.locator(selector).evaluate((element) => getComputedStyle(element).backgroundColor);
+      await panel.getByRole("button", { name: "Ask OpenClaw", exact: true }).waitFor();
+      expect(await background(".assistant-panel-header")).toBe(await background(".shell-nav"));
+      await panel.getByRole("button", { name: "Dock assistant sidebar at bottom" }).click();
+      expect(await background(".assistant-panel-header")).toBe(
+        await background(".assistant-panel"),
+      );
     });
   });
 

@@ -8,7 +8,6 @@ import {
   decideSessionWatchdog,
   SESSION_WATCHDOG_ABORT_FLOOR_MS,
   SESSION_WATCHDOG_CLEANUP_MS,
-  SESSION_WATCHDOG_MAINTENANCE_GRACE_MS,
   SESSION_WATCHDOG_QUIET_TOOL_MS,
   SESSION_WATCHDOG_WARNING_MS,
   type OwnedExecution,
@@ -493,14 +492,6 @@ export function createSessionControllerWatchdog(params: {
       if (current() && deadlineAtMs !== undefined) {
         cleanupAt = Math.min(cleanupAt!, deadlineAtMs);
       }
-    },
-    beginRecoveryCompactionWindow(timeoutMs) {
-      if (!current() || recovery) {
-        return noop;
-      }
-      const work = { deadlineAtMs: now() + timeoutMs + SESSION_WATCHDOG_MAINTENANCE_GRACE_MS };
-      maintenance.add(work);
-      return () => releaseMaintenance(work);
     },
     beginExecution(getDeadlineAtMs, recoverDeadline) {
       const execution: OwnedExecution = {

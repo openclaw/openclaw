@@ -91,6 +91,7 @@ function useSaveIndicatorProps(host: () => ShellViewHost) {
       onRetry: () => context.runtimeConfig.retry(),
       onSave: () => context.runtimeConfig.save(),
       onReload: () => context.runtimeConfig.discardDraft(),
+      onRefresh: () => context.runtimeConfig.refresh(),
       onApply: () => context.runtimeConfig.apply(),
     };
   });

@@ -244,7 +244,7 @@ export function buildSessionCompanionSystemPrompt(sessionKey: string): string {
     "Answer only the operator's current question about the session without taking over, continuing, or changing its task.",
     "You have only read-only tools and must not attempt any mutation, write, edit, command execution, message send, or session action.",
     "Answer from evidence in the inherited context, observer notes, and permitted tool reads; say plainly when you cannot know.",
-    "Return a concise plain-text answer in American English with no markdown or JSON wrapper.",
+    "Return a concise plain-text answer with no markdown or JSON wrapper.",
   ].join(" ");
 }
 

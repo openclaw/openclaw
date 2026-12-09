@@ -193,6 +193,14 @@ or permissions. If you pause the job after that run finishes, resuming the same
 schedule restores the pending check at its original time. Without a next-check
 proposal, ordinary one-shot completion and `deleteAfterRun` behavior are unchanged.
 
+For a saved job with authenticated channel-requester provenance, each new
+occurrence applies the linked person's current role and identity scopes. When
+the job records a human owner, the channel identity must still belong to that
+person; removing or reassigning the link ends that job's channel authority. This
+also applies to older scripts and conditions without a Gateway source. An
+explicitly configured command owner keeps its owner grant; ordinary unlinked
+channel jobs keep their existing account-scoped behavior.
+
 Manual runs use the same scheduled execution context as timer-fired runs after
 the request passes admission. Ending the chat turn or tool call that started a
 run does not expire the job's tool access. The job still uses its stored authority
@@ -393,6 +401,8 @@ not suppress a run. Disable the job when it should stop regardless of scratch.
 
 Command payloads run scripts inside the Gateway scheduler without starting a model-backed turn. They execute on the Gateway host, capture stdout/stderr, record the run in the job's run history, and reuse the same `announce`, `webhook`, and `none` delivery modes as agent-turn jobs.
 
+When a command retains its authenticated requester, each new run checks that requester's current access. OpenClaw refuses the run if their role requires a sandbox. Use an `agentTurn` automation for work that needs a restricted environment.
+
 <Note>
 When an agent-turn automation's exec needs approval, the card is delivered to connected approval surfaces and the run waits for the decision; answering **Always allow** mints a scoped standing grant so later occurrences run without prompting. See [Standing grants for automations](/tools/exec-approvals#standing-grants-for-automations) for lifetime, listing, and revocation.
 
@@ -421,6 +431,10 @@ When the run deadline stops a command, run history retains its captured output a
 
 Script payloads run headlessly in the same code-mode executor as trigger scripts, without starting a conversational agent turn. They are available by default; setting `cron.triggers.enabled: false` disables creation and execution of script payloads together with condition-trigger scripts and stream schedules. Script jobs support only `main` and `isolated` session targets.
 
+Scripts and condition checks created through an authenticated Gateway connection, including the CLI, retain their requester. They require `operator.write` to authorize or start arbitrary tools. A script limited to `sessions_list`, `sessions_history`, and `sessions_search` can use `operator.sessions.read` instead; a script with no tools needs no additional tool scope. Each start uses the saved requester's current access. Older person-owned jobs without a saved connection use that person's current role. Changing timing or display settings does not authorize new tools. If an existing job is refused, ask a Gateway administrator to grant its requester write access or narrow the job's tools.
+
+OpenClaw refuses a script or condition check when its requester's role or parent chat requires a restricted environment. Use an `agentTurn` automation for work that needs those restrictions. Agent-configured sandboxes remain supported for other scripts.
+
 Scripts get only self-scoped `automations` actions (status, list, get, remove, runs, and next_check), with no add, update, run, or wake. To resume a conversation later, schedule an `agentTurn` instead.
 
 ```bash
@@ -439,8 +453,9 @@ Script payloads can call configured MCP server tools as `MCP.<server>.<tool>({ .
 
 The script may return an object with these optional fields:
 
-- `notify`: Text delivered through the job's `announce`, `webhook`, or `none` delivery mode. If omitted, nothing is delivered. For a `main` job, the text becomes a system event.
-- `wake`: `"now"` requests immediate session processing of `notify` (or a compact completion event). The legacy `"next-heartbeat"` value assigns the notice to an eligible scheduled automation; a missing target is reported.
+- `notify`: Text delivered through the job's `announce`, `webhook`, or `none` delivery mode. If omitted, nothing is delivered. For a `main` job, the text is posted as a chat notice. It does not become input to another requester's turn.
+- `result`: A recorded dashboard outcome with the same shape as `record_result`, for example `{ outcome: "needs_attention", summary: "Disk usage is 96%." }`. It does not send a message on its own; `notify` controls delivery.
+- `wake`: `"now"` requests immediate session processing of `notify` (or a compact completion event). The legacy `"next-heartbeat"` value waits for an eligible scheduled automation, then starts a separate follow-up under the script's recorded requester. A missing target or unavailable requester is reported.
 - `state`: JSON state, capped at 16 KB and persisted only after a successful run. If required delivery fails or is unconfirmed, the previous state is kept. The next run receives a frozen copy as `trigger.state`, matching trigger scripts. Because that namespace has one persisted owner, a script payload cannot be combined with a condition trigger on the same job.
 - `nextCheck`: A duration such as `"15m"`. It is valid only for jobs with pacing enabled and uses the same pacing clamp as agent-turn proposals.
 
@@ -462,6 +477,13 @@ the old script's returned state, including when completion is recovered after a
 Gateway restart. The completed run still retains its history.
 
 ## Authoring recurring jobs
+
+Choose the payload first. If a machine can tell whether anything changed (an HTTP
+status, a file, a command's output, a count), gate the job with a condition trigger
+and spend a model turn only when it fires. If every step is mechanical, use a
+[script payload](#script-payloads). Use a plain `agentTurn` only for work that needs
+judgment on every run, such as a summary or triage. The `automations` tool states
+this rule first and shows a trigger as its worked example.
 
 A recurring job re-runs the same instructions on every fire, so anything the model
 works out from scratch costs the same time and tokens each run. Keep the model for

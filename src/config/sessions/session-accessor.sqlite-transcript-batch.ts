@@ -24,6 +24,7 @@ import {
   touchTranscriptWindowRecency,
 } from "./session-accessor.sqlite-transcript-state.js";
 import { readSessionActorTransactionState } from "./session-actor-transaction.js";
+import { publishIndeterminateTranscriptAppend } from "./session-transcript-authority.js";
 import type { SessionTranscriptContextVersion } from "./session-transcript-context-version.types.js";
 import type { TranscriptMutationAdvance } from "./session-transcript-mutation-projection.js";
 import { scheduleTranscriptProjectionReconcile } from "./session-transcript-reconcile.js";
@@ -148,6 +149,7 @@ export function createTranscriptAppendBatch(
               windowUpdatedAt: cursor.windowUpdatedAt,
               rowTranscript: projectionNeedsRebuild ? undefined : cursor.rowTranscript,
               projectionReady: !projectionNeedsRebuild,
+              forwardSearchAppend: postimage?.state.indexedSeq === rawSeq,
               writeActorMutation: flushProjectionWithMutation,
               ...(fold
                 ? {
@@ -172,8 +174,14 @@ export function createTranscriptAppendBatch(
             },
             logicalAdvance,
           );
-        } else if (cursor.windowUpdatedAt !== undefined) {
-          touchTranscriptWindowRecency(database, scope.sessionId, cursor.windowUpdatedAt, cursor);
+        } else {
+          if (appended > 0 && projectionNeedsRebuild) {
+            // The caller can commit a partial iterator without advancing mutation time.
+            publishIndeterminateTranscriptAppend(database, scope.sessionKey);
+          }
+          if (cursor.windowUpdatedAt !== undefined) {
+            touchTranscriptWindowRecency(database, scope.sessionId, cursor.windowUpdatedAt, cursor);
+          }
         }
         if (fold && !flushedWithWindow) {
           index?.flush();

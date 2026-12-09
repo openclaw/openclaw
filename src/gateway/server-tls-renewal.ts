@@ -66,6 +66,11 @@ export function startGatewayTlsRenewal(params: {
             if (isDeepStrictEqual(options, next.tlsOptions)) {
               return;
             }
+            if (!next.permitsServerAuth) {
+              throw new Error(
+                "certificate chain extended key usage does not allow TLS server authentication",
+              );
+            }
             const now = scheduler.now();
             if (next.validTo.getTime() <= now) {
               throw new Error(`certificate expired at ${next.validTo.toISOString()}`);

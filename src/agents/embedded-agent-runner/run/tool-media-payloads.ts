@@ -135,7 +135,7 @@ function mergeSelectedToolMedia(
   }
 
   const payload = payloads[payloadIndex];
-  if (payload) {
+  if (payload && !payload.isCommentary) {
     if (
       mergeableMediaUrls.length === 0 &&
       (shouldSplitHostOwnedMedia || shouldSplitAutoDeliveryMedia)
@@ -169,7 +169,7 @@ function mergeSelectedToolMedia(
     return appendOwnedMedia(payloads);
   }
 
-  // Reasoning-only turns still need a concrete media payload so channel delivery sees the attachment.
+  // Media must reach the channel even when it doesn't deliver the accompanying commentary.
   const needsMediaPayload =
     mergeableMediaUrls.length > 0 || (!shouldSplitHostOwnedMedia && !shouldSplitAutoDeliveryMedia);
   return appendOwnedMedia(

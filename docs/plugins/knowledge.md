@@ -280,22 +280,22 @@ entries after a Windows power failure. Keep a complete backup of the store.
 
 ## Tools
 
-Knowledge registers 38 `knowledge_*` agent tools. Each tool acts only on the
-caller's authorized store and partition.
+Knowledge adds no tools by default. Selecting it enables 32 ordinary tools,
+scoped to the caller's store and partition.
 
 | Area                  | Tools                                                                                                                                                                            |
 | --------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Status and vocabulary | `knowledge_status`, `knowledge_ontology`, `knowledge_diagnostics`                                                                                                                |
+| Status and vocabulary | `knowledge_status`, `knowledge_ontology`                                                                                                                                         |
 | Find and read         | `knowledge_lookup`, `knowledge_grep`, `knowledge_records`, `knowledge_record`, `knowledge_connections`, `knowledge_evidence_read`                                                |
-| Dates                 | `knowledge_timeline`, `knowledge_chronicle_day`, `knowledge_chronicle_since`, `knowledge_chronicle_last_seen`                                                                    |
+| Dates                 | `knowledge_timeline`                                                                                                                                                             |
 | Remember and author   | `knowledge_remember`, `knowledge_save_page`, `knowledge_edit_body`, `knowledge_extract_section`, `knowledge_create_claim`, `knowledge_create_relationship`, `knowledge_annotate` |
 | Evidence files        | `knowledge_attach_file`, `knowledge_attach`, `knowledge_attachment`, `knowledge_reconcile_evidence`                                                                              |
 | Ingestion             | `knowledge_publish_batch`, `knowledge_verify`, `knowledge_source_check`                                                                                                          |
-| Lifecycle             | `knowledge_correct`, `knowledge_withdraw`, `knowledge_supersede`, `knowledge_merge`, `knowledge_unmerge`, `knowledge_relink`                                                     |
+| Lifecycle             | `knowledge_correct`, `knowledge_withdraw`, `knowledge_supersede`, `knowledge_merge`, `knowledge_relink`                                                                          |
 | Automatic recall      | `knowledge_recall`                                                                                                                                                               |
-| History and recovery  | `knowledge_history`, `knowledge_revision`, `knowledge_mutation`, `knowledge_resume`                                                                                              |
+| History and recovery  | `knowledge_history`, `knowledge_mutation`, `knowledge_resume`                                                                                                                    |
 
-See [Tools](/plugins/knowledge/tools) for inputs, limits, and pagination.
+[Scribes](/plugins/knowledge/scribes) add only their own tools: `knowledge_plan_conversations` and `knowledge_finish_conversation` for chat history, or `knowledge_memory_import_progress` for Memory imports. See [Tools](/plugins/knowledge/tools) for inputs and limits.
 
 ## Bundled skills
 

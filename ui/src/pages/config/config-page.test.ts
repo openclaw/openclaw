@@ -769,26 +769,24 @@ it.each([false, true])("presents and retries update status reads (failed=%s)", a
     failed ? undefined : "read",
   );
   const { container } = mountConfigPage(context, { pageId: "updates" });
-  const status = () => container.querySelector(".settings-status")?.textContent;
+  const status = () =>
+    container.querySelector(".updates-timeline > .updates-event")?.textContent ?? "";
   await waitForSolid(() => expect(status()).toContain("Checking for updates…"));
   expect(container.querySelectorAll('input[role="switch"]')).toHaveLength(2);
   expect(refreshUpdateStatus).toHaveBeenCalledOnce();
 
   if (failed) {
     initial.reject(new Error("Synthetic status read failed"));
-    await waitForSolid(() =>
-      expect(container.querySelector(".updates-status-check-failed")?.textContent).toContain(
-        "Synthetic status read failed",
-      ),
-    );
+    await waitForSolid(() => expect(status()).toContain("Synthetic status read failed"));
   } else {
     initial.resolve(true);
-    await waitForSolid(() => expect(status()).toContain("Current update status"));
+    await waitForSolid(() => {
+      expect(status()).toContain("Current update status");
+      expect(status()).not.toContain("Checking for updates…");
+    });
   }
   expect(container.querySelectorAll('input[role="switch"]')).toHaveLength(2);
-  const check = failed
-    ? container.querySelector<HTMLButtonElement>(".updates-status-check-failed button")!
-    : buttonNamed(container, "Check status");
+  const check = buttonNamed(container, "Check status");
   check.click();
   await waitForSolid(() => expect(status()).toContain("Checking for updates…"));
   if (!failed) {
@@ -801,7 +799,7 @@ it.each([false, true])("presents and retries update status reads (failed=%s)", a
       expect(check.disabled).toBe(false);
     }
   });
-  expect(container.querySelector(".updates-status-check-failed")).toBeNull();
+  expect(status()).not.toContain("Synthetic status read failed");
   expect(refreshUpdateStatus).toHaveBeenCalledTimes(2);
 });
 
@@ -811,7 +809,8 @@ it("retires an update status receipt when the page leaves and re-enters", async 
   const { context, refreshUpdateStatus } = updateReadContext(first.promise, second.promise);
   const view = mountConfigPage(context, { pageId: "updates" });
   const { container } = view;
-  const status = () => container.querySelector(".settings-status")?.textContent;
+  const status = () =>
+    container.querySelector(".updates-timeline > .updates-event")?.textContent ?? "";
   await waitForSolid(() => expect(status()).toContain("Checking for updates…"));
   publishConfigSource(context.gateway);
   publishConfigSource(context.overlays);

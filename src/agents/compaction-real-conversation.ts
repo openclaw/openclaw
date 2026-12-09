@@ -17,7 +17,7 @@ const CONVERSATION_ANCHOR_ROLES = new Set([
   "compactionSummary",
 ]);
 
-export function hasMeaningfulConversationText(text: string): boolean {
+function hasMeaningfulConversationText(text: string): boolean {
   const trimmed = text.trim();
   if (!trimmed) {
     return false;
@@ -61,7 +61,7 @@ function hasMeaningfulMessageContent(content: unknown): boolean {
   return content.some(collectMeaningfulConversationBlock);
 }
 
-export function collectMeaningfulConversationBlock(block: unknown): boolean {
+function collectMeaningfulConversationBlock(block: unknown): boolean {
   if (!block || typeof block !== "object") {
     return false;
   }
@@ -71,12 +71,10 @@ export function collectMeaningfulConversationBlock(block: unknown): boolean {
     : !isToolCallBlockType(type) && !NON_CONVERSATION_BLOCK_TYPES.has(String(type));
 }
 
-export type RealConversationMessageFact = { real: boolean; anchor: boolean; toolResult: boolean };
+type RealConversationMessageFact = { real: boolean; anchor: boolean; toolResult: boolean };
 
 /** Collect before releasing a payload; classification is rebased to each selected sequence. */
-export function collectRealConversationMessageFact(
-  message: AgentMessage,
-): RealConversationMessageFact {
+function collectRealConversationMessageFact(message: AgentMessage): RealConversationMessageFact {
   const anchorRole = CONVERSATION_ANCHOR_ROLES.has(message.role);
   const meaningful =
     (anchorRole || message.role === "assistant") && hasMeaningfulConversationContent(message);
@@ -87,9 +85,7 @@ export function collectRealConversationMessageFact(
   };
 }
 
-export function createRealConversationFactClassifier(): (
-  fact: RealConversationMessageFact,
-) => boolean {
+function createRealConversationFactClassifier(): (fact: RealConversationMessageFact) => boolean {
   let anchorLookback = 0;
   return (fact) => {
     const real = fact.toolResult ? anchorLookback > 0 : fact.real;

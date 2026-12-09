@@ -38,6 +38,7 @@ import { registerChatSessionOptionalEnglish } from "../../ui/src/i18n/locales/en
 import { registerChatSessionSharingEnglish } from "../../ui/src/i18n/locales/en-chat-session-sharing.ts";
 import { registerChatSessionEnglish } from "../../ui/src/i18n/locales/en-chat-session.ts";
 import { registerChatSystemNoticeEnglish } from "../../ui/src/i18n/locales/en-chat-system-notice.ts";
+import { registerChatTalkRelayEnglish } from "../../ui/src/i18n/locales/en-chat-talk-relay.ts";
 import { registerChatToolContentEnglish } from "../../ui/src/i18n/locales/en-chat-tool-content.ts";
 import { registerChatToolLabelsEnglish } from "../../ui/src/i18n/locales/en-chat-tool-labels.ts";
 import { registerChatToolOperationsEnglish } from "../../ui/src/i18n/locales/en-chat-tool-operations.ts";
@@ -74,6 +75,7 @@ import { registerModelFavoritesEnglish } from "../../ui/src/i18n/locales/en-mode
 import { registerModelProviderAuthEnglish } from "../../ui/src/i18n/locales/en-model-provider-auth.ts";
 import { registerModelSetupEnglish } from "../../ui/src/i18n/locales/en-model-setup.ts";
 import { registerNativeLinkMenuEnglish } from "../../ui/src/i18n/locales/en-native-link-menu.ts";
+import { registerNativeRuntimeRecoveryEnglish } from "../../ui/src/i18n/locales/en-native-runtime-recovery.ts";
 import { registerNewSessionSetupEnglish } from "../../ui/src/i18n/locales/en-new-session-setup.ts";
 import { registerOpenClawIdDialogsEnglish } from "../../ui/src/i18n/locales/en-openclaw-id-dialogs.ts";
 import { registerOpenClawIdEnglish } from "../../ui/src/i18n/locales/en-openclaw-id.ts";
@@ -164,6 +166,7 @@ const sourceFiles = [
   "en-chat-camera.ts",
   "en-chat-voice-api-key.ts",
   "en-chat-dictation.ts",
+  "en-chat-talk-relay.ts",
   "en-chat-ci.ts",
   "en-chat-command-results.ts",
   "en-chat-commands.ts",
@@ -213,6 +216,7 @@ const sourceFiles = [
   "en-model-account-list.ts",
   "en-model-accounts.ts",
   "en-model-controls.ts",
+  "en-native-runtime-recovery.ts",
   "en-permission-picker.ts",
   "en-model-favorites.ts",
   "en-model-provider-auth.ts",
@@ -353,18 +357,23 @@ export function loadControlUiSourceCatalog(): TranslationMap {
     }
   }
   const sessionDetails: TranslationMap = {};
+  const optionalSessionDetails = registerChatSessionOptionalEnglish.catalog.chat.sessionDetails;
   for (const [key, value] of Object.entries(
     registerChatSessionEnglish.catalog.chat.sessionDetails,
   )) {
     sessionDetails[key] = value;
+    // Rejoin deferred copy at its original positions to preserve translation-memory order.
+    if (key === "automationError") {
+      sessionDetails.automationUpdateError = optionalSessionDetails.automationUpdateError;
+    } else if (key === "automationUnavailable") {
+      sessionDetails.automationOffline = optionalSessionDetails.automationOffline;
+    }
     if (key === "close") {
-      // Rejoin cold inspector copy at its original positions to preserve translation-memory order.
-      const inspectorCopy = registerChatSessionOptionalEnglish.catalog.chat.sessionDetails;
       for (const [name, copy] of Object.entries(
         registerChatDetailsEnglish.catalog.chat.sessionDetails,
       )) {
         sessionDetails[name] = copy;
-        const inspectorKeys: Array<keyof typeof inspectorCopy> =
+        const inspectorKeys: Array<keyof typeof optionalSessionDetails> =
           name === "contextTools"
             ? [
                 "contextAgentWorkspace",
@@ -374,6 +383,9 @@ export function loadControlUiSourceCatalog(): TranslationMap {
                 "contextSystemTools",
                 "contextMcpTools",
                 "contextClientTools",
+                "contextLatestSteps",
+                "contextEarlierSteps",
+                "contextStepMore",
                 "contextAvailableOnDemand",
                 "contextDeferredEstimate",
               ]
@@ -394,7 +406,7 @@ export function loadControlUiSourceCatalog(): TranslationMap {
                   ]
                 : [];
         for (const inspectorKey of inspectorKeys) {
-          sessionDetails[inspectorKey] = inspectorCopy[inspectorKey];
+          sessionDetails[inspectorKey] = optionalSessionDetails[inspectorKey];
         }
       }
     }
@@ -495,16 +507,23 @@ export function loadControlUiSourceCatalog(): TranslationMap {
       subagentsPanel[name] = panelCopy[name];
     }
   }
-  const continueInTerminal: TranslationMap = {};
-  for (const [key, value] of Object.entries(
-    registerChatSessionEnglish.catalog.chat.sessionHeader.continueInTerminal,
-  )) {
-    continueInTerminal[key] = value;
-    if (key === "action") {
-      Object.assign(
-        continueInTerminal,
-        registerChatSessionOptionalEnglish.catalog.chat.sessionHeader.continueInTerminal,
-      );
+  const sessionHeader: TranslationMap = {};
+  const hotHeader = registerChatSessionEnglish.catalog.chat.sessionHeader;
+  const coldHeader = registerChatSessionOptionalEnglish.catalog.chat.sessionHeader;
+  for (const [key, value] of Object.entries(hotHeader)) {
+    sessionHeader[key] = value;
+    // Rejoin labels from the lazy header menu and versions panel in translation-memory order.
+    if (key === "continueInTerminal") {
+      sessionHeader[key] = { ...hotHeader.continueInTerminal, ...coldHeader.continueInTerminal };
+    } else if (key === "branches") {
+      sessionHeader.versionsHelp = coldHeader.versionsHelp;
+      sessionHeader.versionsEmptyTitle = coldHeader.versionsEmptyTitle;
+      sessionHeader.versionsEmptyDescription = coldHeader.versionsEmptyDescription;
+    } else if (key === "branchSwitchUnavailable") {
+      sessionHeader.untitledBranch = coldHeader.untitledBranch;
+      sessionHeader.oneMessage = coldHeader.oneMessage;
+      sessionHeader.messages = coldHeader.messages;
+      sessionHeader.activeBranch = coldHeader.activeBranch;
     }
   }
   const toolCards: TranslationMap = {};
@@ -541,7 +560,7 @@ export function loadControlUiSourceCatalog(): TranslationMap {
           : key === "openFile"
             ? ["openDetails", "openDetailsTooltip"]
             : key === "exitCode"
-              ? ["noOutputFailed"]
+              ? ["noOutputFailed", "contextAdded", "contextAddedShared"]
               : [];
     for (const contentKey of contentKeys) {
       toolCards[contentKey] = toolContent[contentKey];
@@ -656,6 +675,10 @@ export function loadControlUiSourceCatalog(): TranslationMap {
         ...registerChatSessionEnglish.catalog.chat,
         ...registerChatSessionOptionalEnglish.catalog.chat,
         ...registerSessionNavigationEnglish.catalog.chat,
+        sidePanel: mergeControlUiTranslationMaps(
+          en.chat.sidePanel,
+          registerChatDetailsEnglish.catalog.chat.sidePanel,
+        ),
         sessionRoute: {
           ...registerSessionNavigationEnglish.catalog.chat.sessionRoute,
           ...registerSessionNotFoundEnglish.catalog.chat.sessionRoute,
@@ -669,9 +692,8 @@ export function loadControlUiSourceCatalog(): TranslationMap {
           ...registerChatSystemNoticeEnglish.catalog.chat.pendingInputs,
         },
         sessionHeader: {
-          ...registerChatSessionEnglish.catalog.chat.sessionHeader,
+          ...sessionHeader,
           moveToProject: registerChatMoveToProjectEnglish.catalog.chat.sessionHeader.moveToProject,
-          continueInTerminal,
         },
         sessionSuggestions: {
           ...registerSessionNavigationEnglish.catalog.chat.sessionSuggestions,
@@ -738,6 +760,7 @@ export function loadControlUiSourceCatalog(): TranslationMap {
         composer: {
           ...registerChatSessionSharingEnglish.catalog.chat.composer,
           ...registerChatComposerEnglish.catalog.chat.composer,
+          ...registerChatTalkRelayEnglish.catalog.chat.composer,
           ...registerChatWorktreeEnglish.catalog.chat.composer,
           menu: registerChatComposerMenuEnglish.catalog.chat.composer.menu,
         },
@@ -769,6 +792,10 @@ export function loadControlUiSourceCatalog(): TranslationMap {
     {
       chat: {
         ...registerModelControlsEnglish.catalog.chat,
+        nativeRuntimeRecovery: mergeControlUiTranslationMaps(
+          registerModelControlsEnglish.catalog.chat.nativeRuntimeRecovery,
+          registerNativeRuntimeRecoveryEnglish.catalog.chat.nativeRuntimeRecovery,
+        ),
         permissionControls: {
           label: registerModelControlsEnglish.catalog.chat.permissionControls.label,
           help: registerModelControlsEnglish.catalog.chat.permissionControls.help,

@@ -147,6 +147,23 @@ struct GatewayTLSPinningTests {
             params: mismatch) == .reject)
     }
 
+    @Test func `dedicated proxy login requires system trust in addition to its pin`() throws {
+        let fingerprint = SHA256.hash(data: gatewayTLSTestCertificateDER)
+            .map { String(format: "%02x", $0) }.joined()
+        let params = GatewayTLSParams(
+            required: true, expectedFingerprint: fingerprint, allowTOFU: false, storeKey: nil,
+            requiresSystemTrust: true)
+        #expect(try GatewayTLSServerTrust.evaluate(
+            trust: gatewayTLSTestTrust(systemTrusted: false), host: "gateway.example", port: 443,
+            params: params) == .reject)
+        #expect(try GatewayTLSServerTrust.evaluate(
+            trust: gatewayTLSTestTrust(systemTrusted: true), host: "gateway.example", port: 443,
+            params: params) == .accept)
+        #expect(try GatewayTLSServerTrust.evaluate(
+            trust: gatewayTLSTestTrust(systemTrusted: true), host: "other.example", port: 443,
+            params: params) == .reject)
+    }
+
     @Test func `server trust evaluator rejects a different system-trusted certificate after pinning`() throws {
         let trust = try gatewayTLSTestTrust(systemTrusted: true)
         let pinnedFingerprint = SHA256.hash(data: Data("previous certificate".utf8))

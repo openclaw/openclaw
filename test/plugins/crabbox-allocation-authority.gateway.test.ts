@@ -1,4 +1,3 @@
-import assert from "node:assert/strict";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
@@ -14,10 +13,7 @@ import {
   createPluginStateKeyedStoreV2ForTests,
   resetPluginStateStoreForTests,
 } from "../../src/plugin-sdk/plugin-state-test-runtime.js";
-import {
-  createTestPluginApi,
-  createTestPluginServiceScheduler,
-} from "../../src/plugin-sdk/plugin-test-api.js";
+import { createTestPluginApi } from "../../src/plugin-sdk/plugin-test-api.js";
 import * as processRuntime from "../../src/plugin-sdk/process-runtime.js";
 import { createPluginRuntimeMock } from "../../src/plugin-sdk/test-helpers/plugin-runtime-mock.js";
 import type { OpenClawPluginApi, WorkerProvider } from "../../src/plugins/types.js";
@@ -169,15 +165,15 @@ it.each([
         return result();
       });
     const providers: WorkerProvider[] = [];
-    const services: Parameters<OpenClawPluginApi["registerService"]>[0][] = [];
-    const scheduler = createTestPluginServiceScheduler();
+    const lifecycles: Parameters<OpenClawPluginApi["lifecycle"]["registerRuntimeLifecycle"]>[0][] =
+      [];
     const api = createTestPluginApi({
       id: "crabbox",
       runtime,
       rootDir: fileURLToPath(new URL("../../extensions/crabbox/", import.meta.url)),
       registerWorkerProvider: (provider) => providers.push(provider),
-      registerService: (service) => services.push(service),
     });
+    api.lifecycle.registerRuntimeLifecycle = (lifecycle) => lifecycles.push(lifecycle);
     crabboxPlugin.register(api);
     const provider = providers[0]!;
     support.testState.config.cloudWorkers!.profiles!.development = {
@@ -270,23 +266,9 @@ it.each([
       }
     } finally {
       released.resolve();
-      scheduler.beginClose();
-      try {
-        await service.stop();
-        for (const owner of services) {
-          assert(
-            owner.apiVersion !== 2 && owner.apiVersion !== 3,
-            "Expected service API version 1",
-          );
-          await owner.stop?.({
-            config: support.testState.config,
-            stateDir: support.testState.root,
-            logger: api.logger,
-            scheduler,
-          });
-        }
-      } finally {
-        await scheduler.stop();
+      await service.stop();
+      for (const lifecycle of lifecycles) {
+        await lifecycle.cleanup?.({ reason: "restart" });
       }
     }
   },

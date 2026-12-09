@@ -254,6 +254,7 @@ export async function startSessionPlacementInitialTurn(
   const cleanupOnCancellation = params.cleanupOnCancellation ?? (() => true);
   let dispatchReply: PlacementReadResult | undefined;
   let dispatchFailure: { error: unknown } | undefined;
+  let dispatchCompletion: Promise<void> | undefined;
   let dispatchError = "";
   const resolvePlacement = async (
     mode: SessionPlacementStartMode,
@@ -282,6 +283,14 @@ export async function startSessionPlacementInitialTurn(
         PENDING_PLACEMENT_STATES.has(result.placement.state);
       next = undefined;
       if (result.status === "missing") {
+        // A concurrent read can precede dispatch's session publication.
+        // Settle that write before treating its target as missing.
+        if (dispatchCompletion) {
+          await dispatchCompletion;
+          dispatchCompletion = undefined;
+          next = result;
+          continue;
+        }
         return { status: "missing" };
       }
       if (result.status === "rejected") {
@@ -408,7 +417,7 @@ export async function startSessionPlacementInitialTurn(
   if (params.mode !== "resend" && !requiredTarget && resolution.status === "dispatch") {
     // Keep dispatch's completion contract; input custody need only wait for its
     // recorded destination, never for the worker to become active.
-    void (async () => {
+    dispatchCompletion = (async () => {
       try {
         const dispatched = await client.request<SessionsDispatchResult>(
           "sessions.dispatch",

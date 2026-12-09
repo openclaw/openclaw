@@ -1,15 +1,12 @@
 import { isCronActiveJobMarkerCurrent } from "../active-jobs.js";
-import { resolveCronJobEffectiveAgentId } from "../agent-id.js";
+import { resolveScheduledRequester } from "../execution-context.js";
 import { cronOperatorSourceRefusal } from "../operator-source-error.js";
 import type { ScheduledOccurrence } from "../scheduled-occurrence.js";
 import { cronScriptFailureMetadata } from "../script-failure.js";
 import type { CronStoredJob } from "../types.js";
 import { abortErrorMessage, cronAbortErrorClassification } from "./execution-errors.js";
 import type { CronServiceState } from "./state.js";
-import {
-  type ExecuteJobCoreOptions,
-  resolveMainSessionCronDeliveryContext,
-} from "./timer-execution-timeout.js";
+import type { ExecuteJobCoreOptions } from "./timer-execution-timeout.js";
 import { wake } from "./wake.js";
 
 /** Runs a script payload for an admitted occurrence, then its notify and wake effects. */
@@ -101,36 +98,37 @@ export async function executeScriptCronJob(
 
   const notify = result.notify?.trim() ? result.notify : undefined;
   if ((job.sessionTarget === "main" && notify) || result.wake) {
-    const agentId = resolveCronJobEffectiveAgentId(
-      job,
-      state.deps.resolveDefaultAgentId?.() ?? state.deps.defaultAgentId,
-    );
-    const deliveryContext =
-      job.sessionTarget === "main"
-        ? await resolveMainSessionCronDeliveryContext(state, job)
-        : undefined;
     await options?.assertRunCurrent?.();
     abortSignal?.throwIfAborted();
     options?.deliveryAttemptFence?.assertCurrent();
-    const eventOptions = { agentId, ...(deliveryContext ? { deliveryContext } : {}) };
+    if (!expectedTarget) {
+      return {
+        status: "error" as const,
+        error:
+          "Script follow-up has no original requester or session target; inspect its result and request a fresh follow-up",
+      };
+    }
     if (job.sessionTarget === "main" && notify && !result.wake) {
-      state.deps.enqueueSystemEvent(notify, {
-        ...eventOptions,
-        contextKey: `cron:${job.id}:script`,
-      });
+      if (!state.deps.postScriptNotice) {
+        return { status: "error" as const, error: "Script notification delivery is unavailable" };
+      }
+      await state.deps.postScriptNotice(notify, expectedTarget, assertCurrent);
     }
     if (result.wake) {
-      if (!expectedTarget) {
+      if (
+        resolveScheduledRequester(job).kind === "unknown" &&
+        job.scheduledToolPolicy?.mode !== "trusted"
+      ) {
         return {
           status: "error" as const,
           error:
-            "Script follow-up has no original session target; inspect its result and request a fresh follow-up",
+            "This automation has no saved sign-in for a follow-up. Recreate it from an authenticated request.",
         };
       }
       const wakeResult = await wake(state, {
         mode: result.wake,
         text: notify ?? `script job ${job.name} completed`,
-        agentId,
+        agentId: expectedTarget.agentId,
         sessionKey: job.sessionKey,
         expectedTarget,
         commitGuard: assertCurrent,
@@ -143,6 +141,7 @@ export async function executeScriptCronJob(
   return {
     status: "ok" as const,
     ...(notify ? { summary: notify } : {}),
+    result: result.result,
     delivered: result.delivered,
     deliveryAttempted: result.deliveryAttempted,
     deliveryError: result.deliveryError,

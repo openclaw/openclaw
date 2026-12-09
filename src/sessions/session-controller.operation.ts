@@ -395,6 +395,9 @@ export function createReplyOperation(params: CreateReplyOperationParams): ReplyO
     get requesterPrincipalKey() {
       return toolAuthority.requesterPrincipalKey;
     },
+    get questionAnswerPrincipalKey() {
+      return toolAuthority.questionAnswerPrincipalKey;
+    },
     get personalToolParticipants() {
       return toolAuthority.personalToolParticipants;
     },

@@ -1,10 +1,11 @@
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { DatabaseSync } from "node:sqlite";
+import { DatabaseSync, StatementSync } from "node:sqlite";
 import { runInNewContext } from "node:vm";
 import { load as loadSqliteVec } from "sqlite-vec";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { observeSqliteReadSql } from "../../test/helpers/sqlite-statement-execution-counter.js";
 import { persistAuthProfileBatch } from "../agents/auth-profiles/upsert-with-lock.js";
 import { readAdmittedConfigSnapshot } from "../commands/config-preflight-snapshot.js";
 import { noteSessionTranscriptHealth } from "../commands/doctor-session-transcripts.js";
@@ -25,7 +26,9 @@ import {
   OUTBOUND_DELIVERY_QUEUE_NAME,
 } from "../infra/outbound/delivery-queue-namespaces.js";
 import { createUnmodifiedPreparedOutboundBatch } from "../infra/outbound/prepared-batch.js";
+import { revokeSqliteDatabaseAdmissionsForPath } from "../infra/sqlite-database-admission.js";
 import { quoteSqliteIdentifier } from "../infra/sqlite-schema-sql.js";
+import * as snapshotStaging from "../infra/sqlite-snapshot-staging.js";
 import { runSqliteImmediateTransactionSync } from "../infra/sqlite-transaction.js";
 import { autoMigrateLegacyState } from "../infra/state-migrations.doctor.js";
 import { throwIfDoctorStateMigrationRefused } from "../infra/state-migrations.messages.js";
@@ -33,6 +36,7 @@ import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
 import { LEGACY_ROLLBACK_SOURCE } from "../update/legacy-rollback-source.js";
 import { createTrialPending, resolvePrefix, writeTrial } from "../update/store.js";
 import { resolveRuntimeServiceBuildId, VERSION } from "../version.js";
+import { withLiveStateReads } from "./artifact-preserving-state-reads.js";
 import { readConfigMachineState as readMachineState } from "./config-machine-state.js";
 import { closeOpenClawAgentDatabasesAsync } from "./openclaw-agent-db-lifecycle.js";
 import { getOpenClawAgentMigrationSchema } from "./openclaw-agent-schema-history.js";
@@ -761,8 +765,12 @@ describe("canonical in-place migration", () => {
           await lock?.release();
         }
       };
-      const result = await upgrade();
+      const stage = vi.spyOn(snapshotStaging, "createSqliteSnapshotStagingDirectory");
+      const result = await withLiveStateReads(() => upgrade());
       expect(result, JSON.stringify(result)).toEqual({ status: "upgraded" });
+      // After the recovery image is published, session repair reads the live database.
+      expect(stage).not.toHaveBeenCalled();
+      stage.mockRestore();
       publication.mockRestore();
       if (trial) {
         const repairedConfig = JSON.parse(fs.readFileSync(env.OPENCLAW_CONFIG_PATH, "utf8"));
@@ -937,5 +945,47 @@ describe("upgradeStateDirectory version zero", () => {
       upgradeStateDirectory({ env, log: { info() {}, warn() {} } }),
     );
     expect(result).toEqual({ status: "current" });
+  });
+});
+
+it("admits the convergence receipt off the host thread without repeating the main-thread check", async () => {
+  await withOpenClawTestState({ label: "startup-receipt" }, async (state) => {
+    await state.writeConfig({
+      gateway: { mode: "local" },
+      plugins: { enabled: false },
+      agents: { defaults: { model: { primary: "openai/gpt-6-astra" } } },
+    });
+    const { path: pathname } = openOpenClawStateDatabase({ env: state.env });
+    await closeOpenClawStateDatabaseAsync();
+    revokeSqliteDatabaseAdmissionsForPath(pathname);
+    const warning = vi.fn();
+    const observation = observeSqliteReadSql(StatementSync.prototype);
+    try {
+      const lock = await acquireGatewayLock({
+        env: state.env,
+        role: "sqlite-maintenance",
+        allowInTests: true,
+      });
+      try {
+        await lock!.run(() =>
+          upgradeStateDirectory({ env: state.env, log: { info() {}, warn: warning } }),
+        );
+      } finally {
+        await lock?.release();
+      }
+      // The later Gateway opener must consume the worker's proof, not scan again.
+      openOpenClawStateDatabase({ env: state.env });
+      expect(observation.queries.filter((sql) => /integrity_check/iu.test(sql))).toEqual([]);
+      expect(warning).not.toHaveBeenCalled();
+    } finally {
+      observation.restore();
+      await closeOpenClawStateDatabaseAsync();
+    }
+    using database = new DatabaseSync(pathname, { readOnly: true });
+    expect(
+      database
+        .prepare("SELECT value_json FROM config_machine_state WHERE state_key = ?")
+        .get("state.upgrade.convergedBuild")?.value_json,
+    ).toEqual(expect.any(String));
   });
 });

@@ -244,6 +244,17 @@ export function registerQaLabCli(program: Command) {
     }),
   );
 
+  qa.command("installed-beta")
+    .description("Check a published beta in a fresh home and through a lived-in upgrade")
+    .option("--version <version>", "Exact npm version (default: resolve beta once)")
+    .option("--output-dir <path>", "Empty repository-relative directory for evidence")
+    .action(
+      qaCliAction(async (opts: { version?: string; outputDir?: string }) => {
+        const { runInstalledBeta } = await import("./installed-beta.runtime.js");
+        await runInstalledBeta(opts);
+      }),
+    );
+
   qa.command("differential")
     .description("Compare packaged update, onboarding, and Doctor behavior with the last release")
     .requiredOption("--candidate <tarball>", "Packed OpenClaw build to test")
@@ -428,7 +439,7 @@ export function registerQaLabCli(program: Command) {
     );
 
   qa.command("jsonl-replay")
-    .description("Replay curated JSONL transcripts through the runtime parity replay harness")
+    .description("List curated JSONL transcripts and user turns without running either runtime")
     .option("--repo-root <path>", "Repository root to target when running from a neutral cwd")
     .option(
       "--transcripts <path>",

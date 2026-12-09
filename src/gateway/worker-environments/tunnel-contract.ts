@@ -122,7 +122,10 @@ type WorkerRepositoryCheckpointPreparation = {
 
 /** Attested by the dedicated node's one-use workspace binding. */
 export type PreparedRepositoryWorkspace = {
-  initialCheckpoint?: { environmentId: string };
+  initialCheckpoint?: {
+    environmentId: string;
+    snapshot?: import("./prepared-repository-checkpoint.js").PreparedRepositorySnapshot;
+  };
   baseCommit: string;
   workspaceDir: string;
   sourceManifestRef: string;
@@ -262,7 +265,7 @@ export type WorkerWorkspaceTunnelHandle = {
   ownerEpoch: number;
   launchTurn?: never;
   measureLaunchTurn?: never;
-  readLaunchToolNames?: never;
+  readLaunchCapabilities?: never;
   runWorkspaceCommand(command: WorkerWorkspaceCommand): Promise<SpawnResult>;
   stageAttachments?(request: {
     localPath: string;
@@ -284,15 +287,15 @@ export type WorkerTurnProcessResult = SpawnResult & { nodeLoss?: WorkerNodeLostE
 
 export type WorkerTurnTunnelHandle = Omit<
   WorkerWorkspaceTunnelHandle,
-  "launchTurn" | "measureLaunchTurn" | "readLaunchToolNames"
+  "launchTurn" | "measureLaunchTurn" | "readLaunchCapabilities"
 > & {
   measureLaunchTurn(plan: WorkerLaunchPlan, claim: WorkerSessionTurnClaim): number;
-  /** Placement tool implementations available in the destination's installed supervisor. */
-  readLaunchToolNames(): Promise<readonly string[]>;
-  /** The currently paired node has approved MCP execution on its local worker transport. */
-  supportsLocalMcp?(): Promise<boolean>;
-  /** Actual connected supervisor support; the installed bundle is checked separately. */
-  supportsRequesterProcessStop?(): Promise<boolean>;
+  /** One current paired-node proof; installed-bundle features are checked separately. */
+  readLaunchCapabilities(): Promise<{
+    toolNames: readonly string[];
+    localMcp: boolean;
+    requesterProcessStop: boolean;
+  }>;
   launchTurn(request: WorkerTurnLaunchRequest): Promise<WorkerTurnProcessResult>;
 };
 

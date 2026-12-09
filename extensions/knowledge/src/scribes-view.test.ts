@@ -143,6 +143,7 @@ it("starts a conversations scribe: creates its titled conversation and sends the
     sessionKey: "agent:main:dock:new",
     agentId: "main",
     message: expected,
+    toolBindings: { knowledge_scribe: "conversations" },
     idempotencyKey: expect.stringMatching(
       /^knowledge:scribe:conversations:agent:main:dock:new:[0-9a-f-]{36}$/,
     ),
@@ -805,6 +806,7 @@ it("starts a failed one-time scribe again from the start dialog with a new attem
     sessionKey: "s-mem",
     agentId: "main",
     message: setupPrompt(scribeSetup("memory", "once", defaultOptions("memory"), timezone)),
+    toolBindings: { knowledge_scribe: { kind: "memory", sources: ["memory-md", "daily-notes"] } },
     idempotencyKey: expect.stringMatching(/^knowledge:scribe:memory:s-mem:[0-9a-f-]{36}$/),
   });
 });

@@ -209,6 +209,7 @@ export async function prepareCodexThreadRequestContext(
       clientId: options.clientId,
       operatorBacked: source !== undefined,
       modelPolicyEnforced,
+      cacheKey: codexRunCacheKey(params),
       modelProvider:
         options.binding?.preserveNativeModel || options.binding?.connectionScope === "supervision"
           ? options.binding.modelProvider
@@ -408,12 +409,22 @@ export async function publishCodexThreadInferenceBinding(
   return params.authority ? await params.authority.withCurrent(publish) : publish();
 }
 
-export function resolveCodexThreadAgentDir(params: CodexStartOrResumeThreadParams): string {
-  const agentId = resolveSessionAgentIdsStrict({
+function codexThreadAgentId(params: CodexStartOrResumeThreadParams): string {
+  return resolveSessionAgentIdsStrict({
     config: params.params.config,
     sessionKey: params.params.sessionKey,
     agentId: params.agentId ?? params.params.agentId,
   }).sessionAgentId;
+}
+
+/** A run's own prompt-cache key, scoped to its agent: equal keys never share a route across agents. */
+function codexRunCacheKey(params: CodexStartOrResumeThreadParams): string | undefined {
+  const key = params.params.promptCacheKey?.trim();
+  return key ? JSON.stringify([codexThreadAgentId(params), key]) : undefined;
+}
+
+export function resolveCodexThreadAgentDir(params: CodexStartOrResumeThreadParams): string {
+  const agentId = codexThreadAgentId(params);
   return (
     params.agentDir ??
     params.params.agentDir ??

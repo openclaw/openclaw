@@ -32,6 +32,8 @@ import {
 } from "../../agents/code-mode.test-support.js";
 import { projectMcpCallToolResult } from "../../agents/mcp-content.js";
 import { stringEnum } from "../../agents/schema/string-enum.js";
+import { bindToolPolicyNames } from "../../agents/tool-operation-identity.js";
+import { isToolOperationAdmitted } from "../../agents/tool-operation-scope.js";
 import { createToolSurfacePresentationForTest } from "../../agents/tool-surface-plan.test-support.js";
 import type { AnyAgentTool } from "../../agents/tools/common.js";
 import { createSessionsYieldTool } from "../../agents/tools/sessions-yield-tool.js";
@@ -445,7 +447,7 @@ it.each(["current", "legacy"])("projects marked plugin tools for a %s worker", a
   expect(guidance?.split("\n")[0]).toBe(
     current ? "Deferred tools: web_fetch" : "Deferred tools: plugin_lookup, web_fetch",
   );
-  expect(guidance).toContain("not directly callable: call dispatch_action");
+  expect(guidance).toContain("Call dispatch_action");
   expect(guidance).not.toContain("Call a unique name directly");
 });
 
@@ -520,6 +522,21 @@ it.each([{ toolsAllow: undefined }, { toolsAllow: ["remote", "ready"] }])(
     }
   },
 );
+
+it("narrows an issued handle and its inherited operations without removing definitions", async () => {
+  const history = bindToolPolicyNames(
+    tool("history", async () => ({
+      ...success,
+      details: { list: isToolOperationAdmitted("list"), read: isToolOperationAdmitted("revision") },
+    })),
+    ["list", "revision"],
+  );
+  const { runtime, surface, invoke } = await issued([history, tool("other")]);
+  runtime.applyPromptToolsAllow(["list"]);
+  expect(surface.tools.map(({ definition }) => definition.name)).toEqual(["history", "other"]);
+  expect(runtime.getInheritedToolNames(() => true)).toEqual(["list"]);
+  await expect(invoke()).resolves.toMatchObject({ details: { list: true, read: false } });
+});
 
 it("answers a prompt-hook refusal of a placement tool at the Gateway", async () => {
   const execute = vi.fn<AnyAgentTool["execute"]>();

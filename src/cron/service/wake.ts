@@ -164,15 +164,12 @@ export async function wake(
       } as const;
     }
     opts.commitGuard?.();
-    if (opts.captureImmediateTarget) {
+    if (opts.captureWakeTarget) {
       const target = state.deps.resolveSessionEventTarget?.({ sessionKey, agentId });
       if (!target?.agentId || !target.sessionKey) {
         throw new Error("Session event has no configured destination");
       }
-      enqueueOpts.expectedTarget = await opts.captureImmediateTarget(
-        target.agentId,
-        target.sessionKey,
-      );
+      enqueueOpts.expectedTarget = await opts.captureWakeTarget(target.agentId, target.sessionKey);
     }
     const pending = state.deps.enqueueSessionEvent(text, enqueueOpts);
     return pending
@@ -208,7 +205,7 @@ export async function wake(
   let receiver: Receiver | undefined;
   let inWindow: Receiver | undefined;
   const waiting = new Map<string, Receiver>();
-  const closedCron: Receiver[] = [];
+  const closedRepeating: Receiver[] = [];
   let uncertainAtMs = Infinity;
   for (const candidate of state.store?.jobs ?? []) {
     const runAtMs = resolveDeferredReceiverRunAt(candidate, nowMs, userTimezone);
@@ -246,17 +243,15 @@ export async function wake(
       if (earlierThan(slot, waiting.get(key))) {
         waiting.set(key, slot);
       }
-    } else if (candidate.schedule.kind === "cron") {
-      closedCron.push(slot);
     } else {
-      // An interval's next run depends on when its pending slot settles.
-      uncertainAtMs = Math.min(uncertainAtMs, runAtMs);
+      closedRepeating.push(slot);
     }
   }
-  if (inWindow && receiver !== inWindow) {
+  if (receiver && receiver !== inWindow && (inWindow || waiting.size > 1)) {
     let best = inWindow;
-    let bestAtMs = best.runAtMs;
-    for (const slot of [...waiting.values(), ...closedCron]) {
+    // Without an in-window slot, allow the next daily opening to cross a skipped DST hour.
+    let bestAtMs = inWindow?.runAtMs ?? Math.max(nowMs, receiver.runAtMs) + 48 * 3_600_000;
+    for (const slot of [...waiting.values(), ...closedRepeating]) {
       const { job, runAtMs } = slot;
       const pendingMs = Math.max(nowMs, runAtMs);
       const cron = job.schedule.kind === "cron";
@@ -266,6 +261,10 @@ export async function wake(
       }
       const opening = firstCronActiveTimeInRange(job.activeHours, next, bestAtMs, userTimezone);
       if (opening === undefined) {
+        continue;
+      }
+      if (job.schedule.kind === "every") {
+        uncertainAtMs = Math.min(uncertainAtMs, opening);
         continue;
       }
       // Repeating jobs skip quiet slots; only a one-shot can run just because its window opened.
@@ -281,11 +280,18 @@ export async function wake(
         bestAtMs = at;
       }
     }
-    if (bestAtMs < uncertainAtMs || receiver?.job.schedule.kind === "at") {
+    if (best && (bestAtMs < uncertainAtMs || receiver.job.schedule.kind === "at")) {
       receiver = best;
     }
   }
-  if (!state.deps.cronEnabled || state.stopped || !receiver || !state.deps.deferSessionEvent) {
+  if (
+    !state.deps.cronEnabled ||
+    state.stopped ||
+    !receiver ||
+    !state.deps.deferSessionEvent ||
+    !target?.agentId ||
+    !target.sessionKey
+  ) {
     return {
       ok: false,
       reason:
@@ -331,7 +337,9 @@ export async function wake(
   const pending = state.deps.deferSessionEvent(
     text,
     job,
-    opts.expectedTarget,
+    opts.captureWakeTarget
+      ? await opts.captureWakeTarget(target.agentId, target.sessionKey)
+      : opts.expectedTarget,
     assertCurrent,
     runAtMs,
     opts.coalescing

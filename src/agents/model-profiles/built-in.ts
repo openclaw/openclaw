@@ -1,5 +1,5 @@
 import { parseAgentProfileV2Yaml } from "agentprofiles";
-import { prepareOpenClawModelProfiles, toolSearchDefaultsSchema } from "../model-profile.js";
+import { prepareOpenClawModelProfiles } from "../model-profile.js";
 import type { ProviderModelProfilePolicy, PreparedModelProfile } from "../model-profile.types.js";
 import {
   GPT5_PROMPT_CLASS,
@@ -159,8 +159,3 @@ const builtInBase = resolveBuiltInModelProfile({ runtime: "embedded", task: "cha
 
 /** Embedded tool presentation can use these defaults even when inference is native-owned. */
 export const BASE_TOOL_SEARCH_PROFILE = builtInBase.toolSearch;
-
-/** Shared defaults for callers that resolve Tool Search without a selected model. */
-export const BASE_TOOL_SEARCH_DEFAULTS = Object.freeze(
-  toolSearchDefaultsSchema.parse(builtInBase.toolSearch.defaults),
-);

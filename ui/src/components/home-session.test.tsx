@@ -215,7 +215,9 @@ it.each([
       );
     } else {
       await waitForSolid(() =>
-        expect(view.container.textContent).toContain("This Home is unavailable."),
+        expect(view.container.textContent).toContain(
+          "OpenClaw couldn’t open Home. Choose New session or open another session from Sessions.",
+        ),
       );
       expect(view.container.querySelector("openclaw-chat-pane")).toBeNull();
       view.getByRole("button", { name: "New session" }).click();
