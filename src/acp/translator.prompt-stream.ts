@@ -13,7 +13,7 @@ import {
   classifyAgentRunTerminalOutcome,
   resolveAgentRunWaitTerminalFacts,
 } from "@openclaw/normalization-core/agent-run-terminal-outcome";
-import { isRecord } from "@openclaw/normalization-core/record-coerce";
+import { asRecord, isRecord } from "@openclaw/normalization-core/record-coerce";
 import { mergeChatStreamMessage } from "../../packages/gateway-client/src/chat-stream-message.js";
 import { recoverTerminalReply } from "../../packages/gateway-client/src/run-recovery-text.js";
 import type { EventFrame } from "../../packages/gateway-protocol/src/index.js";
@@ -762,6 +762,7 @@ export class AcpTranslatorPromptStream {
                     phase: "result",
                     toolCallId: id,
                     isError: block.is_error === true || block.isError === true,
+                    outputTruncated: asRecord(message["__openclaw"]).truncated === true,
                     result:
                       type === "tool_result" && !Array.isArray(block.content)
                         ? block.content

@@ -26,6 +26,55 @@ const recover = (request: RecoveryRequest, terminal: unknown = result) =>
     signal: new AbortController().signal,
   });
 
+it("recovers native tool results across pages back to the submitted prompt", async () => {
+  const user = (content: unknown) => ({ role: "user", content, __openclaw: { runId: "run" } });
+  const read = (id: string, content = id, truncated = true) => ({
+    ...user([{ type: "tool_result", tool_use_id: id, content }]),
+    __openclaw: { runId: "run", id, truncated },
+  });
+  const placeholder = (id: string) => ({
+    ...user([{ type: "text", text: "Message omitted" }]),
+    __openclaw: { runId: "run", id, truncated: true, reason: "oversized" },
+  });
+  const fullFirst = read("first", "complete file contents", false);
+  const second = read("second");
+  const answer = assistant("Finished.");
+  const boundary = { role: "user", __openclaw: { idempotencyKey: "run:user" } };
+  const mixed = user([
+    { type: "tool_result", tool_use_id: "other" },
+    { type: "text", text: "hi" },
+  ]);
+  const originals: Record<string, unknown> = {
+    first: fullFirst,
+    second,
+    human: { ...user("User text"), __openclaw: { runId: "run", id: "human" } },
+  };
+  const request: RecoveryRequest = async (method, { offset, messageId }) =>
+    method === "chat.message.get"
+      ? { ok: true, message: originals[String(messageId)] }
+      : {
+          sessionId: "session",
+          messages:
+            offset === undefined
+              ? [second, mixed, placeholder("human"), answer]
+              : [read("older"), boundary, placeholder("first")],
+          hasMore: true,
+          nextOffset: 200,
+        };
+  const onMessage = vi.fn();
+  await expect(
+    recoverTerminalReply({
+      runId: "run",
+      scope,
+      result,
+      request,
+      signal: new AbortController().signal,
+      onMessage,
+    }),
+  ).resolves.toEqual({ outputText: "Finished." });
+  expect(onMessage.mock.calls).toEqual([[fullFirst], [second], [answer]]);
+});
+
 it.each(["answer", "other"])("requires the matching full occurrence (%s)", async (id) => {
   const outputText = "complete answer ".repeat(2_000).trim();
   const request = vi.fn<RecoveryRequest>(async (method, params) => {
