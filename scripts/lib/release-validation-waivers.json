@@ -1,4 +1,71 @@
 {
   "schema": "openclaw.release-validation-waivers/v1",
-  "waivers": []
+  "waivers": [
+    {
+      "targetVersion": "2026.12.7",
+      "childRole": "productPerformance",
+      "jobName": "Kova live OpenAI GPT 5.6 agent turn",
+      "reason": "Operator (Dallin Romney) waived Kova performance for 2026.12.7; Kova thresholds only, not crashes/correctness/install."
+    },
+    {
+      "targetVersion": "2026.12.7",
+      "childRole": "productPerformance",
+      "jobName": "Kova mock provider performance",
+      "reason": "Operator (Dallin Romney) waived Kova performance for 2026.12.7; Kova thresholds only, not crashes/correctness/install."
+    },
+    {
+      "targetVersion": "2026.12.7",
+      "childRole": "productPerformance",
+      "jobName": "Kova mock provider deep profile",
+      "reason": "Operator (Dallin Romney) waived Kova performance for 2026.12.7; Kova thresholds only, not crashes/correctness/install."
+    },
+    {
+      "targetVersion": "2026.12.7",
+      "childRole": "releaseChecksCandidate",
+      "jobName": "Run repo/live E2E validation / Docker live models (Google)",
+      "reason": "Operator (Dallin Romney) waived Google live-provider lanes for 2026.12.7 (provider/runner availability, not product defect)."
+    },
+    {
+      "targetVersion": "2026.12.7",
+      "childRole": "releaseChecksCandidate",
+      "jobName": "Run repo/live E2E validation / Docker live suites (Docker live gateway Google)",
+      "reason": "Operator (Dallin Romney) waived Google live-provider lanes for 2026.12.7 (provider/runner availability, not product defect)."
+    },
+    {
+      "targetVersion": "2026.12.7",
+      "childRole": "releaseChecksCandidate",
+      "jobName": "Run repo/live E2E validation / Native live suites (Native live gateway profiles Google)",
+      "reason": "Operator (Dallin Romney) waived Google live-provider lanes for 2026.12.7 (provider/runner availability, not product defect)."
+    },
+    {
+      "targetVersion": "2026.12.7",
+      "childRole": "releaseChecksCandidate",
+      "jobName": "Run repo/live E2E validation / Live media suites (Native live media music Google)",
+      "reason": "Operator (Dallin Romney) waived Google live-provider lanes for 2026.12.7 (provider/runner availability, not product defect)."
+    },
+    {
+      "targetVersion": "2026.12.7",
+      "childRole": "releaseChecksIndependent",
+      "jobName": "Run repo/live E2E validation / Docker live models (Google)",
+      "reason": "Operator (Dallin Romney) waived Google live-provider lanes for 2026.12.7 (provider/runner availability, not product defect)."
+    },
+    {
+      "targetVersion": "2026.12.7",
+      "childRole": "releaseChecksIndependent",
+      "jobName": "Run repo/live E2E validation / Docker live suites (Docker live gateway Google)",
+      "reason": "Operator (Dallin Romney) waived Google live-provider lanes for 2026.12.7 (provider/runner availability, not product defect)."
+    },
+    {
+      "targetVersion": "2026.12.7",
+      "childRole": "releaseChecksIndependent",
+      "jobName": "Run repo/live E2E validation / Native live suites (Native live gateway profiles Google)",
+      "reason": "Operator (Dallin Romney) waived Google live-provider lanes for 2026.12.7 (provider/runner availability, not product defect)."
+    },
+    {
+      "targetVersion": "2026.12.7",
+      "childRole": "releaseChecksIndependent",
+      "jobName": "Run repo/live E2E validation / Live media suites (Native live media music Google)",
+      "reason": "Operator (Dallin Romney) waived Google live-provider lanes for 2026.12.7 (provider/runner availability, not product defect)."
+    }
+  ]
 }
