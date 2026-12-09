@@ -515,11 +515,27 @@ export function createSidebarPinnedSessions(
     } else {
       branches.delete(rootKey);
     }
-    const pending = [...branch.values()].some((read) => {
+    let pending = false;
+    const errors = new Map<string, string>();
+    for (const [key, read] of branch) {
       const snapshot = read.observation && sessions?.listSnapshot(read.query);
-      return !snapshot?.result && !snapshot?.error;
-    });
-    return pending ? { ...session, loadingChildren: true } : session;
+      if (!snapshot?.result) {
+        pending ||= !snapshot?.error;
+        if (snapshot?.error) {
+          errors.set(key, snapshot.error);
+        }
+      }
+    }
+    const projectErrors = (row: SidebarRecentSession): SidebarRecentSession => {
+      const projectedChildren = row.children.map(projectErrors);
+      const childLoadError = errors.get(row.key);
+      return childLoadError ||
+        projectedChildren.some((child, index) => child !== row.children[index])
+        ? { ...row, children: projectedChildren, childLoadError }
+        : row;
+    };
+    const projected = errors.size ? projectErrors(session) : session;
+    return pending ? { ...projected, loadingChildren: true } : projected;
   }
   function observedRow(key: string) {
     synchronizeSource();

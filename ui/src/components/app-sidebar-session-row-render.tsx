@@ -16,6 +16,7 @@ import { formatUiError } from "../lib/format-error.ts";
 import { handleContextMenuEvent } from "../lib/keyboard-shortcuts.ts";
 import { shouldHandleNavigationClick } from "../lib/navigation-click.ts";
 import { t } from "../lib/reactive/i18n.ts";
+import { childSessionListQuery } from "../lib/sessions/child-session-data.ts";
 import { writeSessionDragData } from "../lib/sessions/drag.ts";
 import {
   canArchiveSessionRow,
@@ -443,8 +444,14 @@ function renderRecentSessionRow(params: RecentSessionParams) {
   );
   return row;
 }
-export function renderChildSessionLoadError(host: () => SessionListHost, parentKey: string) {
-  const error = createMemo(() => host().sessionData.childSessionErrorsByParent.get(parentKey));
+export function renderChildSessionLoadError(
+  host: () => SessionListHost,
+  parentKey: string,
+  involvingMeError?: () => string | undefined,
+) {
+  const error = createMemo(
+    () => involvingMeError?.() ?? host().sessionData.childSessionErrorsByParent.get(parentKey),
+  );
   return (
     <Show when={error()}>
       <InlineAlert
@@ -456,7 +463,18 @@ export function renderChildSessionLoadError(host: () => SessionListHost, parentK
             class="sidebar-session-tree__show-more"
             type="button"
             data-retry-child-sessions={parentKey}
-            onClick={() => host().sessionData.retryChildSessions(parentKey)}
+            onClick={() => {
+              if (involvingMeError?.()) {
+                void host()
+                  .sessionDataContext?.sessions.refreshList({
+                    ...childSessionListQuery(parentKey),
+                    involvingMe: true,
+                  })
+                  .catch(() => undefined);
+              } else {
+                host().sessionData.retryChildSessions(parentKey);
+              }
+            }}
           >
             {t("common.retry")}
           </button>
@@ -516,9 +534,9 @@ export function renderSessionTree(params: {
         listItem={false}
         icon={icon()}
       />
-      {expanded() ? (
+      {expanded() || session().childLoadError ? (
         <div class="sidebar-session-tree__children">
-          {visibleChildren().length > 0 ? (
+          {expanded() && visibleChildren().length > 0 ? (
             <div
               class="sidebar-session-tree__list"
               role={listItem() ? "list" : undefined}
@@ -529,7 +547,7 @@ export function renderSessionTree(params: {
               </For>
             </div>
           ) : undefined}
-          {hiddenChildCount() > 0 ? (
+          {expanded() && hiddenChildCount() > 0 ? (
             <button
               class="sidebar-session-tree__show-more"
               type="button"
@@ -543,8 +561,18 @@ export function renderSessionTree(params: {
               {t("chat.selectors.loadMoreSessions")}
             </button>
           ) : undefined}
-          <For each={session().childLoadParentKeys ?? [session().key]}>
-            {(key) => renderChildSessionLoadError(host, key)}
+          <For
+            each={
+              session().childLoadError && (!expanded() || !session().childLoadParentKeys?.length)
+                ? [session().key]
+                : (session().childLoadParentKeys ?? [session().key])
+            }
+          >
+            {(key) =>
+              renderChildSessionLoadError(host, key, () =>
+                key === session().key ? session().childLoadError : undefined,
+              )
+            }
           </For>
         </div>
       ) : undefined}
