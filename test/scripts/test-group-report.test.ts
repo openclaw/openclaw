@@ -7,6 +7,7 @@ import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import {
   buildGroupedTestComparison,
   buildGroupedTestReport,
+  formatBytesAsMb,
   renderGroupedTestComparison,
   renderGroupedTestReport,
   resolveGroupKey,
@@ -354,6 +355,14 @@ describe("scripts/test-group-report", () => {
         status: "passed",
       },
     ]);
+  });
+
+  it.each([
+    [null, "n/a"],
+    [undefined, "n/a"],
+    [0, "0.0MB"],
+  ] as const)("formats RSS value %s as %s", (bytes, expected) => {
+    expect(formatBytesAsMb(bytes)).toBe(expected);
   });
 
   it("defaults to area reports with platform RSS support", () => {
