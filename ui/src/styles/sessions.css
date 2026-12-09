@@ -237,7 +237,6 @@
   border: 0;
   background: none;
   font-family: inherit;
-  cursor: pointer;
 }
 
 .session-list__disclosure:hover {
