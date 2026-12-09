@@ -832,7 +832,10 @@ export type ChannelMessageActionAdapter = {
    */
   writeAuthorityActions?: readonly ChannelMessageActionName[];
   supportsAction?: (params: { action: ChannelMessageActionName }) => boolean;
-  resolveExecutionMode?: (params: { action: ChannelMessageActionName }) => "local" | "gateway";
+  resolveExecutionMode?: (params: {
+    action: ChannelMessageActionName;
+    args?: Readonly<Record<string, unknown>>;
+  }) => "local" | "gateway";
   resolveCliActionRequest?: (params: {
     action: ChannelMessageActionName;
     args: Record<string, unknown>;
