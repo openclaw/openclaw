@@ -648,8 +648,8 @@ function registerAllowlistMutationCommand(params: {
           /\s/.test(trimmedPattern) &&
           !hasPathSelector(trimmedPattern)
         ) {
-          throw new Error(
-            'Allowlist patterns match the executable only, not its arguments. Use argPattern with "openclaw approvals set" to restrict arguments. See https://docs.openclaw.ai/tools/exec-approvals#restricting-arguments-with-argpattern',
+          defaultRuntime.error(
+            'Warning: Allowlist patterns match the executable only, not its arguments. If you intended to restrict arguments, use argPattern with "openclaw approvals set". See https://docs.openclaw.ai/tools/exec-approvals#restricting-arguments-with-argpattern',
           );
         }
         const context = await loadWritableAllowlistAgent(opts);

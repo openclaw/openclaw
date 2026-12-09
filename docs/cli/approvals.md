@@ -189,17 +189,21 @@ openclaw approvals allowlist add --agent "*" "/usr/bin/uname"
 openclaw approvals allowlist remove "~/path/to/**/bin/rg"
 ```
 
-Patterns match the executable only, not its arguments. `allowlist add` rejects
-whitespace-containing patterns such as `"python3 safe.py"` unless they contain a
-path selector (`/`, `\`, or `~`). Paths with spaces, such as
-`"/Applications/My App/bin/x"`, remain valid. To restrict arguments, set
+Patterns match the executable only, not its arguments. `allowlist add` warns
+when a whitespace-containing pattern has no path selector (`/`, `\`, or `~`),
+to help catch accidentally included arguments such as `"python3 safe.py"`.
+The warning is nonblocking: bare executable names containing spaces remain valid,
+so `tool name` can match the quoted PATH command `"tool name" --version`.
+Paths with spaces, such as `"/Applications/My App/bin/x"`, remain valid without
+that warning. To restrict arguments, set
 [`argPattern`](/tools/exec-approvals#restricting-arguments-with-argpattern) through
-`openclaw approvals set` instead.
+`openclaw approvals set` instead. Warnings go to stderr, keeping `--json` stdout
+parseable.
 
 New entries have no `lastUsedAt` timestamp and show **never** until used.
-Existing entries are not migrated or rewritten by this validation.
+Existing entries and matching semantics are unchanged.
 
-Adding an existing valid pattern or removing a missing one succeeds without writing.
+Adding an existing pattern or removing a missing one succeeds without writing.
 With `--json`, these commands return the unchanged, redacted approvals snapshot.
 
 ## Common options
