@@ -31,11 +31,14 @@ it("requires exact lowercase Boolean literals for strict arguments", () => {
   expect(parseBoolean("false")).toBe(false);
   expect(() => parseBoolean("TRUE")).toThrow("flag must be true or false.");
   expect(() => parseBoolean(" true ")).toThrow("flag must be true or false.");
+  expect(() => parseBoolean("on")).toThrow("flag must be true or false.");
+  expect(() => parseBoolean("off")).toThrow("flag must be true or false.");
 });
 
 it("distinguishes on and off across environment flag parsers", () => {
   expect(parsePermissiveBooleanToken(" ON ")).toBe(true);
   expect(isStrictAffirmativeValue(" ON ")).toBe(false);
+  expect(isStrictAffirmativeValue(" YES ")).toBe(true);
   expect(parsePermissiveBooleanToken(" OFF ")).toBe(false);
   expect(isOpenEndedTruthyValue(" OFF ")).toBe(true);
   expect(isOpenEndedTruthyValue(" NO ")).toBe(false);
