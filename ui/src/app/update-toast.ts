@@ -1,5 +1,6 @@
 import { i18n, t } from "../i18n/index.ts";
-import { registerUpdateActionsEnglish } from "../i18n/locales/en-update-actions.ts";
+import { registerUpdateToastEnglish } from "../i18n/locales/en-update-toast.ts";
+import { registerEnglishCatalog } from "../lib/reactive/i18n.ts";
 import { showToast, type ToastSeverity } from "../lib/toast.ts";
 import type { ApplicationGateway } from "./gateway.ts";
 import { isNativeMobileHost } from "./native-web-chrome.ts";
@@ -22,7 +23,7 @@ export function bindUpdateToast(
       current = undefined;
       return;
     }
-    registerUpdateActionsEnglish();
+    registerEnglishCatalog(registerUpdateToastEnglish);
     const running = run.status === "running";
     const waiting = running && run.phase === "requested";
     const reconnecting = running && gateway.snapshot.phase !== "connected";

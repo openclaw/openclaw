@@ -1,6 +1,9 @@
 import { mergeCatalog } from "../lib/merge-catalog.ts";
 import type { TranslationMap } from "../lib/types.ts";
+import { enUpdateToast } from "./en-update-toast.ts";
 import { en } from "./en.ts";
+
+const { run: toastRun, dialog: toastDialog } = enUpdateToast.updates;
 
 // These actions are lazy; terminal guidance stays in en.ts so a retired chunk
 // cannot leave an update failure without its host-side recovery command.
@@ -24,14 +27,8 @@ const enUpdateActions = {
     run: {
       title: "Update progress",
       toast: {
-        preparing: "Preparing OpenClaw update…",
-        processing: "Updating OpenClaw…",
-        succeeded: "OpenClaw updated",
-        failed: "OpenClaw update failed",
-        skipped: "OpenClaw update skipped",
-        "rolled-back": "OpenClaw update rolled back",
+        ...toastRun.toast,
         details: "View update details",
-        reviewOutcome: "Open Settings → Updates to review the result.",
       },
       phases: "Update phases",
       steps: "Installation steps",
@@ -42,18 +39,9 @@ const enUpdateActions = {
       servingTarget: "The Gateway is now serving the update target.",
       report: "Update report",
       restarting: "Gateway restarting…",
-      reconnecting: "Reconnecting automatically. Update progress is saved on the gateway.",
+      reconnecting: toastRun.reconnecting,
       progress: "{completed} of {total} phases complete",
-      phase: {
-        requested: "Requested",
-        staging: "Staging",
-        validating: "Validating",
-        repairing: "Repairing",
-        activating: "Activating",
-        restarting: "Restarting",
-        verifying: "Verifying",
-        finished: "Finished",
-      },
+      phase: toastRun.phase,
       step: {
         completed: "Complete",
         in_progress: "In progress",
@@ -125,7 +113,7 @@ const enUpdateActions = {
       blockedWaiting: "Blocked · waiting for active work · {target}",
     },
     dialog: {
-      reconnecting: "Reconnecting…",
+      reconnecting: toastDialog.reconnecting,
       restarting:
         "The Gateway is restarting. This page disconnects and reconnects on its own. If it stays disconnected, run `openclaw triage` on the computer running OpenClaw to open a local coding agent for diagnosis and repair.",
       checkStatus: "Check status",
