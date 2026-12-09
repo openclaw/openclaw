@@ -17,6 +17,7 @@ async function captureRequest(
   requestModel: RequestModel = {},
   simple = false,
   explicitPriority?: number,
+  payloadMode: "replace" | "in-place" = "replace",
 ) {
   let captured: Record<string, unknown> | undefined;
   configureAiTransportHost({
@@ -55,11 +56,21 @@ async function captureRequest(
     {
       apiKey: "synthetic-fixture",
       maxTokens: 8,
-      onPayload: async (payload) => ({
-        ...asOptionalObjectRecord(payload),
-        temperature: 0.25,
-        ...(explicitPriority !== undefined ? { priority: explicitPriority } : {}),
-      }),
+      onPayload: async (payload) => {
+        const body = asOptionalObjectRecord(payload);
+        if (!body) {
+          throw new Error("expected an object payload");
+        }
+        const fields = {
+          temperature: 0.25,
+          ...(explicitPriority !== undefined ? { priority: explicitPriority } : {}),
+        };
+        if (payloadMode === "in-place") {
+          Object.assign(body, fields);
+          return;
+        }
+        return { ...body, ...fields };
+      },
     },
   );
   const result = await stream.result();
@@ -83,6 +94,20 @@ it.each([
     expect(await captureRequest(context, {}, simple, 0)).toHaveProperty("priority", priority);
   }
 });
+
+it.each([false, true])(
+  "applies background priority after an in-place payload edit (simple=%s)",
+  async (simple) => {
+    const context = {
+      modelParams: { priorityScheduling: true },
+      modelCallUrgency: "background",
+    } as const;
+    expect(await captureRequest(context, {}, simple, 75, "in-place")).toHaveProperty(
+      "priority",
+      100,
+    );
+  },
+);
 
 it.each<[Partial<ProviderWrapStreamFnContext>, RequestModel]>([
   [{ modelParams: { priorityScheduling: undefined } }, {}],
