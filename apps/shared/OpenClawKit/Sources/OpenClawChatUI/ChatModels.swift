@@ -1169,6 +1169,7 @@ public struct OpenClawChatHistoryPayload: Codable, Sendable {
     /// Page cursor for the rows before this page; absent once the session start is loaded.
     public let olderCursor: String?
     public let hasMore: Bool?
+    public let windowReset: Bool?
 
     public init(
         sessionKey: String,
@@ -1182,7 +1183,8 @@ public struct OpenClawChatHistoryPayload: Codable, Sendable {
         kind: String? = nil,
         deltaCursor: String? = nil,
         olderCursor: String? = nil,
-        hasMore: Bool? = nil)
+        hasMore: Bool? = nil,
+        windowReset: Bool? = nil)
     {
         self.sessionKey = sessionKey
         self.sessionId = sessionId
@@ -1197,6 +1199,7 @@ public struct OpenClawChatHistoryPayload: Codable, Sendable {
         self.deltaCursor = deltaCursor
         self.olderCursor = olderCursor
         self.hasMore = hasMore
+        self.windowReset = windowReset
     }
 
     public init(from decoder: any Decoder) throws {
@@ -1221,11 +1224,12 @@ public struct OpenClawChatHistoryPayload: Codable, Sendable {
         self.olderCursor = ChatPayloadDecoding.trimmedNonEmptyString(
             try? values.decode(String.self, forKey: .olderCursor))
         self.hasMore = try? values.decode(Bool.self, forKey: .hasMore)
+        self.windowReset = try values.decodeIfPresent(Bool.self, forKey: .windowReset)
     }
 
     private enum CodingKeys: String, CodingKey {
         case sessionKey, sessionId, messages, thinkingLevel, sessionInfo, inFlightRun, inputConsumptions
-        case pendingInputs, inputReceipts, activity, kind, deltaCursor, olderCursor, hasMore
+        case pendingInputs, inputReceipts, activity, kind, deltaCursor, olderCursor, hasMore, windowReset
     }
 }
 
