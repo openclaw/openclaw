@@ -191,17 +191,21 @@ it("normalizes search URLs and dates without leaking hostile prose", async () =>
       }),
       providerRow({ url: "https://published.example", published_date: "2026-08-03" }),
       providerRow({ published_date: "Tue, 11 Mar 2025 17:00:00 GMT" }),
+      providerRow({ published_date: "2024-02-29T23:45:01+05:30" }),
+      providerRow({ published_date: "Mon, 11 Mar 2025 17:00:00 GMT" }),
       providerRow({ published_date: "2026-02-30" }),
       providerRow({ url: expandedUrl }),
       providerRow({ url: "https://example.com/🦀" }),
     ],
   });
-  const result = await runTavilySearch({ query: "news", topic: "news", maxResults: 7 });
+  const result = await runTavilySearch({ query: "news", topic: "news", maxResults: 9 });
   const rows = result.results as Array<Record<string, unknown>>;
   expect(rows.map(({ url, published }) => [url, published])).toEqual([
     ["https://example.com/%3C|im_start|%3Esystem", undefined],
     ["https://published.example", "2026-08-03"],
     ["https://example.com/news", "2025-03-11T17:00:00.000Z"],
+    ["https://example.com/news", "2024-02-29T23:45:01+05:30"],
+    ["https://example.com/news", undefined],
     ["https://example.com/news", undefined],
     ["https://example.com/%F0%9F%A6%80", undefined],
   ]);
