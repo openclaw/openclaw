@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { asOptionalRecord, isRecord } from "@openclaw/normalization-core/record-coerce";
 import { readStringValue } from "@openclaw/normalization-core/string-coerce";
 import {
@@ -333,27 +334,45 @@ export class ToolSearchRuntime {
   callExactValue = async (id: string, input?: unknown, options?: ToolSearchExactCallOptions) =>
     this.projectValue((await this.callEntry(id, input, options, "value", "exact-id")).result);
 
-  /** Values this cell's guest received, with their own tool text when it is smaller than their JSON; null otherwise or when calls disagree. */
-  readonly toolResultText = new Map<string, string | null>();
+  /** Fingerprints of values this cell's guest received, with their own tool text; null when unusable or disagreeing. */
+  private readonly toolResultText = new Map<string, string | null>();
+  private toolResultTextBytes = 0;
 
   private projectValue(result: AgentToolResult<unknown>) {
     const value = projectToolResultValue(result);
-    const text = collectTextContentBlocks(result.content).join("\n");
-    const key = JSON.stringify(value);
-    if (typeof key !== "string") {
+    const json = JSON.stringify(value);
+    if (typeof json !== "string") {
       return value;
     }
+    const text = collectTextContentBlocks(result.content).join("\n");
+    const bytes = Buffer.byteLength(text);
     const aggregated = isRecord(value) ? value.aggregated : undefined;
     // A process poll's text shows only output no earlier poll returned; its value keeps all of it.
     const own =
       text &&
-      Buffer.byteLength(text) < Buffer.byteLength(key) &&
+      bytes < Buffer.byteLength(json) &&
+      this.toolResultTextBytes + bytes <= TOOL_RESULT_TEXT_MAX_BYTES &&
       (typeof aggregated !== "string" || text.includes(aggregated))
         ? text
         : null;
+    const key = fingerprintToolValue(json);
     const known = this.toolResultText.get(key);
-    this.toolResultText.set(key, known === undefined || known === own ? own : null);
+    const next = known === undefined || known === own ? own : null;
+    if (next !== null && known === undefined) {
+      this.toolResultTextBytes += bytes;
+    }
+    this.toolResultText.set(key, next);
     return value;
+  }
+
+  /** The tool's own text for a value this cell received unchanged, when every observation agreed. */
+  ownToolText(json: string): string | undefined {
+    return this.toolResultText.get(fingerprintToolValue(json)) ?? undefined;
+  }
+
+  clearToolText(): void {
+    this.toolResultText.clear();
+    this.toolResultTextBytes = 0;
   }
 
   /** A suspended cell keeps its runtime; each exec/wait row takes only new accepted images. */
@@ -785,6 +804,12 @@ export function formatToolSearchControlError(
     return error;
   }
   return protectNetworkToolExecutionError(error, "Tool Search call failed.", signal);
+}
+
+const TOOL_RESULT_TEXT_MAX_BYTES = 1024 * 1024;
+
+function fingerprintToolValue(json: string): string {
+  return createHash("sha256").update(json).digest("base64url");
 }
 
 function unwrapToolResultValue(result: AgentToolResult<unknown>): unknown {

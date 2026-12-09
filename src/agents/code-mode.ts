@@ -282,14 +282,14 @@ function createCodeModeExecDescription(config: ReturnType<typeof resolveCodeMode
 
 function renderCompletedText(
   result: { output?: unknown[]; value?: unknown; warnings?: string[] },
-  toolText: ReadonlyMap<string, string | null> | undefined,
+  runtime: ToolSearchRuntime | undefined,
 ): string {
   const render = (value: unknown) => {
     if (isCodeModeTruncationMarker(value)) {
       return `${value.prefix}\n… ${value.omittedBytes} bytes cut; ${value.guidance} …\n${value.suffix}`;
     }
     const text = typeof value === "string" ? value : JSON.stringify(value);
-    return toolText?.get(text) ?? text;
+    return runtime?.ownToolText(text) ?? text;
   };
   const parts = (result.output ?? []).map((entry) =>
     render(
@@ -331,7 +331,7 @@ export function createCodeModeTools(ctx: CodeModeToolContext): AnyAgentTool[] {
               modelContent: [
                 {
                   type: "text" as const,
-                  text: renderCompletedText(result, runtime?.toolResultText),
+                  text: renderCompletedText(result, runtime),
                 },
               ],
             }
@@ -339,7 +339,7 @@ export function createCodeModeTools(ctx: CodeModeToolContext): AnyAgentTool[] {
       },
     );
     if (result.status === "completed") {
-      runtime?.toolResultText.clear();
+      runtime?.clearToolText();
     }
     const images = runtime?.drainValueDeliveryImages(toolCallId);
     if (images?.length) {
