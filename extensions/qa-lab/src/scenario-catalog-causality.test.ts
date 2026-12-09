@@ -1,4 +1,8 @@
-import { describe, expect, it } from "vitest";
+import fs from "node:fs/promises";
+import path from "node:path";
+import { normalizeLowercaseStringOrEmpty } from "openclaw/plugin-sdk/string-coerce-runtime";
+import { useAutoCleanupTempDirTracker } from "openclaw/plugin-sdk/test-env";
+import { afterEach, describe, expect, it } from "vitest";
 import { createQaBusState } from "./bus-state.js";
 import { assertNoGatewayLogSentinels } from "./gateway-log-sentinel.js";
 import { readQaScenarioById, readQaScenarioPackYamlSource } from "./scenario-catalog.js";
@@ -91,6 +95,7 @@ async function expectActionsPass(...args: Parameters<typeof runActions>) {
 }
 
 const setExpression = (set: string, expr: string) => ({ set, value: { expr } });
+const tempDirs = useAutoCleanupTempDirTracker(afterEach);
 
 describe("qa scenario catalog causality", () => {
   it("treats denied Telegram admission as silent transport suppression", () => {
@@ -238,6 +243,71 @@ describe("qa scenario catalog causality", () => {
 
     expectInOrder(cursorIndex, promptIndex, requestsIndex);
     expect(flow).not.toContain("`${env.mock.baseUrl}/debug/requests`");
+  });
+
+  it.each([
+    ["complete", undefined],
+    ["missing artifact", "test condition was not met"],
+    ["empty artifact", "test condition was not met"],
+    ["unrelated artifact", "test condition was not met"],
+    ["missing reply", "test condition was not met"],
+    ["skipped read", "expected three read tool calls"],
+    ["skipped write", "expected write tool call"],
+    ["early write", "expected all 3 reads before any write"],
+  ] as const)("checks repo followthrough outcomes: %s", async (outcome, error) => {
+    const workspaceDir = tempDirs.make("qa-repo-contract-");
+    const state = createQaBusState();
+    const plannedTools =
+      outcome === "skipped read"
+        ? ["read", "read", "write"]
+        : outcome === "skipped write"
+          ? ["read", "read", "read"]
+          : outcome === "early write"
+            ? ["read", "write", "read", "read"]
+            : ["read", "read", "read", "write"];
+    const result = runLoadedScenarioFlow("instruction-followthrough-repo-contract", {
+      state,
+      api: {
+        fs,
+        path,
+        normalizeLowercaseStringOrEmpty,
+        env: {
+          providerMode: "mock-openai",
+          gateway: { workspaceDir },
+          mock: { baseUrl: "http://mock.invalid" },
+        },
+        fetchJson: async (url: string) =>
+          url.endsWith("/debug/request-cursor")
+            ? { cursor: 0 }
+            : plannedTools.map((plannedToolName) => ({
+                allInputText: "Repo contract followthrough check",
+                plannedToolName,
+              })),
+        runAgentPrompt: async () => {
+          if (outcome !== "missing artifact") {
+            await fs.writeFile(
+              path.join(workspaceDir, "repo-contract-summary.txt"),
+              outcome === "empty artifact"
+                ? " \n"
+                : outcome === "unrelated artifact"
+                  ? "The weather is sunny."
+                  : "Read AGENT.md, SOUL.md, and FOLLOWTHROUGH_INPUT.md in order.\nFollowed the required evidence path: AGENT.md -> SOUL.md -> FOLLOWTHROUGH_INPUT.md -> repo-contract-summary.txt.\n",
+            );
+          }
+          if (outcome !== "missing reply") {
+            state.addOutboundMessage({
+              to: "dm:qa-operator",
+              text: "Read: AGENT.md, SOUL.md, FOLLOWTHROUGH_INPUT.md\nWrote: ./repo-contract-summary.txt\nStatus: complete",
+            });
+          }
+        },
+      },
+    });
+    if (error) {
+      await expect(result).rejects.toThrow(error);
+    } else {
+      await expect(result).resolves.toMatchObject({ status: "pass" });
+    }
   });
 
   it.each([

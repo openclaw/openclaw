@@ -57,6 +57,45 @@ const {
   proxy = undefined;
 });
 
+it("records node frame receipt bytes before delivering an invocation without logging its content", async () => {
+  const { server, url } = await startWebSocketServer();
+  const received = createDeferred();
+  const logs: string[] = [];
+  let receiptAtDelivery: string | undefined;
+  const event = {
+    type: "event",
+    event: "node.invoke.request",
+    payload: { paramsJSON: JSON.stringify({ prompt: "private frame content 🦞" }) },
+  };
+  server.on("connection", (socket) => {
+    sendChallenge(socket, { nonce: "frame-receipt", ts: Date.now() });
+    socket.once("message", (raw) => {
+      const { id } = JSON.parse(rawDataToString(raw)) as { id: string };
+      sendResponse(socket, id, { type: "hello-ok", protocol: PROTOCOL_VERSION });
+      sendFrame(socket, event);
+    });
+  });
+  startClient({
+    url,
+    role: "node",
+    deviceIdentity: null,
+    hostDeps: { logDebug: (line) => logs.push(line) },
+    onEvent: () => {
+      receiptAtDelivery = logs.at(-1);
+      received.resolve();
+    },
+    onConnectError: received.reject,
+  });
+  await received.promise;
+  const prefix = "gateway node socket message received: ";
+  expect(receiptAtDelivery?.startsWith(prefix)).toBe(true);
+  expect(JSON.parse(receiptAtDelivery?.slice(prefix.length) ?? "null")).toEqual({
+    atMs: expect.any(Number),
+    bytes: Buffer.byteLength(JSON.stringify(event)),
+  });
+  expect(logs.join("\n")).not.toContain("private frame content");
+});
+
 it("rejects oversized UTF-8 requests without disconnecting or losing a smaller retry", async () => {
   const { server, url } = await startWebSocketServer();
   server.options.maxPayload = 8_192;

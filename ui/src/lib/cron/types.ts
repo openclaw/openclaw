@@ -151,8 +151,10 @@ export type CronState<Row = CronJob> = CronJobsState<Row> & {
   cronStatus: CronStatus | null;
   cronScopedTotal: number | null;
   cronScopedNextWakeAtMs: number | null;
+  cronStatusError: string | null;
   cronError: string | null;
-  // Neutral outcome of the last action, e.g. a queued run; failures use cronError.
+  onActionError?: (message: string) => void;
+  // Neutral outcome of the last action, e.g. a queued run.
   cronNotice: string | null;
   cronForm: CronFormState;
   // True while the create panel owns the detail pane; job selection (editing)
@@ -178,5 +180,10 @@ export type CronState<Row = CronJob> = CronJobsState<Row> & {
   cronRunsDeliveryStatuses: CronDeliveryStatus[];
   cronRunsQuery: string;
   cronRunsSortDir: CronSortDir;
-  cronBusy: boolean;
+  // A null key is a create with no saved job id yet. Replacing the map retires old replies.
+  cronMutations: Map<string | null, "command" | "toggle">;
+  cronActionFeedback: Map<
+    string,
+    { name: string; field: "cronError" | "cronNotice"; message: string }
+  >;
 };

@@ -137,6 +137,7 @@ export async function withMemorySessionRows<T>(
               authority,
             ) > 0,
           transcriptAssistantMessage: "unknown",
+          transcriptPreview: title.fields.lastMessagePreview,
           activitySummaryWatermark: readSessionActivitySummary(entry)
             ? snapshot.transcript.watermark
             : undefined,

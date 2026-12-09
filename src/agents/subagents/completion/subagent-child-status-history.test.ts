@@ -17,6 +17,7 @@ import { settleSubagentCompletionInHistory } from "./subagent-completion-admissi
 import {
   armRequesterWake,
   seedSubagentCompletionOwner,
+  requesterWakeDriver,
   settleRequesterCompletionBatch,
 } from "./subagent-completion-admission.test-helpers.js";
 
@@ -124,6 +125,47 @@ it("names the announce give-up's recorded delivery error in the idle parent's ch
     seedSubagentCompletionOwner({ subagent: child });
     await settleSubagentCompletionInHistory({ subagent: child });
     await expectIdleParentNotice(scope);
+  }));
+
+it("keeps a refused pause request once without finishing the waiting child", () =>
+  withOpenClawTestState({ label: "child-status-paused" }, async (state) => {
+    const scope = await seedRequester(state);
+    await SessionManager.openAsync(scope);
+    const input = armRequesterWake({ subagent: failedChild(scope) });
+    const child = input.subagent;
+    child.pauseReason = "sessions_yield";
+    child.execution.outcome = undefined;
+    child.delivery = { ...child.delivery, status: "pending" };
+    child.requesterSettleWake!.pauseNotice = { acknowledgment: "Which grammar should I use?" };
+    seedSubagentCompletionOwner(input);
+    using driver = requesterWakeDriver([input]);
+    driver.wake.mockImplementation(async (params) => {
+      await params.completeBatch([params.settledEntry], 1, {
+        delivered: false,
+        path: "direct",
+        error: refusal,
+      });
+      return false;
+    });
+    await driver.run();
+    await driver.sweep();
+    await driver.sweep();
+
+    const context = (await SessionManager.openModelContextAsync(scope)).buildSessionContext();
+    const statuses = statusTexts(convertToLlm(context.messages));
+    expect(statuses).toHaveLength(1);
+    expect(JSON.stringify(statuses[0])).toContain("Which grammar should I use?");
+    expect(JSON.stringify(statuses[0])).toContain("waiting for instructions");
+    const notices = await customRows(scope, "subagent-completion-notice");
+    expect(notices).toHaveLength(1);
+    expect(notices[0]).toMatchObject({ display: true, excludeFromContext: true });
+    expect(String(notices[0]?.content)).not.toContain("finished");
+    expect(String(notices[0]?.content)).not.toContain(refusal);
+    const current = subagentRuns.get(child.runId)!;
+    expect(current.pauseReason).toBe("sessions_yield");
+    expect(current.execution.outcome).toBeUndefined();
+    expect(current.delivery?.status).toBe("pending");
+    expect(current.requesterSettleWake?.pauseNotice).toBeUndefined();
   }));
 
 it("leaves a running parent's chat alone; its turn reads the status entry", () =>

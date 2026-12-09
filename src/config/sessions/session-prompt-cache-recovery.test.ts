@@ -8,6 +8,7 @@ import { memorySessionActorOwners } from "./session-actor-memory-owner.js";
 import { commitMemory } from "./session-actor-memory-publication.test-support.js";
 import { markCanonicalSessionValidationPending } from "./session-canonical-key.js";
 import { test } from "./session-entry-fixture.test-support.js";
+import { readSessionEntryListing, readSessionEntryPages } from "./session-entry-read-pages.js";
 import { withSessionStoreReaderInWorker } from "./session-entry-read-runtime.js";
 import { readPromptCacheRecoveryKeysInWorker } from "./session-prompt-cache-recovery.js";
 
@@ -53,34 +54,43 @@ test("recovers the same warm keys across pages without returning cold session me
   store.database.db
     .prepare("UPDATE session_nodes SET last_activity_at = ? WHERE session_key = ?")
     .run(since, "agent:main:row-000");
-  const { baseline, candidate } = await withSessionStoreReaderInWorker(
+  const wire = await withSessionStoreReaderInWorker(
     store.store,
-    async ({ reader, database, continuation }) => {
+    async (source) => {
+      const { database } = source;
       const scope = { agentId: database.agentId, storePath: database.path, env: database.env };
-      return {
-        baseline: await reader.readEntries(
-          { ...scope, projection: "list", hydrateSkillPromptRefs: false },
-          continuation,
-        ),
-        candidate: await reader.readEntries({ ...scope, promptCacheSince: since }, continuation),
-      };
+      const baseline = await readSessionEntryListing(source, {
+        ...scope,
+        projection: "list",
+        hydrateSkillPromptRefs: false,
+      });
+      const recoveredKeys: string[] = [];
+      let recoveryBytes = 0;
+      for await (const page of readSessionEntryPages(source, {
+        ...scope,
+        promptCacheSince: since,
+      })) {
+        expect(page.entries).toEqual([]);
+        recoveredKeys.push(...(page.promptCacheKeys ?? []));
+        recoveryBytes += serialize(page).length;
+      }
+      return { baseline, recoveredKeys, recoveryBytes };
     },
     { backing: true, dataOnly: true },
   );
   const keys = await readPromptCacheRecoveryKeysInWorker(store.store, since);
   expect(keys).toEqual(["agent:main:row-064", "agent:main:row-129"]);
-  const oldRecovery = baseline.entries
+  const oldRecovery = wire.baseline.entries
     .filter(
       ({ sessionKey, entry }) =>
         sessionKey.includes(":row-") &&
         Math.max(entry.lastActivityAt ?? 0, entry.promptCacheKeepWarm?.lastPingAt ?? 0) >= since,
     )
     .map(({ sessionKey }) => sessionKey);
-  expect(baseline.entries).toHaveLength(133);
+  expect(wire.baseline.entries).toHaveLength(133);
   expect(keys).toEqual(oldRecovery);
-  expect(candidate.entries).toEqual([]);
-  expect(candidate.promptCacheKeys).toEqual(keys);
-  expect(serialize(candidate).length).toBeLessThan(serialize(baseline).length);
+  expect(wire.recoveredKeys).toEqual(keys);
+  expect(wire.recoveryBytes).toBeLessThan(serialize(wire.baseline).length);
 });
 
 test("still rejects a cold delivery alias before releasing any candidate keys", async ({

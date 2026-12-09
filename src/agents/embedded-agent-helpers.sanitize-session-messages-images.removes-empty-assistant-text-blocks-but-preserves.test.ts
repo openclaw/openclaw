@@ -2,6 +2,7 @@ import type { AssistantMessage } from "openclaw/plugin-sdk/llm";
 import { expect, it } from "vitest";
 import { createNoisyPngBuffer } from "../../test/helpers/image-fixtures.js";
 import { normalizeTranscriptJsonValue } from "../config/sessions/transcript-json-normalize.js";
+import { buildPassthroughGeminiSanitizingReplayPolicy } from "../plugins/provider-replay-helpers.js";
 import { sanitizeSessionMessagesImages } from "./embedded-agent-helpers/images.js";
 import {
   castAgentMessages,
@@ -107,6 +108,48 @@ it.each([false, true])("applies signature policy (images-only=%s)", async (image
         }
       : undefined,
   );
+});
+it("keeps encrypted tool reasoning in history under the OpenRouter Gemini policy", async () => {
+  // OpenRouter replays this as reasoning_details; stripping it rewrites the next run's request.
+  // Gemini tokens join a base64 ciphertext and a base64url segment with a dot.
+  const encrypted = JSON.stringify({
+    type: "reasoning.encrypted",
+    data: "c3ludGhldGlj+Y2lwaGVy/dGV4dA.eyJmaXh0dXJlIjp0cnVlfQ",
+    format: "google-gemini-v1",
+    id: "call1",
+    index: 0,
+  });
+  const history = [bareAssistant([{ ...call("call1"), thoughtSignature: encrypted }])];
+  const { sanitizeThoughtSignatures } =
+    buildPassthroughGeminiSanitizingReplayPolicy("google/gemini-fixture");
+  await check(history, structuredClone(history), { sanitizeThoughtSignatures });
+});
+it("keeps owned-content cleanup separate for strict and encrypted-reasoning replay policies", async () => {
+  const encrypted = JSON.stringify({
+    type: "reasoning.encrypted",
+    data: "c3ludGhldGlj+Y2lwaGVy/dGV4dA.eyJmaXh0dXJlIjp0cnVlfQ",
+    format: "google-gemini-v1",
+    id: "call1",
+    index: 0,
+  });
+  const message = assistant([{ ...call("call1"), thoughtSignature: encrypted }]);
+  normalizeTranscriptJsonValue({ message }, "entry");
+  const sanitize = async (options: Options) =>
+    (await sanitizeSessionMessagesImages([{ ...message }], "test", options)).find(
+      (entry) => entry.role === "assistant",
+    )?.content;
+  const strict = { sanitizeThoughtSignatures: { allowBase64Only: true, includeCamelCase: true } };
+  const keep = {
+    sanitizeThoughtSignatures:
+      buildPassthroughGeminiSanitizingReplayPolicy("google/gemini-fixture")
+        .sanitizeThoughtSignatures,
+  };
+  const stripped = await sanitize(strict);
+  expect(stripped?.[0]).not.toHaveProperty("thoughtSignature");
+  const kept = await sanitize(keep);
+  expect(kept?.[0]).toHaveProperty("thoughtSignature", encrypted);
+  expect(await sanitize(strict)).toBe(stripped);
+  expect(await sanitize(keep)).toBe(kept);
 });
 it("keeps corrupt history images omitted after error and a recovered reply", async () => {
   const png = createNoisyPngBuffer(64, 64);

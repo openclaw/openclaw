@@ -6,7 +6,8 @@ export function usageSessionIdentity(agentId: string, sessionId: string): string
   return `${agentId}\0${sessionId}`;
 }
 
-type StoredUsageSession = { key: string; entry: SessionEntry };
+/** The entry fields ownership reads. */
+type UsageOwnerEntry = Pick<SessionEntry, "sessionId" | "updatedAt" | "usageFamilySessionIds">;
 
 /**
  * The stored session that owns each transcript for usage: `storeByIdentity` by current
@@ -14,11 +15,12 @@ type StoredUsageSession = { key: string; entry: SessionEntry };
  * agent and session id. Aliases within one agent share a transcript; another agent's
  * identical id does not.
  */
-export function buildUsageSessionOwners(
-  store: Record<string, SessionEntry>,
+export function buildUsageSessionOwners<Entry extends UsageOwnerEntry>(
+  store: Record<string, Entry>,
   targetsBySessionKey: ReadonlyMap<string, { agentId: string }>,
 ) {
-  const matchesByIdentity = new Map<string, Array<[string, SessionEntry]>>();
+  type StoredUsageSession = { key: string; entry: Entry };
+  const matchesByIdentity = new Map<string, Array<[string, Entry]>>();
   for (const [key, entry] of Object.entries(store)) {
     if (!entry?.sessionId) {
       continue;
@@ -42,10 +44,7 @@ export function buildUsageSessionOwners(
       storeByIdentity.set(identity, { key: preferredKey, entry: preferredEntry });
     }
   }
-  const familyMatches = new Map<
-    string,
-    { sessionId: string; matches: Array<[string, SessionEntry]> }
-  >();
+  const familyMatches = new Map<string, { sessionId: string; matches: Array<[string, Entry]> }>();
   for (const { key, entry } of storeByIdentity.values()) {
     const agentId = expectDefined(targetsBySessionKey.get(key), "stored session owner").agentId;
     for (const sessionId of entry.usageFamilySessionIds ?? []) {

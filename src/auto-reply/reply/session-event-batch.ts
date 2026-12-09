@@ -1,12 +1,18 @@
 /** Producer occurrences that arrive while the session's previous one runs share its next turn. */
+import { isSubagentEnvelopeSession } from "../../agents/subagents/spawn/subagent-capabilities.js";
+import { readSessionEntryReadOnlyInWorker } from "../../config/sessions/session-entry-read-runtime.js";
 import { readExecRequestOwners } from "../../infra/exec-request-context.js";
 import { resolveSystemEventQueueKey } from "../../infra/system-event-ownership.js";
 import { consumeSelectedSystemEventEntries } from "../../infra/system-events.js";
+import { logWarn } from "../../logger.js";
 import { channelRouteDedupeKey } from "../../plugin-sdk/channel-route.js";
+import { runWithGatewayDetachedWorkContinuation } from "../../process/gateway-work-admission.js";
 import { chatRef } from "../../sessions/chat-ref.js";
 import { fold, type Owed } from "../../sessions/owed.js";
 import { isCronRunSessionKey } from "../../sessions/session-key-utils.js";
+import { postSessionNotice } from "../../sessions/session-notice.js";
 import { createDeferredCore, type Deferred } from "../../shared/deferred.js";
+import { runInDetachedAsyncContext } from "../../shared/detached-async-context.js";
 import {
   claimSessionEventOccurrenceInput,
   prepareSessionEventInput,
@@ -20,6 +26,7 @@ import {
   combineSessionEventTargetsForHost,
   enqueueSessionEventForHost,
 } from "./session-event-handoff.js";
+import { getSessionEventRuntimeConfig } from "./session-event-target.js";
 
 type HeldOccurrence = ReturnType<typeof claimSessionEventOccurrenceInput> & {
   options: SessionEventOptions & {
@@ -37,9 +44,8 @@ type HeldOccurrence = ReturnType<typeof claimSessionEventOccurrenceInput> & {
 const lanes = new Map<string, HeldOccurrence[]>();
 
 /**
- * Waiting occurrences already sat behind a whole turn. Exits spread about a second apart
- * often straddle its end (measured: 2 of 6 real-agent trials split), so give stragglers
- * this long to join. A first or lone occurrence never waits.
+ * Exits spread about a second apart often straddle a turn's start or end (measured: 2 of 6
+ * real-agent trials split), so every turn of a lane waits this long for others to join.
  */
 const BATCH_SETTLE_MS = 1_000;
 
@@ -50,9 +56,20 @@ const BATCH_SETTLE_MS = 1_000;
 const BATCH_MAX_CHARS = 8_000;
 
 /**
- * Admit one producer occurrence. With no turn of this lane in flight it starts at once,
- * like enqueueSessionEventForHost. Otherwise it waits, and every compatible occurrence still
- * waiting shortly after that turn settles starts one shared turn.
+ * A command whose completion turn starts another command can wake its chat forever. After this
+ * many turns since the last human message, results wait for the next one. A spawned worker is
+ * bounded by its own run timeout instead. Accepted edge: one small entry per woken chat stays
+ * in memory until the Gateway restarts.
+ */
+const MAX_TURNS_PER_MESSAGE = 20;
+
+/** Turns that started execution per lane since its chat's last human interaction. */
+const budgets = new Map<string, { since?: number; turns: number; noticed?: true }>();
+const PAUSED = `Paused automatic follow-ups: ${MAX_TURNS_PER_MESSAGE} turns started from background command results since your last message. Send a message to continue; process log keeps each command's output.`;
+
+/**
+ * Admit one producer occurrence. It waits shortly, or until the lane's turn in flight settles
+ * and shortly after, and every compatible occurrence still waiting then starts one shared turn.
  *
  * Accepted edges: waiting occurrences start after the in-flight turn settles, so a human
  * message queued in followup or collect mode meanwhile may run first; once a shared turn is
@@ -68,11 +85,15 @@ export function enqueueBatchedSessionEventForHost(
     return enqueueSessionEventForHost(text, options);
   }
   const key = JSON.stringify([options.agentId, options.sessionKey]);
-  const held = lanes.get(key);
-  if (!held) {
-    const receipt = enqueueSessionEventForHost(text, options);
-    track(key, [], receipt);
-    return receipt;
+  const held = lanes.get(key) ?? [];
+  if (!lanes.has(key)) {
+    lanes.set(key, held);
+    const flushed = new Promise<void>((resolve) => {
+      setTimeout(resolve, BATCH_SETTLE_MS);
+    }).then(() => flush(key, held));
+    // Hold detached work until the wake is admitted, so a one-shot command that just ended
+    // keeps its databases open for it, as it did when the wake started at once.
+    void runWithGatewayDetachedWorkContinuation(() => flushed, "session:event").catch(() => {});
   }
   options.assertCurrent?.();
   target.assertCurrent?.();
@@ -142,7 +163,7 @@ function track(key: string, held: HeldOccurrence[], receipt: SessionEventReceipt
       lanes.delete(key);
       return;
     }
-    setTimeout(() => flush(key, held), BATCH_SETTLE_MS).unref?.();
+    setTimeout(() => void flush(key, held), BATCH_SETTLE_MS).unref?.();
   };
   void receipt.settled.then(next, next);
 }
@@ -162,7 +183,79 @@ function sameBatch(first: HeldOccurrence, member: HeldOccurrence): boolean {
   );
 }
 
-function flush(key: string, held: HeldOccurrence[]) {
+async function flush(key: string, held: HeldOccurrence[]): Promise<void> {
+  const first = held[0];
+  if (!first) {
+    lanes.delete(key);
+    return;
+  }
+  const { agentId, sessionKey, expectedTarget } = first.options;
+  // An unreadable chat keeps its wake: the budget never drops a result on a read failure.
+  await readSessionEntryReadOnlyInWorker({
+    agentId,
+    sessionKey,
+    storePath: expectedTarget.storePath,
+  })
+    .then((entry) => {
+      const since = entry?.lastInteractionAt;
+      let budget = budgets.get(key);
+      if (!budget || budget.since !== since) {
+        budget = { since, turns: 0 };
+        budgets.set(key, budget);
+      }
+      if (
+        budget.turns < MAX_TURNS_PER_MESSAGE ||
+        isSubagentEnvelopeSession(sessionKey, { entry })
+      ) {
+        return startGroup(key, held);
+      }
+      const group = held.splice(0);
+      for (const member of group) {
+        member.ownership.release();
+      }
+      // The results stay in the chat, shown as not run; `process log` keeps their output.
+      refuseSharedTurn(
+        key,
+        held,
+        group,
+        group.map((member) => member.occurrence),
+        PAUSED,
+      );
+      const { storePath } = expectedTarget;
+      if (!budget.noticed && entry?.sessionId && storePath) {
+        budget.noticed = true;
+        // The exit callback can still carry the finished turn's transcript writer; post outside it.
+        void runInDetachedAsyncContext(() =>
+          postSessionNotice({
+            config: getSessionEventRuntimeConfig(),
+            pluginId: "exec",
+            generation: {
+              agentId,
+              sessionKey,
+              storePath,
+              sessionId: entry.sessionId,
+              lifecycleRevision: entry.lifecycleRevision ?? null,
+            },
+            notice: {
+              type: "system-notice",
+              text: PAUSED,
+              data: {},
+            },
+            idempotencyKey: `exec-wake-budget:${entry.sessionId}:${since ?? 0}`,
+            deliver: {},
+          }),
+        ).then(
+          (result) =>
+            result.status === "posted" ||
+            logWarn(`exec: wake pause notice ${JSON.stringify(result)}`),
+          (error: unknown) => logWarn(`exec: wake pause notice failed: ${String(error)}`),
+        );
+      }
+    })
+    .catch(() => startGroup(key, held));
+}
+
+function startGroup(key: string, held: HeldOccurrence[]) {
   const first = held[0];
   if (!first) {
     lanes.delete(key);
@@ -239,7 +332,7 @@ function refuseSharedTurn(
       error: String(error),
     });
   }
-  flush(key, held);
+  startGroup(key, held);
 }
 
 function startSharedTurn(
@@ -273,5 +366,12 @@ function startSharedTurn(
     member.accepted.resolve(receipt.accepted);
     member.settled.resolve(receipt.settled);
   }
+  // Only a turn that ran counts: a refused admission and its retry from the stored row are free.
+  void receipt.settled.then((outcome) => {
+    const budget = budgets.get(key);
+    if (outcome.executionStarted && budget) {
+      budget.turns += 1;
+    }
+  });
   track(key, held, receipt);
 }

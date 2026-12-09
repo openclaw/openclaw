@@ -321,8 +321,6 @@ it.each(["git", "package"] as const)(
 it("restarts into the prepared release after the requested delay", async () => {
   prepareUpdate.mockResolvedValueOnce({
     status: "pending",
-    target: { version: "2.0.0" },
-    releaseRoot: "/tmp/release",
   } as never);
   const { payload } = await invoke({ restartDelayMs: 7000 });
   expect(payload).toMatchObject({ ok: true });

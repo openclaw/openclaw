@@ -60,7 +60,6 @@ function resolveCatalogTriggerStatus(
 
 type ModelControlsViewProps = ChatModelControlsProps & {
   showEffort?: boolean;
-  mobileComposer?: boolean;
   initialDefaultsPending?: boolean;
 };
 
@@ -679,7 +678,6 @@ function createChatModelControls(props: ModelControlsViewProps): Accessor<{
 
 export function ChatModelControls(props: ModelControlsViewProps) {
   const controls = createChatModelControls(props);
-  const showEffort = () => props.showEffort !== false && controls().showEffort;
   return (
     <div
       class="chat-controls__session chat-controls__model chat-controls__model-settings"
@@ -687,12 +685,8 @@ export function ChatModelControls(props: ModelControlsViewProps) {
         !(controls().model.triggerStatusLabel ?? controls().model.triggerModelLabel) || undefined
       }
     >
-      <ChatModelPicker
-        {...controls().model}
-        mobileSheet={props.mobileComposer}
-        sessionPreferences={props.mobileComposer && showEffort() ? controls().effort : undefined}
-      />
-      {!props.mobileComposer && showEffort() ? (
+      <ChatModelPicker {...controls().model} />
+      {props.showEffort !== false && controls().showEffort ? (
         <ChatEffortPicker {...controls().effort} />
       ) : undefined}
     </div>
