@@ -401,3 +401,29 @@ it.each([
   }
   expectDeviceError(opts, error);
 });
+
+it.each(["unattested", "unbound", "synthetic"] as const)(
+  "refuses personal node approval from a %s caller",
+  async (kind) => {
+    const opts = createOptions(
+      "device.pair.approvePersonal",
+      { requestId: "req-1" },
+      createDeviceClient(["operator.write"]),
+    );
+    Object.assign(opts.client!, {
+      connId: "operator-1",
+      authenticatedUserProfile: kind === "unbound" ? undefined : { profileId: "person-alice" },
+      internal: {
+        ...(kind !== "unattested" ? { authenticatedOperator: true } : {}),
+        ...(kind === "synthetic" ? { syntheticClient: true } : {}),
+      },
+    });
+    Object.assign(opts.client!.connect, {
+      role: "operator",
+      device: { id: "device-1", publicKey: "pk-1" },
+    });
+    await invoke(opts);
+    expectDeviceError(opts, "sign in on the device to approve it as a personal node");
+    expect(approval.approveDevicePairing).not.toHaveBeenCalled();
+  },
+);

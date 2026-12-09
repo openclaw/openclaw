@@ -265,6 +265,13 @@ export const CORE_GATEWAY_METHOD_SPECS = [
   ["node.pair.remove", "nodes", "operator.pairing", "<=2026.7"],
   ["device.pair.list", "devices", "operator.pairing", "<=2026.7"],
   ["device.pair.approve", "devices", "operator.pairing", "<=2026.7"],
+  [
+    "device.pair.approvePersonal",
+    "devices",
+    "operator.sessions.write",
+    "2026.12",
+    { profileAccess: "required" },
+  ],
   ["device.pair.reject", "devices", "operator.pairing", "<=2026.7"],
   ["device.pair.remove", "devices", "operator.pairing", "<=2026.7"],
   ["device.pair.rename", "devices", "operator.pairing", "2026.7"],

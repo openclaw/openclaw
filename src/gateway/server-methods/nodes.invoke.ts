@@ -20,6 +20,7 @@ import { sanitizeNodeInvokeParamsForForwarding } from "../node-invoke-sanitize.j
 import { enqueuePendingNodeAction, removePendingNodeAction } from "../node-runtime-state.js";
 import { captureNodeWakeLifecycle, releaseNodeWakeLifecycle } from "../node-wake-state.js";
 import { ADMIN_SCOPE, hasGatewayAdminScope } from "../operator-scopes.js";
+import { canAccessPersonalNode } from "../personal-node.js";
 import { SessionMutationAuthorizationChangedError } from "../session-mutation-authorization-error.js";
 import {
   captureGatewayClientUploadCommitGuard,
@@ -205,6 +206,11 @@ export const nodeInvokeHandlers: GatewayRequestHandlers = {
       }
       if (!generation) {
         respondPairingChanged(respond);
+        return;
+      }
+      const authorizedPersonalOwnerProfileId = generation.personalOwnerProfileId;
+      if (!canAccessPersonalNode(authorizedPersonalOwnerProfileId, client)) {
+        respondError(respond, ErrorCodes.FORBIDDEN, "personal device access denied");
         return;
       }
       const wakeLifecycle = captureNodeWakeLifecycle(nodeId, generation.key);
@@ -474,6 +480,7 @@ export const nodeInvokeHandlers: GatewayRequestHandlers = {
         }
         const res = await invokeNodeWithReadinessRetry(context.nodeRegistry, {
           nodeId,
+          authorizedPersonalOwnerProfileId,
           expectedConnId: nodeSession.connId,
           expectedPairingGeneration: generation.key,
           command,

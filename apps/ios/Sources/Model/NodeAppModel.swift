@@ -4551,6 +4551,7 @@ extension NodeAppModel {
     private enum GatewayReconnectWait {
         case backgroundSuppression
         case foregroundConnection
+        case operatorSignIn
         case retry
     }
 
@@ -4559,6 +4560,13 @@ extension NodeAppModel {
             let source = owner == .node ? "node_loop" : "operator_loop"
             if self.shouldPauseReconnectLoopInBackground(source: source) {
                 return .backgroundSuppression
+            }
+            if owner == .node,
+               self.operatorGatewayTask != nil,
+               self.activeGatewayConnectConfig?.ingressAuthorization != nil,
+               !self.isGatewayConnected(.operator)
+            {
+                return .operatorSignIn
             }
             guard self.isGatewayConnected(owner) else { return nil }
         }
@@ -4572,7 +4580,10 @@ extension NodeAppModel {
             return
         }
         let waiting = Observations {
-            if wait == .backgroundSuppression {
+            if wait == .operatorSignIn {
+                !self.isGatewayConnected(.operator) && !self.connection.isPaused &&
+                    self.operatorGatewayTask != nil
+            } else if wait == .backgroundSuppression {
                 // A new lease clears suppression even if the app stays in the background.
                 self.isBackgrounded && self.backgroundReconnectSuppressed
             } else {
@@ -4644,6 +4655,10 @@ extension NodeAppModel {
                 profileID: profileID)),
             to: .operator,
             route: (routeGeneration, stableID))
+        if let problem = self.nodeGatewayProblem {
+            _ = await self.approvePersonalNodePairing(
+                problem, stableID: stableID, routeGeneration: routeGeneration)
+        }
         await self.refreshDesktopObserveAvailability(
             stableID: stableID,
             routeGeneration: routeGeneration)
@@ -5239,6 +5254,12 @@ extension NodeAppModel {
                     let problem = self.mapNodeGatewayConnectionError(error)
                     // Fixture mode drops every live event, so the record below is a no-op there.
                     self.recordNodeGatewayConnectionError(problem, route: (routeGeneration, stableID))
+                    if await self.approvePersonalNodePairing(
+                        problem, stableID: stableID, routeGeneration: routeGeneration)
+                    {
+                        attempt = 0
+                        continue
+                    }
                     GatewayDiagnostics.log("gateway connect error: \(error.localizedDescription)")
                     // Both loops wait on the pause at the top; apply stopped the unconnected watchdogs.
                     if !self.isLocalGatewayFixtureEnabled, problem.pauseReconnect || problem.needsPairingApproval {
@@ -5249,6 +5270,37 @@ extension NodeAppModel {
                 }
             }
             self.resetNodeGatewayLoopStatusIfCurrent(routeGeneration: routeGeneration, stableID: stableID)
+        }
+    }
+
+    private func approvePersonalNodePairing(
+        _ problem: GatewayConnectionProblem,
+        stableID: String,
+        routeGeneration: UInt64) async -> Bool
+    {
+        guard problem.kind == .pairingRequired || problem.kind == .pairingRoleUpgradeRequired,
+              let requestID = problem.requestId,
+              !self.isLocalGatewayFixtureEnabled,
+              self.isCurrentGatewayRoute(generation: routeGeneration, stableID: stableID),
+              let route = await self.operatorGateway.currentRoute(),
+              await self.operatorGateway.supportsServerMethod(
+                  "device.pair.approvePersonal", ifCurrentRoute: route) == true
+        else { return false }
+        do {
+            let data = try JSONSerialization.data(withJSONObject: ["requestId": requestID])
+            _ = try await self.operatorGateway.request(
+                method: "device.pair.approvePersonal",
+                paramsJSON: String(decoding: data, as: UTF8.self),
+                timeoutSeconds: 8,
+                ifCurrentRoute: route)
+            guard self.isCurrentGatewayRoute(generation: routeGeneration, stableID: stableID),
+                  await self.operatorGateway.currentRoute() == route,
+                  self.nodeGatewayProblem?.requestId == requestID
+            else { return false }
+            self.resumeAfterUserAction(only: .node)
+            return true
+        } catch {
+            return false
         }
     }
 

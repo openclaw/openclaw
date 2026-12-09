@@ -58,6 +58,7 @@ import {
 import type { DeviceManagementAuthz, DeviceSessionAuthz } from "./device-management-authz.js";
 import { emitDeviceManagementSecurityEvent } from "./device-management-security.js";
 import { scopeUpgradeHandlers } from "./device-scope-upgrade.js";
+import { resolveAuthenticatedPersonalGatewayProfileId } from "./gateway-personal-caller.js";
 import type {
   GatewayClient,
   GatewayRequestContext,
@@ -426,6 +427,7 @@ export type ManualDevicePairingDecision<Result> = {
   authz: DeviceSessionAuthz;
   /** The existing verified channel-owner flow may manage node roles without delegating admin scopes. */
   allowNonOperatorRoles?: boolean;
+  personalNode?: { profileId: string; deviceId: string; publicKey: string };
   assertCurrent?: () => void;
 };
 
@@ -461,12 +463,13 @@ export async function approveManualDevicePairing({
   context,
   respond,
   allowNonOperatorRoles,
+  personalNode,
   assertCurrent,
 }: ManualDevicePairingDecision<{
   requestId: string;
   device: RedactedPairedDevice;
 }>): Promise<void> {
-  if (!authz.isAdminCaller) {
+  if (!authz.isAdminCaller && !personalNode) {
     const pending = await getPendingDevicePairing(requestId);
     if (
       !authorizePairingDecision(
@@ -483,6 +486,7 @@ export async function approveManualDevicePairing({
   }
   const approved = await approveDevicePairing(requestId, {
     callerScopes: authz.callerScopes,
+    ...(personalNode ? { personalNode } : {}),
     ...(assertCurrent
       ? {
           isApprovalCurrent: () => {
@@ -615,6 +619,36 @@ export const deviceHandlers: GatewayRequestHandlers = {
       authz: resolveDeviceSessionAuthz(client),
       context,
       respond,
+    });
+  },
+  "device.pair.approvePersonal": async ({ params, respond, context, client, signal }) => {
+    if (
+      !assertValidParams(
+        params,
+        validateDevicePairApproveParams,
+        "device.pair.approvePersonal",
+        respond,
+      )
+    ) {
+      return;
+    }
+    const profileId = resolveAuthenticatedPersonalGatewayProfileId(client);
+    const device = client?.connect.device;
+    if (!profileId || !client?.connId || !device?.id || !device.publicKey) {
+      respond(
+        false,
+        undefined,
+        errorShape(ErrorCodes.FORBIDDEN, "sign in on the device to approve it as a personal node"),
+      );
+      return;
+    }
+    await approveManualDevicePairing({
+      requestId: params.requestId.trim(),
+      authz: resolveDeviceSessionAuthz(client),
+      context,
+      respond,
+      personalNode: { profileId, deviceId: device.id, publicKey: device.publicKey },
+      assertCurrent: () => signal?.throwIfAborted(),
     });
   },
   "device.pair.reject": async ({ params, respond, context, client }) => {

@@ -12,6 +12,7 @@ import { resolveEffectiveComputerUseDescriptor } from "../../node-computer-use-d
 import { reconcileNodePairingOnConnect } from "../../node-connect-reconcile.js";
 import { filterLegacyNodeProtocolFeatures } from "../../node-legacy-protocol-filter.js";
 import type { NodeSessionConnectParams } from "../../node-registry.js";
+import { isPersonalNodeCommand, personalNodeOwnerProfileId } from "../../personal-node.js";
 import { withSerializedRateLimitAttempt } from "../../rate-limit-attempt-serialization.js";
 import type {
   DeviceAuthorizedGatewayConnect,
@@ -55,6 +56,10 @@ export async function prepareGatewayNodeConnect(
   // whether the first capability surface may be marked silent.
   const pairedDeviceForSurface =
     device && devicePublicKey ? await getPairedDevice(device.id) : null;
+  state.personalNodeOwnerProfileId =
+    pairedDeviceForSurface?.publicKey === devicePublicKey
+      ? personalNodeOwnerProfileId(pairedDeviceForSurface)
+      : undefined;
   const deviceApprovedVia =
     pairedDeviceForSurface?.publicKey === devicePublicKey
       ? pairedDeviceForSurface?.approvedVia
@@ -200,6 +205,9 @@ export async function prepareGatewayNodeConnect(
   const sessionCeiling = usesLegacyNodeProtocol
     ? filterLegacyNodeProtocolFeatures({ ...declaredFeatures, pluginSurfaces })
     : declaredFeatures;
+  if (state.personalNodeOwnerProfileId) {
+    sessionCeiling.commands = sessionCeiling.commands.filter(isPersonalNodeCommand);
+  }
   nodeConnectParams.sessionCapsCeiling = sessionCeiling.caps;
   nodeConnectParams.sessionCommandsCeiling = sessionCeiling.commands;
   const effectiveFeatures = usesLegacyNodeProtocol
@@ -212,6 +220,9 @@ export async function prepareGatewayNodeConnect(
         caps: reconciliation.effectiveCaps,
         commands: reconciliation.effectiveCommands,
       };
+  if (state.personalNodeOwnerProfileId) {
+    effectiveFeatures.commands = effectiveFeatures.commands.filter(isPersonalNodeCommand);
+  }
   connectParams.caps = effectiveFeatures.caps;
   connectParams.commands = effectiveFeatures.commands;
   connectParams.computerUse = resolveEffectiveComputerUseDescriptor({

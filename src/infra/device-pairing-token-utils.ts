@@ -24,6 +24,9 @@ export function createDeviceAuthToken(params: {
   return {
     token: generatePairingToken(),
     role: params.role,
+    ...(params.existing?.personalOwnerProfileId
+      ? { personalOwnerProfileId: params.existing.personalOwnerProfileId }
+      : {}),
     ...((params.approval ?? params.existing?.approval)
       ? { approval: params.approval ?? params.existing?.approval }
       : {}),

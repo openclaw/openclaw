@@ -40,6 +40,7 @@ export type DeviceAuthToken = {
   token: string;
   /** Node-role provenance survives token rotation, but ends with role removal. */
   approval?: OpenClawIdNodePairingProvenance;
+  personalOwnerProfileId?: string;
   role: string;
   scopes: string[];
   issuer?: {

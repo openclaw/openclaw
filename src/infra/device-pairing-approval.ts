@@ -17,6 +17,8 @@ import {
 
 export function formatDevicePairingForbiddenMessage(result: DevicePairingForbiddenResult): string {
   switch (result.reason) {
+    case "personal-node-ownership-mismatch":
+      return "personal node approval requires your own verified device and account";
     case "caller-scopes-required":
       return `missing scope: ${result.scope ?? "callerScopes-required"}`;
     case "caller-missing-scope":

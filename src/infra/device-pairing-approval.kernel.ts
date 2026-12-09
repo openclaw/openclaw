@@ -84,6 +84,7 @@ function buildApprovedPairedDevice(params: {
     params.tokens.node
   ) {
     delete params.tokens.node.approval;
+    delete params.tokens.node.personalOwnerProfileId;
   }
   return {
     deviceId: params.pending.deviceId,
@@ -216,6 +217,25 @@ export function approveDevicePairingInWorker(
   return withPendingDevicePairingApproval(requestId, nowMs, (state, pendingRecord, existing) => {
     const autoApproveScopes = options?.autoApproveNewDeviceScopes;
     const requestedRoles = resolveRequestedDeviceRoles(pendingRecord);
+    const personalNode = options?.personalNode;
+    if (personalNode) {
+      const previousOwner = existing?.tokens?.node?.personalOwnerProfileId;
+      const hadNodeRole = Boolean(
+        existing && resolveRequestedDeviceRoles(existing).includes("node"),
+      );
+      if (
+        !personalNode.profileId.trim() ||
+        Boolean(existing?.tokens?.node?.revokedAtMs) ||
+        pendingRecord.deviceId !== personalNode.deviceId ||
+        pendingRecord.publicKey !== personalNode.publicKey ||
+        !sameDevicePairingStringSet(requestedRoles, ["node"]) ||
+        normalizeDeviceAuthScopes(pendingRecord.scopes).length > 0 ||
+        (existing && existing.publicKey !== personalNode.publicKey) ||
+        ((hadNodeRole || existing?.tokens?.node) && previousOwner !== personalNode.profileId)
+      ) {
+        return { status: "forbidden", reason: "personal-node-ownership-mismatch" };
+      }
+    }
     // Trusted proxy and remote ingress connects carry authenticated front-door
     // authority, and the handshake has proven possession of the pending key. A
     // matching key on the paired record is therefore the same physical device
@@ -301,6 +321,9 @@ export function approveDevicePairingInWorker(
         now: tokenNow,
         rotatedAtMs: existingToken ? tokenNow : undefined,
       });
+    }
+    if (personalNode && tokens.node) {
+      tokens.node.personalOwnerProfileId = personalNode.profileId;
     }
     const device = buildApprovedPairedDevice({
       pending,

@@ -195,7 +195,13 @@ export function resolveNodePairingGeneration(
       nodeSurface.approvedAtMs,
     ].join("\0"),
   );
-  return { nodeId: device.deviceId, key };
+  return {
+    nodeId: device.deviceId,
+    key,
+    ...(nodeToken?.personalOwnerProfileId
+      ? { personalOwnerProfileId: nodeToken.personalOwnerProfileId }
+      : {}),
+  };
 }
 
 /** Clear node runtime facts when their owning pairing generation changes. */

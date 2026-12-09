@@ -18,7 +18,7 @@ import type {
   DeviceAuthorizedGatewayConnect,
 } from "./message-handler-types.js";
 
-type DeviceTokenInputs = Pick<
+type DeviceTokenInputs = { personalNodeOwnerProfileId?: string } & Pick<
   AuthenticatedGatewayConnect,
   | "role"
   | "device"
@@ -74,7 +74,9 @@ async function issueGatewayConnectDeviceTokens(params: {
   // Manual re-pairing stays manual, but its issued role still belongs to this live listing.
   const trustedProxyCliUi = params.issueToTrustedProxyCliUi && !isBrowserOperatorUi && !isWebchat;
   const issuedDeviceGrant =
-    (!trustedProxyAuthOk || trustedProxyCliUi) && device && hasApprovedDeviceBaseline
+    (!trustedProxyAuthOk || trustedProxyCliUi || state.personalNodeOwnerProfileId) &&
+    device &&
+    hasApprovedDeviceBaseline
       ? await ensureDeviceToken({
           deviceId: device.id,
           role,

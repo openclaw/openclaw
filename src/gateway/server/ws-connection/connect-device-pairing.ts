@@ -35,6 +35,7 @@ import { approveOpenClawIdNodePairing } from "../../openclaw-id/node-pairing.js"
 import { isNamedOperatorRoleEnforcementEnabled } from "../../operator-role-enforcement.js";
 import { normalizeChromeExtensionOrigin } from "../../origin-check.js";
 import { broadcastRejectedDevicePairing } from "../../pairing-events.js";
+import { personalNodeOwnerProfileId as readPersonalNodeOwner } from "../../personal-node.js";
 import { preparePublicationTransportAdmission } from "../../publication-reader.js";
 import { TICK_INTERVAL_MS } from "../../server-constants.js";
 import { formatForLog } from "../../ws-log.js";
@@ -193,6 +194,7 @@ export async function authorizeGatewayConnectDevice(
   }
   let hasServerApprovedDeviceTokenBaseline = false;
   let pairedClientId: string | undefined;
+  let personalNodeOwnerProfileId: string | undefined;
   let pairedBrowserOrigin: string | undefined;
   // Canonicalize protocol-v3 desktop aliases before pairing persistence and comparison.
   connectParams.client = normalizeNodeHostCompatibilityMetadata(connectParams.client);
@@ -641,6 +643,7 @@ export async function authorizeGatewayConnectDevice(
         return false;
       }
       cancelPairingWait();
+      personalNodeOwnerProfileId = role === "node" ? readPersonalNodeOwner(livePaired) : undefined;
       pairedClientId = livePaired?.clientId;
       pairedBrowserOrigin = livePaired?.browserOrigin;
       return true;
@@ -650,6 +653,8 @@ export async function authorizeGatewayConnectDevice(
     const paired = await getPairedDevice(device.id);
     context.recordAttachTiming?.("deviceLookupMs", lookupStartedAt);
     const isPaired = paired?.publicKey === devicePublicKey;
+    personalNodeOwnerProfileId =
+      role === "node" && isPaired ? readPersonalNodeOwner(paired) : undefined;
     if (paired && !isPaired && state.remoteIngressPrincipal) {
       failPairingHandshake({
         message:
@@ -725,7 +730,7 @@ export async function authorizeGatewayConnectDevice(
 
   const prepareDeviceTokens = createGatewayConnectDeviceTokenPreparation(
     context,
-    { ...state, scopes, handoffBootstrapProfile },
+    { ...state, scopes, handoffBootstrapProfile, personalNodeOwnerProfileId },
     hasServerApprovedDeviceTokenBaseline,
   );
   const tokens =
@@ -738,5 +743,6 @@ export async function authorizeGatewayConnectDevice(
     scopes,
     handoffBootstrapProfile,
     ...tokens,
+    personalNodeOwnerProfileId,
   };
 }

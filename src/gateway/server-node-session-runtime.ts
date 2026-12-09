@@ -443,7 +443,10 @@ export function createGatewayNodeSessionRuntime(params: {
   };
   const nodeSubscribe = (nodeId: string, sessionKey: string, connId?: string) => {
     const pairingGeneration = resolveSubscriptionGeneration(nodeId, connId);
-    if (pairingGeneration) {
+    if (
+      pairingGeneration &&
+      !nodeRegistry.get(nodeId)?.client.internal?.personalNodeOwnerProfileId
+    ) {
       subscribe(nodeId, pairingGeneration, sessionKey);
     }
   };
@@ -456,6 +459,9 @@ export function createGatewayNodeSessionRuntime(params: {
   const sendVoiceWakeEventToCurrentNodes = (event: string, payload: unknown) => {
     const payloadJSON = serializeEventPayload(payload);
     for (const node of nodeRegistry.listConnected()) {
+      if (node.client.internal?.personalNodeOwnerProfileId) {
+        continue;
+      }
       const pairingGeneration = node.pairingGeneration;
       if (!pairingGeneration) {
         // Pending first-surface sessions have no command authority yet, but

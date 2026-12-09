@@ -21,6 +21,7 @@ import { recordRemoteNodeInfo, refreshRemoteNodeBins } from "../../skills/runtim
 import { readKnownNodeCatalog } from "../node-catalog-read.js";
 import { updateNodeRunnerInventory } from "../node-registry-private.js";
 import type { NodeSession } from "../node-registry.js";
+import { canAccessPersonalNode } from "../personal-node.js";
 import {
   hasAuthorizedClientPluginNodeCapabilityUrl,
   pluginNodeCapabilityScopedHostUrlsConflict,
@@ -68,12 +69,17 @@ async function listNodesForClient(params: {
     );
     return null;
   });
-  const { nodes: preparedNodes, connectedNodes } = await readKnownNodeCatalog(
-    params.context.nodeRegistry,
+  const {
+    nodes: preparedNodes,
+    connectedNodes: allConnectedNodes,
+    personalOwners: owners,
+  } = await readKnownNodeCatalog(params.context.nodeRegistry);
+  const visible = (node: { nodeId: string }) =>
+    canAccessPersonalNode(owners.get(node.nodeId), params.client);
+  const connectedNodes = allConnectedNodes.filter(visible);
+  const catalogNodes = preparedNodes.filter(
+    (node) => visible(node) && (!params.nodeId || node.nodeId === params.nodeId),
   );
-  const catalogNodes = params.nodeId
-    ? preparedNodes.filter((node) => node.nodeId === params.nodeId)
-    : preparedNodes;
   const nodes = catalogNodes.map((node) =>
     node.nodeId === localNodeId ? Object.assign({}, node, { gatewayLocal: true }) : node,
   );

@@ -206,6 +206,7 @@ export type AuthenticatedGatewayConnect = {
 };
 
 export type DeviceAuthorizedGatewayConnect = AuthenticatedGatewayConnect & {
+  personalNodeOwnerProfileId?: string;
   publicationTransport?: import("../../publication-reader.js").PublicationTransportAdmission;
   isDeviceTokenSubjectCurrent?: () => boolean;
   prepareDeviceTokens?: (
