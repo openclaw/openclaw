@@ -31,6 +31,7 @@ vi.mock("./src/hardware.js", async (importOriginal) => ({
 vi.mock("./src/llama-server-install.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("./src/llama-server-install.js")>()),
   ensureLlamaServerInstalled: mocks.ensureRuntime,
+  sha256File: async () => "a".repeat(64),
 }));
 vi.mock("openclaw/plugin-sdk/embedding-providers", async (importOriginal) => ({
   ...(await importOriginal<typeof import("openclaw/plugin-sdk/embedding-providers")>()),
@@ -276,6 +277,7 @@ describe("llama.cpp provider plugin", () => {
         mediaModels: [],
         localService: providerConfig.localService,
         embeddingModelPath: "/models/model.gguf",
+        embeddingSha256: "a".repeat(64),
       });
       expect(result.runtime?.cacheKeyData).toEqual({
         provider: "local",

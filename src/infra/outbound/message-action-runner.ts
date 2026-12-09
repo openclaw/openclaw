@@ -666,6 +666,7 @@ export async function runMessageAction(
             Boolean(gateway) &&
             (channelPlugin.actions?.resolveExecutionMode?.({
               action: "send",
+              args: params,
             }) === "gateway" ||
               channelPlugin.outbound?.deliveryMode === "gateway");
 
