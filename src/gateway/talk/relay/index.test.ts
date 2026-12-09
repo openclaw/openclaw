@@ -2624,6 +2624,33 @@ describe("talk realtime gateway relay", () => {
     });
   });
 
+  it.each(["Отмени задачу", "Останови задачу!", "Прекрати выполнение"])(
+    "cancels the active relay run for the delegated request %s",
+    async (text) => {
+      const captured = captureControlProvider(false, true, true);
+      const { abortController, broadcast } = await createAbortableRelayRunFixture(
+        captured.provider,
+        { backend: embeddedBackend() },
+      );
+      const handleInput = captured.request?.handleDelegationInput;
+      const respond = vi.fn();
+
+      expect(handleInput?.("Стоп", respond)).toBe("consult");
+      expect(handleInput?.("Помолчи", respond)).toBe("consult");
+      expect(handleInput?.("Не отменяй задачу", respond)).toBe("consult");
+      expect(handleInput?.(text, respond)).toBe("control");
+
+      await vi.waitFor(() =>
+        expect(broadcast).toHaveBeenCalledWith(
+          "chat",
+          expect.objectContaining({ runId: "run-1", state: "aborted" }),
+          expect.anything(),
+        ),
+      );
+      expect(abortController.signal.aborted).toBe(true);
+    },
+  );
+
   it.each([
     {
       supportsSuppression: undefined,
