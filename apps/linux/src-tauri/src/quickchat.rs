@@ -1234,6 +1234,10 @@ fn ensure_quickchat_window(app: &AppHandle) -> Result<Window, String> {
     .visible(false)
     .build()
     .map_err(|error| format!("Could not create Quick Chat window: {error}"))?;
+    #[cfg(target_os = "linux")]
+    if let Some(view) = app.get_webview(QUICKCHAT_LABEL) {
+        crate::webkit_recovery_linux::install_webview(&view);
+    }
     app.state::<GatewayClient>().activate(app.clone());
     Ok(window.as_ref().window())
 }
