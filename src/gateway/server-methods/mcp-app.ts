@@ -287,6 +287,14 @@ export const mcpAppHandlers: GatewayRequestHandlers = {
           logWarn(`mcp-app: standalone ticket unavailable: ${formatErrorMessage(error)}`);
         }
         assertRequestCurrent();
+        const sandbox = resolveSandboxView(
+          buildMcpAppSandboxPath(view.csp),
+          client,
+          context.getRuntimeConfig().mcp?.apps?.sandboxOrigin,
+        );
+        if (!sandbox) {
+          throw new Error("Managed Tailscale Serve sandbox route is unavailable");
+        }
         const catalog = active.runtime.peekCatalog();
         const server = catalog?.servers[view.serverName];
         const plugin = server?.pluginId
@@ -301,11 +309,7 @@ export const mcpAppHandlers: GatewayRequestHandlers = {
             icons: [...(tool?.appExtensions?.icons ?? []), ...(server?.icons ?? [])],
             ...(plugin?.iconPath ? { pluginId: plugin.id } : {}),
           },
-          ...resolveSandboxView(
-            buildMcpAppSandboxPath(view.csp),
-            client,
-            context.getRuntimeConfig().mcp?.apps?.sandboxOrigin,
-          ),
+          ...sandbox,
           sandboxPort,
           html: view.html,
           ...(view.csp ? { csp: view.csp } : {}),

@@ -56,6 +56,7 @@ import {
 import {
   assertRemoteControlUiIngressCurrent,
   getRemoteControlUiIngressContext,
+  isManagedTailscaleServeRequest,
   markGatewayIngressTransport,
   prepareGatewayIngressAttribution,
   readGatewayIngressTransport,
@@ -597,12 +598,22 @@ export function createGatewayHttpRequestHandler(
       addAdmittedStage(
         configSnapshot.mcp?.apps?.enabled === true &&
           (mcpAppRoute === "shell" || mcpAppRoute === "view"),
-        async () =>
-          (await getMcpAppStandaloneModule()).handleMcpAppStandaloneHttpRequest(req, res, {
+        async () => {
+          const { resolveSandboxOrigin } = await import("./sandbox-view.js");
+          const sandboxOrigin = resolveSandboxOrigin(
+            configSnapshot.mcp?.apps?.sandboxOrigin,
+            isManagedTailscaleServeRequest(req, ingressAttribution),
+          );
+          if (sandboxOrigin === null) {
+            respondPlainText(res, 503, "Managed Tailscale Serve sandbox route is unavailable");
+            return true;
+          }
+          return (await getMcpAppStandaloneModule()).handleMcpAppStandaloneHttpRequest(req, res, {
             sandboxPort: configSnapshot.mcp?.apps?.sandboxPort,
-            sandboxOrigin: configSnapshot.mcp?.apps?.sandboxOrigin,
+            sandboxOrigin,
             policyContext: opts.getGatewayRequestContext?.(),
-          }),
+          });
+        },
       );
       if (handlePluginRequest && (!remoteIngress || remoteRoute === "plugin-panel")) {
         let pluginAuthorization: Awaited<

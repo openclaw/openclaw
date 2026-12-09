@@ -98,6 +98,14 @@ export function createBoardHandlers(store: BoardStore): GatewayRequestHandlers {
           sandboxPort = await context.ensureSandboxHostPort();
         }
         authority.assertActive();
+        const view = resolveSandboxView(
+          buildBoardWidgetSandboxPath(viewMetadata),
+          client,
+          context.getRuntimeConfig?.().mcp?.apps?.sandboxOrigin,
+        );
+        if (!view) {
+          continue;
+        }
         const { ticket } = createBoardViewTicket({
           agentId: boardSession.agentId,
           sessionKey: snapshot.sessionKey,
@@ -121,14 +129,7 @@ export function createBoardHandlers(store: BoardStore): GatewayRequestHandlers {
         widget.viewTicketTtlMs = BOARD_VIEW_TICKET_TTL_MS;
         widget.viewGeneration = viewMetadata.viewGeneration;
         if (sandboxPort !== undefined) {
-          Object.assign(
-            widget,
-            resolveSandboxView(
-              buildBoardWidgetSandboxPath(viewMetadata),
-              client,
-              context.getRuntimeConfig?.().mcp?.apps?.sandboxOrigin,
-            ),
-          );
+          Object.assign(widget, view);
           widget.sandboxPort = sandboxPort;
         }
       }
