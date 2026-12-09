@@ -86,7 +86,8 @@ const enNewSessionSetup = {
     gatewayNamed: "This computer · {name}",
     cloudWorker: "Cloud device · {profile}",
     cloudWorkerProvider: "Cloud provider: {provider}",
-    cloudRecoveryUnavailable: "This Gateway connection doesn’t support cloud session recovery.",
+    cloudRecoveryUnavailable:
+      "Cloud devices aren’t available on this connection because it doesn’t support session recovery.",
     placementSyncsFolder: "Syncs {folder} to the selected device",
     placementClonesRepository:
       "Clones {folder} on the selected device. No checkout is created on this computer.",
