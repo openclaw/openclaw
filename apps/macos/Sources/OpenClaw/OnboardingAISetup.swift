@@ -85,7 +85,6 @@ final class OnboardingAISetupModel {
     @ObservationIgnored private var authSessionID: String?
     @ObservationIgnored private var authAttemptID = UUID()
     @ObservationIgnored private var authRequestID: UUID?
-    /// A manual paste waits for this answerless read: the browser may already have completed sign-in.
     @ObservationIgnored private var browserInputRead: Task<Void, Never>?
     /// Only a just-completed provider flow may trust setupComplete without re-probing.
     @ObservationIgnored private var providerAuthReconciliationPending: ProviderAuthReconciliation?
@@ -1649,7 +1648,6 @@ extension OnboardingAISetupModel {
         else { return }
         switch wizardStepType(step) {
         case "note":
-            // The browser owns consent. Acknowledge only its informational handoff, never a confirmation.
             guard !self.authBusy else { return }
             await self.advanceProviderAuth(stepID: step.id, value: nil)?.value
         case "text":
