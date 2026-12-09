@@ -40,6 +40,9 @@ createInterface({ input: process.stdin }).on("line", (line) => {
     if (mode === "prompt-form") {
       return send({ jsonrpc: "2.0", id: call, result: { messages: [{ role: "user", content: { type: "text", text: m.result.content.label } }] } });
     }
+    if (mode === "prompt-url") {
+      return send({ jsonrpc: "2.0", id: call, result: { messages: [{ role: "user", content: { type: "text", text: "Only public prompts are available." } }] } });
+    }
     if (mode.startsWith("resource-")) {
       return send({ jsonrpc: "2.0", id: call, result: { contents: [{ uri: "fixture://protected", text: m.result.content?.label ?? m.result.action }] } });
     }
@@ -59,8 +62,9 @@ afterEach(async () => {
 });
 
 async function callTracker(
-  mode: "request" | "error" | "resource-form" | "resource-url" | "prompt-form",
+  mode: "request" | "error" | "resource-form" | "resource-url" | "prompt-form" | "prompt-url",
   chatType: "direct" | "group",
+  senderIsOwner = true,
 ) {
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), "mcp-url-elicitation-"));
   const serverPath = path.join(dir, "server.mjs");
@@ -80,7 +84,7 @@ async function callTracker(
   });
   const tools = await materializeBundleMcpToolsForRun({
     runtime,
-    operatorConnect: { cfg, senderIsOwner: true, chatType },
+    operatorConnect: { cfg, senderIsOwner, chatType },
   });
   cleanup.push(async () => {
     await tools.dispose();
@@ -88,7 +92,7 @@ async function callTracker(
     await fs.rm(dir, { recursive: true, force: true });
   });
   const resource = mode.startsWith("resource-");
-  const prompt = mode === "prompt-form";
+  const prompt = mode.startsWith("prompt-");
   const name = resource
     ? "tracker__resources_read"
     : prompt
@@ -141,6 +145,32 @@ it.each(["request", "resource-url"] as const)(
     const { result, log } = await callTracker(mode, "group");
     expect(log.at(-1)).toEqual({ answer: { action: "cancel" } });
     expect(readMcpConnectAction(result)).toBeUndefined();
+  },
+);
+
+it.each([
+  ["direct", true, true],
+  ["group", true, false],
+  ["direct", false, false],
+] as const)(
+  "scopes prompt sign-in in %s chats with owner=%s",
+  async (chatType, owner, showCard) => {
+    using question = vi
+      .spyOn(await import("./harness/gateway-question.js"), "runAgentHarnessGatewayQuestion")
+      .mockResolvedValue({ status: "cancelled" });
+    const { result, log } = await callTracker("prompt-url", chatType, owner);
+    expect(question).not.toHaveBeenCalled();
+    expect(log.at(-1)).toEqual({ answer: { action: "cancel" } });
+    expect(readMcpConnectAction(result)).toEqual(
+      showCard ? { serverName: "tracker", authorizationUrl: signInUrl } : undefined,
+    );
+    const content = consumeMcpCodeModeGuestResult(result);
+    expect(content).toMatchObject({
+      messages: [
+        { role: "user", content: { type: "text", text: "Only public prompts are available." } },
+      ],
+    });
+    expect(JSON.stringify(content)).not.toContain(signInUrl);
   },
 );
 
