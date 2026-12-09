@@ -466,6 +466,7 @@ const COMPACT_HOSTED_MAIN_MAX_FILES = new Map([
   ["agentic-commands-doctor", 64],
 ]);
 const COMPACT_HOSTED_RELEASE_GATEWAY_MAX_FILES = new Map([
+  ["agentic-control-plane-runtime-server", 64],
   ["agentic-control-plane-runtime-state", 32],
   ["agentic-control-plane-http-plugin-ws", 32],
 ]);
