@@ -1,12 +1,17 @@
-import os from "node:os";
+import path from "node:path";
 import { describe, expect, it, vi } from "vitest";
 import * as runtimeConfig from "../config/config.js";
 import { upsertSessionEntryCore } from "../config/sessions/session-accessor.js";
+import { rewritePreparedTranscriptMessageAtAnchor } from "../config/sessions/session-message-rewrite.js";
+import { readActiveTranscriptEntryAnchorAsync } from "../config/sessions/session-transcript-anchor-read.js";
 import * as sessionTargets from "../config/sessions/targets-runtime.js";
 import * as hostMemory from "../infra/host-memory.js";
 import { resetGatewayWorkAdmission } from "../process/gateway-work-admission.js";
 import { makeResponsesModel } from "./openai-transport-stream.test-harness.js";
-import { promptCacheKeepWarmState } from "./prompt-cache-keep-warm-candidates.js";
+import {
+  notePromptCacheKeepWarmChange,
+  promptCacheKeepWarmState,
+} from "./prompt-cache-keep-warm-candidates.js";
 import {
   readObservedPromptCacheTtlMs,
   readStoredPromptCacheKeepWarm,
@@ -14,6 +19,8 @@ import {
   runPromptCacheKeepWarm,
 } from "./prompt-cache-keep-warm.js";
 import * as sessionForkRun from "./session-fork-run.js";
+import { CHECKPOINT_INSTRUCTION_MARKER } from "./sessions/compaction/checkpoint.js";
+import { checkpointText } from "./sessions/compaction/checkpoint.test-support.js";
 import { AuthStorage, ModelRegistry } from "./sessions/index.js";
 import { withSessionState } from "./sessions/session-manager-fixtures.test-support.js";
 import { SessionManager } from "./sessions/session-manager.js";
@@ -172,37 +179,31 @@ it("recovers an empty prompt cache without loading the model resolver", async ()
   }
 });
 
-it.skipIf(Boolean(process.versions.bun))(
-  "defers keep-warm session recovery until host memory returns",
-  async () => {
-    const recovered = promptCacheKeepWarmState.recovered;
-    promptCacheKeepWarmState.recovered = false;
-    resetGatewayWorkAdmission();
-    vi.spyOn(runtimeConfig, "getRuntimeConfig").mockReturnValue({});
-    const targets = vi
-      .spyOn(sessionTargets, "resolveAllAgentSessionStoreTargetsAsync")
-      .mockResolvedValue([]);
-    vi.spyOn(process, "platform", "get").mockReturnValue("linux");
-    vi.spyOn(process, "constrainedMemory").mockReturnValue(0);
-    vi.spyOn(os, "totalmem").mockReturnValue(353 * 1024 ** 2);
-    const free = vi.spyOn(os, "freemem").mockReturnValue(40 * 1024 ** 2);
-    vi.spyOn(Date, "now").mockReturnValue(10_000);
-    try {
-      const signal = new AbortController().signal;
-      await expect(runPromptCacheKeepWarm(signal)).resolves.toBe(70_000);
-      expect(targets).not.toHaveBeenCalled();
-      expect(promptCacheKeepWarmState.recovered).toBe(false);
+it("defers keep-warm session recovery until host memory returns", async () => {
+  const recovered = promptCacheKeepWarmState.recovered;
+  promptCacheKeepWarmState.recovered = false;
+  resetGatewayWorkAdmission();
+  vi.spyOn(runtimeConfig, "getRuntimeConfig").mockReturnValue({});
+  const targets = vi
+    .spyOn(sessionTargets, "resolveAllAgentSessionStoreTargetsAsync")
+    .mockResolvedValue([]);
+  const pressure = vi.spyOn(hostMemory, "isMemoryPressureHigh").mockReturnValue(true);
+  vi.spyOn(Date, "now").mockReturnValue(10_000);
+  try {
+    const signal = new AbortController().signal;
+    await expect(runPromptCacheKeepWarm(signal)).resolves.toBe(70_000);
+    expect(targets).not.toHaveBeenCalled();
+    expect(promptCacheKeepWarmState.recovered).toBe(false);
 
-      free.mockReturnValue(200 * 1024 ** 2);
-      await expect(runPromptCacheKeepWarm(signal)).resolves.toBe(Infinity);
-      expect(targets).toHaveBeenCalledOnce();
-    } finally {
-      promptCacheKeepWarmState.recovered = recovered;
-      vi.restoreAllMocks();
-      resetGatewayWorkAdmission();
-    }
-  },
-);
+    pressure.mockReturnValue(false);
+    await expect(runPromptCacheKeepWarm(signal)).resolves.toBe(Infinity);
+    expect(targets).toHaveBeenCalledOnce();
+  } finally {
+    promptCacheKeepWarmState.recovered = recovered;
+    vi.restoreAllMocks();
+    resetGatewayWorkAdmission();
+  }
+});
 
 describe("keep-warm eligibility", () => {
   async function seedKeepWarmCandidate(params: {
@@ -214,6 +215,10 @@ describe("keep-warm eligibility", () => {
     agentRuntimeOverride?: string;
     fastMode?: "auto";
     replyTimestamp: number;
+    /** Automation started the last turn: the row's last human interaction is an hour older. */
+    automation?: true;
+    /** Pings an earlier keep-warm series recorded on this idle stretch. */
+    pings?: number;
   }) {
     const scope = {
       agentId: "main",
@@ -224,14 +229,50 @@ describe("keep-warm eligibility", () => {
     await upsertSessionEntryCore(scope, {
       sessionId: params.sessionId,
       updatedAt: params.replyTimestamp,
-      lastInteractionAt: params.replyTimestamp - 1_000,
+      lastInteractionAt: params.replyTimestamp - (params.automation ? 3_600_000 : 1_000),
       modelProvider: "openai",
       model: "gpt-5.6",
       ...(params.agentHarnessId ? { agentHarnessId: params.agentHarnessId } : {}),
       ...(params.agentRuntimeOverride ? { agentRuntimeOverride: params.agentRuntimeOverride } : {}),
       ...(params.fastMode ? { fastMode: params.fastMode } : {}),
+      ...(params.pings
+        ? {
+            promptCacheKeepWarm: {
+              anchorEntryId: "earlier-reply",
+              provider: "openai",
+              model: "gpt-5.6",
+              lastPingAt: params.replyTimestamp - 500,
+              pings: params.pings,
+            },
+          }
+        : {}),
     });
     const manager = SessionManager.open(scope);
+    // Earlier turns give an idle summary history to compact before the kept tail.
+    for (let turn = 0; turn < 3; turn++) {
+      await manager.appendMessageAsync({
+        role: "user",
+        content: `earlier question ${turn}`,
+        timestamp: params.replyTimestamp - 10_000 + turn * 2,
+      });
+      await manager.appendMessageAsync({
+        role: "assistant",
+        content: [{ type: "text", text: `earlier answer ${turn}. `.repeat(200) }],
+        api: "openai-responses",
+        provider: "openai",
+        model: "gpt-5.6",
+        usage: {
+          input: 10,
+          output: 2,
+          cacheRead: 0,
+          cacheWrite: 0,
+          totalTokens: 12,
+          cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+        },
+        stopReason: "stop",
+        timestamp: params.replyTimestamp - 10_000 + turn * 2 + 1,
+      });
+    }
     await manager.appendMessageAsync({
       role: "user",
       content: "hello",
@@ -260,6 +301,8 @@ describe("keep-warm eligibility", () => {
       storePath: params.storePath,
       dueAtMs: params.replyTimestamp + 28 * 60_000,
     });
+    // The reply a series anchors on.
+    return manager.getBranch().at(-1)!.id;
   }
 
   it("skips non-embedded runtimes, auto fast mode, and sessions near the compaction threshold", async () => {
@@ -315,6 +358,341 @@ describe("keep-warm eligibility", () => {
       } finally {
         promptCacheKeepWarmState.candidates.clear();
         promptCacheKeepWarmState.providerBackoffUntil.clear();
+        promptCacheKeepWarmState.recovered = recovered;
+        vi.restoreAllMocks();
+      }
+    });
+  });
+
+  it.each([
+    { name: "a large session after two pings", promptTokens: 160_000, pings: 2, slot: "summary" },
+    {
+      name: "a large automation session",
+      promptTokens: 160_000,
+      pings: 2,
+      automation: true,
+      slot: "summary",
+    },
+    {
+      name: "a large session during its first pings",
+      promptTokens: 160_000,
+      pings: 1,
+      slot: "ping",
+    },
+    { name: "a smaller session", promptTokens: 100_000, pings: 2, slot: "ping" },
+    {
+      name: "a smaller automation session",
+      promptTokens: 100_000,
+      pings: 2,
+      automation: true,
+      slot: "none",
+    },
+    { name: "compaction off", promptTokens: 160_000, pings: 2, compactionOff: true, slot: "ping" },
+    // Idle compaction is opt-in: unset keeps today's prewarm series and interactive gate.
+    {
+      name: "idle compaction unset",
+      promptTokens: 160_000,
+      pings: 2,
+      idleUnset: true,
+      slot: "ping",
+    },
+    {
+      name: "an automation session with idle compaction unset",
+      promptTokens: 160_000,
+      pings: 2,
+      automation: true,
+      idleUnset: true,
+      slot: "none",
+    },
+    {
+      name: "a summary held before idle compaction was turned off",
+      promptTokens: 160_000,
+      pings: 2,
+      idleUnset: true,
+      heldBefore: true,
+      slot: "ping",
+    },
+    {
+      name: "inputs appended through a store alias during generation and validation",
+      promptTokens: 160_000,
+      pings: 2,
+      append: true,
+      slot: "summary",
+    },
+    {
+      name: "a validated summary on a cache miss",
+      promptTokens: 160_000,
+      pings: 2,
+      cacheMiss: true,
+      slot: "summary",
+    },
+    {
+      name: "a rewrite during generation",
+      promptTokens: 160_000,
+      pings: 2,
+      rewrite: true,
+      slot: "summary",
+    },
+    {
+      name: "a cancellation during generation",
+      promptTokens: 160_000,
+      pings: 2,
+      cancel: true,
+      slot: "summary",
+    },
+    {
+      name: "a checked summary without usage",
+      promptTokens: 160_000,
+      pings: 2,
+      noUsage: true,
+      slot: "summary",
+    },
+    {
+      name: "a regenerated summary hits after a miss",
+      promptTokens: 160_000,
+      pings: 2,
+      retryHit: true,
+      slot: "summary",
+    },
+    {
+      name: "a regenerated summary misses after a hit",
+      promptTokens: 160_000,
+      pings: 2,
+      retryHit: false,
+      slot: "summary",
+    },
+    // The cache expires while the summary waits in the runner's queue: nothing is sent.
+    {
+      name: "a summary queued past expiry",
+      promptTokens: 160_000,
+      pings: 2,
+      late: "queued",
+      slot: "summary",
+    },
+    // A summary whose model call started warm finishes after the expiry margin.
+    {
+      name: "a summary still generating at expiry",
+      promptTokens: 160_000,
+      pings: 2,
+      late: "generating",
+      slot: "summary",
+    },
+  ] as const)("gives $name its slot: $slot", async (row) => {
+    await withSessionState("keep-warm-slot", async ({ scope, state: fixtureState }) => {
+      const recovered = promptCacheKeepWarmState.recovered;
+      promptCacheKeepWarmState.recovered = true;
+      promptCacheKeepWarmState.candidates.clear();
+      promptCacheKeepWarmState.providerBackoffUntil.clear();
+      promptCacheKeepWarmState.held.clear();
+      const replyTs = 1_700_000_000_000;
+      const sessionKey = "agent:main:dashboard:slot-session";
+      try {
+        const anchorEntryId = await seedKeepWarmCandidate({
+          storePath: scope.storePath,
+          sessionKey,
+          sessionId: "slot-sid",
+          promptTokens: row.promptTokens,
+          replyTimestamp: replyTs,
+          pings: row.pings,
+          ...("automation" in row ? { automation: true as const } : {}),
+        });
+        if ("heldBefore" in row) {
+          const source = await readActiveTranscriptEntryAnchorAsync({
+            ...scope,
+            sessionKey,
+            sessionId: "slot-sid",
+            entryId: anchorEntryId,
+          });
+          if (!source) {
+            throw new Error("Missing original reply");
+          }
+          promptCacheKeepWarmState.held.set(`main\u0000${sessionKey}`, {
+            source,
+            route: { provider: "openai", model: "gpt-5.6" },
+            expiresAt: replyTs + 30 * 60_000,
+            endedAt: replyTs,
+            result: {
+              summary: "held",
+              firstKeptEntryId: anchorEntryId,
+              tokensBefore: row.promptTokens,
+            },
+          });
+        }
+        vi.spyOn(runtimeConfig, "getRuntimeConfig").mockReturnValue({
+          agents: {
+            defaults: {
+              model: { primary: "openai/gpt-5.6" },
+              compaction: {
+                keepRecentTokens: 100,
+                ...("idleUnset" in row ? {} : { idle: true }),
+                ...("compactionOff" in row ? { enabled: false } : {}),
+              },
+            },
+          },
+        });
+        vi.spyOn(hostMemory, "isMemoryPressureHigh").mockReturnValue(false);
+        const now = vi.spyOn(Date, "now").mockReturnValue(replyTs + 28 * 60_000 + 1_000);
+        const lateAt = replyTs + 3 * 3_600_000;
+        const modelResolver = await import("./embedded-agent-runner/model.js");
+        vi.spyOn(modelResolver, "resolveModelAsync").mockResolvedValue(resolvedTestModel(400_000));
+        vi.spyOn(sessionForkRun, "prepareSessionFork").mockResolvedValue({
+          workspaceDir: fixtureState.workspaceDir,
+        });
+        vi.spyOn(sessionForkRun, "readSessionForkPin").mockResolvedValue({
+          prefix: "stable system",
+          tools: [],
+        });
+        let secondAppend: string | null | undefined;
+        let summaryCall = 0;
+        const controller = new AbortController();
+        const forkSpy = vi
+          .spyOn(sessionForkRun, "runSessionFork")
+          .mockImplementation(async (params, settle) => {
+            summaryCall++;
+            if ("retryHit" in row) {
+              now.mockReturnValue(replyTs + 28 * 60_000 + 1_000 + summaryCall * 10_000);
+            }
+            if ("append" in row) {
+              const writer = await SessionManager.openAsync(params.source);
+              await writer.appendMessageAsync({
+                role: "user",
+                content: "new request",
+                timestamp: Date.now(),
+              });
+              const file = path.parse(params.source.storePath);
+              const alias = `${file.dir}${path.sep}.${path.sep}${file.base}`;
+              const change = { ...params.source, storePath: alias, scope: "transcript" as const };
+              notePromptCacheKeepWarmChange(change, Date.now());
+              const openContext = SessionManager.openModelContextAsync.bind(SessionManager);
+              vi.spyOn(SessionManager, "openModelContextAsync").mockImplementationOnce(
+                async (...args) => {
+                  const view = await openContext(...args);
+                  secondAppend = await writer.appendMessageAsync({
+                    role: "user",
+                    content: "newer request",
+                    timestamp: Date.now(),
+                  });
+                  notePromptCacheKeepWarmChange(change, Date.now());
+                  return view;
+                },
+              );
+            }
+            if ("rewrite" in row) {
+              const writer = await SessionManager.openAsync(params.source);
+              const original = writer
+                .getBranch()
+                .find((entry) => entry.type === "message" && entry.message.role === "user");
+              if (!original) {
+                throw new Error("Missing user input");
+              }
+              const anchor = await readActiveTranscriptEntryAnchorAsync({
+                ...params.source,
+                entryId: original.id,
+              });
+              if (!anchor) {
+                throw new Error("Missing original input anchor");
+              }
+              await rewritePreparedTranscriptMessageAtAnchor(anchor, () => ({
+                role: "user",
+                content: "corrected input",
+                timestamp: Date.now(),
+              }));
+              notePromptCacheKeepWarmChange({ ...params.source, scope: "transcript" }, Date.now());
+            }
+            if ("cancel" in row) {
+              controller.abort();
+            }
+            if ("late" in row && params.cachedReply) {
+              // The runner rechecks the caller at its source fences, including after its queue.
+              if (row.late === "generating") {
+                params.onExecutionPhase?.({ phase: "model_call_started" });
+              }
+              now.mockReturnValue(lateAt);
+              try {
+                params.assertCallerCurrent?.();
+              } catch (error) {
+                return settle({ ok: false, error, cancelled: false });
+              }
+            }
+            return settle({
+              ok: true,
+              result: {
+                meta: {
+                  durationMs: 1,
+                  stopReason: "stop",
+                  finalAssistantMessageRawText: params.cachedReply
+                    ? "retryHit" in row && summaryCall === 1
+                      ? "Missing sections"
+                      : checkpointText({ Goal: "Answer the greeting." })
+                    : "",
+                  agentMeta: {
+                    sessionId: "fork",
+                    provider: "openai",
+                    model: "gpt-5.6",
+                    usage:
+                      "noUsage" in row
+                        ? undefined
+                        : {
+                            input: 10,
+                            cacheRead:
+                              "cacheMiss" in row ||
+                              ("retryHit" in row && row.retryHit !== (summaryCall === 2))
+                                ? 0
+                                : row.promptTokens - 10,
+                            cacheWrite: 0,
+                            output: 5,
+                          },
+                  },
+                },
+              },
+            });
+          });
+
+        await runPromptCacheKeepWarm(controller.signal);
+        const sent = forkSpy.mock.calls.map(([params]) =>
+          params.cachedReply && params.prompt.includes(CHECKPOINT_INSTRUCTION_MARKER)
+            ? "summary"
+            : params.cachePrewarm
+              ? "ping"
+              : "other",
+        );
+        expect(sent).toEqual(
+          row.slot === "none" ? [] : "retryHit" in row ? ["summary", "summary"] : [row.slot],
+        );
+        const held = promptCacheKeepWarmState.held.get(`main\u0000${sessionKey}`);
+        if (
+          row.slot === "summary" &&
+          !("late" in row && row.late === "queued") &&
+          !("rewrite" in row) &&
+          !("cancel" in row)
+        ) {
+          if ("retryHit" in row) {
+            expect(held?.expiresAt).toBe(
+              replyTs + 28 * 60_000 + 1_000 + (row.retryHit ? 20_000 : 10_000) + 30 * 60_000,
+            );
+          }
+          if ("cacheMiss" in row || "noUsage" in row) {
+            expect(held?.expiresAt).toBe(replyTs + 30 * 60_000);
+          }
+          if ("append" in row) {
+            expect(secondAppend).toBeTruthy();
+            now.mockReturnValue(replyTs + 35 * 60_000);
+            await runPromptCacheKeepWarm(new AbortController().signal);
+            expect(forkSpy).toHaveBeenCalledTimes(1);
+            expect(promptCacheKeepWarmState.held.get(`main\u0000${sessionKey}`)).toBe(held);
+          }
+          expect(held?.result.summary).toContain("Answer the greeting.");
+          expect(held?.endedAt).toBe(
+            "late" in row
+              ? lateAt
+              : replyTs + 28 * 60_000 + 1_000 + ("retryHit" in row ? 20_000 : 0),
+          );
+        } else {
+          expect(held).toBeUndefined();
+        }
+      } finally {
+        promptCacheKeepWarmState.candidates.clear();
+        promptCacheKeepWarmState.held.clear();
         promptCacheKeepWarmState.recovered = recovered;
         vi.restoreAllMocks();
       }

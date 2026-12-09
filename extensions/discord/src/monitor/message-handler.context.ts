@@ -563,7 +563,8 @@ export async function buildDiscordMessageProcessContext(params: {
       MessageSids: batchMessageIds,
       MessageSidFirst: batchMessageIds?.[0],
       MessageSidLast: batchMessageIds?.at(-1),
-      ReplyThreading: replyThreading,
+      // A new thread's starter is not a valid native reply target, including after queueing.
+      ReplyThreading: autoThreadContext ? { implicitCurrentMessage: "deny" } : replyThreading,
       GroupThread: ctx.groupThread,
       ...(preflightAudioTranscript !== undefined ? { Transcript: preflightAudioTranscript } : {}),
       GroupSubject: isDirectMessage ? undefined : groupChannel,

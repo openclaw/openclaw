@@ -296,9 +296,10 @@ suite.define(() => {
           element.addEventListener("overlay-after-hide", () => resolve(), { once: true });
         }),
     );
-    // The name now opens the agent picker; use the visible, noninteractive avatar
-    // to prove outside-pointer dismissal without opening a sibling menu.
-    await page.locator(".agent-chat__welcome-avatar").click();
+    // The avatar and name both open the agent picker. Click the composer to
+    // exercise outside-pointer dismissal without opening another picker.
+    const message = page.locator(".new-session-page__message");
+    await message.click();
     await afterPointerHide;
     expect(await agentPicker.locator(".agent-select__trigger").getAttribute("aria-expanded")).toBe(
       "false",
@@ -306,7 +307,6 @@ suite.define(() => {
     await expect
       .poll(() => checkoutSelect.evaluate((element) => element.matches(":popover-open")))
       .toBe(false);
-    const message = page.locator(".new-session-page__message");
     await message.fill("/");
     const slashMenu = page.locator("#chat-new-session-slash-menu-listbox");
     await pollLocatorText(slashMenu).toContain("/status");

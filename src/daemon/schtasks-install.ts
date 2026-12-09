@@ -28,7 +28,6 @@ import {
   buildTaskScript,
   encodeWindowsLauncherScript,
   findExistingGatewayStartupEntry,
-  quoteSchtasksArg,
   readScheduledTaskCommand,
   resolveStartupEntryPath,
   resolveTaskLauncherScriptPath,
@@ -341,7 +340,6 @@ export async function installScheduledTask(
         ]);
         return passwordTaskActivation;
       }
-      const quotedLaunchPath = quoteSchtasksArg(taskLaunchPath);
       let expectedXml = buildScheduledTaskXml({
         taskDescription,
         taskUser: resolveTaskUser(activationEnv),
@@ -356,22 +354,8 @@ export async function installScheduledTask(
           "Task",
         );
       }
-      let updating = registration?.registered ?? (await isRegisteredScheduledTask(activationEnv));
-      if (updating && !definitionTransaction) {
-        // Ordinary installs retain their existing /Change failure and Startup fallback contract.
-        assertGatewayServiceUpdateCurrent();
-        const change = await execSchtasks(["/Change", "/TN", taskName, "/TR", quotedLaunchPath]);
-        if (change.code === 124) {
-          registration?.retainRecovery();
-          throw new Error("Scheduled Task registration change did not confirm completion.");
-        }
-        updating = change.code === 0;
-        if (updating) {
-          // This changes the registration before XML publication can fail.
-          await registration?.recordRegistration();
-        }
-      }
-
+      // A denied XML must leave an existing task whole: its launcher already starts the new script.
+      const updating = registration?.registered ?? (await isRegisteredScheduledTask(activationEnv));
       // Re-apply the full XML so existing tasks inherit both false battery flags.
       // The CLI flag form cannot set these and kills the Gateway when a laptop unplugs.
       const xmlPath = await writeTaskXmlTempFile(expectedXml);
@@ -388,13 +372,18 @@ export async function installScheduledTask(
           throw new Error("Scheduled Task registration did not confirm completion.");
         }
         if (create.code !== 0 && updating) {
-          const detail = (create.stderr || create.stdout).trim() || "unknown error";
+          const detail =
+            (create.stderr || create.stdout).trim().replace(/\.$/u, "") || "unknown error";
+          // Windows lets only an elevated token register a boot trigger or an S4U principal.
+          const next = expectedXml.includes("<BootTrigger>")
+            ? "Windows registers a task that starts at boot only from an elevated terminal; rerun this command from a terminal opened with Run as administrator."
+            : "Inspect Task Scheduler and retry the service installation.";
           // Transactional repair must compensate; ordinary installs keep best-effort activation.
           if (definitionTransaction) {
-            throw new Error(`Scheduled Task definition upgrade failed: ${detail}`);
+            throw new Error(`Scheduled Task definition upgrade failed: ${detail}. ${next}`);
           }
           warn?.(
-            `Scheduled Task ${taskName} launch command was refreshed, but XML settings (including battery settings) were not: ${detail}. Inspect Task Scheduler and retry the service installation to refresh those settings.`,
+            `Scheduled Task ${taskName} was left unchanged and still starts the refreshed task script, but its settings (including battery settings) were not updated: ${detail}. ${next}`,
           );
         } else if (create.code === 0) {
           await definitionTransaction?.taskWritten(expectedXml);
@@ -598,6 +587,12 @@ export async function uninstallScheduledTask({
         : probeScheduledTaskExists(taskName);
   if (exists === null) {
     throw new Error(`Could not verify whether Scheduled Task ${taskName} exists.`);
+  }
+  if (!exists && shouldManageGatewayListenerPort(env) && (await isStartupEntryInstalled(env))) {
+    const runtime = await resolveControllableFallbackRuntime(env);
+    if (runtime.status !== "stopped") {
+      throw new Error("Windows login item is still running; stop it before uninstalling.");
+    }
   }
   if (exists) {
     const deletion = await execSchtasks(["/Delete", "/F", "/TN", taskName]);

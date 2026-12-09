@@ -12,6 +12,8 @@ import {
   compactionDeadlineAt,
   compactWithSafetyTimeout,
 } from "../embedded-agent-runner/compaction-safety-timeout.js";
+import { matchesIdleCompactionHistory } from "../prompt-cache-idle-compaction.js";
+import type { PromptCacheIdleCompaction } from "../prompt-cache-keep-warm-candidates.js";
 import { estimateContextTokens, type CompactionResult } from "../runtime/index.js";
 import { AgentSessionInspection } from "./agent-session-inspection.js";
 import { agentSessionRunWarmCompaction, type AgentSessionConfig } from "./agent-session-types.js";
@@ -99,11 +101,12 @@ export abstract class AgentSessionCompaction extends AgentSessionInspection {
   /**
    * Resolves to the committed compaction, or undefined when nothing was written. Without
    * `summary` (a request over the window) the checkpoint comes from the cold variant. Each
-   * summary request, warm or cold, runs under `timeoutMs`.
+   * summary request, warm or cold, runs under `timeoutMs`. `precomputed` (an idle summary
+   * generated while the cache was warm) replaces generation only; everything else runs.
    */
   async [agentSessionRunWarmCompaction](
     summary: WarmCheckpointSummary | undefined,
-    options: { timeoutMs: number; hooksHandled?: boolean },
+    options: { timeoutMs: number; hooksHandled?: boolean; precomputed?: PromptCacheIdleCompaction },
   ): Promise<{ result: CompactionResult; tokensAfter: number } | undefined> {
     return await this.completeAutoCompaction({ summary, ...options });
   }
@@ -232,6 +235,8 @@ export abstract class AgentSessionCompaction extends AgentSessionInspection {
     onSummaryReady?: () => void;
     /** Warm variant: the session's next request plus the instruction; absent runs cold only. */
     warmSummary?: WarmCheckpointSummary;
+    /** An idle summary generated earlier from this branch; generation is skipped. */
+    precomputed?: PromptCacheIdleCompaction;
     /** Deadline for each summary request; a timed-out request fails like any other reply. */
     summaryTimeoutMs?: number;
   }): Promise<CompactionWorkOutcome> {
@@ -340,6 +345,7 @@ export abstract class AgentSessionCompaction extends AgentSessionInspection {
       }
     }
 
+    compactionResult ??= options.precomputed?.result;
     if (!compactionResult) {
       const { systemPrompt, tools } = this.agent.state;
       const fixedTokens = createCompactionRequestBudget({
@@ -433,6 +439,10 @@ export abstract class AgentSessionCompaction extends AgentSessionInspection {
     // complete result before commit, without modifying an already audited artifact.
     const { firstKeptEntryId } = completedCompaction;
     const firstKeptIndex = pathEntries.findIndex((entry) => entry.id === firstKeptEntryId);
+    // An idle summary was generated earlier; the history it keeps must still be on this branch.
+    if (completedCompaction === options.precomputed?.result && firstKeptIndex < 0) {
+      throw new Error("The idle summary's kept history is no longer on the current branch.");
+    }
     if (pendingEntryIndex >= 0 && (firstKeptIndex < 0 || firstKeptIndex > pendingEntryIndex)) {
       throw new Error("Compaction must retain the unprocessed pending user request.");
     }
@@ -459,15 +469,30 @@ export abstract class AgentSessionCompaction extends AgentSessionInspection {
       // Revalidate after admission too. In-memory transcripts have no SQLite
       // writer fence, and cancellation must not publish a replaced context.
       assertContextReplacementActive?.();
+      const idle = options.precomputed;
+      if (
+        idle &&
+        completedCompaction === idle.result &&
+        !matchesIdleCompactionHistory(
+          idle,
+          this.sessionManager.getSessionTarget(),
+          this.sessionManager,
+          this.sessionManager.getBranch(),
+        )
+      ) {
+        return undefined;
+      }
       const replacementMessages = sanitizeCompactionReplayMessages(
         projectReplacement(completedCompaction, completedCompaction.summary),
       );
-      const tokensAfter = requestBudget
-        ? estimateCompactedRequestTokens(replacementMessages, {
-            ...requestBudget,
-            pendingTokens: 0,
-          })
-        : estimateContextTokens(replacementMessages).tokens;
+      const estimateTokensAfter = (messages: AgentMessage[]) =>
+        requestBudget
+          ? estimateCompactedRequestTokens(messages, {
+              ...requestBudget,
+              pendingTokens: 0,
+            })
+          : estimateContextTokens(messages).tokens;
+      const tokensAfter = estimateTokensAfter(replacementMessages);
       const assertCommitCurrent = () => {
         options.signal.throwIfAborted();
         const controller = isManual
@@ -495,12 +520,13 @@ export abstract class AgentSessionCompaction extends AgentSessionInspection {
       const sessionContext = this.sessionManager.buildSessionContext();
       // Publish the committed replacement and accounting together after its receipt.
       this.agent.state.messages = sanitizeCompactionReplayMessages(sessionContext.messages);
+      const committedTokensAfter = estimateTokensAfter(this.agent.state.messages);
       onContextReplaced?.(
-        tokensAfter,
+        committedTokensAfter,
         completedCompaction.tokensBefore,
         completedCompaction.details,
       );
-      return { entryId, tokensAfter };
+      return { entryId, tokensAfter: committedTokensAfter };
     });
     if (committed === undefined) {
       return { status: "aborted" };
@@ -524,6 +550,7 @@ export abstract class AgentSessionCompaction extends AgentSessionInspection {
     summary?: WarmCheckpointSummary;
     timeoutMs: number;
     hooksHandled?: boolean;
+    precomputed?: PromptCacheIdleCompaction;
   }): Promise<{ result: CompactionResult; tokensAfter: number } | undefined> {
     const settings = this.settingsManager.getCompactionSettings();
     const hooksHandled: { hooksHandled?: true } = warm.hooksHandled ? { hooksHandled: true } : {};
@@ -542,6 +569,7 @@ export abstract class AgentSessionCompaction extends AgentSessionInspection {
         signal: abortController.signal,
         summaryTimeoutMs: warm.timeoutMs,
         ...(warm.summary ? { warmSummary: warm.summary } : {}),
+        ...(warm.precomputed ? { precomputed: warm.precomputed } : {}),
       });
       if (outcome.status !== "completed") {
         this.emit({

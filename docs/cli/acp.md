@@ -120,6 +120,7 @@ openclaw acp client --server "node" --server-args openclaw.mjs acp --url ws://12
 
 Permission model (client debug mode):
 
+- Exec approval requests include a single-line command and host preview in the title and the full details in text content. The debug client prints the command and host before asking for approval, escaping terminal control characters.
 - Auto-approval is allowlist-based and applies only to trusted core tool IDs.
 - `read` auto-approval is scoped to the current working directory (`--cwd` when set).
 - ACP only auto-approves narrow readonly classes: scoped `read` calls under the active cwd, plus readonly search tools (`search`, `web_search`, `memory_search`). Unknown/non-core tools, out-of-scope reads, exec-capable tools, control-plane tools, mutating tools, and interactive flows always require explicit prompt approval.

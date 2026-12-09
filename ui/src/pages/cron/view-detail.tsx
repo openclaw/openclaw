@@ -91,7 +91,11 @@ export function DetailView(
           selectedJob={selectedJob()}
         />
         <AdminRequired {...props} />
-        <ErrorBanner error={props.error} reads={editing() ? props.reads : undefined} />
+        <ErrorBanner
+          error={props.error}
+          statusError={props.statusError}
+          reads={editing() ? props.reads : undefined}
+        />
         <NoticeBanner notice={props.notice} />
         <Show when={selectedJob()?.reauthorizationRequired}>
           <InlineAlert tone="warning">{t("cron.attention.reauthorizationNotice")}</InlineAlert>
