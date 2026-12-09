@@ -25,6 +25,7 @@ describe("summarizeStringEntries", () => {
   it.each([
     [-1, "third (+2)"],
     [0, "third (+2)"],
+    [0.5, "third (+2)"],
     [2.75, "third, first (+1)"],
   ] as const)("samples in input order with a finite limit of %s", (limit, expected) => {
     expect(summarizeStringEntries({ entries: ["third", "first", "second"], limit })).toBe(expected);
