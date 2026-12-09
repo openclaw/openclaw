@@ -12,6 +12,7 @@ import {
 } from "../config/sessions/session-transcript-writer-claim-error.js";
 import { WorkerSessionAlreadyAttachedError } from "../gateway/worker-environments/session-attachment.js";
 import {
+  isTransientStateDatabaseVerificationError,
   StateDatabaseAccessError,
   StateDatabaseAdmissionPendingError,
   StateDatabaseMaintenanceScopeError,
@@ -86,22 +87,46 @@ function roundTrip(error: Error): Error {
 }
 
 it.each([
-  [new StateDatabaseAccessError("state access refused"), false],
-  [new StateDatabaseMaintenanceScopeError("/fixture/state.sqlite"), false],
-  [new StateDatabaseAdmissionPendingError("/fixture/state.sqlite", "schema pending"), true],
-  [new StateDatabaseOfflineMaintenanceError("/fixture/state.sqlite", "maintenance pending"), true],
-] as const)("preserves state access identity and retry classification: %s", (error, retryable) => {
-  const decoded = roundTrip(error);
-  expect(decoded).toBeInstanceOf(StateDatabaseAccessError);
-  expect(isStateDatabaseMaintenanceContention(decoded)).toBe(retryable);
-  if ("databasePath" in error) {
-    expect(decoded).toMatchObject({ databasePath: error.databasePath });
-  }
-  expect(isStateDatabaseMaintenanceContention(new AggregateError([decoded]))).toBe(retryable);
-  expect(
-    isStateDatabaseMaintenanceContention(new AggregateError([decoded, new Error("other")])),
-  ).toBe(false);
-});
+  [new StateDatabaseAccessError("state access refused"), false, false],
+  [
+    new StateDatabaseAccessError("owner file temporarily unreadable", {
+      cause: Object.assign(new Error("file table overflow"), { code: "ENFILE" }),
+    }),
+    false,
+    true,
+  ],
+  [
+    new StateDatabaseAccessError("owner file permission denied", {
+      cause: Object.assign(new Error("permission denied"), { code: "EACCES" }),
+    }),
+    false,
+    false,
+  ],
+  [new StateDatabaseMaintenanceScopeError("/fixture/state.sqlite"), false, false],
+  [new StateDatabaseAdmissionPendingError("/fixture/state.sqlite", "schema pending"), true, false],
+  [
+    new StateDatabaseOfflineMaintenanceError("/fixture/state.sqlite", "maintenance pending"),
+    true,
+    false,
+  ],
+] as const)(
+  "preserves state access identity and retry classification: %s",
+  (error, maintenanceRetryable, transientVerification) => {
+    const decoded = roundTrip(error);
+    expect(decoded).toBeInstanceOf(StateDatabaseAccessError);
+    expect(isStateDatabaseMaintenanceContention(decoded)).toBe(maintenanceRetryable);
+    expect(isTransientStateDatabaseVerificationError(decoded)).toBe(transientVerification);
+    if ("databasePath" in error) {
+      expect(decoded).toMatchObject({ databasePath: error.databasePath });
+    }
+    expect(isStateDatabaseMaintenanceContention(new AggregateError([decoded]))).toBe(
+      maintenanceRetryable,
+    );
+    expect(
+      isStateDatabaseMaintenanceContention(new AggregateError([decoded, new Error("other")])),
+    ).toBe(false);
+  },
+);
 
 it("shares the state access error family across module copies", async () => {
   vi.resetModules();

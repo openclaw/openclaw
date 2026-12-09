@@ -19,6 +19,10 @@ import {
 import { acquireGatewayLock } from "./gateway-lock.js";
 import { readGatewayOwnerLease } from "./gateway-owner-lease.js";
 import {
+  isTransientStateDatabaseVerificationError,
+  StateDatabaseAccessError,
+} from "./gateway-state-owner-errors.js";
+import {
   StateDatabaseAdmissionPendingError,
   StateDatabaseMaintenanceScopeError,
   StateDatabaseOfflineMaintenanceError,
@@ -812,6 +816,31 @@ describe("Gateway state ownership", () => {
         fs.rmSync(pathname, { force: true });
       }
       expect(() => assertStateDatabaseAccessAllowed(databasePath)).not.toThrow();
+    },
+  );
+
+  it.each([
+    ["ENFILE", true],
+    ["EMFILE", true],
+    ["EACCES", false],
+  ] as const)(
+    "classifies persisted owner-file read error %s as transient=%s",
+    (code, expectedTransient) => {
+      const pathname = resolveGatewayStateOwnerPath(databasePath);
+      const readSpy = vi.spyOn(fs, "readFileSync").mockImplementationOnce(() => {
+        throw Object.assign(new Error(`synthetic ${code}`), { code });
+      });
+      let caught: unknown;
+      try {
+        assertStateDatabaseAccessAllowed(databasePath);
+      } catch (error) {
+        caught = error;
+      } finally {
+        expect(readSpy).toHaveBeenCalledWith(pathname, "utf8");
+        readSpy.mockRestore();
+      }
+      expect(caught).toBeInstanceOf(StateDatabaseAccessError);
+      expect(isTransientStateDatabaseVerificationError(caught)).toBe(expectedTransient);
     },
   );
 });

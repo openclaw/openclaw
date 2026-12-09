@@ -1,3 +1,4 @@
+import { extractErrorCode } from "@openclaw/normalization-core/error-coercion";
 import { resolveGlobalSingleton } from "../shared/global-singleton.js";
 import type { LockPayload } from "./gateway-lock-payload.js";
 
@@ -109,4 +110,25 @@ export function isStateDatabaseAdmissionRefusal(error: unknown) {
     error instanceof StateDatabaseAdmissionPendingError ||
     error instanceof StateDatabaseOfflineMaintenanceError
   );
+}
+
+const TRANSIENT_STATE_OWNER_VERIFICATION_CODES = new Set([
+  "ENFILE",
+  "EMFILE",
+  "EAGAIN",
+  "EWOULDBLOCK",
+  "EBUSY",
+  "EINTR",
+]);
+
+/** Pre-write owner-file read failures from transient OS pressure, never ownership refusals. */
+export function isTransientStateDatabaseVerificationError(error: unknown): boolean {
+  if (
+    !(error instanceof StateDatabaseAccessError) ||
+    Object.getPrototypeOf(error) !== StateDatabaseAccessError.prototype
+  ) {
+    return false;
+  }
+  const causeCode = extractErrorCode(error.cause);
+  return causeCode !== undefined && TRANSIENT_STATE_OWNER_VERIFICATION_CODES.has(causeCode);
 }

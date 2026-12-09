@@ -1,5 +1,7 @@
 import { setTimeout as delay } from "node:timers/promises";
+import { isTransientStateDatabaseVerificationError } from "../../infra/gateway-state-owner-errors.js";
 import { isSqliteLockError } from "../../infra/sqlite-error-diagnostics.js";
+import { hasSqliteWorkerOutcomeUnknown } from "../../infra/sqlite-worker-error.js";
 import { trackAsyncWork } from "../../shared/async-work-scope.js";
 import { captureOpenClawStateWorkerContext } from "../../state/openclaw-state-worker-context.js";
 import { executeOpenClawStateWorker } from "../../state/openclaw-state-worker-store.js";
@@ -29,6 +31,13 @@ type CompletedCronRunOutcomeFinalizationOptions = {
   onReceiptSettlement?: (settlement: Promise<void>) => void;
 };
 
+function isRetryableCronFinalizationError(error: unknown): boolean {
+  return (
+    !hasSqliteWorkerOutcomeUnknown(error) &&
+    (isSqliteLockError(error) || isTransientStateDatabaseVerificationError(error))
+  );
+}
+
 async function retryContendedFinalization<T>(
   write: () => Promise<T>,
   canRetry: () => boolean,
@@ -37,10 +46,13 @@ async function retryContendedFinalization<T>(
     try {
       return await write();
     } catch (error) {
-      if (!isSqliteLockError(error) || !canRetry()) {
+      if (!isRetryableCronFinalizationError(error) || !canRetry()) {
         throw error;
       }
       await delay(250);
+      if (!canRetry()) {
+        throw error;
+      }
     }
   }
 }
