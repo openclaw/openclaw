@@ -96,6 +96,10 @@ it("publishes one source selector for a Memory completion across provider schema
         : {}),
     });
     expect(Check(schema, mixed)).toBe(false);
+    expect(
+      Check(schema, { operation: "complete", file, sha256, excerpt, items, row: mixed.row }),
+    ).toBe(false);
+    expect(Check(schema, { operation: "complete", file: [file, row], items })).toBe(false);
     expect(Check(schema, { operation: "complete", file, sha256, excerpt, items })).toBe(true);
     expect(Check(schema, { operation: "complete", file: row, items: rowItems })).toBe(true);
   }

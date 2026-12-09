@@ -390,11 +390,11 @@ export function createKnowledgeService(
         const tool = context.tool;
         const selection = tool.toolBindings?.knowledge_scribe;
         const reference = "file" in input ? input.file : undefined;
-        const file =
+        const selectedFile =
           typeof reference === "string"
             ? { path: reference, sha256: "sha256" in input ? input.sha256 : undefined }
             : reference;
-        const sourcePath = file?.path;
+        const sourcePath = selectedFile?.path;
         const passage = ("passage" in input ? input.passage : undefined) ?? 1;
         let finishedPassage: number | undefined;
         const observe = tool.toolBindings?.knowledge_memory_import_progress;
@@ -443,7 +443,7 @@ export function createKnowledgeService(
             const listedRow = sourcePath?.startsWith("lancedb:")
               ? await resolveListedMemoryRow(sourcePath, passage, observe)
               : undefined;
-            const sourceFile: CheckedMemorySource | undefined = listedRow ?? file;
+            const sourceFile: CheckedMemorySource | undefined = listedRow ?? selectedFile;
             observedFile = sourceFile;
             const checkpointHash = input.operation === "complete" ? sourceFile?.sha256 : undefined;
             let row: LanceDbMemorySource | undefined;

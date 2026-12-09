@@ -106,14 +106,19 @@ const save = Type.Object(
 export const MemoryImportProgressInput = Type.Union([check, complete, save]);
 const present = Type.Unknown();
 const optional = Type.Optional(present);
-const publication = (operation: TSchema, file: TSchema, fields: TProperties) =>
-  Type.Object({ operation, file, ...fields }, { additionalProperties: false });
+// Some providers drop additionalProperties. The retired row key cannot name a second source.
+const retiredRow = Type.Optional(Type.Null());
+const allowedFields = (properties: TProperties) =>
+  Type.Object({ ...properties, row: retiredRow }, { additionalProperties: false });
+const publication = (operation: TSchema, path: TSchema, properties: TProperties) =>
+  allowedFields({ operation, file: path, ...properties });
 const finish = complete.properties.operation;
 // Provider adapters flatten operation variants. Declare the scalar file path on the shared object.
 export const SelectedMemoryImportProgressInput = Type.Object(
   {
     operation: Type.Enum(["check", "lancedb", "save", "complete"], { type: "string" }),
     file: Type.Optional(Type.String({ description: "One workspace path or listed lancedb:<id>." })),
+    row: retiredRow,
     files: check.properties.files,
     cursor: Type.Optional(cursor),
     sha256: Type.Optional(hash),
@@ -125,8 +130,8 @@ export const SelectedMemoryImportProgressInput = Type.Object(
   {
     additionalProperties: false,
     anyOf: [
-      check,
-      lanceDb,
+      allowedFields(check.properties),
+      allowedFields(lanceDb.properties),
       publication(save.properties.operation, MemoryImportPath, {
         sha256: optional,
         excerpt: present,

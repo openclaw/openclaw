@@ -63,6 +63,7 @@ it("entry retains native tools, denies untrusted provider callers and prompt hon
     toolsFor(scope).find((tool) => tool.name === memoryTool)!.parameters;
   const selected = params({ kind: "memory", sources: ["memory-md", "dreams"] });
   const fileOnly = { operation: "complete", file: "MEMORY.md", sha256: bare.file.sha256 };
+  expect(Check(selected, bare)).toBe(false);
   expect(Check(selected, fileOnly)).toBe(false);
   expect(Check(selected, { ...fileOnly, file: "DREAMS.md" })).toBe(true);
   expect(Check(params("memory"), bare)).toBe(true);
@@ -569,7 +570,6 @@ it("keeps a saved decision’s original date and category alongside its explicit
   expect(
     Check(SelectedMemoryImportProgressInput, {
       ...complete,
-      file: rowRef,
       sha256: "a".repeat(64),
     }),
   ).toBe(false);
