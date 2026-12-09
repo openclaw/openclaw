@@ -13,8 +13,9 @@ const enPluginManagement = {
       "This plugin action is currently unavailable. Try again from the current view.",
     activationTimedOut:
       "The plugin’s interface took too long to load. Check the plugin and select Retry.",
-    settingsTimedOut: "This part of the plugin took too long to load.",
-    settingsLoadFailed: "Couldn’t show this part of the plugin.",
+    settingsTimedOut:
+      "This part of the plugin took too long to load. Reload the page to try again.",
+    settingsLoadFailed: "Couldn’t show this part of the plugin. Reload the page to try again.",
     sessionRecentMessages: "Recent messages",
     sessionHistoryUnavailable: "Couldn’t load session history. Try again.",
     sessionHistoryEmpty: "No recent messages yet.",
