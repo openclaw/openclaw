@@ -82,6 +82,7 @@ it("merges sidecar consolidation without lending its recall authorization", () =
     recallToolNames: ["memory_search", "memory_get"],
     deterministicRecallToolName: "memory_search",
     supportsPrivateTranscriptRecall: true,
+    supportsConversationTranscriptRecall: true,
   });
   const owner = selected();
   expect(owner).toMatchObject({ pluginId: "acme-memory", memorySlotSelected: true });

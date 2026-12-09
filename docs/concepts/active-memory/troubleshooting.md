@@ -38,7 +38,8 @@ failed condition identifies the next thing to check:
 - `no-recall-tools`: the memory provider has not declared its trigger recall tools.
 - `recall-tool-not-allowed`: check the parent agent's tool policy and, for legacy
   recall, `config.toolsAllow`.
-- `not-private-destination`: use a direct or explicit private conversation.
+- `not-private-destination`: groups/channels use room-local deep recall rather
+  than the private trusted-trigger lane.
 - `chat-id-not-allowed`: check `config.allowedChatIds` and `config.deniedChatIds`.
 
 If memory hits are noisy, tighten `maxSummaryChars`. If active memory is too
@@ -53,8 +54,8 @@ active-memory bugs. The default `memory-core` path uses `memory_search` and
 `memory_get`; the `memory-lancedb` slot uses `memory_recall`. If you use another
 memory plugin, confirm `config.toolsAllow` names the tools that plugin actually
 registers. Remember across conversations is narrower: the current memory
-provider must support OpenClaw's protected same-agent/private-session recall
-path.
+provider must support OpenClaw's protected same-agent transcript recall
+path. Providers declaring only private transcript support retain private-only recall.
 
 <AccordionGroup>
   <Accordion title="Registered recall tools return `status=policy-disabled`">

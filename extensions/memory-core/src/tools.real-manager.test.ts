@@ -393,50 +393,76 @@ describe("memory_search real manager", () => {
     });
   });
 
-  it("backfills visible sessions with one bounded query embedding", async () => {
-    const cfg = createConfig({ sources: ["sessions"], sessionMemory: true, vectorEnabled: false });
-    cfg.memory = { ...cfg.memory, citations: "off" };
-    cfg.tools = { ...cfg.tools, sessions: { visibility: "self" } };
-    const anchorSessionKey = "agent:main:telegram:direct:owner";
+  it.each(["private", "group", "channel"] as const)(
+    "backfills visible %s conversations with one bounded query embedding",
+    async (audience) => {
+      const cfg = createConfig({
+        sources: ["sessions"],
+        sessionMemory: true,
+        vectorEnabled: false,
+      });
+      cfg.memory = { ...cfg.memory, citations: "off" };
+      cfg.tools = { ...cfg.tools, sessions: { visibility: "self" } };
+      const anchorSessionKey = `agent:main:telegram:${audience === "private" ? "direct" : audience}:owner`;
 
-    await fixture.seedSessionTranscript({
-      sessionId: "current",
-      sessionKey: anchorSessionKey,
-      messages: [],
-    });
-    for (const [sessionId, sessionKey, content] of [
-      ["hidden-a", "agent:main:discord:group:hidden-a", "alpha alpha alpha hidden group a"],
-      ["hidden-b", "agent:main:discord:group:hidden-b", "alpha alpha alpha hidden group b"],
-      ["visible-a", "agent:main:telegram:direct:visible-a", "alpha beta visible private a"],
-      ["visible-b", "agent:main:telegram:direct:visible-b", "alpha beta visible private b"],
-    ] as const) {
-      await session(sessionId, content, "assistant", sessionKey);
-    }
+      await fixture.seedSessionTranscript({
+        sessionId: "current",
+        sessionKey: anchorSessionKey,
+        messages:
+          audience === "private"
+            ? []
+            : [
+                {
+                  role: "assistant",
+                  content: "alpha beta current room decision",
+                  timestamp: "2026-08-30T09:00:00.000Z",
+                },
+              ],
+      });
+      for (const [sessionId, sessionKey, content] of [
+        ["hidden-a", "agent:main:discord:group:hidden-a", "alpha alpha alpha hidden group a"],
+        ["hidden-b", "agent:main:discord:group:hidden-b", "alpha alpha alpha hidden group b"],
+        ["visible-a", "agent:main:telegram:direct:visible-a", "alpha beta visible private a"],
+        ["visible-b", "agent:main:telegram:direct:visible-b", "alpha beta visible private b"],
+      ] as const) {
+        await session(sessionId, content, "assistant", sessionKey);
+      }
 
-    await indexedManager(cfg);
+      await indexedManager(cfg);
 
-    const result = await searchTool(cfg, {
-      agentSessionKey: `${anchorSessionKey}:active-memory:abcdef123456`,
-      conversationRecall: {
-        anchorSessionKey,
-        scope: "same-agent-private",
+      const result = await searchTool(cfg, {
+        agentSessionKey: `${anchorSessionKey}:active-memory:abcdef123456`,
+        conversationRecall: {
+          anchorSessionKey,
+          scope: audience === "private" ? "same-agent-private" : "conversation",
+          corpus: "sessions",
+        },
+      }).execute("real-manager-visible-backfill", {
+        query: "alpha",
         corpus: "sessions",
-      },
-    }).execute("real-manager-visible-backfill", {
-      query: "alpha",
-      corpus: "sessions",
-      maxResults: 2,
-    });
-    expect(result.details).toMatchObject({
-      results: expect.arrayContaining([
-        expect.objectContaining({ snippet: expect.stringContaining("visible private a") }),
-        expect.objectContaining({ snippet: expect.stringContaining("visible private b") }),
-      ]),
-      debug: { hits: 2, candidateHits: 4, withheldHits: 2, searchWindow: 200 },
-    });
-    expect(result.details).toHaveProperty("results.length", 2);
-    expect(provider).toMatchObject({ embedQueryCalls: 1, embeddedQueryTexts: ["alpha"] });
-  });
+        maxResults: 2,
+      });
+      expect(result.details).toMatchObject({
+        results:
+          audience === "private"
+            ? expect.arrayContaining([
+                expect.objectContaining({ snippet: expect.stringContaining("visible private a") }),
+                expect.objectContaining({ snippet: expect.stringContaining("visible private b") }),
+              ])
+            : [
+                expect.objectContaining({
+                  snippet: expect.stringContaining("current room decision"),
+                }),
+              ],
+        debug: {
+          hits: audience === "private" ? 2 : 1,
+          withheldHits: audience === "private" ? 2 : 4,
+        },
+      });
+      expect(result.details).toHaveProperty("results.length", audience === "private" ? 2 : 1);
+      expect(provider).toMatchObject({ embedQueryCalls: 1, embeddedQueryTexts: ["alpha"] });
+    },
+  );
 
   it.each(["keyword deadline", "managed cold start"] as const)(
     "keeps recall usable after a %s",

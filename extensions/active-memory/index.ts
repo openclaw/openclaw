@@ -399,6 +399,9 @@ export default definePluginEntry({
             const deterministicRecallToolName = memoryCapability?.deterministicRecallToolName;
             const chatType = resolveChatType(destinationContext);
             const privateDestination = chatType === "direct" || chatType === "explicit";
+            const sharedDestination = chatType === "group" || chatType === "channel";
+            const supportsConversationRecall =
+              memoryCapability?.supportsConversationTranscriptRecall === true;
             const chatIdAllowed = isAllowedChatId(invocationConfig, destinationContext);
             const activeMemoryConfigured = isEnabledForAgent(invocationConfig, effectiveAgentId);
             let laneOne: { context?: string; hasStrongHit: boolean; injectedCount: number } = {
@@ -522,11 +525,14 @@ export default definePluginEntry({
               invocationConfig.enabled &&
               resolvedSessionKey &&
               resolveRememberAcrossConversations(liveConfig, effectiveAgentId) &&
-              privateDestination &&
+              (privateDestination ||
+                (supportsConversationRecall && sharedDestination && !activeMemoryAllowed)) &&
               chatIdAllowed,
             );
             const productRecallEligible =
-              productRecallRequested && memoryCapability?.supportsPrivateTranscriptRecall === true;
+              productRecallRequested &&
+              (supportsConversationRecall ||
+                memoryCapability?.supportsPrivateTranscriptRecall === true);
             if (productRecallRequested && !productRecallEligible) {
               warnProductRecallSkipOnce(
                 `unsupported:${memorySlot ?? ""}:${effectiveAgentId}`,
@@ -567,7 +573,11 @@ export default definePluginEntry({
               productRecallAllowed && resolvedSessionKey
                 ? {
                     anchorSessionKey: resolvedSessionKey,
-                    scope: "same-agent-private",
+                    scope: sharedDestination
+                      ? "conversation"
+                      : supportsConversationRecall && ctx.memoryAudience?.kind === "owner-private"
+                        ? "same-agent"
+                        : "same-agent-private",
                     corpus: activeMemoryAllowed ? "configured" : "sessions",
                   }
                 : undefined;

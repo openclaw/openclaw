@@ -131,6 +131,35 @@ describe("filterMemorySearchHitsBySessionVisibility", () => {
     expect(filtered).toEqual([hit]);
   });
 
+  it.each(["direct", "group", "channel"] as const)(
+    "recalls eligible history into a %s conversation without crossing room boundaries",
+    async (chatType) => {
+      const anchor = `agent:main:telegram:${chatType}:current`;
+      combinedSessionStore = {
+        [anchor]: entry("current", 4, { chatType }),
+        "agent:main:telegram:group:team": entry("team", 3, { chatType: "group" }),
+        "agent:main:slack:channel:project": entry("project", 2, { chatType: "channel" }),
+        "agent:main:telegram:direct:owner": directEntry("private", 1),
+        "agent:peer:telegram:group:other": entry("other", 1, { chatType: "group" }),
+      };
+      const room = searchHit("sessions/current.jsonl", "sessions", "current room decision");
+      const group = searchHit("sessions/team.jsonl", "sessions", "group decision");
+      const channel = searchHit("sessions/project.jsonl", "sessions", "channel decision");
+      const direct = searchHit("sessions/private.jsonl", "sessions", "private decision");
+      const peer = searchHit("sessions/peer/other.jsonl", "sessions", "another agent's group");
+      const filtered = await filter([room, group, channel, direct, peer], {
+        requesterSessionKey: `${anchor}:active-memory:123456abcdef`,
+        conversationRecall: {
+          anchorSessionKey: anchor,
+          scope: chatType === "direct" ? "same-agent" : "conversation",
+          corpus: "sessions",
+        },
+      });
+
+      expect(filtered).toEqual(chatType === "direct" ? [group, channel, direct] : [room]);
+    },
+  );
+
   it("denies recall when the anchor transcript also has a shared group alias", async () => {
     combinedSessionStore = {
       [anchorSessionKey]: directEntry("current", 2),

@@ -59,7 +59,8 @@ export function createMemoryRegistrars(state: PluginRegistryState) {
         capability.providerRuntime !== undefined ||
         capability.recallToolNames !== undefined ||
         capability.deterministicRecallToolName !== undefined ||
-        capability.supportsPrivateTranscriptRecall !== undefined);
+        capability.supportsPrivateTranscriptRecall !== undefined ||
+        capability.supportsConversationTranscriptRecall !== undefined);
     if (dropsSlotOwnerFacts) {
       reportRegistrationWarning(
         record,
@@ -72,6 +73,7 @@ export function createMemoryRegistrars(state: PluginRegistryState) {
       recallToolNames: _droppedRecallToolNames,
       deterministicRecallToolName: _droppedRecallToolName,
       supportsPrivateTranscriptRecall: _droppedPrivateRecall,
+      supportsConversationTranscriptRecall: _droppedConversationRecall,
       ...consolidationCapability
     } = capability;
     if (memorySlotSelected && capability.runtime) {

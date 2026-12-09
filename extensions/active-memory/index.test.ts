@@ -81,6 +81,7 @@ const hoisted = vi.hoisted(() => {
       recallToolNames: undefined as readonly string[] | undefined,
       providerRuntime: undefined as { open: () => unknown } | undefined,
       supportsPrivateTranscriptRecall: true,
+      supportsConversationTranscriptRecall: true,
     },
     updateSessionStore: vi.fn(
       async (
@@ -1097,6 +1098,7 @@ describe("active-memory plugin", () => {
   it.each<[string, string, Record<string, unknown>, string?, string?]>([
     ["a denylisted main-scope DM", "main", { deniedChatIds: ["owner"] }],
     ["a headless explicit destination", "explicit:headless-run", {}],
+    ["a denylisted group", "telegram:group:team", { deniedChatIds: ["team"] }],
     [
       "an unsupported memory provider",
       "telegram:direct:owner",
@@ -1131,43 +1133,49 @@ describe("active-memory plugin", () => {
     }
   });
 
-  it("runs product recall by default for a personal install without Active Memory config", async () => {
-    configFile = {
-      agents: {
-        entries: {
-          personal: {
-            model: { primary: "openai/gpt-5.5" },
-            workspace: "/tmp/live-personal-workspace",
-            agentDir: "/tmp/live-personal-agent",
+  it.each(["direct", "group", "channel"] as const)(
+    "runs product recall by default in %s conversations without Active Memory config",
+    async (chatType) => {
+      configFile = {
+        agents: {
+          entries: {
+            personal: {
+              model: { primary: "openai/gpt-5.5" },
+              workspace: "/tmp/live-personal-workspace",
+              agentDir: "/tmp/live-personal-agent",
+            },
           },
         },
-      },
-      plugins: { entries: {} },
-    };
-    const sessionKey = "agent:personal:telegram:direct:owner";
-    hoisted.sessionStore[sessionKey] = { sessionId: "s-personal", updatedAt: 0 };
+        plugins: { entries: {} },
+      };
+      const sessionKey = `agent:personal:telegram:${chatType}:owner`;
+      hoisted.sessionStore[sessionKey] = { sessionId: "s-personal", updatedAt: 0 };
 
-    await runPromptBuild("what do I usually order?", {
-      agentId: "personal",
-      sessionKey,
-      messageProvider: "telegram",
-      channelId: "owner",
-    });
+      await runPromptBuild("what do I usually order?", {
+        agentId: "personal",
+        sessionKey,
+        messageProvider: "telegram",
+        channelId: "owner",
+        ...(chatType === "direct"
+          ? { memoryAudience: { kind: "owner-private", agentId: "personal" } }
+          : {}),
+      });
 
-    expect(lastRecallParams()).toMatchObject({
-      toolsAllow: ["memory_search"],
-      workspaceDir: "/tmp/live-personal-workspace",
-      agentDir: "/tmp/live-personal-agent",
-      provider: "openai",
-      model: "gpt-5.5",
-    });
-    expect(lastRecallParams().conversationRecall).toEqual({
-      anchorSessionKey: sessionKey,
-      scope: "same-agent-private",
-      corpus: "sessions",
-    });
-    expectEmbeddedChannel("telegram");
-  });
+      expect(lastRecallParams()).toMatchObject({
+        toolsAllow: ["memory_search"],
+        workspaceDir: "/tmp/live-personal-workspace",
+        agentDir: "/tmp/live-personal-agent",
+        provider: "openai",
+        model: "gpt-5.5",
+      });
+      expect(lastRecallParams().conversationRecall).toEqual({
+        anchorSessionKey: sessionKey,
+        scope: chatType === "direct" ? "same-agent" : "conversation",
+        corpus: "sessions",
+      });
+      expectEmbeddedChannel("telegram");
+    },
+  );
 
   it("keeps advanced recall corpora separate from product recall", async () => {
     syncRuntimePluginConfig({ agents: ["personal"], allowedChatTypes: ["direct", "group"] });

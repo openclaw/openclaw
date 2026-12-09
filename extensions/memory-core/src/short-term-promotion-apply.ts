@@ -54,6 +54,7 @@ import type {
 import {
   formatPromotedSnippetForMemory,
   isContaminatedDreamingSnippet,
+  isShortTermSessionCorpusPath,
   resolvePromotionThresholds,
 } from "./short-term-promotion-utils.js";
 import { resolveMemoryCoreNowMs, resolveMemoryCoreTimestamp } from "./time.js";
@@ -288,7 +289,9 @@ export async function applyShortTermPromotions(
               "consolidation origin/session filter",
             )
           : false
-        : isContaminatedDreamingSnippet(candidate.snippet)
+        : isContaminatedDreamingSnippet(candidate.snippet, {
+              allowTranscriptTurnSnippet: isShortTermSessionCorpusPath(candidate.path),
+            })
           ? reject(candidate.key, "contamination", "contamination filter")
           : candidate.promotedAt || latest?.promotedAt
             ? reject(candidate.key, "already promoted", "already promoted")
@@ -338,7 +341,11 @@ export async function applyShortTermPromotions(
       reject(candidate.key, "source rehydration", "source rehydration failed");
     } else if (sourceFingerprintBefore !== sourceFingerprintAfter) {
       reject(candidate.key, "source changed", "source changed during apply");
-    } else if (isContaminatedDreamingSnippet(rehydrated.snippet)) {
+    } else if (
+      isContaminatedDreamingSnippet(rehydrated.snippet, {
+        allowTranscriptTurnSnippet: isShortTermSessionCorpusPath(rehydrated.path),
+      })
+    ) {
       reject(candidate.key, "contamination", "contamination filter after rehydration");
     } else {
       rehydratedSelected.push(rehydrated);

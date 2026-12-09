@@ -66,7 +66,7 @@ provenance is eligible, and written only through gated consolidation. Episodic
 files are large, append-friendly, and retrieved through search tools or
 Active Memory rather than loaded at session start. With
 `memory.search.rememberAcrossConversations` enabled and Active Memory on,
-relevant excerpts from the same agent's other recognized private conversations
+relevant excerpts from the same agent's other recognized conversations
 can inform reply context before generation. See
 [Remember across conversations](/concepts/active-memory/enabling#remember-across-conversations)
 for eligibility and privacy boundaries. Nothing crosses from episodic to curated

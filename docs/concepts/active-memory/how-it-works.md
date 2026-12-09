@@ -58,7 +58,7 @@ Active Memory has two targeting paths for the deep-recall lane:
 
 1. **Remember across conversations** automatically targets agents whose
    effective `memory.search.rememberAcrossConversations` setting is enabled, but
-   only for private direct or persistent explicit UI conversations.
+   for private conversations and room-local group/channel recall.
 2. **Advanced Active Memory** targets agent IDs listed in
    `plugins.entries.active-memory.config.agents` and applies the plugin's chat
    type and chat ID controls.
@@ -76,16 +76,17 @@ for that turn, and the main reply is unaffected.
 | `always`   | Preserve the previous behavior and run on every eligible targeted turn. |
 | `off`      | Disable deep recall without unloading the plugin.                       |
 
-The rule-based trusted-trigger lane remains available in `off` mode.
-`rememberAcrossConversations` is unchanged: it still controls whether deep
-recall may search other private conversations.
+The rule-based trusted-trigger lane remains available in `off` mode for private
+destinations. `rememberAcrossConversations` controls protected transcript recall.
+Automatic group/channel recall is room-local; only owner-private destinations
+can add group history to cross-conversation recall.
 
 ### Session types
 
 `config.allowedChatTypes` controls which kinds of conversations may run the
-advanced Active Memory path. It cannot widen Remember across conversations:
-that product setting remains private-only even when advanced Active Memory is
-allowed in groups or channels. Default:
+advanced Active Memory path. This path keeps its explicit group/channel opt-ins.
+Separately, Remember across conversations provides room-local transcript recall
+without opting the room into advanced provider-owned recall. Default:
 
 ```json5
 allowedChatTypes: ["direct"]
@@ -93,8 +94,8 @@ allowedChatTypes: ["direct"]
 
 Valid values: `direct`, `group`, `channel`, `explicit` (portal-style sessions
 with an opaque session id, for example `agent:main:explicit:portal-123`).
-Direct-message sessions run by default; group, channel, and explicit sessions
-need to be opted in:
+Direct-message sessions run on the advanced path by default; group, channel,
+and opaque explicit sessions need to be opted in:
 
 ```json5
 allowedChatTypes: ["direct", "group"]
