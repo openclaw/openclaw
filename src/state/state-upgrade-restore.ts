@@ -365,12 +365,14 @@ export async function pruneGenerations(
   options: {
     config: OpenClawConfig;
     activeAnchors: string[];
+    databaseFiles?: readonly string[];
     warn: (message: string) => void;
     defer?: (cleanup: StateUpgradeRecoveryCleanup) => boolean;
     deferOnly?: boolean;
   },
 ): Promise<string[]> {
   const databases = new Set(options.activeAnchors);
+  const companionStores = new Set([...databases, ...(options.databaseFiles ?? [])]);
   if (options.deferOnly && databases.size > 0) {
     return [];
   }
@@ -387,8 +389,6 @@ export async function pruneGenerations(
     const found: Array<{ absolute: string; identity: fs.Stats }> = [];
     for (const suffix of UPGRADE_DATABASE_COMPANIONS) {
       const companionName = `${name}${suffix}`;
-      // Match exact on-disk directory entry names so case-insensitive filesystems
-      // cannot alias a differently cased pinned generation onto a lowercase suffix.
       if (!entryNames.has(companionName)) {
         continue;
       }
@@ -453,14 +453,11 @@ export async function pruneGenerations(
       if (!identity.isFile()) {
         continue;
       }
-      // Sidecars never carry a SQLite header; only confirmed SQLite/PostgreSQL
-      // recovery images whose build ID ends in a companion suffix enter generations.
-      // Unreadable files fail closed (preserved rather than misclassified as sidecars).
       if (!retained && hasUpgradeDatabaseCompanionSuffix(name)) {
         const headerKind = classifySqliteHeader(absolute);
         if (headerKind === "unreadable") {
           options.warn(
-            `Skipped unreadable upgrade artifact ${path.relative(root, absolute)} during pruning.`,
+            `Unreadable upgrade artifact ${path.relative(root, absolute)} was kept during pruning. Run openclaw doctor to inspect retained recovery data.`,
           );
           continue;
         }
@@ -468,7 +465,13 @@ export async function pruneGenerations(
           continue;
         }
       }
-      const supportsCompanions = databases.has(live) || live.endsWith(".sqlite");
+      const hasCompanionEntry = UPGRADE_DATABASE_COMPANIONS.some((suffix) =>
+        entryNames.has(`${name}${suffix}`),
+      );
+      const supportsCompanions =
+        companionStores.has(live) ||
+        live.endsWith(".sqlite") ||
+        (hasCompanionEntry && classifySqliteHeader(absolute) === "sqlite");
       generations.push({
         directory,
         name,
@@ -553,7 +556,6 @@ export async function pruneGenerations(
       }
       if (signal) {
         try {
-          // Verify the primary image still matches before retiring any companion.
           if (!sameFile(await fs.promises.lstat(absolute), identity)) {
             continue;
           }
@@ -563,8 +565,6 @@ export async function pruneGenerations(
           }
           throw error;
         }
-        // Remove eligible companions before the primary image so an abort
-        // leaves the primary image discoverable on the next cleanup pass.
         for (const companion of companions) {
           await unlinkDeferred(companion.absolute, companion.identity, true);
         }
