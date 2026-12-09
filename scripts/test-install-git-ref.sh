@@ -103,14 +103,20 @@ export GIT_UPDATE=0
 if [[ "$scenario" == full ]]; then
   original="$(git -C "$repo" rev-parse HEAD)"
   git -C "$repo" config status.showUntrackedFiles no
-  echo keep > "$repo/local-note"
   ensure_node() { exit 90; }
   ensure_pnpm() { exit 90; }
-  result=0
-  (OPENCLAW_VERSION="$expected"; install_openclaw_from_git "$repo") > "$work/dirty.log" 2>&1 || result=$?
-  [[ "$result" == 1 ]] && grep -Fq "$expected" "$work/dirty.log" || { cat "$work/dirty.log"; exit 1; }
-  [[ "$(git -C "$repo" rev-parse HEAD)" == "$original" && "$(cat "$repo/local-note")" == keep ]] || exit 1
-  rm "$repo/local-note"
+  for local_file in local-note state.txt; do
+    echo keep > "$repo/$local_file"
+    result=0
+    (OPENCLAW_VERSION="$expected"; install_openclaw_from_git "$repo") > "$work/dirty.log" 2>&1 || result=$?
+    [[ "$result" == 1 ]] && grep -Fq "$expected" "$work/dirty.log" || { cat "$work/dirty.log"; exit 1; }
+    [[ "$(git -C "$repo" rev-parse HEAD)" == "$original" && "$(cat "$repo/$local_file")" == keep ]] || exit 1
+    if [[ "$local_file" == state.txt ]]; then
+      git -C "$repo" show HEAD:state.txt > "$repo/state.txt"
+    else
+      rm "$repo/$local_file"
+    fi
+  done
 fi
 requested="$ref"
 [[ "$scenario" != missing ]] || requested=v404
@@ -152,7 +158,7 @@ if [[ "$scenario" == full ]]; then
   PREFIX="$work/prefix"
   mkdir -p "$PREFIX/tools/node/bin"
   ln -s "$node_bin" "$PREFIX/tools/node/bin/node"
-  printf 'dist/\npackage.json\nrelease-launcher-forward.mjs\n.openclaw-launcher\n' >> "$repo/.git/info/exclude"
+  printf 'dist/\npackage.json\nrelease-launcher-forward.mjs\n' >> "$repo/.git/info/exclude"
   git -C "$repo" worktree add -q --detach "$work/linked" "$expected"
   printf 'console.log("previous-release");\n' > "$work/launcher.mjs"
   ensure_node() { :; }

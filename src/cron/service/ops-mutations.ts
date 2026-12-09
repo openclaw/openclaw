@@ -336,6 +336,26 @@ async function updateLoadedJob(params: {
       ) {
         mutation.patch = { ...mutation.patch, delivery: { ...patch.delivery, accountId: null } };
       }
+      const failureDestination = nextJob.delivery?.failureDestination;
+      if (
+        failureDestination &&
+        patch.delivery?.failureDestination &&
+        clearRetargetedCronDeliveryAccount(
+          failureDestination,
+          patch.delivery.failureDestination,
+          resolveFailureAlert({ deps: state.deps }, { ...previousJob, failureAlert: {} }),
+          resolveFailureAlert({ deps: state.deps }, { ...nextJob, failureAlert: {} }),
+        )
+      ) {
+        failureDestination.accountId = undefined;
+        mutation.patch = {
+          ...mutation.patch,
+          delivery: {
+            ...mutation.patch.delivery,
+            failureDestination: { ...patch.delivery.failureDestination, accountId: null },
+          },
+        };
+      }
       if (
         patch.failureAlert &&
         nextJob.failureAlert &&

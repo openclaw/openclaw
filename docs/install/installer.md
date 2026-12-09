@@ -28,6 +28,10 @@ redacted. Missing refs and authentication failures stop without retrying.
 Release-tag fetches stay depth-limited when the existing checkout is shallow;
 full-history checkouts retain their history.
 
+The checkout's untracked root-level `.openclaw-launcher` forwarding marker is
+installer metadata, not a local edit. Tracked changes and other non-ignored
+untracked files still prevent installation of an exact commit.
+
 After a successful Git rebuild, the shell installers verify the rebuilt CLI
 and remove that checkout's previous release-forwarding marker. An explicit
 reinstall then runs the selected checkout. Failed builds or CLI verification
