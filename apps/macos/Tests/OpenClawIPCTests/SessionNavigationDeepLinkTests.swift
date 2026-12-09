@@ -17,7 +17,24 @@ struct SessionNavigationDeepLinkTests {
         #expect(SessionNavigationDeepLink(url: url)?.sessionKey == expected)
     }
 
+    @Test func onlyConfiguredNavigationKeyAllowsUnattended() throws {
+        let key = String(repeating: "a", count: 64)
+        let other = String(repeating: "b", count: 64)
+        let raw = "openclaw://session?sessionKey=agent:main:a"
+        let url = try #require(URL(string: raw + "&navigationKey=" + key))
+        let link = try #require(SessionNavigationDeepLink(url: url))
+        #expect(link.allowsUnattended(configuredKey: key, agentKey: other))
+        #expect(!link.allowsUnattended(configuredKey: key, agentKey: key))
+        #expect(!link.allowsUnattended(configuredKey: other, agentKey: nil))
+        #expect(!link.allowsUnattended(configuredKey: nil, agentKey: nil))
+        let unkeyedURL = try #require(URL(string: raw))
+        let unkeyed = try #require(SessionNavigationDeepLink(url: unkeyedURL))
+        #expect(!unkeyed.allowsUnattended(configuredKey: key, agentKey: nil))
+    }
+
     @Test(arguments: [
+        "openclaw://session?sessionKey=agent:main:a&navigationKey=short",
+        "openclaw://session?sessionKey=agent:main:a&navigationKey=x&navigationKey=y",
         "openclaw://session?sessionKey=main",
         "openclaw://session?sessionKey=agent:main:a&sessionKey=agent:main:b",
         "openclaw://session?sessionKey=agent:main:a&key=token",
