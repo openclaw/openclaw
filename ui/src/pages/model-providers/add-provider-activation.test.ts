@@ -15,24 +15,23 @@ it.each([
     status: "billing",
     kind: "error",
     reason: "The account has no available credits.",
-    feedback:
-      "API key saved, but setup reported a billing issue. The account has no available credits.",
+    advice: "Check the provider’s billing or quota, then save again.",
   },
   {
     status: "auth",
     kind: "error",
     reason: "The provider rejected this credential.",
-    feedback: "API key saved, but OpenClaw couldn’t verify access.",
+    advice: "Enter a different one.",
   },
   {
     status: "timeout",
     kind: "warning",
     reason: "The check timed out.",
-    feedback: "check didn’t finish",
+    advice: "check didn’t finish",
   },
 ] as const)(
-  "keeps activation feedback specific to $status",
-  async ({ status, kind, reason, feedback }) => {
+  "keeps $status activation feedback and its matching recovery",
+  async ({ status, kind, reason, advice }) => {
     const { context } = createHarness("main");
     const request = createGatewayRequestMock(async () => ({ ok: false, status, error: reason }));
     const client = createTestGatewayClient(request);
@@ -44,7 +43,7 @@ it.each([
       provider: "xai",
     });
     expect(result.message.kind).toBe(kind);
-    expect(result.message.text).toContain(feedback);
+    expect(result.message.text).toContain(advice);
     expect(result.model).toBeUndefined();
     if (status !== "auth") {
       expect(result.message.text).toContain(reason);

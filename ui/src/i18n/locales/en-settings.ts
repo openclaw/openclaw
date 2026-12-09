@@ -513,7 +513,8 @@ const enSettings = {
       description: "Locked once a call starts",
       default: "Provider default",
       unsupported: "unsupported",
-      unsupportedDefault: "OpenClaw couldn’t verify the saved voice for this route.",
+      unsupportedDefault:
+        "This saved voice is unavailable for the selected route. Provider default will be used.",
     },
     gptLive: {
       title: "GPT-Live",
@@ -1321,7 +1322,7 @@ const enSettings = {
       saved: "API key saved.",
       verified: "API key saved and verified.",
       checking: "Checking…",
-      checkFailed: "API key saved, but OpenClaw couldn’t verify access.",
+      checkFailed: "The provider didn’t accept this key. Enter a different one.",
       checkBillingFailed:
         "API key saved, but the account couldn’t be used. {reason} Check the provider’s billing or quota, then use Test access to try again.",
       checkInconclusive:
@@ -1407,7 +1408,8 @@ const enSettings = {
       saved: "Added {provider}",
       verified: "Added {provider}. Access verified.",
       ready: "Added {provider}. {model} is ready to chat.",
-      billingFailed: "API key saved, but setup reported a billing issue. {reason}",
+      billingFailed:
+        "API key saved, but the account couldn’t be used. {reason} Check the provider’s billing or quota, then save again.",
     },
     defaults: {
       title: "Defaults for all agents",
