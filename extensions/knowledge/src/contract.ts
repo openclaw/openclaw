@@ -386,7 +386,7 @@ export const contract = defineFeatureContract({
     memory_import_progress: {
       kind: "action",
       description:
-        "Start with check. Follow nextAction and nextCursor. A file needs result.excerpt and result.items, or result.noDurableFacts. A saved row takes row and items. Use save for partial batches.",
+        "Start with check. Follow nextAction and nextCursor. Save files with result.excerpt and result.items. Save rows with row and items. Complete a fact-free source with a reason.",
       input: MemoryImportProgressInput,
       output: MemoryImportProgressOutput,
       tool: {

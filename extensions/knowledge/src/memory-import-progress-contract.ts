@@ -6,7 +6,11 @@ const MemoryImportPath = Type.String({
 });
 const uuid = "[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}";
 const rowPath = Type.String({ pattern: `^lancedb:${uuid}$` });
-const rowFile = Type.Object({ path: rowPath }, { additionalProperties: false });
+const rowFile = Type.Object(
+  { path: rowPath, passage: Type.Optional(Type.Integer({ minimum: 1 })) },
+  { additionalProperties: false },
+);
+const rowReference = Type.Union([rowPath, rowFile]);
 const source = Type.Union([MemoryImportPath, rowPath]);
 const hash = Type.String({ pattern: "^[a-f0-9]{64}$" });
 export const MEMORY_IMPORT_CHECK_LIMIT = 100;
@@ -25,7 +29,7 @@ const items = Type.Array(
         fields.kind.anyOf.map((choice) => choice.const),
         { type: "string" },
       ),
-      text: Type.With(fields.text, { description: "One supported claim." }),
+      text: Type.With(fields.text, constraintsOnly),
       subject: Type.With(fields.subject, constraintsOnly),
       about: Type.With(fields.about, constraintsOnly),
       infer_subject: Type.With(fields.infer_subject, constraintsOnly),
@@ -85,7 +89,7 @@ const lanceDb = Type.Object(
 const complete = Type.Object(
   {
     operation: Type.Literal("complete"),
-    file: Type.Union([Type.Required(file), rowPath, rowFile]),
+    file: Type.Required(file),
     result: Type.Optional(Type.Union([learning, reviewed])),
   },
   { additionalProperties: false },
@@ -93,7 +97,7 @@ const complete = Type.Object(
 const save = Type.Object(
   {
     operation: Type.Literal("save"),
-    file: Type.Union([file, rowPath, rowFile]),
+    file,
     result: learning,
   },
   { additionalProperties: false },
@@ -102,19 +106,32 @@ const save = Type.Object(
 const publishRow = Type.Object(
   {
     operation: Type.Enum(["save", "complete"], { type: "string" }),
-    row: Type.Union([rowPath, rowFile]),
+    row: rowReference,
     items,
   },
   { additionalProperties: false },
 );
 
-export const MemoryImportProgressInput = Type.Union([check, lanceDb, complete, save, publishRow]);
+const reviewRow = Type.Object(
+  { operation: Type.Literal("complete"), row: rowReference, ...reviewed.properties },
+  { additionalProperties: false },
+);
+
+export const MemoryImportProgressInput = Type.Union([
+  check,
+  lanceDb,
+  complete,
+  save,
+  publishRow,
+  reviewRow,
+]);
 export const SelectedMemoryImportProgressInput = Type.Union([
   check,
   lanceDb,
   Type.Required(complete),
   save,
   publishRow,
+  reviewRow,
   // Dreaming publishes its inferences before checkpointing the diary.
   Type.Object(
     {
@@ -132,12 +149,14 @@ const checkedSource = Type.Object(
     path: source,
     sha256: Type.Optional(hash),
     text: Type.Optional(Type.String()),
+    passages: Type.Optional(Type.Array(Type.String())),
     createdAt: Type.Optional(Type.Number()),
     category: Type.Optional(Type.String()),
   },
   { additionalProperties: false },
 );
 export type CheckedMemorySource = Static<typeof checkedSource>;
+export type LanceDbMemorySource = Required<Omit<CheckedMemorySource, "passages">>;
 export const MemoryImportProgressOutput = Type.Object({
   files: Type.Optional(Type.Array(checkedSource, { maxItems: MEMORY_IMPORT_CHECK_LIMIT })),
   completed: Type.Array(source, { maxItems: MEMORY_IMPORT_CHECK_LIMIT }),

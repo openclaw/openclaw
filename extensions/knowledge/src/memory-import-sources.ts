@@ -4,6 +4,7 @@ import path from "node:path";
 import { openRootFile, root } from "openclaw/plugin-sdk/file-access-runtime";
 import type { OpenClawPluginToolContext } from "openclaw/plugin-sdk/plugin-entry";
 import { isRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
+import { truncateUtf8Prefix } from "openclaw/plugin-sdk/text-utility-runtime";
 import { Check } from "typebox/value";
 import {
   MemoryImportPath,
@@ -11,7 +12,7 @@ import {
   LanceDbImportRecovery,
   type LanceDbImportStatus,
   MEMORY_IMPORT_CHECK_LIMIT,
-  type CheckedMemorySource,
+  type LanceDbMemorySource,
 } from "./memory-import-progress-contract.js";
 import { REMEMBER_EXCERPT_MAX_BYTES } from "./remember-contract.js";
 
@@ -185,7 +186,7 @@ export async function listLanceDbImportSources(
   signal?: AbortSignal,
   idFilter?: string,
 ): Promise<{
-  files: Required<CheckedMemorySource>[];
+  files: LanceDbMemorySource[];
   nextCursor?: string;
   lanceDbStatus?: LanceDbImportStatus;
 }> {
@@ -218,12 +219,26 @@ export async function listLanceDbImportSources(
   return { files: [], lanceDbStatus: "failed" };
 }
 
+/** Every passage fits one retained Knowledge attachment and joins back to the exact source. */
+export function lanceDbRowPassages(text: string): string[] {
+  const passages: string[] = [];
+  let offset = 0;
+  do {
+    const passage = truncateUtf8Prefix(text.slice(offset), REMEMBER_EXCERPT_MAX_BYTES);
+    passages.push(passage);
+    offset += passage.length;
+  } while (offset < text.length);
+  return passages;
+}
+
 /** Read the fingerprint captured when this Scribe listed the row. */
-export async function resolveListedMemoryRow(rowPath: string, observe: unknown) {
+export async function resolveListedMemoryRow(rowPath: string, passage: number, observe: unknown) {
   const sha256: unknown =
-    typeof observe === "function" ? await observe({ hashForListedRow: rowPath }) : undefined;
+    typeof observe === "function"
+      ? await observe({ hashForListedRow: rowPath, passage })
+      : undefined;
   if (typeof sha256 !== "string") {
-    throw new Error("List this agent’s saved memories before saving the row.");
+    throw new Error("List this agent’s saved memories and use the indicated row and passage.");
   }
   return { path: rowPath, sha256 };
 }
@@ -258,7 +273,7 @@ export async function verifyMemoryImportSource(
     }
     return undefined;
   }
-  let row: Required<CheckedMemorySource> | undefined;
+  let row: LanceDbMemorySource | undefined;
   if (fromLanceDb) {
     const page = await listLanceDbImportSources(
       tool,
@@ -267,10 +282,8 @@ export async function verifyMemoryImportSource(
       file.path.slice("lancedb:".length),
     );
     row = page.files.find((entry) => entry.path === file.path);
-    if (!row || (excerpt !== undefined && !row.text.includes(excerpt))) {
-      throw new Error(
-        "The LanceDB row is unavailable or its text does not contain the excerpt. Check the row again.",
-      );
+    if (!row) {
+      throw new Error("The listed LanceDB row is no longer available. Check saved memories again.");
     }
   }
   const found = row ?? (await resolveMemoryImportFile(file, tool, signal, excerpt));

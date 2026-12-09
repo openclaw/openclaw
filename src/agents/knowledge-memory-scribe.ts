@@ -4,9 +4,10 @@ import { resolveStateDir } from "../config/state-dir.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { isMemoryScribeSelection, type MemoryScribeSource } from "./knowledge-scribe-scope.js";
 
-type ImportFile = { path: string; sha256?: string };
+type ImportFile = { path: string; sha256?: string; passages?: readonly string[] };
 type ImportProgress = {
   files?: readonly ImportFile[];
+  finishedPassage?: { path: string; sha256: string; passage: number };
   completed: readonly string[];
   nextCursor?: string;
   /** Input cursor on a LanceDB page receipt. A first page has a null cursor. */
@@ -59,7 +60,12 @@ export function createMemoryScribeWork(
 export class MemoryScribeWork {
   private readonly files = new Map<
     string,
-    { sha256?: string; state: "unverified" | "skipped" | "processed" | "reviewed" }
+    {
+      sha256?: string;
+      state: "unverified" | "skipped" | "processed" | "reviewed";
+      passage?: number;
+      hasSavedPassage?: true;
+    }
   >();
   private workspaceChecked = false;
   // null starts the scan, a row ID continues it, and undefined means the last page was read.
@@ -87,13 +93,16 @@ export class MemoryScribeWork {
   }
 
   observe = async (
-    progress: ImportProgress | { hashForListedRow: string },
+    progress: ImportProgress | { hashForListedRow: string; passage?: number },
     completedFile?: ImportFile,
     requestedPaths?: readonly string[],
     listDaily?: () => Promise<string[] | undefined>,
   ): Promise<string | undefined> => {
     if ("hashForListedRow" in progress) {
-      return this.files.get(progress.hashForListedRow)?.sha256;
+      const row = this.files.get(progress.hashForListedRow);
+      return row?.state === "unverified" && (progress.passage ?? 1) !== (row.passage ?? 1)
+        ? undefined
+        : row?.sha256;
     }
     const pageCursor = progress.lanceDbPageCursor;
     if (
@@ -105,6 +114,18 @@ export class MemoryScribeWork {
         this.nextLanceDbCursor = progress.nextCursor;
       }
     }
+    const part = progress.finishedPassage;
+    if (part && !progress.unchanged) {
+      const file = this.files.get(part.path);
+      if (
+        file?.state === "unverified" &&
+        file.sha256 === part.sha256 &&
+        file.passage === part.passage
+      ) {
+        file.passage++;
+        if (!progress.noDurableFacts) file.hasSavedPassage = true;
+      }
+    }
     if (completedFile) {
       const checked = this.files.get(completedFile.path);
       if (
@@ -114,7 +135,7 @@ export class MemoryScribeWork {
       ) {
         checked.state = progress.unchanged
           ? "skipped"
-          : progress.noDurableFacts
+          : progress.noDurableFacts && !checked.hasSavedPassage
             ? "reviewed"
             : "processed";
       }
@@ -143,15 +164,22 @@ export class MemoryScribeWork {
         }
       }
       const completed = new Set(progress.completed);
-      for (const { path, sha256 } of progress.files) {
+      for (const { path, sha256, passages } of progress.files) {
         const previous = this.files.get(path);
         if (
-          (previous?.state === "processed" || previous?.state === "reviewed") &&
-          previous.sha256 === sha256
+          previous &&
+          previous.sha256 === sha256 &&
+          (previous.state === "processed" ||
+            previous.state === "reviewed" ||
+            (previous.passage && !completed.has(path)))
         ) {
           continue;
         }
-        this.files.set(path, { sha256, state: completed.has(path) ? "skipped" : "unverified" });
+        this.files.set(path, {
+          sha256,
+          state: completed.has(path) ? "skipped" : "unverified",
+          ...(passages ? { passage: 1 } : {}),
+        });
       }
     }
     return this.nextAction();
@@ -169,7 +197,11 @@ export class MemoryScribeWork {
         return `Check ${JSON.stringify(path)} with its SHA-256 from the authorized workspace. If the hash is unavailable, save its facts without a checkpoint and report that the file could not be confirmed.`;
       }
       if (path.startsWith("lancedb:")) {
-        return `Call knowledge_memory_import_progress with {"operation":"complete","row":${JSON.stringify(path)},"items":[{"kind":"<claim kind>","text":"<claim from this row>"}]}. The tool retains the original text. For an oversized row use file with result.excerpt and result.items for each batch. For a row with no durable facts use file with result.noDurableFacts explaining why.`;
+        const row = file.passage ? { path, passage: file.passage } : path;
+        const source = file.passage
+          ? `passage ${file.passage} of the listed row`
+          : "the listed row";
+        return `Call knowledge_memory_import_progress with {"operation":"complete","row":${JSON.stringify(row)},"items":[{"kind":"<claim kind>","text":"<claim from this source>"}]}. Extract claims from ${source}. The tool copies its evidence directly. If it contains no durable facts, replace items with noDurableFacts and give the reason.`;
       }
       const read = `Call read with ${JSON.stringify({ path })} and use that file’s contents.`;
       const fileArg = JSON.stringify({ path, sha256: file.sha256 });

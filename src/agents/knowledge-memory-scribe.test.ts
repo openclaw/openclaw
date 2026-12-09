@@ -59,6 +59,23 @@ it("requires a workspace check and the selected LanceDB pages, and reports the f
   expect(work.report()).toMatch(/done.*Already imported: 1 source/);
 });
 
+it("advances oversized saved rows one verified passage at a time", async () => {
+  const work = createEmbeddedRunTerminalRetryState({ kind: "memory", sources: ["memory-md"] })
+    .completionCheck!.memoryScribe!;
+  await work.observe({ files: [], completed: [] }, undefined, ["MEMORY.md"]);
+  const row = { path: "lancedb:large", sha256: "a", passages: ["first", "second"] };
+  const page = { ...firstLanceDbPage, files: [row] };
+  expect(await work.observe(page)).toContain('"passage":1');
+  expect(await work.observe({ hashForListedRow: row.path, passage: 2 })).toBeUndefined();
+  expect(await work.observe({ completed: [], finishedPassage: { ...row, passage: 1 } })).toContain(
+    '"passage":2',
+  );
+  expect(await work.observe(page)).toContain('"passage":2');
+  expect(await work.observe({ hashForListedRow: row.path, passage: 2 })).toBe(row.sha256);
+  await work.observe({ completed: [row.path], noDurableFacts: "Only a footer." }, row);
+  expect(work.report()).toMatch(/done.*Processed 1 source/);
+});
+
 it("cannot report a file-only check as a completed saved-memory import", async () => {
   const selection = { kind: "memory", sources: ["memory-md"] };
   await withEnvAsync(

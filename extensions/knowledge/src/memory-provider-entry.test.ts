@@ -518,16 +518,14 @@ it("keeps a saved decision’s original date and category alongside its explicit
   );
   const page = await f.service.memory_import_progress({ operation: "lancedb" }, f.tool);
   expect(page.files?.[0]).not.toHaveProperty("sha256");
-  await expect(
-    f.service.memory_import_progress(
-      {
-        operation: "complete",
-        file: rowRef,
-        result: { items: complete.items, excerpt: "Another row’s text." },
-      },
-      f.tool,
-    ),
-  ).rejects.toThrow(/does not contain the excerpt/);
+  // Even an exact quotation cannot turn a saved row into a workspace file.
+  expect(
+    Check(SelectedMemoryImportProgressInput, {
+      operation: "complete",
+      file: { path: rowRef },
+      result: { items: complete.items, excerpt: text },
+    }),
+  ).toBe(false);
   row.category = "other";
   await expect(
     f.service.memory_import_progress({ ...complete, operation: "save" }, f.tool),
@@ -553,6 +551,35 @@ it("keeps a saved decision’s original date and category alongside its explicit
     claim_kind: "decision",
     occurred_at: "2022-03-02",
   });
+  const first = "Keep the Northfield ledger.";
+  const last = "The final seal is Solarrow.";
+  row.text = first + "\n" + "界".repeat(5600) + "\n" + last;
+  const before = [...checkpoints.values()];
+  const next = await f.service.memory_import_progress({ operation: "lancedb" }, f.tool);
+  const passages = next.files?.[0]?.passages;
+  expect(passages?.length).toBe(2);
+  expect(passages?.join("")).toBe(row.text);
+  for (const [index, statement] of [first, last].entries()) {
+    const result = await f.service.memory_import_progress(
+      {
+        operation: "complete",
+        row: { path: rowRef, passage: index + 1 },
+        items: [{ kind: "decision", text: statement }],
+      },
+      f.tool,
+    );
+    expect(result.completed).toEqual(index === 0 ? [] : [rowRef]);
+    expect([...checkpoints.values()]).toEqual(index === 0 ? before : [listedHash]);
+    const { hits } = await f.service.grep(
+      { query: index === 0 ? "Northfield" : "Solarrow", kind: "claim" },
+      f.tool,
+    );
+    const read = await f.service.record_detail(
+      { id: hits[0]!.record.id, includeEvidence: true, maxEvidenceChars: 20000 },
+      f.tool,
+    );
+    expect(read.evidence?.[0]).toMatchObject({ verified: true, excerpt: passages?.[index] });
+  }
 });
 
 it("continues a selected directory after the last returned filename", async () => {

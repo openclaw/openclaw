@@ -128,13 +128,14 @@ completed path with the same hash is already covered. Leave all originals intact
 3. Finish one source at a time. Call `knowledge_memory_import_progress` with
    `operation: "complete"`. For a workspace file, pass `file: {path, sha256}`
    and `result: {excerpt, items}` with a verbatim quote from that file. For a
-   saved database row, pass its listed `lancedb:<uuid>` as `row` with `items`. Knowledge rereads the row and retains its original text
-   as evidence. For a row larger than the 16 KiB excerpt limit, use its ID as
-   `file` with `result: {excerpt, items}` and quote a passage for each batch. Give each supported decision, preference, fact, commitment or
+   saved database row, pass its listed `lancedb:<uuid>` as `row` with `items`.
+   Knowledge checks the row and copies its evidence. If the tool lists numbered
+   passages, finish them in the order given by `nextAction`. Use the indicated
+   `row: {path, passage}` for each. Give each supported decision, preference, fact, commitment or
    lesson a claim `kind` and plain `text`. Include known facts so the tool can recognize duplicates. It saves the claims with a citation to the source, then records completion. For a large source, use `operation: "save"`
    for earlier batches and `"complete"` for the last. If a hash is unavailable,
    `"save"` retains the facts without a checkpoint. Only for a source that
-   contains no durable facts, complete with `result: {noDurableFacts: "reason"}`.
+   contains no durable facts, complete with a reason in `result.noDurableFacts` for a file or `noDurableFacts` for a saved row.
 4. For `DREAMS.md`, save only grounded inferences with `knowledge_create_claim`,
    cite the diary entry, then complete its path and hash. A legacy file-only
    import that exposes `knowledge_remember` uses it for workspace claims and
