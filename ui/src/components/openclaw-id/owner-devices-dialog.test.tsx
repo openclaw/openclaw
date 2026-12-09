@@ -175,7 +175,7 @@ describe("approved by", () => {
         submission.reject(new Error("Connection interrupted"));
         await vi.waitFor(() =>
           expect(toast.querySelector('[role="alert"]')?.textContent).toContain(
-            "Could not confirm that access was removed.",
+            "OpenClaw couldn’t confirm that access was removed. Check whether the device still appears in Signed-in devices before trying again.",
           ),
         );
         expect(toast.querySelector("details")).toBeNull();

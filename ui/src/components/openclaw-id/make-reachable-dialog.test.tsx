@@ -261,7 +261,9 @@ describe("Make reachable over a personal sign-in", () => {
       await click("Print or save as PDF");
       await vi.waitFor(() =>
         expect(messages().map((message) => message.textContent)).toEqual(
-          expect.arrayContaining([expect.stringContaining("Use another option or copy the kit.")]),
+          expect.arrayContaining([
+            "Couldn’t save the recovery kit that way. Choose another option, such as Download as text file.",
+          ]),
         ),
       );
       const saved = document.querySelector<HTMLInputElement>('input[type="checkbox"]')!;
@@ -499,6 +501,7 @@ describe("Make reachable preparation", () => {
         "OpenClaw couldn’t save the recovery kit this way. Choose one of the other options.",
     },
   ])("keeps the recovery kit unsaved when printing is $failure", async ({ failure, expected }) => {
+    const toast = document.body.appendChild(document.createElement("openclaw-toast-host"));
     vi.spyOn(window, "open").mockImplementation(() => {
       if (failure === "thrown") {
         throw new Error("Synthetic browser failure");
@@ -518,15 +521,19 @@ describe("Make reachable preparation", () => {
       signedIn,
     });
 
-    await click("Continue");
-    await click("Print or save as PDF");
+    try {
+      await click("Continue");
+      await click("Print or save as PDF");
 
-    const kit = document.querySelector("#openclaw-recovery-kit")!;
-    expect(kit.querySelector<HTMLInputElement>('input[type="checkbox"]')?.checked).toBe(false);
-    expect(kit.querySelector<HTMLButtonElement>('button[type="submit"]')?.disabled).toBe(true);
-    await vi.waitFor(() => {
-      expect(kit.querySelector('[role="status"]')?.firstElementChild?.textContent).toBe(expected);
-    });
+      const kit = document.querySelector("#openclaw-recovery-kit")!;
+      expect(kit.querySelector<HTMLInputElement>('input[type="checkbox"]')?.checked).toBe(false);
+      expect(kit.querySelector<HTMLButtonElement>('button[type="submit"]')?.disabled).toBe(true);
+      await vi.waitFor(() => {
+        expect(toast.querySelector('[role="alert"]')?.textContent).toBe(expected);
+      });
+    } finally {
+      toast.remove();
+    }
   });
 
   it.each([false, true])(

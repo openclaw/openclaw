@@ -156,6 +156,42 @@ describe("local owner matching-number dialog", () => {
     document.querySelector<HTMLButtonElement>('button[aria-label="Close"]')!.click();
     await done;
   });
+  it("toasts the uncertain result of approving a member’s browser", async () => {
+    const toast = document.body.appendChild(document.createElement("openclaw-toast-host"));
+    const member = { name: "Alice", email: "alice@example.test", location: null };
+    fixture.member = member;
+    fixture.code = "004210";
+    fixture.decide.mockImplementationOnce(async () => {
+      fixture.uncertain = true;
+      fixture.listeners.forEach((listener) => listener());
+      return { error: new Error("Request timed out"), uncertain: true, member };
+    });
+    const done = showOwnerApprovalDialog({
+      client: {} as GatewayBrowserClient,
+      onDevices: vi.fn(),
+    });
+    const dialog = await vi.waitFor(() => {
+      const host = document.querySelector("openclaw-modal-dialog");
+      expect(host?.querySelector('input[inputmode="numeric"]')).not.toBeNull();
+      return host!;
+    });
+    const input = dialog.querySelector<HTMLInputElement>('input[inputmode="numeric"]')!;
+    input.value = "004210";
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+    const approve = [...dialog.querySelectorAll("button")].find(
+      (button) => button.textContent === "Approve browser",
+    )!;
+    await vi.waitFor(() => expect(approve.disabled).toBe(false));
+    approve.click();
+    await vi.waitFor(() => {
+      expect(toast.querySelector('[role="alert"]')?.textContent).toBe(
+        "Couldn’t confirm access for the requested browser. Check Alice’s devices in Access. If that browser is listed, use Remove device before the member starts a new request.",
+      );
+    });
+    dialog.querySelector<HTMLButtonElement>('button[aria-label="Close"]')!.click();
+    await done;
+  });
+
   it.each(["", "/settings"])(
     "links an uncertain member approval inside mount %s to the requested browser in Access",
     async (basePath) => {
@@ -166,11 +202,7 @@ describe("local owner matching-number dialog", () => {
       const toast = document.body.appendChild(document.createElement("openclaw-toast-host"));
       const onDevices = vi.fn();
       const done = showOwnerApprovalDialog({ client: {} as GatewayBrowserClient, onDevices });
-      await vi.waitFor(() =>
-        expect(document.querySelector('openclaw-modal-dialog [role="alert"]')?.textContent).toBe(
-          "Couldn’t confirm access for the requested browser. Check Alice’s devices in Access. If that browser is listed, use Remove device before the member starts a new request.",
-        ),
-      );
+      await vi.waitFor(() => expect(document.querySelector("a.btn.primary")).not.toBeNull());
       expect(toast.querySelector('[role="alert"]')).toBeNull();
       const link = document.querySelector<HTMLAnchorElement>("a.btn.primary")!;
       expect(link.getAttribute("href")).toBe(
