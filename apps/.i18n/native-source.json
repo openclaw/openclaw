@@ -3291,7 +3291,6 @@
     {"path":"apps/ios/WatchApp/Sources/WatchInboxStore.swift","kind":"ui-localized-call","surface":"apple","id":"native.apple.b0fc2b6b59bff7cc","source":"Loading approval from iPhone…"},
     {"path":"apps/ios/WatchApp/Sources/WatchInboxStore.swift","kind":"ui-localized-call","surface":"apple","id":"native.apple.4a31f6de0e139184","source":"Not synced"},
     {"path":"apps/ios/WatchApp/Sources/WatchInboxStore.swift","kind":"ui-localized-call","surface":"apple","id":"native.apple.a3544508551e16dc","source":"Waiting for iPhone"},
-    {"path":"apps/ios/WatchApp/Sources/WatchInboxStore.swift","kind":"ui-localized-call","surface":"apple","id":"native.apple.9f40f139c7ea1501","source":"Waiting for messages from your iPhone."},
     {"path":"apps/android/app/src/main/java/ai/openclaw/app/ui/chat/ChatContextPopoverContent.kt","kind":"ui-call","surface":"android","id":"native.android.317acb9948c1421c","source":"$label: $value"},
     {"path":"apps/android/app/src/main/java/ai/openclaw/app/ui/chat/ChatContextPopoverContent.kt","kind":"ui-call","surface":"android","id":"native.android.9e79ce84b70600ab","source":"Cache read"},
     {"path":"apps/android/app/src/main/java/ai/openclaw/app/ui/chat/ChatContextPopoverContent.kt","kind":"ui-call","surface":"android","id":"native.android.05964db20c52fe21","source":"Cache write"},

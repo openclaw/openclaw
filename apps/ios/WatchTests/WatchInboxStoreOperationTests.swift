@@ -565,6 +565,36 @@ struct WatchInboxStoreOperationTests {
         }
     }
 
+    @Test func `restored empty inbox keeps the stable marker out of message state`() throws {
+        try Self.withStore { store, defaults in
+            store.persistState()
+            let data = try #require(defaults.data(forKey: "watch.inbox.state.v2"))
+            let persisted = try #require(JSONSerialization.jsonObject(with: data) as? [String: Any])
+            #expect(persisted["body"] as? String == "Waiting for messages from your iPhone.")
+
+            let restored = WatchInboxStore(defaults: defaults, requestNotificationAuthorization: false)
+            #expect(!restored.hasMessagePrompt)
+            #expect(restored.shouldAutoRequestExecApprovalSnapshot)
+            #expect(restored.body == "Waiting for messages from your iPhone.")
+        }
+    }
+
+    @Test func `restored message prompt survives alongside the stable empty marker`() throws {
+        try Self.withStore { store, defaults in
+            let action = WatchPromptAction(id: "approve", label: "Approve")
+            store.consume(
+                message: Self.prompt(id: "restored-prompt", action: action),
+                transport: "sendMessage")
+            store.persistState()
+
+            let restored = WatchInboxStore(defaults: defaults, requestNotificationAuthorization: false)
+            #expect(restored.hasMessagePrompt)
+            #expect(restored.promptId == "restored-prompt")
+            #expect(restored.body == "Approve")
+            #expect(!restored.shouldAutoRequestExecApprovalSnapshot)
+        }
+    }
+
     private static func withStore(
         _ body: (WatchInboxStore, UserDefaults) throws -> Void) throws
     {
