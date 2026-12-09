@@ -309,6 +309,8 @@ export async function prepareCodexAttemptTools(runtime: CodexAttemptRuntime) {
   let toolDisposal: Promise<void> | undefined;
   const disposeTools = (reason: string): Promise<void> =>
     (toolDisposal ??= (async () => {
+      runtimeYieldCompletionClaim.current = undefined;
+      toolState.getToolResultMaxBytes = undefined;
       await runCodexCleanupStep(params, "codex-dynamic-tool-cleanup", async () => {
         const settled = await Promise.allSettled(
           runCleanups.splice(0).map(async (cleanup) => await cleanup(reason)),
