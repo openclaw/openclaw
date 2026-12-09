@@ -3,6 +3,8 @@ import { expectDefined } from "@openclaw/normalization-core";
 import { createRequireRecord } from "openclaw/plugin-sdk/test-fixtures";
 import { describe, expect, it, vi } from "vitest";
 import { awaitGateBeforeSettlement, createDeferred } from "../../../test/helpers/promise.js";
+import { persistApprovedCliUserTurnTranscript } from "../../agents/cli-runner/cli-run-transcript.js";
+import type { RunCliAgentParams } from "../../agents/cli-runner/types.js";
 import type { RunEmbeddedAgentInternalParams } from "../../agents/embedded-agent-runner/run/internal-params.js";
 import { registerPendingAgentQuestion } from "../../agents/harness/gateway-question.js";
 import { modelDefinition, providerConfig } from "../../agents/model-auth.fixtures.test-support.js";
@@ -25,9 +27,14 @@ import { settlePendingFinalDelivery } from "../../infra/outbound/delivery-comple
 import { resolveSystemEventQueueKey } from "../../infra/system-event-ownership.js";
 import { peekSystemEvents } from "../../infra/system-events.js";
 import {
+  initializeGlobalHookRunner,
+  resetGlobalHookRunner,
+} from "../../plugins/hook-runner-global.js";
+import {
   registerMemoryCapability,
   type MemoryFlushPlanResolver,
 } from "../../plugins/memory-state.test-fixtures.js";
+import { createEmptyPluginRegistry } from "../../plugins/registry.js";
 import {
   getPluginRuntimeGatewayRequestScope,
   withPluginRuntimeGatewayRequestScope,
@@ -37,6 +44,7 @@ import {
   getSessionControllerOperation,
   type ReplyOperation,
 } from "../../sessions/session-controller.js";
+import { createUserTurnTranscriptRecorder } from "../../sessions/user-turn-transcript.js";
 import type { VisibleWorkSession } from "../get-reply-options.types.js";
 import { getReplyPayloadMetadata, type ReplyPayload } from "../reply-payload.js";
 import {
@@ -1041,3 +1049,51 @@ it.each(["completed", "failed", "hidden"] as const)(
     expect(order).toEqual(outcome === "hidden" ? ["final"] : ["visible-work", "final"]);
   },
 );
+
+it("delivers a CLI reply after before_agent_run approves its deferred input (#216397)", async () => {
+  const registry = createEmptyPluginRegistry();
+  registry.typedHooks.push({
+    pluginId: "policy-gate",
+    hookName: "before_agent_run",
+    handler: async () => ({ outcome: "pass" }),
+    source: "test",
+  });
+  initializeGlobalHookRunner(registry);
+  try {
+    const { scope, reply } = await storedSession();
+    const recorder = createUserTurnTranscriptRecorder({
+      input: { text: "hello", idempotencyKey: "cli-gate:user" },
+      target: { ...scope, sessionEntry: reply.sessionEntry },
+    });
+    let approvedWriter: string | undefined;
+    runCliAgentMock.mockImplementationOnce(async (params: RunCliAgentParams) => {
+      // The gate passed: the CLI runner commits the deferred input and its writer claim.
+      await persistApprovedCliUserTurnTranscript(params);
+      approvedWriter = loadSessionEntry(scope)?.activeWriterRunId;
+      return replyResult("cli answer", {
+        agentMeta: {
+          provider: "claude-cli",
+          model: "opus-4.5",
+          sessionId: "native-session",
+          cliSessionBinding: { sessionId: "native-session" },
+        },
+      });
+    });
+    const testRun = channelRun("telegram", "chat", {
+      run: { provider: "claude-cli", model: "opus-4.5" },
+      followup: { userTurnTranscriptRecorder: recorder },
+      reply: { ...reply, defaultModel: "claude-cli/opus-4.5" },
+    });
+
+    const result = await testRun.run();
+
+    expect(approvedWriter).toBeDefined();
+    expectReplyText(result, "cli answer");
+    // Native continuity settles under the same writer fence.
+    expect(loadSessionEntry(scope)?.cliSessionBindings?.["claude-cli"]?.sessionId).toBe(
+      "native-session",
+    );
+  } finally {
+    resetGlobalHookRunner();
+  }
+});

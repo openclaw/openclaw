@@ -157,6 +157,14 @@ export async function persistApprovedCliUserTurnTranscript(
     // that terminal decision so outer transcript mirrors do not retry it.
     recorder.markBlocked();
   }
+  const working: InternalSessionEntry | undefined = params.sessionEntry;
+  const committed: InternalSessionEntry | undefined = persisted?.sessionEntry;
+  if (working && committed?.sessionId === working.sessionId) {
+    // Input deferred to before_agent_run claims this run's writer only now. Settlement and
+    // terminal accounting fence on this working row, so it must carry the new claim.
+    working.lifecycleRevision = committed.lifecycleRevision;
+    working.activeWriterRunId = committed.activeWriterRunId;
+  }
   if (persisted && !reusingPersistedTurn) {
     void notifyCliUserMessagePersisted(params, persisted.message, "CLI user turn persistence");
   }
