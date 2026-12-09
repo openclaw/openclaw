@@ -10,9 +10,10 @@ sidebarTitle: "Video generation"
 
 OpenClaw agents generate videos from text prompts, reference images, or
 existing videos through `video_generate`. Eighteen provider backends are
-supported; the agent picks the right one automatically based on config and
-available API keys. The 18 provider IDs span 17 plugins; MiniMax registers
-separate API-key (`minimax`) and OAuth (`minimax-portal`) backends.
+registered; the agent picks one based on config and available API keys.
+Registration does not guarantee that an upstream model remains available. The
+18 provider IDs span 17 plugins; MiniMax registers separate API-key (`minimax`)
+and OAuth (`minimax-portal`) backends.
 
 <Note>
 `video_generate` only appears when at least one video-generation provider is
@@ -36,18 +37,29 @@ active mode before submission and reports supported modes in `action=list`.
 
 ## Quick start
 
+<Warning>
+The bundled direct Google video provider still targets Veo 3.1 Preview models,
+which Google shut down in the Gemini API on October 22, 2026. A
+`GEMINI_API_KEY` does not make that route usable. Google's recommended
+replacement, `gemini-omni-1.2-flash`, uses the Interactions API and is not a
+model-ID-only change for this provider. OpenRouter's Veo offering below is a
+separate provider with separate credentials and availability. See
+[Google's video guide](https://ai.google.dev/gemini-api/docs/video) and
+[deprecation schedule](https://ai.google.dev/gemini-api/docs/deprecations).
+</Warning>
+
 <Steps>
   <Step title="Configure auth">
     Set an API key for any supported provider:
 
     ```bash
-    export GEMINI_API_KEY="your-key"
+    export OPENROUTER_API_KEY="your-key"
     ```
 
   </Step>
   <Step title="Pick a default model (optional)">
     ```bash
-    openclaw config set agents.defaults.mediaModels.video.primary "google/veo-3.1-fast-generate-preview"
+    openclaw config set agents.defaults.mediaModels.video.primary "openrouter/google/veo-3.1-fast"
     ```
   </Step>
   <Step title="Ask the agent">
@@ -322,7 +334,7 @@ OpenClaw does not append auto-detected providers.
     defaults: {
       mediaModels: {
         video: {
-          primary: "google/veo-3.1-fast-generate-preview",
+          primary: "openrouter/google/veo-3.1-fast",
           fallbacks: ["runway/gen4.5", "qwen/wan2.6-t2v"],
           timeoutMs: 180000, // optional per-tool provider request timeout override
         },
@@ -405,9 +417,9 @@ OpenClaw does not append auto-detected providers.
     at most 12 total reference files.
   </Accordion>
   <Accordion title="Google (Gemini / Veo)">
-    Supports one image or one video reference. Generated-audio requests are
-    ignored with a warning on the Gemini API path because that API rejects
-    the `generateAudio` parameter for current Veo video generation.
+    The bundled route still uses the retired Veo 3.1 Preview API. Do not
+    configure it for new video jobs; Gemini Omni Flash requires an Interactions
+    API integration, not just a different model ID.
   </Accordion>
   <Accordion title="Kie AI">
     Uses Kie's market task API for Kling, Grok Imagine, Wan, Hailuo, and
