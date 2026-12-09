@@ -545,21 +545,32 @@ export function createPersistentModelCatalogAccess(
       getPreparedModelFullCatalogAuth(published.catalog ?? staticCatalog) ?? currentAuth,
     refreshAuth: worker.loadAuth,
   };
-  const recheckNativeLogin = createNativeLoginRecheck(authOwner, eligibleProviders, (auth) => {
-    const inventory = {
-      runtimeModels: new Map(),
-      providers: new Map(),
-      discoveryOrigins: [],
-      ...published.inventory,
-      key: inventoryKey,
-      pluginFingerprint,
-      nativeSource,
-      catalog: { ...(published.inventory?.catalog ?? params.catalogFacts.modelCatalog) },
-    };
-    setCatalogAuth(inventory.catalog, auth);
-    const change = publishCatalog({ ...published, inventory }, "native");
-    notifyPreparedModelCatalogPublication(change);
-  });
+  const recheckNativeLogin = createNativeLoginRecheck(
+    authOwner,
+    eligibleProviders,
+    (auth, signedIn) => {
+      const inventory = {
+        runtimeModels: new Map(),
+        providers: new Map(),
+        discoveryOrigins: [],
+        ...published.inventory,
+        key: inventoryKey,
+        pluginFingerprint,
+        nativeSource,
+        catalog: { ...(published.inventory?.catalog ?? params.catalogFacts.modelCatalog) },
+      };
+      setCatalogAuth(inventory.catalog, auth);
+      const change = publishCatalog({ ...published, inventory }, "native");
+      notifyPreparedModelCatalogPublication(change);
+      // Discovery skips a signed-out CLI provider, so this generation may hold none of its
+      // rows. Relist only the newly signed-in providers, once per sign-in.
+      if (signedIn.length) {
+        void acquireCatalog({ providerIds: [...signedIn], refresh: true }, "expiry").catch(
+          () => undefined,
+        );
+      }
+    },
+  );
   const refreshExpiredModelCatalog = () => {
     assertCurrent();
     void recheckNativeLogin();

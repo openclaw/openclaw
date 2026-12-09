@@ -517,11 +517,14 @@ export async function loadScopedModelCatalogAuth(
   return { authStore, authModes: Object.freeze(authModes) };
 }
 
-/** Rechecks CLI backend logins on demand and publishes only a changed result. */
+/**
+ * Rechecks CLI backend logins on demand and publishes only a changed result, naming the
+ * providers that went from no usable login to signed in.
+ */
 export function createNativeLoginRecheck(
   owner: PreparedModelCatalogAuthOwner,
   eligibleProviders: readonly string[],
-  publish: (auth: PreparedModelCatalogAuth) => void,
+  publish: (auth: PreparedModelCatalogAuth, signedIn: readonly string[]) => void,
 ): (options?: { force?: boolean }) => void | Promise<void> {
   const { owners, index } = owner.pluginGeneration.pluginMetadataSnapshot;
   const refs = new Set(listManifestSyntheticAuthProviderRefs(index).map(owner.normalizeProvider));
@@ -568,7 +571,12 @@ export function createNativeLoginRecheck(
         );
         owner.assertCurrent();
         if (!isDeepStrictEqual(current.authModes, auth.authModes)) {
-          publish(auth);
+          publish(
+            auth,
+            providerIds.filter(
+              (provider) => !current.authModes[provider] && auth.authModes[provider],
+            ),
+          );
         }
       },
     );
