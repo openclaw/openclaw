@@ -100,7 +100,6 @@ export async function finalizeCompletedCronRunOutcomes(
               },
               request: request && {
                 preserveCadence: request.preserveCadence,
-                manualRunNow: request.manualRunNow,
                 onExitWatcherCompletion: request.onExitWatcherCompletion,
                 scheduleOwnershipAtMs: request.scheduleOwnershipAtMs,
                 runId: request.runId,

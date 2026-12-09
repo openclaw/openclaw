@@ -9,7 +9,7 @@ export function autoDisableCronJob(params: {
   atMs: number;
   consecutiveErrors: number;
   reason?: "auth-failures" | "schedule-errors";
-  deferredNotifications?: DeferredCronNotifications;
+  deferredNotifications: DeferredCronNotifications;
 }): boolean {
   const { job } = params;
   if (!job.enabled || job.state.autoDisabled) {
@@ -25,9 +25,6 @@ export function autoDisableCronJob(params: {
     atMs: params.atMs,
     consecutiveErrors: params.consecutiveErrors,
   };
-  if (!params.deferredNotifications) {
-    return true;
-  }
   const name = truncateUtf16Safe((job.name || job.id).replace(/\s+/g, " ").trim(), 120);
   params.deferredNotifications.push({
     kind: "auto-disabled",

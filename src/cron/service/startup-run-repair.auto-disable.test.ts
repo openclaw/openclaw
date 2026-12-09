@@ -46,8 +46,8 @@ function repairFixture(overrides: Partial<CronJob> = {}) {
   };
 }
 
-it("restores an auth pause from the prior streak and a finalized failure without notifying twice", () => {
-  const { job, deferredNotifications, restore } = repairFixture({
+it("buffers one owner notice only when startup repair newly applies the auth pause", () => {
+  const { state, job, deferredNotifications, restore } = repairFixture({
     authFailurePause: {},
     state: { runningAtMs, consecutiveAuthErrors: 1 },
   });
@@ -55,7 +55,11 @@ it("restores an auth pause from the prior streak and a finalized failure without
   expect(job.enabled).toBe(false);
   expect(job.state.autoDisabled).toMatchObject({ reason: "auth-failures", consecutiveErrors: 2 });
   expect(job.state.nextRunAtMs).toBeUndefined();
-  expect(deferredNotifications).toEqual([]);
+  expect(state.deps.enqueueSessionEvent).not.toHaveBeenCalled();
+  expect(deferredNotifications.map((n) => n.kind)).toEqual(["auto-disabled"]);
+  const alreadyPaused = repairFixture({ ...job, state: { ...job.state, runningAtMs } });
+  alreadyPaused.restore({ status: "error", error: "denied", errorReason: "auth_permanent" });
+  expect(alreadyPaused.deferredNotifications).toEqual([]);
 });
 
 it("disables a job instead of restoring an invalid finalized next run", () => {

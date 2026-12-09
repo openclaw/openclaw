@@ -20,7 +20,7 @@ import { assertExecutionPolicy } from "./jobs-validation.js";
 import { clearManualCronJobActive, markManualCronJobActive } from "./ops-shared.js";
 import type { createCronExtraRunCharge } from "./provider-backoff.js";
 import { createCronRunHandle } from "./run-history.js";
-import { isManualCronRunNow, type CronRunOptions as RunOptions } from "./run-queue-requests.js";
+import type { CronRunOptions as RunOptions } from "./run-queue-requests.js";
 import { awaitCronRunQueueTurn, wakeCronRunQueues } from "./run-queue-wake.js";
 import { createCronReceiptExecutionIdentity, markServiceCronJobActive } from "./run-receipts.js";
 import { applyCronRuntimeRowsToState } from "./runtime-publication.js";
@@ -369,7 +369,6 @@ export async function launchCronRun(
               request: {
                 executionJob,
                 preserveCadence: isImmediateCronRunMode(options.mode),
-                manualRunNow: isManualCronRunNow(options),
                 onExitWatcherCompletion: options.onExit !== undefined,
                 scheduleOwnershipAtMs:
                   options.scheduleOwnershipAtMs ?? entry.runReceipt.startedAtMs,

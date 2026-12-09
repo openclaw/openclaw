@@ -13,6 +13,7 @@ import type { OpenClawStateDatabase } from "../../state/openclaw-state-db-contra
 import { runOpenClawStateWriteTransaction } from "../../state/openclaw-state-db.js";
 import { tryResolveCronJobEffectiveAgentId } from "../agent-id.js";
 import { resolveCronJobConfigRevision } from "../config-revision.js";
+import { cronJobHasSeparateExecutionAuthorization } from "../human-owner.js";
 import {
   getPluginCommandRunBudgetError,
   isPluginCommandCronJob,
@@ -27,7 +28,6 @@ import { CRON_ADMISSION_DEFERRED_RECEIPT_ERROR } from "../service/admission-defe
 import { isJobEnabled, recomputeJobNextRunAtMs } from "../service/jobs-scheduling.js";
 import { retainManualOneShotOccurrence } from "../service/one-shot-schedule.js";
 import { describeCronHostExecutionRestriction } from "../service/state.js";
-import { cronUpdateRequiresStreamExecAuthority } from "../stream-exec-authority.js";
 import type { CronJob, CronStoredJob } from "../types.js";
 import { hasCanonicalCronDeliveryMode } from "./delivery-codec.js";
 import { readCronEventClaimInDatabase, transferCronEventInDatabase } from "./event-ingress.js";
@@ -168,13 +168,14 @@ function planManualAuthPauseResume(
   const patch = { enabled: true };
   const explicitEnable = "Use explicit enable to authorize this automation before running it.";
   if (
-    job.requiresOperatorSource ||
+    cronJobHasSeparateExecutionAuthorization(job) ||
+    isPluginCommandCronJob(job) ||
+    (job.cyberAccessProgram !== undefined && job.cyberAccessProgram !== "standard") ||
     job.operatorSource ||
     job.ownerTransferPending ||
     job.runtimeAuthorityRecoveryRequired ||
     job.payload.kind === "script" ||
-    job.trigger ||
-    cronUpdateRequiresStreamExecAuthority(patch, job)
+    job.trigger
   ) {
     throw new TypeError(explicitEnable);
   }

@@ -18,7 +18,10 @@ import {
   resolveCronJobConfigRevision,
 } from "../../cron/config-revision.js";
 import { resolveCronDeliveryFailurePreview } from "../../cron/delivery-preview.js";
-import { clearCronOwnerAccountPins } from "../../cron/human-owner.js";
+import {
+  clearCronOwnerAccountPins,
+  cronJobHasSeparateExecutionAuthorization,
+} from "../../cron/human-owner.js";
 import { resolveCronRunSessionKeys } from "../../cron/isolated-agent/session-key.js";
 import { cronJobReadView } from "../../cron/job-read-view.js";
 import {
@@ -396,13 +399,7 @@ export const cronHandlers: GatewayRequestHandlers = {
     try {
       if (
         (takingOwnership || Boolean(offerOwnerProfileId)) &&
-        (currentJob.requiresOperatorSource ||
-          currentJob.runtimeAuthority ||
-          currentJob.streamOperatorSource ||
-          currentJob.streamSandbox ||
-          currentJob.payload.kind === "command" ||
-          currentJob.schedule.kind === "stream" ||
-          currentJob.schedule.kind === "on-exit")
+        cronJobHasSeparateExecutionAuthorization(currentJob)
       ) {
         throw new TypeError(
           "This automation has a separate script, app, or process authorization. The current owner and schedule have not changed.",

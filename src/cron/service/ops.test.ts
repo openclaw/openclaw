@@ -581,12 +581,12 @@ describe("cron service operations", () => {
   );
 
   it.each(["outside active hours", "cancelled", "executed"] as const)(
-    "Run now preserves a partial auth streak until execution (%s)",
+    "Run now counts executed auth failures and preserves unexecuted streaks (%s)",
     async (disposition) => {
       const now = Date.parse("2026-04-09T08:00:00Z");
       const job = createDueIsolatedJob(now);
-      job.authFailurePause = { after: 2 };
-      job.state = { nextRunAtMs: now + 60_000, consecutiveAuthErrors: 1 };
+      job.authFailurePause = { after: 3 };
+      job.state = { nextRunAtMs: now + 60_000, consecutiveAuthErrors: 2 };
       if (disposition === "outside active hours") {
         job.activeHours = { start: "09:00", end: "17:00", timezone: "UTC" };
       }
@@ -608,9 +608,11 @@ describe("cron service operations", () => {
       await run(createCronServiceState(now, { runIsolatedAgentJob: runner }), job.id, "force");
       expect(runner).toHaveBeenCalledTimes(disposition === "outside active hours" ? 0 : 1);
       const [stored] = (await loadCronStore(storePath)).jobs;
-      expect(stored.enabled).toBe(true);
-      expect(stored.state.consecutiveAuthErrors).toBe(1);
-      expect(stored.state.autoDisabled).toBeUndefined();
+      expect(stored.enabled).toBe(disposition !== "executed");
+      expect(stored.state.consecutiveAuthErrors).toBe(disposition === "executed" ? 3 : 2);
+      expect(stored.state.autoDisabled?.reason).toBe(
+        disposition === "executed" ? "auth-failures" : undefined,
+      );
     },
   );
 
@@ -722,6 +724,36 @@ describe("cron service operations", () => {
           : /explicit enable/,
       );
       expect(runner).not.toHaveBeenCalled();
+      const [stored] = (await loadCronStore(storePath)).jobs;
+      expect(stored).toMatchObject({
+        enabled: false,
+        state: { autoDisabled: { reason: "auth-failures" }, consecutiveAuthErrors: 2 },
+      });
+      expect(stored.state.queuedAtMs).toBeUndefined();
+    },
+  );
+
+  it.each(["command", "daybreak_blue", "daybreak_red"] as const)(
+    "requires explicit enable for an auth-paused %s job",
+    async (kind) => {
+      const now = Date.parse("2026-04-09T08:00:00Z");
+      const job = createDueIsolatedJob(now);
+      job.enabled = false;
+      job.delivery = { mode: "none" };
+      job.authFailurePause = {};
+      if (kind === "command") {
+        job.payload = { kind: "command", argv: ["fixture-command"] };
+      } else {
+        job.cyberAccessProgram = kind;
+      }
+      job.state = {
+        autoDisabled: { reason: "auth-failures", atMs: now, consecutiveErrors: 2 },
+        consecutiveAuthErrors: 2,
+      };
+      await writeCronStoreSnapshot({ storePath, jobs: [job] });
+      await expect(run(createCronServiceState(now), job.id, "force")).rejects.toThrow(
+        /explicit enable/,
+      );
       const [stored] = (await loadCronStore(storePath)).jobs;
       expect(stored).toMatchObject({
         enabled: false,

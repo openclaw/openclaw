@@ -14,7 +14,7 @@ export type CronRunOptions = ManualRunOptions & {
   source?: "scheduled" | "startup" | "manual" | "event";
 };
 
-export function isManualCronRunNow(options: CronRunOptions): boolean {
+function isManualCronRunNow(options: CronRunOptions): boolean {
   return (
     options.source === "manual" &&
     options.mode === "force" &&

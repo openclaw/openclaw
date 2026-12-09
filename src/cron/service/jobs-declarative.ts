@@ -41,7 +41,11 @@ export function declarativeFields(job: CronStoredJob, includeEnabled: boolean) {
     runtimeAuthorityRecoveryRequired: job.runtimeAuthorityRecoveryRequired,
     delivery: job.delivery,
     displayName: job.displayName,
-    autoDisabled: job.state.autoDisabled,
+    autoDisabled:
+      includeEnabled ||
+      (!job.authFailurePause && job.state.autoDisabled?.reason === "auth-failures")
+        ? job.state.autoDisabled
+        : undefined,
     ...(includeEnabled
       ? {
           enabled: job.enabled,

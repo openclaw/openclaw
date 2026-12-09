@@ -1,4 +1,5 @@
 import { afterEach, expect, it, vi } from "vitest";
+import { openOpenClawStateDatabase } from "../state/openclaw-state-db.js";
 import { resolveCronJobConfigRevision } from "./config-revision.js";
 import { resolveCronSession } from "./isolated-agent/session.js";
 import { toPublicCronJob } from "./public-job.js";
@@ -226,6 +227,44 @@ it.each(["disable", "omit policy", "false policy"] as const)(
     const afterRun = await storedJob(storePath, id);
     expect(afterRun.enabled).toBe(false);
     expect(afterRun.state.nextRunAtMs).toBeUndefined();
+  },
+);
+
+it.each(["auth-failures", "schedule-errors", "account-unavailable"] as const)(
+  "an unchanged %s pause is a declarative no-op when enablement is omitted",
+  async (reason) => {
+    const { storePath } = await makeStorePath();
+    const input = declaration(reason === "auth-failures" ? { authFailurePause: {} } : {});
+    const writer = createCronService(storePath);
+    const { id } = await add(writer, input);
+    writer.stop();
+    const job = await storedJob(storePath, id);
+    job.enabled = false;
+    job.state = {
+      autoDisabled: { reason, atMs: Date.now(), consecutiveErrors: 2 },
+      ...(reason === "auth-failures" ? { consecutiveAuthErrors: 2 } : {}),
+    };
+    await writeCronStoreSnapshot({ storePath, jobs: [job] });
+    const before = await storedJob(storePath, id);
+    const cron = createCronService(storePath);
+    const database = openOpenClawStateDatabase().db;
+    database.exec(`
+      CREATE TRIGGER reject_unchanged_pause_write BEFORE UPDATE ON cron_jobs
+      WHEN NEW.job_id = '${id.replaceAll("'", "''")}'
+      BEGIN SELECT RAISE(ABORT, 'unchanged paused declaration rewrote its row'); END
+    `);
+    try {
+      for (let sync = 0; sync < 2; sync++) {
+        expect(await add(cron, input, { enabledExplicit: false })).toMatchObject({
+          id,
+          created: false,
+          updated: false,
+        });
+        expect(await storedJob(storePath, id)).toEqual(before);
+      }
+    } finally {
+      database.exec("DROP TRIGGER IF EXISTS reject_unchanged_pause_write");
+    }
   },
 );
 

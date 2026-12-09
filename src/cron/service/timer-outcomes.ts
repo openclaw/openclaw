@@ -86,7 +86,6 @@ export function applyJobResult(
   opts: {
     // Manual force runs update outcome state but are out-of-band for cadence.
     scheduleMode?: "advance" | "preserve";
-    manualRunNow?: boolean;
     // An in-flight edit owns all future schedule and one-shot policy.
     scheduleOwnership?: CronScheduleOwnership;
     // Lane and admission waits must not transfer a pre-deadline manual run's ownership.
@@ -249,11 +248,7 @@ export function applyJobResult(
       isSignInFailure(result.errorReason) &&
       (!isOneShotSchedule || oneShotNextCheck !== undefined || preserveOneShotSchedule)
     ) {
-      const previous =
-        opts.manualRunNow && result.executionStarted !== false
-          ? 0
-          : normalizeConsecutiveErrors(job.state.consecutiveAuthErrors);
-      const count = previous + 1;
+      const count = normalizeConsecutiveErrors(job.state.consecutiveAuthErrors) + 1;
       job.state.consecutiveAuthErrors = count;
       if (count >= (job.authFailurePause.after ?? 2)) {
         pausedForAuth = autoDisableCronJob({
@@ -261,7 +256,7 @@ export function applyJobResult(
           atMs: result.endedAt,
           consecutiveErrors: count,
           reason: "auth-failures",
-          deferredNotifications: opts.replay ? undefined : opts.deferredNotifications,
+          deferredNotifications: opts.deferredNotifications,
         });
         if (pausedForAuth) {
           resolveFailureIncident(job);
@@ -771,7 +766,6 @@ export function applyOutcomeToAuthoritativeJob(
     // A requested run retains startup bookkeeping even when it advances ordinary cadence.
     request?: {
       preserveCadence: boolean;
-      manualRunNow?: boolean;
       scheduleOwnershipAtMs: number;
       onExitWatcherCompletion?: boolean;
     };
@@ -833,7 +827,6 @@ export function applyOutcomeToAuthoritativeJob(
     scheduleOwnership,
     scheduleOwnershipAtMs: opts.request?.scheduleOwnershipAtMs,
     onExitWatcherCompletion: opts.request?.onExitWatcherCompletion,
-    manualRunNow: opts.request?.manualRunNow,
     deferredNotifications: opts.deferredNotifications,
   });
   applyTriggerRunResult(job, result, { ownsOnceDisarm, triggerOwnership });
