@@ -197,7 +197,10 @@ warning without stopping setup.
 | Windows x64 without supported CUDA, or Windows arm64 | CPU                       |
 
 The verified Windows CUDA build requires NVIDIA driver 551.78 or newer and
-compute capability 5.0 or newer. Setup checks the driver and installed runtime's
+compute capability 5.0 or newer. The verified Linux CUDA build requires NVIDIA
+driver 570.26 or newer
+([CUDA 12.8 release notes](https://docs.nvidia.com/cuda/archive/12.8.0/cuda-toolkit-release-notes/index.html),
+checked December 7, 2026). Setup checks the driver and installed runtime's
 device discovery. When an NVIDIA GPU has no compatible managed CUDA build,
 setup explains the limitation and names CPU execution in the confirmation.
 For other acceleration backends, run a compatible server yourself and choose
@@ -374,29 +377,34 @@ of a different recommendation. Declining leaves the configured routes unchanged.
 The hardware recommendation applies when no managed chat models are configured;
 custom models remain subject to the source's checksum and runtime verification.
 
-### Automatic draft companions
+### Faster replies with a helper model
 
-Managed setup can download a small matching model that helps the selected model
-finish answers faster. There is no draft-model setting: the existing catalog owns
-the exact pairing and setup selects it only on tested hardware with enough memory
-and disk space. Other models and machines keep running the target alone.
-Answers can differ slightly from plain decoding when a draft companion is used.
+Some catalog models have a small matching helper model that lets them finish
+answers faster. When the selected model and this machine qualify, managed setup
+asks once, after you pick the model, whether to make replies faster. The
+question shows the download size and the extra graphics card memory. Answers can
+be worded slightly differently from the model running alone.
+
+This is the only place to turn it on or off: run managed setup again and answer
+the question. The answer defaults to the current choice. Turning it on downloads
+the helper model if needed; turning it off starts the model without it. Both
+take effect when setup finishes, without a manual restart, and the previous
+server, with its memory, stops by itself after 10 idle minutes. Turning it off
+keeps the downloaded file, so turning it back on does not download it again. If
+the download fails, setup says so and continues without the helper.
 
 The initial combination is Muse Glimmer 30B Q4_K_M with its DFlash2 Q4_K_M
-companion, on Linux x64 with a single NVIDIA L40S and the managed CUDA 12.8
-runtime. The Linux runtime requires NVIDIA driver 570.26 or newer
-([CUDA 12.8 release notes](https://docs.nvidia.com/cuda/archive/12.8.0/cuda-toolkit-release-notes/index.html),
-checked December 7, 2026). The companion adds a 1.65 GB download and reserves
-3 GiB of extra memory. CPU,
-Metal, Windows, other GPUs, larger contexts, and custom model files do not
-automatically use a drafter. The selected model and context are never reduced
-to make the companion fit.
+helper, on Linux x64 with a single NVIDIA L40S and the managed CUDA 12.8
+runtime. The helper adds a 1.65 GB download and reserves
+3 GiB of extra memory. CPU, Metal, Windows, other GPUs, larger contexts, and
+custom model files do not offer it. The selected model and context are never
+reduced to make the helper fit. A fresh setup on an empty cache recommends a
+model without a helper; choose Muse Glimmer 30B to get the question.
 
-Run managed setup again to add the companion to an existing installation. Its
-download and memory cost appear in the usual confirmation, and verified cached
-files are reused. Ordinary chat does not download a companion. If its download
-or verification fails, setup explains this and continues with the target alone.
-Rerun setup after moving the installation to another machine.
+With the helper on, the whole model must stay on the graphics card. If it no
+longer fits there (for example, the card is busy or the installation moved to
+another machine), OpenClaw turns the helper off, logs a warning, and answers
+with the model alone. It stays off until you turn it back on in setup.
 
 Custom pairs remain available through a separately configured
 [existing llama-server](/plugins/llama-cpp#existing-llama-server). OpenClaw does

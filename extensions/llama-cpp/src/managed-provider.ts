@@ -24,52 +24,36 @@ function wrapLlamaCppStream(ctx: ProviderWrapStreamFnContext): StreamFn | undefi
       const { ensureManagedLlamaServerForChat } = await import("./managed-server.js");
       const signal = args[2]?.signal;
       signal?.throwIfAborted();
-      const setDraftEnabled = await ensureManagedLlamaServerForChat({
+      const disableDraft = await ensureManagedLlamaServerForChat({
         provider: providerConfig,
         model: selectedModel,
         ...(signal ? { signal } : {}),
       });
       signal?.throwIfAborted();
-      if (setDraftEnabled) {
-        const open = async () => {
-          const stream = await send(...args);
-          const iterator = stream[Symbol.asyncIterator]();
-          const first = await iterator.next();
-          return {
-            first: first.done ? undefined : first.value,
-            stream: {
-              result: () => stream.result(),
-              async *[Symbol.asyncIterator]() {
-                if (!first.done) {
-                  yield first.value;
-                  yield* { [Symbol.asyncIterator]: () => iterator };
-                }
-              },
-            },
-          };
-        };
-        const attempt = await open();
-        const first = attempt.first;
-        const fallback =
-          first?.type === "error" &&
-          first.reason === "error" &&
-          first.error.errorCode === "500" &&
+      if (disableDraft) {
+        const stream = await send(...args);
+        const iterator = stream[Symbol.asyncIterator]();
+        const first = await iterator.next();
+        if (
+          !first.done &&
+          first.value.type === "error" &&
+          first.value.reason === "error" &&
+          first.value.error.errorCode === "500" &&
           !signal?.aborted &&
-          (await setDraftEnabled(false));
-        if (fallback) {
-          let loaded = false;
-          try {
-            signal?.throwIfAborted();
-            const retry = await open();
-            loaded = retry.first !== undefined && retry.first.type !== "error";
-            return retry.stream;
-          } finally {
-            if (!loaded && fallback === "changed") {
-              await setDraftEnabled(true);
-            }
-          }
+          (await disableDraft())
+        ) {
+          signal?.throwIfAborted();
+          return send(...args);
         }
-        return attempt.stream;
+        return {
+          result: () => stream.result(),
+          async *[Symbol.asyncIterator]() {
+            if (!first.done) {
+              yield first.value;
+              yield* { [Symbol.asyncIterator]: () => iterator };
+            }
+          },
+        };
       }
     }
     return send(...args);

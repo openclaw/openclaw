@@ -1,17 +1,20 @@
 import fs from "node:fs/promises";
 import path from "node:path";
-import { expectDefined } from "@openclaw/normalization-core";
 import { expect, it, vi } from "vitest";
+import { LEGACY_LLAMA_CPP_EMBEDDING_MODEL } from "./defaults.js";
 import { buildLlamaServerPreset } from "./llama-server-preset.js";
 import { LLAMA_CPP_MODEL_RECIPES, resolveLlamaCppCatalogArtifact } from "./model-catalog.js";
 import { authContext, GIB, mocks, tempRoot } from "./setup.test-support.js";
 
 const { runLlamaCppSetup } = await import("./setup.js");
+const draft = LLAMA_CPP_MODEL_RECIPES.find((recipe) => recipe.draft)!.draft!;
 
 it.each([
   "qualified",
   "first-setup",
   "cached",
+  "turn-off",
+  "off",
   "low-memory",
   "low-disk",
   "other-gpu",
@@ -57,13 +60,11 @@ it.each([
         ],
       },
     });
-    if (scenario === "first-setup") {
-      mocks.hardware.mockResolvedValue({
-        ...(await mocks.hardware()),
-        availableDiskBytes: 6 * GIB,
-      });
-    }
     const ctx = authContext(scenario !== "declined");
+    const confirm = vi.mocked(ctx.prompter.confirm);
+    if (scenario === "off" || scenario === "turn-off") {
+      confirm.mockImplementation(async ({ message }) => !message.startsWith("Make "));
+    }
     if (scenario !== "first-setup") {
       ctx.config.models!.providers!["llama-cpp"]!.localService = { command: "/test/llama-server" };
     }
@@ -77,6 +78,27 @@ it.each([
       provider.params = { ...provider.params, mediaModels: { ocr: "ocr", vision: "vision" } };
       provider.localService!.args = ["--models-preset", presetPath];
     }
+    if (scenario === "turn-off") {
+      const presetPath = path.join(tempRoot, "active.ini");
+      await fs.writeFile(
+        presetPath,
+        buildLlamaServerPreset(undefined, {
+          chatModel: {
+            mode: "configure",
+            id: model.id,
+            path: path.join(tempRoot, "muse.gguf"),
+            contextSize: 65536,
+            draft: { recipe: draft, path: path.join(tempRoot, draft.artifact.fileName) },
+          },
+          embeddingModelPath: path.join(tempRoot, "embedding.gguf"),
+        }),
+      );
+      ctx.config.models!.providers!["llama-cpp"]!.localService!.args = [
+        "--models-preset",
+        presetPath,
+      ];
+      ctx.config.memory = { search: { provider: "local" } };
+    }
     if (scenario === "expert-env") {
       ctx.config.models!.providers!["llama-cpp"]!.localService!.env = {
         LLAMA_ARG_SPEC_TYPE: "none",
@@ -87,8 +109,7 @@ it.each([
       if (companion && download && scenario === "failed-download") {
         throw new Error("checksum mismatch");
       }
-      const cachedTarget = scenario === "first-setup" && source === model.params?.modelPath;
-      if (!download && !(companion && scenario === "cached") && !cachedTarget) {
+      if (!download && !(companion && (scenario === "cached" || scenario === "turn-off"))) {
         throw new Error("not cached");
       }
       return path.join(
@@ -102,46 +123,41 @@ it.each([
       expect(mocks.ensureModel.mock.calls.some(([input]) => input.download)).toBe(false);
       return;
     }
+    const question = confirm.mock.calls.find(([input]) => input.message.startsWith("Make "))?.[0];
+    if (scenario === "first-setup") {
+      expect(result.defaultModel).toBe(`llama-cpp/${LLAMA_CPP_MODEL_RECIPES[0]!.model.id}`);
+      expect(question).toBeUndefined();
+      return;
+    }
     expect(result.defaultModel).toBe(`llama-cpp/${model.id}`);
     const prepared = mocks.prepareServer.mock.calls.at(-1)![0];
     const preset = buildLlamaServerPreset(existingPreset, prepared);
-    const enabled = scenario === "qualified" || scenario === "first-setup" || scenario === "cached";
+    const offered = ["qualified", "cached", "turn-off", "off", "failed-download"].includes(
+      scenario,
+    );
+    const enabled = scenario === "qualified" || scenario === "cached";
+    expect(question !== undefined).toBe(offered);
+    expect(question?.initialValue).toBe(offered ? scenario === "turn-off" : undefined);
+    if (question) {
+      expect(question.message).toContain(
+        scenario === "cached" || scenario === "turn-off" ? "already downloaded" : "(1.65 GB)",
+      );
+    }
     expect(preset.includes("spec-type = draft-dflash2")).toBe(enabled);
+    expect(preset.includes("n-gpu-layers = all")).toBe(enabled);
     expect(preset).toContain(`ctx-size = ${scenario === "larger-context" ? 131072 : 65536}`);
-    if (enabled) {
-      const confirmation = vi.mocked(ctx.prompter.confirm).mock.calls[0]![0].message;
-      expect(confirmation).toContain(scenario === "cached" ? "verified cache" : "1.65 GB download");
-      if (scenario === "first-setup") {
-        expect(confirmation).toContain("enable local memory search");
-        expect(result.configPatch?.memory?.search?.provider).toBe("local");
-        expect(ctx.config.memory).toBeUndefined();
-      }
-      expect(preset.slice(preset.indexOf("[embeddinggemma"))).not.toContain("spec-draft");
-      const configured = {
-        ...prepared,
-        configuredChatModelIds: expectDefined(
-          result.configPatch?.models?.providers?.["llama-cpp"]?.models,
-          "configured chat models",
-        ).map((configuredModel) => configuredModel.id),
-      };
-      const targetOnly = buildLlamaServerPreset(preset, {
-        ...configured,
-        chatModel: { ...configured.chatModel, draft: undefined },
-      });
-      expect(targetOnly).not.toContain("spec-draft");
-      expect(targetOnly).not.toContain("spec-type");
-      const custom = preset
-        .replace("; OpenClaw managed draft companion\n", "")
-        .replace(/spec-draft-model = [^\n]+/u, "spec-draft-model = /custom/draft.gguf");
+    expect(preset.slice(preset.indexOf("[embeddinggemma"))).not.toContain("spec-draft");
+    if (scenario === "turn-off") {
+      expect(mocks.ensureModel).toHaveBeenCalledWith(
+        expect.objectContaining({ source: LEGACY_LLAMA_CPP_EMBEDDING_MODEL.source }),
+      );
+    }
+    if (scenario === "off" || scenario === "turn-off") {
       expect(
-        buildLlamaServerPreset(custom, {
-          ...configured,
-          chatModel: { ...configured.chatModel, draft: undefined },
-        }),
-      ).toContain("spec-draft-model = /custom/draft.gguf");
-      const automaticSetup = buildLlamaServerPreset(custom, configured);
-      expect(automaticSetup).toContain("spec-draft-model = /custom/draft.gguf");
-      expect(automaticSetup).not.toContain("; OpenClaw managed draft companion");
+        mocks.ensureModel.mock.calls.some(
+          ([input]) => input.download && input.source.includes("DFlash2"),
+        ),
+      ).toBe(false);
     }
     if (scenario.startsWith("expert-")) {
       expect(mocks.ensureModel.mock.calls.some(([input]) => input.source.includes("DFlash2"))).toBe(

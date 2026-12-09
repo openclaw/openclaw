@@ -1,4 +1,4 @@
-import { createHash } from "node:crypto";
+import { readFileSync } from "node:fs";
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
@@ -383,13 +383,11 @@ describe("llama.cpp provider plugin", () => {
     expect(order).toEqual(["prepare", "transport", "prepare", "transport"]);
   });
 
-  it.each(["target loads", "target fails", "other model failed", "cancelled during status lookup"])(
-    "handles a redacted server error with a managed draft: %s",
+  it.each(["target loads", "target also fails", "other model failed"])(
+    "turns a managed draft off for good after it fails to load: %s",
     async (scenario) => {
-      const targetLoads = scenario === "target loads";
       const loadFailed = scenario !== "other model failed";
-      const cancelLookup = scenario === "cancelled during status lookup";
-      const controller = new AbortController();
+      const targetLoads = scenario === "target loads";
       const { config, model, providerConfig } = fixture;
       const root = tempDirs.make("llama-draft-load-");
       const target = path.join(root, "target.gguf");
@@ -398,9 +396,10 @@ describe("llama.cpp provider plugin", () => {
       const companion = path.join(root, recipe.draft!.artifact.fileName);
       await fs.writeFile(target, "GGUF");
       await fs.writeFile(companion, "GGUF");
-      const draftOptions = `; OpenClaw managed draft companion\nspec-type = draft-dflash2\nspec-draft-model = ${companion}\n`;
-      const header = `[${model.id}]\n`;
-      await fs.writeFile(preset, `version = 1\n${header}${targetLoads ? "" : draftOptions}`);
+      await fs.writeFile(
+        preset,
+        `version = 1\n[${model.id}]\n; OpenClaw managed draft companion\nspec-type = draft-dflash2\nspec-draft-model = ${companion}\nn-gpu-layers = all\n`,
+      );
       model.params = { modelPath: target, contextSize: 4096 };
       providerConfig.params = { modelCacheDir: root };
       providerConfig.localService!.args = ["--models-preset", preset];
@@ -414,49 +413,22 @@ describe("llama.cpp provider plugin", () => {
       const managed =
         await vi.importActual<typeof import("./src/managed-server.js")>("./src/managed-server.js");
       mocks.ensureChat.mockImplementation(managed.ensureManagedLlamaServerForChat);
-      const embedding = path.join(root, "updated-embedding.gguf");
-      await fs.writeFile(embedding, "GGUF");
-      const embeddingOptions = {
-        chatModel: { mode: "preserve" },
-        embeddingModelPath: embedding,
-        embeddingSha256: createHash("sha256").update("GGUF").digest("hex"),
-        localService: providerConfig.localService,
-        reconcileBaseUrl: providerConfig.baseUrl,
-      } satisfies Parameters<typeof managed.prepareManagedLlamaServer>[0];
-      let embeddingWeightsChanged: AbortSignal | undefined;
+      let loadedDraft = true;
+      const reloads: boolean[] = [];
       const attempts: boolean[] = [];
       const wrapped = wrapChat("wrapStreamFn", config, model, async () => {
-        if (targetLoads && attempts.length === 0) {
-          const prepared = await fs.readFile(preset, "utf8");
-          await fs.writeFile(
-            preset,
-            prepared.replace(header, () => header + draftOptions),
-          );
-        }
-        const drafted = (await fs.readFile(preset, "utf8")).includes("spec-draft-model");
-        attempts.push(drafted);
+        await managed.reconcileManagedLlamaServer({ baseUrl: providerConfig.baseUrl! });
+        attempts.push(loadedDraft);
         const stream = createAssistantMessageEventStream();
         const reply = makeAgentAssistantMessage({
           content: [{ type: "text", text: "target reply" }],
         });
-        if (drafted && targetLoads) {
-          embeddingWeightsChanged = (await managed.prepareManagedLlamaServer(embeddingOptions))
-            .embeddingWeightsChanged;
-        }
-        if (drafted || !targetLoads) {
+        if (loadedDraft || !targetLoads) {
           failTransportStream({
             stream,
             output: reply,
-            error: {
-              status: 500,
-              error: {
-                code: 500,
-                type: "server_error",
-                message: `model name=${model.id} failed to load; stderr: {"partial":`,
-              },
-            },
+            error: { status: 500, error: { code: 500, type: "server_error", message: "load" } },
           });
-          expect(reply.errorMessage).toBe("500: [Malformed diagnostic JSON redacted]");
         } else {
           stream.push({ type: "done", reason: "stop", message: reply });
         }
@@ -464,42 +436,29 @@ describe("llama.cpp provider plugin", () => {
       });
       await withServer(
         (req, res) => {
-          if (cancelLookup && req.url === "/models") {
-            controller.abort();
+          if (req.url === "/models?reload=1") {
+            loadedDraft = readFileSync(preset, "utf8").includes("spec-draft-model");
+            reloads.push(loadedDraft);
           }
-          res.writeHead(req.url === "/models" ? 200 : 404, { "content-type": "application/json" });
-          res.end(
-            JSON.stringify({
-              data: [
-                { id: "unrelated", status: { failed: true } },
-                { id: model.id, status: { failed: loadFailed } },
-              ],
-            }),
-          );
+          res.writeHead(req.url?.startsWith("/models") ? 200 : 404, {
+            "content-type": "application/json",
+          });
+          res.end(JSON.stringify({ data: [{ id: model.id, status: { failed: loadFailed } }] }));
         },
         async (origin) => {
           providerConfig.baseUrl = `${origin}/v1`;
-          embeddingOptions.reconcileBaseUrl = providerConfig.baseUrl;
-          const pending = wrapped(model, { messages: [] }, { signal: controller.signal });
-          if (cancelLookup) {
-            await expect(pending).rejects.toMatchObject({ name: "AbortError" });
-            expect(attempts).toEqual([true]);
-            return;
+          for (const expected of loadFailed ? [[true, false], [false]] : [[true]]) {
+            attempts.length = 0;
+            const reply = await (await wrapped(model, { messages: [] }, {})).result();
+            expect(attempts).toEqual(expected);
+            expect(reply.stopReason).toBe(targetLoads ? "stop" : "error");
           }
-          const reply = await (await pending).result();
-          expect(attempts).toEqual(loadFailed ? [true, false] : [true]);
-          expect(reply.stopReason).toBe(targetLoads ? "stop" : "error");
         },
       );
-      const finalPreset = await fs.readFile(preset, "utf8");
-      expect(finalPreset.includes("spec-draft-model")).toBe(!targetLoads);
-      if (targetLoads) {
-        expect(finalPreset).toContain(`model = ${embedding}`);
-        expect(embeddingWeightsChanged).toBeDefined();
-        expect(
-          (await managed.prepareManagedLlamaServer(embeddingOptions)).embeddingWeightsChanged,
-        ).toBe(embeddingWeightsChanged);
-      }
+      expect(reloads).toEqual(loadFailed ? [true, false] : [true]);
+      expect((await fs.readFile(preset, "utf8")).match(/spec-|n-gpu-layers/gu)?.length ?? 0).toBe(
+        loadFailed ? 0 : 3,
+      );
     },
   );
 

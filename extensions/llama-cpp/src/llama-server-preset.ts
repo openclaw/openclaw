@@ -183,7 +183,18 @@ export function hasLlamaCppDraftOverride(
       name.startsWith("spec-") ||
       name.startsWith("llama-arg-spec-") ||
       name.includes("draft") ||
-      ["md", "ngld", "hfd", "hfrd"].includes(name)
+      [
+        "md",
+        "ngld",
+        "hfd",
+        "hfrd",
+        "ngl",
+        "gpu-layers",
+        "n-gpu-layers",
+        "llama-arg-n-gpu-layers",
+        "fit",
+        "llama-arg-fit",
+      ].includes(name)
     );
   });
 }
@@ -201,40 +212,39 @@ function removeManagedDraft(section: string): string {
   return section
     .replace(/^; OpenClaw managed draft companion(?:\r\n|\n|\r|$)/mu, "")
     .replace(PRESET_SETTING_PATTERN, (line, key: string) =>
-      ["spec-type", "spec-draft-model", "spec-draft-n-max", "spec-draft-ngl"].includes(key)
+      [
+        "spec-type",
+        "spec-draft-model",
+        "spec-draft-n-max",
+        "spec-draft-ngl",
+        "n-gpu-layers",
+      ].includes(key)
         ? ""
         : line,
     );
 }
 
-export function resolveLlamaCppDraftChange(preset: string, id: string) {
-  if (!preset.includes(CATALOG_DRAFT_MARKER)) {
+export function hasManagedLlamaCppDraft(preset: string | undefined, id: string): boolean {
+  const { sections } = readModelSections(preset ?? "");
+  return (
+    sections
+      .get(resolveModelSectionName(sections, id))
+      ?.split(/\r\n|\n|\r/u)
+      .includes(CATALOG_DRAFT_MARKER) === true
+  );
+}
+
+export function removeManagedLlamaCppDraft(preset: string, id: string): string | undefined {
+  if (!hasManagedLlamaCppDraft(preset, id)) {
     return undefined;
   }
-  const prepared = readModelSections(preset).sections;
-  const name = resolveModelSectionName(prepared, id);
-  const drafted = prepared.get(name)?.replace(/[\r\n]+$/u, "");
-  if (!drafted?.split(/\r\n|\n|\r/u).includes(CATALOG_DRAFT_MARKER)) {
-    return undefined;
-  }
-  const targetOnly = removeManagedDraft(drafted).replace(/[\r\n]+$/u, "");
-  return (current: string, enabled: boolean) => {
-    const { headers, sections } = readModelSections(current);
-    const start = headers.findLast((match) => match[1] === name)?.index;
-    if (start === undefined || resolveModelSectionName(sections, id) !== name) {
-      return undefined;
-    }
-    const section = sections.get(name)?.replace(/[\r\n]+$/u, "");
-    const expected = enabled ? targetOnly : drafted;
-    const desired = enabled ? drafted : targetOnly;
-    if (section === desired) {
-      return current;
-    }
-    if (section === expected) {
-      return current.slice(0, start) + desired + current.slice(start + expected.length);
-    }
-    return undefined;
-  };
+  const { headers, sections } = readModelSections(preset);
+  const name = resolveModelSectionName(sections, id);
+  const start = headers.findLast((match) => match[1] === name)!.index;
+  const section = sections.get(name)!;
+  return (
+    preset.slice(0, start) + removeManagedDraft(section) + preset.slice(start + section.length)
+  );
 }
 
 function updateModelSection(
@@ -332,6 +342,9 @@ export function buildLlamaServerPreset(
               "spec-draft-model": assertIniValue(model.draft.path, "llama.cpp draft model path"),
               "spec-draft-n-max": String(model.draft.recipe.maxTokens),
               "spec-draft-ngl": "99",
+              // An explicit layer count stops llama.cpp from moving target layers to the CPU
+              // to make room; a load that no longer fits fails and turns the companion off.
+              "n-gpu-layers": "all",
             }
           : {}),
         ...(model.projectorPath

@@ -45,8 +45,8 @@ import {
 } from "./llama-server-install.js";
 import {
   buildLlamaServerPreset,
-  hasLlamaCppDraftOverride,
-  resolveLlamaCppDraftChange,
+  hasManagedLlamaCppDraft,
+  removeManagedLlamaCppDraft,
   type LlamaServerPresetOptions,
   type ManagedLlamaChatModel,
   type ManagedLlamaModel,
@@ -69,7 +69,7 @@ export type ManagedLlamaServer = {
   baseUrl: string;
   healthUrl: string;
   args: string[];
-  setDraftEnabled?: (enabled: boolean) => Promise<"changed" | "unchanged" | undefined>;
+  disableDraft?: () => Promise<boolean>;
   embeddingWeightsChanged?: AbortSignal;
 };
 
@@ -442,7 +442,7 @@ async function updatePreset(
     signal?: AbortSignal;
     embeddingSha256?: string;
   },
-): Promise<Pick<ManagedLlamaServer, "setDraftEnabled" | "embeddingWeightsChanged">> {
+): Promise<Pick<ManagedLlamaServer, "disableDraft" | "embeddingWeightsChanged">> {
   return runPresetTransition(async () => {
     const existing = await fsp.readFile(presetPath, "utf8").catch((error: unknown) => {
       if (asOptionalRecord(error)?.code === "ENOENT") {
@@ -479,52 +479,32 @@ async function updatePreset(
         : undefined;
     }
     presetRevisions.set(reconcileOrigin, revision);
-    const updated: Pick<ManagedLlamaServer, "setDraftEnabled" | "embeddingWeightsChanged"> = {
+    const updated: Pick<ManagedLlamaServer, "disableDraft" | "embeddingWeightsChanged"> = {
       embeddingWeightsChanged: digest ? revision.weights?.changed.signal : undefined,
     };
-    if (chatModel.mode !== "configure" || !chatModel.draft) {
+    if (chatModel.mode !== "configure" || !hasManagedLlamaCppDraft(next, chatModel.id)) {
       return updated;
     }
-    let changeDraft: ReturnType<typeof resolveLlamaCppDraftChange>;
-    updated.setDraftEnabled = async (enabled) => {
-      if (
-        !enabled &&
-        !(await hasLlamaServerModelLoadFailed(reconcileOrigin, chatModel.id, params.signal))
-      ) {
-        return undefined;
+    updated.disableDraft = async () => {
+      if (!(await hasLlamaServerModelLoadFailed(reconcileOrigin, chatModel.id, params.signal))) {
+        return false;
       }
       return runPresetTransition(async () => {
-        const current = await fsp.readFile(presetPath, "utf8");
-        if (!enabled) {
-          params.signal?.throwIfAborted();
-        }
-        if (hasLlamaCppDraftOverride(current, chatModel.id, params.serviceSettings)) {
-          return undefined;
-        }
-        if (!changeDraft) {
-          const change =
-            resolveLlamaCppDraftChange(current, chatModel.id) ??
-            resolveLlamaCppDraftChange(next, chatModel.id);
-          if (!change || change(next, false) === undefined) {
-            return undefined;
-          }
-          changeDraft = change;
-        }
-        const changed = changeDraft(current, enabled);
+        const changed = removeManagedLlamaCppDraft(
+          await fsp.readFile(presetPath, "utf8"),
+          chatModel.id,
+        );
         if (changed === undefined) {
-          return undefined;
-        }
-        if (changed === current) {
-          return "unchanged" as const;
+          return false;
         }
         await writePreset(presetPath, changed);
         const currentRevision = presetRevisions.get(reconcileOrigin) ?? { preset: "" };
         currentRevision.preset = `${presetPath}\0${changed}`;
         presetRevisions.set(reconcileOrigin, currentRevision);
-        if (!enabled) {
-          log.warn(`The speed-up model could not start. Retrying ${chatModel.id} alone.`);
-        }
-        return "changed" as const;
+        log.warn(
+          `The speed-up model could not start. ${chatModel.id} now runs alone; run llama.cpp setup to turn the speed-up back on.`,
+        );
+        return true;
       });
     };
     return updated;
@@ -899,7 +879,7 @@ export async function ensureManagedLlamaServerForChat(params: {
     maxTokens?: number;
   };
   signal?: AbortSignal;
-}): Promise<ManagedLlamaServer["setDraftEnabled"]> {
+}): Promise<ManagedLlamaServer["disableDraft"]> {
   if (!params.provider.localService || !params.provider.baseUrl) {
     return undefined;
   }
@@ -975,5 +955,5 @@ export async function ensureManagedLlamaServerForChat(params: {
     localService: params.provider.localService,
     signal: params.signal,
   });
-  return managed.setDraftEnabled;
+  return managed.disableDraft;
 }
