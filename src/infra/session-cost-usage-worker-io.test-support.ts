@@ -74,18 +74,25 @@ if (!isMainThread) {
         statement[method] = function(...args) {
           const partitions = cache && args.includes("session-cost-usage-projection-v2");
           const rollup = cache && args.includes("session-cost-usage-rollup-v3");
+          const quarters = cache && args.includes("session-cost-usage-quarters-v1");
           if (partitions) record({ kind: "partitions", plan: Reflect.apply(prepare, thisDatabase, ["EXPLAIN QUERY PLAN " + sql]).all(...args).map(row => row.detail) });
           if (rollup) record({ kind: "cache" });
           if (watermark) record({ kind: "hot-watermark" });
           if (stats) record({ kind: "transcript-stats", bounded: /"seq" > /.test(sql) });
-          if (!rollup && !partitions) return Reflect.apply(original, this, args);
-          const observeRow = (row) => record({
-            kind: rollup ? "cache-row" : "partition-row", key: row.key,
-            blobBytes: row.blob?.byteLength ?? 0,
-            valueBytes: typeof row.value_json === "string"
-              ? Buffer.byteLength(row.value_json)
-              : ArrayBuffer.isView(row.value_json) ? row.value_json.byteLength : 0,
-          });
+          if (!rollup && !partitions && !quarters) return Reflect.apply(original, this, args);
+          const observeRow = (row) => {
+            if (quarters) {
+              if (row.rollup_key !== undefined) record({ kind: "quarter-row", key: row.rollup_key });
+              return;
+            }
+            record({
+              kind: rollup ? "cache-row" : "partition-row", key: row.key,
+              blobBytes: row.blob?.byteLength ?? 0,
+              valueBytes: typeof row.value_json === "string"
+                ? Buffer.byteLength(row.value_json)
+                : ArrayBuffer.isView(row.value_json) ? row.value_json.byteLength : 0,
+            });
+          };
           const result = Reflect.apply(original, this, args);
           if (method === "iterate") {
             return (function* () {
@@ -119,6 +126,7 @@ if (!isMainThread) {
               | { kind: "transcript-stats"; bounded: boolean }
               | { kind: "hot-watermark" | "cache" }
               | { kind: "partitions"; plan: string[] }
+              | { kind: "quarter-row"; key: string }
               | { kind: "decompress"; outputLimit: number }
               | {
                   kind: "cache-row" | "partition-row";

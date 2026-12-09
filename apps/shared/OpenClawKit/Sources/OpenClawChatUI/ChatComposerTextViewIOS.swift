@@ -1,5 +1,6 @@
 #if os(iOS)
 import ImageIO
+import OpenClawKit
 import SwiftUI
 import UIKit
 import UniformTypeIdentifiers
@@ -8,6 +9,8 @@ import UniformTypeIdentifiers
 struct ChatComposerTextViewIOS: UIViewRepresentable {
     @Environment(\.isEnabled) private var effectiveEnvironmentEnabled
     @Binding var text: String
+    /// Dictated words not yet in the draft. They follow it in a secondary color; typing waits until they land.
+    var provisionalText: String = ""
     var focusRequested: Bool
     var isEnabled: Bool
     var minHeight: CGFloat
@@ -30,32 +33,27 @@ struct ChatComposerTextViewIOS: UIViewRepresentable {
         let textView = ChatComposerTextViewIOSFactory.makeConfiguredTextView()
         textView.delegate = context.coordinator
         textView.text = self.text
-        self.configureInputHandlers(textView)
+        textView.inputRouter = context.coordinator
         return textView
     }
 
     func updateUIView(_ textView: ChatComposerUITextView, context: Context) {
         context.coordinator.parent = self
         context.coordinator.scheduleInteractionUpdate(textView)
-        self.configureInputHandlers(textView)
 
         // Publishing native input can re-enter SwiftUI with the previous rendered value.
         guard !context.coordinator.isReportingTextChange else { return }
         let isEcho = context.coordinator.lastReportedText == self.text
-        if textView.isFirstResponder, isEcho {
+        let provisionalChanged = context.coordinator.lastProvisionalText != self.provisionalText
+        if textView.isFirstResponder, isEcho, !provisionalChanged {
             return
         }
 
         context.coordinator.isProgrammaticUpdate = true
-        textView.applyDraftText(self.text)
+        textView.applyDraftText(self.text, provisional: self.provisionalText)
         context.coordinator.isProgrammaticUpdate = false
         context.coordinator.lastReportedText = self.text
-    }
-
-    private func configureInputHandlers(_ textView: ChatComposerUITextView) {
-        textView.onHistoryUp = self.onHistoryUp
-        textView.onHistoryDown = self.onHistoryDown
-        textView.onPasteImageAttachment = self.onPasteImageAttachment
+        context.coordinator.lastProvisionalText = self.provisionalText
     }
 
     func sizeThatFits(
@@ -77,6 +75,7 @@ struct ChatComposerTextViewIOS: UIViewRepresentable {
         var isProgrammaticUpdate = false
         private(set) var isReportingTextChange = false
         var lastReportedText: String?
+        var lastProvisionalText = ""
         private var interactionUpdateScheduled = false
 
         init(_ parent: ChatComposerTextViewIOS) {
@@ -117,7 +116,8 @@ struct ChatComposerTextViewIOS: UIViewRepresentable {
         }
 
         func textView(_ textView: UITextView, shouldChangeTextIn range: NSRange, replacementText text: String) -> Bool {
-            self.parent.interactionEnabled
+            // The field shows words that are not in the draft yet; an edit now would mix the two.
+            self.parent.interactionEnabled && self.parent.provisionalText.isEmpty
         }
 
         func textViewDidBeginEditing(_ textView: UITextView) {
@@ -141,9 +141,8 @@ struct ChatComposerTextViewIOS: UIViewRepresentable {
 
 @MainActor
 final class ChatComposerUITextView: UITextView {
-    var onHistoryUp: ((Bool) -> Bool)?
-    var onHistoryDown: (() -> Bool)?
-    var onPasteImageAttachment: ((_ data: Data, _ fileName: String, _ mimeType: String) -> Void)?
+    /// SwiftUI owns the coordinator and refreshes its parent before UIKit routes input.
+    weak var inputRouter: ChatComposerTextViewIOS.Coordinator?
 
     override func layoutSubviews() {
         super.layoutSubviews()
@@ -174,18 +173,56 @@ final class ChatComposerUITextView: UITextView {
     /// told about strands that state, and its tinted correction underline stays with no word under it.
     /// So end composition, then tell the input delegate around the change, as UITextInput asks for edits
     /// the text system did not make. Unlike `reloadInputViews()` or a resign, this keeps the keyboard up.
-    func applyDraftText(_ text: String) {
-        guard self.text != text else { return }
+    ///
+    /// `provisional` is dictation still being recognized: shown after the draft in the secondary text color,
+    /// joined the way the finished words will be, and never part of the draft.
+    func applyDraftText(_ text: String, provisional: String = "") {
+        let shown = provisional.isEmpty ? text : Self.joined(draft: text, dictation: provisional)
+        guard self.text != shown || self.isShowingProvisional != !provisional.isEmpty else { return }
         if self.markedTextRange != nil {
             self.unmarkText()
         }
         self.inputDelegate?.textWillChange(self)
-        self.text = text
+        if !provisional.isEmpty {
+            let draftAttributes = self.draftAttributes
+            let attributed = NSMutableAttributedString(
+                string: String(shown.prefix(text.count)),
+                attributes: draftAttributes)
+            var dictationAttributes = draftAttributes
+            dictationAttributes[.foregroundColor] = OpenClawIOSBrand.secondaryText
+            attributed.append(NSAttributedString(
+                string: String(shown.dropFirst(text.count)),
+                attributes: dictationAttributes))
+            self.attributedText = attributed
+            self.isShowingProvisional = true
+        } else if self.isShowingProvisional {
+            // Back to plain draft styling, so typing after dictation is not gray.
+            self.attributedText = NSAttributedString(string: text, attributes: self.draftAttributes)
+            self.typingAttributes = self.draftAttributes
+            self.isShowingProvisional = false
+        } else {
+            self.text = text
+        }
         if self.isFirstResponder {
-            self.selectedRange = NSRange(location: (text as NSString).length, length: 0)
+            self.selectedRange = NSRange(location: (shown as NSString).length, length: 0)
         }
         self.inputDelegate?.textDidChange(self)
         self.invalidateIntrinsicContentSize()
+    }
+
+    private var isShowingProvisional = false
+
+    private var draftAttributes: [NSAttributedString.Key: Any] {
+        [
+            .font: OpenClawChatTypography.bodyUIFont,
+            .foregroundColor: UIColor.label,
+        ]
+    }
+
+    /// Mirrors how finished dictation joins the draft (`appendDictationTranscript`).
+    static func joined(draft: String, dictation: String) -> String {
+        guard !draft.isEmpty else { return dictation }
+        return draft + (draft.last?.isWhitespace == true ? "" : " ") + dictation
     }
 
     override var accessibilityTraits: UIAccessibilityTraits {
@@ -209,7 +246,7 @@ final class ChatComposerUITextView: UITextView {
     override func canPerformAction(_ action: Selector, withSender sender: Any?) -> Bool {
         // UITextView offers Paste only for text; screenshots and copied photos are image-only.
         // `hasImages` inspects types without reading contents, so it does not trigger the paste prompt.
-        if action == #selector(self.paste(_:)), self.isEditable, self.onPasteImageAttachment != nil,
+        if action == #selector(self.paste(_:)), self.isEditable, self.inputRouter?.parent.onPasteImageAttachment != nil,
            UIPasteboard.general.hasImages
         {
             return true
@@ -225,7 +262,9 @@ final class ChatComposerUITextView: UITextView {
 
     /// Internal so tests can use a private pasteboard instead of the general one.
     func pasteImageAttachments(from pasteboard: UIPasteboard) -> Bool {
-        guard let onPasteImageAttachment = self.onPasteImageAttachment, pasteboard.hasImages else { return false }
+        guard let onPasteImageAttachment = self.inputRouter?.parent.onPasteImageAttachment,
+              pasteboard.hasImages
+        else { return false }
         let attachments = ChatComposerPasteSupport.imageAttachments(from: pasteboard)
         for attachment in attachments {
             onPasteImageAttachment(attachment.data, attachment.fileName, attachment.mimeType)
@@ -246,9 +285,9 @@ final class ChatComposerUITextView: UITextView {
         else { return false }
         switch keyCode {
         case .keyboardUpArrow:
-            return self.onHistoryUp?(self.caretOnFirstLine) == true
+            return self.inputRouter?.parent.onHistoryUp(self.caretOnFirstLine) == true
         case .keyboardDownArrow:
-            return self.onHistoryDown?() == true
+            return self.inputRouter?.parent.onHistoryDown() == true
         default:
             return false
         }

@@ -126,6 +126,10 @@ public enum OpenClawChatGatewayRequests {
         OpenClawChatGatewayRequest(method: "config.get", timeoutMs: self.defaultTimeoutMs)
     }
 
+    public static func composerMcpAuthStatus() -> OpenClawChatGatewayRequest {
+        OpenClawChatGatewayRequest(method: "mcp.authStatus", timeoutMs: self.defaultTimeoutMs)
+    }
+
     public static func composerToolsEffective(
         sessionKey: String,
         agentID: String?) -> OpenClawChatGatewayRequest

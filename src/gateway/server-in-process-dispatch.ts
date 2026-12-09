@@ -20,6 +20,7 @@ import type { GatewayRequestOptions } from "./server-methods/types.js";
 export type { GatewayMethodDispatchResponse } from "./server-in-process-dispatch.types.js";
 
 type InProcessGatewayDispatchOptions = {
+  sessionSendCompletionOwner?: PluginRuntimeGatewayRequestScope["sessionSendCompletionOwner"];
   parentHttpRequestAuthority?: PluginRuntimeGatewayRequestScope["parentHttpRequestAuthority"];
   client: GatewayRequestOptions["client"];
   context: GatewayRequestOptions["context"];
@@ -209,6 +210,7 @@ export async function dispatchGatewayRequestInProcessRaw(
               requestEntry: entry,
               client: options.client,
               parentHttpRequestAuthority: options.parentHttpRequestAuthority,
+              sessionSendCompletionOwner: options.sessionSendCompletionOwner,
               isWebchatConnect: options.isWebchatConnect ?? (() => false),
               respond: (ok, payload, error, meta) => {
                 const response = { ok, payload, error, ...(meta ? { meta } : {}) };

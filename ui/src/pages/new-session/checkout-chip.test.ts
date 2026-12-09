@@ -296,28 +296,65 @@ describe("Checkout chip state", () => {
     );
   });
 
-  it("lists branch-name and path-segment matches before other matches", async () => {
-    const params = checkoutFixture({
-      baseRef: "release",
-      repository: {
-        kind: "git",
-        repoRoot: "/repo",
-        branches: ["main", "prerelease", "release/next", "docs/release-notes"].map((name) => ({
-          name,
-          kind: "local" as const,
-        })),
+  it.each([12, 200])("stops at eight priority matches among %i branches", async (size) => {
+    let visits = 0;
+    // The input is already in the Gateway's default/current/recent order.
+    const names = [
+      "prehit-rare",
+      "current",
+      ...Array.from({ length: 8 }, (_, i) => (i % 2 ? "refs/hit-" : "hit-") + i),
+      ...Array.from({ length: size - 11 }, (_, i) => "recent-" + i),
+      "late/rare",
+    ];
+    const held = names.map((name, i) => ({
+      name,
+      kind: i < size / 2 ? ("local" as const) : ("remote" as const),
+    }));
+    const branches = new Proxy(held, {
+      get(target, key, receiver) {
+        if (typeof key === "string" && /^\d+$/u.test(key)) {
+          visits++;
+        }
+        return Reflect.get(target, key, receiver);
       },
     });
-    const { container } = mountCheckout(params);
+    const params = checkoutFixture({
+      baseRef: "x",
+      worktreeName: "sample",
+      repository: { kind: "git", repoRoot: "/fixture", branches },
+    });
+    const { container, update } = mountCheckout(params);
+    params.onBaseRefInput.mockImplementation((baseRef) => {
+      params.baseRef = baseRef;
+      update({ ...params });
+    });
     await waitForOpen(container);
-    container.querySelector<HTMLInputElement>("#new-session-worktree-base-ref")!.focus();
-    await waitForSolid(() =>
-      expect(
-        [...container.querySelectorAll("[data-worktree-suggestion]")].map((row) =>
-          row.getAttribute("data-worktree-suggestion"),
-        ),
-      ).toEqual(["release/next", "docs/release-notes", "prerelease"]),
-    );
+    const branch = container.querySelector<HTMLInputElement>("#new-session-worktree-base-ref")!;
+    branch.focus();
+    for (const [query, expected, needed] of [
+      ["", names.slice(0, 8), 8],
+      ["HIT", names.slice(2, 10), 10],
+      ["rare", ["late/rare", "prehit-rare"], size],
+    ] as const) {
+      visits = 0;
+      input(branch, query);
+      await waitForSolid(() =>
+        expect(
+          [...container.querySelectorAll<HTMLElement>("[data-worktree-suggestion]")].map(
+            (row) => row.dataset.worktreeSuggestion,
+          ),
+        ).toEqual(expected),
+      );
+      expect.soft(visits).toBe(needed);
+      expect(document.activeElement).toBe(branch);
+    }
+    keydown(branch, "ArrowDown");
+    keydown(branch, "Enter");
+    expect(branch.value).toBe("late/rare");
+    expect(params.onConfirm).not.toHaveBeenCalled();
+    keydown(branch, "Enter");
+    afterHide(container);
+    expect(params.onConfirm).toHaveBeenCalledOnce();
   });
 
   it("preserves editable fields through repository discovery failure and retry", async () => {

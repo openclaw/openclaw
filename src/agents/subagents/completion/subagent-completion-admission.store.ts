@@ -73,24 +73,33 @@ const NEXT_ACTION =
 
 /** `budget` is this child's share of the whole entry, so a large cohort stays bounded. */
 async function formatChildStatus(child: SubagentRunRecord, budget: number): Promise<string> {
+  const pauseNotice = isSubagentPausedByYield(child)
+    ? child.requesterSettleWake?.pauseNotice
+    : undefined;
   const outcome = child.execution.outcome;
   const ended = subagentWorkerOutcomeStatus(child.endedReason, outcome);
   const killed = ended === "killed";
-  const status = killed
-    ? "killed"
-    : ended === "interrupted"
-      ? (outcome?.error ?? "Gateway tracking interrupted; worker outcome unknown")
-      : ended === "ok"
-        ? "completed"
-        : ended === "timeout"
-          ? `timed out${outcome?.error ? `: ${outcome.error}` : ""}`
-          : ended === "error"
-            ? outcome?.error === "Gateway stopped"
-              ? "interrupted by Gateway restart"
-              : `failed: ${outcome?.error || "unknown error"}`
-            : "ended with unknown status";
+  const status = pauseNotice
+    ? "waiting for instructions"
+    : killed
+      ? "killed"
+      : ended === "interrupted"
+        ? (outcome?.error ?? "Gateway tracking interrupted; worker outcome unknown")
+        : ended === "ok"
+          ? "completed"
+          : ended === "timeout"
+            ? `timed out${outcome?.error ? `: ${outcome.error}` : ""}`
+            : ended === "error"
+              ? outcome?.error === "Gateway stopped"
+                ? "interrupted by Gateway restart"
+                : `failed: ${outcome?.error || "unknown error"}`
+              : "ended with unknown status";
   const label = child.label?.trim() || child.task?.trim() || "child task";
-  const nextAction = killed || ended === "interrupted" || ended === "ok" ? "" : NEXT_ACTION;
+  const nextAction = pauseNotice
+    ? "Reply to the child with sessions_send to continue its task."
+    : killed || ended === "interrupted" || ended === "ok"
+      ? ""
+      : NEXT_ACTION;
   // Every rendered part, its "\n\n" joins and the truncation note count against `budget`.
   const actionChars = nextAction ? nextAction.length + 2 : 0;
   const header = truncateUtf16Safe(
@@ -99,12 +108,14 @@ async function formatChildStatus(child: SubagentRunRecord, budget: number): Prom
   );
   const resultBudget = Math.max(0, budget - header.length - actionChars - 2);
   // A retired or replaced row keeps its frozen captured result.
-  const result = killed
-    ? ""
-    : ((await readSubagentRunAnnounceResult(child).then(
-        (prepared) => prepared.text,
-        () => resolveSubagentCompletionResultText(child),
-      )) ?? "");
+  const result = pauseNotice
+    ? (pauseNotice.acknowledgment ?? "")
+    : killed
+      ? ""
+      : ((await readSubagentRunAnnounceResult(child).then(
+          (prepared) => prepared.text,
+          () => resolveSubagentCompletionResultText(child),
+        )) ?? "");
   const shownText = result.trim();
   // sessions_history caps each text block, so a kept child itself is the reader for the rest;
   // delete cleanup removes the child session, leaving no reader to name.
@@ -133,7 +144,7 @@ async function appendChildStatusToRequester(
     (child) =>
       child.expectsCompletionMessage !== false &&
       child.execution.status === "terminal" &&
-      !isSubagentPausedByYield(child) &&
+      (!isSubagentPausedByYield(child) || Boolean(child.requesterSettleWake?.pauseNotice)) &&
       !hasConsumedRequesterInput(child) &&
       child.delivery?.status !== "delivered",
   );
@@ -212,7 +223,11 @@ async function appendChildStatusToRequester(
     )
     .join(", ");
   const one = shown.length === 1;
-  const notice = `${one ? "Child" : "Children"} ${labels} finished, but ${one ? "its result" : "their results"} couldn't reach this chat${reason ? `: ${truncateUtf16Safe(reason, 300)}` : ""}. Send a message to continue.`;
+  const waiting = shown.some(isSubagentPausedByYield);
+  const noticeSummary = waiting
+    ? `${one ? "Task" : "Tasks"} ${labels} ${one ? "needs" : "need"} your input. ${one ? "Its message" : "Their messages"} couldn't be delivered here.`
+    : `${one ? "Child" : "Children"} ${labels} finished, but ${one ? "its result" : "their results"} couldn't reach this chat${reason ? `: ${truncateUtf16Safe(reason, 300)}` : ""}.`;
+  const notice = `${noticeSummary} Send a message to continue.`;
   const shownNotice = await runWithoutOwnedSessionTranscriptWrites(() =>
     appendSessionTranscriptReport(target, {
       kind: "custom",

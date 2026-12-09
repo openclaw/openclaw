@@ -1,5 +1,7 @@
+import { sanitizeTerminalText } from "../../packages/terminal-core/src/safe-text.js";
 import { resolveCliArgvInvocation } from "./argv-invocation.js";
 import { getCommandPositionalsWithRootOptions, getFlagValue, hasFlag } from "./argv.js";
+import { formatCliCommand } from "./command-format.js";
 import { resolveCliDatabaseProcessRole } from "./database-process-role.js";
 
 const OWNED_DATABASE_SELECTION = new Set([
@@ -249,6 +251,18 @@ export async function prepareCliDatabaseEngine(argv: string[]): Promise<boolean>
     ) {
       reportDoctorUnresolvedEngine(snapshot, argv);
       return true;
+    }
+  }
+  if (command === "backup create" && getFlagValue(argv, "--to") === undefined) {
+    const parseErrorPath = snapshot.issues.find(
+      (issue) => issue.errorCode === "CONFIG_SOURCE_INVALID",
+    )?.source;
+    if (parseErrorPath) {
+      const details = formatInvalidConfigDetails(snapshot.issues);
+      throw createInvalidConfigError(
+        snapshot.path,
+        `${details}\nCopy \`${sanitizeTerminalText(parseErrorPath)}\` to a private location outside the state directory before editing it, then run \`${formatCliCommand("openclaw config validate")}\` and retry the backup.`,
+      );
     }
   }
   if (isConfigReadFailure(snapshot)) {

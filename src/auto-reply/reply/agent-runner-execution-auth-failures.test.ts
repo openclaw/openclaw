@@ -8,6 +8,7 @@ import {
   setupAgentRunnerExecutionTestState,
   getExecuteAgentTurnForTest,
   createRunAgentTurnParams,
+  createCliFollowupRun,
   createFollowupRun,
   createMinimalRunAgentTurnParams,
   createTestFallbackSummaryError,
@@ -212,6 +213,32 @@ describe("executeAgentTurn: authentication failures", () => {
       );
       expect(result.payload.presentation).toEqual(providerLoginPresentation("/login"));
     }
+  });
+
+  it("settles an expired Claude login with a sign-in title and Models action in webchat", async () => {
+    const diagnostic = "Failed to authenticate: OAuth session expired and could not be refreshed";
+    const followupRun = createCliFollowupRun("claude-cli", "claude-sonnet-4-6");
+    followupRun.run.messageProvider = "webchat";
+    state.isInternalMessageChannelMock.mockImplementation((channel) => channel === "webchat");
+    state.runCliAgentMock.mockRejectedValueOnce(
+      new FailoverError(diagnostic, { provider: "claude-cli", reason: "auth", status: 401 }),
+    );
+    const executeAgentTurn = await getExecuteAgentTurnForTest();
+    const result = await executeAgentTurn(createMinimalRunAgentTurnParams({ followupRun }));
+    const title = "Claude needs you to sign in again before it can reply.";
+    expect(result).toMatchObject({ kind: "final", payload: { isError: true, text: title } });
+    const { emitAgentEvent } = await import("../../infra/agent-events.js");
+    expect(emitAgentEvent).toHaveBeenCalledWith(
+      expect.objectContaining({
+        stream: "lifecycle",
+        data: expect.objectContaining({
+          phase: "error",
+          errorNotice: title,
+          summaryAsTitle: true,
+          errorObservation: { provider: "anthropic", failoverReason: "auth" },
+        }),
+      }),
+    );
   });
 
   it("surfaces typed missing API-key auth guidance without parsing the message", async () => {

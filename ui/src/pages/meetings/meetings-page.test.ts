@@ -594,7 +594,9 @@ describe("meeting transcript library", () => {
     notify();
     pending.resolve(meetingPage);
     await waitForSolid(() =>
-      expect(page.textContent).toContain("Reconnect to read meeting transcripts."),
+      expect(page.textContent).toContain(
+        "You’re not connected to the Gateway. Reconnect to read meeting transcripts.",
+      ),
     );
     expect(page.textContent).not.toContain("Keep the reader quiet");
   });

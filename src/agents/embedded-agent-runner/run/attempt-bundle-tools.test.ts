@@ -75,7 +75,7 @@ describe("prepareEmbeddedAttemptBundleTools", () => {
       agentDir: "/tmp/agent",
       attempt: {
         admittedRunContext: createTestAdmittedRunContext("run"),
-        config: {},
+        config: { mcp: { servers: { server: { command: "unused" } } } },
         model: {},
         modelId: "model",
         provider: "provider",
@@ -162,6 +162,50 @@ describe("prepareEmbeddedAttemptBundleTools", () => {
     expect(toolNames(result.uncompactedEffectiveTools)).toEqual(["fixture__read"]);
     expect(isAgentToolExecutionAvailable(result.uncompactedEffectiveTools[0]!)).toBe(false);
   });
+
+  it.each(["docs__*", "bundle-mcp", "group:plugins", "docs__search"])(
+    "lists one MCP tool set for every sender of a group when %s is sender-denied, and refuses the denied call",
+    async (deny) => {
+      const actual = await vi.importActual<typeof import("../effective-tool-policy.js")>(
+        "../effective-tool-policy.js",
+      );
+      mocks.applyFinalEffectiveToolPolicy.mockImplementation(actual.applyFinalEffectiveToolPolicy);
+      const groupId = "-1001234567890";
+      const sessionKey = `agent:main:telegram:group:${groupId}`;
+      const config = {
+        mcp: { servers: { docs: { command: "unused" } } },
+        channels: {
+          telegram: { groups: { [groupId]: { toolsBySender: { "id:111": { deny: [deny] } } } } },
+        },
+      };
+      const turn = async (messageProvider: string, senderId?: string) => {
+        const input = createInput();
+        Object.assign(input.attempt, { config, sessionKey, senderId, messageProvider });
+        input.preparedToolBase.fixedListing = true;
+        input.preparedToolBase.runtimeCapabilityProfile = resolveConversationCapabilityProfile({
+          config,
+          sessionKey,
+          messageProvider,
+          senderId,
+        });
+        mockMcp([pluginTool("docs__search", "bundle-mcp")]);
+        return (await prepare(input)).uncompactedEffectiveTools;
+      };
+      const denied = await turn("telegram", "111");
+      const allowed = await turn("telegram", "222");
+      const webchat = await turn("webchat");
+      expect(toolNames(denied)).toEqual(["docs__search"]);
+      expect(toolNames(allowed)).toEqual(toolNames(denied));
+      expect(toolNames(webchat)).toEqual(toolNames(denied));
+      expect(isAgentToolExecutionAvailable(allowed[0]!)).toBe(true);
+      expect(isAgentToolExecutionAvailable(denied[0]!)).toBe(false);
+      const refused = await denied[0]!.execute("call", {});
+      expect(refused.details).toMatchObject({ gated: true });
+      expect(JSON.stringify(refused.content)).toContain(
+        "docs__search is outside the tools this run allows",
+      );
+    },
+  );
 
   it.each(["memory flush", "disabled tools", "raw", "model", "global denial"])(
     "does not widen %s with auxiliary tools",

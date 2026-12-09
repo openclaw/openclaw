@@ -34,11 +34,11 @@ output directories unchanged.
 
 Keep both pairs visible in the PR: **annotated before/after first, clean
 before/after second**. Never hide either pair in a disclosure or behind a gallery
-link. Use two columns when text remains readable. For wide captures, stack
-Before then After within each pair instead of shrinking them to fit. Keep enough
-surrounding UI to understand the state.
+link. On all PRs, contributors and maintainers put visual proof in labeled
+tables, not in a vertical stack. Place Before and After side by side, one row per
+scenario. For wide captures, link the table previews to the full-size images.
 
-Example for a narrow/mobile comparison; replace the four URL placeholders with
+Example comparison; replace the four URL placeholders with
 uploaded images and write alt text describing the actual observation:
 
 ```markdown

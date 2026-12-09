@@ -584,7 +584,7 @@ export function TranscriptsView(props: TranscriptsViewProps) {
   const phone = createPhoneLayout();
   const captureHref = () =>
     pathForRoute(captureTarget.routeId, props.basePath) + captureTarget.search + captureTarget.hash;
-  const refreshDisabled = () => !props.connected || !props.allowed || props.listLoading;
+  const canRefresh = () => props.connection === "connected" && props.allowed;
   const pageMenu = () => (
     <Menu
       id="meetings-page-menu"
@@ -608,7 +608,7 @@ export function TranscriptsView(props: TranscriptsViewProps) {
           id: "refresh",
           label: t("common.refresh"),
           icon: <Icon name="refresh" />,
-          disabled: refreshDisabled(),
+          disabled: !canRefresh() || props.listLoading,
         },
       ]}
       onSelect={(item) => {
@@ -641,14 +641,16 @@ export function TranscriptsView(props: TranscriptsViewProps) {
               <RefreshButton
                 label={t("common.refresh")}
                 busy={props.listLoading}
-                disabled={!props.connected || !props.allowed}
+                disabled={!canRefresh()}
                 onClick={() => props.onRefresh()}
               />
             </div>
           )
         }
       />
-      {!props.connected ? (
+      {props.connection === "connecting" ? (
+        <LoadingIndicator label={t("meetings.loadingMeetings")} />
+      ) : props.connection === "unavailable" ? (
         <div class="transcripts-notice" role="status">
           {t("transcripts.disconnected")}
         </div>

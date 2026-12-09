@@ -145,6 +145,9 @@ export function createWorkerPlacementDispatchStartup(options: {
     };
     for (const environment of environments.getPreparedCandidates(params.intent)) {
       if (
+        (params.request.reusePreparedSetup &&
+          readWorkerProjectSnapshot(environment.profileSnapshot.project)?.baseCommit !==
+            params.intent.profileSnapshot.project?.baseCommit) ||
         !environment.nodeDeviceId ||
         !environment.leaseId ||
         !environment.bootstrapReceipt ||
@@ -194,6 +197,11 @@ export function createWorkerPlacementDispatchStartup(options: {
         }),
       });
       if (placement) {
+        try {
+          environments.schedulePreparedRefill(environment.environmentId, params.intent);
+        } catch {
+          // Refill cannot overturn a durable claim; activation schedules maintenance again.
+        }
         const startedAt = performance.now();
         const refreshed =
           readWorkerProjectSnapshot(environment.profileSnapshot.project)?.baseCommit !==
@@ -280,6 +288,7 @@ export function createWorkerPlacementDispatchStartup(options: {
     authorize?: WorkerPlacementAuthorization;
     signal?: AbortSignal;
     admittedNode?: WorkerNodePlacementAdmission;
+    admittedIntent?: WorkerProviderPreparedIntent;
     markPhase?: (phase: string) => void;
     retainCredentialCleanup?: (revoke: () => Promise<void>) => void;
   }): Promise<WorkerActiveDispatchPlacement> => {
@@ -430,6 +439,7 @@ export function createWorkerPlacementDispatchStartup(options: {
           sessionKey: request.sessionKey,
           preparationKey: preparation.key,
           cacheKey: preparation.cacheKey,
+          admittedIntent: params.admittedIntent,
           readNativeCredential: request.readNativeCredential,
           retainCredentialCleanup: params.retainCredentialCleanup,
           signal: params.signal,
@@ -450,6 +460,16 @@ export function createWorkerPlacementDispatchStartup(options: {
             workspaceDir: prepared.workspaceDir,
             sourceManifestRef: prepared.sourceManifestRef,
             preparedManifestRef: prepared.preparedManifestRef,
+            ...(prepared.verifiedInitialState
+              ? {
+                  initialCheckpoint: {
+                    environmentId: provisioned.environmentId,
+                    ...(prepared.checkpointSnapshot
+                      ? { snapshot: prepared.checkpointSnapshot }
+                      : {}),
+                  },
+                }
+              : {}),
           };
         }
       }

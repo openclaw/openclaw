@@ -52,6 +52,12 @@ export async function dispatchPreparedSlackMessage(prepared: PreparedSlackMessag
         channelId: prepared.message.channel,
         // First-mode roots publish in a thread even without a status target.
         threadTs: setup.streamThreadHint,
+        requestRootTs:
+          (prepared.ctxPayload.ChatType === "group" ||
+            prepared.ctxPayload.ChatType === "channel") &&
+          !setup.isThreadReply
+            ? prepared.message.ts
+            : undefined,
         eventScope: prepared.eventScope,
       },
       {
@@ -113,15 +119,13 @@ async function dispatchSlackMessageWithSetup(
     suppressRoomEventTyping,
     useStreaming,
   } = setup;
-  // A plain reply in the thread must reach this run while it works, or a new
-  // run after it fails. Passive turns record only after a delivered reply, so
-  // their failures stay silent (failure-notice.ts).
+  const addressedThreadTs = setup.streamThreadHint ?? message.ts;
   if (
     prepared.ctxPayload.ChatType === "channel" &&
-    setup.streamThreadHint &&
+    addressedThreadTs &&
     isSlackTurnExplicitlyAddressed(prepared.ctxPayload)
   ) {
-    recordSlackThreadParticipation(account.accountId, message.channel, setup.streamThreadHint, {
+    recordSlackThreadParticipation(account.accountId, message.channel, addressedThreadTs, {
       agentId: route.agentId,
       teamId: prepared.eventScope?.teamId,
     });
@@ -526,7 +530,7 @@ async function dispatchSlackMessageWithSetup(
   } finally {
     await progress.cancel();
     if (!progress.useDraftProgressCard) {
-      await draftStream?.discardPending();
+      await draftStream?.stop();
     }
   }
 

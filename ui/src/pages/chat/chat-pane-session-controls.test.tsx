@@ -60,7 +60,7 @@ describe("chat account selection", () => {
       chatAccountSelection: selection,
     });
     const onSelect = vi.fn(async () => true);
-    const onManage = vi.fn();
+    const navigate = vi.fn();
     mountSolid(
       () => {
         const section = createMemo(() =>
@@ -73,7 +73,7 @@ describe("chat account selection", () => {
             model: "openai/gpt-5.5",
             disabled: false,
             onSelect,
-            onManage,
+            navigate,
           }),
         );
         return (
@@ -89,7 +89,7 @@ describe("chat account selection", () => {
       container,
       state,
       onSelect,
-      onManage,
+      navigate,
       retire: () => {
         current = false;
       },
@@ -172,7 +172,9 @@ describe("chat account selection", () => {
       "Work workspace",
     );
     view.select("manage");
-    expect(view.onManage).toHaveBeenCalledOnce();
+    expect(view.navigate).toHaveBeenCalledExactlyOnceWith("profile", {
+      hash: "#settings-profile-model-accounts",
+    });
   });
 
   it("retries a failed inventory explicitly after reopening the section", async () => {

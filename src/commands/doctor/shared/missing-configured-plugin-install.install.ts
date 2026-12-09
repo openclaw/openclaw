@@ -228,6 +228,7 @@ async function installCandidatePackage(
           extensionsDir,
           expectedPluginId: candidate.pluginId,
           expectedIntegrity: source.expectedIntegrity,
+          onPluginArtifactAccept: capabilityConsent.onPluginArtifactAccept,
           onBeforePluginArtifactCommit: capabilityConsent.onBeforePluginArtifactCommit,
         });
         if (source.source === "clawhub") {

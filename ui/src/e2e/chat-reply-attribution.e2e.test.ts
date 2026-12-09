@@ -367,6 +367,23 @@ suite.define(() => {
           expect(Math.abs(offset!)).toBeLessThanOrEqual(0.5);
           if (shared) {
             expect(Math.abs(below! - above!)).toBeLessThanOrEqual(1);
+          } else {
+            await page.setViewportSize({ width: 390, height: 844 });
+            await page.reload();
+            const toolRow = page.locator(
+              ".chat-virtual-row:not([data-prepared-row]) .chat-tool-row",
+            );
+            await expect
+              .poll(() =>
+                toolRow.evaluateAll(([tool]) => {
+                  if (!tool?.getClientRects().length) {
+                    return -Infinity;
+                  }
+                  const row = tool.closest(".chat-virtual-row")!;
+                  return tool.getBoundingClientRect().top - row.getBoundingClientRect().top;
+                }),
+              )
+              .toBeGreaterThanOrEqual(0);
           }
         },
       );

@@ -33,6 +33,7 @@ The app requires iOS 26.2 or iPadOS 26.2 or later.
 - Sessions has **Active**, **Snoozed**, **Automations**, and **Archived** scopes. **All Sessions** includes the current agent’s existing main conversation alongside other chats; **Home** remains its permanent sidebar shortcut. Snoozed sessions stay out of the active sidebar and Overview until they wake. To archive the open chat, choose **Chat actions** (•••) → **Archive**. The app returns to the main chat. Find the archived chat in **Sessions → Archived**.
 - Agent narration appears inline as each segment finishes, including after reconnect. Narration, tool activity, and the reply stay grouped in one response. Compact-width layouts hide the assistant avatar to leave more room for text; regular-width layouts keep a single top-aligned avatar. Completed standalone bubbles use sender-side tails where the avatar is hidden, and accessible reply containers retain the assistant’s name. Completed chat turns keep all assistant text and media visible in place on iPhone and iPad. Contiguous tool activity and reasoning fold into separate **Worked** disclosures between the visible parts. Collapsed headings list operation kinds and failed, blocked, skipped, or unknown outcomes; expanding a section also shows its total tool-call count. Tap one to inspect that stretch of work; loading older history keeps expanded sections open. Active or unanswered work stays expanded.
 - Chat accepts images from the photo picker, camera, Files, paste, and the iOS share sheet. Assistant-generated images render inline from short-lived Gateway artifact URLs, open in a full-screen preview, and remain available after reconnect or history reload without storing image bytes in the transcript cache. Each image's space is reserved at its final size before it loads, so the transcript does not move when it arrives, and an image already shown since the app launched draws again at once from memory. On iPhone, attachments you send sit above your message bubble, aligned to the right, as in the Control UI: one image at its own size, several as square tiles, other files as cards. Photos you sent show from the phone's copy while sending and from the Gateway's thumbnail afterward, including after a relaunch; opened full screen, each one sharpens to the original you sent. The full-screen bar shows a sent photo's file name only when it has one you chose, not a name the app made up when you picked it. A message with only attachments has no bubble. While a message is on its way it is dimmed and shows no time, and an attachment that is uploading shows a ring; when the Gateway confirms it, the time appears in the space kept for it. A message waiting behind a reply or for the connection says **Queued**; one that could not be sent says **Not sent** (tap to try again; touch and hold for Edit or Delete). The composer shows no sending line.
+- In the full-screen image viewer, tap **Comment** beside the thumbnails to send a message with the image you are viewing. Sending returns you to chat and leaves any existing chat draft alone.
 - Choose **+ → File** to attach audio, video, PDFs, text/code, CSV, JSON, Markdown, ZIP archives, and Office documents from Files. Removable chips show filenames and sizes. Files use the Gateway’s advertised attachment size limits and preserve their original bytes through the durable outbox. On a compatible HTTPS connection, videos upload before the message is posted. The default video and combined message limit is 40 MB, or less if the operator set a smaller media limit. Other attachments must still fit in the message, counting images after resizing. On older Gateways the file limit caps the combined attachments; attachments already in an oversized draft stay in the composer when Send rejects their combined size. For older Gateways that do not advertise limits, native chat caps non-image files and the combined attachment budget at 19,464,192 bytes (the decoded budget for a 25 MiB frame), and processed images at 5 MB after resizing. Image source reads have a separate 64 MiB cap to bound resize-input memory; a larger source photo within that cap can be sent when its resized JPEG fits the image and batch budgets. Empty or unreadable files show **Could not attach**; oversized files show **Too large to send**. Sent uploads remain visible after history refresh; sent photos load as thumbnails, while downloading other inbound uploads from native history is not supported yet. Recorded voice notes keep their separate recording flow.
 - When you pick a video from Photos, the app sends the original if it fits. Otherwise it tries a compressed copy of the whole video, first at up to 1080p and then at up to 720p. If neither fits, the app shows the original size and the space left for attachments in the message. Files from **+ → File** keep their original bytes. A rejected selection has not been attached. Check for its filename chip or thumbnail before sending any accompanying text; a later Send can send the text without the rejected selection. Remove other attachments and select the video again, or choose a smaller one. Draft preservation on Send applies to attachments that were successfully added to the composer.
 - If a video upload fails after you tap Send, the message stays on your iPhone. Tap **Try again** to resend the video and caption together. Reverse proxies must forward `PUT /api/chat/video-upload` under the Gateway’s configured base path.
@@ -46,6 +47,18 @@ The app requires iOS 26.2 or iPadOS 26.2 or later.
 - Speaks assistant messages on demand: press and hold a reply and choose **Listen**. The app plays supported Gateway `tts.speak` clips with the configured TTS provider and falls back to on-device speech when Gateway audio is unavailable or unplayable. Playback stops on session switch or backgrounding.
 
 Open **Automations** in the sidebar to schedule a task for the selected agent. When the agent has none yet, the list offers a few examples, such as a morning briefing or a weekly review; tapping one opens **New automation** already filled in, and examples that need a tool the agent lacks are hidden. Describe what the agent should do, choose when it runs and the chat to run in, then tap **Create**; the Gateway names the automation from its prompt. Open an existing automation from this list, the agent profile, chat details, or an automation link in a chat to edit it, pause it, run it now, see its run history, or delete it. **Open in Dashboard** opens advanced settings for options such as delivery and event triggers.
+
+## Appearance
+
+Open **Settings → Device → Appearance** and choose **System**, **Light**, or
+**Dark**. System is the default. This preference stays on this device and works
+offline without Gateway admin access.
+
+Embedded Dashboard pages, including Automations and connected Settings, use
+native-aligned colors and sans-serif typography and follow the device appearance.
+Web Dashboard theme, accent, and font selections remain saved separately; opening
+a page in the iOS app does not change those selections. The web Appearance page
+still edits web preferences, not the app’s device appearance.
 
 ## Chat text size
 
@@ -177,6 +190,36 @@ soon as the roster arrives. Resolved identities update each choice without
 delaying selection; configured names keep precedence and the Gateway's default
 identity is **Assistant**. The catalog refreshes when the picker opens and stays
 bound to the selected Gateway.
+
+## HTTP Basic proxy login
+
+For a Gateway behind an HTTPS reverse proxy that requires HTTP Basic login,
+open **Proxy login** during manual setup or setup-code review. Confirm the
+displayed HTTPS address, enter the proxy username and password, and save. For
+a saved Gateway, open its connection details to edit the proxy login.
+
+The login is stored in the Keychain separately from Gateway credentials and
+is limited to the confirmed HTTPS authority and mount. iOS must trust the
+certificate and hostname; an existing certificate pin must also match.
+The reverse proxy must authenticate Basic and forward the separate Gateway
+authentication header. See [HTTP authentication behind a proxy](/gateway/config-gateway#http-authentication-behind-a-proxy).
+Changing the password preserves device pairing. To change the proxy username,
+forget the Gateway and add it again. Turning off proxy login removes its password
+but keeps that username binding.
+
+Image and source-preview requests retain the proxy login while newer Gateways
+verify their own credential separately. Ticketed video uploads use that transport
+after the app verifies it works. With an older Gateway, existing
+[trusted-proxy identity forwarding](/gateway/trusted-proxy-auth) keeps working;
+independent Gateway authentication may leave HTTP resources unavailable, and
+videos retain the regular WebSocket attachment size limit. Update the Gateway
+to enable the separate transport.
+
+Existing custom headers keep working. If you already use an
+`Authorization: Basic …` header, **Convert existing Basic header** moves it
+into the dedicated login after you confirm the destination. The old header is
+removed only when the save succeeds. Other Authorization headers must be
+removed before configuring a dedicated login.
 
 ## Cloudflare Access sign-in
 

@@ -640,6 +640,20 @@ describe("renderPluginCatalogResults", () => {
     expect(cardIds(tools)).toEqual(["pin", ...items.slice(0, 7).map((item) => item.id)]);
   });
 
+  it("keeps shown category cards in their slots while arrivals fill vacated ones", async () => {
+    const ranked = (id: string, downloads: number) => plugin(id, { catalog: { downloads } });
+    const [first, second, third] = [ranked("first", 30), ranked("second", 20), ranked("third", 10)];
+    const props = baseProps({ result: { items: [first, second, third] } });
+    const { container } = await mount(props);
+    const tools = () => container.querySelector('[data-catalog-section="tools"]')!;
+    expect(cardIds(tools())).toEqual(["first", "second", "third"]);
+    update(container, {
+      ...props,
+      result: { items: [ranked("top", 100), ranked("next", 90), first, third] },
+    });
+    await waitForSolid(() => expect(cardIds(tools())).toEqual(["first", "top", "third", "next"]));
+  });
+
   it.each(["channels", "tools"])(
     "keeps installed %s pins only in the pinned category and View all",
     async (shelf) => {

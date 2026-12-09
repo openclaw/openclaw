@@ -174,7 +174,7 @@ describe("convertMessages assistant text replay", () => {
     expect(normalizedToolResultId).toBe(prefix);
   });
 
-  it("keeps text result data boundaries and later cache opt-outs append-only", () => {
+  it("keeps text result data boundaries and later context append-only", () => {
     const output = 'first line\n"quoted" text\nlast line';
     const messages: Context["messages"] = [
       user("Check the forecast"),
@@ -209,7 +209,7 @@ describe("convertMessages assistant text replay", () => {
       { role: "developer", content: "OpenClaw runtime context:\nfresh context" },
       { role: "user", content: "Thanks" },
     ]);
-    expect(options.cacheOptOutIndexes).toEqual(new Set([prefix.length]));
+    expect(options.cacheOptOutIndexes).toEqual(new Set());
   });
 });
 
@@ -239,6 +239,14 @@ it("counts every reply when labeling sparse images from an unnamed tool", () => 
   };
   const converted = convert(context, imageModel);
 
+  expect(converted.map((message) => message.role)).toEqual([
+    "assistant",
+    "tool",
+    "tool",
+    "tool",
+    "tool",
+    "user",
+  ]);
   expect(
     converted.filter((message) => message.role === "tool").map((message) => message.tool_call_id),
   ).toEqual(callIds);
@@ -286,7 +294,7 @@ describe("convertMessages relocatable region", () => {
       ],
     ],
     [
-      "uses the first tool-result image carrier and preserves later cache opt-outs",
+      "uses the first tool-result image carrier without excluding later context from caching",
       runtimeContext(
         [
           user([]),
@@ -306,10 +314,10 @@ describe("convertMessages relocatable region", () => {
         wireUser([text("Image(s) from tool result #1 (read):"), wireImage, text("Runtime facts")]),
         { role: "developer", content: "OpenClaw runtime context:\nlater context" },
       ],
-      [3, 4],
+      [3],
     ],
     [
-      "keeps mixed-media shipped carriers out of the prompt cache",
+      "preserves mixed-media shipped carriers without excluding them from caching",
       {
         systemPrompt: "Stable prefix",
         messages: [
@@ -321,7 +329,7 @@ describe("convertMessages relocatable region", () => {
       },
       imageModel,
       [system, wireUser([text("legacy plugin runtime context"), wireImage])],
-      [1],
+      [],
     ],
   ])("%s", (_name, input, target, expected, optOut) => {
     const cacheOptOutIndexes = new Set<number>();
@@ -382,7 +390,7 @@ describe("convertMessages relocatable region", () => {
         { role: noticeRole, content: "OpenClaw runtime context:\nnotice" },
         { role: "user", content: "user2" },
       ]);
-      expect(cacheOptOutIndexes).toEqual(new Set([1, 4]));
+      expect(cacheOptOutIndexes).toEqual(new Set([1]));
       expect(followUp).toEqual(original);
     },
   );

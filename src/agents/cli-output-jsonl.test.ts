@@ -314,6 +314,23 @@ describe("parseCliJsonl", () => {
     expect(calculateUsageCost(output.diagnosticUsage ?? {}, opus48).total).toBeCloseTo(0.40499, 8);
   });
 
+  it("counts final call deltas once when a delivered reply has no native query total", () => {
+    const call = (id: string, input: number) =>
+      claudeStreamEvent({ type: "message_start", message: { id, usage: { input_tokens: input } } });
+    const delta = (output: number) =>
+      claudeStreamEvent({ type: "message_delta", usage: { output_tokens: output } });
+    const output = parseFrames(
+      call("sent", 10),
+      delta(2),
+      call("late", 8),
+      delta(1),
+      delta(58),
+      resultFrame("", { openclaw_source_reply: true }),
+    );
+    expect(output.usage).toMatchObject({ input: 8, output: 58 });
+    expect(output.diagnosticUsage).toMatchObject({ input: 18, output: 60 });
+  });
+
   it("keeps subagent thinking, tools, and messages out of the parent lane", () => {
     // Claude Code 2.1.234 capture: an Agent (Explore) subagent runs in the
     // background; its assistant/user records carry parent_tool_use_id.

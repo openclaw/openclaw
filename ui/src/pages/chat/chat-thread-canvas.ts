@@ -7,7 +7,17 @@ import {
   normalizeRoleForGrouping,
 } from "../../lib/chat/message-normalizer.ts";
 import type { CanvasToolPreview } from "../../lib/chat/tool-cards.ts";
-import { canvasPreviewBaseIdentity, hasRenderableNormalizedMessage } from "./chat-thread-items.ts";
+import {
+  appendCanvasBlockToAssistantMessage,
+  canvasPreviewBaseIdentity,
+  createCanvasAssistantMessage,
+  findCanvasInsertionIndex,
+  findNearestAssistantMessage,
+  hasRenderableNormalizedMessage,
+  insertionIndexesForBounds,
+  rawMessageTimestamp,
+  type TurnInsertionBounds,
+} from "./chat-thread-items.ts";
 import { transcriptRunId } from "./chat-thread-run-identity.ts";
 import { safeNormalizeMessage } from "./chat-turn-boundary.ts";
 import { copyLiveTerminalIdentity, readLiveTerminalRunId } from "./terminal-message-identity.ts";
@@ -19,6 +29,43 @@ export function canvasAssistantItemKey(
 ): string {
   const identity = canvasPreviewBaseIdentity(message, source);
   return identity ? `canvas:${identity}` : `${fallback}:canvas`;
+}
+
+export function attachCanvasToTurn(
+  items: ChatItem[],
+  source: Extract<ChatItem, { kind: "message" }>,
+  preview: Parameters<typeof canvasPreviewBaseIdentity>[1],
+  bounds: TurnInsertionBounds | undefined,
+  searchFiltering: boolean,
+): void {
+  const { minimum, maximum } = insertionIndexesForBounds(items, bounds);
+  const assistant = findNearestAssistantMessage(items, preview.timestamp, minimum, maximum);
+  if (assistant) {
+    items[assistant.index] = {
+      ...assistant.item,
+      message: appendCanvasBlockToAssistantMessage(
+        assistant.item.message,
+        preview.preview,
+        preview.text,
+      ),
+    };
+    return;
+  }
+  if (searchFiltering) {
+    return;
+  }
+  const index = findCanvasInsertionIndex(items, preview.timestamp, minimum, maximum);
+  const next = items[index];
+  const nextTimestamp = next?.kind === "message" ? rawMessageTimestamp(next.message) : null;
+  const timestamp =
+    preview.timestamp != null && nextTimestamp != null
+      ? Math.min(preview.timestamp, nextTimestamp)
+      : preview.timestamp;
+  items.splice(index, 0, {
+    kind: "message",
+    key: canvasAssistantItemKey(source.message, preview, source.key),
+    message: createCanvasAssistantMessage(preview, timestamp),
+  });
 }
 
 export function collectCanvasTurns(
@@ -43,6 +90,11 @@ export function collectCanvasTurns(
     }
     if (role === "assistant" && message && matchesSearch(item.message)) {
       canvasTurn.lastMatchingAssistantIndex = index;
+      // A chat.final display copy is not a second placement instruction for a
+      // widget already owned by its recorded tool result.
+      if (readLiveTerminalRunId(item.message)) {
+        return canvasTurn;
+      }
       canvasTurn.previews.push(
         ...message.content.flatMap((block) =>
           block.type === "canvas" ? [{ preview: block.preview, item }] : [],

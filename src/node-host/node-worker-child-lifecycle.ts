@@ -57,6 +57,7 @@ import {
 } from "./node-worker-supervisor-ownership.js";
 import { createNodeWorkerTerminalReconciliation } from "./node-worker-supervisor-recovery.js";
 import { stopOwnedNodeWorkerTree } from "./node-worker-tree-control.js";
+import { nodeWorkerWorkspaceLaunchGenerationKey } from "./node-worker-workspace-identity.js";
 
 /** Owns physical children and their observed exit, turn settlement, and retained idle lifetime. */
 export class NodeWorkerChildLifecycle {
@@ -143,8 +144,9 @@ export class NodeWorkerChildLifecycle {
     for (const value of sensitiveValues) {
       registerSecretValueForRedaction(value);
     }
-    const finishFailed = (errorText: string) =>
-      this.options.capacity.finish({
+    const finishFailed = (errorText: string) => {
+      params.turn.gatewayProxy?.close();
+      return this.options.capacity.finish({
         launchId: params.input.launchId,
         planHash: params.turn.claim.planHash,
         supervisor: params.supervisor,
@@ -152,12 +154,15 @@ export class NodeWorkerChildLifecycle {
         state: "failed",
         errorText,
       });
+    };
     const binding = nodeWorkerEnvironmentBinding(params.input);
     let adapter: NodeWorkerChildAdapter;
     let container: NodeWorkerContainerIdentity | undefined;
     let cleanupMode: NodeWorkerCleanupMode | null;
+    let descriptor = params.descriptor;
     try {
       params.assertWorkspaceCurrent?.();
+      descriptor = await this.routeTurn(params.turn, descriptor, scrubber, sensitiveValues);
       const prepared = await prepareNodeWorkerLaunchTransport({
         bundleRoot: this.options.bundleRoot,
         workerEnv: params.workerEnv,
@@ -178,6 +183,7 @@ export class NodeWorkerChildLifecycle {
         filesystemIsolation: this.options.filesystemIsolation,
       });
       if (prepared.kind === "terminal") {
+        params.turn.gatewayProxy?.close();
         return prepared.receipt;
       }
       adapter = prepared.adapter;
@@ -246,6 +252,7 @@ export class NodeWorkerChildLifecycle {
         ...(container ? { container } : {}),
       });
     } catch (error) {
+      params.turn.gatewayProxy?.close();
       releaseJournal();
       if (container) {
         await this.stopChild(active, "interrupted");
@@ -268,6 +275,7 @@ export class NodeWorkerChildLifecycle {
       return (await this.options.store.get(active.launchId)) ?? running;
     }
     if (running.state !== "running") {
+      params.turn.gatewayProxy?.close();
       if (container) {
         await this.stopChild(active, "interrupted");
       } else {
@@ -292,12 +300,6 @@ export class NodeWorkerChildLifecycle {
       if (!container) {
         await adapter.openStartGate?.();
       }
-      const descriptor = await this.routeTurn(
-        active,
-        params.turn,
-        params.descriptor,
-        sensitiveValues,
-      );
       if (!isCurrent()) {
         throw new Error("node worker admission closed before descriptor dispatch");
       }
@@ -393,7 +395,7 @@ export class NodeWorkerChildLifecycle {
     };
     signal.addEventListener("abort", onAbort, { once: true });
     try {
-      const routedDescriptor = await this.routeTurn(active, turn, descriptor, secrets);
+      const routedDescriptor = await this.routeTurn(turn, descriptor, active.scrubber, secrets);
       signal.throwIfAborted();
       assertWorkspaceCurrent?.();
       await sendNodeWorkerInput(
@@ -422,20 +424,29 @@ export class NodeWorkerChildLifecycle {
   }
 
   private async routeTurn(
-    active: NodeWorkerRunningChild,
     turn: NodeWorkerActiveTurn,
     descriptor: WorkerLaunchDescriptor,
+    scrubber: NodeWorkerRunningChild["scrubber"],
     secrets: string[],
   ): Promise<WorkerLaunchDescriptor> {
     const env = this.options.gatewayProxyEnv;
-    const proxy = env && (await openNodeWorkerGatewayProxy(descriptor.connectionEndpoint, env));
+    const proxy =
+      env &&
+      (await openNodeWorkerGatewayProxy(
+        descriptor.connectionEndpoint,
+        env,
+        this.options.gatewayUpstreams.take(
+          nodeWorkerWorkspaceLaunchGenerationKey(turn.claim),
+          descriptor.connectionEndpoint,
+        ),
+      ));
     if (!proxy) {
       return descriptor;
     }
     turn.gatewayProxy = proxy;
     void turn.done.then(proxy.close);
     Object.assign(
-      active.scrubber,
+      scrubber,
       createNodeWorkerCredentialScrubber([...secrets, proxy.endpoint.socketPath]),
     );
     return { ...descriptor, connectionEndpoint: proxy.endpoint };

@@ -16,7 +16,10 @@ import {
   completionConfig,
 } from "../../agents/bash-tools.lifecycle.test-support.js";
 import { runEmbeddedAgent } from "../../agents/embedded-agent.js";
-import { createAgentRunRestartAbortError } from "../../agents/run-termination.js";
+import {
+  createAgentRunDirectAbortError,
+  createAgentRunRestartAbortError,
+} from "../../agents/run-termination.js";
 import { createCronTool } from "../../agents/tools/cron-tool.js";
 import { WorkspaceAccessUnavailableError } from "../../agents/workspace-access.js";
 import type { ChannelOutboundAdapter } from "../../channels/plugins/outbound.types.js";
@@ -65,6 +68,10 @@ import {
   restoreActivePluginRegistrySnapshot,
   setActivePluginRegistry,
 } from "../../plugins/runtime.js";
+import { abortSessionControllerInput } from "../../sessions/session-controller.mailbox.js";
+import { createReplyOperation } from "../../sessions/session-controller.operation.js";
+import { captureSessionControllerStop } from "../../sessions/session-controller.stop.js";
+import { captureSessionTarget } from "../../sessions/session-controller.target.js";
 import { drainGlobalSingletonLifecycleState } from "../../shared/global-singleton.js";
 import { openOpenClawStateDatabase } from "../../state/openclaw-state-db.js";
 import { linkOpenClawIdUserProfile } from "../../state/user-profile-openclaw-id.worker.js";
@@ -77,11 +84,16 @@ import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
 import { normalizeSessionDeliveryState } from "../../utils/delivery-context.shared.js";
 import { setReplyPayloadMetadata } from "../reply-payload.js";
 import * as agentExecution from "./agent-runner-execution.js";
+import * as eventContext from "./session-event-context.js";
 import {
   captureSessionEventTargetForHost,
   enqueueSessionEventForHost,
 } from "./session-event-handoff.js";
-import { configureEventState, startEmbeddedTurn } from "./session-event.test-support.js";
+import {
+  configureEventState,
+  runEventFixture,
+  startEmbeddedTurn,
+} from "./session-event.test-support.js";
 import * as sessionUpdates from "./session-updates.js";
 
 // mock-isolation: Only model decisions are synthetic; tool, controller and storage owners stay real.
@@ -149,6 +161,66 @@ it("records operation-only Stop for a staged event before execution", async ({ s
     },
   );
 });
+
+it("keeps a stopped event input in preparation through committed staging", ({
+  signal,
+  onTestFinished,
+}) =>
+  runEventFixture("session-event-staging-stop", onTestFinished, async (state) => {
+    await configureEventState(state);
+    const scope = { agentId: "main", sessionKey: "agent:main:event-staging-stop" };
+    const sessionId = "event-staging-stop";
+    await replaceSessionEntry(scope, { sessionId, updatedAt: 1 });
+    const expectedTarget = await captureSessionEventTargetForHost(scope.agentId, scope.sessionKey);
+    const storePath = expectDefined(expectedTarget.storePath, "event store");
+    const target = captureSessionTarget({
+      ...scope,
+      storeScope: storePath,
+      incarnation: sessionId,
+    });
+    const rows = () => listSessionPendingInputs({ ...scope, sessionId, storePath });
+    const committed = createDeferred();
+    const release = createDeferred();
+    const stage = eventContext.stageSessionEventInput;
+    using stageSpy = vi.spyOn(eventContext, "stageSessionEventInput");
+    stageSpy.mockImplementationOnce(async (recorder, ...args) => {
+      await stage(recorder, ...args);
+      committed.resolve();
+      await release.promise;
+    });
+    // An occupied turn leaves the event's physical source selectable before queue publication.
+    const active = createReplyOperation({ ...scope, sessionId, target, resetTriggered: false });
+    const receipt = enqueueSessionEventForHost("Stop during staging", {
+      ...scope,
+      expectedTarget,
+      source: "restart",
+      deliver: false,
+      abortSignal: signal,
+    });
+    let sourceSettlement: Promise<void> | undefined;
+    try {
+      await withinTest(
+        awaitGateBeforeSettlement(committed.promise, receipt.settled, "input never staged"),
+        signal,
+      );
+      const { queuedInputs } = captureSessionControllerStop({ targets: [target] });
+      const input = expectDefined(queuedInputs[0], "preparing event source");
+      sourceSettlement = input.settlement.promise;
+      const stop = createAgentRunDirectAbortError("user-stop");
+      expect(abortSessionControllerInput(input, stop)).toBe(true);
+      await withinTest(receipt.settled, signal);
+      expect(await rows()).toMatchObject({ items: [{ state: "queued" }] });
+      release.resolve();
+      await withinTest(sourceSettlement, signal);
+      expect(await rows()).toMatchObject({
+        items: [{ state: "cancelled", endCause: "user-stop" }],
+      });
+    } finally {
+      release.resolve();
+      active.complete();
+      await Promise.allSettled([receipt.settled, sourceSettlement, active.ownerSettlement]);
+    }
+  }));
 
 it.for(["resume", "cancel", "membership removal"] as const)(
   "lets a conversational turn pass a parked automation before %s",

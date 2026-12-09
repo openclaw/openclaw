@@ -3,7 +3,11 @@ import {
   controlUiBundledSettingsStorageKey,
   waitForControlUiSettingsTakeover,
 } from "../test-helpers/control-ui-e2e.ts";
-import { closeChatDetails, openChatTaskProgress } from "./chat-details.test-support.ts";
+import {
+  closeChatDetails,
+  openChatDetails,
+  openChatTaskProgress,
+} from "./chat-details.test-support.ts";
 import {
   chatMessage,
   chatSessionListResponse,
@@ -52,10 +56,15 @@ suite.define(() => {
 
         const settingsPage = await context.newPage();
         await settingsPage.setViewportSize({ width: 1280, height: 900 });
-        const settingsGateway = await installMockGateway(settingsPage, { sessionKey });
-        await settingsPage.goto(
-          `${suite.server.baseUrl}settings/appearance?section=__appearance__#settings-appearance-chat`,
-        );
+        const settingsGateway = await installMockGateway(settingsPage, {
+          sessionKey,
+          featureMethods: ["progressCard.get"],
+          methodResponses: { "progressCard.get": { card: cardData } },
+        });
+        await settingsPage.goto(controlUiSessionUrl(suite.server.baseUrl, sessionKey));
+        const details = await openChatDetails(settingsPage);
+        await details.getByRole("button", { name: "Task progress options" }).press("Enter");
+        await settingsPage.getByRole("menuitem", { name: "Task progress settings" }).press("Enter");
         await waitForControlUiSettingsTakeover(settingsPage);
         const showRow = settingsRow(settingsPage, "Show task progress cards").first();
         const collapseRow = settingsRow(
@@ -66,8 +75,34 @@ suite.define(() => {
         await expect.poll(enabled).toBe(true);
         await expect.poll(() => showRow.textContent()).not.toContain("Using default:");
 
-        await collapseRow.click();
-        await showRow.click();
+        expect(new URL(settingsPage.url()).hash).toBe("#local.chatShowTaskProgress");
+        const showSwitch = showRow.getByRole("switch");
+        await expect
+          .poll(() => showSwitch.evaluate((el) => el === document.activeElement))
+          .toBe(true);
+        for (const row of [showRow, collapseRow]) {
+          await expect
+            .poll(() =>
+              row.evaluate((el) => {
+                const { top, bottom } = el.getBoundingClientRect();
+                return top >= 0 && bottom <= window.innerHeight;
+              }),
+            )
+            .toBe(true);
+        }
+        // Exercise the landing focus without letting Playwright scroll to a control for us.
+        await settingsPage.keyboard.press("Tab");
+        expect(
+          await collapseRow.getByRole("switch").evaluate((el) => el === document.activeElement),
+        ).toBe(true);
+        await settingsPage.keyboard.press("Space");
+        await expect.poll(() => collapseRow.getByRole("switch").isChecked()).toBe(true);
+        expect(
+          await collapseRow.getByRole("switch").evaluate((el) => el === document.activeElement),
+        ).toBe(true);
+        await settingsPage.keyboard.press("Shift+Tab");
+        expect(await showSwitch.evaluate((el) => el === document.activeElement)).toBe(true);
+        await settingsPage.keyboard.press("Space");
         await expect.poll(enabled).toBe(false);
         await expect.poll(() => collapseRow.getByRole("switch").isDisabled()).toBe(true);
         await expectCount(pill, 0);
@@ -113,6 +148,16 @@ suite.define(() => {
         expect(persisted.chatCollapseTaskProgress).toBe(true);
         expect(persisted).not.toHaveProperty("chatShowTaskProgress");
         await expectNoRequests(gateway, "progressCard.put", "chat.abort");
+        await expectNoRequests(settingsGateway, "config.patch");
+
+        // A normal setting link identifies the row without putting a switch under Space.
+        const plainLink = new URL(settingsPage.url());
+        plainLink.search = "";
+        await settingsPage.goto(plainLink.href);
+        await waitForControlUiSettingsTakeover(settingsPage);
+        await expect.poll(() => showRow.evaluate((el) => el === document.activeElement)).toBe(true);
+        await settingsPage.keyboard.press("Space");
+        expect(await enabled()).toBe(true);
         await expectNoRequests(settingsGateway, "config.patch");
       },
     );

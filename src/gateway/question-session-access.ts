@@ -239,10 +239,11 @@ export async function withPreparedQuestionSessions<T>(
               ReturnType<typeof prepareSessionSharing>
             >();
             const sharingFor = (client: GatewayClient | null) => {
+              // Access loss is pushed as `invalidated` (close 4001). An answer already in
+              // flight may finish; an assertion-only policy loss applies on the next request.
               if (client?.invalidated) {
                 throw new Error("Question recipient is no longer current");
               }
-              client?.internal?.operatorAccessAuthority?.assertCurrent();
               let sharing = recipients.get(client);
               if (!sharing) {
                 sharing = prepareQuestionSharing(
@@ -276,7 +277,6 @@ export async function withPreparedQuestionSessions<T>(
                     return false;
                   }
                   if (narrow) {
-                    client?.internal?.operatorAccessAuthority?.assertCurrent();
                     if (
                       !binding?.canSelect(client) ||
                       authorizeCurrentOperatorRoleScopes(client, cfg) ||
@@ -616,7 +616,6 @@ export async function prepareQuestionCommitAuthority(
   const assertCurrent = () => {
     authorization.assertCurrent();
     callerCommit?.assertCurrent();
-    options.client?.internal?.operatorAccessAuthority?.assertCurrent();
     const currentCfg = options.context.getRuntimeConfig();
     const accessRevision = readGatewayAccessRevision();
     let current = facts?.readCurrent(currentCfg);

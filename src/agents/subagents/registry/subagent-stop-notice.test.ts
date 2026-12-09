@@ -47,4 +47,19 @@ describe("enqueueStoppedSubagentsNotice", () => {
     });
     expect(peekSystemEvents(sessionKey)).toEqual([text]);
   });
+
+  it("drops a label character instead of splitting an astral character at the limit", () => {
+    enqueueStoppedSubagentsNotice({
+      source: "channel-user",
+      requesterSessionKey: sessionKey,
+      requesterAgentId: "main",
+      killed: 1,
+      labels: [`${"x".repeat(79)}\u{1F9EA}tail`],
+    });
+    expect(peekSystemEvents(sessionKey)).toEqual([
+      `A user /stop command canceled 1 running sub-agent: ${"x".repeat(79)}. ` +
+        "It won't report back. Check its session before relying on any partial work, " +
+        "and don't restart it unless the user asks.",
+    ]);
+  });
 });

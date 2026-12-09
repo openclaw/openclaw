@@ -141,7 +141,9 @@ describe("host database engine selection", () => {
       const error =
         postgres?.connection.source === "store"
           ? /store-backed SecretRef/
-          : /database.postgres.connection.*(?:Configure|configured)/;
+          : postgres === undefined
+            ? /missing.*database\.postgres\.connection/i
+            : /database.postgres.connection.*(?:Configure|configured)/;
       await expect(
         select({ engine: "sqlite", families: { workboard: { engine: "postgres" } }, postgres }),
       ).rejects.toThrow(error);

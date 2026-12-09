@@ -251,6 +251,7 @@ Use `git:<repo>` to install directly from a git repository. Supported forms: `gi
 
 For a local checkout, run `openclaw plugins install git:./my-plugin --force` from its parent directory. Use `git:../my-plugin` from a sibling directory.
 In `git:./checkouts/@acme/demo@v1`, `@acme` is a directory and `v1` is the ref. Omit `@v1` to install the default branch.
+If the tag itself contains `@`, put `#` before it: `openclaw plugins install 'git:./demo#demo@1.2.3' --force`.
 
 Git installs clone into a temporary directory, check out the requested ref when present, then use the normal plugin directory installer, so manifest validation, operator install policy, package-manager install work, and install records behave like npm installs. Recorded git installs include the source URL/ref plus the resolved commit so `openclaw plugins update` can re-resolve the source later.
 

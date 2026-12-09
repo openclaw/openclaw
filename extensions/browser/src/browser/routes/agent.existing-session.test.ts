@@ -478,6 +478,7 @@ describe("existing-session browser routes", () => {
     } else {
       expect(navigation.assertBrowserNavigationResultAllowed).toHaveBeenCalledWith({
         url,
+        signal: expect.any(AbortSignal),
         ssrfPolicy: policy,
       });
     }

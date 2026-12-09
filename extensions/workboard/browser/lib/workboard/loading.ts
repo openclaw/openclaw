@@ -9,11 +9,13 @@ import {
   getWorkboardState,
   notifyWorkboard,
   workboardHasActiveWrites,
+  workboardMutationsReady,
   type WorkboardClientContext,
 } from "./runtime.ts";
 import type { WorkboardRefreshSource, WorkboardUiState } from "./types.ts";
 
 type LoadWorkboardParams = WorkboardClientContext & {
+  source?: WorkboardRefreshSource;
   force?: boolean;
   more?: boolean;
   refreshDiagnostics?: boolean;
@@ -23,11 +25,22 @@ type LoadWorkboardParams = WorkboardClientContext & {
 };
 
 export async function loadWorkboard(params: LoadWorkboardParams): Promise<boolean> {
+  return !getWorkboardState(params.host).dispatching && (await loadWorkboardCards(params));
+}
+
+export async function reloadDispatchedWorkboard(params: WorkboardClientContext): Promise<boolean> {
+  // A disconnect during dispatch leaves the next canonical load to the new connection.
+  return (
+    workboardMutationsReady(getWorkboardState(params.host)) &&
+    (await loadWorkboardCards({ ...params, force: true }))
+  );
+}
+
+async function loadWorkboardCards(params: LoadWorkboardParams): Promise<boolean> {
   const runtime = getWorkboardRuntime(params.host);
   const state = getWorkboardState(params.host);
   if (
     !params.client ||
-    state.dispatching ||
     workboardHasActiveWrites(state) ||
     (params.more && !state.nextCursor) ||
     (!params.force && !params.more && (state.loaded || state.loadAttempted))
@@ -48,6 +61,7 @@ export async function loadWorkboard(params: LoadWorkboardParams): Promise<boolea
       : result;
   }
   runtime.loadClient = client;
+  runtime.loadSource = params.source ?? (params.more ? "manual" : "initial");
   state.loadAttempted = true;
   state.loading = true;
   if (!params.preserveError) {
@@ -202,6 +216,7 @@ export async function refreshWorkboard(
   return await loadWorkboard({
     host: params.host,
     client: params.client,
+    source: params.source,
     force: true,
     refreshDiagnostics: params.refreshDiagnostics,
     includeCardId: params.includeCardId,
