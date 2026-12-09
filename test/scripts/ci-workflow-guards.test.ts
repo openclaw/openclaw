@@ -10,6 +10,7 @@ import {
   mkdtempSync,
   readdirSync,
   readFileSync,
+  realpathSync,
   rmSync,
   statSync,
   symlinkSync,
@@ -8617,6 +8618,32 @@ it("isolates release credentials and verifies trusted AppImage and signing tools
     });
     writeFileSync(runtime, appImagePlugin.subarray(0, 16), { mode: 0o644 });
     chmodSync(runtime, 0o444);
+
+    resetBundle();
+    const imageTarget = realpathSync(appImage);
+    const moveInput = inTag("final-move-input");
+    const fakeMove = path.join(fakeBin, "mv");
+    writeExecutable(fakeMove, [
+      "#!/usr/bin/env bash",
+      "set -eu",
+      `target=${quoteShell(imageTarget)}`,
+      'if [[ ${!#} != "$target" ]]; then exec /bin/mv "$@"; fi',
+      "output=${@: -2:1}",
+      '[[ ! -e "$target.sig" && ! -L "$target.sig" && -s "$output" && -x "$output" ]]',
+      `printf '%s' "$output" > ${quoteShell(moveInput)}`,
+      "exit 73",
+    ]);
+    const rejectedMove = runFinalizer();
+    rmSync(fakeMove);
+    expect(rejectedMove.status, rejectedMove.stderr).toBe(73);
+    const temporaryImage = readFileSync(moveInput, "utf8");
+    expect(path.dirname(temporaryImage)).toBe(path.dirname(imageTarget));
+    expect(existsSync(temporaryImage)).toBe(false);
+    expect(bundle.state(pluginSentinel)).toMatchObject({
+      bytes: Buffer.from("pre-finalized"),
+      signature: false,
+      executed: "executed\n",
+    });
 
     resetBundle();
     expectProcessExit(runFinalizer());
