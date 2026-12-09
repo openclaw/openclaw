@@ -241,14 +241,14 @@ extension OpenClawChatSQLiteTranscriptCache {
 }
 
 final class ChatTranscriptCacheStoreTests: ClientDatabaseTestSuite, @unchecked Sendable {
-    @Test func `one installation owns exactly the two named databases`() throws {
+    @Test func `one installation owns exactly the named databases`() throws {
         let sqliteFiles = try FileManager.default.contentsOfDirectory(atPath: directory.path)
             .filter { $0.hasSuffix(".sqlite") }
             .sorted()
-        #expect(sqliteFiles == ["client-state.sqlite", "gateway-cache.sqlite"])
+        #expect(sqliteFiles == ["client-state.sqlite", "gateway-cache.sqlite", "gateway-history-pages.sqlite"])
     }
 
-    @Test func `full removal deletes both databases legacy files and sidecars`() async throws {
+    @Test func `full removal deletes all databases legacy files and sidecars`() async throws {
         await databases.store(gatewayID: "gw-a").storeSessions([
             cacheSessionEntry(key: "main", updatedAt: 1),
         ])
@@ -263,6 +263,7 @@ final class ChatTranscriptCacheStoreTests: ClientDatabaseTestSuite, @unchecked S
 
         for filename in [
             OpenClawClientDatabases.gatewayCacheFilename,
+            OpenClawClientDatabases.historyPageCacheFilename,
             OpenClawClientDatabases.clientStateFilename,
             legacyURL.lastPathComponent,
         ] {

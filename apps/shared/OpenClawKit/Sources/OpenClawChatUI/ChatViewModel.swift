@@ -603,11 +603,13 @@ public final class OpenClawChatViewModel {
     var historyRequiresCanonicalReplacement = false
     /// Boundary before the oldest loaded page; nil once the session start is loaded.
     var historyOlderCursor: String?
+    @ObservationIgnored var provisionalOlderHistoryIDs: Set<UUID> = []
     var isLoadingOlderHistory = false
     /// Only a failed older read offers a manual retry; auto-loading stays off until it succeeds.
     var olderHistoryLoadFailed = false
     /// Rows prepended from older pages. A newest-page refresh does not contain them, so it keeps them.
     @ObservationIgnored var olderHistoryMessageIDs: Set<UUID> = []
+    @ObservationIgnored var olderHistoryDepth = 0
     /// Source identities of the loaded rows, seeded only when paging needs them.
     @ObservationIgnored var olderHistorySourceCounts: [String: Int]?
     @ObservationIgnored var olderHistoryLoad: (id: UInt64, cursor: String, task: Task<Bool, Never>)?
