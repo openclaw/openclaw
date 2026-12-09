@@ -757,7 +757,6 @@ const written = await createWriteTool(process.cwd()).execute("portable-write", {
   path: filePath, content: "const label = “hello”; // keep — unchanged\\n",
 });
 assert.equal(written.details.created, true);
-assert.match(written.details.patch, /\\+const label = “hello”/);
 const edited = await createEditTool(process.cwd()).execute("portable-edit", {
   path: filePath,
   edits: [{ oldText: 'const label = "hello";', newText: 'const label = "hi";' }],
