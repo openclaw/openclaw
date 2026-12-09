@@ -54,8 +54,12 @@ import {
   COMMAND_PROCESS_TREE_KILL_GRACE_MS,
   resolveCommandProcessSignal,
   retainCommandProcessCleanup,
+  spawnCommandWithInvocation,
+  waitForCommandSpawn,
 } from "./exec-spawn.js";
-import { startHostBoundCommand, startExecaCommand } from "./exec-transport.js";
+import type { SpawnCommandOptions } from "./exec-spawn.types.js";
+import { createCommandTerminationController } from "./exec-termination.js";
+import { startLinuxCommandRelay } from "./linux-command-relay.js";
 import type { ProcessExecutionIntent } from "./linux-exec-cgroup.js";
 import { setProcessTimeout } from "./process-deadline.js";
 import { BrokerChild } from "./spawn-broker/child.js";
@@ -186,11 +190,15 @@ async function runCommandWithOutputEncoding(
     typeof optionsOrTimeout === "number" ? { timeoutMs: optionsOrTimeout } : optionsOrTimeout;
   const {
     timeoutMs,
+    cwd,
     input,
     stdinFile,
     stdinFileDescriptor,
+    baseEnv,
+    env,
     noOutputTimeoutMs,
     killProcessTree,
+    killSignal,
     killGraceMs,
   } = options;
   const signal = resolveCommandProcessSignal(options.signal);
@@ -258,6 +266,7 @@ async function runCommandWithOutputEncoding(
   );
   const maxPreservedOutputLines = Math.max(0, Math.floor(options.maxPreservedOutputLines ?? 16));
   const windowsEncoding = forceUtf8 ? null : resolveWindowsConsoleEncoding();
+  const cancelController = new AbortController();
   let termination: CommandTerminationReason | undefined;
   let childExitState: { code: number | null; signal: NodeJS.Signals | null } | undefined;
   let commandSettled = false;
@@ -272,21 +281,57 @@ async function runCommandWithOutputEncoding(
   let outputErrorStream: CommandOutputStream | undefined;
   let terminatingOutputError: Error | undefined;
 
-  const transport =
-    (hostBound && startHostBoundCommand(argv, hostBound)) ??
-    startExecaCommand(argv, options, {
-      timeoutMs: resolvedTimeoutMs,
-      killGraceMs: resolvedKillGraceMs,
-      isChildExited: () => childExitState !== undefined,
-      isCommandSettled: () => commandSettled,
+  const relay =
+    hostBound &&
+    startLinuxCommandRelay(argv, hostBound, cancelController.signal, {
+      exit: onRootExit,
+      stdout: (chunk) => onOutput(outputStreams[0], chunk),
+      stderr: (chunk) => onOutput(outputStreams[1], chunk),
+      error: onOutputError,
     });
-  const { ready: startupReady, nodeChild } = transport;
+  const spawnOptions = {
+    executionIntent: options.executionIntent,
+    executionScopeKey: options.executionScopeKey,
+    buffer: false,
+    cancelSignal: cancelController.signal,
+    inheritScopeCancellation: false,
+    cwd,
+    detached: Boolean(killProcessTree && process.platform !== "win32"),
+    encoding: "buffer",
+    executionTimeoutMs: resolvedTimeoutMs,
+    baseEnv,
+    env,
+    preparedEnv: options.preparedEnv,
+    forceKillAfterDelay: resolvedKillGraceMs,
+    killSignal,
+    ...(hasInput && !guardedInput ? { input } : {}),
+    reject: false,
+    stdinFile,
+    stdin:
+      // SAFETY: Execa passes numeric descriptors through to Node despite its fd-0 type.
+      (stdinFileDescriptor as 0 | undefined) ??
+      (stdinFile ? undefined : hasInput ? "pipe" : "inherit"),
+    stripFinalNewline: false,
+    windowsVerbatimArguments: options.windowsVerbatimArguments,
+  } satisfies SpawnCommandOptions;
+  const launch = relay ?? spawnCommandWithInvocation(argv, spawnOptions);
+  const isExeca = "child" in launch;
+  const usesWindowsExitCodeShim = isExeca && launch.invocation.usesWindowsExitCodeShim;
+  const child = isExeca ? launch.child : undefined;
+  const nodeChild = child?.nodeChildProcess;
+  const root = isExeca ? launch.child.nodeChildProcess : launch;
+  const completion = isExeca ? launch.child : launch.result;
+  const startupReady =
+    child &&
+    (child.pid === undefined || process.platform === "linux" || process.platform === "android")
+      ? waitForCommandSpawn(child, Boolean(killProcessTree))
+      : relay?.ready;
   let waitingForSpawn = startupReady !== undefined;
   const startupCanceled = createDeferredCore<Exclude<CommandTerminationReason, "exit">>();
   let inputReleased = guardedInput ? false : undefined;
   const failedProcess = (error: unknown, cleanup: SpawnResult["cleanup"] = "uncertain") => {
     const failure = recordCommandProcessFailure(error, {
-      pid: transport.pid,
+      pid: root.pid,
       code: childExitState?.code ?? nodeChild?.exitCode ?? null,
       cleanup,
       inputReleased,
@@ -303,15 +348,38 @@ async function runCommandWithOutputEncoding(
     ownsExitedProcessTree &&
     (resolvedTimeoutMs !== undefined || resolvedNoOutputTimeoutMs !== undefined);
   let releaseOutput: (() => void) | undefined;
-  const processCleanup = (async () => {
-    await transport.result.catch(() => undefined);
-    commandSettled = true;
-    await startupReady?.catch(() => {});
-    return await transport.settle();
-  })();
+  let terminateTree: () => void;
+  let cancelChild: () => void;
+  let processCleanup: Promise<NonNullable<SpawnResult["cleanup"]>>;
+  if (isExeca) {
+    const terminationController = createCommandTerminationController({
+      child: launch.child.nodeChildProcess,
+      spawned: startupReady,
+      cancelController,
+      baseEnv,
+      env,
+      processTree: killProcessTree ? { mode: "graceful" } : undefined,
+      isChildExited: () => childExitState !== undefined,
+      isCommandSettled: () => commandSettled,
+      killGraceMs: resolvedKillGraceMs,
+      killSignal,
+    });
+    terminateTree = terminationController.terminate;
+    cancelChild = terminationController.cancel;
+    processCleanup = (async () => {
+      await launch.child.catch(() => undefined);
+      commandSettled = true;
+      await startupReady?.catch(() => {});
+      return await terminationController.settle();
+    })();
+  } else {
+    cancelChild = () => cancelController.abort();
+    terminateTree = cancelChild;
+    processCleanup = launch.cleanup;
+  }
   retainCommandProcessCleanup(processCleanup);
   void processCleanup.catch(() => {});
-  const onRootExit = (code: number | null, signalValue: NodeJS.Signals | null) => {
+  function onRootExit(code: number | null, signalValue: NodeJS.Signals | null) {
     childExitState = { code, signal: signalValue };
     // Successful tree output belongs to its command deadline, not the diagnostic
     // idle cutoff. Failed, terminated, and unowned output still gets a bounded drain.
@@ -321,9 +389,10 @@ async function runCommandWithOutputEncoding(
     // An inner timeout can become an ordinary failed exit while its descendants survive.
     // Retain the existing tree owner through its drain without changing that exit result.
     if (killProcessTree && !termination && (code !== 0 || options.requireProcessTreeExtinction)) {
-      transport.terminate();
+      terminateTree();
     }
-  };
+  }
+  nodeChild?.once("exit", onRootExit);
 
   const cancel = (reason: Exclude<CommandTerminationReason, "exit">, eofGraceElapsed = false) => {
     // Failed roots already own a drain; later deadlines must preserve their exit result.
@@ -368,7 +437,7 @@ async function runCommandWithOutputEncoding(
       // An escaped pipe holder can survive group termination; bound its final drain.
       releaseOutput ??= releaseChildProcessOutputAfterExit(nodeChild);
     }
-    transport.cancel();
+    cancelChild();
   };
   const armNoOutputTimer = () => {
     if (
@@ -483,7 +552,7 @@ async function runCommandWithOutputEncoding(
     return buffer;
   };
 
-  const onOutputError = (error: unknown, stream: CommandOutputStream) => {
+  function onOutputError(error: unknown, stream: CommandOutputStream) {
     outputErrorStream ??= stream;
     if (
       termination ||
@@ -495,7 +564,7 @@ async function runCommandWithOutputEncoding(
     terminatingOutputError = toErrorObject(error, `Command ${stream} stream failed`);
     Object.assign(terminatingOutputError, { outputErrorStream: stream });
     cancel("signal");
-  };
+  }
   const outputStreams = [
     { stream: "stdout", capture: stdoutCapture, maxBytes: maxStdoutBytes, mode: stdoutCaptureMode },
     { stream: "stderr", capture: stderrCapture, maxBytes: maxStderrBytes, mode: stderrCaptureMode },
@@ -541,24 +610,37 @@ async function runCommandWithOutputEncoding(
             : decodeWindowsOutputBuffer({ buffer: stderr, windowsEncoding }),
         };
   };
-  transport.observe({
-    exit: onRootExit,
-    error: onOutputError,
-    data: (stream, chunk) => {
-      const { capture, maxBytes, mode } = outputStreams[stream === "stdout" ? 0 : 1];
-      const buffer = observeOutputChunk(chunk, stream);
-      appendPreservedOutputLines({
-        capture,
-        chunk: buffer,
-        stream,
-        preserveOutputLine: options.preserveOutputLine,
-        maxPreservedOutputLines,
-        maxPendingLineBytes: maxPreservedPendingLineBytes,
-      });
-      captureOutput(capture, buffer, maxBytes, stream, mode);
-      armNoOutputTimer();
-    },
-  });
+  function onOutput(
+    { stream, capture, maxBytes, mode }: (typeof outputStreams)[number],
+    chunk: Buffer | string,
+  ) {
+    const buffer = observeOutputChunk(chunk, stream);
+    appendPreservedOutputLines({
+      capture,
+      chunk: buffer,
+      stream,
+      preserveOutputLine: options.preserveOutputLine,
+      maxPreservedOutputLines,
+      maxPendingLineBytes: maxPreservedPendingLineBytes,
+    });
+    captureOutput(capture, buffer, maxBytes, stream, mode);
+    armNoOutputTimer();
+  }
+  const subscribeOutput = () => {
+    if (!child) {
+      return;
+    }
+    child.stdout?.once("error", (error) => onOutputError(error, "stdout"));
+    child.stderr?.once("error", (error) => onOutputError(error, "stderr"));
+    for (const output of outputStreams) {
+      child[output.stream]?.on("data", (chunk) => onOutput(output, chunk));
+    }
+  };
+  if (nodeChild instanceof BrokerChild && nodeChild.pid === undefined) {
+    nodeChild.once("spawn", subscribeOutput);
+  } else {
+    subscribeOutput();
+  }
 
   const throwOutputError = (cleanup: SpawnResult["cleanup"]) => {
     if (terminatingOutputError || outputObserverError !== undefined) {
@@ -597,14 +679,14 @@ async function runCommandWithOutputEncoding(
       void processCleanup.finally(() => releaseOutput?.()).catch(() => {});
       const stopped = createInterruptedCommandOutcome({
         reason: interrupted,
-        pid: transport.pid,
-        killed: transport.killed,
+        pid: root.pid,
+        killed: nodeChild?.killed ?? (root.pid !== undefined && cancelController.signal.aborted),
       });
       throwOutputError("uncertain");
       return recordCommandProcessCleanup(
         { ...stopped, ...finalizeOutput() },
         killProcessTree &&
-          transport.pid !== undefined &&
+          root.pid !== undefined &&
           (process.platform === "linux" || process.platform === "android")
           ? processCleanup
           : undefined,
@@ -624,18 +706,18 @@ async function runCommandWithOutputEncoding(
       cancel("signal");
     });
     try {
-      if (transport.pid === undefined || !nodeChild?.stdin) {
+      if (!nodeChild?.stdin || nodeChild.pid === undefined) {
         throw new Error("Child input admission has no spawned process");
       }
       if (options.prepareInput) {
         // Preparation retains caller resources even when the child exits first.
-        await options.prepareInput(transport.pid, nodeChild.spawnargs);
+        await options.prepareInput(nodeChild.pid, nodeChild.spawnargs);
       }
       signal?.throwIfAborted();
       if (termination || hasChildProcessExited(nodeChild)) {
         throw new Error("Child retired before input admission");
       }
-      const admitted: unknown = options.beforeInput?.(transport.pid, nodeChild.spawnargs);
+      const admitted: unknown = options.beforeInput?.(nodeChild.pid, nodeChild.spawnargs);
       if (admitted !== undefined) {
         if (isPromiseLike(admitted)) {
           void Promise.resolve(admitted).catch(() => undefined);
@@ -652,7 +734,7 @@ async function runCommandWithOutputEncoding(
     }
   }
 
-  const result = await transport.result
+  const result = await completion
     .finally(() => {
       commandSettled = true;
       clearTimers();
@@ -661,13 +743,13 @@ async function runCommandWithOutputEncoding(
     .catch((error: unknown) => {
       throw failedProcess(error);
     });
-  if (result.timedOut) {
+  if (result?.timedOut) {
     termination ??= "timeout";
   }
   let cleanup = await processCleanup.catch((error: unknown) => {
     throw failedProcess(error);
   });
-  const resolvedSignal = result.signal ?? childExitState?.signal ?? nodeChild?.signalCode ?? null;
+  const resolvedSignal = result?.signal ?? childExitState?.signal ?? nodeChild?.signalCode ?? null;
   // An explicit POSIX tree join already confirmed extinction in the exit handler.
   if (
     cleanup === "normal" &&
@@ -685,8 +767,9 @@ async function runCommandWithOutputEncoding(
   // that into a cause-less failure; preserve the shim fallback only post-spawn.
   const isCauseLessWindowsShimResult =
     !termination &&
-    transport.usesWindowsExitCodeShim &&
-    typeof transport.pid === "number" &&
+    usesWindowsExitCodeShim &&
+    typeof root.pid === "number" &&
+    result !== undefined &&
     result.code === undefined &&
     result.cause === undefined &&
     !result.timedOut &&
@@ -694,7 +777,7 @@ async function runCommandWithOutputEncoding(
     !result.isMaxBuffer &&
     !result.isTerminated;
   if (
-    result.failed &&
+    result?.failed &&
     !termination &&
     !isPlainCommandExitFailure(result) &&
     !isPlainCommandSignalFailure(result) &&
@@ -707,7 +790,7 @@ async function runCommandWithOutputEncoding(
   ) {
     const error = createSanitizedCommandError(result);
     const failedCleanup =
-      typeof transport.pid === "number" ? (cleanup === "normal" ? "uncertain" : cleanup) : "normal";
+      typeof root.pid === "number" ? (cleanup === "normal" ? "uncertain" : cleanup) : "normal";
     if (outputErrorStream) {
       Object.assign(error, { outputErrorStream });
     }
@@ -716,16 +799,16 @@ async function runCommandWithOutputEncoding(
 
   const killIssuedByAbort = termination === "signal" || termination === "output-limit";
   const resolvedCode = resolveProcessExitCode({
-    explicitCode: result.exitCode ?? childExitState?.code,
+    explicitCode: result?.exitCode ?? childExitState?.code,
     childExitCode: nodeChild?.exitCode,
     resolvedSignal,
-    usesWindowsExitCodeShim: transport.usesWindowsExitCodeShim,
+    usesWindowsExitCodeShim,
     timedOut: termination === "timeout",
     noOutputTimedOut: termination === "no-output-timeout",
     killIssuedByTimeout: termination === "timeout" || termination === "no-output-timeout",
     killIssuedByAbort,
   });
-  termination ??= resolvedSignal != null || result.isTerminated ? "signal" : "exit";
+  termination ??= resolvedSignal != null || result?.isTerminated ? "signal" : "exit";
   const normalizedCode =
     termination === "timeout" || termination === "no-output-timeout"
       ? resolvedCode == null || resolvedCode === 0
@@ -734,10 +817,10 @@ async function runCommandWithOutputEncoding(
       : resolvedCode;
 
   const settled = {
-    pid: transport.pid,
+    pid: root.pid,
     code: normalizedCode,
     signal: resolvedSignal,
-    killed: transport.killed,
+    killed: nodeChild?.killed ?? (root.pid !== undefined && cancelController.signal.aborted),
     killIssuedByAbort: killIssuedByAbort || undefined,
     cleanup,
     termination: termination === "output-limit" ? ("signal" as const) : termination,
