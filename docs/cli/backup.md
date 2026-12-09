@@ -940,6 +940,14 @@ existing store this way, so its PostgreSQL anchor selects a matched PostgreSQL
 capture instead of an anchor-only copy. Other filenames under the state directory
 or an agent directory alone do not establish database ownership.
 
+When activated, Codex declares its durable databases in each configured agent's
+`codex-home`: state, goals, both memory stores, the user-message queue, thread
+history, the agent message board, and the Guardian message board. These receive
+consistent snapshots even when Codex checkpoints its WAL during capture. This
+does not extend to a custom Codex `sqlite_home` or databases retained under a
+disabled plugin. Diagnostic log exclusions for local-companion checkpoints are
+unchanged.
+
 Managed SQLite databases are captured with SQLite's online backup API and compacted
 offline with `VACUUM`. Committed write-ahead log (WAL) changes are included,
 deleted-page remnants are removed, and sidecars are omitted. Shared and agent

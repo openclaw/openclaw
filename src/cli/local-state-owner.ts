@@ -43,6 +43,16 @@ export function readLocalStateOwnerInvocation(invocation: object) {
   return admitted;
 }
 
+/** Recognize the original live source issued by this physical-state admission owner. */
+export function isCurrentLocalStateOwnerSource(source: object | undefined): boolean {
+  const admitted = source && localOwnerAdmissions.get(source);
+  if (!admitted) {
+    return false;
+  }
+  admitted.assertCurrent();
+  return true;
+}
+
 /** The real local-state ingress is the sole producer of this process-lifetime host grant. */
 export async function captureLocalStateOwnerOperatorAuthority() {
   const scope = localOwnerScope.getStore();

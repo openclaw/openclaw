@@ -64,7 +64,7 @@ vi.mock("./providers/shared/guarded-json-api.js", async (importOriginal) => ({
   guardedJsonApiRequest: mocks.carrierRequest,
 }));
 
-vi.mock("./manager.js", () => {
+vi.mock("./manager.js", async (importOriginal) => {
   function MockCallManager() {
     return (
       mocks.actualManager ?? {
@@ -74,7 +74,10 @@ vi.mock("./manager.js", () => {
       }
     );
   }
-  return { CallManager: MockCallManager };
+  return {
+    ...(await importOriginal<typeof import("./manager.js")>()),
+    CallManager: MockCallManager,
+  };
 });
 
 vi.mock("./webhook.js", () => ({

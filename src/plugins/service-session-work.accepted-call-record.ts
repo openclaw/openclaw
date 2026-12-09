@@ -13,6 +13,7 @@ import { freezeJsonSnapshot } from "../shared/immutable-data.js";
 
 const id = z.string().min(1).max(4096);
 const identity = z.strictObject({ callId: id, placementOperationId: id });
+const providerIdentity = z.strictObject({ id, callId: id });
 const requesterOrigin = z.custom<RequesterOrigin>((value) => {
   const decoded = decodeRequesterOrigin(value);
   return decoded !== undefined && isDeepStrictEqual(decoded, value);
@@ -33,16 +34,25 @@ const obligation = z.strictObject({
 
 const requesterAdmission = z.strictObject({
   kind: z.literal("inherited-requester"),
-  source: z.strictObject({
-    agentId: id.optional(),
-    sessionKey: id.optional(),
-    sessionId: id.optional(),
-    inputId: id.optional(),
-    sourceRunId: id.optional(),
-    issuerProfileId: id.optional(),
-    requesterOrigin: requesterOrigin.optional(),
-    recovery: recoverySource,
-  }),
+  source: z
+    .strictObject({
+      agentId: id.optional(),
+      sessionKey: id.optional(),
+      sessionId: id.optional(),
+      inputId: id.optional(),
+      sourceRunId: id.optional(),
+      issuerProfileId: id.optional(),
+      requesterOrigin: requesterOrigin.optional(),
+      recovery: recoverySource,
+      // This records how the host admitted the original source, never a durable credential.
+      localStateOwner: z.literal(true).optional(),
+    })
+    .refine(
+      (source) =>
+        !source.localStateOwner ||
+        (source.recovery.kind === "unavailable" && source.recovery.reason === "no-source"),
+      "Local-state provenance requires an unavailable process-lifetime source",
+    ),
   // The recorded scopes are a ceiling. A wake obtains a newly decided TurnGrant.
   scopes: z.array(id).max(64),
   grant: z.strictObject({
@@ -91,7 +101,7 @@ const recordSchema = z.strictObject({
   serviceId: id,
   identity,
   physicalStateIdentity: id,
-  provider: z.strictObject({ id, callId: id }).optional(),
+  provider: providerIdentity.optional(),
   admission: z.discriminatedUnion("kind", [requesterAdmission, providerAdmission]),
   target: z.strictObject({
     agentId: id,
@@ -133,6 +143,27 @@ export function decodeAcceptedCallRecord(value: unknown): AcceptedCallRecord {
 export function readUnsupportedAcceptedCallIdentity(value: unknown) {
   const result = z.object({ identity }).safeParse(value);
   return result.success ? result.data.identity : undefined;
+}
+
+/** Opaque custody can exclude a different provider call, but can never admit one. */
+export function readAcceptedCallRecordForProvider(
+  value: unknown,
+  provider: NonNullable<AcceptedCallRecord["provider"]>,
+): AcceptedCallRecord | undefined {
+  let record: AcceptedCallRecord;
+  try {
+    record = decodeAcceptedCallRecord(value);
+  } catch (error) {
+    const locator = z.object({ provider: providerIdentity }).safeParse(value);
+    if (locator.success && !isDeepStrictEqual(locator.data.provider, provider)) {
+      return undefined;
+    }
+    throw new Error(
+      "Accepted call custody is unreadable by this version. Preserve the work and restore its matching application version.",
+      { cause: error },
+    );
+  }
+  return isDeepStrictEqual(record.provider, provider) ? record : undefined;
 }
 
 /** Mutable obligation state cannot make a placement retry into another admission. */

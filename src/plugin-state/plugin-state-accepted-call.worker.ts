@@ -8,6 +8,7 @@ import {
   acceptedCallKey,
   acceptedCallNamespace,
   decodeAcceptedCallRecord,
+  readAcceptedCallRecordForProvider,
   sameAcceptedCallAdmission,
   type AcceptedCallRecord,
 } from "../plugins/service-session-work.accepted-call-record.js";
@@ -179,23 +180,30 @@ export function acceptServiceCallInDatabase(
     return { status: "existing", record: existing };
   }
   if (record.provider) {
+    let existingProvider: AcceptedCallRecord | undefined;
     for (const row of iteratePluginStateEntries(database.db, {
       pluginId: input.pluginId,
       namespace: input.namespace,
       now: Date.now(),
     })) {
-      const prior = decodeAcceptedCallRecord(JSON.parse(row.value_json));
-      if (
-        prior.provider?.id === record.provider.id &&
-        prior.provider.callId === record.provider.callId
-      ) {
+      const prior = readAcceptedCallRecordForProvider(JSON.parse(row.value_json), record.provider);
+      if (prior) {
         if (prior.physicalStateIdentity !== record.physicalStateIdentity) {
           throw new Error("Provider call belongs to a replaced state target");
         }
-        // The first atomic acceptance owns the real call identity, including a crash
-        // before the voice owner published its call record. Never create a second call.
-        return { status: "existing", record: prior };
+        if (
+          existingProvider &&
+          acceptedCallKey(existingProvider.identity) !== acceptedCallKey(prior.identity)
+        ) {
+          throw new Error("Provider call has conflicting placement identities");
+        }
+        existingProvider = prior;
       }
+    }
+    if (existingProvider) {
+      // The first atomic acceptance owns the real call identity, including a crash
+      // before the voice owner published its call record. Never create a second call.
+      return { status: "existing", record: existingProvider };
     }
   }
   const consumed = input.approval

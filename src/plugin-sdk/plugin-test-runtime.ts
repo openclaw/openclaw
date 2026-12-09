@@ -46,6 +46,7 @@ async function createTestPluginGatewayOwner(params: { pluginId: string; config: 
   await projection.ensureMaterialized();
   const base = runtimeModule.createPluginRuntime().gateway;
   const resolveGatewayContext = () => gatewayContext;
+  gatewayContext.resolveGatewayContext = resolveGatewayContext;
   const resources = new resourceHostModule.LegacyPluginSdkResourceHost();
   resourceHostModule.bindLegacyPluginSdkResourceHost(resolveGatewayContext, resources);
   let closed = false;

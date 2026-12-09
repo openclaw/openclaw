@@ -8,7 +8,10 @@ import {
 import { captureOperatorModelPolicyConstraints } from "../agents/operator-model-policy.js";
 import { createToolPolicyMatcher } from "../agents/tool-policy-match.js";
 import { getGatewayToolCallerIdentity } from "../agents/tools/gateway-caller-context.js";
-import { captureLocalStateOwnerOperatorAuthority } from "../cli/local-state-owner.js";
+import {
+  captureLocalStateOwnerOperatorAuthority,
+  isCurrentLocalStateOwnerSource,
+} from "../cli/local-state-owner.js";
 import {
   assertHostAcceptedRequesterInput,
   type HostAcceptedRequesterInput,
@@ -20,7 +23,10 @@ import {
 } from "../gateway/operator-invocation-authority.js";
 import { OperatorRefusalError } from "../gateway/operator-refusal.js";
 import { captureQueuedOperatorRecoverySource } from "../gateway/operator-run-recovery-source.js";
-import { restoreGatewayQueuedOperatorRecovery } from "../gateway/operator-run-recovery.js";
+import {
+  restoreGatewayQueuedOperatorRecovery,
+  restoreScheduledAutomationOperator,
+} from "../gateway/operator-run-recovery.js";
 import {
   prepareAcceptedCallSessionTarget,
   prepareAcceptedPluginCallSessionTarget,
@@ -39,6 +45,7 @@ import {
   acceptPluginServiceCallInWorker,
   settlePluginServiceCallInWorker,
 } from "../plugin-state/plugin-state-worker-client.js";
+import { operatorScopeSatisfied } from "../shared/operator-scope-compat.js";
 import { captureOpenClawStateWorkerContext } from "../state/openclaw-state-worker-context.js";
 import { getPluginRuntimeGatewayRequestScope } from "./runtime/gateway-request-scope.js";
 import { issueAcceptedCallPlacement } from "./service-session-work.accepted-call-binding.js";
@@ -47,6 +54,7 @@ import {
   acceptedCallKey,
   acceptedCallNamespace,
   decodeAcceptedCallRecord,
+  readAcceptedCallRecordForProvider,
   readUnsupportedAcceptedCallIdentity,
   type AcceptedCallRecord,
 } from "./service-session-work.accepted-call-record.js";
@@ -82,7 +90,6 @@ const initialObligations = (identity: AcceptedCallIdentity) =>
 export function createPluginServiceAcceptedCallWork(
   params: PluginServiceAcceptedCallOwner,
 ): PluginServiceAcceptedCallWork {
-  const inOwnerScope = AsyncLocalStorage.snapshot();
   const inheritedCall = new AsyncLocalStorage<AcceptedCallRecord>();
   let providerOwner:
     | {
@@ -131,8 +138,7 @@ export function createPluginServiceAcceptedCallWork(
       },
       { assertCurrent },
     );
-  const decode = (value: unknown, identity?: AcceptedCallIdentity) => {
-    const record = decodeAcceptedCallRecord(value);
+  const requireRecordOwner = (record: AcceptedCallRecord, identity?: AcceptedCallIdentity) => {
     if (
       record.pluginId !== params.pluginId ||
       record.serviceId !== params.serviceId ||
@@ -142,6 +148,8 @@ export function createPluginServiceAcceptedCallWork(
     }
     return record;
   };
+  const decode = (value: unknown, identity?: AcceptedCallIdentity) =>
+    requireRecordOwner(decodeAcceptedCallRecord(value), identity);
   const requireRecord = async (identity: AcceptedCallIdentity, assertCurrent = assertService) => {
     const value = await store(assertCurrent).lookup(acceptedCallKey(identity));
     assertCurrent();
@@ -378,13 +386,30 @@ export function createPluginServiceAcceptedCallWork(
         throw new Error("Accepted call execution owner changed");
       }
     };
-    const restored = await restoreGatewayQueuedOperatorRecovery({
+    const liveAuthority =
+      admission.source.localStateOwner &&
+      input.authority &&
+      isCurrentLocalStateOwnerSource(input.authority.source)
+        ? input.authority
+        : undefined;
+    const recovery = {
       source: admission.source.recovery,
-      liveAuthority: input.authority,
+      liveAuthority,
       agentId: record.target.agentId,
       context: owner,
       assertCurrent,
-    });
+    };
+    // Invited participants start through sessions.read; cron-only sources keep their
+    // automation start. Saved channel/Gateway sources restore themselves, never the caller.
+    const restored =
+      recovery.source.kind === "gateway" &&
+      !operatorScopeSatisfied("operator.sessions.write", recovery.source.snapshot.scopes) &&
+      !(
+        recovery.source.snapshot.participationCeiling &&
+        operatorScopeSatisfied("operator.sessions.read", recovery.source.snapshot.scopes)
+      )
+        ? await restoreScheduledAutomationOperator(recovery)
+        : await restoreGatewayQueuedOperatorRecovery(recovery);
     if (restored.authority.signal) {
       signal = AbortSignal.any([signal, restored.authority.signal]);
     }
@@ -502,7 +527,7 @@ export function createPluginServiceAcceptedCallWork(
     });
     const local =
       !captured.authority && !hasOperatorToolGatewayAuthority()
-        ? await inOwnerScope(captureLocalStateOwnerOperatorAuthority)
+        ? await captureLocalStateOwnerOperatorAuthority()
         : undefined;
     try {
       return await executeFresh(
@@ -702,9 +727,17 @@ export function createPluginServiceAcceptedCallWork(
           }
           admitted.assertCurrent();
           const provider = { id: source.providerId, callId: admitted.providerCallId };
-          const known = (await store(admitted.assertCurrent).entries())
-            .map(({ value }) => decode(value))
-            .find((record) => isDeepStrictEqual(record.provider, provider));
+          let known: AcceptedCallRecord | undefined;
+          for (const { value } of await store(admitted.assertCurrent).entries()) {
+            const record = readAcceptedCallRecordForProvider(value, provider);
+            if (record) {
+              requireRecordOwner(record);
+              if (known && !isDeepStrictEqual(known.identity, record.identity)) {
+                throw new Error("Provider call has conflicting placement identities");
+              }
+              known = record;
+            }
+          }
           if (known) {
             return { identity: known.identity, target: known.target };
           }
@@ -958,6 +991,11 @@ export function createPluginServiceAcceptedCallWork(
         ) {
           throw new Error("The accepted call cannot authorize another voice call");
         }
+        const recovery = input?.recoverySource ??
+          captureQueuedOperatorRecoverySource(admitted) ?? {
+            kind: "unavailable" as const,
+            reason: "no-source" as const,
+          };
         const source =
           input || !inherited
             ? {
@@ -974,11 +1012,12 @@ export function createPluginServiceAcceptedCallWork(
                   ? { sourceRunId: caller.operationalRunInstance.runId }
                   : {}),
                 issuerProfileId: admitted.profileId,
-                recovery: input?.recoverySource ??
-                  captureQueuedOperatorRecoverySource(admitted) ?? {
-                    kind: "unavailable" as const,
-                    reason: "no-source" as const,
-                  },
+                recovery,
+                ...(recovery.kind === "unavailable" &&
+                recovery.reason === "no-source" &&
+                isCurrentLocalStateOwnerSource(admitted.source)
+                  ? { localStateOwner: true as const }
+                  : {}),
               }
             : inherited.source;
         let open = true;

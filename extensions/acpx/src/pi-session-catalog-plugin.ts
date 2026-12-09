@@ -91,6 +91,7 @@ export function registerPiSessionCatalog(api: OpenClawPluginApi): void {
   const provider: SessionCatalogProvider = {
     id: "pi",
     label: "Pi",
+    sessionEntryScope: { pluginOwnerId: api.id },
     supportsProcessHomeIsolation: true,
     automaticExportHosts: () => [PI_LOCAL_SESSION_HOST_ID],
     list: async (query) => {

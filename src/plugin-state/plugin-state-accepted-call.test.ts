@@ -179,11 +179,29 @@ it("preserves an unknown private record instead of overwriting it or guessing it
   state: _state,
 }) => {
   const db = owner();
-  const known = record("future");
-  const future = { ...known, version: 2, futureCustody: { opaque: true } };
+  const known = record("future", { provider: { id: "twilio", callId: "CA-future" } });
+  await db.accept(known);
+  const future = {
+    ...decodeAcceptedCallRecord(await db.read(known)),
+    version: 2,
+    futureCustody: { opaque: true },
+  };
   seedPluginStateEntriesForTests([
     { ...scope, key: acceptedCallKey(known.identity), value: future },
   ]);
   await expect(db.accept(known)).rejects.toThrow();
+  const replacement = record("replacement", { provider: known.provider });
+  await expect(db.accept(replacement)).rejects.toThrow();
+  expect(await db.read(replacement)).toBeUndefined();
+  const unrelated = record("unrelated", { provider: { id: "twilio", callId: "CA-other" } });
+  await expect(db.accept(unrelated)).resolves.toMatchObject({ status: "accepted" });
   expect(await db.read(known)).toEqual(future);
+  const { provider: _provider, ...ambiguous } = future;
+  seedPluginStateEntriesForTests([
+    { ...scope, key: acceptedCallKey(known.identity), value: ambiguous },
+  ]);
+  const uncertain = record("uncertain", { provider: { id: "twilio", callId: "CA-uncertain" } });
+  await expect(db.accept(uncertain)).rejects.toThrow();
+  expect(await db.read(uncertain)).toBeUndefined();
+  expect(await db.read(known)).toEqual(ambiguous);
 });

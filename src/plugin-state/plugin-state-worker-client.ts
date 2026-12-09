@@ -616,7 +616,7 @@ export function acceptPluginServiceCallInWorker(
       assertCurrent: assertAdmission,
       onCommitted(facts) {
         if (approval && isRecord(facts) && facts.consumedServiceCallApproval) {
-          // This callback receives only the paired core command's native commit receipt.
+          // SAFETY: The paired acceptServiceCall worker publishes its consumed approval record.
           approval.markCommitted(facts.consumedServiceCallApproval as OperatorApprovalRecord);
         }
       },

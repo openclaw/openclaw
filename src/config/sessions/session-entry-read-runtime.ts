@@ -19,6 +19,7 @@ import type {
   SessionEntrySummary,
 } from "./session-accessor.types.js";
 import { readAdmittedSessionEntry } from "./session-entry-read-admitted.js";
+import { readSessionEntryListing, readSessionEntryPages } from "./session-entry-read-pages.js";
 import {
   captureSessionEntryReadScope,
   captureSessionEntryWorkerRequest,
@@ -235,8 +236,10 @@ export function createSessionEntryListReader(
   return () =>
     (pending ??= withSessionStoreReaderInWorker(
       scope,
-      async ({ reader, database, continuation, assertCurrent }) => {
-        const result = await reader.readEntries(
+      async (owner) => {
+        const { database } = owner;
+        const result = await readSessionEntryListing(
+          owner,
           {
             agentId: database.agentId,
             storePath: database.path,
@@ -245,11 +248,8 @@ export function createSessionEntryListReader(
             includeParticipants: false,
             hydrateSkillPromptRefs: false,
           },
-          continuation,
-          undefined,
           snapshot.revision,
         );
-        assertCurrent();
         if (!result.unchanged) {
           snapshot = result;
         }
@@ -279,58 +279,58 @@ export async function readSessionEntrySummariesInWorker(
     };
   },
 ) {
-  const { restartRecovery, cleanupSession, readConsistency } = input;
+  const { restartRecovery, readConsistency, sessionId, spawnedBy, includeParticipants } = input;
   // Capture the borrowed keys before selecting a store or awaiting worker admission.
   const keySelection = input.keySelection && structuredClone(input.keySelection);
+  const sessionKeys = input.sessionKeys?.slice();
+  const fields = input.fields?.slice();
+  const cleanup = input.cleanup && { ...input.cleanup, slotKeys: input.cleanup.slotKeys.slice() };
   const memory = captureMemoryExactSessionReader(input);
   if (memory) {
-    return memory
-      .entries("list", keySelection)
-      .filter((summary) =>
-        restartRecovery
-          ? restartRecovery.select(summary)
-          : matchesPluginHostCleanupSession(summary.sessionKey, summary.entry, cleanupSession),
+    return memory.entries("list", keySelection).filter(({ sessionKey, entry }) => {
+      if (restartRecovery) {
+        return restartRecovery.select({ sessionKey, entry });
+      }
+      return (
+        matchesPluginHostCleanupSession(sessionKey, entry, cleanup?.sessionKey) &&
+        (spawnedBy === undefined || entry.spawnedBy === spawnedBy) &&
+        ((sessionId === undefined && !sessionKeys) ||
+          entry.sessionId === sessionId ||
+          sessionKeys?.includes(sessionKey))
       );
+    });
   }
   const { scope } = captureSessionEntryReadScope({ ...input, sessionKey: "" });
   return withSessionStoreReaderInWorker(
     { ...input, env: scope.env, storePath: scope.storePath ?? input.storePath },
-    async ({ reader, database, continuation, assertCurrent }) => {
-      assertCurrent();
+    async (source) => {
+      const { database } = source;
       const listScope = {
         agentId: database.agentId,
         storePath: database.path,
         env: database.env,
         projection: "list" as const,
-        cleanupSession,
+        cleanup,
+        fields,
         keySelection,
+        sessionKeys,
+        sessionId,
+        spawnedBy,
+        includeParticipants,
         hydrateSkillPromptRefs: false,
         readConsistency,
+        restartRecovery: restartRecovery && (true as const),
       };
-      if (!restartRecovery) {
-        const { entries } = await reader.readEntries(listScope, continuation);
-        assertCurrent();
-        return entries;
-      }
       const entries: SessionEntrySummary[] = [];
-      let after: string | undefined = "";
-      do {
-        restartRecovery.signal.throwIfAborted();
-        const page = await reader.readEntries(
-          { ...listScope, restartRecoveryAfter: after },
-          continuation,
-          undefined,
-          undefined,
-          restartRecovery.signal,
-        );
-        assertCurrent();
+      for await (const page of readSessionEntryPages(source, listScope, {
+        signal: restartRecovery?.signal,
+      })) {
         for (const summary of page.entries) {
-          if (restartRecovery.select(summary)) {
+          if (!restartRecovery || restartRecovery.select(summary)) {
             entries.push(summary);
           }
         }
-        after = page.nextRestartRecoveryKey;
-      } while (after !== undefined);
+      }
       return entries;
     },
     { backing: true, dataOnly: true },

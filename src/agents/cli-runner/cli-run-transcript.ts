@@ -38,8 +38,14 @@ import {
   resolveModelCostConfig,
 } from "../../model-catalog/usage-pricing.js";
 import { parseAgentSessionKey } from "../../routing/session-key.js";
+import { extractAssistantTranscriptSourceText } from "../../shared/chat-message-content.js";
 import { resolveSessionAgentId } from "../agent-scope.js";
-import type { CliNativeReply, CliOutput, CliUsage } from "../cli-output-contracts.js";
+import type {
+  CliNativeReply,
+  CliOutput,
+  CliPreToolText,
+  CliUsage,
+} from "../cli-output-contracts.js";
 import { resolveCliTranscriptUsage, type CliTranscriptUsage } from "../cli-transcript-usage.js";
 import type { EmbeddedAgentMeta } from "../embedded-agent-runner/result.types.js";
 import {
@@ -93,7 +99,9 @@ export function collectCliNativeReplies(
     callbacks: {
       onNativeReply: (reply: CliNativeReply) => {
         const report = formatReport?.(reply.text);
-        replies.set(reply.externalId, report ? { ...reply, text: report } : reply);
+        const earlier = reply.line !== undefined && replies.get(reply.externalId);
+        const retained = earlier ? { ...reply, line: earlier.line ?? 0 } : reply;
+        replies.set(reply.externalId, report ? { ...retained, text: report } : retained);
       },
       onNativeReplyRejected: (externalId: string) => replies.delete(externalId),
     },
@@ -258,6 +266,7 @@ function buildCliTranscriptCounters(
 export async function persistCliAssistantTranscript(params: {
   runParams: RunCliAgentParams;
   text: string;
+  narrationOffset?: number;
   modelId: string;
   /** Priced turn counters from `buildCliAssistantTranscriptUsage`. */
   usage?: Usage;
@@ -271,7 +280,7 @@ export async function persistCliAssistantTranscript(params: {
   /** When the native record was written; it orders this row among native tool records. */
   timestamp?: number;
   /** Completed native text records; each gets its own native-keyed row, final excluded. */
-  nativeReplies?: Iterable<CliNativeReply>;
+  nativeReplies?: Iterable<CliNativeReply | CliPreToolText>;
 }): Promise<{
   owned: boolean;
   cliUsageWrite?: EmbeddedAgentMeta["cliUsageWrite"];
@@ -315,15 +324,22 @@ export async function persistCliAssistantTranscript(params: {
       ? cliInterimAssistantItemId(runParams.runId, params.nativeIdentity)
       : undefined;
     for (const reply of params.nativeReplies ?? []) {
-      if (cliInterimAssistantItemId(runParams.runId, reply) === finalNativeItem) {
+      if (
+        !("offset" in reply) &&
+        cliInterimAssistantItemId(runParams.runId, reply) === finalNativeItem
+      ) {
         continue;
       }
       await persistCliAssistantTranscript({
         runParams,
         text: reply.text,
         modelId: params.modelId,
-        nativeIdentity: { cliSessionId: reply.cliSessionId, externalId: reply.externalId },
-        interim: true,
+        ...("offset" in reply
+          ? { narrationOffset: reply.offset }
+          : {
+              nativeIdentity: { cliSessionId: reply.cliSessionId, externalId: reply.externalId },
+              interim: true as const,
+            }),
         stopReason: params.stopReason,
         timestamp: reply.timestamp,
       });
@@ -347,9 +363,13 @@ export async function persistCliAssistantTranscript(params: {
   }
   const idempotencyKey = usageOnly
     ? cliUsageItemId(runParams.runId)
-    : params.interim && params.nativeIdentity
-      ? cliInterimAssistantItemId(runParams.runId, params.nativeIdentity)
-      : cliAssistantItemId(runParams.runId);
+    : params.narrationOffset !== undefined
+      ? `${cliAssistantItemId(runParams.runId)}:narration:${params.narrationOffset}`
+      : params.interim && params.nativeIdentity
+        ? cliInterimAssistantItemId(runParams.runId, params.nativeIdentity)
+        : cliAssistantItemId(runParams.runId);
+  const narration =
+    params.narrationOffset === undefined ? undefined : { endTurn: false, excludeFromContext: true };
   const receipt = usageOnly
     ? { ...noReply, cliUsageWrite: "recorded" as const }
     : { owned: true, idempotencyKey };
@@ -367,7 +387,7 @@ export async function persistCliAssistantTranscript(params: {
         committed = true;
       },
       beforeMessageWrite: (write) => {
-        const message = runAgentHarnessBeforeMessageWriteHook({
+        let message = runAgentHarnessBeforeMessageWriteHook({
           ...write,
           message: projectAgentHarnessTranscriptMessageForDisplay({
             runId: runParams.runId,
@@ -377,6 +397,19 @@ export async function persistCliAssistantTranscript(params: {
           }),
           prepareAssistantTranscriptMessage: runParams.prepareAssistantTranscriptMessage,
         });
+        if (message && narration) {
+          const replacementText = extractAssistantTranscriptSourceText(message);
+          const fallback =
+            replacementText && replacementText !== params.text
+              ? { source: "segment", itemId: idempotencyKey, replacementText }
+              : undefined;
+          message = Object.assign(
+            {},
+            message,
+            narration,
+            fallback && { openclawStreamFallback: fallback },
+          );
+        }
         return message
           ? projectAgentHarnessTranscriptMessageForDisplay({
               runId: runParams.runId,
@@ -388,6 +421,7 @@ export async function persistCliAssistantTranscript(params: {
       },
       message: {
         ...(nativeMetadata ? { __openclaw: nativeMetadata } : {}),
+        ...narration,
         ...buildAssistantMessage({
           model: {
             api: "cli",
