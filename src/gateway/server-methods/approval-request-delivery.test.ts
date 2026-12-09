@@ -40,7 +40,7 @@ async function createDeliveryFixture(
   const decision = createDeferredCore<ExecApprovalDecision | null>();
   // Persistence/decision custody is a separate owner; delivery still uses its real work tracker.
   vi.spyOn(manager, "registerDecisionHandoff").mockImplementation((_id, run) => ({
-    observation: decision.promise.then(run),
+    observation: decision.promise.then((verdict) => manager.trackActiveWork(() => run(verdict))),
     abandon: () => decision.resolve(null),
   }));
   const expire = vi.spyOn(manager, "expire").mockImplementation(async () => {
@@ -158,6 +158,56 @@ it.for(approvalDeliveryCallers)(
     expect(afterDecision).not.toHaveBeenCalled();
   },
 );
+
+it.for(approvalDeliveryCallers)(
+  "responds to no-route %s requests while retaining stalled cleanup",
+  async (caller, test) => {
+    const fixture = await createDeliveryFixture(test, caller);
+    const cleanup = createDeferredCore();
+    const handleExpired = vi.fn(() => cleanup.promise);
+    const finished = vi.fn();
+    const request = fixture
+      .start(undefined, { handleRequested: async () => false, handleExpired })
+      .then(finished);
+    let draining: Promise<void> | undefined;
+    try {
+      await vi.advanceTimersByTimeAsync(0);
+      expectExpired(fixture);
+      expect(handleExpired).toHaveBeenCalledExactlyOnceWith(fixture.event);
+      expect(finished).toHaveBeenCalledOnce();
+      let drained = false;
+      draining = fixture.manager.drain().then(() => {
+        drained = true;
+      });
+      await vi.advanceTimersByTimeAsync(0);
+      expect(drained).toBe(false);
+    } finally {
+      cleanup.resolve();
+      await request;
+      await draining;
+    }
+  },
+);
+
+it("logs a late no-route cleanup failure after responding", async (test) => {
+  const fixture = await createDeliveryFixture(test);
+  const cleanup = createDeferredCore();
+  const request = fixture.start(undefined, {
+    handleRequested: async () => false,
+    handleExpired: () => cleanup.promise,
+  });
+  try {
+    await vi.advanceTimersByTimeAsync(0);
+    expectExpired(fixture);
+    expectErrors(fixture);
+    cleanup.reject(new Error("cleanup offline"));
+    await fixture.manager.drain();
+    expectErrors(fixture, "iOS push expire failed: Error: cleanup offline");
+  } finally {
+    cleanup.resolve();
+    await request;
+  }
+});
 
 it("accepts a request delivered by Web Push", async (test) => {
   const fixture = await createDeliveryFixture(test);
