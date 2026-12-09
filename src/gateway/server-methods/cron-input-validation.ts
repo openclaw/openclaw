@@ -36,10 +36,8 @@ import {
   assertCronScriptToolScopes,
   authorizeCronScriptTools,
 } from "../../cron/script-activation.js";
-import {
-  clearRetargetedFailureAlertAccount,
-  resolveFailureAlert,
-} from "../../cron/service/failure-alerts.js";
+import { clearRetargetedCronDeliveryAccount } from "../../cron/service/delivery-merge.js";
+import { resolveFailureAlert } from "../../cron/service/failure-alerts.js";
 import { applyJobPatch } from "../../cron/service/jobs.js";
 import type { CronUpdateOptions } from "../../cron/service/state.js";
 import {
@@ -47,6 +45,7 @@ import {
   resolveCronDeliverySessionKey,
   resolveCronSessionTargetSessionKey,
 } from "../../cron/session-target.js";
+import { hasCanonicalCronDeliveryMode } from "../../cron/store/delivery-codec.js";
 import { cronJobUsesToolRuntime } from "../../cron/tools-allow.js";
 import type { CronJob, CronJobCreate, CronJobPatch, CronStoredJob } from "../../cron/types.js";
 import { resolveTargetPrefixedChannel } from "../../infra/outbound/channel-target-prefix.js";
@@ -173,6 +172,32 @@ export async function assertValidCronUpdatePatch(params: {
     defaultAgentId: params.defaultAgentId,
     cronConfig: params.cfg.cron,
   });
+  const alertDeps = {
+    deps: { cronConfig: params.cfg.cron, defaultAgentId: params.defaultAgentId },
+  };
+  if (params.patch.delivery) {
+    clearRetargetedCronDeliveryAccount(
+      nextJob.delivery,
+      params.patch.delivery,
+      hasCanonicalCronDeliveryMode(params.currentJob.delivery)
+        ? resolveCronDeliveryPlan(params.currentJob)
+        : null,
+      resolveCronDeliveryPlan(nextJob),
+    );
+    const failureDestination = nextJob.delivery?.failureDestination;
+    if (
+      failureDestination &&
+      params.patch.delivery.failureDestination &&
+      clearRetargetedCronDeliveryAccount(
+        failureDestination,
+        params.patch.delivery.failureDestination,
+        resolveFailureAlert(alertDeps, { ...params.currentJob, failureAlert: {} }),
+        resolveFailureAlert(alertDeps, { ...nextJob, failureAlert: {} }),
+      )
+    ) {
+      failureDestination.accountId = undefined;
+    }
+  }
   if (
     "agentId" in params.patch ||
     "sessionTarget" in params.patch ||
@@ -208,9 +233,6 @@ export async function assertValidCronUpdatePatch(params: {
   const failureAlertRoutingPatched =
     failureAlertPatch &&
     ("channel" in failureAlertPatch || "to" in failureAlertPatch || "mode" in failureAlertPatch);
-  const alertDeps = {
-    deps: { cronConfig: params.cfg.cron, defaultAgentId: params.defaultAgentId },
-  };
   const currentAlert = resolveFailureAlert(alertDeps, params.currentJob);
   const nextAlert = resolveFailureAlert(alertDeps, { ...nextJob, delivery: effectiveDelivery });
   const alertNewlyEnabled = currentAlert === null && nextAlert !== null;
@@ -225,7 +247,7 @@ export async function assertValidCronUpdatePatch(params: {
     alertNewlyEnabled ||
     (alertRouteChanged && (params.patch.delivery !== undefined || failureAlertPatch === null))
   ) {
-    clearRetargetedFailureAlertAccount(
+    clearRetargetedCronDeliveryAccount(
       nextJob.failureAlert,
       failureAlertPatch,
       currentAlert,

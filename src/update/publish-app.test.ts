@@ -1,9 +1,12 @@
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
+import { Command } from "commander";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { registerUpdateCli } from "../cli/update-cli.js";
 import * as nodeSqlite from "../infra/node-sqlite.js";
 import { SqliteWorkerBroker } from "../infra/sqlite-worker-broker.js";
+import { defaultRuntime } from "../runtime.js";
 import { VERSION } from "../version.js";
 import type * as AttachLauncherModule from "./attach-launcher.js";
 
@@ -175,10 +178,26 @@ it("opens no store when publishing for an already-converted service", async () =
 
 it("releases the preparation lock after a failed candidate check", async () => {
   const { env, prefix } = await seedPublication();
+  const program = new Command().exitOverride().configureOutput({ writeErr: () => undefined });
+  registerUpdateCli(program);
+  const runtime = path.join(prefix, "runtime", "bun");
+  const output = vi.spyOn(defaultRuntime, "writeJson").mockImplementation(() => undefined);
+  const publish = () =>
+    program.parseAsync(["update", "publish-app", "--service-runtime", runtime, "--json"], {
+      from: "user",
+    });
   mocks.check.mockResolvedValue({ ok: false, reason: "invalid candidate" });
-  await expect(publishAppRelease(env)).rejects.toThrow("invalid candidate");
+  await expect(publish()).rejects.toThrow("invalid candidate");
+  expect(mocks.attach).not.toHaveBeenCalled();
+  expect(output).not.toHaveBeenCalled();
   expect(await readTrial(prefix)).toBeNull();
   expect(await readUpdateLock(prefix)).toBeNull();
   mocks.check.mockResolvedValue({ ok: true });
-  await expect(publishAppRelease(env)).resolves.toMatchObject({ phase: "pending" });
+  await publish();
+  expect(mocks.attach).toHaveBeenCalledExactlyOnceWith(
+    expect.objectContaining({ serviceRuntime: runtime, env }),
+  );
+  const trial = await readTrial(prefix);
+  expect(trial).toMatchObject({ phase: "pending", buildId: "new-build" });
+  expect(output).toHaveBeenCalledExactlyOnceWith(trial, 0);
 });

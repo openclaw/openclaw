@@ -12,10 +12,9 @@ import { isCliReusedProcessAuthFailure } from "./exit-error.js";
 import { CLI_FORK_HISTORY_REFUSAL } from "./history-boundary.js";
 import { cliBackendLog } from "./log.js";
 import {
-  buildCliSessionHistoryInput,
   loadCliSessionPromptContext,
+  prepareCliSessionHistoryInput,
   resolveAutoCliSessionReseedHistoryChars,
-  loadCliForkImages,
 } from "./session-history.js";
 import type { CliReusableSession, PreparedCliRunContext } from "./types.js";
 
@@ -147,28 +146,20 @@ export async function runCliRecovery<TAttempt>(params: {
           authEpochVersion: context.authEpochVersion,
         }),
       });
-      const { prompt, images } = buildCliSessionHistoryInput({
+      const historyInput = await prepareCliSessionHistoryInput({
         messages: reseedMessages,
         prompt: runParams.prompt,
+        workspaceDir: context.workspaceDir,
+        config: runParams.config,
+        abortSignal: signal,
         maxHistoryChars: resolveAutoCliSessionReseedHistoryChars(
           context.contextWindowInfo?.tokens ?? 0,
         ),
       });
-      if (!prompt) {
+      if (!historyInput) {
         throw err;
       }
-      context.openClawHistoryPrompt = prompt;
-      if (images.some((image) => !image.hydrationSuppressed)) {
-        context.forkImages = (
-          await loadCliForkImages(
-            { workspaceDir: context.workspaceDir, config: runParams.config },
-            images,
-            signal,
-          )
-        ).images;
-        context.freshForkImageContext =
-          "Screenshots refer to the numbered attachments in the recovered history.";
-      }
+      Object.assign(context, historyInput);
     };
     let recoveryError = err;
     let forkAttempted = false;

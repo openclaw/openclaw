@@ -11,6 +11,7 @@ import {
 } from "../../../../src/shared/run-failure-notice.js";
 import { shellEscapeBackslash as shellQuote } from "../../../../src/shared/shell-quote.js";
 import type { ApplicationPlacementStartupStatus } from "../../app/session-placement-startup.ts";
+import { ErrorDetails } from "../../components/config-error.tsx";
 import { handleCopyButton } from "../../components/copy-button-state.ts";
 import { formatWebUiIconErrorText } from "../../components/error-presentation.ts";
 import { CopyButton } from "../../components/solid/copy-button.tsx";
@@ -316,30 +317,35 @@ function ChatErrorNotice(props: {
   summary?: string;
   onDismiss?: () => void;
 }) {
-  const displayError = () =>
+  const displayError = createMemo(() =>
     props.detail === undefined
       ? (props.displayError ?? formatWebUiIconErrorText(props.error))
-      : formatUiErrorDetails(props.detail);
-  // Keep an expanded diagnostic stable across unrelated session refreshes.
-  const toast = createMemo(
-    () => {
-      const summary = props.detail === undefined ? displayError() : props.error;
-      const message = props.summary ?? (summary.trim().split(/\r?\n/u)[0]?.trim() || props.error);
-      // Offer details only when they add something beyond the visible message.
-      const diagnostic = displayError().trim();
-      return {
-        message,
-        detail:
-          diagnostic && diagnostic !== message.trim()
-            ? (props.detail ?? displayError())
-            : undefined,
-        severity: "error" as const,
-      };
-    },
-    {
-      equals: (previous, next) =>
-        previous.message === next.message && previous.detail === next.detail,
-    },
+      : formatUiErrorDetails(props.detail),
+  );
+  const toast = createMemo(() => {
+    const summary = props.detail === undefined ? displayError() : props.error;
+    const message = props.summary ?? (summary.trim().split(/\r?\n/u)[0]?.trim() || props.error);
+    return { message, severity: "error" as const };
+  });
+  const detail = createMemo(() => {
+    const diagnostic = displayError().trim();
+    return diagnostic && diagnostic !== toast().message.trim()
+      ? (props.detail ?? displayError())
+      : undefined;
+  });
+  const details = (
+    <ErrorDetails
+      error={detail()}
+      action={
+        <CopyButton
+          text={formatUiErrorDetails(props.detail ?? props.error)}
+          idleLabel={t("chat.copyError")}
+          bare
+          iconFeedback
+        />
+      }
+      label={t("chat.errorDetails")}
+    />
   );
   // The toast reads its action for presence and rendering; retain one DOM slot.
   const actions = (
@@ -354,15 +360,7 @@ function ChatErrorNotice(props: {
       action={actions}
       onDismiss={props.onDismiss}
       dismissLabel={t("chat.actions.dismissError")}
-      detailAction={
-        <CopyButton
-          text={formatUiErrorDetails(props.detail ?? props.error)}
-          idleLabel={t("chat.copyError")}
-          bare
-          iconFeedback
-        />
-      }
-      detailLabel={t("chat.errorDetails")}
+      bodyContent={detail() !== undefined && details}
     />
   );
 }

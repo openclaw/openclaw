@@ -122,7 +122,7 @@ index 326ce51019807f60a9c5a7c6c348c2b9d994a0f5..4ada9990f6135e48fa0abd541b279040
      }
      async getDevToolsData() {
          try {
-diff --git abuild/src/OPENCLAW_PATCH_NOTICE.md b/build/src/OPENCLAW_PATCH_NOTICE.md
+diff --git a/build/src/OPENCLAW_PATCH_NOTICE.md b/build/src/OPENCLAW_PATCH_NOTICE.md
 new file mode 100644
 index 0000000000000000000000000000000000000000..380094ff30c2b6311e68d209f8fad889fde3babb
 --- /dev/null
