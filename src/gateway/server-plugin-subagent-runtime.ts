@@ -659,6 +659,55 @@ export function createGatewaySubagentRuntime(
       const runtime = normalizePluginSubagentRunRuntime(payload?.runtime);
       return { runId, sessionKey, ...(runtime ? { runtime } : {}) };
     },
+    async getCurrentExecution(request) {
+      const params = { ...request };
+      runtimeLifetime?.throwIfAborted();
+      const scope = getPluginRuntimeGatewayRequestScope();
+      const pluginId = normalizeOptionalString(scope?.pluginId);
+      if (!pluginId) {
+        return null;
+      }
+      return await withInProcessGatewayRead(
+        {
+          method: "sessions.get",
+          requestParams: { key: params.sessionKey },
+          scope,
+          resolveGatewayContext,
+          callerAuthorityError: "Plugin execution lookup caller authority expired.",
+        },
+        async (resolved, assertReadCurrent) => {
+          const assertCurrent = () => {
+            runtimeLifetime?.throwIfAborted();
+            assertReadCurrent();
+          };
+          const target = await loadGatewaySessionEntryReadOnlyInWorker({
+            cfg: resolved.context.getRuntimeConfig(),
+            key: params.sessionKey,
+            assertActive: assertCurrent,
+          });
+          if (
+            target.entry?.pluginOwnerId !== pluginId ||
+            target.entry.sessionId !== params.sessionId ||
+            (target.entry.lifecycleRevision ?? null) !== params.lifecycleRevision
+          ) {
+            return null;
+          }
+          const { getLatestSubagentRunByChildSessionKey } =
+            await import("../agents/subagents/registry/subagent-registry-read.js");
+          assertCurrent();
+          const current = await getLatestSubagentRunByChildSessionKey(
+            target.canonicalKey,
+            target.agentId,
+            (entry) =>
+              (entry.taskRunId ?? entry.runId) === params.taskRunId &&
+              entry.childSessionIdentity?.sessionId === params.sessionId &&
+              (entry.childSessionIdentity.lifecycleRevision ?? null) === params.lifecycleRevision,
+          );
+          assertCurrent();
+          return current ? { runId: current.runId, generation: current.generation ?? 0 } : null;
+        },
+      );
+    },
     async waitForRun(params) {
       const payload = await dispatchGatewayMethodInProcess<AgentWaitResult>(
         "agent.wait",

@@ -27,6 +27,7 @@ import {
 import {
   buildLatestSubagentRunReadIndexFromRuns,
   getLatestSubagentRunForChild,
+  getLatestSubagentRunByChildSessionKeyFromRuns,
   getSubagentRunByChildSessionKeyFromRuns,
   listRunsForControllerFromRuns,
   listRunsForRequesterFromRuns,
@@ -565,11 +566,14 @@ export function listSubagentRunsForRequester(
 export async function getLatestSubagentRunByChildSessionKey(
   childSessionKey: string,
   childAgentId?: string,
+  matches?: (entry: SubagentRunRecord) => boolean,
 ): Promise<SubagentRunRecord | null> {
   return (
-    getLatestSubagentRunForChild(
+    getLatestSubagentRunByChildSessionKeyFromRuns(
       await getSubagentRunsSnapshotForChildSession(subagentRuns, childSessionKey, childAgentId),
-      { childSessionKey, childAgentId },
+      childSessionKey,
+      matches,
+      childAgentId,
     ) ?? null
   );
 }
