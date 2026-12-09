@@ -220,6 +220,23 @@ struct OpenClawTypographyTests {
         #expect(Self.unbrandedTextCallOffenders(in: unrelated, relativePath: "Sample.swift").count == 1)
     }
 
+    @Test func `weighted prose font audit rejects system fonts and shadowed bindings`() {
+        let source = """
+        func cell() -> some View {
+            let base = self.typography.proseFont
+            let font = isHeader ? base.weight(.semibold) : base
+            return Text(title).font(font)
+        }
+        """
+        for unbranded in [
+            source.replacingOccurrences(of: "self.typography.proseFont", with: "Font.body"),
+            source.replacingOccurrences(of: ": base", with: ": .body"),
+            source.replacingOccurrences(of: "return Text", with: "return Group { let font = Font.body; Text") + "}",
+        ] {
+            #expect(Self.unbrandedTextCallOffenders(in: unbranded, relativePath: "Sample.swift").count == 1)
+        }
+    }
+
     @Test func `secure fields do not use platform placeholder text`() throws {
         let offenders = try Self.swiftSourcesForTypographyAudit().flatMap { url -> [String] in
             let source = try String(contentsOf: url, encoding: .utf8)
@@ -310,8 +327,10 @@ struct OpenClawTypographyTests {
 
         for fontRange in self.fontModifierRanges(in: code) {
             guard let fontCall = String(bytes: sourceBytes[fontRange], encoding: .utf8) else { continue }
+            if fontCall.starts(with: #/\.font\s*\(\s*\w+\s*:/#) { continue }
             let hasBrandedFont = fontTokens.contains { fontCall.contains($0) }
                 || self.hasAllowedBrandedFontParameter(fontCall, relativePath: relativePath, code: code)
+                || self.isLocallyWeightedProseFont(fontCall, before: code[..<fontRange.lowerBound])
             guard !hasBrandedFont, !imageFontRanges.contains(fontRange) else { continue }
 
             let fontLine = code[..<fontRange.lowerBound].count(where: { $0 == 10 })
@@ -539,6 +558,17 @@ struct OpenClawTypographyTests {
             cursor += 1
         }
         return cursor
+    }
+
+    private static func isLocallyWeightedProseFont(_ fontCall: String, before prefix: ArraySlice<UInt8>) -> Bool {
+        guard let name = fontCall.wholeMatch(of: #/\.font\s*\(\s*(\w+)\s*\)/#)?.1 else { return false }
+        let boundary = prefix.lastIndex { $0 == 123 || $0 == 125 || $0 == 35 }
+        let scope = String(bytes: prefix[(boundary.map { $0 + 1 } ?? prefix.startIndex)...], encoding: .utf8)
+        let binding = scope?.prefixMatch(of: #/
+        \s*let\s+(\w+)\s*=\s*self\.typography\.proseFont\s+
+        let\s+(\w+)\s*=\s*\w+\s*\?\s*\1\.weight\(\.\w+\)\s*:\s*\1[ \t]*\n
+        /#)
+        return binding?.2 == name
     }
 
     private static func hasAllowedBrandedFontParameter(
