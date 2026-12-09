@@ -3,7 +3,6 @@ import path from "node:path";
 import type { JSHandle, Page } from "playwright";
 import { observeTranscriptPaint } from "./control-ui-transcript-paint-probe.ts";
 
-/** Diagnostic only: DOM reads and compositor capture invalidate timing comparisons. */
 function observeTranscriptLayout(diagnosticOptions: { paintMarker: boolean }) {
   const thread =
     document.querySelector<HTMLElement>(".chat-pane-cache__pane--active .chat-thread") ??
@@ -418,7 +417,6 @@ export async function startTranscriptLayoutAudit(
     }
     imageBytes += bytes.length;
     const file = `frame-${String(images.length).padStart(4, "0")}.jpg`;
-    // Preserve the audit's epoch-seconds image clock for existing analyzers.
     images.push({
       file,
       timestamp: timestamp / 1_000,

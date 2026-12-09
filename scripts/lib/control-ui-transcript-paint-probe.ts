@@ -1,4 +1,3 @@
-/** Capture-only probe. Never use its layout reads or paint markers for CPU proof. */
 export function observeTranscriptPaint() {
   const thread = document.querySelector<HTMLElement>(
     ".chat-pane-cache__pane--active .chat-thread",
