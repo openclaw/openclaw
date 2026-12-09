@@ -245,16 +245,21 @@ export async function listLanceDbImportSources(
   return { files: [], lanceDbStatus: "failed" };
 }
 
-/** Bound the quoted evidence and its complete serialized delivery independently. */
+export function memoryImportResultBudget(contextWindow: number | undefined) {
+  return (
+    resolveToolResultBudget(contextWindow) ?? {
+      maxChars: DEFAULT_MAX_LIVE_TOOL_RESULT_CHARS,
+      maxContextChars: DEFAULT_MAX_LIVE_TOOL_RESULT_CHARS,
+    }
+  );
+}
+
+/** Bound both retained evidence and the complete serialized model reply. */
 export function fitMemoryImportPassage(
   text: string,
-  contextWindow: number | undefined,
+  budget: ReturnType<typeof memoryImportResultBudget>,
   encode: (excerpt: string) => string,
 ) {
-  const budget = resolveToolResultBudget(contextWindow) ?? {
-    maxChars: DEFAULT_MAX_LIVE_TOOL_RESULT_CHARS,
-    maxContextChars: DEFAULT_MAX_LIVE_TOOL_RESULT_CHARS,
-  };
   let excerpt = truncateUtf8Prefix(text, REMEMBER_EXCERPT_MAX_BYTES);
   while (excerpt && !toolResultFitsBudget(encode(excerpt), budget)) {
     excerpt = truncateUtf8Prefix(excerpt, Math.floor(Buffer.byteLength(excerpt) / 2));

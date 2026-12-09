@@ -472,19 +472,18 @@ it("publishes a daily fact with its own checkpoint and refuses a bare or mismatc
       f.tool,
     ),
   ).rejects.toThrow(/does not occur/);
-  await expect(
-    f.service.memory_import_progress(
-      { operation: "save", file: { path: file.path }, result },
-      f.tool,
-    ),
-  ).resolves.toMatchObject({ completed: [], saved: 1 });
+  const savedBatch = await f.service.memory_import_progress(
+    { operation: "save", file: { path: file.path }, result },
+    f.tool,
+  );
+  expect(savedBatch).toMatchObject({ completed: [], saved: 1, nextCall: { ...complete, result } });
   expect(observe.mock.lastCall?.[1]).toEqual(file);
+  await expect(f.service.memory_import_progress(complete, f.tool)).rejects.toThrow(
+    /without a source outcome/,
+  );
   expect(checkpoints.size).toBe(0);
   await expect(
-    f.service.memory_import_progress(
-      { ...complete, result: { noDurableFacts: "No further facts." } },
-      f.tool,
-    ),
+    f.service.memory_import_progress(savedBatch.nextCall!, f.tool),
   ).resolves.toMatchObject({ completed: [file.path] });
   expect((await f.service.grep({ query: "Orchidglass", kind: "claim" }, f.tool)).hits).toHaveLength(
     1,

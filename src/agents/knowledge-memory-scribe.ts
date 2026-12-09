@@ -276,19 +276,45 @@ export class MemoryScribeWork {
     if (failure) {
       const recovery = this.lanceDbStatus;
       if (recovery === "migration-required" || recovery === "plugin-required") {
-        // The reader owns its diagnosis. Keep separately reported failures on the status line.
-        const readerDetail =
-          recovery === "migration-required"
-            ? /^(?:(?:for |these |the )?LanceDB\b|(?:run )?openclaw doctor --fix\b|(?:then )?restart OpenClaw\b)/i
-            : /^(?:(?:for |the )?LanceDB\b|to import saved memories,|(?:the )?Memory \(LanceDB\) plugin\b)/i;
+        // Remove only complete reader-specific clauses; a mixed diagnosis can include an independent failure.
+        const normalize = (clause: string) =>
+          clause
+            .replace(/[.!?;]+$/, "")
+            .trim()
+            .toLowerCase();
+        const known = new Set(
+          [...lanceDbRecovery[recovery].split(/(?<=[.!?])\s+/), "Start the import again."].map(
+            normalize,
+          ),
+        );
         const detail = failure[2]!
-          .split(/(?<=[.!?])\s+/)
-          .filter(
-            (sentence) =>
-              sentence &&
-              !readerDetail.test(sentence) &&
-              !/^start the import again[.!]?$/i.test(sentence),
-          )
+          .split(/(?<=[.!?;])\s+/)
+          .filter((sentence) => {
+            const clause = normalize(sentence);
+            if (!clause || known.has(clause)) {
+              return false;
+            }
+            if (recovery !== "migration-required") {
+              return true;
+            }
+            const parts = clause
+              .split(/,\s*|\s+(?:and|then)\s+/)
+              .map((part) => part.replace(/^(?:and|then) /, ""));
+            return !parts.every((part) =>
+              [
+                "for lancedb",
+                "lancedb migration required",
+                "lancedb migration is required",
+                "lancedb needs migration",
+                "memories processed",
+                "memories processed but not assigned to an agent",
+                "openclaw doctor --fix",
+                "run openclaw doctor --fix",
+                "restart openclaw",
+                "retry",
+              ].includes(part),
+            );
+          })
           .join(" ");
         return this.report(detail ? `${failure[1]} — ${detail}` : undefined);
       }

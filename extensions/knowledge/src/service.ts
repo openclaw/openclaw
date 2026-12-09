@@ -6,7 +6,7 @@ import type {
 } from "openclaw/plugin-sdk/feature-plugin";
 import type { OpenClawPluginApi } from "openclaw/plugin-sdk/plugin-entry";
 import { getResourceProfile } from "openclaw/plugin-sdk/resource-profile";
-import { truncateUtf16Safe } from "openclaw/plugin-sdk/text-utility-runtime";
+import { toolResultFitsBudget, truncateUtf16Safe } from "openclaw/plugin-sdk/text-utility-runtime";
 import { Check } from "typebox/value";
 import { featurePrincipal, toolGrant, type VaultAccess } from "./access.js";
 import { attachWorkspaceFile } from "./attachment-file.js";
@@ -32,6 +32,7 @@ import {
   fitMemoryImportPassage,
   listLanceDbImportSources,
   memoryImportReader,
+  memoryImportResultBudget,
   resolveMemoryImportFile,
   resolveListedMemoryRow,
   selectedMemoryFilePage,
@@ -572,6 +573,7 @@ export function createKnowledgeService(
           { requiredVisibility: "private" },
         );
         const reader = memoryImportReader(tool);
+        const budget = memoryImportResultBudget(reader?.contextWindowTokens);
         const output =
           input.operation === "lancedb" && "files" in result
             ? { ...result, files: result.files?.map(({ path }) => ({ path })) }
@@ -590,21 +592,39 @@ export function createKnowledgeService(
             listDaily,
             reader
               ? (path: string, nextPassage: number, remaining: string, action: string) => {
-                  const text = fitMemoryImportPassage(
-                    remaining,
-                    reader.contextWindowTokens,
-                    (excerpt) =>
-                      JSON.stringify({
-                        ...output,
-                        nextAction: action,
-                        source: { path, passage: nextPassage, text: excerpt },
-                      }),
+                  const text = fitMemoryImportPassage(remaining, budget, (excerpt) =>
+                    JSON.stringify({
+                      ...output,
+                      nextAction: action,
+                      source: { path, passage: nextPassage, text: excerpt },
+                    }),
                   );
                   source = { path, passage: nextPassage, text };
                   return text.length;
                 }
               : undefined,
           );
+        }
+        if (
+          request.operation === "save" &&
+          "file" in request &&
+          observedFile?.sha256 &&
+          "saved" in result &&
+          !source
+        ) {
+          const next = {
+            ...output,
+            nextAction:
+              "If this was the last batch, call knowledge_memory_import_progress with nextCall exactly as shown. Otherwise save the next batch.",
+            nextCall: {
+              operation: "complete" as const,
+              file: { path: request.file.path, sha256: observedFile.sha256 },
+              result: request.result,
+            },
+          };
+          if (toolResultFitsBudget(JSON.stringify(next), budget)) {
+            return next;
+          }
         }
         return typeof nextAction === "string"
           ? { ...output, nextAction, ...(source && { source }) }

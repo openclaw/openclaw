@@ -160,6 +160,7 @@ export const MemoryImportProgressOutput = Type.Object({
   files: Type.Optional(Type.Array(checkedSource, { maxItems: MEMORY_IMPORT_CHECK_LIMIT })),
   completed: Type.Array(source, { maxItems: MEMORY_IMPORT_CHECK_LIMIT }),
   nextAction: Type.Optional(Type.String()),
+  nextCall: Type.Optional(Type.Required(complete)),
   source: Type.Optional(
     Type.Object({ path: rowPath, passage: Type.Integer({ minimum: 1 }), text: Type.String() }),
   ),

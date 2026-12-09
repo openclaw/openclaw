@@ -80,6 +80,11 @@ it("reports a saved workspace fact when the last batch has no further facts", as
   const reply = work.formatReport(failure);
   expect(reply).toContain("Processed 1 file.");
   expect(reply).toContain("The index is busy.");
+  expect(
+    work.formatReport(
+      "Scribe status: failed — LanceDB needs migration, and the Knowledge vault is read-only.",
+    ),
+  ).toContain("the Knowledge vault is read-only.");
   expect(reply?.match(/openclaw doctor --fix/g)).toHaveLength(1);
   expect(
     work.formatReport(

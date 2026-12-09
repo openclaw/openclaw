@@ -134,7 +134,8 @@ completed path with the same hash is already covered. Leave all originals intact
    `row: {path, passage}` for each. Give each supported decision, preference, fact, commitment or
    lesson a claim `kind` and plain `text`. Include known facts so the tool can recognize duplicates. It saves the claims with a citation to the source, then records completion. For a large source, use `operation: "save"`
    only while another batch remains. Finish a workspace file with both `file` and
-   the final `result`, even after a successful save. If a hash is unavailable,
+   the final `result`, even after a successful save. The tool can supply the complete
+   call as `nextCall` for a verified batch. If a hash is unavailable,
    `"save"` retains the facts without a checkpoint. Only for a source that
    contains no durable facts, complete with a reason in `result.noDurableFacts` for a file or `noDurableFacts` for a saved row.
 4. For `DREAMS.md`, save only grounded inferences with `knowledge_create_claim`,
