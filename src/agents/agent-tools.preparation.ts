@@ -19,6 +19,15 @@ export type CodingToolAssembly = Generator<
   AnyAgentTool[]
 >;
 
+export function prewarmCodingToolAssembly(): Promise<unknown> {
+  return Promise.all([
+    import("./core-coding-tools.js"),
+    import("./channel-tools.js"),
+    import("./openclaw-plugin-tools.js"),
+    import("./openclaw-tools.js"),
+  ]);
+}
+
 export async function prepareCodingToolAssemblyAsync(
   assembly: CodingToolAssembly,
   shared: PreparedToolConstruction,

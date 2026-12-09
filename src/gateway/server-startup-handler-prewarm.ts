@@ -50,6 +50,46 @@ function gatewayPrewarmItems(getConfig: () => OpenClawConfig): GatewayHandlerPre
     { name: "agent-events", load: () => import("./server-chat.js") },
     { name: "session-key", load: () => import("./server-session-key.js") },
     {
+      name: "reply-runtime",
+      load: async (isCancelled) => {
+        const { loadGetReplyFromConfigRuntime } =
+          await import("../auto-reply/reply/dispatch-from-config.runtime-loaders.js");
+        const { prewarmConfigDrivenReplyRuntime } = await loadGetReplyFromConfigRuntime();
+        if (!isCancelled()) {
+          await prewarmConfigDrivenReplyRuntime();
+        }
+      },
+    },
+    {
+      name: "coding-tools",
+      load: async (isCancelled) => {
+        const { prewarmCodingToolAssembly } = await import("../agents/agent-tools.preparation.js");
+        if (!isCancelled()) {
+          await prewarmCodingToolAssembly();
+        }
+      },
+    },
+    {
+      name: "session-diff-worker",
+      load: async (isCancelled) => {
+        const [
+          { listAgentIds, resolveAgentWorkspaceDir, tryResolveDefaultAgentId },
+          { runGitReadOperation },
+        ] = await Promise.all([
+          import("../agents/agent-scope.js"),
+          import("../infra/git-read-cache.js"),
+        ]);
+        const cfg = getConfig();
+        const agentId = tryResolveDefaultAgentId(cfg) ?? listAgentIds(cfg)[0];
+        if (agentId && !isCancelled()) {
+          await runGitReadOperation({
+            type: "checkout.baseline",
+            input: { cwd: resolveAgentWorkspaceDir(cfg, agentId) },
+          });
+        }
+      },
+    },
+    {
       name: "context-window-cache",
       notBeforeMs: 5_000,
       load: async (isCancelled) => {
