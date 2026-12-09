@@ -160,11 +160,12 @@ function CatalogCard(props: {
       (props.plugin.local.action === "install" &&
         !props.state.messages?.[`install:${props.plugin.id}`]?.savedInstall));
   // An enabled plugin that still needs its account is not ready: Sign in stands in for its status.
+  // A plugin that needs attention keeps that status, which sign-in would not resolve.
   const signIn = createMemo(() => {
     const entry = props.state.installedByCatalogId.get(props.plugin.id);
     const serverName =
-      props.state.onSignIn && entry?.enabled
-        ? entry.mcpAuth?.find((account) => account.state !== "authorized")?.serverName
+      props.state.onSignIn && state() === "enabled"
+        ? entry?.mcpAuth?.find((account) => account.state !== "authorized")?.serverName
         : undefined;
     return entry && serverName ? { pluginId: entry.id, serverName } : undefined;
   });

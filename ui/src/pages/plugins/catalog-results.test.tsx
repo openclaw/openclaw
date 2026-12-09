@@ -155,20 +155,22 @@ describe("renderPluginCatalogResults", () => {
     signIn()!.click();
     expect(onSignIn).toHaveBeenCalledExactlyOnceWith("installed", "docs");
 
-    // Operators who cannot sign in, and disabled plugins, keep the plain status.
+    // Operators who cannot sign in, and disabled or failing plugins, keep the plain status.
     update(container, { ...props, onSignIn: undefined });
     await waitForSolid(() => expect(card.querySelector("[data-plugin-state]")).not.toBeNull());
     expect(signIn()).toBeNull();
-    update(container, {
-      ...props,
-      inventory: [{ ...installed, enabled: false, state: "disabled" }],
-    });
-    await waitForSolid(() =>
-      expect(card.querySelector("[data-plugin-state]")?.getAttribute("data-plugin-state")).toBe(
-        "disabled",
-      ),
-    );
-    expect(signIn()).toBeNull();
+    for (const state of ["disabled", "error"] as const) {
+      update(container, {
+        ...props,
+        inventory: [{ ...installed, enabled: state === "error", state }],
+      });
+      await waitForSolid(() =>
+        expect(card.querySelector("[data-plugin-state]")?.getAttribute("data-plugin-state")).toBe(
+          state,
+        ),
+      );
+      expect(signIn()).toBeNull();
+    }
 
     update(container, {
       ...props,
