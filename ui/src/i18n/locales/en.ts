@@ -182,12 +182,7 @@ type EnglishCatalog = TranslationMap & {
       | "recoveryUnknown"
       | "recoveryBackup"
       | "discardUnconfirmed"
-      | "writeGatewayChanged"
-      | "writeUnconfirmed"
       | "reloadBlocked"
-      | "rawDraftBlocksApply"
-      | "rawDraftBlocksFormEdit"
-      | "rawDraftUnverified"
       | "fileOpenedOnGateway",
       string
     >;
@@ -867,16 +862,7 @@ const startupEnglish = {
     recoveryBackup: "Inspect the recovery backup at {path}.",
     discardUnconfirmed:
       "The last save could not be confirmed. Your draft is kept. Reload configuration before discarding this setting.",
-    writeGatewayChanged:
-      "This unsettled change belongs to a different Gateway. Reconnect to that Gateway to retry, or discard the draft.",
-    writeUnconfirmed:
-      "The last configuration change could not be confirmed. Your draft is kept. Retry before changing other settings.",
     reloadBlocked: "Finish saving or discard pending config changes before reloading.",
-    rawDraftBlocksApply: "Save or discard edits in the Raw editor before applying changes.",
-    rawDraftBlocksFormEdit:
-      "Unsaved raw config edits could not be parsed; resolve them in the Raw editor before changing settings.",
-    rawDraftUnverified:
-      "Cannot verify the raw draft against the saved configuration; reload and retry.",
   },
   execApproval: {
     scope: {

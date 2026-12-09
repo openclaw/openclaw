@@ -2,6 +2,7 @@ import { gatewayCredentialScope } from "@openclaw/gateway-client/browser";
 import type { GatewayBrowserClient } from "../../api/gateway.ts";
 import type { ConfigSnapshot } from "../../api/types.ts";
 import { t } from "../../i18n/index.ts";
+import { registerSettingsSidebarEnglish } from "../../i18n/locales/en-settings-sidebar.ts";
 import {
   adoptConfigWriteAck,
   applyConfigSnapshot,
@@ -23,6 +24,8 @@ import {
   type LoadConfigOptions,
   type RuntimeConfigState,
 } from "./config-state-model.ts";
+
+registerSettingsSidebarEnglish();
 
 type ConfigWriteReceipt = ConfigSubmission & { gatewayUrl: string };
 
