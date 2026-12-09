@@ -9,7 +9,12 @@ import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import { callGatewayCli } from "../gateway/call.js";
 import { sendMinimalGatewayResponse } from "../gateway/minimal-gateway.test-helpers.js";
 import { SESSION_EXEC_OVERRIDES_NOTE } from "../infra/exec-approvals-effective.js";
+import { makeExecutable, makePathEnv } from "../infra/exec-approvals-test-helpers.js";
 import * as execApprovals from "../infra/exec-approvals.js";
+import {
+  matchAllowlist,
+  resolveCommandResolutionFromArgv,
+} from "../infra/exec-command-resolution.js";
 import { AsyncWorkScope } from "../shared/async-work-scope.js";
 import { freezeTrustedJsonSnapshot } from "../shared/immutable-data.js";
 import { registerExecApprovalsCli } from "./exec-approvals-cli.js";
@@ -389,9 +394,70 @@ describe("exec approvals CLI", () => {
       expect.objectContaining({ baseHash: "hash-local" }),
       expect.anything(),
     );
-    expect(localSnapshot.file.agents?.main).toBeDefined();
+    expect(localSnapshot.file.agents?.main?.allowlist).toEqual([
+      { pattern: "/usr/bin/uname", id: expect.any(String) },
+    ]);
     expect(readBestEffortConfig).toHaveBeenCalledTimes(1);
     expect(loggedOutput()).toContain("Writing approvals for this state root.");
+    expect(loggedOutput()).toContain("never");
+    expect(loggedOutput()).not.toContain("just now");
+  });
+
+  it.each(["python3 safe.py", "  python3\tsafe.py  "])(
+    "warns about ambiguous allowlist pattern %j without blocking or polluting JSON",
+    async (pattern) => {
+      await runApprovalsCommand(["approvals", "allowlist", "add", pattern, "--json"]);
+
+      expect(runtimeErrors).toHaveLength(1);
+      expect(runtimeErrors[0]).toContain("Warning: Allowlist patterns match the executable only");
+      expect(runtimeErrors[0]).toContain("argPattern");
+      expect(runtimeErrors[0]).toContain("openclaw approvals set");
+      const output = requireRecord(JSON.parse(loggedOutput()), "JSON output");
+      const file = requireRecord(output.file, "JSON approvals file");
+      expect(file.agents).toEqual({
+        "*": { allowlist: [{ pattern: pattern.trim(), id: expect.any(String) }] },
+      });
+    },
+  );
+
+  it("preserves spaced bare executable grants for PATH lookup, not explicit paths", async () => {
+    const binDir = tempDirs.make("openclaw-spaced-executable-");
+    const executablePath = makeExecutable(binDir, "tool name");
+    const executableName = path.basename(executablePath);
+
+    await runApprovalsCommand(["approvals", "allowlist", "add", executableName]);
+
+    const entries = localSnapshot.file.agents?.["*"]?.allowlist ?? [];
+    expect(entries).toHaveLength(1);
+    const argv = [executableName, "--version"];
+    const resolution = await resolveCommandResolutionFromArgv(argv, binDir, makePathEnv(binDir));
+    expect(resolution?.execution.resolvedPath).toBe(executablePath);
+    expect(matchAllowlist(entries, resolution?.policy ?? null, argv)).toEqual(entries[0]);
+
+    const explicitArgv = [executablePath, "--version"];
+    const explicitResolution = await resolveCommandResolutionFromArgv(
+      explicitArgv,
+      binDir,
+      makePathEnv(binDir),
+    );
+    expect(explicitResolution?.execution.resolvedPath).toBe(executablePath);
+    expect(matchAllowlist(entries, explicitResolution?.policy ?? null, explicitArgv)).toBeNull();
+  });
+
+  it.each([
+    "/Applications/My App/bin/x",
+    "C:\\Program Files\\App\\x.exe",
+    "~/My App/bin/x",
+    "python3",
+  ])("adds executable pattern %j without inventing usage metadata", async (pattern) => {
+    await runApprovalsCommand(["approvals", "allowlist", "add", `  ${pattern}  `, "--json"]);
+
+    expect(localSnapshot.file.agents?.["*"]?.allowlist).toEqual([
+      { pattern, id: expect.any(String) },
+    ]);
+    const file = requireRecord(writtenJson().file, "JSON approvals file");
+    expect(file.agents).toEqual({ "*": { allowlist: [{ pattern, id: expect.any(String) }] } });
+    expect(runtimeErrors).toHaveLength(0);
   });
 
   it("rejects an unknown agent before allowlist add persistence", async () => {
