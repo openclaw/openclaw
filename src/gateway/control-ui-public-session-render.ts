@@ -145,6 +145,40 @@ const PUBLIC_SESSION_ENTRY_SCRIPT = `(()=>{
   const enabled=()=>document.querySelector("main[data-public-refresh='true']")!==null;
   const transcript=()=>document.querySelector(".transcript");
   const controls=document.querySelector(".reader-jump");
+  let returning;
+  function alignReturnLink(){
+    if(!returning)return false;
+    if(document.activeElement!==returning.link){returning.stop();return false}
+    const delta=returning.link.getBoundingClientRect().top-returning.top;
+    if(Math.abs(delta)>1)window.scrollTo({top:window.scrollY+delta,behavior:"instant"});
+    return true;
+  }
+  const savedReturn=window.history?.state?.publicReaderReturn;
+  if(savedReturn&&window.performance.getEntriesByType("navigation")[0]?.type==="back_forward"){
+    const row=Array.from(transcript()?.children??[]).find(row=>row.dataset.publicItem===savedReturn.item);
+    const target=row?.querySelectorAll("a[href]")[savedReturn.index];
+    if(target&&target.href===savedReturn.href){
+      const cancel=new AbortController();
+      const stop=()=>{returning=undefined;cancel.abort()};
+      const opts={capture:true,once:true,signal:cancel.signal};
+      for(const type of ["pointerdown","wheel","keydown","pagehide"])window.addEventListener(type,stop,opts);
+      window.addEventListener("pageshow",event=>{
+        if(event.persisted){stop();return}
+        window.requestAnimationFrame(()=>{
+          if(cancel.signal.aborted)return;
+          if(!target.isConnected||document.activeElement!==document.body){stop();return}
+          target.focus({preventScroll:true});
+          window.addEventListener("focusin",stop,opts);
+          returning={link:target,top:savedReturn.top,stop};
+          alignReturnLink();
+        });
+      },opts);
+    }
+  }
+  window.addEventListener("pageshow",()=>{
+    const state=window.history?.state;
+    if(state?.publicReaderReturn)window.history.replaceState({...state,publicReaderReturn:null},"");
+  });
   const status=key=>{
     const delayed=key==="updatesDelayed"||key==="refreshFailed";
     document.querySelector("main[data-public-session]")?.toggleAttribute("data-public-delayed",delayed);
@@ -166,13 +200,28 @@ const PUBLIC_SESSION_ENTRY_SCRIPT = `(()=>{
   window.addEventListener("scroll",()=>{following=enabled()&&atLatest();updateControls()},{passive:true});
   window.addEventListener("resize",updateControls);
   // Lazy images and font/layout changes must not leave a live follower behind.
-  const observer=typeof ResizeObserver==="undefined"?null:new ResizeObserver(()=>{if(following&&!document.hidden)scrollLatest();updateControls()});
+  const observer=typeof ResizeObserver==="undefined"?null:new ResizeObserver(()=>{
+    if(!document.hidden&&!alignReturnLink()&&following)scrollLatest();
+    updateControls();
+  });
   function observeTranscript(){observer?.disconnect();const node=transcript();if(node)observer?.observe(node);updateControls()}
   following=enabled()&&atLatest();
   observeTranscript();
   const jitter=()=>Math.floor(Math.random()*3000);
   const schedule=(delay=15000+jitter())=>{clearTimeout(timer);if(!document.hidden&&enabled())timer=setTimeout(refresh,Math.max(delay,retryAt-Date.now()))};
   document.addEventListener("click",event=>{
+    const anchor=event.target.closest?.(".transcript a[href]");
+    if(anchor&&(!anchor.target||anchor.target==="_self")&&!anchor.hasAttribute("download")&&
+      !event.defaultPrevented&&event.button===0&&!event.ctrlKey&&!event.metaKey&&!event.shiftKey&&!event.altKey){
+      const destination=new URL(anchor.href);
+      if(destination.origin!==location.origin||destination.pathname!==location.pathname||destination.search!==location.search){
+        const row=anchor.closest("[data-public-item]");
+        if(row)window.history.replaceState({...window.history.state,publicReaderReturn:{
+          item:row.dataset.publicItem,href:anchor.href,index:Array.from(row.querySelectorAll("a[href]")).indexOf(anchor),
+          top:anchor.getBoundingClientRect().top
+        }},"");
+      }
+    }
     const jump=event.target.closest?.("[data-public-latest]");
     if(jump){
       following=enabled();
@@ -252,7 +301,8 @@ const PUBLIC_SESSION_ENTRY_SCRIPT = `(()=>{
       // A revoked public read is already resolved; its inert script will not run here.
       showUnavailable(main);
       observeTranscript();
-      if(following&&enabled())scrollLatest();
+      if(alignReturnLink())updateControls();
+      else if(following&&enabled())scrollLatest();
       else if(anchor&&transcript()){
         const retained=[...main.querySelectorAll("[data-public-item]")].find(row=>row.dataset.publicItem===anchor.dataset.publicItem);
         window.scrollTo({top:retained?y+retained.getBoundingClientRect().top-anchorTop:y,behavior:"instant"});

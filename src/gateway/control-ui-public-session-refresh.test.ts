@@ -41,6 +41,7 @@ afterEach(() => {
 function fixture(
   overrides: Partial<Parameters<typeof renderPublicSessionDocument>[0]> = {},
   initialRowHeight = 400,
+  navigation: { type: string; state: unknown } = { type: "navigate", state: null },
 ) {
   vi.useFakeTimers();
   const dom = new JSDOM(render(overrides), { url: "https://example.test/chat/main/topic" });
@@ -49,6 +50,7 @@ function fixture(
   // The protected login probe is covered separately; exercise the shipped reader lifecycle.
   document.getElementById("session-login")?.remove();
   let hidden = false;
+  dom.window.history.replaceState(navigation.state, "");
   Object.defineProperty(document, "hidden", { get: () => hidden });
   const window = {
     scrollY: 0,
@@ -57,6 +59,9 @@ function fixture(
       window.scrollY = top;
     }),
     addEventListener: dom.window.addEventListener.bind(dom.window),
+    history: dom.window.history,
+    performance: { getEntriesByType: () => [{ type: navigation.type }] },
+    requestAnimationFrame: (callback: () => void) => setTimeout(callback, 0),
     matchMedia: () => ({ matches: true }),
   };
   // DOM behavior is real; only browser layout is deterministic in this Node test.
@@ -66,7 +71,7 @@ function fixture(
       return new dom.window.DOMRect(282, 544, 36, 36);
     }
     const rows = Array.from(document.querySelectorAll(".transcript > *"));
-    const index = rows.indexOf(this);
+    const index = rows.indexOf(this.closest("[data-public-item]") ?? this);
     const top = this.matches(".transcript") ? 300 : 300 + Math.max(0, index) * rowHeight;
     const bottom = this.matches(".transcript") ? 300 + rows.length * rowHeight : top + rowHeight;
     return new dom.window.DOMRect(0, top - window.scrollY, 720, bottom - top);
@@ -99,6 +104,8 @@ function fixture(
     Number,
     Date,
     AbortSignal,
+    AbortController: dom.window.AbortController,
+    URL,
     setTimeout,
     clearTimeout,
     DOMParser: dom.window.DOMParser,
@@ -118,6 +125,10 @@ function fixture(
     response,
     replaceWith,
     event,
+    pageShow: (persisted = false) => {
+      dom.window.dispatchEvent(new dom.window.PageTransitionEvent("pageshow", { persisted }));
+      vi.advanceTimersByTime(0);
+    },
     visibility: (value: boolean) => {
       hidden = value;
       document.dispatchEvent(new dom.window.Event("visibilitychange"));
@@ -132,6 +143,74 @@ function fixture(
     },
   };
 }
+
+function bookmarkedReader(type = "back_forward") {
+  const params = {
+    isLatest: false,
+    messages: [
+      message("intro"),
+      message("media"),
+      {
+        ...message("bookmark"),
+        content: "[Field note](https://example.test/one) [Field note](https://example.test/two)",
+      },
+      message("last"),
+    ],
+  };
+  const links = (f: ReturnType<typeof fixture>) => {
+    const [other, selected] = f.document.querySelectorAll<HTMLAnchorElement>(".transcript a");
+    if (!other || !selected) {
+      throw new Error("Missing fixture links");
+    }
+    return { other, selected };
+  };
+  const before = fixture(params);
+  before.document.addEventListener("click", (event) => event.preventDefault());
+  before.scroll(800);
+  const { selected } = links(before);
+  const top = selected.getBoundingClientRect().top;
+  selected.focus();
+  selected.click();
+  const f = fixture(params, 400, { type, state: before.window.history.state });
+  return { f, ...links(f), top };
+}
+
+it("restores the exact transcript link and keeps its position until later focus", () => {
+  const { f, other, selected, top } = bookmarkedReader();
+  f.scroll(200);
+  f.pageShow();
+  expect(f.document.activeElement).toBe(selected);
+  expect(selected.getBoundingClientRect().top).toBe(top);
+
+  f.resize(560);
+  expect(selected.getBoundingClientRect().top).toBe(top);
+  other.focus();
+  const y = f.window.scrollY;
+  f.resize(640);
+  expect(f.window.scrollY).toBe(y);
+  expect(f.document.activeElement).toBe(other);
+});
+
+it.each([
+  ["reload", false],
+  ["back_forward", true],
+] as const)("leaves %s focus and position to the browser (persisted: %s)", (type, persisted) => {
+  const { f } = bookmarkedReader(type);
+  f.scroll(200);
+  f.pageShow(persisted);
+  expect(f.document.activeElement).toBe(f.document.body);
+  expect(f.window.scrollY).toBe(200);
+});
+
+it("leaves a return alone when the reader scrolls before the document finishes loading", () => {
+  const { f } = bookmarkedReader();
+  f.scroll(200);
+  f.event("wheel");
+  f.pageShow();
+  f.resize(550);
+  expect(f.document.activeElement).toBe(f.document.body);
+  expect(f.window.scrollY).toBe(200);
+});
 
 it.each([true, false])("moves jump focus to the final transcript row (live: %s)", (isLatest) => {
   const f = fixture({ isLatest });
