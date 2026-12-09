@@ -559,8 +559,8 @@ The phone retains hash-only import markers after Discard or Forget so an older
 app's saved queue cannot restore identical deleted text on a later upgrade.
 If an older copy conflicts with a saved message, iPhone keeps the saved text
 and delivery status. A line on that message explains why the older copy was
-skipped. Other messages can send. If Message Delivery says a saved Watch
-message expired, tap **Try again**. If the saved message is gone and the older
+skipped. If the saved copy has expired, iPhone removes it and checks the older
+copy in the same import. If the saved message is gone and the older
 app supplies different text under its ID with no record of retirement, iPhone
 keeps the original queue for recovery. It also keeps the queue when an unseen
 message belongs to a previously forgotten Gateway, even after re-pairing.
