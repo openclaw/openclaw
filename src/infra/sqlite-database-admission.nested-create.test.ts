@@ -54,18 +54,19 @@ it("retains both descriptors when a synchronous lookup races database creation",
     let now = 0;
     const monitor = createMainThreadStallMonitor(() => now);
     const statSync = nativeFs.statSync;
+    const stat = vi.spyOn(nativeFs, "statSync").mockImplementation((...args) => {
+      if (args[0] === location) {
+        now += 300;
+      }
+      return statSync(...args);
+    });
     try {
-      using stat = vi.spyOn(nativeFs, "statSync").mockImplementation((...args) => {
-        if (args[0] === location) {
-          now += 300;
-        }
-        return statSync(...args);
-      });
       databaseAdmission.readSqliteDatabaseCleanClose(location);
       expect(monitor.drain().stalls).toEqual([
         expect.objectContaining({ task: "sync-wait:sqlite-path-admission", taskMs: 300 }),
       ]);
     } finally {
+      stat.mockRestore();
       monitor.stop();
     }
     const [snapshot] = databaseAdmission.captureSqliteDatabaseAdmissions(undefined, { location });
