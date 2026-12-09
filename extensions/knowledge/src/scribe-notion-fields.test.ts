@@ -76,8 +76,8 @@ it("names the shared connection and both choices, and follows them in the prompt
 });
 
 it.each([
-  ["missing", "Needs the Notion plugin, which isn’t installed"],
-  ["needs-sign-in", "Notion plugin installed, not connected to your Notion account"],
+  ["missing", "The Notion plugin isn’t installed"],
+  ["needs-sign-in", "Notion is installed, but its connection isn’t ready"],
 ] as const)("blocks starting while the Notion plugin is %s", (readiness, sentence) => {
   const dialog = open(readiness);
   expect(dialog.textContent).toContain(sentence);
