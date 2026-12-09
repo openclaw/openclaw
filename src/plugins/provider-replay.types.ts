@@ -39,7 +39,6 @@ export type ProviderReplayPolicy = {
   validateGeminiTurns?: boolean;
   validateAnthropicTurns?: boolean;
   allowSyntheticToolResults?: boolean;
-  /** Every request carries the whole projected history, so a repeated turn-instruction block may point back to its retained copy. */
   supportsTurnInstructionReferences?: boolean;
 };
 

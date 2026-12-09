@@ -97,7 +97,7 @@ describe("resolveTranscriptPolicy", () => {
       ["custom-openai-proxy", "bedrock-converse-stream"],
       ["anthropic", "anthropic-messages"],
       ["amazon-bedrock", "bedrock-converse-stream"],
-    ]) {
+    ] as const) {
       expect(resolve(provider, "model", api).supportsTurnInstructionReferences).toBe(true);
     }
     for (const provider of ["custom-openai-proxy", "env-sensitive"]) {

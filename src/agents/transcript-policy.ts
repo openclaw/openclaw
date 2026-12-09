@@ -137,7 +137,6 @@ export function resolveTranscriptPolicy(params: {
       });
     }
   }
-  // Responses may later select a checkpoint or delta, so only full-history transports opt in.
   policy.supportsTurnInstructionReferences ||= isChatCompletions;
   return policy;
 }
