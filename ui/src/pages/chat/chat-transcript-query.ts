@@ -68,7 +68,9 @@ export function compileTranscriptSearch(
     literal.flags,
   );
   const phraseMatches = (text: string) => text.search(phrase) >= 0;
-  const titleContext = /\P{ASCII}/u.test(normalizedQuery) ? Infinity : literal.source.length;
+  const titleContext = /\P{ASCII}/u.test(normalizedQuery)
+    ? Infinity
+    : normalizedQuery.replace(/\s+/gu, " ").length - 1;
   const visibleMatches = ({
     texts,
     readSessionProjections,

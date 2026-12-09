@@ -117,7 +117,10 @@ it("finds a sent skill by its current display name without labeling literal refe
 });
 
 it("finds phrases across session titles and keeps their references searchable", () => {
-  const linked = assistant("For the release, see agent:main:design-notes. This is ready.", 1_000);
+  const linked = assistant(
+    "For the release, **see** agent:main:design-notes. This is ready.",
+    1_000,
+  );
   const props = { messages: [linked, assistant("Unrelated", 1_001)], searchOpen: true };
   let title: string | undefined = "Design notes";
   const find = (query: string) =>
@@ -133,6 +136,7 @@ it("finds phrases across session titles and keeps their references searchable", 
   expect(find("see Design notes")).toEqual([linked]);
   expect(find("Design notes. This")).toEqual([linked]);
   expect(find("agent:main:design-notes")).toEqual([linked]);
+  expect(find("see agent:main:design-notes")).toEqual([linked]);
   expect(find("Release review")).toEqual([]);
   title = "Release review";
   expect(find("see Release review")).toEqual([linked]);
@@ -198,7 +202,7 @@ it("bounds unmatched title searches instead of rescanning unchanged prose", () =
     ).toBe(false);
     expect(Math.max(...lengths)).toBeGreaterThan(2_000);
     expect(lengths.at(-1)).toBeLessThanOrEqual(
-      "Design notes".length + 2 * "quiet\\s+cobalt\\s+release".length,
+      "Design notes".length + 2 * ("quiet cobalt release".length - 1),
     );
   } finally {
     search.mockRestore();
