@@ -21,6 +21,7 @@ import * as userProfileList from "../state/user-profile-list.js";
 import { setAvatar } from "../state/user-profile-writes.worker.js";
 import * as userProfiles from "../state/user-profiles.js";
 import { useUserProfileCatalogForTest } from "../test-utils/user-profile-catalog.js";
+import { GATEWAY_CLIENT_MODES, GATEWAY_CLIENT_NAMES } from "../utils/message-channel.js";
 import { buildControlUiUserAvatarPath } from "./control-ui-contract.js";
 import * as managedOutgoingMedia from "./managed-image-attachments.js";
 import { serializeGatewayFrame } from "./serialized-json.js";
@@ -101,11 +102,14 @@ async function callChat<T extends Record<string, unknown>>(
   context: GatewayRequestContext,
   method: ChatMethod,
   params: Record<string, unknown> = {},
+  client: Parameters<
+    NonNullable<(typeof import("./server-methods/chat.js").chatHandlers)[ChatMethod]>
+  >[0]["client"] = null,
 ): Promise<RpcResult<T>> {
   const { chatHandlers } = await import("./server-methods/chat.js");
   const result: RpcResult<T> = { ok: false };
   await chatHandlers[method]?.({
-    client: null,
+    client,
     context,
     acceptsSerializedJson: true,
     isWebchatConnect: () => false,
@@ -521,6 +525,59 @@ describe("chat.history cursor catch-up", () => {
     });
     expect(result.ok).toBe(false);
     expect(result.error).toMatchObject({ code: "INVALID_REQUEST" });
+  });
+
+  test("fresh compact chat.startup keeps large commands outside the message budget", async () => {
+    const { context } = await createCursorSession(undefined, { label: "s".repeat(8 * 1024) });
+    const commands = [{ name: "fixture", description: "x".repeat(61 * 1024 - 37) }];
+    context.readChatStartupProjection = async () => ({
+      metadata: { commands },
+    });
+    const result = await callChat(context, "chat.startup", { maxBytes: 64 * 1024 }, {
+      connect: {
+        client: { id: GATEWAY_CLIENT_NAMES.CONTROL_UI, mode: GATEWAY_CLIENT_MODES.WEBCHAT },
+        role: "operator",
+        scopes: ["operator.admin"],
+      },
+    } as never);
+    expect(result.error).toBeUndefined();
+    expect(result.ok).toBe(true);
+    expect(result.payload).toMatchObject({
+      messages: [expect.any(Object)],
+      metadata: { commands },
+    });
+    const frame = serializeGatewayFrame({
+      type: "res",
+      id: "chat.startup",
+      ok: true,
+      payload: result.payload,
+    });
+    const bytes = typeof frame === "string" ? Buffer.byteLength(frame) : frame.byteLength;
+    expect(bytes).toBeGreaterThan(64 * 1024);
+    console.info(`Fresh compact startup response: ${bytes} bytes`);
+  });
+
+  test("omits the command catalog from a bounded Control UI startup with a retained cursor", async () => {
+    const { context } = await createCursorSession();
+    context.readChatStartupProjection = async () => ({
+      metadata: { commands: [{ name: "fixture", description: "x".repeat(61 * 1024) }] },
+    });
+    const page = await callChat<{ deltaCursor?: string }>(context, "chat.startup");
+    expect(page.payload?.deltaCursor).toBeTruthy();
+    const result = await callChat(
+      context,
+      "chat.startup",
+      { cursor: page.payload?.deltaCursor, maxBytes: 12 * 1024 },
+      {
+        connect: {
+          client: { id: GATEWAY_CLIENT_NAMES.CONTROL_UI, mode: GATEWAY_CLIENT_MODES.WEBCHAT },
+          role: "operator",
+          scopes: ["operator.admin"],
+        },
+      } as never,
+    );
+    expect(result.ok).toBe(true);
+    expect(result.payload).not.toHaveProperty("metadata");
   });
 
   test("chat.startup returns startup projections with a delta", async () => {

@@ -338,11 +338,17 @@ async function rejectedUpgrade(status: number, body: string, end = true) {
 }
 
 it.each([
-  { advertised: false, modelCatalog: { agentId: "alpha" } },
-  { advertised: true, modelCatalog: { agentId: "alpha", sessionKey: "agent:alpha:saved" } },
+  { advertised: false, revisionCap: false, modelCatalog: { agentId: "alpha" } },
+  { advertised: true, revisionCap: false, modelCatalog: { agentId: "alpha" } },
+  {
+    advertised: true,
+    revisionCap: true,
+    modelCatalog: { agentId: "alpha", sessionKey: "agent:alpha:saved" },
+  },
 ])(
   "negotiates catalog input with a compatible Gateway: %j",
-  async ({ advertised, modelCatalog }) => {
+  async ({ advertised, revisionCap, modelCatalog }) => {
+    const knownModelCatalogRevision = "x".repeat(43);
     const { server: wss, url } = await startWebSocketServer();
     const connected = createDeferred();
     const received = createDeferred<{ id: string; params: unknown }>();
@@ -350,7 +356,14 @@ it.each([
       sendChallenge(socket, {
         nonce: "catalog-handshake",
         ts: Date.now(),
-        ...(advertised ? { capabilities: [GATEWAY_SERVER_CAPS.MODEL_CATALOG_SNAPSHOT] } : {}),
+        ...(advertised
+          ? {
+              capabilities: [
+                GATEWAY_SERVER_CAPS.MODEL_CATALOG_SNAPSHOT,
+                ...(revisionCap ? [GATEWAY_SERVER_CAPS.MODEL_CATALOG_REVISION] : []),
+              ],
+            }
+          : {}),
       });
       socket.once("message", (raw) => {
         const frame = JSON.parse(rawDataToString(raw)) as { id: string; params: unknown };
@@ -372,12 +385,20 @@ it.each([
       url,
       deviceIdentity: null,
       modelCatalog,
+      knownModelCatalogRevision,
       onHelloOk: () => connected.resolve(),
       onConnectError: connected.reject,
     });
     await connected.promise;
     const frame = await received.promise;
-    if (advertised) {
+    if (revisionCap) {
+      expect(frame.params).toMatchObject({
+        modelCatalog,
+        knownModelCatalogRevision,
+        caps: ["model-catalog-snapshot", "model-catalog-revision"],
+      });
+    } else if (advertised) {
+      expect(frame.params).not.toHaveProperty("knownModelCatalogRevision");
       expect(frame.params).toMatchObject({ modelCatalog, caps: ["model-catalog-snapshot"] });
     } else {
       expect(frame.params).not.toHaveProperty("modelCatalog");

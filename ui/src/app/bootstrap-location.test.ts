@@ -7,6 +7,7 @@ import { createApplicationGateway } from "../test-helpers/application-context-fi
 import { createTestGatewayClient } from "../test-helpers/gateway-client.ts";
 import { createAgentSelectionCapability } from "./agent-selection.ts";
 import {
+  isCanonicalCatalogChatRoute,
   isResolvedDefaultLanding,
   resolveInitialApplicationLocation,
   subscribeForegroundChatBootstrap,
@@ -14,6 +15,20 @@ import {
 import { makeBootRoster, makeLocation, makeRoutingGateway } from "./bootstrap.test-support.ts";
 import { createChatSubmissions } from "./chat-submissions.ts";
 import { createConnectionBootstrapCoordinator } from "./connection-bootstrap.ts";
+
+it.each([
+  ["/chat/main", true],
+  ["/chat/main/branch/123", true],
+  ["/chat/main/my-display-name", false],
+  ["/dashboard/main/branch/123", false],
+  ["/new-session", false],
+  ["/", false],
+])(
+  "only negotiates deferred publication for an explicit canonical chat route: %s",
+  (path, eligible) => {
+    expect(isCanonicalCatalogChatRoute(makeLocation(path), "")).toBe(eligible);
+  },
+);
 
 function gateway(snapshot: object) {
   return makeRoutingGateway(snapshot).gateway;

@@ -26,13 +26,8 @@ import { ChatBoardResetConfirmation } from "./chat-board-reset-confirmation.tsx"
 import { projectChatFields } from "./chat-field-projection.ts";
 import type { ChatBoardPanelSource } from "./chat-pane-panel-source.ts";
 import { ChatPaneRuntime } from "./chat-pane-render.ts";
-import {
-  configureGatewayBoardPane,
-  createPaneTestHost,
-  getPaneTestRuntime,
-} from "./chat-pane-runtime.test-support.ts";
+import { configureGatewayBoardPane, createPaneTestHost } from "./chat-pane-runtime.test-support.ts";
 import type { ResolvedBoardView } from "./chat-pane-shared.ts";
-import { ChatPaneStateOwner } from "./chat-pane-state-owner.ts";
 import { mountBoardPanel, type TestChatPane as Pane } from "./chat-pane.test-support.ts";
 import { createInitialChatRealtimeState } from "./chat-realtime.ts";
 import type { ChatPageHost } from "./chat-state-host.ts";
@@ -64,17 +59,6 @@ vi.mock("../../components/board/board-view.tsx", () => {
   };
 });
 
-const swarmModuleImport = await vi.hoisted(async () => {
-  const { createDeferred } = await import("../../../../test/helpers/promise.js");
-  return { started: createDeferred(), pending: createDeferred() };
-});
-
-vi.mock("../../lib/sessions/swarm-roster.ts", async (importOriginal) => {
-  swarmModuleImport.started.resolve();
-  await swarmModuleImport.pending.promise;
-  return importOriginal();
-});
-
 type TestChatPane = Pane & {
   presentedChanged: (presented: boolean) => void;
   routeFace: "chat" | "dashboard";
@@ -91,7 +75,6 @@ type TestChatPane = Pane & {
   ) => ChatBoardPanelSource | null;
   renderResetConfirmation: () => Parameters<typeof ChatBoardResetConfirmation>[0] | null;
   syncRetainedBoardSession: (board: ResolvedBoardView) => void;
-  refreshSwarmRoster: () => void;
 };
 
 let theme: ReturnType<typeof createApplicationTheme>;
@@ -373,102 +356,6 @@ describe("chat pane board shell", () => {
 
     expect(pane.state.sidebarLayout).toEqual(savedLayout);
     expect(pane.onFaceChange).not.toHaveBeenCalled();
-  });
-
-  it("ignores retired swarm imports and keeps hidden panes unhydrated", async () => {
-    vi.useFakeTimers();
-    const list = vi.fn().mockResolvedValue({ sessions: [] });
-    const sessions = { canonicalListRevision: 0, list } as unknown as SessionCapability;
-    const pane = createTestPane(sessions);
-    pane.context = {
-      ...pane.context,
-      runtimeConfig: {
-        state: { configSnapshot: { config: {} } },
-      },
-    } as unknown as ApplicationContext;
-    pane.presentedChanged = () => undefined;
-    const retired = createTestPane(sessions);
-    const replaced = createTestPane(sessions);
-    const retiredAdmission = vi.spyOn(retired.context.connectionBootstrap, "run");
-    const replacedAdmission = vi.spyOn(replaced.context.connectionBootstrap, "run");
-
-    try {
-      pane.refreshSwarmRoster();
-      retired.refreshSwarmRoster();
-      replaced.refreshSwarmRoster();
-      await swarmModuleImport.started.promise;
-      pane.presented = false;
-      ChatPaneStateOwner.prototype.dispose.call(getPaneTestRuntime(retired));
-      replaced.context = { ...replaced.context };
-      swarmModuleImport.pending.resolve();
-      await import("../../lib/sessions/swarm-roster.ts");
-      await Promise.resolve();
-      await vi.runAllTimersAsync();
-
-      expect(list).not.toHaveBeenCalled();
-      expect(retiredAdmission).not.toHaveBeenCalled();
-      expect(replacedAdmission).not.toHaveBeenCalled();
-    } finally {
-      vi.useRealTimers();
-    }
-  });
-
-  it("releases a disposed pane's held roster refresh before the foreground becomes ready", async () => {
-    swarmModuleImport.pending.resolve();
-    const pane = createTestPane();
-    const runtime = getPaneTestRuntime(pane);
-    const bootstrap = pane.context.connectionBootstrap;
-    bootstrap.setForegroundRoute("agent:main:pending");
-    pane.refreshSwarmRoster();
-    await vi.dynamicImportSettled();
-    const settled = bootstrap.run(runtime, async () => {});
-
-    ChatPaneStateOwner.prototype.dispose.call(runtime);
-    await settled;
-
-    expect(bootstrap.foregroundReady).toBe(false);
-  });
-
-  it("keeps generic child roster hydration available with default swarm configuration", async () => {
-    vi.useFakeTimers();
-    swarmModuleImport.pending.resolve();
-    const { SwarmRosterHydrator } = await import("../../lib/sessions/swarm-roster.ts");
-    const pane = createTestPane({
-      canonicalListRevision: 0,
-      list: vi.fn(async () => ({ sessions: [] })),
-    } as unknown as SessionCapability);
-    const configSnapshot = { config: {} };
-    pane.context = {
-      ...pane.context,
-      runtimeConfig: {
-        state: {
-          configSnapshot,
-        },
-      },
-    } as unknown as ApplicationContext;
-    await vi.dynamicImportSettled();
-
-    try {
-      for (let index = 0; index < 3; index += 1) {
-        pane.refreshSwarmRoster();
-      }
-      await vi.dynamicImportSettled();
-
-      expect(pane.swarm.hydrator).toBeInstanceOf(SwarmRosterHydrator);
-      expect(pane.swarm.enabled).toBe(true);
-
-      const hydrator = pane.swarm.hydrator;
-      const enabled = !pane.swarm.enabled;
-      configSnapshot.config = { tools: { swarm: { enabled } } };
-      pane.refreshSwarmRoster();
-      await vi.dynamicImportSettled();
-
-      expect(pane.swarm.hydrator).toBe(hydrator);
-      expect(pane.swarm.enabled).toBe(enabled);
-    } finally {
-      pane.swarm.hydrator?.dispose();
-      vi.useRealTimers();
-    }
   });
 
   it("resets a board-bearing session in place so its dashboard stays", async () => {

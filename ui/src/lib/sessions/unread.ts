@@ -12,7 +12,8 @@ export class SessionUnreadPatchGuard {
   private activationObserved = false;
   private activationMarkedUnreadAt: number | undefined;
   private requested = false;
-  private pending: object | null = null;
+  private pending: { runId?: string; marker?: number } | null = null;
+  private acknowledgedRun: { runId?: string; marker?: number } | null = null;
   private observedRead = false;
   private retryAt = 0;
   private failures = 0;
@@ -23,6 +24,7 @@ export class SessionUnreadPatchGuard {
     this.activationMarkedUnreadAt = undefined;
     this.requested = false;
     this.pending = null;
+    this.acknowledgedRun = null;
     this.observedRead = false;
     this.retryAt = 0;
     this.failures = 0;
@@ -32,6 +34,7 @@ export class SessionUnreadPatchGuard {
     activeSessionKey: string,
     unread: boolean | undefined,
     markedUnreadAt?: number | null,
+    run?: { runId: string; durable: boolean },
   ): boolean {
     const key = activeSessionKey.trim();
     const marker = markedUnreadAt ?? undefined;
@@ -69,9 +72,17 @@ export class SessionUnreadPatchGuard {
     if (unread !== true || this.requested || Date.now() < this.retryAt) {
       return false;
     }
+    if (
+      run &&
+      !run.durable &&
+      this.acknowledgedRun?.runId === run.runId &&
+      this.acknowledgedRun.marker === marker
+    ) {
+      return false;
+    }
     this.requested = true;
     this.observedRead = false;
-    this.pending = {};
+    this.pending = { runId: run?.runId, marker };
     return true;
   }
 
@@ -79,12 +90,13 @@ export class SessionUnreadPatchGuard {
   settlePatch() {
     const pending = this.pending;
     return (succeeded: boolean, error?: unknown) => {
-      if (pending !== this.pending) {
+      if (!pending || pending !== this.pending) {
         return false;
       }
       this.pending = null;
       this.requested = succeeded ? !this.observedRead : isPermanentUnreadAckFailure(error);
       if (succeeded) {
+        this.acknowledgedRun = pending;
         this.retryAt = 0;
         this.failures = 0;
       } else if (error !== undefined && !this.requested) {

@@ -1,7 +1,7 @@
 import { performance } from "node:perf_hooks";
 import { expectDefined } from "@openclaw/normalization-core/expect";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
-import { expect, it, vi } from "vitest";
+import { expect, it, onTestFinished, vi } from "vitest";
 import {
   awaitGateBeforeSettlement,
   createDeferred,
@@ -173,6 +173,8 @@ it("delivers a queued followup after its turn's plugin invocation scope closes",
 it.for(["completed", "failed", "cancelled"] as const)(
   "shows a reply-initialization queue until the active turn is %s",
   async (outcome, { signal }) => {
+    vi.stubEnv("OPENCLAW_GATEWAY_CHAT_SEND_TIMING_TRACE", "1");
+    onTestFinished(() => vi.unstubAllEnvs());
     const fixture = await createFixture({ preserveContent: true });
     const initialConnId = expectDefined(fixture.client.connId, "browser connection");
     fixture.params.idempotencyKey = `reply-initialization-${outcome}`;

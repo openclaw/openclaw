@@ -389,10 +389,9 @@ export class SidebarSessionProjection {
     const pending = [...rows];
     for (const session of pending) {
       pending.push(...session.children);
-      if (
-        session.childLoadParentKeys?.length &&
-        (session.visuallyActive || host.isSessionChildrenExpanded(session))
-      ) {
+      // The primary page and routed lineage already project known children.
+      // Selection alone does not require the complete branch.
+      if (session.childLoadParentKeys?.length && host.isSessionChildrenExpanded(session)) {
         for (const key of session.childLoadParentKeys) {
           revalidating.add(key);
         }

@@ -37,7 +37,6 @@ function renderSidebarAttentionContent(props: SidebarAttentionProps, host: HTMLE
   const context = useApplication();
   const gateway = projectGateway(context.gateway);
   const attention = projectSidebarAttention(context.sidebarAttention);
-  context.sidebarAttention.activate(SidebarAttentionStoreOwner);
   const routeId = createMemo(() => props.activeRouteId);
   const routeScope = createMemo(() => ({ routeId: routeId() }));
   // Navigation retires both the open panel and an in-flight lazy open.
@@ -108,6 +107,7 @@ function renderSidebarAttentionContent(props: SidebarAttentionProps, host: HTMLE
     if (!isCurrentPanel(generation, scope)) {
       return;
     }
+    context.sidebarAttention.activate(SidebarAttentionStoreOwner);
     panelRuntime = runtime;
     setPanelPosition(runtime.sidebarAttentionPanelPosition(trigger));
     setPanelOpen(true);

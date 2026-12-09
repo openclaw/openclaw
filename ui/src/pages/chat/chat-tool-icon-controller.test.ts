@@ -1,7 +1,7 @@
 import { createRoot, createSignal, flush, untrack } from "solid-js";
 import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { createDeferred } from "../../../../test/helpers/promise.ts";
-import { GatewayBrowserClient } from "../../api/gateway.ts";
+import { GatewayBrowserClient, type GatewayHelloOk } from "../../api/gateway.ts";
 import type { ToolsEffectiveResult } from "../../api/types.ts";
 import type { ApplicationGatewaySnapshot } from "../../app/gateway.ts";
 import type { PluginListResult } from "../../lib/plugins/index.ts";
@@ -49,8 +49,11 @@ const catalog: ToolsEffectiveResult = {
   ],
 };
 
-function setup() {
-  const client = new GatewayBrowserClient({ url: window.location.origin.replace(/^http/u, "ws") });
+function setup(
+  url = window.location.origin.replace(/^http/u, "ws"),
+  hello = gatewayHelloForMethods(["plugins.list", "tools.effective"]),
+) {
+  const client = new GatewayBrowserClient({ url });
   const request = vi.spyOn(client, "request").mockImplementation(async (method) => {
     if (method === "plugins.list") {
       return plugins;
@@ -65,7 +68,7 @@ function setup() {
     phase: "connected",
     assistantAgentId: "main",
     sessionKey: "agent:main:main",
-    hello: gatewayHelloForMethods(["plugins.list", "tools.effective"]),
+    hello,
   });
   const context = {
     resourceBasePath: "",
@@ -125,6 +128,61 @@ afterEach(() => {
 });
 
 describe("chat tool icon ownership", () => {
+  it("revalidates plugin and effective-tool artwork separately after reconnect", async () => {
+    const revalidation = createDeferred<void>();
+    const pluginValidator = "p".repeat(43);
+    const toolsValidator = "t".repeat(43);
+    const original = gatewayHelloForMethods(["plugins.list", "tools.effective"]);
+    const hello: GatewayHelloOk = {
+      ...original,
+      server: { bootId: "same-boot" },
+      features: { ...original.features, capabilities: ["conditional-gateway-read"] },
+      auth: { ...original.auth!, recoveryScope: "same-owner" },
+    };
+    const { icon, context, update, request, fetch } = setup("ws://gateway.test", hello);
+    request.mockImplementation(async (method, params) => {
+      const isPlugins = method === "plugins.list";
+      const validator = isPlugins ? pluginValidator : toolsValidator;
+      if ((params as { ifResponse?: string }).ifResponse === validator) {
+        if (isPlugins) {
+          await revalidation.promise;
+        }
+        return { validator, unchanged: true };
+      }
+      return { validator, value: isPlugins ? plugins : catalog };
+    });
+    update();
+    icon("meeting_status");
+    await vi.waitFor(() => expect(request).toHaveBeenCalledTimes(2));
+    expect(request.mock.calls.map(([method, params]) => [method, params])).toEqual([
+      ["tools.effective", { agentId: "main", sessionKey: "agent:main:main", ifResponse: "" }],
+      ["plugins.list", { ifResponse: "" }],
+    ]);
+    await vi.waitFor(() => expect(icon("meeting_status")?.url).toBe("blob:plugin-icon"));
+    expect(fetch).toHaveBeenCalledTimes(1);
+
+    context.gateway.snapshot.phase = "reconnecting";
+    update();
+    expect(icon("meeting_status")).toBeUndefined();
+    context.gateway.snapshot.phase = "connected";
+    context.gateway.snapshot.hello = { ...hello };
+    context.gateway.connectionRevision++;
+    update();
+    expect(icon("meeting_status")).toBeUndefined();
+    await vi.waitFor(() => expect(request).toHaveBeenCalledTimes(4));
+    expect(request.mock.calls.slice(2).map(([method, params]) => [method, params])).toEqual([
+      [
+        "tools.effective",
+        { agentId: "main", sessionKey: "agent:main:main", ifResponse: toolsValidator },
+      ],
+      ["plugins.list", { ifResponse: pluginValidator }],
+    ]);
+    expect(icon("meeting_status")).toBeUndefined();
+    expect(fetch).toHaveBeenCalledTimes(1);
+    revalidation.resolve();
+    await vi.waitFor(() => expect(icon("meeting_status")?.url).toBe("blob:plugin-icon"));
+  });
+
   it("keeps fallback icons without broad read access and retires artwork when access changes", async () => {
     const { icon, context, update, request, fetch } = setup();
     const setScopes = (scopes: string[]) => {

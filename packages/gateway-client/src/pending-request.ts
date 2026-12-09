@@ -21,6 +21,8 @@ export type GatewayProtocolRequestTiming = {
   method: string;
   ok: boolean;
   durationMs: number;
+  /** Time from the last wire send to its response, absent on local settlement. */
+  roundTripMs?: number;
   startedAtMs: number;
   endedAtMs: number;
   errorCode?: string;
@@ -36,6 +38,7 @@ type GatewayPendingRequest = {
   unbounded: boolean;
   method: string;
   startedAtMs: number;
+  sentAtMs?: number;
   resend?: () => void;
   retryStartup?: (retryAfterMs?: number) => void;
   prepareRetry: () => boolean;
@@ -275,6 +278,7 @@ export class GatewayPendingRequests {
               throw new GatewayPayloadLimitError(bytes, limit);
             }
             inFlight = true;
+            pending.sentAtMs = this.opts.nowMs();
             sender.send(frame);
             if (this.pending.get(id) !== pending) {
               return;
@@ -394,11 +398,11 @@ export class GatewayPendingRequests {
     }
     pending.cleanup?.();
     if (frame.ok) {
-      this.finishTiming(frame.id, pending, true);
+      this.finishTiming(frame.id, pending, true, undefined, pending.sentAtMs);
       pending.resolve(frame.payload);
       return;
     }
-    this.finishTiming(frame.id, pending, false, frame.error?.code);
+    this.finishTiming(frame.id, pending, false, frame.error?.code, pending.sentAtMs);
     const error =
       this.opts.createRequestError?.(frame.error ?? {}) ??
       new GatewayProtocolRequestError(frame.error ?? {});
@@ -427,6 +431,7 @@ export class GatewayPendingRequests {
     pending: GatewayPendingRequest,
     ok: boolean,
     errorCode?: string,
+    sentAtMs?: number,
   ): void {
     const endedAtMs = this.opts.nowMs();
     this.invoke("request timing", () =>
@@ -435,6 +440,7 @@ export class GatewayPendingRequests {
         method: pending.method,
         ok,
         durationMs: Math.max(0, endedAtMs - pending.startedAtMs),
+        ...(sentAtMs !== undefined ? { roundTripMs: Math.max(0, endedAtMs - sentAtMs) } : {}),
         startedAtMs: pending.startedAtMs,
         endedAtMs,
         errorCode,

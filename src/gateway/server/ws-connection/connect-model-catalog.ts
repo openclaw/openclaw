@@ -1,3 +1,4 @@
+import { createHmac, randomBytes } from "node:crypto";
 import {
   GATEWAY_CLIENT_CAPS,
   hasGatewayClientCap,
@@ -15,9 +16,14 @@ import { resolveGatewayAgentSelectionState } from "../../agent-list.js";
 import type { createGatewayAuthenticatedRequestDispatcher } from "./authenticated-request-dispatch.js";
 import type { GatewayWsMessageHandlerParams } from "./message-handler-types.js";
 
+const revisionKey = randomBytes(32);
+
 /** Bootstrap uses ordinary request admission and delivery authority, including deferred identity. */
 export async function publishConnectModelCatalog(
-  handler: GatewayWsMessageHandlerParams,
+  handler: Pick<
+    GatewayWsMessageHandlerParams,
+    "getClient" | "startupMethodsReady" | "connId" | "buildRequestContext" | "send"
+  >,
   dispatcher: ReturnType<typeof createGatewayAuthenticatedRequestDispatcher>,
 ): Promise<void> {
   const client = handler.getClient();
@@ -87,20 +93,40 @@ export async function publishConnectModelCatalog(
     client,
     Buffer.byteLength(JSON.stringify(request)),
     undefined,
-    (frame) =>
-      handler.send(
-        frame.ok
-          ? {
-              type: "event",
-              event: "models.snapshot",
-              payload: {
-                target: requestedScope,
-                scope,
-                // SAFETY: This response comes only from the registered models.list handler.
-                catalog: frame.payload as ModelsListResult,
-              } satisfies ModelsSnapshotEvent,
-            }
-          : frame,
-      ),
+    (frame) => {
+      if (!frame.ok) {
+        return handler.send(frame);
+      }
+      // SAFETY: This successful response comes only from the registered models.list handler.
+      const catalog = frame.payload as ModelsListResult;
+      const { recoveryScope, connect } = client;
+      const revision =
+        recoveryScope &&
+        (connect.device?.id || client.authenticatedUserId) &&
+        hasGatewayClientCap(connect.caps, GATEWAY_CLIENT_CAPS.MODEL_CATALOG_REVISION)
+          ? createHmac("sha256", revisionKey)
+              .update(
+                JSON.stringify([
+                  1,
+                  recoveryScope,
+                  connect.device?.id,
+                  client.preparedRecipientProfileId ?? client.authenticatedUserId,
+                  connect.role,
+                  connect.scopes,
+                  client.authPolicy?.grantGeneration,
+                  requestedScope,
+                  request.params,
+                  catalog,
+                ]),
+              )
+              .digest("base64url")
+          : undefined;
+      const target = requestedScope;
+      const payload: ModelsSnapshotEvent =
+        revision && revision === connect.knownModelCatalogRevision
+          ? { target, scope, revision, unchanged: true }
+          : { target, scope, catalog, ...(revision ? { revision } : {}) };
+      return handler.send({ type: "event", event: "models.snapshot", payload });
+    },
   );
 }

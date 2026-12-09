@@ -59,6 +59,7 @@ import { resolveOperatorRoleSelfLockout } from "../operator-role-policy.js";
 import { hasGatewayAdminScope } from "../operator-scopes.js";
 import { SerializedJsonPayload } from "../serialized-json.js";
 import { resolveBaseHashParam } from "./base-hash.js";
+import { conditionalGatewayResponse } from "./conditional-response.js";
 import {
   assertNoDuplicateConfigPatchIds,
   rejectDestructiveArrayPatchWithoutIntent,
@@ -487,17 +488,33 @@ async function commitGatewayConfigWriteOrRespond(
 }
 
 export const configHandlers: GatewayRequestHandlers = {
-  "config.get": async ({ params, respond, context, client, acceptsSerializedJson }) => {
+  "config.get": async ({
+    params,
+    respond,
+    context,
+    client,
+    acceptsSerializedJson,
+    hasCurrentClientAuthority,
+  }) => {
     if (!assertValidParams(params, validateConfigGetParams, "config.get", respond)) {
       return;
     }
     const gateway = context.configRevisionProjector;
     const recoveryAtStart = configWriteRecovery.get(gateway);
+    const disclosure = hasGatewayAdminScope(client) ? "admin" : "read";
     const snapshot = await readConfigGetResponse({
-      disclosure: hasGatewayAdminScope(client) ? "admin" : "read",
+      disclosure,
       getHotReloadStatus: context.getConfigReloaderHotReloadStatus,
       revisionProjector: context.configRevisionProjector,
     });
+    if (params.ifResponse !== undefined && hasCurrentClientAuthority?.() === false) {
+      respond(
+        false,
+        undefined,
+        errorShape(ErrorCodes.UNAVAILABLE, "Configuration read authority changed"),
+      );
+      return;
+    }
     const recovery = configWriteRecovery.get(gateway);
     if (recovery?.configPath === snapshot.path) {
       // Only a read started after this failure can reconcile its recorded outcome.
@@ -508,7 +525,10 @@ export const configHandlers: GatewayRequestHandlers = {
         return;
       }
     }
-    respond(true, configReadPayload(snapshot, acceptsSerializedJson), undefined);
+    const payload = conditionalGatewayResponse("config.get", params.ifResponse, snapshot, [
+      disclosure,
+    ]);
+    respond(true, configReadPayload(payload, acceptsSerializedJson), undefined);
   },
   "config.schema": ({ params, respond, acceptsSerializedJson }) => {
     if (!assertValidParams(params, validateConfigSchemaParams, "config.schema", respond)) {

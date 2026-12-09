@@ -95,18 +95,39 @@ it("keeps the initial transcript and buffered streaming final exactly once in th
     ...initialHistory
   } = chatHistoryRequestParams("chat.startup", key, undefined, undefined, [], undefined, true);
   const options = { url: "ws://127.0.0.1:18789", token: "synthetic-token" };
+  window.history.replaceState(null, "", "?startupHistoryPipeline=1");
+  onTestFinished(() => window.history.replaceState(null, "", location.pathname));
   const early = new EarlyGateway(options, key, initialHistory, window.location.href);
   const socket = getLatestWebSocket();
   const send = socket.send.bind(socket);
+  const beforeHello: string[] = [];
+  const responses: Array<() => void> = [];
+  let helloReleased = false;
   vi.spyOn(socket, "send").mockImplementation((data: string) => {
     send(data);
     const frame = JSON.parse(data) as { id: string; method: string; params?: unknown };
-    void Promise.resolve(request(frame.method, frame.params)).then((payload) => {
-      socket.emitMessage({ type: "res", id: frame.id, ok: true, payload });
-    });
+    const respond = () => {
+      void Promise.resolve(request(frame.method, frame.params)).then((payload) => {
+        socket.emitMessage({ type: "res", id: frame.id, ok: true, payload });
+      });
+    };
+    if (!helloReleased) {
+      beforeHello.push(frame.method);
+      responses.push(respond);
+    } else {
+      respond();
+    }
   });
   socket.emitOpen();
   socket.emitConnectChallenge({ nonce: "boot-pane", ts: 1_800_000_000_000 });
+  await vi.advanceTimersByTimeAsync(0);
+
+  await vi.dynamicImportSettled();
+  expect(beforeHello).toEqual(["connect", "sessions.messages.subscribe"]);
+  helloReleased = true;
+  for (const respond of responses) {
+    respond();
+  }
   await vi.advanceTimersByTimeAsync(0);
 
   const payload = { sessionKey: key, runId };

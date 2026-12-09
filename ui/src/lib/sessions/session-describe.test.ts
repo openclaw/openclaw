@@ -53,6 +53,44 @@ describe("session descriptor reads", () => {
   });
   afterEach(() => vi.useRealTimers());
 
+  it("coalesces invalidated pending reads into one trailing request", async () => {
+    const pending = h.pending();
+    const first = h.sessions.describe({ key });
+    const waiting = [];
+    for (let i = 0; i < 13; i++) {
+      h.event("sessions.changed", { key, reason: "patch" });
+      waiting.push(h.sessions.describe({ key }));
+    }
+    expect(h.read).toHaveBeenCalledOnce();
+    const row = { ...initial, updatedAt: 13 };
+    h.setRow(row);
+    pending.resolve({ session: initial });
+    expect(await first).toEqual({ session: initial });
+    expect(await Promise.all(waiting)).toEqual(waiting.map(() => ({ session: row })));
+    expect(h.read).toHaveBeenCalledTimes(2);
+  });
+
+  it("rechecks pane eligibility before issuing a trailing read", async () => {
+    const pending = h.pending();
+    const first = h.sessions.describe({ key });
+    h.event("sessions.changed", { key, reason: "patch" });
+    let idle = true;
+    const waiting = h.sessions.describe({ key }, { canStart: () => idle });
+    idle = false;
+    pending.resolve({ session: initial });
+    await first;
+    await expect(waiting).rejects.toThrow("deferred");
+    expect(h.read).toHaveBeenCalledOnce();
+  });
+
+  it("does not enqueue automatic reads behind a pending liveness probe", async () => {
+    Object.defineProperty(h.client, "livenessProbePending", { value: true });
+    await expect(h.sessions.describe({ key })).rejects.toThrow("deferred");
+    expect(h.read).not.toHaveBeenCalled();
+    expect(await h.sessions.describe({ key }, { refresh: true })).toEqual({ session: initial });
+    expect(h.read).toHaveBeenCalledOnce();
+  });
+
   it("keeps descriptors and roster reads warm across browser profile create and removal", async () => {
     await h.sessions.refresh({ agentId: "main" });
     const first = await h.sessions.describe({ key });
@@ -273,11 +311,8 @@ describe("session descriptor reads", () => {
       const calls =
         coverage === "unrelated" || (coverage === "parent" && phase === "completed") ? 1 : 2;
       const expected = { session: coverage === "unrelated" ? parent : next };
-      expect(h.read).toHaveBeenCalledTimes(calls);
-      // Unrelated pending reads still wait for their original response.
-      if (coverage) {
-        pending.resolve({ session: parent });
-      }
+      expect(h.read).toHaveBeenCalledTimes(phase === "pending" && cause !== "refresh" ? 1 : calls);
+      pending.resolve({ session: parent });
       expect(await fresh).toEqual(expected);
       pending.resolve({ session: parent });
       await old;

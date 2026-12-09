@@ -1,5 +1,8 @@
 // @vitest-environment node
-import { reduceSessionProjection } from "@openclaw/gateway-client/browser";
+import {
+  GatewayProtocolRequestTimeoutError,
+  reduceSessionProjection,
+} from "@openclaw/gateway-client/browser";
 import { describe, expect, it, onTestFinished, vi } from "vitest";
 import { missingScopeErrorShape } from "../../../../packages/gateway-protocol/src/schema/error-codes.js";
 import { composeTranscriptDisplay } from "../../../../src/chat/transcript-display-position.ts";
@@ -10,6 +13,7 @@ import { handleChatGatewayEvent } from "./chat-gateway.ts";
 import { rewindChatHistory, switchChatHistoryBranch } from "./chat-history-actions.ts";
 import { loadOlderChatHistoryPage } from "./chat-history-request.ts";
 import type { ChatHistoryResult } from "./chat-history-snapshot.ts";
+import { holdReconnectPublication } from "./chat-history-state.ts";
 import { syncSelectedSessionMessageSubscription } from "./chat-history-subscription.ts";
 import {
   activeHistory as emptyActiveHistory,
@@ -997,4 +1001,113 @@ describe("chat history run errors", () => {
     });
     expect(state.chatMessages).toContainEqual(expect.objectContaining({ content: summary }));
   });
+});
+
+it.each([true, false])(
+  "reconciles cursorless history with a compact tail (overlap: %s)",
+  async (overlap) => {
+    const row = (seq: number) =>
+      message("assistant", `Answer ${seq}`, {
+        id: `answer-${seq}`,
+        seq,
+        transcriptPosition: { source: "history", rawSeq: seq },
+        ...(seq === 6 ? { runId: "missed", runTerminal: true } : {}),
+      });
+    const queued = {
+      id: "queued-input",
+      runId: "queued-run",
+      acceptedAt: 1,
+      state: "queued",
+      queued: true,
+      message: message("user", "Follow up"),
+    };
+    const page = (start: number, end: number) => ({
+      sessionId: "session",
+      sessionInfo: { key: "main", kind: "direct" as const, sessionId: "session", updatedAt: end },
+      messages: Array.from({ length: end - start + 1 }, (_, i) => row(start + i)),
+      hasMore: true,
+      nextOffset: end - start + 1,
+      olderCursor: `before-${start}`,
+      totalMessages: end,
+      pendingInputs:
+        end === 4
+          ? { items: [queued], queuedCount: 1, total: 1 }
+          : { items: [], queuedCount: 0, total: 0 },
+    });
+    const state = createState({ messages: [] });
+    const request = vi
+      .spyOn(state.client!, "request")
+      .mockResolvedValueOnce(page(2, 4))
+      .mockResolvedValueOnce(page(overlap ? 4 : 5, 6))
+      .mockResolvedValueOnce(page(2, 6));
+    await loadChatHistory(state, { deferBranches: true });
+    expect(state.chatPendingInputs?.queuedInputs).toEqual([queued]);
+    await loadChatHistory(state, { reconciledRunId: "missed", deferBranches: true });
+    expect(request.mock.calls.slice(1).map(([method, params]) => [method, params])).toEqual([
+      [
+        "chat.history",
+        expect.objectContaining({ limit: 8, maxBytes: 4096, inputRunIds: ["queued-run"] }),
+      ],
+      ...(overlap
+        ? []
+        : [
+            [
+              "chat.history",
+              expect.objectContaining({ limit: 8, maxBytes: 4096, cursor: "before-5" }),
+            ],
+          ]),
+    ]);
+    expect(state.chatPendingInputs?.queuedInputs).toEqual([]);
+    expect(state.chatMessages).toEqual(page(2, 6).messages);
+    expect(state.chatHistoryPagination).toMatchObject({
+      hasMore: true,
+      nextOffset: 5,
+      olderCursor: "before-2",
+    });
+  },
+);
+
+it("repairs six missed rows before publishing a later live row after a reconnect timeout", async () => {
+  const row = (seq: number) =>
+    message("assistant", String(seq), {
+      id: String(seq),
+      seq,
+      transcriptPosition: { source: "history", rawSeq: seq },
+    });
+  const page = (first: number, last: number, total: number) => ({
+    sessionId: "session",
+    sessionInfo: { key: "main", kind: "direct", sessionId: "session", updatedAt: total },
+    messages: Array.from({ length: last - first + 1 }, (_, n) => row(first + n)),
+    hasMore: first > 1,
+    olderCursor: first > 1 ? "before-" + first : undefined,
+    nextOffset: total - first + 1,
+    totalMessages: total,
+  });
+  const state = createState({ messages: [] });
+  const edge = createDeferred<ChatHistoryResult>();
+  const request = vi
+    .spyOn(state.client!, "request")
+    .mockResolvedValueOnce(page(1, 2, 2))
+    .mockRejectedValueOnce(
+      new GatewayProtocolRequestTimeoutError({
+        method: "chat.history",
+        timeoutMs: 30000,
+        requestSent: true,
+      }),
+    )
+    .mockResolvedValueOnce(page(6, 8, 8))
+    .mockReturnValueOnce(edge.promise);
+  await loadChatHistory(state, { deferBranches: true });
+  state.connectionEpoch++;
+  const catchup = loadChatHistory(state, { deferBranches: true });
+  await vi.waitFor(() => expect(request).toHaveBeenCalledTimes(4));
+  const publish = vi.fn(() => publishLive(state, row(9)));
+  holdReconnectPublication(state, publish);
+  expect(publish).not.toHaveBeenCalled();
+  expect(state.chatMessages).toEqual(page(1, 2, 2).messages);
+  edge.resolve(page(1, 5, 8) as ChatHistoryResult);
+  await catchup;
+  expect(state.chatMessages.map((m) => (m as ReturnType<typeof row>).content)).toEqual(
+    Array.from({ length: 9 }, (_, n) => row(n + 1).content),
+  );
 });

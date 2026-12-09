@@ -1,6 +1,7 @@
 import type { Static } from "typebox";
 import { Type } from "typebox";
 import { closedObject } from "./closed-object.js";
+import { ResponseValidatorParam } from "./conditional-response.js";
 import { NonEmptyString } from "./primitives.js";
 import { stringLiteralUnion } from "./string-literal-union.js";
 import { UpdateRunRecordSchema } from "./update-runs.js";
@@ -24,8 +25,8 @@ const ConfigDeliveryContextSchema = closedObject({
   threadId: Type.Optional(Type.Union([Type.String(), Type.Number()])),
 });
 
-/** Empty request payload for reading the current raw config. */
-export const ConfigGetParamsSchema = closedObject({});
+/** Reads the current config, with optional exact-response revalidation. */
+export const ConfigGetParamsSchema = closedObject({ ifResponse: ResponseValidatorParam });
 
 /** Full raw config replacement request with optional base hash guard. */
 export const ConfigSetParamsSchema = closedObject({

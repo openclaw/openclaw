@@ -615,7 +615,6 @@ export abstract class ChatPaneRetainedPresentation extends ChatPaneBoard {
           void loadChatBranches(state);
         }
       }
-      this.refreshSwarmRoster();
       void this.refreshSessionPullRequests();
       return;
     }
@@ -625,8 +624,6 @@ export abstract class ChatPaneRetainedPresentation extends ChatPaneBoard {
       // must not inherit a receipt for work its watch no longer owns.
       retirePullRequestRefreshes(this.state);
     }
-    this.swarm.hydrator?.dispose();
-    this.swarm.hydrator = null;
     this.retireTranscriptReads(true);
     sessionPullRequestsForGateway(this.context.gateway).unwatch(this);
     this.syncActiveBindings();

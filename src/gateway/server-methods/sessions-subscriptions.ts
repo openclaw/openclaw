@@ -1,3 +1,4 @@
+import { isControlUiClient } from "../../../packages/gateway-protocol/src/client-info.js";
 import {
   ErrorCodes,
   errorShape,
@@ -29,9 +30,13 @@ export const sessionSubscriptionHandlers: GatewayRequestHandlers = {
     ) {
       return;
     }
-    const { includeMessageBodies, ...listParams } = params;
+    const { eventSessionKeys, includeMessageBodies, ...listParams } = params;
     const connId = client?.connId?.trim();
     if (client && connId) {
+      // A message-body preference update is not a roster-view transition.
+      if (eventSessionKeys !== undefined || includeMessageBodies === undefined || Object.keys(listParams).length) {
+        client.eventSessionKeys = eventSessionKeys === undefined ? undefined : new Set(eventSessionKeys);
+      }
       if (includeMessageBodies !== undefined) {
         client.includeSessionMessageBodies = includeMessageBodies;
       }
@@ -171,6 +176,9 @@ export const sessionSubscriptionHandlers: GatewayRequestHandlers = {
             initialHistory = { ok: false, error: unavailable };
             const historyParams = {
               ...params.initialHistory,
+              ...(isControlUiClient(client?.connect.client)
+                ? { maxBytes: Math.min(params.initialHistory.maxBytes ?? 12 * 1024, 12 * 1024) }
+                : {}),
               sessionKey: canonicalKey,
               agentId: requestedAgentId,
             };

@@ -393,6 +393,18 @@ describe("automatic metadata admission", () => {
     request.mockResolvedValue(empty);
     catalogRequest.mockResolvedValue({ models });
   });
+  it("waits for an idle slot between automatic metadata and catalog reads", async () => {
+    mount(retained);
+    const idle = pending(undefined);
+    const beforeCatalog = vi.fn(() => idle.promise);
+    const automatic = refresh({ kind: "metadata", beforeCatalog });
+    await vi.waitFor(() => expect(beforeCatalog).toHaveBeenCalledOnce());
+    expect(methods()).toEqual(["chat.metadata"]);
+    idle.resolve(undefined);
+    await automatic.completed;
+    expect(methods()).toEqual(["chat.metadata", "models.list"]);
+  });
+
   it("retains commands and catalogs across activity and refreshes one changed selection", async () => {
     vi.useFakeTimers();
     let sessionModelRevision = "selection-1";

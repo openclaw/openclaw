@@ -62,6 +62,7 @@ import { createGatewayAuthenticatedRequestDispatcher } from "./authenticated-req
 import { claimsWorkerConnectionIdentity, isStartupNodeConnect } from "./connect-admission.js";
 import { authenticateGatewayConnect } from "./connect-auth.js";
 import { authorizeGatewayConnectDevice } from "./connect-device-pairing.js";
+import { deferConnectModelCatalog } from "./connect-model-catalog-release.js";
 import { publishConnectModelCatalog } from "./connect-model-catalog.js";
 import { attachAuthenticatedGatewayConnect } from "./connect-session.js";
 import { resolveHandshakeBrowserSecurityContext } from "./handshake-auth-helpers.js";
@@ -176,6 +177,12 @@ export function attachGatewayWsMessageHandler(params: GatewayWsMessageHandlerPar
       )
       .catch(onError);
   };
+
+  const scheduleModelCatalog = () =>
+    runDetachedConnectWork(
+      () => publishConnectModelCatalog(params, authenticatedRequestDispatcher),
+      (error) => logGateway.debug(`connection model catalog unavailable: ${formatForLog(error)}`),
+    );
 
   const rejectOversizedPreauthFrame = (data: GatewayConnectionFrame): boolean => {
     const payloadBytes = rawDataByteLength(data);
@@ -320,6 +327,12 @@ export function attachGatewayWsMessageHandler(params: GatewayWsMessageHandlerPar
           params.extraHandlers,
         );
         const startedAt = performance.now();
+        const traceHello = process.env.OPENCLAW_PROOF_HELLO_TRACE === "1";
+        if (traceHello) {
+          logGateway.info(
+            "b19f " + JSON.stringify({ phase: "connect-received", id: frame.id, at: Date.now() }),
+          );
+        }
         const phaseTimes: Partial<
           Record<"auth_validated" | "session_attached" | "hello_payload_prepared", number>
         > = {};
@@ -351,6 +364,40 @@ export function attachGatewayWsMessageHandler(params: GatewayWsMessageHandlerPar
         };
         writeHandshakeResponse = async (response) => {
           const sendStartedAt = performance.now();
+          const trace = (phase: string, bytes: number, largestFields?: Record<string, number>) =>
+            logGateway.info(
+              "b19f " +
+                JSON.stringify({
+                  phase,
+                  id: frame.id,
+                  at: Date.now(),
+                  bytes,
+                  // The native WebSocket disables compression for this frame.
+                  // Never estimate compressed lengths for a credential-bearing payload.
+                  compressedPayloadBytes: null,
+                  bufferedAmount: socket.bufferedAmount,
+                  uncompressed: Boolean(socket.sendUncompressed),
+                  largestFields,
+                }),
+            );
+          if (traceHello) {
+            const payload = asOptionalObjectRecord(response.payload);
+            const snapshot = asOptionalObjectRecord(payload?.snapshot);
+            const features = asOptionalObjectRecord(payload?.features);
+            const fields = [
+              ...Object.entries(payload ?? {}).filter(([key]) => key !== "auth"),
+              ...Object.entries(snapshot ?? {}).map(([key, value]) => [`snapshot.${key}`, value]),
+              ...Object.entries(features ?? {}).map(([key, value]) => [`features.${key}`, value]),
+            ] as [string, unknown][];
+            const largestFields = Object.fromEntries(
+              fields
+                .filter(([, value]) => value !== undefined)
+                .map(([key, value]) => [key, Buffer.byteLength(JSON.stringify(value))] as const)
+                .toSorted((a, b) => b[1] - a[1])
+                .slice(0, 8),
+            );
+            trace("hello-write-start", Buffer.byteLength(JSON.stringify(response)), largestFields);
+          }
           let bytes: number;
           try {
             // Hello carries device tokens; compressed length must not leak them.
@@ -358,6 +405,9 @@ export function attachGatewayWsMessageHandler(params: GatewayWsMessageHandlerPar
           } catch (error) {
             diagnostics?.response("unavailable");
             throw error;
+          }
+          if (traceHello) {
+            trace("hello-write-callback", bytes);
           }
           recordHandshakeResponse(response.ok, bytes, performance.now() - sendStartedAt);
         };
@@ -394,6 +444,7 @@ export function attachGatewayWsMessageHandler(params: GatewayWsMessageHandlerPar
             .catch(() => {});
         };
 
+        let modelCatalogDeferred = false;
         const phaseContext = {
           handler: {
             ...params,
@@ -438,7 +489,13 @@ export function attachGatewayWsMessageHandler(params: GatewayWsMessageHandlerPar
           markHandshakeFailure,
           sendHandshakeErrorResponse,
           sendFrame: writeHandshakeResponse,
+          sendHelloBootstrap: socket.sendUncompressed
+            ? async (event) => {
+                await sendFrame(event, true);
+              }
+            : undefined,
           onHelloDelivered: () => {
+            modelCatalogDeferred = deferConnectModelCatalog(getClient(), scheduleModelCatalog);
             helloDelivered = true;
             flushQueuedHandshakeFrames();
           },
@@ -480,13 +537,9 @@ export function attachGatewayWsMessageHandler(params: GatewayWsMessageHandlerPar
                 }
                 connectPhase = "attach";
                 await attachAuthenticatedGatewayConnect(phaseContext, deviceAuthorized);
-                runDetachedConnectWork(
-                  () => publishConnectModelCatalog(params, authenticatedRequestDispatcher),
-                  (error) =>
-                    logGateway.debug(
-                      `connection model catalog unavailable: ${formatForLog(error)}`,
-                    ),
-                );
+                if (!modelCatalogDeferred) {
+                  scheduleModelCatalog();
+                }
               } finally {
                 if (rejectionWrite) {
                   await rejectionWrite;

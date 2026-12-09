@@ -20,7 +20,6 @@ import {
   type BoardProvider,
 } from "../../lib/board/provider.ts";
 import { updateBoardSessionView } from "../../lib/board/settings.ts";
-import { currentDisplayConfig } from "../../lib/config/config-state-model.ts";
 import {
   isGatewayCapabilityAdvertised,
   isGatewayMethodAdvertised,
@@ -488,85 +487,6 @@ export abstract class ChatPaneBoard extends ChatPaneHistory {
     );
     const normalized = normalizeSessionKeyForUiComparison(resolved);
     return normalized === "main" ? buildAgentMainSessionKey({ agentId: "main" }) : normalized;
-  }
-
-  protected refreshSwarmRoster(): void {
-    const context = this.context;
-    // Load before admission so mounting cannot retire the state captured by a held import.
-    void import("../../lib/sessions/swarm-roster.ts")
-      .then((swarm) => {
-        if (!this.isConnected || this.context !== context) {
-          return undefined;
-        }
-        return context.connectionBootstrap.run(
-          this,
-          async () => {
-            if (this.context === context) {
-              this.hydrateSwarmRoster(swarm);
-            }
-          },
-          { background: true },
-        );
-      })
-      .catch(() => undefined);
-  }
-
-  private hydrateSwarmRoster(swarm: typeof import("../../lib/sessions/swarm-roster.ts")): void {
-    const state = this.state;
-    const context = this.context;
-    if (!state || !this.presented || !this.isConnected) {
-      return;
-    }
-    const target = this.resolveChatReadTarget();
-    if (!target) {
-      this.swarm.hydrator?.dispose();
-      this.swarm.hydrator = null;
-      return;
-    }
-    const { sessionKey: parentKey, agentId } = target;
-    const client = state.client;
-    if (!client) {
-      return;
-    }
-    const sourceEpoch = state.connectionEpoch;
-    const isCurrent = () =>
-      this.context === context &&
-      this.state === state &&
-      this.presented &&
-      this.isConnected &&
-      state.client === client &&
-      state.connectionEpoch === sourceEpoch &&
-      parentKey === this.resolveChatReadTarget()?.sessionKey &&
-      agentId === this.resolveChatReadTarget()?.agentId;
-    this.swarm.enabled = swarm.isSwarmEnabledInConfig(
-      context.runtimeConfig ? currentDisplayConfig(context.runtimeConfig.state) : null,
-      agentId,
-    );
-    // The child roster also owns ordinary subagent waits, launch rows, and
-    // attention. Disabling swarm must not hide those recorded outcomes.
-    if (!state.connected) {
-      this.swarm.hydrator?.dispose();
-      this.swarm.hydrator = null;
-      return;
-    }
-    this.swarm.hydrator ??= new swarm.SwarmRosterHydrator();
-    this.swarm.hydrator.update({
-      sessions: context.sessions,
-      parentKey,
-      agentId,
-      sourceEpoch,
-      readParent: (refresh) =>
-        context.sessions
-          .describe(
-            {
-              key: parentKey,
-              ...(parseAgentSessionKey(parentKey) ? {} : { agentId }),
-            },
-            { client, refresh },
-          )
-          .then((result) => result.session ?? null),
-      currentRows: () => (isCurrent() ? (state.sessionsResult?.sessions ?? []) : []),
-    });
   }
 
   protected resolveBoardView(): ResolvedBoardView {

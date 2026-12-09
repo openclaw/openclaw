@@ -16,7 +16,7 @@ type QueuedBootstrapTask = {
 };
 
 /** Owns the queue and clears pending work when its connection ends. */
-export function createConnectionBootstrapCoordinator() {
+export function createConnectionBootstrapCoordinator(afterPaint?: (ready: () => void) => void) {
   let client: object | null = null;
   let active = 0;
   let foregroundRoute: string | null | undefined = null;
@@ -30,13 +30,30 @@ export function createConnectionBootstrapCoordinator() {
       foregroundPane.client !== client ||
       foregroundPane.sessionKey !== foregroundRoute);
 
+  let paintedPane: typeof foregroundPane;
+  let waitingForPaint: typeof foregroundPane;
   const drain = () => {
+    const pane = foregroundPane;
+    const paintPending = afterPaint && foregroundRoute !== null && pane && pane !== paintedPane;
+    if (paintPending && !foregroundPending() && waitingForPaint !== pane) {
+      waitingForPaint = pane;
+      afterPaint(() => {
+        if (foregroundPane === pane) {
+          paintedPane = pane;
+          drain();
+        }
+      });
+    }
     // The map owns both ordering and deduplication; route prerequisites can pass held bulk jobs.
     for (const [key, task] of tasks) {
-      if (!client || active >= MAX_CONNECTION_BOOTSTRAP_CONCURRENCY) {
+      if (
+        !client ||
+        active >=
+          (afterPaint && foregroundRoute !== null ? 1 : MAX_CONNECTION_BOOTSTRAP_CONCURRENCY)
+      ) {
         return;
       }
-      if (task.started || (foregroundPending() && task.background)) {
+      if (task.started || (task.background && (foregroundPending() || paintPending))) {
         continue;
       }
       task.started = true;
@@ -60,7 +77,7 @@ export function createConnectionBootstrapCoordinator() {
   const reset = () => {
     client = null;
     active = 0;
-    foregroundPane = undefined;
+    foregroundPane = paintedPane = waitingForPaint = undefined;
     for (const task of tasks.values()) {
       if (!task.started) {
         task.resolve();
@@ -101,7 +118,14 @@ export function createConnectionBootstrapCoordinator() {
       state: { sessionKey: string; client: object | null; ready: boolean } | null,
     ) {
       if (state && (foregroundRoute === undefined || state.sessionKey === foregroundRoute)) {
-        foregroundPane = { owner, ...state };
+        if (
+          foregroundPane?.owner !== owner ||
+          foregroundPane.sessionKey !== state.sessionKey ||
+          foregroundPane.client !== state.client ||
+          foregroundPane.ready !== state.ready
+        ) {
+          foregroundPane = { owner, ...state };
+        }
       } else if (!state && foregroundPane?.owner === owner) {
         foregroundPane = undefined;
       }

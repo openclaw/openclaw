@@ -20,25 +20,20 @@ import {
 } from "../../../utils/message-channel.js";
 import { resolveRuntimeServiceVersion } from "../../../version.js";
 import { verifyAgentRuntimeIdentityToken } from "../../agent-runtime-identity-token.js";
-import { prepareGatewayRecipientProfile } from "../../expected-profile.js";
-import { shouldUseGatewayOwnerProfile } from "../../gateway-owner-profile.js";
 import {
-  createAuthenticatedGitHubIdentitySync,
-  resolveTrustedEnterpriseGitHubAccountId,
-  resolveRepositoryConnectionIdentity,
-} from "../../github-user-identity.js";
+  buildAuthenticatedOperatorClientFields,
+  isAuthenticatedGatewayOperator,
+} from "../../authenticated-operator-client.js";
+import { prepareGatewayRecipientProfile } from "../../expected-profile.js";
+import { resolveTrustedEnterpriseGitHubAccountId } from "../../github-user-identity.js";
 import { getRemoteControlUiIngressContext } from "../../ingress-attribution.js";
 import {
   attachGatewayLocalUserIngress,
   prepareGatewayLocalUserIngress,
 } from "../../local-user-ingress.js";
-import { ADMIN_SCOPE, APPROVALS_SCOPE } from "../../method-scopes.js";
+import { APPROVALS_SCOPE } from "../../method-scopes.js";
 import { serializeEventPayload } from "../../node-registry.js";
-import { resolveOpenClawIdOwnerProfile } from "../../openclaw-id/owner-account.js";
-import { openclawIdSubjectRolePolicy } from "../../openclaw-id/tunnel-principal.js";
 import { isOperatorApprovalRuntimeToken } from "../../operator-approval-runtime-token.js";
-import { operatorRoleSubject } from "../../operator-role-enforcement.js";
-import { resolveOperatorRolePolicyForAssignment } from "../../operator-role-policy.js";
 import {
   buildPluginNodeCapabilityScopedHostUrl,
   indexPluginNodeCapabilitySurfaces,
@@ -52,10 +47,8 @@ import { resolveClientPresenceGuest, stageClientPresence } from "../client-prese
 import { truncateCloseReason } from "../close-reason.js";
 import type { GatewayWsClient } from "../ws-types.js";
 import {
-  capConnectionScopesByRole,
   rejectGatewayConnectOrigin,
   rejectUnavailableProfileConnect,
-  resolveEffectiveConnectionScopes,
   resolveGatewayConnectPolicyFailure,
 } from "./connect-admission.js";
 import { completeGatewayConnectDeviceTokens } from "./connect-device-tokens.js";
@@ -67,10 +60,10 @@ import {
   prepareGatewayConnectOperatorDeviceSource,
   rejectGatewayConnectOperatorAccess,
 } from "./connect-operator-access.js";
+import { resolveGatewayOperatorAdmission } from "./connect-operator-admission.js";
 import { attachPublicationTransport } from "./connect-publication-transport.js";
 import {
   createGatewayConnectProfileLifecycle,
-  resolveGatewayConnectProfileAdmission,
   scheduleGatewayConnectProfileSync,
 } from "./connect-user-profile.js";
 import type {
@@ -203,106 +196,32 @@ export async function attachAuthenticatedGatewayConnect(
     : undefined;
   const authenticatedUserIsTailscaleProvider = tailscaleLogin?.kind === "provider";
   const profileLifecycle = createGatewayConnectProfileLifecycle(context, state);
-  const repositoryIdentity = resolveRepositoryConnectionIdentity({
-    authResult,
-    authConfig: context.configSnapshot.gateway?.auth,
-    config: context.configSnapshot,
-    requestHeaders: context.handler.upgradeReq.headers,
+  const admission = await resolveGatewayOperatorAdmission({
+    context,
+    state,
+    authenticatedUserId,
+    shouldTrackPresence,
     assertCurrent: profileLifecycle.assertCurrent,
+    onUnavailable: (error) => rejectUnavailableProfileConnect(context, error),
+    onProfileResolved: (authority) => completeGatewayConnectDeviceTokens(state, authority),
   });
-  const resolveAuthenticatedGitHubIdentity = createAuthenticatedGitHubIdentitySync({
-    repositoryIdentity,
-    authResult,
-    authConfig: context.configSnapshot.gateway?.auth,
-    config: context.configSnapshot,
-    requestHeaders: context.handler.upgradeReq.headers,
-    assertCurrent: profileLifecycle.assertCurrent,
-    recordTiming: context.recordAttachTiming,
-  });
-  const rolesConfigured = Boolean(context.configSnapshot.gateway?.roles?.default);
-  // Only an owner-bound ingress grant receives the shared owner role bypass;
-  // an OpenClaw ID owner device is the Gateway owner.
-  const openclawIdPrincipal =
-    remoteIngressPrincipal?.openclawIdPrincipal ??
-    (authMethod === "trusted-proxy" ? authResult.openclawId : undefined);
-  const operatorOwner =
-    role === "operator" &&
-    (authMethod === "token" ||
-      authMethod === "password" ||
-      remoteIngressPrincipal?.operatorRoleActor.kind === "system" ||
-      openclawIdPrincipal?.kind === "owner");
-  // An owner device whose OpenClaw ID account is linked to a profile arrives as that person;
-  // it keeps operatorOwner (from its certificate) and skips role policy like any owner device.
-  const linkedOwnerProfile =
-    role === "operator" && !remoteIngressPrincipal && openclawIdPrincipal?.kind === "owner"
-      ? await resolveOpenClawIdOwnerProfile().catch((error: unknown) => {
-          logWsControl.warn(
-            `OpenClaw ID owner profile lookup failed conn=${connId}; using the shared owner: ${formatForLog(error)}`,
-          );
-          return null;
-        })
-      : null;
-  // Authenticated inputs need durable identity even when their presence is omitted.
-  const ownerProfileExpected =
-    (shouldTrackPresence || (authMethod !== undefined && authMethod !== "none")) &&
-    shouldUseGatewayOwnerProfile({
-      role,
-      authenticatedUserId,
-      authMethod,
-      rolesConfigured,
-      openclawIdOwner: openclawIdPrincipal?.kind === "owner" && !linkedOwnerProfile,
-    });
-  const effectiveScopes = remoteIngressPrincipal
-    ? deviceScopes
-    : authResult.delegation
-      ? [...authResult.delegation.scopes]
-      : resolveEffectiveConnectionScopes({
-          role,
-          deviceScopes,
-          verifiedIdentity: state.authPolicy.verifiedIdentity,
-          identityScopes: context.configSnapshot.gateway?.auth?.identityScopes,
-          upgradeReq: context.handler.upgradeReq,
-        });
-  const identityStartedAt = performance.now();
-  const profileAdmission = remoteIngressPrincipal
-    ? { ok: true as const, prepared: undefined }
-    : await resolveGatewayConnectProfileAdmission({
-        context,
-        state,
-        ownerProfileExpected,
-        connectionScopes: effectiveScopes,
-        linkedOwnerProfile,
-        authenticatedUserId,
-        requestHeaders: context.handler.upgradeReq.headers,
-        resolveAuthenticatedGitHubIdentity,
-        assertCurrent: profileLifecycle.assertCurrent,
-      });
-  context.recordAttachTiming?.("identityMs", identityStartedAt);
-  if (!profileAdmission.ok) {
+  if (!admission) {
     return;
   }
-  context.setConnectPhase?.("registration");
-  const preparedProfile = profileAdmission.prepared;
-  await completeGatewayConnectDeviceTokens(state, preparedProfile?.authority);
-  const authenticatedUserProfile =
-    remoteIngressPrincipal?.authenticatedUserProfile ?? preparedProfile?.profile;
-  // Identity-derived scopes must be capped only after their durable profile is known.
-  // Configured roles fail closed if profile storage or provider verification is unavailable.
-  const scopesStartedAt = performance.now();
-  const rolePolicy = remoteIngressPrincipal
-    ? remoteIngressPrincipal.operatorRolePolicy
-    : role === "operator" && !operatorOwner
-      ? openclawIdSubjectRolePolicy(openclawIdPrincipal, () =>
-          resolveOperatorRolePolicyForAssignment(
-            authenticatedUserProfile?.profileId,
-            preparedProfile?.authority.role ?? null,
-            context.configSnapshot,
-            preparedProfile?.authority.githubLogin ?? null,
-            operatorRoleSubject(preparedProfile?.authority),
-          ),
-        )
-      : undefined;
-  const { scopes, roleCappedScopes } = capConnectionScopesByRole(effectiveScopes, rolePolicy);
+  const {
+    repositoryIdentity,
+    resolveAuthenticatedGitHubIdentity,
+    operatorOwner,
+    linkedOwnerProfile,
+    ownerProfileExpected,
+    preparedProfile,
+    authenticatedUserProfile,
+    rolePolicy,
+    scopes,
+    roleCappedScopes,
+    scopesStartedAt,
+    openclawIdPrincipal,
+  } = admission;
   state.scopes = scopes;
   connectParams.scopes = scopes;
   if (role === "operator" && authenticatedUserId) {
@@ -394,11 +313,7 @@ export async function attachAuthenticatedGatewayConnect(
   }
   // Record the authenticated ingress after device and role scope restrictions.
   // Later turns must not infer management authority from names or session routing.
-  const authenticatedOperator =
-    role === "operator" && authMethod !== undefined && authMethod !== "none";
-  const authenticatedControlUi =
-    authenticatedOperator && connectParams.client.id === GATEWAY_CLIENT_IDS.CONTROL_UI;
-  const controlUiAdmin = authenticatedControlUi && scopes.includes(ADMIN_SCOPE);
+  const authenticatedOperator = isAuthenticatedGatewayOperator(role, authMethod);
   const internal: NonNullable<GatewayWsClient["internal"]> = {
     ...(isLocalClient ? { isLocalClient: true as const } : {}),
     ...(isLocalBackendClient ? { localBackendClient: true as const } : {}),
@@ -406,9 +321,6 @@ export async function attachAuthenticatedGatewayConnect(
       ? { openclawIdPeerKey: context.handler.ingressAttribution.peerKey }
       : {}),
     ...(openclawIdPrincipal ? { openclawIdPrincipal } : {}),
-    ...(authenticatedOperator ? { authenticatedOperator: true as const } : {}),
-    ...(authenticatedControlUi ? { authenticatedControlUi: true as const } : {}),
-    ...(controlUiAdmin ? { controlUiAdmin: true as const } : {}),
     ...(roleCappedScopes ? { roleCappedScopes } : {}),
     ...(trustedAgentRuntimeIdentity ? { agentRuntimeIdentity: trustedAgentRuntimeIdentity } : {}),
     ...(remoteIngressPrincipal
@@ -428,8 +340,15 @@ export async function attachAuthenticatedGatewayConnect(
     if (source === undefined) {
       return;
     }
-    internal.operatorDeviceTokenIdentity = source;
-    internal.operatorDeviceScopeCeiling = device ? Object.freeze([...deviceScopes]) : undefined;
+    Object.assign(
+      internal,
+      buildAuthenticatedOperatorClientFields({
+        clientId: connectParams.client.id,
+        scopes,
+        deviceSource: source,
+        deviceScopes: device ? deviceScopes : undefined,
+      }),
+    );
     registrationStartedAt += performance.now() - sourceStartedAt;
   }
   const prepareLocalUserIngress = (profile = authenticatedUserProfile) =>

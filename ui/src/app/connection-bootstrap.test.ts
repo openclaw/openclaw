@@ -81,6 +81,31 @@ describe("connection bootstrap coordinator", () => {
     expect(runDuplicate).toHaveBeenCalledOnce();
   });
 
+  it("waits for the selected pane to paint and drains background reads serially", async () => {
+    const paintCallbacks: Array<() => void> = [];
+    const coordinator = createConnectionBootstrapCoordinator((ready) => paintCallbacks.push(ready));
+    const client = {};
+    const pane = {};
+    const sessionKey = "agent:main:selected";
+    coordinator.setForegroundRoute(sessionKey);
+    coordinator.synchronize({ client, connected: true });
+    const first = Promise.withResolvers<void>();
+    const readFirst = vi.fn(() => first.promise);
+    const readSecond = vi.fn(async () => {});
+    const one = coordinator.run("sidebar", readFirst, { background: true });
+    const two = coordinator.run("roster", readSecond, { background: true });
+    coordinator.setForegroundPane(pane, { sessionKey, client, ready: true });
+    coordinator.setForegroundPane(pane, { sessionKey, client, ready: true });
+    expect(paintCallbacks).toHaveLength(1);
+    expect(readFirst).not.toHaveBeenCalled();
+    paintCallbacks[0]!();
+    expect(readFirst).toHaveBeenCalledOnce();
+    expect(readSecond).not.toHaveBeenCalled();
+    first.resolve();
+    await Promise.all([one, two]);
+    expect(readSecond).toHaveBeenCalledOnce();
+  });
+
   it("pauses only background work until the selected transcript is authoritative, then drains it in order", async () => {
     const { coordinator, started, enqueue } = setup();
     const client = {};

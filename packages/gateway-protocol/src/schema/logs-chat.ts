@@ -490,6 +490,16 @@ export const ChatSendParamsSchema = closedObject({
   // branch leaf (null = authoritative empty transcript). Steer sends ignore it;
   // the Gateway steers the session's direct run or starts a turn when idle.
   expectedLeafEntryId: Type.Optional(Type.Union([NonEmptyString, Type.Null()])),
+  earlyAdmission: Type.Optional(
+    closedObject({
+      lastSeenMessageId: NonEmptyString,
+      followUpMode: Type.Union([
+        Type.Literal("queue"),
+        Type.Literal("steer"),
+        Type.Literal("interrupt"),
+      ]),
+    }),
+  ),
   expectedSessionRoutingContract: Type.Optional(NonEmptyString),
   expectedPermissionMode: Type.Optional(Type.Union([SessionPermissionModeSchema, Type.Null()])),
   expectedToolOverrides: Type.Optional(Type.Union([SessionToolOverridesSchema, Type.Null()])),

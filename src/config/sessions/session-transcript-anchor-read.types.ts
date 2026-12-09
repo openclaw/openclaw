@@ -16,6 +16,7 @@ export type SessionTranscriptAnchorFacts = {
   anchors: TranscriptEntryAnchor[];
   /** The requested leaf is the active leaf or one of its ancestors; `null` only when empty. */
   onActivePath?: boolean;
+  activeLeafEntryId?: string | null;
   session?: { sessionId: string; lifecycleRevision?: string };
   header?: unknown;
   watermark?: SessionTranscriptWatermark;

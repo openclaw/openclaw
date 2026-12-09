@@ -3,11 +3,11 @@ import { onSettled, Show, untrack } from "solid-js";
 import { formatDocumentTitle, isSettingsTakeover, pageTitleForRoute } from "../app-navigation.ts";
 import { isSessionRouteId } from "../app-route-paths.ts";
 import type { RouteId } from "../app-routes.ts";
+import type { AppSidebarElement } from "../components/app-sidebar.tsx";
 import "../components/app-topbar-solid.tsx";
 import "../components/assistant-panel-solid.tsx";
-import type { AppSidebarElement } from "../components/app-sidebar.tsx";
-import "../components/resizable-divider.ts";
 import type { CommandPaletteTargetDetail } from "../components/command-palette-contract.ts";
+import "../components/resizable-divider.ts";
 import { askBrandLabel } from "../components/theme-brand-label.ts";
 import { normalizeAgentLabel } from "../lib/agents/display.ts";
 import { createIdleImport } from "../lib/idle-import.ts";
@@ -32,8 +32,8 @@ import {
 } from "./app-shell-gateway.ts";
 import { ShellNavigationOwner, type ShellNavigationHost } from "./app-shell-navigation.ts";
 import { ShellPresentation } from "./app-shell-presentation.ts";
-import "./app-shell-locale-recovery.ts";
 import { createShellViewCallbacks } from "./app-shell-view-callbacks.ts";
+import "./app-shell-locale-recovery.ts";
 import { readShellView, type ShellView } from "./app-shell-view-state.ts";
 import { ApplicationShell, type ShellViewHost } from "./app-shell-view.tsx";
 import type { ApplicationRuntime } from "./bootstrap.ts";
@@ -43,6 +43,7 @@ import type { SolidReadinessShell } from "./control-ui-readiness-solid.ts";
 import type { ControlUiReadiness, ControlUiReadinessOutlet } from "./control-ui-readiness.ts";
 import { createGatewayControlUiReloadOptions } from "./gateway-control-ui-reload.ts";
 import { gatewayPresentationScope } from "./gateway-presentation-scope.ts";
+import { usesBrowserDrawer } from "./mobile-nav-layout.ts";
 import { postNativeNavState, type NativeNavState } from "./native-nav-state.ts";
 import { isNativeEmbedHost } from "./native-web-chrome.ts";
 import { resolveOnboardingMode } from "./onboarding-mode.ts";
@@ -51,7 +52,7 @@ import { changedServerUiPrefs } from "./server-prefs-intent.ts";
 import { isApplyingServerUiPrefs, pushServerUiPrefs } from "./server-prefs.ts";
 import { setSettingsChangeListener } from "./settings.ts";
 import { ShellLayoutOwner } from "./shell-layout-owner.ts";
-import { retryStaleChunkReloadWhenReachable } from "./stale-chunk-reload.ts";
+import { scheduleStaleChunkReload } from "./stale-chunk-reload.ts";
 
 export class ShellOwner
   extends ShellPresentation
@@ -271,7 +272,7 @@ export class ShellOwner
       watch(context.theme);
       watch(context.runtimeConfig, () => {
         void this.shellGateway
-          .ensureRuntimeConfig(context.gateway.snapshot, context.runtimeConfig)
+          .ensureRuntimeConfig(context.gateway.snapshot, context.runtimeConfig, true)
           .catch(() => undefined);
         void this.shellGateway.reconcileServerUiPrefs(context.runtimeConfig);
       });
@@ -445,8 +446,8 @@ export class ShellOwner
     if (!context) {
       return Promise.resolve(false);
     }
-    return retryStaleChunkReloadWhenReachable({
-      timeoutMs: 0,
+    return scheduleStaleChunkReload({
+      joinPending: true,
       ...createGatewayControlUiReloadOptions(
         context.gateway,
         () => this.context === context && context.overlays.snapshot.controlUiRefreshRequired,
@@ -553,6 +554,21 @@ export class ShellOwner
   }
 
   private syncNavigationPresentation(state: ShellView): void {
+    const sessions = state.context.sessions;
+    sessions.setAutomaticRosterDeferred?.(
+      state.sessionRoute &&
+        state.navigationSurfaceHidden &&
+        usesBrowserDrawer(state.mobileNavLayout),
+    );
+    if (
+      state.sessionRoute &&
+      this.activeSessionKey &&
+      (state.navigationSurfaceHidden || state.nativeEmbed || state.navCollapsed)
+    ) {
+      sessions.setEventViewKeys?.([this.activeSessionKey]);
+    } else {
+      sessions.setEventViewKeys?.(null);
+    }
     this.mobileGatewayStatus = state.mobileGatewayStatus;
     // Routes choose the canvas; drawer commits only change its native scrim.
     const shell = this.shellElement?.isConnected === true ? this.shellElement.classList : undefined;

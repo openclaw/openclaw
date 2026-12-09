@@ -17,6 +17,11 @@ export function sessionRowEncodingBytes(row: SessionRow): number {
   return (encodings.get(row)?.json.length ?? 0) * 2;
 }
 
+/** Hashing can reuse existing JSON without adding an encoding to the retained row cache. */
+export function readSessionRowJson(row: SessionRow): string {
+  return encodings.get(row)?.json ?? JSON.stringify(row);
+}
+
 /** Only the immutable presentation is encoded; recipient-specific wrappers stay private. */
 export function serializeSessionRow(row: SessionRow): string {
   let encoded = encodings.get(row);

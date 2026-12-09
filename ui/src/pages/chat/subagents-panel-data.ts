@@ -242,6 +242,7 @@ export class SubagentsPanelData {
     if (this.children) {
       return;
     }
+    this.context.sessions.setEventDiscoveryPanel?.(this, true);
     this.scope = scope;
     const generation = this.generation;
     this.loading = true;
@@ -269,8 +270,17 @@ export class SubagentsPanelData {
       scope,
       this.children,
     );
-    this.children.start();
-    void this.readNative();
+    const children = this.children;
+    void this.context.connectionBootstrap.run(
+      children,
+      async () => {
+        if (this.current(generation) && this.children === children) {
+          children.start();
+          await this.readNative();
+        }
+      },
+      { background: true },
+    );
   }
 
   async retryPage(): Promise<void> {
@@ -878,6 +888,7 @@ export class SubagentsPanelData {
   }
 
   private retire(hidden = false): void {
+    this.context.sessions.setEventDiscoveryPanel?.(this, false);
     if (
       hidden &&
       this.scope &&
@@ -909,7 +920,10 @@ export class SubagentsPanelData {
     this.nativeRead = null;
     this.nativeSnapshot = undefined;
     this.nativeError = null;
-    this.children?.dispose();
+    if (this.children) {
+      this.context.connectionBootstrap.cancelQueued(this.children);
+      this.children.dispose();
+    }
     this.children = null;
     this.depths.clear();
     this.scope = null;

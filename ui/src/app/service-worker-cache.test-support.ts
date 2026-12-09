@@ -153,7 +153,7 @@ export function createFetchServiceWorker(
       addEventListener: (type: string, listener: (event: ServiceWorkerFetchEventStub) => void) =>
         listeners.set(type, listener),
       location: new URL("sw.js", scope),
-      registration: { scope },
+      registration: { scope, update: vi.fn(async () => {}) },
       navigator,
       skipWaiting,
       clients: {

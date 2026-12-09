@@ -76,7 +76,6 @@ export function createChatPaneView(runtime: ChatPaneRuntime) {
     runtime.progressVisibility,
     runtime.dashboardPresentation,
     runtime.sessionCreation,
-    runtime.swarm,
     runtime.boardPresentation,
     runtime.pendingPanelToggles,
     runtime.workspaceConflicts,
@@ -311,10 +310,6 @@ export function createChatPaneView(runtime: ChatPaneRuntime) {
           subscribe: subscribeQueuedMessageEdit,
           equality: "revision",
         });
-      const swarm = createMemo(() => {
-        const hydrator = runtime.swarm.hydrator;
-        return hydrator ? projectOwner(hydrator, (owner) => owner) : undefined;
-      });
       const board = createMemo(() => {
         const provider = runtime.boardPresentation.provider;
         return provider
@@ -395,7 +390,6 @@ export function createChatPaneView(runtime: ChatPaneRuntime) {
           controlCommand.read();
           attachments.read();
           queuedEdit?.read();
-          swarm()?.read();
           board().forEach((source) => source.read());
           i18nRevision();
           sources.forEach((source) => source?.read());

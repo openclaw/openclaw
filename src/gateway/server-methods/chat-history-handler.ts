@@ -152,6 +152,10 @@ export async function handleChatHistoryRequest({
     const { selectedSession, entry, readCurrentSharing, readTranscriptOwner, rowProjection } =
       selection;
     const { cfg, agentId: sessionAgentId, storePath, canonicalKey } = selectedSession;
+    // A small cold-open transcript request is followed by the revisioned chat.metadata
+    // read. Do not let the command catalog dominate that first snapshot.
+    const compactStartup =
+      method === "chat.startup" && controlUi && maxBytes !== undefined && maxBytes <= 12 * 1024;
     const readStartupProjection = () =>
       measureDiagnosticsTimelineSpan(
         `gateway.${method}.startup_projection`,
@@ -161,7 +165,7 @@ export async function handleChatHistoryRequest({
               agentId: sessionAgentId,
               sessionKey: canonicalKey,
               sessionEntry: entry,
-              readPolicy: method === "chat.history" ? "ready" : "current",
+              readPolicy: method === "chat.history" || compactStartup ? "ready" : "current",
             });
           } catch (error) {
             context.logGateway.debug(
@@ -250,7 +254,8 @@ export async function handleChatHistoryRequest({
       return;
     }
     const startupProjection = await (startupProjectionPromise ?? readStartupProjection());
-    const startupMetadata = method === "chat.startup" ? startupProjection?.metadata : undefined;
+    const startupMetadata =
+      method === "chat.startup" && !compactStartup ? startupProjection?.metadata : undefined;
     const { pendingInputs, inputReceipts, inputConsumptions, hasCompatibleQueue } =
       await readChatHistoryPendingInputs(
         { agentId: sessionAgentId, sessionKey: canonicalKey, sessionId, storePath },
@@ -304,6 +309,9 @@ export async function handleChatHistoryRequest({
           ? { sessionInfo: undefined, sessionInfoSnapshotAt: projected.sessionInfo?.snapshotAt }
           : {}),
       };
+    };
+    const respondHistory = (payload: Parameters<typeof presentHistory>[0]) => {
+      respond(true, presentHistory(payload));
     };
     const readActiveRun = (read: SessionRowReadView) =>
       resolveVisibleActiveSessionRunState({
@@ -545,7 +553,7 @@ export async function handleChatHistoryRequest({
               ...(boundedInFlightRun ? { inFlightRun: boundedInFlightRun } : {}),
               ...(startupMetadata ? { metadata: startupMetadata } : {}),
             };
-            respond(true, presentHistory(payload));
+            respondHistory(payload);
             return undefined;
           });
         };
@@ -617,7 +625,7 @@ export async function handleChatHistoryRequest({
               ((await retainedTranscript.verifyRetainedState?.()) ?? true),
             requireCurrentSession: retainedTranscript.requireCurrentSession === true,
             sharing: currentSharing,
-            publish: () => respond(true, presentHistory(payload)),
+            publish: () => respondHistory(payload),
           });
       }
       // Hand the authorized live snapshot directly to the replacement socket's event stream.
@@ -642,7 +650,7 @@ export async function handleChatHistoryRequest({
           target,
         );
       }
-      respond(true, presentHistory(payload));
+      respondHistory(payload);
       return undefined;
     };
     const presentPage = (page: PreparedPage) =>

@@ -426,3 +426,20 @@ it("keeps the selected descendant's root visible beyond the first sidebar page",
     ancestor.key,
   );
 });
+
+it("does not hydrate a selected collapsed branch until expansion", () => {
+  const row = sessionRow("selected", {
+    visuallyActive: true,
+    childLoadParentKeys: ["selected", "nested"],
+  });
+  const host = {
+    sidebarAgentsMode: "selected",
+    expandedAgentId: () => "main",
+    mainSessionRow: () => null,
+    isSessionChildrenExpanded: (session: SidebarRecentSession) =>
+      projection.children.isExpanded(session.key),
+  } as Parameters<SidebarSessionProjection["childSessionParents"]>[1];
+  expect(projection.childSessionParents([row], host)).toEqual(new Set());
+  projection.children.toggle(row.key);
+  expect(projection.childSessionParents([row], host)).toEqual(new Set(["selected", "nested"]));
+});

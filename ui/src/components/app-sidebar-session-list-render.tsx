@@ -268,13 +268,20 @@ export function renderSessionListFrame(
       onDragLeave={(event: DragEvent) => host().sessionOrganizer.handleSessionListDragLeave(event)}
       onDrop={(event: DragEvent) => host().sessionOrganizer.handleSessionListDrop(event)}
     >
-      {host().sessionData.sessionsStartingUp && !host().sidebarSnapshot ? (
+      {(host().sessionData.sessionsStartingUp ||
+        (host().sessionData.sessionsLoading && !host().sessionData.sessionsResult)) &&
+      !host().sidebarSnapshot ? (
         <div
           class="sidebar-session-empty-hint sidebar-session-empty-hint--startup"
           role="status"
           aria-live="polite"
         >
-          <span class="btn__spinner" aria-hidden="true" /> {t("agentStartup.short")}
+          <span class="btn__spinner" aria-hidden="true" />{" "}
+          {t(
+            host().sessionData.sessionsStartingUp
+              ? "agentStartup.short"
+              : "terminal.loadingSessions",
+          )}
         </div>
       ) : undefined}
       <For each={homeLoadKeys()}>{(key) => renderChildSessionLoadError(host, key)}</For>

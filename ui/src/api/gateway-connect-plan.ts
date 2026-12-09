@@ -80,7 +80,9 @@ export type GatewayBrowserConnectOptions = {
   mode?: GatewayClientMode;
   instanceId?: string;
   scopes?: string[];
+  deferModelCatalog?: boolean;
   modelCatalog?: ConnectParams["modelCatalog"];
+  knownModelCatalogRevision?: ConnectParams["knownModelCatalogRevision"];
 };
 
 export const CONTROL_UI_OPERATOR_ROLE = "operator";
@@ -217,7 +219,9 @@ export async function buildBrowserGatewayConnectPlan({
   };
   // Native devices retain their signing key and grants in the app. Never mint
   // a browser identity or persist hello credentials for this connection path.
+  console.info("b19f identity-start " + Date.now());
   const deviceIdentity = nativeAuth ? null : await loadOrCreateDeviceIdentity().catch(() => null);
+  console.info("b19f identity-end " + Date.now());
   if (deviceIdentity) {
     selectedAuth = selectAuth({ role, deviceId: deviceIdentity.deviceId });
   }
@@ -256,7 +260,9 @@ export async function buildBrowserGatewayConnectPlan({
       token: selectedAuth.signatureToken ?? null,
       nonce,
     });
+    console.info("b19f sign-start " + Date.now());
     const signature = await signDevicePayload(deviceIdentity.privateKey, payload);
+    console.info("b19f sign-end " + Date.now());
     device = {
       id: deviceIdentity.deviceId,
       publicKey: deviceIdentity.publicKey,
@@ -283,6 +289,16 @@ export async function buildBrowserGatewayConnectPlan({
         get modelCatalog() {
           return opts.modelCatalog;
         },
+        get deferModelCatalog() {
+          return (
+            (client.mode === GATEWAY_CLIENT_MODES.WEBCHAT ||
+              client.id === GATEWAY_CLIENT_NAMES.WEBCHAT_UI) &&
+            opts.deferModelCatalog
+          );
+        },
+        get knownModelCatalogRevision() {
+          return opts.knownModelCatalogRevision;
+        },
         serverCapabilities,
         caps: [
           "agent-kind",
@@ -291,6 +307,7 @@ export async function buildBrowserGatewayConnectPlan({
           "terminal-session-metadata",
           "terminal-upload-path-style",
           "tool-events",
+          "compact-tool-events",
           "chat-only-assistant-text",
           "chat-queue-status",
           "hello-health-on-demand",

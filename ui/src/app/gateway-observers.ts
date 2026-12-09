@@ -1,5 +1,7 @@
+import { parseAgentSessionKeyParts } from "@openclaw/session-url-contract";
 import type {
   ModelCatalogTarget,
+  ModelsListResult,
   ModelsSnapshotEvent,
 } from "../../../packages/gateway-protocol/src/index.js";
 import type { EventLogEntry } from "../api/event-log.ts";
@@ -10,9 +12,17 @@ import {
   clearCronInventory,
   receiveCronInventoryEvent,
 } from "../lib/cron/inventory-connection.ts";
-import { invalidateModelAuthStatusRequests } from "../lib/model-auth-request-state.ts";
+import {
+  invalidateModelAuthStatusRequests,
+  modelAuthEventInvalidates,
+} from "../lib/model-auth-request-state.ts";
 import {
   clearModelCatalogCache,
+  modelCatalogEventInvalidation,
+  modelCatalogKey,
+  modelCatalogParams,
+  releaseModelCatalogSnapshot,
+  subscribeModelCatalogCache,
   beginModelCatalogSnapshot,
   publishModelCatalogResult,
   type ModelCatalogRead,
@@ -114,6 +124,30 @@ export function createGatewayMetadataObserver(
 ) {
   let target: ModelCatalogTarget | undefined;
   let read: ModelCatalogRead | undefined;
+  let retained:
+    | {
+        targetKey: string;
+        identity: string;
+        scope: ModelCatalogReadScope;
+        revision: string;
+        catalog: ModelsListResult;
+      }
+    | undefined;
+  let offeredRevision: string | undefined;
+  let stopObserving: (() => void) | undefined;
+  const identityKey = ({ client, hello }: ApplicationGatewaySnapshot) => {
+    const auth = hello?.auth;
+    return client && auth?.recoveryScope
+      ? JSON.stringify([
+          client.gatewayUrl,
+          auth.recoveryScope,
+          auth.role,
+          auth.scopes,
+          auth.profileActivityViewerId,
+          auth.sessionCap,
+        ])
+      : undefined;
+  };
   const targetKey = (value: ModelCatalogTarget) =>
     JSON.stringify(
       "shortId" in value
@@ -122,13 +156,36 @@ export function createGatewayMetadataObserver(
     );
   return {
     captureTarget(value: ModelCatalogTarget | undefined) {
+      const key = value && targetKey(value);
+      // Early transport adoption may recapture the same target immediately
+      // before hello. Do not forget the token already put on that socket.
+      if (!target || targetKey(target) !== key) {
+        offeredRevision = undefined;
+      }
+      if (!key || (retained && retained.targetKey !== key)) {
+        retained = undefined;
+      }
       target = value;
       return value;
     },
+    offerRevision() {
+      offeredRevision = retained?.revision;
+      return offeredRevision;
+    },
     synchronize(previous: ApplicationGatewaySnapshot, next: ApplicationGatewaySnapshot): boolean {
+      if (
+        previous.client !== next.client ||
+        (next.phase !== "connected" && !next.hello) ||
+        (next.phase === "connected" &&
+          ((retained && retained.identity !== identityKey(next)) ||
+            (previous.selfUser?.id !== undefined && previous.selfUser.id !== next.selfUser?.id)))
+      ) {
+        retained = undefined;
+      }
       if (next.phase !== "connected") {
         target = undefined;
         read = undefined;
+        offeredRevision = undefined;
       }
       const connectionChanged = previous.client !== next.client || previous.hello !== next.hello;
       if (
@@ -137,6 +194,10 @@ export function createGatewayMetadataObserver(
           previous.selfUser?.id !== next.selfUser?.id ||
           (previous.phase === "connected" && next.phase !== "connected"))
       ) {
+        // Clearing the active cache at a transport boundary must not evict the
+        // conditional basis. It is never visible again without a current receipt.
+        stopObserving?.();
+        stopObserving = undefined;
         invalidateUserPreferences(previous.client);
         clearCronInventory(previous.client);
         invalidateModelAuthStatusRequests(previous.client);
@@ -148,6 +209,15 @@ export function createGatewayMetadataObserver(
       }
       if (next.client && next.hello && next.phase === "connected") {
         bindCronInventory(next.client, next.hello);
+        stopObserving ??= subscribeModelCatalogCache(next.client, (update) => {
+          if (
+            retained &&
+            update.type === "invalidated" &&
+            update.matches(retained.scope, modelCatalogKey(modelCatalogParams(retained.scope)))
+          ) {
+            retained = undefined;
+          }
+        });
       }
       if (
         !next.client ||
@@ -164,17 +234,53 @@ export function createGatewayMetadataObserver(
             ? resolveUiConversationIdentity({ hello }, target.sessionKey, target.agentId)
             : {}
           : undefined;
-      read = target ? beginModelCatalogSnapshot(client, scope) : undefined;
+      read = target
+        ? beginModelCatalogSnapshot(
+            client,
+            scope,
+            offeredRevision !== undefined,
+            client.defersModelCatalog && scope?.sessionKey
+              ? (releasingRead) => {
+                  if (client.hello !== hello) {
+                    releaseModelCatalogSnapshot(releasingRead);
+                    return;
+                  }
+                  void client.request<{ released: boolean }>("models.snapshot.release").then(
+                    ({ released }) => {
+                      if (!released) {
+                        releaseModelCatalogSnapshot(releasingRead);
+                      }
+                    },
+                    () => releaseModelCatalogSnapshot(releasingRead),
+                  );
+                }
+              : undefined,
+          )
+        : undefined;
       return true;
     },
     receive(
       event: GatewayEventFrame,
-      host: UiSessionDefaultsHost & Pick<ApplicationGatewaySnapshot, "client">,
+      host: ApplicationGatewaySnapshot & UiSessionDefaultsHost,
     ): GatewayEventFrame | undefined {
       if (host.client) {
         receiveCronInventoryEvent(host.client, event);
       }
       if (event.event !== "models.snapshot") {
+        const affectedScope = retained?.scope ?? read?.scope;
+        if (
+          event.event === "config.changed" ||
+          modelAuthEventInvalidates(event, affectedScope?.agentId) ||
+          modelCatalogEventInvalidation(event, affectedScope)
+        ) {
+          retained = undefined;
+          if (read) {
+            releaseModelCatalogSnapshot(read);
+            read = undefined;
+          }
+        } else if (event.event === "sessions.changed") {
+          retained = undefined;
+        }
         return event;
       }
       const currentRead = read;
@@ -194,7 +300,49 @@ export function createGatewayMetadataObserver(
             publication.scope.agentId,
           )
         : publication.scope;
+      const identity = identityKey(host);
+      if ("unchanged" in publication) {
+        if (
+          !retained ||
+          !identity ||
+          retained.identity !== identity ||
+          offeredRevision !== publication.revision ||
+          retained.revision !== publication.revision ||
+          modelCatalogKey(modelCatalogParams(retained.scope)) !==
+            modelCatalogKey(modelCatalogParams(scope))
+        ) {
+          retained = undefined;
+          releaseModelCatalogSnapshot(currentRead);
+          return undefined;
+        }
+        const accepted = publishModelCatalogResult(currentRead, scope, retained.catalog);
+        if (!accepted) {
+          retained = undefined;
+          releaseModelCatalogSnapshot(currentRead);
+        }
+        return accepted ? { ...event, payload: { ...publication, scope } } : undefined;
+      }
+      const canonical =
+        !("shortId" in target) &&
+        (target.sessionKey
+          ? Boolean(parseAgentSessionKeyParts(target.sessionKey)) &&
+            scope.sessionKey === target.sessionKey
+          : Boolean(target.agentId) && scope.agentId === target.agentId);
+      retained =
+        identity && canonical && publication.revision && !publication.catalog.refreshFailed
+          ? {
+              targetKey: targetKey(target),
+              identity,
+              scope,
+              revision: publication.revision,
+              catalog: publication.catalog,
+            }
+          : undefined;
       const accepted = publishModelCatalogResult(currentRead, scope, publication.catalog);
+      if (!accepted) {
+        retained = undefined;
+        releaseModelCatalogSnapshot(currentRead);
+      }
       return accepted ? { ...event, payload: { ...publication, scope } } : undefined;
     },
   };

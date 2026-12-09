@@ -285,6 +285,9 @@ it("counts accepted event bytes per socket with bounded names and live operator 
 });
 
 it("keeps public worker sockets off the legacy challenge and plugin surface", async () => {
+  vi.useFakeTimers();
+  socket = makeSocket({ ping: true });
+  socket.ping?.mockImplementation((_data, _mask, callback) => callback?.());
   const previous = {
     connId: "worker-previous",
     connect: { client: { id: "openclaw-worker", mode: "worker" }, role: "worker" },
@@ -337,7 +340,12 @@ it("keeps public worker sockets off the legacy challenge and plugin surface", as
   expect(previous.socket.terminate).toHaveBeenCalledOnce();
   expect(new Set(clients)).toEqual(new Set([client]));
   expect(attachMessage).not.toHaveBeenCalled();
-  socket.emit("close", 1000, Buffer.alloc(0));
+  vi.advanceTimersByTime(49_999);
+  expect(socket.ping).toHaveBeenCalledOnce();
+  expect(socket.terminate).not.toHaveBeenCalled();
+  vi.advanceTimersByTime(1);
+  expect(socket.terminate).toHaveBeenCalledOnce();
+  socket.emit("close", 1006, Buffer.alloc(0));
   expect(buildRequestContext).not.toHaveBeenCalled();
   expect(gatewayBudget.release).toHaveBeenCalledWith("203.0.113.10");
 });
@@ -467,13 +475,62 @@ it.each([
     socket.emit("pong");
     expect(touchPresence).toHaveBeenCalledWith("ping-client");
   }
-  vi.advanceTimersByTime(delayed ? 2_000 : 25_000);
+  vi.advanceTimersByTime(delayed ? (pong ? 2_000 : 57_000) : 25_000);
   expect(socket.terminate).toHaveBeenCalledTimes(pong ? 0 : 1);
   expect(socket.ping).toHaveBeenCalledTimes(pong ? 2 : 1);
   socket.emit("close", 1000, Buffer.from("done"));
   vi.advanceTimersByTime(25_000);
   expect(socket.ping).toHaveBeenCalledTimes(pong ? 2 : 1);
 });
+
+it.each([
+  { id: "openclaw-control-ui", role: "operator", grace: 80_000 },
+  { id: "openclaw-control-ui", role: "node", grace: 25_000 },
+  { id: "openclaw-browser-copilot", role: "operator", grace: 25_000 },
+] as const)("retires a half-open $role $id socket", async ({ id, role, grace }) => {
+  vi.useFakeTimers();
+  socket = makeSocket({ ping: true });
+  socket.ping?.mockImplementation((_data, _mask, callback) => callback?.());
+  const handler = await connectWs({ socket });
+  registerClient(handler, socket, {
+    connect: { ...operatorConnect, role, client: { ...operatorConnect.client, id } },
+  });
+  vi.advanceTimersByTime(25_000);
+  expect(socket.ping).toHaveBeenCalledTimes(1);
+  vi.advanceTimersByTime(grace - 1);
+  expect(socket.terminate).not.toHaveBeenCalled();
+  vi.advanceTimersByTime(1);
+  expect(socket.terminate).toHaveBeenCalledOnce();
+});
+
+it.each(["silent", "pong", "close"] as const)(
+  "uses the flushed Control UI deadline off cadence (%s)",
+  async (ending) => {
+    vi.useFakeTimers();
+    socket = makeSocket({ ping: true });
+    let flush: (() => void) | undefined;
+    socket.ping?.mockImplementation((_data, _mask, callback) => {
+      flush = callback;
+    });
+    const handler = await connectWs({ socket });
+    registerClient(handler, socket, { connect: readableOperator });
+    vi.advanceTimersByTime(32_000);
+    expect(socket.ping).toHaveBeenCalledOnce();
+    expect(flush).toBeTypeOf("function");
+    flush?.();
+    vi.advanceTimersByTime(77_000);
+    expect(socket.ping).toHaveBeenCalledOnce();
+    if (ending === "pong") {
+      socket.emit("pong");
+    } else if (ending === "close") {
+      socket.emit("close", 1000, Buffer.alloc(0));
+    }
+    vi.advanceTimersByTime(2_999);
+    expect(socket.terminate).not.toHaveBeenCalled();
+    vi.advanceTimersByTime(1);
+    expect(socket.terminate).toHaveBeenCalledTimes(ending === "silent" ? 1 : 0);
+  },
+);
 
 it.each(["direct", "preauth"])("bounds %s shutdown", async (delivery) => {
   vi.useFakeTimers();
@@ -757,7 +814,7 @@ it.each([
 it.each([
   { write: "normal", durationMs: 1_000, cause: undefined, code: 1000 },
   { write: "pending", durationMs: 75_000, cause: "heartbeat-timeout", code: 1006 },
-  { write: "completed", durationMs: 50_000, cause: "heartbeat-timeout", code: 1006 },
+  { write: "completed", durationMs: 105_000, cause: "heartbeat-timeout", code: 1006 },
   { write: "failed", durationMs: 50_000, cause: "heartbeat-timeout", code: 1006 },
   { write: "threw", durationMs: 50_000, cause: "heartbeat-timeout", code: 1006 },
 ])(
@@ -809,6 +866,7 @@ it.each([
         ? {
             pingWriteState: write === "threw" ? "failed" : write,
             lastPongAgeMs: write === "pending" ? 50_000 : undefined,
+            ...(write === "pending" ? { lastInboundAgeMs: 50_000 } : {}),
             bufferedBytes: 41,
           }
         : {}),

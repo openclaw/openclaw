@@ -529,9 +529,10 @@ export function startChatDispatch(params: StartChatDispatchParams): Promise<void
                   thinkingLevelOverride: p.thinking,
                   normalizeThinkingLevelOverride: request.normalizeThinkingLevelOverride,
                   fastModeOverride: p.fastMode,
-                  queueModeOverride: admission.operatorAuthority?.participationCeiling
-                    ? "followup"
-                    : p.queueMode,
+                  queueModeOverride:
+                    p.earlyAdmission || admission.operatorAuthority?.participationCeiling
+                      ? "followup"
+                      : p.queueMode,
                   userTurnTranscriptRecorder: userTurnRecorder,
                   ...injectionDisposition.replyOptions(Boolean(messageInjectionTarget)),
                   fastModeAutoOnSecondsOverride: p.fastAutoOnSeconds,
@@ -823,7 +824,7 @@ export function startChatDispatch(params: StartChatDispatchParams): Promise<void
       // Terminal lifecycle can precede owner release; publish exact liveness after cleanup.
       emitSessionsChanged(
         context,
-        { sessionKey, agentId, reason: "agent.input.settled" },
+        { sessionKey, agentId, reason: "agent.input.settled", settledInputRunId: clientRunId },
         { accessChanged: false, rowScope: "runtime" },
       );
       if (userTurnRecorder.isBlocked() && attachments.offloadedRefs.length > 0) {

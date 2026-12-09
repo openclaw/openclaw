@@ -59,6 +59,8 @@ export function createSessionDescribeReads(host: {
   currentRow: (params: Params) => GatewaySessionRow | undefined;
 }) {
   const reads = new Map<string, Read>();
+  // Invalidation retires cache entries, not wire ownership.
+  const flights = new Map<string, Read>();
   const trim = () => {
     // Pending requests keep their subscribers; only completed reads consume the reuse budget.
     for (const [key, read] of reads) {
@@ -88,7 +90,12 @@ export function createSessionDescribeReads(host: {
   // Certified event snapshots advance completed reads on the same connection.
   const describe = async (
     params: Params,
-    options: { refresh?: boolean; timeoutMs?: number; client?: SessionRequestClient } = {},
+    options: {
+      refresh?: boolean;
+      canStart?: () => boolean;
+      timeoutMs?: number;
+      client?: SessionRequestClient;
+    } = {},
   ): Promise<Result> => {
     const scope = host.connection.capture();
     const requestOptions: [] | [{ timeoutMs: number }] =
@@ -109,11 +116,25 @@ export function createSessionDescribeReads(host: {
         : params.agentId,
       params.includeDerivedTitles,
       params.includeLastMessage,
+      params.includeNativeSubagents,
       options.timeoutMs,
     ]);
     const read = reads.get(key);
     if (read && current(read) && !options.refresh && (!read.result || host.canReuse())) {
       return read.result ?? read.promise;
+    }
+    const flight = flights.get(key);
+    if (!options.refresh && flight && host.connection.isCurrent(flight.scope)) {
+      // Waiters recheck the live cache after settlement. The first eligible
+      // waiter starts the trailing read; the rest subscribe to that request.
+      await flight.promise.catch(() => {});
+      if (!host.connection.isCurrent(scope)) {
+        throw new Error("gateway connection changed");
+      }
+      return describe(params, options);
+    }
+    if (!options.refresh && (scope.client.livenessProbePending || options.canStart?.() === false)) {
+      throw new Error("automatic session description deferred");
     }
     reads.delete(key);
     const request = scope.client.request<Result>("sessions.describe", params, ...requestOptions);
@@ -143,6 +164,14 @@ export function createSessionDescribeReads(host: {
         throw error;
       },
     );
+    if (!options.refresh) {
+      flights.set(key, pending);
+      pending.promise = pending.promise.finally(() => {
+        if (flights.get(key) === pending) {
+          flights.delete(key);
+        }
+      });
+    }
     reads.set(key, pending);
     trim();
     return pending.promise;

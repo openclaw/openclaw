@@ -23,6 +23,7 @@ export type SessionListRefreshHost = {
 };
 
 export type SessionRosterRefreshHost = SessionListRefreshHost & {
+  automaticRosterDeferred?: () => boolean;
   publish: (state: SessionState, errorSource?: "session-observer" | "operation" | "list") => void;
   onWarmListsRetired: (agentIds: ReadonlySet<string>) => void;
   observerError: () => string | null;

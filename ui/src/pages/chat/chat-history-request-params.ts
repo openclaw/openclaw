@@ -1,6 +1,6 @@
 import type { ChatHistoryState } from "./chat-transcript-metadata.ts";
 
-const CHAT_HISTORY_REQUEST_MAX_BYTES = 256 * 1024;
+const CHAT_HISTORY_REQUEST_MAX_BYTES = 64 * 1024;
 export const CHAT_HISTORY_TOOL_RESULT_MAX_CHARS = 2_000;
 
 export function chatHistoryRequestParams(
@@ -26,14 +26,20 @@ export function chatHistoryRequestParams(
             : {}),
         }
       : {};
+  const compactPage = compactOpening && cursor === undefined;
+  const tail = compactPage && method === "chat.history";
   return {
     sessionKey,
     toolResultMaxChars: CHAT_HISTORY_TOOL_RESULT_MAX_CHARS,
     knownState,
     ...(requestAgentId ? { agentId: requestAgentId } : {}),
     ...(cursor !== undefined ? { cursor } : {}),
-    limit: compactOpening && cursor === undefined ? 24 : 80,
-    maxBytes: CHAT_HISTORY_REQUEST_MAX_BYTES,
+    limit: tail ? 8 : compactPage ? 24 : 80,
+    maxBytes: tail
+      ? 4096
+      : method === "chat.startup" || compactPage
+        ? 12 * 1024
+        : CHAT_HISTORY_REQUEST_MAX_BYTES,
     ...(inputRunIds.length ? { inputRunIds } : {}),
   };
 }

@@ -6,6 +6,17 @@ import { en } from "./en.ts";
 // This copy follows its lazy rendering consumers; shared labels stay in en.ts.
 const enChatSession = {
   chat: {
+    openingOutbox: {
+      checking: "Checking pending message…",
+      uncertain: "Message still queued. Delivery could not be confirmed.",
+      pending: "Message queued. Waiting for the connection.",
+      review: "Message not sent automatically. Review the conversation before retrying.",
+      confirm: "Send queued message to this conversation",
+      discard: "Discard queued message",
+      plainText: "Only plain text can be queued while connecting.",
+      occupied: "Review the pending message before queueing another.",
+      storageFailed: "The message could not be saved. The draft was kept.",
+    },
     settingErrors: {
       model: "Couldn’t change the model. Try again. {error}",
       thinking: "Couldn’t change effort. Try again. {error}",

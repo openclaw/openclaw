@@ -144,7 +144,9 @@ export function scheduleGatewayRequestStart(
     const params = asOptionalRecord(request.params);
     const preparation =
       (request.method === "sessions.subscribe" &&
-        Object.keys(params ?? {}).some((key) => key !== "includeMessageBodies")) ||
+        Object.keys(params ?? {}).some(
+          (key) => key !== "includeMessageBodies" && key !== "eventSessionKeys",
+        )) ||
       request.method === "models.list" ||
       (request.method === "sessions.messages.subscribe" &&
         (params?.includeApprovals === true || params?.initialHistory !== undefined));

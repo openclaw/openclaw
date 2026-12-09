@@ -13,19 +13,24 @@ import {
 import type { SessionChangedRowResult } from "../../lib/sessions/session-row-reconcile.ts";
 import { selectedGlobalEventAgentId } from "./chat-agent-id.ts";
 import { invalidateChatBranches, loadChatBranches } from "./chat-history-branches.ts";
-import { getChatHistoryLoadState } from "./chat-history-state.ts";
-import { loadChatHistory } from "./chat-history.ts";
+import {
+  holdReconnectPublication,
+  getChatHistoryLoadState,
+  hasReconnectHistoryGap,
+} from "./chat-history-state.ts";
+import { loadChatHistory, scheduleChatEventHistory } from "./chat-history.ts";
 import {
   dispatchChatLiveEvent,
   isChatLiveEvent,
   retirePendingChatLiveEvents,
 } from "./chat-live-events.ts";
+import { matchesSequencedLocalEcho } from "./chat-local-echo.ts";
+import { readChatInputRunIds } from "./chat-pending-inputs.ts";
 import { retirePullRequestRefreshes } from "./chat-pull-request-refresh.ts";
 import { clearPendingQueueItemsForRun } from "./chat-queue.ts";
 import { chatRunPresentation } from "./chat-run-presentation.ts";
 import { flushChatQueueForEvent, resumeStoredChatOutboxes } from "./chat-send-actions.ts";
 import { setSelectedChatSessionArchived } from "./chat-session-archive.ts";
-import { refreshCurrentChatSessionList } from "./chat-session.ts";
 import type { ChatPageHost } from "./chat-state-host.ts";
 import { applyChatModelCatalogSnapshot } from "./chat-state-refresh.ts";
 import { resolveChatAgentId, selectedChatSessionRow } from "./chat-state-route.ts";
@@ -42,7 +47,12 @@ import {
 } from "./run-lifecycle.ts";
 import { applySessionApprovalEvent } from "./session-approval-projection.ts";
 import { applySessionMessagePayload } from "./session-message-apply.ts";
-import { rememberAuthoritativeTerminal } from "./terminal-message-identity.ts";
+import {
+  hasCurrentDeliveredChatFinal,
+  isLiveTerminalForRun,
+  rememberAuthoritativeTerminal,
+  rememberDurableChatReply,
+} from "./terminal-message-identity.ts";
 
 const BRANCH_TOPOLOGY_REASONS = new Set(["rewind", "branch-switch", "fork", "reset", "new"]);
 const PENDING_INPUT_REASONS = new Set([
@@ -58,7 +68,7 @@ function refreshChatEventHistory(
   presented: boolean,
   supersedeInFlight?: true | "append",
 ): void {
-  void loadChatHistory(state, { deferBranches: !presented, supersedeInFlight });
+  scheduleChatEventHistory(state, { deferBranches: !presented, supersedeInFlight });
 }
 
 export function reconcileChatRunAfterSessionPublication(
@@ -67,7 +77,11 @@ export function reconcileChatRunAfterSessionPublication(
 ): boolean {
   const runId = state.chatRunId;
   const reconciled = reconcileChatRunAfterSessionStatePublication(state);
-  if (runId && reconciled) {
+  if (
+    runId &&
+    reconciled &&
+    !state.chatMessages.some((message) => isLiveTerminalForRun(message, runId))
+  ) {
     // A terminal row settles activity, not the transcript. Recover the saved reply now.
     refreshChatEventHistory(state, presented, true);
   }
@@ -109,6 +123,14 @@ function finishSessionMessageRunReconcile(
   if (cleared) {
     clearPendingQueueItemsForRun(state, runId ?? undefined);
   }
+  if (
+    cleared &&
+    runId &&
+    state.chatMessages.some((message) => isLiveTerminalForRun(message, runId))
+  ) {
+    void flushChatQueueForEvent(state);
+    return true;
+  }
   // A different completed run cannot settle local ownership without a fresh read.
   void loadChatHistory(state, {
     deferBranches: !presentation(),
@@ -129,14 +151,16 @@ function handleSessionMessageEvent(
   payload: unknown,
   presentation: ChatPanePresentation,
   result: SessionChangedRowResult,
+  seq?: number,
 ) {
   const event = readSessionChangedEvent(payload);
   if (!event || !globalSessionEventMatchesChat(state, event)) {
     return false;
   }
   const matchesChat = visibleSessionMatches(state, event.key, event.agentId ?? undefined);
-  const isUserMessage =
-    readSessionMessageIdentity(asNullableRecord(payload)?.message)?.role === "user";
+  const source = asNullableRecord(payload);
+  const incoming = readSessionMessageIdentity(source?.message, source ?? undefined);
+  const isUserMessage = incoming?.role === "user";
   if (matchesChat) {
     invalidateChatBranches(state);
     // A pre-commit snapshot can erase even an admitted live reply when its leaf advances.
@@ -147,10 +171,13 @@ function handleSessionMessageEvent(
     // A previous run can persist its final after the next local run starts.
     // Admit that sequenced row now so the later unsequenced chat.final replay
     // replaces it in place instead of appending below the newer user turn.
-    applySessionMessagePayload(state, payload, event.hasActiveRun ?? undefined, {
+    const receipt = applySessionMessagePayload(state, payload, event.hasActiveRun ?? undefined, {
       kind: "live",
       activeRunId: state.chatRunId,
     });
+    if (receipt && seq !== undefined) {
+      rememberDurableChatReply(state, receipt, seq);
+    }
   }
   if (matchesChat && event.archived !== null) {
     setSelectedChatSessionArchived(state, event.archived);
@@ -170,6 +197,15 @@ function handleSessionMessageEvent(
   }
   if (runIdBeforeApply && matchesChat) {
     const runId = event.clientRunId ?? event.runId ?? runIdBeforeApply;
+    if (
+      isUserMessage &&
+      incoming?.sequence != null &&
+      matchesSequencedLocalEcho(runIdBeforeApply, event, incoming) &&
+      event.hasActiveRun === true
+    ) {
+      // The sequenced echo above already reconciles the local send.
+      return true;
+    }
     state.pendingSessionMessageReloadSessionKey = event.key;
     if (event.hasActiveRun === true) {
       if (isUserMessage) {
@@ -182,27 +218,45 @@ function handleSessionMessageEvent(
       state.pendingSessionMessageReloadSessionKey = null;
       return true;
     }
-    void refreshCurrentChatSessionList(state).then(() => {
-      if (!state.pendingSessionMessageReloadSessionKey || state.chatRunId !== runIdBeforeApply) {
-        return;
-      }
-      if (
-        finishSessionMessageRunReconcile(
-          state,
-          state.pendingSessionMessageReloadSessionKey,
-          runId,
-          undefined,
-          presentation,
-        )
-      ) {
-        state.pendingSessionMessageReloadSessionKey = null;
-      }
-    });
+    // Run settlement needs one session's liveness, not a sidebar roster window.
+    const sessions = state.sessions;
+    const client = state.client;
+    const epoch = state.connectionEpoch;
+    const sessionId = state.currentSessionId;
+    const agentId = resolveChatAgentId(state);
+    const isCurrent = () =>
+      state.connected &&
+      state.sessions === sessions &&
+      state.client === client &&
+      state.connectionEpoch === epoch &&
+      state.currentSessionId === sessionId &&
+      resolveChatAgentId(state) === agentId &&
+      visibleSessionMatches(state, event.key, event.agentId ?? undefined) &&
+      state.pendingSessionMessageReloadSessionKey === event.key &&
+      state.chatRunId === runIdBeforeApply;
+    void sessions
+      .describe({ key: event.key, agentId }, { client: client ?? undefined, refresh: true })
+      .then(({ session }) => {
+        if (
+          session &&
+          (!sessionId || session.sessionId === sessionId) &&
+          isCurrent() &&
+          finishSessionMessageRunReconcile(state, event.key, runId, session, presentation)
+        ) {
+          state.pendingSessionMessageReloadSessionKey = null;
+        }
+      })
+      .catch(() => undefined);
     return true;
   }
   if (matchesChat) {
     state.pendingSessionMessageReloadSessionKey = null;
-    refreshChatEventHistory(state, presentation());
+    const delivered =
+      incoming?.id &&
+      state.chatMessages.some((message) => readSessionMessageIdentity(message)?.id === incoming.id);
+    if (!delivered) {
+      refreshChatEventHistory(state, presentation());
+    }
   }
   return matchesChat;
 }
@@ -230,7 +284,7 @@ function handleSessionsChangedEvent(
     (sharingRole === "member" || sharingRole === "viewer") &&
     (matchesChat || !source.sessionKey)
   ) {
-    refreshChatEventHistory(state, presented, true);
+    void loadChatHistory(state, { deferBranches: !presented, supersedeInFlight: true });
   }
   const resetsSession = source?.reason === "reset" || source?.phase === "reset";
   if (event && (resetsSession || source?.reason === "new")) {
@@ -285,7 +339,11 @@ function handleSessionsChangedEvent(
   }
   if (resetsSelectedSession || changesBranchTopology) {
     // The old snapshot can already be waiting for live-event code with no cursor.
-    refreshChatEventHistory(state, presented, true);
+    void loadChatHistory(state, {
+      deferBranches: !presented,
+      supersedeInFlight: true,
+      fullPage: true,
+    });
   }
   if (resetsSelectedSession) {
     return true;
@@ -310,8 +368,25 @@ function handleSessionsChangedEvent(
   if (
     matchesChat &&
     typeof source?.reason === "string" &&
-    PENDING_INPUT_REASONS.has(source.reason)
+    PENDING_INPUT_REASONS.has(source.reason) &&
+    !(
+      (source.reason === "send" || source.reason === "agent.run.started") &&
+      runIdBeforeApply &&
+      state.chatSessionMessageSubscription &&
+      (!event?.clientRunId || event.clientRunId === runIdBeforeApply) &&
+      (!event?.runId || event.runId === runIdBeforeApply)
+    )
   ) {
+    if (
+      source.reason === "agent.input.settled" &&
+      !state.chatRunId &&
+      typeof source.settledInputRunId === "string" &&
+      hasCurrentDeliveredChatFinal(state, source.settledInputRunId) &&
+      getChatHistoryLoadState(state).phase !== "in-flight" &&
+      readChatInputRunIds(state).length === 0
+    ) {
+      return true;
+    }
     // Custody can change without a transcript append. A read begun before this
     // event must not hide accepted input until the active run ends.
     refreshChatEventHistory(state, presented, true);
@@ -335,7 +410,21 @@ export function handlePageGatewayEvent(
   event: GatewayEventFrame,
   isPresented: ChatPanePresentation = () => true,
   sessionResult: SessionChangedRowResult = { applied: false },
+  replayedAfterGap = false,
 ): void {
+  if (
+    (isChatLiveEvent(event) || event.event === "session.message") &&
+    hasReconnectHistoryGap(state)
+  ) {
+    holdReconnectPublication(state, () =>
+      handlePageGatewayEvent(state, event, isPresented, sessionResult, true),
+    );
+    const load = getChatHistoryLoadState(state);
+    if (load.phase !== "in-flight" && (load.phase !== "failed" || load.retryable)) {
+      void loadChatHistory(state, { deferBranches: true });
+    }
+    return;
+  }
   if (isChatLiveEvent(event)) {
     dispatchChatLiveEvent(state, event, isPresented);
     return;
@@ -357,7 +446,13 @@ export function handlePageGatewayEvent(
           event.event === "session.message"
             ? handleSessionMessageEvent
             : handleSessionsChangedEvent;
-        const scopedChange = handle(state, event.payload, isPresented, sessionResult);
+        const scopedChange = handle(
+          state,
+          event.payload,
+          isPresented,
+          sessionResult,
+          replayedAfterGap ? undefined : event.seq,
+        );
         void resumeStoredChatOutboxes(state, event);
         if (scopedChange) {
           chatRunPresentation(state).publish("animation-frame");

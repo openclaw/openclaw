@@ -1,5 +1,6 @@
 import type { PluginCatalogEntry, PluginsListResult } from "@openclaw/gateway-protocol";
-import { createMemo, createSignal, Errored, Loading, onSettled, Show } from "solid-js";
+import { createMemo, createSignal, Errored, Loading, onCleanup, onSettled, Show } from "solid-js";
+import { scheduleChatOptionalRead } from "../../../lib/chat/chat-read-scheduling.ts";
 import { canCallGatewayMethod } from "../../../lib/gateway-methods.ts";
 import { projectGateway } from "../../../lib/reactive/application.ts";
 import { useApplication, useOptionalApplication } from "../../../lib/reactive/context.ts";
@@ -54,11 +55,17 @@ export function ComposerPluginPrompt(props: { pluginId: string; text: string }) 
   const catalog = createMemo(() => {
     epoch();
     generation();
-    return allowed()
-      ? client()
-          ?.request<PluginsListResult>("plugins.list", {})
-          .catch(() => null)
-      : null;
+    const current = client();
+    if (!allowed() || !current) {
+      return null;
+    }
+    const controller = new AbortController();
+    onCleanup(() => controller.abort());
+    return scheduleChatOptionalRead(
+      current,
+      () => current.request<PluginsListResult>("plugins.list", {}, { signal: controller.signal }),
+      controller.signal,
+    ).catch(() => null);
   });
   return (
     <Errored fallback={() => undefined}>

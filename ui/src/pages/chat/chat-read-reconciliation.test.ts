@@ -8,7 +8,7 @@ import { captureChatOutboxAdmission } from "../../lib/chat/outbox-store.ts";
 import { createTestGatewayClient } from "../../test-helpers/gateway-client.ts";
 import { createStorageMock } from "../../test-helpers/storage.ts";
 import type { ChatHistoryResult } from "./chat-history-snapshot.ts";
-import { loadChatHistory } from "./chat-history.ts";
+import { loadChatHistory, scheduleChatEventHistory } from "./chat-history.ts";
 import { makeChatHost } from "./chat-host.test-support.ts";
 import { chatOutboxOwner } from "./chat-outbox-owner.ts";
 import { subscribeChatOutboxQueue } from "./chat-outbox-queue.ts";
@@ -227,4 +227,203 @@ it("waits for raw history settlement and coalesces custody events into one fresh
     }
     await Promise.all([initial, fresh]);
   }
+});
+
+it("observes only the selected session when a persisted assistant arrives before settlement", async () => {
+  const host = pageHost(
+    makeChatHost({
+      sessionKey: selected,
+      requestHandlers: { "sessions.describe": () => ({ session: null }) },
+    }),
+  );
+  onTestFinished(() => host.sessions.dispose());
+  host.chatRunId = "local-run";
+  handlePageGatewayEvent(
+    host,
+    {
+      type: "event",
+      event: "session.message",
+      payload: {
+        sessionKey: selected,
+        runId: "local-run",
+        messageId: "answer",
+        messageSeq: 42,
+        message: { role: "assistant", content: "Answer" },
+      },
+    },
+    () => false,
+  );
+  await vi.waitFor(() =>
+    expect(host.request).toHaveBeenCalledWith(
+      "sessions.describe",
+      expect.objectContaining({ key: selected }),
+    ),
+  );
+  expect(host.request.mock.calls.some(([method]) => method === "sessions.list")).toBe(false);
+});
+
+it("batches idle run-start and settlement invalidations before reading history", async () => {
+  const host = pageHost(
+    makeChatHost({ sessionKey: selected, requestHandlers: { "chat.history": () => ({}) } }),
+  );
+  onTestFinished(() => host.sessions.dispose());
+  const reads = () => host.request.mock.calls.filter(([method]) => method === "chat.history");
+  for (const reason of ["send", "agent.run.started", "agent.input.settled"]) {
+    handlePageGatewayEvent(
+      host,
+      { type: "event", event: "sessions.changed", payload: { sessionKey: selected, reason } },
+      () => false,
+    );
+  }
+  expect(reads()).toHaveLength(0);
+  await vi.waitFor(() => expect(reads()).toHaveLength(1));
+});
+
+it("paces a trailing event burst and lets terminal recovery bypass the cooldown", async () => {
+  const host = pageHost(
+    makeChatHost({ sessionKey: selected, requestHandlers: { "chat.history": () => ({}) } }),
+  );
+  onTestFinished(() => host.sessions.dispose());
+  const reads = () => host.request.mock.calls.filter(([method]) => method === "chat.history");
+  await loadChatHistory(host, { deferBranches: true });
+  for (let index = 0; index < 5; index++) {
+    scheduleChatEventHistory(host, { deferBranches: true });
+  }
+  expect(reads()).toHaveLength(1);
+  scheduleChatEventHistory(host, { deferBranches: true, terminal: true });
+  await vi.waitFor(() => expect(reads()).toHaveLength(2));
+});
+
+it.each(["clean", "reconnect", "empty"])(
+  "recovers only unproven %s post-final input settlement",
+  async (mode) => {
+    const host = pageHost(
+      makeChatHost({ sessionKey: selected, requestHandlers: { "chat.history": () => ({}) } }),
+    );
+    onTestFinished(() => host.sessions.dispose());
+    host.chatSessionMessageSubscription = {
+      key: selected,
+      agentId: "main",
+    };
+    host.chatRunId = "local-run";
+    handlePageGatewayEvent(
+      host,
+      {
+        type: "event",
+        seq: 42,
+        event: "chat",
+        payload: {
+          sessionKey: selected,
+          runId: "local-run",
+          state: "final",
+          ...(mode === "empty" ? {} : { message: { role: "assistant", content: "Answer" } }),
+        },
+      },
+      () => false,
+    );
+    if (mode === "reconnect") {
+      host.connectionEpoch++;
+    }
+    handlePageGatewayEvent(
+      host,
+      {
+        type: "event",
+        event: "sessions.changed",
+        payload: {
+          sessionKey: selected,
+          reason: "agent.input.settled",
+          settledInputRunId: "local-run",
+        },
+      },
+      () => false,
+    );
+    await new Promise((resolve) => setTimeout(resolve, 400));
+    expect(host.request.mock.calls.filter(([method]) => method === "chat.history")).toHaveLength(
+      mode === "clean" ? 0 : 1,
+    );
+  },
+);
+
+it.each([
+  "clean",
+  "settled",
+  "reconnect",
+  "missing",
+  "wrong-run",
+  "out-of-order",
+  "different-text",
+  "resubscribed",
+])("handles a retired-tail final with %s durable evidence", async (mode) => {
+  const host = pageHost(
+    makeChatHost({ sessionKey: selected, requestHandlers: { "chat.history": () => ({}) } }),
+  );
+  onTestFinished(() => host.sessions.dispose());
+  host.chatSessionMessageSubscription = { key: selected, agentId: "main" };
+  host.chatRunId = "local-run";
+  const content = [{ type: "text", text: "Answer" }];
+  if (mode !== "missing") {
+    handlePageGatewayEvent(
+      host,
+      {
+        type: "event",
+        event: "session.message",
+        seq: mode === "out-of-order" ? 43 : 41,
+        payload: {
+          sessionKey: selected,
+          runId: mode === "wrong-run" ? "other-run" : "local-run",
+          hasActiveRun: true,
+          messageId: "durable-assistant",
+          messageSeq: 1,
+          message: { role: "assistant", content },
+        },
+      },
+      () => false,
+    );
+  }
+  if (mode === "reconnect") {
+    host.connectionEpoch++;
+  }
+  if (mode === "resubscribed") {
+    host.chatSessionMessageSubscription = { key: selected, agentId: "main" };
+  }
+  handlePageGatewayEvent(
+    host,
+    {
+      type: "event",
+      event: "chat",
+      seq: 42,
+      payload: {
+        sessionKey: selected,
+        runId: "local-run",
+        state: "final",
+        message: {
+          role: "assistant",
+          content:
+            mode === "different-text" ? [{ type: "text", text: "Different answer" }] : content,
+          openclawDisplayContent: [],
+        },
+      },
+    },
+    () => false,
+  );
+  if (mode === "settled") {
+    handlePageGatewayEvent(
+      host,
+      {
+        type: "event",
+        event: "sessions.changed",
+        seq: 44,
+        payload: {
+          sessionKey: selected,
+          reason: "agent.input.settled",
+          settledInputRunId: "local-run",
+        },
+      },
+      () => false,
+    );
+  }
+  await new Promise((resolve) => setTimeout(resolve, 400));
+  expect(host.request.mock.calls.filter(([method]) => method === "chat.history")).toHaveLength(
+    mode === "clean" || mode === "settled" ? 0 : 1,
+  );
 });

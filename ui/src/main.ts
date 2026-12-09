@@ -8,6 +8,8 @@ import { startEarlyApplicationGateway } from "./app/early-gateway.ts";
 import { openClawIdDocumentConfig } from "./app/openclaw-id-document.ts";
 import { OPENCLAW_ID_CALLBACK_PATH } from "./lib/openclaw-id/callback-contract.ts";
 
+performance.mark("chat-boot:main-eval");
+
 // The OpenClaw ID sign-in popup returns to the SPA document; it only hands the
 // code back to the tab that opened it and never starts the application.
 const openclawIdDocument = openClawIdDocumentConfig();
@@ -25,14 +27,10 @@ if (
   const early = startEarlyApplicationGateway(initial);
   // Keep transport first; the scoped read and validation overlap the application graph.
   initial.prewarmChatSnapshot();
-  // Route hints fetch the renderer while the challenge/signature is pending.
-  // Cold chat evaluation overlaps the reply; New and admitted cached views
-  // must not wait for a challenge from an unreachable Gateway.
-  void (
-    early?.credentials && !early.credentials.hasWarmBoot
-      ? early.transport.client.initialConnectSent
-      : Promise.resolve()
-  )
-    .then(() => import("./main.runtime.ts"))
-    .then(({ startControlUi }) => startControlUi(initial, early));
+  // Fetch and evaluate the shell while socket admission is still in progress.
+  performance.mark("chat-boot:runtime-import-start");
+  void import("./main.runtime.ts").then(({ startControlUi }) => {
+    performance.mark("chat-boot:runtime-import-end");
+    startControlUi(initial, early);
+  });
 }

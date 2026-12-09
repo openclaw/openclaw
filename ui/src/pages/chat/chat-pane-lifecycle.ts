@@ -357,8 +357,15 @@ export abstract class ChatPaneLifecycle extends ChatPaneSessionObservation {
       },
       this.chatMessagesBySession,
     );
+    // The command surface and model picker own their respective foreground reads.
+    pageState.chatCatalogsOnDemand = true;
     pageState.chatMetadataIsPresented = () =>
       this.presented && document.visibilityState !== "hidden";
+    const startupMetadataKey = {};
+    const bootstrap = this.context.connectionBootstrap;
+    pageState.scheduleChatStartupMetadata = (task) =>
+      bootstrap.run(startupMetadataKey, task, { background: true });
+    chatState.addCleanup(() => bootstrap.cancelQueued(startupMetadataKey));
     const refreshPresentedReads = () => {
       if (pageState.chatMetadataIsPresented?.()) {
         this.resumeTranscriptReads();
@@ -472,13 +479,8 @@ export abstract class ChatPaneLifecycle extends ChatPaneSessionObservation {
         const agentChanged = this.state?.assistantAgentId !== previousAgentId;
         if (agentChanged) {
           this.refreshBoardSubscriptions();
-          this.swarm.hydrator?.dispose();
-          this.swarm.hydrator = null;
         }
         this.synchronizeForegroundTranscript();
-        if (agentChanged) {
-          this.refreshSwarmRoster();
-        }
         if (this.state) {
           void syncSelectedSessionMessageSubscription(this.state);
         }
@@ -492,7 +494,9 @@ export abstract class ChatPaneLifecycle extends ChatPaneSessionObservation {
         this.handleCatalogGatewayEvent(event.event);
         if (state && modelAuthEventInvalidates(event)) {
           state.modelAuthStatusResult = null;
-          void refreshChatModelAuthStatus(state);
+          if (state.chatModelPickerOpenSessionKey === state.sessionKey) {
+            void refreshChatModelAuthStatus(state);
+          }
         }
         if (state && event.event === "sessions.changed") {
           const reason = asNonArrayRecord(event.payload).reason;
@@ -779,8 +783,6 @@ export abstract class ChatPaneLifecycle extends ChatPaneSessionObservation {
       window.clearTimeout(this.headerCopiedTimer);
       this.headerCopiedTimer = null;
     }
-    this.swarm.hydrator?.dispose();
-    this.swarm.hydrator = null;
     this.headerPresentation.worktreePaths = new Map();
     this.headerPresentation.branches = new Map();
     this.presence.update(undefined);

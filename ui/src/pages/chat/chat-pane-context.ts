@@ -19,6 +19,10 @@ import {
 import { loadSettings } from "../../app/settings.ts";
 import { retryControlUiImport } from "../../app/stale-chunk-reload.ts";
 import type { SessionPlacementPresentation } from "../../components/session-placement-move-dialog.tsx";
+import {
+  prioritizeChatWork,
+  waitForChatCriticalWork,
+} from "../../lib/chat/chat-read-scheduling.ts";
 import { isGatewayAvailable } from "../../lib/gateway-availability.ts";
 import { createGatewayConnectionLifecycle } from "../../lib/gateway-connection-lifecycle.ts";
 import { readSessionMethodAccess } from "../../lib/session-method-access.ts";
@@ -46,7 +50,7 @@ import {
   disposeSelectedSessionMessageSubscription,
   syncSelectedSessionMessageSubscription,
 } from "./chat-history-subscription.ts";
-import { applyChatAgentsList, resumePendingChatHistoryLoad } from "./chat-history.ts";
+import { applyChatAgentsList } from "./chat-history.ts";
 import { ChatPaneLifecycle } from "./chat-pane-lifecycle.ts";
 import { resolvePlacementComposer } from "./chat-pane-placement.ts";
 import { dismissChatError } from "./chat-pane-state.ts";
@@ -56,9 +60,9 @@ import { resumeStoredChatOutboxes } from "./chat-send-actions.ts";
 import { retireChatModelSelectionOwnership } from "./chat-session.ts";
 import type { ChatPageHost } from "./chat-state-host.ts";
 import {
-  refreshChatModelAuthStatus,
   readChatRequiredWorkerInferenceProfileId,
   refreshPageChat,
+  releaseChatStartupModelCatalog,
   retireChatMetadataRequests,
 } from "./chat-state-refresh.ts";
 import { resolveChatAgentId, selectedChatSessionRow } from "./chat-state-route.ts";
@@ -436,8 +440,6 @@ export abstract class ChatPaneContext extends ChatPaneLifecycle {
         isUiSelectedGlobalSessionKey(state, state.sessionKey))
     ) {
       retireChatModelSelectionOwnership(state);
-      this.swarm.hydrator?.dispose();
-      this.swarm.hydrator = null;
     }
     state.client = snapshot.client;
     state.connected = snapshot.phase === "connected";
@@ -455,7 +457,9 @@ export abstract class ChatPaneContext extends ChatPaneLifecycle {
     const catalogRouteKey = parseCatalogSessionKey(routeSessionKey);
     if (
       snapshot.client &&
-      (state.connected || snapshot.phase === "connecting" || snapshot.phase === "reconnecting") &&
+      (state.connected ||
+        snapshot.phase === "connecting" ||
+        (snapshot.phase === "reconnecting" && snapshot.client.pipelineStartupHistory)) &&
       !catalogRouteKey &&
       (sourceChanged || this.connectedClient !== snapshot.client)
     ) {
@@ -474,8 +478,6 @@ export abstract class ChatPaneContext extends ChatPaneLifecycle {
       // Preserve that loading intent; repeated disconnected snapshots stay no-ops.
       state.chatLoading = isChatHistoryLoading(getChatHistoryLoadState(state));
     }
-    const resumedHistory =
-      !wasConnected && state.connected ? resumePendingChatHistoryLoad(state) : undefined;
     if (sourceChanged) {
       retireSessionWorkspaceCheckout(state);
     }
@@ -570,10 +572,10 @@ export abstract class ChatPaneContext extends ChatPaneLifecycle {
       resetToolStream(state, { preserveStreamSegments: state.chatRunId !== null });
       return;
     }
-    this.refreshSwarmRoster();
     // Route-binding effects above can synchronously publish a new snapshot and
     // re-enter this method; the inner application claims connectedClient, so the
     // stale outer clientChanged must not start a second duplicate startup.
+    let startupResumesOutboxes = false;
     if (
       (this.connectedClient !== snapshot.client || (sourceChanged && catalogRouteKey)) &&
       snapshot.client
@@ -602,42 +604,59 @@ export abstract class ChatPaneContext extends ChatPaneLifecycle {
       this.connectedClient = startupClient;
       const questionClient = canUseQuestionPrompts(snapshot) ? startupClient : null;
       setQuestionPromptClient(this.questionPromptState, questionClient);
-      if (questionClient) {
-        refreshPendingQuestionsWithRetry(this.questionPromptState, questionClient, clientIsCurrent);
-      }
+      const refreshQuestions = () => {
+        if (questionClient && clientIsCurrent()) {
+          refreshPendingQuestionsWithRetry(
+            this.questionPromptState,
+            questionClient,
+            clientIsCurrent,
+          );
+        }
+      };
       this.headerPresentation.worktreePaths = new Map();
       this.headerPresentation.branches = new Map();
       this.headerPresentation.platform = null;
       if (catalogRouteKey) {
+        refreshQuestions();
         void this.loadHeaderPlatform(startupClient, startupGeneration);
         void this.loadCatalogSession(catalogRouteKey, false);
         return;
       }
+      // One startup owns both reconnect catch-up and any retired history read.
+      // Starting a plain history read first discards the subscription’s startup receipt.
+      startupResumesOutboxes = resumeOutboxes;
       const historyRefresh = refreshPageChat(state, {
         startup: true,
         awaitHistory: true,
         deferBranches: true,
-        historyLoad: resumedHistory,
+        resumeOutboxes: resumeOutboxes ? () => resumeStoredChatOutboxes(state) : undefined,
       });
       this.deferSessionHydrationUntilTranscript(
         startupSessionKey,
         historyRefresh.then(() => getChatHistoryLoadState(state).phase === "committed"),
       );
-      void historyRefresh.finally(() => {
+      void waitForChatCriticalWork(startupClient).then(() => {
+        if (!clientIsCurrent()) {
+          return;
+        }
+        refreshQuestions();
         void finishStartup();
+        void state.loadAssistantIdentity();
+        this.syncSessionSuggestionTarget(
+          resolveChatAgentId(state) ?? "main",
+          selectedChatSessionRow(state),
+        );
       });
-      void refreshChatModelAuthStatus(state);
-      void state.loadAssistantIdentity();
-      this.syncSessionSuggestionTarget(
-        resolveChatAgentId(state) ?? "main",
-        selectedChatSessionRow(state),
-      );
     }
     // Hello precedes recovery readiness. Wake draft restoration and parked outboxes;
     // the shared admission check still holds any recovered initial turn.
     if (resumeOutboxes && !catalogRouteKey) {
       this.chatState.composerPersistence.persistChangedState();
-      void resumeStoredChatOutboxes(state);
+      if (!startupResumesOutboxes && state.client) {
+        const refresh = resumeStoredChatOutboxes(state);
+        prioritizeChatWork(state.client, refresh, 8_000);
+        releaseChatStartupModelCatalog(state);
+      }
     }
     this.reconcileWaitingApprovalSnapshot();
   }

@@ -150,6 +150,15 @@ export function invalidateChatMetadataForSessionEvent(
     typeof session?.sessionModelRevision === "string"
       ? session.sessionModelRevision
       : undefined;
+  if (
+    !sessionModelRevision &&
+    (source?.phase === "message" ||
+      source?.reason === "send" ||
+      source?.reason === "agent.run.started" ||
+      source?.reason === "agent.input.settled")
+  ) {
+    return;
+  }
   const matchesCatalog = invalidateModelCatalogCache(
     client,
     {

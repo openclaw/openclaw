@@ -567,6 +567,21 @@
         outline: none;
       }
 
+      html:not([data-openclaw-boot-chat]) #openclaw-boot-send,
+      html:not([data-openclaw-boot-chat]) #openclaw-boot-send-status {
+        display: none;
+      }
+      #openclaw-boot-send {
+        position: absolute;
+        right: 0.75rem;
+        bottom: 0.75rem;
+        z-index: 1;
+      }
+      #openclaw-boot-send-status {
+        position: absolute;
+        right: 0.75rem;
+        bottom: -1.25rem;
+      }
       #openclaw-boot-composer::placeholder,
       #openclaw-boot-composer[data-submit-queued] {
         color: color-mix(in srgb, var(--boot-ink) 55%, transparent);
@@ -1601,6 +1616,8 @@
                   enterkeyhint="enter"
                   placeholder="Message…"
                 ></textarea>
+                <button id="openclaw-boot-send" type="button" disabled>Send</button>
+                <span id="openclaw-boot-send-status" role="status"></span>
               </div>
             </div>
           </div>
@@ -1616,6 +1633,16 @@
         var root = document.documentElement;
         var input = document.getElementById("openclaw-boot-composer");
         if (!input || !root.hasAttribute("data-openclaw-boot-chat")) return;
+        var send = document.getElementById("openclaw-boot-send");
+        var status = document.getElementById("openclaw-boot-send-status");
+        function queueSubmit() {
+          if (!input.value.trim()) return;
+          input.setAttribute("data-submit-queued", "");
+          send.disabled = true;
+          status.textContent = "Connecting…";
+        }
+        send.addEventListener("click", queueSubmit);
+        send.disabled = !input.value.trim();
         var nav = navigator;
         // Touch Return keeps native editing, matching the chat composer.
         var touch =
@@ -1639,10 +1666,12 @@
             return;
           }
           event.preventDefault();
-          input.toggleAttribute("data-submit-queued", input.value.trim() !== "");
+          queueSubmit();
         });
         input.addEventListener("input", function () {
           input.removeAttribute("data-submit-queued");
+          send.disabled = !input.value.trim();
+          status.textContent = "";
         });
         input.addEventListener("focus", function () {
           input.setAttribute("data-focused", "");

@@ -145,6 +145,14 @@ export function createGatewayAuthenticatedRequestDispatcher(params: {
     }
     const req = parsed;
     const context = buildRequestContext();
+    if (req.method === "chat.send") {
+      const key = (req.params as { idempotencyKey?: unknown } | undefined)?.idempotencyKey;
+      if (typeof key === "string" && key.length <= 256) {
+        context.logGateway.info(
+          `chat.send receipt transport=ws key=${JSON.stringify(key)} receivedAtMs=${Date.now()}`,
+        );
+      }
+    }
     const sourceContext = context.resolveGatewayContext?.() ?? context;
     let committedAuthPolicy = client.authPolicy;
     const isCommittedGrantCurrent = () => {

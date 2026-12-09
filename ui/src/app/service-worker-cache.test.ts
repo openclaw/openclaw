@@ -660,7 +660,7 @@ describe("Control UI offline app shell", () => {
         offlineBootFixture.csp.replace(/'sha256-[^']+'/u, `'sha256-${hash}'`),
       );
     }
-    expect(worker.fetch).toHaveBeenCalledTimes(offlineBootFixture.assets.length + routes.length);
+    expect(worker.fetch).toHaveBeenCalledTimes(offlineBootFixture.assets.length + routes.length - 1);
     expect([...worker.cache.keys()]).toEqual([
       ...offlineBootFixture.assets.map((asset) => base + asset.path),
       base + "__offline_shell__",
@@ -668,17 +668,17 @@ describe("Control UI offline app shell", () => {
   });
 
   it("uses the previous complete shell and its chunks while the new build is incomplete", async () => {
-    const worker = createFetchServiceWorker(undefined, { online: false });
+    const worker = createFetchServiceWorker();
     worker.priorCache.set(worker.scope + "__offline_shell__", new Response("old shell"));
     worker.priorCache.set(worker.scope + "assets/old-AbCd1234.js", new Response("old asset"));
-    worker.fetch.mockRejectedValue(new TypeError("Offline"));
+    worker.fetch.mockResolvedValue(new Response("uncached new shell"));
     expect(
       await (await worker.dispatch({ url: worker.scope + "chat", mode: "navigate" }))?.text(),
     ).toBe("old shell");
     expect(
       await (await worker.dispatch({ url: worker.scope + "assets/old-AbCd1234.js" }))?.text(),
     ).toBe("old asset");
-    expect(worker.fetch).toHaveBeenCalledOnce();
+    expect(worker.fetch).not.toHaveBeenCalled();
   });
 
   it("falls back on a network failure while online, but preserves authentication responses", async () => {
@@ -781,7 +781,7 @@ describe("Control UI offline app shell", () => {
         url: worker.scope + "settings/connection",
         mode: "navigate",
       });
-      await vi.advanceTimersByTimeAsync(10_000);
+      await vi.advanceTimersByTimeAsync(30_000);
       expect(await (await pending)?.text()).toBe("shell");
       expect(worker.fetch.mock.calls[0]?.[1]?.signal?.aborted).toBe(true);
       expect(vi.getTimerCount()).toBe(0);

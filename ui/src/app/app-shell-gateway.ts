@@ -1,6 +1,7 @@
 import type { UiCommandParams } from "@openclaw/gateway-protocol";
 import { isConversationConfigChange } from "../../../src/config/read-dependencies.js";
 import type { GatewayBrowserClient, GatewayEventFrame, GatewayHelloOk } from "../api/gateway.ts";
+import { isSettingsTakeover } from "../app-navigation.ts";
 import { isSessionRouteId } from "../app-route-paths.ts";
 import {
   BROWSER_PANEL_TOGGLE_EVENT,
@@ -12,6 +13,7 @@ import {
 } from "../components/panel-toggle-contract.ts";
 import { rememberSessionPanelToggle } from "../components/session-panel-toggle-buffer.ts";
 import { i18n, isSupportedLocale, t } from "../i18n/index.ts";
+import { scheduleChatOptionalRead } from "../lib/chat/chat-read-scheduling.ts";
 import { storedChatOutboxScopeKey } from "../lib/chat/outbox-store-scope.ts";
 import { currentDisplayConfig } from "../lib/config/config-state-model.ts";
 import { areUiSessionKeysEquivalent } from "../lib/sessions/session-key.ts";
@@ -287,6 +289,7 @@ export class ShellGatewayOwner {
       const runtimeConfig = this.host.context?.runtimeConfig;
       if (
         runtimeConfig &&
+        this.isSettingsViewOpen() &&
         !runtimeConfig.state.configFormDirty &&
         (runtimeConfig.state.configSnapshot || !runtimeConfig.state.bootstrapConfig)
       ) {
@@ -489,9 +492,7 @@ export class ShellGatewayOwner {
     this.host.shellNavigation.recoverDeletedActiveSession();
     if (snapshot.phase === "connected" && context) {
       const connectionBootstrap = context.connectionBootstrap;
-      void connectionBootstrap.run("runtime-config", () =>
-        this.ensureRuntimeConfig(snapshot, context.runtimeConfig),
-      );
+      void this.ensureRuntimeConfig(snapshot, context.runtimeConfig, true);
       if (context.agents && !context.agents.state.agentsList) {
         void connectionBootstrap.run("agents", () =>
           this.ensureAgentsList(snapshot, context.agents),
@@ -507,11 +508,25 @@ export class ShellGatewayOwner {
     }
   }
 
+  private isSettingsViewOpen(): boolean {
+    const { context, routeState } = this.host;
+    return Boolean(
+      context &&
+      (routeState.routeId === "settings" ||
+        isSettingsTakeover(
+          routeState.routeId,
+          context.gateway.snapshot.hello?.controlUiTabs,
+          routeState.location,
+          context.basePath,
+        )),
+    );
+  }
+
   ensureRuntimeConfig(
     snapshot: ApplicationContext["gateway"]["snapshot"],
     runtimeConfig = this.host.context?.runtimeConfig,
+    background = false,
   ): Promise<void> {
-    // Config-gated sidebar routes require the snapshot before any settings page opens.
     if (snapshot.phase !== "connected" || !snapshot.client || !runtimeConfig?.state.connected) {
       this.runtimeConfigClient = null;
       this.runtimeConfigProfileId = null;
@@ -522,9 +537,10 @@ export class ShellGatewayOwner {
       return Promise.resolve();
     }
     if (awaitsDocumentProfile(snapshot, runtimeConfig.state.client?.gatewayUrl ?? "")) {
-      return runtimeConfig.state.bootstrapConfig
-        ? Promise.resolve()
-        : runtimeConfig.ensureDisplayLoaded();
+      // The authenticated document seed stays fenced until the profile is confirmed.
+      // Do not race confirmation with a full config read; a failed identity read
+      // exits this gate and still permits the unseeded connection fallback.
+      return Promise.resolve();
     }
     const profileId = snapshot.selfUser?.id ?? null;
     if (
@@ -555,16 +571,29 @@ export class ShellGatewayOwner {
     const generation = ++this.preferenceGeneration;
     // Profile overrides and navigation do not depend on the operator config read.
     const profileReady = context ? this.refreshProfileAppearancePrefs(context) : Promise.resolve();
-    this.runtimeConfigReady = (
-      runtimeConfig.state.bootstrapConfig ? Promise.resolve() : runtimeConfig.ensureDisplayLoaded()
-    ).then(async () => {
-      if (
-        this.host.context !== context ||
-        this.runtimeConfigClient !== snapshot.client ||
-        this.runtimeConfigSource !== runtimeConfig ||
-        this.runtimeConfigProfileId !== profileId ||
-        this.preferenceGeneration !== generation
-      ) {
+    const isCurrent = () =>
+      this.host.context === context &&
+      this.runtimeConfigClient === snapshot.client &&
+      this.runtimeConfigSource === runtimeConfig &&
+      this.runtimeConfigProfileId === profileId &&
+      this.preferenceGeneration === generation;
+    const client = snapshot.client;
+    const ensureDisplay = () =>
+      isCurrent() && (!background || this.isSettingsViewOpen())
+        ? runtimeConfig.ensureDisplayLoaded()
+        : Promise.resolve();
+    const displayReady =
+      runtimeConfig.state.bootstrapConfig || (background && !this.isSettingsViewOpen())
+        ? Promise.resolve()
+        : background && context
+          ? context.connectionBootstrap.run(
+              {},
+              () => scheduleChatOptionalRead(client, ensureDisplay),
+              { background: true },
+            )
+          : ensureDisplay();
+    this.runtimeConfigReady = displayReady.then(async () => {
+      if (!isCurrent()) {
         return;
       }
       await this.reconcileServerUiPrefs(runtimeConfig);

@@ -28,7 +28,7 @@ export class MockWebSocket {
   // Browsers keep a socket CONNECTING until the Gateway answers the upgrade.
   readyState = MockWebSocket.CONNECTING;
 
-  constructor(_url: string) {
+  constructor(readonly url: string) {
     wsInstances.push(this);
   }
 

@@ -12,6 +12,7 @@ import {
 } from "solid-js";
 import type { ApplicationContext } from "../../../app/context.ts";
 import { Icon } from "../../../components/solid/icon.tsx";
+import { scheduleChatOptionalRead } from "../../../lib/chat/chat-read-scheduling.ts";
 import { currentDisplaySpeechConfig } from "../../../lib/config/config-state-model.ts";
 import { canCallGatewayMethod } from "../../../lib/gateway-methods.ts";
 import { projectGateway } from "../../../lib/reactive/application.ts";
@@ -72,8 +73,23 @@ function ReadAloudControl(props: { input: ReadAloudProps }) {
     stopPlayback?.();
     const runtime = currentDisplaySpeechConfig(context.runtimeConfig.state);
     // Missing keys identify older or unavailable bootstrap projections; null is authoritative.
-    if (!runtime || !Object.hasOwn(runtime, "tts")) {
-      void context.runtimeConfig.ensureDisplayLoaded().catch(() => undefined);
+    const { client, hello, phase } = context.gateway.snapshot;
+    if (client && phase === "connected" && (!runtime || !Object.hasOwn(runtime, "tts"))) {
+      void context.connectionBootstrap.run(
+        "chat-speech-config",
+        () =>
+          scheduleChatOptionalRead(client, async () => {
+            const snapshot = context.gateway.snapshot;
+            if (
+              snapshot.client === client &&
+              snapshot.hello === hello &&
+              snapshot.phase === "connected"
+            ) {
+              await context.runtimeConfig.ensureDisplayLoaded();
+            }
+          }),
+        { background: true },
+      );
     }
   });
   const available = createMemo(() => {

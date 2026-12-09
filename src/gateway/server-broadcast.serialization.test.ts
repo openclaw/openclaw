@@ -333,6 +333,46 @@ describe("broadcast serialization failures", () => {
     });
   });
 
+  it("narrows only sessions.changed and never grants access through a watched parent", () => {
+    const peer = createBroadcastPeer("watch", true);
+    const { broadcast } = broadcaster([peer], {
+      canReceiveSessionEvent: (_client, keys) => !keys.includes("private"),
+    });
+    const publish = (key: string) =>
+      broadcast("sessions.changed", {
+        sessionKey: key,
+        ancestorSessions: [{ key: "parent", lifecycleRevision: 42, archivedAt: null }],
+      });
+    publish("global");
+    peer.client.eventSessionKeys = new Set();
+    publish("empty");
+    broadcast("tick", {});
+    peer.client.eventSessionKeys = new Set(["parent"]);
+    publish("child");
+    expect(peer.frames.at(-1)?.payload).toEqual({
+      sessionKey: "parent",
+      session: { key: "parent", lifecycleRevision: 42, archivedAt: null },
+      ancestorSessions: [],
+      ancestorSessionRefs: [],
+    });
+    publish("private");
+    peer.client.eventSessionKeys = new Set(["selected"]);
+    publish("other");
+    publish("selected");
+    expect(
+      peer.frames.map(({ event, payload, seq }) => [
+        event,
+        (payload as { sessionKey?: string }).sessionKey,
+        seq,
+      ]),
+    ).toEqual([
+      ["sessions.changed", "global", 1],
+      ["tick", undefined, 2],
+      ["sessions.changed", "parent", 3],
+      ["sessions.changed", "selected", 4],
+    ]);
+  });
+
   it("requires current session authorization for session-scoped writers", () => {
     const scope = "operator.sessions.write";
     const scoped = makeClient("scoped");

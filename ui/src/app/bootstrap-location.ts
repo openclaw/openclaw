@@ -14,8 +14,12 @@ import {
 } from "../app-route-paths.ts";
 import { routeIdFromPath, type ApplicationRouter } from "../app-routes.ts";
 import { sessionRefFromPath } from "../app-session-route-paths.ts";
+import { retireDeferredModelCatalogSnapshot } from "../lib/model-catalog-cache.ts";
 import { parseCatalogSessionKey } from "../lib/sessions/catalog-key.ts";
-import { sessionNavigationTarget } from "../lib/sessions/route-navigation.ts";
+import {
+  SESSION_FACE_PREFERENCE_PARAM,
+  sessionNavigationTarget,
+} from "../lib/sessions/route-navigation.ts";
 import {
   buildAgentMainSessionKey,
   isUiGlobalSessionKey,
@@ -74,6 +78,17 @@ export function normalizeInitialApplicationLocation(
   const search = new URLSearchParams(location.search);
   new URLSearchParams(options.search).forEach((value, key) => search.set(key, value));
   return { ...location, pathname: options.pathname, search: search.size ? `?${search}` : "" };
+}
+
+export function isCanonicalCatalogChatRoute(location: RouteLocation, basePath: string): boolean {
+  if (new URLSearchParams(location.search).get(SESSION_FACE_PREFERENCE_PARAM) === "1") {
+    return false;
+  }
+  const target = sessionRefFromPath(location.pathname, basePath);
+  return (
+    target?.namespace === "chat" &&
+    (target.kind === "main" || (target.kind === "literal" && !target.slugCandidate))
+  );
 }
 
 export function resolveBootstrapModelCatalogTarget(
@@ -347,6 +362,10 @@ export function subscribeForegroundChatBootstrap({
                 },
               )
             : null;
+    const client = gateway.snapshot.client;
+    if (client && (match?.routeId !== "chat" || foregroundRoute === null)) {
+      retireDeferredModelCatalogSnapshot(client);
+    }
     connectionBootstrap.setForegroundRoute(foregroundRoute);
     if (window.location.pathname !== bootPath || foregroundRoute === null) {
       finishBootFrame();

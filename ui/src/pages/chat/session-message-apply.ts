@@ -32,14 +32,14 @@ export function applySessionMessagePayload(
   payload: unknown,
   runActive: boolean | undefined,
   source: SessionMessageApplySource,
-): void {
+): { runId: string; message: Record<string, unknown> } | undefined {
   const event = asNonArrayRecord(payload);
   const sourceMessage = event.message;
   const sourceRecord = asNonArrayRecord(sourceMessage);
   const sourceMetadata = asNonArrayRecord(sourceRecord["__openclaw"]);
   const incoming = readSessionMessageIdentity(sourceMessage, event);
   if (!incoming) {
-    return;
+    return undefined;
   }
   const isAssistant = incoming.role === "assistant";
   const scope = readChatSessionProjectionScope(state, { agentId: resolveChatAgentId(state) });
@@ -199,4 +199,16 @@ export function applySessionMessagePayload(
   ) {
     state.chatRunId = steerTargetRunId;
   }
+  if (
+    assistantOwnerRunId &&
+    producerRunId === normalizeSessionProjectionRunId(event.runId) &&
+    incoming.id &&
+    incoming.sequence !== null &&
+    !incoming.isImported &&
+    !readAssistantStreamSegmentIdentity(message) &&
+    projection.messages.includes(message)
+  ) {
+    return { runId: assistantOwnerRunId, message };
+  }
+  return undefined;
 }

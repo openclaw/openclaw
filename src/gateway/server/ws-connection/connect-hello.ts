@@ -1,11 +1,15 @@
 // Gateway WebSocket connect completion sends hello-ok and commits post-handshake state.
-import { GATEWAY_CLIENT_CAPS } from "../../../../packages/gateway-protocol/src/client-info.js";
+import {
+  GATEWAY_CLIENT_CAPS,
+  SLIM_HELLO_BOOTSTRAP_EVENT,
+} from "../../../../packages/gateway-protocol/src/client-info.js";
 import {
   GATEWAY_SERVER_CAPS,
   ErrorCodes,
   PROTOCOL_VERSION,
 } from "../../../../packages/gateway-protocol/src/index.js";
 import { WORKER_LOCAL_MCP_PROTOCOL_FEATURE } from "../../../../packages/gateway-protocol/src/schema/worker-admission.js";
+import { CONDITIONAL_GATEWAY_READ_CAPABILITY } from "../../../../packages/gateway-protocol/src/server-capabilities.js";
 import { SYSTEM_RUN_EXECUTION_CONTEXT_CAPABILITY } from "../../../../packages/gateway-protocol/src/system-run-execution-context.js";
 import { resolveControlUiLinkLocation } from "../../../config/control-ui-link-base.js";
 import { sha256Base64Url } from "../../../infra/crypto-digest.js";
@@ -71,10 +75,12 @@ import { formatForLog, logWs } from "../../ws-log.js";
 import { shouldScheduleBackgroundHealthRefresh } from "../health-refresh-admission.js";
 import { buildGatewaySnapshot, getHealthCache, getHealthVersion } from "../health-state.js";
 import { emitGatewayAuthSecurityEvent } from "./connect-auth-security.js";
+import { projectHelloFeatures } from "./hello-feature-catalog.js";
 import type {
   DeviceAuthorizedGatewayConnect,
   GatewayConnectPhaseContext,
 } from "./message-handler-types.js";
+import { projectSlimHello } from "./slim-hello.prototype.js";
 
 export async function sendGatewayHello(
   context: GatewayConnectPhaseContext,
@@ -214,7 +220,7 @@ export async function sendGatewayHello(
         )
       : undefined;
   const helloOk = {
-    type: "hello-ok",
+    type: "hello-ok" as const,
     // Admission already verified range overlap; this field reports the server's current protocol.
     protocol: PROTOCOL_VERSION,
     server: {
@@ -226,7 +232,7 @@ export async function sendGatewayHello(
       controlUiBuildSource,
       connId,
     },
-    features: {
+    features: projectHelloFeatures(connectParams.caps, {
       methods: gatewayMethods.filter(
         (method) =>
           isOpenClawIdEnabled(context.configSnapshot.gateway?.openclawId) ||
@@ -236,6 +242,8 @@ export async function sendGatewayHello(
         ? events
         : events.filter((event) => !event.startsWith("openclawId.")),
       capabilities: [
+        CONDITIONAL_GATEWAY_READ_CAPABILITY,
+        GATEWAY_SERVER_CAPS.SESSION_CHANGED_FILTER,
         GATEWAY_SERVER_CAPS.AGENT_SESSION_ID_CREATE,
         SYSTEM_RUN_EXECUTION_CONTEXT_CAPABILITY,
         GATEWAY_SERVER_CAPS.BOARD_WIDGET_PUT_CANVAS_DOC,
@@ -262,6 +270,8 @@ export async function sendGatewayHello(
         GATEWAY_SERVER_CAPS.WORKTREES_RECOVER_REMOVAL_OWNER,
         GATEWAY_SERVER_CAPS.WORKTREES_RETIRE_SNAPSHOT_OWNER,
         GATEWAY_SERVER_CAPS.MODEL_CATALOG_SNAPSHOT,
+        GATEWAY_SERVER_CAPS.MODEL_CATALOG_REVISION,
+        GATEWAY_SERVER_CAPS.MODEL_CATALOG_RELEASE,
         GATEWAY_SERVER_CAPS.NODE_WORKER_DEVICE_FOLDERS,
         ...(context.configSnapshot.mcp?.apps?.enabled ? [NODE_MCP_ELICITATION_CAPABILITY] : []),
         GATEWAY_SERVER_CAPS.NODE_PERMISSION_ERRORS,
@@ -308,7 +318,7 @@ export async function sendGatewayHello(
         GATEWAY_SERVER_CAPS.TALK_SESSION_CLOSE_DISPOSITION,
         GATEWAY_SERVER_CAPS.UPDATE_RUN_CONSENT_IDENTITY,
       ],
-    },
+    }),
     snapshot,
     ...(controlUiLocation
       ? { controlUiUrl: `${controlUiLocation.origin}${controlUiLocation.basePath}` }
@@ -425,6 +435,31 @@ export async function sendGatewayHello(
       }
     }
     snapshot.suspension = { phase: getGatewaySuspendAdmissionPhase() };
+    let payload: unknown = helloOk;
+    if (
+      role === "operator" &&
+      authMethod !== "bootstrap-token" &&
+      connectParams.caps?.includes(GATEWAY_CLIENT_CAPS.SLIM_HELLO) &&
+      context.sendHelloBootstrap
+    ) {
+      const { authorization, bootstrap } = projectSlimHello(helloOk);
+      // Send the profile-scoped bootstrap before the credential commit frame.
+      // Both are explicitly uncompressed: descriptors and identity URLs are
+      // not guaranteed to be credential-free.
+      helloWriteStarted = true;
+      await context.sendHelloBootstrap({
+        type: "event",
+        event: SLIM_HELLO_BOOTSTRAP_EVENT,
+        payload: { id: frame.id, bootstrap },
+      });
+      if (
+        context.handler.isClosed() ||
+        snapshot.suspension.phase !== getGatewaySuspendAdmissionPhase()
+      ) {
+        throw new Error("Connection or gateway admission changed before hello delivery");
+      }
+      payload = authorization;
+    }
     if (
       (deviceToken || bootstrapDeviceTokens.length > 0) &&
       state.isDeviceTokenSubjectCurrent?.() === false
@@ -432,7 +467,12 @@ export async function sendGatewayHello(
       throw new Error("Credential delivery requires current profile membership");
     }
     helloWriteStarted = true;
-    await sendFrame({ type: "res", id: frame.id, ok: true, payload: helloOk });
+    await sendFrame({
+      type: "res",
+      id: frame.id,
+      ok: true,
+      payload,
+    });
   } catch (err) {
     if (bootstrapHandoff) {
       if (bootstrapHandoff.completion) {

@@ -87,6 +87,7 @@ export class ControlUiPluginRuntime implements ControlUiPluginCapability {
   private client: GatewayBrowserClient | null = null;
   private connectionId: string | null = null;
   private recoveryScope: string | undefined;
+  private catalogRead?: Promise<PluginsControlUiCatalog>;
   private refreshGeneration = 0;
   private disposed = false;
   private readonly settingsLifetimes = new Set<AbortController>();
@@ -228,10 +229,18 @@ export class ControlUiPluginRuntime implements ControlUiPluginCapability {
       connected: snapshot.phase === "connected",
     });
     const recoveryChanged = this.recoveryScope !== recoveryScope;
+    const promotingRecovery = !this.recoveryScope && !!recoveryScope;
     this.recoveryScope = recoveryScope;
     if (this.client === client && this.connectionId === connectionId && !recoveryChanged) {
       return;
     }
+    // Recovery storage becomes available after hello. Rebind plugin owners, but reuse
+    // the catalog from this authenticated connection unless a fresh refresh supersedes it.
+    const retainedCatalog =
+      client && this.client === client && this.connectionId === connectionId && promotingRecovery
+        ? this.catalogRead
+        : undefined;
+    this.catalogRead = undefined;
     this.retireOwners();
     this.inlineLabels.clear();
     this.client = client;
@@ -242,11 +251,18 @@ export class ControlUiPluginRuntime implements ControlUiPluginCapability {
     if (client) {
       const reuseBootstrap = this.firstConnection;
       this.firstConnection = false;
-      void this.refresh(reuseBootstrap);
+      void this.refreshCatalog(reuseBootstrap, retainedCatalog);
     }
   }
 
-  async refresh(reuseBootstrap = false): Promise<void> {
+  refresh(reuseBootstrap = false): Promise<void> {
+    return this.refreshCatalog(reuseBootstrap);
+  }
+
+  private async refreshCatalog(
+    reuseBootstrap: boolean,
+    retainedCatalog?: Promise<PluginsControlUiCatalog>,
+  ): Promise<void> {
     const client = this.client;
     if (!client || this.disposed) {
       return;
@@ -267,8 +283,16 @@ export class ControlUiPluginRuntime implements ControlUiPluginCapability {
       !this.disposed && this.client === client && this.refreshGeneration === generation;
     try {
       const sameOrigin = hasSameOriginGatewayTransport(client.gatewayUrl);
+      const catalogRead =
+        retainedCatalog ?? client.request<PluginsControlUiCatalog>("plugins.controlUi.list", {});
+      this.catalogRead = catalogRead;
+      void catalogRead.catch(() => {
+        if (this.catalogRead === catalogRead) {
+          this.catalogRead = undefined;
+        }
+      });
       const [catalog, bootstrap] = await Promise.all([
-        client.request<PluginsControlUiCatalog>("plugins.controlUi.list", {}),
+        catalogRead,
         sameOrigin
           ? context.config.refresh({
               ifNeeded: reuseBootstrap,

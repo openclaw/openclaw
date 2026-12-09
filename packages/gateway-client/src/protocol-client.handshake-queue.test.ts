@@ -221,3 +221,45 @@ it("does not release held requests when async hello acceptance retires its socke
   expect(replacement.frames.map((frame) => frame.method)).toEqual(["connect"]);
   expect(client.hasPendingRequests).toBe(false);
 });
+
+it.each(["legacy", "split", "missing", "wrong-id"] as const)(
+  "keeps readiness behind a complete negotiated hello (%s)",
+  async (mode) => {
+    const onHello = vi.fn();
+    const onEvent = vi.fn();
+    const { client, connection } = startProtocolHarness({
+      buildConnectParams: () => ({ caps: ["slim-hello-v1"] }),
+      onHello,
+      onEvent,
+    });
+    receiveConnectChallenge(connection);
+    const connect = lastFrame(connection);
+    void client.request("health", {}).catch(() => {});
+    const bootstrap = { features: { methods: ["health"], events: [] }, snapshot: {} };
+    const auth = { role: "operator", scopes: [], deviceToken: "synthetic-test-token" };
+    if (mode === "split" || mode === "wrong-id") {
+      receive(connection, {
+        type: "event",
+        event: "connect.hello-bootstrap",
+        payload: { id: mode === "split" ? connect.id : "wrong", bootstrap },
+      });
+    }
+    expect(onHello).not.toHaveBeenCalled();
+    expect(onEvent).not.toHaveBeenCalled();
+    expect(connection.frames).toHaveLength(1);
+    respond(connection, connect.id, {
+      type: "hello-ok",
+      auth,
+      ...(mode === "legacy" ? bootstrap : { bootstrapPending: true }),
+    });
+    await vi.advanceTimersByTimeAsync(0);
+    if (mode === "legacy" || mode === "split") {
+      expect(onHello).toHaveBeenCalledExactlyOnceWith({ type: "hello-ok", auth, ...bootstrap });
+      expect(connection.frames.map(({ method }) => method)).toEqual(["connect", "health"]);
+    } else {
+      expect(onHello).not.toHaveBeenCalled();
+      expect(connection.frames).toHaveLength(1);
+      expect(connection.close).toHaveBeenCalledOnce();
+    }
+  },
+);

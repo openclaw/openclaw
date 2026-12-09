@@ -93,13 +93,17 @@ export abstract class ChatPaneLayoutRender extends ChatPaneHeaderLayout {
   private toolIcons?: PluginToolIcons;
 
   mountToolIcons(readGateway: () => unknown): void {
-    this.toolIcons = createChatToolIcons(() => {
-      readGateway();
-      return {
-        context: this.context,
-        session: this.state && !this.history.catalogHost ? this.resolveChatReadTarget() : undefined,
-      };
-    });
+    this.toolIcons = createChatToolIcons(
+      () => {
+        readGateway();
+        return {
+          context: this.context,
+          session:
+            this.state && !this.history.catalogHost ? this.resolveChatReadTarget() : undefined,
+        };
+      },
+      { deferUntilDisclosure: true },
+    );
   }
   desktopFocus: {
     key: string;

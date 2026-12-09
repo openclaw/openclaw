@@ -1,4 +1,7 @@
-import { GatewayProtocolRequestTimeoutError } from "@openclaw/gateway-client/browser";
+import {
+  DEFAULT_GATEWAY_REQUEST_TIMEOUT_MS,
+  GatewayProtocolRequestTimeoutError,
+} from "@openclaw/gateway-client/browser";
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { sleepWithAbort } from "@openclaw/retry";
 import {
@@ -24,51 +27,58 @@ export async function retryChatHistoryRead<T>(options: {
   controller: AbortController;
   signal?: AbortSignal;
   isCurrent: () => boolean;
-  request: (signal: AbortSignal) => Promise<T>;
+  request: (signal: AbortSignal, timeoutMs: number) => Promise<T>;
+  retryResponseTimeout?: boolean;
+  waitForSlowResponse?: () => boolean;
   onRetry?: () => void;
 }): Promise<T> {
   const { controller, method } = options;
   const signal = options.signal
     ? AbortSignal.any([options.signal, controller.signal])
     : controller.signal;
-  let lastRetryableError: unknown;
   const deadlineAt = monotonicDeadlineAfter(CHAT_HISTORY_RETRY_WINDOW_MS);
-  const timeout = setTimeout(
-    () =>
-      controller.abort(
-        isAgentDatabaseInspectionPendingError(lastRetryableError)
-          ? lastRetryableError
+  // A tail read may retry a missing response, within the same monotonic budget.
+  for (let attempt = 0; ; attempt += 1) {
+    signal.throwIfAborted();
+    try {
+      return await options.request(
+        signal,
+        Math.max(
+          1,
+          Math.min(
+            options.waitForSlowResponse?.()
+              ? CHAT_HISTORY_RETRY_WINDOW_MS
+              : DEFAULT_GATEWAY_REQUEST_TIMEOUT_MS,
+            remainingMonotonicMs(deadlineAt),
+          ),
+        ),
+      );
+    } catch (error) {
+      signal.throwIfAborted();
+      const remaining = remainingMonotonicMs(deadlineAt);
+      if (
+        remaining <= 0 ||
+        !options.isCurrent() ||
+        (!options.retryResponseTimeout && error instanceof GatewayProtocolRequestTimeoutError) ||
+        !isRetryableChatReadError(error, method)
+      ) {
+        throw error;
+      }
+      options.onRetry?.();
+      const delay = resolveGatewayReadRetryDelayMs(error, attempt);
+      await sleepWithAbort(Math.min(delay, remaining), signal);
+      if (delay >= remaining || remainingMonotonicMs(deadlineAt) <= 0) {
+        throw isAgentDatabaseInspectionPendingError(error)
+          ? error
           : new GatewayProtocolRequestTimeoutError(
               { method, timeoutMs: CHAT_HISTORY_RETRY_WINDOW_MS, requestSent: true },
               t("chat.historyRequestTimedOut"),
-            ),
-      ),
-    CHAT_HISTORY_RETRY_WINDOW_MS,
-  );
-  const shouldRetry = () =>
-    !signal.aborted && remainingMonotonicMs(deadlineAt) > 0 && options.isCurrent();
-  try {
-    for (let attempt = 0; ; attempt += 1) {
-      signal.throwIfAborted();
-      try {
-        return await options.request(signal);
-      } catch (error) {
-        if (!shouldRetry() || !isRetryableChatReadError(error, method)) {
-          throw error;
-        }
-        lastRetryableError = error;
-        options.onRetry?.();
-        await sleepWithAbort(resolveGatewayReadRetryDelayMs(error, attempt), signal);
-        if (!shouldRetry()) {
-          throw error;
-        }
+            );
+      }
+      if (!options.isCurrent()) {
+        throw error;
       }
     }
-  } catch (error) {
-    signal.throwIfAborted();
-    throw error;
-  } finally {
-    clearTimeout(timeout);
   }
 }
 

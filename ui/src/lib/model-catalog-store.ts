@@ -9,6 +9,7 @@ import type { ModelCatalogResult } from "../api/types.ts";
 import type { ApplicationGateway } from "../app/context.ts";
 import { t } from "../i18n/index.ts";
 import { registerModelControlsEnglish } from "../i18n/locales/en-model-controls.ts";
+import { whenChatTrafficIdle } from "./chat/chat-read-scheduling.ts";
 import {
   isAgentDatabaseInspectionPendingError,
   resolveGatewayReadRetryDelayMs,
@@ -158,6 +159,9 @@ export async function loadModelCatalog(
     ) {
       // Short URLs acquire their scope from publication; the lookup below still
       // requires the exact projection before reusing its result.
+      if (snapshot.start) {
+        await whenChatTrafficIdle(client, snapshot.start, signal);
+      }
       await subscribeToSharedRequest(
         { promise: snapshot.promise, subscribers: new Set<object>() },
         {},
@@ -209,12 +213,17 @@ export async function loadModelCatalog(
   const request = async () => {
     for (let attempt = 0; ; attempt += 1) {
       try {
-        return await (timeoutMs === undefined
-          ? client.request<ModelCatalogResult>("models.list", params)
-          : client.request<ModelCatalogResult>("models.list", params, {
-              timeoutMs,
-              signal: controller.signal,
-            }));
+        return await whenChatTrafficIdle(
+          client,
+          () =>
+            timeoutMs === undefined
+              ? client.request<ModelCatalogResult>("models.list", params)
+              : client.request<ModelCatalogResult>("models.list", params, {
+                  timeoutMs,
+                  signal: controller.signal,
+                }),
+          controller.signal,
+        );
       } catch (error) {
         if (!isAgentDatabaseInspectionPendingError(error)) {
           throw error;

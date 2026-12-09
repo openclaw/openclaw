@@ -21,7 +21,7 @@ import {
 } from "./stale-chunk-reload.ts";
 
 const GUARD_KEY = "openclaw.controlUi.staleChunkReloadBuildId";
-const PROBE_TIMEOUT_MS = 10_000;
+const PROBE_TIMEOUT_MS = 20_000;
 
 function guard(buildId: string, at = Date.now()) {
   return JSON.stringify({ buildId, at });

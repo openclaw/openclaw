@@ -359,7 +359,16 @@ export abstract class ChatPaneSession extends ChatPaneCatalog {
     }
     // Hidden runs fold their unread state into this row, even after it was read.
     this.markHiddenRunsRead(row);
-    if (!unread || !this.unreadPatchGuard.shouldPatch(state.sessionKey, true, row.markedUnreadAt)) {
+    const runId = state.chatRunId ?? row.lastRunId;
+    if (
+      !unread ||
+      !this.unreadPatchGuard.shouldPatch(
+        state.sessionKey,
+        true,
+        row.markedUnreadAt,
+        runId ? { runId, durable: row.unread === true || unreadFailure } : undefined,
+      )
+    ) {
       return;
     }
     this.acknowledgeSessionRead(row, this.unreadPatchGuard, agentId);

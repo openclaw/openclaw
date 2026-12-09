@@ -41,8 +41,6 @@ function createPane() {
     sessionId: "child-session",
     spawnedBy: parent.key,
   };
-  const roster = { rows: [] as GatewaySessionRow[], hydrated: true, pendingChildRead: false };
-  Reflect.set(fixture.pane.swarm, "hydrator", roster);
   fixture.state.sessionKey = parent.key;
   fixture.state.sessionsResult = sessionsResult([parent], 1);
   const run = (active: boolean) => {
@@ -50,7 +48,7 @@ function createPane() {
     child.status = active ? "running" : "done";
     fixture.pane.render();
   };
-  return { ...fixture, parent, child, roster, run };
+  return { ...fixture, parent, child, run };
 }
 
 function dashboard(options: Parameters<typeof createDashboardHarness>[0]) {
@@ -160,13 +158,13 @@ it.each([true, false])(
 it.each([undefined, "processes", "subagents"] as const)(
   "preserves the chosen panels across lifecycle changes with %s selected",
   (selected) => {
-    const { pane, state, parent, child, roster, run } = createPane();
+    const { pane, state, parent, child, run } = createPane();
     if (selected) {
       state.updateSidebarLayout(openSlot(state.sidebarLayout, selected));
     }
     pane.render();
     const layout = state.sidebarLayout;
-    roster.rows = [child];
+    state.sessionsResult = sessionsResult([parent, child], 1);
     run(true);
     expect(state.sidebarLayout).toEqual(layout);
     expect(isSidebarSlotVisible(state.sidebarLayout, "processes")).toBe(selected === "processes");

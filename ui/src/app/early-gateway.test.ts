@@ -194,6 +194,26 @@ it.each(["/dashboard/main", "/dashboard/main/abcdef12"])(
   },
 );
 
+it("does not preconnect or subscribe from an unresolved cold chat session hint", () => {
+  window.history.replaceState({}, "", "/chat");
+  const gatewayUrl = "wss://127.0.0.1:18789";
+  const staleKey = "agent:other:stale";
+  saveSettings({
+    ...loadSettings(),
+    sessionKey: staleKey,
+    lastActiveSessionKey: staleKey,
+  });
+  localStorage.setItem(
+    `openclaw.gateway.slowCompression:${gatewayUrl}`,
+    JSON.stringify({ slowAt: Date.now(), fastCount: 0 }),
+  );
+  const initial = prepareApplicationStartup();
+  expect(initial.settings.lastActiveSessionKey).toBe(staleKey);
+  initial.settings.gatewayUrl = gatewayUrl;
+  expect(startEarlyApplicationGateway(initial)).toBeUndefined();
+  expect(wsInstances).toHaveLength(0);
+});
+
 it("opens early dashboard history with 24 messages", async () => {
   window.history.replaceState({}, "", "/dashboard/main/dashboard/proof");
   early = startEarlyApplicationGateway(prepareApplicationStartup());
@@ -221,7 +241,7 @@ it("opens early dashboard history with 24 messages", async () => {
         initialHistory: {
           limit: 24,
           knownState: {},
-          maxBytes: 262144,
+          maxBytes: 12 * 1024,
           toolResultMaxChars: 2000,
         },
       }),
@@ -315,7 +335,7 @@ it.each(["before", "after"])(
           key: "agent:main:warm",
           initialHistory: {
             limit: 80,
-            maxBytes: 262144,
+            maxBytes: 12 * 1024,
             toolResultMaxChars: 2000,
             cursor: "warm-cursor",
             knownState: { commands: "commands-1" },

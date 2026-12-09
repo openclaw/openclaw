@@ -88,7 +88,7 @@ export function createSessionDetails<Scope extends DetailScope>(options: {
         observation?.row && observation.row.sessionId === sessionId ? observation.row : null,
     };
     const current = () => activeBinding === binding && binding.matches();
-    const refresh = () => {
+    const refresh = (explicit = false) => {
       if (loading || !current()) {
         return;
       }
@@ -97,7 +97,10 @@ export function createSessionDetails<Scope extends DetailScope>(options: {
         try {
           if (observation?.isCurrent()) {
             const reconcile = observation.captureReconcile();
-            const { session } = await scope.sessions.describe({ key, agentId });
+            const { session } = await scope.sessions.describe(
+              { key, agentId },
+              { refresh: explicit },
+            );
             if (current()) {
               reconcile(session ?? undefined);
             }
@@ -124,11 +127,11 @@ export function createSessionDetails<Scope extends DetailScope>(options: {
           rowChanged();
         }
       },
-      { onInvalidate: refresh },
+      { onInvalidate: () => refresh() },
     );
     rowChanged();
     if (row.rowMode) {
-      refresh();
+      refresh(true);
     }
   }
   return {

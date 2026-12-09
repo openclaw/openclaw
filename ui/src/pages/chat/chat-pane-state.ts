@@ -31,12 +31,13 @@ export function createSessionObservationRefresh(
   current: () => boolean,
   observation: () => SessionRowObservation | null,
   retryAfterList = false,
+  canStart?: () => boolean,
 ) {
   let reading: Promise<void> | null = null;
   let pending = false;
   let failedListRevision: number | undefined;
   const refresh = () => {
-    if (!current()) {
+    if (!current() || canStart?.() === false || client.livenessProbePending) {
       return;
     }
     pending = true;
@@ -48,7 +49,7 @@ export function createSessionObservationRefresh(
     failedListRevision = undefined;
     const reconcile = selected.captureReconcile();
     reading = sessions
-      .describe(target, { client })
+      .describe(target, { client, canStart })
       .then(({ session }) => {
         if (current()) {
           reconcile(session ?? undefined);
@@ -133,6 +134,7 @@ export function createChatPaneSendActions(
     modelRequiredReason?: string | null;
     continueSession?: () => ReturnType<ChatProps["onSend"]>;
     addSuggestion?: () => ReturnType<ChatProps["onSend"]>;
+    sendPlainOverHttp?: () => Promise<boolean>;
   },
 ): Pick<ChatProps, "onSend" | "onPermissionRetry"> {
   return {
@@ -153,6 +155,13 @@ export function createChatPaneSendActions(
       }
       if (options.addSuggestion) {
         return options.addSuggestion();
+      }
+      if (!followUpModeOverride && options.sendPlainOverHttp) {
+        return options
+          .sendPlainOverHttp()
+          .then((handled) =>
+            handled ? true : state.handleSendChat(undefined, undefined, submissionAction),
+          );
       }
       return state.handleSendChat(
         undefined,

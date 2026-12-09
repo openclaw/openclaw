@@ -26,6 +26,7 @@ import { createGatewayRetryOwner } from "../lib/gateway-retry.ts";
 import { resolveSessionKey } from "../lib/sessions/navigation.ts";
 import { readSessionDefaults } from "../lib/sessions/session-key.ts";
 import { generateUUID } from "../lib/uuid.ts";
+import { readColdStartHistory } from "../pages/chat/cold-start-history.ts";
 import type { EarlyApplicationGateway } from "./early-gateway.ts";
 import { createGatewayCanvasSurfaceLease } from "./gateway-canvas-surface.ts";
 import {
@@ -119,6 +120,7 @@ export function createApplicationGateway(
   // transport drops render as "reconnecting" (shell + banner) instead of
   // kicking the operator back to the login gate.
   let everConnected = false;
+  let coldHistoryHint = options.coldHistoryHint;
   let stopped = true;
   // Snapshot observers can synchronously stop or replace their publishing client.
   const isCurrentClient = (expected: GatewayBrowserClient | null) =>
@@ -197,6 +199,7 @@ export function createApplicationGateway(
   const setConnectionSnapshot = (patch: Partial<ApplicationGatewaySnapshot>) =>
     setSnapshot({
       hello: null,
+      coldHistory: undefined,
       pluginCapabilities: null,
       canvasPluginSurfaceUrl: null,
       selfUser: undefined,
@@ -411,7 +414,7 @@ export function createApplicationGateway(
       persistConnectionSettings || gatewayUrlChanged,
     );
     canvasSurface.stop();
-    client?.stop();
+    client?.stop(overrides.closeInitiator ?? "connection-replace");
 
     const scheduleReload = (buildId: string, reloadOnce?: boolean) => {
       void scheduleStaleChunkReload({
@@ -438,12 +441,18 @@ export function createApplicationGateway(
       get includeSessionMessageBodies() {
         return messageBodies.connectPreference;
       },
+      get deferModelCatalog() {
+        return client === nextClient && options.deferModelCatalog?.() === true;
+      },
       get modelCatalog() {
         return client === nextClient
           ? metadataObserver.captureTarget(
               options.getModelCatalogTarget?.(nextConnection.gatewayUrl),
             )
           : undefined;
+      },
+      get knownModelCatalogRevision() {
+        return client === nextClient ? metadataObserver.offerRevision() : undefined;
       },
       onHello: (hello: GatewayHelloOk) => {
         if (client !== nextClient) {
@@ -519,6 +528,19 @@ export function createApplicationGateway(
               nextClient.instanceId,
             ) ?? undefined,
         });
+        if (takeColdHistory) {
+          const current = () =>
+            client === nextClient &&
+            snapshot.phase === "connected" &&
+            snapshot.hello === hello &&
+            snapshot.sessionKey === sessionKey;
+          void takeColdHistory(sessionKey, current).then((messages) => {
+            if (messages?.length && current()) {
+              setSnapshot({ coldHistory: { sessionKey, messages } });
+            }
+          });
+          takeColdHistory = undefined;
+        }
         void deferredIntents.flush();
         if (isCurrentClient(nextClient) && !snapshot.selfUser) {
           refreshSelfProfile();
@@ -640,6 +662,9 @@ export function createApplicationGateway(
         listeners: eventListeners,
       }),
     };
+    const hint = coldHistoryHint;
+    coldHistoryHint = undefined;
+    let takeColdHistory: ReturnType<typeof readColdStartHistory>;
     const adopted = early?.transport.adopt(clientOptions);
     const nextClient = adopted ?? new GatewayBrowserClient(clientOptions);
     client = nextClient;
@@ -665,6 +690,14 @@ export function createApplicationGateway(
     }
     if (isCurrentClient(nextClient) && !adopted) {
       nextClient.start();
+      if (hint && nextClient.pipelineStartupHistory && !clientOptions.offlineRecoveryScope) {
+        const dispatch = nextClient.connectSent;
+        void dispatch.then((sent) => {
+          if (sent && client === nextClient && nextClient.connectSent === dispatch) {
+            takeColdHistory = readColdStartHistory(nextClient, hint, true);
+          }
+        });
+      }
     }
   };
 

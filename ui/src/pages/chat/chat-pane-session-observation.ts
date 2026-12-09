@@ -247,7 +247,6 @@ export abstract class ChatPaneSessionObservation extends ChatPaneSessionCreation
     if (state.connected && state.pendingAbort) {
       void replayPendingChatAbort(state);
     }
-    this.refreshSwarmRoster();
     const selectedSession = selectedChatSessionRow(state);
     if (
       (!stateValue.resultCached || this.resourceSessionObservation()?.hasObserved) &&
@@ -370,6 +369,7 @@ export abstract class ChatPaneSessionObservation extends ChatPaneSessionCreation
     this.parentSessionObservation = null;
     previous?.observation?.dispose();
     if (previous) {
+      this.context.sessions.setEventParent?.(this);
       this.publishParentRow?.();
     }
   }
@@ -417,7 +417,9 @@ export abstract class ChatPaneSessionObservation extends ChatPaneSessionCreation
       current,
       () => binding.observation,
       true,
+      () => current() && !state.chatSending && !state.chatRunId,
     );
+    sessions.setEventParent?.(this, state.sessionKey, key);
     this.parentSessionObservation = binding;
     binding.observation = sessions.observeRow(
       { key, agentId },
@@ -514,6 +516,8 @@ export abstract class ChatPaneSessionObservation extends ChatPaneSessionCreation
       scope.client,
       ownsPane,
       () => binding.observation,
+      false,
+      () => ownsPane() && !state.chatSending && !state.chatRunId,
     );
     this.sessionObservation = binding;
     binding.observation = sessions.observeRow(
@@ -555,7 +559,9 @@ export abstract class ChatPaneSessionObservation extends ChatPaneSessionCreation
               refreshRunner.refresh();
               return;
             }
-            this.activeSessionResources.reconcileObservation();
+            if (!binding.observation?.hasObserved) {
+              this.activeSessionResources.reconcileObservation();
+            }
           }
         },
         onEvent: (event, result) => {
@@ -647,14 +653,22 @@ export abstract class ChatPaneSessionObservation extends ChatPaneSessionCreation
         // Mobile may have no roster yet. Discover only concrete targets, and never let this
         // optional read clear a row or replace facts accepted by history or another reader.
         const reconcile = observation.captureReconcile();
-        void sessions.describe({ key }, { client: scope.client }).then(
-          ({ session }) => {
-            if (session && ownsPane() && !observation.hasObserved) {
-              reconcile(session);
-            }
-          },
-          () => {},
-        );
+        void sessions
+          .describe(
+            { key },
+            {
+              client: scope.client,
+              canStart: () => ownsPane() && !state.chatSending && !state.chatRunId,
+            },
+          )
+          .then(
+            ({ session }) => {
+              if (session && ownsPane() && !observation.hasObserved) {
+                reconcile(session);
+              }
+            },
+            () => {},
+          );
       }
       const transcriptSessionId = state.currentSessionId ?? retainedTranscriptSessionId;
       if (

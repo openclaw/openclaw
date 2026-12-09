@@ -353,7 +353,14 @@ export function withCurrentChatSendSession<T>(params: {
   getRuntimeConfig: () => OpenClawConfig;
   includeMembership: boolean;
   includeActivePath?: boolean;
-  consume: Parameters<typeof withGatewaySessionEntry<T>>[2];
+  lastSeenMessageId?: string;
+  consume: (
+    latest: Parameters<Parameters<typeof withGatewaySessionEntry<T>>[2]>[0] & {
+      transcript?: SessionTranscriptAnchorFacts;
+    },
+    membership: Parameters<Parameters<typeof withGatewaySessionEntry<T>>[2]>[1],
+    assertSourceCurrent: () => void,
+  ) => T;
 }) {
   const { session } = params;
   const assertRoutingCurrent = captureSessionMutationRouting(session.cfg, undefined, [session]);
@@ -415,6 +422,7 @@ export function withCurrentChatSendSession<T>(params: {
           },
           session.agentId,
           expectedLeafEntryId,
+          params.lastSeenMessageId,
         ).then(readEntry)
       : readEntry();
   }
@@ -429,8 +437,9 @@ export function withCurrentChatSendSession<T>(params: {
         ? {
             sessionKey: session.sessionTarget.storeKey,
             agentId: session.agentId,
-            entryIds: [],
+            entryIds: params.lastSeenMessageId ? [params.lastSeenMessageId] : [],
             activePathEntryId: session.expectedLeafEntryId,
+            ...(params.lastSeenMessageId ? { includeActiveLeaf: true } : {}),
             includeSession: true,
           }
         : undefined,

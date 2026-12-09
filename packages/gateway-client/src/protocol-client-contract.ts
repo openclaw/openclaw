@@ -100,8 +100,10 @@ export type GatewayProtocolTiming<TPlan> = {
   detail?: unknown;
 };
 export type GatewayProtocolClientOptions<TPlan> = {
+  pipelineStartupHistory?: boolean;
   createSocket: (handlers: GatewayProtocolSocketHandlers) => GatewayProtocolSocket;
   createRequestId: () => string;
+  connectHelloTimeoutMs?: number;
   createRequestError?: (error: Partial<ErrorShape>) => GatewayProtocolRequestError;
   createRequestTimeoutError?: (method: string, timeoutMs: number, requestSent: boolean) => Error;
   createRequestAbortError?: (method: string) => Error;

@@ -113,7 +113,7 @@ export function sidebarSessionListQuery(owner: SidebarSessionQueryOwner, agentId
     involvingMe: involvingMe || undefined,
     agentId,
     archivedFilter: owner.sidebarSessionStatusFilter(),
-    limit: SIDEBAR_SESSION_ROSTER_LIMIT,
+    limit: Math.min(8, SIDEBAR_SESSION_ROSTER_LIMIT),
     rowMode: "sidebar",
     includeDerivedTitles: true,
     includeLastMessage: true,

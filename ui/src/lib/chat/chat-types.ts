@@ -176,6 +176,11 @@ export type ChatQueueDisplayItem = ChatQueueItem & {
   cancelled?: true;
 };
 
+export type ChatEarlyAdmission = {
+  lastSeenMessageId: string;
+  followUpMode: "queue" | "steer" | "interrupt";
+};
+
 export type ChatQueueItem = {
   id: string;
   /** Captured local storage identity; never a server credential. */
@@ -212,6 +217,9 @@ export type ChatQueueItem = {
   /** For structured admissions, preserve the originally selected session incarnation. */
   sessionId?: string;
   expectedLeafEntryId?: string | null;
+  /** An attempted early send retains its original wire identity until definitive rejection. */
+  earlyAdmission?: ChatEarlyAdmission;
+  earlyAdmissionRejected?: true;
   sendState?:
     // Process-local submission handoff; durable custody remains waiting-idle.
     | "submitting"

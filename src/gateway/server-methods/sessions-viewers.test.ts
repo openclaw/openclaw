@@ -105,6 +105,27 @@ describe("sessions.viewers.set", () => {
 });
 
 describe("sessions.subscribe", () => {
+  it("replaces event keys on the connection without triggering a roster read", async () => {
+    const client = {
+      connId: "watch",
+      eventSessionKeys: undefined as ReadonlySet<string> | undefined,
+    };
+    for (const keys of [["old"], ["new"], [], undefined]) {
+      const respond = await callAgentHandler(
+        sessionSubscriptionHandlers["sessions.subscribe"]!,
+        "sessions.subscribe",
+        keys ? { eventSessionKeys: keys } : {},
+        {
+          client: client as never,
+          context: { subscribeSessionEvents } as unknown as GatewayRequestContext,
+        },
+      );
+      expectReply(respond, true, { subscribed: true }, undefined);
+      expect(client.eventSessionKeys).toEqual(keys ? new Set(keys) : undefined);
+    }
+    expect(sessionsListHandler).not.toHaveBeenCalled();
+  });
+
   it("registers events before projecting an atomic bootstrap roster", async () => {
     const respond = await request("sessions.subscribe", { limit: 1, ownerFirst: true });
 

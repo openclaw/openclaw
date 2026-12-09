@@ -58,6 +58,30 @@ function expectUnavailable({ respond }: Harness, details: unknown) {
   );
 }
 
+it("config.get only reuses an exact saved snapshot, even when the applied hash stays the same", async () => {
+  const original = {
+    ...createConfigWriteSnapshot({}).snapshot,
+    configRevisionHash: "first",
+    appliedConfigHash: "first",
+  };
+  const get = expectDefined(configHandlers["config.get"], "registered config.get");
+  async function read(snapshot: typeof original, ifResponse: string) {
+    vi.mocked(readConfigGetResponse).mockResolvedValueOnce(snapshot);
+    const { options, respond } = createConfigHandlerHarness({ params: { ifResponse } });
+    await get(options);
+    expect(respond.mock.calls[0]?.[0]).toBe(true);
+    return respond.mock.calls[0]?.[1] as { validator: string; value?: typeof original };
+  }
+  const first = await read(original, "");
+  expect(first.value).toEqual(original);
+  expect(await read(original, first.validator)).toEqual({
+    validator: first.validator,
+    unchanged: true,
+  });
+  const saved = { ...original, hash: "second-raw", configRevisionHash: "second" };
+  expect((await read(saved, first.validator)).value).toEqual(saved);
+});
+
 it("config.get keeps recorded publication failure across an older read and reconciles a fresh valid read", async () => {
   const writeHarness = createConfigHandlerHarness({
     method: "config.set",

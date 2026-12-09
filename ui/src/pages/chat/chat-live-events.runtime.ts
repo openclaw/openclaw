@@ -4,6 +4,7 @@ import type { SessionObserverDigest } from "../../../../packages/gateway-protoco
 import { pruneMapToMaxSize } from "../../../../src/infra/map-size.ts";
 import { projectAssistantDisplayContent } from "../../../../src/shared/assistant-display-content.js";
 import { getOrCreateWeakOwnerMap } from "../../../../src/shared/weak-owner-map.js";
+import { traceChatDecision } from "../../api/gateway-chat-decision-trace.ts";
 import type { GatewayEventFrame } from "../../api/gateway.ts";
 import { isAssistantHeartbeatAckForDisplay } from "../../lib/chat/heartbeat-display.ts";
 import { extractText } from "../../lib/chat/message-extract.ts";
@@ -17,7 +18,7 @@ import {
 } from "../../lib/sessions/session-key.ts";
 import { selectedGlobalEventAgentId } from "./chat-agent-id.ts";
 import { handleChatGatewayEvent, type ChatEventPayload } from "./chat-gateway.ts";
-import { loadChatHistory } from "./chat-history.ts";
+import { scheduleChatEventHistory } from "./chat-history.ts";
 import {
   pullRequestLinksIn,
   refreshPullRequestsForFinalReply,
@@ -31,7 +32,6 @@ import {
   retireDeliveredQueuedUserTurn,
 } from "./chat-send-support.ts";
 import type { ChatPageHost } from "./chat-state-host.ts";
-import { refreshChatModelAuthStatus } from "./chat-state-refresh.ts";
 import { selectedChatSessionRow } from "./chat-state-route.ts";
 import {
   refreshSessionWorkspace,
@@ -40,6 +40,10 @@ import {
 import { getChatSessionProjection, readChatSessionProjectionScope } from "./history-merge.ts";
 import { captureOutboxPayloadOwner } from "./outbox-payloads.ts";
 import { isSidebarSlotVisible } from "./sidebar-layout.ts";
+import {
+  hasDurableRetiredChatFinal,
+  rememberDeliveredChatFinal,
+} from "./terminal-message-identity.ts";
 import type { AgentEventPayload } from "./tool-stream-contract.ts";
 import { handleSessionOperationEvent } from "./tool-stream-status.ts";
 import { handleAgentEvent } from "./tool-stream.ts";
@@ -51,9 +55,9 @@ function refreshChatEventHistory(
   presented: boolean,
   supersedeInFlight?: true,
 ): void {
-  void loadChatHistory(state, {
+  scheduleChatEventHistory(state, {
     deferBranches: !presented,
-    ...(supersedeInFlight ? { supersedeInFlight } : {}),
+    ...(supersedeInFlight ? { supersedeInFlight, terminal: true } : {}),
   });
 }
 
@@ -172,11 +176,19 @@ function applyPageGatewayEvent(
           );
           const finalMessage =
             payload?.state === "final" ? asNullableRecord(payload.message) : null;
+          const retiredFinal = Boolean(
+            sessionMatches &&
+            payload?.state === "final" &&
+            finalMessage &&
+            payload.runId &&
+            hasDurableRetiredChatFinal(state, payload.runId, event.seq, finalMessage),
+          );
           // Retired source text can remain on the wire with an empty display projection.
           // Like an omitted final, it still needs the durable reply if publication was missed.
           const recoveryRunId =
             (payload?.state === "error" ||
               (payload?.state === "final" &&
+                !retiredFinal &&
                 (!finalMessage ||
                   !readSessionProjectionFinalMessageIdentity(
                     projectAssistantDisplayContent(finalMessage),
@@ -206,14 +218,17 @@ function applyPageGatewayEvent(
             refreshPullRequestsForStreamedLinks(state, payload.runId, payload.deltaText);
           }
           const shouldRefreshPullRequests = finalAssistantReplyHasPullRequestLink(state, payload);
+          traceChatDecision(
+            event,
+            sessionMatches ? "accept" : "drop",
+            sessionMatches ? "selected-session" : "outside-selected-session",
+          );
           if (handleChatGatewayEvent(state, payload, event.seq) === "injected") {
             chatRunPresentation(state).publish();
             return;
           }
           if (terminalPayload && sessionMatches) {
             clearPendingQueueItemsForRun(state, terminalPayload.runId);
-            // Refresh stale usage after a run; split panes share the Gateway deadline.
-            void refreshChatModelAuthStatus(state, terminalPayload.runId);
           }
           if (shouldRefreshPullRequests && payload) {
             refreshPullRequestsForFinalReply(state, payload.runId, payload.message);
@@ -234,7 +249,23 @@ function applyPageGatewayEvent(
             state.pendingSessionMessageReloadSessionKey = null;
             // A final persisted after this read catches up through session events or Refresh.
             // The history owner already rejects results for a replaced connection/session.
+            traceChatDecision(event, "defer", "missing-terminal-history-recovery");
             refreshChatEventHistory(state, isPresented(), true);
+          } else if (
+            payload?.state === "final" &&
+            finalMessage &&
+            (retiredFinal ||
+              readSessionProjectionFinalMessageIdentity(
+                projectAssistantDisplayContent(finalMessage),
+              ))
+          ) {
+            if (sessionMatches) {
+              traceChatDecision(event, "accept", "renderable-final");
+              if (payload.runId) {
+                rememberDeliveredChatFinal(state, payload.runId, event.seq);
+              }
+              state.pendingSessionMessageReloadSessionKey = null;
+            }
           } else {
             replayPendingSessionMessageReload(state, payload, isPresented);
           }
@@ -283,10 +314,14 @@ function applyPageGatewayEvent(
     });
     const finish = (outcome: Awaited<typeof retirement>) => {
       if (outcome !== "stale" && state.connectionEpoch === connectionEpoch && ownerIsCurrent()) {
+        traceChatDecision(event, "accept", "terminal-retirement-ready");
         apply();
+      } else {
+        traceChatDecision(event, "drop", "terminal-epoch-or-owner-stale");
       }
     };
     if (retirement instanceof Promise) {
+      traceChatDecision(event, "defer", "terminal-user-turn-retirement");
       void retirement.then(finish);
       return;
     }

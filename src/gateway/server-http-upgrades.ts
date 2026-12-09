@@ -54,6 +54,7 @@ import { resolvePluginRoutePathContext } from "./server/plugins-http/path-contex
 import type { PluginRoutePathContext } from "./server/plugins-http/path-context.js";
 import type { PreauthConnectionBudget } from "./server/preauth-connection-budget.js";
 import { markPublicWorkerIngress } from "./server/public-worker-ingress-context.js";
+import { createGatewayTakeoverUpgrade } from "./server/ws-takeover.js";
 import {
   GATEWAY_WS_CONNECTION_KIND_PROPERTY,
   type GatewayIngressWebSocket,
@@ -92,6 +93,8 @@ function rejectUpgradeAuth(socket: Pick<Duplex, "end" | "destroy">, auth: Gatewa
   }
   rejectWebSocketUpgrade(socket, { status: 401 });
 }
+
+const upgradeWithTakeover = createGatewayTakeoverUpgrade();
 
 function handleBudgetedGatewayWebSocketUpgrade(params: {
   req: IncomingMessage;
@@ -142,7 +145,9 @@ function handleBudgetedGatewayWebSocketUpgrade(params: {
     if (readPreparedGatewayIngressAttribution(req)?.kind === "direct-local") {
       delete req.headers["sec-websocket-extensions"];
     }
-    wss.handleUpgrade(req, socket, head, (ws) => {
+    const takeoverEnabled =
+      ingressName === "Gateway" && process.env.OPENCLAW_EXPERIMENTAL_WS_TAKEOVER === "1";
+    upgradeWithTakeover(wss, req, socket, head, takeoverEnabled, (ws) => {
       const ingressSocket = ws as GatewayIngressWebSocket;
       ingressSocket["__openclawPreauthBudgetKey"] = preauthBudgetKey;
       params.prepareSocket?.(ingressSocket);

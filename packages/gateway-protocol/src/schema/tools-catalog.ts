@@ -1,6 +1,7 @@
 import type { Static } from "typebox";
 import { Type } from "typebox";
 import { closedObject } from "./closed-object.js";
+import { ResponseValidatorParam } from "./conditional-response.js";
 import { NonEmptyString } from "./primitives.js";
 import { stringLiteralUnion } from "./string-literal-union.js";
 
@@ -64,6 +65,7 @@ export type ToolsCatalogResult = Static<typeof ToolsCatalogResultSchema>;
 
 /** Reads the effective tool set for one session. */
 export const ToolsEffectiveParamsSchema = closedObject({
+  ifResponse: ResponseValidatorParam,
   agentId: Type.Optional(NonEmptyString),
   sessionKey: NonEmptyString,
 });

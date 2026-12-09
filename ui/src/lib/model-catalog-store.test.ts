@@ -226,6 +226,26 @@ describe("model catalog display cache", () => {
     },
   );
 
+  it("keeps last display rows only in the exact projection after an empty failed refresh", async () => {
+    const request = createGatewayRequestMock()
+      .mockResolvedValueOnce({ models: [prepared] })
+      .mockResolvedValue({ models: [], refreshFailed: true });
+    const client = createTestGatewayClient(request);
+    const scope = { agentId: "writer", sessionKey: "agent:writer:one" };
+    const other = { ...scope, sessionKey: "agent:writer:two" };
+    await loadModelCatalog(client, scope);
+    await loadModelCatalog(client, { ...scope, refresh: true });
+    await loadModelCatalog(client, other);
+    expect(peekModelCatalog(client, scope)).toBeUndefined();
+    expect(peekModelCatalog(client, scope, { allowStale: true })).toEqual({
+      models: [prepared],
+      refreshFailed: true,
+    });
+    expect(peekModelCatalog(client, other, { allowStale: true })?.models).toEqual([]);
+    clearModelCatalogCache(client);
+    expect(peekModelCatalog(client, scope, { allowStale: true })).toBeUndefined();
+  });
+
   it("retries partial refreshes and transport failures, but retains successful empty catalogs", async () => {
     const request = createGatewayRequestMock()
       .mockResolvedValueOnce({ models: [prepared], refreshFailed: true })

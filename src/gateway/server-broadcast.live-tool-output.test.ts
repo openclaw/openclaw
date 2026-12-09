@@ -51,6 +51,75 @@ it.each(["fanout", "targeted", "hidden"] as const)(
   },
 );
 
+it("keeps full arguments for legacy and expanded views but not compact views", () => {
+  const key = "agent:main:work";
+  const peers = ["compact", "inline", "legacy"].map((id) => createBroadcastPeer(id, true));
+  const subscribers = createSessionMessageSubscriberRegistry();
+  for (const { client } of peers) {
+    client.connect.caps =
+      client.connId === "legacy" ? [] : [GATEWAY_CLIENT_CAPS.COMPACT_TOOL_EVENTS];
+    subscribers.subscribe(client.connId, key, {
+      includeLiveToolOutput: client.connId === "inline",
+    });
+  }
+  const { broadcast } = broadcastFor(peers, { sessionMessageSubscribers: subscribers });
+  const args = { input: "x".repeat(14000) };
+  broadcast(
+    "agent",
+    {
+      sessionKey: key,
+      stream: "tool",
+      data: { phase: "start", name: "read", toolCallId: "a", args },
+    },
+    { sessionKeys: [key] },
+  );
+  expect(peers.map((p) => p.frames[0]?.payload)).toMatchObject([
+    { data: { name: "read", toolCallId: "a" } },
+    { data: { args } },
+    { data: { args } },
+  ]);
+  expect(JSON.stringify(peers[0]!.frames[0])).not.toContain(args.input);
+});
+
+it.each(["agent", "session.tool", "chat", "session.message"])(
+  "bounds serialized %s snapshot overhead only on collapsed connections",
+  (event) => {
+    const key = "agent:main:work";
+    const peers = ["compact", "expanded", "legacy", "denied"].map((id) =>
+      createBroadcastPeer(id, true),
+    );
+    const subscribers = createSessionMessageSubscriberRegistry();
+    for (const { client } of peers) {
+      client.connect.caps =
+        client.connId === "legacy" ? [] : [GATEWAY_CLIENT_CAPS.COMPACT_TOOL_EVENTS];
+      subscribers.subscribe(client.connId, key, {
+        includeLiveToolOutput: client.connId === "expanded",
+      });
+    }
+    const label = "x".repeat(8192);
+    const body =
+      event === "session.message"
+        ? { messageSeq: 2, message: { role: "user", content: "hello" } }
+        : event === "chat"
+          ? { state: "final", message: { role: "assistant", content: "hello" } }
+          : { stream: "tool", data: { phase: "start", name: "exec", toolCallId: "a" } };
+    broadcastFor(peers, {
+      sessionMessageSubscribers: subscribers,
+      canReceiveSessionEvent: (c) => c.connId !== "denied",
+    }).broadcast(
+      event,
+      { sessionKey: key, runId: "r", ...body, session: { key, label }, label },
+      { sessionKeys: [key] },
+    );
+    const [compact, expanded, legacy, denied] = peers.map((p) => p.frames[0]);
+    expect(compact?.payload).toEqual({ sessionKey: key, runId: "r", ...body });
+    expect(Buffer.byteLength(JSON.stringify(compact))).toBeLessThan(360);
+    expect(Buffer.byteLength(JSON.stringify(legacy))).toBeGreaterThan(16384);
+    expect(expanded?.payload).toEqual(legacy?.payload);
+    expect(denied).toBeUndefined();
+  },
+);
+
 it("unions live-output leases, rolls back failed admission and retires connection demand", () => {
   const key = "agent:main:work";
   const peer = createBroadcastPeer("shared", true);

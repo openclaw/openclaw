@@ -42,7 +42,7 @@ import {
   sendMissingScopeForbidden,
   sendUnauthorized,
 } from "./http-common.js";
-import { getHeader, selectGatewayHttpAuthorization } from "./http-header-value.js";
+import { getBearerToken, getHeader, selectGatewayHttpAuthorization } from "./http-header-value.js";
 import {
   bindHttpOperatorAccessAuthority,
   sendGatewayHttpAuthFailure,
@@ -340,6 +340,30 @@ function acknowledgeGatewayHttpAuthorization(
 }
 
 /** Authorize a read-only same-origin Control UI request, including paired devices. */
+/** Only a pairing bearer is admissible here; generic HTTP auth grants are not returned. */
+export async function authorizeSignedChatDevice(
+  params: GatewayHttpRequestAuthParams,
+): Promise<HttpOperatorDeviceToken | null> {
+  const bearer = getBearerToken(params.req);
+  if (!bearer) {
+    sendUnauthorized(params.res);
+    return null;
+  }
+  const credentials = await checkHttpOperatorCredentials(
+    { ...params, token: bearer },
+    authorizeHttpGatewayConnect,
+  );
+  if (!credentials.deviceToken || credentials.authResult.method !== "device-token") {
+    if (!credentials.authResult.ok) {
+      sendGatewayAuthFailure(params.res, credentials.authResult);
+    } else {
+      sendUnauthorized(params.res);
+    }
+    return null;
+  }
+  return credentials.deviceToken;
+}
+
 export async function authorizeControlUiReadRequestOrReply(
   params: ControlUiReadAuthParams,
 ): Promise<AuthorizedControlUiReadRequest | null> {

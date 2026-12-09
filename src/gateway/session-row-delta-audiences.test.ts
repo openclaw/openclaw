@@ -118,6 +118,33 @@ it("preserves shared ancestor references across staggered roster reads and first
           expect(decoded?.payload).not.toHaveProperty("ancestorSessionRefs");
         }
       }
+      // A child update is re-rooted at the only watched row. Both capability
+      // variants must decode the same parent fields without leaking child metadata.
+      for (const peer of peers) {
+        Object.assign(peer.client, { eventSessionKeys: new Set([parent]) });
+      }
+      for (let publication = 0; publication < 2; publication++) {
+        publish();
+        for (const [index, peer] of peers.entries()) {
+          const frame = frameFor(peer);
+          expect(frame.payload).toMatchObject({ sessionKey: parent });
+          expect(frame.payload).not.toHaveProperty("reason");
+          if (index >= 2) {
+            expect(frame.payload).not.toHaveProperty("label");
+            expect(frame.payload).toHaveProperty("sessionFieldRefs");
+          } else {
+            expect(frame.payload).toHaveProperty("label", "Parent");
+          }
+          let decoded: EventFrame | undefined;
+          peer.decoder.dispatch(frame, (event) => {
+            decoded = event;
+          });
+          expect(decoded?.payload).toMatchObject({
+            label: "Parent",
+            session: { key: parent, label: "Parent" },
+          });
+        }
+      }
     } finally {
       detach();
       await connection.mentionInbox.dispose();
@@ -208,26 +235,32 @@ it.each(["direct", "lifecycle", "agent", "summary"])("shares %s envelopes", asyn
           getSessionRowProjection: () => projection,
         })({ sessionKey: key, agentId: "main", reason: "rename" });
       } else if (producer === "agent") {
-        createSessionLifecyclePublisher({
-          broadcastToConnIds: (event, payload, _ids, options) =>
-            connection.broadcastToConnIds(event, payload, new Set(ids), options),
-          sessionEventSubscribers: connection.sessionEventSubscribers,
-          getSessionRowProjection: () => projection,
-          persistGatewaySessionLifecycleEventForEvent: async () => {},
-          loadGatewaySessionLifecycleSnapshotForEvent: (_key, options) => {
-            const read = options!.sessionRows!;
-            const record = read.describe({ key, agentId: "main" })!;
-            return { row: read.present(record) };
-          },
-        }).publish({
-          phase: "model",
-          sessionKey: key,
-          agentId: "main",
-          clientRunId: "run",
-          event: { runId: "run", stream: "lifecycle", seq: 1, ts: Date.now(), data: {} },
-          runContext: undefined,
-        });
-        await drainSessionEventPublications(projection);
+        vi.useFakeTimers({ toFake: ["setTimeout"] });
+        try {
+          createSessionLifecyclePublisher({
+            broadcastToConnIds: (event, payload, _ids, options) =>
+              connection.broadcastToConnIds(event, payload, new Set(ids), options),
+            sessionEventSubscribers: connection.sessionEventSubscribers,
+            getSessionRowProjection: () => projection,
+            persistGatewaySessionLifecycleEventForEvent: async () => {},
+            loadGatewaySessionLifecycleSnapshotForEvent: (_key, options) => {
+              const read = options!.sessionRows!;
+              const record = read.describe({ key, agentId: "main" })!;
+              return { row: read.present(record) };
+            },
+          }).publish({
+            phase: "model",
+            sessionKey: key,
+            agentId: "main",
+            clientRunId: "run",
+            event: { runId: "run", stream: "lifecycle", seq: 1, ts: Date.now(), data: {} },
+            runContext: undefined,
+          });
+          await drainSessionEventPublications(projection);
+          await vi.advanceTimersByTimeAsync(1000);
+        } finally {
+          vi.useRealTimers();
+        }
       } else {
         connection.broadcastToConnIds(
           "sessions.changed",

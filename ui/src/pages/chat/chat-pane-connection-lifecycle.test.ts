@@ -15,6 +15,7 @@ import { sessionsResult } from "../../lib/sessions/session-capability.test-suppo
 import { createTestGatewayClient } from "../../test-helpers/gateway-client.ts";
 import { sessionMutationGatewayHello } from "../../test-helpers/gateway-methods.ts";
 import { mockDocumentVisibility as trackVisibility } from "../../test-helpers/mock-cleanup.ts";
+import { waitForChatCriticalWork } from "../../lib/chat/chat-read-scheduling.ts";
 import { flush, waitForSolid } from "../../test-helpers/solid-settle.ts";
 import type { ChatHistoryResult } from "./chat-history-snapshot.ts";
 import { chatHistoryRequests } from "./chat-history-state.ts";
@@ -184,6 +185,51 @@ const setConnected = (pane: TestChatPane, value: boolean) =>
   Object.defineProperty(pane, "isConnected", { configurable: true, value });
 
 describe("chat pane connection lifecycle", () => {
+  it("adopts one cursor receipt when reconnect interrupts an ordinary history refresh", async () => {
+    const key = "agent:main:current";
+    const sessionId = "delta-reconnect";
+    const cached = { role: "assistant", content: "Already displayed" };
+    const pending = createDeferred<ChatHistoryResult>();
+    const row = { key, kind: "direct" as const, sessionId, updatedAt: 1 };
+    const initial = { messages: [cached], sessionId, sessionInfo: row, deltaCursor: "held" };
+    const h = reconnectPane(initial, {
+      "chat.history": () => pending.promise,
+      "sessions.messages.subscribe": (params: {
+        key: string;
+        initialHistory?: { cursor?: string };
+      }) => ({
+        key: params.key,
+        ...(params.initialHistory?.cursor === "held"
+          ? {
+              initialHistory: {
+                ok: true,
+                payload: {
+                  kind: "delta",
+                  messages: [],
+                  deltaCursor: "advanced",
+                  sessionInfo: row,
+                },
+              },
+            }
+          : {}),
+      }),
+    });
+    await loadChatHistory(h.state, { startup: true, deferBranches: true });
+    const refresh = loadChatHistory(h.state, { deferBranches: true });
+    await waitForSolid(() => expect(requestCalls(h.request, "chat.history")).toHaveLength(1));
+    const connected = h.pane.context.gateway.snapshot;
+    disconnect(h.pane);
+    h.request.mockClear();
+    h.pane.applyGatewaySnapshot(connected);
+    pending.resolve(initial);
+    await refresh;
+    await waitForSolid(() => expect(h.state.chatHistoryCursor?.cursor).toBe("advanced"));
+    expect(h.state.chatMessages).toEqual([cached]);
+    expect(requestCalls(h.request, "sessions.messages.subscribe")).toHaveLength(1);
+    expect(requestCalls(h.request, "chat.history")).toHaveLength(0);
+    expect(requestCalls(h.request, "chat.startup")).toHaveLength(0);
+  });
+
   it("reasserts inline-output interest before recovery on reconnect without changing the draft", async () => {
     const { pane, state, request } = reconnectPane({ messages: [], sessionId: "inline-reconnect" });
     state.settings = { ...state.settings, chatInlineCommands: true };
@@ -420,7 +466,8 @@ describe("chat pane connection lifecycle", () => {
           "sessions.messages.subscribe",
           expect.objectContaining({
             key: h.state.sessionKey,
-            initialHistory: expect.objectContaining({ limit: 24 }),
+            subscriptionId: expect.any(String),
+            initialHistory: expect.objectContaining({ limit: 24, maxBytes: 12 * 1024 }),
           }),
           expect.anything(),
         ],
@@ -902,6 +949,7 @@ describe("chat pane connection lifecycle", () => {
 
       await expect(chatHistoryRequests(state).subscriptionReady).resolves.toBe(true);
       expect(requestCalls(request, "chat.startup")).toHaveLength(1);
+      await waitForChatCriticalWork(client);
       expect(requestCalls(request, "question.list")).toHaveLength(questions);
     },
   );

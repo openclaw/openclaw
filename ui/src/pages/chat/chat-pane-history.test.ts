@@ -82,7 +82,7 @@ function expectOlderRequest(
       toolResultMaxChars: 2_000,
       cursor: `older-${offset}`,
     },
-    { signal: expect.any(AbortSignal) },
+    { signal: expect.any(AbortSignal), timeoutMs: null },
   ]);
 }
 
@@ -1016,7 +1016,7 @@ it.each([
       expect(request).toHaveBeenNthCalledWith(
         2,
         "chat.history",
-        expect.objectContaining({ sessionKey: state.sessionKey, limit: 80, maxBytes: 256 * 1024 }),
+        expect.objectContaining({ sessionKey: state.sessionKey, limit: 80, maxBytes: 64 * 1024 }),
         { signal: expect.any(AbortSignal), timeoutMs: 30_000 },
       );
       expect(state.currentSessionId).toBe("session-current");

@@ -9,6 +9,7 @@ import {
   ClawHubPluginMcpServerSchema,
 } from "./clawhub-listing.js";
 import { closedObject } from "./closed-object.js";
+import { ResponseValidatorParam } from "./conditional-response.js";
 import {
   ControlUiLinkReaderMetadataSchema,
   ControlUiLinkReaderDescriptorSchema,
@@ -307,6 +308,7 @@ export const PluginCatalogEntrySchema = closedObject({
 
 /** Omit projection for the full inventory. */
 export const PluginsListParamsSchema = closedObject({
+  ifResponse: ResponseValidatorParam,
   projection: Type.Optional(Type.Literal("names")),
 });
 

@@ -57,7 +57,8 @@ const resetRetryState = (
     entry.sendState === "failed" &&
     !entry.attachmentStorageError &&
     entry.queueMode !== "steer" &&
-    !entry.intent;
+    !entry.intent &&
+    !entry.earlyAdmission;
   // An ID-less post-clear review barrier has no transport attempt to preserve.
   const attempted = !renewAdmission && hasAttemptedChatDelivery(entry);
   return {

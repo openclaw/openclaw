@@ -293,3 +293,43 @@ export async function fillHeldHistoryGap<Tail extends ChatHistoryResult>(
     nextOffset: older.nextOffset,
   };
 }
+
+/** Do not publish a disconnected suffix. Older pages only supply rows and
+ * the paging edge; receipts, run observations and metadata belong to the tip. */
+export async function bridgeCompactTail<T extends ChatHistoryResult>(
+  state: ChatState,
+  client: NonNullable<ChatState["client"]>,
+  sessionKey: string,
+  agentId: string | undefined,
+  tip: T,
+  current: () => boolean,
+  signal: AbortSignal,
+): Promise<T> {
+  let page = tip;
+  const visited = new Set<string>();
+  while ((page.hasMore || page.olderCursor) && !compactOpeningOverlapsSavedHistory(state, page)) {
+    const cursor = page.olderCursor;
+    if (!cursor || visited.has(cursor) || !current()) throw new Error("History boundary changed");
+    visited.add(cursor);
+    const older = await requestOlderChatHistoryPage(
+      client,
+      sessionKey,
+      agentId,
+      { cursor },
+      current,
+      signal,
+      true,
+    );
+    if (!current() || older.windowReset || historySessionId(older) !== historySessionId(tip)) {
+      throw new Error("History boundary changed");
+    }
+    page = {
+      ...page,
+      messages: prependUniqueNativeMessages(older.messages ?? [], page.messages ?? []),
+      hasMore: older.hasMore,
+      olderCursor: older.olderCursor,
+      nextOffset: older.nextOffset,
+    };
+  }
+  return page;
+}

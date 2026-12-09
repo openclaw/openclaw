@@ -93,6 +93,28 @@ const requestError = (code: string, message: string, retryable: boolean, retryAf
   new GatewayRequestError({ code, message, retryable, retryAfterMs });
 
 describe("shared chat history transient recovery", () => {
+  it("waits for the original tail on a measured slow path", async () => {
+    const { client, reads, reply } = await connectHistoryClient();
+    const clock = vi.spyOn(performance, "now").mockReturnValue(100);
+    const sample = client.request("chat.history", { sessionKey: "sample" });
+    clock.mockReturnValue(4_100);
+    reply(reads().at(-1)!.id, ["x".repeat(8_192)]);
+    await sample;
+    clock.mockRestore();
+
+    const historyReads = () =>
+      reads().filter(
+        (frame) => frame.method === "chat.history" && frame.params.sessionKey === "main",
+      );
+    const pending = readHistory(client, "slow-tail");
+    void pending.catch(() => {});
+    const id = historyReads()[0]!.id;
+    await vi.advanceTimersByTimeAsync(25_501);
+    expect(historyReads()).toHaveLength(1);
+    reply(id, []);
+    await pending;
+  });
+
   it.each([
     ["older", "recover"],
     ["older", "retire"],
@@ -101,15 +123,12 @@ describe("shared chat history transient recovery", () => {
     ["shared", "retire"],
     ["shared", "clock"],
   ])("settles a %s read after %s without stale or denied replay", async (kind, outcome) => {
-    const error =
-      kind === "shared"
-        ? timeout()
-        : requestError(
-            outcome === "denied" ? "PERMISSION_DENIED" : "UNAVAILABLE",
-            "Earlier history unavailable",
-            outcome !== "denied",
-            250,
-          );
+    const error = requestError(
+      outcome === "denied" ? "PERMISSION_DENIED" : "UNAVAILABLE",
+      "Earlier history unavailable",
+      outcome !== "denied",
+      250,
+    );
     const page = { messages: [{ role: "assistant", content: "Recovered" }], hasMore: false };
     const request = vi.fn().mockRejectedValueOnce(error).mockResolvedValue(page);
     const state = makeChatHost({ requestHandlers: { "chat.history": request } });
@@ -143,7 +162,7 @@ describe("shared chat history transient recovery", () => {
     "keeps manual Retry after the recovery deadline (startup=%s)",
     async (startup) => {
       const method = startup ? "chat.startup" : "chat.history";
-      const request = vi.fn().mockRejectedValue(timeout(method));
+      const request = vi.fn().mockRejectedValue(requestError("UNAVAILABLE", "Busy", true, 120_000));
       const messages = [{ role: "assistant", content: "Cached transcript" }];
       const state = makeChatHost({
         sessionKey: "agent:main:history-timeout",
@@ -248,20 +267,20 @@ describe("shared chat history transient recovery", () => {
     expect(state.request).toHaveBeenCalledTimes(2);
   });
 
-  it("retries a missing WebSocket response through the browser client's real request deadline", async () => {
-    const { client, socket, reads, reply } = await connectHistoryClient();
-    const read = readHistory(client, "real-wire");
-    const outcome = read.catch((error: unknown) => error);
-    await vi.advanceTimersByTimeAsync(29_000);
-    socket.emitMessage({ type: "event", event: "tick", payload: {} });
-    await vi.advanceTimersByTimeAsync(1_499);
+  it("retries a shared history read after its response deadline", async () => {
+    const { client, reads, reply } = await connectHistoryClient();
+    const first = readHistory(client, "real-wire");
+    const joined = readHistory(client, "real-wire");
     const historyReads = () => reads().filter((frame) => frame.method === "chat.history");
+    await vi.advanceTimersByTimeAsync(25_499);
     expect(historyReads()).toHaveLength(1);
     await vi.advanceTimersByTimeAsync(1);
+    const [expired, retry] = historyReads();
     expect(historyReads()).toHaveLength(2);
-    const retry = historyReads()[1]!;
+    reply(expired.id, ["obsolete"]);
     reply(retry.id, []);
-    await expect(outcome).resolves.toEqual({ messages: [] });
+    await expect(first).resolves.toEqual({ messages: [] });
+    await expect(joined).resolves.toEqual({ messages: [] });
     expect(client.connected).toBe(true);
   });
 

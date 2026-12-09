@@ -171,8 +171,6 @@ export function connectPaneTestView(pane: { element: HTMLElement }) {
   const runtime = getPaneTestRuntime(pane);
   runtime.start = () => ChatPaneStateOwner.prototype.start.call(runtime);
   runtime.dispose = () => {
-    runtime.swarm.hydrator?.dispose();
-    runtime.swarm.hydrator = null;
     ChatPaneStateOwner.prototype.dispose.call(runtime);
   };
   const connect: unknown = Reflect.get(pane.element, "connectedCallback");

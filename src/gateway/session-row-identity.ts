@@ -1,5 +1,6 @@
-import { randomUUID } from "node:crypto";
+import { createHash } from "node:crypto";
 import { freezeTrustedJsonSnapshot } from "../shared/immutable-data.js";
+import { readSessionRowJson } from "./session-row-serialization.js";
 import type { GatewaySessionRow } from "./session-utils.types.js";
 
 /** Owned row JSON must retain property order as well as values, including on full replies. */
@@ -124,7 +125,15 @@ export function sessionRowId(row: GatewaySessionRow): number {
 export function sessionRowsRevision(rows: GatewaySessionRow[]): string {
   let revision = revisions.get(rows);
   if (revision === undefined) {
-    revision = randomUUID();
+    // Hash the ordered authorized presentation. Reuse the digest for the same vector.
+    const hash = createHash("sha256").update("[");
+    for (let index = 0; index < rows.length; index++) {
+      if (index > 0) {
+        hash.update(",");
+      }
+      hash.update(readSessionRowJson(rows[index]!));
+    }
+    revision = hash.update("]").digest("base64url");
     revisions.set(rows, revision);
   }
   return revision;

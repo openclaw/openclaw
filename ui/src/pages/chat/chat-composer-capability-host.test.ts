@@ -36,6 +36,7 @@ function createContext(configSnapshot: ConfigSnapshot | null): ApplicationContex
     },
     navigate: vi.fn(),
     runtimeConfig: {
+      ensureDisplayLoaded: vi.fn(async () => undefined),
       ensureLoaded: vi.fn(async () => undefined),
       state: { configLoading: false, configSnapshot },
     },
@@ -417,6 +418,26 @@ describe("ChatComposerCapabilityHost", () => {
       { name: "runtime", enabled: false },
     ]);
     expect(props().webSearchBaseEnabled).toBe(true);
+  });
+
+  it("loads full configuration only when an admin opens connectors", async () => {
+    const request = vi.fn().mockResolvedValue(toolsResult("full"));
+    const { context, props } = capabilityHarness(request, null);
+    context.gateway.snapshot.hello = gatewayHelloForMethods(["tools.effective"]);
+    const pending = Promise.withResolvers<void>();
+    const loadConfig = vi.spyOn(context.runtimeConfig, "ensureDisplayLoaded");
+    loadConfig.mockReturnValue(pending.promise);
+
+    const menu = props();
+    expect(loadConfig).not.toHaveBeenCalled();
+    expect(request).not.toHaveBeenCalled();
+    menu.onLoadView?.("connectors");
+    expect(loadConfig).toHaveBeenCalledOnce();
+    expect(request).not.toHaveBeenCalled();
+    changeConfig(context, "config-a");
+    pending.resolve();
+    await vi.waitFor(() => expect(props().toolsEffectiveResult?.profile).toBe("full"));
+    expect(request).toHaveBeenCalledOnce();
   });
 
   it("refetches effective tools when an active connector definition changes", async () => {

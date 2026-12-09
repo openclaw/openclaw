@@ -119,6 +119,8 @@ export type SessionsListParams = Static<typeof SessionsListParamsSchema>;
 
 export const SessionsSubscribeParamsSchema = closedObject({
   ...SessionsListParamsSchema.properties,
+  /** Replace this connection’s sessions.changed filter; omitted means global. */
+  eventSessionKeys: Type.Optional(Type.Array(NonEmptyString, { maxItems: 4096 })),
   /** Retain full roster message bodies on this connection, including for plugins. */
   includeMessageBodies: Type.Optional(Type.Boolean()),
 });

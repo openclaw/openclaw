@@ -1,3 +1,4 @@
+import { traceChatDecision } from "./gateway-chat-decision-trace.ts";
 import {
   GatewayChatStreamProjection,
   type EventFrame,
@@ -68,8 +69,10 @@ export class GatewayChatEvents {
     if (this.projectedEvents.has(event)) {
       return this.projectedEvents.get(event) ?? null;
     }
+    traceChatDecision(event, "accept", "protocol-dispatch");
     const result = event.event === "chat" ? this.stream.project(event) : this.rows.project(event);
     const projected = result.missingBaseline ? null : result.event;
+    traceChatDecision(event, projected ? "accept" : "drop", result.missingBaseline ? "missing-baseline" : projected ? "projected" : "projection-suppressed");
     if (result.missingBaseline) {
       this.reconnect(
         event.event === "chat" ? "chat stream baseline missing" : "session row baseline missing",

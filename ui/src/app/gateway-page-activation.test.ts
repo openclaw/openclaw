@@ -201,7 +201,7 @@ const healthProbes = (socket: MockWebSocket) =>
   socket.sent.map((frame) => JSON.parse(frame)).filter((frame) => frame.method === "health");
 
 it.each(["visibility", "focus"])(
-  "probes a recently active open socket on %s and retires it within 10 s if silent",
+  "probes a recently active open socket on %s and retires it within 45 s if silent",
   async (trigger) => {
     const { socket, visibility } = await connectRecovery();
     if (trigger === "visibility") {
@@ -218,14 +218,17 @@ it.each(["visibility", "focus"])(
     await vi.advanceTimersByTimeAsync(0);
     const probes = healthProbes(socket);
     expect(probes).toHaveLength(1);
-    expect(probes[0].params).toEqual({ probe: false });
+    expect(probes[0].params).toEqual({ probe: false, livenessOnly: true });
     await vi.advanceTimersByTimeAsync(5_000);
     // Switching back again keeps the running probe and its deadline.
     window.dispatchEvent(new FocusEvent("focus"));
-    await vi.advanceTimersByTimeAsync(4_999);
+    await vi.advanceTimersByTimeAsync(9_999);
     expect(healthProbes(socket)).toHaveLength(1);
     expect(socket.lastClose).toBeNull();
     await vi.advanceTimersByTimeAsync(1);
+    expect(socket.lastClose).toBeNull();
+    expect(healthProbes(socket)).toHaveLength(2);
+    await vi.advanceTimersByTimeAsync(30_000);
     expect(socket.lastClose).toEqual({ code: 4000, reason: "inbound silence probe timeout" });
     await vi.advanceTimersByTimeAsync(0);
     expect(wsInstances).toHaveLength(2);
@@ -252,7 +255,7 @@ it("keeps a healthy socket when its wake probe answers", async () => {
   expect(wsInstances).toHaveLength(1);
 });
 
-it("replaces a socket silent past the tick window at once instead of probing it", async () => {
+it("probes an admitted socket on wake even past the tick window", async () => {
   const { socket, visibility, connect } = await connectRecovery();
   visibility.mockReturnValue("hidden");
   document.dispatchEvent(new Event("visibilitychange"));
@@ -260,32 +263,19 @@ it("replaces a socket silent past the tick window at once instead of probing it"
   visibility.mockReturnValue("visible");
   document.dispatchEvent(new Event("visibilitychange"));
   await vi.advanceTimersByTimeAsync(0);
-  expect(connect).toHaveBeenCalledOnce();
-  expect(healthProbes(socket)).toEqual([]);
+  expect(connect).not.toHaveBeenCalled();
+  expect(healthProbes(socket)).toHaveLength(1);
 });
 
-it.each([false, true])(
-  "replaces a blackholed opening without an online event (HTTP initially live: %s)",
-  async (initiallyLive) => {
-    const { connect, fetchProbe, snapshot, notify } = setupRecovery();
-    if (initiallyLive) {
-      await vi.advanceTimersByTimeAsync(9_000);
-    } else {
-      fetchProbe.mockRejectedValue(new TypeError("offline"));
-      await vi.advanceTimersByTimeAsync(10_000);
-      expect(connect).not.toHaveBeenCalled();
-      fetchProbe.mockResolvedValue(Response.json({ ok: true, status: "live" }));
-      await vi.advanceTimersByTimeAsync(2_500);
-    }
-    expect(connect).toHaveBeenCalledOnce();
-    expect(wsInstances).toHaveLength(2);
-    expect(wsInstances[0]?.lastClose).not.toBeNull();
-    snapshot.phase = "connected";
-    notify();
-    await vi.advanceTimersByTimeAsync(20_000);
-    expect(connect).toHaveBeenCalledOnce();
-  },
-);
+it("keeps an opening socket until its own timeout even while HTTP is live", async () => {
+  const { connect, fetchProbe } = setupRecovery();
+  await vi.advanceTimersByTimeAsync(29_999);
+  expect(connect).not.toHaveBeenCalled();
+  expect(fetchProbe).not.toHaveBeenCalled();
+  expect(wsInstances[0]?.lastClose).toBeNull();
+  await vi.advanceTimersByTimeAsync(1);
+  expect(wsInstances[0]?.lastClose).not.toBeNull();
+});
 
 it("cuts short transport backoff after a successful fresh probe", async () => {
   const { connect, fetchProbe } = setupRecovery();
@@ -397,8 +387,8 @@ it.each(["online", "visible"])("restarts a backed-off probe immediately on %s", 
   fetchProbe.mockRejectedValue(new TypeError("offline"));
   await vi.advanceTimersByTimeAsync(10_000);
   const previousCalls = fetchProbe.mock.calls.length;
-  // An activation must also refresh a stalled opening once it is old enough.
   snapshot.client.start();
+  vi.spyOn(snapshot.client, "needsReachabilityReconnect", "get").mockReturnValue(true);
   await vi.advanceTimersByTimeAsync(8_000);
   if (trigger === "visible") {
     visibility.mockReturnValue("hidden");
@@ -409,13 +399,14 @@ it.each(["online", "visible"])("restarts a backed-off probe immediately on %s", 
     online();
   }
   fetchProbe.mockResolvedValue(Response.json({ ok: true, status: "live" }));
-  await vi.advanceTimersByTimeAsync(0);
+  await vi.advanceTimersByTimeAsync(1);
   expect(fetchProbe.mock.calls.length).toBeGreaterThan(previousCalls);
   expect(connect).toHaveBeenCalledOnce();
 });
 
 it("does not treat a refused reachability probe as a live Gateway", async () => {
-  const { connect, fetchProbe } = setupRecovery();
+  const { connect, fetchProbe, snapshot } = setupRecovery();
+  snapshot.client.stop();
   // A sign-in proxy refusal is browser-access evidence, not Gateway liveness.
   fetchProbe.mockImplementation(async () => Response.json({}, { status: 401 }));
   await vi.advanceTimersByTimeAsync(20_000);
@@ -457,7 +448,7 @@ it.each([
     snapshot.lastErrorCode = "GATEWAY_BUSY";
   }
   notify();
-  await vi.advanceTimersByTimeAsync(kind === "young opening" ? 7_999 : 15_000);
+  await vi.advanceTimersByTimeAsync(kind === "young opening" ? 29_999 : 15_000);
   expect(connect).not.toHaveBeenCalled();
   expect(fetchProbe).not.toHaveBeenCalled();
 });
@@ -468,7 +459,8 @@ it.each(["hidden", "connected", "opened", "replaced", "restart", "dispose"])(
     const { connect, fetchProbe, snapshot, visibility, notify, dispose } = setupRecovery();
     const pending = Promise.withResolvers<Response>();
     fetchProbe.mockReturnValue(pending.promise);
-    await vi.advanceTimersByTimeAsync(10_000);
+    snapshot.client.stop();
+    await vi.advanceTimersByTimeAsync(1_000);
     expect(fetchProbe).toHaveBeenCalledOnce();
     if (kind === "hidden") {
       visibility.mockReturnValue("hidden");
@@ -478,7 +470,8 @@ it.each(["hidden", "connected", "opened", "replaced", "restart", "dispose"])(
       snapshot.phase = "connected";
     }
     if (kind === "opened") {
-      wsInstances[0]!.emitOpen();
+      snapshot.client.start();
+      wsInstances.at(-1)!.emitOpen();
     }
     if (kind === "restart") {
       snapshot.restartPending = true;
@@ -499,7 +492,8 @@ it.each(["hidden", "connected", "opened", "replaced", "restart", "dispose"])(
 );
 
 it("does not overlap slow probes or replace a socket on a response past the deadline", async () => {
-  const { connect, fetchProbe } = setupRecovery();
+  const { connect, fetchProbe, snapshot } = setupRecovery();
+  snapshot.client.stop();
   const pending = Promise.withResolvers<Response>();
   fetchProbe.mockReturnValue(pending.promise);
   await vi.advanceTimersByTimeAsync(15_000);
@@ -511,7 +505,8 @@ it("does not overlap slow probes or replace a socket on a response past the dead
 });
 
 it("includes failed fetch time in the probe interval instead of delaying the next recovery check", async () => {
-  const { fetchProbe, connect } = setupRecovery();
+  const { fetchProbe, connect, snapshot } = setupRecovery();
+  snapshot.client.stop();
   fetchProbe.mockImplementation(
     (_url, options) =>
       new Promise((_resolve, reject) => {

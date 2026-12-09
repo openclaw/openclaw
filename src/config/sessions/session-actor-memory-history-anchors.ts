@@ -17,9 +17,11 @@ import type { InternalSessionEntry } from "./types.js";
 function readActivePathFacts(
   window: SessionActorMemoryWindow,
   entryId: string | null,
-): Pick<SessionTranscriptAnchorFacts, "onActivePath"> {
+  includeActiveLeaf?: boolean,
+): Pick<SessionTranscriptAnchorFacts, "onActivePath" | "activeLeafEntryId"> {
   const navigation = createSessionActorMemoryHistoryNavigation(window);
   return {
+    ...(includeActiveLeaf ? { activeLeafEntryId: navigation.tree.leafId ?? null } : {}),
     onActivePath:
       (navigation.tree.leafId ?? null) === entryId ||
       (entryId !== null &&
@@ -116,7 +118,7 @@ export function readSessionActorMemoryAnchors(
   const facts: SessionTranscriptAnchorFacts = {
     anchors: selected,
     ...(selection.activePathEntryId !== undefined
-      ? readActivePathFacts(window, selection.activePathEntryId)
+      ? readActivePathFacts(window, selection.activePathEntryId, selection.includeActiveLeaf)
       : {}),
     ...(contextAuthority ? { contextAuthority } : {}),
     ...(context ? { contextValidated: true } : {}),

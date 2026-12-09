@@ -1,7 +1,7 @@
 import { listen } from "../reactive/listener.ts";
 
 const DATABASE_NAME = "openclaw-control-ui";
-const DATABASE_VERSION = 2;
+const DATABASE_VERSION = 4;
 const STORE_NAME = "composerDrafts";
 const OWNER_INDEX = "ownerKey";
 let databasePromise: Promise<IDBDatabase> | null = null;
@@ -54,6 +54,12 @@ export function openControlUiDatabase(): Promise<IDBDatabase> {
         const database = request.result;
         if (!database.objectStoreNames.contains("outboxPayloads")) {
           database.createObjectStore("outboxPayloads", { keyPath: "key" });
+        }
+        if (!database.objectStoreNames.contains("openingOutbox")) {
+          database.createObjectStore("openingOutbox", { keyPath: "key" });
+        }
+        if (!database.objectStoreNames.contains("openingBindings")) {
+          database.createObjectStore("openingBindings", { keyPath: "key" });
         }
         const store = database.objectStoreNames.contains(STORE_NAME)
           ? request.transaction?.objectStore(STORE_NAME)

@@ -38,7 +38,10 @@ import { captureGatewayClientUploadCommitGuard } from "../upload-policy.js";
 import { formatForLog } from "../ws-log.js";
 import { readPreRegisteredRun, writePreRegisteredChatAbort } from "./chat-abort-authorization.js";
 import { broadcastChatError } from "./chat-broadcast.js";
-import { respondChatSendAdmissionError } from "./chat-send-admission-errors.js";
+import {
+  ChatEarlyAdmissionRefusal,
+  respondChatSendAdmissionError,
+} from "./chat-send-admission-errors.js";
 import {
   prepareChatSendRetryComparison,
   resolveChatSendRequestConflict,
@@ -137,6 +140,7 @@ export async function withCurrentChatSendRetry(
       getRuntimeConfig: params.context.getRuntimeConfig,
       includeMembership: Boolean(params.withPreparedCurrent),
       includeActivePath: params.request.p.queueMode !== "steer",
+      lastSeenMessageId: params.request.p.earlyAdmission?.lastSeenMessageId,
       consume: (latest, membership, assertSourceCurrent) => {
         const consumeCurrent = () => read(latest);
         if (params.withPreparedCurrent) {
@@ -232,6 +236,16 @@ export function respondChatSendWorkAdmissionFailure(
   if (aborted) {
     respond(aborted.ok, aborted.payload, aborted.error, { cached: true, runId: clientRunId });
     return;
+  }
+  if (
+    error instanceof ChatEarlyAdmissionRefusal &&
+    (pendingAttempt !== admission.attemptId ||
+      !isFutureDateTimestampMs(pending?.payload.expiresAtMs, { nowMs: Date.now() }) ||
+      admission.runAbort.controller.signal.aborted ||
+      admission.lifecycleGeneration !== getAgentEventLifecycleGeneration() ||
+      context.dedupe.has(`chat:${clientRunId}`))
+  ) {
+    error = new Error("Chat input ownership is indeterminate; retry the same request.");
   }
   respondChatSendAdmissionError(error, respond, (errorMessage) => {
     if (isProgressCardRefreshInputProvenance(params.request.systemInputProvenance)) {

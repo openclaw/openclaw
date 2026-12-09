@@ -1,7 +1,7 @@
 import { asNullableRecord as asRecord } from "@openclaw/normalization-core/record-coerce";
 import { createMemo, lazy, onSettled, Show } from "solid-js";
 import { createChangeListeners } from "../../../../src/shared/listeners.js";
-import type { GatewayBrowserClient } from "../../api/gateway.ts";
+import type { GatewayBrowserClient, GatewayHelloOk } from "../../api/gateway.ts";
 import type {
   ConfigSnapshot,
   GatewaySessionRow,
@@ -14,6 +14,7 @@ import type { McpServerForm } from "../../components/mcp-server-form.ts";
 import { LoadingState } from "../../components/solid/loading-state.tsx";
 import { registerMcpEnglish } from "../../i18n/locales/en-mcp.ts";
 import { buildToolsEffectiveRequestKey } from "../../lib/agents/tools-effective.ts";
+import { ConditionalGatewayRead, reconnectReadScope } from "../../lib/conditional-gateway-read.ts";
 import { currentDisplayRuntimeConfig } from "../../lib/config/config-state-model.ts";
 import {
   buildAddMcpServerPatch,
@@ -86,9 +87,11 @@ export class ChatComposerCapabilityHost {
   private readonly skillCatalog = new ComposerSkillCatalog(() => this.publish());
   private readonly library = new ComposerLibrarySession(() => this.publish());
   private readonly patchTokens = new Map<string, symbol>();
+  private readonly effectiveToolsReceipt = new ConditionalGatewayRead<ToolsEffectiveResult>();
   private effectiveTools: {
     key: string;
     settledRuns: number;
+    hello: GatewayHelloOk | null;
     result: ToolsEffectiveResult;
   } | null = null;
   private effectiveToolsErrorKey: string | null = null;
@@ -139,6 +142,7 @@ export class ChatComposerCapabilityHost {
     const client = state.client;
     const sessionKey = state.sessionKey;
     const cacheKey = this.effectiveToolsKeys(context, state, agentId);
+    const hello = context.gateway.snapshot.hello;
     const settledRuns = this.settledRuns;
     const matches = (entry: { key: string; settledRuns: number } | null) =>
       entry?.key === cacheKey && entry.settledRuns === settledRuns;
@@ -148,7 +152,9 @@ export class ChatComposerCapabilityHost {
       !agentId.trim() ||
       !sessionKey.trim() ||
       matches(this.effectiveToolsRequest) ||
-      (!refresh && (matches(this.effectiveTools) || this.effectiveToolsErrorKey === cacheKey))
+      (!refresh &&
+        ((matches(this.effectiveTools) && this.effectiveTools?.hello === hello) ||
+          this.effectiveToolsErrorKey === cacheKey))
     ) {
       return;
     }
@@ -160,6 +166,7 @@ export class ChatComposerCapabilityHost {
       this.client === client &&
       state.client === client &&
       state.connected &&
+      context.gateway.snapshot.hello === hello &&
       canCallGatewayMethod(context.gateway.snapshot, "tools.effective", "operator.read") &&
       this.connectionEpoch === connectionEpoch &&
       state.connectionEpoch === connectionEpoch &&
@@ -167,14 +174,19 @@ export class ChatComposerCapabilityHost {
       this.effectiveToolsKeys(context, state, agentId) === cacheKey;
     this.effectiveToolsErrorKey = null;
     this.publish();
-    void client
-      .request<ToolsEffectiveResult>("tools.effective", {
-        agentId: agentId.trim(),
-        sessionKey: sessionKey.trim(),
+    void this.effectiveToolsReceipt
+      .read({
+        client,
+        method: "tools.effective",
+        params: { agentId: agentId.trim(), sessionKey: sessionKey.trim() },
+        scope: reconnectReadScope(client, hello),
+        key: JSON.stringify([agentId.trim(), sessionKey.trim()]),
+        epoch: connectionEpoch,
+        isCurrent,
       })
       .then((result) => {
         if (isCurrent()) {
-          this.effectiveTools = { key: cacheKey, settledRuns, result };
+          this.effectiveTools = { key: cacheKey, settledRuns, hello, result };
         }
       })
       .catch(() => {
@@ -485,7 +497,9 @@ export class ChatComposerCapabilityHost {
       ? this.effectiveToolsKeys(context, state, agentId)
       : null;
     const toolsEffectiveResult =
-      effectiveToolsKey !== null && this.effectiveTools?.key === effectiveToolsKey
+      effectiveToolsKey !== null &&
+      this.effectiveTools?.key === effectiveToolsKey &&
+      this.effectiveTools.hello === context.gateway.snapshot.hello
         ? this.effectiveTools.result
         : null;
     const toolsEffectiveLoading =
@@ -593,6 +607,20 @@ export class ChatComposerCapabilityHost {
           void this.library.load();
         }
         if (
+          view === "connectors" &&
+          access.canAdmin &&
+          !context.runtimeConfig.state.configSnapshot
+        ) {
+          // The lightweight bootstrap does not include saved connector details.
+          void context.runtimeConfig
+            .ensureDisplayLoaded()
+            .then(() => {
+              if (current() && effectiveToolsAvailable) {
+                this.loadEffectiveTools(context, state, agentId);
+              }
+            })
+            .catch(() => undefined);
+        } else if (
           effectiveToolsAvailable &&
           (view === "connectors" ||
             (view === "session-tools" && session?.toolOverrides?.mcpToolsDeny))

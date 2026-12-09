@@ -88,6 +88,18 @@ export type GatewayClientInfo = {
   instanceId?: string;
 };
 
+export const SLIM_HELLO_BOOTSTRAP_EVENT = "connect.hello-bootstrap";
+export const SLIM_HELLO_BOOTSTRAP_KEYS = [
+  "features",
+  "snapshot",
+  "controlUiUrl",
+  "controlUiClawUrl",
+  "controlUiBasePath",
+  "controlUiTabs",
+  "controlUiWidgetKinds",
+  "controlUiLinkReaders",
+] as const;
+
 /** Capability flags a client may advertise during the gateway handshake. */
 export const GATEWAY_CLIENT_CAPS = {
   AGENT_KIND: "agent-kind",
@@ -98,10 +110,14 @@ export const GATEWAY_CLIENT_CAPS = {
   CHAT_HISTORY_QUEUE_OBSERVATION: "chat-history-queue-observation",
   EXEC_APPROVALS: "exec-approvals",
   HEALTH_SUMMARY: "health-summary",
+  SLIM_HELLO: "slim-hello-v1",
+  HELLO_FEATURE_CATALOG: "hello-feature-catalog-v1",
   HELLO_HEALTH_ON_DEMAND: "hello-health-on-demand",
   HELLO_PRESENCE_SELF: "hello-presence-self",
   INLINE_WIDGETS: "inline-widgets",
   INVITE_PENDING_PROFILES: "invite-pending-profiles",
+  MODEL_CATALOG_RELEASE: "model-catalog-release",
+  MODEL_CATALOG_REVISION: "model-catalog-revision",
   MODEL_CATALOG_SNAPSHOT: "model-catalog-snapshot",
   MODEL_SELECTION_POLICY: "model-selection-policy",
   MODEL_WAIT_STATUS: "model-wait-status",
@@ -124,6 +140,7 @@ export const GATEWAY_CLIENT_CAPS = {
   TERMINAL_SESSION_METADATA: "terminal-session-metadata",
   TERMINAL_UPLOAD_PATH_STYLE: "terminal-upload-path-style",
   TOOL_EVENTS: "tool-events",
+  COMPACT_TOOL_EVENTS: "compact-tool-events",
   UI_AGENT_GITHUB_SETTINGS: "ui-agent-github-settings",
   UI_COMMANDS: "ui-commands",
   ULTRAFAST: "ultrafast",

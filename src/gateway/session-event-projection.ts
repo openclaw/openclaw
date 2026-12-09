@@ -7,6 +7,7 @@ import {
   hasGatewayClientCap,
 } from "../../packages/gateway-protocol/src/client-info.js";
 import { parseAgentSessionKey } from "../routing/session-key.js";
+import { compactEventEnvelope } from "./compact-event-envelope.js";
 import { readGatewayAccessRevision } from "./gateway-access-revision.js";
 import type {
   PrepareSessionEventProjection,
@@ -121,6 +122,7 @@ export function prepareSessionEventProjection(
     reuseEnvelope?: true;
     /** Rechecked per recipient after row projection; exact interest always wins. */
     omitMessage?: (client: GatewayClient) => boolean;
+    compactEnvelope?: (client: GatewayClient) => boolean;
     controlUiOnly?: boolean;
   },
 ): PrepareSessionEventProjection {
@@ -204,7 +206,9 @@ export function prepareSessionEventProjection(
         rowFields?: string[];
         rowFieldIndices?: Map<string, number>;
         envelope?: PublicationEnvelope;
-        ancestors: ReturnType<typeof prepareSessionAncestor>[] | undefined;
+        ancestors:
+          | (ReturnType<typeof prepareSessionAncestor> & { presentedRow: GatewaySessionRow })[]
+          | undefined;
         hiddenAncestors: Array<{ key: string; histories: Map<object, object> }>;
         ancestorInvalidations: Map<object, object> | undefined;
         deliveries: [WeakMap<object, PublicationDelivery>, WeakMap<object, PublicationDelivery>];
@@ -251,7 +255,7 @@ export function prepareSessionEventProjection(
                 return [];
               }
               ancestorRowIds?.push(sessionRowId(presented));
-              return [prepareSessionAncestor(presented)];
+              return [{ ...prepareSessionAncestor(presented), presentedRow: presented }];
             })
           : undefined;
         // Different identities can receive identical immutable rows. Share delivery work
@@ -276,6 +280,14 @@ export function prepareSessionEventProjection(
         }
         audiences.set(audienceKey, audience);
       }
+      const watched = event === "sessions.changed" ? client.eventSessionKeys : undefined;
+      if (
+        watched &&
+        !watched.has(audience.row.key) &&
+        !audience.ancestors?.some(({ row }) => watched.has(row.key))
+      ) {
+        return undefined;
+      }
       const rowDeltas = hasGatewayClientCap(
         client.connect.caps,
         GATEWAY_CLIENT_CAPS.SESSION_ROW_DELTAS,
@@ -286,6 +298,61 @@ export function prepareSessionEventProjection(
       }
       if (!audience.ancestors) {
         references.clearAncestors(audience.ancestorInvalidations);
+      }
+      if (event === "session.message" && prepared?.compactEnvelope?.(client)) {
+        // Presentation authorized this row. No row crosses the wire, so no delivery receipt.
+        return { payload: compactEventEnvelope(event, base, prepared.omitMessage?.(client)) };
+      }
+      if (watched && !watched.has(audience.row.key)) {
+        // Only rows already presented to this recipient can satisfy ancestor interest.
+        // Never reuse the child's reason, run id, tombstones, or delivery receipt.
+        const [first, ...rest] = (audience.ancestors ?? []).filter(({ row }) =>
+          watched.has(row.key),
+        );
+        if (!first) return undefined;
+        const row = first.presentedRow;
+        const snapshot = buildGatewaySessionSnapshot({ sessionRow: row, agentId: row.agentId });
+        // This early return bypasses the shared envelope projector below. Apply the
+        // same negotiated field references to the authorized parent, never the child.
+        if (
+          rowDeltas &&
+          hasGatewayClientCap(client.connect.caps, GATEWAY_CLIENT_CAPS.SESSION_EVENT_FIELD_REFS)
+        ) {
+          const indices: number[] = [];
+          const fields = Object.keys(row)
+            .filter((key) => Reflect.get(row, key) !== undefined)
+            .toSorted();
+          for (const [index, field] of fields.entries()) {
+            if (
+              field !== "agentId" &&
+              field !== "key" &&
+              Object.hasOwn(snapshot, field) &&
+              isDeepStrictEqual(snapshot[field], Reflect.get(row, field))
+            ) {
+              delete snapshot[field];
+              indices.push(index);
+            }
+          }
+          snapshot.sessionFieldRefs = indices;
+        }
+        const plan = references.prepareDelivery(
+          row,
+          rest,
+          ancestorRevision,
+          rowDeltas ? diff : undefined,
+        );
+        return {
+          payload: {
+            ...snapshot,
+            sessionKey: row.key,
+            agentId: row.agentId,
+            ts: source.ts,
+            session: plan.rows?.wire[0] ?? row,
+            ancestorSessions: deliveredAncestors(plan),
+            ancestorSessionRefs: plan.ancestor?.ancestorSessionRefs,
+          },
+          delivered: (viewer) => connection.references(viewer).deliver(plan),
+        };
       }
       const deliveries = audience.deliveries[rowDeltas ? 1 : 0];
       let delivery = deliveries.get(references.history);

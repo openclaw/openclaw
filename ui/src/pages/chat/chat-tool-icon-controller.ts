@@ -1,13 +1,17 @@
 import { createMemo, createSignal, lazyModule, onCleanup } from "solid-js";
 import type { ToolsEffectiveResult } from "../../api/types.ts";
 import type { ApplicationContext } from "../../app/context.ts";
+import { scheduleChatOptionalRead } from "../../lib/chat/chat-read-scheduling.ts";
+import { ConditionalGatewayRead, reconnectReadScope } from "../../lib/conditional-gateway-read.ts";
 import { canCallGatewayMethod } from "../../lib/gateway-methods.ts";
 import type { PluginListResult } from "../../lib/plugins/index.ts";
 
 const loadToolArtwork = lazyModule(() => import("./chat-tool-icon-artwork.ts"));
 
 type PluginToolIcon = { url: string; branding?: boolean; onError: () => void };
-export type PluginToolIcons = Pick<ReadonlyMap<string, PluginToolIcon>, "get">;
+export type PluginToolIcons = Pick<ReadonlyMap<string, PluginToolIcon>, "get"> & {
+  requestArtwork?: (open: boolean) => void;
+};
 
 type ToolIconSource = {
   context: Pick<ApplicationContext, "resourceBasePath"> & {
@@ -16,20 +20,26 @@ type ToolIconSource = {
   session: { sessionKey: string; agentId?: string } | undefined;
 };
 
-export function createChatToolIcons(readSource: () => ToolIconSource): PluginToolIcons {
+export function createChatToolIcons(
+  readSource: () => ToolIconSource,
+  options?: { deferUntilDisclosure?: boolean },
+): PluginToolIcons {
+  const pluginReceipt = new ConditionalGatewayRead<PluginListResult>();
+  const toolsReceipt = new ConditionalGatewayRead<ToolsEffectiveResult>();
   const readBinding = () => {
     const { context, session } = readSource();
     const { snapshot, connectionRevision: revision } = context.gateway;
     return snapshot.client &&
       session &&
       canCallGatewayMethod(snapshot, "plugins.list", "operator.read")
-      ? { client: snapshot.client, session, revision }
+      ? { client: snapshot.client, session, revision, hello: snapshot.hello }
       : null;
   };
   type Binding = ReturnType<typeof readBinding>;
   const sameBinding = (a: Binding, b: Binding) =>
     a?.client === b?.client &&
     a?.revision === b?.revision &&
+    a?.hello === b?.hello &&
     a?.session.sessionKey === b?.session.sessionKey &&
     a?.session.agentId === b?.session.agentId;
   const binding = createMemo(readBinding, { equals: sameBinding });
@@ -44,6 +54,7 @@ export function createChatToolIcons(readSource: () => ToolIconSource): PluginToo
       loading?: boolean;
     } = { ...current, controller: new AbortController() };
     let disposed = false;
+    const [artworkRequested, setArtworkRequested] = createSignal(!options?.deferUntilDisclosure);
     const [toolKeys, setToolKeys] = createSignal(new Map<string, string[]>());
     const [urls, setUrls] = createSignal<Record<string, string>>({});
     const artwork = new Map<string, { pluginId: string; tool?: string; branding: boolean }>();
@@ -64,7 +75,7 @@ export function createChatToolIcons(readSource: () => ToolIconSource): PluginToo
 
     function refresh() {
       const active = owner;
-      if (!isCurrent() || active.loading || pending.size === 0) {
+      if (!artworkRequested() || !isCurrent() || active.loading || pending.size === 0) {
         return;
       }
       // Remember misses and core/iconless tools. Newly displayed names refresh inventory.
@@ -73,17 +84,41 @@ export function createChatToolIcons(readSource: () => ToolIconSource): PluginToo
       }
       pending.clear();
       active.loading = true;
-      const options = { signal: active.controller.signal };
+      const scope = reconnectReadScope(active.client, active.hello);
+      const requestOptions = {
+        client: active.client,
+        scope,
+        epoch: active.revision,
+        isCurrent,
+        signal: active.controller.signal,
+      };
       void Promise.all([
         loadToolArtwork(),
-        active.client.request<ToolsEffectiveResult>("tools.effective", active.session, options),
-        (active.plugins ??= active.client
-          .request<PluginListResult>("plugins.list", {}, options)
-          .catch((error: unknown) => {
-            // A later newly displayed tool can recover metadata after a failed read.
-            active.plugins = undefined;
-            throw error;
-          })),
+        scheduleChatOptionalRead(
+          active.client,
+          async () => {
+            requestOptions.signal.throwIfAborted();
+            return toolsReceipt.read({
+              ...requestOptions,
+              method: "tools.effective",
+              params: active.session,
+              key: JSON.stringify([active.session.agentId, active.session.sessionKey]),
+            });
+          },
+          requestOptions.signal,
+        ),
+        (active.plugins ??= scheduleChatOptionalRead(
+          active.client,
+          async () => {
+            requestOptions.signal.throwIfAborted();
+            return pluginReceipt.read({ ...requestOptions, method: "plugins.list", params: {} });
+          },
+          requestOptions.signal,
+        ).catch((error: unknown) => {
+          // A later newly displayed tool can recover metadata after a failed read.
+          active.plugins = undefined;
+          throw error;
+        })),
       ])
         .then(([{ createToolArtworkLoader, resolveToolArtwork }, tools, plugins]) => {
           if (!isCurrent()) {
@@ -127,7 +162,16 @@ export function createChatToolIcons(readSource: () => ToolIconSource): PluginToo
     }
 
     return {
+      requestArtwork(open: boolean) {
+        setArtworkRequested(open);
+        if (open) {
+          queueMicrotask(refresh);
+        }
+      },
       get(name: string) {
+        if (!artworkRequested()) {
+          return undefined;
+        }
         const keys = toolKeys();
         const images = urls();
         if (!isCurrent()) {
@@ -163,5 +207,8 @@ export function createChatToolIcons(readSource: () => ToolIconSource): PluginToo
       },
     };
   });
-  return { get: (name) => icons()?.get(name) };
+  return {
+    requestArtwork: (open) => icons()?.requestArtwork(open),
+    get: (name) => icons()?.get(name),
+  };
 }

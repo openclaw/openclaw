@@ -9,6 +9,7 @@ import { visibleSessionMatches } from "../../lib/sessions/navigation.ts";
 import { resolveUiConversationIdentity } from "../../lib/sessions/session-key.ts";
 import { captureChatConnectionOwner } from "./chat-connection-owner.ts";
 import {
+  canSendFromAcceptedHistory,
   getAcceptedChatHistorySession,
   getChatHistoryLoadState,
   isExpiredIncognitoSession,
@@ -65,7 +66,9 @@ export function waitForQueuedChatHistory(
   if (!host.connected || !host.client || !visibleSessionMatches(host, sessionKey, item.agentId)) {
     return undefined;
   }
-  const historyReady = !host.chatLoading && !isInitialChatHistoryUnavailable(host);
+  const historyReady =
+    (!host.chatLoading || canSendFromAcceptedHistory(host)) &&
+    !isInitialChatHistoryUnavailable(host);
   if (historyReady && !options?.queueModePendingHistory) {
     return undefined;
   }

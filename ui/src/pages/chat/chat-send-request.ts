@@ -5,8 +5,13 @@ import type {
   QueueMode,
 } from "../../../../packages/gateway-protocol/src/schema/logs-chat.js";
 import { GATEWAY_STARTUP_ADMISSION_WAIT_MS } from "../../../../packages/gateway-protocol/src/startup-unavailable.js";
+import { traceChatOutbox } from "../../api/gateway-chat-decision-trace.ts";
 import { t } from "../../i18n/index.ts";
-import type { ChatAttachment, HumanMention } from "../../lib/chat/chat-types.ts";
+import type {
+  ChatAttachment,
+  ChatEarlyAdmission,
+  HumanMention,
+} from "../../lib/chat/chat-types.ts";
 import { visibleSessionMatches } from "../../lib/sessions/navigation.ts";
 import {
   isUiGlobalSessionKey,
@@ -16,7 +21,10 @@ import {
 } from "../../lib/sessions/session-key.ts";
 import { assertUploadsEnabled } from "../../lib/uploads.ts";
 import { buildChatApiAttachments } from "./attachment-api.ts";
-import { isInitialChatHistoryUnavailable } from "./chat-history-state.ts";
+import {
+  canSendFromAcceptedHistory,
+  isInitialChatHistoryUnavailable,
+} from "./chat-history-state.ts";
 import { chatOutboxOwner } from "./chat-outbox-owner.ts";
 import { chatProviderReviewRow } from "./chat-provider-review.ts";
 import { normalizeChatSendAck, type ChatSendAck } from "./chat-send-ack.ts";
@@ -40,6 +48,7 @@ export async function requestChatSend(
     useTalkSettings?: true;
     sessionId?: string;
     replyToId?: string;
+    earlyAdmission?: ChatEarlyAdmission;
     expectedLeafEntryId?: string | null;
     /** Text came from an agent-authored widget prompt; commands are never interpreted. */
     widgetPrompt?: true;
@@ -71,7 +80,10 @@ export async function requestChatSend(
   }
   const sessionId = params.sessionId ?? (params.intent ? undefined : routingSessionId);
   const controlUiReconnectResume = Boolean(
-    !params.intent && sessionId && state.reconnectResumeSessionId === sessionId,
+    !params.intent &&
+    !params.earlyAdmission &&
+    sessionId &&
+    state.reconnectResumeSessionId === sessionId,
   );
   const attachments = buildChatApiAttachments(params.attachments);
   const hasAudio = attachments?.some((attachment) =>
@@ -99,6 +111,7 @@ export async function requestChatSend(
         request.signal.throwIfAborted();
       }
     }
+    traceChatOutbox("request-chat-send", { runId: params.runId, mode: params.queueMode });
     payload = await client.request(
       "chat.send",
       {
@@ -121,6 +134,7 @@ export async function requestChatSend(
         ...(params.expectedLeafEntryId !== undefined
           ? { expectedLeafEntryId: params.expectedLeafEntryId }
           : {}),
+        ...(params.earlyAdmission ? { earlyAdmission: params.earlyAdmission } : {}),
         idempotencyKey: params.runId,
         attachments,
       },
@@ -142,7 +156,10 @@ export async function requestChatSend(
 }
 
 export function resolveDisplayedLeafEntryId(state: ChatState): string | null | undefined {
-  if (state.chatLoading || isInitialChatHistoryUnavailable(state)) {
+  if (
+    (state.chatLoading && !canSendFromAcceptedHistory(state)) ||
+    isInitialChatHistoryUnavailable(state)
+  ) {
     return undefined;
   }
   if (state.chatDisplayedLeafEntryId === null) {

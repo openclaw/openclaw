@@ -37,6 +37,7 @@ export type ActiveResourceOwner = {
   sessionKey: string;
   agentId?: string;
   connectionEpoch: number;
+  canStart?: () => boolean;
   desktopAvailable: boolean;
   placement: GatewaySessionRow["placement"];
   sessionId?: GatewaySessionRow["sessionId"];
@@ -139,6 +140,7 @@ export class ChatPaneActiveResources {
             sessionKey,
             agentId,
             connectionEpoch: state.connectionEpoch,
+            canStart: () => !state.chatSending && !state.chatRunId,
             desktopAvailable: isDesktopPanelAvailable(view.gateway),
             placement: session?.placement,
             sessionId: session?.sessionId,
@@ -219,7 +221,7 @@ export class ChatPaneActiveResources {
       const reconcile = owner.observation.captureReconcile();
       const { session } = await owner.sessions.describe(
         { key: owner.sessionKey, ...(owner.agentId ? { agentId: owner.agentId } : {}) },
-        { client: owner.client },
+        { client: owner.client, canStart: () => owner.isCurrent() && owner.canStart?.() !== false },
       );
       const outcome = reconcile(session ?? undefined);
       // An overlapping row change can wait for the next refresh; discovery is read-only.
@@ -380,7 +382,9 @@ export class ChatPaneActiveResources {
 
   private async discoverDesktop(owner: ActiveResourceOwner, current: () => boolean): Promise<void> {
     try {
-      const session = await this.readSession(owner);
+      const session = owner.observation.hasObserved
+        ? owner.observation.row
+        : await this.readSession(owner);
       // Shared reads must still describe this pane's assigned resource before opening it.
       if (
         !current() ||

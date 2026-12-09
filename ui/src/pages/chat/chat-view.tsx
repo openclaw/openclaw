@@ -20,6 +20,7 @@ import { orderSessionPullRequests } from "../../lib/session-pull-request-present
 import { scopedSessionArtifactKey } from "../../lib/sessions/session-key.ts";
 import { PluginSurface } from "../../plugins/control-ui-view.solid.tsx";
 import { getChatHistoryLoadState } from "./chat-history-state.ts";
+import { OpeningOutboxView } from "./chat-opening-outbox-view.tsx";
 import { hasTerminalRunStatus, isChatRunWorking } from "./chat-run-working.ts";
 import { forwardChatWheelToTranscript } from "./chat-scroll-input.ts";
 import { listSubagents } from "./chat-subagent-wait.ts";
@@ -645,6 +646,9 @@ function ChatContent(input: {
                       ref={[bindComposerFooter, elementRef(input.props.onFooterElementRef)]}
                       onWheel={forwardWheel}
                     >
+                      <Show when={input.props.openingOutbox}>
+                        {(outbox) => <OpeningOutboxView outbox={outbox()} />}
+                      </Show>
                       <TemplateSetupComposer chat={input.props}>
                         <ChatSurface
                           binding={{

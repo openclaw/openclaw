@@ -56,7 +56,7 @@ import {
 } from "./session-transcript-readers.js";
 
 type SessionEventSubscribers = Pick<SessionEventSubscriberRegistry, "getAll">;
-type SessionMessageSubscribers = Pick<SessionMessageSubscriberRegistry, "get">;
+type SessionMessageSubscribers = Pick<SessionMessageSubscriberRegistry, "get" | "getLiveToolOutput">;
 
 function hasCompleteTranscriptTarget(update: InternalSessionTranscriptUpdate): boolean {
   return Boolean(
@@ -603,6 +603,11 @@ async function handleTranscriptUpdateBroadcast(
         !broadcastKeys.some((key) =>
           params.sessionMessageSubscribers.get(key).has(client.connId ?? ""),
         );
+      const compactEnvelope = (client: GatewayClient) =>
+        hasGatewayClientCap(client.connect.caps, GATEWAY_CLIENT_CAPS.COMPACT_TOOL_EVENTS) &&
+        !broadcastKeys.some((key) =>
+          params.sessionMessageSubscribers.getLiveToolOutput(key).has(client.connId ?? ""),
+        );
       const broadcastOptions = {
         sessionEventSubscriptionKeys: broadcastKeys,
         prepareSessionProjection:
@@ -612,6 +617,7 @@ async function handleTranscriptUpdateBroadcast(
                 encodeMessage: true,
                 reuseEnvelope: true,
                 omitMessage,
+                compactEnvelope,
               })
             : undefined,
       };
@@ -664,6 +670,7 @@ async function handleTranscriptUpdateBroadcast(
               encodeMessage: true,
               reuseEnvelope: true,
               omitMessage,
+              compactEnvelope,
               controlUiOnly: true,
             }),
           });

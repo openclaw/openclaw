@@ -1,6 +1,7 @@
 /** @vitest-environment node */
 import { assert, beforeEach, describe, expect, it, vi } from "vitest";
 import { startConnect, useHandshakeHarness } from "./gateway-handshake.test-support.ts";
+import { readSlowCompressionHint } from "./gateway-slow-compression.ts";
 import {
   getLatestWebSocket,
   type MockWebSocket,
@@ -33,11 +34,169 @@ async function connect(client: GatewayBrowserClient, tickIntervalMs = 30_000) {
   return ws;
 }
 
+it("pipelines startup history subscription but holds mutations until hello", async () => {
+  vi.stubGlobal("location", new URL("https://example.test/chat?startupHistoryPipeline=1"));
+  const client = createClient();
+  const { ws } = await startConnect(client, "startup-subscription-challenge");
+  const subscribe = client.request("sessions.messages.subscribe", {
+    key: "main",
+    initialHistory: { limit: 80 },
+  });
+  const mutation = client.request("chat.send", { sessionKey: "main" });
+  void subscribe.catch(() => undefined);
+  void mutation.catch(() => undefined);
+  const methods = ws.sent.map((data) => JSON.parse(data).method);
+  expect(methods).toEqual(["connect", "sessions.messages.subscribe"]);
+});
+
 function probes(ws: MockWebSocket): { id: string; method: string; params: unknown }[] {
   return ws.sent.map((frame) => JSON.parse(frame)).filter((frame) => frame.method === "health");
 }
 
+it.each(["unknown", "fast", "slow"])("sizes the first snapshot on the %s path", async (path) => {
+  const client = createClient();
+  const ws = await connect(client, 120_000);
+  const respond = (method: string) => {
+    const frame = ws.sent
+      .map((data) => JSON.parse(data))
+      .findLast((item) => item.method === method);
+    ws.emitMessage({ type: "res", id: frame.id, ok: true, payload: {} });
+  };
+  if (path !== "unknown") {
+    const clock = vi.spyOn(performance, "now").mockReturnValue(100);
+    const health = client.request("health");
+    clock.mockReturnValue(path === "fast" ? 200 : 3_200);
+    respond("health");
+    await health;
+    clock.mockRestore();
+  }
+  let settled = false;
+  const request = client
+    .request(
+      "sessions.messages.subscribe",
+      {
+        key: "main",
+        initialHistory: { limit: 80 },
+      },
+      { timeoutMs: 30_000 },
+    )
+    .then(
+      () => {
+        settled = true;
+      },
+      () => {
+        settled = true;
+      },
+    );
+  for (let i = 0; i < 6; i += 1) {
+    await vi.advanceTimersByTimeAsync(5_000);
+    ws.emitMessage({ type: "event", event: "tick", payload: {} });
+  }
+  expect(settled).toBe(path === "fast");
+  if (!settled) {
+    respond("sessions.messages.subscribe");
+  }
+  await request;
+});
+
+it.each(["chat.send", "chat.history", "health"])(
+  "persists a slow %s response before a fresh client opens its first socket",
+  async (method) => {
+    const url = "wss://example.test/ws";
+    const clock = vi.spyOn(performance, "now").mockReturnValue(100);
+    const client = createClient({ url });
+    const ws = await connect(client);
+    const response = client.request(method, {});
+    const id = JSON.parse(ws.sent.at(-1)!).id;
+    clock.mockReturnValue(3_301);
+    ws.emitMessage({ type: "res", id, ok: true, payload: {} });
+    // The write must precede promise continuations and survive immediate reload.
+    expect(readSlowCompressionHint(url, Date.now())).toBe(true);
+    await response;
+    client.stop();
+    const fresh = createClient({ url });
+    expect(fresh.pipelineStartupHistory).toBe(true);
+    expect(createClient({ url: "wss://other.example.test/ws" }).pipelineStartupHistory).toBe(false);
+    const { ws: freshSocket } = await startConnect(fresh, "slow-reload");
+    void fresh
+      .request("sessions.messages.subscribe", { key: "main", initialHistory: { limit: 80 } })
+      .catch(() => undefined);
+    void fresh.request("chat.send", { sessionKey: "main" }).catch(() => undefined);
+    expect(freshSocket.sent.map((data) => JSON.parse(data).method)).toEqual([
+      "connect",
+      "sessions.messages.subscribe",
+    ]);
+    expect(new URL(getLatestWebSocket().url).searchParams.get("slowCompression")).toBe("1");
+  },
+);
+
 describe("GatewayBrowserClient heartbeat recovery", () => {
+  it("keeps a slow but live connection when the first probe is lost", async () => {
+    const client = createClient();
+    const ws = await connect(client);
+    client.checkInboundSilence(true);
+    await vi.advanceTimersByTimeAsync(15_000);
+    expect(probes(ws)).toHaveLength(2);
+    await vi.advanceTimersByTimeAsync(12_670);
+    expect(ws.lastClose).toBeNull();
+    ws.emitMessage({ type: "res", id: probes(ws)[1]!.id, ok: true, payload: {} });
+    expect(client.connected).toBe(true);
+    expect(wsInstances).toHaveLength(1);
+  });
+
+  it("holds a new history read behind both probe windows until a frame arrives", async () => {
+    const client = createClient();
+    const ws = await connect(client);
+    client.checkInboundSilence(true);
+    const read = client.request("chat.history", { sessionKey: "main" });
+    const history = () =>
+      ws.sent.map((frame) => JSON.parse(frame)).filter((frame) => frame.method === "chat.history");
+    await vi.advanceTimersByTimeAsync(15_000);
+    expect(probes(ws)).toHaveLength(2);
+    expect(history()).toHaveLength(0);
+    ws.emitMessage({ type: "res", id: probes(ws)[1]!.id, ok: true, payload: {} });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(history()).toHaveLength(1);
+    ws.emitMessage({ type: "res", id: history()[0].id, ok: true, payload: {} });
+    await read;
+  });
+
+  it("keeps the fast probe window after an idle gap and a prompt bulk response", async () => {
+    const client = createClient();
+    const ws = await connect(client);
+    await vi.advanceTimersByTimeAsync(8_000);
+    const read = client.request("chat.history", {});
+    const id = JSON.parse(ws.sent.at(-1)!).id;
+    ws.emitMessage({ type: "res", id, ok: true, payload: "x".repeat(8192) });
+    await read;
+    client.checkInboundSilence(true);
+    await vi.advanceTimersByTimeAsync(45_000);
+    expect(ws.lastClose?.reason).toBe("inbound silence probe timeout");
+  });
+
+  it("caps silence after a slow health response at 55 seconds from probe start", async () => {
+    const client = createClient();
+    const clock = vi.spyOn(performance, "now").mockReturnValue(100);
+    try {
+      const ws = await connect(client);
+      client.checkInboundSilence(true);
+      await vi.advanceTimersByTimeAsync(9_000);
+      clock.mockReturnValue(9_100);
+      ws.emitMessage({ type: "res", id: probes(ws)[0]!.id, ok: true, payload: {} });
+      client.checkInboundSilence(true);
+      await vi.advanceTimersByTimeAsync(24_999);
+      expect(probes(ws)).toHaveLength(2);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(probes(ws)).toHaveLength(3);
+      await vi.advanceTimersByTimeAsync(29_999);
+      expect(ws.lastClose).toBeNull();
+      await vi.advanceTimersByTimeAsync(1);
+      expect(ws.lastClose?.reason).toBe("inbound silence probe timeout");
+    } finally {
+      clock.mockRestore();
+    }
+  });
+
   it.each([true, false])(
     "keeps an idle socket open when its silence probe answers (ok=%s)",
     async (ok) => {
@@ -49,7 +208,7 @@ describe("GatewayBrowserClient heartbeat recovery", () => {
       expect(probes(ws)).toHaveLength(1);
       const probe = probes(ws)[0];
       assert(probe);
-      expect(probe.params).toEqual({ probe: false });
+      expect(probe.params).toEqual({ probe: false, livenessOnly: true });
       ws.emitMessage({ type: "res", id: probe.id, ok, payload: {} });
       await vi.advanceTimersByTimeAsync(59_999);
       expect(ws.lastClose).toBeNull();
@@ -71,10 +230,13 @@ describe("GatewayBrowserClient heartbeat recovery", () => {
     expect(client.connected).toBe(true);
     await vi.advanceTimersByTimeAsync(60_000);
     expect(probes(ws)).toHaveLength(1);
-    await vi.advanceTimersByTimeAsync(9_999);
+    await vi.advanceTimersByTimeAsync(14_999);
     expect(ws.lastClose).toBeNull();
     expect(probes(ws)).toHaveLength(1);
     await vi.advanceTimersByTimeAsync(1);
+    expect(ws.lastClose).toBeNull();
+    expect(probes(ws)).toHaveLength(2);
+    await vi.advanceTimersByTimeAsync(30_000);
     expect(ws.lastClose).toEqual({ code: 4000, reason: "inbound silence probe timeout" });
     expect(client.connected).toBe(false);
     expect(client.hello).toBeNull();
@@ -102,17 +264,17 @@ describe("GatewayBrowserClient heartbeat recovery", () => {
   ])("accepts other inbound traffic during the probe: $type", async (frame) => {
     const client = createClient();
     const ws = await connect(client);
-    await vi.advanceTimersByTimeAsync(65_000);
-    expect(probes(ws)).toHaveLength(1);
+    await vi.advanceTimersByTimeAsync(75_000);
+    expect(probes(ws)).toHaveLength(2);
     ws.emitMessage(frame);
     await vi.advanceTimersByTimeAsync(59_999);
     expect(ws.lastClose).toBeNull();
-    expect(probes(ws)).toHaveLength(1);
-    await vi.advanceTimersByTimeAsync(1);
     expect(probes(ws)).toHaveLength(2);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(probes(ws)).toHaveLength(3);
   });
 
-  it("probes five seconds after an unanswered send and reconnects within sixteen seconds", async () => {
+  it("probes five seconds after an unanswered send and reconnects within fifty-one seconds", async () => {
     const client = createClient();
     const ws = await connect(client);
     await vi.advanceTimersByTimeAsync(5_001);
@@ -123,8 +285,11 @@ describe("GatewayBrowserClient heartbeat recovery", () => {
     expect(probes(ws)).toEqual([]);
     await vi.advanceTimersByTimeAsync(1_000);
     expect(probes(ws)).toHaveLength(1);
-    await vi.advanceTimersByTimeAsync(10_000);
+    await vi.advanceTimersByTimeAsync(15_000);
     expect(await request).toMatchObject({ code: "CLIENT_TIMEOUT", requestSent: true });
+    expect(ws.lastClose).toBeNull();
+    expect(probes(ws)).toHaveLength(2);
+    await vi.advanceTimersByTimeAsync(30_000);
     expect(ws.lastClose).toEqual({ code: 4000, reason: "inbound silence probe timeout" });
   });
 
@@ -206,7 +371,7 @@ describe("GatewayBrowserClient heartbeat recovery", () => {
     await vi.advanceTimersByTimeAsync(501);
 
     expect(ws.lastClose).toBeNull();
-    expect(client.needsWakeReconnect).toBe(true);
+    expect(client.needsWakeReconnect).toBe(false);
     for (let round = 0; round < 3; round += 1) {
       await vi.advanceTimersByTimeAsync(round === 0 ? 2_500 : 5_000);
       expect(probes(ws)).toHaveLength(round + 1);
@@ -234,7 +399,7 @@ describe("GatewayBrowserClient heartbeat recovery", () => {
   });
 
   it.each([Number.MAX_SAFE_INTEGER, 2 ** 32 + 1])(
-    "clamps the advertised heartbeat %d when deciding whether a tab is stale",
+    "clamps the advertised heartbeat %d before probing an idle socket",
     async (advertisedTickIntervalMs) => {
       const client = createClient();
 
@@ -242,10 +407,12 @@ describe("GatewayBrowserClient heartbeat recovery", () => {
       await vi.advanceTimersByTimeAsync(0);
 
       vi.setSystemTime(Date.now() + 4_294_967_293);
-      expect(ws.lastClose).toBeNull();
-      expect(client.needsWakeReconnect).toBe(false);
+      client.checkInboundSilence();
+      expect(probes(ws)).toHaveLength(0);
       vi.setSystemTime(Date.now() + 1);
-      expect(client.needsWakeReconnect).toBe(true);
+      client.checkInboundSilence();
+      expect(probes(ws)).toHaveLength(1);
+      expect(ws.lastClose).toBeNull();
     },
   );
 

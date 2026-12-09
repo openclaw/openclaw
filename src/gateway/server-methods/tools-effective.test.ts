@@ -301,6 +301,22 @@ describe("tools.effective handler", () => {
     runtimeMocks.resolveEffectiveToolInventory.mockResolvedValue(makeCoreInventory());
   });
 
+  it("requires the current session identity even when effective tool bytes match", async () => {
+    const params = { sessionKey: "main:abc" };
+    const first = firstRespondCall(await invokeTools({ ...params, ifResponse: "" }));
+    expect(first?.[0]).toBe(true);
+    const { validator } = first?.[1] as { validator: string };
+    expect(validator).toMatch(/^[A-Za-z0-9_-]{43}$/);
+    expect(firstRespondCall(await invokeTools({ ...params, ifResponse: validator }))?.[1]).toEqual({
+      validator,
+      unchanged: true,
+    });
+    mockSession({ sessionId: "replacement-session" });
+    expect(
+      firstRespondCall(await invokeTools({ ...params, ifResponse: validator }))?.[1],
+    ).toMatchObject({ value: { agentId: "main" } });
+  });
+
   it("rejects caller-supplied auth context params", async () => {
     expectInvalidResponse(
       await invokeTools({ sessionKey: "main:abc", senderIsOwner: true }),

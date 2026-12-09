@@ -16,6 +16,12 @@ import { SESSION_SETTINGS_CHANGED_ERROR_REASON } from "./chat-send-session-setti
 import { respondError } from "./response.js";
 import type { GatewayRequestContext, GatewayRequestHandlerOptions } from "./types.js";
 
+export class ChatEarlyAdmissionRefusal extends Error {
+  constructor(public readonly reason: string) {
+    super("The startup chat view no longer permits early admission.");
+  }
+}
+
 export const SESSION_INCARNATION_CHANGED = "session-incarnation-changed";
 
 export function chatSendIncarnationChangedError() {
@@ -69,6 +75,11 @@ export function respondChatSendAdmissionError(
   if (error instanceof SessionGoalOperationError) {
     return respondError(respond, ErrorCodes.INVALID_REQUEST, error.message, {
       details: { reason: `goal-${error.code}` },
+    });
+  }
+  if (error instanceof ChatEarlyAdmissionRefusal) {
+    return respondError(respond, ErrorCodes.INVALID_REQUEST, error.message, {
+      details: { earlyAdmission: "not-admitted", reason: error.reason },
     });
   }
   const reason = error instanceof Error ? error.message : undefined;

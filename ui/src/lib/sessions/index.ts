@@ -70,6 +70,7 @@ export function createSessionCapability(
   agentSelection: SelectedAgentSource,
   cacheOptions: SessionCacheOptions = {},
 ): SessionCapability {
+  let automaticRosterDeferred = cacheOptions.deferInitialRoster === true;
   let state = createSessionState(cacheOptions.bootRecord);
   let presentation: SessionCapability["presentation"] = { result: null, agentId: null };
   let reconnectListRevision: number | null = null;
@@ -124,7 +125,6 @@ export function createSessionCapability(
   const thinkingClaims = createSessionThinkingClaims(gateway, () => roster.requestRevision);
   let publicationRevision = 0;
   let canonicalListRevision = 0;
-  let canonicalListScopeKey: number | undefined;
   let hydratedClient: SessionGateway["snapshot"]["client"] = null;
   let hydratedSelfUserId: string | null = null;
   let connectionClient = gateway.snapshot.client;
@@ -185,7 +185,47 @@ export function createSessionCapability(
     return decorated;
   };
 
+  let viewKeys: string[] | null = null;
+  const paneParents = new Map<object, { selected: string; parent: string }>();
+  const discoveryPanels = new Set<object>();
+  let sending = 0;
+  let deferredView = false;
+  let viewTimer: ReturnType<typeof setTimeout> | undefined;
+  const eventParams = (): { eventSessionKeys?: string[] } =>
+    gateway.snapshot.hello?.features?.capabilities?.includes("sessions.changed.filter.v1") &&
+    !discoveryPanels.size &&
+    viewKeys &&
+    viewKeys.length <= 4096
+      ? {
+          eventSessionKeys: [
+            ...new Set([
+              ...viewKeys,
+              ...[...paneParents.values()]
+                .filter((pane) => viewKeys?.includes(pane.selected))
+                .map((pane) => pane.parent),
+            ]),
+          ].sort(),
+        }
+      : {};
+  const scheduleViewSubscription = () => {
+    clearTimeout(viewTimer);
+    if (!gateway.snapshot.hello?.features?.capabilities?.includes("sessions.changed.filter.v1")) {
+      return;
+    }
+    viewTimer = setTimeout(() => {
+      const scope = connection.capture();
+      if (scope) {
+        void sessionEventSubscription.ensure(scope);
+      }
+    }, 100);
+  };
   const sessionEventSubscription = createSessionEventSubscriptionOwner({
+    eventParams,
+    deferRebind: () => {
+      if (!sending) return false;
+      deferredView = true;
+      return true;
+    },
     isCurrent: connection.isCurrent,
     retryDelayMs: sessionRetryDelayMs,
     onError: (scope, error) => {
@@ -223,6 +263,7 @@ export function createSessionCapability(
   const permissions = createSessionPermissionProjection(gateway, () => roster);
 
   const roster = createSessionRosterRefresh({
+    automaticRosterDeferred: () => automaticRosterDeferred,
     background,
     connection,
     snapshot: () => gateway.snapshot,
@@ -266,7 +307,6 @@ export function createSessionCapability(
         thinkingClaims.settle(row, requestRevision, agentId);
       }
       canonicalListRevision += 1;
-      canonicalListScopeKey = gatewayPresentationScope(gateway).key;
     },
   });
 
@@ -408,6 +448,26 @@ export function createSessionCapability(
   };
 
   // Gateway receipts retire shared session state; first-client adoption preserves the admitted boot roster.
+  const hydrateRoster = (foreground = false) => {
+    const scope = connection.capture();
+    if (!scope || automaticRosterDeferred) {
+      return;
+    }
+    void roster
+      .bootstrap(
+        {
+          ...roster.lastOptions(),
+          agentId: agentSelection.state.selectedId ?? undefined,
+        },
+        foreground,
+      )
+      .then(() => {
+        if (connection.isCurrent(scope)) {
+          void roster.refreshManagedLists();
+        }
+      })
+      .catch(() => undefined);
+  };
   const stopGateway = gateway.subscribe((next) => {
     const previousClient = connectionClient;
     const connected = next.phase === "connected";
@@ -503,22 +563,10 @@ export function createSessionCapability(
       // Register events before delaying bulk metadata; its later read reconciles
       // anything observed while the selected transcript was loading.
       void sessionEventSubscription.ensure(scope);
-      // A known scope can recover roster and history together, even when its client is replaced.
-      void roster
-        .bootstrap(
-          {
-            ...roster.lastOptions(), // Keep visible roster filters through reconnect hydration.
-            agentId: agentSelection.state.selectedId ?? undefined,
-          },
-          canonicalListScopeKey === presentationScope.key,
-        )
-        .then(() => {
-          if (connection.isCurrent(scope)) {
-            // Child jobs own their own slots; never wait for them inside a scheduler slot.
-            void roster.refreshManagedLists();
-          }
-        })
-        .catch(() => undefined);
+      hydrateRoster();
+      if (automaticRosterDeferred) {
+        void roster.refreshManagedLists();
+      }
     }
   });
 
@@ -527,7 +575,7 @@ export function createSessionCapability(
     notifySubscribers();
     // Selection publishes before Gateway hydration. A new connection bootstraps
     // the current selection; route changes on a hydrated connection replace its roster.
-    if (nextAgentId && hydratedClient === gateway.snapshot.client) {
+    if (!automaticRosterDeferred && nextAgentId && hydratedClient === gateway.snapshot.client) {
       void roster.refreshSelection(() => agentSelection.state.selectedId, foreground);
     }
   });
@@ -608,6 +656,49 @@ export function createSessionCapability(
   });
 
   return {
+    setAutomaticRosterDeferred(deferred) {
+      if (automaticRosterDeferred === deferred) {
+        return;
+      }
+      automaticRosterDeferred = deferred;
+      if (!deferred) {
+        hydrateRoster(true);
+      }
+    },
+    holdEventRebind() {
+      sending++;
+      return () => {
+        if (--sending === 0 && deferredView) {
+          deferredView = false;
+          scheduleViewSubscription();
+        }
+      };
+    },
+    setEventParent(owner, selected, parent) {
+      if (selected && parent) {
+        paneParents.set(owner, { selected, parent });
+      } else if (!paneParents.delete(owner)) {
+        return;
+      }
+      scheduleViewSubscription();
+    },
+    setEventViewKeys(keys) {
+      const next = keys ? [...new Set(keys)].sort() : null;
+      if (JSON.stringify(viewKeys) !== JSON.stringify(next)) {
+        viewKeys = next;
+        scheduleViewSubscription();
+      }
+    },
+    setEventDiscoveryPanel(owner, visible) {
+      if (discoveryPanels.has(owner) !== visible) {
+        if (visible) {
+          discoveryPanels.add(owner);
+        } else {
+          discoveryPanels.delete(owner);
+        }
+        scheduleViewSubscription();
+      }
+    },
     get revision() {
       return publicationRevision;
     },
@@ -732,6 +823,7 @@ export function createSessionCapability(
       deletions.clear();
       pullRequestSummaries.clear();
       pullRequestEpochs.clear();
+      clearTimeout(viewTimer);
       sessionEventSubscription.dispose();
       stopGateway();
       stopSelection();
