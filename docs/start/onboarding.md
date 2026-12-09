@@ -24,8 +24,8 @@ For terminal-based setup, see [Onboarding overview](/start/onboarding-overview).
 
 Open the app. The welcome screen introduces OpenClaw and asks where it runs:
 
-1. Choose **Use this Mac**. The app prepares its runtime and starts a local
-   Gateway, showing each step as it runs.
+1. Leave **On this Mac** selected and choose **Next**. The app prepares its
+   runtime and starts a local Gateway, showing each step as it runs.
 2. Connect your AI. OpenClaw checks the connection with a live AI test.
 3. When the test passes, setup closes and the dashboard opens.
 
@@ -99,7 +99,7 @@ These rules apply to automatic setup too.
 
 The welcome screen shows this notice with the choice of where OpenClaw runs:
 
-- **On this Mac** (selected by default): choose **Use this Mac** to set up
+- **On this Mac** (selected by default): choose **Next** to set up
   authentication, save credentials on this Mac, and start preparing the runtime.
 - **On another computer:** connect to a Gateway that already has credentials
   on its host. The app does not configure local authentication. Its remote token
