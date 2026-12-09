@@ -65,6 +65,11 @@
   justify-self: start;
 }
 
+.updates-check:not([aria-busy="true"]) .btn__spinner {
+  visibility: hidden;
+  animation: none;
+}
+
 :is(.updates-facts__links, .updates-card__note) a,
 .updates-back {
   display: inline-flex;
