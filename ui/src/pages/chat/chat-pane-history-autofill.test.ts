@@ -8,6 +8,7 @@ import {
   createNativeShowEarlierPane,
   nativeHistoryMessage,
   nativeHistorySeq,
+  transcriptScrollFact,
 } from "./chat-pane-history.test-support.ts";
 import { reduceChatSessionProjection } from "./history-merge.ts";
 import { contact } from "./test-helpers/chat-transcript-native.tsx";
@@ -48,6 +49,36 @@ function setup() {
 afterEach(() => {
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
+});
+
+it("reuses the observed scroll offset until a resized viewport reaches the start", async () => {
+  const { pane, thread, request, setHeight, evaluate } = setup();
+  let observedScrollTop = 1500;
+  Object.defineProperty(pane.transcript, "observedScrollTop", {
+    configurable: true,
+    get: () => observedScrollTop,
+  });
+  setHeight(2000);
+  thread.addEventListener("scroll", () =>
+    pane.handleTranscriptScroll(transcriptScrollFact(pane, thread, 0)),
+  );
+  thread.scrollTop = 1500;
+  thread.dispatchEvent(new Event("scroll"));
+  const geometry = vi.spyOn(thread, "scrollHeight", "get");
+
+  await evaluate();
+  await evaluate();
+  expect(request).not.toHaveBeenCalled();
+  expect(geometry).not.toHaveBeenCalled();
+
+  // Layout can publish a native clamp without a new scroll event.
+  setHeight(400);
+  observedScrollTop = 0;
+  thread.scrollTop = 0;
+  expect(pane.transcript.observedScrollTop).toBe(0);
+  await evaluate();
+  expect(request).toHaveBeenCalledOnce();
+  expect(pane.historyReaderIntent).toBe(false);
 });
 
 it("fills one page until reopened, without filling the prefetch margin", async () => {
@@ -200,12 +231,16 @@ it.each([
     sessionId: state.currentSessionId ?? undefined,
   });
   setHeight(height);
+  const geometryReads = vi.spyOn(thread, "scrollHeight", "get");
   const admittedPagination = structuredClone(state.chatHistoryPagination);
   vi.useFakeTimers();
   try {
     await evaluate();
     expect(request).not.toHaveBeenCalled();
     expect(state.chatHistoryPagination).toEqual(admittedPagination);
+    if (cold) {
+      expect(geometryReads).not.toHaveBeenCalled();
+    }
     thread.addEventListener("wheel", (event) => pane.handleTranscriptHistoryIntent(event));
     thread.dispatchEvent(new WheelEvent("wheel", { deltaY: -100, shiftKey: true }));
     expect(request).not.toHaveBeenCalled();

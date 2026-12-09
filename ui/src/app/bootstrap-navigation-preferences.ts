@@ -10,12 +10,26 @@ export function createApplicationNavigationPreferences(
   preferences: Pick<ApplicationTheme, "settings" | "subscribe">,
 ): ApplicationNavigationPreferences {
   let navCollapsed = false;
-  const snapshot = (): ApplicationNavigationPreferencesSnapshot => ({
-    navCollapsed,
-    navWidth: preferences.settings.navWidth,
-    sidebarEntries: preferences.settings.sidebarEntries,
-    pinnedAgentIds: preferences.settings.pinnedAgentIds ?? [],
-  });
+  let sidebarEntries = preferences.settings.sidebarEntries;
+  let pinnedAgentIds = preferences.settings.pinnedAgentIds ?? [];
+  const snapshot = (): ApplicationNavigationPreferencesSnapshot => {
+    const settings = preferences.settings;
+    const nextEntries = settings.sidebarEntries;
+    const nextAgents = settings.pinnedAgentIds ?? [];
+    if (
+      sidebarEntries.length !== nextEntries.length ||
+      sidebarEntries.some((entry, index) => entry !== nextEntries[index])
+    ) {
+      sidebarEntries = nextEntries;
+    }
+    if (
+      pinnedAgentIds.length !== nextAgents.length ||
+      pinnedAgentIds.some((id, index) => id !== nextAgents[index])
+    ) {
+      pinnedAgentIds = nextAgents;
+    }
+    return { navCollapsed, navWidth: settings.navWidth, sidebarEntries, pinnedAgentIds };
+  };
   const listeners = new Set<(next: ApplicationNavigationPreferencesSnapshot) => void>();
 
   return {

@@ -18,6 +18,7 @@ import { clearHistoryNavigation } from "./session-accessor.sqlite-history.test-s
 import {
   readSessionInputCompletion,
   writeSessionInputCompletion,
+  readSessionPendingInputCustodyByKey,
   readSessionPendingInputByKey,
 } from "./session-accessor.sqlite-pending-inputs.js";
 import { appendTranscriptMessageInTransaction } from "./session-accessor.sqlite-transcript-message-append.js";
@@ -262,10 +263,36 @@ it("hydrates once and commits, rejects, and rolls back against the exact actor p
         expect(
           readSessionPendingInputByKey(database, scope, pending.idempotencyKey)?.input_id,
         ).toBe("accepted-input");
+        expect(
+          readSessionPendingInputByKey(database, scope, pending.idempotencyKey)?.message_json,
+        ).toBe(pending.messageJson);
       });
-      // Staging an absent active key must check retained receipts before inserting.
-      expect(counter.counts.reads, reads.join("\n")).toBe(1);
+      // Stage and exact-key body reads still check durable state; hydration no longer selects payloads.
+      expect(counter.counts.reads, reads.join("\n")).toBe(3);
       expect(reads[0]).toContain('from "session_pending_inputs"');
+      counter.counts.reads = 0;
+      reads.length = 0;
+      const rehydrated = hydrateSessionActorState(
+        database,
+        target,
+        { epoch: "test", sequence: 0 },
+        "rehydrated",
+      );
+      expect(counter.counts.reads, reads.join("\n")).toBe(1);
+      expect(reads[0]).not.toContain("message_json");
+      expect(reads[0]).not.toContain("origin_source_json");
+      const custody = rehydrated.pendingInputs.get(pending.idempotencyKey);
+      expect(custody).toMatchObject({ input_id: "accepted-input", state: "queued" });
+      expect(custody).not.toHaveProperty("message_json");
+      expect(custody).not.toHaveProperty("origin_source_json");
+      counter.counts.reads = 0;
+      reads.length = 0;
+      expect(
+        readSessionPendingInputCustodyByKey(database, scope, pending.idempotencyKey),
+      ).toMatchObject({ input_id: "accepted-input", state: "queued" });
+      expect(counter.counts.reads, reads.join("\n")).toBe(1);
+      expect(reads[0]).not.toContain("message_json");
+      expect(reads[0]).not.toContain("origin_source_json");
       const postimage = projectSessionActorHotState(working);
       expect(postimage.pendingInputs).toMatchObject([
         { input_id: "accepted-input", state: "queued" },

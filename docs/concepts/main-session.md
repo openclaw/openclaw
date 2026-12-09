@@ -107,9 +107,9 @@ making the model carry its entire history at once:
   bounded while preserving the rolling session. Daily and idle resets are
   opt-in (see [Session management](/concepts/session)). On `/new` and `/reset`,
   the tail of the ending conversation is saved to daily memory notes, and the
-  next session re-primes recent notes. Reset assigns a new live session id but
-  keeps the previous SQLite transcript searchable under the same main-session
-  key.
+  next session re-primes recent notes. A manual reset clears the active context
+  and ends public sharing. It retains the transcript identity and keeps earlier
+  SQLite history searchable under the same main-session key.
 - When the conversation approaches the context window, compaction summarizes
   and continues in place — the transcript history stays in the session store.
 - Session lists show the current live conversation, not every historical

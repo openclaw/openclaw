@@ -49,6 +49,7 @@ export function placeChatInputs(
   );
   const historicalKeys = new Set<string>();
   const pendingKeys = new Set<string>();
+  const unstartedRunIds = new Set<string>();
   const blocks: InputBlock[] = [];
   let activeInputKey: string | undefined;
   let previousStoppedKey: string | undefined;
@@ -57,6 +58,13 @@ export function placeChatInputs(
     const first = inputItems[0];
     if (!first) {
       continue;
+    }
+    if (
+      input.state === "cancelled" &&
+      input.runId &&
+      inputItems.some((item) => item.kind === "notice" && item.retiredPendingInput)
+    ) {
+      unstartedRunIds.add(input.runId);
     }
     for (const item of inputItems) {
       hideSearchMiss(input.message, item.key);
@@ -78,6 +86,16 @@ export function placeChatInputs(
       historicalKeys.add(item.key);
     }
     previousStoppedKey = inputItems.at(-1)!.key;
+  }
+  // Unconsumed input needs the existing resend/dismiss notice, not a continuation
+  // of history that never received it. Keep the durable run diagnostic in storage.
+  if (unstartedRunIds.size > 0) {
+    for (let index = items.length - 1; index >= 0; index--) {
+      const item = items[index]!;
+      if (item.kind === "notice" && item.runError && unstartedRunIds.has(item.runError.runId)) {
+        items.splice(index, 1);
+      }
+    }
   }
 
   const acceptedBlocks = new Map(

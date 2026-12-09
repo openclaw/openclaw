@@ -1,5 +1,8 @@
+import assert from "node:assert/strict";
 import { createQaBusState } from "./bus-state.js";
+import { createQaChannelTransport } from "./qa-channel-transport.js";
 import { runLoadedScenarioFlow } from "./scenario-flow-runner.test-support.js";
+import { startAgentRun } from "./suite-runtime-agent-process.js";
 
 type RestartFlowFault = "none" | "duplicate resume" | "duplicate delivery";
 
@@ -28,14 +31,27 @@ export function createRestartFlowFixture(fault: RestartFlowFault = "none") {
         }
       },
       api: {
-        env: { cfg: { session: {} } },
+        startAgentRun,
+        env: {
+          cfg: { session: {} },
+          transport: createQaChannelTransport(state),
+          gateway: {
+            call: async (
+              method: string,
+              params: { originatingTo: string; originatingChannel: string; deliver: boolean },
+            ) => {
+              assert.equal(method, "chat.send");
+              assert.equal(params.deliver, true);
+              assert.equal(params.originatingChannel, "qa-channel");
+              assert.ok(params.originatingTo.startsWith("dm:"));
+              conversationId = params.originatingTo.slice(3);
+              events.push(method);
+              return { runId: "qa-request" };
+            },
+          },
+        },
         transport: {
           accountId: "default",
-          sendInbound: async (input: Parameters<typeof state.addInboundMessage>[0]) => {
-            conversationId = input.conversation.id;
-            events.push("inbound");
-            return state.addInboundMessage(input);
-          },
           waitForNoOutbound: async (options: { quietMs: number; sinceIndex: number }) => {
             events.push(`quiet:${options.quietMs}:${options.sinceIndex}`);
           },
@@ -66,6 +82,7 @@ export function createRestartFlowFixture(fault: RestartFlowFault = "none") {
             };
           }
           return {
+            userMessageCount: restarts + 1,
             assistantToolCallCounts: { exec: 3, wait: 3 },
             lastAssistantStopReason: "stop",
           };

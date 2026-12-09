@@ -96,7 +96,6 @@ export async function runDoctorRepairSequence(params: {
   modelRetirementRepairRan: boolean;
   modelRetirementBlockers: string[];
   openAICodexAuthProfileIdMap?: ReadonlyMap<string, string>;
-  cronBindingRenameProofs?: import("./cron/inference-binding-rename.js").CronBindingRenameProofs;
   retiredModelRefConfig?: Pick<OpenClawConfig, "agents" | "models">;
   pluginMetadataSnapshot?: PluginMetadataSnapshot;
   installedPluginIdRecovery: InstalledPluginIdRecovery;
@@ -285,17 +284,17 @@ export async function runDoctorRepairSequence(params: {
   applyMutation(installedPluginRecovery);
   await runWithCurrentPluginMetadata(() => prepareProviderModelPolicySurfaces());
   appendNotes(warningNotes, installedPluginRecovery.notices);
+  const applyConfiguredPluginActivation = () =>
+    runWithCurrentPluginMetadata(() =>
+      applyPluginAutoEnableAsync({
+        config: state.candidate,
+        env,
+        manifestRegistry: pluginMetadataSnapshotState.current?.manifestRegistry,
+      }),
+    );
   if (missingConfiguredPluginInstallRepair.changes.length > 0) {
     appendNotes(changeNotes, missingConfiguredPluginInstallRepair.changes);
-    applyMutation(
-      await runWithCurrentPluginMetadata(() =>
-        applyPluginAutoEnableAsync({
-          config: state.candidate,
-          env,
-          manifestRegistry: pluginMetadataSnapshotState.current?.manifestRegistry,
-        }),
-      ),
-    );
+    applyMutation(await applyConfiguredPluginActivation());
     if (repairedPluginIds.length > 0) {
       applyMutation(
         materializePluginAutoEnableCandidates({
@@ -377,7 +376,6 @@ export async function runDoctorRepairSequence(params: {
   });
   appendNotes(changeNotes, authRepair.storeChanges);
   openAICodexAuthProfileIdMap = authRepair.profileIdMap;
-  const cronBindingRenameProofs = authRepair.cronBindingRenameProofs;
   params.reportFindings?.(authRepair.findings, [
     ...new Set([...authFieldRepair.warnings, ...authRepair.warnings]),
   ]);
@@ -412,7 +410,8 @@ export async function runDoctorRepairSequence(params: {
       ].filter((blocker): blocker is string => Boolean(blocker)),
     );
     // Before stale-ref repair, so the preserved primary is checked like any configured model.
-    applyMutation(await preserveImplicitOpenAIPrimary(state.candidate, { env }));
+    const primaryRepair = await preserveImplicitOpenAIPrimary(state.candidate, { env });
+    applyMutation(primaryRepair);
     const modelRepair = repairStaleAgentModelRefs(state.candidate, {
       modelReplacements: params.modelReplacements,
       env,
@@ -420,6 +419,10 @@ export async function runDoctorRepairSequence(params: {
     });
     retiredModelRefConfig = modelRepair.retiredModelRefConfig;
     applyMutation(modelRepair);
+    // The restored primary can select a plugin runtime absent during initial activation.
+    if (primaryRepair.changes.length > 0) {
+      applyMutation(await applyConfiguredPluginActivation());
+    }
     modelRetirementRepairRan =
       modelRepair.warnings.length === 0 && hasDeferredUpdateModelRetirement(env);
     if (modelRepair.warnings.length > 0) {
@@ -471,7 +474,6 @@ export async function runDoctorRepairSequence(params: {
     installedPluginIdRecovery: installedPluginRecovery.recovery,
     ...(retiredModelRefConfig ? { retiredModelRefConfig } : {}),
     openAICodexAuthProfileIdMap,
-    cronBindingRenameProofs,
     ...(pluginMetadataSnapshotState.current
       ? { pluginMetadataSnapshot: pluginMetadataSnapshotState.current }
       : {}),

@@ -1,7 +1,8 @@
 import { createSessionProjection, reduceSessionProjection } from "@openclaw/gateway-client/browser";
 import { createSignal } from "solid-js";
+import { removePrivateCommandDisplay } from "../../../../src/shared/private-command-display.js";
 import type { GatewaySessionRow } from "../../api/types.ts";
-import { readPairingQrContent } from "../../lib/chat/pairing-qr.ts";
+import { hasPrivateChatDisplay } from "../../lib/chat/private-command-display.ts";
 import {
   chatDisplaySourceKey,
   chatRowDisplaySchema,
@@ -277,10 +278,10 @@ export function createChatWidgetLayout() {
 
 export type ChatMessageCache = Map<string, CachedChatSessionSnapshot>;
 
-/** Disk snapshots omit pairing secrets; discard only their connection-owned memory copies. */
-export function retireCachedPairingQr(cache: ChatMessageCache | undefined): void {
+/** Disk snapshots omit private display; discard its connection-owned memory copies. */
+export function retireCachedPrivateDisplay(cache: ChatMessageCache | undefined): void {
   for (const [key, cached] of cache ?? []) {
-    if (cached.snapshot.messages.some((message) => readPairingQrContent(message).length > 0)) {
+    if (cached.snapshot.messages.some((message) => hasPrivateChatDisplay(message))) {
       cache?.delete(key);
     }
   }
@@ -400,7 +401,7 @@ export function appendChatMessageToCache(
   cache: ChatMessageCache,
   host: ChatMessageCacheHost,
   target: ChatMessageCacheTarget,
-  message: unknown,
+  incomingMessage: unknown,
   eventClaim?: object,
 ): void {
   const cacheKey = resolveChatSnapshotKey(host, target);
@@ -424,6 +425,7 @@ export function appendChatMessageToCache(
     }
     claims.add(eventClaim);
   }
+  const message = removePrivateCommandDisplay(incomingMessage);
   if (serializedArrayItemWeight(message) === null) {
     deleteChatSnapshot(cache, cacheKey, "cache-eviction");
     return;
@@ -472,7 +474,11 @@ export function cacheChatSessionSnapshot(
 ): void {
   // Pane-local outcomes have no replay authority in any cache target. Read the
   // existing projection only; cache writes must never initialize a display owner.
-  const incoming = withoutChatLocalOutputs(unfilteredSnapshot, readChatLocalOutputs(host));
+  const localFiltered = withoutChatLocalOutputs(unfilteredSnapshot, readChatLocalOutputs(host));
+  const sanitized = localFiltered.messages.map(removePrivateCommandDisplay);
+  const incoming = sanitized.some((message, index) => message !== localFiltered.messages[index])
+    ? { ...localFiltered, messages: sanitized }
+    : localFiltered;
   const cacheKey = resolveChatSnapshotKey(host, target);
   const existing = getSessionCacheValue(cache, cacheKey);
   const retained =

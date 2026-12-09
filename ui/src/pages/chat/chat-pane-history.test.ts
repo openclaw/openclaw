@@ -358,17 +358,38 @@ it("reveals a final catalog page even when its cursor is exhausted", async () =>
   expect(scrollToOffset).not.toHaveBeenCalled();
 });
 
-it("keeps a failed older load blocked across a layout-induced scroll", async () => {
-  const { pane, thread, request } = createHistoryPane(
-    Promise.reject(new Error("history unavailable")),
-  );
+it.each(["programmatic", "maintenance"] as const)(
+  "keeps a failed older load blocked across a %s retry-boundary correction",
+  async (provenance) => {
+    const { pane, thread, request, scrollToOffset } = createHistoryPane(
+      Promise.reject(new Error("history unavailable")),
+    );
+    await pane.loadOlderMessages();
+    pane.handleTranscriptScroll(transcriptScrollFact(pane, thread, 0));
+    expect(pane.historyAutoLoadBlocked).toBe(true);
+    expect(request).toHaveBeenCalledOnce();
 
-  await pane.loadOlderMessages();
-  pane.handleTranscriptScroll(transcriptScrollFact(pane, thread, 0));
-
-  expect(pane.historyAutoLoadBlocked).toBe(true);
-  expect(request).toHaveBeenCalledOnce();
-});
+    thread.scrollTop = 500;
+    pane.handleTranscriptScroll(transcriptScrollFact(pane, thread, 0));
+    scrollToOffset.mockImplementation((offset, onSettled) => {
+      thread.scrollTop = offset;
+      onSettled?.({ scrollTop: thread.scrollTop, anchorToEnd: false });
+    });
+    vi.spyOn(
+      pane.transcript,
+      provenance === "programmatic" ? "isProgrammaticScroll" : "isMaintenanceScroll",
+      "get",
+    ).mockReturnValue(true);
+    const beforeCorrection = thread.scrollTop;
+    pane.revealHistoryRetry();
+    const correction = transcriptScrollFact(pane, thread, thread.scrollTop - beforeCorrection);
+    expect(correction.delta).toBe(-500);
+    expect(correction[provenance]).toBe(true);
+    pane.handleTranscriptScroll(correction);
+    expect(pane.historyAutoLoadBlocked).toBe(true);
+    expect(request).toHaveBeenCalledOnce();
+  },
+);
 
 it.each(["strictly older", "joined", "empty", "overlapping"])(
   "prepends and exhausts a %s canonical read without a viewport jump",
@@ -414,7 +435,7 @@ it("keeps a retry outcome when a tail refresh retires an earlier-history action"
   await tail;
   held.resolve(historyPage());
   await older;
-  expect(pane.history.olderError).toContain("refreshed");
+  expect(pane.history.olderError?.message).toBe("Loading earlier messages was interrupted.");
   expect(state.chatMessages.map(nativeHistorySeq)).toEqual([3, 4]);
 });
 
@@ -814,7 +835,7 @@ it("keeps a cursor reset across failed hydration until authoritative retry commi
   await pane.loadOlderMessages();
   expect(state.chatMessages.map(nativeHistorySeq)).toEqual([1, 2, 3, 4]);
   expect(pane.historyAutoLoadBlocked).toBe(true);
-  expect(pane.history.olderError).toBe("History refreshed before this page loaded. Try again.");
+  expect(pane.history.olderError?.message).toBe("Loading earlier messages was interrupted.");
   await loadChatHistory(state);
 
   expect(state.chatMessages.map(nativeHistorySeq)).toEqual([3, 4]);

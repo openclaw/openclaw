@@ -30,7 +30,7 @@ import type {
 import { resolveChatAttachmentLimits } from "./chat-attachment-admission.ts";
 import type { ChatAttachmentControlsProps } from "./chat-attachment-controls.types.ts";
 import { createChatAttachmentDropHandlers } from "./chat-attachments.ts";
-import { ChatCommentController } from "./chat-comment-controller.ts";
+import { ChatCommentController } from "./chat-comment-controller.tsx";
 import { ChatLazyBoundary } from "./chat-lazy-boundary.tsx";
 import { MessageGroup } from "./chat-message-group-view.tsx";
 import type { ChatModelControlsProps } from "./chat-model-controls.types.ts";

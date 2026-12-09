@@ -17,8 +17,8 @@ import { PanelLoadingSkeleton } from "../../../components/solid/panel-loading-sk
 import { SwitchIndicator } from "../../../components/solid/switch.tsx";
 import { registerChatSessionEnglish } from "../../../i18n/locales/en-chat-session.ts";
 import { registerEnglishCatalog, t } from "../../../lib/reactive/i18n.ts";
+import { projectProgressCardRuntime } from "../chat-progress-card-runtime.ts";
 import { hasLoadedDetailsSubagents } from "../chat-spawned-subagent.ts";
-import { projectProgressCardRuntime } from "../chat-subagent-wait.ts";
 import type { ChatDetailsSnapshot } from "../session-details-snapshot-schema.ts";
 import type { ChatDetailsProps } from "./chat-details-types.ts";
 

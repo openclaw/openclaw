@@ -314,6 +314,7 @@ export async function prepareWorktreeTemplate(params: {
   setWorktreePreparationTemplate(undefined, {
     refreshRejectReason: undefined,
     validationFailure: undefined,
+    checkoutPolicyComponent: undefined,
     refreshErrorClass: undefined,
   });
   const { validate } = params;

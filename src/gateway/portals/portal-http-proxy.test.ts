@@ -144,6 +144,7 @@ const privateHeaders = {
   "Tailscale-User-Login": "private@example.test",
   Forwarded: "host=forged.example;proto=https",
   "Cf-Access-Jwt-Assertion": "synthetic-edge-assertion",
+  "X-OpenClaw-Gateway-Authorization": "Bearer synthetic-gateway-secret",
   Authorization: "Bearer synthetic-app-token",
   "X-Remove-Me": "remove",
 };
@@ -154,7 +155,7 @@ function expectSafeHeaders(headers: IncomingMessage["headers"] | undefined, publ
     "x-forwarded-proto": "http",
     authorization: privateHeaders.Authorization,
   });
-  for (const key of "cookie tailscale-user-login forwarded x-remove-me cf-access-jwt-assertion".split(
+  for (const key of "cookie tailscale-user-login forwarded x-remove-me cf-access-jwt-assertion x-openclaw-gateway-authorization".split(
     " ",
   )) {
     expect(headers?.[key]).toBeUndefined();

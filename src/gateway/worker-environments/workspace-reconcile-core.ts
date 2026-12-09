@@ -7,8 +7,8 @@ import {
 import { activeWorkspaceHashContext, withWorkspaceHashMemo } from "./workspace-hash-memo.js";
 import {
   hasPathAncestor,
-  manifestNodes,
   sameEntry,
+  type manifestNodes,
   type WorkspaceReconciliationPreparation,
 } from "./workspace-manifest-comparison.js";
 import {
@@ -45,16 +45,15 @@ export type WorkerWorkspaceApplyResult = {
 
 export async function assertWorkspaceMatchesManifest(params: {
   root: string;
-  manifest: WorkerWorkspaceManifest;
-  entries?: readonly WorkerWorkspaceManifestEntry[];
+  entries: readonly WorkerWorkspaceManifestEntry[];
 }): Promise<void> {
   const root = await fs.realpath(params.root);
-  const expectedNodes = params.entries ?? [...manifestNodes(params.manifest).values()];
+  const { entries } = params;
   const actual = await readWorkspaceNodes(
     root,
-    expectedNodes.map((entry) => entry.path),
+    entries.map((entry) => entry.path),
   );
-  for (const entry of expectedNodes) {
+  for (const entry of entries) {
     if (!sameEntry(actual.get(entry.path), entry)) {
       throw new Error(`Gateway workspace changed after cloud dispatch: ${entry.path}`);
     }

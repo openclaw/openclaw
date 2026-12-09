@@ -96,8 +96,6 @@ export function resolveAnthropicTransportOptions(
     thinkingBudgets: options?.thinkingBudgets,
     thinkingDisplay: options?.thinkingDisplay,
     reasoning: options?.reasoning,
-    anthropicServerCompaction: options?.anthropicServerCompaction,
-    anthropicCompactThreshold: options?.anthropicCompactThreshold,
     cacheTtlPruning: options?.cacheTtlPruning,
     onClaudeCodeVersionRequired: options?.onClaudeCodeVersionRequired,
     onFastModeUnsupported: options?.onFastModeUnsupported,

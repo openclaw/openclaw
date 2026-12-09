@@ -237,6 +237,28 @@ describe("secret ref resolver", () => {
     },
   );
 
+  it("keeps malformed file JSON contents out of errors and resolves repaired JSON", async () => {
+    const root = await createCaseDir("file-invalid-json");
+    const filePath = path.join(root, "secrets.json");
+    const secret = "Plainsyntheticpw4471";
+    await writeSecureFile(filePath, `{"openai": ${secret}}`);
+
+    const error = await captureError(resolveFileSecret(filePath, {}, "/openai"));
+    const safeMessage =
+      'File provider "filemain" (secrets.providers.filemain.path) is not valid JSON';
+    expect(error).toMatchObject({
+      code: "SECRET_PROVIDER_UNAVAILABLE",
+      message: safeMessage,
+    });
+    for (let cause = error; cause instanceof Error; cause = cause.cause) {
+      expect(cause.message).toBe(safeMessage);
+    }
+    expect(describeSecretResolutionError(error)).toBe("secret provider failed");
+
+    await writeSecureFile(filePath, JSON.stringify({ openai: secret }));
+    await expect(resolveFileSecret(filePath, {}, "/openai")).resolves.toBe(secret);
+  });
+
   itPosix("classifies an out-of-bounds file pointer as a missing ref", async () => {
     const root = await createCaseDir("file-missing-index");
     const filePath = path.join(root, "secrets.json");

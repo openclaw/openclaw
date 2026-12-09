@@ -390,6 +390,7 @@ export function createManagedReloadSecretHandlers(options: {
       try {
         const publication: GatewayHotReloadPublication = {
           isCurrent: transactionOwnership.isCurrent,
+          hasNewerSourceObservation: transactionOwnership.hasNewerSourceObservation,
           checkpoint: transactionOwnership.checkpoint,
           assertInvokerOwned: transactionOwnership.assertInvokerOwned,
           ...(transactionOwnership.runtimeEnv

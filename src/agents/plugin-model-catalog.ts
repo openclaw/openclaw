@@ -8,7 +8,10 @@ import { randomUUID } from "node:crypto";
 import { linkSync, readdirSync, renameSync, unlinkSync, type Dirent } from "node:fs";
 import { stat } from "node:fs/promises";
 import path from "node:path";
-import { normalizeProviderId } from "@openclaw/model-catalog-core/provider-id";
+import {
+  findNormalizedProviderValue,
+  normalizeProviderId,
+} from "@openclaw/model-catalog-core/provider-id";
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { cloneEnvWithPlatformSemantics } from "../config/config-env-vars.js";
 import { resolveStateDir } from "../config/state-dir.js";
@@ -25,6 +28,8 @@ import {
   resolveAuthProfileDatabaseOwnerId,
   resolveAuthProfileDatabasePath,
 } from "./auth-profiles/sqlite.js";
+import { supportsExplicitNoAuthApi } from "./model-auth-markers.js";
+import { modelTransportRoutesMatch } from "./model-compat-catalog.js";
 import { MODELS_JSON_STATE } from "./models-config-state.js";
 import type { PluginModelCatalogAuthSnapshot } from "./plugin-model-catalog-auth.js";
 import { withPluginModelCatalogWorker } from "./plugin-model-catalog-execution.js";
@@ -755,9 +760,27 @@ export function filterGeneratedPluginModelCatalogProviders<T>(params: {
     ),
   );
   // Captured auth, not the retained catalog's credentials, admits deferred inventory.
-  return plugin?.activation?.onStartup === false &&
-    params.isProviderAvailable &&
-    !Object.keys(providers).some(params.isProviderAvailable)
-    ? {}
-    : providers;
+  if (
+    plugin?.activation?.onStartup !== false ||
+    !params.isProviderAvailable ||
+    Object.keys(providers).some(params.isProviderAvailable)
+  ) {
+    return providers;
+  }
+  // An explicitly keyless connection admits its own route, not its owner's other providers.
+  return Object.fromEntries(
+    Object.entries(providers).filter(([id, source]) => {
+      const configured = findNormalizedProviderValue(params.config?.models?.providers, id);
+      const route = asOptionalRecord(source);
+      const target = findNormalizedProviderValue(plugin.modelCatalog?.aliases, id)?.provider ?? id;
+      return (
+        configured?.auth === "none" &&
+        findNormalizedProviderValue(plugin.modelCatalog?.providers, target)?.authScope !==
+          "plugin" &&
+        typeof route?.api === "string" &&
+        supportsExplicitNoAuthApi(route.api) &&
+        modelTransportRoutesMatch(route, configured)
+      );
+    }),
+  );
 }

@@ -26,6 +26,7 @@ export function groupChatDisplayItems(
       props.showToolCalls,
       completionHidden,
       hidden ? props.searchQuery?.matches : undefined,
+      props.soleActiveRunId,
     ),
   );
   if (facts) {

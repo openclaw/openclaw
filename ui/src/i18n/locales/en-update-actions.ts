@@ -1,8 +1,12 @@
+import { mergeCatalog } from "../lib/merge-catalog.ts";
 import type { TranslationMap } from "../lib/types.ts";
+import { enUpdateToast } from "./en-update-toast.ts";
 import { en } from "./en.ts";
 
-// Update controls are lazy; toast and terminal guidance stay in en.ts so a retired
-// action chunk cannot hide update progress or its host-side recovery command.
+const { run: toastRun, dialog: toastDialog } = enUpdateToast.updates;
+
+// These actions are lazy; terminal guidance stays in en.ts so a retired chunk
+// cannot leave an update failure without its host-side recovery command.
 const enUpdateActions = {
   updates: {
     adminRequired: "You need admin access to change update settings or start an update.",
@@ -22,7 +26,10 @@ const enUpdateActions = {
     reviewUpdate: "Review update",
     run: {
       title: "Update progress",
-      toast: en.updates.run.toast,
+      toast: {
+        ...toastRun.toast,
+        details: "View update details",
+      },
       phases: "Update phases",
       steps: "Installation steps",
       details: "Step details",
@@ -32,9 +39,9 @@ const enUpdateActions = {
       servingTarget: "The Gateway is now serving the update target.",
       report: "Update report",
       restarting: "Gateway restarting…",
-      reconnecting: en.updates.run.reconnecting,
+      reconnecting: toastRun.reconnecting,
       progress: "{completed} of {total} phases complete",
-      phase: en.updates.run.phase,
+      phase: toastRun.phase,
       step: {
         completed: "Complete",
         in_progress: "In progress",
@@ -100,13 +107,13 @@ const enUpdateActions = {
       finishingTitle: "Finishing update",
       availableBadge: "Available",
       availableSummary: "A newer revision is ready.",
-      blockedTitle: "Update blocked",
+      blockedTitle: "Update needs attention",
       blockedSummary:
         "Couldn’t apply the selected revision to this checkout. Review the update details.",
-      blockedWaiting: "Blocked · waiting for active work · {target}",
+      blockedWaiting: "Scheduled update pending · {target}",
     },
     dialog: {
-      reconnecting: en.updates.dialog.reconnecting,
+      reconnecting: toastDialog.reconnecting,
       restarting:
         "The Gateway is restarting. This page disconnects and reconnects on its own. If it stays disconnected, run `openclaw triage` on the computer running OpenClaw to open a local coding agent for diagnosis and repair.",
       checkStatus: "Check status",
@@ -155,45 +162,6 @@ const enUpdateActions = {
   },
 } satisfies TranslationMap;
 
-export const registerUpdateActionsEnglish = Object.assign(
-  () => {
-    const {
-      run,
-      target,
-      sidebar,
-      confirm,
-      dialog,
-      triage,
-      report,
-      adminRequired,
-      adminRequiredTooltip,
-      refreshUnreachable,
-      refreshBlocked,
-      holdOneHour,
-      reviewUpdate,
-      finishing,
-    } = enUpdateActions.updates;
-    const { phase, ...runLabels } = run;
-    Object.assign(en.updates, {
-      adminRequired,
-      adminRequiredTooltip,
-      refreshUnreachable,
-      refreshBlocked,
-      holdOneHour,
-      reviewUpdate,
-      finishing,
-    });
-    Object.assign(en.updates.run, runLabels);
-    Object.assign(en.updates.run.phase, phase);
-    Object.assign(en.updates.target, target);
-    Object.assign(en.updates.sidebar, sidebar);
-    Object.assign(en.updates.confirm, confirm);
-    Object.assign(en.updates.dialog, dialog);
-    Object.assign(en.updates.triage, triage);
-    Object.assign(en.updates.report, report);
-    const { sidebar: chatSidebar, ...chat } = enUpdateActions.chat;
-    Object.assign(en.chat, chat);
-    Object.assign(en.chat.sidebar, chatSidebar);
-  },
-  { catalog: enUpdateActions },
-);
+export const registerUpdateActionsEnglish = Object.assign(() => mergeCatalog(en, enUpdateActions), {
+  catalog: enUpdateActions,
+});

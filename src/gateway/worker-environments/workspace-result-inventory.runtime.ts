@@ -290,6 +290,7 @@ export async function materializeStagedWorkerWorkspace(
   snapshot: Pick<StagedWorkerWorkspaceInventory, "changedEntries" | "objectsByPath">,
 ): Promise<void> {
   let nextEntry = 0;
+  const symlinks: (() => Promise<void>)[] = [];
   while (nextEntry < snapshot.changedEntries.length) {
     const entries: StagedWorkerWorkspaceReadEntry[] = [];
     let bytes = 0;
@@ -315,12 +316,13 @@ export async function materializeStagedWorkerWorkspace(
       const content =
         entry.type === "file" ? contents.subarray(offset, offset + entry.size) : undefined;
       offset += entry.type === "file" ? entry.size : 0;
+      const target = path.join(stagingRoot, entry.path);
+      if (entry.type === "symlink") {
+        symlinks.push(() => fs.symlink(entry.target, target));
+      }
       return async () => {
-        const target = path.join(stagingRoot, entry.path);
         await fs.mkdir(path.dirname(target), { recursive: true, mode: 0o700 });
-        if (entry.type === "symlink") {
-          await fs.symlink(entry.target, target);
-        } else {
+        if (entry.type === "file") {
           await fs.writeFile(target, content!, { mode: entry.mode, flag: "wx" });
           await fs.chmod(target, entry.mode);
         }
@@ -330,6 +332,11 @@ export async function materializeStagedWorkerWorkspace(
     if (result.hasError) {
       throw result.firstError;
     }
+  }
+  // Defer links across every read batch so later file writes cannot follow them.
+  const result = await runTasksWithConcurrency({ tasks: symlinks, limit: 4, errorMode: "stop" });
+  if (result.hasError) {
+    throw result.firstError;
   }
 }
 

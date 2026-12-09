@@ -12,7 +12,7 @@ import type { AuthProfileStore } from "./auth-profiles/types.js";
 import { resolveNativeOwnedRuntimeModel, DEFAULT_PROVIDER } from "./defaults.js";
 import { FailoverError } from "./failover/error.js";
 import { resolveAgentHarnessPolicy } from "./harness/policy.js";
-import type { AgentHarness } from "./harness/types.js";
+import type { AgentHarnessImplementation } from "./harness/types.js";
 import type { ModelAuthAvailabilityEvaluation } from "./model-auth-availability.js";
 import { findModelInCatalog } from "./model-catalog-lookup.js";
 import type { ModelCatalogEntry, ModelCatalogSnapshot } from "./model-catalog.types.js";
@@ -365,7 +365,7 @@ export async function preparePublishedModelRuntimeChoice(params: {
   | {
       kind: "ready";
       runtimeId: string;
-      harness?: AgentHarness;
+      harness?: AgentHarnessImplementation;
       validate: () => string | undefined;
     }
 > {

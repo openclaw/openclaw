@@ -252,9 +252,9 @@ function hasSessionRun(host: SessionRunHost, includeSubagents: boolean): boolean
     key &&
     host.sessionsResult?.sessions.some(
       (session) =>
-        normalizeDefaultMainSessionAliasForUi(session.key) === key &&
         (isSessionRunStateActive(session) ||
-          (includeSubagents && session.hasActiveSubagentRun === true)),
+          (includeSubagents && session.hasActiveSubagentRun === true)) &&
+        normalizeDefaultMainSessionAliasForUi(session.key) === key,
     ),
   );
 }
@@ -575,7 +575,7 @@ function applyChatRunLifecycle(host: RunLifecycleHost, options: ReconcileOptions
   if (options.clearToolStream) {
     resetToolStream(host);
   } else if (options.clearToolStreamForRun && runId) {
-    resetToolStreamRun(host, runId);
+    resetToolStreamRun(host, runId, { preserveInlineViews: Boolean(options.outcome) });
   }
   if (options.outcome) {
     const status: ChatRunUiStatus = {

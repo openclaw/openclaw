@@ -39,7 +39,11 @@ import {
   resolveAgentHarnessPreparedAuthSupport,
   resolveAgentHarnessPreparedRouteSupport,
 } from "./harness/support.js";
-import type { AgentHarness, AgentHarnessSideQuestionParamsV2 } from "./harness/types.js";
+import type {
+  AgentHarness,
+  AgentHarnessImplementation,
+  AgentHarnessSideQuestionParamsV2,
+} from "./harness/types.js";
 import { applySecretRefHeaderSentinels, requireApiKey } from "./model-auth.js";
 import {
   isCliRuntimeAliasForProvider,
@@ -122,12 +126,12 @@ export async function runBtwSideQuestion(
       provider: preparedModelRef.provider,
       model: preparedModelRef.model,
     };
-    const preparedHarnesses = new Map<string, AgentHarness>();
+    const preparedHarnesses = new Map<string, AgentHarnessImplementation>();
     const prepareHarness = async (
       provider: string,
       modelId: string,
       modelProvider?: AgentHarnessPreparedModelProvider,
-    ): Promise<AgentHarness> => {
+    ): Promise<AgentHarnessImplementation> => {
       const agentHarnessId = isModelSelectionLocked(params.sessionEntry)
         ? params.sessionEntry.agentHarnessId
         : undefined;
@@ -195,7 +199,7 @@ export async function runBtwSideQuestion(
       | { kind: "handled"; payload: ReplyPayload }
       | {
           kind: "openclaw";
-          harness: AgentHarness;
+          harness: AgentHarnessImplementation;
           runtime: Awaited<ReturnType<typeof resolveRuntimeModel>>;
           resolvedAttempt: Awaited<ReturnType<typeof resolveBtwPreparedRuntimeAuth>>;
         };
@@ -215,7 +219,7 @@ export async function runBtwSideQuestion(
         abortSignal: params.opts?.abortSignal,
       }));
     const runHarnessSideQuestion = async (
-      selectedHarness: AgentHarness,
+      selectedHarness: AgentHarnessImplementation,
       runtime: Awaited<ReturnType<typeof resolveRuntimeModel>>,
       routeFinalized = false,
     ): Promise<BtwHarnessSideQuestionDispatch> => {

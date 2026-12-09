@@ -374,7 +374,6 @@ jobs:
         lane: [parity, token-efficiency]
     environment: qa-live-shared
     env:
-      QA_PARITY_CONCURRENCY: ${{ matrix.lane == 'token-efficiency' && '3' || '1' }}
       QA_RUNTIME_LANE: ${{ matrix.lane }}
       TOKEN_EFFICIENCY_ARG: ${{ matrix.lane == 'token-efficiency' && '--token-efficiency' || '' }}
       OPENCLAW_QA_TRANSPORT_READY_TIMEOUT_MS: "180000"
@@ -421,7 +420,7 @@ jobs:
       - name: Build private QA runtime
         env:
           NODE_OPTIONS: --max-old-space-size=12288
-        run: pnpm build
+        run: pnpm build qaRuntime
 
       - name: Run live core runtime-pair lane
         id: run_lane
@@ -437,11 +436,13 @@ jobs:
           mkdir -p "${output_dir}"
           printf 'Runtime %s lane started.\n' "${QA_RUNTIME_LANE}" > "${output_dir}/runtime-lane-started.txt"
 
+          # Start the natural cron waits first so other core pairs run alongside them.
           pnpm openclaw qa suite \
             --repo-root . \
             --provider-mode live-frontier \
+            --scenario cron-model-created-one-shot-recurring \
             --runtime-pair-lane core \
-            --concurrency "${QA_PARITY_CONCURRENCY}" \
+            --concurrency 3 \
             --model "${OPENCLAW_CI_OPENAI_MODEL}" \
             --alt-model "${OPENCLAW_CI_OPENAI_FALLBACK_MODEL}" \
             --runtime-pair openclaw,codex \
@@ -450,8 +451,21 @@ jobs:
             --allow-failures \
             --output-dir "${output_dir}/runtime-suite"
 
+      - name: Generate live runtime report
+        if: ${{ !cancelled() && steps.run_lane.outcome == 'success' }}
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          pnpm openclaw qa parity-report \
+            --repo-root . \
+            --runtime-axis \
+            ${TOKEN_EFFICIENCY_ARG:+"${TOKEN_EFFICIENCY_ARG}"} \
+            --summary "${{ steps.run_lane.outputs.output_dir }}/runtime-suite/qa-suite-summary.json" \
+            --output-dir "${{ steps.run_lane.outputs.output_dir }}/runtime-report"
+
       - name: Run pinned GPT-5.4 gateway restart runtime pair
-        if: matrix.lane == 'parity'
+        if: ${{ !cancelled() && matrix.lane == 'parity' && steps.run_lane.outcome == 'success' }}
         shell: bash
         env:
           OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
@@ -471,7 +485,7 @@ jobs:
             --output-dir "${{ steps.run_lane.outputs.output_dir }}/gateway-restart-gpt-5.4-runtime-pair"
 
       - name: Run full-access gateway restart recovery
-        if: matrix.lane == 'parity'
+        if: ${{ !cancelled() && matrix.lane == 'parity' && steps.run_lane.outcome == 'success' }}
         shell: bash
         env:
           OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
@@ -488,19 +502,6 @@ jobs:
             --alt-model openai/gpt-5.6-luna \
             --fast \
             --output-dir "${{ steps.run_lane.outputs.output_dir }}/gateway-restart-full-access"
-
-      - name: Generate live runtime report
-        if: ${{ !cancelled() && steps.run_lane.outcome == 'success' }}
-        shell: bash
-        run: |
-          set -euo pipefail
-
-          pnpm openclaw qa parity-report \
-            --repo-root . \
-            --runtime-axis \
-            ${TOKEN_EFFICIENCY_ARG:+"${TOKEN_EFFICIENCY_ARG}"} \
-            --summary "${{ steps.run_lane.outputs.output_dir }}/runtime-suite/qa-suite-summary.json" \
-            --output-dir "${{ steps.run_lane.outputs.output_dir }}/runtime-report"
 
       - name: Upload live runtime artifacts
         if: always() && steps.run_lane.outputs.output_dir != ''

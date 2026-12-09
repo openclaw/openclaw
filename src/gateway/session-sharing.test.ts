@@ -516,6 +516,8 @@ describe("session sharing policy", () => {
         ["talk.session.create", { sessionKey: foreignKey }],
         ["talk.session.steer", { sessionKey: foreignKey }],
         ["taskSuggestions.create", { sessionKey: foreignKey }],
+        ["voicecall.initiate", { requesterSessionKey: foreignKey }],
+        ["voicecall.start", { requesterSessionKey: foreignKey }],
         ["wake", { sessionKey: foreignKey }],
       ] as const) {
         const hidden = await captureMutationAuthorization({
@@ -534,16 +536,19 @@ describe("session sharing policy", () => {
       ).toBe(true);
       const admin = client({ user: restrictedId, scopes: ["operator.admin"] });
       expect(createSessionListEntryFilter({ cfg, client: admin })).toBeUndefined();
-      for (const [requestClient, method, sessionKey] of [
-        [creator, "chat.history", foreignKey],
-        [creator, "chat.send", foreignKey],
-        [restricted, "chat.history", ownKey],
-        [admin, "chat.history", foreignKey],
+      for (const [requestClient, method, requestParams] of [
+        [creator, "chat.history", { sessionKey: foreignKey }],
+        [creator, "chat.send", { sessionKey: foreignKey }],
+        [creator, "voicecall.start", { requesterSessionKey: foreignKey }],
+        [restricted, "chat.history", { sessionKey: ownKey }],
+        [restricted, "voicecall.start", { requesterSessionKey: ownKey }],
+        [admin, "chat.history", { sessionKey: foreignKey }],
+        [admin, "voicecall.initiate", { requesterSessionKey: foreignKey }],
       ] as const) {
         const result = await captureMutationAuthorization({
           client: requestClient,
           method,
-          requestParams: { sessionKey },
+          requestParams,
           context,
         });
         expect(result.error, `${requestClient.authenticatedUserId}: ${method}`).toBeNull();
@@ -843,6 +848,17 @@ describe("session sharing policy", () => {
         [outsider, "progressCard.get", { sessionKey: "global", agentId: "main" }, true],
         [outsider, "progressCard.put", { sessionKey: "global", agentId: "main" }, true],
         [client({}), "chat.send", { sessionKey: "agent:main:solo-draft" }, true],
+        // A meeting plugin routes the call to another agent; the requester keeps its own agent.
+        [
+          client({}),
+          "voicecall.start",
+          {
+            agentId: "work",
+            sessionKey: "agent:work:google-meet:meet-1",
+            requesterSessionKey: "agent:main:solo-draft",
+          },
+          true,
+        ],
       ] as const) {
         const { error } = await captureMutationAuthorization({
           client: requestClient,

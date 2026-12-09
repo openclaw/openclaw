@@ -4,6 +4,7 @@ import { hasErrnoCode } from "../infra/errno.js";
 import { root as fsRoot } from "../infra/fs-safe.js";
 import { logWarn } from "../logger.js";
 import { getPluginToolMeta } from "../plugins/tool-metadata.js";
+import { isAgentToolExecutionAvailable } from "./agent-tool-availability.js";
 import { copyAgentToolMetadata } from "./agent-tool-metadata.js";
 import type { MemoryFlushToolRunContext } from "./agent-tools.memory-flush.types.js";
 import { messageProviderExcludesTool } from "./agent-tools.message-provider-policy.js";
@@ -135,9 +136,14 @@ export function assertMemoryFlushPersistenceToolAvailable(
   if (!context) {
     return;
   }
+  // A listed writer this turn refuses cannot persist; the flush must fail loudly instead.
   const availableNames = new Set(
     tools
-      .filter((tool) => getPluginToolMeta(tool)?.pluginId === context.ownerPluginId)
+      .filter(
+        (tool) =>
+          getPluginToolMeta(tool)?.pluginId === context.ownerPluginId &&
+          isAgentToolExecutionAvailable(tool),
+      )
       .map((tool) => tool.name),
   );
   const isPersistenceToolAvailable = (name: string) => name !== "read" && availableNames.has(name);

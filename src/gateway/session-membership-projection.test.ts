@@ -5,14 +5,35 @@ import { DatabaseSync } from "node:sqlite";
 import { afterEach, expect, it, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import { replaceSessionEntrySync } from "../config/sessions/session-accessor.js";
-import type { SessionMembershipFacts } from "../config/sessions/session-membership-facts.types.js";
+import type {
+  SessionMembershipFact,
+  SessionMembershipFacts,
+} from "../config/sessions/session-membership-facts.types.js";
 import { sessionChanges } from "../sessions/session-row-changes.js";
 import { createDeferredCore } from "../shared/deferred.js";
 import { openOpenClawAgentDatabase } from "../state/openclaw-agent-db.js";
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
 import { createSessionMembershipProjection } from "./session-membership-projection.js";
 
-const { readFacts } = vi.hoisted(() => ({ readFacts: vi.fn() }));
+const { readFacts, preparedReplacements } = vi.hoisted(() => ({
+  readFacts: vi.fn(),
+  preparedReplacements: new WeakMap<object, object>(),
+}));
+vi.mock(
+  "../config/sessions/session-accessor.sqlite-entry-cache-publication.js",
+  async (importOriginal) => {
+    const original =
+      await importOriginal<
+        typeof import("../config/sessions/session-accessor.sqlite-entry-cache-publication.js")
+      >();
+    return {
+      ...original,
+      readPreparedSessionEntryChange: (change: object, sessionKey: string) =>
+        preparedReplacements.get(change) ??
+        original.readPreparedSessionEntryChange(change, sessionKey),
+    };
+  },
+);
 vi.mock("../config/sessions/session-transcript-worker-runtime.js", () => ({
   withSessionHistoryWorkerDatabases: async (
     targets: readonly { path: string }[],
@@ -51,6 +72,8 @@ const snapshot = (
     ],
   ],
 });
+
+const noParticipants = { participants: [], participantCount: 0 };
 
 type Projection = ReturnType<typeof createSessionMembershipProjection>;
 
@@ -152,9 +175,6 @@ it.each(["member revocation", "owner reassignment"] as const)(
   async (change) => {
     const deferred = createDeferredCore<SessionMembershipFacts>();
     readFacts.mockReturnValueOnce(deferred.promise);
-    if (change === "member revocation") {
-      readFacts.mockResolvedValueOnce(snapshot(target.identity, []));
-    }
     using projection = membershipProjection([target]);
     const viewers = Array.from({ length: 50 }, () => projection.prepare());
     projection.invalidate({
@@ -178,7 +198,8 @@ it.each(["member revocation", "owner reassignment"] as const)(
     expect(projection.membership(target.storePath, sessionKey)).toEqual(
       change === "member revocation" ? [] : ["alice"],
     );
-    expect(readFacts).toHaveBeenCalledTimes(change === "member revocation" ? 2 : 1);
+    // The in-flight snapshot publishes; the revocation made during it reapplies over it.
+    expect(readFacts).toHaveBeenCalledOnce();
     if (change === "member revocation") {
       expect(projection.ready(target.filename, sessionKey)).toBe(true);
     }
@@ -204,6 +225,8 @@ it.each(["replace", "remove", "dispose"] as const)(
     }
     deferred.resolve(snapshot(target.identity, ["alice"]));
     await prepared;
+    // One prepare awaits one read pass; the replaced store reads on the next caller.
+    await projection.prepare();
     expect(projection.membership(target.storePath, sessionKey)).toEqual(
       operation === "replace" ? ["bob"] : undefined,
     );
@@ -321,7 +344,9 @@ it.each(["key", "store"] as const)(
         : { all: true, scope: { storePath: target.filename }, factsInvalidated: true },
     );
     stale.resolve(initial);
-    await expect(preparing).rejects.toThrow("reader unavailable");
+    // The in-flight pass settles; the uncertain change stays withheld for the next pass.
+    await preparing;
+    await expect(projection.prepare()).rejects.toThrow("reader unavailable");
     for (const storePath of [target.storePath, alias.storePath, target.filename]) {
       expect(projection.membership(storePath, sessionKey)).toEqual([]);
       expect(projection.ready(storePath, sessionKey)).toBe(false);
@@ -345,3 +370,39 @@ it.each(["key", "store"] as const)(
     expect([...projection.groupTargets().keys()]).toEqual(scope === "key" ? ["other"] : ["work"]);
   },
 );
+
+it("keeps every replacement accepted during an in-flight read over its older snapshot", async () => {
+  const keys = ["agent:main:a", "agent:main:b"];
+  const stale = createDeferredCore<SessionMembershipFacts>();
+  readFacts.mockReturnValueOnce(stale.promise);
+  using projection = membershipProjection([target]);
+  const prepared = projection.prepare();
+  for (const [index, key] of keys.entries()) {
+    const change = {
+      storePath: target.filename,
+      sessionKey: key,
+      facts: {
+        kind: "replacement" as const,
+        membership: [key, "personal", [], noParticipants, key] as SessionMembershipFact,
+      },
+    };
+    preparedReplacements.set(change, {
+      source: { identity: target.identity, incarnation: "one", revision: 101 + index },
+      projection: { membership: change.facts.membership },
+    });
+    projection.invalidate(change);
+  }
+  stale.resolve({
+    kind: "session-membership-facts",
+    identity: target.identity,
+    facts: keys.map((key) => [key, "work", [], noParticipants, key]),
+  });
+  await prepared;
+  expect(
+    projection
+      .groupTargets()
+      .get("personal")
+      ?.map((row) => row.sessionKey),
+  ).toEqual(keys);
+  expect(projection.groupTargets().has("work")).toBe(false);
+});

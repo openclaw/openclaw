@@ -319,7 +319,7 @@ suite.define(() => {
       await expect.poll(() => action.textContent()).toContain("+12,480");
       expect(await action.textContent()).toContain("−1,030");
       expect(
-        await action.getByLabel("Some changes could not be displayed.", { exact: true }).count(),
+        await action.getByLabel("This view doesn’t show all changes.", { exact: true }).count(),
       ).toBe(0);
       expect(
         await review
@@ -329,6 +329,9 @@ suite.define(() => {
       expect(await review.locator(".session-diff__filename").allTextContents()).toEqual(["app.ts"]);
       await review.locator(".session-diff__file-toggle").click();
       await expect.poll(() => review.textContent()).toContain("recovered navigation");
+      await expect
+        .poll(() => review.textContent())
+        .toContain("This view doesn’t show all changes.");
       await expect
         .poll(() => review.locator(".chat-diff__row--add").textContent())
         .toContain("recovered navigation");

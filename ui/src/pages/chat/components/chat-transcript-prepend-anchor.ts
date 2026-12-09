@@ -1,4 +1,5 @@
 import type { Range, Virtualizer } from "@tanstack/virtual-core";
+import type { SearchTablePans } from "./chat-search-table-pans.ts";
 import { extractTranscriptRange } from "./chat-transcript-range.ts";
 import { captureChatSessionScrollPosition } from "./chat-transcript-scroll-events.ts";
 import type { TranscriptProjectionSource } from "./chat-transcript-session.ts";
@@ -21,6 +22,7 @@ export class TranscriptPrependAnchor {
   #committedMessageRows: ReadonlyMap<string, string> = new Map();
   #searchReturn: ChatTranscriptPrependAnchor | string | typeof searchEnd | null = null;
   #searchPlacement: "reader" | "end" | null = null;
+  tablePans?: SearchTablePans;
   private firstMessageKey: string | undefined;
   private committedToolVisibility?: boolean;
   #searchProjection: TranscriptProjectionSource["search"] = null;
@@ -79,6 +81,10 @@ export class TranscriptPrependAnchor {
 
   commitSearchReturn(restoreEnd: () => void): void {
     const end = this.#searchPlacement === "end";
+    if (this.#searchPlacement) {
+      this.tablePans?.restore(this.messageElements);
+      this.tablePans = undefined;
+    }
     this.#searchPlacement = null;
     if (end) {
       restoreEnd();
@@ -120,6 +126,12 @@ export class TranscriptPrependAnchor {
         captureChatSessionScrollPosition(element).anchorToEnd
           ? searchEnd
           : this.#capture(element, this.#committedMessageRows, position ?? undefined);
+    }
+    if (position) {
+      this.tablePans?.capture(
+        this.messageElements.values(),
+        projection?.query ? messageKeys : undefined,
+      );
     }
     if (!projection) {
       this.#searchReturn = null;
@@ -226,6 +238,7 @@ export class TranscriptPrependAnchor {
   /** An explicit message jump or Latest replaces the pre-search reader. */
   setSearchReturn(entryId?: string): void {
     if (this.#searchProjection) {
+      this.tablePans?.clear();
       this.#searchReturn = entryId ?? searchEnd;
     }
   }
@@ -233,6 +246,7 @@ export class TranscriptPrependAnchor {
   /** Carry the viewport target with native reader movement, not layout growth. */
   moveWithReader(delta: number, nativeInput = false): void {
     if (nativeInput && this.#searchProjection?.empty === false) {
+      this.tablePans?.clear();
       this.#searchReturn = null;
     }
     if (this.#pending && !this.#pending.fixed) {
@@ -249,6 +263,7 @@ export class TranscriptPrependAnchor {
   /** Drop projection identity when the owning session is disposed. */
   reset(): void {
     this.clear();
+    this.tablePans = undefined;
     this.#searchReturn = null;
     this.firstMessageKey = undefined;
     this.committedToolVisibility = undefined;

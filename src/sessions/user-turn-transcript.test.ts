@@ -43,6 +43,7 @@ import {
 } from "./user-turn-transcript-admission.js";
 import { settleUserTurnPendingInput } from "./user-turn-transcript-processing.js";
 import {
+  bindDeferredUserTurnAdmission,
   createUserTurnTranscriptRecorder,
   mergePreparedUserTurnMessageForRuntime,
   resolvePersistedUserTurnText,
@@ -815,6 +816,18 @@ describe("user turn transcript persistence", () => {
 
       await expect(recorder.persistFallback()).resolves.toBeUndefined();
       await expect(readMessages()).resolves.toEqual([]);
+    });
+
+    it("keeps deferred input out of fallback history until its runtime approves it", async () => {
+      const recorder = record(userInput("deferred input", "deferred:user"));
+      bindDeferredUserTurnAdmission(recorder);
+
+      await expect(recorder.persistFallback()).resolves.toBeUndefined();
+      await expect(readMessages()).resolves.toEqual([]);
+
+      const approved = await recorder.persistApproved();
+      await expect(recorder.persistFallback()).resolves.toEqual(approved);
+      await expectStored(getTarget(), { role: "user", content: "deferred input" });
     });
 
     it("uses the runtime target supplied at approved persistence time", async () => {

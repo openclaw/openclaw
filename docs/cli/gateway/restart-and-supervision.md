@@ -64,6 +64,13 @@ runtime is never reused for an in-process restart. If leaked handles keep Node
 alive past the shutdown deadline, the native watchdog kills the process. That
 signal exit is accepted; the service manager starts a fresh Gateway.
 
+When launchd directly manages the Node Gateway on macOS, a config restart starts
+a detached helper. Its 330-second countdown begins when Node closes the pipe to
+the helper, after synchronous exit handlers finish. If the outgoing process is
+still alive at the deadline, the helper logs the timeout in `gateway-restart.log`,
+terminates that process, and asks launchd to start the Gateway. A replacement
+already started by KeepAlive keeps running.
+
 Admission-close logs name the shutdown trigger, for example `stop (SIGTERM)` or
 `restart (SIGUSR2: config reload: gateway.bind)`. Process failures retain their
 cause, for example `stop (process exit: unhandled rejection)`, while host lifeline

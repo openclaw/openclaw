@@ -1149,7 +1149,7 @@ describe("qa cli", () => {
     expect(tokenSummary.aggregate?.flaggedScenarios).toEqual(["runtime-tool-fs-read"]);
   });
 
-  it("writes a curated mock JSONL replay report and summary", async () => {
+  it("reports that curated JSONL fixtures were inspected, not replayed", async () => {
     const repoRoot = await tempDirs.makeTempDir("qa-jsonl-replay-cli-");
     await parseQa(["jsonl-replay"], {
       "repo-root": repoRoot,
@@ -1164,11 +1164,16 @@ describe("qa cli", () => {
     );
     const summary = JSON.parse(
       await readArtifact(path.join(repoRoot, "jsonl-output", "qa-jsonl-replay-summary.json")),
-    ) as { transcripts?: Array<{ userTurnCount?: number }> };
+    ) as { status?: string; transcripts?: unknown[] };
 
-    expect(report).toContain("# OpenClaw JSONL Replay Report - openclaw vs codex");
-    expect(report).toContain("| plan-mode-boundaries.jsonl | 3 |  | none, none, none |");
-    expect(summary.transcripts).toHaveLength(7);
+    expect(process.exitCode).toBe(1);
+    expect(report).toContain("No runtime replay was run.");
+    expect(report).toContain("| plan-mode-boundaries.jsonl | 3 |");
+    expect(summary.status).toBe("not-executed");
+    expect(summary.transcripts).toContainEqual({
+      transcriptPath: path.resolve("qa/scenarios/jsonl-replay/plan-mode-boundaries.jsonl"),
+      userTurnCount: 3,
+    });
   });
 
   it("parses candidate and judge model options independently", async () => {

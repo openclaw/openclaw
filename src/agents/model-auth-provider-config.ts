@@ -266,15 +266,11 @@ export function hasSyntheticLocalProviderAuthConfig(params: {
   if (authOverride && authOverride !== "api-key") {
     return false;
   }
-  if (
-    (!params.route && (!providerConfig || !isCustomLocalProviderConfig(providerConfig))) ||
-    (providerConfig !== undefined && hasExplicitProviderApiKeyConfig(providerConfig))
-  ) {
+  if (providerConfig && hasExplicitProviderApiKeyConfig(providerConfig)) {
     return false;
   }
   return (
-    typeof route.api === "string" &&
-    route.api.trim().length > 0 &&
+    (params.route ? Boolean(params.route.api?.trim()) : Boolean(providerConfig?.models?.length)) &&
     typeof route.baseUrl === "string" &&
     isLocalProviderBaseUrl(route.baseUrl, EXPLICIT_LOCAL_HOSTNAMES)
   );
@@ -588,12 +584,6 @@ export function assertInlineProviderApiKeyUsable(params: {
   const waitMinutes = Math.max(1, Math.ceil(waitMs / 60_000));
   throw new Error(
     `Inline API key for provider "${params.provider}" is temporarily disabled after a provider auth/billing failure. Retry after about ${waitMinutes} minute${waitMinutes === 1 ? "" : "s"}, or switch to a different auth profile/API key.`,
-  );
-}
-
-function isCustomLocalProviderConfig(providerConfig: ModelProviderConfig): boolean {
-  return Boolean(
-    providerConfig.baseUrl?.trim() && providerConfig.api?.trim() && providerConfig.models?.length,
   );
 }
 

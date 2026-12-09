@@ -312,7 +312,7 @@ async function exchangeCode(
     },
     notes: [
       `${connectedMessage(email)}.`,
-      "When a model reaches its daily limit, switch to another Gemini model or use a Gemini API key until the daily reset.",
+      "Your Google AI Ultra plan has one monthly allowance shared across all plan models. When it runs out, wait for it to refresh or use a Gemini API key.",
       UNPAID_SERVICES_NOTE,
     ],
   });

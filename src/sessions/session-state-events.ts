@@ -156,21 +156,6 @@ export async function listSessionStateEventsSince(
   return { events: [], truncated: false, earliestAvailableSequence: 0, historyGap: false };
 }
 
-type PreparedSessionWatchCaller = Pick<
-  SessionWatchOptions,
-  "assertCurrent" | "sessionEntriesCurrent"
-> & {
-  release(): void;
-};
-
-type SessionWatchRegistrationOptions =
-  | (SessionWatchOptions & { prepareCurrent?: undefined })
-  | (Pick<SessionWatchOptions, "path" | "env" | "now"> & {
-      prepareCurrent(): Promise<PreparedSessionWatchCaller>;
-      assertCurrent?: never;
-      sessionEntriesCurrent?: never;
-    });
-
 /** Ack only the frozen notice watermark; advancing to head would lose an interleaved event. */
 export function acknowledgeSessionStateNotices(
   watcherSessionKey: string,
@@ -420,12 +405,11 @@ export function listAmbientGroupWatchTargets(
 async function registerWatch(
   params: { watcherSessionKey: string; targetSessionKey: string; targetAgentId?: string },
   provenance: SessionWatchCursorProvenance,
-  options: SessionWatchRegistrationOptions,
+  options: SessionWatchOptions,
 ): Promise<boolean> {
   if (params.watcherSessionKey === params.targetSessionKey || !isSessionStateWatchAddress(params)) {
     return false;
   }
-  let prepared: PreparedSessionWatchCaller | undefined;
   try {
     const context = captureOpenClawStateWorkerContext(options);
     const isStoreCurrent = captureSystemEventStoreCurrentCheck(params.watcherSessionKey);
@@ -441,11 +425,8 @@ async function registerWatch(
         env: context.initializationEnvironment,
       }));
     context.admission.assertCurrent();
-    prepared = await options.prepareCurrent?.();
-    const caller = prepared ?? options;
-    context.admission.assertCurrent();
     const assertCurrent = () => {
-      caller.assertCurrent?.();
+      options.assertCurrent?.();
       if (!isStoreCurrent(watcherStorePath)) {
         throw new Error("Session watch registration lost its system-event store");
       }
@@ -458,27 +439,25 @@ async function registerWatch(
           input: {
             ...input,
             watcherStorePath,
-            sessionEntryCurrentSources: caller.sessionEntriesCurrent?.sources,
+            sessionEntryCurrentSources: options.sessionEntriesCurrent?.sources,
           },
         });
         assertCurrent();
         return registered;
       },
       assertCurrent,
-      caller.sessionEntriesCurrent,
+      options.sessionEntriesCurrent,
     );
   } catch (error) {
     log.warn(`failed to register session state watch: ${String(error)}`);
     return false;
-  } finally {
-    prepared?.release();
   }
 }
 
-/** Register an explicit watcher (e.g. a sessions_send coordinator) for a target session. */
+/** Register an explicit watcher for a target session. */
 export function registerSessionStateWatch(
   params: { watcherSessionKey: string; targetSessionKey: string; targetAgentId?: string },
-  options: SessionWatchRegistrationOptions = {},
+  options: SessionWatchOptions = {},
 ): Promise<boolean> {
   return registerWatch(params, SESSION_WATCH_PROVENANCE_EXPLICIT, options);
 }

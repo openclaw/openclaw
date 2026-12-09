@@ -1,6 +1,7 @@
 import type { GatewayBrowserClient } from "../../api/gateway.ts";
 import type { ModelCatalogEntry } from "../../api/types.ts";
 import type { ApplicationGatewaySnapshot } from "../../app/gateway.ts";
+import { retryControlUiImport } from "../../app/stale-chunk-reload.ts";
 import type { ChatAttachment } from "../../lib/chat/chat-types.ts";
 import { formatUiError } from "../../lib/format-error.ts";
 import { readSessionMethodAccess } from "../../lib/session-method-access.ts";
@@ -192,8 +193,8 @@ export async function dispatchChatSlashCommand(
   try {
     const [{ dispatchCapturedChatSlashCommand }, { registerChatCommandResultsEnglish }] =
       await Promise.all([
-        import("./chat-command-dispatch.runtime.ts"),
-        import("../../i18n/locales/en-chat-command-results.ts"),
+        retryControlUiImport(() => import("./chat-command-dispatch.runtime.ts")),
+        retryControlUiImport(() => import("../../i18n/locales/en-chat-command-results.ts")),
       ]);
     registerChatCommandResultsEnglish();
     if (!isCurrent() || request?.signal.aborted) {

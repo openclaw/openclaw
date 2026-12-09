@@ -1,4 +1,4 @@
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import path from "node:path";
 import { getEnvironmentData } from "node:worker_threads";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
@@ -12,12 +12,14 @@ import {
   setRuntimeConfigSnapshot,
   clearRuntimeConfigSnapshot,
 } from "../../config/runtime-snapshot.js";
+import { loadTranscriptEvents } from "../../config/sessions/session-accessor.js";
 import { upsertSessionEntryCore } from "../../config/sessions/session-accessor.sqlite-entry.js";
 import { deleteSessionEntryLifecycle } from "../../config/sessions/session-accessor.sqlite-lifecycle.js";
 import {
   resolveSqliteTranscriptScope,
   toDatabaseOptions,
 } from "../../config/sessions/session-accessor.sqlite-scope.js";
+import { appendTranscriptMessageInTransaction } from "../../config/sessions/session-accessor.sqlite-transcript-message-append.js";
 import { replaceSqliteTranscriptEventsInTransaction } from "../../config/sessions/session-accessor.sqlite-transcript-store.js";
 import {
   appendTranscriptEvent,
@@ -40,14 +42,19 @@ import {
 import { sessionReadHandlers } from "../../gateway/server-methods/sessions-read.js";
 import { retainSessionListForegroundWork } from "../../gateway/session-projection-work.js";
 import { appendSessionTranscriptMessagesByIdentity } from "../../plugin-sdk/session-transcript-runtime.js";
+import { agentEngineSchema } from "../../state/openclaw-agent-db-engine.js";
+import { registerOpenClawAgentDatabaseIdentity } from "../../state/openclaw-agent-db-identity.js";
 import { runOpenClawAgentWriteTransaction } from "../../state/openclaw-agent-db.js";
 import { openOpenClawStateDatabase } from "../../state/openclaw-state-db.js";
 import { ensureProfileForEmail } from "../../state/user-profiles.js";
 import { cleanupSessionStateForTest } from "../../test-utils/session-state-cleanup.js";
 import { dropPostgresTestSchemas } from "../postgres-sync/schema-cleanup.test-support.js";
+import { createSqliteWalReclamationResult } from "../sqlite-wal-reclamation.js";
 import { withEngineStoreAdmission } from "./admission-scope.js";
 import { installDatabaseEngineSelection } from "./context.js";
 import { resetDatabaseEngineSelectionForTest } from "./context.test-support.js";
+import { createPostgresEngineTestFixture } from "./engine-store.test-support.js";
+import { getPostgresPhysicalFacts } from "./physical-facts.js";
 import { resolveDatabaseFamilyEngines } from "./registry.js";
 
 const configured = getEnvironmentData("openclaw.test.workboard.connection");
@@ -233,6 +240,31 @@ describe.skipIf(!connection)("PostgreSQL session search product flow", () => {
     }
   });
 
+  it("fills recall with distinct matches when messages arrive between pages", async () => {
+    const target = scope("crowded");
+    const query = "harbor beacon";
+    const params = { ...target, query, limit: 2 };
+    let appended = false;
+    const { hits } = await transcriptSearch.searchSessionTranscripts(
+      params,
+      undefined,
+      async (keys) => {
+        if (!appended) {
+          appended = true;
+          await appendSessionTranscriptMessagesByIdentity({
+            ...target,
+            messages: ["new-a", "new-b", "new-c"].map((eventId) => ({
+              eventId,
+              message: { role: "user", content: query },
+            })),
+          });
+        }
+        return keys.map(() => true);
+      },
+    );
+    expect(new Set(hits.map((hit) => hit.messageId)).size).toBe(params.limit);
+  });
+
   it("applies agent, session and role scope before the result cap", async () => {
     for (const order of ["relevance", "recent"] as const) {
       const selected = await search("harbor beacon", { role: "assistant", limit: 1, order });
@@ -336,12 +368,57 @@ describe.skipIf(!connection)("PostgreSQL session search product flow", () => {
     expect(hits[0]!.snippet).toContain("fix to server.py landed");
     expect(hits[0]!.snippet).not.toContain("Opening");
 
+    // A length-changing fold before the hit would shift the displayed excerpt and its line.
+    await append(
+      "unicode",
+      "unicode-hit",
+      `${"İstanbul; ".repeat(100)}\nВстреча в Москве-Κόσμος сегодня.`,
+    );
+    const found = await search("москве-κοσμοσ", { sessionId: "unicode", includeMatchLines: true });
+    expect(found.hits).toMatchObject([
+      {
+        messageId: "unicode-hit",
+        snippet: expect.stringContaining("Москве-Κόσμος"),
+        matchLines: [1],
+      },
+    ]);
+
     // The real adjacency is past the per-word position limit; the decoy's last
     // two positions collapse into one at the document-wide limit.
     await append("late", "late-hit", `deploy ${"status=ok ".repeat(300)}STÁTUS\nDEGRADED`);
     await append("apart", "apart-hit", `deploy ${"x ".repeat(16_380)}status still degraded`);
     expect(await hitIds("deploy status=degraded")).toEqual(["late-hit"]);
     expect(await hitIds("deploy status=degra", { match: "prefix" })).toEqual(["late-hit"]);
+  });
+
+  it("previews the source phrase after PostgreSQL runs out of word positions", async () => {
+    const polls = "INFO worker poll completed\n".repeat(4_100);
+    const filename = `${"x".repeat(235)}/${"y".repeat(235)}/server.py`;
+    const tail = Array<string>(60).fill("go");
+    await append(
+      "log",
+      "log-hit",
+      `${polls}${"🚀".repeat(18)} ${filename} ${tail.join(" ")} Архив.Файл`,
+    );
+    for (const [query, options, expected] of [
+      [filename, {}, filename],
+      ["server.p", { match: "prefix" }, "server.py"],
+      [tail.join("."), {}, "go go"],
+      ["АРХИВ.файл", {}, "Архив.Файл"],
+    ] as const) {
+      const { hits } = await search(query, {
+        sessionId: "log",
+        includeMatchLines: true,
+        ...options,
+      });
+      expect(hits).toMatchObject([
+        {
+          snippet: expect.stringContaining(expected),
+          matchLines: [4100],
+        },
+      ]);
+      expect(hits[0]!.snippet.trim().split(/\s+/u).length).toBeLessThanOrEqual(48);
+    }
   });
 
   it("shows the matching line after long digest tokens", async () => {
@@ -352,6 +429,38 @@ describe.skipIf(!connection)("PostgreSQL session search product flow", () => {
       { snippet: expect.stringContaining("status=degraded"), matchLines: [9] },
     ]);
   });
+
+  it("shows the matching source line when the headline omits a long token", async () => {
+    await append(
+      "metadata",
+      "metadata-hit",
+      `Build metadata ${"a9".repeat(1024)}\nDeployment status degraded`,
+    );
+    const { hits } = await search("degra", {
+      sessionId: "metadata",
+      match: "prefix",
+      includeMatchLines: true,
+    });
+    expect(hits).toMatchObject([
+      { snippet: expect.stringContaining("Deployment status degraded"), matchLines: [1] },
+    ]);
+  });
+
+  it.each([false, true])(
+    "keeps the exact word on its source line (identifier on decoy line: %s)",
+    async (decoyHasId) => {
+      const reportHeader = `${"routine ".repeat(60)}Build metadata `;
+      const id = "a9".repeat(1024);
+      const decoy = `${reportHeader}${decoyHasId ? id : ""} degradedness`;
+      const exact = `${reportHeader}${id} degraded`;
+      await append("exact", "exact-hit", [decoy, "ordinary ".repeat(100), exact].join("\n"));
+      const { hits } = await search("degraded", { sessionId: "exact", includeMatchLines: true });
+      expect(hits).toMatchObject([
+        { snippet: expect.stringMatching(/ degraded$/), matchLines: [2] },
+      ]);
+      expect(exact).toContain(hits[0]!.snippet);
+    },
+  );
 
   it("locates complete native clauses across the source lines of a selected hit", async () => {
     const target = scope("inspection");
@@ -384,6 +493,113 @@ describe.skipIf(!connection)("PostgreSQL session search product flow", () => {
       expect(hits.map((hit) => hit.messageId)).toEqual(["inspection-hit"]);
       expect(hits[0]!.matchLines, query).toEqual(expected);
     }
+  });
+
+  it("retains oversized notes written before and after the folded-index upgrade", async () => {
+    const target = { ...scope("export"), storePath: path.join(root, "anchor.sqlite") };
+    const digest = (index: number) => createHash("md5").update(String(index)).digest("hex");
+    const text =
+      Array.from({ length: 30_000 }, (_, index) => digest(index)).join("\n") + "\ndistinctmarker";
+    const control = (digest(0) + "\n").repeat(30_000) + "searchabletail";
+    expect(control.length).toBe(text.length);
+    const source = {
+      ...agentEngineSchema,
+      ...agentEngineSchema.postgresMigrations!.find((step) => step.version === 47)!.fromSchema,
+      version: 46,
+      postgresMigrations: [],
+    };
+    using fixture = createPostgresEngineTestFixture({
+      directory: root,
+      connection: connection!,
+      schemaPrefix: prefix,
+      schema: source,
+    });
+    const namespace = withEngineStoreAdmission(() => {
+      const old = fixture.open();
+      expect(getPostgresPhysicalFacts(old)).toMatchObject({
+        version: 46,
+        minReader: 45,
+        schemaHash: "034b50b3a4252bd876ae53004faa82a78d2748fea6336bbfa0216e84325bf5cb",
+      });
+      registerOpenClawAgentDatabaseIdentity(old);
+      old.exec(
+        "INSERT INTO schema_meta VALUES ('primary','agent',46,'main',NULL,1,1); INSERT INTO session_key_contract (id, main_key, updated_at) VALUES (1, 'main', 0)",
+      );
+      old.runTransaction(() => {
+        const writer = {
+          agentId: target.agentId,
+          path: target.storePath,
+          db: old,
+          walMaintenance: {
+            checkpoint: () => false,
+            stop: async () => {},
+            reclaimFreePages: createSqliteWalReclamationResult,
+            close: () => true,
+          },
+        };
+        for (const [id, content] of [
+          ["control-id", control],
+          ["v46-export", text],
+        ] as const) {
+          appendTranscriptMessageInTransaction(writer, target, {
+            eventId: id,
+            message: { role: "user", content },
+          });
+        }
+      });
+      expect(
+        old
+          .prepare("SELECT message_id FROM session_transcript_fts WHERE openclaw_search IS NULL")
+          .all(),
+      ).toEqual([{ message_id: "v46-export" }]);
+      old.close();
+      fixture.invalidate();
+      const upgraded = fixture.open(agentEngineSchema);
+      expect(getPostgresPhysicalFacts(upgraded)).toMatchObject({ version: 47, minReader: 45 });
+      fixture.invalidate();
+      const previousReader = fixture.open(source);
+      expect(
+        previousReader
+          .prepare(
+            "SELECT message_id FROM session_transcript_fts WHERE openclaw_search @@ to_tsquery('searchabletail')",
+          )
+          .get(),
+      ).toEqual({ message_id: "control-id" });
+      previousReader.close();
+      fixture.invalidate();
+      expect(() =>
+        fixture.open({
+          ...source,
+          ...agentEngineSchema.postgresMigrations!.find((step) => step.version === 45)!.fromSchema,
+          minReader: undefined,
+          version: 44,
+        }),
+      ).toThrow(/requires minimum reader 45/);
+      return upgraded.schema;
+    });
+    await appendTranscriptMessage(target, {
+      eventId: "export-id",
+      message: { role: "user", content: text },
+    });
+    await appendTranscriptMessage(target, {
+      eventId: "following-id",
+      message: { role: "user", content: "Встреча в Москве" },
+    });
+    expect(await loadTranscriptEvents(target)).toEqual(
+      expect.arrayContaining(
+        ["v46-export", "export-id"].map((id) =>
+          expect.objectContaining({ id, message: expect.objectContaining({ content: text }) }),
+        ),
+      ),
+    );
+    expect(
+      (
+        await client.query(`SELECT message_id FROM "${namespace}".session_transcript_fts
+      WHERE openclaw_search IS NULL AND openclaw_search_folded IS NULL ORDER BY message_id`)
+      ).rows,
+    ).toEqual([{ message_id: "export-id" }, { message_id: "v46-export" }]);
+    expect(await hitIds("searchabletail", target)).toEqual(["control-id"]);
+    expect(await hitIds("москве", target)).toEqual(["following-id"]);
   });
 
   it("indexes a small replacement before committing the transcript rewrite", async () => {

@@ -4,8 +4,10 @@ import type {
   SessionsPatchParams,
 } from "../../../packages/gateway-protocol/src/index.js";
 import { resolveSessionSubmittedModelRef } from "../../agents/session-model-ref.js";
+import { getGatewayToolCallerIdentity } from "../../agents/tools/gateway-caller-context.js";
 import type { SessionEntry } from "../../config/sessions.js";
 import { isInternalSessionEffectsKey } from "../../config/sessions/internal-session-key.js";
+import { isSessionPermissionSelectionTarget } from "../../config/sessions/permission-selection.js";
 import type { SqliteLifecycleTargetSnapshot } from "../../config/sessions/session-accessor.sqlite-entry-equality.js";
 import type { SessionEntryCanonicalReplacement } from "../../config/sessions/session-accessor.sqlite-replacement-projection.js";
 import { SessionLabelOwnerIndex } from "../../config/sessions/session-entry-selection.js";
@@ -23,6 +25,7 @@ import {
   resolveCanonicalSessionEntryFromStoreKeys,
 } from "../session-utils.js";
 import { gatewayClientSessionCreator } from "./gateway-client-identity.js";
+import { isSyntheticGatewayCaller } from "./gateway-personal-caller.js";
 import { createSessionModelCatalogWait } from "./session-model-catalog-wait.js";
 import * as sessionUnreadAck from "./session-unread-ack.js";
 import {
@@ -88,6 +91,8 @@ export async function executeSessionPatchMutations(params: ExecuteSessionPatchMu
   const archiveActor = gatewayClientSessionCreator(client);
   const callerScopes = client?.connect.scopes ?? [];
   const callerIsAdmin = client === null || callerScopes.includes(ADMIN_SCOPE);
+  const directPermissionSelection = client !== null && !isSyntheticGatewayCaller(client);
+  const commandSelection = getGatewayToolCallerIdentity();
   const pluginOwnerId = client?.internal?.pluginRuntimeOwnerId;
   const discovery = await discoverSessionPatchTargets(cfg, params);
   if (!discovery.ok) {
@@ -436,6 +441,14 @@ export async function executeSessionPatchMutations(params: ExecuteSessionPatchMu
                           storeKey: primaryKey,
                           agentId: target.requestedAgentId,
                           patch: target.fullPatch,
+                          recordFullAccessConsent:
+                            callerIsAdmin &&
+                            (directPermissionSelection ||
+                              isSessionPermissionSelectionTarget(
+                                commandSelection,
+                                target.targetAgentId,
+                                existingEntry,
+                              )),
                           archivedBy: archiveActor,
                           deferredSelfSnooze: params.deferredSelfSnooze,
                           personalModelSelection,
@@ -674,6 +687,7 @@ export async function executeSessionPatchMutations(params: ExecuteSessionPatchMu
               }
               const error = await target.permissionChange.apply(
                 outcome.entry.permissionMode ?? null,
+                outcome.entry.fullAccessConsentSessionId,
               );
               if (error) {
                 permissionErrors.set(target.index, error);

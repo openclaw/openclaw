@@ -63,6 +63,8 @@ export type ExecAutoReviewInput = {
   resolvedPath?: string | null;
   cwd?: string | null;
   envKeys?: readonly string[];
+  /** Subset of envKeys added by the host alone, never a reason to skip command review. */
+  hostAddedEnvKeys?: readonly string[];
   host: ExecAutoReviewHost;
   reason:
     | "approval-required"

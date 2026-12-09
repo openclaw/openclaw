@@ -263,6 +263,12 @@ vi.mock("../../agents/agent-dir-registry.js", () => ({
   unregisterResolvedAgentDir: mocks.unregisterResolvedAgentDir,
 }));
 
+// The synthetic filesystem cannot load a worker. The integration suite exercises the real lease.
+vi.mock("../../plugins/plugin-lifecycle-lease.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../plugins/plugin-lifecycle-lease.js")>()),
+  withPluginLifecycleLeaseAsync: (_options: unknown, run: () => Promise<unknown>) => run(),
+}));
+
 // mock-isolation: Handler tests inject deletion authority and settlement without real leases or workers.
 vi.mock("../../agents/agent-lifecycle-registry.js", () => ({
   AgentDeletionAuthorityRollbackError: class extends AggregateError {},

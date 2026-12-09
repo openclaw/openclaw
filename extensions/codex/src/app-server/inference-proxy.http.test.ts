@@ -11,6 +11,7 @@ import { createServer } from "node:https";
 import { Socket } from "node:net";
 import { buffer as readBody } from "node:stream/consumers";
 import { zstdCompressSync, zstdDecompressSync } from "node:zlib";
+import { embeddedAgentLog } from "openclaw/plugin-sdk/agent-harness-runtime";
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
 import { PROXY_FIXTURE_CERTIFICATE, PROXY_FIXTURE_KEY } from "openclaw/plugin-sdk/test-env";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -155,6 +156,36 @@ async function waitForUpstreamClose() {
 }
 
 describe("inference HTTP transport ownership", () => {
+  it.each(["client", "upstream"])(
+    "classifies a streamed response closed by the %s",
+    async (side) => {
+      const warn = vi.spyOn(embeddedAgentLog, "warn");
+      const event = 'data: {"type":"response.completed","response":{"id":"resp_test"}}\n\n';
+      handle = (_req, res) =>
+        res.writeHead(200, { "content-type": "text/event-stream" }).write(event);
+      const upload = post();
+      const response = await upload.response;
+      let received = "";
+      for await (const chunk of response.setEncoding("utf8").iterator({ destroyOnReturn: false })) {
+        received += chunk;
+        if (received.endsWith("\n\n")) {
+          break;
+        }
+      }
+      expect(received).toBe(event);
+      if (side === "client") {
+        response.destroy();
+      } else {
+        server.closeAllConnections();
+      }
+      await Promise.all([upload.closed, waitForUpstreamClose()]);
+      const failures = warn.mock.calls.filter(
+        ([message]) => message === "codex inference HTTP relay failed",
+      );
+      expect(failures).toHaveLength(side === "client" ? 0 : 1);
+    },
+  );
+
   it.each(["", `?client_version=${CODEX_APP_SERVER_VERSION}`])(
     "relays catalog GETs%s without mixing native accounts or requiring a turn",
     async (query) => {

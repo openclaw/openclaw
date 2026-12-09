@@ -22,9 +22,24 @@ import { createDeferredCore } from "../shared/deferred.js";
 import { registerSignalExitGate } from "./signal-exit-barrier.js";
 
 const localOwnerScope = new AsyncLocalStorage<{
+  method: string;
   assertCurrent: () => void;
   holdsOfflineTarget?: (databasePath: string, configPath: string) => boolean;
 }>();
+
+/** Only the command holding offline custody can resolve accounts for this target. */
+export function holdsOfflineLocalState(methods: readonly string[]): boolean {
+  const scope = localOwnerScope.getStore();
+  if (!scope?.holdsOfflineTarget || !methods.includes(scope.method)) {
+    return false;
+  }
+  const selected = resolveStateDir(process.env);
+  const root = resolveIdentityPathViaExistingAncestorSync(selected);
+  return scope.holdsOfflineTarget(
+    path.join(root, "state", "openclaw.sqlite"),
+    resolveConfigPath(process.env, selected),
+  );
+}
 
 type LocalMutationScope = {
   env: NodeJS.ProcessEnv;
@@ -70,6 +85,11 @@ export async function waitForLocalBackgroundWork(signal: AbortSignal | undefined
         `Waiting for ${count} background ${count === 1 ? "task" : "tasks"} to finish. Press Ctrl-C to stop.\n`,
       ),
   });
+  // That work (a subagent completion wake) can reopen session MCP clients after its run
+  // retired them; their sockets would keep this one-shot process alive.
+  const { peekSessionMcpRuntimeManager } =
+    await import("../agents/agent-bundle-mcp-manager-cleanup.js");
+  await peekSessionMcpRuntimeManager()?.disposeAll();
 }
 
 /** Select one owner before domain admission and retain offline custody through resource settlement. */
@@ -205,7 +225,8 @@ export async function runWithLocalStateOwner<T>(params: {
         ? parent.holdsOfflineTarget
         : undefined;
     try {
-      return await localOwnerScope.run({ assertCurrent, holdsOfflineTarget }, () =>
+      const scope = { method: params.method, assertCurrent, holdsOfflineTarget };
+      return await localOwnerScope.run(scope, () =>
         params.runLocal({
           env,
           // Loading config can write state. Config-free owners must reach their own admission first.

@@ -353,7 +353,7 @@ class AgentDatabaseStartupAdmission {
           withdraw?: () => void;
         } = {};
         let revokeReadAdmission: (() => void) | undefined;
-        const publicationComplete = createDeferredCore();
+        let publicationComplete = createDeferredCore();
         const releasePublication = () => {
           if (this.publishingAgentId === agentId) {
             this.publishingAgentId = undefined;
@@ -452,7 +452,10 @@ class AgentDatabaseStartupAdmission {
               await preparePendingAgentDatabase(refusal, preparationOptions, async () => {
                 await using prepared = new AsyncDisposableStack();
                 const input = { agentId, paths, env, signal: this.signal, assertCurrent, phase };
-                const publish = async () => {
+                const publish = async (ifMissing = false) => {
+                  if (ifMissing) {
+                    publicationComplete = createDeferredCore();
+                  }
                   phase("publication-wait");
                   const previous = this.publication;
                   this.publication = publicationComplete.promise;
@@ -462,7 +465,8 @@ class AgentDatabaseStartupAdmission {
                     this.publishingAgentId = agentId;
                     for (let attempt = 1; ; attempt++) {
                       try {
-                        preparation.withdraw = (await activation.publishAgent(input)) || undefined;
+                        const withdraw = await activation.publishAgent({ ...input, ifMissing });
+                        preparation.withdraw = withdraw || preparation.withdraw;
                         break;
                       } catch (error) {
                         const superseded =
@@ -488,7 +492,7 @@ class AgentDatabaseStartupAdmission {
                     }
                     phase("publication");
                     await assertNotDeleted();
-                    if (activation.captureReadAdmission) {
+                    if (activation.captureReadAdmission && !revokeReadAdmission) {
                       // Publish only prepared inputs. Sibling auth/model refreshes must see
                       // this agent before physical cleanup, which can stall independently.
                       revokeReadAdmission = publishPendingAgentDatabaseReadAdmission(refusal, {
@@ -508,6 +512,8 @@ class AgentDatabaseStartupAdmission {
                       releasePublication();
                       recovery.readReady = undefined;
                       readReady.resolve();
+                    } else if (ifMissing) {
+                      releasePublication();
                     }
                   } catch (error) {
                     // Refuse failed publication before cleanup can block its handoff.
@@ -598,6 +604,7 @@ class AgentDatabaseStartupAdmission {
                   await publish();
                 } else {
                   await assertNotDeleted();
+                  await publish(true);
                 }
               });
             },

@@ -169,7 +169,36 @@ export function listSessionPendingInputReceipts(
         .orderBy("seq", "asc")
         .limit(51),
     ).rows;
-    return projectPendingInputReceipts(rows);
+    const receipts = projectPendingInputReceipts(rows);
+    const pendingRunIds = new Set(rows.map((row) => row.run_id));
+    const missing = runIds.filter((runId) => !pendingRunIds.has(runId));
+    if (missing.length === 0) {
+      return receipts;
+    }
+    // Direct promotion retires the pending row; its canonical user identity remains.
+    const committed = new Map(
+      executeSqliteQuerySync(
+        database.db,
+        getSessionKysely(database.db)
+          .selectFrom("transcript_event_identities as identity")
+          .innerJoin("session_windows as window", "window.session_id", "identity.session_id")
+          .select(["identity.message_idempotency_key", "identity.event_id"])
+          .where("window.session_key", "=", resolved.sessionKey)
+          .where("identity.session_id", "=", scope.sessionId)
+          .where(
+            "identity.message_idempotency_key",
+            "in",
+            missing.map((runId) => `${runId}:user`),
+          ),
+      ).rows.map((row) => [row.message_idempotency_key, row.event_id] as const),
+    );
+    for (const runId of missing) {
+      const eventId = committed.get(`${runId}:user`);
+      if (eventId) {
+        receipts.push({ runId, state: "consumed", consumedByEventId: eventId });
+      }
+    }
+    return receipts;
   }, toDatabaseOptions(resolved));
   return result.found ? result.value : [];
 }

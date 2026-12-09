@@ -40,6 +40,7 @@ import {
 import { isGatewaySecretRefUnavailableError } from "../gateway/credentials.js";
 import { READ_SCOPE } from "../gateway/operator-scopes.js";
 import { createProcessSignalBridge, type ProcessSignal } from "../infra/process-signal-bridge.js";
+import { findStartupMaintenanceRequiredError } from "../infra/startup-maintenance-required.js";
 import { routeLogsToStderr } from "../logging/console.js";
 import {
   buildAgentMainSessionKey,
@@ -212,7 +213,8 @@ function shouldRetryGatewayDispatchWithShellEnvFallback(err: unknown): boolean {
   return (
     isGatewayCredentialsRequiredError(err) ||
     isGatewayExplicitAuthRequiredError(err) ||
-    isGatewaySecretRefUnavailableError(err)
+    isGatewaySecretRefUnavailableError(err) ||
+    Boolean(findStartupMaintenanceRequiredError(err))
   );
 }
 

@@ -18,7 +18,10 @@ import {
   validateWorktreesSessionOwnersParams,
   type WorktreesSessionOwnersResult,
 } from "../../../packages/gateway-protocol/src/index.js";
-import { WorktreeRestoreError } from "../../agents/worktrees/errors.js";
+import {
+  WorktreeRecordNotFoundError,
+  WorktreeRestoreError,
+} from "../../agents/worktrees/errors.js";
 import { WORKTREE_CHECKOUT_TIMEOUT_MS } from "../../agents/worktrees/git.js";
 import {
   readLiveRegistryWorktreeByPath,
@@ -26,13 +29,21 @@ import {
 } from "../../agents/worktrees/registry-read.js";
 import { captureWorktreeRunEndContext } from "../../agents/worktrees/run-end-lifecycle.js";
 import { managedWorktrees, WorktreeSnapshotError } from "../../agents/worktrees/service.js";
+import type { SessionWorktreeRecoveryTarget } from "../../agents/worktrees/session-recovery.js";
 import type { ManagedWorktreeRecord } from "../../agents/worktrees/types.js";
+import {
+  captureSessionActorStorageOwner,
+  readCapturedSessionActorEntry,
+} from "../../config/sessions/session-actor-storage-binding.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { runGitReadOperation } from "../../infra/git-read-cache.js";
 import { resolveRecordedProjectByRoot } from "../../projects/project-registry.js";
+import { isIncognitoSessionKey } from "../../routing/session-key.js";
 import { operatorRefusalText } from "../operator-refusal.js";
 import { ADMIN_SCOPE } from "../operator-scopes.js";
+import { getSessionRowProjection } from "../session-row-projection-access.js";
 import { resolveSessionMutationAuthorizationAsync } from "../session-sharing-authorization-async.js";
+import { loadGatewaySessionEntryReadOnlyInWorker } from "../session-utils-store-worker.js";
 import { requestGatewayWorktreeMaintenance } from "../worktree-maintenance.js";
 import {
   captureLocalStateMutationGuard,
@@ -149,6 +160,70 @@ async function resolveAuthorizedRepoRoot(
     undefined,
     missingScopeErrorShape({ missingScope: ADMIN_SCOPE, requiredScopes: [ADMIN_SCOPE] }),
   );
+  return undefined;
+}
+
+async function resolveMissingSessionWorktreeRecoveryTarget(
+  opts: GatewayRequestHandlerOptions,
+  id: string,
+  requestedSessionKey?: string,
+): Promise<SessionWorktreeRecoveryTarget | undefined> {
+  if (!opts.context) {
+    return undefined;
+  }
+  const cfg = opts.context.getRuntimeConfig();
+  if (requestedSessionKey) {
+    if (isIncognitoSessionKey(requestedSessionKey)) {
+      const source = captureSessionActorStorageOwner(
+        { sessionKey: requestedSessionKey, env: process.env },
+        { assertCurrent() {}, authorize() {} },
+      );
+      const entry = source ? readCapturedSessionActorEntry(source, requestedSessionKey) : undefined;
+      if (entry?.worktree?.id === id) {
+        return {
+          sessionKey: requestedSessionKey,
+          binding: entry.worktree,
+          createdAt: entry.createdAt,
+          updatedAt: entry.updatedAt,
+        };
+      }
+      return undefined;
+    }
+    const loaded = await loadGatewaySessionEntryReadOnlyInWorker({
+      cfg,
+      key: requestedSessionKey,
+      projection: "full",
+    }).catch(() => undefined);
+    if (loaded?.entry?.worktree?.id === id) {
+      return {
+        sessionKey: loaded.canonicalKey,
+        binding: loaded.entry.worktree,
+        createdAt: loaded.entry.createdAt,
+        updatedAt: loaded.entry.updatedAt,
+      };
+    }
+    return undefined;
+  }
+  const projection = getSessionRowProjection(opts.context);
+  if (!projection) {
+    return undefined;
+  }
+  try {
+    await projection.prepareSelection();
+    const match = projection
+      .selectEntries({ sortBy: null })
+      .find((row) => row.entry.worktree?.id === id);
+    if (match?.entry.worktree) {
+      return {
+        sessionKey: match.key,
+        binding: match.entry.worktree,
+        createdAt: match.entry.createdAt,
+        updatedAt: match.entry.updatedAt,
+      };
+    }
+  } catch {
+    return undefined;
+  }
   return undefined;
 }
 
@@ -322,19 +397,35 @@ export const worktreesHandlers: GatewayRequestHandlers = {
       return;
     }
     const id = normalizeOptionalString(params.id) ?? params.id;
-    if (opts.client?.connect && !opts.client.connect.scopes?.includes(ADMIN_SCOPE)) {
+    const requestedSessionKey = normalizeOptionalString(params.sessionKey);
+    const nonAdminClient = Boolean(
+      opts.client?.connect && !opts.client.connect.scopes?.includes(ADMIN_SCOPE),
+    );
+    const existingRecord =
+      nonAdminClient || opts.context
+        ? await readRegistryWorktree(captureWorktreeRunEndContext(process.env), id)
+        : undefined;
+    const sessionRecovery =
+      !existingRecord && !params.recoverExactState
+        ? await resolveMissingSessionWorktreeRecoveryTarget(opts, id, requestedSessionKey)
+        : undefined;
+    if (nonAdminClient) {
       // Admission lets operator.sessions.write through; only the owning session's writer restores.
-      const record = await readRegistryWorktree(captureWorktreeRunEndContext(process.env), id);
-      const owner =
-        record?.ownerKind === "session"
-          ? await resolveSessionMutationAuthorizationAsync({
-              client: opts.client,
-              context: opts.context,
-              method: "worktrees.restore",
-              requestParams: { sessionKey: record.ownerId },
-              sessionScope: "operator.sessions.write",
-            })
-          : undefined;
+      const ownerSessionKey =
+        existingRecord?.ownerKind === "session"
+          ? existingRecord.ownerId
+          : !existingRecord
+            ? sessionRecovery?.sessionKey
+            : undefined;
+      const owner = ownerSessionKey
+        ? await resolveSessionMutationAuthorizationAsync({
+            client: opts.client,
+            context: opts.context,
+            method: "worktrees.restore",
+            requestParams: { sessionKey: ownerSessionKey },
+            sessionScope: "operator.sessions.write",
+          })
+        : undefined;
       owner?.authorization?.release?.();
       if (owner?.error || !owner?.authorization?.admittedTarget) {
         respondError(
@@ -356,6 +447,7 @@ export const worktreesHandlers: GatewayRequestHandlers = {
       const record = await managedWorktrees.restore({
         id,
         ...(params.recoverExactState ? { recoverExactState: params.recoverExactState } : {}),
+        ...(sessionRecovery ? { sessionRecovery } : {}),
         commitGuard,
         signal: opts.signal ? AbortSignal.any([opts.signal, deadline.signal]) : deadline.signal,
       });
@@ -367,12 +459,14 @@ export const worktreesHandlers: GatewayRequestHandlers = {
         : error instanceof WorktreeRestoreError
           ? error.reason
           : "restore-failed";
-      respondError(
-        respond,
-        ErrorCodes.UNAVAILABLE,
-        `Workspace restore failed (${reason}): ${String(error)}. Check the source repository, available disk space, and conflicting checkouts, then retry Restore or start a new conversation.`,
-        { details: { restoreReason: reason }, retryable: false },
-      );
+      const message =
+        error instanceof WorktreeRecordNotFoundError
+          ? `Workspace restore failed (${reason}): ${String(error)}. This workspace is no longer available and can't be restored. Start a new conversation.`
+          : `Workspace restore failed (${reason}): ${String(error)}. Check the source repository, available disk space, and conflicting checkouts, then retry Restore or start a new conversation.`;
+      respondError(respond, ErrorCodes.UNAVAILABLE, message, {
+        details: { restoreReason: reason },
+        retryable: false,
+      });
     } finally {
       clearTimeout(timer);
     }

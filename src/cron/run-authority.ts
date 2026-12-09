@@ -51,7 +51,7 @@ export function resolveCronSessionWorkspaceOwnershipError(params: {
       mainKey: params.cfg.session?.mainKey,
     }) !== params.sessionKey
   ) {
-    return "Requester-scoped automation can only use its owning conversation’s workspace. Create the automation from the target conversation to use its saved workspace or worktree.";
+    return "This automation can only use the workspace of the conversation that created it. Edit it to run there or choose “Its own session” instead. To use the target’s saved workspace or worktree, create the automation from that conversation.";
   }
   return undefined;
 }

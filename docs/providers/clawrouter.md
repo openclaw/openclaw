@@ -431,7 +431,8 @@ Successful catalog responses, including an empty granted-model list, are reused
 for one hour per endpoint and resolved credential. Ordinary model-list reads
 serve retained inventory while expired data refreshes in the background. Use
 **Refresh** in Models to discover changes immediately; explicit refresh bypasses
-the response cache. A model that needs a new wire protocol requires plugin
+the response cache. The next turn rechecks the refreshed offer for the same
+endpoint and credential. A model that needs a new wire protocol requires plugin
 support first. Cached inventory is not authorization: ClawRouter checks current
 grants and budgets when a model request is dispatched.
 

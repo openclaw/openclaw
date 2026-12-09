@@ -73,10 +73,11 @@ describe("admitted SQLite schema facts", () => {
     database
       .prepare("SELECT 'openclaw.system-update', 'it''s DELETE', 1 AS [INSERT] /* REPLACE */")
       .get();
+    expect(database.prepare("SELECT replace('a:b', ':', '') AS text").get()?.text).toBe("ab");
     expect(readSqliteDatabaseWriteRevision(database)).toBe(before);
 
     database.function("mutate", () => {
-      database.exec("INSERT INTO original VALUES (9)");
+      database.exec("REPLACE /* write */ INTO original VALUES (9)");
       return 9;
     });
     database.prepare("SELECT mutate()").get();

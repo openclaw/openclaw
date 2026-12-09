@@ -1,7 +1,6 @@
 // Matrix setup module handles plugin onboarding behavior.
-import { expectDefined } from "@openclaw/normalization-core";
 import { createNonExitingRuntimeEnv } from "openclaw/plugin-sdk/plugin-test-runtime";
-import { afterEach, vi } from "vitest";
+import { afterEach } from "vitest";
 import type { WizardPrompter } from "../runtime-api.js";
 import type { CoreConfig, MatrixConfig } from "./types.js";
 
@@ -34,50 +33,6 @@ export function installMatrixOnboardingEnvRestoreHooks() {
       }
     }
   });
-}
-
-type PromptHandler<T> = (message: string) => T;
-
-export function createMatrixWizardPrompter(params: {
-  notes?: string[];
-  select?: Record<string, string>;
-  text?: Record<string, string>;
-  confirm?: Record<string, boolean>;
-  onText?: PromptHandler<string | Promise<string>>;
-  onConfirm?: PromptHandler<boolean | Promise<boolean>>;
-}): WizardPrompter {
-  const resolvePromptValue = async <T>(
-    kind: string,
-    message: string,
-    values: Record<string, T> | undefined,
-    fallback: PromptHandler<T | Promise<T>> | undefined,
-  ): Promise<T> => {
-    if (values && message in values) {
-      return expectDefined(values[message], `${kind} prompt value for ${message}`);
-    }
-    if (fallback) {
-      return await fallback(message);
-    }
-    throw new Error(`unexpected ${kind} prompt: ${message}`);
-  };
-
-  return {
-    note: vi.fn(async (message: unknown) => {
-      params.notes?.push(String(message));
-    }),
-    select: vi.fn(
-      async ({ message }: { message: string }) =>
-        await resolvePromptValue("select", message, params.select, undefined),
-    ),
-    text: vi.fn(
-      async ({ message }: { message: string }) =>
-        await resolvePromptValue("text", message, params.text, params.onText),
-    ),
-    confirm: vi.fn(
-      async ({ message }: { message: string }) =>
-        await resolvePromptValue("confirm", message, params.confirm, params.onConfirm),
-    ),
-  } as unknown as WizardPrompter;
 }
 
 export function installMatrixScopedEnvShortcut() {
@@ -120,31 +75,5 @@ export function createConfiguredMatrixTopLevelConfig(params?: {
     accessToken: params?.accessToken ?? "matrix-token",
     ...(params?.autoJoin ? { autoJoin: params.autoJoin } : {}),
     ...(params?.autoJoinAllowlist ? { autoJoinAllowlist: params.autoJoinAllowlist } : {}),
-  });
-}
-
-export function createMatrixUpdateKeepCredentialsPrompter(params?: {
-  notes?: string[];
-  inviteAutoJoin?: "off" | "allowlist";
-  onText?: PromptHandler<string | Promise<string>>;
-}) {
-  return createMatrixWizardPrompter({
-    notes: params?.notes,
-    select: {
-      "Matrix already configured. What do you want to do?": "update",
-      ...(params?.inviteAutoJoin ? { "Matrix invite auto-join": params.inviteAutoJoin } : {}),
-    },
-    text: {
-      "Matrix homeserver URL": "https://matrix.example.org",
-      "Matrix device name (optional)": "OpenClaw Gateway",
-    },
-    confirm: {
-      "Matrix credentials already configured. Keep them?": true,
-      "Enable end-to-end encryption (E2EE)?": false,
-      "Configure Matrix rooms access?": false,
-      "Configure Matrix invite auto-join?": params?.inviteAutoJoin !== undefined,
-      ...(params?.inviteAutoJoin !== undefined ? { "Update Matrix invite auto-join?": true } : {}),
-    },
-    ...(params?.onText ? { onText: params.onText } : {}),
   });
 }

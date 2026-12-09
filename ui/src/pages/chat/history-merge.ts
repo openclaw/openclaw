@@ -34,9 +34,9 @@ import { matchesCompactionOperation } from "./chat-progress.ts";
 import {
   enrichChatProjectionEntries,
   projectionMessageEntries,
-  retainsPairingQrScope,
+  retainsPrivateDisplayScope,
   prepareChatProjectionMessages,
-  retireChatProjectionPairingQr,
+  retireChatProjectionPrivateDisplay,
 } from "./chat-projection-messages.ts";
 import {
   CHAT_PROJECTION_SCOPE_KEYS,
@@ -286,7 +286,7 @@ export function publishChatSessionProjection(
   owner: ChatSessionProjectionOwner,
   incomingProjection: SessionProjectionState,
   options: {
-    retainPairingQr?: boolean;
+    retainPrivateDisplay?: boolean;
     acceptedRunIds?: ReadonlySet<string>;
     awaitTranscriptReceipt?: boolean;
     localOutput?: boolean;
@@ -325,12 +325,12 @@ export function publishChatSessionProjection(
   }
   const previous = current?.projection;
   if (
-    options.retainPairingQr !== false &&
+    options.retainPrivateDisplay !== false &&
     previous &&
     previous.messages !== projection.messages &&
-    retainsPairingQrScope(previous.scope, projection.scope)
+    retainsPrivateDisplayScope(previous.scope, projection.scope)
   ) {
-    // A leaf advance can still contain the same reply; never retain media across sessions.
+    // A leaf advance can still contain the same reply; never retain private display across sessions.
     const enriched = enrichChatProjectionEntries(previous.entries, projection.entries);
     if (enriched) {
       if (owner.chatHistoryPagination) {
@@ -401,12 +401,12 @@ export function publishChatSessionProjection(
   return publication;
 }
 
-/** A retired connection cannot lend pairing credentials to its replacement's history. */
-export function retireChatPairingQr(owner: ChatSessionProjectionOwner): void {
+/** A retired connection cannot lend private command text or pairing credentials to its replacement's history. */
+export function retireChatPrivateDisplay(owner: ChatSessionProjectionOwner): void {
   publishChatSessionProjection(
     owner,
-    retireChatProjectionPairingQr(getChatSessionProjection(owner)),
-    { retainPairingQr: false },
+    retireChatProjectionPrivateDisplay(getChatSessionProjection(owner)),
+    { retainPrivateDisplay: false },
   );
 }
 

@@ -319,6 +319,7 @@ describe("image tool provider loading", () => {
     ]);
     expect(result.content).toEqual([
       { type: "text", text: "Image 1:\nimage\n\nImage 2:\nimage-two" },
+      { type: "text", text: "Image model: selected/vision" },
     ]);
     expect(genericDescribe).not.toHaveBeenCalled();
     expect(resolveProvider).not.toHaveBeenCalled();
@@ -331,7 +332,10 @@ describe("image tool provider loading", () => {
       providerId === "selected" ? primary : makeProvider(providerId),
     );
     const result = await executeImage({ fallbacks: ["fallback/vision", "unused/vision"] });
-    expect(result.content).toEqual([{ type: "text", text: "fallback" }]);
+    expect(result.content).toEqual([
+      { type: "text", text: "fallback" },
+      { type: "text", text: "Image model: fallback/vision" },
+    ]);
     expect(resolveProvider.mock.calls.map(([params]) => params.providerId)).toEqual([
       "selected",
       "fallback",
@@ -340,7 +344,10 @@ describe("image tool provider loading", () => {
 
   it("keeps config-backed generic image dispatch with an empty prepared family", async () => {
     const result = await executeImage({ configuredProvider: "selected", preparedProviders: [] });
-    expect(result.content).toEqual([{ type: "text", text: "generic image" }]);
+    expect(result.content).toEqual([
+      { type: "text", text: "generic image" },
+      { type: "text", text: "Image model: selected/vision" },
+    ]);
     expect(genericDescribe).toHaveBeenCalledWith(expect.objectContaining({ provider: "selected" }));
     expect(resolveProvider).not.toHaveBeenCalled();
   });

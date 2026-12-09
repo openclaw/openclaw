@@ -86,6 +86,20 @@ function artifactLabel(item: MemoryMigrationItem): string {
   return pathValue.split(/[\\/]/u).at(-1) ?? pathValue;
 }
 
+function conflictReason(item: MemoryMigrationItem): string {
+  if (item.status !== "conflict") {
+    return "";
+  }
+  switch (item.reason) {
+    case "target exists":
+      return t("memoryImport.destinationExists");
+    case "target is not a regular file":
+      return t("memoryImport.destinationNotFile");
+    default:
+      return formatUiExternalText(item.reason);
+  }
+}
+
 function Collection(props: {
   provider: MemoryMigrationProviderPlan;
   collection: MemoryCollection;
@@ -149,6 +163,13 @@ function Collection(props: {
                       ? t("memoryImport.existing")
                       : item().status}
                 </span>
+                <Show when={conflictReason(item())}>
+                  {(reason) => (
+                    <small class="settings-row__value" style={{ "grid-column": "2" }}>
+                      {reason()}
+                    </small>
+                  )}
+                </Show>
               </li>
             )}
           </For>
@@ -392,12 +413,6 @@ function Confirmation(props: { view: MemoryImportViewProps; backfill?: boolean }
                     : "memoryImport.confirmBackup",
               )}
             </div>
-            <Show when={!props.backfill && props.view.applyError}>
-              <InlineAlert tone="danger" role="alert">
-                <div>{t("memoryImport.importFailed")}</div>
-                {props.view.applyError}
-              </InlineAlert>
-            </Show>
           </div>
           <openclaw-modal-actions class="oc-dialog__footer">
             <button class="btn" disabled={busy()} onClick={cancel}>
@@ -558,12 +573,6 @@ function BackfillSection(props: { view: MemoryImportViewProps }) {
               </div>
             }
           />
-          <Show when={props.view.backfillError}>
-            <InlineAlert tone="danger" role="alert">
-              <div>{t("memoryImport.backfillFailed")}</div>
-              {props.view.backfillError}
-            </InlineAlert>
-          </Show>
           <Errored fallback={renderReadError}>
             <Loading on={props.view.readScope}>
               <Show when={props.view.readPreview()}>
@@ -680,12 +689,6 @@ export function MemoryImport(props: MemoryImportViewProps) {
             <InlineAlert tone="danger" role="alert">
               <div>{t("memoryImport.loadFailed")}</div>
               {props.error}
-            </InlineAlert>
-          </Show>
-          <Show when={props.applyError && !props.pendingProviderId}>
-            <InlineAlert tone="danger" role="alert">
-              <div>{t("memoryImport.importFailed")}</div>
-              {props.applyError}
             </InlineAlert>
           </Show>
           <Errored fallback={renderReadError}>

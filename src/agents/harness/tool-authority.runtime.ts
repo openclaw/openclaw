@@ -273,6 +273,9 @@ async function withPreparedEmbeddedRunToolAuthorityOwned<T, Attempt extends Tool
           ? createAgentQuestionAnswerAuthority({
               sessionKey,
               requesterProfileId: operatorAuthority?.profileId,
+              questionAnswerPrincipalKey: operation
+                ? operation.questionAnswerPrincipalKey
+                : direct?.questionAnswerPrincipalKey,
               fingerprint,
               prepareCaller: async (caller) =>
                 prepareReplyToolAuthorityCallerRead(

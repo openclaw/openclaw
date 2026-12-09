@@ -57,6 +57,15 @@ export function createServiceChildCleanupDeadline(params: {
     get budget() {
       return budget;
     },
+    /**
+     * Shutdown bound for lineage EOF after the group KILL. A descendant that left
+     * the group keeps lineage open for its whole life, so the budget does not
+     * extend this one join; budget expiry still caps it. Without a budget the
+     * deadline is already this short.
+     */
+    get lineageWaitMs() {
+      return budget ? GRACEFUL_CANCEL_TIMEOUT_MS : undefined;
+    },
     begin,
     cancel(signal: "SIGTERM" | "SIGKILL") {
       const shutdownBudget = getProcessCleanupBudget();

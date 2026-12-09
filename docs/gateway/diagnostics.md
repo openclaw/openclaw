@@ -211,9 +211,11 @@ known task segment from RPC handlers, scheduled jobs, diagnostic phases, timelin
 worker message handling, with elapsed and task milliseconds. Time awaiting I/O
 does not count as task execution. Prepared session-row reads carry the enclosing
 operation across waits and append `session-rows:select`, `session-rows:prepare`, or
-`session-rows:consume`; roster fact batches preserve their caller's task label. For example,
+`session-rows:consume`. Roster fact batches preserve their caller's task label. For example,
 `gateway:rpc:sessions.list:session-rows:select` identifies list selection, and
-scheduled work retains its `scheduler:<lane>:<task>` prefix. Labels contain only
+scheduled work retains its `scheduler:<lane>:<task>` prefix. Session event fan-out
+uses `gateway:session-event:publish`. Local workspace bootstrap evidence reads
+use `workspace:bootstrap:read-evidence`. Labels contain only
 code-owned operation names, never session keys or request content. Host exec
 preparation uses `exec:spawn-prepare`; detached terminal-upload expiration uses
 `terminal-upload:cleanup`. Labels cover the synchronous portion of explicit task
@@ -867,9 +869,11 @@ limits. On Node/Linux with a positive process constraint below physical RAM,
 `process_memory_threshold` also checks the remaining constrained allowance. Its
 `usedBytes` is the constraint minus that remaining allowance, not process RSS: cgroup
 charges can exhaust headroom before RSS reaches the same 80%/90% thresholds. In a
-cgroup v2 leaf, used memory is the working set, `memory.current` minus
-`inactive_file`: file cache the kernel reclaims on demand does not count, and active
-file cache still does. Without a visible cgroup v2 leaf it is the constraint minus
+cgroup v2 hierarchy, the allowance respects visible ancestor limits and the remaining
+headroom in each ancestor's own working set, `memory.current` minus `inactive_file`.
+Sibling charges therefore reduce shared headroom; reclaimable file cache does not,
+while active file cache still does. The lowest limit and least headroom can come
+from different ancestors. Without a verified cgroup v2 view it is the constraint minus
 `process.availableMemory()`. This signal follows heap and RSS priority within each
 severity. Unknown limits are omitted; Bun's compatibility heap metadata is not
 treated as a V8 limit. RSS growth alone does not indicate pressure.

@@ -3,13 +3,13 @@ import { Type } from "typebox";
 import { afterEach, expect, it, vi } from "vitest";
 import { makeAssistantMessage } from "../../packages/agent-core/src/agent-loop.test-support.js";
 import { runWithAgentToolExecutionContext } from "../../packages/agent-core/src/tool-execution-context.js";
-import { createDeferred } from "../../test/helpers/promise.js";
+import { awaitGateBeforeSettlement, createDeferred } from "../../test/helpers/promise.js";
 import { emitAgentEvent } from "../infra/agent-events.js";
 import {
   getAdmittedRunDelegatedAuthority,
   prepareSystemAgentRunAdmission,
 } from "./admitted-run-context.js";
-import { createToolTurnHandoff } from "./agent-tools.abort.js";
+import { createToolTurnHandoff, readToolTurnHandoff } from "./agent-tools.abort.js";
 import { createExecTool } from "./bash-tools.exec-run.js";
 import { createProcessTool } from "./bash-tools.process.js";
 import * as worker from "./code-mode-executor.js";
@@ -211,43 +211,92 @@ it("keeps one execution allowance across event-driven required waits", async () 
   }
 });
 
-it("preserves an accepted host handoff while wait is parked without resuming the guest", async () => {
-  const release = createDeferred();
-  const parked = createDeferred();
-  const abort = new AbortController();
-  const receipt = {
-    status: "started",
-    async: true,
-    yielded: true,
-    message: "Reload accepted",
-  } as const;
-  const target = pluginToolWithExecute("accept_handoff", "Accept a host handoff", async () => {
-    await release.promise;
-    abort.abort(createToolTurnHandoff("cell", receipt));
-    return jsonResult(receipt);
-  });
-  const after = pluginTool("after_handoff", "Must not run after acceptance");
-  const fixture = harness([target, after]);
-  const initial = await fixture.exec.execute(
-    "cell",
-    { code: "try { await accept_handoff({}); } catch {} return await after_handoff({});" },
-    abort.signal,
-  );
-  const details = resultDetails(initial);
-  expect(details.status).toBe("waiting");
-  observeSettlement(parked.resolve);
-  const waiting = fixture.wait.execute("wait-cell", { runId: details.runId }, abort.signal);
-  try {
-    await parked.promise;
-    release.resolve();
-    expectCompleted(resultDetails(await waiting), receipt);
-    expect(after.execute).not.toHaveBeenCalled();
-    expect(testing.activeRuns.size).toBe(0);
-  } finally {
-    release.resolve();
-    await waiting;
-  }
-});
+it.each(["exec", "wait", "idle"] as const)(
+  "returns the %s carrying row's handoff receipt and names cancelled concurrent guest calls",
+  async (delivery) => {
+    const release = createDeferred();
+    const started = createDeferred();
+    const siblingStarted = createDeferred();
+    const parked = createDeferred();
+    const accepted = createDeferred();
+    const collectIdle = createDeferred();
+    const abort = new AbortController();
+    const receipt = {
+      status: "started",
+      async: true,
+      yielded: true,
+      message: "Reload accepted",
+    } as const;
+    let handoffReason: unknown;
+    const target = pluginToolWithExecute("accept_handoff", "Accept a host handoff", async () => {
+      started.resolve();
+      await release.promise;
+      const reason = createToolTurnHandoff("cell", receipt);
+      handoffReason = reason;
+      abort.abort(reason);
+      accepted.resolve();
+      return jsonResult(receipt);
+    });
+    const sibling = pluginToolWithExecute(
+      "pending_sibling",
+      "Concurrent unfinished guest call",
+      async (_id, _args, signal) => {
+        siblingStarted.resolve();
+        const cancelled = createDeferred();
+        expectDefined(signal, "guest cancellation signal").addEventListener(
+          "abort",
+          () => cancelled.resolve(),
+          { once: true },
+        );
+        await cancelled.promise;
+        return jsonResult({ status: "cancelled" });
+      },
+    );
+    const after = pluginTool("after_handoff", "Must not run after acceptance");
+    const fixture = harness([target, sibling, after]);
+    const code =
+      "try { await Promise.all([pending_sibling({}), accept_handoff({})]); } catch {} return await after_handoff({});";
+    const execution = (async () => {
+      if (delivery === "exec") {
+        return fixture.exec.execute("cell", { code, awaitResults: true }, abort.signal);
+      }
+      const initial = resultDetails(await fixture.exec.execute("cell", { code }, abort.signal));
+      expect(initial.status).toBe("waiting");
+      if (delivery === "idle") {
+        parked.resolve();
+        await collectIdle.promise;
+      } else {
+        observeSettlement(parked.resolve);
+      }
+      return fixture.wait.execute("wait-cell", { runId: initial.runId }, abort.signal);
+    })();
+    try {
+      await awaitGateBeforeSettlement(
+        Promise.all([started.promise, siblingStarted.promise]),
+        execution,
+        "The concurrent guest calls must start before handoff acceptance.",
+      );
+      if (delivery !== "exec") {
+        await parked.promise;
+      }
+      release.resolve();
+      if (delivery === "idle") {
+        await accepted.promise;
+        collectIdle.resolve();
+      }
+      expectCompleted(resultDetails(await execution), receipt);
+      expect(readToolTurnHandoff(handoffReason)?.toolCallId).toBe(
+        delivery === "exec" ? "cell" : "wait-cell",
+      );
+      expect(after.execute).not.toHaveBeenCalled();
+      expect(testing.activeRuns.size).toBe(0);
+    } finally {
+      release.resolve();
+      collectIdle.resolve();
+      await execution;
+    }
+  },
+);
 
 it.each([
   ["ask_user", { value: "Proceed?" }],

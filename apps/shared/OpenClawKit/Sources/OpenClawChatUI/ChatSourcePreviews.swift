@@ -130,7 +130,7 @@ struct ChatSourcePreviewProjector {
                 } else {
                     reused.append(entry.rendered)
                 }
-                previews[message.id] = entry.previews
+                previews[message.id] = entry.previews.isEmpty ? nil : entry.previews
             }
             retained[message.id] = entry
             runs[runID, default: []].append(entry)

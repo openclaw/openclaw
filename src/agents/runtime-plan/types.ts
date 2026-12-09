@@ -220,9 +220,7 @@ export type AgentRuntimePlan = {
   };
   transcript: {
     policy: TranscriptPolicy;
-    resolvePolicy(
-      params?: AgentRuntimeModelOverrides & { directApiKey?: boolean },
-    ): TranscriptPolicy;
+    resolvePolicy(params?: AgentRuntimeModelOverrides): TranscriptPolicy;
   };
   delivery: AgentRuntimeDeliveryPlan;
   outcome: {

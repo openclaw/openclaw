@@ -5,6 +5,7 @@ import { afterEach, expect, it } from "vitest";
 import { makeTempDir } from "../../test/helpers/temp-dir.js";
 import { prepareDoctorDatabaseMigrations } from "../commands/doctor-schema-migrations.js";
 import { withDoctorSqliteMaintenanceLock } from "../commands/doctor-sqlite-maintenance-lock.js";
+import { loadExactSessionEntryReadOnly } from "../config/sessions/session-accessor.sqlite-exact-read.js";
 import { resolveSqliteTranscriptArchiveDirectory } from "../config/sessions/session-accessor.sqlite-scope.js";
 import { EMPTY_LEGACY_SESSION_SURFACES } from "../plugins/legacy-session-surfaces.types.js";
 import { registerOpenClawAgentDatabase } from "../state/openclaw-agent-db-registry.js";
@@ -151,7 +152,7 @@ function readState(file: string) {
   };
 }
 
-it("keeps entry state outside a precommitted version-only migration", async () => {
+it("canonicalizes legacy entry state in a backed-up pass after a precommitted version-only migration", async () => {
   const { stateDir, env, pathname } = retainedDatabase(26);
   const target = { agentId: "main", path: pathname };
   const preparedDiscovery = prepareAgentDatabaseMigrationDiscovery({
@@ -189,13 +190,43 @@ it("keeps entry state outside a precommitted version-only migration", async () =
   expect(result.execution.receipts.map((receipt) => [receipt.id, receipt.outcome])).toEqual([
     ["session-entry-state-preparation", "skipped"],
     ["media-persistence", "skipped"],
-    ["session-entry-state", "skipped"],
+    ["session-entry-state", "completed"],
   ]);
   expect(result.execution.sources.flatMap((source) => source.warnings)).toEqual([]);
+  const entryBackups = fs
+    .readdirSync(path.dirname(pathname))
+    .filter(
+      (name) =>
+        name.startsWith(`${path.basename(pathname)}.pre-startup-migration-`) &&
+        name.endsWith(".bak"),
+    );
+  expect(entryBackups).toHaveLength(2);
+  const backupVersions: number[] = [];
+  for (const backupName of entryBackups) {
+    using backup = openNodeSqliteDatabase(path.join(path.dirname(pathname), backupName), {
+      readOnly: true,
+    });
+    backupVersions.push(Number(backup.prepare("PRAGMA user_version").get()?.user_version));
+    expect(backup.prepare("SELECT entry_json FROM session_nodes").get()?.entry_json).toBe(
+      legacyEntry,
+    );
+  }
+  expect(backupVersions.toSorted((a, b) => a - b)).toEqual([26, OPENCLAW_AGENT_SCHEMA_VERSION]);
   using database = openNodeSqliteDatabase(pathname, { readOnly: true });
   const row = (sql: string) => database.prepare(sql).get();
   expect(row("PRAGMA user_version")?.user_version).toBe(OPENCLAW_AGENT_SCHEMA_VERSION);
-  expect(row("SELECT entry_json FROM session_nodes")?.entry_json).toBe(legacyEntry);
+  expect(JSON.parse(String(row("SELECT entry_json FROM session_nodes")?.entry_json))).toEqual({
+    sessionId: "retained",
+    updatedAt: 1,
+    memoryFlush: { kind: "succeeded", compactionCount: 3 },
+  });
+  expect(
+    loadExactSessionEntryReadOnly({ agentId: "main", env, sessionKey: "agent:main:retained" })
+      ?.entry,
+  ).toMatchObject({
+    sessionId: "retained",
+    memoryFlush: { kind: "succeeded", compactionCount: 3 },
+  });
   expect(
     row("SELECT 1 FROM schema_meta WHERE meta_key = 'media-persistence-rows-v1'"),
   ).toBeUndefined();
@@ -360,6 +391,7 @@ it("keeps unrelated legacy content and planner maintenance outside a version mig
   expect(result).toEqual({
     changes: [
       `Upgraded agent database schema in ${pathname}: v25 -> v${OPENCLAW_AGENT_SCHEMA_VERSION}.`,
+      "Canonicalized entry state for 1 durable session row(s).",
       expect.stringMatching(
         /^Saved pre-repair SQLite backup: .*openclaw-transcript-directives-recovery-/,
       ),
@@ -367,7 +399,7 @@ it("keeps unrelated legacy content and planner maintenance outside a version mig
     ],
     warnings: [],
   });
-  for (const notice of result.changes.slice(1, 2)) {
+  for (const notice of result.changes.slice(2, 3)) {
     using backup = openNodeSqliteDatabase(notice.slice("Saved pre-repair SQLite backup: ".length), {
       readOnly: true,
     });
@@ -385,7 +417,8 @@ it("keeps unrelated legacy content and planner maintenance outside a version mig
     ).toEqual([]);
   }
   expect(fs.readFileSync(archivePath)).toEqual(archive);
-  expect(readState(pathname)).toEqual({
+  const afterUpgrade = readState(pathname);
+  expect({ ...afterUpgrade, entry: JSON.parse(String(afterUpgrade.entry)) }).toEqual({
     version: OPENCLAW_AGENT_SCHEMA_VERSION,
     event,
     trajectory,
@@ -393,7 +426,11 @@ it("keeps unrelated legacy content and planner maintenance outside a version mig
     archive: { archive_blob: new Uint8Array(archive), published_at: null },
     media: undefined,
     directives: undefined,
-    entry: legacyEntry,
+    entry: {
+      sessionId: "retained",
+      updatedAt: 1,
+      memoryFlush: { kind: "succeeded", compactionCount: 3 },
+    },
   });
   {
     using current = openNodeSqliteDatabase(currentPath, { readOnly: true });
@@ -419,4 +456,120 @@ it("keeps unrelated legacy content and planner maintenance outside a version mig
     memoryFlush: { kind: "succeeded", compactionCount: 3 },
   });
   expect(content(sameVersion.event)).toEqual([{ type: "text", text: "retained" }]);
+});
+
+it("canonicalizes all legacy entry shapes during an update rehearsal upgrade while leaving clean DBs untouched", async () => {
+  const { stateDir, env, pathname } = retainedDatabase(26);
+  const cleanDb = retainedDatabase(26);
+  const updateEnv = { ...env, OPENCLAW_UPDATE_IN_PROGRESS: "1" };
+  {
+    using db = openNodeSqliteDatabase(pathname);
+    db.prepare("DELETE FROM session_nodes").run();
+    db.prepare("DELETE FROM session_windows").run();
+    const rows = [
+      {
+        key: "agent:main:legacy-flush",
+        id: "flush-1",
+        entry: {
+          sessionId: "flush-1",
+          updatedAt: 10,
+          memoryFlushAt: 10,
+          memoryFlushCompactionCount: 3,
+          memoryFlushFailureCount: 1,
+        },
+      },
+      {
+        key: "agent:main:legacy-delivery",
+        id: "delivery-1",
+        entry: {
+          sessionId: "delivery-1",
+          updatedAt: 10,
+          pendingFinalDelivery: true,
+          pendingFinalDeliveryText: "Unsent pending reply",
+          pendingFinalDeliveryCreatedAt: 10,
+        },
+      },
+      {
+        key: "agent:main:legacy-running",
+        id: "running-1",
+        entry: { sessionId: "running-1", updatedAt: 10, status: "running" },
+      },
+      {
+        key: "agent:main:already-canonical",
+        id: "clean-1",
+        entry: { sessionId: "clean-1", updatedAt: 10, delivery: { kind: "none" } },
+      },
+    ];
+    for (const row of rows) {
+      db.prepare(
+        "INSERT INTO session_nodes (session_key, current_session_id, entry_json, entry_valid, updated_at) VALUES (?, ?, ?, 1, 10)",
+      ).run(row.key, row.id, JSON.stringify(row.entry));
+      db.prepare(
+        "INSERT INTO session_windows (session_id, session_key, created_at, updated_at) VALUES (?, ?, 10, 10)",
+      ).run(row.id, row.key);
+    }
+  }
+  {
+    using clean = openNodeSqliteDatabase(cleanDb.pathname);
+    clean
+      .prepare("UPDATE session_nodes SET entry_json = ? WHERE session_key = 'agent:main:retained'")
+      .run(JSON.stringify({ sessionId: "retained", updatedAt: 1, delivery: { kind: "none" } }));
+  }
+
+  const first = await withMaintenance(updateEnv, () =>
+    runPrelude(stateDir, [{ agentId: "main", path: pathname }], { env: updateEnv }),
+  );
+  expect(first.receipts.map((r) => [r.id, r.outcome])).toEqual([
+    ["session-entry-state-preparation", "skipped"],
+    ["media-persistence", "completed"],
+    ["session-entry-state", "completed"],
+  ]);
+  expect(first.sources.flatMap((s) => s.warnings)).toEqual([]);
+  expect(
+    loadExactSessionEntryReadOnly({ agentId: "main", env, sessionKey: "agent:main:legacy-flush" })
+      ?.entry,
+  ).toMatchObject({
+    sessionId: "flush-1",
+    memoryFlush: { kind: "failed", compactionCount: 3, failureCount: 1 },
+  });
+  expect(
+    loadExactSessionEntryReadOnly({
+      agentId: "main",
+      env,
+      sessionKey: "agent:main:legacy-delivery",
+    })?.entry,
+  ).toMatchObject({
+    sessionId: "delivery-1",
+    pendingFinalDelivery: { kind: "replayable", text: "Unsent pending reply", createdAt: 10 },
+  });
+  expect(
+    loadExactSessionEntryReadOnly({ agentId: "main", env, sessionKey: "agent:main:legacy-running" })
+      ?.entry,
+  ).toMatchObject({ sessionId: "running-1", status: "killed", abortedLastRun: true });
+  expect(
+    loadExactSessionEntryReadOnly({
+      agentId: "main",
+      env,
+      sessionKey: "agent:main:already-canonical",
+    })?.entry,
+  ).toMatchObject({ sessionId: "clean-1", delivery: { kind: "none" } });
+
+  // Second run is idempotent with no further session-entry-state rewrites.
+  const second = await withMaintenance(updateEnv, () =>
+    runPrelude(stateDir, [{ agentId: "main", path: pathname }], { env: updateEnv }),
+  );
+  expect(second.receipts.find((r) => r.id === "session-entry-state")?.outcome).toBe("skipped");
+
+  // Boundary: a v26 DB with only canonical rows upgrades without creating an entry-state backup.
+  const cleanResult = await withMaintenance(cleanDb.env, () =>
+    runPrelude(cleanDb.stateDir, [{ agentId: "main", path: cleanDb.pathname }], {
+      env: cleanDb.env,
+    }),
+  );
+  expect(cleanResult.receipts.find((r) => r.id === "session-entry-state")?.outcome).toBe("skipped");
+  expect(
+    fs
+      .readdirSync(path.dirname(cleanDb.pathname))
+      .filter((name) => name.includes(".pre-startup-migration-")),
+  ).toEqual([]);
 });

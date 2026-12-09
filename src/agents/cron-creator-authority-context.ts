@@ -80,7 +80,11 @@ function getCronManagementScope(runId: string | undefined) {
 export function readPersonalCronGrant(runId: string | undefined) {
   const scope = getCronManagementScope(runId);
   return scope?.active && !scope.signal.aborted && scope.personalProfileId
-    ? { profileId: scope.personalProfileId, editsOnly: scope.personalEditsOnly }
+    ? {
+        profileId: scope.personalProfileId,
+        editsOnly: scope.personalEditsOnly,
+        callerScopedCreation: scope.callerScopedCreation,
+      }
     : undefined;
 }
 

@@ -11,6 +11,7 @@ import { captureRuntimeConfig } from "../config/runtime-source-projection.js";
 import type { ModelProviderConfig } from "../config/types.models.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { loadPluginMetadataSnapshot } from "../plugins/plugin-metadata-snapshot.js";
+import { getCachedLiveCatalogValue } from "../plugins/provider-live-catalog-cache.js";
 import { NON_ENV_SECRETREF_MARKER } from "../secrets/provider-credential-values.js";
 import { captureTemplateInstallSchemaVersionFacts } from "../templates/provenance-runtime-read.js";
 import { createOpenClawTestState } from "../test-utils/openclaw-test-state.js";
@@ -173,6 +174,7 @@ it("rotates expiring local OAuth on a warm descriptor-only catalog worker", asyn
     expect(result).toMatchObject({
       status: "ok",
       kind: "catalog",
+      ...(modelId === "rotated-oauth-model" ? { oauthRefreshProviders: [PROVIDER_ID] } : {}),
       ...(modelId
         ? { snapshot: { entries: expect.arrayContaining([catalogEntry(modelId)]) } }
         : {}),
@@ -505,6 +507,22 @@ module.exports = {
     }
     // The worker and its SDK cache stay alive after TTL renewal. Explicit refresh must
     // carry its intent across that boundary without expiring another agent's credential key.
+    const readTurnCatalog = (index: number) => {
+      const agent = fixture.agentIds[index]!;
+      const credential = `synthetic-catalog-${agent}`;
+      return getCachedLiveCatalogValue({
+        keyParts: [snapshots[index]!.agentDir, credential],
+        ttlMs: 1000,
+        load: async () => {
+          const response = await fetch(`${endpoint}/catalog?agent=${agent}`, {
+            headers: { authorization: `Bearer ${credential}` },
+          });
+          return response.json();
+        },
+      });
+    };
+    await readTurnCatalog(0);
+    const sibling = await readTurnCatalog(1);
     revision = 4;
     const selected = snapshots[0]!;
     await selected.loadFullModelCatalog!();
@@ -523,6 +541,10 @@ module.exports = {
     }
     expect(requests.at(-1)).toMatchObject({ agent: fixture.agentIds[0], revision: 4 });
     expect(selected.readFullModelCatalog!()!.entries).toContainEqual(catalogEntry("provider-4"));
+    expect(await readTurnCatalog(0)).toMatchObject({
+      provider: { models: [{ id: "provider-4" }] },
+    });
+    expect(await readTurnCatalog(1)).toEqual(sibling);
     expect(snapshots[1]!.readFullModelCatalog!()!.entries).toContainEqual(
       catalogEntry("provider-3"),
     );

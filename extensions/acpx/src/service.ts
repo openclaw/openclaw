@@ -281,14 +281,16 @@ export function createAcpxRuntimeService(
         getAllowedAgents()?.map(normalizeLowercaseStringOrEmpty).find(Boolean);
       const startedRuntime = await measureAcpxStartup(ctx, "runtime.create", async () => {
         // Snapshot filenames once under the service owner. Runtime never migrates or reads legacy payloads.
-        const names = await fs
-          .readdir(path.join(pluginConfig.stateDir, "sessions"))
-          .catch((error: unknown) => {
-            if (error instanceof Error && "code" in error && error.code === "ENOENT") {
-              return [];
-            }
-            throw error;
-          });
+        const names =
+          adoption.sessionNames ??
+          (await fs
+            .readdir(path.join(pluginConfig.stateDir, "sessions"))
+            .catch((error: unknown) => {
+              if (error instanceof Error && "code" in error && error.code === "ENOENT") {
+                return [];
+              }
+              throw error;
+            }));
         const legacyBareSessionKeys = new Set<string>();
         for (const name of names) {
           if (!name.endsWith(".json")) {

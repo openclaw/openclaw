@@ -189,8 +189,9 @@ Without a failure route, withheld replies are discarded and logged as
 `reply withheld post=<id> reason=<failure|error|unclassified> route=none`. With
 `failureRoute`, OpenClaw sends a notice through the target channel's normal
 outbound delivery: the mention's post URL, the author's handle, and a redacted
-summary of at most 500 characters. Delivery is best-effort; a failed notice is
-logged with its result and never falls back to X.
+summary of at most 500 characters. The summary is text only. Mentions, attachment
+directives, reply tags, Markdown images, and local file links in it are not acted on. Delivery is
+best-effort; a failed notice is logged with its result and never falls back to X.
 
 ```json5
 {
@@ -397,6 +398,10 @@ context. It does not reuse a maintainer's conversation history, permission mode,
 root directory, or selected skills. Maintainers keep their existing sessions,
 tools, and work-session replies. Guest replies may cite documentation URLs, but
 OpenClaw never appends a work-session link to a guest reply.
+
+Guest thread context keeps the triggering mention. Supplemental posts must have
+explicitly public author metadata and must not be withheld. This excludes
+supplemental posts from protected accounts the bot follows.
 
 ### Repository containment
 

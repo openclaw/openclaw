@@ -104,6 +104,9 @@ export interface ControlUiMockGatewayScenario
     string,
     {
       messages: unknown[];
+      hasMore?: boolean;
+      olderCursor?: string;
+      totalMessages?: number;
       thinkingLevel?: string | null;
       inFlightRun?: ControlUiMockGatewayScenario["inFlightRun"];
     }

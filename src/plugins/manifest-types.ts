@@ -663,6 +663,10 @@ export type PluginManifestToolMetadata = PluginManifestCapabilityProviderMetadat
   replaySafe?: boolean;
   /** Tool execution can change durable state and failed attempts must remain visible. */
   sideEffecting?: boolean;
+  /** `always` asks Tool Search and Code Mode to keep the schema loaded, within a shared budget. */
+  loading?: "always" | "deferred";
+  /** Additional plugin-local operation IDs on a multi-operation tool. */
+  policyOperations?: string[];
   readOnlyActions?: string[];
 };
 

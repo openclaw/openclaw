@@ -4,10 +4,7 @@ import { isDeepStrictEqual } from "node:util";
 import { safeParseJsonRecord } from "@openclaw/normalization-core/json-coercion";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import { tryResolveCronJobEffectiveAgentId } from "../../../cron/agent-id.js";
-import type { CronInferenceBinding } from "../../../cron/inference-binding.js";
-import { resolveCronOperatorExecutionRevision } from "../../../cron/service/jobs-tool-policy.js";
 import { noteCronJobsStoreCommit } from "../../../cron/store.js";
-import { resolveCronJobGrantDefinitionRevision } from "../../../cron/store/job-config-codec.js";
 import {
   resolveCronStoreKeyInDatabase,
   type CronStoreSelection,
@@ -24,7 +21,6 @@ import {
   upsertCronJobRow,
 } from "../../../cron/store/row-codec.js";
 import { getCronStoreKysely } from "../../../cron/store/schema.js";
-import { migrateCronInferenceStandingGrantReferences } from "../../../gateway/operator-approval-standing-grants.worker.js";
 import { engineGreatest } from "../../../infra/database-engine/scalar.js";
 import { executeSqliteQuerySync } from "../../../infra/kysely-sync.js";
 import type { EngineConnection } from "../../../infra/sql-connection.js";
@@ -195,106 +191,6 @@ function definitionEvidence(jobs: readonly PluginDoctorCronJob[]) {
     sortOrder,
     definitionJson,
   }));
-}
-
-/** Adopt a legacy binding, restore its verified path or follow a verified account rename; retain runtime state and approval terms. */
-export async function repairCronInferenceBindingsForDoctor(
-  scope: DoctorCronScope,
-  authority: PluginDoctorRepairAuthority,
-  inventory: PluginDoctorCronInventory,
-  changes: readonly {
-    job: PluginDoctorCronJob;
-    binding: CronInferenceBinding;
-    /** The verified binding being replaced; absent when adopting an unbound legacy job. */
-    previousBinding?: CronInferenceBinding;
-  }[],
-): Promise<{ changed: number; backupPath?: string; warnings?: string[] }> {
-  authority.assertCurrent();
-  if (changes.length === 0) {
-    return { changed: 0 };
-  }
-  const expected = definitionEvidence(inventory.jobs);
-  const selected = new Set<string>();
-  for (const { job, previousBinding } of changes) {
-    const key = JSON.stringify([job.storeKey, job.id]);
-    if (
-      selected.has(key) ||
-      !inventory.jobs.some((row) => isDeepStrictEqual(row, job)) ||
-      !job.definition ||
-      !isDeepStrictEqual(job.definition.inferenceBinding, previousBinding)
-    ) {
-      throw new Error("Inference migration requires distinct inspected legacy cron definitions.");
-    }
-    selected.add(key);
-  }
-  const backup = await commitCronDoctorRepair(scope, authority, {
-    plan: ["inference-binding", expected, changes],
-    assertRowsUnchanged(db) {
-      if (!isDeepStrictEqual(definitionEvidence(inspectCronRowsForDoctor(db)), expected)) {
-        throw new Error(
-          "Cron definitions changed during inference migration; inspect again before retrying.",
-        );
-      }
-    },
-    write(db) {
-      for (const { job, binding, previousBinding } of changes) {
-        const row = loadCronRows(db, job.storeKey, new Set([job.id]), {
-          includeGrantDefinitionProjection: true,
-        })[0];
-        const previous = row && rowToCronJob(row, job.definition!);
-        if (!row || !previous) {
-          throw new Error(`Cannot migrate cron inference account for ${job.id}.`);
-        }
-        const next = { ...previous, inferenceBinding: binding };
-        const source = previous.operatorSource;
-        // Offline adoption only restricts inference; keep the original authenticated
-        // source bound to that definition without reviving an already stale capture.
-        if (source?.executionRevision === resolveCronOperatorExecutionRevision(previous)) {
-          next.operatorSource = {
-            ...source,
-            executionRevision: resolveCronOperatorExecutionRevision(next),
-          };
-        }
-        const validProjection =
-          row.grant_definition_revision === resolveCronJobGrantDefinitionRevision(previous) &&
-          row.grant_definition_updated_at === row.updated_at;
-        if (
-          validProjection &&
-          typeof row.grant_definition_generation === "number" &&
-          inventory.jobs.filter((entry) => entry.id === job.id).length === 1
-        ) {
-          migrateCronInferenceStandingGrantReferences(
-            db,
-            previous,
-            next,
-            row.grant_definition_generation,
-            previousBinding,
-          );
-        }
-        executeSqliteQuerySync(
-          db,
-          getCronStoreKysely(db)
-            .updateTable("cron_jobs")
-            .set({
-              job_json: JSON.stringify({
-                ...job.definition,
-                inferenceBinding: binding,
-                ...(next.operatorSource ? { operatorSource: next.operatorSource } : {}),
-              }),
-              ...(validProjection
-                ? { grant_definition_revision: resolveCronJobGrantDefinitionRevision(next) }
-                : {}),
-            })
-            .where("store_key", "=", job.storeKey)
-            .where("job_id", "=", job.id),
-        );
-      }
-      for (const storeKey of new Set(changes.map(({ job }) => job.storeKey))) {
-        deferSqlitePostCommitPublication(db, () => noteCronJobsStoreCommit(storeKey));
-      }
-    },
-  });
-  return { changed: changes.length, ...backup };
 }
 
 /** One host-owned repair transaction; plugins choose rows, never database paths or SQL. */

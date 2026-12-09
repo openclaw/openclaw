@@ -38,6 +38,7 @@ type GatewaySessionLifecycleEventParams = {
   clientRunId?: string;
   event: LifecycleEventLike & { preserveSessionActivity?: true };
   assertCommitAllowed?: () => void;
+  recordFailureNotice?: false;
   onFailureNoticeRecorded?: () => void;
   expectedWriter?: {
     allowUnstartedFailure?: true;
@@ -255,7 +256,7 @@ async function persistPreparedGatewaySessionLifecycleEvent(
     },
   );
   const { failedRun } = effects ?? {};
-  if (persisted && failedRun) {
+  if (persisted && failedRun && params.recordFailureNotice !== false) {
     const {
       runId,
       error,

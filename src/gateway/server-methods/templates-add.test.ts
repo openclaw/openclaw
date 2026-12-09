@@ -39,8 +39,7 @@ const reloadPlugin = vi.hoisted(() => vi.fn());
 const deleteAgent = vi.hoisted(() => vi.fn());
 const captureCreator = vi.hoisted(() => vi.fn());
 const listPlugins = vi.hoisted(() => vi.fn(async () => ({ plugins: [] })));
-// mock-isolation: Account persistence and revocation use the native inference-binding
-// suite; this adapter suite supplies capture facts while testing its other fences.
+// mock-isolation: This adapter suite supplies creator facts while testing its other fences.
 vi.mock("./cron-input-validation.js", async (original) => ({
   ...(await original<typeof import("./cron-input-validation.js")>()),
   captureCronCreatorSession: captureCreator,

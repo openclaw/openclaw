@@ -81,11 +81,12 @@ export function createAgentDatabaseNativeGeneration(
   onTerminal: (reason: Error) => void,
   creatingIdentity?: DatabasePathIdentity,
   creationClaim?: AgentDatabaseFileExecutionOpen["creationClaim"],
-  startupPreparation = false,
+  purpose?: "startup" | "shutdown-checkpoint",
   observePreparedIntegrity?: () => void,
   initialIdentity?: DatabasePathIdentity,
 ): AgentDatabaseNativeGeneration {
   const inPreparation = AsyncLocalStorage.snapshot();
+  const startupPreparation = purpose === "startup";
   const validationSource = { agentId, path: pathname, canonicalPath: pathname };
   const startupSignal = startupPreparation ? resolveSqliteInspectionSignal() : undefined;
   const startupCancellation = startupSignal
@@ -105,6 +106,7 @@ export function createAgentDatabaseNativeGeneration(
     stateDatabasePath: context.admission.databasePath,
     environment: context.environment,
     ...(expectedIdentity ? { expectedIdentity } : {}),
+    ...(purpose === "shutdown-checkpoint" ? { shutdownCheckpoint: true } : {}),
     ...(creatingIdentity ? { creatingIdentity } : {}),
     ...(creationClaim ? { creationClaim } : {}),
   };
@@ -693,7 +695,7 @@ export function createAgentDatabaseNativeGeneration(
       };
     },
     run,
-    close() {
+    close(onClose) {
       lifetime.retire();
       cancelStartup();
       startupAbort?.[Symbol.dispose]();
@@ -710,10 +712,13 @@ export function createAgentDatabaseNativeGeneration(
           readOpenRefused,
           closed: readAgentDatabaseClosedReceipt(readCloseReceipt?.(), nativeIdentity, lease),
         }),
-      }).catch((error: unknown) => {
-        closing = undefined;
-        throw error;
-      });
+      })
+        .then((incomplete) => onClose?.(incomplete))
+        .catch((error: unknown) => {
+          onClose?.();
+          closing = undefined;
+          throw error;
+        });
       return closing;
     },
   };

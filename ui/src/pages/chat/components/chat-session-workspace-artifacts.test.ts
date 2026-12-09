@@ -152,7 +152,8 @@ describe("session workspace artifacts", () => {
       managedHref,
     );
     expect(show).toHaveBeenCalledWith({
-      message: "Reconnect to open this attachment.",
+      message:
+        "OpenClaw isn’t connected to the Gateway. Open the attachment again once you’re connected.",
       severity: "error",
     });
     expect(fixture.request).not.toHaveBeenCalled();
@@ -200,7 +201,7 @@ describe("session workspace artifacts", () => {
         message:
           condition === "denied"
             ? "Access denied"
-            : "This attachment is unavailable in this session. Ask the sender to share it again.",
+            : "This attachment isn’t available in this session. If you can reply, ask for a new copy here.",
       });
       expect(
         fixture.request.mock.calls.filter(([method]) => method === "artifacts.download"),

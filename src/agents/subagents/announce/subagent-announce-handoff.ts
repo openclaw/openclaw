@@ -5,6 +5,7 @@ import type { GatewayToolCallerReceiptAdmission } from "../../tools/gateway-call
 
 type SubagentSettleToolPolicyBatch = {
   sourceSessionKeys: readonly string[];
+  requesterCwd?: string;
   /** The settle owner retains batch, requester-incarnation, and revocation authority. */
   isCurrent: () => boolean;
   receiptAdmission?: GatewayToolCallerReceiptAdmission;
@@ -14,6 +15,7 @@ export type TrustedSubagentCompletionHandoff = {
   kind: "subagent-completion";
   sourceSessionKey: string;
   sourceSessionId?: string;
+  oneShotSourceRevision?: string;
   targetSessionKey: string;
   targetSessionId: string;
   provider: string;
@@ -24,6 +26,7 @@ export type TrustedSubagentCompletionHandoff = {
 export type SubagentCompletionToolHandoffRegistration = {
   sourceSessionKey: string;
   sourceSessionId?: string;
+  oneShotSourceRevision?: string;
   targetSessionKey: string;
   targetSessionId: string;
   idempotencyKey: string;

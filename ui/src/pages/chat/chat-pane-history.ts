@@ -82,7 +82,10 @@ export abstract class ChatPaneHistory extends ChatPaneHistoryPackets {
     }
     if (this.history.loadingOlder) {
       if (interrupted) {
-        this.history.olderError = t("chat.thread.earlierInterrupted");
+        this.history.olderError = {
+          message: t("chat.thread.earlierInterrupted"),
+          retryMessage: true,
+        };
       }
       // A cancelled viewport fill remains eligible after reveal. Do not reset
       // scroll anchors, consumed cursors, or the reader's navigation intent.
@@ -138,6 +141,15 @@ export abstract class ChatPaneHistory extends ChatPaneHistoryPackets {
         state.sessionKey,
         resumed.then(() => getChatHistoryLoadState(state).phase === "committed"),
       );
+    }
+    if (
+      load?.phase === "committed" &&
+      this.routeMessageId &&
+      !this.history.olderError &&
+      document.visibilityState !== "hidden"
+    ) {
+      // Visibility interruptions keep the route; real errors still require manual Retry.
+      void this.openReplyMessage(this.routeMessageId, new URL(window.location.href));
     }
   }
 
@@ -277,11 +289,15 @@ export abstract class ChatPaneHistory extends ChatPaneHistoryPackets {
       if (
         this.state.chatHistoryPagination.recoveryMessageId ||
         this.historyViewportFillAttempted ||
-        root.clientHeight <= 0 ||
-        root.scrollHeight > root.clientHeight ||
+        // The scroll owner's observed offset also covers restored/programmatic positions.
+        // A native clamp back to zero re-enters the ordinary viewport-fill path.
+        // Native observation includes restored and programmatic positions.
+        (this.transcript.observedScrollTop ?? 0) >= 1 ||
         (!catalogSession &&
           chatHistoryRequests(this.state).compactOpeningSessionKey === this.state.sessionKey &&
-          this.transcript.hasMessageRows)
+          this.transcript.hasMessageRows) ||
+        root.clientHeight <= 0 ||
+        root.scrollHeight > root.clientHeight
       ) {
         return;
       }
@@ -393,6 +409,21 @@ export abstract class ChatPaneHistory extends ChatPaneHistoryPackets {
   }
 
   protected readonly searchEarlier = () => this.loadOlderMessages(false);
+
+  protected readonly showEarlier = () => {
+    const messageId = this.routeMessageId;
+    if (messageId && this.history.olderError?.retryMessage) {
+      const route = new URL(window.location.href);
+      if (
+        route.searchParams.get("message") === messageId &&
+        route.searchParams.get("transcript") === this.state?.currentSessionId
+      ) {
+        void this.openReplyMessage(messageId, route);
+        return;
+      }
+    }
+    void this.loadOlderMessages();
+  };
 
   protected async loadOlderMessages(readerIntent = true): Promise<boolean> {
     if (this.activeOlderLoad) {

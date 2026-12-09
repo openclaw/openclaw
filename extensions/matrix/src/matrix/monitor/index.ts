@@ -529,6 +529,7 @@ export async function monitorMatrixProvider(opts: MonitorMatrixOpts = {}): Promi
       accountId: effectiveAccountId,
       client,
       startupMs,
+      shouldAwaitDecryption: handleRoomMessage.shouldAwaitDecryption,
       dispatch: (roomId, event, lifecycle) =>
         monitorTaskRunner.runTask(() => handleRoomMessage(roomId, event, lifecycle)),
       onError: (error) => logger.warn("matrix ingress failed", { error: String(error) }),

@@ -80,9 +80,15 @@ const enDevices = {
         "Device {nodeVersion}; Gateway {gatewayVersion}. Update the older version to match.",
       workerVersion: "Device software {version}",
       workerMissing: "Device software missing",
-      backgroundStopUnavailable: "Background Stop limited",
+      backgroundStopUnavailable: "Can’t confirm command stops",
       backgroundStopUnavailableTitle:
-        "Update OpenClaw on this device and reconnect it to confirm background-command termination when someone loses access. Run openclaw update, then openclaw node restart on a headless node.",
+        "If someone loses access, this device can’t confirm that their background commands have stopped.",
+      backgroundStopUpdateCli:
+        "Run openclaw update on this device. For an installed service, run openclaw node restart. If you started it in a terminal, stop and rerun your openclaw node run command.",
+      backgroundStopUpdateMac:
+        "In the OpenClaw Mac app, go to Dashboard → Settings → Updates → This Mac and choose Check for Updates. Reopen the app if it doesn’t relaunch.",
+      backgroundStopUpdateOther: "Update OpenClaw on this device, then reconnect it.",
+      backgroundStopUpdateGuide: "Update instructions",
       workerMissingTitle:
         "Required device software is missing. Start a new session on this device to reinstall it.",
       manualWake: "Manual wake required",
@@ -99,6 +105,7 @@ const enDevices = {
       deviceToken: "Device token",
       capabilities: "Capabilities",
       commands: "Commands",
+      permissions: "Permissions",
       offline: "Disconnected",
       approve: "Approve",
       approveName: "Approve {name}",

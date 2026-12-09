@@ -3,17 +3,13 @@ import { createHash } from "node:crypto";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { afterAll, afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
-import { WORKER_PROVIDER_REPLAY_MAX_DATA_BYTES } from "../../../packages/gateway-protocol/src/schema/worker-admission.js";
 import { WORKER_TURN_ADMISSION_PROTOCOL_FEATURE } from "../../../packages/gateway-protocol/src/schema/worker-turn-admission.js";
 import { awaitGateBeforeSettlement, createDeferred } from "../../../test/helpers/promise.js";
-import { makeTextToolResult } from "../../../test/helpers/text-tool-result.js";
-import { makeAgentAssistantMessage } from "../../agents/test-helpers/agent-message-fixtures.js";
 import * as rootLogger from "../../logger.js";
 import type { SpawnResult } from "../../process/exec.js";
 import { withSessionTurn } from "../../sessions/session-controller.admission.js";
 import { createReplyOperation, type ReplyOperation } from "../../sessions/session-controller.js";
 import { closeStateDatabaseForTest } from "../../test-utils/database-cleanup.js";
-import { WORKER_PROVIDER_REPLAY_LOCAL_RETRY_MESSAGE } from "../../worker/transcript-message.js";
 import { WorkerNodeLostError } from "../../worker/worker-node-loss.js";
 import { sessionByKeyReadHandlers } from "../server-methods/sessions-read-by-key.js";
 import { requestContext } from "../server-methods/sessions-read-cache.test-support.js";
@@ -394,57 +390,6 @@ describe("worker turn launcher failure recovery", () => {
       expectUncalled(stopTunnel, destroy);
     },
   );
-
-  it("fails impossible replay before handoff and keeps the active placement reusable", async () => {
-    await fx.seedActivePlacement();
-    const manager = await fx.openSessionManager();
-    await manager.appendMessageAsync(
-      makeAgentAssistantMessage({
-        content: [{ type: "toolCall", id: "call-replay", name: "read", arguments: {} }],
-        model: "gpt-5.6-luna",
-        providerReplay: {
-          v: 1,
-          type: "openai-responses-compaction",
-          data: "x".repeat(WORKER_PROVIDER_REPLAY_MAX_DATA_BYTES + 1),
-          provider: "openai",
-          api: "openai-responses",
-          model: "gpt-5.6-luna",
-          baseUrlHash: "ozhevd1smnk8s",
-        },
-        stopReason: "toolUse",
-        timestamp: 1,
-      }),
-    );
-    await manager.appendMessageAsync(makeTextToolResult("call-replay", "read", "result", false, 2));
-    const launchTurn = vi.fn(async (): Promise<SpawnResult> => {
-      throw new Error("unexpected worker handoff");
-    });
-    const environments = workerEnvironment({
-      launchTurn,
-      syncWorkspace: vi.fn(),
-      reconcileWorkspace: fx.reconcileUnchangedLocalWorkspace,
-    });
-    const { startTunnel, stopTunnel, destroy, acknowledgeCredentialDelivery } = environments;
-    const persistAbandonedPartial = vi.fn(async () => {});
-    const provider = createLauncher({
-      environments,
-      persistAbandonedPartial,
-    });
-    const runLocal = vi.fn(localResult);
-    await expect(executeTurn(provider, "run-replay-local-fallback", runLocal)).rejects.toThrow(
-      WORKER_PROVIDER_REPLAY_LOCAL_RETRY_MESSAGE,
-    );
-    expect(startTunnel).toHaveBeenCalledOnce();
-    expectUncalled(
-      launchTurn,
-      persistAbandonedPartial,
-      runLocal,
-      acknowledgeCredentialDelivery,
-      stopTunnel,
-      destroy,
-    );
-    expectPlacement({ state: "active", turnClaim: null });
-  });
 
   it("preserves an unresolved rollback journal when pre-launch recovery conflicts", async () => {
     await fx.seedActivePlacement();

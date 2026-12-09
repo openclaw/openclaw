@@ -162,7 +162,9 @@ suite.define(() => {
         });
         await expect
           .poll(() => surface.getByRole("alert").textContent())
-          .toContain("The X API budget is spent. Paid lookups can resume at ");
+          .toMatch(
+            /^This lookup would exceed the X API budget\. Select Refresh after .+ to check the budget\.$/,
+          );
 
         const added = snapshot();
         added.entries.push({
@@ -218,7 +220,7 @@ suite.define(() => {
         await button("Refresh").click();
         await gateway.waitForRequest("x.allowlist.list", { after: retired });
         const pages = await openSidebarPages(page);
-        await pages.getByRole("link", { name: "ClawHub", exact: true }).click();
+        await pages.getByRole("link", { name: "Customize", exact: true }).click();
         await surface.waitFor({ state: "detached" });
         await gateway.resolveDeferred("x.allowlist.list", added);
         // Each choice closes the page menu; wait for that before reopening it.

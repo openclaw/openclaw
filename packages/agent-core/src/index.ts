@@ -29,23 +29,19 @@ export {
 } from "./harness/compaction/branch-summarization.js";
 export {
   calculateContextTokens,
-  compact,
   DEFAULT_COMPACTION_SETTINGS,
   estimateContextTokens,
   estimateTokens,
   findCutPoint,
   findTurnStartIndex,
-  generateSummary,
   getLastAssistantUsage,
   IMAGE_BLOCK_TOKENS,
   prepareCompaction,
   serializeConversation,
-  shouldCompact,
   type CompactionDetails,
   type CompactionPreparation,
   type CompactionResult,
   type CompactionSettings,
-  type CompactionSummaryPrompt,
   type ContextUsageEstimate,
 } from "./harness/compaction/compaction.js";
 export * from "./harness/utils/truncate.js";

@@ -1,3 +1,4 @@
+import { retryControlUiImport } from "../../app/stale-chunk-reload.ts";
 import { t } from "../../i18n/index.ts";
 import type { ChatAttachment } from "../../lib/chat/chat-types.ts";
 import { formatUiError } from "../../lib/format-error.ts";
@@ -132,7 +133,9 @@ export async function dispatchCapturedChatSlashCommand(
   const targetIsCurrent = () => !request?.signal.aborted && isCurrent();
   let result: Awaited<ReturnType<typeof executeSlashCommand>>;
   try {
-    const { executeSlashCommand } = await import("./chat-command-executor.ts");
+    const { executeSlashCommand } = await retryControlUiImport(
+      () => import("./chat-command-executor.ts"),
+    );
     if (!targetIsCurrent()) {
       return "failed";
     }

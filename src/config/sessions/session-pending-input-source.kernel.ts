@@ -1,5 +1,10 @@
+import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { MAX_PAYLOAD_BYTES } from "../../gateway/payload-limits.js";
-import { executeSqliteQueryTakeFirstSync } from "../../infra/kysely-sync.js";
+import { jsonNativeFieldsValid } from "../../infra/database-engine/json-values.js";
+import {
+  executeSqliteQueryTakeFirstSync,
+  iterateSqliteQuerySync,
+} from "../../infra/kysely-sync.js";
 import { runSqliteReadSnapshotSync } from "../../infra/sqlite-transaction.js";
 import type { OpenClawAgentDatabase } from "../../state/openclaw-agent-db.js";
 import {
@@ -7,24 +12,29 @@ import {
   SESSION_INPUT_COMPLETIONS_TABLE,
 } from "../../state/openclaw-agent-pending-inputs-schema.js";
 import { tableExists } from "../../state/openclaw-state-db-schema-helpers.js";
+import { readExactSessionEntryRow } from "./session-accessor.sqlite-entry-read.js";
 import { readSessionInputCompletion } from "./session-accessor.sqlite-pending-inputs.js";
+import { readTranscriptEventMessage } from "./session-accessor.sqlite-read.js";
 import { getSessionKysely } from "./session-accessor.sqlite-scope.js";
 import { readTranscriptMessageByScopedIdempotencyKey } from "./session-accessor.sqlite-transcript-identity.js";
-import type {
-  PendingInputSourceRead,
-  PendingInputSourceSnapshot,
-} from "./session-pending-input-operations.types.js";
+import { isSameSessionOccurrence } from "./session-archive-undo.js";
+import { projectTranscriptPayloadNavigationSql } from "./session-model-context-projection.js";
+import type { PendingInputSourceSnapshot } from "./session-pending-input-operations.types.js";
+import type { Input as PendingInputSourceRequest } from "./session-pending-input-source.types.js";
 import { parseSessionPendingInputMessage } from "./session-pending-input-value.js";
 import { sessionTranscriptIndexNeedsReconcile } from "./session-transcript-index.js";
 import { SessionTranscriptProjectionUnavailableError } from "./session-transcript-projection-error.js";
 import { transcriptEventReadBytesSql } from "./session-transcript-read-bytes.js";
+import { matchesPersistedClientRunId } from "./terminal-status.js";
+import { transcriptEventNavigationSql, transcriptPredicateSql } from "./transcript-payload.js";
 
 /** Worker-only comparison evidence; recovered custody is claimed by the current host owner. */
 export function readPendingInputSourceInDatabase(
   database: Pick<OpenClawAgentDatabase, "agentId" | "path" | "db">,
-  input: PendingInputSourceRead,
+  input: PendingInputSourceRequest["input"],
 ): PendingInputSourceSnapshot {
   const query = getSessionKysely(database.db);
+  const readPending = !input.registeredRun && hasSessionPendingInputsSchema(database.db);
   const source = executeSqliteQueryTakeFirstSync(
     database.db,
     query
@@ -36,7 +46,7 @@ export function readPendingInputSourceInDatabase(
       )
       .select("current_session_id")
       .select((eb) => [
-        (hasSessionPendingInputsSchema(database.db)
+        (readPending
           ? eb
               .selectFrom("session_pending_inputs")
               .select((pending) => pending.fn<number>("octet_length", ["message_json"]).as("bytes"))
@@ -73,23 +83,36 @@ export function readPendingInputSourceInDatabase(
   }
   return runSqliteReadSnapshotSync(database.db, () => {
     const db = getSessionKysely(database.db);
-    const session = executeSqliteQueryTakeFirstSync(
-      database.db,
-      db
-        .selectFrom("session_nodes")
-        .innerJoin(
-          "session_windows",
-          "session_windows.session_id",
-          "session_nodes.current_session_id",
-        )
-        .select("current_session_id")
-        .where("session_nodes.session_key", "=", input.sessionKey)
-        .where("session_windows.session_key", "=", input.sessionKey),
-    );
-    const snapshot: PendingInputSourceSnapshot = {
-      kind: "source",
-      current: session?.current_session_id === input.sessionId,
-    };
+    const snapshot: PendingInputSourceSnapshot = { kind: "source", current: false };
+    if (input.registeredRun) {
+      const entry = readExactSessionEntryRow(
+        database,
+        input.sessionKey,
+        "list",
+        "canonical",
+      )?.entry;
+      snapshot.current =
+        entry !== undefined &&
+        isSameSessionOccurrence(entry, {
+          sessionId: input.sessionId,
+          lifecycleRevision: input.registeredRun.lifecycleRevision,
+        });
+    } else {
+      const session = executeSqliteQueryTakeFirstSync(
+        database.db,
+        db
+          .selectFrom("session_nodes")
+          .innerJoin(
+            "session_windows",
+            "session_windows.session_id",
+            "session_nodes.current_session_id",
+          )
+          .select("current_session_id")
+          .where("session_nodes.session_key", "=", input.sessionKey)
+          .where("session_windows.session_key", "=", input.sessionKey),
+      );
+      snapshot.current = session?.current_session_id === input.sessionId;
+    }
     if (!snapshot.current) {
       return snapshot;
     }
@@ -98,7 +121,7 @@ export function readPendingInputSourceInDatabase(
       .where("session_pending_inputs.session_key", "=", input.sessionKey)
       .where("session_pending_inputs.session_id", "=", input.sessionId)
       .where("session_pending_inputs.idempotency_key", "=", input.idempotencyKey);
-    const pending = hasSessionPendingInputsSchema(database.db)
+    const pending = readPending
       ? executeSqliteQueryTakeFirstSync(
           database.db,
           pendingQuery.select((eb) => eb.fn<number>("octet_length", ["message_json"]).as("bytes")),
@@ -135,23 +158,61 @@ export function readPendingInputSourceInDatabase(
         }
       }
     } else if (!input.pendingOnly) {
+      let identities = db
+        .selectFrom("transcript_event_identities as identity")
+        .innerJoin("transcript_events as event", (join) =>
+          join
+            .onRef("event.session_id", "=", "identity.session_id")
+            .onRef("event.seq", "=", "identity.seq"),
+        )
+        .leftJoin("session_transcript_active_events as active", (join) =>
+          join
+            .onRef("active.session_id", "=", "identity.session_id")
+            .onRef("active.event_seq", "=", "identity.seq"),
+        )
+        .where("identity.session_id", "=", input.sessionId);
+      const registered = input.registeredRun;
+      if (registered) {
+        identities = identities
+          .where("identity.created_at", ">=", registered.createdAt)
+          .where("identity.created_at", "<=", registered.endedAt)
+          .where(transcriptPredicateSql(database.db, "message_role", "event"), "=", "user")
+          .where("active.message_position", "is not", null);
+        const navigation = transcriptEventNavigationSql(database.db, "event");
+        for (const { key, inputJson } of iterateSqliteQuerySync(
+          database.db,
+          identities
+            .select("identity.message_idempotency_key as key")
+            .select((eb) =>
+              eb
+                .case()
+                .when(jsonNativeFieldsValid(database.db, navigation))
+                .then(projectTranscriptPayloadNavigationSql(database.db, navigation))
+                .else(navigation)
+                .end()
+                .as("inputJson"),
+            )
+            .where("identity.message_idempotency_key", ">=", registered.runId)
+            .where("identity.message_idempotency_key", "<", registered.runId + "\uffff")
+            .where("identity.message_idempotency_key", "!=", input.idempotencyKey),
+        )) {
+          if (
+            !key?.endsWith(":user") ||
+            !matchesPersistedClientRunId(registered.runId, key.slice(0, -":user".length))
+          ) {
+            continue;
+          }
+          const message = readTranscriptEventMessage(JSON.parse(inputJson));
+          if (asOptionalRecord(message?.["__openclaw"])?.steerTargetRunId == null) {
+            return snapshot;
+          }
+        }
+      }
       const transcript = executeSqliteQueryTakeFirstSync(
         database.db,
-        db
-          .selectFrom("transcript_event_identities as identity")
-          .innerJoin("transcript_events as event", (join) =>
-            join
-              .onRef("event.session_id", "=", "identity.session_id")
-              .onRef("event.seq", "=", "identity.seq"),
-          )
-          .leftJoin("session_transcript_active_events as active", (join) =>
-            join
-              .onRef("active.session_id", "=", "identity.session_id")
-              .onRef("active.event_seq", "=", "identity.seq"),
-          )
+        identities
           .select(transcriptEventReadBytesSql("event").as("bytes"))
           .select("active.message_position")
-          .where("identity.session_id", "=", input.sessionId)
           .where("identity.message_idempotency_key", "=", input.idempotencyKey)
           .orderBy("identity.seq", "desc")
           .limit(1),

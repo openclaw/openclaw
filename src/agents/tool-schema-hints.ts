@@ -24,6 +24,20 @@ const NUMERIC_INPUT_BOUNDS = [
   ["exclusiveMinimum", ">"],
   ["exclusiveMaximum", "<"],
 ] as const;
+const STRING_INPUT_LENGTH_BOUNDS = ["minLength", "maxLength"] as const;
+const ARRAY_INPUT_COUNT_BOUNDS = ["minItems", "maxItems"] as const;
+// These annotations do not restrict the values accepted by a schema.
+const SCHEMA_ANNOTATIONS = new Set([
+  "$comment",
+  "title",
+  "description",
+  "default",
+  "examples",
+  "readOnly",
+  "writeOnly",
+  "deprecated",
+]);
+type Projection = "const" | "enum" | "anyOf" | "oneOf";
 const UNSUPPORTED_SHAPE_KEYWORDS = [
   "$ref",
   "$dynamicRef",
@@ -51,7 +65,7 @@ type CompactSchemaLimits = {
   maxChars: number;
   maxDepth: number;
   maxProperties: number;
-  numericInputConstraints: boolean;
+  inputConstraints: boolean;
   declaration?: boolean;
   remainingNodes?: { value: number };
   /** Render only required object keys; set once a hint overflows its budget. */
@@ -62,13 +76,13 @@ const INPUT_LIMITS: CompactSchemaLimits = {
   maxChars: MAX_COMPACT_INPUT_HINT_CHARS,
   maxDepth: MAX_COMPACT_INPUT_DEPTH,
   maxProperties: MAX_COMPACT_INPUT_SCHEMA_PROPERTIES,
-  numericInputConstraints: true,
+  inputConstraints: true,
 };
 const OUTPUT_LIMITS: CompactSchemaLimits = {
   maxChars: MAX_COMPACT_OUTPUT_HINT_CHARS,
   maxDepth: MAX_COMPACT_OUTPUT_DEPTH,
   maxProperties: MAX_COMPACT_OUTPUT_SCHEMA_PROPERTIES,
-  numericInputConstraints: false,
+  inputConstraints: false,
 };
 
 const UNKNOWN_HINT: SchemaHint = { text: "unknown", complete: false };
@@ -81,6 +95,72 @@ function withSupportedShape(schema: Record<string, unknown>, hint: SchemaHint): 
   return UNSUPPORTED_SHAPE_KEYWORDS.some((key) => Object.hasOwn(schema, key))
     ? { ...hint, complete: false }
     : hint;
+}
+
+// A TS union does not express oneOf exclusivity. Prove disjointness only for
+// finite literal arms within the existing literal budget; otherwise defer.
+function hasDisjointLiteralArms(variants: unknown, limit: number): boolean {
+  if (!Array.isArray(variants)) {
+    return false;
+  }
+  if (variants.length === 1) {
+    return true;
+  }
+  const seen = new Set<unknown>();
+  for (const variant of variants) {
+    if (!isRecord(variant)) {
+      return false;
+    }
+    const values = Object.hasOwn(variant, "const") ? [variant.const] : variant.enum;
+    if (!Array.isArray(values) || values.length > limit - seen.size) {
+      return false;
+    }
+    for (const value of values) {
+      if (seen.has(value)) {
+        return false;
+      }
+      seen.add(value);
+    }
+  }
+  return true;
+}
+
+// A value list is not a summary of its sibling assertions. Only claim it is
+// complete when the projection accounts for every non-annotation key. Do not
+// evaluate arbitrary assertions to find out whether they happen to be redundant.
+function isCompleteInputProjection(
+  schema: Record<string, unknown>,
+  projected: Projection,
+  limits: CompactSchemaLimits,
+): boolean {
+  for (const key in schema) {
+    if (!Object.hasOwn(schema, key) || key === projected || SCHEMA_ANNOTATIONS.has(key)) {
+      continue;
+    }
+    if (key === "type") {
+      // Successful literal rendering already bounded and checked the primitive values.
+      const matchesType = (value: unknown) =>
+        schema.type === (value === null ? "null" : typeof value) ||
+        (schema.type === "integer" && Number.isInteger(value));
+      if (
+        (projected === "const" && matchesType(schema.const)) ||
+        (projected === "enum" && Array.isArray(schema.enum) && schema.enum.every(matchesType))
+      ) {
+        continue;
+      }
+    }
+    return false;
+  }
+  return (
+    projected !== "oneOf" ||
+    hasDisjointLiteralArms(schema.oneOf, limits.declaration ? 256 : MAX_COMPACT_ENUM_VALUES)
+  );
+}
+
+function hasUnionOrNegation(schema: Record<string, unknown>): boolean {
+  return (
+    Object.hasOwn(schema, "anyOf") || Object.hasOwn(schema, "oneOf") || Object.hasOwn(schema, "not")
+  );
 }
 
 function normalizeNullableSchemaForHint(
@@ -195,7 +275,13 @@ function compactSchemaUnion(
   if (literalVariants.every((value) => value !== undefined)) {
     const literalUnion = compactLiteralUnion(literalVariants, limits);
     if (literalUnion) {
-      return literalUnion;
+      const incompleteInput =
+        limits.inputConstraints &&
+        variants.some(
+          (variant: Record<string, unknown>) =>
+            !isCompleteInputProjection(variant, "const", limits),
+        );
+      return incompleteInput ? { ...literalUnion, complete: false } : literalUnion;
     }
   }
   if (variants.length > (limits.declaration ? 256 : MAX_COMPACT_UNION_TYPES)) {
@@ -421,7 +507,7 @@ function compactObjectHint(
     }
     if (
       depth === 0 &&
-      limits.numericInputConstraints &&
+      limits.inputConstraints &&
       !requiredOnly &&
       !structurallyIncomplete &&
       optionalKeys.length > 0
@@ -480,19 +566,32 @@ function compactSchemaType(
   if (normalizedNullableSchema !== schema) {
     return compactSchemaType(normalizedNullableSchema, depth, limits);
   }
-  const finish = (hint: SchemaHint) => withSupportedShape(schema, hint);
+  const finish = (hint: SchemaHint, projected?: Projection): SchemaHint =>
+    limits.inputConstraints &&
+    hint.complete &&
+    projected &&
+    !isCompleteInputProjection(schema, projected, limits)
+      ? { ...hint, complete: false }
+      : withSupportedShape(schema, hint);
 
   const schemaUnion = compactSchemaUnion(schema, depth, limits);
   if (schemaUnion) {
-    return finish(schemaUnion);
+    return finish(schemaUnion, Object.hasOwn(schema, "anyOf") ? "anyOf" : "oneOf");
   }
   const literal = renderPrimitive(schema.const, limits.maxChars);
   if (literal !== undefined) {
-    return finish(completeHint(literal));
+    return finish(completeHint(literal), "const");
   }
   const enumUnion = compactLiteralUnion(schema.enum, limits);
   if (enumUnion) {
-    return finish(enumUnion);
+    return finish(enumUnion, "enum");
+  }
+  // A base type is at most a best-effort hint if its literal list did not fit.
+  if (
+    limits.inputConstraints &&
+    (Object.hasOwn(schema, "const") || Object.hasOwn(schema, "enum"))
+  ) {
+    return { text: shallowSchemaType(schema), complete: false };
   }
 
   const type = schema.type;
@@ -512,10 +611,10 @@ function compactSchemaType(
     );
   }
   if (type === "integer" || type === "number") {
-    if (!limits.numericInputConstraints) {
+    if (!limits.inputConstraints && !limits.declaration) {
       return finish(completeHint("number"));
     }
-    // Inputs need valid argument ranges; output hints retain their existing shapes.
+    // Full declarations retain numeric annotations in both directions; compact outputs omit them.
     const constraints = type === "integer" ? ["integer"] : [];
     for (const [key, operator] of NUMERIC_INPUT_BOUNDS) {
       const bound = schema[key];
@@ -532,9 +631,30 @@ function compactSchemaType(
     );
   }
   if (type === "array") {
+    const constraints: string[] = [];
+    if (limits.inputConstraints) {
+      for (const key of ARRAY_INPUT_COUNT_BOUNDS) {
+        const bound = schema[key];
+        if (bound === undefined) {
+          continue;
+        }
+        if (typeof bound !== "number" || !Number.isInteger(bound) || bound < 0) {
+          return UNKNOWN_HINT;
+        }
+        constraints.push(`${key} ${bound}`);
+      }
+      if (Object.hasOwn(schema, "uniqueItems")) {
+        if (typeof schema.uniqueItems !== "boolean") {
+          return UNKNOWN_HINT;
+        }
+        if (schema.uniqueItems) {
+          constraints.push("uniqueItems");
+        }
+      }
+    }
     const itemHint = compactSchemaType(schema.items, depth + 1, limits);
     return finish({
-      text: `Array<${itemHint.text}>`,
+      text: `Array<${itemHint.text}>${constraints.length > 0 ? ` /* ${constraints.join(", ")} */` : ""}`,
       complete: itemHint.complete,
       overflowed: itemHint.overflowed,
     });
@@ -542,7 +662,41 @@ function compactSchemaType(
   if (type === "object") {
     return finish(compactObjectHint(schema, depth + 1, limits));
   }
-  if (type === "string" || type === "boolean" || type === "null") {
+  if (type === "string") {
+    if (!limits.inputConstraints) {
+      return finish(completeHint(type));
+    }
+    const constraints: string[] = [];
+    for (const key of STRING_INPUT_LENGTH_BOUNDS) {
+      const bound = schema[key];
+      if (bound === undefined) {
+        continue;
+      }
+      if (typeof bound !== "number" || !Number.isInteger(bound) || bound < 0) {
+        return UNKNOWN_HINT;
+      }
+      constraints.push(`${key} ${bound}`);
+    }
+    if (Object.hasOwn(schema, "pattern")) {
+      if (typeof schema.pattern !== "string") {
+        return UNKNOWN_HINT;
+      }
+      // JSON leaves "/" unescaped, so a raw */ would close the annotation comment early;
+      // \/ is an equivalent JSON escape that keeps the pattern readable and intact.
+      const rendered = JSON.stringify(schema.pattern).replaceAll("*/", "*\\/");
+      if (rendered.length > (limits.declaration ? limits.maxChars : MAX_COMPACT_ENUM_CHARS)) {
+        return UNKNOWN_HINT;
+      }
+      constraints.push(`pattern ${rendered}`);
+    }
+    const hint = completeHint(
+      `string${constraints.length > 0 ? ` /* ${constraints.join(", ")} */` : ""}`,
+    );
+    // Formats are enforced on draft-07 inputs but have no faithful compact rendering,
+    // so keep the describe fallback instead of claiming completeness.
+    return finish(Object.hasOwn(schema, "format") ? { ...hint, complete: false } : hint);
+  }
+  if (type === "boolean" || type === "null") {
     return finish(completeHint(type));
   }
   return UNKNOWN_HINT;
@@ -551,12 +705,15 @@ function compactSchemaType(
 /** Full bounded declaration from the same schema as the compact hints.
  * Unsupported shapes remain unknown; runtime validation still owns constraints.
  */
-export function toolSchemaDeclaration(schema: unknown): string {
+export function toolSchemaDeclaration(
+  schema: unknown,
+  direction: "input" | "output" = "output",
+): string {
   const limits: CompactSchemaLimits = {
     maxChars: MAX_TOOL_SCHEMA_DECLARATION_CHARS,
     maxDepth: 12,
     maxProperties: 256,
-    numericInputConstraints: true,
+    inputConstraints: direction === "input",
     declaration: true,
     remainingNodes: { value: 4096 },
   };
@@ -590,9 +747,10 @@ export function compactCompleteToolInputHint(schema: unknown): string | undefine
   if (
     !isRecord(schema) ||
     schema.type !== "object" ||
-    ["anyOf", "oneOf", "not", ...UNSUPPORTED_SHAPE_KEYWORDS].some((key) =>
-      Object.hasOwn(schema, key),
-    )
+    Object.hasOwn(schema, "const") ||
+    Object.hasOwn(schema, "enum") ||
+    hasUnionOrNegation(schema) ||
+    UNSUPPORTED_SHAPE_KEYWORDS.some((key) => Object.hasOwn(schema, key))
   ) {
     return undefined;
   }

@@ -48,6 +48,7 @@ function catalogPublicationContent(catalog: ModelCatalogSnapshot) {
     // Workers can observe auth changes before the parent gets a store publication.
     auth: auth && {
       modes: auth.authModes,
+      oauthRefreshProviders: auth.oauthRefreshProviders,
       labels: auth.providerAuthLabels,
       metadata: runtimeAuthMetadataState(auth.authStore),
     },

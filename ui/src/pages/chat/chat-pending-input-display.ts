@@ -3,7 +3,7 @@ import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
 import { CHAT_PENDING_INPUT_MESSAGE_PREFIX } from "../../../../packages/gateway-protocol/src/schema/chat-history-constants.js";
 import type { ChatPendingInputsPage } from "../../../../packages/gateway-protocol/src/schema/logs-chat.js";
 import { readPersistedMediaFacts } from "../../../../src/media/media-facts.js";
-import { messageSubagentCompletions } from "../../../../src/shared/subagent-completion.js";
+import { isSubagentCompletionMessage } from "../../../../src/shared/subagent-completion.js";
 import type { ChatItem, ChatQueueDisplayItem } from "../../lib/chat/chat-types.ts";
 import { readChatThreadMessageIdentity } from "../../lib/chat/history-message-identity.ts";
 import { prepareChatMessageRender } from "../../lib/chat/message-display.ts";
@@ -60,7 +60,7 @@ export function preparePendingInputQueueItems(
           (input.state === "cancelled" && input.endCause === "revoked")) &&
         input.runId &&
         asNullableRecord(input.message)?.display !== false &&
-        !messageSubagentCompletions(input.message).length,
+        !isSubagentCompletionMessage(input.message),
     )
     .toSorted((left, right) => left.acceptedAt - right.acceptedAt)
     .map<ChatQueueDisplayItem>((input) => {

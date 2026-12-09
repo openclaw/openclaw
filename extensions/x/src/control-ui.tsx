@@ -105,9 +105,8 @@ const mountXReplies: ControlUiView = (container, initialContext) => {
     notice = "";
     publish();
     const pending = (async () => {
-      let result: XAllowlistSnapshot | undefined;
       try {
-        result = await host.request<XAllowlistSnapshot>(method, {
+        const result = await host.request<XAllowlistSnapshot>(method, {
           ...(selectedAccount ? { accountId: selectedAccount } : {}),
           ...params,
         });
@@ -135,7 +134,7 @@ const mountXReplies: ControlUiView = (container, initialContext) => {
       } finally {
         if (isCurrent(id)) {
           busy = false;
-          publish(result);
+          publish();
         }
       }
     })();
@@ -576,26 +575,25 @@ const mountXReplies: ControlUiView = (container, initialContext) => {
     );
   }
 
-  function publish(nextSnapshot?: XAllowlistSnapshot) {
+  function publish() {
     if (!disposed) {
-      setView((current) => {
-        if (nextSnapshot && current.snapshot?.accountId === nextSnapshot.accountId) {
+      setView((draft) => {
+        if (snapshot && draft.snapshot?.accountId === snapshot.accountId) {
           // These are the identities of account, manual, and GitHub rows in this snapshot.
           reconcile(
-            nextSnapshot,
+            snapshot,
             (row: SnapshotIdentityFields) => row.accountId ?? row.userId ?? row.xUserId,
-          )(current.snapshot);
+          )(draft.snapshot);
+        } else {
+          draft.snapshot = snapshot;
         }
-        return {
-          accountId,
-          snapshot,
-          username,
-          busy,
-          notice,
-          connected: host.connection.connected,
-          canAdmin: host.connection.canAdmin,
-          locale: host.locale,
-        };
+        draft.accountId = accountId;
+        draft.username = username;
+        draft.busy = busy;
+        draft.notice = notice;
+        draft.connected = host.connection.connected;
+        draft.canAdmin = host.connection.canAdmin;
+        draft.locale = host.locale;
       });
     }
   }

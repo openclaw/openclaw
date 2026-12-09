@@ -13,10 +13,25 @@ import {
   loadOlderChatHistoryPage,
   requestSharedHistory,
 } from "./chat-history-request.ts";
+import {
+  ChatHistoryInterruptedError,
+  describeChatHistoryLoadFailure,
+  isRetryableChatReadError,
+} from "./chat-history-retry.ts";
 import { getChatHistoryLoadState, isChatHistoryRetrying } from "./chat-history-state.ts";
 import { loadChatHistory } from "./chat-history.ts";
 import { makeChatHost } from "./chat-host.test-support.ts";
 import { cacheChatSessionSnapshot, readChatMessagesFromCache } from "./session-message-cache.ts";
+
+it("keeps interrupted selection recovery distinct from automatic read retry", () => {
+  const interrupted = new ChatHistoryInterruptedError();
+  expect(describeChatHistoryLoadFailure(interrupted)).toEqual({
+    message: interrupted.message,
+    retryMessage: true,
+  });
+  expect(isRetryableChatReadError(interrupted, "chat.history")).toBe(false);
+  expect(describeChatHistoryLoadFailure(new Error(interrupted.message)).retryMessage).toBe(false);
+});
 
 let historyClient: GatewayBrowserClient | undefined;
 // These deadlines start at RPC dispatch; cold module lifetime has separate held-load controls.
@@ -326,6 +341,17 @@ describe("shared chat history transient recovery", () => {
     }
     reply((joined ? obsolete : reads()[2]!).id, [joined ? "current" : "fresh"]);
     await expect(replacement).resolves.toEqual({ messages: [joined ? "current" : "fresh"] });
+  });
+
+  it("keeps an older-page deadline retryable when it expires during backoff", async () => {
+    const request = vi.fn().mockRejectedValue(requestError("UNAVAILABLE", "Busy", true, 120_000));
+    const state = makeChatHost({ requestHandlers: { "chat.history": request } });
+    const read = loadOlderChatHistoryPage(state, { cursor: "older-80" }).catch(
+      (error: unknown) => error,
+    );
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(isRetryableChatReadError(await read, "chat.history")).toBe(true);
+    expect(request).toHaveBeenCalledOnce();
   });
 
   it("expires staggered readers before a long server hint", async () => {

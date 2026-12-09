@@ -24,6 +24,8 @@ What the Notifications page controls depends on where you opened it:
 
 The macOS app deliberately uses the native permission flow instead of browser push. That is the notification system your Mac already respects.
 
+If a notification action fails, a brief notice appears in the Control UI with a next step when the cause is known. If OpenClaw can’t confirm a change that already started, check the last confirmed settings before trying again.
+
 ## Enable browser notifications
 
 The Control UI asks for notification permission automatically the first time you send a chat message when your current Gateway access permits browser notification setup. That includes sends from **New Session** or **Start in background**. The prompt appears once per browser and origin. **Settings → Notifications** remains the manual path for enabling or repairing notifications, including after you deny the automatic prompt.

@@ -43,7 +43,6 @@ import {
   loadSessionStoreRuntime,
 } from "../command/runtime-loaders.js";
 import { runOutsidePreparedModelRuntimePluginGenerationScope } from "../prepared-model-runtime-generation-scope.js";
-import type { CompactionRequestBudget } from "../sessions/compaction/preparation.types.js";
 import { createSessionMaintenanceOwner } from "./coordinator.js";
 
 const log = createSubsystemLogger("agents/session-maintenance");
@@ -64,8 +63,6 @@ export type SessionMaintenanceRequest = {
   lifecycleGeneration: string;
   startedAt: number;
   oneShotCliRun?: boolean;
-  agentHarnessId?: string;
-  compactionRequestBudget?: CompactionRequestBudget;
 };
 
 /** Prepare the original complete source cohort before handing data to the synchronous scheduler. */
@@ -127,6 +124,7 @@ export function createSessionMaintenanceFollowup(params: {
     | "conversationToolPolicy"
     | "requesterOrigin"
     | "operatorProfileId"
+    | "sessionUserProfileId"
     | "conversationId"
     | "messageThreadId"
     | "groupId"
@@ -169,6 +167,7 @@ export function createSessionMaintenanceFollowup(params: {
       conversationToolPolicy: run.conversationToolPolicy,
       requesterOrigin: run.requesterOrigin,
       operatorProfileId: run.operatorProfileId,
+      sessionUserProfileId: run.sessionUserProfileId,
       conversationId: run.conversationId,
       messageThreadId: run.messageThreadId,
       groupId: run.groupId,
@@ -377,7 +376,7 @@ export function scheduleSessionMaintenance(
                               const memory = await loadAgentRunnerMemoryRuntime();
                               followupRun.run.timeoutMs = budget.remainingMs();
                               assertTurnCurrent();
-                              const flushed = await memory.runMemoryFlushIfNeeded({
+                              await memory.runMemoryFlushIfNeeded({
                                 cfg: prepared.cfg,
                                 followupRun,
                                 promptForEstimate: "",
@@ -392,34 +391,8 @@ export function scheduleSessionMaintenance(
                                 replyOperation: operation,
                                 abortSignal: operationSignal,
                               });
-                              // Flush reports aborted attempts as failed outcomes; cancellation still forbids compaction.
+                              // Flush reports aborted attempts as failed outcomes; cancellation still applies.
                               assertTurnCurrent();
-                              entry = flushed.sessionEntry ?? entry;
-                              followupRun.run.sessionId = entry.sessionId;
-                              followupRun.run.timeoutMs = budget.remainingMs();
-                              assertTurnCurrent();
-                              await memory.runSessionCompactionIfNeeded({
-                                cfg: prepared.cfg,
-                                followupRun,
-                                promptForEstimate: "",
-                                // The completed user is canonical history; do not reserve its input twice.
-                                compactionRequestBudget: request.compactionRequestBudget
-                                  ? { ...request.compactionRequestBudget, pendingTokens: 0 }
-                                  : undefined,
-                                sessionEntry: entry,
-                                sessionStore,
-                                sessionKey,
-                                runtimePolicySessionKey:
-                                  prepared.runtimePolicySessionKey ?? sessionKey,
-                                storePath: prepared.storePath,
-                                defaultModel: followupRun.run.model,
-                                agentHarnessId: request.agentHarnessId,
-                                abortSignal: operationSignal,
-                                authorize: () => {
-                                  assertTurnCurrent();
-                                  return true;
-                                },
-                              });
                             });
                           } finally {
                             admission.release();

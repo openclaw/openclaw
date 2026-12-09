@@ -9,6 +9,7 @@ import {
   type MessageInjectionRuntimeReason,
 } from "../../../auto-reply/reply/message-injection-authority.js";
 import { toErrorObject } from "../../../infra/errors.js";
+import type { UserMessage } from "../../../llm/types.js";
 import { hasPromptImageInput } from "../../../media/prompt-image-input.js";
 import type { ReplyBackendMessageInjectionV2 } from "../../../sessions/session-controller.backend-contracts.js";
 import { runBestEffortCallback } from "../../embedded-agent-subscribe.callback.js";
@@ -27,6 +28,13 @@ import type {
   EmbeddedAgentQueueMessageOptions,
   EmbeddedAgentQueueMessageResult,
 } from "../run-state.js";
+import { SESSIONS_YIELD_ABORT_REASON } from "./attempt-sessions-yield.js";
+import type { EmbeddedAttemptSteeringAdmission } from "./attempt-steering-admission.js";
+
+type SteeringClosure = Pick<
+  EmbeddedAttemptSteeringAdmission,
+  "closedSignal" | "withdrawnYieldMail"
+>;
 
 type EmbeddedAgentActiveSessionSteerTarget = {
   agent?: Partial<
@@ -93,6 +101,7 @@ function notifyQueueObserver(callback: (() => void) | undefined): void {
 async function cancelQueuedSteeringMessage(
   activeSession: EmbeddedAgentActiveSessionSteerTarget,
   queueIdentity: string,
+  withdrawnYieldMail?: UserMessage[],
 ): Promise<boolean> {
   const cancelSteeringMessage = activeSession.agent?.cancelSteeringMessage;
   if (!cancelSteeringMessage) {
@@ -114,6 +123,9 @@ async function cancelQueuedSteeringMessage(
     // leave the same user turn eligible for both the old queue and its replay.
     log.warn(`failed to retire queued steering display entry: ${String(error)}`);
   }
+  if (message.role === "user") {
+    withdrawnYieldMail?.push(message);
+  }
   return true;
 }
 
@@ -129,7 +141,7 @@ async function steerWithTranscriptLifecycle(
   canInject?: () => boolean,
   prepareInjection?: () => Promise<void>,
   onAccepted?: () => void,
-  closedSignal?: AbortSignal,
+  admission?: SteeringClosure,
 ): Promise<void> {
   const {
     abortSignal,
@@ -143,6 +155,7 @@ async function steerWithTranscriptLifecycle(
     currentInboundContext,
     queueIdentity = crypto.randomUUID(),
   } = options;
+  const closedSignal = admission?.closedSignal;
   const timeoutMs = options.deliveryTimeoutMs;
   await new Promise<void>((resolve, reject) => {
     let settled = false;
@@ -187,7 +200,15 @@ async function steerWithTranscriptLifecycle(
       acceptanceOpen = false;
       // Cancellation is best-effort but must finish before rejecting so callers
       // do not return while a stale queued message can leak into the next turn.
-      cancellation ??= cancelQueuedSteeringMessage(activeSession, queueIdentity).then(
+      const yieldMail =
+        runtimeReason === "steering_closed" &&
+        accepted &&
+        waitForTranscriptCommit === false &&
+        admission?.closedSignal.reason === SESSIONS_YIELD_ABORT_REASON &&
+        userTurnTranscriptRecorder?.message?.provenance?.sourceTool === "sessions_send"
+          ? admission.withdrawnYieldMail
+          : undefined;
+      cancellation ??= cancelQueuedSteeringMessage(activeSession, queueIdentity, yieldMail).then(
         async (removed) => {
           if (!removed) {
             // Queue installation precedes admission cleanup. A missing message
@@ -399,7 +420,7 @@ export async function steerActiveSessionWithOptionalDeliveryWait(
   authority?: Parameters<typeof claimPendingAgentQuestionAnswer>[0]["authority"],
   prepareInjection?: () => Promise<void>,
   onAccepted?: () => void,
-  closedSignal?: AbortSignal,
+  admission?: SteeringClosure,
 ): Promise<void | EmbeddedAgentQueueMessageResult> {
   const isInboundUserMessage = options?.isInboundUserMessage === true;
   const mayAnswerPendingQuestion = options?.allowPendingUserInputAnswer !== false;
@@ -465,7 +486,7 @@ export async function steerActiveSessionWithOptionalDeliveryWait(
       canInject,
       prepareInjection,
       onAccepted,
-      closedSignal,
+      admission,
     );
   } catch (error) {
     if (error instanceof EmbeddedSteeringAcceptedUnconfirmedError) {

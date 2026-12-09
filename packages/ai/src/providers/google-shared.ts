@@ -119,8 +119,7 @@ export function buildGoogleGenerateContentParams<T extends GoogleApiType>(
     ),
     tools: context.tools,
     replay: "signed-parts",
-    requiresToolCallSignature:
-      model.provider !== "google-gemini-cli" && isGoogleGemini3ThinkingLevelModel(model.id),
+    requiresToolCallSignature: model.provider !== "google-gemini-cli",
   });
 
   const config: GenerateContentConfig = {

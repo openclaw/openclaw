@@ -152,7 +152,7 @@ export async function waitForNodeRunnerAvailability(
     getIssue?: (nodeId: string) => NodeRunnerInventoryIssue | undefined;
   },
   nodeId: string,
-  options: { signal: AbortSignal; assertCurrent: () => void },
+  options: { signal: AbortSignal; assertCurrent: () => void; afterConnId?: string },
 ): Promise<void> {
   let changed = createDeferredCore();
   const unsubscribe = publisher.subscribe(nodeId, () => changed.resolve());
@@ -168,7 +168,7 @@ export async function waitForNodeRunnerAvailability(
         options.signal,
       );
       assertCurrent();
-      if (node && transport.isCurrent(node)) {
+      if (node && node.connId !== options.afterConnId && transport.isCurrent(node)) {
         return;
       }
       const issue = transport.getIssue?.(nodeId);

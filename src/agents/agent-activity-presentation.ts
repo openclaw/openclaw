@@ -90,13 +90,18 @@ export function projectAgentActivityItem<
     return { ...item, status: "failed" };
   }
   const args = asRecord(facts.args);
-  // The internal source sink reports sent only after delivery; an intended destination
-  // or a dry-run sourceReply payload does not mean there is a visible duplicate.
+  // Keep pending sends visible. The external route identifies the conversation,
+  // but only its complete delivery receipt confirms the send.
+  const delivery = asRecord(details?.messageDelivery);
   const sourceReply =
     name === "message" &&
     item.status === "completed" &&
-    details?.sourceReplySink === "internal-ui" &&
-    details.deliveryStatus === "sent";
+    ((details?.sourceReplySink === "internal-ui" && details.deliveryStatus === "sent") ||
+      (args?.action === "send" &&
+        args.dryRun !== true &&
+        details?.sourceReplyRoute === "current-source" &&
+        delivery?.status === "settled" &&
+        delivery.partialDelivery === false));
   const routine =
     facts.nativeOperation === "wait" ||
     facts.nativeOperation === "process.poll" ||

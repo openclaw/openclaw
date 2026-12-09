@@ -1,14 +1,16 @@
 import { i18n, t } from "../i18n/index.ts";
+import { registerUpdateToastEnglish } from "../i18n/locales/en-update-toast.ts";
+import { registerEnglishCatalog } from "../lib/reactive/i18n.ts";
 import { showToast, type ToastSeverity } from "../lib/toast.ts";
 import type { ApplicationGateway } from "./gateway.ts";
 import { isNativeMobileHost } from "./native-web-chrome.ts";
 import type { ApplicationOverlays } from "./overlays-types.ts";
+import { resolveKnownUpdateGuidance } from "./update-overlay-helpers.ts";
 
 /** The overlay owner reconciles the ledger on reconnect; the toast only presents its receipt. */
 export function bindUpdateToast(
   gateway: ApplicationGateway,
   overlays: ApplicationOverlays,
-  openDetails: () => void,
 ): () => void {
   if (isNativeMobileHost()) {
     return () => {};
@@ -21,6 +23,7 @@ export function bindUpdateToast(
       current = undefined;
       return;
     }
+    registerEnglishCatalog(registerUpdateToastEnglish);
     const running = run.status === "running";
     const waiting = running && run.phase === "requested";
     const reconnecting = running && gateway.snapshot.phase !== "connected";
@@ -28,10 +31,13 @@ export function bindUpdateToast(
     const message = reconnecting ? t("updates.dialog.reconnecting") : t(`updates.run.toast.${key}`);
     const description = reconnecting
       ? t("updates.run.reconnecting")
-      : running && !waiting
-        ? t(`updates.run.phase.${run.phase}`)
-        : undefined;
-    const actionLabel = running ? undefined : t("updates.run.toast.details");
+      : running
+        ? waiting
+          ? undefined
+          : t(`updates.run.phase.${run.phase}`)
+        : run.status === "succeeded"
+          ? undefined
+          : (resolveKnownUpdateGuidance(run.reason) ?? t("updates.run.toast.reviewOutcome"));
     const severity: ToastSeverity = running
       ? "progress"
       : run.status === "succeeded"
@@ -39,7 +45,7 @@ export function bindUpdateToast(
         : run.status === "failed"
           ? "error"
           : "warning";
-    const copyKey = JSON.stringify([message, description, actionLabel, severity]);
+    const copyKey = JSON.stringify([message, description, severity]);
     if (current?.runId !== run.runId) {
       current?.controller.abort();
       current = { runId: run.runId, controller: new AbortController(), copyKey: "" };
@@ -53,10 +59,8 @@ export function bindUpdateToast(
       message,
       description,
       severity,
-      actionLabel,
-      onAction: actionLabel ? openDetails : undefined,
       placement: "top-right",
-      durationMs: null,
+      durationMs: running || run.status === "succeeded" ? null : 10_000,
       dismissible: !running,
       dedupeKey: run.runId,
       signal: receipt.controller.signal,
@@ -65,7 +69,7 @@ export function bindUpdateToast(
           !running &&
           !receipt.controller.signal.aborted &&
           current === receipt &&
-          (reason === "dismiss" || reason === "action")
+          reason === "dismiss"
         ) {
           overlays.acknowledgeUpdateRun();
         }

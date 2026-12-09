@@ -89,6 +89,8 @@ export type SqliteWorkerBackend<Operations extends SqliteWorkerOperations> = {
 export type SqliteWorkerCloseReceipt = {
   identity: DatabasePathIdentity;
   incarnation: string;
+  /** A healthy native writer released its lease with its final TRUNCATE still blocked. */
+  checkpointIncomplete?: true;
   checkpoint?: SqliteWalCheckpointSnapshot;
 };
 

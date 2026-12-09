@@ -102,8 +102,7 @@ struct ChatUserMessageStatus: View {
     }
 }
 
-/// An attachment of a user message on its way out: an indeterminate ring while it uploads (the
-/// send is one Gateway frame, so there is no real progress to show).
+/// An attachment on its way out. The ring covers transfer and message admission.
 struct ChatAttachmentSendOverlay: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     let send: ChatUserSendPresentation

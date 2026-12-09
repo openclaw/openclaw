@@ -35,6 +35,7 @@ import {
   isClaudeToolResultBlockType,
   isClaudeToolUseBlockType,
 } from "../cli-output-records.js";
+import { readCliMcpReplay } from "../cli-runner/completion-mcp-startup.js";
 import { cliBackendLog } from "../cli-runner/log.js";
 import { resolveClaudeCliProjectDirForWorkspace } from "./claude-cli-project-dir.js";
 import type { AgentCommandOpts } from "./types.js";
@@ -469,11 +470,23 @@ export function resolveCompletionToolPolicy(params: {
   completionNeedsMessageDelivery: boolean;
 }) {
   const { run, completionNeedsMessageDelivery, isSubagentAnnounceHandoff } = params;
+  const cliMcpReplay =
+    params.trustedSubagentAnnounceHandoff &&
+    params.isCliExecutionProvider &&
+    run.opts.privateCompletion &&
+    run.opts.toolsAllow === undefined &&
+    run.opts.trustedInternalHandoff
+      ? readCliMcpReplay(
+          run.opts.trustedInternalHandoff,
+          run.sessionEntry,
+          params.cliExecutionProvider,
+        )
+      : undefined;
   const completionRetainsRequesterTools =
     params.trustedSubagentAnnounceHandoff &&
     !params.isRawModelRun &&
     (!params.isCliExecutionProvider ||
-      (isClaudeCliProvider(params.cliExecutionProvider) &&
+      ((isClaudeCliProvider(params.cliExecutionProvider) || cliMcpReplay !== undefined) &&
         run.sessionEntry?.execHost !== "node" &&
         !run.opts.trustedInternalHandoff?.settleBatch &&
         !messageToolOwnsVisibleReply(run.opts))) &&
@@ -492,5 +505,10 @@ export function resolveCompletionToolPolicy(params: {
     (isSubagentAnnounceHandoff &&
       !completionRetainsRequesterTools &&
       !completionNeedsMessageDelivery);
-  return { completionRetainsRequesterTools, runtimeToolsAllow, disableTools };
+  return {
+    completionRetainsRequesterTools,
+    runtimeToolsAllow,
+    disableTools,
+    cliMcpReplay: completionRetainsRequesterTools ? cliMcpReplay : undefined,
+  };
 }

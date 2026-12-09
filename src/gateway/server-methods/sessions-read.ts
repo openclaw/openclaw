@@ -195,7 +195,10 @@ export const sessionReadHandlers: GatewayRequestHandlers = {
                       projection: "list",
                     })
                   ).entries
-                : readSessionEntrySummariesInWorker(target),
+                : readSessionEntrySummariesInWorker({
+                    ...target,
+                    fields: ["createdActor", "visibility", "incognito", "lifecycleRevision"],
+                  }),
             ),
           )
         : undefined;

@@ -155,13 +155,10 @@ function storedJob(id) {
   return readDatabase(path.join(state, "state/openclaw.sqlite"), (db) => {
     const row = db.prepare("SELECT job_json FROM cron_jobs WHERE job_id = ?").get(id);
     assert(row, "expected the original job row");
-    const { inferenceBinding, name, enabled, schedule, payload, agentId, sessionTarget, delivery } =
-      JSON.parse(row.job_json);
-    return {
-      settings: { name, enabled, schedule, payload, agentId, sessionTarget, delivery },
-      profile: inferenceBinding?.profileId ?? null,
-      source: inferenceBinding?.source ?? null,
-    };
+    const { name, enabled, schedule, payload, agentId, sessionTarget, delivery } = JSON.parse(
+      row.job_json,
+    );
+    return { settings: { name, enabled, schedule, payload, agentId, sessionTarget, delivery } };
   });
 }
 async function occurrence(id) {
@@ -267,7 +264,6 @@ try {
   assert.equal(before.status, "ok");
   await stop(old);
   const original = storedJob(job.id);
-  assert.equal(original.profile, null);
   if (latestStable && mode === "stored") {
     // Retain a successful key-only run before introducing an eligible stored account.
     await saveAccount();
@@ -305,10 +301,6 @@ try {
   assert.equal(installed, commit);
   const upgraded = storedJob(job.id);
   assert.deepEqual(upgraded.settings, original.settings);
-  assert.equal(
-    upgraded.profile,
-    mode === "stored" ? "proof:fixture" : mode === "literal" ? "proof:default" : null,
-  );
   await fs.writeFile(requestLog, "");
   updatedGateway ??= await gateway("new-gateway");
   const retained = JSON.parse(
@@ -323,40 +315,6 @@ try {
   const requests = (await fs.readFile(requestLog, "utf8"))
     .split("\n")
     .filter((line) => line.includes("upgrade-event-fixture")).length;
-  let recovery;
-  if (mode === "literal" || mode === "env-ref") {
-    let command = `openclaw automations edit ${job.id} --model proof/proof-model@proof:default`;
-    if (mode === "env-ref") {
-      // Introducing a stored account later exercises manual recovery without an intervening Doctor.
-      await stop(updatedGateway);
-      await saveAccount("proof:default");
-      await call(["config", "set", "models.providers.proof.apiKey", "proof:default"]);
-      await gateway("stored-account-gateway");
-      const refusal = await occurrence(job.id);
-      assert.equal(refusal.status, "error");
-      assert(refusal.error.includes(`Record the account with ${command}.`), refusal.error);
-      command = refusal.error.match(/Record the account with (.+?)\. For eligible/u)[1];
-    }
-    await call(command.split(" ").slice(1));
-    await fs.writeFile(requestLog, "");
-    const repaired = await occurrence(job.id);
-    assert.equal(repaired.status, "ok", repaired.error);
-    const persisted = storedJob(job.id);
-    assert.deepEqual(persisted.settings, original.settings);
-    assert.equal(persisted.profile, "proof:default");
-    assert.equal(persisted.source, "user");
-    const recoveryRequests = (await fs.readFile(requestLog, "utf8"))
-      .split("\n")
-      .filter((line) => line.includes("upgrade-event-fixture")).length;
-    assert.equal(recoveryRequests, 1);
-    recovery = {
-      command,
-      status: repaired.status,
-      profile: persisted.profile,
-      source: persisted.source,
-      requests: recoveryRequests,
-    };
-  }
   let fresh;
   if (mode === "literal") {
     await stop(updatedGateway);
@@ -389,7 +347,6 @@ try {
         "--json",
       ]),
     );
-    assert.equal(storedJob(reminder.id).profile, null);
     const runWithAccount = async (id, expected) => {
       accountHits.length = 0;
       const result = await occurrence(id);
@@ -401,27 +358,22 @@ try {
     await stop(gw);
     await call(["doctor", "--fix", "--non-interactive"]);
     await gateway("after-repeat-doctor");
-    assert.equal(storedJob(reminder.id).profile, null);
     await runWithAccount(reminder.id, "other");
-    await runWithAccount(job.id, "default");
+    await runWithAccount(job.id, "other");
     fresh = {
       id: reminder.id,
-      profileAfterDoctor: storedJob(reminder.id).profile,
       accounts: ["default", "other"],
-      repairedAccount: "default",
+      upgradedAccount: "other",
     };
   }
   console.log(
     JSON.stringify({
       fresh,
-      recovery,
       version,
       mode,
       installed,
       jobId: job.id,
       settings: upgraded.settings,
-      profileBefore: original.profile,
-      profileAfter: upgraded.profile,
       retainedRun: { runId: retained.runId, runAtMs: retained.runAtMs, status: retained.status },
       before: before.status,
       after: after.status,

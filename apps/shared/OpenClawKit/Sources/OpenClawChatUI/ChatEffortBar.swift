@@ -275,7 +275,7 @@ extension OpenClawChatThinkingLevelOption {
         case "medium": String(localized: "Medium")
         case "high": String(localized: "High")
         case "xhigh": String(localized: "Extra high")
-        case "max": String(localized: "Maximum")
+        case "max": String(localized: "Max")
         case "ultra": String(localized: "Ultra")
         default:
             (fallback?.trimmedNonEmpty ?? id).prefix(1).uppercased() + (fallback?.trimmedNonEmpty ?? id).dropFirst()

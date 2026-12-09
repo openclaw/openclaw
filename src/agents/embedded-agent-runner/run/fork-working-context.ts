@@ -1,6 +1,5 @@
 import { selectBoundedContextStart } from "../../../config/sessions/session-bounded-context-selection.js";
 import { resolveEffectiveCompactionReserveTokens } from "../../agent-compaction-constants.js";
-import { PROJECTED_PROMPT_UPDATE } from "../../embedded-agent-helpers/turns.js";
 import type { AgentMessage } from "../../runtime/index.js";
 import type { CompactionRequestBudget } from "../../sessions/compaction/preparation.types.js";
 import {
@@ -15,9 +14,7 @@ const copied = Symbol("fork-working-context");
 
 function isConversationRow(message: AgentMessage) {
   return (
-    (message.role === "user" &&
-      !message.operatorMessage &&
-      !(PROJECTED_PROMPT_UPDATE in message)) ||
+    (message.role === "user" && !message.operatorMessage) ||
     message.role === "assistant" ||
     message.role === "toolResult"
   );

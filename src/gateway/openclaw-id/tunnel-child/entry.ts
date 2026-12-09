@@ -102,6 +102,7 @@ async function serve(
     endpoint = await binding.bind({
       secretKey: key,
       relayUrl: start.relayUrl,
+      ...(start.relayUrls ? { relayUrls: start.relayUrls } : {}),
       alpns: [TUNNEL_ALPN_BYTES],
       ...(start.bindAddr ? { bindAddr: start.bindAddr } : {}),
     });
@@ -121,18 +122,26 @@ async function serve(
     forwardedProto: start.forwardedProto,
     log,
     onConnectionsChanged: (connections) =>
-      send({ type: "state", relayOnline, connections, relayDenied }),
+      send({ type: "state", relayOnline, connections, relayDenied, relayUrl }),
   });
+  let relayUrl = start.relayUrl;
   let relayOnline = false;
   let relayDenied: string | null = null;
   const report = () =>
-    send({ type: "state", relayOnline, connections: server.connectionCount(), relayDenied });
-  followHomeRelay(endpoint, ({ online, denied }) => {
+    send({
+      type: "state",
+      relayOnline,
+      connections: server.connectionCount(),
+      relayDenied,
+      relayUrl,
+    });
+  followHomeRelay(endpoint, ({ online, denied, url }) => {
     if (denied !== null && relayDenied === null) {
       log(`relay refused this endpoint: ${denied}`);
     } else if (online && !relayOnline) {
       log("relay online");
     }
+    relayUrl = url ?? relayUrl;
     relayOnline = online;
     relayDenied = denied;
     report();
@@ -170,7 +179,7 @@ function followHomeRelay(endpoint: IrohEndpoint, onChange: (state: RelayState) =
     let state: RelayState = { online: false, denied: null };
     for (let list = await watcher.next(); list; list = await watcher.next()) {
       const next = nextRelayState(state, list);
-      if (next.online !== state.online || next.denied !== state.denied) {
+      if (next.online !== state.online || next.denied !== state.denied || next.url !== state.url) {
         state = next;
         onChange(state);
       }

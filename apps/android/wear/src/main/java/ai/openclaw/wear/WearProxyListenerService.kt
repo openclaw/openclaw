@@ -32,8 +32,8 @@ class WearProxyListenerService : WearableListenerService() {
           path = messageEvent.path,
           data = messageEvent.data,
         ) ?: return@runBlocking
-      if (event.event == WearEventType.Chat && !app.isActivityVisible()) {
-        WearReplyNotifier(applicationContext).show(event)
+      if (event.event == WearEventType.Chat) {
+        WearReplyNotifier(applicationContext).show(event, app.isActivityVisible())
       }
     }
   }

@@ -42,8 +42,7 @@ describe("Google Interactions request-only eligibility", () => {
       // Dispatched fallbacks append context without duplicating the committed user.
       const fallbackContext = expectDefined(
         projectSystemUpdateMessage(
-          buildSystemUpdateMessage("Current runtime context.", "runtime-context", true, "append"),
-          false,
+          buildSystemUpdateMessage("Refreshed runtime context.", "runtime-context", true, "append"),
         ),
         "fallback context",
       );
@@ -52,40 +51,35 @@ describe("Google Interactions request-only eligibility", () => {
         content: [],
         timestamp: 5000,
       };
-      const serialize = (messages: AgentMessage[], supportsSystemInput = false) =>
+      const serialize = (messages: AgentMessage[]) =>
         buildGoogleInteractionsParams(
           model,
           { systemPrompt: "Stable instructions.", messages: convertToLlm(messages) },
-          { maxTokens: 128, temperature: 0, supportsSystemInput },
+          { maxTokens: 128, temperature: 0 },
         );
-      const positive = serialize([...history, currentUser, currentContext]);
-      const emptySuccessful = serialize([...history, currentUser, empty, fallbackContext]);
+      const positive = serialize([...history, currentUser, currentContext, fallbackContext]);
+      const emptySuccessful = serialize([
+        ...history,
+        currentUser,
+        currentContext,
+        empty,
+        fallbackContext,
+      ]);
       const emptyUnsuccessful = serialize([
         ...history,
         currentUser,
+        currentContext,
         { ...empty, stopReason },
         fallbackContext,
       ]);
 
       expect(JSON.stringify(emptySuccessful)).toBe(JSON.stringify(positive));
       expect(JSON.stringify(emptyUnsuccessful)).toBe(JSON.stringify(positive));
+      expect(JSON.stringify(positive)).toContain("Current runtime context.");
+      expect(JSON.stringify(positive)).toContain("Refreshed runtime context.");
       expect(positive.input.slice(-3).map((step) => step.type)).toEqual([
-        "model_output",
         "user_input",
         "user_input",
-      ]);
-      const nativePositive = serialize([...history, currentUser, currentContext], true);
-      expect(
-        JSON.stringify(serialize([...history, currentUser, empty, fallbackContext], true)),
-      ).toBe(JSON.stringify(nativePositive));
-      expect(
-        JSON.stringify(
-          serialize([...history, currentUser, { ...empty, stopReason }, fallbackContext], true),
-        ),
-      ).toBe(JSON.stringify(nativePositive));
-      expect(nativePositive.input.slice(-3).map((step) => step.type)).toEqual([
-        "model_output",
-        "system_input",
         "user_input",
       ]);
     },

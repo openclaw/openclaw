@@ -4,6 +4,7 @@ import {
 } from "../../../../../src/gateway/managed-outgoing-artifact-id.ts";
 import { GatewayRequestError } from "../../../api/gateway-connect-errors.ts";
 import { SESSION_FILES_DISPLAY_DEFAULTS } from "../../../app/settings-contract.ts";
+import { retryControlUiImport } from "../../../app/stale-chunk-reload.ts";
 import { t } from "../../../i18n/index.ts";
 import { registerChatSessionEnglish } from "../../../i18n/locales/en-chat-session.ts";
 import { registerFilePreviewEnglish } from "../../../i18n/locales/en-file-preview.ts";
@@ -66,18 +67,18 @@ export async function readWorkspaceContent<T>(
 ): Promise<T | null> {
   const client = state.client;
   const {
-    loadSessionWorkspaceFileContent,
     checkFileLinkAvailability,
-    loadSessionWorkspaceArtifactContent,
     downloadSessionFile,
-  } = await import("./chat-session-workspace-content.runtime.ts");
+    loadSessionWorkspaceArtifactContent,
+    loadSessionWorkspaceFileContent,
+  } = await retryControlUiImport(() => import("./chat-session-workspace-content.runtime.ts"));
   // Loading code cannot transfer an admitted preview to a replacement connection or checkout.
   return state.connected && state.client === client && isCurrentSessionWorkspace(state, workspace)
     ? read({
-        loadSessionWorkspaceFileContent,
         checkFileLinkAvailability,
-        loadSessionWorkspaceArtifactContent,
         downloadSessionFile,
+        loadSessionWorkspaceArtifactContent,
+        loadSessionWorkspaceFileContent,
       })
     : null;
 }

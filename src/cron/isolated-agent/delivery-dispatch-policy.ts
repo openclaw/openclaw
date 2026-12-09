@@ -19,10 +19,10 @@ import { chatRef } from "../../sessions/chat-ref.js";
 import { createLazyImportLoader } from "../../shared/lazy-promise.js";
 import { shouldAttemptTtsPayload } from "../../tts/tts-config.js";
 import { prepareTtsPreferences } from "../../tts/tts-preferences.js";
+import { firstCronActiveTimeInRange } from "../active-hours.js";
 import { hasExplicitCronDeliveryTarget } from "../delivery-target-validation.js";
 import { createCronExecutionId } from "../run-id.js";
 import { hasScheduledNextRunAtMs } from "../service/jobs-scheduling.js";
-import type { CronJob } from "../types.js";
 import type {
   DispatchCronDeliveryParams,
   SuccessfulCronDeliveryTarget,
@@ -204,16 +204,30 @@ export async function logCronDeliveryWarn(message: string): Promise<void> {
   logWarn(message);
 }
 
-export function resolveStaleCronDeliveryError(params: {
-  job: CronJob;
-  runStartedAt: number;
-}): string | undefined {
+export function resolveStaleCronDeliveryError(
+  params: Pick<DispatchCronDeliveryParams, "job" | "runStartedAt" | "cfgWithAgentDefaults">,
+): string | undefined {
   const scheduledAt = params.job.state?.nextRunAtMs;
   const scheduledAtMs = hasScheduledNextRunAtMs(scheduledAt) ? scheduledAt : params.runStartedAt;
-  const startDelayMs = params.runStartedAt - scheduledAtMs;
+  const activeHoursSinceMs = Math.max(
+    scheduledAtMs,
+    params.job.state?.admissionDeferred?.activeHoursEligibleAtMs ?? scheduledAtMs,
+  );
+  const eligibleAtMs =
+    params.job.schedule.kind === "at"
+      ? (firstCronActiveTimeInRange(
+          params.job.activeHours,
+          activeHoursSinceMs,
+          params.runStartedAt,
+          params.cfgWithAgentDefaults.agents?.defaults?.userTimezone,
+        ) ?? activeHoursSinceMs)
+      : scheduledAtMs;
+  const startDelayMs = params.runStartedAt - eligibleAtMs;
   if (startDelayMs > STALE_CRON_DELIVERY_MAX_START_DELAY_MS) {
     const nowMs = Date.now();
-    return `skipping stale delivery scheduled at ${new Date(scheduledAtMs).toISOString()}, started ${Math.round(startDelayMs / 60_000)}m late, current age ${Math.round((nowMs - scheduledAtMs) / 60_000)}m`;
+    const eligibility =
+      eligibleAtMs === scheduledAtMs ? "" : ` eligible at ${new Date(eligibleAtMs).toISOString()},`;
+    return `skipping stale delivery scheduled at ${new Date(scheduledAtMs).toISOString()},${eligibility} started ${Math.round(startDelayMs / 60_000)}m late, current age ${Math.round((nowMs - scheduledAtMs) / 60_000)}m`;
   }
   return undefined;
 }

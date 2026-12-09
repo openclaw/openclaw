@@ -169,7 +169,12 @@ function ensureAgentSchema(
       assertExistingAgentSchemaOwner(metadata, agentId, pathname);
       const previousVersion = assertSupportedAgentSchemaVersion(db, pathname);
       const integrity = resolveSchemaMigrationIntegrityCheck(
-        { kind: "agent", foundVersion: previousVersion, supportedVersion: targetVersion },
+        {
+          kind: "agent",
+          foundVersion: previousVersion,
+          supportedVersion: targetVersion,
+          versionMigrationOnly,
+        },
         integrityCheck,
       );
       const isEmptyDatabase = previousVersion === 0 && !hasAgentDatabaseApplicationSchema(db);
@@ -321,6 +326,7 @@ function ensureAgentSchema(
                   kind: "agent",
                   foundVersion: previousVersion,
                   supportedVersion: targetVersion,
+                  versionMigrationOnly,
                 }),
                 // A schema-only step owns only its declared relations; the next start checks the rest.
                 ...(integrity.schemaOnly

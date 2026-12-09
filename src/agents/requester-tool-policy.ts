@@ -188,6 +188,10 @@ function resolveDelegatedPolicy(
         const envelope = resolvePersistedSubagentToolPolicyEnvelope(currentSessionKey, {
           cfg: config,
           store: completionStore,
+          directCompletion:
+            depth === 0 && !settleBatch && params.trustedInternalHandoff?.oneShotSourceRevision
+              ? params.trustedInternalHandoff
+              : undefined,
         });
         if (!envelope) {
           return undefined;

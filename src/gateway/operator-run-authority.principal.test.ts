@@ -1,6 +1,6 @@
 import "../test-utils/prepare-compiled-subprocesses.js";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { withinTest } from "../../test/helpers/promise.js";
+import { awaitGateBeforeSettlement, withinTest } from "../../test/helpers/promise.js";
 import { readAdmittedRunOperatorAuthority } from "../agents/admitted-run-context.js";
 import * as execNotify from "../agents/bash-tools.exec-notify.js";
 import { acceptCompactionSuccessor } from "../agents/embedded-agent-runner/compaction-successor.js";
@@ -840,6 +840,557 @@ it.for([
         executionStarted: true,
       });
       expect(observed).toEqual([{ senderIsOwner: owner, gated: owner ? undefined : true }]);
+    });
+  },
+);
+
+it.for([
+  ["paired-token", "unchanged"],
+  ["trusted-proxy", "unchanged"],
+  ["tailscale", "unchanged"],
+  ["shared-token", "unchanged"],
+  ["shared-password", "unchanged"],
+  ["local-none", "unchanged"],
+  ["trusted-proxy", "restart"],
+  ["trusted-proxy", "pending"],
+  ["trusted-proxy", "pending-disabled"],
+  ["trusted-proxy", "pending-removed"],
+  ["trusted-proxy", "pending-rescheduled"],
+  ["trusted-proxy", "pending-one-shot"],
+  ["trusted-proxy", "demoted"],
+  ["paired-token", "revoked"],
+  ["local-none", "restart"],
+] as const)(
+  "keeps deferred manual wakes separate from the receiving job: %s, %s",
+  async ([kind, lifecycle], { onTestFinished, signal }) => {
+    const { cronTestInput } = await import("../cron/service.fixture-builders.test-support.js");
+    const { resolveCronOperatorExecutionRevision } =
+      await import("../cron/service/jobs-tool-policy.js");
+    const { applyJobPatch } = await import("../cron/service/jobs.js");
+    const { admitGatewayCronOccurrence, runGatewayCronSessionEvent } =
+      await import("./server-cron-event-dispatch.js");
+    const { setOpenClawIdTunnelPrincipalLookup } =
+      await import("./openclaw-id/tunnel-principal.js");
+    const { captureScheduledOperatorSource } =
+      await import("../agents/operator-run-recovery-source.js");
+    const { captureGatewayAuthPolicy } = await import("./auth-policy.js");
+    const { prepareGatewayOperatorRunAuthority } = await import("./operator-run-authority.js");
+    const { createRequestGatewayMethodRegistry } = await import("./server-methods.js");
+    const { persistDevices } = await import("./operator-run-recovery.test-support.js");
+    const { resolveAuthenticatedDeviceTokenIdentity } =
+      await import("../infra/device-pairing-identity.js");
+    const { loadPairedDevicePairingStoreRecordReadOnly } =
+      await import("../infra/device-pairing-store-readonly.js");
+    const { SharedGatewaySessionGenerationState } =
+      await import("./server-shared-auth-generation.js");
+    const proxyUser = "wake-writer@example.test";
+    const shared = kind === "shared-token" || kind === "shared-password";
+    const authMethod =
+      kind === "paired-token" || kind === "shared-token"
+        ? "token"
+        : kind === "shared-password"
+          ? "password"
+          : kind === "local-none"
+            ? "none"
+            : kind;
+    const auth =
+      kind === "trusted-proxy"
+        ? {
+            mode: "trusted-proxy" as const,
+            trustedProxy: { userHeader: "x-wake-user", allowUsers: [proxyUser] },
+            identityScopes: { [proxyUser]: ["operator.write" as const] },
+          }
+        : kind === "local-none"
+          ? { mode: "none" as const }
+          : kind === "shared-password"
+            ? { mode: "password" as const, password: "synthetic-wake-password" }
+            : {
+                mode: "token" as const,
+                token: "synthetic-wake-token",
+                allowTailscale: kind === "tailscale",
+                identityScopes: { [proxyUser]: ["operator.write" as const] },
+              };
+    await runEventFixture(`deferred-${kind}-wake`, onTestFinished, async (state) => {
+      const cfg = await configureEventState(state, {
+        session: { mainKey: "resume-principal" },
+        gateway: {
+          mode: "local",
+          auth,
+          roles: {
+            default: "writer",
+            definitions: {
+              writer: { scopes: writerScopes, agents: "*", sessions: { others: "write" } },
+              reader: { scopes: ["operator.read"], agents: "*", sessions: { others: "none" } },
+            },
+          },
+        },
+        tools: { profile: "full", codeMode: false, toolSearch: false },
+      });
+      const { profile } = fixture(cfg);
+      await setCanonicalUserProfileRole(profile.id, "writer");
+      const owner = ensureGatewayOwnerProfile("Gateway owner");
+      const deferredTarget = ensureProfileForEmail("deferred-target@example.test");
+      const controlTarget = ensureProfileForEmail("owner-control@example.test");
+      await setCanonicalUserProfileRole(deferredTarget.id, "writer");
+      await setCanonicalUserProfileRole(controlTarget.id, "writer");
+      assignSessionOwner(scope, {
+        owner: { type: "human", id: owner.id },
+        assignedBy: { type: "system", id: "fixture" },
+      });
+      await prepareUserProfileCatalog();
+      const client = createOperatorClient({
+        profileId: shared || kind === "local-none" ? owner.id : profile.id,
+        scopes: ["operator.write"],
+      });
+      client.connect.client.id = "cli";
+      client.connect.client.mode = "cli";
+      client.internal = {
+        authenticatedOperator: true,
+        operatorAccessAuthority: null,
+        ...(kind === "local-none" ? { isLocalClient: true } : {}),
+      };
+      client.authPolicy = captureGatewayAuthPolicy(cfg, {
+        role: "operator",
+        authMethod,
+        verifiedIdentity: kind === "trusted-proxy" || kind === "tailscale" ? proxyUser : undefined,
+      });
+      if (shared) {
+        client.usesSharedGatewayAuth = true;
+        client.sharedGatewaySessionGeneration = "wake-shared-generation";
+      }
+      const ownerDevice = pairedOperator();
+      const writerDevice = {
+        ...pairedOperator(),
+        deviceId: "wake-writer-device",
+        approvedScopes: ["operator.write"],
+        tokens: {
+          operator: {
+            token: "synthetic-writer-device-token",
+            role: "operator",
+            scopes: ["operator.write"],
+            createdAtMs: 1,
+          },
+        },
+      };
+      persistDevices(
+        state.stateDir,
+        kind === "paired-token" ? [ownerDevice, writerDevice] : [ownerDevice],
+        "both",
+      );
+      const attachDevice = async (
+        target: typeof client,
+        device: typeof ownerDevice,
+        scopes: string[],
+      ) => {
+        target.connect.device = {
+          id: device.deviceId,
+          publicKey: device.publicKey,
+          signature: "fixture-signature",
+          signedAt: 1,
+          nonce: "fixture-nonce",
+        };
+        target.internal!.operatorDeviceScopeCeiling = scopes;
+        target.internal!.operatorDeviceTokenIdentity = resolveAuthenticatedDeviceTokenIdentity(
+          await loadPairedDevicePairingStoreRecordReadOnly(device.deviceId),
+          {
+            role: "operator",
+            publicKey: device.publicKey,
+            token: device.tokens!.operator!.token,
+            scopes,
+          },
+        )!;
+        expect(target.internal!.operatorDeviceTokenIdentity).toBeDefined();
+      };
+      if (kind === "paired-token") {
+        await attachDevice(client, writerDevice, ["operator.write"]);
+      }
+      const contextParams = makeContextParams();
+      if (shared) {
+        contextParams.runtime.sharedGatewaySessionGenerationState =
+          new SharedGatewaySessionGenerationState({
+            current: "wake-shared-generation",
+            required: null,
+          });
+      }
+      contextParams.runtime.getAttachedGatewayMethodRegistry = () =>
+        createRequestGatewayMethodRegistry();
+      const context = createGatewayRequestContext(contextParams);
+      context.getRuntimeConfig = context.getCommittedRuntimeConfig = () => cfg;
+      const resolveGatewayContext = () => context;
+      context.resolveGatewayContext = resolveGatewayContext;
+      const warnings = vi.fn();
+      let adapter = createGatewayCronTargetResolver(
+        state.env,
+        { warn: warnings },
+        resolveGatewayContext,
+      );
+      const storePath = state.stateDir + "/jobs.json";
+      let now = Date.now();
+      const occurrenceSettling = Promise.withResolvers<void>();
+      const createCron = () =>
+        new CronService(
+          cronTestDeps({
+            storePath,
+            defaultAgentId: "main",
+            nowMs: () => now,
+            ...adapter,
+            restoreDeferredSessionEvents: async (job) => {
+              const settle = await adapter.restoreDeferredSessionEvents(job);
+              return (
+                settle &&
+                (async () => {
+                  if (
+                    lifecycle === "pending-one-shot" &&
+                    job.payload.kind === "agentTurn" &&
+                    job.payload.skipIfScratchEmpty
+                  ) {
+                    occurrenceSettling.resolve();
+                  }
+                  await settle();
+                })
+              );
+            },
+            resolveSessionEventTarget: adapter.resolveCronTarget,
+            admitScheduledOccurrence: ({ job }) =>
+              admitGatewayCronOccurrence(job, adapter.resolveCronAgent),
+            runSessionEvent: (request) =>
+              runGatewayCronSessionEvent(request, adapter.resolveCronTarget, storePath),
+          }),
+        );
+      let cron = createCron();
+      contextParams.runtime.runtimeState.cronState.cron = cron;
+      const connection = new AbortController();
+      const request = captureGatewayDeviceRevocation(
+        context,
+        { deviceId: "deferred-wake-writer", role: "operator" },
+        () => !connection.signal.aborted,
+        connection.signal,
+        { isCurrent: () => true, subscribe: () => () => {} },
+      );
+      const rpcScope = {
+        context,
+        client,
+        resolveGatewayContext,
+        hasCurrentClientAuthority: request.isCurrent,
+        isWebchatConnect: () => false,
+      };
+      const ownerClient = createOperatorClient({ profileId: owner.id, scopes: ["operator.admin"] });
+      ownerClient.internal = {
+        authenticatedOperator: true,
+        operatorAccessAuthority: null,
+        controlUiAdmin: true,
+      };
+      await attachDevice(ownerClient, ownerDevice, ["operator.admin"]);
+      ownerClient.authPolicy = captureGatewayAuthPolicy(cfg, {
+        role: "operator",
+        authMethod: "token",
+      });
+      const writerAdmission = (await prepareGatewayOperatorRunAuthority({
+        client,
+        context,
+        sourceAuthority: null,
+      }))!;
+      expect(writerAdmission.authority.grant.owner).toBe(false);
+      expect(writerAdmission.authority.scopes).toEqual(["operator.write"]);
+      if (kind === "local-none") {
+        expect(writerAdmission.authority.recoverySnapshot).toBeUndefined();
+      } else {
+        expect(writerAdmission.authority.recoverySnapshot).toBeDefined();
+      }
+      const ownerAdmission = (await prepareGatewayOperatorRunAuthority({
+        client: ownerClient,
+        context,
+        sourceAuthority: null,
+      }))!;
+      const ownerSource = captureScheduledOperatorSource({
+        authority: ownerAdmission.authority,
+        agentId: "main",
+        sourceRunId: "wake-owner-source",
+        independent: true,
+      });
+      expect(ownerAdmission.authority.grant.owner).toBe(true);
+      expect(ownerSource).toBeDefined();
+      const holdStarted = Promise.withResolvers<void>();
+      const releaseHold = Promise.withResolvers<void>();
+      const deferredReceipt =
+        Promise.withResolvers<ReturnType<typeof enqueueSessionEventForHost>>();
+      const deferredStarted = Promise.withResolvers<void>();
+      const observed: Array<{
+        marker: string;
+        owner: boolean | undefined;
+        profileId: string | undefined;
+        result: unknown;
+      }> = [];
+      vi.mocked(runEmbeddedAgent)
+        .mockReset()
+        .mockImplementation(async (params) => {
+          if (params.prompt.includes("WAKE-HOLD")) {
+            await startEmbeddedTurn(params, "hold destination");
+            holdStarted.resolve();
+            await releaseHold.promise;
+            return { payloads: [{ text: "Handled first" }], meta: { durationMs: 1 } };
+          }
+          const marker = ["WAKE-IMMEDIATE", "WAKE-DEFERRED", "WAKE-OWNER", "WAKE-OTHER"].find(
+            (value) => params.prompt.includes(value),
+          );
+          if (marker === "WAKE-DEFERRED") {
+            deferredStarted.resolve();
+          }
+          const { admittedRunContext, tools, close } = await openEventToolHost(
+            params,
+            "deferred wake",
+            { includeOpenClawTools: true },
+          );
+          try {
+            const authority = readAdmittedRunOperatorAuthority(admittedRunContext);
+            const tool = tools.find((candidate) => candidate.name === "gateway");
+            const result = tool
+              ? await tool.execute("wake-role-change", {
+                  action: "users.setRole",
+                  profileId:
+                    marker === "WAKE-OWNER" || marker === "WAKE-OTHER"
+                      ? controlTarget.id
+                      : deferredTarget.id,
+                  role: "reader",
+                })
+              : { absent: true };
+            observed.push({
+              marker: marker ?? "missing",
+              owner: params.senderIsOwner,
+              profileId: authority?.profileId,
+              result,
+            });
+          } finally {
+            close();
+          }
+          return { payloads: [{ text: "Handled" }], meta: { durationMs: 1 } };
+        });
+      try {
+        const job = await cron.add(
+          cronTestInput({
+            name: "Owner receiver",
+            agentId: "main",
+            sessionTarget: "main",
+            payload: { kind: "agentTurn", message: "WAKE-OWNER" },
+            delivery: { mode: "none" },
+          }),
+          {
+            createdActor: { type: "human", source: "profile", id: owner.id },
+            scheduledToolPolicy: { version: 1, mode: "trusted" },
+            operatorSource: ownerSource,
+          },
+        );
+        expect(adapter.resolveCronTarget()).toMatchObject(scope);
+        const ownerControl = await withPluginRuntimeGatewayContextResolver(
+          resolveGatewayContext,
+          () => cron.run(job.id, "force"),
+          { inheritRequestScope: false },
+        );
+        expect(ownerControl).toMatchObject({ ok: true, ran: true });
+        expect(ensureProfileForEmail("owner-control@example.test").role).toBe("reader");
+        if (lifecycle === "pending-one-shot") {
+          const patch = {
+            schedule: { kind: "at" as const, at: new Date(now + 60_000).toISOString() },
+            payload: {
+              kind: "agentTurn" as const,
+              message: "WAKE-OWNER",
+              skipIfScratchEmpty: true,
+            },
+            deleteAfterRun: true,
+          };
+          const nextJob = structuredClone(job);
+          applyJobPatch(nextJob, patch, { defaultAgentId: "main", scheduleValidationNowMs: now });
+          await cron.update(job.id, patch, {
+            operatorSource: ownerSource,
+            operatorSourceExecutionRevision: resolveCronOperatorExecutionRevision(nextJob),
+          });
+          await cron.writeScratch(job.id, { content: "" });
+        }
+        const wake = async (mode: "now" | "next-heartbeat", text: string, requester = client) => {
+          const params = { mode, text };
+          const respond = vi.fn();
+          const source = { ...rpcScope, client: requester };
+          await withPluginRuntimeGatewayRequestScope(source, () =>
+            cronWakeHandler({
+              ...source,
+              req: { type: "req", id: text, method: "wake", params },
+              respond,
+              params,
+            }),
+          );
+          expect(respond).toHaveBeenCalledWith(true, { ok: true }, undefined);
+        };
+        const enqueue = eventHandoff.enqueueSessionEventForHost;
+        using handoff = vi
+          .spyOn(eventHandoff, "enqueueSessionEventForHost")
+          .mockImplementation((text, options, retry) => {
+            const receipt = enqueue(text, options, retry);
+            if (text === "WAKE-DEFERRED") {
+              deferredReceipt.resolve(receipt);
+            }
+            return receipt;
+          });
+        await wake("now", "WAKE-IMMEDIATE");
+        const immediate = handoff.mock.results.at(-1);
+        expect.assert(immediate?.type === "return");
+        await withinTest(immediate.value.settled, signal);
+        await wake("next-heartbeat", "WAKE-DEFERRED");
+        if (kind === "trusted-proxy" && lifecycle === "unchanged") {
+          await wake("next-heartbeat", "WAKE-OTHER", ownerClient);
+        }
+        if (lifecycle === "restart") {
+          cron.stop();
+          await cron.waitForIdle();
+          const { resetSystemEventsForTest } = await import("../infra/system-events.js");
+          resetSystemEventsForTest();
+          adapter = createGatewayCronTargetResolver(
+            state.env,
+            { warn: warnings },
+            resolveGatewayContext,
+          );
+          cron = createCron();
+          contextParams.runtime.runtimeState.cronState.cron = cron;
+          await cron.readJob(job.id);
+        } else if (lifecycle === "demoted") {
+          await setCanonicalUserProfileRole(profile.id, "reader");
+        } else if (lifecycle === "revoked") {
+          const { revokeDeviceToken } = await import("../infra/device-pairing-tokens.js");
+          await revokeDeviceToken({
+            deviceId: writerDevice.deviceId,
+            role: "operator",
+            baseDir: state.stateDir,
+          });
+        }
+        const held = lifecycle.startsWith("pending")
+          ? withPluginRuntimeGatewayContextResolver(resolveGatewayContext, () =>
+              enqueueSessionEventForHost("WAKE-HOLD", {
+                ...scope,
+                source: "task",
+                abortSignal: signal,
+                deliver: false,
+              }),
+            )
+          : undefined;
+        if (held) {
+          await withinTest(holdStarted.promise, signal);
+        }
+        now = (cron.getJob(job.id)?.state.nextRunAtMs ?? now + 60_000) + 1;
+        const running = withPluginRuntimeGatewayContextResolver(
+          resolveGatewayContext,
+          () => cron.run(job.id, "force"),
+          { inheritRequestScope: false },
+        );
+        if (held) {
+          const receipt = await withinTest(deferredReceipt.promise, signal);
+          await expect(withinTest(receipt.accepted, signal)).resolves.toEqual({ ok: true });
+          const { sha256Hex } = await import("@openclaw/normalization-core/node-crypto");
+          const { resolveDefaultCronStorePath } = await import("../cron/store/paths.js");
+          const { createCorePluginStateKeyedStore } =
+            await import("../plugin-state/plugin-state-store.js");
+          const store = createCorePluginStateKeyedStore<{ text: string }>({
+            ownerId: "core:cron-deferred-notices",
+            namespace: sha256Hex(JSON.stringify([resolveDefaultCronStorePath(state.env), job.id])),
+            retention: "retained",
+            env: state.env,
+          });
+          expect((await store.entries()).map(({ value }) => value.text)).toEqual(["WAKE-DEFERRED"]);
+          await adapter.restoreDeferredSessionEvents({
+            ...job,
+            state: { ...job.state, runningAtMs: now },
+          });
+          expect(handoff.mock.calls.filter(([text]) => text === "WAKE-DEFERRED")).toHaveLength(1);
+          if (lifecycle === "pending-disabled") {
+            await cron.update(job.id, { enabled: false });
+          } else if (lifecycle === "pending-removed") {
+            await cron.remove(job.id);
+          } else if (lifecycle === "pending-rescheduled") {
+            const schedule = { kind: "every" as const, everyMs: 120_000 };
+            await cron.update(
+              job.id,
+              { schedule },
+              {
+                operatorSource: ownerSource,
+                operatorSourceExecutionRevision: resolveCronOperatorExecutionRevision({
+                  ...job,
+                  schedule,
+                }),
+              },
+            );
+          } else if (lifecycle === "pending-one-shot") {
+            await withinTest(occurrenceSettling.promise, signal);
+          }
+          const beforeRetirement =
+            lifecycle === "pending-one-shot"
+              ? awaitGateBeforeSettlement(
+                  deferredStarted.promise,
+                  running,
+                  "The one-shot retired before its accepted manual event started",
+                )
+              : undefined;
+          releaseHold.resolve();
+          await withinTest(Promise.all([held.settled, beforeRetirement]), signal);
+        }
+        const runResult = await withinTest(running, signal);
+        if (lifecycle === "pending-rescheduled") {
+          expect(observed.find((entry) => entry.marker === "WAKE-DEFERRED")).toBeUndefined();
+          now = (cron.getJob(job.id)?.state.nextRunAtMs ?? now + 120_000) + 1;
+          await withPluginRuntimeGatewayContextResolver(
+            resolveGatewayContext,
+            () => cron.run(job.id, "force"),
+            { inheritRequestScope: false },
+          );
+        }
+        expect(observed.find((entry) => entry.marker === "WAKE-IMMEDIATE")?.result).toMatchObject({
+          details: { gated: true },
+        });
+        expect(runResult).toMatchObject({ ok: true, ran: true });
+        if (lifecycle === "pending-one-shot") {
+          expect(cron.getJob(job.id)).toBeUndefined();
+        }
+        const deferred = observed.find((entry) => entry.marker === "WAKE-DEFERRED");
+        if (
+          lifecycle === "demoted" ||
+          lifecycle === "revoked" ||
+          lifecycle === "pending-disabled" ||
+          lifecycle === "pending-removed"
+        ) {
+          expect(deferred).toBeUndefined();
+        } else {
+          expect(deferred, JSON.stringify(warnings.mock.calls)).toMatchObject({
+            owner: false,
+            profileId: client.authenticatedUserProfile!.profileId,
+            result: { details: { gated: true } },
+          });
+        }
+        const { readVisibleSessionTranscriptMessageEntries } =
+          await import("../plugin-sdk/session-transcript-runtime.js");
+        const { projectChatDisplayMessages } = await import("./chat-display-projection.core.js");
+        const entries = await readVisibleSessionTranscriptMessageEntries({ ...scope, sessionId });
+        expect(
+          projectChatDisplayMessages(entries.map(({ message }) => message)).filter((message) =>
+            JSON.stringify(message).includes("original sign-in could not be authorized"),
+          ),
+        ).toHaveLength(
+          !deferred && lifecycle !== "pending-disabled" && lifecycle !== "pending-removed" ? 1 : 0,
+        );
+        expect(ensureProfileForEmail("deferred-target@example.test").role).toBe("writer");
+        if (kind === "trusted-proxy" && lifecycle === "unchanged") {
+          expect(observed.find((entry) => entry.marker === "WAKE-OTHER")).toMatchObject({
+            owner: true,
+            profileId: owner.id,
+          });
+        }
+      } finally {
+        releaseHold.resolve();
+        cron.stop();
+        await cron.waitForIdle();
+        request.release();
+        connection.abort();
+        ownerAdmission.release();
+        writerAdmission.release();
+        setOpenClawIdTunnelPrincipalLookup(undefined);
+        setOpenClawIdMemberAccountLookup(undefined);
+      }
     });
   },
 );

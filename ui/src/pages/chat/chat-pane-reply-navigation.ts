@@ -1,5 +1,6 @@
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { racePromiseWithAbortSignal } from "@openclaw/retry";
+import { retryControlUiImport } from "../../app/stale-chunk-reload.ts";
 import { registerChatMessageMetadataEnglish } from "../../i18n/locales/en-chat-message-metadata.ts";
 import { normalizeMessage } from "../../lib/chat/message-normalizer.ts";
 import { parseCatalogSessionKey } from "../../lib/sessions/catalog-key.ts";
@@ -113,9 +114,22 @@ export abstract class ChatPaneReplyNavigation extends ChatPaneSession {
     this.replyNavigationId = null;
   }
 
+  revealHistoryRetry(): void {
+    this.transcript.scrollToOffset(0);
+  }
+
   readonly openReplyMessage = async (messageId: string, route?: URL): Promise<void> => {
     const state = this.state;
     if (!state || parseCatalogSessionKey(state.sessionKey)) {
+      return;
+    }
+    const currentSessionId = state.currentSessionId;
+    if (!route && this.active && this.presented && currentSessionId && this.routeFace) {
+      const destination = new URL(window.location.href);
+      destination.searchParams.set("message", messageId);
+      destination.searchParams.set("transcript", currentSessionId);
+      destination.hash = "";
+      this.context.replace(this.routeFace, destination);
       return;
     }
     const sessionKey = state.sessionKey;
@@ -144,7 +158,7 @@ export abstract class ChatPaneReplyNavigation extends ChatPaneSession {
     try {
       // Share the module download; pane retirement still releases this navigation's wait.
       const { revealOriginalMessage } = await racePromiseWithAbortSignal(
-        () => import("./reveal-original-message.ts"),
+        () => retryControlUiImport(() => import("./reveal-original-message.ts"), signal),
         signal,
       );
       // A lazy module wait may span a new passage in the same entry. Exact URL

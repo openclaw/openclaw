@@ -396,6 +396,7 @@ function DeleteRoleDialog(props: DialogProps) {
           t("rolesPage.saved"),
         )
       ) {
+        props.roles.drafts.replace(role);
         props.onClose();
         props.onOpen("");
       }

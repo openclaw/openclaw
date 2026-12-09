@@ -1,4 +1,6 @@
+import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { getObserver } from "@solidjs/signals";
+import { CHAT_MESSAGE_MAX_CHARS } from "../../../../packages/gateway-protocol/src/schema/chat-history-constants.js";
 import {
   dispatchCommandClientPresentation,
   type CommandClientPresentationAction,
@@ -12,6 +14,7 @@ import { t } from "../../i18n/index.ts";
 import { registerChatComposerEnglish } from "../../i18n/locales/en-chat-composer.ts";
 import type { ChatAttachment } from "../../lib/chat/chat-types.ts";
 import { parseSlashCommand } from "../../lib/chat/commands.ts";
+import { extractText } from "../../lib/chat/message-extract.ts";
 import { currentDisplaySpeechConfig } from "../../lib/config/config-state-model.ts";
 import { hasUnrestrictedModelCatalogSnapshot } from "../../lib/model-catalog-cache.ts";
 import { resolveSafeExternalUrl } from "../../lib/open-external-url.ts";
@@ -32,6 +35,7 @@ import { restoreChatHistoryTail } from "./chat-history.ts";
 import { subscribeChatOutboxQueue } from "./chat-outbox-queue.ts";
 import { ChatPaneComposerHandoff } from "./chat-pane-attachment-handoff.ts";
 import { chatSessionPresentationKey, watchPresentation } from "./chat-pane-session-presentation.ts";
+import { createSidebarFullMessageLoader } from "./chat-pane-sidebar-layout.ts";
 import { initializeChatPaneSettings } from "./chat-pane-startup-subscriptions.ts";
 import { chatProviderReviewRow } from "./chat-provider-review.ts";
 import { removeQueuedMessage } from "./chat-queue.ts";
@@ -47,7 +51,7 @@ import { requestChatSend, resolveDisplayedLeafEntryId } from "./chat-send-reques
 import { handleSendChat } from "./chat-send-submit.ts";
 import type { ChatPageElement, ChatPageHost } from "./chat-state-host.ts";
 import { refreshPageChat } from "./chat-state-refresh.ts";
-import { selectedChatSessionRow } from "./chat-state-route.ts";
+import { resolveChatAgentId, selectedChatSessionRow } from "./chat-state-route.ts";
 import { safeMediaAttachmentHref } from "./components/chat-attachment-href.ts";
 import { retireRemovedSessionWorkspaceDiff } from "./components/chat-session-workspace-model.ts";
 import {
@@ -289,7 +293,29 @@ export function createPageState(
   state.scrollToBottom = (options) => restoreChatHistoryTail(state, options);
   state.handleChatScroll = (scroll) => handleChatScroll(state, scroll);
   state.handleChatDraftChange = (next, mentions) => handleChatDraftChange(state, next, mentions);
-  state.handleChatInputHistoryKey = (input) => handleChatInputHistoryKey(state, input);
+  state.handleChatInputHistoryKey = (input) =>
+    handleChatInputHistoryKey(state, input, {
+      load: async (messageId, sessionId) => {
+        setChatError(state, null);
+        const result = await createSidebarFullMessageLoader(
+          state,
+          context.gateway,
+        )?.({
+          sessionKey: state.sessionKey,
+          agentId: resolveChatAgentId(state),
+          sessionId: sessionId ?? undefined,
+          messageId,
+          maxChars: CHAT_MESSAGE_MAX_CHARS,
+        });
+        const message = asOptionalRecord(result?.message);
+        return result?.ok &&
+          message?.role === "user" &&
+          asOptionalRecord(message["__openclaw"])?.truncated !== true
+          ? extractText(message)
+          : null;
+      },
+      onError: () => setChatError(state, t("chat.composer.recallUnavailable")),
+    });
   initializeChatPaneSettings(state, page, context);
   attachChatRealtimePageActions(
     state,

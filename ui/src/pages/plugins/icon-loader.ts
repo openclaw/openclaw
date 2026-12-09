@@ -1,4 +1,5 @@
 import { buildControlUiResourcePath } from "../../../../src/gateway/control-ui-resource-routes.js";
+import { fetchControlUiResource } from "../../app/browser-http.ts";
 import { resolveControlUiAuthCandidates } from "../../app/control-ui-auth.ts";
 import { hasSameOriginGatewayTransport } from "../../dev-gateway.ts";
 
@@ -41,7 +42,7 @@ export async function fetchProxiedIconBlobUrl(
     if (candidate) {
       headers.Authorization = `Bearer ${candidate}`;
     }
-    const response = await fetch(routeUrl, {
+    const response = await fetchControlUiResource(routeUrl, {
       method: "GET",
       headers,
       credentials: "same-origin",

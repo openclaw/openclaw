@@ -379,7 +379,8 @@ openclaw skills library refresh --session <session-key> --skill-id <skill-id>
 
 Omitting `--skill-id` refreshes all selected skills and requires current library
 access to each one. It never replaces the selection with the current caller's
-library. Each operation reports its effect on the next turn.
+library. An explicitly empty `--skill-id` or `--revision` is rejected instead of
+being treated as omitted. Each operation reports its effect on the next turn.
 
 Use `list --session <session-key>` to inspect selected revisions and the skills
 you can attach, without changing the session. `read --session <session-key>`

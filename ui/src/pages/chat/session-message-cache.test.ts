@@ -4,6 +4,8 @@ import { i18n } from "../../i18n/index.ts";
 import { cacheChatBoardSnapshotAfterHydration } from "./chat-board-snapshot.ts";
 import { captureChatDetailsSnapshot, projectDetailsSubagents } from "./chat-details-snapshot.ts";
 import { messageWeight } from "./chat-history-cost.ts";
+import { makeChatHost } from "./chat-host.test-support.ts";
+import { readChatLocalOutputs, reduceChatSessionProjection } from "./history-merge.ts";
 import {
   appendChatMessageToCache,
   cacheChatSessionSnapshot,
@@ -65,6 +67,56 @@ const widgetSnapshot = (
 ): ChatSessionSnapshot => ({ messages, pagination: { hasMore: false }, sessionId, ...extras });
 
 describe("session message cache", () => {
+  it("excludes local private output by identity before sanitizing durable private rows", () => {
+    const cache: ChatMessageCache = new Map();
+    const host = makeChatHost({
+      sessionKey: "home",
+      currentSessionId: "session-1",
+      chatMessagesBySession: cache,
+    });
+    const local = {
+      role: "assistant",
+      content: [{ type: "text", text: "local-private-text" }],
+      openclawPrivateCommand: {
+        content: [{ type: "text", text: "local-redacted" }],
+        text: "local-redacted",
+      },
+    };
+    const durableContent = [{ type: "text", text: "durable-redacted" }];
+    const durable = {
+      role: "assistant",
+      content: [{ type: "text", text: "durable-private-text" }],
+      openclawPrivateCommand: { content: durableContent, text: "durable-redacted" },
+    };
+    reduceChatSessionProjection(host, { type: "localOutput", message: local });
+    expect(readChatLocalOutputs(host)[0]).toBe(local);
+    cacheChatSessionSnapshot(cache, host, { sessionKey: "home" }, widgetSnapshot([local, durable]));
+    const saved = readChatSessionSnapshot(cache, host, { sessionKey: "home" });
+    expect(saved?.messages).toEqual([
+      { role: "assistant", content: durableContent, text: "durable-redacted" },
+    ]);
+    expect(JSON.stringify(saved)).not.toContain("private-text");
+    expect(JSON.stringify(saved)).not.toContain("local-redacted");
+    expect(local.content[0]?.text).toBe("local-private-text");
+    expect(durable.content[0]?.text).toBe("durable-private-text");
+  });
+
+  it("stores the canonical projection of requester-private command messages", () => {
+    const { write, read, append } = createCacheContext();
+    const content = [{ type: "text", text: "[login code redacted]" }];
+    const message = {
+      role: "assistant",
+      content: [{ type: "text", text: "synthetic-requester-code" }],
+      openclawPrivateCommand: { content, text: "[login code redacted]" },
+    };
+    write(widgetSnapshot([message]));
+    expect(read()?.messages).toEqual([
+      { role: "assistant", content, text: "[login code redacted]" },
+    ]);
+    append("home", message);
+    expect(JSON.stringify(read())).not.toContain("synthetic-requester-code");
+    expect(message.content[0]?.text).toBe("synthetic-requester-code");
+  });
   it("shares immutable serialization weight across resident and snapshot accounting", () => {
     const payload = { text: 'quote " backslash \\ newline\n雪🦊' };
     const toJSON = vi.fn(() => payload);

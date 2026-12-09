@@ -136,6 +136,8 @@ async function processGoogleChatEvent(
       kind: isGroup ? ("group" as const) : ("direct" as const),
       id: spaceId,
     },
+    // Operators name a DM contact as users/<id>; the space stays the session peer and its binding wins.
+    parentPeer: isGroup ? undefined : { kind: "direct" as const, id: senderId },
   });
 
   const access = await applyGoogleChatInboundAccessPolicy({

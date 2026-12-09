@@ -22,6 +22,9 @@ const COMPLETION_NOTES = {
   announce: "The final reply returns to the requester as a completion event.",
 } satisfies Record<SubagentCompletionMode, string>;
 
+const COLLECTOR_RECEIPT_NOTE =
+  "Collector run: no completion notification is sent. Collect its result with agents_wait, passing this receipt's runId in ids; groupId is not a run id.";
+
 const PERSISTENT_SESSION_NOTE =
   "This subagent session is persistent and remains available for thread follow-up messages.";
 
@@ -178,7 +181,7 @@ export function buildSubagentSpawnEnvelope(params: {
     acceptedNote: omitAcceptedNote
       ? undefined
       : [
-          completionNote,
+          completionNote === COMPLETION_NOTES.collector ? COLLECTOR_RECEIPT_NOTE : completionNote,
           params.completionMode === "collector" && params.soleCollectorChild
             ? "This is the only collector child in its group so far; unless more parallel children follow, an ordinary spawn (omit collect) is simpler and can be steered."
             : undefined,

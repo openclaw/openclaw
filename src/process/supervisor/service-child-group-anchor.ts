@@ -1,7 +1,7 @@
 import type { ChildProcess } from "node:child_process";
 import { once } from "node:events";
 import { closeSync } from "node:fs";
-import { createRequire } from "node:module";
+import { createRequire, flushCompileCache } from "node:module";
 import { Socket } from "node:net";
 import type { Readable } from "node:stream";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
@@ -22,6 +22,7 @@ import {
   relayCommandOutput,
 } from "./service-child-group-anchor-io.js";
 import {
+  describeLiveProcesses,
   describeReleasedProcesses,
   hasLiveOwnedProcessGroupMembers,
   killOwnedProcessGroupMembers,
@@ -86,6 +87,23 @@ export function runServiceChildGroupAnchor(): void {
   };
 
   const finish = (code: number) => finishAnchorTransport(control, code);
+  // A group signal misses descendants that left the group (setsid, GNU timeout).
+  // Signal only those, while the tree still links them to the command; group
+  // members keep their single group signal. A double fork that reparented away
+  // is not found.
+  const signalEscapedDescendants = (signal: "SIGTERM" | "SIGKILL") => {
+    const descendants = new Set(describeReleasedProcesses(command?.pid)?.map(({ pid }) => pid));
+    const escaped = describeLiveProcesses(
+      ({ pid, pgid }) => pgid !== process.pid && descendants.has(pid),
+    );
+    for (const { pid } of escaped ?? []) {
+      try {
+        process.kill(pid, signal);
+      } catch {
+        // Already gone.
+      }
+    }
+  };
 
   const closeAuthority = async (
     reason: Extract<ServiceChildAnchorMessage, { type: "closing" }>["reason"],
@@ -300,6 +318,7 @@ export function runServiceChildGroupAnchor(): void {
       return;
     }
     if (!forceCleanup) {
+      signalEscapedDescendants("SIGTERM");
       // The anchor catches its own signal while every command-group member receives it.
       process.kill(0, "SIGTERM");
       await Promise.race([lineageDone.promise, termGraceDone, forceCleanupRequested.promise]);
@@ -346,6 +365,7 @@ export function runServiceChildGroupAnchor(): void {
     }
     // Forced retirement needs the same bounded receipt join, even after TERM
     // grace expires. Only the outside-group host can certify extinction after KILL.
+    signalEscapedDescendants("SIGKILL");
     await closeAuthority(reason, true);
   };
 
@@ -774,4 +794,15 @@ export function runServiceChildGroupAnchor(): void {
   });
 }
 
-runServiceChildGroupAnchor();
+if (process.argv[2] === "--internal-worker-prewarm") {
+  // Warm the host graph, including preparation imports, without acquiring custody.
+  if (typeof WORKER_DEPLOY_BUILD !== "boolean" || !WORKER_DEPLOY_BUILD) {
+    await import("../../node-host/node-worker-lineage-completion.js");
+    if (process.platform === "linux") {
+      await import("./linux-child-subreaper.js");
+    }
+  }
+  flushCompileCache();
+} else {
+  runServiceChildGroupAnchor();
+}

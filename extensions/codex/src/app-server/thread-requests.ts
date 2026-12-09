@@ -65,6 +65,11 @@ const CODEX_CODE_MODE_THREAD_CONFIG: JsonObject = {
   suppress_unstable_features_warning: true,
 };
 
+/** Preserve native shell and hook settings while requesting direct tool schemas. */
+export const CODEX_DIRECT_TOOL_ENDPOINT_THREAD_CONFIG: JsonObject = {
+  "features.code_mode": { enabled: false },
+};
+
 const CODEX_NO_PROJECT_DOCS_CONFIG: JsonObject = {
   project_doc_max_bytes: 0,
 };
@@ -227,7 +232,11 @@ export function buildCodexThreadGenericInstructions(
 
 export async function buildThreadStartParams(
   params: AgentHarnessSessionRuntimeParamsV1,
-  options: CodexThreadConfigurationOptions & { cwd: string; dynamicTools: CodexDynamicToolSpec[] },
+  options: CodexThreadConfigurationOptions & {
+    cwd: string;
+    dynamicTools: CodexDynamicToolSpec[];
+    ephemeral?: true;
+  },
 ): Promise<CodexThreadStartParams & { developerInstructions: string }> {
   const resolvedModelProvider = await resolveCodexAppServerModelProvider({
     ...params,
@@ -260,7 +269,7 @@ export async function buildThreadStartParams(
     // Codex `ephemeral` skips rollout/state DB writes while loaded threads remain reusable
     // (`codex-rs/app-server-protocol/src/protocol/v2/thread.rs:108`;
     // `codex-rs/core/src/session/session.rs:599-683`, `thread_manager.rs:1157-1163`).
-    ...(isIncognitoSessionKey(params.sessionKey) ? { ephemeral: true } : {}),
+    ...(options.ephemeral || isIncognitoSessionKey(params.sessionKey) ? { ephemeral: true } : {}),
   };
 }
 

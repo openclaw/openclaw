@@ -5,10 +5,8 @@ import type { DeferredEmbeddedRunLifecycleManager } from "../../agents/embedded-
 import type { RunEmbeddedAgentParams } from "../../agents/embedded-agent-runner/run/params.js";
 import type { FastModeAutoProgressState } from "../../agents/fast-mode.js";
 import type { PreparedCandidateModelProfile } from "../../agents/model-profile.types.js";
-import type { CompactionRequestBudget } from "../../agents/sessions/compaction/preparation.types.js";
 import type { SessionEntry } from "../../config/sessions.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
-import type { CronRunInference } from "../../cron/run-inference.js";
 import type { PreparedReplyTranscriptStart } from "../get-reply-options.types.js";
 import type { ThinkLevel } from "../thinking.js";
 import type { AgentLifecycleTerminalBackstop } from "./agent-lifecycle-terminal.js";
@@ -29,7 +27,6 @@ import type { DirectBlockDelivery } from "./reply-delivery.js";
 type AgentFallbackRunContext = {
   preparedRunAdmission: PreparedAgentRunAdmission;
   scheduledMessageActionTurnCapability?: string;
-  scheduledInference?: CronRunInference;
   turn: AgentTurnParams;
   runtimeConfig: OpenClawConfig;
   runId: string;
@@ -72,7 +69,6 @@ export type AgentFallbackCandidateCommonParams = RunEntryCandidateOptions &
 export type AgentFallbackCycleState = {
   maintenanceAuthProfile?: CompletedAgentAuthSelection;
   sessionWriter?: Extract<AgentTurnInternalResult, { kind: "settled" }>["sessionWriter"];
-  compactionRequestBudget?: CompactionRequestBudget;
   deferredLifecycle: DeferredEmbeddedRunLifecycleManager;
   lifecycleGeneration: string;
   /** Turn admission time; terminal backstops must not stamp failure time as the start. */

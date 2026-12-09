@@ -328,7 +328,7 @@ describe("scheduled automations scope", () => {
       expect(dispatched()).toEqual(["cron.list"]);
     });
 
-    it.each(["embedded", "cli"] as const)("%s run ends on yield", async (runtime) => {
+    it.each(["embedded", "cli"] as const)("%s empty yield stays active", async (runtime) => {
       const run = await admitRun(entry.job, entry.runKey, ["*"]);
       const onYield = vi.fn();
       const tools =
@@ -337,10 +337,10 @@ describe("scheduled automations scope", () => {
       expect(yieldTool).toBeDefined();
       const result = await yieldTool!.execute("yield", {}, undefined, undefined);
       expect(result.details).toMatchObject({
-        status: "yielded",
-        note: expect.stringContaining("scheduler"),
+        status: "nothing_pending",
+        message: expect.stringContaining("Nothing is pending"),
       });
-      expect(onYield).toHaveBeenCalledExactlyOnceWith("Turn yielded.", undefined, undefined);
+      expect(onYield).not.toHaveBeenCalled();
     });
   });
 

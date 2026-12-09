@@ -63,6 +63,7 @@ const UI_CAPABILITY_BY_CONTRIBUTION = {
   accessories: "accessory",
   widgets: "widget",
   inlineViews: "inline",
+  noticeViews: "inline",
   replacements: "replacement",
 } as const satisfies Record<
   keyof ControlUiContributions,
@@ -415,6 +416,7 @@ export class ControlUiPluginRuntime implements ControlUiPluginCapability {
         accessories: new Map(),
         widgets: new Map(),
         inlineViews: new Map(),
+        noticeViews: new Map(),
       },
       selections: new Map<ControlUiSurface, string | null>(),
     };
@@ -570,7 +572,7 @@ export class ControlUiPluginRuntime implements ControlUiPluginCapability {
     for (const owner of this.owners.values()) {
       for (const [id, entry] of owner.contributions[kind]) {
         if (
-          kind === "inlineViews" &&
+          (kind === "inlineViews" || kind === "noticeViews") &&
           !this.inlineLabels.has(owner.descriptor.pluginId + "/" + id)
         ) {
           continue;

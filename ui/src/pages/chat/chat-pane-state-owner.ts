@@ -59,6 +59,7 @@ import { chatRunPresentation } from "./chat-run-presentation.ts";
 import { createChatState } from "./chat-state-controller.ts";
 import type { ChatPageHost } from "./chat-state-host.ts";
 import { selectedChatSessionRow } from "./chat-state-route.ts";
+import type { SubagentReaderHeader } from "./chat-subagent-reader-header.tsx";
 import type { ChatTypingActorState } from "./chat-typing-presence.ts";
 import { getChatComposerState } from "./components/chat-composer-state.ts";
 import type { ChatPaneHeaderAction } from "./components/chat-pane-header.types.ts";
@@ -228,8 +229,10 @@ export abstract class ChatPaneStateOwner {
   agentId?: string = undefined;
   inputRegion: ChatInputRegion = "page";
   compact = false;
-  onBackToSubagents?: () => void = undefined;
+  subagentReader?: { component: typeof SubagentReaderHeader; onBack: () => void } = undefined;
   workContext?: ChatWorkContext = undefined;
+  /** Staged once per supplied object as a removable composer attachment. */
+  workContextAttachment?: ChatWorkContext = undefined;
   // Route ownership settles after retained-pane preview; dashboard activity follows
   // the pane the user can already see so its warmed runtime paints immediately.
   private conversationVisible = false;
@@ -653,7 +656,7 @@ export abstract class ChatPaneStateOwner {
     catalogMessages: unknown[];
     catalogLoading: boolean;
     loadingOlder: boolean;
-    olderError: string | null;
+    olderError: { message: string; retryMessage?: boolean } | null;
     catalogCursor: string | undefined;
     catalogSession: SessionCatalogSession | null;
     catalogHost: SessionCatalogHost | null;

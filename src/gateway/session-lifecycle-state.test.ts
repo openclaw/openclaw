@@ -143,6 +143,55 @@ describe("session lifecycle state", () => {
     },
   };
 
+  it("retains the writer that took over a marked lifecycle during graceful shutdown", () => {
+    const entry = {
+      ...runningEntry,
+      lifecycleRunId: "predecessor",
+      activeWriterRunId: "successor",
+      resumeAfterRestart: { operatorSource: { kind: "unavailable", reason: "no-source" } },
+    } as const;
+    const operatorSource = {
+      kind: "channel-owner",
+      sender: { channelId: "discord", accountId: "default", senderId: "111" },
+    } as const;
+    const start: SessionLifecyclePatchInput = {
+      canonicalKey: "agent:main:takeover",
+      currentLifecycleGeneration: getAgentEventLifecycleGeneration(),
+      exactCronRun: false,
+      event: startEvent(1_500, "successor"),
+      gatewayShutdown: true,
+      restartOperatorSource: operatorSource,
+    };
+    expect(
+      projectSessionLifecyclePatch(entry, { ...start, gatewayShutdown: undefined }).patch,
+    ).not.toHaveProperty("resumeAfterRestart");
+    const started = projectSessionLifecyclePatch(entry, start).patch;
+    const marker = { sourceRunId: "successor", operatorSource };
+    expect(started).toMatchObject({ lifecycleRunId: "successor", resumeAfterRestart: marker });
+    const successor = { ...entry, ...started };
+    const completed = projectSessionLifecyclePatch(successor, {
+      ...start,
+      event: lifecycleEvent({ phase: "end", stopReason: "end_turn" }, { runId: "successor" }),
+    }).patch;
+    expect({ ...successor, ...completed }).toMatchObject({
+      status: "done",
+      resumeAfterRestart: undefined,
+    });
+    const stopped = projectSessionLifecyclePatch(successor, {
+      ...start,
+      event: lifecycleEvent(
+        { phase: "end", aborted: true, stopReason: "restart" },
+        { runId: "successor" },
+      ),
+      restartOperatorSource: undefined,
+    }).patch;
+    expect(stopped).toMatchObject({
+      status: "killed",
+      lastRunId: "successor",
+      resumeAfterRestart: marker,
+    });
+  });
+
   it("preserves an already paused goal on run failure", async () => {
     const entry = { ...goalEntry, goal: { ...goalEntry.goal!, status: "paused" as const } };
     expect((await persistLifecycle(entry, goalFailure)).goal).toEqual(entry.goal);
@@ -519,6 +568,18 @@ describe("session lifecycle state", () => {
     expect(resumed.status).toBeUndefined();
     expect(resumed.endedAt).toBeUndefined();
     expect(resumed.startedAt).toBe(2_100);
+  });
+
+  it("preserves a settled run's failure when its yield arrives late", async () => {
+    const failed = await persistLifecycle(
+      runningEntry,
+      lifecycleEvent({ phase: "error", error: "Requester finished" }, { runId: "child" }),
+    );
+    const yieldEvent = lifecycleEvent(
+      { phase: "end", yielded: true, livenessState: "paused", stopReason: "end_turn" },
+      { runId: "child" },
+    );
+    expect(await persistLifecycle(failed, yieldEvent)).toEqual(failed);
   });
 
   it.each([

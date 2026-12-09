@@ -1,5 +1,6 @@
 import fs from "node:fs/promises";
 import path from "node:path";
+import { __setFsSafeTestHooksForTest } from "@openclaw/fs-safe/test-hooks";
 import {
   clearMemoryPluginState,
   type MemoryPluginPublicArtifact,
@@ -9,12 +10,17 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import type { OpenClawConfig } from "../api.js";
 import { syncMemoryWikiBridgeSources } from "./bridge.js";
 import type { MemoryWikiPluginConfig } from "./config.js";
+import {
+  readMemoryWikiSourceSyncState,
+  writeMemoryWikiSourceSyncState,
+} from "./source-sync-state.js";
 import { createMemoryWikiTestHarness } from "./test-helpers.js";
 
 const { createTempDir, createVault } = createMemoryWikiTestHarness();
 
 describe("syncMemoryWikiBridgeSources", () => {
   afterEach(() => {
+    __setFsSafeTestHooksForTest();
     vi.restoreAllMocks();
     clearMemoryPluginState();
   });
@@ -173,6 +179,140 @@ describe("syncMemoryWikiBridgeSources", () => {
     expect(sourcePages.filter((name) => name.startsWith("bridge-"))).toHaveLength(2);
   });
 
+  it.skipIf(process.platform === "win32").each([
+    ["root file", "MEMORY.md", "MEMORY.md", false],
+    ["memory directory", "memory/note.md", "memory", true],
+    ["nested directory", "memory/nested/note.md", "memory/nested", true],
+    ["note file", "memory/note.md", "memory/note.md", false],
+  ] as const)(
+    "prunes a prior import after its %s is replaced with a link",
+    async (_, relativePath, replacedPath, directory) => {
+      const { workspaceDir, vaultDir, sync } = await createBridge("source-link", {
+        bridge: { indexDailyNotes: true },
+      });
+      const entry = artifact(workspaceDir, relativePath, "daily-note");
+      await writeArtifacts([[entry, "# Allowed source\n"]]);
+      const first = await sync();
+      const pagePath = path.join(vaultDir, first.pagePaths[0]!);
+      const previous = await fs.readFile(pagePath, "utf8");
+      await fs.writeFile(
+        pagePath,
+        previous.replace(
+          "<!-- openclaw:human:start -->",
+          "<!-- openclaw:human:start -->\nRetain my note",
+        ),
+      );
+      const outsideDir = await createBridgeWorkspace("outside");
+      const outsideFile = path.join(outsideDir, "note.md");
+      await fs.writeFile(outsideFile, "# Outside source\n");
+      const replacement = path.join(workspaceDir, replacedPath);
+      await fs.rm(replacement, { recursive: true });
+      await fs.symlink(directory ? outsideDir : outsideFile, replacement);
+
+      expect(await sync()).toMatchObject({ artifactCount: 0, importedCount: 0, removedCount: 1 });
+      await expect(fs.access(pagePath)).rejects.toMatchObject({ code: "ENOENT" });
+      const salvagePath = first.pagePaths[0]!.replace(/\//g, "_") + ".notes.md";
+      await expect(
+        fs.readFile(path.join(vaultDir, ".salvage", salvagePath), "utf8"),
+      ).resolves.toContain("Retain my note");
+      await expect(fs.readFile(outsideFile, "utf8")).resolves.toBe("# Outside source\n");
+    },
+  );
+
+  it("prunes a source that disappeared after the provider listed it", async () => {
+    const { config, memoryPath, appConfig, pageAbsPath } = await createImportedMemory("missing");
+    await fs.rm(memoryPath);
+    expect(await syncMemoryWikiBridgeSources({ config, appConfig })).toMatchObject({
+      artifactCount: 0,
+      removedCount: 1,
+    });
+    await expect(fs.access(pageAbsPath)).rejects.toMatchObject({ code: "ENOENT" });
+  });
+
+  it.skipIf(process.platform === "win32")(
+    "preserves configured workspace aliases and regular hardlinked sources",
+    async () => {
+      const { workspaceDir, sync, readPage } = await createBridge("workspace-alias");
+      const aliasParent = await createBridgeWorkspace("configured-alias");
+      const workspaceAlias = path.join(aliasParent, "workspace");
+      const original = path.join(aliasParent, "original.md");
+      await fs.writeFile(original, "# Regular shared source\n");
+      await fs.link(original, path.join(workspaceDir, "MEMORY.md"));
+      await fs.symlink(workspaceDir, workspaceAlias);
+      registerBridgeArtifacts([artifact(workspaceAlias)]);
+
+      const first = await sync();
+      expect(first).toMatchObject({ artifactCount: 1, importedCount: 1 });
+      await expect(readPage(first.pagePaths[0]!)).resolves.toContain("# Regular shared source");
+      expect(await sync()).toMatchObject({ skippedCount: 1, removedCount: 0 });
+    },
+  );
+
+  it.skipIf(process.platform === "win32")(
+    "does not let a linked source replace another workspace's import identity",
+    async () => {
+      const { workspaceDir, vaultDir, sync, readPage } = await createBridge("source-identity", {
+        bridge: { indexDailyNotes: true },
+      });
+      const otherWorkspace = await createBridgeWorkspace("other-owner");
+      const owned = artifact(otherWorkspace, "memory/note.md", "daily-note", ["other"]);
+      const mutable = artifact(workspaceDir, "memory/note.md", "daily-note");
+      await writeArtifacts([
+        [owned, "# Other owner's note\n"],
+        [mutable, "# Own note\n"],
+      ]);
+      const first = await sync();
+      const ownedPage = first.pagePaths.find((page) => page.includes("other-owner"))!;
+      const ownedContent = await readPage(ownedPage);
+      await fs.rm(path.join(workspaceDir, "memory"), { recursive: true });
+      await fs.symlink(path.join(otherWorkspace, "memory"), path.join(workspaceDir, "memory"));
+
+      const second = await sync();
+      expect(second).toMatchObject({ artifactCount: 1, skippedCount: 1, removedCount: 1 });
+      expect(second.pagePaths).toEqual([ownedPage]);
+      await expect(fs.readFile(path.join(vaultDir, ownedPage), "utf8")).resolves.toBe(ownedContent);
+    },
+  );
+
+  it("retires a legacy colliding source record before importing its rightful owner", async () => {
+    const { workspaceDir, vaultDir, sync, readPage } = await createBridge("legacy-identity");
+    const previousArtifact = artifact(workspaceDir);
+    await writeArtifacts([[previousArtifact, "# Previously imported\n"]]);
+    const first = await sync();
+    const previousPage = first.pagePaths[0]!;
+    await fs.writeFile(
+      path.join(vaultDir, previousPage),
+      (await readPage(previousPage)).replace(
+        "<!-- openclaw:human:start -->",
+        "<!-- openclaw:human:start -->\nKeep this annotation",
+      ),
+    );
+    const otherWorkspace = await createBridgeWorkspace("legacy-rightful-owner");
+    const rightful = artifact(otherWorkspace);
+    await writeArtifacts([[rightful, "# Rightful source\n"]]);
+    const previousState = await readMemoryWikiSourceSyncState(vaultDir);
+    // Shipped importers used the link target as the key while retaining the
+    // linking workspace's source path and page ownership.
+    await writeMemoryWikiSourceSyncState(vaultDir, {
+      version: 1,
+      entries: {
+        [await fs.realpath(rightful.absolutePath)]: Object.values(previousState.entries)[0]!,
+      },
+    });
+
+    expect(await sync()).toMatchObject({ artifactCount: 0, removedCount: 1 });
+    await expect(fs.access(path.join(vaultDir, previousPage))).rejects.toMatchObject({
+      code: "ENOENT",
+    });
+    const salvagePath = previousPage.replace(/\//g, "_") + ".notes.md";
+    await expect(
+      fs.readFile(path.join(vaultDir, ".salvage", salvagePath), "utf8"),
+    ).resolves.toContain("Keep this annotation");
+    const next = await sync();
+    expect(next).toMatchObject({ artifactCount: 1, importedCount: 1, removedCount: 0 });
+    await expect(readPage(next.pagePaths[0]!)).resolves.toContain("# Rightful source");
+  });
+
   it("isolates agent-scoped bridge artifacts while preserving shared ownership", async () => {
     const supportWorkspace = await createBridgeWorkspace("support");
     const marketingWorkspace = await createBridgeWorkspace("marketing");
@@ -233,20 +373,16 @@ describe("syncMemoryWikiBridgeSources", () => {
     const previousContent = await fs.readFile(previousPage, "utf8");
 
     registerBridgeArtifacts(artifacts.slice(1));
-    const readFile = fs.readFile.bind(fs);
-    const readSpy = vi
-      .spyOn(fs, "readFile")
-      .mockImplementation(
-        async (...args: Parameters<typeof fs.readFile>): ReturnType<typeof fs.readFile> => {
-          const content = await readFile(...args);
-          if (args[0] === artifacts[1]?.absolutePath) {
-            clearMemoryPluginState();
-          }
-          return content;
-        },
-      );
+    const currentPath = await fs.realpath(artifacts[1]!.absolutePath);
+    __setFsSafeTestHooksForTest({
+      afterOpen: (file) => {
+        if (file === currentPath) {
+          clearMemoryPluginState();
+        }
+      },
+    });
     const second = await syncMemoryWikiBridgeSources({ config, appConfig });
-    readSpy.mockRestore();
+    __setFsSafeTestHooksForTest();
 
     expect(second).toMatchObject({ importedCount: 1, removedCount: 0 });
     await expect(fs.readFile(previousPage, "utf8")).resolves.toBe(previousContent);

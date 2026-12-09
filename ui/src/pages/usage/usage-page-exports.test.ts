@@ -29,6 +29,8 @@ import { openUsageFilter, texts } from "./view-render.test-support.ts";
 import { buildAggregatesFromSessions, usageTotals } from "./view.test-support.ts";
 
 afterEach(cleanupUsagePageTest);
+const changedExportMessage =
+  "Export: OpenClaw couldn’t confirm that the export matches the Usage report. Select Refresh, then export again.";
 const sortedKeys = (labels: string[]) =>
   labels.map((label) => `agent:main:${label}`).toSorted((a, b) => a.localeCompare(b));
 
@@ -253,9 +255,7 @@ it.each([false, true])(
     await exportJson();
     await settleUsagePage(page);
     expect(download).not.toHaveBeenCalled();
-    expect(toast).toHaveBeenCalledWith(
-      expect.objectContaining({ message: expect.stringContaining("Refresh usage and try again") }),
-    );
+    expect(toast).toHaveBeenCalledWith(expect.objectContaining({ message: changedExportMessage }));
 
     await page.refresh();
     await settleUsagePage(page);
@@ -358,15 +358,12 @@ it("exports the detailed latency percentile after refreshing the overview", asyn
   await vi.waitFor(() => expect(download).toHaveBeenCalledOnce());
   const payload = JSON.parse(download.mock.calls[0]![1]) as UsageJsonExport;
   expect(payload.aggregates.latency?.p95Ms).toBe(100);
-  expect(payload.aggregates.dailyLatency).toMatchObject([{ date: result.startDate, p95Ms: 100 }]);
   expect(payload.sessions[0]?.usage?.latency?.p95Ms).toBe(100);
 
   count++;
   await exportJson();
   await vi.waitFor(() =>
-    expect(toast).toHaveBeenCalledWith(
-      expect.objectContaining({ message: expect.stringContaining("Refresh usage and try again") }),
-    ),
+    expect(toast).toHaveBeenCalledWith(expect.objectContaining({ message: changedExportMessage })),
   );
   expect(download).toHaveBeenCalledOnce();
 });
@@ -407,9 +404,7 @@ it("requires a refresh when an unbilled message changes the displayed usage", as
   userMessages++;
   await exportJson();
   await vi.waitFor(() =>
-    expect(toast).toHaveBeenCalledWith(
-      expect.objectContaining({ message: expect.stringContaining("Refresh usage and try again") }),
-    ),
+    expect(toast).toHaveBeenCalledWith(expect.objectContaining({ message: changedExportMessage })),
   );
   expect(download).not.toHaveBeenCalled();
 

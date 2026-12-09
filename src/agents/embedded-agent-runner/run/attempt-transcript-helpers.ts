@@ -19,7 +19,7 @@ import { guardSessionManager } from "../../session-tool-result-guard-wrapper.js"
 import { log } from "../logger.js";
 import { canContinueFromMessage, trimToContinuableTail } from "./compaction-timeout.js";
 import type { PreparedEmbeddedAttemptDispatchInput } from "./execution-context.js";
-import { isMidTurnPrecheckAssistantError } from "./midturn-precheck.js";
+import { isRequestBoundaryCompactedMessage } from "./request-boundary-signal.js";
 import { preserveTrailingTranscriptMetadata } from "./transcript-tail-metadata.js";
 import type { EmbeddedRunAttemptParams } from "./types.js";
 
@@ -56,22 +56,23 @@ export async function resolveAttemptDispatchSessionTarget(params: {
     : undefined;
 }
 
-export async function removeTrailingMidTurnPrecheckAssistantError(params: {
+/** The loop records the boundary's stop as a local assistant error; it is not conversation. */
+export async function removeTrailingRequestBoundaryCompactedMessage(params: {
   activeSession: { agent: { state: { messages: AgentMessage[] } } };
   sessionManager: AttemptSessionManager;
 }): Promise<void> {
   const messages = params.activeSession.agent.state.messages;
-  const removedActiveError = isMidTurnPrecheckAssistantError(messages.at(-1));
+  const removedActiveError = isRequestBoundaryCompactedMessage(messages.at(-1));
   const persistedTail = params.sessionManager
     .getEntries()
     .findLast((entry) => !preserveTrailingTranscriptMetadata(entry));
   // New guarded writes omit the signal. Retain cleanup for an already-persisted legacy error.
   const hasPersistedError =
-    persistedTail?.type === "message" && isMidTurnPrecheckAssistantError(persistedTail.message);
+    persistedTail?.type === "message" && isRequestBoundaryCompactedMessage(persistedTail.message);
   const removedPersistedError =
     hasPersistedError &&
     (await params.sessionManager.removeTrailingEntriesAsync(
-      (entry) => entry.type === "message" && isMidTurnPrecheckAssistantError(entry.message),
+      (entry) => entry.type === "message" && isRequestBoundaryCompactedMessage(entry.message),
       {
         preserveTrailing: preserveTrailingTranscriptMetadata,
       },
@@ -81,7 +82,7 @@ export async function removeTrailingMidTurnPrecheckAssistantError(params: {
   }
   if (hasPersistedError && removedActiveError && !removedPersistedError) {
     log.warn(
-      "[context-overflow-midturn-precheck] removed synthetic assistant error from active session but could not locate matching persisted SessionManager entry",
+      "[request-boundary-compaction] removed synthetic assistant error from active session but could not locate matching persisted SessionManager entry",
     );
   }
 }

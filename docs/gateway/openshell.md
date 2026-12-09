@@ -428,7 +428,8 @@ workspace cannot redirect file access outside the mirrored tree.
 
 Workspace synchronization excludes `.git` files and directories at every depth,
 including nested repositories, and excludes `hooks` and `git-hooks` at the
-workspace root, in both directions. Excluded host entries and their parent
+workspace root, in both directions. This includes alternate filenames that resolve
+to the same entries on the host filesystem. Excluded host entries and their parent
 directories survive sandbox deletions. Repository credentials, history, and
 trusted hook code remain on the OpenClaw Gateway host instead of being copied
 into an untrusted sandbox. A repository created inside a mirrored sandbox loses

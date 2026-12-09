@@ -21,7 +21,6 @@ export type SidebarAttentionStoreSources = {
 export type SidebarAttentionStoreOwner = {
   readonly entries: readonly SidebarInboxEntry[];
   readonly hasFailedAutomation: boolean;
-  readonly newAutomationResults: ReadonlySet<string>;
   readonly mentions: MentionsCapability;
   dismiss(dismissal: SidebarAttentionDismissal): void;
   isAutomationResultRead(jobId: string, atMs: number): boolean;
@@ -49,9 +48,6 @@ export function createSidebarAttentionStore(sources: SidebarAttentionStoreSource
     },
     get hasFailedAutomation() {
       return owner?.hasFailedAutomation ?? false;
-    },
-    get newAutomationResults(): ReadonlySet<string> {
-      return owner?.newAutomationResults ?? new Set();
     },
     activate(Owner: SidebarAttentionStoreOwnerConstructor) {
       owner ??= new Owner(sources, listeners.publish);

@@ -17,8 +17,10 @@
  * large identical-source CPU arm bias, even with shared dispatch; use that mode for
  * equivalence/work counts, not causal timings. Keep scripts identical across revisions.
  * --query '<no-search>' measures only that exact workload name; other names are the
- * search text, or selection-workload names such as 'roster:viewer-0'.
+ * search text, or selection-workload names such as 'roster:viewer-0'. Repeat to select several.
  * --goal-workload adds goals to one third of rows and includes goal/Unicode queries.
+ * --runtime-workload adds model/runtime searches over four agents with mixed thinking levels.
+ * --scan-workload adds metadata search parity cases and an eight-prefix typing sequence.
  * Use --sessions 10800 --iterations 2000 for repeated entry-revision search work.
  * Acceptance: identical response digests and fewer target reads, lower CPU or allocation
  * without a reproducible adverse sibling-query result. Record host load for each arm.
@@ -48,6 +50,7 @@ import type { SessionsListParams } from "../../packages/gateway-protocol/src/ind
 import type { ModelCatalogEntry } from "../../src/agents/model-catalog.types.js";
 import type { OpenClawConfig } from "../../src/config/types.openclaw.js";
 import type { GatewayClient } from "../../src/gateway/server-methods/types.js";
+import type { SessionListFilterParams } from "../../src/gateway/session-list-filters.js";
 import { createGatewayBenchEnv } from "../lib/gateway-bench-runtime.ts";
 import { parseStrictIntegerOption } from "../lib/strict-integer-option.ts";
 import { generateTeamShapeStressFixture } from "./team-shape-stress-fixture.ts";
@@ -70,7 +73,9 @@ const { values } = parseArgs({
     pairs: { type: "string", default: "5" },
     "selection-workload": { type: "boolean", default: false },
     "goal-workload": { type: "boolean", default: false },
-    query: { type: "string" },
+    "runtime-workload": { type: "boolean", default: false },
+    "scan-workload": { type: "boolean", default: false },
+    query: { type: "string", multiple: true },
   },
 });
 assert(values["state-dir"], "--state-dir must name a new synthetic directory");
@@ -153,6 +158,9 @@ assert(cfg.agents?.entries?.main);
 if (!values["reuse-fixture"]) {
   cfg.agents.entries.main.identity = { name: "Synthetic Explorer" };
   cfg.agents.entries.main.model = "openai/gpt-4.1";
+  if (values["runtime-workload"]) {
+    cfg.agents.defaults = { ...cfg.agents.defaults, model: "openai/gpt-4.1" };
+  }
   writeFileSync(process.env.OPENCLAW_CONFIG_PATH!, JSON.stringify(cfg));
 }
 const [
@@ -211,6 +219,7 @@ const catalog: ModelCatalogEntry[] = [
     reasoning: true,
   },
 ];
+const thinkingLevels = [undefined, "off", "low", "high"];
 // Synthetic vocabulary classes, not captured user search strings.
 const queries = [
   undefined,
@@ -220,9 +229,50 @@ const queries = [
   "running",
   "idle",
   "zz-no-match",
+  ...(values["runtime-workload"] ? ["openclaw", "codex"] : []),
   ...(values["goal-workload"] ? ["goal paused", "日本語 🦞 mixed"] : []),
 ];
 const profileId = "team-shape-profile-0";
+const typingQuery = "project 2";
+const typingPrefixes = Array.from({ length: typingQuery.length }, (_, index) =>
+  typingQuery.slice(0, index + 1),
+).filter((prefix) => !prefix.endsWith(" "));
+const scanQueries: Array<{ name: string; opts: SessionsListParams }> = [
+  { name: "typing", opts: { search: typingQuery } },
+  { name: "title-words", opts: { search: "review multi stage" } },
+  {
+    name: "title-only",
+    opts: { search: "review multi stage", searchTitlesOnly: true, archived: true },
+  },
+  {
+    name: "title-only-miss",
+    opts: { search: "zz-no-match", searchTitlesOnly: true, archived: true },
+  },
+  { name: "literal-model", opts: { search: "openai/gpt-4.1" } },
+  {
+    name: "scoped-facets",
+    opts: {
+      search: "worktree",
+      agentId: "main",
+      includePeople: true,
+      includeOwnerSessionCounts: true,
+    },
+  },
+  {
+    name: "person-archive",
+    opts: {
+      search: "worktree",
+      involvingProfileId: profileId,
+      archived: true,
+      includePeople: true,
+      includeOwnerSessionCounts: true,
+      offset: 10,
+    },
+  },
+  { name: "empty", opts: { search: "" } },
+  { name: "whitespace", opts: { search: " \t\n\u00a0" } },
+  { name: "punctuation", opts: { search: "—" } },
+];
 const selectionQueries: Array<{ name: string; opts: SessionsListParams }> = [
   { name: "roster", opts: {} },
   { name: "roots", opts: { excludeSubagents: true, excludeCron: true, excludeSystem: true } },
@@ -287,6 +337,9 @@ try {
                 : {}),
               providerOverride: model.provider,
               modelOverride: model.id,
+              ...(values["runtime-workload"]
+                ? { thinkingLevel: thinkingLevels[ordinal % thinkingLevels.length] }
+                : {}),
               ...(values["goal-workload"] && ordinal % 3 === 0
                 ? {
                     goal: {
@@ -309,6 +362,27 @@ try {
         { agentId: "main" },
       );
       await nextTurn();
+    }
+    if (values["runtime-workload"]) {
+      for (const agentId of Object.keys(cfg.agents.entries).filter((id) => id !== "main")) {
+        agentDb.runOpenClawAgentWriteTransaction(
+          (owner) => {
+            for (let ordinal = 0; ordinal < 512; ordinal++) {
+              const id = `synthetic-lane-${ordinal}`;
+              const model = catalog[ordinal % catalog.length]!;
+              entryStore.writeSessionEntry(owner, `agent:${agentId}:${id}`, {
+                sessionId: `${agentId}-${id}`,
+                updatedAt: anchor - ordinal * 60_000,
+                archivedAt: ordinal % 4 ? anchor - 1 : undefined,
+                providerOverride: model.provider,
+                modelOverride: model.id,
+                thinkingLevel: thinkingLevels[ordinal % thinkingLevels.length],
+              });
+            }
+          },
+          { agentId },
+        );
+      }
     }
   }
   await persistence.restoreSubagentRunsFromDisk({ runs: memory.subagentRuns });
@@ -348,6 +422,7 @@ try {
   const shapeRows = projection.selectEntries({ sortBy: null });
   const shape = {
     rows: shapeRows.length,
+    agents: new Set(shapeRows.map((row) => row.agentId)).size,
     archived: shapeRows.filter((row) => row.entry?.archivedAt !== undefined).length,
     parented: shapeRows.filter((row) => row.entry?.parentSessionKey).length,
     worktrees: shapeRows.filter((row) => row.entry?.worktree).length,
@@ -392,24 +467,23 @@ try {
     : undefined;
   inspector.connect();
   connected = true;
-  const workloads = values["selection-workload"]
-    ? selectionQueries.flatMap(({ name, opts }) =>
-        viewers.map((client, index) => ({
-          name: `${name}:viewer-${index}`,
-          opts,
-          client,
-        })),
-      )
-    : queries.map((search) => ({
-        name: search ?? "<no-search>",
-        opts: { search },
-        client: undefined,
-      }));
-  const selectedWorkloads =
-    values.query === undefined
-      ? workloads
-      : workloads.filter((workload) => workload.name === values.query);
-  assert(selectedWorkloads.length > 0, `Unknown workload: ${values.query}`);
+  const workloads: Array<{ name: string; opts: SessionsListParams; client?: GatewayClient }> =
+    values["selection-workload"]
+      ? selectionQueries.flatMap(({ name, opts }) =>
+          viewers.map((client, index) => ({
+            name: `${name}:viewer-${index}`,
+            opts,
+            client,
+          })),
+        )
+      : [
+          ...queries.map((search) => ({ name: search ?? "<no-search>", opts: { search } })),
+          ...(values["scan-workload"] ? scanQueries : []),
+        ];
+  const selectedWorkloads = workloads.filter(
+    (workload) => !values.query || values.query.includes(workload.name),
+  );
+  assert(selectedWorkloads.length > 0, `Unknown workload: ${values.query?.join(", ") ?? ""}`);
   for (const workload of selectedWorkloads) {
     const { name, client } = workload;
     const search = workload.opts.search;
@@ -424,12 +498,16 @@ try {
     if (baseLists) {
       responseRequests.set(name, { projection, opts, client });
     }
-    const prepare = (listOwner = lists) => {
+    const requests =
+      name === "typing"
+        ? typingPrefixes.map((prefix) => Object.assign({}, opts, { search: prefix }))
+        : [opts];
+    const prepare = (listOwner = lists, request = opts): SessionListFilterParams => {
       const current = projection!;
       if (values["selection-workload"]) {
         return listOwner.prepareProjectedSessionList({
           projection: current,
-          opts,
+          opts: request,
           client,
           now: anchor,
           metadataPrepared: true,
@@ -444,7 +522,7 @@ try {
       const presentation = presentations
         .prepareSessionRowPublication(current, anchor)(undefined, projectRun)
         .getPresentation();
-      const prepared = lists.prepareSessionRowSelection(current, opts, {
+      const prepared = lists.prepareSessionRowSelection(current, request, {
         now: anchor,
         rowContext: presentation.rowContext,
         metadataPrepared: true,
@@ -466,8 +544,8 @@ try {
       modelOwner: ModelSearchOwner,
     ) => ({
       name: armName,
-      prepare: () => {
-        const prepared = prepare(listOwner);
+      prepare: (request = opts) => {
+        const prepared = prepare(listOwner, request);
         if (baseModelFacts) {
           const { cfg: modelConfig, modelCatalog, rowContext } = projection!.state;
           prepared.modelSearchMayMatch = (query) => {
@@ -496,9 +574,44 @@ try {
             ),
             createArm("candidate", candidateLists, currentFilters, currentModelFacts),
           ]
-        : [{ name: "selection", prepare, select: lists.selectSessionEntries }];
+        : [
+            {
+              name: "selection",
+              prepare: (request = opts) => prepare(lists, request),
+              select: lists.selectSessionEntries,
+            },
+          ];
     for (const arm of arms) {
-      const expected = roster.withAgentRosterFactsBatch(cfg, () => arm.select(arm.prepare()));
+      const readSelection = (request: SessionsListParams) =>
+        roster.withAgentRosterFactsBatch(cfg, () => arm.select(arm.prepare(request)));
+      const firstRequest = requests[0]!;
+      const firstCpuStart = process.threadCpuUsage();
+      const firstWallStart = performance.now();
+      const first = readSelection(firstRequest);
+      const firstCpu = process.threadCpuUsage(firstCpuStart);
+      console.error(
+        JSON.stringify({
+          firstSearch: name,
+          search: firstRequest.search,
+          arm: arm.name,
+          cpuMs: (firstCpu.user + firstCpu.system) / 1000,
+          wallMs: performance.now() - firstWallStart,
+        }),
+      );
+      for (const request of requests.slice(0, -1)) {
+        const prefix = `${name}:${request.search}`;
+        const selected = request === firstRequest ? first : readSelection(request);
+        const result = digest(selected);
+        assert.equal(result, golden[prefix] ?? result, `base/candidate result equality: ${prefix}`);
+        golden[prefix] = result;
+      }
+      const expected = requests.length === 1 ? first : readSelection(opts);
+      if (requests.length > 1) {
+        assert(
+          first.totalCount > expected.totalCount && expected.totalCount > 0,
+          "typing narrows the result set",
+        );
+      }
       if (search === "running" || search === "idle") {
         assert(expected.totalCount > 0, `${search} must exercise its real active-run branch`);
         assert(expected.totalCount < sessions, `${search} must distinguish the mixed run states`);
@@ -508,13 +621,16 @@ try {
       }
       golden[name] = digest(expected);
       for (let index = 0; index < warmup; index++) {
-        roster.withAgentRosterFactsBatch(cfg, () => arm.select(arm.prepare()));
+        for (const request of requests) {
+          roster.withAgentRosterFactsBatch(cfg, () => arm.select(arm.prepare(request)));
+        }
       }
     }
     const count = iterations / pairs;
     for (let pair = 0; pair < pairs; pair++) {
       for (const arm of pair % 2 ? arms.toReversed() : arms) {
-        const read = () => roster.withAgentRosterFactsBatch(cfg, () => arm.select(arm.prepare()));
+        const read = (request: SessionsListParams) =>
+          roster.withAgentRosterFactsBatch(cfg, () => arm.select(arm.prepare(request)));
         let targetReads = 0;
         let modelFactsReads = 0;
         let sharingChecks = 0;
@@ -567,8 +683,13 @@ try {
         const start = performance.now();
         let returned = 0;
         let last = expected;
+        const wallSamples: number[] = [];
         for (let index = 0; index < count; index++) {
-          last = read();
+          const started = performance.now();
+          for (const request of requests) {
+            last = read(request);
+          }
+          wallSamples.push(performance.now() - started);
           returned += last.entries.length;
         }
         const elapsedMs = performance.now() - start;
@@ -588,6 +709,7 @@ try {
           arm: arm.name,
           pair,
           iterations: count,
+          requestsPerIteration: requests.length,
           matched: expected.totalCount,
           returned: expected.entries.length,
           filterTargetReads: targetReads,
@@ -597,6 +719,7 @@ try {
           hostLoad,
           cpuMsPerCall: (used.user + used.system) / 1000 / count,
           wallMsPerCall: elapsedMs / count,
+          wallP95Ms: wallSamples.toSorted((a, b) => a - b)[Math.ceil(count * 0.95) - 1],
           allocatedBytesPerCall: profile ? allocationBytes(profile.head) / count : undefined,
           gcMsPerCall: collections.reduce((sum, entry) => sum + entry.duration, 0) / count,
           gcCount: collections.length,

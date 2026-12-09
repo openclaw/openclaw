@@ -27,7 +27,7 @@ async function createNavigationHarness(
   const chromeApi = {
     extension: { isAllowedFileSchemeAccess: async () => fileAccessAllowed },
     storage: {
-      session: {
+      local: {
         get: async () => ({}),
         set: async () => {},
         remove: async () => {},

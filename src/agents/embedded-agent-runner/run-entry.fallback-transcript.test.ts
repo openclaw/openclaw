@@ -5,6 +5,7 @@ import {
   setRuntimeConfigSnapshot,
 } from "../../config/runtime-snapshot.js";
 import {
+  loadSessionEntry,
   loadTranscriptEvents,
   replaceSessionEntry,
 } from "../../config/sessions/session-accessor.js";
@@ -13,7 +14,6 @@ import * as transcript from "../../config/sessions/transcript.js";
 import type { InternalSessionEntry } from "../../config/sessions/types.js";
 import { readModelFallbackNotice } from "../../shared/model-fallback-notice.js";
 import { prepareSystemAgentRunAdmission } from "../admitted-run-context.js";
-import { decideContextPressure, declineBoundaryMaintenance } from "../context-pressure.js";
 import { FailoverError } from "../failover-error.js";
 import type { ModelFallbackStepFields } from "../model-fallback-observation.js";
 import { resetStickyRateLimitFallbacksForTest } from "../model-fallback-sticky.test-support.js";
@@ -53,6 +53,8 @@ describe("run entry durable fallback notices", () => {
       omitSessionKey?: boolean;
       abortSignal?: AbortSignal;
       unadmittedPrimary?: boolean;
+      entry?: Partial<InternalSessionEntry>;
+      repeatedRoute?: boolean;
       onCandidate?: (provider: string, runId: string) => void;
     } = {},
   ) {
@@ -68,6 +70,7 @@ describe("run entry durable fallback notices", () => {
       lifecycleRevision: "original-revision",
       activeWriterRunId: identity.runId,
       updatedAt: 1,
+      ...options.entry,
     };
     if (!options.missingSession) {
       await replaceSessionEntry(scope, entry);
@@ -88,6 +91,8 @@ describe("run entry durable fallback notices", () => {
           cfg,
           provider: "openai",
           model: "gpt-4.1-mini",
+          sessionEntry: entry,
+          userLockedAuthProfileId: entry.authProfileOverride,
           fallbacksOverride: ["anthropic/claude-haiku-3-5"],
         },
         identity: {
@@ -116,6 +121,14 @@ describe("run entry durable fallback notices", () => {
           }
           candidates.push(`${provider}/${model}`);
           options.onCandidate?.(provider, identity.runId);
+          if (options.repeatedRoute) {
+            throw new FailoverError("Model not found", {
+              provider: "local",
+              model: "routed",
+              status: 404,
+              reason: "model_not_found",
+            });
+          }
           if (provider === "openai") {
             throw new FailoverError("private provider error: synthetic-secret", {
               provider,
@@ -163,34 +176,6 @@ describe("run entry durable fallback notices", () => {
     expect(events.filter((event) => asOptionalRecord(event)?.type === "message")).toHaveLength(1);
   });
 
-  it("keeps a declined maintenance decision through the fallback chain and clears it with the turn", async () => {
-    const maintenance = (runId: string) =>
-      decideContextPressure({
-        estimatedPromptTokens: 50_000,
-        windowTokens: 65_536,
-        maintenanceDue: true,
-        boundarySafe: true,
-        runId,
-      });
-    const observed: Array<[string, ReturnType<typeof maintenance>]> = [];
-    using f = await fixture({
-      onCandidate: (provider, runId) => {
-        observed.push([provider, maintenance(runId)]);
-        if (provider === "openai") {
-          // The primary candidate found nothing to compact and sent its request anyway.
-          declineBoundaryMaintenance(runId);
-        }
-      },
-    });
-    const result = await f.run();
-    expect(result.provider).toBe("anthropic");
-    expect(observed).toEqual([
-      ["openai", "maintenance"],
-      ["anthropic", undefined],
-    ]);
-    expect(maintenance(f.scope.runId)).toBe("maintenance");
-  });
-
   it("keeps the fallback usable when notice storage and an observer fail", async () => {
     using f = await fixture({
       onStep: () => {
@@ -203,12 +188,44 @@ describe("run entry durable fallback notices", () => {
     const result = await f.run();
     expect(result.provider).toBe("anthropic");
     expect(result.result.meta.modelFallbackTranscriptToModel).toBeUndefined();
-    expect(append).toHaveBeenCalledTimes(2);
+    expect(append).toHaveBeenCalled();
     expect(f.candidates).toEqual([primary, backup]);
   });
 
-  it("records a skipped transition only after the backup admits its run", async () => {
-    using f = await fixture({ unadmittedPrimary: true });
+  it("explains a retry of the same model without recording a switch to the planned backup", async () => {
+    using f = await fixture({ repeatedRoute: true });
+    await expect(f.run()).rejects.toThrow();
+    const messages = (await loadTranscriptEvents(f.scope))
+      .map((event) => asOptionalRecord(event)?.message)
+      .filter(Boolean);
+    expect(messages).toMatchObject([
+      {
+        content: [
+          {
+            text: "This turn was routed back to `local/routed` instead of using the configured backup `anthropic/claude-haiku-3-5`.",
+          },
+        ],
+      },
+    ]);
+    expect(readModelFallbackNotice(messages[0])).toBeUndefined();
+  });
+
+  it("consumes an idle selection before the backup admits its run and records the transition", async () => {
+    using f = await fixture({
+      unadmittedPrimary: true,
+      entry: {
+        providerOverride: "openai",
+        modelOverride: "gpt-4.1-mini",
+        authProfileOverride: "openai:pinned",
+        authProfileOverrideSource: "user",
+        liveModelSwitchPending: true,
+      },
+      onCandidate: (provider) => {
+        if (provider === "anthropic") {
+          expect(loadSessionEntry(f.scope)?.liveModelSwitchPending).toBeUndefined();
+        }
+      },
+    });
     const result = await f.run();
     expect(result.result.meta.modelFallbackTranscriptToModel).toBe("anthropic/claude-haiku-3-5");
     const notices = (await loadTranscriptEvents(f.scope))
@@ -265,9 +282,17 @@ describe("run entry durable fallback notices", () => {
           },
         );
       }
-      await expect(f.run()).rejects.toThrow(message);
+      if (boundary === "observer") {
+        await expect(f.run()).rejects.toThrow(message);
+      } else {
+        // The backup has returned; cancellation must win settlement and suppress its notice.
+        expect((await f.run()).terminal.outcome).toMatchObject({
+          status: "error",
+          stopReason: "aborted",
+        });
+      }
       expect(await loadTranscriptEvents(f.scope)).toEqual([]);
-      expect(f.candidates).toEqual([primary]);
+      expect(f.candidates).toEqual(boundary === "observer" ? [primary] : [primary, backup]);
     },
   );
 

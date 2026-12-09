@@ -423,54 +423,6 @@ process.stdout.write(JSON.stringify({
     },
   );
 
-  it.each([undefined, true] as const)(
-    "uses native-only credential isolation only when requested (%s)",
-    async (nativeAuthOnly) => {
-      const calls = await invokeWithNativeAuth(
-        `
-process.stdout.write(JSON.stringify({
-  type: "result",
-  apiKey: process.env.ANTHROPIC_API_KEY,
-  oauth: process.env.CLAUDE_CODE_OAUTH_TOKEN,
-  scrub: process.env.CLAUDE_CODE_SUBPROCESS_ENV_SCRUB,
-  otherProvider: process.env.Openai_Api_Key,
-  contextWindow: process.env.CLAUDE_CODE_AUTO_COMPACT_WINDOW,
-  color: process.env.NO_COLOR,
-  longContext: process.env.CLAUDE_CODE_DISABLE_1M_CONTEXT,
-}) + "\\n");`,
-        {
-          ANTHROPIC_API_KEY: "node-native-api-key",
-          CLAUDE_CODE_OAUTH_TOKEN: "node-native-oauth",
-          CLAUDE_CODE_SUBPROCESS_ENV_SCRUB: "1",
-          Openai_Api_Key: "synthetic-other-provider",
-        },
-        {
-          ...(nativeAuthOnly ? { nativeAuthOnly } : {}),
-          env: {
-            CLAUDE_CODE_AUTO_COMPACT_WINDOW: "100000",
-            NO_COLOR: "1",
-            CLAUDE_CODE_DISABLE_1M_CONTEXT: "1",
-          },
-        },
-      );
-      expect(invocationResult(calls)).toMatchObject({ ok: true });
-      expect(JSON.parse(progressText(calls))).toEqual({
-        type: "result",
-        ...(nativeAuthOnly
-          ? {}
-          : {
-              apiKey: "node-native-api-key",
-              oauth: "node-native-oauth",
-              otherProvider: "synthetic-other-provider",
-            }),
-        scrub: "1",
-        contextWindow: "100000",
-        color: "1",
-        longContext: "1",
-      });
-    },
-  );
-
   it("streams stdin-driven stdout and cleans up a node-local system prompt file", async () => {
     const executable = await executableScript(`
 const fs = require("node:fs");

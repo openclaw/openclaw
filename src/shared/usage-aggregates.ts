@@ -4,6 +4,7 @@ import {
 } from "../infra/session-cost-usage-totals.js";
 import type {
   CostUsageTotals,
+  SessionDailyLatency,
   SessionDailyModelUsage,
   SessionLatencyStats,
   SessionModelUsage,
@@ -85,8 +86,12 @@ function createLatencyAccumulator(): LatencyAccumulator {
   };
 }
 
-// Session summaries carry no raw samples: weight averages by count and retain the largest p95.
-function mergeLatency(target: LatencyAccumulator, source: SessionLatencyStats): void {
+// Session summaries carry no raw samples: weight averages by count and retain the largest
+// p95. Daily entries carry no p95.
+function mergeLatency(
+  target: LatencyAccumulator,
+  source: SessionLatencyStats | SessionDailyLatency,
+): void {
   target.count += source.count;
   target.sum += source.avgMs * source.count;
   target.timedMs += source.timedMs ?? 0;
@@ -94,17 +99,18 @@ function mergeLatency(target: LatencyAccumulator, source: SessionLatencyStats): 
   target.timedCost += source.timedCost ?? 0;
   target.min = Math.min(target.min, source.minMs);
   target.max = Math.max(target.max, source.maxMs);
-  target.p95Max = Math.max(target.p95Max, source.p95Ms);
+  if (source.p95Ms !== undefined) {
+    target.p95Max = Math.max(target.p95Max, source.p95Ms);
+  }
 }
 
-function summarizeLatency(value: LatencyAccumulator): SessionLatencyStats {
+function summarizeLatency(value: LatencyAccumulator): Omit<SessionLatencyStats, "p95Ms"> {
   return {
     count: value.count,
     avgMs: value.count ? value.sum / value.count : 0,
     // Empty daily buckets must not expose the sentinel used for min comparisons.
     minMs: value.min === Number.POSITIVE_INFINITY ? 0 : value.min,
     maxMs: value.max,
-    p95Ms: value.p95Max,
     timedMs: value.timedMs || undefined,
     timedTokens: value.timedTokens || undefined,
     timedCost: value.timedCost || undefined,
@@ -429,7 +435,8 @@ export function createUsageAggregateAccumulator() {
         date,
         ...groupTotals,
       })).sort((a, b) => a.date.localeCompare(b.date)),
-      latency: latency.count > 0 ? summarizeLatency(latency) : undefined,
+      latency:
+        latency.count > 0 ? { ...summarizeLatency(latency), p95Ms: latency.p95Max } : undefined,
       dailyLatency: Array.from(dailyLatency, ([date, value]) => ({
         date,
         ...summarizeLatency(value),

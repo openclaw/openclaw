@@ -3,6 +3,7 @@ import { Virtualizer } from "@tanstack/virtual-core";
 import { expect, it, onTestFinished, vi } from "vitest";
 import { makeChatHost } from "../chat-host.test-support.ts";
 import { canAutoFollowChat, handleChatScroll, handleChatScrollTakeover } from "../scroll.ts";
+import { contact } from "../test-helpers/chat-transcript-native.tsx";
 import { TranscriptEndAnchor } from "./chat-transcript-end-anchor.ts";
 import { TranscriptLayoutOwner } from "./chat-transcript-layout-owner.ts";
 import {
@@ -17,6 +18,7 @@ import {
   scrollTranscriptToEnd,
   TranscriptOffsetState,
 } from "./chat-transcript-offset-observer.ts";
+import { publishTranscriptScroll } from "./chat-transcript-scroll-events.ts";
 import {
   CHAT_TRANSCRIPT_END_THRESHOLD_PX,
   type TranscriptNativeScroll,
@@ -114,8 +116,33 @@ function createWheelForecastObserver() {
   );
   onWheel.mockClear();
   onOffset.mockClear();
-  return { element, virtualizer, onWheel, onOffset, onHistoryIntent };
+  return { element, state, virtualizer, onWheel, onOffset, onHistoryIntent };
 }
+
+it("releases detached contacts without losing another contact on the same target", () => {
+  const { element, state } = createWheelForecastObserver();
+  document.body.append(element);
+  onTestFinished(() => element.remove());
+  const target = element.appendChild(document.createElement("p"));
+  const first = contact(1, target);
+  const last = contact(2, target);
+  target.dispatchEvent(
+    new TouchEvent("touchstart", {
+      touches: [first, last],
+      changedTouches: [first, last],
+      bubbles: true,
+    }),
+  );
+  target.remove();
+  target.dispatchEvent(
+    new TouchEvent("touchend", { touches: [last], changedTouches: [first], bubbles: true }),
+  );
+  expect(state.touchActive).toBe(true);
+  target.dispatchEvent(
+    new TouchEvent("touchcancel", { touches: [], changedTouches: [last], bubbles: true }),
+  );
+  expect(state.touchActive).toBe(false);
+});
 
 it.each([
   { name: "pixel", options: {}, expected: true },
@@ -561,6 +588,7 @@ it.each([
   measure(0, 200);
   expect(virtualizer.scrollOffset).toBe(400);
   expect(element.scrollTop).toBe(300);
+  expect(state.readNativeOffset?.()).toBe(300);
 
   // Separate observer deliveries must retain compensation until the sizer commits.
   await Promise.resolve();
@@ -576,6 +604,15 @@ it.each([
     update();
     expect(element.scrollTop).toBe(expected);
   }
+  expect(state.readNativeOffset?.()).toBe(expected);
+  range.height = 100;
+  element.scrollTop = 0;
+  publishTranscriptScroll(element, {
+    type: "resize",
+    viewport: { clientHeight: 100, scrollHeight: 100, scrollTop: 0 },
+    scrollCorrection: { before: expected, after: 0 },
+  });
+  expect(state.readNativeOffset?.()).toBe(0);
 });
 
 it("preserves reader policy when virtual measurement retries a clamped adjustment", () => {

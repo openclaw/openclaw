@@ -361,7 +361,6 @@ describe("conversation reset confirmation", () => {
         expect(host.request).toHaveBeenCalledWith("sessions.abort", {
           userInitiated: true,
           key: sessionKey,
-          clearQueued: true,
         });
       }
     },

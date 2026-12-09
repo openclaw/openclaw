@@ -642,6 +642,53 @@ describe("managed exact-state retirement", () => {
       /^[a-f0-9]{40}$/u,
     );
   });
+  it.skipIf(process.platform === "win32").each([
+    ["link", /regular file/],
+    ["bytes", /invalid exact-state index/],
+    ["index", /Invalid split-index dependency/],
+  ] as const)(
+    "keeps a planted split-index dependency (%s) out of Git objects",
+    async (kind, error) => {
+      const created = await fixture("planted-base");
+      const head = await exactGit(created.path, "rev-parse", "HEAD");
+      await exactGit(created.path, "checkout", "--detach", "HEAD");
+      const index = await indexPath(created.path);
+      const original = await fs.readFile(index);
+      // A link extension with a null base id makes Git name a shared index it never reads.
+      const body = Buffer.concat([
+        original.subarray(0, -20),
+        Buffer.from("link\0\0\0\x14"),
+        Buffer.alloc(20),
+      ]);
+      await fs.writeFile(index, Buffer.concat([body, createHash("sha1").update(body).digest()]));
+      const shared = path.resolve(
+        created.path,
+        await exactGit(created.path, "rev-parse", "--shared-index-path"),
+      );
+      expect(path.basename(shared)).toBe(`sharedindex.${"0".repeat(40)}`);
+      const outside = path.join(stateDir, "outside-host-file");
+      await fs.writeFile(
+        outside,
+        kind === "index" ? original : "host bytes outside the checkout\n",
+      );
+      if (kind === "link") {
+        await fs.symlink(outside, shared);
+      } else {
+        await fs.copyFile(outside, shared);
+      }
+      const outcome = await retire(created, head).catch((cause: unknown) => cause);
+      await expect(
+        exactGit(
+          repo,
+          "cat-file",
+          "-e",
+          await exactGit(repo, "hash-object", "--no-filters", outside),
+        ),
+      ).rejects.toThrow();
+      expect(outcome).toMatchObject({ message: expect.stringMatching(error) });
+      expect(await fs.stat(created.path)).toBeTruthy();
+    },
+  );
   it("keeps resolve-undo and cache-tree dependencies after the original index is gone", async () => {
     await exactGit(repo, "commit", "--allow-empty", "-m", "recorded branch tip");
     const record = await fixture("resolve-undo");

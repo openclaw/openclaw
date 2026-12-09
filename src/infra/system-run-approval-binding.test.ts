@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import fsp from "node:fs/promises";
 import path from "node:path";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { withTempDir } from "../test-utils/temp-dir.js";
 import { MAX_DISPATCH_WRAPPER_DEPTH } from "./dispatch-wrapper-resolution.js";
 import { planShellAuthorization } from "./exec-authorization-plan.js";
@@ -272,6 +272,11 @@ describe("matchSystemRunApprovalBinding", () => {
 });
 
 describe("mutable file operand binding", () => {
+  beforeEach(() => {
+    vi.stubEnv("BASH_ENV", undefined);
+    vi.stubEnv("ENV", undefined);
+  });
+
   afterEach(() => vi.restoreAllMocks());
   it("prepares and revalidates executable approval bindings without synchronous filesystem calls", async () => {
     await withTempDir("openclaw-approval-async-", async (cwd) => {

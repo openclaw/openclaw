@@ -89,8 +89,12 @@ it("retains missed shutdown markers in terminal writes without marking resets or
       kind: "channel-owner",
       sender: { channelId: "discord", accountId: "default", senderId: "111" },
     } as const;
-    const retained = { sourceRunId: "previous", operatorSource: savedSource };
-    const sameRun = { sourceRunId: "running", operatorSource: savedSource };
+    const retained = {
+      sourceRunId: "previous",
+      operatorSource: savedSource,
+      directChat: true,
+    } as const;
+    const sameRun = { ...retained, sourceRunId: "running" };
     const cases: Array<{
       name: string;
       key?: string;

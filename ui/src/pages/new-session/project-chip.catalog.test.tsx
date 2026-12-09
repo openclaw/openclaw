@@ -48,9 +48,8 @@ it("keeps project search live through catalog reads and retires invalidated rows
       () => ({
         folder: "",
         workspace: "/home/openclaw/.openclaw/workspace",
-        projectId: browser.projectId,
+        selectedProject: browser.listedProject,
         selectedRemoteProject: browser.remoteProject,
-        projects: browser.projects,
         recents: [],
         projectQuery: browser.projectQuery,
       }),
@@ -212,9 +211,8 @@ it("keeps search visible across reopening, routes row typing to it, and matches 
     () => ({
       folder: "",
       workspace: "/home/openclaw/.openclaw/workspace",
-      projectId: browser.projectId,
+      selectedProject: browser.listedProject,
       selectedRemoteProject: browser.remoteProject,
-      projects: browser.projects,
       recents: [],
       projectQuery: browser.projectQuery,
     }),
@@ -295,9 +293,8 @@ it("distinguishes saved checkouts of the same repository when selecting a projec
   const view = mountProjectChip(fixture, () => ({
     folder: "",
     workspace: "/workspace",
-    projectId: browser.projectId,
+    selectedProject: browser.listedProject,
     selectedRemoteProject: browser.remoteProject,
-    projects: browser.projects,
     recents: [],
     projectQuery: browser.projectQuery,
   }));
@@ -323,9 +320,8 @@ it.each([
   const view = mountProjectChip(fixture, () => ({
     folder: "",
     workspace: "/home/openclaw/.openclaw/workspace",
-    projectId: browser.projectId,
+    selectedProject: browser.listedProject,
     selectedRemoteProject: browser.remoteProject,
-    projects: browser.projects,
     recents: [],
     projectQuery: browser.projectQuery,
   }));

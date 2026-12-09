@@ -10,6 +10,7 @@ import {
   withinTest,
 } from "../../../test/helpers/promise.js";
 import { createAgent } from "../../agents/agent-create.js";
+import * as deletionDatabases from "../../agents/agent-delete-databases.js";
 import { getActiveNativeAttempt } from "../../agents/embedded-agent-runner/run-state.js";
 import {
   clearTestEmbeddedRun as clearActiveEmbeddedRun,
@@ -62,6 +63,7 @@ import * as deletionRecovery from "../server-agent-deletion-recovery.js";
 import { createGatewayMemoryCloseRegistryFactory } from "../server-close.memory.test-support.js";
 import { startGatewayServer } from "../server.js";
 import { connectGatewayClient, disconnectGatewayClient } from "../test-helpers.e2e.js";
+import * as agentConfig from "./agents-config-mutations.js";
 import {
   createDeletionCron,
   deletionGatewayEnv,
@@ -153,6 +155,28 @@ async function exerciseLateSessionWritesDuringDeletion(params: {
         }
         return result;
       });
+    // Refuse one ownership read after the real roster write, without replaying that write.
+    const prepare = deletionDatabases.prepareAgentDeleteDatabases;
+    const removeEntry = agentConfig.deleteAgentConfigEntry;
+    using rosterWrite = vi.spyOn(agentConfig, "deleteAgentConfigEntry");
+    using planning = vi.spyOn(deletionDatabases, "prepareAgentDeleteDatabases");
+    if (iteration === 1) {
+      planning.mockImplementationOnce(async (...args) => {
+        const plan = await prepare(...args);
+        const deletion = args[4];
+        if (!deletion) {
+          throw new Error("missing deletion owner");
+        }
+        rosterWrite.mockImplementationOnce(async (input) => {
+          const committed = await removeEntry(input);
+          vi.spyOn(deletion, "assertCurrentAsync").mockRejectedValueOnce(
+            new WorkerTaskError("worker task capacity reached", "overloaded"),
+          );
+          return committed;
+        });
+        return plan;
+      });
+    }
     const realCaptureCleanup = agentExecutions.captureAgentDeletionDatabaseExecution;
     let purgeHeld = false;
     const captureCleanup = vi
@@ -200,9 +224,12 @@ async function exerciseLateSessionWritesDuringDeletion(params: {
 
       await reach(purgeCaptured.promise, "deletion did not capture its purge executor");
       expect(readAgentDeletionJournal(agentId)?.phase).toBe("retiring");
+      expect(getRuntimeConfig().agents?.entries).toHaveProperty(agentId);
       await refuseLatePatch("during-purge");
       releasePurge.resolve();
       expectDeletionResult(await withinTest(deleting, signal), workspace);
+      expect(rosterWrite).toHaveBeenCalledTimes(1);
+      expect(getRuntimeConfig().agents?.entries).not.toHaveProperty(agentId);
       expect(readAgentDeletionJournal(agentId)?.cleanupCompleted).toBe(true);
       await expectDeletedStorage(state, agentId, workspace, databasePath);
     } finally {

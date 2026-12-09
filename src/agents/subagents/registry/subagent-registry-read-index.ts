@@ -99,6 +99,7 @@ export function createSubagentSessionListReadIndex(
       changedChildren.clear();
       changedSwarmRequesters.clear();
       const nextIdentity = source.snapshotIdentity();
+      let patched: typeof index | undefined;
       if (replaced || identity !== nextIdentity) {
         for (const key of index.swarmRunsByRequesterSessionKey.keys()) {
           changedSwarmRequesters.add(key);
@@ -150,14 +151,15 @@ export function createSubagentSessionListReadIndex(
           }
         }
         if (changes.size) {
-          index = index.patch(changes, owners, clock);
+          patched = index.patch(changes, owners, clock);
+          index = patched;
           revision++;
         }
       }
       identity = nextIdentity;
       replaced = false;
       pending.clear();
-      return index.atTime(clock);
+      return patched ?? index.atTime(clock);
     },
   };
 }

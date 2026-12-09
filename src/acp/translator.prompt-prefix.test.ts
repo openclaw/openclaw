@@ -138,7 +138,8 @@ describe("acp prompt metadata", () => {
     await vi.waitFor(() =>
       expect(request.mock.calls.map(([method]) => method)).toContain("agent.wait"),
     );
-    expect(request.mock.calls[0]).toEqual([
+    const waitIndex = request.mock.calls.findIndex(([method]) => method === "agent.wait");
+    expect(request.mock.calls.slice(0, waitIndex)).toContainEqual([
       "sessions.messages.subscribe",
       { key: sessionKey, subscriptionId: `acp:${sessionId}` },
     ]);

@@ -14,6 +14,7 @@ import {
 import {
   readTuiSessionProjectionScope,
   reduceTuiSessionProjection,
+  retireTuiPrivateCommandDisplay,
 } from "./tui-session-projection.js";
 import {
   getPendingSubmitAcceptedRunId,
@@ -137,6 +138,31 @@ const selectHistoryHarness = (
       loadHistory: vi.fn().mockResolvedValue(selectedHistory(messages, "session-main", info)),
     },
   });
+
+it("retires requester-private text after the history renderer adopts it", async () => {
+  const canonical = {
+    role: "assistant",
+    content: [{ type: "text", text: "Setup code: [redacted]" }],
+    __openclaw: { id: "pair-reply", runId: "pair-run", seq: 1 },
+  };
+  const h = selectHistoryHarness([canonical]);
+  reduceTuiSessionProjection(h.state, {
+    type: "messagePersisted",
+    message: {
+      ...canonical,
+      content: [{ type: "text", text: "synthetic-private-code" }],
+      openclawPrivateCommand: { content: canonical.content, text: "Setup code: [redacted]" },
+    },
+    scope: readTuiSessionProjectionScope(h.state),
+  });
+  await h.loadHistory();
+  expect(renderChat(h.chatLog)).toContain("synthetic-private-code");
+  for (const [runId, text] of retireTuiPrivateCommandDisplay(h.state)) {
+    h.chatLog.retireAssistantDisplay(runId, text);
+  }
+  expect(renderChat(h.chatLog)).toContain("[redacted]");
+  expect(renderChat(h.chatLog)).not.toContain("synthetic-private-code");
+});
 const switchSession = (name: "A" | "B") => ({
   key: `agent:main:${name}`,
   sessionId: `session-${name.toLowerCase()}`,
@@ -226,6 +252,27 @@ describe("tui session actions", () => {
       runId,
       scope: readTuiSessionProjectionScope(state),
     });
+
+  it("keeps an explicit session choice when the Gateway first supplies its agents", async () => {
+    const { state, setSession, refreshAgents } = createHarness({
+      state: { initialSessionApplied: false },
+      context: { initialSessionInput: "agent:main:main" },
+      backend: {
+        loadHistory: async () => {
+          throw new Error("gateway unavailable");
+        },
+        listAgents: async () => ({
+          defaultId: "main",
+          mainKey: "main",
+          scope: "per-sender",
+          agents: [{ id: "main" }],
+        }),
+      },
+    });
+    await setSession("agent:main:early-choice");
+    await refreshAgents();
+    expect(state.currentSessionKey).toBe("agent:main:early-choice");
+  });
 
   it("keeps the cached agent roster when a refresh fails", async () => {
     const cachedAgents = [{ id: "cached", name: "Cached Agent" }];
@@ -1751,6 +1798,12 @@ describe("tui session actions", () => {
       pendingRunId: "local-run",
       pendingUsers: 1,
       copies: 1,
+    },
+    {
+      input: { runId: "local-run", state: "consumed", consumedByEventId: "outside-window" },
+      pendingRunId: null,
+      pendingUsers: 0,
+      copies: 0,
     },
     {
       input: { runId: "other-run", state: "pending", cancelled: true },

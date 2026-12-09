@@ -53,6 +53,7 @@ import { watchChatSearchHighlight } from "./chat-search-highlight.ts";
 import {
   getTranscriptState,
   handleTranscriptContextMenu,
+  handleTranscriptCopy,
   handleTranscriptSelectionMouseDown,
   handleTranscriptPointerUp,
   registerTranscriptElement,
@@ -541,6 +542,7 @@ function ChatThreadContent(
             event.target.setPointerCapture(event.pointerId);
           }
         }}
+        onCopy={handleTranscriptCopy}
         onContextMenu={(event) =>
           handleTranscriptContextMenu(
             event,

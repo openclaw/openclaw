@@ -10,7 +10,11 @@ import {
   projectSessionRelatedProfileIds,
   projectSessionProfileInvolvements,
 } from "./session-identity-projection.js";
-import { compareSessionEntryPairs, type SessionEntryPair } from "./session-list-order.js";
+import {
+  compareSessionEntryPairs,
+  sortAndLimitSessionEntries,
+  type SessionEntryPair,
+} from "./session-list-order.js";
 import {
   identity as rowIdentity,
   type SelectionRow as SelectionTarget,
@@ -113,11 +117,11 @@ export function createSessionRowSelection(
   scope: SelectionScope,
   activeOnly: boolean,
   getContext: () => SessionListRowContext,
-  indexCreators = false,
 ) {
   // Singleton rows live only in winners; retain physical competitors only when needed.
   const groups = new Map<string, Map<string, IndexedTarget>>();
   const winners = new Map<string, IndexedTarget>();
+  const sharedPinRank = ([key]: SessionEntryPair) => winners.get(key)?.row.selection.pinnedAt ?? 0;
   const duplicates = new Set<string>();
   const orders = new Map<
     string,
@@ -158,7 +162,7 @@ export function createSessionRowSelection(
   const creatorOrders = new Map<string, IndexedTarget[]>();
   const updateCreator = (target: IndexedTarget | undefined, remove = false) => {
     const profileId = target && sessionCreatorProfileId(target.row.entry.createdActor);
-    if (!indexCreators || !target || !profileId) {
+    if (!target || !profileId) {
       return;
     }
     const entries = creators.get(profileId) ?? new Map<string, IndexedTarget>();
@@ -382,7 +386,7 @@ export function createSessionRowSelection(
         }
       }
     },
-    createdEntries(profileIds: ReadonlySet<string>): Iterable<SelectionTarget> {
+    createdEntries: (profileIds: ReadonlySet<string>): Iterable<SelectionTarget> => {
       assertCanonical();
       const profileOrders = Array.from(profileIds, (profileId) => {
         let entries = creatorOrders.get(profileId);
@@ -429,6 +433,7 @@ export function createSessionRowSelection(
       }
       return {
         configuredAgentIds,
+        sharedPinRank,
         partitions: candidates ? undefined : partitions,
         entries(this: void, archived: SessionsListParams["archived"]) {
           const orderKey = `${sortBy}:${archived ?? false}`;
@@ -454,7 +459,8 @@ export function createSessionRowSelection(
             );
             entries = targets.map((target) => target.pair);
             if (sortBy) {
-              entries.sort((a, b) => compareSessionEntryPairs(a, b, sortBy));
+              const rank = sortBy === "updatedAt" ? sharedPinRank : undefined;
+              entries = sortAndLimitSessionEntries(entries, undefined, sortBy, rank);
               if (!candidates) {
                 orders.set(orderKey, { sortBy, archived, entries });
               }

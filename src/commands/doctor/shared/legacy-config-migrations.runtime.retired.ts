@@ -20,6 +20,7 @@ import { migrateTierEvalTranche } from "./legacy-config-migrations.runtime.tier-
 import {
   deleteRetiredPath,
   moveLegacyConfigKey,
+  someAgentEntry,
   visitAgentConfigScopes,
   visitChannelEntries,
 } from "./legacy-config-record-shared.js";
@@ -80,6 +81,133 @@ function migrateTruncateAfterCompaction(raw: Record<string, unknown>, changes: s
   }
   delete compaction.truncateAfterCompaction;
   changes.push("Removed retired agents.defaults.compaction.truncateAfterCompaction.");
+}
+
+const RETIRED_COMPACTION_KEYS = [
+  "mode",
+  "provider",
+  "model",
+  "thinkingLevel",
+  "identifierPolicy",
+  "recentTurnsPreserve",
+  "qualityGuard",
+  "maxSummaryChars",
+  "postCompactionSections",
+  "midTurnPrecheck",
+];
+
+/** Request params of the removed provider server compaction; a leftover blocks native runtimes. */
+const RETIRED_COMPACTION_PARAMS = [
+  "responsesServerCompaction",
+  "responsesCompactThreshold",
+  "responsesCompactEndpoint",
+  "anthropicServerCompaction",
+  "anthropicCompactThreshold",
+];
+
+function hasRetiredCompactionParams(scope: unknown): boolean {
+  const record = getRecord(scope);
+  return [
+    record?.params,
+    ...Object.values(getRecord(record?.models) ?? {}).map((model) => getRecord(model)?.params),
+  ].some((params) =>
+    RETIRED_COMPACTION_PARAMS.some((key) => Object.hasOwn(getRecord(params) ?? {}, key)),
+  );
+}
+
+const LOSSLESS_CONTEXT_ENGINE_ID = "lossless-claw";
+
+/** `compaction.provider: "lossless-claw"` selected Lossless; it now runs as the context engine. */
+function migrateLosslessCompactionProvider(raw: Record<string, unknown>, changes: string[]): void {
+  const models = new Set<string>();
+  let found = false;
+  visitAgentConfigScopes(raw, (scope) => {
+    const compaction = getRecord(scope.compaction);
+    if (
+      typeof compaction?.provider !== "string" ||
+      compaction.provider.trim().toLowerCase() !== LOSSLESS_CONTEXT_ENGINE_ID
+    ) {
+      return;
+    }
+    found = true;
+    if (typeof compaction.model === "string" && compaction.model.trim()) {
+      models.add(compaction.model.trim());
+    }
+  });
+  if (!found) {
+    return;
+  }
+  const existingEntries = getRecord(getRecord(raw.plugins)?.entries);
+  if (getRecord(existingEntries?.[LOSSLESS_CONTEXT_ENGINE_ID])?.enabled === false) {
+    changes.push(
+      `Left plugins.entries.${LOSSLESS_CONTEXT_ENGINE_ID} disabled; the legacy Lossless compaction provider was not applied.`,
+    );
+    return;
+  }
+  const plugins = ensureRecord(raw, "plugins");
+  const slots = ensureRecord(plugins, "slots");
+  const configured = typeof slots.contextEngine === "string" ? slots.contextEngine.trim() : "";
+  if (configured && configured !== LOSSLESS_CONTEXT_ENGINE_ID) {
+    changes.push(
+      `Left plugins.slots.contextEngine as "${configured}"; the legacy Lossless compaction provider was not applied.`,
+    );
+    return;
+  }
+  if (configured !== LOSSLESS_CONTEXT_ENGINE_ID) {
+    slots.contextEngine = LOSSLESS_CONTEXT_ENGINE_ID;
+    changes.push(
+      `Set plugins.slots.contextEngine to "${LOSSLESS_CONTEXT_ENGINE_ID}" for legacy Lossless compaction config.`,
+    );
+  }
+  const entry = ensureRecord(ensureRecord(plugins, "entries"), LOSSLESS_CONTEXT_ENGINE_ID);
+  if (entry.enabled !== true) {
+    entry.enabled = true;
+    changes.push(`Enabled plugins.entries.${LOSSLESS_CONTEXT_ENGINE_ID}.`);
+  }
+  const config = ensureRecord(entry, "config");
+  const [summaryModel] = models;
+  if (models.size !== 1 || !summaryModel || config.summaryModel !== undefined) {
+    return;
+  }
+  const llm = ensureRecord(entry, "llm");
+  // An explicit denial is the user's policy; the legacy selector does not override it.
+  if (llm.allowModelOverride === false) {
+    changes.push(
+      `Left plugins.entries.${LOSSLESS_CONTEXT_ENGINE_ID}.llm.allowModelOverride false; the legacy Lossless compaction model "${summaryModel}" was not applied.`,
+    );
+    return;
+  }
+  config.summaryModel = summaryModel;
+  llm.allowModelOverride = true;
+  const allowed = Array.isArray(llm.allowedModels) ? llm.allowedModels : [];
+  llm.allowedModels = allowed.includes(summaryModel) ? allowed : [...allowed, summaryModel];
+  changes.push(
+    `Moved the Lossless compaction model to plugins.entries.${LOSSLESS_CONTEXT_ENGINE_ID}.config.summaryModel.`,
+  );
+}
+
+function migrateRetiredCompactionKnobs(raw: Record<string, unknown>, changes: string[]): void {
+  migrateLosslessCompactionProvider(raw, changes);
+  const removed: string[] = [];
+  visitAgentConfigScopes(raw, (scope, path) => {
+    deleteRetiredPath(scope, ["contextLimits", "postCompactionMaxChars"], removed, `${path}.`);
+    for (const key of RETIRED_COMPACTION_PARAMS) {
+      deleteRetiredPath(scope, ["params", key], removed, `${path}.`);
+      deleteRetiredPath(scope, ["models", "*", "params", key], removed, `${path}.`);
+    }
+    if (path !== "agents.defaults") {
+      deleteRetiredPath(scope, ["compaction"], removed, `${path}.`);
+      return;
+    }
+    for (const key of RETIRED_COMPACTION_KEYS) {
+      deleteRetiredPath(scope.compaction, [key], removed, `${path}.compaction.`);
+    }
+  });
+  if (removed.length > 0) {
+    changes.push(
+      `Removed retired ${removed.join(", ")}; compaction now writes one checkpoint with the session model.`,
+    );
+  }
 }
 
 function migrateFinalLayoutRenames(raw: Record<string, unknown>, changes: string[]): void {
@@ -525,6 +653,42 @@ export const LEGACY_CONFIG_MIGRATIONS_RUNTIME_RETIRED: LegacyConfigMigrationSpec
       ),
     ],
     apply: stripRetiredTuningKnobs,
+  },
+  {
+    id: "runtime.retired-compaction-knobs",
+    legacyRules: [
+      rule(
+        ["agents", "defaults", "compaction"],
+        "Compaction strategy, summarizer and summary-shaping settings were retired; compaction now writes one checkpoint with the session model.",
+        (value) =>
+          RETIRED_COMPACTION_KEYS.some((key) => Object.hasOwn(getRecord(value) ?? {}, key)),
+      ),
+      rule(
+        ["agents"],
+        "agents.entries.*.compaction was retired; compaction settings live in agents.defaults.compaction.",
+        (value) => someAgentEntry(value, (agent) => agent.compaction !== undefined),
+      ),
+      rule(
+        ["agents", "defaults", "contextLimits", "postCompactionMaxChars"],
+        "agents.defaults.contextLimits.postCompactionMaxChars was retired; compaction no longer re-injects AGENTS.md excerpts.",
+      ),
+      rule(
+        ["agents"],
+        "agents.entries.*.contextLimits.postCompactionMaxChars was retired; compaction no longer re-injects AGENTS.md excerpts.",
+        (value) =>
+          someAgentEntry(value, (agent) =>
+            Object.hasOwn(getRecord(agent.contextLimits) ?? {}, "postCompactionMaxChars"),
+          ),
+      ),
+      rule(
+        ["agents"],
+        "Model params for provider server compaction (responsesServerCompaction, responsesCompactThreshold, responsesCompactEndpoint, anthropicServerCompaction, anthropicCompactThreshold) were retired with it.",
+        (value) =>
+          hasRetiredCompactionParams(getRecord(value)?.defaults) ||
+          someAgentEntry(value, hasRetiredCompactionParams),
+      ),
+    ],
+    apply: migrateRetiredCompactionKnobs,
   },
   {
     id: "runtime.ui-assistant-identity",

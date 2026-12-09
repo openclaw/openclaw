@@ -23,6 +23,8 @@ export type ImageGenerationRequest = {
   model: string;
   prompt: string;
   cfg: OpenClawConfig;
+  /** Selected agent and its configured native chat models, in recovery order. */
+  agent?: { id: string; primary?: string; fallbacks: string[] };
   agentDir?: string;
   authStore?: AuthProfileStore;
   timeoutMs?: number;

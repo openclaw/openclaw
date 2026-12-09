@@ -19,6 +19,7 @@ import type {
   PoolFixtureResult,
 } from "../../infra/worker-task-pool.test-support.js";
 import type { SessionsUsageResult } from "../../shared/usage-types.js";
+import { openOpenClawAgentDatabase } from "../../state/openclaw-agent-db.js";
 import {
   resolveIncognitoOpenClawAgentSqlitePath,
   resolveOpenClawAgentSqlitePath,
@@ -163,12 +164,33 @@ describe("sessions.usage result cache and owner attribution", () => {
               mtime: 1_000 - index,
             })),
           );
+          // The shared session answers in 10 ms; the unshared one in 1,000 ms.
+          const { db } = openOpenClawAgentDatabase({ agentId: "main", env: state.env });
+          for (const [index, sessionId] of sessionIds.entries()) {
+            db.prepare(
+              "INSERT INTO session_windows (session_id, session_key, created_at, updated_at, transcript_updated_at) VALUES (?, ?, 1, 2000, 2000) ON CONFLICT (session_id) DO UPDATE SET transcript_updated_at = excluded.transcript_updated_at",
+            ).run(sessionId, keys[index]!);
+            db.prepare(
+              "INSERT INTO transcript_events (session_id, seq, event_json, created_at, message_role) VALUES (?, 0, ?, 1000, 'assistant')",
+            ).run(
+              sessionId,
+              JSON.stringify({
+                type: "message",
+                message: { role: "assistant", content: "x", durationMs: index ? 1_000 : 10 },
+              }),
+            );
+          }
           mocks.loadSessionCostSummariesFromCache.mockImplementation(
             async ({ sessions }: { sessions: Array<{ sessionId: string }> }) =>
               freshUsageBatch(
-                sessions.map((session) =>
-                  usageTotals(session.sessionId === sessionIds[0] ? 11 : 23),
-                ),
+                sessions.map((session) => {
+                  const ms = session.sessionId === sessionIds[0] ? 10 : 1_000;
+                  return {
+                    ...usageTotals(session.sessionId === sessionIds[0] ? 11 : 23),
+                    // The stored p95 differs from the transcript, so the result shows its source.
+                    latency: { count: 1, avgMs: ms, p95Ms: 1, minMs: ms, maxMs: ms },
+                  };
+                }),
               ),
           );
           const projection = await createSessionRowProjection({
@@ -200,15 +222,17 @@ describe("sessions.usage result cache and owner attribution", () => {
             return {
               keys: result.sessions.map((session) => session.key),
               tokens: result.totals.totalTokens,
+              p95: result.aggregates.latency?.p95Ms,
             };
           };
           try {
             const scope = { agentId: "main", sessionKey: keys[0]!, storePath, env: state.env };
             await addSessionMember(scope, { identityId: member.id, addedBy: owner.id });
-            expect(await list(member.id)).toEqual({ keys: [keys[0]], tokens: 11 });
-            expect(await list(outsider.id)).toEqual({ keys: [], tokens: 0 });
+            // The range p95 covers only sessions the viewer may see.
+            expect(await list(member.id)).toEqual({ keys: [keys[0]], tokens: 11, p95: 10 });
+            expect(await list(outsider.id)).toEqual({ keys: [], tokens: 0, p95: undefined });
             expect(await removeSessionMember(scope, member.id)).not.toBeNull();
-            expect(await list(member.id)).toEqual({ keys: [], tokens: 0 });
+            expect(await list(member.id)).toEqual({ keys: [], tokens: 0, p95: undefined });
           } finally {
             projection.dispose();
           }

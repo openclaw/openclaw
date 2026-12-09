@@ -1,10 +1,15 @@
 import assert from "node:assert/strict";
+import { ChildProcess } from "node:child_process";
+import { tracingChannel } from "node:diagnostics_channel";
+import { existsSync } from "node:fs";
 import { writeFile } from "node:fs/promises";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
+import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { afterEach, expect, it } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js";
 import { createSqliteReadOnlyWorkerSession } from "../../infra/sqlite-readonly-worker-session.js";
+import { isPidAlive } from "../../shared/pid-alive.js";
 import { createSpawnBrokerHost } from "./host.js";
 import { SpawnBrokerError } from "./protocol.js";
 
@@ -55,13 +60,36 @@ it.skipIf(process.platform === "win32")(
   },
 );
 
-it.each([undefined, true] as const)(
+it.for([undefined, true] as const)(
   "retains bounded, redacted UTF-8 stderr on shutdown (native resources: %s)",
-  async (nativeResources) => {
-    const worker = path.join(tempDirs.make("openclaw-broker-stderr-"), "worker.mjs");
+  async (nativeResources, { task, onTestFinished }) => {
+    const dir = tempDirs.make("openclaw-broker-stderr-");
+    const worker = path.join(dir, "worker.mjs");
+    const pending: { phase: string; pid?: number } = { phase: "write fixture" };
+    const parentEvents: string[] = [];
+    if (task.timeout > 0 && Number.isFinite(task.timeout)) {
+      const timer = setTimeout(() => {
+        const { phase, pid } = pending;
+        console.error("[broker-stderr pending]", {
+          phase,
+          nativeResources: nativeResources === true,
+          pid: pid ?? null,
+          alive: pid === undefined ? null : !parentEvents.includes("exit") && isPidAlive(pid),
+          bulkWriteObserved: existsSync(path.join(dir, "bulk-written")),
+          tailWriteObserved: existsSync(path.join(dir, "tail-written")),
+          parentEvents,
+        });
+      }, task.timeout * 0.9).unref();
+      onTestFinished(() => clearTimeout(timer));
+    }
     await writeFile(
       worker,
       `
+        import { writeFileSync } from 'node:fs';
+        // IPC may already be disconnected; keep receipts out of the stderr under test.
+        function mark(name) {
+          try { writeFileSync(new URL(name, import.meta.url), ''); } catch { /* diagnostics only */ }
+        }
         let stopping = false;
         function shutdown() {
           if (stopping) return;
@@ -69,9 +97,11 @@ it.each([undefined, true] as const)(
           process.exitCode = 1;
           // More than a pipe buffer: shutdown cannot finish unless the host drains it.
           process.stderr.write('discarded-prefix\\n' + '🦞'.repeat(256 * 1024), () => {
+            mark('bulk-written');
             const tail = Buffer.from('🦞 Spawn broker cleanup failed: synthetic cleanup failure password=synthetic-password-value\\n');
             process.stderr.write(tail.subarray(0, 1), () => {
               setImmediate(() => process.stderr.end(tail.subarray(1), () => {
+                mark('tail-written');
                 if (process.connected) process.disconnect();
               }));
             });
@@ -84,9 +114,32 @@ it.each([undefined, true] as const)(
         process.once('disconnect', shutdown);
       `,
     );
+    const channel = tracingChannel("child_process.spawn").start;
+    const observe = (event: unknown) => {
+      if (
+        isRecord(event) &&
+        event.process instanceof ChildProcess &&
+        event.process.spawnargs.includes(worker)
+      ) {
+        const child = event.process;
+        child.once("spawn", () => {
+          parentEvents.push("spawn");
+          child.stderr?.once("close", () => parentEvents.push("stderr-close"));
+        });
+        child.once("disconnect", () => parentEvents.push("disconnect"));
+        child.once("exit", () => parentEvents.push("exit"));
+      }
+    };
+    channel.subscribe(observe);
+    onTestFinished(() => {
+      channel.unsubscribe(observe);
+    });
+    pending.phase = "ready";
     const host = createSpawnBrokerHost({ workerUrl: pathToFileURL(worker), nativeResources });
+    pending.pid = host.pid;
     try {
       await host.ready();
+      pending.phase = "close";
       const error: unknown = await host.close().catch((failure: unknown) => failure);
       assert(error instanceof AggregateError, "Expected recorded broker shutdown failure");
       const failure = error.errors.find(
@@ -104,6 +157,7 @@ it.each([undefined, true] as const)(
       expect(tail).toBeDefined();
       expect(Buffer.byteLength(tail ?? "")).toBeLessThanOrEqual(2048);
     } finally {
+      pending.phase = "final close";
       await host.close().catch(() => {});
     }
   },

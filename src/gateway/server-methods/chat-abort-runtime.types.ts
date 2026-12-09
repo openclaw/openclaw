@@ -38,6 +38,8 @@ export type ChatSessionAbortParams = {
   announceRunStopped?: true;
   preserveSideRuns?: boolean;
   cascadeDescendants?: true;
+  /** Key-only sessions.abort without clearQueued: Stop ends the turn and waiting inputs run next. */
+  keepQueued?: true;
   /** Current session lifecycle owner; reporting only, never descendant selection. */
   yieldedRequesterRunId?: string;
   /** Exact lifecycle owners may include hidden and side runs for this one session. */
@@ -63,6 +65,7 @@ export type ChatAbortLifecycle = {
     result: NonNullable<Awaited<ReturnType<typeof abortControlledSubagents>>>,
   ) => void;
   cascadeDescendants?: true;
+  keepQueued?: true;
   yieldedRequesterRunId?: string;
   hookContext?: SessionStopHookContext;
 };

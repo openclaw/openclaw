@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import * as fs from "node:fs";
-import { Check } from "typebox/value";
+import { Compile } from "typebox/compile";
 import { parseDocument } from "yaml";
 import { annotationEvidence } from "./annotations.js";
 import { fileStamp, withEvidenceFile } from "./evidence-files.js";
@@ -70,10 +70,13 @@ export function readSourceDescriptor(root: string, relative: string): string {
   });
 }
 
+const compileRecord = () => Compile(Envelope);
+let recordValidator: ReturnType<typeof compileRecord> | undefined;
+
 /** Hydrate known evidence fields; callers must authorize scope before invoking. */
 export function hydrateMetadata(value: unknown, read: (path: string) => string): Envelope {
   const metadata = mapMetadataEvidence(value, (evidence) => expandEvidence(evidence, read));
-  if (!Check(Envelope, metadata)) {
+  if (!(recordValidator ??= compileRecord()).Check(metadata)) {
     throw new Error("Record envelope is invalid.");
   }
   return metadata;

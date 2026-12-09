@@ -30,6 +30,13 @@
   flex: none;
 }
 
+.agents-page-menu__toast-anchor {
+  position: absolute;
+  inset-inline: 0;
+  top: 100%;
+  pointer-events: none;
+}
+
 .btn.agents-page-menu__trigger {
   width: var(--settings-control-height);
   height: var(--settings-control-height);

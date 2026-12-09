@@ -144,6 +144,79 @@ function mountCatalog(context: unknown, initial: Parameters<typeof McpAppCatalog
 }
 
 describe("app launch catalog", () => {
+  it.each([
+    {
+      scenario: "a parsed app link without a usable entry",
+      tool: "tray",
+      expected: "OpenClaw couldn’t open an app from this link.",
+    },
+    {
+      scenario: "session preparation with no result in the Apps workspace",
+      tool: "library",
+      expected: "OpenClaw couldn’t get a session ready for this app.",
+    },
+    {
+      scenario: "session preparation with no result in the global catalog",
+      expected: "OpenClaw couldn’t get a session ready for this app.",
+    },
+  ])("reports $scenario", async ({ tool, expected }) => {
+    const sessionKey = "agent:main:one";
+    const target = { sessionKey, agentId: "main" };
+    const request = vi.fn(async () => result);
+    const prepared = createDeferred<null>();
+    const createResult = vi
+      .fn()
+      .mockReturnValueOnce(prepared.promise)
+      .mockResolvedValueOnce({ key: sessionKey });
+    const { context } = discoveryContext(request);
+    const application = {
+      ...context,
+      gateway: {
+        ...context.gateway,
+        snapshot: { ...context.gateway.snapshot, sessionKey },
+      },
+      sessions: {
+        describe: async () => ({ session: tool === "tray" ? { key: sessionKey } : null }),
+        createResult,
+        state: { error: null },
+      },
+    } as unknown as ApplicationContext;
+    const element = tool
+      ? mountSolid(() => createComponent(AppsPage, { appSearch: "?server=parts&tool=" + tool }), {
+          wrapper: createSolidApplicationContextProvider(application).wrapper,
+        }).container
+      : mountCatalog(application, { sessionKey }).element;
+
+    if (tool !== "tray") {
+      await waitForSolid(() => {
+        expect(createResult).toHaveBeenCalledOnce();
+        expect(element.querySelector('[role="status"]')?.textContent).toBe(t("mcpApp.loading"));
+      });
+      prepared.resolve(null);
+    }
+    await waitForSolid(() => expect(element.querySelector('[role="alert"]')).not.toBeNull());
+    expect(element.querySelector('[role="alert"]')?.textContent).toBe(expected);
+    if (tool) {
+      expect(element.querySelector("button, openclaw-chat-pane")).toBeNull();
+    }
+    if (tool === "tray") {
+      expect(createResult).not.toHaveBeenCalled();
+    } else {
+      expect(createResult).toHaveBeenCalledOnce();
+      expect(request).not.toHaveBeenCalled();
+      if (tool) {
+        return;
+      }
+      const retry = element.querySelector<HTMLButtonElement>('[role="alert"] + button');
+      expect(retry?.textContent).toBe("Try again");
+      expect(retry?.disabled).toBe(false);
+      retry!.click();
+      await waitForSolid(() => expect(element.textContent).toContain("Library"));
+      expect(createResult).toHaveBeenCalledTimes(2);
+    }
+    expect(request).toHaveBeenCalledExactlyOnceWith("mcp.app.discover", target);
+  });
+
   it("limits the empty message to the current catalog when conversation apps exist", async () => {
     const request = vi.fn(async () => ({
       servers: [
@@ -929,7 +1002,7 @@ describe("app launch catalog", () => {
     button.click();
     await waitForSolid(() =>
       expect(element.querySelector('[role="alert"]')?.textContent).toBe(
-        t("mcpApp.errors.mountUnavailable"),
+        "There was no place to display this app.",
       ),
     );
     element.addEventListener(MCP_APP_OPEN_EVENT, launch);

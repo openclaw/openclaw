@@ -94,8 +94,6 @@ async function send(
       : streamOpenAIResponses(streamModel as Model<"openai-responses">, context, streamOptions);
   const messages = normalizeMessagesForLlmBoundary(history, {
     timezone: "UTC",
-    inHistorySystemUpdates: policy.inHistorySystemUpdates,
-    appendOnlyRuntimeContext: policy.appendOnlyRuntimeContext,
   });
   const stream = await wrapStreamFnSanitizeMalformedToolCalls(
     transport,

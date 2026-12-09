@@ -312,6 +312,66 @@ describe("web monitor inbox delivery and dedupe", () => {
       }
     }));
 
+  it("does not treat a Gateway-sent reaction echo as the account holder's approval", async () => {
+    const remoteJid = "120363000000000001@g.us";
+    await registerWhatsAppApprovalReactionTarget({
+      accountId: DEFAULT_ACCOUNT_ID,
+      remoteJid,
+      messageId: "approval-prompt",
+      approvalId: "exec-echo",
+      approvalKind: "exec",
+      allowedDecisions: ["allow-once", "deny"],
+    });
+    approvalResolver.mockResolvedValue({
+      applied: true,
+      approval: { status: "allowed", decision: "allow-once" },
+    });
+    // Baileys' own-send echo carries no key participant; a linked phone's group reaction does.
+    const ownReaction = (id: string, participant?: string) => ({
+      key: { id, remoteJid, fromMe: true, participant },
+      message: { reactionMessage: { text: "👍", key: { id: "approval-prompt", remoteJid } } },
+      messageTimestamp: 1_700_000_000,
+    });
+    const onMessage = vi.fn();
+    const { listener, sock } = await startInboxMonitor(onMessage as InboxOnMessage);
+    try {
+      sock.sendMessage.mockResolvedValueOnce({ key: { id: "agent-reaction" } });
+      await listener.sendReaction(remoteJid, "approval-prompt", "👍", true);
+      sock.ev.emit("messages.upsert", {
+        type: "append",
+        messages: [
+          ownReaction("agent-reaction"),
+          ...buildNotifyMessageUpsert({
+            id: nextMessageId("echo-batch-survivor"),
+            remoteJid: "999@s.whatsapp.net",
+            text: "batch survivor",
+            timestamp: Math.floor(Date.now() / 1000),
+          }).messages,
+        ],
+      });
+      // The batch is handled in order, so the sibling arrives after the echo was classified.
+      await waitForMessageCalls(onMessage, 1);
+      await waitForInboundWorkDrained();
+      expect(approvalResolver).not.toHaveBeenCalled();
+
+      // A reaction from the account holder's phone has an id this Gateway did not send.
+      sock.ev.emit("messages.upsert", {
+        type: "notify",
+        messages: [ownReaction("owner-phone-reaction", "123@s.whatsapp.net")],
+      });
+      await vi.waitFor(() => {
+        expect(approvalResolver).toHaveBeenCalledTimes(1);
+      });
+      expect(approvalResolver.mock.calls[0]?.[0]).toMatchObject({
+        approvalId: "exec-echo",
+        decision: "allow-once",
+        senderId: "+123",
+      });
+    } finally {
+      await listener.close();
+    }
+  });
+
   it("delivers inbound text without copying it into diagnostics", async () => {
     setLoggerOverride({ level: "trace" });
     inboundLogRecords.mockClear();

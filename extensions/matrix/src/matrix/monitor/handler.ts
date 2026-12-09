@@ -100,7 +100,7 @@ export function createMatrixRoomMessageHandler(params: MatrixMonitorHandlerParam
   const roomIngressQueue = new KeyedAsyncQueue();
   const sharedDmContextNoticeRooms = new Set<string>();
 
-  return async (
+  const handleRoomMessage = async (
     roomId: string,
     event: MatrixRawEvent,
     lifecycle: ChannelIngressMonitorLifecycle,
@@ -558,4 +558,40 @@ export function createMatrixRoomMessageHandler(params: MatrixMonitorHandlerParam
       }
     }
   };
+
+  const shouldAwaitDecryption = async (roomId: string, event: MatrixRawEvent): Promise<boolean> => {
+    const senderId = event.sender;
+    if (!senderId || event.unsigned?.redacted_because) {
+      return false;
+    }
+    const selfUserId = await client.getUserId();
+    if (senderId === selfUserId) {
+      return false;
+    }
+    if (await directTracker.isDirectMessage({ roomId, senderId, selfUserId })) {
+      // Preserve DM key recovery without sending a pairing reply for ciphertext.
+      return true;
+    }
+    const access = await resolveMatrixIngressAccess({
+      handler: handlerConfig,
+      roomId,
+      event,
+      eventTs: event.origin_server_ts ?? undefined,
+      senderId,
+      roomHistoryTracker,
+      params: {
+        content: event.content,
+        isDirectMessage: false,
+        locationPayload: null,
+        selfUserId,
+      },
+      isReactionEvent: false,
+      readStoreAllowFrom: handlerState.readStoreAllowFrom,
+      shouldSendPairingReply: handlerState.shouldSendPairingReply,
+      resolveLiveAccountAllowlists: handlerState.resolveLiveAccountAllowlists,
+    });
+    return access !== undefined;
+  };
+
+  return Object.assign(handleRoomMessage, { shouldAwaitDecryption });
 }

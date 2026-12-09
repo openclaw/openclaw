@@ -312,7 +312,6 @@ export function registerSessionPanel(host: ControlUiHost) {
       }
       async function load(olderRequested = false) {
         let more = olderRequested;
-        sync();
         if (disposed || !context.presented || busy) {
           return;
         }
@@ -374,6 +373,7 @@ export function registerSessionPanel(host: ControlUiHost) {
           }
         }
       }
+      sync();
       let connected = host.connection.connected;
       const unsubscribe = host.subscribe(() => {
         const changed = sync(),
@@ -403,8 +403,8 @@ export function registerSessionPanel(host: ControlUiHost) {
         update(nextContext) {
           const opened = !context.presented && nextContext.presented;
           context = nextContext;
-          // Host render updates are not data invalidations (e.g. streaming chat).
-          if (sync() || opened) {
+          // Key or agent changes remount the panel; host publications track same-key replacements.
+          if (opened) {
             void load();
           }
         },

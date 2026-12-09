@@ -21,7 +21,7 @@ export function defineBoardMethod<Method extends keyof GatewayCoreRequestParams>
         invocation.respond(false, undefined, error.error);
         return;
       }
-      respondBoardError(error, invocation.respond);
+      respondBoardError(method, error, invocation.respond);
     }
   });
 }

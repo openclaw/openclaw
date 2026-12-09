@@ -89,6 +89,13 @@ const controlUiPerformanceBudgets = {
   // Peter requested the single Daybreak toggle (2026-11-23): model-switch remap and
   // stale-program repair measured +451 B over paired base 1,334,559 B at 34c8570c; on top of
   // main's 1,335,821 B limit (which keeps its 64 B headroom) that is 1,336,272 B.
+  // Talk status chimes (#204355): measured 1,336,653 B (+469 B over paired base 1,336,184 B at
+  // 032a2b33), the synchronous iOS audio unlock plus three persisted cue prefs; lazy-loading
+  // the gesture module measured at most -141 B and risks the unlock; plus 64 B headroom.
+  // HTTP auth capability ownership: matched chat graph +908 B at e5386c0ca04c.
+  // Preserve existing headroom; the startup growth allowance is unchanged.
+  // No-access state for connections without read scopes: measured +315 B over paired base
+  // 969dd67f (main already over this cap); cap set to main's 1,342,403 B + 315 B + 64 B.
   // Approved reloadable-history ceiling: paired, hash-normalized measurement
   // of 1,349,359 B with 641 B headroom. Earlier allowances are not additive.
   chatBootJsGzipBytes: 1_350_000,
@@ -98,7 +105,8 @@ const controlUiPerformanceBudgets = {
   // Same popover cache hit rate: measured +408 B over its merge base plus 64 B.
   // Vyctor-approved navigation stack: +5,611 B vs paired base 1d82bed0.
   // Preserve the original main headroom; no additional margin.
-  newBootJsGzipBytes: 822_243,
+  // No-access state: measured +315 B over paired base 969dd67f; main's 828,358 B + 315 B + 64 B.
+  newBootJsGzipBytes: 828_737,
   startupCssRequests: 1,
   // Solid 2 action/optimistic runtime adoption; offset tracked by HF-STARTUP-BUDGET.
   // Jacob Tomlinson approved +50 B for native inline views (2026-10-22).

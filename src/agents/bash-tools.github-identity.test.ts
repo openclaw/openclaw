@@ -299,6 +299,22 @@ describe("exec GitHub identity", () => {
     expect(result.env).toMatchObject({ GH_TOKEN: "", GITHUB_TOKEN: "ambient-fallback" });
   });
 
+  it("keeps caller, plugin and store overrides reviewable even when the host scrubs the same names", () => {
+    const scrub = { GH_TOKEN: "", CALLER_KEY: "", PLUGIN_KEY: "", STORE_KEY: "" };
+    const prepared = resolvePreparedExecEnvironment({
+      host: "gateway",
+      execParams: { command: "git status", env: { CALLER_KEY: "fixture" } },
+      pluginEnv: { PLUGIN_KEY: "fixture" },
+      storeSecretEnv: { STORE_KEY: "fixture" },
+      credentialScrubEnv: scrub,
+      defaultPathPrepend: [],
+      warnings: [],
+    });
+    expect(prepared.hostAddedEnvKeys).toEqual(["GH_TOKEN"]);
+    expect(prepared.requestedEnv).toMatchObject(scrub);
+    expect(prepared.env).toMatchObject(scrub);
+  });
+
   it("blanks a custom preview env ref for native local and sandbox exec", () => {
     setTestEnvValue("GH_TOKEN", "ambient-token");
     setTestEnvValue("PREVIEW_SERVICE_TOKEN", "ambient-preview-token");

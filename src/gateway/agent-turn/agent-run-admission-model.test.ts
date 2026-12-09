@@ -1,4 +1,7 @@
 import { afterEach, expect, it, vi } from "vitest";
+import { createTestOperatorAuthority } from "../../agents/admitted-run-context.test-support.js";
+import { createSubagentRunRecord } from "../../agents/subagent-test-fixtures.test-helpers.js";
+import { subagentRuns } from "../../agents/subagents/registry/subagent-registry-memory.js";
 import { setRuntimeConfigSnapshot } from "../../config/runtime-snapshot.js";
 import { replaceSessionEntry } from "../../config/sessions/session-accessor.js";
 import type { SessionEntry } from "../../config/sessions/types.js";
@@ -89,4 +92,66 @@ it("admits a request naming provider and model without reading the parent sessio
     provider: "clawrouter",
     model: "openai/gpt-6-astra",
   });
+});
+
+it("admits a subagent settle turn on its spawning run's model when none is configured", async () => {
+  state = await createOpenClawTestState({ label: "agent-admission-producing-model" });
+  const cfg: OpenClawConfig = {
+    agents: { defaults: { workspace: state.workspaceDir } },
+    plugins: { enabled: false },
+  };
+  await state.writeConfig(cfg);
+  setRuntimeConfigSnapshot(cfg);
+  const requesterKey = "agent:main:main";
+  const childSessionKey = "agent:main:subagent:settled-child";
+  const child = createSubagentRunRecord({
+    runId: "settled-child-run",
+    childSessionKey,
+    requesterSessionKey: requesterKey,
+  });
+  const run = <T>(work: () => T): T => work();
+  subagentRuns.set(child.runId, child);
+  subagentRuns.bindCompletionAuthority(
+    child,
+    {
+      operatorAuthority: createTestOperatorAuthority({
+        profileId: "owner",
+        scopes: ["operator.write"],
+      }),
+      scopes: ["operator.write"],
+      requesterOrigin: undefined,
+      signal: new AbortController().signal,
+      assertCurrent() {},
+      release() {},
+      run,
+      runWithRequester: run,
+    },
+    undefined,
+    undefined,
+    { provider: "openai", model: "gpt-6.2-sol" },
+  );
+  const emitAcceptance = vi.fn();
+  try {
+    const admission = await resolveAgentRunAdmissionModel({
+      cfg,
+      request: {},
+      inputProvenance: {
+        kind: "inter_session",
+        sourceSessionKey: childSessionKey,
+        sourceTool: "subagent_settle",
+      },
+      sessionEntry: { sessionId: "requester", updatedAt: 1 },
+      resolvedSessionKey: requesterKey,
+      activeSessionAgentId: "main",
+      allowModelOverride: false,
+      lifecycleStorePath: "",
+      io: { emitAcceptance },
+    });
+
+    expect(emitAcceptance).not.toHaveBeenCalled();
+    expect(admission?.resolvedRuntime).toMatchObject({ provider: "openai", model: "gpt-6.2-sol" });
+  } finally {
+    subagentRuns.releaseCompletionAuthority(child);
+    subagentRuns.delete(child.runId);
+  }
 });

@@ -98,14 +98,13 @@ export function resolveCodexDynamicToolsLoadingForRuntime(
     : loading;
 }
 
-/** Filters OpenClaw tools that Codex owns natively or config explicitly excludes. */
-export function filterCodexDynamicTools<T extends { name: string }>(
-  tools: T[],
+/** Exact policy IDs for OpenClaw tools owned natively or excluded by configuration. */
+export function codexDynamicToolExclusions(
   config: Pick<CodexPluginConfig, "codexDynamicToolsExclude">,
   options: {
     disabledNativeSurface?: { preserveShell: boolean };
   } = {},
-): T[] {
+): Set<string> {
   const { disabledNativeSurface } = options;
   const excludes = new Set<string>();
   const privateQa = isForcedPrivateQaCodexRuntime();
@@ -131,7 +130,5 @@ export function filterCodexDynamicTools<T extends { name: string }>(
       excludes.add(trimmed);
     }
   }
-  return excludes.size === 0
-    ? tools
-    : tools.filter((tool) => !excludes.has(normalizeCodexDynamicToolName(tool.name)));
+  return excludes;
 }

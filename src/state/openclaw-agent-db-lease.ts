@@ -13,7 +13,10 @@ import { revokeSqliteDatabaseAdmissionsForPath } from "../infra/sqlite-database-
 import type { SqliteIntegrityCheck } from "../infra/sqlite-integrity.js";
 import { deferSqlitePostCommitPublication } from "../infra/sqlite-post-commit.js";
 import { SqliteWorkerOpenRefusedError } from "../infra/sqlite-worker-contract.js";
-import { readDatabasePathIdentitySync } from "../infra/sqlite-worker-identity.js";
+import {
+  readDatabasePathIdentitySync,
+  type DatabaseFileIdentity,
+} from "../infra/sqlite-worker-identity.js";
 import { createSubsystemLogger } from "../logging/subsystem.js";
 import { normalizeAgentId } from "../routing/session-key.js";
 import { resolveGlobalSingleton } from "../shared/global-singleton.js";
@@ -112,10 +115,13 @@ export function assertAgentDatabaseMaintenanceAuthorityIfPresent(): void {
 }
 
 /** Raw maintenance writers revoke admitted facts before changing stored bytes. */
-export function invalidateOpenClawAgentDatabaseIntegrityBeforeMutation(pathname: string): void {
+export function invalidateOpenClawAgentDatabaseIntegrityBeforeMutation(
+  pathname: string,
+  options?: { keepFullVerification?: boolean },
+): void {
   maintenanceAuthority.getStore()?.authority.assertOwned();
   invalidateOpenClawAgentDatabaseValidation(pathname, "a maintenance write");
-  revokeSqliteDatabaseAdmissionsForPath(pathname);
+  revokeSqliteDatabaseAdmissionsForPath(pathname, options);
 }
 
 /** Verify the maintenance owner and its independent heartbeat before a synchronous phase. */
@@ -260,7 +266,7 @@ export function releaseOpenClawAgentDatabaseLease(
     | "uncheckpointed"
     | "postgres-closed",
   timing?: OpenClawAgentDatabase["closeTiming"],
-): void {
+): string {
   const leaseStartedAt = performance.now();
   const release = (database: EngineConnection) => {
     const db = getNodeSqliteKysely<AgentDatabaseLeaseDatabase>(database);
@@ -365,6 +371,7 @@ export function releaseOpenClawAgentDatabaseLease(
     if (!deferSqlitePostCommitPublication(database, publish)) {
       publish();
     }
+    return receipt;
   };
   const maintenance = maintenanceAuthority.getStore();
   const databasePath = path.resolve(
@@ -374,11 +381,11 @@ export function releaseOpenClawAgentDatabaseLease(
     return withExistingAgentLeaseWrite(maintenance.authority, options, release);
   }
   // Native handle disposal releases its lock after boot admission has ended.
-  withEngineStoreAdmission(() =>
+  return withEngineStoreAdmission(() =>
     runOpenClawStateWriteTransaction(
       (database) => {
         ensureAgentDatabaseLeaseSchema(database.db);
-        release(database.db);
+        return release(database.db);
       },
       typeof closeOutcome === "object"
         ? {
@@ -472,6 +479,7 @@ export function prepareOpenClawAgentDatabaseWorkerLease(
   receipt: OpenClawAgentDatabaseWorkerLeaseReceipt;
   provenance: string | null;
   validation?: OpenClawAgentDatabaseValidation;
+  existingIdentity?: DatabaseFileIdentity;
   integrityRevoked?: boolean;
   startupIntegrityRequired?: boolean;
   startupRepair?: (

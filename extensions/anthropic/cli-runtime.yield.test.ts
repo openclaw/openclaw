@@ -1,4 +1,6 @@
 import assert from "node:assert/strict";
+import { writeFile } from "node:fs/promises";
+import path from "node:path";
 import type { CliBackendTurnInterrupt } from "openclaw/plugin-sdk/cli-backend";
 import { afterEach, expect, it } from "vitest";
 import {
@@ -15,7 +17,7 @@ afterEach(() => harness.cleanup());
 
 const fixture = String.raw`
 import assert from "node:assert/strict";
-import { appendFileSync, readFileSync, writeFileSync } from "node:fs";
+import { appendFileSync, readFileSync, watch, writeFileSync } from "node:fs";
 import { createInterface } from "node:readline";
 const nativeSessionId = process.env.NATIVE_SESSION_ID ?? "fixture-session";
 const send = (value) => process.stdout.write(JSON.stringify(value) + "\n");
@@ -40,6 +42,15 @@ for await (const line of createInterface({ input: process.stdin })) {
     } else {
       writeFileSync("native-history.txt", "accepted tool result\n");
       send({ type: "system", subtype: "init", session_id: nativeSessionId });
+      if (process.env.LATE_REPLY === "yes") {
+        writeFileSync("release", "");
+        const watcher = watch("release", () => {
+          watcher.close();
+          send({ type: "assistant", message: { id: "late", usage: { output_tokens: 58 },
+            content: [{ type: "text", text: "duplicate conclusion" }] } });
+          send({ type: "result", result: "duplicate conclusion", usage: { output_tokens: 310 } });
+        });
+      }
       send({ type: "system", subtype: "fixture_ready", pid: process.pid });
     }
   }
@@ -49,9 +60,16 @@ for await (const line of createInterface({ input: process.stdin })) {
 it.each([
   { name: "fresh", inputId: "fixture-session", nativeId: "fixture-session", fork: false },
   { name: "forked", inputId: "parent-session", nativeId: "fork-session", fork: true },
+  {
+    name: "final reply",
+    inputId: "fixture-session",
+    nativeId: "fixture-session",
+    fork: false,
+    reply: true,
+  },
 ])(
-  "ends a $name yielded turn and resumes its native history",
-  async ({ inputId, nativeId, fork }) => {
+  "ends a $name turn and resumes its native history",
+  async ({ inputId, nativeId, fork, reply }) => {
     let interrupt: CliBackendTurnInterrupt | undefined;
     const context = await harness.context(
       fixture,
@@ -63,7 +81,7 @@ it.each([
           interrupt = value;
         },
       },
-      { NATIVE_SESSION_ID: nativeId },
+      { NATIVE_SESSION_ID: nativeId, LATE_REPLY: reply ? "yes" : "no" },
     );
     if (fork) {
       context.args = [...context.args, "--fork-session"];
@@ -73,12 +91,22 @@ it.each([
       records.push(record);
       if (record.subtype === "fixture_ready") {
         expect(interrupt).toBeDefined();
-        await interrupt!.interrupt("yield");
+        const ending = interrupt!.interrupt(reply ? "source_reply" : "yield");
+        if (reply) {
+          await writeFile(path.join(context.cwd, "release"), "finish call");
+        }
+        await ending;
       }
     }
     expect(records.filter((record) => record.type === "result")).toEqual([
       expect.objectContaining({ subtype: "success", is_error: false, result: "" }),
     ]);
+    if (reply) {
+      expect(records.find((record) => record.type === "result")?.usage).toEqual({
+        output_tokens: 310,
+      });
+      expect(JSON.stringify(records)).not.toContain("duplicate conclusion");
+    }
     expect(context.liveSession!.current()).toBeUndefined();
     const sessionIds = records.flatMap(({ session_id }) =>
       typeof session_id === "string" ? [session_id] : [],

@@ -28,7 +28,7 @@ export async function withSessionReactionAccess(
 ): Promise<void> {
   const { client, respond } = params;
   try {
-    using access = await prepareSessionSharingAccess({ ...params, prepareMembership: true }, () =>
+    using access = await prepareSessionSharingAccess(params, () =>
       deny(errorShape(ErrorCodes.FORBIDDEN, "The reaction request ended. Retry the request.")),
     );
     if (!access) {

@@ -186,6 +186,7 @@ export async function resolveFeishuGroupSenderActivationIngressAccess(params: {
   mentionedBot: boolean;
   command?: { hasControlCommand: boolean };
   contextBinding?: ChannelIngressContextBinding;
+  parentId?: string;
   threadId?: string;
 }) {
   const groupAllowFrom = params.allowFrom ?? [];
@@ -197,6 +198,7 @@ export async function resolveFeishuGroupSenderActivationIngressAccess(params: {
     conversation: {
       kind: "group",
       id: params.chatId,
+      parentId: params.parentId,
       threadId: params.threadId,
     },
     ...(params.contextBinding ? { contextBinding: params.contextBinding } : {}),

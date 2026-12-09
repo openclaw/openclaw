@@ -194,6 +194,9 @@ export function prepareRetainedProviderCatalog(
   // Only prepared facts escape; callbacks here would retain the previous inventory.
   return {
     retainedInventory,
+    retainedOAuthRefreshProviders: previousAuth?.oauthRefreshProviders?.filter((provider) =>
+      provenProviders.has(normalizeProvider(provider)),
+    ),
     providerSources,
     unretainedProviders,
     inventoryKey,

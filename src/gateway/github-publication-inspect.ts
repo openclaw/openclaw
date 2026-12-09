@@ -22,6 +22,10 @@ import {
 import { findGitHubPullRequestContributor } from "./github-publication-contributors.js";
 import { captureOwnGitHubPullRequestReader } from "./github-publication-inspect-reader.js";
 import { createGitHubPublicationJsonReader } from "./github-publication-json-read.js";
+import {
+  requestGitHubBranchRebase,
+  type GitHubToolRebaseParams,
+} from "./github-publication-rebase.js";
 import { matchesGitHubPublicationIdentityRow } from "./github-publication-receipt.js";
 import {
   captureGitHubPublicationActionAuthority,
@@ -140,12 +144,14 @@ export async function inspectOwnGitHubPullRequest(params: {
   pullRequestUrl: string;
   session: PublicationSessionIdentity;
   requester: GitHubPublicationRequesterPolicyV2;
+  forRebase?: boolean;
   assertCurrent: () => void;
 }): Promise<{
   result: Inspection;
   details: Awaited<ReturnType<typeof readOwnGitHubPullRequest>>["details"];
   assertCurrent: () => void;
   ownPublication: boolean;
+  identity: Awaited<ReturnType<typeof prepareCurrentGitHubPublicationIdentity>>;
   publishedHeadCommit?: string;
   requirePublicRepositories: boolean;
 }> {
@@ -186,6 +192,7 @@ export async function inspectOwnGitHubPullRequest(params: {
       authority.operatorWrite ? authority.assertOperatorWrite : undefined,
     ),
     assertCurrent: assertRequester,
+    forRebase: params.forRebase,
     requireAuthorship: Boolean(params.requester.snapshot.participation),
     verifyPublication: params.requester.snapshot.participation
       ? async (body, url) => {
@@ -221,6 +228,7 @@ export async function inspectOwnGitHubPullRequest(params: {
   });
   return {
     result: inspected.result,
+    identity: inspected.identity,
     details: inspected.details,
     assertCurrent: inspected.assertCurrent,
     ownPublication: inspected.ownPublication,
@@ -253,6 +261,7 @@ export async function readOwnGitHubPullRequest(params: {
   agentId: string;
   reader: ReturnType<typeof captureOwnGitHubPullRequestReader>;
   assertCurrent: () => void;
+  forRebase?: boolean;
   requireAuthorship?: boolean;
   verifyPublication?: (body: string, url: string) => Promise<boolean>;
 }) {
@@ -303,7 +312,7 @@ export async function readOwnGitHubPullRequest(params: {
     unavailable,
     requireSuccess: false,
   });
-  const hasAccess = async (repository: string, accountId: number, login: string) => {
+  const hasAccess = async (repository: string, accountId: number, login: string, write = false) => {
     const permission = await read(
       `repos/${repository}/collaborators/${encodeURIComponent(login)}/permission`,
     );
@@ -311,17 +320,20 @@ export async function readOwnGitHubPullRequest(params: {
       isRecord(permission) &&
       isRecord(permission.user) &&
       permission.user.id === accountId &&
-      ["read", "triage", "write", "maintain", "admin"].includes(String(permission.permission))
+      (write
+        ? ["write", "maintain", "admin"]
+        : ["read", "triage", "write", "maintain", "admin"]
+      ).includes(String(permission.permission))
     );
   };
-  const hasAccountAccess = async (repository: string, accountId: number) => {
+  const hasAccountAccess = async (repository: string, accountId: number, write = false) => {
     const user = await read(`user/${accountId}`);
     return (
       isRecord(user) &&
       user.id === accountId &&
       typeof user.login === "string" &&
       isGitHubLogin(user.login) &&
-      (await hasAccess(repository, accountId, user.login))
+      (await hasAccess(repository, accountId, user.login, write))
     );
   };
   const baseRepository = repositoryFacts(await read(`repos/${target.repository}`));
@@ -369,6 +381,7 @@ export async function readOwnGitHubPullRequest(params: {
   }
   const contributorAccountId =
     needsContribution &&
+    !params.forRebase &&
     pr.user.id === identity.account.accountId &&
     typeof pr.head.sha === "string" &&
     commitPattern.test(pr.head.sha)
@@ -383,13 +396,14 @@ export async function readOwnGitHubPullRequest(params: {
   if (
     baseRepository.private &&
     !operatorWrite &&
+    !params.forRebase &&
     !privateReaders.has(pr.user.id) &&
     !ownPublication &&
     contributorAccountId === undefined
   ) {
     throw unavailable();
   }
-  if (needsContribution && contributorAccountId === undefined) {
+  if (!params.forRebase && needsContribution && contributorAccountId === undefined) {
     throw new Error(
       "This PR is not authored by a GitHub account linked to you, and no linked account was verified as a contributor to this publisher's PR. Continue in the original publication conversation or ask a full-write maintainer to assist.",
     );
@@ -406,7 +420,8 @@ export async function readOwnGitHubPullRequest(params: {
       headRepository.id !== candidate.id ||
       headRepository.name !== candidate.name ||
       (publicContinuation && headRepository.private) ||
-      (headRepository.private &&
+      (!params.forRebase &&
+        headRepository.private &&
         !operatorWrite &&
         headRepository.id !== baseRepository.id &&
         !(contributorAccountId !== undefined
@@ -417,6 +432,29 @@ export async function readOwnGitHubPullRequest(params: {
     }
   }
   const head = headRepository ? refFacts(pr.head, headRepository) : null;
+  if (params.forRebase && !operatorWrite) {
+    const owner =
+      isRecord(pr.head.repo) && isRecord(pr.head.repo.owner) ? pr.head.repo.owner : undefined;
+    let writable = false;
+    for (const accountId of baseRepository.private ? privateReaders : admittedIds) {
+      if (
+        head &&
+        ((owner?.type === "User" && owner.id === accountId) ||
+          (await hasAccountAccess(head.repository, accountId, true)) ||
+          (pr.maintainer_can_modify === true &&
+            owner?.type === "User" &&
+            head.repositoryId !== base.repositoryId &&
+            (!headRepository?.private || (await hasAccountAccess(head.repository, accountId))) &&
+            (await hasAccountAccess(base.repository, accountId, true))))
+      ) {
+        writable = true;
+        break;
+      }
+    }
+    if (!writable) {
+      throw new Error("Your linked GitHub account needs write access to the PR branch.");
+    }
+  }
   const result: Inspection = {
     url: pr.html_url,
     host,
@@ -429,6 +467,7 @@ export async function readOwnGitHubPullRequest(params: {
   assertCurrent();
   return {
     result,
+    identity,
     ownPublication,
     requirePublicRepositories: publicContinuation,
     assertCurrent,
@@ -442,9 +481,9 @@ export async function readOwnGitHubPullRequest(params: {
   };
 }
 
-export async function performSessionGitHubInspection(
+export async function performSelectedGitHubPullRequestAction(
   options: Omit<GatewayRequestHandlerOptions, "params"> & {
-    params: Extract<SessionGitHubActionParams, { action: "inspect_pr" }>;
+    params: Extract<SessionGitHubActionParams, { action: "inspect_pr" }> | GitHubToolRebaseParams;
   },
 ): Promise<void> {
   const { params } = options;
@@ -471,10 +510,15 @@ export async function performSessionGitHubInspection(
     pullRequestUrl: params.pullRequestUrl,
     session: { ...session, sessionId: loaded.entry.sessionId },
     requester: admitted.requester,
+    forRebase: params.action === "rebase",
     assertCurrent: () => {
       selected.readCurrent();
     },
   });
   inspected.assertCurrent();
+  if (params.action === "rebase") {
+    options.respond(true, await requestGitHubBranchRebase(inspected, params.expectedHeadCommit));
+    return;
+  }
   options.respond(true, inspected.result);
 }

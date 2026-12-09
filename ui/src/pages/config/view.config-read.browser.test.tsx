@@ -126,6 +126,9 @@ it("dismisses the current invalid-config warning without promising a saved prefe
     issues: [{ path: "gateway.mode", message: "Invalid mode" }],
   });
   const warning = () => container.querySelector(".config-validity-warning");
+  expect(warning()?.querySelector(".config-validity-warning__text")?.textContent).toBe(
+    "OpenClaw couldn’t validate the saved Gateway settings. Some settings may not work as expected.",
+  );
   const dismiss = warning()!.querySelector<HTMLButtonElement>("button")!;
   expect(dismiss.textContent).toBe("Dismiss warning");
   dismiss.click();

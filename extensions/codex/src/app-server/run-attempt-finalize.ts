@@ -15,6 +15,7 @@ import {
 } from "./attempt-results.js";
 import { attemptTerminal, type EmbeddedRunAttemptResult } from "./attempt-terminal.js";
 import { buildCodexContinuityCalibration } from "./context-engine-projection.js";
+import { isCodexDynamicToolCallable } from "./dynamic-tool-availability.js";
 import { applyCodexAssistantTerminalOutcome } from "./event-projector-assistant-message.js";
 import { flattenCodexDynamicToolFunctions } from "./protocol.js";
 import { readCodexRateLimitsRevision, readRecentCodexRateLimits } from "./rate-limit-cache.js";
@@ -511,9 +512,15 @@ export async function finalizeCodexAttempt(
         modelProviderId: resourceState.thread.modelProvider ?? effectiveRuntimeProviderId,
         modelId: resourceState.thread.model ?? effectiveRuntimeModelId,
         authProfileId: resourceState.thread.authProfileId ?? startupAuthProfileId,
-        toolNames: flattenCodexDynamicToolFunctions(attemptTools.toolBridge.availableSpecs).map(
-          (tool) => tool.name,
-        ),
+        // Report the surface the model could call; a listed tool this turn refuses is left out.
+        toolNames: flattenCodexDynamicToolFunctions(attemptTools.toolBridge.availableSpecs)
+          .map((tool) => tool.name)
+          .filter(
+            (name) =>
+              !attemptTools.toolBridge.availableTools.some(
+                (tool) => tool.name === name && !isCodexDynamicToolCallable(tool),
+              ),
+          ),
         compacted: (result.compactionCount ?? 0) > 0,
         senderId: params.senderId ?? undefined,
         foregroundPromptContext: buildEmbeddedForegroundPromptContext(

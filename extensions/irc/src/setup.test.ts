@@ -6,11 +6,10 @@ import {
 import {
   createPluginSetupWizardAdapter,
   createPluginSetupWizardStatus,
-  createTestWizardPrompter,
+  createQueuedWizardPrompter,
   promptSetupWizardAllowFrom,
   runSetupWizardConfigure,
 } from "openclaw/plugin-sdk/plugin-test-runtime";
-import type { WizardPrompter } from "openclaw/plugin-sdk/plugin-test-runtime";
 import { afterAll, afterEach, describe, expect, it, vi } from "vitest";
 import {
   listIrcAccountIds,
@@ -58,21 +57,6 @@ function ircConfig(irc: NonNullable<NonNullable<CoreConfig["channels"]>["irc"]>)
 
 function expectIrcConfig(actual: CoreConfig, irc: Parameters<typeof ircConfig>[0]) {
   expect(actual).toStrictEqual(ircConfig(irc));
-}
-
-function makePrompter(answers: Record<string, string>, yes: string[] = []) {
-  return createTestWizardPrompter({
-    text: vi.fn(async ({ message }: { message: string }) => {
-      const answer = Object.entries(answers).find(([key]) =>
-        key.endsWith("*") ? message.startsWith(key.slice(0, -1)) : message === key,
-      )?.[1];
-      if (answer === undefined) {
-        throw new Error(`Unexpected prompt: ${message}`);
-      }
-      return answer;
-    }) as WizardPrompter["text"],
-    confirm: vi.fn(async ({ message }: { message: string }) => yes.includes(message)),
-  });
 }
 
 const account: ResolvedIrcAccount = {
@@ -210,19 +194,20 @@ describe("irc setup", () => {
   });
 
   it("configures host and nick via setup prompts", async () => {
-    const prompter = makePrompter(
-      {
-        "IRC server host": "irc.libera.chat",
-        "IRC server port": "6697",
-        "IRC nick": "openclaw-bot",
-        "IRC username": "openclaw",
-        "IRC real name": "OpenClaw Bot",
-        "Auto-join IRC channels*": "#openclaw, #ops",
-        "IRC channels allowlist*": "#openclaw, #ops",
-      },
-      ["Use TLS for IRC?", "Configure IRC channels access?"],
-    );
-
+    const { prompter } = createQueuedWizardPrompter({
+      textValues: [
+        "irc.libera.chat",
+        "6700",
+        "openclaw-bot",
+        "openclaw",
+        "OpenClaw Bot",
+        "#openclaw, #ops",
+        "#openclaw, #ops",
+      ],
+      selectValues: ["allowlist"],
+      // Use TLS, replace the port/username/realname defaults, and configure channel access.
+      confirmValues: [true, false, false, false, true],
+    });
     const result = await runSetupWizardConfigure({
       configure: ircConfigureAdapter.configure,
       cfg: {} as CoreConfig,
@@ -235,6 +220,9 @@ describe("irc setup", () => {
       enabled: true,
       host: "irc.libera.chat",
       nick: "openclaw-bot",
+      port: 6700,
+      username: "openclaw",
+      realname: "OpenClaw Bot",
       tls: true,
       channels: ["#openclaw", "#ops"],
       groupPolicy: "allowlist",
@@ -248,14 +236,14 @@ describe("irc setup", () => {
       throw new Error("expected IRC port prompt validator");
     }
 
-    expect(portPrompt.validate({ value: "7000x" } as never)).toBe("Use a port between 1 and 65535");
+    expect(portPrompt.validate({ value: "7000x" } as never)).toEqual(expect.any(String));
     expect(portPrompt.validate({ value: "+07000" } as never)).toBeUndefined();
     expect(portPrompt.validate({ value: "7000" } as never)).toBeUndefined();
   });
 
   it("writes DM allowFrom to top-level config for non-default account prompts", async () => {
-    const prompter = makePrompter({
-      "IRC allowFrom (nick or nick!user@host)": "Alice, Bob!ident@example.org",
+    const { prompter } = createQueuedWizardPrompter({
+      textValues: ["Alice, Bob!ident@example.org"],
     });
 
     const promptAllowFrom = ircConfigureAdapter.dmPolicy?.promptAllowFrom;

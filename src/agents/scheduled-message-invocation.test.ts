@@ -57,7 +57,6 @@ describe("scheduled message invocation admission", () => {
                 sessionKey: "agent:main:cron:execution",
                 runtimePolicyAgentId: "reader",
                 runtimePolicySessionKey: "agent:reader:cron:policy",
-                gatewayRequestedTools: ["message"],
                 disablePluginTools: true,
               })
             ).tools;

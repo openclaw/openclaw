@@ -14,6 +14,7 @@ import {
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { normalizeStringEntries } from "@openclaw/normalization-core/string-normalization";
 import { GatewayProtocolRequestError } from "../../packages/gateway-client/src/protocol-request.js";
+import { readMissingScopeErrorDetails } from "../../packages/gateway-protocol/src/gateway-error-details.js";
 import type { callGateway } from "../gateway/call.js";
 import { formatErrorMessage } from "../infra/errors.js";
 import { hasRetryableConnectionErrorCode } from "../infra/retryable-network-errors.js";
@@ -87,6 +88,9 @@ function normalizeAgentWaitError(cause: unknown): AgentWaitResult {
     status: timedOut ? "timeout" : "error",
     error,
     ...(retryable ? { retryableTransportError: true as const } : {}),
+    ...(readMissingScopeErrorDetails(isRecord(cause) ? cause.details : undefined)
+      ? { missingScope: true as const }
+      : {}),
   };
 }
 

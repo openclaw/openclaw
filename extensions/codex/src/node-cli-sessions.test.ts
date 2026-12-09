@@ -334,12 +334,13 @@ it("keeps authorized resume execution available while native discovery is disabl
   });
   const [argv, options] = runCommand.mock.calls[0] ?? [];
   const execIndex = argv?.indexOf("exec") ?? -1;
-  expect(argv?.slice(execIndex, execIndex + 7)).toEqual([
+  expect(argv?.slice(execIndex)).toEqual([
     "exec",
     "resume",
     "--skip-git-repo-check",
     "--output-last-message",
     expect.any(String),
+    "--",
     "session-123",
     "-",
   ]);
@@ -351,6 +352,16 @@ it("keeps authorized resume execution available while native discovery is disabl
     timeoutMs: 12_345,
   });
 });
+
+it.each(["--dangerously-bypass-approvals-and-sandbox", "--last", "-c", "-"])(
+  "passes option-shaped session name %s as a literal Codex positional",
+  async (sessionId) => {
+    const result = await nodeCommand().handle(resumeRequest(sessionId));
+    expect(JSON.parse(result ?? "{}")).toMatchObject({ ok: true, sessionId });
+    expect(runCommand.mock.calls[0]?.[0].slice(-3)).toEqual(["--", sessionId, "-"]);
+    expect(runCommand.mock.calls[0]?.[1]).toMatchObject({ input: "continue" });
+  },
+);
 
 it.each([
   { scenario: "hydrated cwd", text: "Cafe\u0301 latest ask", ts: 1778678322 },

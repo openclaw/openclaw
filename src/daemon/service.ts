@@ -2,7 +2,9 @@ import { normalizeLowercaseStringOrEmpty } from "@openclaw/normalization-core/st
 import { captureStalledGatewayStartup } from "../infra/gateway-startup-owner.js";
 import { assertGatewayServiceMutationAllowed } from "../infra/gateway-supervision.js";
 import { assertFutureConfigActionAllowed } from "./future-config-guard.js";
+import { stageLaunchAgentBunRuntime } from "./launchd-service-files.js";
 import {
+  hasInstalledLaunchAgentDefinition,
   installLaunchAgent,
   isLaunchAgentEnabled,
   isLaunchAgentLoaded,
@@ -239,6 +241,7 @@ const GATEWAY_SERVICE_REGISTRY: Record<SupportedGatewayServicePlatform, GatewayS
     restart: restartLaunchAgent,
     isLoaded: isLaunchAgentLoaded,
     isEnabled: isLaunchAgentEnabled,
+    hasInstalledDefinition: hasInstalledLaunchAgentDefinition,
     readCommand: readLaunchAgentProgramArguments,
     readRuntime: readLaunchAgentRuntime,
   },
@@ -288,6 +291,7 @@ const GATEWAY_SERVICE_REGISTRY: Record<SupportedGatewayServicePlatform, GatewayS
     restart: restartScheduledTask,
     isLoaded: isScheduledTaskInstalled,
     isEnabled: isScheduledTaskEnabled,
+    hasInstalledDefinition: (args) => isScheduledTaskInstalled({ ...args, requireEffective: true }),
     readCommand: readScheduledTaskCommand,
     readRuntime: readScheduledTaskRuntime,
   },
@@ -354,6 +358,13 @@ function guardGatewayServiceMutation<
     });
   };
 }
+
+export const stageGatewayBunLaunchAgent = guardGatewayServiceMutation(
+  "gateway",
+  "refresh the Gateway runtime",
+  true,
+  stageLaunchAgentBunRuntime,
+);
 
 function withGatewayServiceMutationGuards(
   service: GatewayService,

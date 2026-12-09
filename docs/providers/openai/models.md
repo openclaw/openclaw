@@ -326,7 +326,6 @@ Responses endpoint. Configure the existing model settings:
           agentRuntime: { id: "openclaw" },
           params: {
             transport: "auto",
-            responsesServerCompaction: false,
           },
         },
       },
@@ -362,9 +361,7 @@ Responses endpoint. Configure the existing model settings:
   contains effort controls, finish that input with a compatible Astra model
   and mode before switching.
 
-The example disables automatic server compaction because OpenAI cannot combine
-it with configuration updates. Cache-preserving effort changes also exclude
-automatic truncation, pro mode, and API multi-agent mode. The original effort
+Cache-preserving effort changes exclude automatic truncation, pro mode, and API multi-agent mode. The original effort
 and admitted controls survive transport expiry and Gateway restarts in saved
 provider replay metadata. Matching history replays the same prefix without
 extending socket or provider cache lifetimes. Rewritten or compacted history,

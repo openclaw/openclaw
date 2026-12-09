@@ -6,6 +6,7 @@ import { truncateWithMarker } from "@openclaw/normalization-core/utf16-slice";
  */
 import { createSubsystemLogger } from "../logging/subsystem.js";
 import type { SandboxConfig } from "./sandbox/types.js";
+import { toolPolicyNames } from "./tool-operation-identity.js";
 import { createToolPolicyMatcher } from "./tool-policy-match.js";
 import { normalizeToolList, normalizeToolPolicyName, type ToolPolicyLike } from "./tool-policy.js";
 
@@ -37,7 +38,7 @@ function removedToolNamesByRule(params: {
   after: readonly { name: string }[];
 }): Map<ToolPolicyRuleKind, string[]> {
   const remainingCounts = new Map<string, number>();
-  for (const name of normalizeToolList(params.after.map((tool) => tool.name))) {
+  for (const name of normalizeToolList(params.after.flatMap(toolPolicyNames))) {
     remainingCounts.set(name, (remainingCounts.get(name) ?? 0) + 1);
   }
 
@@ -46,7 +47,7 @@ function removedToolNamesByRule(params: {
     ? "allow"
     : toolPolicyRuleKind(params.policy);
   const removed = new Map<ToolPolicyRuleKind, Set<string>>();
-  for (const name of normalizeToolList(params.before.map((tool) => tool.name))) {
+  for (const name of normalizeToolList(params.before.flatMap(toolPolicyNames))) {
     const remaining = remainingCounts.get(name) ?? 0;
     if (remaining > 0) {
       remainingCounts.set(name, remaining - 1);

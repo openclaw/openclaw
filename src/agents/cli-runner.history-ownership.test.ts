@@ -100,6 +100,7 @@ it.each(["current", "missing", "other run"] as const)(
         text: "",
         sessionId: "native",
         resumeCheckpointId: "send-uuid",
+        usage: { input: 10, output: 2 },
         ...createCliTurnInterruptRequest().sourceReplyEvidence(
           {
             mirrorKey: "final-send",
@@ -163,6 +164,16 @@ it.each(["current", "missing", "other run"] as const)(
     const entries = (
       await SessionManager.openBoundedAsync(target, { maxBytes: 64_000, maxEvents: 16 })
     ).getBranch();
+    const accounting = entries.filter(
+      (entry) =>
+        entry.type === "message" &&
+        "idempotencyKey" in entry.message &&
+        entry.message.idempotencyKey === "cli-usage:source-run",
+    );
+    expect(accounting).toMatchObject([
+      { message: { content: [], display: false, usage: { totalTokens: 12 } } },
+    ]);
+    expect(accounting[0]).not.toHaveProperty("message.__openclaw.externalId");
     const next = resolveCliTranscriptResumeStart({
       entries,
       binding: { ...binding, forkNextResume: true },

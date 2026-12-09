@@ -138,6 +138,7 @@ export function createTranscriptMessageOptions(
     | "showAssistantAvatar"
     | "bubbleMode"
     | "interruptedRunIds"
+    | "contextGrowth"
   >,
 ): StreamGroupOptions {
   return {

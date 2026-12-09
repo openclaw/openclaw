@@ -2,7 +2,7 @@ import type { SpawnResult } from "../process/exec-result.js";
 import type { CommandOptions } from "../process/exec.js";
 import type { OpenClawSchemaVersions } from "../state/openclaw-schema-versions.js";
 import type { UpdateChannel } from "./update-channels.js";
-import type { DevUpdateTarget } from "./update-dev-target.js";
+import type { DevUpdateTarget, HistoricalDevCursor } from "./update-dev-target.js";
 import type { GlobalInstallManager } from "./update-global.js";
 import type { UpdateStepResult } from "./update-step-result.js";
 
@@ -44,7 +44,7 @@ export type UpdateRunnerOptions = {
   channel?: UpdateChannel;
   devTarget?: DevUpdateTarget;
   /** Read-only admission before executing a fetched candidate; never stops a service. */
-  inspectGitTarget: (target: GitUpdateTarget) => Promise<void>;
+  inspectGitTarget: (target: GitUpdateTarget, cursor?: HistoricalDevCursor) => Promise<void>;
   /** Accepted candidate checks join the update's step results. */
   validateCandidate: (root: string) => Promise<readonly UpdateStepResult[] | void>;
   beforeGitMutation: (target: GitUpdateTarget) => Promise<void>;

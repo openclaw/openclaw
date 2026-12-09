@@ -88,3 +88,10 @@ export function isActivatedManifestOwner(params: {
     enabledByDefault: isPluginEnabledByDefaultForPlatform(params.plugin),
   }).activated;
 }
+
+/** Retained installed state is inspectable; discovered workspace code still needs activation. */
+export function isManifestOwnerTrustedForInspection(
+  params: Parameters<typeof isActivatedManifestOwner>[0],
+): boolean {
+  return params.plugin.origin !== "workspace" || isActivatedManifestOwner(params);
+}

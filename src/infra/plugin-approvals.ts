@@ -79,6 +79,11 @@ export type PluginApprovalResolved = {
 
 export const DEFAULT_PLUGIN_APPROVAL_TIMEOUT_MS = 120_000;
 export const MAX_PLUGIN_APPROVAL_TIMEOUT_MS = 600_000;
+export const PLUGIN_APPROVAL_RESPONSE_GRACE_MS = 10_000;
+// A trusted policy and a subsequent hook can each request approval. Allow one
+// additional minute for policy evaluation outside those two Gateway waits.
+export const WORKER_TOOL_ADMISSION_TIMEOUT_MS =
+  2 * (MAX_PLUGIN_APPROVAL_TIMEOUT_MS + PLUGIN_APPROVAL_RESPONSE_GRACE_MS) + 60_000;
 export const PLUGIN_APPROVAL_TITLE_MAX_LENGTH = 80;
 export const PLUGIN_APPROVAL_DESCRIPTION_MAX_LENGTH = 512;
 const PLUGIN_APPROVAL_DETAIL_MAX_LENGTH = 16_384;

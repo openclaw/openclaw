@@ -2,7 +2,7 @@ import fs from "node:fs";
 import { readNonBlankString } from "@openclaw/normalization-core/string-coerce";
 import { matchesVersionManagerPath } from "../shared/version-manager-path.js";
 
-const LINUX_CA_BUNDLE_PATHS = [
+export const LINUX_CA_BUNDLE_PATHS = [
   "/etc/ssl/certs/ca-certificates.crt",
   "/etc/pki/tls/certs/ca-bundle.crt",
   "/etc/ssl/ca-bundle.pem",

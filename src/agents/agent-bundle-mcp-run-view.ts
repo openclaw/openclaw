@@ -1,4 +1,7 @@
-import { withGuardedFetchRequestAuthority } from "../infra/net/fetch-request-authority.js";
+import {
+  withGuardedFetchBeforeRequest,
+  withGuardedFetchRequestAuthority,
+} from "../infra/net/fetch-request-authority.js";
 import { runWithSessionMcpToolCallAuthority } from "./agent-bundle-mcp-request-context.js";
 import type { SessionMcpRuntime } from "./agent-bundle-mcp-types.js";
 
@@ -26,13 +29,16 @@ export function createMcpRunView(
     signal?.throwIfAborted();
     assertCurrent();
   };
-  const run = async <T>(request: () => Promise<T>) => {
+  const run = async <T>(request: () => Promise<T>, catalog = false) => {
     assertActive();
     // An admitted operation settles under its original requester. A new participant
     // can deny a later call, not discard a result the server already produced.
-    return await withGuardedFetchRequestAuthority(assertActive, () =>
-      runWithSessionMcpToolCallAuthority(assertActive, request),
-    );
+    const invoke = () => runWithSessionMcpToolCallAuthority(assertActive, request);
+    // Returning a cached catalog does not finish its refresh. Fence its fetches
+    // with the originating turn, not the lifetime of the cached read.
+    return catalog
+      ? await withGuardedFetchBeforeRequest(assertActive, invoke)
+      : await withGuardedFetchRequestAuthority(assertActive, invoke);
   };
   return new Proxy(runtime, {
     get(target, key) {
@@ -64,7 +70,7 @@ export function createMcpRunView(
                 (target.isRequesterScopedServer?.(serverName) ??
                   target.requesterScope !== undefined);
           const invoke = async () => Reflect.apply(value, target, args);
-          return scoped ? run(invoke) : invoke();
+          return scoped ? run(invoke, key === "getCatalog") : invoke();
         };
       }
       return typeof value === "function" ? value.bind(target) : value;

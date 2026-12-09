@@ -386,17 +386,21 @@ function createPreparationSession(
               if (command.sourceCustodyId !== undefined && !retained) {
                 throw new Error("Plugin preparation source custody has closed");
               }
-              let artifact;
-              try {
-                retained?.source.native?.retain(cache);
-                if (retained) {
-                  // Unchanged receipts need no transfer reply, but the child must
-                  // keep its native files alive after the seed session closes.
-                  for (const root of state.roots) {
-                    borrowNativeRoot(root);
-                  }
+              if (retained) {
+                failedCapture = retained.source;
+                retained.source.native?.retain(cache);
+                // Unchanged receipts need no transfer reply, but the child must
+                // keep its native files alive after the seed session closes.
+                for (const root of state.roots) {
+                  borrowNativeRoot(root);
                 }
-                artifact = own(
+              }
+              if (retained && !command.independentOperationSource) {
+                // The host reconstructs and verifies this private fork before exposing callbacks.
+                ownRecovery(retained.source);
+                result = retained;
+              } else {
+                const artifact = own(
                   snapshot
                     ? capturePluginSnapshotGeneration(
                         snapshot,
@@ -416,51 +420,48 @@ function createPreparationSession(
                         true,
                       ),
                 );
-              } catch (error) {
-                await retained?.source.disposeAsync();
-                throw error;
-              }
-              failedCapture = artifact;
-              snapshot?.assertCurrent();
-              if (
-                command.sourceCustodyDigest !== undefined &&
-                artifact.sourceDigest !== command.sourceCustodyDigest
-              ) {
-                throw new Error("Plugin source custody digest changed during preparation");
-              }
-              if (command.retainSourceCustody) {
-                // Keep the admitted artifact pristine. Each consumer copies it once,
-                // with independent custody; no extra seed copy is needed.
-                forkSourceCustody = artifact.retainSourceCustody.bind(artifact);
-              }
-              const captureRecovery = artifact.captureRecoverySource.bind(artifact);
-              artifact.captureRecoverySource = markPluginSourceCaptureOperation(() =>
-                ownRecovery(captureRecovery()),
-              );
-              const retainCustody = artifact.retainSourceCustody.bind(artifact);
-              artifact.retainSourceCustody = markPluginSourceCaptureOperation(() => {
-                const custody = retainCustody();
-                ownRecovery(custody.source);
-                return custody;
-              });
-              if (command.retainSourceCustody) {
-                result = { sourceDigest: artifact.sourceDigest };
-              } else if (command.independentOperationSource) {
-                // The host copies this pinned graph directly into its independent broker claim.
-                // Keep the seed and its native references until it acknowledges physical custody.
-                if (!artifact.describeSourceCustody) {
-                  throw new Error("Plugin operation source custody is unavailable");
+                failedCapture = artifact;
+                snapshot?.assertCurrent();
+                if (
+                  command.sourceCustodyDigest !== undefined &&
+                  artifact.sourceDigest !== command.sourceCustodyDigest
+                ) {
+                  throw new Error("Plugin source custody digest changed during preparation");
                 }
-                const transfer = artifact.describeSourceCustody();
-                if (transfer.source.native) {
-                  own(transfer.source.native);
+                if (command.retainSourceCustody) {
+                  // Keep the admitted artifact pristine. Each consumer copies it once,
+                  // with independent custody; no extra seed copy is needed.
+                  forkSourceCustody = artifact.retainSourceCustody.bind(artifact);
                 }
-                result = transfer;
-              } else {
-                const custody = artifact.retainSourceCustody();
-                failedCapture = custody.source;
-                result = custody;
-                await artifact.disposeAsync();
+                const captureRecovery = artifact.captureRecoverySource.bind(artifact);
+                artifact.captureRecoverySource = markPluginSourceCaptureOperation(() =>
+                  ownRecovery(captureRecovery()),
+                );
+                const retainCustody = artifact.retainSourceCustody.bind(artifact);
+                artifact.retainSourceCustody = markPluginSourceCaptureOperation(() => {
+                  const custody = retainCustody();
+                  ownRecovery(custody.source);
+                  return custody;
+                });
+                if (command.retainSourceCustody) {
+                  result = { sourceDigest: artifact.sourceDigest };
+                } else if (command.independentOperationSource) {
+                  // The host copies this pinned graph directly into its independent broker claim.
+                  // Keep the seed and its native references until it acknowledges physical custody.
+                  if (!artifact.describeSourceCustody) {
+                    throw new Error("Plugin operation source custody is unavailable");
+                  }
+                  const transfer = artifact.describeSourceCustody();
+                  if (transfer.source.native) {
+                    own(transfer.source.native);
+                  }
+                  result = transfer;
+                } else {
+                  const custody = artifact.retainSourceCustody();
+                  failedCapture = custody.source;
+                  result = custody;
+                  await artifact.disposeAsync();
+                }
               }
             }
           } else {

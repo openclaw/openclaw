@@ -4,6 +4,7 @@ import { normalizeOptionalString } from "openclaw/plugin-sdk/string-coerce-runti
 import { racePromiseWithAbortSignal } from "openclaw/plugin-sdk/time-runtime";
 import type { Browser, Page, Response } from "playwright-core";
 import { resolveBrowserNavigationTimeoutMs } from "./act-policy.js";
+import { readCdpCurrentHistoryUrl } from "./cdp-page-session.js";
 import { isSelectableCdpBrowserTarget } from "./cdp-target-filter.js";
 import {
   appendCdpPath,
@@ -23,6 +24,10 @@ import {
   type BrowserNavigationPolicyOptions,
 } from "./navigation-guard.js";
 import { getPlaywrightCore } from "./playwright-core.runtime.js";
+import {
+  filterObservedBrowserState,
+  type BrowserObservationPolicy,
+} from "./pw-observation-policy.js";
 import {
   clearBlockedPageRef,
   clearBlockedPageRefsForCdpUrl,
@@ -62,19 +67,22 @@ import { guardHeadlessContexts } from "./pw-session-webauthn.js";
 import {
   BROWSER_REF_MARKER_ATTRIBUTE,
   readDocumentIdentitiesForPage,
+  withPageScopedCdpClient,
 } from "./pw-session.page-cdp.js";
 import { dispatchBrowserTabClose, readBrowserDashboardTabs } from "./session-tab-store.js";
 
 /** Opening navigation budget when the caller does not request one. */
 const DEFAULT_OPEN_NAVIGATION_TIMEOUT_MS = 30_000;
 
-export async function getObservedBrowserStateViaPlaywright(opts: {
-  cdpUrl: string;
-  targetId?: string;
-  cdpPolicy: SsrFPolicy;
-}): Promise<BrowserObservedState> {
+export async function getObservedBrowserStateViaPlaywright(
+  opts: BrowserObservationPolicy & {
+    cdpUrl: string;
+    targetId?: string;
+    cdpPolicy: SsrFPolicy;
+  },
+): Promise<BrowserObservedState> {
   const page = await getPageForTargetId(opts);
-  return getObservedBrowserStateForPage(page);
+  return await filterObservedBrowserState(getObservedBrowserStateForPage(page), opts);
 }
 
 /** Resolve a page and read its committed document identities. */
@@ -83,9 +91,29 @@ export async function getDocumentIdentitiesViaPlaywright(opts: {
   cdpPolicy: SsrFPolicy;
   targetId?: string;
   timeoutMs?: number;
+  signal?: AbortSignal;
 }) {
   const page = await getPageForTargetId(opts);
-  return await readDocumentIdentitiesForPage(page, opts.timeoutMs);
+  return await readDocumentIdentitiesForPage(page, opts.timeoutMs, opts.signal);
+}
+
+export async function getCurrentHistoryUrlViaPlaywright(opts: {
+  cdpUrl: string;
+  cdpPolicy: SsrFPolicy;
+  targetId?: string;
+  timeoutMs?: number;
+  signal?: AbortSignal;
+}) {
+  opts.signal?.throwIfAborted();
+  const page = await getPageForTargetId(opts);
+  const url = await withPageScopedCdpClient({
+    page,
+    fn: readCdpCurrentHistoryUrl,
+    timeoutMs: opts.timeoutMs,
+    signal: opts.signal,
+  });
+  opts.signal?.throwIfAborted();
+  return url;
 }
 
 export function refLocator(page: Page, ref: string) {

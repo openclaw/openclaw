@@ -413,6 +413,9 @@ type GooglePendingToolResponse = {
 
 class GoogleRealtimeVoiceBridge implements RealtimeVoiceBridge {
   readonly outputAudioMode: "continuous" | "response";
+  // Live has no response.created: serverContent or toolCall simply arrives, also after
+  // turnComplete (tool-result scheduling, background reasoning, client-content turns).
+  readonly announcesResponseStart = false;
   readonly supportsToolResultContinuation: boolean;
   readonly supportsToolResultSuppression = false;
 
@@ -937,7 +940,7 @@ class GoogleRealtimeVoiceBridge implements RealtimeVoiceBridge {
   }
 
   private appendTranscript(role: RealtimeVoiceRole, transcript: GoogleLiveTranscription): boolean {
-    // Live 3.1 and 3.8 emit complete input utterances without the optional finished flag.
+    // Live 3.1, 3.8 and 4 emit complete input utterances without the optional finished flag.
     const completeInput = role === "user" && emitsCompleteInputTranscripts(this.model);
     if (transcript.text) {
       const pending = this.pendingTranscripts[role],

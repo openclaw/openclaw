@@ -35,14 +35,17 @@ export function getBootstrapChannelPlugin(id: ChannelId): ChannelPlugin | undefi
 /**
  * Loads bootstrap secret metadata from bundled runtime and setup artifacts.
  */
-export function getBootstrapChannelSecrets(id: ChannelId): ChannelPlugin["secrets"] | undefined {
+export function getBootstrapChannelSecrets(
+  id: ChannelId,
+  env?: NodeJS.ProcessEnv,
+): ChannelPlugin["secrets"] | undefined {
   const resolvedId = normalizeOptionalString(id);
   if (!resolvedId) {
     return undefined;
   }
   try {
-    const runtimeSecrets = getBundledChannelSecrets(resolvedId);
-    const setupSecrets = getBundledChannelSetupSecrets(resolvedId);
+    const runtimeSecrets = getBundledChannelSecrets(resolvedId, env);
+    const setupSecrets = getBundledChannelSetupSecrets(resolvedId, env);
     return mergeChannelPluginSection(runtimeSecrets, setupSecrets);
   } catch {
     return undefined;
