@@ -102,6 +102,58 @@ struct IOSGatewayChatTransportTests {
         }
     }
 
+    @Test func `swarm capability omits model catalog`() async throws {
+        try await self.withSessionTransport { transport, recorder in
+            let lease = try #require(await transport.acquireSwarmRouteLease())
+            let enabled = try await lease.isEnabled("agent:research:global")
+            let disabled = try await lease.isEnabled("agent:quiet:main")
+            #expect(enabled && !disabled)
+            let requests = await recorder.all().filter { $0.method == "chat.metadata" }
+            let catalogs = requests.filter { $0.params["includeModels"]?.value as? Bool != false }.count
+            #expect(catalogs == 0)
+            #expect(requests.map { $0.params["agentId"]?.value as? String } == ["research", "quiet"])
+            #expect(requests.allSatisfy { $0.params["sessionKey"] == nil })
+        }
+    }
+
+    @Test func `swarm capability falls back for legacy metadata schema`() async throws {
+        let error = GatewayResponseError(
+            method: "chat.metadata",
+            code: "INVALID_REQUEST",
+            message: "invalid chat.metadata params: at root: unexpected property 'includeModels'",
+            details: nil)
+        try await self.withSessionTransport(swarmError: error) { transport, recorder in
+            let lease = try #require(await transport.acquireSwarmRouteLease())
+            #expect(try await lease.isEnabled("agent:research:global"))
+            let requests = await recorder.all().filter { $0.method == "chat.metadata" }
+            #expect(requests.count == 2)
+            #expect(requests.map { $0.params["includeModels"]?.value as? Bool } == [false, nil])
+            #expect(requests.allSatisfy { $0.params["agentId"]?.value as? String == "research" })
+            #expect(requests.allSatisfy { $0.params["sessionKey"] == nil })
+        }
+    }
+
+    @Test func `swarm capability does not retry other errors`() async throws {
+        for (code, message) in [
+            ("FORBIDDEN", "Access denied"),
+            ("INVALID_REQUEST", "invalid chat.metadata params: at root: unexpected property 'agentId'"),
+        ] {
+            let expected = GatewayResponseError(method: "chat.metadata", code: code, message: message, details: nil)
+            try await self.withSessionTransport(swarmError: expected) { transport, recorder in
+                let lease = try #require(await transport.acquireSwarmRouteLease())
+                do {
+                    _ = try await lease.isEnabled("agent:research:global")
+                    Issue.record("Metadata errors must propagate without retrying")
+                } catch let error as GatewayResponseError {
+                    #expect(error.code == code)
+                    #expect(error.message == message)
+                }
+                let requests = await recorder.all().filter { $0.method == "chat.metadata" }
+                #expect(requests.count == 1)
+            }
+        }
+    }
+
     private struct RecordedRequest: Decodable, Sendable {
         let id: String
         let method: String
@@ -126,6 +178,7 @@ struct IOSGatewayChatTransportTests {
         gateway: GatewayNodeSession = GatewayNodeSession(),
         unreadAckAdvertisement: Bool? = true,
         streamDeltas: Bool = false,
+        swarmError: GatewayResponseError? = nil,
         _ run: @MainActor (IOSGatewayChatTransport, RequestRecorder) async throws -> Void) async throws
     {
         let recorder = RequestRecorder()
@@ -145,7 +198,19 @@ struct IOSGatewayChatTransportTests {
                         "type": "event", "event": "chat", "payload": ["runId": runId, "state": "aborted"],
                     ])))
                 }
+                if request.method == "chat.metadata", let swarmError,
+                   request.params["includeModels"] != nil
+                {
+                    try socket.emitReceiveSuccess(.data(JSONSerialization.data(withJSONObject: [
+                        "type": "res", "id": request.id, "ok": false,
+                        "error": ["code": swarmError.code, "message": swarmError.message],
+                    ])))
+                    return
+                }
                 let payload = switch request.method {
+                case "chat.metadata":
+                    request.params["agentId"]?.value as? String == "research"
+                        ? #"{"swarmEnabled":true}"# : #"{"swarmEnabled":false}"#
                 case "github.detail", "github.preview":
                     try String(decoding: JSONEncoder().encode([
                         "url": #require(request.params["url"]?.value as? String),
