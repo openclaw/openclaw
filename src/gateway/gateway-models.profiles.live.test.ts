@@ -3373,6 +3373,10 @@ async function verifyGatewayUltraSubagentHandoff(params: {
   sessionKey: string;
   thinkingLevel: string;
 }): Promise<void> {
+  expect(
+    await readSessionMessagesForLiveProbe(params.sessionKey),
+    "Ultra handoff must not share a transcript with other probes",
+  ).toHaveLength(0);
   const { getSubagentRunByChildSessionKey, listSubagentRunsForRequester } =
     await import("../agents/subagents/registry/subagent-registry.test-helpers.js");
   const existingRunIds = new Set(
@@ -5239,9 +5243,21 @@ async function runGatewayModelSuite(params: GatewayModelSuiteParams) {
                 });
                 phase = "ultra-handoff";
                 logProgress(`${progressLabel}: ultra sessions_spawn handoff`);
+                const handoffSession = createGatewayLiveModelSession({
+                  agentId,
+                  credentialAttempt: attempt,
+                  label: `${params.label}:ultra-handoff`,
+                  modelIndex: index,
+                  modelKey,
+                  thinkingLevel: OPENAI_ULTRA_NORMAL_EFFORT,
+                });
+                await withGatewayLiveSessionControlTimeout(
+                  client.request(handoffSession.method, handoffSession.request),
+                  `${progressLabel}: ultra handoff ${handoffSession.method}`,
+                );
                 await verifyGatewayUltraSubagentHandoff({
                   client,
-                  sessionKey,
+                  sessionKey: handoffSession.key,
                   modelKey,
                   thinkingLevel,
                   expectedProvider: normalizeProviderId(model.provider),
@@ -5444,7 +5460,10 @@ async function runGatewayModelSuite(params: GatewayModelSuiteParams) {
                   message:
                     "Look at the attached image. Reply with exactly two tokens separated by a single space: " +
                     "(1) the animal shown or written in the image, lowercase; " +
-                    "(2) the code printed in the image, uppercase. No extra text.",
+                    "(2) the code printed in the image, uppercase. No extra text." +
+                    (strictUltraProof
+                      ? " Read the attachment directly without using tools or delegating."
+                      : ""),
                   attachments: [
                     {
                       mimeType: "image/png",
