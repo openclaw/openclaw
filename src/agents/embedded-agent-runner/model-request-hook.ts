@@ -1,4 +1,8 @@
-import { sanitizeSurrogates } from "@openclaw/ai/internal/shared";
+import { getAiTransportHost } from "@openclaw/ai";
+import {
+  projectLegacyRuntimeContextMessage,
+  sanitizeSurrogates,
+} from "@openclaw/ai/internal/shared";
 import { getRuntimeContextDataRanges, getRuntimeContextDataText } from "@openclaw/llm-core/types";
 import type { Context, Model } from "openclaw/plugin-sdk/llm";
 import type { PluginHookModelRequestKind } from "../../plugins/hook-model.types.js";
@@ -43,12 +47,14 @@ function readProtectedFields(payload: unknown): string {
 
 /** Preserve the producer's ranges through provider text sanitization. */
 function collectContextSpans(messages: Context["messages"]) {
+  const immutable = getAiTransportHost().immutableData;
   return messages.flatMap((message) => {
     if (message.role !== "user") {
       return [];
     }
-    const content = getRuntimeContextDataText(message);
-    const ranges = getRuntimeContextDataRanges(message);
+    const projected = projectLegacyRuntimeContextMessage(message, immutable);
+    const content = getRuntimeContextDataText(projected);
+    const ranges = getRuntimeContextDataRanges(projected);
     if (content === undefined || !ranges?.length) {
       return [];
     }
