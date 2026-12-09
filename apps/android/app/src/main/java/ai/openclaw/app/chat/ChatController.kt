@@ -3990,12 +3990,14 @@ class ChatController internal constructor(
 
   /** Stops the captured selection's active runs, even if navigation happens during a request. */
   fun abort() {
-    val session: ChatSessionEntry?
+    val advertisedSwarmRunIds: List<String>
     val (snapshot, runIds) =
       synchronized(gatewayScopeApplyLock) {
         val snapshot = currentSessionActionSnapshot(_sessionKey.value) ?: return
-        session = currentSelectedSession()
-        val knownRunIds = synchronized(pendingRuns) { pendingRuns.toSet() } + advertisedRunIds(session)
+        val session = currentSelectedSession()
+        val advertised = advertisedRunIds(session)
+        advertisedSwarmRunIds = if (session?.swarmGroupId != null) advertised else emptyList()
+        val knownRunIds = synchronized(pendingRuns) { pendingRuns.toSet() } + advertised
         snapshot to
           when {
             knownRunIds.isNotEmpty() -> knownRunIds.toList()
@@ -4004,17 +4006,25 @@ class ChatController internal constructor(
           }
       }
     scope.launch {
-      for (runId in runIds) {
+      val remainingSwarmRunIds = mutableListOf<String>()
+
+      suspend fun stop(
+        runId: String?,
+        sessionStop: Boolean,
+      ) {
         runCatchingCancellable {
-          val stopSwarmRun = session?.swarmGroupId != null && runId in session.activeRunIds.orEmpty()
           val params =
             buildJsonObject {
-              put(if (stopSwarmRun) "key" else "sessionKey", JsonPrimitive(snapshot.sessionKey))
+              put(if (sessionStop) "key" else "sessionKey", JsonPrimitive(snapshot.sessionKey))
               put("agentId", JsonPrimitive(snapshot.ownerAgentId))
               if (runId != null) put("runId", JsonPrimitive(runId))
             }
-          val method = if (stopSwarmRun) "sessions.abort" else "chat.abort"
-          requestGatewayBound(snapshot.gatewayScope?.gatewayId, method, params.toString())
+          val method = if (sessionStop) "sessions.abort" else "chat.abort"
+          val reply = requestGatewayBound(snapshot.gatewayScope?.gatewayId, method, params.toString())
+          if (!sessionStop && runId != null && runId in advertisedSwarmRunIds && reply.isNotEmpty()) {
+            val result = json.parseToJsonElement(reply).asObjectOrNull()
+            if (result?.get("aborted").asBooleanOrNull() == false) remainingSwarmRunIds.add(runId)
+          }
         }.onFailure { err ->
           synchronized(gatewayScopeApplyLock) {
             if (isCurrentSessionAction(snapshot)) {
@@ -4025,6 +4035,8 @@ class ChatController internal constructor(
           }
         }
       }
+      for (runId in runIds) stop(runId, sessionStop = false)
+      for (runId in remainingSwarmRunIds) stop(runId, sessionStop = true)
     }
   }
 

@@ -118,26 +118,34 @@ class ChatControllerAbortTest {
     }
 
   @Test
-  fun stopTargetsTheAdvertisedSwarmRunRegardlessOfDisplayStatus() =
+  fun stopFinishesOrdinaryChatBeforeCancellingTheAdvertisedCollector() =
     runTest {
-      for (status in listOf("running", "queued")) {
-        val fixture = Fixture(this)
-        val key = "agent:research:subagent:collector"
-        fixture.gateway.respondWith("sessions.abort", """{"ok":true,"status":"aborted","abortedRunId":"run-queued"}""")
-        fixture.controller.switchSession(key, "research")
-        runCurrent()
-        fixture.controller.handleGatewayEvent(
-          "sessions.changed",
-          """{"session":{"key":"$key","agentId":"research","status":"$status","swarmGroupId":"batch","activeRunIds":["run-queued"]}}""",
-        )
-        fixture.controller.abort()
-        runCurrent()
-        val stop = fixture.gateway.calls.singleOrNull { it.method == "sessions.abort" }
-        assertEquals(
-          json.parseToJsonElement("""{"key":"$key","agentId":"research","runId":"run-queued"}"""),
-          stop?.paramsJson?.let(json::parseToJsonElement),
-        )
+      val fixture = Fixture(this)
+      val key = "agent:research:subagent:collector"
+      var ordinaryChatStopped = false
+      fixture.abortResponse = { params ->
+        val isOrdinaryChat = params["runId"]?.jsonPrimitive?.content == "z-chat"
+        if (isOrdinaryChat) ordinaryChatStopped = true
+        """{"ok":true,"aborted":$isOrdinaryChat}"""
       }
+      fixture.gateway.respond("sessions.abort") {
+        check(ordinaryChatStopped) { "Other work is active in this child session" }
+        """{"ok":true,"status":"aborted","abortedRunId":"a-collector"}"""
+      }
+      fixture.controller.switchSession(key, "research")
+      runCurrent()
+      fixture.controller.handleGatewayEvent(
+        "sessions.changed",
+        """{"session":{"key":"$key","agentId":"research","status":"running","swarmGroupId":"batch","activeRunIds":["a-collector","z-chat"]}}""",
+      )
+      fixture.controller.abort()
+      runCurrent()
+      assertNull(fixture.controller.errorText.value)
+      val stop = fixture.gateway.calls.single { it.method == "sessions.abort" }
+      assertEquals(
+        json.parseToJsonElement("""{"key":"$key","agentId":"research","runId":"a-collector"}"""),
+        stop.paramsJson?.let(json::parseToJsonElement),
+      )
     }
 
   @Test
