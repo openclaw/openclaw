@@ -12,9 +12,14 @@ describe("zai provider thinking policy", () => {
   const defaults: Array<{
     name: string;
     context: ProviderDefaultThinkingPolicyContext;
-    requested?: "low" | "max";
+    requested?: "off" | "low" | "max";
   }> = [
     { name: "authored max", context: selected, requested: "max" },
+    {
+      name: "unoffered off",
+      context: { ...selected, modelProfileDefaultThinkingLevel: "off" },
+      requested: "off",
+    },
     {
       name: "alternate low",
       context: { ...selected, modelProfileDefaultThinkingLevel: "low" },
