@@ -678,6 +678,45 @@ export function compileDynamicConsumerEdges(source, filePath, scriptEntrypoints 
     );
   }
 
+  const directTestSeams = [
+    [
+      "src/agents/embedded-agent-runner/run/request-boundary-compaction.test.ts",
+      "./request-boundary-compaction.js",
+      "createEngineRequestedCompactionBoundary",
+    ],
+    [
+      "src/gateway/session-row-projection.list-page.test.ts",
+      "./session-projection-work.js",
+      "yieldSessionListBackgroundWork",
+    ],
+    [
+      "src/gateway/session-row-transcript-backfill.test.ts",
+      "./session-row-transcript-backfill.js",
+      "backfillSessionRowTranscriptFields",
+    ],
+  ];
+  for (const [testFile, specifier, symbol] of directTestSeams) {
+    if (importedNames(fs.readFileSync(testFile, "utf8"), specifier).includes(symbol)) {
+      addNamedImport([symbol], path.resolve(path.dirname(testFile), specifier));
+    }
+  }
+
+  const workerFrameBenchmark = fs.readFileSync(
+    "scripts/perf/worker-frame-receive-measure.mjs",
+    "utf8",
+  );
+  const workerFrameProtocol = workerFrameBenchmark.match(
+    /\bconst ([A-Za-z_$][\w$]*) = await import\(source\("(src\/worker\/node-supervisor-protocol\.ts)"\)\);/u,
+  );
+  if (workerFrameProtocol) {
+    const [, namespace, target] = workerFrameProtocol;
+    const calls = /\b([A-Za-z_$][\w$]*)\.([A-Za-z_$][\w$]*)\(/gu;
+    const members = [...workerFrameBenchmark.matchAll(calls)]
+      .filter((match) => match[1] === namespace)
+      .map((match) => match[2]);
+    addNamedImport([...new Set(members)], target);
+  }
+
   const publishedUpgradeScenarioPath =
     ".agents/skills/telegram-e2e-userbot/scripts/published-upgrade-scenario.mjs";
   const publishedUpgradeScenario = fs.readFileSync(publishedUpgradeScenarioPath, "utf8");
@@ -687,6 +726,7 @@ export function compileDynamicConsumerEdges(source, filePath, scriptEntrypoints 
     imports.push(namedImport([...names], targetFile, filePath, imports.length));
   }
 
+  /** @type {Array<[string, string, string[]?]>} */
   const lazyRuntimeConsumers = [
     ["extensions/codex/src/native-plugin-tool.ts", "./app-server/binding-connection.js"],
     ["extensions/codex/src/native-thread-tool.ts", "./app-server/binding-connection.js"],
@@ -697,10 +737,17 @@ export function compileDynamicConsumerEdges(source, filePath, scriptEntrypoints 
     ["extensions/codex/src/session-catalog-control.ts", "./app-server/shared-client.js"],
     ["src/plugins/runtime/index.ts", "../../tts/tts.js"],
     ["src/plugins/runtime/index.ts", "../../tts/tts-request.js"],
+    [
+      "src/infra/outbound/message-gateway-options.ts",
+      "./message.gateway.runtime.js",
+      ["src/infra/outbound/message-action-execution.ts", "src/infra/outbound/message.ts"],
+    ],
   ];
   const lazyRuntimeEdges = new Map();
-  for (const [consumerPath, targetSpecifier] of lazyRuntimeConsumers) {
-    const consumerSource = fs.readFileSync(consumerPath, "utf8");
+  for (const [consumerPath, targetSpecifier, additionalConsumers = []] of lazyRuntimeConsumers) {
+    const consumerSource = [consumerPath, ...additionalConsumers]
+      .map((consumer) => fs.readFileSync(consumer, "utf8"))
+      .join("\n");
     for (const [targetFile, memberNames] of lazyRuntimeModuleMemberEdges(
       consumerSource,
       consumerPath,

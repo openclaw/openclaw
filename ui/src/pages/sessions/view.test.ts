@@ -138,7 +138,7 @@ describe("sessions view", () => {
     expect(onShowMore).toHaveBeenLastCalledWith(true);
   });
 
-  it("starts each row with its agent's avatar, never the agent column", () => {
+  it("shows the row agent when no person is attributed", () => {
     renderView([
       createRow("agent:main:chat-one"),
       createRow("agent:research:chat-two"),
@@ -220,7 +220,7 @@ describe("sessions view", () => {
     expect(queryAll(".session-row__state > *", row("Idle"))).toHaveLength(1);
   });
 
-  it("puts the creator on the agent avatar only for people", async () => {
+  it("leads with the identified person, otherwise the agent", async () => {
     await renderSettled([
       createRow("agent:main:ada", {
         label: "Ada's session",
@@ -232,13 +232,20 @@ describe("sessions view", () => {
         updatedAt: 1,
         createdActor: { type: "agent", id: "main", label: "Molty" },
       }),
+      createRow("agent:main:unknown-person", {
+        label: "Unidentified person",
+        updatedAt: 0,
+        createdActor: { type: "human", label: "Guest" },
+      }),
     ]);
-    const [human, agent] = [...queryAll(".session-row")];
-    expect(query(".session-row__creator [aria-label]", human!)?.getAttribute("aria-label")).toBe(
+    const [human, agent, unidentified] = [...queryAll(".session-row")];
+    expect(query(".session-owner-chip", human!)?.getAttribute("aria-label")).toBe(
       "Created by Ada Lovelace",
     );
-    expect(query(".session-row__lead--creator", human!)).not.toBeNull();
-    expect(query(".session-row__creator", agent!)).toBeNull();
+    for (const row of [agent!, unidentified!]) {
+      expect(query(".session-owner-chip", row)).toBeNull();
+      expect(query(".session-row__lead > .session-row__agent:only-child", row)).not.toBeNull();
+    }
   });
 
   it("groups pinned sessions first, then by day", async () => {
@@ -261,6 +268,30 @@ describe("sessions view", () => {
     );
     expectTexts(".session-list__heading", ["Pinned", "Today", "Yesterday"]);
     expect(titles()).toEqual(["Pinned work", "Today work", "Yesterday work"]);
+  });
+
+  it("releases visible places and selects only visible roots when Pinned is collapsed", async () => {
+    const onSelectPage = vi.fn();
+    await renderSettled([createRow("pin"), createRow("recent")], {
+      personalSidebarEntries: ["session:pin"],
+      visibleRows: 1,
+      onSelectPage,
+    });
+    const toggle = expectDefined(getButton("button.session-list__heading"), "Pinned disclosure");
+    expect(titles()).toEqual(["pin"]);
+    toggle.click();
+    flush();
+    expect(toggle.getAttribute("aria-expanded")).toBe("false");
+    expect(titles()).toEqual(["recent"]);
+    expect(query(".sessions-load-more")).toBeNull();
+    getButton(".sessions-select")!.click();
+    flush();
+    getButton(".sessions-selection__all")!.click();
+    expect(onSelectPage).toHaveBeenCalledWith(["recent"]);
+    toggle.click();
+    flush();
+    expect(toggle.getAttribute("aria-expanded")).toBe("true");
+    expect(titles()).toEqual(["pin"]);
   });
 
   it("names agent groups before identity hydration and distinguishes matches", async () => {
