@@ -1,4 +1,117 @@
 {
   "schema": "openclaw.release-validation-waivers/v1",
-  "waivers": []
+  "waivers": [
+    {
+      "targetVersion": "2026.12.6",
+      "targetSha": "d2bdde99bd3e4ff2907e70c001901982f83492ce",
+      "childRole": "normalCi",
+      "jobName": "checks-node-compact-large-16 (node)",
+      "reason": "Operator-accepted Node shard failure; cause unresolved."
+    },
+    {
+      "targetVersion": "2026.12.6",
+      "targetSha": "d2bdde99bd3e4ff2907e70c001901982f83492ce",
+      "childRole": "normalCi",
+      "jobName": "checks-node-compact-large-17 (node)",
+      "reason": "Operator-accepted cancelled Node shard."
+    },
+    {
+      "targetVersion": "2026.12.6",
+      "targetSha": "d2bdde99bd3e4ff2907e70c001901982f83492ce",
+      "childRole": "normalCi",
+      "jobName": "openclaw/ci-gate",
+      "reason": "Aggregate reflects the disclosed Node shard outcomes."
+    },
+    {
+      "targetVersion": "2026.12.6",
+      "targetSha": "d2bdde99bd3e4ff2907e70c001901982f83492ce",
+      "childRole": "releaseChecksIndependent",
+      "jobName": "Run repo/live E2E validation / Docker live models (Google)",
+      "reason": "Google live provider sign-in unavailable in release CI."
+    },
+    {
+      "targetVersion": "2026.12.6",
+      "targetSha": "d2bdde99bd3e4ff2907e70c001901982f83492ce",
+      "childRole": "releaseChecksIndependent",
+      "jobName": "Run repo/live E2E validation / Docker live suites (Docker live gateway Google)",
+      "reason": "Google live provider sign-in unavailable in release CI."
+    },
+    {
+      "targetVersion": "2026.12.6",
+      "targetSha": "d2bdde99bd3e4ff2907e70c001901982f83492ce",
+      "childRole": "releaseChecksIndependent",
+      "jobName": "Run repo/live E2E validation / Native live suites (Native live gateway profiles Google)",
+      "reason": "Google live provider sign-in unavailable in release CI."
+    },
+    {
+      "targetVersion": "2026.12.6",
+      "targetSha": "d2bdde99bd3e4ff2907e70c001901982f83492ce",
+      "childRole": "releaseChecksIndependent",
+      "jobName": "Run repo/live E2E validation / Native live suites (Native live agents)",
+      "reason": "Google live provider failures; operator accepted."
+    },
+    {
+      "targetVersion": "2026.12.6",
+      "targetSha": "d2bdde99bd3e4ff2907e70c001901982f83492ce",
+      "childRole": "releaseChecksIndependent",
+      "jobName": "Run repo/live E2E validation / Native live suites (Native live test harnesses)",
+      "reason": "Google 403 and image provider sweep failures; operator accepted."
+    },
+    {
+      "targetVersion": "2026.12.6",
+      "targetSha": "d2bdde99bd3e4ff2907e70c001901982f83492ce",
+      "childRole": "releaseChecksIndependent",
+      "jobName": "Run repo/live E2E validation / Native live suites (Native live infra)",
+      "reason": "Operator-accepted session event wake live failure; cause unresolved."
+    },
+    {
+      "targetVersion": "2026.12.6",
+      "targetSha": "d2bdde99bd3e4ff2907e70c001901982f83492ce",
+      "childRole": "releaseChecksIndependent",
+      "jobName": "Run repo/live E2E validation / Docker live suites (Docker live ACP bind)",
+      "reason": "Operator-accepted ACP bind live failure; cause unresolved."
+    },
+    {
+      "targetVersion": "2026.12.6",
+      "targetSha": "d2bdde99bd3e4ff2907e70c001901982f83492ce",
+      "childRole": "releaseChecksIndependent",
+      "jobName": "Run repo/live E2E validation / Gateway E2E / Repo E2E (Gateway 4/4)",
+      "reason": "Operator-accepted subagent completion restart e2e failure; cause unresolved."
+    },
+    {
+      "targetVersion": "2026.12.6",
+      "targetSha": "d2bdde99bd3e4ff2907e70c001901982f83492ce",
+      "childRole": "releaseChecksIndependent",
+      "jobName": "Verify release checks",
+      "reason": "Aggregate reflects the disclosed independent outcomes."
+    },
+    {
+      "targetVersion": "2026.12.6",
+      "targetSha": "d2bdde99bd3e4ff2907e70c001901982f83492ce",
+      "childRole": "releaseChecksCandidate",
+      "jobName": "Run Windows-node prerelease E2E / Setup, connect, and invoke candidate gateway",
+      "reason": "Operator-accepted Windows-node failure; cause unresolved."
+    },
+    {
+      "targetVersion": "2026.12.6",
+      "targetSha": "d2bdde99bd3e4ff2907e70c001901982f83492ce",
+      "childRole": "releaseChecksCandidate",
+      "jobName": "Run Windows-node stable E2E / Setup, connect, and invoke candidate gateway",
+      "reason": "Operator-accepted Windows-node failure; cause unresolved."
+    },
+    {
+      "targetVersion": "2026.12.6",
+      "targetSha": "d2bdde99bd3e4ff2907e70c001901982f83492ce",
+      "childRole": "releaseChecksCandidate",
+      "jobName": "Verify release checks",
+      "reason": "Aggregate reflects the disclosed candidate outcomes."
+    },
+    {
+      "targetVersion": "2026.12.6",
+      "targetSha": "d2bdde99bd3e4ff2907e70c001901982f83492ce",
+      "childRole": "productPerformance",
+      "jobName": "Kova mock provider performance",
+      "reason": "Operator-accepted Kova harness failure; cause unresolved."
+    }
+  ]
 }
