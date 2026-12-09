@@ -556,10 +556,14 @@ export function readSessionUsageGroupedRowsInDatabase(
       kysely
         .selectFrom(sources)
         .innerJoin("session_usage_tools as t", "t.source_id", "r.source_id")
-        .select((eb) => ["t.quarter_time", "t.tool", eb.fn.sum<number>("t.calls").as("calls")])
+        .select((eb) => [
+          eb.fn.min<number>("t.quarter_time").as("quarter_time"),
+          "t.tool",
+          eb.fn.sum<number>("t.calls").as("calls"),
+        ])
         .where("t.quarter_time", ">=", params.startMs)
         .where("t.quarter_time", "<=", params.endMs)
-        .groupBy(["t.quarter_time", "t.tool"]),
+        .groupBy("t.tool"),
     ).rows,
   };
 }

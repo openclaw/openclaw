@@ -726,11 +726,12 @@ export const usageHandlers: GatewayRequestHandlers = {
               aggregates: accumulator.finish(),
             };
       }
-      // p95 comes from the transcript at read time: the range from its most recently active
-      // sessions' timed turns, each row from all of its own. A session selection narrows the
-      // range to the selected sessions, and a restricted viewer's range to its visible
-      // sessions; other filters do not. A range or row without any timed transcript turn
-      // (all cold-stored or deleted) keeps the largest stored quarter p95 the fold carries.
+      // Detail p95 comes from the transcript at read time: the range from its most recently
+      // active sessions' timed turns, each row from all of its own. A session selection narrows
+      // the range to the selected sessions, and a restricted viewer's range to its visible
+      // sessions; other filters do not. A range or row without any timed transcript turn (all
+      // cold-stored or deleted) keeps the largest stored quarter p95 the fold carries. The
+      // overview reads only the usage tables and keeps that stored p95.
       const selection = p.selectedSessions?.length ? new Set(p.selectedSessions) : undefined;
       const explicit =
         specificKey !== null || selection !== undefined || visibilityFilter !== undefined;
@@ -775,35 +776,38 @@ export const usageHandlers: GatewayRequestHandlers = {
         latencyReads = { config, revision: latencyRevision, reads: new Map() };
       }
       const { reads } = latencyReads;
-      const latencies = await budget.read(
-        () =>
-          runUsageAgentTasks(
-            [...latencyAgents].map(([agentId, agent]) => async () => {
-              const readKey = JSON.stringify([
-                agentId,
-                startMs,
-                endMs,
-                agent.population,
-                agent.rows,
-              ]);
-              let read = reads.get(readKey);
-              if (!read) {
-                read = loadUsageLatencyFromCache({
-                  config,
-                  agentId,
-                  startMs,
-                  endMs,
-                  population: agent.population,
-                  rows: agent.rows,
-                });
-                reads.set(readKey, read);
-                void read.catch(() => reads.delete(readKey));
-              }
-              return { agent, latency: await read };
-            }),
-          ),
-        () => [],
-      );
+      const latencies =
+        p.projection === "overview"
+          ? []
+          : await budget.read(
+              () =>
+                runUsageAgentTasks(
+                  [...latencyAgents].map(([agentId, agent]) => async () => {
+                    const readKey = JSON.stringify([
+                      agentId,
+                      startMs,
+                      endMs,
+                      agent.population,
+                      agent.rows,
+                    ]);
+                    let read = reads.get(readKey);
+                    if (!read) {
+                      read = loadUsageLatencyFromCache({
+                        config,
+                        agentId,
+                        startMs,
+                        endMs,
+                        population: agent.population,
+                        rows: agent.rows,
+                      });
+                      reads.set(readKey, read);
+                      void read.catch(() => reads.delete(readKey));
+                    }
+                    return { agent, latency: await read };
+                  }),
+                ),
+              () => [],
+            );
       let rangeP95: number | undefined;
       const rowP95 = new Map<number, number>();
       for (const { agent, latency } of latencies) {
