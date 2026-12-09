@@ -12,6 +12,7 @@ struct CameraDeviceResolverTests {
             Self.format(width: 1440, height: 1080),
             Self.format(width: 1920, height: 1200),
             Self.format(width: 1920, height: 1080),
+            Self.format(width: 1280, height: 720),
         ]
         #expect(CameraDeviceResolver.landscapePhotoFormatIndex(
             deviceType: .external, activeFormat: portrait, formats: formats) == 4)
