@@ -52,6 +52,7 @@ async function fixture(
   fallback: boolean,
   // Hold a model request instead of a tool, so no tool is running while the steer waits.
   modelRequest = false,
+  inboundAudio = false,
 ) {
   const cfg = rolePolicyConfig();
   setRuntimeConfigSnapshot(cfg);
@@ -196,6 +197,7 @@ async function fixture(
       text: "Use the correction.",
       options: {
         waitForTranscriptCommit: true,
+        inboundAudio,
         deliveryTimeoutMs: fallback ? 120_000 : undefined,
         assertCurrent,
       },
@@ -446,5 +448,79 @@ it("keeps fallback tool and writer checks and cannot interrupt a replacement bac
       },
     });
     expect(await f.send()).toEqual([true, { status: "settled", tools: [] }]);
+  });
+});
+
+it("keeps ordinary Send now settlement unchanged after a withdrawn audio input", async ({
+  signal,
+}) => {
+  await withOpenClawTestState({ scenario: "minimal", prepareProfileCatalog: true }, async () => {
+    await using f = await fixture(true, signal, true, false, true);
+    f.operation.markSourceReplyDelivered();
+    expect(await f.send()).toEqual([true, { status: "interrupted", tools: ["held_tool"] }]);
+    f.cleanup.resolve();
+    await f.finishRun();
+    expect(f.operation.sourceReplyDelivered).toBe(true);
+    expect(f.operation.acceptedSteeredInboundAudio).toBe(false);
+    expect(f.adopted).toHaveBeenCalledOnce();
+    expect(f.dispatch).not.toHaveBeenCalled();
+  });
+});
+
+it("settles stale Send now after queued retry accepts the original input into a later turn", async ({
+  signal,
+}) => {
+  await withOpenClawTestState({ scenario: "minimal", prepareProfileCatalog: true }, async () => {
+    await using f = await fixture(true, signal, true);
+    f.released.resolve();
+    f.cleanup.resolve();
+    await withinTest(f.run, signal);
+    f.operation.complete();
+    const target = captureSessionTarget({
+      ...f.scope,
+      storeScope: f.scope.storePath,
+      incarnation: f.scope.sessionId,
+    });
+    const later = createReplyOperation({ ...f.scope, target, resetTriggered: false });
+    const consumed = createDeferred();
+    const interrupted = vi.fn(() => ({ status: "interrupted" as const, tools: ["later_tool"] }));
+    later.setPhase("running");
+    later.attachBackend({
+      kind: "embedded",
+      runId: "later-turn",
+      supportsTranscriptCommitWait: true,
+      cancel() {},
+      messageInjectionV2: {
+        version: 2,
+        isAvailable: () => true,
+        queueMessage: async (_text, options) => {
+          options?.onQueueAccepted?.(true);
+          await consumed.promise;
+        },
+        steerNow: {
+          read: () => ({ status: "available", tools: ["later_tool"] }),
+          send: interrupted,
+        },
+      },
+    });
+    f.input.steer = {
+      retry: (retryTarget, assertCurrent) =>
+        beginSessionControllerSteer({
+          input: f.input,
+          target: retryTarget,
+          text: "Use the correction.",
+          retryWithdrawnSteer: true,
+          options: { assertCurrent, waitForTranscriptCommit: true },
+        }),
+    };
+    try {
+      expect(await f.send(f.client, { retryQueued: true })).toEqual([true, { status: "accepted" }]);
+      expect(await f.send()).toEqual([true, { status: "settled", tools: [] }]);
+      expect(interrupted).not.toHaveBeenCalled();
+    } finally {
+      consumed.resolve();
+      await withinTest(f.input.settlement.promise, signal);
+      later.complete();
+    }
   });
 });

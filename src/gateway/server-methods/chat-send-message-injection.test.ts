@@ -1,6 +1,9 @@
 /** Covers the injection-start admission fence and steer finalize audit honesty. */
+import fs from "node:fs/promises";
+import path from "node:path";
 import { expectDefined } from "@openclaw/normalization-core";
 import { beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
+import { createPdfFixture } from "../../../extensions/document-extract/document-extractor.test-support.js";
 import {
   awaitGateBeforeSettlement,
   createDeferred,
@@ -60,6 +63,7 @@ import { broadcastChatError, broadcastChatFinal } from "./chat-broadcast.js";
 import {
   createChatSendMessageInjectionStarter,
   finalizeAcceptedChatSendMessageInjection,
+  prepareChatSendSteerDocumentContext,
 } from "./chat-send-message-injection.js";
 import type { GatewayRequestContext } from "./types.js";
 
@@ -286,13 +290,14 @@ describe("finalizeAcceptedChatSendMessageInjection", () => {
 
 describe("createChatSendMessageInjectionStarter admission fence", () => {
   it.for([
-    { mode: "gateway", legacy: false, queued: false },
-    { mode: undefined, legacy: false, queued: false },
-    { mode: "gateway", legacy: true, queued: false },
-    { mode: "gateway", legacy: false, queued: true },
+    { mode: "gateway", legacy: false, queued: false, document: false },
+    { mode: undefined, legacy: false, queued: false, document: false },
+    { mode: "gateway", legacy: true, queued: false, document: false },
+    { mode: "gateway", legacy: false, queued: true, document: false },
+    { mode: "gateway", legacy: false, queued: true, document: true },
   ] as const)(
-    "retains the incumbent task surface ($mode, legacy=$legacy, queued=$queued)",
-    async ({ mode, legacy, queued }, { signal }) => {
+    "retains the incumbent task surface ($mode, legacy=$legacy, queued=$queued, document=$document)",
+    async ({ mode, legacy, queued, document }, { signal }) => {
       await withOpenClawTestState({ scenario: "minimal" }, async (state) => {
         const entry = { sessionId: "session-1", updatedAt: 1 };
         const sessionKey = "agent:main:dashboard:task-surface";
@@ -364,6 +369,38 @@ describe("createChatSendMessageInjectionStarter admission fence", () => {
           operation.setPhase("running");
           params.target = undefined;
           params.turn.ctx.media = [{ kind: "audio" }];
+          if (document) {
+            const inbound = path.join(state.stateDir, "media", "inbound");
+            await fs.mkdir(inbound, { recursive: true });
+            const pdf = path.join(inbound, "correction.pdf");
+            await fs.writeFile(
+              pdf,
+              createPdfFixture([
+                "BT /F1 18 Tf 50 700 Td (Original document correction) Tj ET",
+                "1 0 0 rg 50 50 300 500 re f",
+              ]),
+            );
+            params.turn.ctx.media.push({
+              path: pdf,
+              contentType: "application/pdf",
+              kind: "document",
+              staged: true,
+            });
+            params.turn.replyOptionImages = [
+              {
+                type: "image",
+                mimeType: "image/png",
+                data: "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jRZkAAAAASUVORK5CYII=",
+              },
+            ];
+            params.documentContext = await prepareChatSendSteerDocumentContext({
+              steering: false,
+              isInternalTextSlashCommandTurn: false,
+              ctx: params.turn.ctx,
+              cfg: params.session.cfg,
+            });
+            expect(params.documentContext).toBeUndefined();
+          }
           expect(await createChatSendMessageInjectionStarter(params)()).toBeUndefined();
           for (const [source, prompt] of [
             [input, "steer"],
@@ -398,7 +435,21 @@ describe("createChatSendMessageInjectionStarter admission fence", () => {
           async (text, options, assertCurrent) => {
             assertCurrent();
             if (pending) {
-              expect(text).toBe("steer");
+              if (document) {
+                expect(text).toContain("Original document correction");
+                expect(text.indexOf("steer")).toBeLessThan(
+                  text.indexOf("Original document correction"),
+                );
+                expect(options?.images?.[0]).toEqual(params.turn.replyOptionImages?.[0]);
+                expect(options?.images).toHaveLength(3);
+                for (const image of options?.images?.slice(1) ?? []) {
+                  const png = Buffer.from(image.data, "base64");
+                  expect(png.subarray(1, 4).toString()).toBe("PNG");
+                  expect(png.readUInt32BE(16)).toBeGreaterThan(1);
+                }
+              } else {
+                expect(text).toBe("steer");
+              }
               expect(options?.queueIdentity).toBe(input.instance.id);
               expect(options?.userTurnTranscriptRecorder).toBe(params.userTurnTranscriptRecorder);
             }
