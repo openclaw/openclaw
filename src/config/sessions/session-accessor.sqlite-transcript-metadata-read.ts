@@ -47,7 +47,7 @@ export function readTranscriptEventAtSeqInTransaction(
   );
   return row
     ? {
-        event: JSON.parse(readTranscriptPayload(row)) as TranscriptEvent,
+        event: JSON.parse(readTranscriptPayload(row)),
         seq: sqliteNumber(row.seq),
       }
     : undefined;
