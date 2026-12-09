@@ -1,7 +1,9 @@
 import Foundation
+import ImageIO
 import OpenClawChatUI
 import OpenClawKit
 import OpenClawProtocol
+import UniformTypeIdentifiers
 
 struct IOSMediaArtifactLoader: Sendable {
     struct Connection: Sendable {
@@ -34,11 +36,13 @@ struct IOSMediaArtifactLoader: Sendable {
         self.requestFactory = requestFactory
     }
 
-    // The Gateway's smallest rendition is a 480 px WebP capped at 96 KiB. A miss never requests the original.
     static let tilePreviewWidth = 480
     private static let tilePreviewBytes = 96 * 1024
 
-    func tileThumbnail(from response: ArtifactsDownloadResult, expectedGatewayID: String) async throws -> Data {
+    func tileThumbnail(
+        from response: ArtifactsDownloadResult,
+        expectedGatewayID: String) async throws -> OpenClawChatMediaData
+    {
         guard response.artifact.type == "image" else { throw LoadError.unsupportedMediaType }
         let preview: ArtifactsDownloadResult
         if let data = response.data {
@@ -51,12 +55,18 @@ struct IOSMediaArtifactLoader: Sendable {
             preview = try Self.thumbnailResponse(response, width: Self.tilePreviewWidth)
         }
         guard case let .data(media) = try await self.load(
-            response: preview, kind: .image, expectedGatewayID: expectedGatewayID, maximumBytes: Self.tilePreviewBytes),
-            media.mimeType == "image/webp", media.data.count <= Self.tilePreviewBytes
-        else {
-            throw LoadError.invalidResponse
-        }
-        return media.data
+            response: preview,
+            kind: .image,
+            expectedGatewayID: expectedGatewayID,
+            maximumBytes: Self.tilePreviewBytes,
+            identifyBufferedMedia: { data in
+                guard let source = CGImageSourceCreateWithData(data as CFData, nil),
+                      CGImageSourceGetCount(source) > 0,
+                      let identifier = CGImageSourceGetType(source) else { return nil }
+                return UTType(identifier as String)?.preferredMIMEType ?? "application/octet-stream"
+            }) else { throw LoadError.invalidResponse }
+        guard media.data.count <= Self.tilePreviewBytes else { throw LoadError.payloadTooLarge }
+        return media
     }
 
     private static func thumbnailResponse(
@@ -100,9 +110,12 @@ struct IOSMediaArtifactLoader: Sendable {
         kind: OpenClawChatMediaKind,
         playback: OpenClawChatPlaybackMode? = nil,
         expectedGatewayID: String,
-        maximumBytes: Int? = nil) async throws -> OpenClawChatLoadedMedia
+        maximumBytes: Int? = nil,
+        identifyBufferedMedia: (@Sendable (Data) -> String?)? = nil) async throws -> OpenClawChatLoadedMedia
     {
-        try await OpenClawChatMediaArtifactLoader.load(response: response, kind: kind, playback: playback) { path in
+        try await OpenClawChatMediaArtifactLoader.load(
+            response: response, kind: kind, playback: playback, identifyBufferedMedia: identifyBufferedMedia)
+        { path in
             guard let connection = await self.connectionProvider(),
                   connection.gatewayID == expectedGatewayID,
                   let url = OpenClawChatMediaURL.resolve(

@@ -293,6 +293,8 @@ not deduplicated, so do not resend it without checking the destination session.
 
 ## Sessions
 
+Child sessions start collapsed in the sidebar. Tap the arrow beside a parent session to show or hide its children. The app remembers that choice when you reopen it.
+
 Choose **All Sessions…** in the sidebar to browse **Active**, **Snoozed**,
 **Automations**, or **Archived** sessions. Automation-created sessions stay out of
 ordinary browsing, including pinned rows, unless selected. Open **Automations**
