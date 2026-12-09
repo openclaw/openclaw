@@ -8,6 +8,7 @@ import { configureAiTransportHost } from "../../packages/ai/src/host.js";
 import { findSourceImportBackedges } from "../../test/helpers/source-import-closure.js";
 import { inspectOpenDictionaryToolSchemas } from "../plugins/tool-schema-diagnostics.js";
 import { freezeJsonSnapshot } from "../shared/immutable-data.js";
+import type { ProviderNormalizeToolSchemasContext } from "./plugin-entry.js";
 import {
   buildProviderToolCompatFamilyHooks,
   inspectDeepSeekToolSchemas,
@@ -68,7 +69,10 @@ const stringUnion = (...values: string[]) => ({
 const objectVariant = (properties: Record<string, unknown>, required: string[], overrides = {}) =>
   objectSchema(properties, { required, additionalProperties: false, ...overrides });
 
-function providerContext(tools: never[], options: ProviderContextOptions = {}) {
+function providerContext(
+  tools: ProviderNormalizeToolSchemasContext["tools"],
+  options: ProviderContextOptions = {},
+) {
   const provider = options.provider ?? "openai";
   const modelId = options.modelId ?? "gpt-5.4";
   const modelApi = options.modelApi ?? "openai-responses";
@@ -391,7 +395,6 @@ it("aligns Gemini tool schema normalization and diagnostics across native and CL
       ),
     );
     expect(hooks.inspectToolSchemas(providerContext(normalized, ctxOptions))).toEqual([]);
-    // Un-normalized patternProperties and nested unsupported keywords inside additionalProperties are still flagged.
     expect(
       hooks.inspectToolSchemas(
         providerContext(

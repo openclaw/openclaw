@@ -53,26 +53,6 @@ type CleanSchemaForGeminiOptions = {
   preserveAdditionalProperties?: boolean;
 };
 
-const GEMINI_NATIVE_JSON_SCHEMA_APIS = new Set([
-  "google-generative-ai",
-  "google-vertex",
-  "google-interactions",
-]);
-
-const GEMINI_NATIVE_DEFAULT_PROVIDERS = new Set(["google", "google-vertex", "google-interactions"]);
-
-export function shouldPreserveGeminiAdditionalProperties(params?: {
-  provider?: string | null;
-  modelApi?: string | null;
-}): boolean {
-  const api = params?.modelApi?.trim().toLowerCase() ?? "";
-  if (api) {
-    return GEMINI_NATIVE_JSON_SCHEMA_APIS.has(api);
-  }
-  const provider = params?.provider?.trim().toLowerCase() ?? "";
-  return GEMINI_NATIVE_DEFAULT_PROVIDERS.has(provider);
-}
-
 export function resolveGeminiUnsupportedSchemaKeywords(
   options?: CleanSchemaForGeminiOptions,
 ): ReadonlySet<string> {

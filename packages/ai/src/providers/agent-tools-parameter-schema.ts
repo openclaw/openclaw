@@ -14,11 +14,9 @@ import {
   uniqueValues,
 } from "@openclaw/normalization-core/string-normalization";
 import type { TSchema } from "typebox";
-import {
-  cleanSchemaForGemini,
-  shouldPreserveGeminiAdditionalProperties,
-} from "./clean-for-gemini.js";
+import { cleanSchemaForGemini } from "./clean-for-gemini.js";
 import { cleanSchemaForLlamacppGbnf } from "./clean-for-llamacpp-gbnf.js";
+import { findBuiltInApiProvider } from "./register-builtins.js";
 import { stripUnsupportedSchemaKeywords } from "./schema-keyword-strip.js";
 import {
   inheritToolSchemaTruncation,
@@ -255,6 +253,20 @@ function normalizeArraySchemaItems(schema: unknown, mode: ArrayItemsMode): unkno
   return changed ? normalized : schema;
 }
 
+export function resolveGeminiSchemaOptions(params: {
+  provider?: string | null;
+  modelApi?: string | null;
+  toolSchemaProfile?: string;
+}) {
+  const api = normalizeLowercaseStringOrEmpty(params.modelApi);
+  if (api === "google-gemini-cli") {
+    return { preserveAdditionalProperties: false };
+  }
+  const adapter = findBuiltInApiProvider(params.provider, api);
+  const profile = adapter ? adapter.toolSchema?.profile : params.toolSchemaProfile;
+  return profile === "gemini-json-schema" ? { preserveAdditionalProperties: true } : undefined;
+}
+
 export function prepareToolParameterSchemaNormalizer(options?: ToolParameterSchemaOptions) {
   const normalizedProvider = normalizeLowercaseStringOrEmpty(options?.modelProvider);
   const normalizedModelId = normalizeLowercaseStringOrEmpty(options?.modelId);
@@ -272,20 +284,19 @@ export function prepareToolParameterSchemaNormalizer(options?: ToolParameterSche
     [...unsupportedToolSchemaKeywords].toSorted(),
     omitEmptyArrayItems,
   ]);
-  const preserveGeminiAdditionalProperties = shouldPreserveGeminiAdditionalProperties({
+  const geminiOptions = resolveGeminiSchemaOptions({
     provider: normalizedProvider,
     modelApi: normalizedModelApi,
+    toolSchemaProfile: normalizedToolSchemaProfile || undefined,
   });
   const isGeminiProvider =
-    preserveGeminiAdditionalProperties ||
-    normalizedModelApi === "google-gemini-cli" ||
-    normalizedProvider.includes("google") ||
-    normalizedProvider.includes("gemini") ||
+    geminiOptions !== undefined ||
+    /google|gemini/.test(normalizedProvider) ||
     /(?:^|[/:])gemini(?:$|[-/:.])/.test(normalizedModelId) ||
     normalizedToolSchemaProfile === "gemini";
   const policy = {
     cacheKey,
-    preserveGeminiAdditionalProperties,
+    preserveGeminiAdditionalProperties: geminiOptions?.preserveAdditionalProperties === true,
     cleanForGemini: isGeminiProvider && !normalizedProvider.includes("anthropic"),
     cleanForLlamacpp: normalizedToolSchemaProfile === "llamacpp",
     preserveRefs:

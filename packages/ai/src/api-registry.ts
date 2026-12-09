@@ -19,6 +19,7 @@ export interface ApiProvider<
 > {
   /** Model API id this provider handles. */
   api: TApi;
+  toolSchema?: { readonly defaultProvider: string; readonly profile: "gemini-json-schema" };
   /** Full streaming adapter for callers that already own structured options. */
   stream: StreamFunction<TApi, TOptions>;
   /** Simple streaming adapter used by agent and plugin runtime defaults. */
@@ -28,6 +29,7 @@ export interface ApiProvider<
 /** Type-erased provider returned by a registry after API guards are installed. */
 export interface RegisteredApiProvider {
   api: Api;
+  toolSchema?: ApiProvider["toolSchema"];
   stream: ApiStreamFunction;
   streamSimple: ApiStreamSimpleFunction;
 }
@@ -56,6 +58,7 @@ export function createApiRegistry() {
     providers.set(provider.api, {
       provider: {
         api: provider.api,
+        ...(provider.toolSchema && { toolSchema: provider.toolSchema }),
         stream: wrapStream(provider.api, provider.stream),
         streamSimple: wrapStream(provider.api, provider.streamSimple),
       },

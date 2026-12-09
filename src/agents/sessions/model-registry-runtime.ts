@@ -39,6 +39,12 @@ export function getModelRegistryRuntime(owner: object): ModelRegistryRuntime {
   return runtime;
 }
 
+export function getRegisteredToolSchemaProfile(owner: object | undefined, api: string) {
+  return (
+    owner && modelRegistryRuntimes.get(owner)?.apiRegistry.getApiProvider(api)?.toolSchema?.profile
+  );
+}
+
 export function resetModelRegistryRuntime(owner: object): void {
   resetApiRegistry(getModelRegistryRuntime(owner));
 }

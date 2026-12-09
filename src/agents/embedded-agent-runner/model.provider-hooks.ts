@@ -19,6 +19,8 @@ import { createVendorModelFactsResolver } from "../bundled-model-identity-facts.
 import { modelTransportRoutesMatch } from "../model-compat-catalog.js";
 import { canonicalizeOpenAIModelId } from "../openai-routing.js";
 import { inheritModelProviderRequestRouteFacts } from "../provider-request-config.js";
+import { getRegisteredToolSchemaProfile } from "../sessions/model-registry-runtime.js";
+import type { ModelRegistry } from "../sessions/model-registry.js";
 import {
   normalizeResolvedTransportApi,
   resolveProviderModelInput,
@@ -104,6 +106,7 @@ function withVendorModelFacts<T extends Model & ProviderRuntimeModel>(model: T):
 export function normalizeResolvedModel(params: {
   provider: string;
   model: Model;
+  modelRegistry?: ModelRegistry;
   cfg?: OpenClawConfig;
   agentDir?: string;
   workspaceDir?: string;
@@ -180,8 +183,17 @@ export function normalizeResolvedModel(params: {
       transportNormalized = { ...pluginModel, api, baseUrl };
     }
   }
+  const routedModel = normalizeModelCompat(transportNormalized ?? pluginModel) as Model &
+    ProviderRuntimeModel;
+  const priorProfile = routedModel.compat?.toolSchemaProfile;
+  const schemaProfile =
+    !priorProfile || priorProfile === "gemini-json-schema"
+      ? getRegisteredToolSchemaProfile(params.modelRegistry, routedModel.api)
+      : priorProfile;
   const normalizedModel = withVendorModelFacts(
-    normalizeModelCompat(transportNormalized ?? pluginModel) as Model & ProviderRuntimeModel,
+    priorProfile !== schemaProfile
+      ? { ...routedModel, compat: { ...routedModel.compat, toolSchemaProfile: schemaProfile } }
+      : routedModel,
   );
   // Rebuilding provider hooks may drop the host-prepared timeout. Restore it
   // only when the final model does not declare a provider-owned override.

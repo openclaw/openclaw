@@ -1,8 +1,5 @@
 import { describe, expect, it } from "vitest";
-import {
-  cleanSchemaForGemini,
-  shouldPreserveGeminiAdditionalProperties,
-} from "./clean-for-gemini.js";
+import { cleanSchemaForGemini } from "./clean-for-gemini.js";
 
 const object = (properties: Record<string, unknown>, extra: Record<string, unknown> = {}) => ({
   type: "object",
@@ -231,18 +228,5 @@ describe("cleanSchemaForGemini", () => {
         { required: ["id"] },
       ),
     );
-  });
-
-  it.each([
-    ["google", "google-generative-ai", true],
-    ["google-vertex", "google-vertex", true],
-    ["google", "google-interactions", true],
-    ["google", undefined, true],
-    ["google", "google-gemini-cli", false],
-    ["google-gemini-cli", undefined, false],
-    ["google-antigravity", undefined, false],
-    ["clawrouter", "openai-completions", false],
-  ] as const)("selects the schema policy for %s / %s", (provider, modelApi, expected) => {
-    expect(shouldPreserveGeminiAdditionalProperties({ provider, modelApi })).toBe(expected);
   });
 });

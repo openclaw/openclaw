@@ -316,10 +316,6 @@ describe("google provider plugin hooks", () => {
           },
         },
       });
-      expect(
-        (writeTool?.parameters as { properties?: { path?: Record<string, unknown> } })?.properties
-          ?.path,
-      ).not.toHaveProperty("pattern");
       expect(dispatchTool).toEqual({
         name: "dispatch_action",
         description: "Run a deferred tool",

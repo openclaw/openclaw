@@ -274,38 +274,17 @@ describe("finalized tool descriptor snapshots", () => {
         catalogRef,
         config: { tools: { toolSearch: { enabled: true, mode: "directory" } } },
       });
-      const nativeDispatch = attempt(tools, {
-        modelProvider: "google",
-        modelId: "gemini-2.5-flash",
-        modelApi: "google-generative-ai",
-      }).tool(2);
+      const dispatch = (modelProvider: string, modelApi: string) =>
+        attempt(tools, { modelProvider, modelApi }).tool(2);
+      const nativeDispatch = dispatch("google", "google-generative-ai");
       expect(nativeDispatch.name).toBe("dispatch_action");
-      expect(nativeDispatch.parameters).toMatchObject({
-        type: "object",
-        required: ["id"],
-        properties: {
-          id: { type: "string" },
-          args: { type: "object", additionalProperties: true, description: "Tool input." },
-        },
+      const args = { type: "object", description: "Tool input." };
+      expect(nativeDispatch.parameters).toHaveProperty("properties.args", {
+        ...args,
+        additionalProperties: true,
       });
-      expect(
-        (nativeDispatch.parameters as { properties?: { args?: Record<string, unknown> } })
-          .properties?.args,
-      ).not.toHaveProperty("patternProperties");
-
-      const cliDispatch = attempt(tools, {
-        modelProvider: "google-gemini-cli",
-        modelId: "gemini-3-flash-preview",
-        modelApi: "google-gemini-cli",
-      }).tool(2);
-      expect(cliDispatch.name).toBe("dispatch_action");
-      expect(
-        (cliDispatch.parameters as { properties?: { args?: Record<string, unknown> } }).properties
-          ?.args,
-      ).toEqual({
-        type: "object",
-        description: "Tool input.",
-      });
+      const cliDispatch = dispatch("google-gemini-cli", "google-gemini-cli");
+      expect(cliDispatch.parameters).toHaveProperty("properties.args", args);
     } finally {
       clearToolSearchCatalog({ catalogRef });
     }

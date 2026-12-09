@@ -1,9 +1,12 @@
 import path from "node:path";
-import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
+import { afterAll, assert, beforeAll, describe, expect, it, vi } from "vitest";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import type { Model } from "../../llm/types.js";
 import { setCurrentPluginMetadataSnapshot } from "../../plugins/current-plugin-metadata.test-support.js";
 import { createPluginMetadataSnapshotFixture } from "../../plugins/plugin-metadata.test-support.js";
+import { AuthStorage } from "../sessions/auth-storage.js";
+import { getModelRegistryRuntime } from "../sessions/model-registry-runtime.js";
+import { ModelRegistry } from "../sessions/model-registry.js";
 import { makeProviderModelFixture } from "../test-helpers/provider-model-fixture.js";
 import {
   normalizeResolvedModel,
@@ -71,6 +74,32 @@ describe("resolved model Tool Search policy", () => {
     };
     const resolved = resolve(route, config);
     expect(resolved).toHaveProperty("toolSearchMode", expected);
+  });
+
+  it("takes tool schemas from the registered transport and drops its profile on a reroute", () => {
+    const modelRegistry = ModelRegistry.inMemory(AuthStorage.inMemory());
+    const registry = getModelRegistryRuntime(modelRegistry).apiRegistry;
+    const transport = registry.getApiProvider("google-generative-ai");
+    assert(transport);
+    registry.registerApiProvider({ ...transport, api: "fixture-wire" });
+    const model = makeProviderModelFixture({
+      provider: "custom",
+      id: "opaque",
+      api: "fixture-wire",
+      baseUrl: "https://api.example",
+    });
+    const options = {
+      modelRegistry,
+      provider: model.provider,
+      runtimeHooks: resolveRuntimeHooks({ skipProviderRuntimeHooks: true }),
+    };
+    const native = normalizeResolvedModel({ ...options, model });
+    expect(native).toHaveProperty("compat.toolSchemaProfile", "gemini-json-schema");
+    const cli = normalizeResolvedModel({
+      ...options,
+      model: { ...native, api: "google-gemini-cli" },
+    });
+    expect(cli.compat).not.toMatchObject({ toolSchemaProfile: "gemini-json-schema" });
   });
 
   it("uses the final transport and clears a previous attempt's preference", () => {
