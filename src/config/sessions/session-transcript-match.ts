@@ -1,9 +1,5 @@
 import path from "node:path";
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
-import {
-  resolveSessionModelRef,
-  resolveSessionSubmittedModelRef,
-} from "../../agents/session-model-ref.js";
 import type { SessionTranscriptEventMatch } from "../../sessions/transcript-visible-record.js";
 import { resolveOpenClawAgentSqlitePath } from "../../state/openclaw-agent-db.paths.js";
 import { captureOpenClawStateWorkerContext } from "../../state/openclaw-state-worker-context.js";
@@ -96,6 +92,8 @@ export async function isSessionRunFailureCurrent(params: {
   assertCurrent: () => void;
 }): Promise<boolean> {
   const { target, source } = params;
+  const { resolveSessionModelRef, resolveSessionSubmittedModelRef } =
+    await import("../../agents/session-model-ref.js");
   const entry = await readSessionEntryReadOnlyInWorker(target, params.assertCurrent);
   const submitted = resolveSessionSubmittedModelRef(entry);
   const selected = resolveSessionModelRef(params.cfg, entry, target.agentId);
