@@ -338,8 +338,11 @@ Updates follow the conversation when you are at its latest message, but preserve
 your place and expanded tool steps when you scroll back. The circular down-arrow
 button jumps to the end of the displayed conversation without reloading. With
 keyboard activation, focus follows the jump to the last visible transcript row.
-After you open a link in the transcript, browser Back returns to that link and
-keeps it in place as media loads, if the link is still in the transcript.
+If Back rebuilds the reader after you follow a transcript link, focus returns to
+that link if it is still present and you have not moved elsewhere. The reader keeps
+the link in place as media loads until you move focus or scroll. If Back restores
+a cached page instead, the browser controls the initial position. A live reader at
+the end of the conversation can then resume following updates.
 **Refresh now** appears when updates are delayed or fail and retries in place. **Older messages** opens earlier pages without
 automatic refresh; **Back to latest** returns to the live view. Pages contain approximately 50 visible messages and tool-step groups, newest pages first and chronological within each page. Read and message size limits still apply, with visible omission notices. The initial conversation and social metadata
 work without JavaScript.
