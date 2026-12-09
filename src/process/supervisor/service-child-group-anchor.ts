@@ -62,6 +62,7 @@ export function runServiceChildGroupAnchor(): void {
   let lineageObservationFailed = false;
   let markHostLineageClosed: (() => void) | undefined;
   let forceCleanup = false;
+  let forcedAtCompletion = false;
   let parentLost = false;
   const forceCleanupRequested = createDeferredCore();
   const lineageDone = createDeferredCore();
@@ -127,6 +128,7 @@ export function runServiceChildGroupAnchor(): void {
       await send({
         type: "closing",
         reason,
+        ...(forcedAtCompletion && { forced: true }),
         ...(descendantsReaped ? { descendantsReaped: true } : {}),
       });
       const acknowledged = await Promise.race([
@@ -149,7 +151,7 @@ export function runServiceChildGroupAnchor(): void {
     closingSequence = requiresAcknowledgement ? sequence + 1 : undefined;
     const remainingMs = deadline - monotonicNow();
     if (remainingMs > 0) {
-      void send({ type: "closing", reason }).then(
+      void send({ type: "closing", reason, ...(forcedAtCompletion && { forced: true }) }).then(
         () => {
           // --no-restart can retain an old host across replacement of these workers.
           // Preserve its prior protocol until restart; new hosts always request ACKs.
@@ -199,7 +201,7 @@ export function runServiceChildGroupAnchor(): void {
   };
 
   const requestCleanup = async (
-    reason: "cancel" | "lineage-lost" | "parent-lost",
+    reason: Extract<ServiceChildAnchorMessage, { type: "closing" }>["reason"],
     signal: "SIGTERM" | "SIGKILL" = "SIGTERM",
   ) => {
     if (!start || state === "closed") {
@@ -369,10 +371,38 @@ export function runServiceChildGroupAnchor(): void {
     await closeAuthority(reason, true);
   };
 
-  // Hand-off is never a signal path: survivors keep running, and this owner
-  // stops observing them before it exits. Cancellation that started first wins.
-  const releaseDescendants = async () => {
-    if (!start?.releaseOnRootExit || start.ownedWorker || !command || state !== "active") {
+  const settleDescendants = async () => {
+    if (!start || start.ownedWorker || !command || state !== "active") {
+      return;
+    }
+    if (start.terminateOnHostLoss) {
+      if (rootExit?.code !== 0 || rootExit.signal) {
+        return;
+      }
+      try {
+        const reaped = subreaper?.drain();
+        if (reaped || !start.releaseOnRootExit) {
+          forcedAtCompletion = !(reaped ?? hasLiveOwnedProcessGroupMembers() === false);
+          await requestCleanup(
+            forcedAtCompletion ? "cancel" : "lineage-closed",
+            forcedAtCompletion ? "SIGKILL" : "SIGTERM",
+          );
+          return;
+        }
+        while (killOwnedProcessGroupMembers()) {
+          forcedAtCompletion = true;
+          await delay(10, true);
+          if (state !== "active") {
+            return;
+          }
+        }
+      } catch {
+        forcedAtCompletion = true;
+        await requestCleanup("cancel", "SIGKILL");
+        return;
+      }
+    }
+    if (!start.releaseOnRootExit) {
       return;
     }
     const survivors = describeReleasedProcesses(command.pid, subreaper?.children());
@@ -383,7 +413,7 @@ export function runServiceChildGroupAnchor(): void {
     }
     state = "closed";
     closingSequence = sequence + 1;
-    await send({ type: "released", survivors });
+    await send({ type: "released", survivors, ...(forcedAtCompletion && { forced: true }) });
     // The receipt is consumed before transport closure, like a closing receipt.
     await Promise.race([retirementReady.promise, delay(GRACEFUL_CANCEL_TIMEOUT_MS)]);
     closeFds(start.parentLineageFds);
@@ -440,7 +470,7 @@ export function runServiceChildGroupAnchor(): void {
       return;
     }
     if (message.type === "release") {
-      void releaseDescendants();
+      void settleDescendants();
       return;
     }
     if (message.type === "worker-close") {
@@ -747,7 +777,7 @@ export function runServiceChildGroupAnchor(): void {
         void (async () => {
           await Promise.race([rootSettledDone.promise, delay(ROOT_EXIT_OUTPUT_GRACE_MS)]);
           await rootResultDelivery;
-          await releaseDescendants();
+          await settleDescendants();
         })();
       }
       // Worker death retires its scope, but an ordinary command may deliberately

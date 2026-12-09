@@ -139,7 +139,9 @@ it.runIf(process.platform === "linux")(
   async () => {
     using execution = vi.spyOn(processExecution, "runCommandWithTimeout");
     expect(await runDeclaredBackup(["/bin/true"])).toMatchObject({ status: "ok" });
-    expect(await execution.mock.results[0]?.value).toMatchObject({ code: 0, cleanup: "normal" });
+    const completed = await execution.mock.results[0]?.value;
+    expect(completed?.code).toBe(0);
+    expect(completed?.cleanup).toBe("normal");
   },
 );
 

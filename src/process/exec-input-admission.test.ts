@@ -204,7 +204,7 @@ describe("child input admission", () => {
 
   it("cancels and joins the child after a non-EPIPE input fault", async () => {
     const spawn = execSpawn.spawnCommandWithInvocation;
-    let child: ChildProcess | undefined;
+    let child: Pick<ChildProcess, "pid" | "stdin"> | undefined;
     const observeSpawn = vi
       .spyOn(execSpawn, "spawnCommandWithInvocation")
       .mockImplementation((...args) => {

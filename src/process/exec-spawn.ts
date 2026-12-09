@@ -17,6 +17,7 @@ import {
   isChildProcessTreeAliveAsync,
   isProcessGroupGoneByKernel,
 } from "./child-process-tree.js";
+import type { CommandChild } from "./child-process.js";
 import type { CommandProcessCustody } from "./command-process-custody.types.js";
 import { readCommandProcessStartTime } from "./command-process-identity.js";
 import {
@@ -92,8 +93,8 @@ function spawnBrokerCommand(
   return wrapCommandChild(child, promise, options.killSignal);
 }
 
-function wrapCommandChild<T>(
-  child: ChildProcess,
+function wrapCommandChild<Child extends ChildProcess | LinuxRelayChild, T>(
+  child: Child,
   promise: Promise<T>,
   killSignal?: NodeJS.Signals | number,
 ) {
@@ -157,11 +158,11 @@ export async function waitForCommandProcessGroupExit(
   return "exited";
 }
 
-const commandAdmissions = new WeakMap<ChildProcess, Promise<number | null>>();
+const commandAdmissions = new WeakMap<CommandChild, Promise<number | null>>();
 
 /** Remote PID and pipes arrive together before admission or stream subscription. */
 export async function waitForCommandSpawn(
-  child: { nodeChildProcess: ChildProcess } & PromiseLike<unknown>,
+  child: { nodeChildProcess: CommandChild } & PromiseLike<unknown>,
   captureStartTime = false,
 ): Promise<number | null | void> {
   if (child.nodeChildProcess instanceof LinuxRelayChild) {
@@ -344,7 +345,7 @@ export async function withCommandProcessScope<T>(
 
 function retainCommandProcess(
   scope: CommandProcessScope,
-  child: { pid?: number; nodeChildProcess: ChildProcess } & PromiseLike<unknown>,
+  child: { pid?: number; nodeChildProcess: CommandChild } & PromiseLike<unknown>,
   inheritScopeCancellation: boolean,
   reservation?: ReturnType<CommandProcessCustody["reserve"]>,
 ): void {
@@ -429,7 +430,7 @@ function retainCommandProcess(
     }
   };
   const initialize = (
-    owner: ChildProcess = nativeChild,
+    owner: CommandChild = nativeChild,
   ): number | null | Promise<number | null> => {
     pid = owner.pid;
     if (pid === undefined) {
@@ -605,14 +606,22 @@ function commandCreatesChildPipes(
 
 export type HostBoundTree = "release-on-success" | "require-extinction";
 
+type RelayCommand = ReturnType<
+  typeof wrapCommandChild<LinuxRelayChild, Awaited<LinuxRelayChild["result"]>>
+>;
+type LaunchedCommand<Options extends SpawnCommandOptions, Lifetime> =
+  | CommandSubprocess<Options>
+  | (Lifetime extends HostBoundTree ? RelayCommand : never);
+
 export function spawnCommandWithInvocation<
   OptionsType extends SpawnCommandOptions = SpawnCommandOptions,
+  Lifetime extends HostBoundTree | undefined = undefined,
 >(
   argv: string[],
   options: OptionsType = {} as OptionsType,
-  hostBoundTree?: HostBoundTree,
+  hostBoundTree?: Lifetime,
 ): {
-  child: CommandSubprocess<OptionsType>;
+  child: LaunchedCommand<OptionsType, Lifetime>;
   invocation: ReturnType<typeof resolveSafeChildProcessInvocation>;
 } {
   if (
@@ -682,12 +691,23 @@ export function spawnCommandWithInvocation<
     remoteOptions.executionDeadlineMs = executionTimeoutMs + 1_000;
   }
   const limited = prepareAgentCoreDumpLimit(invocation.command, invocation.args, executionIntent);
+  const useRelay = hostBoundTree && process.platform === "linux" && !broker;
+  const input = commandOptions.input;
+  if (
+    useRelay &&
+    (stdinFile ||
+      (input === undefined
+        ? commandOptions.stdin !== "inherit"
+        : typeof input !== "string" || commandOptions.stdin !== "pipe"))
+  ) {
+    throw new TypeError("Host-bound commands require inherited stdin or string input");
+  }
   const reservation = reserveCommandProcessCustody([invocation.command, ...invocation.args]);
   if (!scope) {
     recordUnobservedProcessExecution();
   }
-  let child: CommandSubprocess<CommandSpawnOptions>;
-  if (hostBoundTree && process.platform === "linux" && !broker) {
+  let child: CommandSubprocess<CommandSpawnOptions> | RelayCommand;
+  if (useRelay) {
     const relayChild = new LinuxRelayChild(
       limited.command,
       limited.args,
@@ -695,7 +715,7 @@ export function spawnCommandWithInvocation<
         ...commandOptions,
         executionIntent,
         executionScopeKey,
-        stdin: stdinFile?.fd ?? commandOptions.stdin,
+        input: typeof input === "string" ? input : undefined,
       },
       hostBoundTree === "require-extinction" || Boolean(reservation),
     );
@@ -736,7 +756,7 @@ export function spawnCommandWithInvocation<
   if (scope) {
     retainCommandProcess(scope, child, inheritScopeCancellation, reservation);
   }
-  return { child: child as CommandSubprocess<OptionsType>, invocation };
+  return { child: child as LaunchedCommand<OptionsType, Lifetime>, invocation };
 }
 
 /** Spawn through the canonical argv, environment, and Windows safety boundary. */

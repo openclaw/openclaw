@@ -279,12 +279,6 @@ export async function createServiceChildRelayAdapter(
     nextSequence: () => ++outboundSequence,
   });
 
-  if (observations && params.terminateOnHostLoss) {
-    child.stdin?.once("finish", () => {
-      void sendControlMessage({ type: "stdin-end" }).catch(recordControlError);
-    });
-  }
-
   const handOff = createServiceChildHandOff(child, generation, sendControlMessage, {
     lineage,
     useLinuxSubreaper,
@@ -524,6 +518,9 @@ export async function createServiceChildRelayAdapter(
       (message.stream === "stdout" ? stdoutRelay : stderrRelay).end();
       settleWait();
     } else if (message.type === "released" && preparation.releaseOnRootExit && state === "active") {
+      if (message.forced) {
+        observations?.signaled("SIGKILL");
+      }
       // Any other hand-off leaves the channel without a closing receipt, which loses identity.
       state = "closed";
       handOff.accept(message.survivors, message.sequence);
@@ -534,6 +531,9 @@ export async function createServiceChildRelayAdapter(
         return;
       }
       closingReceipt = message.descendantsReaped === true ? "linux-subreaper" : "process-group";
+      if (message.forced) {
+        observations?.signaled("SIGKILL");
+      }
       state = "closing";
       cleanupDeadline.begin();
       if (useLinuxSubreaper && closingReceipt === "linux-subreaper") {
@@ -758,8 +758,10 @@ export async function createServiceChildRelayAdapter(
     },
     ...(useLinuxSubreaper ? { treeOwnership: "linux-subreaper" as const } : {}),
     waitForExtinction: () => cleanup.promise.then(() => handOff.receipt),
-    ...(preparation.releaseOnRootExit && {
-      release: () => handOff.request(state === "active", cleanup.outcome),
+    ...((preparation.releaseOnRootExit || observations) && {
+      release: async () =>
+        (await handOff.request(state === "active", cleanup.outcome)) ??
+        (observations && state === "closed" ? [] : undefined),
     }),
     confirmExtinction: () =>
       state === "closed" ||

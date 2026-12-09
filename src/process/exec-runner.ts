@@ -16,6 +16,7 @@ import {
 import { createDeferredCore } from "../shared/deferred.js";
 import { copyOwnedBuffer } from "../shared/owned-buffer.js";
 import {
+  type CommandChild,
   EXIT_STDIO_GRACE_MS,
   hasChildProcessExited,
   releaseChildProcessOutputAfterExit,
@@ -290,7 +291,7 @@ async function runCommandWithOutputEncoding(
       : undefined;
   let waitingForSpawn = startupReady !== undefined;
   const startupCanceled = createDeferredCore<Exclude<CommandTerminationReason, "exit">>();
-  const nodeChild = child.nodeChildProcess;
+  const nodeChild: CommandChild = child.nodeChildProcess;
   let inputReleased = guardedInput ? false : undefined;
   const failedProcess = (error: unknown, cleanup: SpawnResult["cleanup"] = "uncertain") => {
     const failure = recordCommandProcessFailure(error, {

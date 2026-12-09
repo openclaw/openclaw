@@ -1,9 +1,9 @@
-import type { ChildProcess } from "node:child_process";
 import { readdir, readFile } from "node:fs/promises";
 import { inspectChildWaitState, isSupported, reapChild } from "@openclaw/proc-safe/reaper";
 import { hasErrnoCode } from "../infra/errno.js";
+import type { CommandChild } from "./child-process.js";
 
-type TrackedChild = Pick<ChildProcess, "pid" | "exitCode" | "signalCode" | "once">;
+type TrackedChild = Pick<CommandChild, "pid" | "exitCode" | "signalCode" | "once">;
 
 const scheduledChildren = new WeakSet<TrackedChild>();
 const groups = new Map<number, number>();

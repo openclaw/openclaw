@@ -87,19 +87,22 @@ export function isOwnedProcessGroupGone(pgid: number): boolean {
 }
 
 /** Stop in-group descendants without killing the anchor that observes their lineage. */
-export function killOwnedProcessGroupMembers(): void {
-  for (const { pid, pgid } of readProcessGroupMembers(1_000)) {
-    if (pid === process.pid || pgid !== process.pid) {
+export function killOwnedProcessGroupMembers(): boolean {
+  let signaled = false;
+  for (const member of readProcessGroupMembers(1_000)) {
+    if (member.pid === process.pid || member.pgid !== process.pid || !isLiveCensusMember(member)) {
       continue;
     }
     try {
-      process.kill(pid, "SIGKILL");
+      process.kill(member.pid, "SIGKILL");
+      signaled = true;
     } catch (error) {
       if (extractErrorCode(error) !== "ESRCH") {
         throw error;
       }
     }
   }
+  return signaled;
 }
 
 type ProcessGroupMember = {

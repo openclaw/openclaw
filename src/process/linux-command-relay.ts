@@ -10,11 +10,17 @@ import type { CommandSpawnOptions, CommandSubprocess } from "./spawn-broker/exec
 import { getInheritedProcessLineageFds } from "./supervisor/inherited-process-lineage.js";
 import type { ProcessAdapterConstruction, SpawnProcessAdapter } from "./supervisor/types.js";
 
-type RelayOptions = Omit<CommandSpawnOptions, "stdin"> &
+type RelayOptions = Pick<
+  CommandSpawnOptions,
+  "cwd" | "env" | "killSignal" | "cancelSignal" | "forceKillAfterDelay"
+> &
   Pick<ProcessAdapterConstruction, "executionIntent" | "executionScopeKey"> & {
-    stdin?: Extract<CommandSpawnOptions["stdin"], string> | number;
+    input?: string;
   };
-type Result = Awaited<CommandSubprocess<CommandSpawnOptions>>;
+type Result = Pick<Awaited<CommandSubprocess>, "failed" | "exitCode" | "signal" | "isTerminated"> &
+  Partial<
+    Pick<Awaited<CommandSubprocess>, "timedOut" | "isCanceled" | "isMaxBuffer" | "code" | "cause">
+  >;
 type Cleanup = NonNullable<SpawnResult["cleanup"]>;
 
 function treeSignal(signal: NodeJS.Signals | number) {
@@ -27,18 +33,15 @@ function treeSignal(signal: NodeJS.Signals | number) {
   return undefined;
 }
 
-export class LinuxRelayChild extends EventEmitter implements ChildProcess {
-  readonly connected = false;
+export class LinuxRelayChild extends EventEmitter {
   pid: number | undefined;
   exitCode: number | null = null;
   signalCode: NodeJS.Signals | null = null;
   killed = false;
-  stdin: ChildProcess["stdin"] = null;
+  readonly stdin = null;
   readonly stdout = new PassThrough();
   readonly stderr = new PassThrough();
-  readonly stdio: ChildProcess["stdio"] = [null, this.stdout, this.stderr, null, null];
   readonly spawnargs: string[];
-  readonly spawnfile: string;
   private readonly birth = createDeferredCore<ChildProcess | undefined>();
   readonly ownerReady = this.birth.promise;
   readonly ready: Promise<void>;
@@ -54,7 +57,6 @@ export class LinuxRelayChild extends EventEmitter implements ChildProcess {
 
   constructor(command: string, args: string[], options: RelayOptions, requireExtinction: boolean) {
     super();
-    this.spawnfile = command;
     this.spawnargs = [command, ...args];
     const pipesClosed = Promise.all(
       [this.stdout, this.stderr].map((pipe) => {
@@ -83,7 +85,7 @@ export class LinuxRelayChild extends EventEmitter implements ChildProcess {
       }
       throw error;
     });
-    this.result = this.waitForResult(terminal, pipesClosed, signal);
+    this.result = this.waitForResult(terminal, pipesClosed);
     this.cleanup = this.result
       .then(
         (result) =>
@@ -111,17 +113,6 @@ export class LinuxRelayChild extends EventEmitter implements ChildProcess {
     if (!treeSignal(options.killSignal ?? "SIGTERM")) {
       throw new TypeError("Host-bound trees support SIGTERM and SIGKILL");
     }
-    if (
-      options.buffer !== false ||
-      options.reject !== false ||
-      options.stdio ||
-      options.stdout ||
-      options.stderr ||
-      options.ipc ||
-      options.timeout !== undefined
-    ) {
-      throw new TypeError("Host-bound commands require streamed output and runner-owned deadlines");
-    }
     const { createServiceChildRelayAdapter } =
       await import("./supervisor/service-child-relay-host.js");
     const assertLaunch = () => {
@@ -140,11 +131,7 @@ export class LinuxRelayChild extends EventEmitter implements ChildProcess {
         executionScopeKey: options.executionScopeKey,
         cwd: options.cwd instanceof URL ? fileURLToPath(options.cwd) : options.cwd,
         env: options.env,
-        stdinMode: options.stdin === "pipe" ? "pipe-open" : "inherit",
-        inheritedStdin:
-          typeof options.stdin === "number" || options.stdin === "ignore"
-            ? options.stdin
-            : undefined,
+        stdinMode: options.input === undefined ? "inherit" : "pipe-open",
         ...(strict ? { retainNativeCustody: true } : { releaseOnRootExit: true }),
         terminateOnHostLoss: true,
         oomScoreWrapperSelected: false,
@@ -200,14 +187,13 @@ export class LinuxRelayChild extends EventEmitter implements ChildProcess {
     if (this.requested && !this.delivered) {
       adapter.kill(this.requested);
     } else if (options.input !== undefined && !this.requested && !this.exited) {
-      assertLaunch();
-      this.stdin?.end(options.input);
+      adapter.stdin?.write(options.input);
+      adapter.stdin?.end();
     }
   }
 
   private attach(owner: ChildProcess) {
     this.birth.resolve(owner);
-    this.stdin = this.stdio[0] = owner.stdin;
     for (const name of ["stdout", "stderr"] as const) {
       const source = owner[name];
       if (source) {
@@ -220,7 +206,6 @@ export class LinuxRelayChild extends EventEmitter implements ChildProcess {
   private async waitForResult(
     terminal: Promise<unknown>,
     pipesClosed: Promise<void[]>,
-    signal?: AbortSignal,
   ): Promise<Result> {
     try {
       await this.ready;
@@ -232,19 +217,12 @@ export class LinuxRelayChild extends EventEmitter implements ChildProcess {
         }
       });
       return {
-        stdout: undefined,
-        stderr: undefined,
         exitCode: this.exitCode ?? undefined,
         signal: this.signalCode ?? undefined,
         failed: this.exitCode !== 0,
-        timedOut: false,
-        isCanceled: Boolean(signal?.aborted),
-        isMaxBuffer: false,
         isTerminated: this.signalCode !== null,
-        isForcefullyTerminated: this.delivered === "SIGKILL",
       };
     } finally {
-      this.stdin?.destroy();
       this.stdout.destroy();
       this.stderr.destroy();
       await pipesClosed;
@@ -277,9 +255,6 @@ export class LinuxRelayChild extends EventEmitter implements ChildProcess {
     if (this.disposed) {
       return false;
     }
-    if (signal === 0) {
-      return this.pid !== undefined && !this.exited;
-    }
     const requested = treeSignal(signal);
     if (
       !requested ||
@@ -293,19 +268,5 @@ export class LinuxRelayChild extends EventEmitter implements ChildProcess {
     this.killed ||= this.pid !== undefined && !this.exited;
     this.owner?.kill(requested);
     return true;
-  }
-
-  send(): never {
-    throw new Error("Command payload has no IPC channel");
-  }
-  disconnect(): void {}
-  ref(): void {
-    void this.ownerReady.then((owner) => owner?.ref());
-  }
-  unref(): void {
-    void this.ownerReady.then((owner) => owner?.unref());
-  }
-  [Symbol.dispose]() {
-    this.kill("SIGTERM");
   }
 }

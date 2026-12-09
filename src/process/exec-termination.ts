@@ -1,4 +1,3 @@
-import type { ChildProcess } from "node:child_process";
 import { constants as osConstants } from "node:os";
 import process from "node:process";
 import { hasErrnoCode } from "../infra/errno.js";
@@ -6,6 +5,7 @@ import { getWindowsSystem32ExePath } from "../infra/windows-install-roots.js";
 import { getFileLockProcessStartTime } from "../shared/pid-alive.js";
 import { sleep } from "../utils/sleep.js";
 import { isChildProcessTreeAliveAsync, isProcessGroupGoneByKernel } from "./child-process-tree.js";
+import type { CommandChild } from "./child-process.js";
 import { readCommandProcessStartTime } from "./command-process-identity.js";
 import {
   COMMAND_PROCESS_GROUP_EXIT_CONFIRMATION_MS,
@@ -20,7 +20,7 @@ import { scheduleAdoptedChildZombieReapAfterExit } from "./scoped-child-reaper.j
 
 const WINDOWS_TASKKILL_TIMEOUT_MS = 5_000;
 
-type TerminationChild = Pick<ChildProcess, "pid" | "exitCode" | "signalCode" | "once">;
+type TerminationChild = Pick<CommandChild, "pid" | "exitCode" | "signalCode" | "once">;
 
 export function createCommandTerminationController(params: {
   child: TerminationChild;

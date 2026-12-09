@@ -1,5 +1,4 @@
 import { AsyncLocalStorage } from "node:async_hooks";
-import type { ChildProcess } from "node:child_process";
 import path from "node:path";
 import { isMainThread } from "node:worker_threads";
 import {
@@ -14,6 +13,7 @@ import {
   resolvePowerShellInlineCommandMatch,
 } from "../infra/shell-inline-command.js";
 import { resolveGlobalSingleton } from "../shared/global-singleton.js";
+import type { CommandChild } from "./child-process.js";
 import { resolveOomScoreWrappedCommand } from "./linux-oom-score-spawn.js";
 
 const spawnCounts = resolveGlobalSingleton(Symbol.for("openclaw.childProcessSpawnCounts"), () => ({
@@ -226,7 +226,7 @@ export function prepareChildProcessSpawnRecorder(
 /** Count admitted local and broker launches, excluding failed spawn attempts. */
 export function recordChildProcessSpawn(
   command: string,
-  child: ChildProcess,
+  child: Pick<CommandChild, "once">,
   sqliteOperation?: `sqlite.${"scoped-read" | "session"}.${"broker" | "native"}`,
   args: readonly string[] = [],
   transport?: DiagnosticChildProcessSpawnFields["transport"],

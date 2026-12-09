@@ -1,13 +1,24 @@
 /**
  * Child-process output cleanup for commands whose descendants inherit pipes.
  */
-import type { ChildProcess } from "node:child_process";
+import type { ChildProcess, ChildProcessEventMap } from "node:child_process";
+
+export type CommandChild = Pick<
+  ChildProcess,
+  "pid" | "exitCode" | "signalCode" | "stdin" | "stdout" | "stderr" | "killed" | "spawnargs"
+> & {
+  once<E extends keyof ChildProcessEventMap>(
+    event: E,
+    listener: (...args: ChildProcessEventMap[E]) => void,
+  ): void;
+  removeListener(event: "exit", listener: () => void): void;
+};
 
 export const EXIT_STDIO_GRACE_MS = 100;
 const EXIT_STDIO_MAX_DRAIN_MS = 1_000;
 
 /** Native and broker exit notifications can precede output EOF. */
-export function hasChildProcessExited(child: ChildProcess): boolean {
+export function hasChildProcessExited(child: CommandChild): boolean {
   return child.exitCode != null || child.signalCode != null;
 }
 
@@ -64,7 +75,7 @@ export function createChildProcessOutputRelease(releaseOutput: () => void) {
 }
 
 /** Execa may retain pipes inherited by detached descendants after its direct child exits. */
-export function releaseChildProcessOutputAfterExit(child: ChildProcess): () => void {
+export function releaseChildProcessOutputAfterExit(child: CommandChild): () => void {
   const release = createChildProcessOutputRelease(() => {
     cleanup();
     child.stdout?.destroy();

@@ -88,11 +88,12 @@ export type ServiceChildAnchorPayload =
       type: "closing";
       reason: "cancel" | "lineage-closed" | "lineage-lost" | "parent-lost";
       descendantsReaped?: true;
+      forced?: true;
     }
   | {
-      /** The owner gave up custody without signalling; these processes keep running. */
       type: "released";
       survivors: ReleasedProcess[];
+      forced?: true;
     }
   | {
       type: "startup-error";

@@ -37,7 +37,6 @@ export type ServiceChildRelayParams = ProcessAdapterConstruction & {
   argv0?: string;
   cwd?: string;
   stdinMode: "inherit" | "pipe-open" | "pipe-closed";
-  inheritedStdin?: number | "ignore";
   input?: string;
   prepareInput?: () => void | Promise<void>;
   prepareTargetSpawn?: () => void | Promise<void>;
@@ -188,11 +187,7 @@ export function prepareServiceChildRelay(params: ServiceChildRelayParams) {
   }
   const stdio: SpawnStdioEntry[] = useWindowsJobAnchor
     ? ["ignore", "ignore", "ignore"]
-    : [
-        params.stdinMode === "inherit" ? (params.inheritedStdin ?? "inherit") : "pipe",
-        "pipe",
-        "pipe",
-      ];
+    : [params.stdinMode === "inherit" ? "inherit" : "pipe", "pipe", "pipe"];
   const secretDelivery = prepareSecretInputStdio(
     stdio,
     useWindowsJobAnchor ? undefined : params.secretInput,
