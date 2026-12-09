@@ -24,6 +24,7 @@ export async function settleGatewayStartupFailure({
   canWaitForTailscaleServe,
   startupFailureEndsLoop,
   ownsProcessLifecycle,
+  exitAfterDeclinedRecovery,
   cleanup,
   signals,
   startupOperations: iterationStartupOperations,
@@ -44,6 +45,7 @@ export async function settleGatewayStartupFailure({
   canWaitForTailscaleServe: boolean;
   startupFailureEndsLoop: () => boolean;
   ownsProcessLifecycle: boolean;
+  exitAfterDeclinedRecovery: boolean;
   cleanup: ReturnType<typeof createGatewayRunCleanup>;
   signals: Pick<ReturnType<typeof createGatewayRunSignals>, "settle" | "openStore">;
   startupOperations: ReturnType<typeof createGatewayStartupOperations>;
@@ -98,11 +100,7 @@ export async function settleGatewayStartupFailure({
     await exitReplacedInstallation(replacement);
     return "stop";
   }
-  // Keep TCC recovery after clean restart failures, but never reuse a
-  // generation whose startup cleanup failed. The outer CLI exits nonzero.
-  if (startupFailureEndsLoop() || err instanceof GatewayStartupCleanupError) {
-    // A signal during close can turn deferred prerequisite recovery into terminal cleanup.
-    completeStartupFailure(maintenanceRequired?.code);
+  const failAfterCleanup = async (): Promise<never> => {
     await cleanup.waitForCleanup();
     if (!cleanup.failed && !cleanup.drained && !cleanup.retained) {
       try {
@@ -123,6 +121,10 @@ export async function settleGatewayStartupFailure({
       }
     }
     throw err;
+  };
+  if (startupFailureEndsLoop() || err instanceof GatewayStartupCleanupError) {
+    completeStartupFailure(maintenanceRequired?.code);
+    return failAfterCleanup();
   }
   markFailedWithoutServerHandle();
   if (!hasPendingStartupRequest()) {
@@ -207,6 +209,9 @@ export async function settleGatewayStartupFailure({
   }
   completeStartupFailure(TAILSCALE_BACKEND_AUTH_REQUIRED_REASON);
   if (!retryAfterStartupRecovery && !isShuttingDown()) {
+    if (exitAfterDeclinedRecovery) {
+      return failAfterCleanup();
+    }
     recovery.reportManualRecovery();
   }
   return retryAfterStartupRecovery ? "retry" : "wait";

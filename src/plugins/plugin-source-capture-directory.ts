@@ -413,9 +413,20 @@ function createCaptureDirectory(instance: Instance, prefix: string, kind = "capt
       return mkdtempPluginCaptureSync(path.join(captures, prefix));
     } catch (error) {
       ignoreMissingPath(error);
-      // Repair only the payload directory; recreating its parent would lose native custody.
-      fs.mkdirSync(captures, { mode: 0o700 });
-      return mkdtempPluginCaptureSync(path.join(captures, prefix));
+      const root = fs.lstatSync(instance.root, { throwIfNoEntry: false });
+      if (root) {
+        if (!root.isDirectory()) {
+          throw error;
+        }
+        fs.mkdirSync(captures, { mode: 0o700 });
+        return mkdtempPluginCaptureSync(path.join(captures, prefix));
+      }
+      instance.token?.();
+      ownedRoots.delete(instance.root);
+      instance.pendingNative.clear();
+      instance.token = undefined;
+      instance.root = undefined;
+      instance.managedRoot = undefined;
     }
   }
   const prepare = (fallback: boolean): string => {

@@ -122,6 +122,9 @@ Stop OpenClaw processes, then restore that file from a verified backup, as
 Outside the resident launcher, an in-process restart requested with
 `OPENCLAW_NO_RESPAWN=1` cannot reuse a runtime that still owns resources. The
 process exits instead, allowing its supervisor to start a fresh Gateway.
+If systemd directly manages the Gateway in this mode and automatic recovery
+cannot repair a failed restart, the Gateway exits non-zero instead of waiting
+for a manual reload. The unit's `Restart=` policy then decides whether to retry.
 
 `--force` begins restart immediately and closes new admissions. It skips active-work
 deferral, then follows the same marker, abort, persistence, and bounded-cleanup

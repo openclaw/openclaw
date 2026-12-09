@@ -284,6 +284,27 @@ it("recovers a removed captures directory without releasing a live instance", as
   expectExists(root);
 });
 
+it.skipIf(process.platform === "win32")(
+  "allocates a fresh owned root after a tmp purge",
+  async () => {
+    const { instance, root } = captureFixture();
+    await using resources = cleanupStack([() => instance.releaseAsync()]);
+    await sweepPluginSourceCapturesForTest(stateDir);
+    fs.rmSync(root, { recursive: true });
+
+    const worker = sourceWorker();
+    resources.defer(() => worker.release());
+    const fresh = path.dirname(path.dirname(worker.directory));
+    expect(path.dirname(fresh)).toBe(path.dirname(root));
+    expect(fresh).not.toBe(root);
+    expectExists(root);
+    expectExists(path.join(fresh, "owner.sqlite"), true);
+    expect(path.dirname(instance.createDirectory())).toBe(path.dirname(worker.directory));
+    await resources.disposeAsync();
+    expectExists(fresh);
+  },
+);
+
 it.each(["sync", "async"])(
   "keeps published native bytes across %s disposal and later ordinary sweeps",
   async (mode) => {
