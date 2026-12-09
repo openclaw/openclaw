@@ -2,7 +2,6 @@ import { mergeCatalog } from "../lib/merge-catalog.ts";
 import type { TranslationMap } from "../lib/types.ts";
 import { en } from "./en.ts";
 
-// Boot can show a Gateway update toast without loading the Settings update copy.
 export const enUpdateToast = {
   updates: {
     run: {
