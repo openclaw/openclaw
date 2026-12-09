@@ -219,7 +219,7 @@ system prompt. Skill, tool, memory, and configuration refreshes retain their
 existing update behavior.
 
 Embedded sessions keep these instructions in full in the transcript. A full-history
-Chat Completions request with structured runtime-context carriers can explicitly renew
+Chat Completions or Anthropic Messages request with structured runtime-context carriers can explicitly renew
 an identical turn-instruction block instead of repeating it. Only that block
 applies again, not adjacent grants, delivery notes, or user text. If a fork,
 compaction, or retry omits the preceding block, the request sends the full
@@ -227,7 +227,9 @@ instructions from its retained turn. It also sends the full block after interven
 messages with quoted instruction delimiters or opaque content such as media or tool
 calls: a local template can render runtime and human content under the same role.
 Other transports, including Responses with
-server-side compaction checkpoints, do not use these references. Changed instructions
+server-side compaction checkpoints, do not use these references. Anthropic Messages
+sends the whole projected history on every request, and its context edits clear only
+tool uses, so a renewal always has its full block in the same request. Changed instructions
 are always sent in full.
 
 Returned `sessions_send` results carry their success, truncation, and failure

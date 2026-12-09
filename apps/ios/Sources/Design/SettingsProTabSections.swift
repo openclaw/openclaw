@@ -517,7 +517,8 @@ extension SettingsProTab {
                 }
             } else {
                 Button {
-                    self.openGatewayQRScanner()
+                    self.showPairingCode()
+                    self.showGatewayPairing = true
                 } label: {
                     Text(limited ? "Upgrade access" : "Add Gateway")
                         .font(SettingsType.label)

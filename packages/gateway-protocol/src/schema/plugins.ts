@@ -16,7 +16,7 @@ import {
 import { McpAuthStatusResultSchema } from "./mcp-auth-status.js";
 import { PluginCatalogInstallActionSchema } from "./plugin-catalog-install.js";
 import { PluginSdkDeprecationNoticeSchema } from "./plugin-compatibility.js";
-import { PluginCredentialDescriptorSchema } from "./plugin-credentials.js";
+import { PluginCredentialDescriptorSchema } from "./plugin-credentials-schemas.js";
 import {
   PluginDiscoveryCategorySchema,
   PluginDiscoveryIconKeySchema,
