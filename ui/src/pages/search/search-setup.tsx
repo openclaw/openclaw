@@ -102,7 +102,6 @@ function searchCredentialFeedback(report: ConfigFieldFailureReporter): ConfigFie
     if (reason !== "unconfirmed") {
       report(reason);
     }
-    // Search retains its Settings feedback; only mirror known outcomes into the dialog.
     return false;
   };
 }

@@ -14,11 +14,12 @@ import { createPluginsPage } from "./plugins-page.ts";
 
 afterEach(resetPluginsPageTestState);
 
-it("settles a credential edit from its exact config write", async () => {
+it.each(["clean", "mixed"])("settles the exact %s credential write", async (draft) => {
   const { client } = createClient(async () => createResult());
   const { gateway } = createGateway(client);
   const context = createContext(gateway);
   context.runtimeConfig.state.connected = true;
+  context.runtimeConfig.state.configFormDirty = draft === "mixed";
   const write = Promise.withResolvers<boolean>();
   vi.mocked(context.runtimeConfig.flushFormChanges).mockReturnValue(write.promise);
   let page!: ReturnType<typeof createPluginsPage>;
@@ -56,7 +57,10 @@ it("settles a credential edit from its exact config write", async () => {
   const reportFailure = vi.fn(() => true);
   const submitted = credential.context.onCommit(path, "synthetic-draft", reportFailure);
   expect(context.runtimeConfig.patchForm).toHaveBeenCalledExactlyOnceWith(path, "synthetic-draft");
-  expect(context.runtimeConfig.flushFormChanges).toHaveBeenCalledExactlyOnceWith(reportFailure);
+  expect(context.runtimeConfig.flushFormChanges).toHaveBeenCalledTimes(1);
+  const reportWriteFailure = vi.mocked(context.runtimeConfig.flushFormChanges).mock.calls[0]?.[0];
+  expect(reportWriteFailure?.("unconfirmed")).toBe(draft === "clean");
+  expect(reportFailure.mock.calls).toEqual(draft === "clean" ? [["unconfirmed"]] : []);
   write.resolve(false);
   await expect(submitted).resolves.toBe(false);
 });

@@ -69,6 +69,7 @@ const featureMethods = [
 suite.define(() => {
   it.each([
     { width: 390, scenario: "rejected" },
+    { width: 1174, scenario: "rejected-then-timeout" },
     { width: 1174, scenario: "cancel-after-unconfirmed" },
     { width: 1174, scenario: "cancel-recovery-error" },
     { width: 1174, scenario: "save-recovery-error" },
@@ -204,6 +205,45 @@ suite.define(() => {
           const save = dialog.getByRole("button", { name: "Save", exact: true });
           const alert = dialog.locator('.callout[role="alert"]');
           const toast = dialog.locator('.app-toast--error[data-active="true"]');
+          const identifier = dialog.getByLabel("Identifier", { exact: true });
+          if (scenario === "rejected-then-timeout") {
+            await identifier.fill("/search/rejected");
+            await gateway.deferNext("config.set");
+            await save.click();
+            const first = await gateway.waitForRequest("config.set");
+            expect(JSON.parse(String(asRecord(first.params).raw))).toEqual(
+              configWithSearch({ apiKey: { ...originalRef, id: "/search/rejected" } }),
+            );
+            await gateway.rejectDeferred("config.set", {
+              code: "INVALID_REQUEST",
+              message: "Fixture write rejected",
+            });
+            await expect
+              .poll(() => alert.evaluateAll((nodes) => nodes[0]?.textContent ?? ""))
+              .toContain("The Gateway rejected the save");
+            expect(await identifier.inputValue()).toBe("/search/rejected");
+            expect(await toast.count()).toBe(0);
+
+            await identifier.fill("/search/corrected");
+            await gateway.deferNext("config.set");
+            await save.click();
+            const retry = await gateway.waitForRequest("config.set", { after: 1 });
+            expect(JSON.parse(String(asRecord(retry.params).raw))).toEqual(
+              configWithSearch({ apiKey: { ...originalRef, id: "/search/corrected" } }),
+            );
+            await gateway.rejectDeferred("config.set", {
+              code: "UNAVAILABLE",
+              message: "Fixture config.set timed out before acknowledgment",
+            });
+            await expect.poll(() => cancel.isEnabled()).toBe(true);
+            expect(await save.isEnabled()).toBe(true);
+            expect(await identifier.inputValue()).toBe("/search/corrected");
+            expect(await toast.allTextContents()).toEqual([
+              expect.stringContaining("OpenClaw couldn’t confirm the save"),
+            ]);
+            expect(await gateway.getRequests("config.set")).toHaveLength(2);
+            return;
+          }
           expect(await dialog.getByLabel("Source", { exact: true }).inputValue()).toBe("file");
           const provider = dialog.getByRole("button", { name: /^Provider:/ });
           expect(await provider.textContent()).toContain("team");
@@ -213,7 +253,6 @@ suite.define(() => {
           expect(await page.getByRole("option", { name: "vault", exact: true }).count()).toBe(0);
           await backup.click();
           expect(await gateway.getRequests("config.set")).toHaveLength(0);
-          const identifier = dialog.getByLabel("Identifier", { exact: true });
           expect(await identifier.inputValue()).toBe("/search/apiKey");
           await identifier.fill("/search/updated");
           await gateway.deferNext("config.set");
@@ -253,7 +292,6 @@ suite.define(() => {
           await gateway.deferNext("config.set");
           await save.click();
           if (queued) {
-            // The modal submits its edit while the earlier Settings write still owns dispatch.
             await expect.poll(() => cancel.isDisabled()).toBe(true);
             const writes = await gateway.getRequests("config.set");
             expect(writes).toHaveLength(writesBeforeFailure);
@@ -428,7 +466,6 @@ suite.define(() => {
             await toast.getByRole("button", { name: "Dismiss", exact: true }).click();
 
             if (scenario === "cancel-recovery-error") {
-              // A successful RPC can still report that Gateway recovery has not finished.
               await deferCancelRead();
               await gateway.resolveDeferred("config.get", {
                 ...configMocks["config.get"],
@@ -441,7 +478,6 @@ suite.define(() => {
               return;
             }
 
-            // The later persisted bytes let Cancel reconcile without restoring the older reference.
             const confirmedRaw = String(asRecord(uncertainWrite.params).raw);
             await gateway.setMethodResponse("config.get", {
               ...configMocks["config.get"],

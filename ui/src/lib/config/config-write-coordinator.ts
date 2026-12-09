@@ -219,7 +219,6 @@ export function createConfigWriteCoordinator({
       autoSave.setTrailing(true);
       return;
     }
-    // The queued draft's reporter belongs to its dispatch, not the preceding flight or a retry.
     const reportFailure = scheduledAutoSaveFeedback;
     scheduledAutoSaveFeedback = undefined;
     appliedRefresh.cancel();

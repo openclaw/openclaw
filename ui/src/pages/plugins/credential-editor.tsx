@@ -297,7 +297,6 @@ export function PluginCredentialEditor(props: PluginCredentialEditorProps) {
       return;
     }
     if (!referenceSubmitted || recoveryBlocked()) {
-      // Recovery belongs to Settings. Closing exposes its recovery notice without discarding.
       referenceSubmitted = false;
       setDialogOpen(false);
       return;
@@ -357,7 +356,6 @@ export function PluginCredentialEditor(props: PluginCredentialEditorProps) {
           ? props.context.onDiscard(reportFailure)
           : props.context.onCommit(props.field.path, value, reportFailure));
       } catch {
-        // Only the config owner knows if anything was sent. Never echo adapter errors.
         return;
       }
       if (!current() || !acknowledged) {
@@ -370,7 +368,6 @@ export function PluginCredentialEditor(props: PluginCredentialEditorProps) {
       }
       await inspect();
     })();
-    // InspectionFeedback presents inspection errors, including a refresh after an acknowledged save.
     return Promise.resolve()
       .then(() => presentOperation(admitted, completed, retired))
       .catch(() => undefined);

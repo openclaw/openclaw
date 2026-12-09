@@ -16,7 +16,6 @@ export type ConfigAutoSaveStatus =
   | "deferred"
   | "rejected"
   | "error"
-  /** The field reported an unacknowledged write; only recovery controls remain. */
   | "unconfirmed"
   | "conflict"
   | "paused";

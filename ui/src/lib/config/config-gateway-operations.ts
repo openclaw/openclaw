@@ -124,7 +124,6 @@ export type ConfigMethod =
   | "config.openFile"
   | "config.schema";
 
-/** Returns whether the field editor presented the failure. Known write outcomes also stay in Settings. */
 export type ConfigFieldFailureReporter = (
   reason: "unconfirmed" | "rejected" | "deferred" | "discard-read-failed",
 ) => boolean;
@@ -395,7 +394,6 @@ function persistedConfigReceipt(error: unknown): { ack: ConfigWriteAck; deferred
     : null;
 }
 
-// Only a submitted draft can disambiguate flattened validation paths. Keep this off boot.
 function formatConfigDraftMutationError(error: unknown, submittedRaw: string | null): string {
   const formatted = formatUiError(error);
   let message = error instanceof GatewayRequestError ? `${error.name}: ${formatted}` : formatted;
@@ -481,8 +479,6 @@ function formatConfigIssuePathFromDraft(path: string, draft: unknown): string {
     return matches.length > 0 ? matches : [segments.slice(offset).join(".")];
   };
 
-  // Flattened Gateway paths cannot distinguish overlapping dotted object keys;
-  // keep the machine path unless the actual draft proves one display spelling.
   const displayPaths = new Set(visit(draft, 0));
   return displayPaths.size === 1 ? (displayPaths.values().next().value ?? path) : path;
 }
@@ -605,7 +601,6 @@ export async function submitConfigDraft(
         outcome.status === "error" &&
         state.configRecoveryError === null;
       if (unconfirmed && reportFailure?.("unconfirmed")) {
-        // Keep the reconciliation receipt, but don't feed a second notice to Settings.
         state.lastError = null;
         state.configAutoSaveStatus = "unconfirmed";
       } else {

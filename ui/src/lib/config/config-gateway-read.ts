@@ -154,7 +154,6 @@ async function readConfig(
       const outcome = configMutationFailure(state, new GatewayRequestError(res.writeError));
       state.lastError = outcome.message;
       state.configAutoSaveStatus = "error";
-      // Cancel needs its own explanation, but it cannot replace shared write recovery.
       options.onReadFailure?.();
       return failure(outcome.message);
     }
@@ -190,7 +189,6 @@ async function readConfig(
       return failure("The configuration refresh was superseded.");
     }
     const outcome = configMutationFailure(state, error);
-    // A Cancel read shown in the modal does not replace the pending write's status.
     if (!options.onReadFailure?.()) {
       state.lastError = outcome.message;
       if (
