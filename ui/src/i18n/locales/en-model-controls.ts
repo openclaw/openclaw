@@ -104,7 +104,6 @@ const enModelControls = {
       allModels: "All models ({count})",
     },
     nativeRuntimeRecovery: {
-      // The first-turn handoff also handles failure to load the recovery module.
       failed: "Couldn’t change this session’s execution permissions. Try again.\n{error}",
     },
     permissionControls: {

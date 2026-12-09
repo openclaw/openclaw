@@ -172,7 +172,6 @@ function createAddServerHarness(options: {
       }
       globalWrites.push(result.options.raw);
       if (options.pendingToolChange) {
-        // Hold a separate session patch when the add reaches its enable step.
         host.props(context, state, session, "main").onPatchToolOverrides?.({ webSearch: false });
       }
       if (options.navigateAfterSave) {
