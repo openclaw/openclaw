@@ -1558,7 +1558,7 @@ worker.once("message", value => { assert.equal(value, 42); console.log("relocate
       const temporaryRoot = fs.realpathSync(createTempDir("openclaw-tsdown-fs-safe-"));
       const sourceRoot = path.join(temporaryRoot, "build");
       const relocatedRoot = path.join(temporaryRoot, "relocated");
-      fs.mkdirSync(sourceRoot);
+      fs.mkdirSync(sourceRoot, { mode: 0o700 });
       fs.writeFileSync(path.join(sourceRoot, "package.json"), '{"type":"module"}');
       const worker = target === "worker";
       const require = createRequire(import.meta.url);
@@ -1665,7 +1665,7 @@ worker.once("message", value => { assert.equal(value, 42); console.log("relocate
           override: NodeJS.ProcessEnv = {},
         ) => {
           const rootDir = path.join(relocatedRoot, name);
-          fs.mkdirSync(rootDir);
+          fs.mkdirSync(rootDir, { mode: 0o700 });
           const result = await runNodeFixture(
             [
               "--input-type=module",
