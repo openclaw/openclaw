@@ -203,7 +203,7 @@ export async function runServiceUninstall(params: {
 }
 
 export async function runServiceStart(params: {
-  gatewayRelease?: GatewayReleaseChoice;
+  getGatewayRelease?: () => Promise<GatewayReleaseChoice | undefined>;
   serviceNoun: string;
   service: GatewayService;
   renderStartHints: () => string[];
@@ -216,9 +216,7 @@ export async function runServiceStart(params: {
   /** Verifies readiness before start reports success, including an already-running process. */
   postStartCheck?: (
     ctx: StartPostCheckContext & { runningPid?: number },
-  ) => Promise<
-    void | { pid?: number; gatewayRelease?: GatewayReleaseChoice } | { exitedPort: number }
-  >;
+  ) => Promise<void | { pid?: number } | { exitedPort: number }>;
   expectedPort?: number;
 }) {
   const json = Boolean(params.opts?.json);
@@ -246,15 +244,14 @@ export async function runServiceStart(params: {
     message?: string;
     reportedWarnings?: readonly string[];
   }) => {
-    const health = await checkReadiness();
+    await checkReadiness();
     if (postCheckFailed) {
       return;
     }
     emitMessage({
       ok: true,
       result: "started",
-      gatewayRelease:
-        (health && "gatewayRelease" in health && health.gatewayRelease) || params.gatewayRelease,
+      gatewayRelease: await params.getGatewayRelease?.(),
       message: result.message,
       warnings: mergeWarnings(warnings, result.reportedWarnings),
       service: buildDaemonServiceSnapshot(params.service, result.loaded),
@@ -383,8 +380,7 @@ export async function runServiceStart(params: {
       emitMessage({
         ok: true,
         result: "already-running",
-        gatewayRelease:
-          (health && "gatewayRelease" in health && health.gatewayRelease) || params.gatewayRelease,
+        gatewayRelease: await params.getGatewayRelease?.(),
         message: `${params.serviceNoun} service already running${pid === undefined ? "" : ` (pid ${pid})`}.`,
         service: buildDaemonServiceSnapshot(params.service, true),
         warnings: warnings.length ? warnings : undefined,
@@ -506,7 +502,7 @@ export async function runServiceStop(params: {
 }
 
 export async function runServiceRestart(params: {
-  gatewayRelease?: GatewayReleaseChoice;
+  getGatewayRelease?: () => Promise<GatewayReleaseChoice | undefined>;
   serviceNoun: string;
   service: GatewayService;
   renderStartHints: () => string[];
@@ -567,14 +563,14 @@ export async function runServiceRestart(params: {
     await params.beforeServiceMutation?.();
     await prepareIntent();
   };
-  const emitScheduledRestart = (
+  const emitScheduledRestart = async (
     restartStatus: ReturnType<typeof describeGatewayServiceRestart>,
     serviceLoaded: boolean,
-  ): true => {
+  ): Promise<true> => {
     emitMessage({
       ok: true,
       result: restartStatus.daemonActionResult,
-      gatewayRelease: params.gatewayRelease,
+      gatewayRelease: await params.getGatewayRelease?.(),
       message: restartStatus.message,
       service: buildDaemonServiceSnapshot(params.service, serviceLoaded),
       warnings: warnings.length ? warnings : undefined,
@@ -773,7 +769,7 @@ export async function runServiceRestart(params: {
     emitMessage({
       ok: true,
       result: "restarted",
-      gatewayRelease: params.gatewayRelease,
+      gatewayRelease: await params.getGatewayRelease?.(),
       readiness: postRestartResult ? postRestartResult.readiness : undefined,
       message: handledRecovery?.message ?? handledRepair?.message,
       service: buildDaemonServiceSnapshot(params.service, loaded || recoveredLoadedState === true),

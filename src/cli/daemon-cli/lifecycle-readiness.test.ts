@@ -1,6 +1,8 @@
 // Gateway lifecycle readiness tests distinguish healthy, still-starting, and failed outcomes.
+import fs from "node:fs/promises";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js";
 import { resolveGatewayStartupTiming } from "../../commands/gateway-startup-timing.js";
 import { mockSystemAccountHome } from "../../daemon/service.test-helpers.js";
 import type * as GatewayCall from "../../gateway/call.js";
@@ -78,6 +80,8 @@ const { runDaemonStart, runDaemonRestart } = await import("./lifecycle.js");
 // A static recovery import initializes the restart-health mock before its formatter dependency.
 const { waitForGatewayUpdateRecovery } = await import("./lifecycle-context.js");
 
+const tempDirs = useAutoCleanupTempDirTracker(afterEach);
+
 describe("Gateway service readiness", () => {
   beforeEach(() => {
     vi.stubEnv("OPENCLAW_UPDATE_IN_PROGRESS", undefined);
@@ -134,6 +138,25 @@ describe("Gateway service readiness", () => {
         programArguments: ["openclaw", "gateway", "--port", "19001"],
         environment: { OPENCLAW_GATEWAY_TOKEN: "repaired-service-token" },
       };
+      if (repair && action === "restart") {
+        for (const [definition, buildId] of [
+          [command, "original"],
+          [repairedCommand, "replacement"],
+        ] as const) {
+          const root = tempDirs.make("gateway-package-");
+          await fs.mkdir(path.join(root, "dist"));
+          await fs.writeFile(path.join(root, "package.json"), '{"name":"openclaw"}');
+          await fs.writeFile(
+            path.join(root, "dist", "build-info.json"),
+            JSON.stringify({ buildId }),
+          );
+          const entry = path.join(root, "dist", "index.js");
+          if (definition === repairedCommand) {
+            await fs.writeFile(entry, "");
+          }
+          definition.programArguments.splice(0, 1, process.execPath, entry);
+        }
+      }
       const repairedConfig = { gateway: { auth: { token: "repaired-config-token" } } };
       let activated = false;
       service.readCommand.mockImplementation(async () => {
@@ -178,6 +201,9 @@ describe("Gateway service readiness", () => {
           json: true,
           activationAccepted: true,
         });
+        if (repair) {
+          expect(await params.getGatewayRelease?.()).toMatchObject({ buildId: "replacement" });
+        }
         return true;
       });
       waitForGatewayHealthyRestart.mockImplementation(async (options) => {
@@ -202,20 +228,24 @@ describe("Gateway service readiness", () => {
     },
   );
 
-  it.each(["custom-command", "remote-target"] as const)(
+  it.each(["custom-command", "remote-target", "unreadable-config"] as const)(
     "keeps ordinary managed restart for %s",
     async (scenario) => {
       service.readCommand.mockResolvedValue({
         programArguments: [
           process.execPath,
-          scenario === "custom-command"
-            ? "/custom/openclaw.mjs"
-            : path.join(resolvePrefix(), "openclaw-launcher.mjs"),
+          scenario === "remote-target"
+            ? path.join(resolvePrefix(), "openclaw-launcher.mjs")
+            : "/custom/openclaw.mjs",
           "gateway",
           "run",
         ],
       });
-      isImplicitLocalGatewayTarget.mockResolvedValue(scenario !== "remote-target");
+      if (scenario === "unreadable-config") {
+        isImplicitLocalGatewayTarget.mockRejectedValue(new Error("Missing config include"));
+      } else {
+        isImplicitLocalGatewayTarget.mockResolvedValue(scenario !== "remote-target");
+      }
 
       expect(await runDaemonRestart({ json: true })).toBe(true);
 

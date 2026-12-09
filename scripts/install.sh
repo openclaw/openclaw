@@ -3444,7 +3444,11 @@ resume_macos_gateway() {
     ui_info "Resuming gateway service"
     if ! EXPECTED_GATEWAY_RELEASE="$("$1" "${action[@]}" --json </dev/null 2>"$errors" | "$BUN_PATH" -e '
         const reply = JSON.parse(require("fs").readFileSync(0, "utf8"));
-        if (!reply.ok) { console.error(reply.error || "Gateway restart failed."); process.exit(1); }
+        if (!reply.ok) {
+            console.error(reply.error || "Gateway restart failed.");
+            for (const message of [...(reply.warnings ?? []), ...(reply.hints ?? [])]) console.error(message);
+            process.exit(1);
+        }
         if (reply.gatewayRelease?.hint) console.error(reply.gatewayRelease.hint);
         if (reply.gatewayRelease?.buildId) console.log(JSON.stringify({buildId:reply.gatewayRelease.buildId}));
     ')"; then

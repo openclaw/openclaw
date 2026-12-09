@@ -64,6 +64,7 @@ import {
 } from "./lifecycle-audit.js";
 import {
   createGatewayLifecycleContext,
+  type GatewayLifecycleContext,
   resolveGatewayConfigPorts,
   resolveGatewayLifecycleContext,
 } from "./lifecycle-context.js";
@@ -227,7 +228,7 @@ export async function runDaemonUninstall(opts: DaemonLifecycleOptions = {}) {
   });
 }
 
-async function selectManagedGatewayRelease(
+async function tryAdoptManagedGatewayPackage(
   service: GatewayService,
   action: "start" | "restart",
   json: boolean,
@@ -239,33 +240,44 @@ async function selectManagedGatewayRelease(
     return undefined;
   }
   const entry = resolveServiceEntrypointIndex(command.programArguments);
-  if (entry === undefined || !path.isAbsolute(command.programArguments[entry]!)) {
+  if (
+    entry === undefined ||
+    !path.isAbsolute(command.programArguments[entry]!) ||
+    path.resolve(command.programArguments[entry]!) !==
+      path.join(resolvePrefix(), "openclaw-launcher.mjs") ||
+    !(await isImplicitLocalGatewayTarget({}))
+  ) {
     return undefined;
-  }
-  const resident =
-    path.resolve(command.programArguments[entry]!) ===
-    path.join(resolvePrefix(), "openclaw-launcher.mjs");
-  if ((!resident && !json) || !(await isImplicitLocalGatewayTarget({}))) {
-    return undefined;
-  }
-  if (!resident) {
-    const layout = await summarizeGatewayServiceLayout(command).catch(ignoreNonCleanupCommandError);
-    return layout?.packageRootReal
-      ? { reason: "selected", buildId: await readBuiltGatewayBuildId(layout.packageRootReal) }
-      : undefined;
   }
   assertGatewayServiceActionAllowed(action, `${action} the gateway`);
   return await tryAdoptInstalledPackageForGateway({ json, action });
+}
+
+async function reportGatewayRelease(
+  choice: GatewayReleaseChoice | undefined,
+  { command, config }: GatewayLifecycleContext,
+): Promise<GatewayReleaseChoice | undefined> {
+  if (choice || !command || !config || hasGatewayServiceLauncherOverride(command)) {
+    return choice;
+  }
+  if (!(await isImplicitLocalGatewayTarget({ config }).catch(ignoreNonCleanupCommandError))) {
+    return undefined;
+  }
+  const layout = await summarizeGatewayServiceLayout(command).catch(ignoreNonCleanupCommandError);
+  return layout?.packageRootReal
+    ? { reason: "selected", buildId: await readBuiltGatewayBuildId(layout.packageRootReal) }
+    : undefined;
 }
 
 /** Start the managed Gateway service, repairing stale service definitions when possible. */
 export async function runDaemonStart(opts: DaemonLifecycleOptions = {}) {
   assertGatewayServiceActionAllowed("start", "start the gateway");
   const service = resolveGatewayService();
-  const gatewayRelease = await selectManagedGatewayRelease(service, "start", Boolean(opts.json));
+  const gatewayRelease = await tryAdoptManagedGatewayPackage(service, "start", Boolean(opts.json));
   if (gatewayRelease === false) {
     return false;
   }
+  let selectedRelease = gatewayRelease;
   const expectedPort = (await resolveGatewayConfigPorts()).explicit;
   let context = await resolveGatewayLifecycleContext(service);
   const beforeServiceMutation = () => {
@@ -274,7 +286,7 @@ export async function runDaemonStart(opts: DaemonLifecycleOptions = {}) {
   };
   await beforeServiceMutation();
   return await runServiceStart({
-    gatewayRelease,
+    getGatewayRelease: opts.json ? () => reportGatewayRelease(selectedRelease, context) : undefined,
     serviceNoun: "Gateway",
     service,
     beforeServiceMutation,
@@ -367,14 +379,14 @@ export async function runDaemonStart(opts: DaemonLifecycleOptions = {}) {
           if (trial?.phase === "pending") {
             const hint = `OpenClaw ${trial.version} is prepared. Run: openclaw gateway restart`;
             warnings.push(hint);
-            return {
-              pid: health.runtime?.pid,
-              gatewayRelease: {
+            if (opts.json) {
+              selectedRelease = {
                 reason: "selected",
                 buildId: await readBuiltGatewayBuildId(path.join(resolvePrefix(), "openclaw")),
                 hint,
-              },
-            };
+              };
+            }
+            return { pid: health.runtime?.pid };
           }
           const failure = await waitForReleaseUpdateFailure();
           if (failure) {
@@ -486,7 +498,7 @@ export async function runDaemonRestart(opts: DaemonLifecycleOptions = {}): Promi
   let callerConfig = configPorts.config;
   const { explicit: configuredPort } = configPorts;
   let restartContext = await resolveGatewayLifecycleContext(service, preserveDefinition);
-  const gatewayRelease = await selectManagedGatewayRelease(service, "restart", jsonOutput);
+  const gatewayRelease = await tryAdoptManagedGatewayPackage(service, "restart", jsonOutput);
   if (gatewayRelease === false) {
     return false;
   }
@@ -507,7 +519,9 @@ export async function runDaemonRestart(opts: DaemonLifecycleOptions = {}): Promi
   };
 
   return runServiceRestart({
-    gatewayRelease,
+    getGatewayRelease: jsonOutput
+      ? () => reportGatewayRelease(gatewayRelease, restartContext)
+      : undefined,
     serviceNoun: "Gateway",
     service,
     renderStartHints: renderGatewayServiceStartHints,

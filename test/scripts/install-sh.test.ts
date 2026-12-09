@@ -1080,6 +1080,18 @@ CLI
     },
   );
 
+  it("shows startup diagnostics and recovery commands when a Bun restart fails", () => {
+    const result = runInstallShell(`
+      source "${SCRIPT_PATH}"
+      BUN_PATH="${nodeExecutable}"
+      failed_cli() { echo '{"ok":false,"error":"restart failed","warnings":["port still busy"],"hints":["openclaw gateway status --deep"]}'; return 1; }
+      resume_macos_gateway failed_cli running installed
+    `);
+    expect(result.status).toBe(1);
+    expect(result.stderr).toContain("port still busy");
+    expect(result.stderr).toContain("openclaw gateway status --deep");
+  });
+
   it("requires a legacy Gateway listener to belong to the replacement service", () => {
     const root = tempDirs.make("openclaw-legacy-listener-");
     const { dev, ino } = statSync(root, { bigint: true });
