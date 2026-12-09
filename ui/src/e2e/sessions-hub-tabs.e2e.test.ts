@@ -1,4 +1,4 @@
-import { expect as browserExpect } from "playwright/test";
+import { expect as browserExpect, type Locator } from "playwright/test";
 import { expect, it } from "vitest";
 import { installMockGateway } from "../test-helpers/control-ui-e2e.ts";
 import { createControlUiE2eSuite } from "./control-ui-e2e-suite.test-support.ts";
@@ -12,6 +12,13 @@ const viewports = [
   { width: 1180, height: 820 },
   { width: 1440, height: 900 },
 ];
+
+function docsFollowSelectedTab(docs: Locator) {
+  return docs.evaluate((link) => {
+    const tab = link.closest(".sessions-hub-header")!.querySelector('[aria-selected="true"]')!;
+    return Boolean(tab.compareDocumentPosition(link) & Node.DOCUMENT_POSITION_FOLLOWING);
+  });
+}
 
 suite.define(() => {
   it.each(viewports)(
@@ -53,7 +60,15 @@ suite.define(() => {
           expect(focused.underlineHeight).toBe("2px");
           expect(focused.underlineColor).not.toBe("rgba(0, 0, 0, 0)");
 
+          const docs = header.getByRole("link", { name: "Learn more" });
+          if (route !== "Sessions") {
+            expect(await docsFollowSelectedTab(docs)).toBe(viewport.width === phone.width);
+          }
+
           await page.keyboard.press("Tab");
+          if (route !== "Sessions" && viewport.width === phone.width) {
+            await browserExpect(docs).toBeFocused();
+          }
           await browserExpect(selected).not.toBeFocused();
           await expect
             .poll(() => selected.evaluate((tab) => getComputedStyle(tab).outlineStyle))
@@ -136,6 +151,22 @@ suite.define(() => {
           ).toBeVisible();
           await page.keyboard.press("Escape");
         }
+      }
+
+      const projectsTab = tablist.getByRole("tab", { name: "Projects" });
+      await projectsTab.tap();
+      await browserExpect(projectsTab).toHaveAttribute("aria-selected", "true");
+      const docs = header.getByRole("link", { name: "Learn more" });
+      await projectsTab.focus();
+      await page.keyboard.press("Tab");
+      await browserExpect(docs).toBeFocused();
+      for (const size of [viewports[1]!, phone]) {
+        await page.setViewportSize(size);
+        await expect
+          .poll(async () => (await docs.boundingBox())!.y > (await projectsTab.boundingBox())!.y)
+          .toBe(size.width === phone.width);
+        await expect.poll(() => docsFollowSelectedTab(docs)).toBe(size.width === phone.width);
+        await browserExpect(docs).toBeFocused();
       }
     });
   });

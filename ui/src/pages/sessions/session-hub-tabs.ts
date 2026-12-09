@@ -12,6 +12,7 @@ export function sessionHubTabs(active: SessionHubTab, navigate: (tab: SessionHub
     ],
     ariaLabel: t("sessionsPage.hubTablistLabel"),
     panelId: "sessions-hub-panel",
+    tabsFirstOnCompact: true,
     onSelect: (tab: typeof active) => {
       if (tab !== active) {
         navigate(tab);
