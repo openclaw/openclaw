@@ -293,13 +293,14 @@ function renderModelValue(value: unknown): string {
     typeof value.aggregated === "string" &&
     "exitCode" in value
   ) {
+    if (typeof value.output === "string") {
+      return value.output;
+    }
     const spill = isRecord(value.spill) ? value.spill : undefined;
     const notes =
-      typeof value.output === "string"
-        ? (/^(?:\[earlier output [^\n]*\]\n\n)+/u.exec(value.output)?.[0].trim() ?? "")
-        : typeof spill?.path === "string"
-          ? `[earlier output omitted here; ${formatFullOutputFooter(spill.path)}${spill.truncated ? "; file is partial" : ""}]`
-          : "";
+      typeof spill?.path === "string"
+        ? `[earlier output omitted here; ${formatFullOutputFooter(spill.path)}${spill.truncated ? "; file is partial" : ""}]`
+        : "";
     const footer = `(Command exited with code ${String(value.exitCode)})`;
     const output =
       value.status === "completed" && value.exitCode !== 0 && value.aggregated.endsWith(footer)

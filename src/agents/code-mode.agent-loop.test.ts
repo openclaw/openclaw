@@ -553,7 +553,9 @@ describe("Code Mode agent-loop error recovery", () => {
       ],
     });
     const last = agent.state.messages.findLast((message) => message.role === "toolResult");
-    expect(last?.content).toEqual([{ type: "text", text: "bg-done\nexit 7" }]);
+    expect(last?.content).toEqual([
+      { type: "text", text: expect.stringMatching(/\n\nProcess exited with code 7\.$/) },
+    ]);
   });
 
   it("keeps the retention notice when a polled background command overflowed", async ({
@@ -585,7 +587,7 @@ describe("Code Mode agent-loop error recovery", () => {
     const last = agent.state.messages.findLast((message) => message.role === "toolResult");
     const text = last?.content.map((part) => (part.type === "text" ? part.text : "")).join("");
     expect(text).toMatch(/^\[earlier output omitted here; [^\n]+\]\n/);
-    expect(text).toMatch(/tail-kept$/);
+    expect(text).toMatch(/tail-kept\n\nProcess exited with code 0\.$/);
   });
 
   it.for([false, true])(
