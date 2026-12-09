@@ -4,6 +4,9 @@
 export const OPENCLAW_TAB_GROUP_TITLE: string;
 export const ACCESS_MODE_ALL: "all";
 export const ACCESS_MODE_SELECTED: "selected";
+export class RelayProtocolMinimumError extends Error {
+  constructor();
+}
 export type BrowserRelayPairing = {
   relayUrl: string;
   token: string;

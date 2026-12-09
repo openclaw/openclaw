@@ -1,4 +1,9 @@
-import { ACCESS_MODE_ALL, ACCESS_MODE_SELECTED, parsePairingString } from "./relay-core.js";
+import {
+  ACCESS_MODE_ALL,
+  ACCESS_MODE_SELECTED,
+  RelayProtocolMinimumError,
+  parsePairingString,
+} from "./relay-core.js";
 import { isTabSelected } from "./relay-tab-groups.js";
 import { isValidTabId } from "./tab-eligibility.js";
 
@@ -144,6 +149,17 @@ export function createPopupMessageHandler({
       } catch (error) {
         if (downgrading) {
           policy.endTransition();
+        }
+        if (
+          error instanceof RelayProtocolMinimumError &&
+          currentPairing.relayUrl &&
+          pairingIsCurrent()
+        ) {
+          // The pairing owner rejects this candidate before replacing storage.
+          // A newer pairing or unpair still owns cancellation and revocation.
+          resetRelayState();
+          resumeRelayConnections();
+          await connectRelay(pairingIsCurrent);
         }
         if (source === "native" && !isCurrent()) {
           // A dispatched storage write can finish after opt-out. This serialized

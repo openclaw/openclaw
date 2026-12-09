@@ -27,6 +27,11 @@ const PAIRING_STORAGE_KEYS = [
 const MINIMUM_KEY = "relayProtocolMinimumV1";
 const DOWNGRADE_HINT =
   "This OpenClaw pairing requires Browser Relay Authentication v3. Restore or update the intended host and obtain its current pairing string. A genuinely separate old host can still be paired.";
+export class RelayProtocolMinimumError extends Error {
+  constructor() {
+    super(DOWNGRADE_HINT);
+  }
+}
 const ACCESS_MODE_KEY = "accessMode";
 const PAIRING_STATUS_KEY = "pairingStatus";
 const UNSUPPORTED_PROXY_PREFIX_STATUS = "proxy-prefix-unsupported";
@@ -372,7 +377,7 @@ export function createPairingConfigStore() {
       aliases.push(...(await pairingAliases(migratedFrom)));
     }
     if (pairing.authVersion === 2 && aliases.some((alias) => history[alias] === 3)) {
-      throw new Error(DOWNGRADE_HINT);
+      throw new RelayProtocolMinimumError();
     }
     if (pairing.authVersion === 3 && aliases.some((alias) => history[alias] !== 3)) {
       await storage.set({

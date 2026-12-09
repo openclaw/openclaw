@@ -413,6 +413,55 @@ async function attach(h: Awaited<ReturnType<typeof ready>>, ...tabIds: number[])
 }
 
 describe("relay command authorization", () => {
+  it("reconnects the retained v3 pairing when a stale replacement is rejected", async () => {
+    const config = { ...relayConfig("selected"), authVersion: 3, listener: "relay:18797" };
+    const harness = await ready("selected", [45], { storedConfig: config });
+    const minimum = structuredClone(harness.storageValues.relayProtocolMinimumV1);
+    expect(
+      await runtime(harness, "pair", {
+        pairingString: `ws://127.0.0.1:18797/extension#${TEST_RELAY_KEY}`,
+        accessMode: "all",
+      }),
+    ).toMatchObject({
+      ok: false,
+      error: expect.stringContaining("requires Browser Relay Authentication v3"),
+    });
+    expect(harness.storageValues).toMatchObject(config);
+    expect(harness.storageValues.relayProtocolMinimumV1).toEqual(minimum);
+    expect(harness.socket.close).toHaveBeenCalledOnce();
+    await vi.waitFor(() => expect(harness.relaySockets).toHaveLength(2));
+    const replacement = harness.relaySockets[1]!;
+    expect(replacement.url).toBe(config.relayUrl);
+    expect(replacement.protocols).toEqual(["openclaw-extension-relay.v3"]);
+    await harness.authenticate(replacement);
+    expect(relayFrames(replacement).find((frame) => frame.type === "hello").tabs).toEqual([]);
+    await expectAccess(harness, 45, false);
+  });
+  it("does not resume a rejected pairing after unpair revokes it", async () => {
+    const config = { ...relayConfig("selected"), authVersion: 3, listener: "relay:18797" };
+    const harness = await ready("selected", [], { storedConfig: config });
+    const blocked = createDeferred<void>();
+    const readStorage = harness.storageGet.getMockImplementation()!;
+    let minimumReads = 0;
+    harness.storageGet.mockImplementation(async (keys) => {
+      const result = await readStorage(keys);
+      if (keys.length === 1 && keys[0] === "relayProtocolMinimumV1" && ++minimumReads === 3) {
+        await blocked.promise;
+      }
+      return result;
+    });
+    const rejected = runtime(harness, "pair", {
+      pairingString: `ws://127.0.0.1:18797/extension#${TEST_RELAY_KEY}`,
+      accessMode: "all",
+    });
+    await vi.waitFor(() => expect(minimumReads).toBe(3));
+    const replacing = runtime(harness, "unpair");
+    await vi.waitFor(() => expect(harness.storageValues.nativeBootstrapDisabled).toBe(true));
+    blocked.resolve();
+    expect(await rejected).toMatchObject({ ok: false });
+    expect(await replacing).toMatchObject({ ok: true });
+    expect(harness.relaySockets.map((socket) => socket.url)).toEqual([config.relayUrl]);
+  });
   it("closes the old selected relay before a replacement pairing widens access", async () => {
     const harness = await ready("selected", [45]);
     const oldSocket = harness.socket;
