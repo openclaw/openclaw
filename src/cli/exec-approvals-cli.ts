@@ -19,6 +19,7 @@ import type {
   ExecApprovalStandingGrant,
   ExecApprovalsNodeSetParams,
 } from "../../packages/gateway-protocol/src/schema/exec-approvals.js";
+import { terminalText } from "../../packages/terminal-core/src/safe-text.js";
 import {
   getTerminalTableWidth,
   renderTerminalSafeTable,
@@ -44,6 +45,7 @@ import { formatTimeAgo } from "../infra/format-time/format-relative.ts";
 import { decodeUtf8Input } from "../infra/utf8-input.js";
 import { defaultRuntime } from "../runtime.js";
 import { runOutsideAsyncWorkScope } from "../shared/async-work-scope.js";
+import { shellEscape } from "../shared/shell-quote.js";
 import {
   EXEC_APPROVALS_STDIN_MAX_BYTES,
   formatCliError,
@@ -1178,7 +1180,7 @@ export function registerExecApprovalsCli(program: Command) {
         `\n${theme.heading("Examples:")}\n${formatHelpExamples([
           [
             'openclaw approvals allowlist add "~/Projects/**/bin/rg"',
-            "Allowlist a local binary pattern for the main agent.",
+            "Allowlist a local binary pattern for all agents.",
           ],
           [
             'openclaw approvals allowlist add --agent main --node <id|name|ip> "/usr/bin/uptime"',
@@ -1222,7 +1224,27 @@ export function registerExecApprovalsCli(program: Command) {
         (entry) => normalizeOptionalString(entry?.pattern) !== trimmedPattern,
       );
       if (nextEntries.length === allowlistEntries.length) {
-        defaultRuntime.log("Pattern not found.");
+        const matchingAgents = Object.entries(file.agents ?? {})
+          .filter(
+            ([id, otherAgent]) =>
+              id !== agentKey &&
+              otherAgent.allowlist?.some(
+                (entry) => normalizeOptionalString(entry?.pattern) === trimmedPattern,
+              ),
+          )
+          .map(([id]) => id);
+        if (matchingAgents.length === 0) {
+          defaultRuntime.log("Pattern not found.");
+        } else {
+          defaultRuntime.log(
+            terminalText`Pattern not found for agent ${JSON.stringify(agentKey)}.`,
+          );
+          for (const id of matchingAgents) {
+            defaultRuntime.log(
+              terminalText`Found under agent ${JSON.stringify(id)}; rerun with --agent ${shellEscape(id)}.`,
+            );
+          }
+        }
         return false;
       }
       if (nextEntries.length === 0) {
