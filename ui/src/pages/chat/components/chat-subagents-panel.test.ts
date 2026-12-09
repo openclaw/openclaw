@@ -17,6 +17,7 @@ import {
   gatewayHelloForMethods,
   SESSION_MUTATION_TEST_METHODS,
 } from "../../../test-helpers/gateway-methods.ts";
+import { waitForConfirmDialogActions } from "../../../test-helpers/modal-dialog.ts";
 import { mountSolid } from "../../../test-helpers/mount-solid.ts";
 import { createSolidApplicationContextProvider } from "../../../test-helpers/solid-application-context.tsx";
 import { waitForSolid } from "../../../test-helpers/solid-settle.ts";
@@ -731,7 +732,8 @@ it.each([undefined, true])(
     if (mobile) {
       const confirm = () =>
         document.querySelector<HTMLButtonElement>("openclaw-modal-actions .danger");
-      await waitForSolid(() => expect(confirm()).not.toBeNull());
+      await waitForConfirmDialogActions();
+      await waitForSolid(() => expect(confirm(), "mobile Stop confirmation ready").not.toBeNull());
       confirm()!.click();
     }
     const retry = () => f.find('[role="alert"] button');
@@ -746,13 +748,18 @@ it.each([undefined, true])(
         document.activeElement.blur();
       }
       f.find(openSelector(mobile))!.click();
-      await waitForSolid(() => expect(f.panel.querySelector("openclaw-chat-pane")).not.toBeNull());
+      await waitForSolid(() =>
+        expect(f.panel.querySelector("openclaw-chat-pane"), "mobile detail opened").not.toBeNull(),
+      );
       f.panel.querySelector("openclaw-chat-pane")!.subagentReader?.onBack();
       await waitForSolid(() => expect(document.activeElement).toBe(retry()));
     }
     retry()!.click();
     await waitForSolid(() => expect(f.panel.querySelector('[role="alert"]')).toBeNull());
-    expect(f.panel.querySelector(openSelector(mobile))).not.toBeNull();
+    expect(
+      f.panel.querySelector(openSelector(mobile)),
+      "roster retained after Stop retry",
+    ).not.toBeNull();
   },
 );
 
@@ -807,7 +814,8 @@ it("does not redirect a mobile confirmation to a replacement run", async () => {
   await f.waitForCount(".chat-subagents-mobile__stop", 1);
   f.find(".chat-subagents-mobile__stop")!.click();
   const confirm = () => document.querySelector<HTMLButtonElement>("openclaw-modal-actions .danger");
-  await waitForSolid(() => expect(confirm()).not.toBeNull());
+  await waitForConfirmDialogActions();
+  await waitForSolid(() => expect(confirm(), "mobile Stop confirmation ready").not.toBeNull());
   row = { ...row, activeRunIds: ["replacement-run"], updatedAt: 2 };
   await f.sessions.refreshList({
     ...childSessionListQuery(parentKey),
