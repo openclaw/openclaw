@@ -2322,17 +2322,46 @@ function Run-Doctor {
     }
 }
 
+function Refresh-DisabledGatewayTask {
+    $installRoot = $GitDir
+    if ($InstallMethod -eq "npm") {
+        $npmCommand = Get-NpmCommandPath
+        $rootOutput = @(Invoke-NpmCommand -CommandPath $npmCommand -WorkingDirectory (Get-WindowsCommandSafeDirectory) -Arguments @("root", "-g") 2>$null)
+        if ($LASTEXITCODE -ne 0 -or $rootOutput.Count -eq 0 -or [string]::IsNullOrWhiteSpace($rootOutput[-1])) {
+            throw "Could not locate the installed OpenClaw package."
+        }
+        $installRoot = Join-Path $rootOutput[-1].ToString().Trim() "openclaw"
+    }
+    $entry = Join-Path $installRoot "dist\cli\daemon-cli.js"
+    if (-not (Test-Path -LiteralPath $entry -PathType Leaf)) {
+        throw "The installed OpenClaw package has no disabled-task refresh entry."
+    }
+    $refresh = @'
+const path = require("node:path");
+const { pathToFileURL } = require("node:url");
+const root = path.resolve(process.argv[2]);
+process.argv = [process.execPath, path.join(root, "openclaw.mjs"), "gateway", "install", "--force"];
+import(pathToFileURL(path.join(root, "dist", "cli", "daemon-cli.js")).href)
+  .then(({ runInstallerDisabledGatewayRefresh }) => runInstallerDisabledGatewayRefresh())
+  .catch((error) => { console.error(error); process.exitCode = 1; });
+'@
+    $refresh | & node - $installRoot
+    if ($LASTEXITCODE -ne 0) {
+        throw "Disabled Gateway task refresh failed with exit code $LASTEXITCODE."
+    }
+}
+
 function Refresh-GatewayServiceIfLoaded {
     if (-not (Get-OpenClawCommandPath)) {
-        return $false
+        return
     }
     try {
         $status = (Invoke-OpenClawCommand daemon status --json 2>$null) | ConvertFrom-Json
     } catch {
-        return $false
+        return
     }
     if (-not $status.service.loaded) {
-        return ($status.service.loadState.status -ne "unknown")
+        return
     }
 
     $taskEnabled = $true
@@ -2354,7 +2383,7 @@ function Refresh-GatewayServiceIfLoaded {
             }
         } catch {
             Write-Host "[!] Could not check whether the Gateway task is enabled; leaving it unchanged. $($_.Exception.Message)" -ForegroundColor Yellow
-            return $false
+            return
         }
     }
 
@@ -2364,27 +2393,26 @@ function Refresh-GatewayServiceIfLoaded {
         if ($status.gateway.portSource -eq "service args") {
             $installArgs += @("--port", [string]$status.gateway.port)
         }
-        if (-not $taskEnabled) {
-            $installArgs += "--stage-only"
+        if ($taskEnabled) {
+            Invoke-OpenClawCommand @installArgs | Out-Null
+        } else {
+            Refresh-DisabledGatewayTask | Out-Null
         }
-        Invoke-OpenClawCommand @installArgs | Out-Null
     } catch {
-        Write-Host "[!] Gateway service refresh failed." -ForegroundColor Yellow
-        return $false
+        Write-Host "[!] Gateway service refresh failed; continuing." -ForegroundColor Yellow
+        return
     }
 
     if (-not $taskEnabled) {
-        return $true
+        return
     }
 
     try {
         Invoke-OpenClawCommand gateway start | Out-Null
         Invoke-OpenClawCommand gateway status --json | Out-Null
         Write-Host "[OK] Gateway service refreshed" -ForegroundColor Green
-        return $true
     } catch {
-        Write-Host "[!] Gateway service start failed. Run: openclaw gateway start" -ForegroundColor Yellow
-        return $false
+        Write-Host "[!] Gateway service start failed; continuing. Run: openclaw gateway start" -ForegroundColor Yellow
     }
 }
 
@@ -2620,13 +2648,8 @@ function Main {
         return
     }
 
-    $refreshResults = @(Refresh-GatewayServiceIfLoaded)
+    Refresh-GatewayServiceIfLoaded
     if ($hadNpmOwner) {
-        if (-not (Test-BooleanSuccessResult -Results $refreshResults)) {
-            Write-Host "[!] Gateway service could not be refreshed; keeping the previous npm install. Run 'openclaw gateway status --no-probe' to inspect it, then rerun this installer. Leave disabled tasks disabled." -ForegroundColor Yellow
-            Fail-Install
-            return
-        }
         Remove-PreviousNpmOwner -GitWrapper (Join-Path (Join-Path $env:USERPROFILE ".local\bin") "openclaw.cmd")
     }
 

@@ -606,7 +606,7 @@ its existing service-refresh behavior.
   </Step>
   <Step title="Post-install tasks">
     - Adds needed bin directory to user PATH when possible
-    - If you disable the Gateway task in Task Scheduler, the installer refreshes its saved launch command without enabling or starting it, even if the Gateway is still running. This keeps the command usable after switching from npm to Git. If the service cannot be refreshed, the switch fails without removing the previous npm installation.
+    - If you disable the Gateway task in Task Scheduler, the installer refreshes its saved launch command without enabling or starting it, even if the Gateway is still running. This keeps the command usable after switching from npm to Git.
     - If the task is enabled, the installer keeps its recorded `--port`, refreshes the Gateway, and runs `openclaw gateway start` to wait until it is ready.
     - Runs `openclaw doctor --fix --non-interactive` on upgrades and git installs; failure prevents an upgrade-success result
 

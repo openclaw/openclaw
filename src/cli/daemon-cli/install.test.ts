@@ -104,33 +104,13 @@ describe("runDaemonInstall", () => {
     );
   });
 
-  it("refreshes the registered Windows launcher without activation", async () => {
+  it("rejects public file-only Windows installation without writing the service", async () => {
     mockProcessPlatform("win32");
-    const registered = "C:\\registered\\gateway.cmd";
-    process.env.OPENCLAW_TASK_SCRIPT = "C:\\configured\\gateway.cmd";
-    const installed = loadedService({ sourcePath: registered });
-    service.readCommand.mockImplementation(async (_env, options) => ({
-      ...installed,
-      sourcePath: options?.requireLoaded ? registered : process.env.OPENCLAW_TASK_SCRIPT,
-    }));
-    performServiceInstall();
+    loadedService({ sourcePath: "C:\\registered\\gateway.cmd" });
 
     await runDaemonInstall({ json: true, force: true, stageOnly: true });
 
-    expect(actionState.failed).toEqual([]);
-    expectPartialCall(service.stage, {
-      env: expect.objectContaining({ OPENCLAW_TASK_SCRIPT: registered }),
-    });
-    expectNoCalls(service.install);
-  });
-
-  it("refuses file-only Windows refresh without a registered launcher", async () => {
-    mockProcessPlatform("win32");
-    loadedService();
-
-    await runDaemonInstall({ json: true, force: true, stageOnly: true });
-
-    expect(actionState.failed).toHaveLength(1);
+    expectFailure("File-only refresh requires --force and an enabled Linux Gateway");
     expectNoPreparation();
     expectNoCalls(service.stage);
   });

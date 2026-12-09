@@ -216,16 +216,13 @@ function Invoke-NpmCommand {
 }
 function Ensure-OpenClawOnPath { return $true }
 function Get-OpenClawCommandPath { return 'openclaw' }
+function Refresh-DisabledGatewayTask { Set-Content -LiteralPath $script:Launcher -Value $script:ReplacementEntry }
 function Invoke-OpenClawCommand {
     $command = $args -join ' '
     switch ($command) {
-        'daemon status --json' { return (@{ service = @{ loaded = $true; runtime = @{ state = $script:State }; command = $(if ($script:StartupEntryPaths) { @{ startupEntryPaths = $script:StartupEntryPaths } } else { @{} }) }; gateway = @{ port = 19437; portSource = 'service args' } } | ConvertTo-Json -Depth 4) }
+        'daemon status --json' { if ($script:StatusError) { throw 'fixture status failure' }; return (@{ service = @{ loaded = $script:Loaded; runtime = @{ state = $script:State }; command = $(if ($script:StartupEntryPaths) { @{ startupEntryPaths = $script:StartupEntryPaths } } else { @{} }) }; gateway = @{ port = 19437; portSource = 'service args' } } | ConvertTo-Json -Depth 4) }
         'gateway install --force --port 19437' { Set-Content -LiteralPath $script:Launcher -Value $script:ReplacementEntry; $script:Enabled = $true }
-        'gateway install --force --port 19437 --stage-only' {
-            if ($script:RefreshFailure) { throw 'fixture service refresh failure' }
-            Set-Content -LiteralPath $script:Launcher -Value $script:ReplacementEntry
-        }
-        'gateway start' { $script:State = 'Running' }
+        'gateway start' { if ($script:StartError) { throw 'fixture start failure' }; $script:State = 'Running' }
         'gateway status --json' { $script:Ready = $true }
         'doctor --fix --non-interactive' { $script:Migrated = $true }
         '--version' { return 'OpenClaw fixture' }
@@ -257,16 +254,18 @@ function New-Object {
 }
 $scenarios = @(
     @{ enabled = $false; state = 'Disabled'; expectedTask = 'OpenClaw Gateway'; npmOwner = $true },
-    @{ enabled = $false; state = 'Disabled'; expectedTask = 'OpenClaw Gateway'; npmOwner = $true; refreshFailure = $true },
     @{ enabled = $false; state = 'Running'; profile = ' work '; expectedTask = 'OpenClaw Gateway (work)' },
     @{ enabled = $true; state = 'Ready'; profile = ' DeFaUlT '; expectedTask = 'OpenClaw Gateway'; activate = $true; npmOwner = $true },
     @{ enabled = $true; state = 'Running'; profile = ' work '; expectedTask = 'OpenClaw Gateway (work)'; activate = $true },
     @{ enabled = $true; state = 'Ready'; profile = ' '; taskName = ' '; expectedTask = 'OpenClaw Gateway'; activate = $true },
     @{ enabled = $false; state = 'Running'; profile = 'work'; taskName = ' \Custom\Gateway '; expectedTask = '\Custom\Gateway' },
     @{ enabled = $true; state = 'Ready'; profile = 'work'; taskName = ' Custom\Gateway '; expectedTask = 'Custom\Gateway'; activate = $true },
-    @{ enabled = $false; state = 'Disabled'; probeError = 'connect' },
+    @{ enabled = $false; state = 'Disabled'; probeError = 'connect'; npmOwner = $true; unchangedLauncher = $true },
     @{ enabled = $false; state = 'Disabled'; probeError = 'lookup'; expectedTask = 'OpenClaw Gateway' },
-    @{ state = 'Running'; expectedTask = 'OpenClaw Gateway' },
+    @{ state = 'Running'; expectedTask = 'OpenClaw Gateway'; npmOwner = $true; unchangedLauncher = $true },
+    @{ enabled = $false; state = 'Disabled'; statusError = $true; npmOwner = $true; unchangedLauncher = $true },
+    @{ enabled = $false; state = 'Disabled'; unknownLoad = $true; npmOwner = $true; unchangedLauncher = $true },
+    @{ enabled = $true; state = 'Ready'; expectedTask = 'OpenClaw Gateway'; startError = $true; npmOwner = $true },
     @{ enabled = $false; state = 'Running'; startup = $true; activate = $true }
 )
 $previousProfile = $env:OPENCLAW_PROFILE
@@ -279,7 +278,6 @@ try {
         $env:OPENCLAW_PROFILE = $scenario.profile
         $env:OPENCLAW_WINDOWS_TASK_NAME = $scenario.taskName
         $script:InstallExitCode = 0
-        $script:RefreshFailure = $scenario.refreshFailure
         $script:NpmOwner = $scenario.npmOwner
         $script:NpmPrefix = Join-Path $script:InstallerTempDirectory 'previous-npm'
         $script:PreviousPackage = Join-Path $script:NpmPrefix 'node_modules/openclaw'
@@ -294,21 +292,23 @@ try {
         $script:ExpectedTask = $scenario.expectedTask
         $script:SelectedTask = $null
         $script:ProbeError = $scenario.probeError
+        $script:StatusError = $scenario.statusError
+        $script:StartError = $scenario.startError
+        $script:Loaded = if ($scenario.unknownLoad) { $null } else { $true }
         $script:StartupEntryPaths = if ($scenario.startup) { @('C:\Users\fixture\Startup\gateway.cmd') } else { @() }
         $script:Enabled = $scenario.enabled
         $script:State = $scenario.state
         $script:Installed = $script:Migrated = $script:Ready = $false
         $output = Main 6>&1 | Out-String
         if (-not $scenario.activate -and ($script:Enabled -ne $scenario.enabled -or $script:State -ne $scenario.state)) { throw 'Installer changed the disabled task policy or activity' }
-        if ($scenario.refreshFailure) {
-            if ($script:InstallExitCode -eq 0 -or -not (Test-Path -LiteralPath $previousEntry) -or (Get-Content -LiteralPath $script:Launcher) -ne $previousEntry -or $script:Migrated) { throw 'Failed service refresh did not retain the previous runnable npm install' }
-            continue
-        }
         if ($script:NpmOwner) {
             $entry = Get-Content -LiteralPath $script:Launcher
-            if ((Test-Path -LiteralPath $script:PreviousPackage) -or $entry -ne $script:ReplacementEntry -or -not (Test-Path -LiteralPath $entry)) { throw 'Install-method switch left the Gateway command pointing at a retired package' }
+            if (Test-Path -LiteralPath $script:PreviousPackage) { throw 'Best-effort service refresh prevented npm retirement' }
+            if (-not $scenario.unchangedLauncher -and ($entry -ne $script:ReplacementEntry -or -not (Test-Path -LiteralPath $entry))) { throw 'Install-method switch left the Gateway command pointing at a retired package' }
         }
         if ($script:SelectedTask -cne $scenario.expectedTask) { throw 'Installer did not inspect the selected task' }
+        if ($script:InstallExitCode -ne 0) { throw 'Best-effort service refresh failed the installation' }
+        if ($scenario.startError -and $output -notmatch 'Gateway service start failed; continuing') { throw 'Installer hid the Gateway start failure' }
         if (-not $script:Installed -or -not $script:Migrated) { throw 'Installer skipped the upgrade or Doctor' }
         if ($script:Ready -ne [bool]$scenario.activate) { throw 'Installer skipped enabled-task readiness or activated a disabled task' }
         if (($scenario.probeError -or $null -eq $scenario.enabled) -and $output -notmatch 'leaving it unchanged') { throw 'Installer hid the task inspection failure' }
