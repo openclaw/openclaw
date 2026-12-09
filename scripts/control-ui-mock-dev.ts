@@ -88,6 +88,7 @@ import {
   startSessionDesignSandbox,
   type SessionDesignSandbox,
 } from "./control-ui-mock-session-design.ts";
+import { buildSessionsHubFixture } from "./control-ui-mock-sessions-hub.ts";
 import { skillLibraryMockInitScript } from "./control-ui-mock-skill-library.ts";
 import { skillWorkshopMockInitScript } from "./control-ui-mock-skill-workshop.js";
 import { buildProfileUsageMocks } from "./control-ui-mock-usage.ts";
@@ -109,6 +110,7 @@ const FIXTURES = [
   "plugins-dense",
   "reactions",
   "session-design",
+  "sessions-hub",
   "sidebar-roster",
   "startup-pending",
   "swarm",
@@ -1031,7 +1033,12 @@ const MCP_EFFECTIVE_TOOLS = {
  * snapshot with the hash `config.set`/`config.apply` are guarded by.
  */
 function buildConfigMocks(
-  options: { fullSchema?: boolean; swarmEnabled?: boolean; workboardEnabled?: boolean } = {},
+  options: {
+    fullSchema?: boolean;
+    swarmEnabled?: boolean;
+    workboardEnabled?: boolean;
+    uiTheme?: string;
+  } = {},
 ) {
   const config = {
     logging: { level: "info", consoleTimestamps: true },
@@ -1040,7 +1047,12 @@ function buildConfigMocks(
     agents: { defaults: { thinkingDefault: "medium" } },
     commands: { native: "auto", nativeSkills: "auto" },
     models: { mode: "merge" },
-    ui: { prefs: { locale: "en" } },
+    ui: {
+      prefs: {
+        locale: "en",
+        ...(options.uiTheme ? { theme: options.uiTheme, themeMode: "system" } : {}),
+      },
+    },
     ...(options.swarmEnabled ? { tools: { swarm: true } } : {}),
     ...(options.workboardEnabled ? { plugins: { entries: { workboard: { enabled: true } } } } : {}),
     channels: {
@@ -2282,6 +2294,7 @@ async function createChatPickerScenario(
     fullSchema: fixture === "config-full",
     swarmEnabled: fixture === "swarm",
     workboardEnabled: fixture === "workboard" || fixture === "workboard-states",
+    uiTheme: process.env.MOCK_UI_THEME,
   });
   const fixtureSessionKey =
     fixture === "approval"
@@ -3496,6 +3509,37 @@ async function createChatPickerScenario(
     scenario.sessions = rosterSessions;
     scenario.repeatingSessionEvents = { events: [] };
     scenario.sessionGroups = [];
+  }
+  if (fixture === "sessions-hub") {
+    const hub = buildSessionsHubFixture(Date.now());
+    scenario.sessions = hub.sessions;
+    scenario.repeatingSessionEvents = { events: [] };
+    scenario.sessionGroups = [...hub.groups];
+    scenario.bootstrapPreferences = {
+      profileId: selfProfile.id,
+      entries: { "ui.railShortcuts": hub.pins },
+    };
+    scenario.methodResponses = {
+      ...scenario.methodResponses,
+      "agents.list": {
+        agents: hub.agents.map(({ id, name, theme, emoji }) => ({
+          id,
+          name,
+          identity: { name, theme, emoji },
+          model: { primary: "example/model-small" },
+        })),
+        defaultId: "main",
+        mainKey: "main",
+        scope: "per-sender",
+      },
+      "agent.identity.get": {
+        cases: hub.agents.map(({ id, name, theme, emoji }) => ({
+          match: { agentId: id },
+          response: { agentId: id, name, theme, emoji, avatarStatus: "none" },
+        })),
+      },
+      "sessions.list": { cases: buildSessionListCases(hub.sessions, {}, hub.owners) },
+    };
   }
   if (fixture === "inbox") {
     const mentionSenders = [

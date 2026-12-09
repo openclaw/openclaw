@@ -20,6 +20,8 @@ import type { PluginCohortRecoveryContinuation } from "./update-run-recovery-typ
 import { assertPluginCohortRecoveryContinuation } from "./update-run-recovery.js";
 import { isRequiredUpdateRunStep } from "./update-run-write.js";
 
+declare const SEALED_RUNTIME_BUILD: boolean;
+
 export type UpdateRunWriteOptions = UpdateRunLedgerOptions & {
   context?: OpenClawStateWorkerContext;
   signal?: AbortSignal;
@@ -100,17 +102,27 @@ export async function recordUpdateRunMutationAsync(
       }
       command.input.pluginCohort = pluginCohort;
     }
-    return runOpenClawStateWorkerOperation(context, (scope) => scope.execute(command), {
-      // Existing update history must not initialize the candidate's runtime schema.
-      existingOnly:
-        command.type !== "updateRuns.create" || context.admission.identity.key.startsWith("file:"),
-      assertCurrent,
-      createAdmission: createSqliteWorkerWriteAdmission(
+    const run = () =>
+      runOpenClawStateWorkerOperation(context, (scope) => scope.execute(command), {
+        // Existing update history must not initialize the candidate's runtime schema.
+        existingOnly:
+          command.type !== "updateRuns.create" ||
+          context.admission.identity.key.startsWith("file:"),
         assertCurrent,
-        [context.admission.databasePath],
-        pluginCohort,
-      ),
-    });
+        createAdmission: createSqliteWorkerWriteAdmission(
+          assertCurrent,
+          [context.admission.databasePath],
+          pluginCohort,
+        ),
+      });
+    // Sealed helpers never run beside a starting service and cannot load its inspection.
+    if (typeof SEALED_RUNTIME_BUILD === "boolean" && SEALED_RUNTIME_BUILD) {
+      return run();
+    }
+    // A package hop restarts the service, whose startup migration briefly holds the database.
+    const { readServiceStartupState } =
+      await import("../cli/daemon-cli/service-start-maintenance.js");
+    return readServiceStartupState(run, "repair");
   })();
   const completion = pending.catch((error: unknown) => {
     if (hasSqliteWorkerOutcomeUnknown(error) && !hasCommandProcessCleanupError(error)) {

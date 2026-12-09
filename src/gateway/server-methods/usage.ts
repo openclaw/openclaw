@@ -318,7 +318,11 @@ export const usageHandlers: GatewayRequestHandlers = {
                         ),
                         keys: new Set(
                           summedAgents.flatMap((agent) =>
-                            agent.report.page.map((row) => row.sessionKey),
+                            agent.report.page.flatMap((row) =>
+                              row.historyOwnerKey
+                                ? [row.sessionKey, row.historyOwnerKey]
+                                : [row.sessionKey],
+                            ),
                           ),
                         ),
                         historyElsewhere: new Set(

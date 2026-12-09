@@ -1,3 +1,4 @@
+import { createSubsystemLogger } from "../../logging/subsystem.js";
 import type { WorkerProvider } from "../../plugins/types.js";
 import { assertWorkerResourceReceiptMatch } from "../../plugins/worker-resource-receipt.js";
 import { getGatewayRestartDrainSignal } from "../../process/gateway-work-admission.js";
@@ -8,6 +9,8 @@ import {
 import type { WorkerProviderLifecycleOptions } from "./provider-lifecycle.types.js";
 import { requireWorkerLeaseStatus } from "./service-validation.js";
 import type { WorkerEnvironmentRecord } from "./store.js";
+
+const log = createSubsystemLogger("gateway/worker-environments");
 
 export function createDedicatedNodeLeaseAttestations(
   options: Pick<
@@ -65,13 +68,19 @@ export function createDedicatedNodeLeaseAttestations(
   ): AbortSignal | undefined => {
     const proof = dedicatedNodeLeases.get(environmentId);
     const current = store.get(environmentId);
-    return !options.isStopping() &&
-      proof &&
-      (!provider || proof.provider === provider) &&
-      current?.sharedHost === false &&
-      isWorkerNodeCarrierBindingCurrent(current, proof.binding)
-      ? proof.controller.signal
-      : undefined;
+    const reason = options.isStopping()
+      ? "stopping"
+      : !proof
+        ? "unconfirmed"
+        : provider && proof.provider !== provider
+          ? "provider-changed"
+          : current?.sharedHost !== false
+            ? "not-dedicated"
+            : !isWorkerNodeCarrierBindingCurrent(current, proof.binding)
+              ? "carrier-changed"
+              : "reuse";
+    log.debug("Dedicated worker lease confirmation", { environmentId, reason });
+    return reason === "reuse" ? proof?.controller.signal : undefined;
   };
   const unsubscribeDedicatedLeaseRevocation = store.onCredentialRevoked((environmentId) => {
     const proof = dedicatedNodeLeases.get(environmentId);

@@ -9,5 +9,6 @@ it("uses the resolved screen tool name while keeping portal guidance available w
   expect(withScreen).toContain("`open_panel`");
   expect(withScreen).toContain("`open_portal`");
   expect(withoutScreen).toContain("`open_portal`");
+  expect(withoutScreen).toContain("If `screen` cannot run this turn, use Control UI → Portals.");
   expect(withoutScreen).not.toMatch(/portal_show|browser_show|open_panel/);
 });

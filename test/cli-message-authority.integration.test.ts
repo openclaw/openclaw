@@ -164,6 +164,7 @@ describe("CLI message authority integration", () => {
   let workspaceDir: string;
   let sequence = 0;
   let realFetch: typeof fetch;
+  let testSignal: AbortSignal;
   let directoryChannelName: string;
   let gatewaySend = false;
   let acceptedChannelEdits = 0;
@@ -333,7 +334,8 @@ describe("CLI message authority integration", () => {
     mcpOrigin = `http://127.0.0.1:${runtime.port}`;
   });
 
-  beforeEach(() => {
+  beforeEach(({ signal }) => {
+    testSignal = signal;
     cfg = structuredClone(initialConfig);
     directoryChannelName = `scheduled-edit-${++sequence}`;
     registeredDiscordActions = undefined;
@@ -648,7 +650,7 @@ describe("CLI message authority integration", () => {
           method,
           ...(params ? { params } : {}),
         }),
-        signal: AbortSignal.timeout(30_000),
+        signal: method === "tools/list" ? testSignal : AbortSignal.timeout(30_000),
       });
       const payload = (await response.json()) as McpResponse;
       expect(response.status, JSON.stringify(payload)).toBe(200);

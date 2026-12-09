@@ -135,11 +135,15 @@ export function resolveExecHost(
   }).effectiveHost;
 }
 
-/** Foreground cancellation joins the local supervisor; remote/detached work has another owner. */
+/** An interrupted local wait hands back a process session; remote/detached work has another owner. */
 export function canInterruptExec(args: unknown, defaults?: ExecToolDefaults): boolean {
   try {
     const params = asNonArrayRecord(args);
-    if (params.background === true) {
+    if (
+      params.background === true ||
+      defaults?.allowBackground === false ||
+      defaults?.processToolAvailabilityRef?.value === false
+    ) {
       return false;
     }
     const host = resolveExecHost(params, defaults);

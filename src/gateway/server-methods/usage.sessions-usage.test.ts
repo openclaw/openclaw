@@ -25,6 +25,7 @@ import { bumpGatewayAccessRevision } from "../gateway-access-revision.js";
 import { bindSessionRowProjection } from "../session-row-projection-access.js";
 import { createSessionRowProjectionFixture } from "../session-row-projection.test-support.js";
 import * as sessionSharingPreparation from "../session-sharing-preparation.js";
+import * as usageSessionSelection from "./usage-session-selection.js";
 
 vi.mock("../../config/config.js", () => ({ getRuntimeConfig: vi.fn(() => TEST_RUNTIME_CONFIG) }));
 vi.mock("../session-utils-store-worker.js", async () => {
@@ -618,6 +619,8 @@ it("reads the turn latency of a selection past SQLite's parameter limit", async 
         })),
       ),
     );
+    // The per-session path: a store without usage tables otherwise sums in SQL.
+    vi.spyOn(usageSessionSelection, "hasIncognitoUsageSessions").mockReturnValueOnce(true);
     const result = await readSessionsUsage({
       projection: "overview",
       selectedSessions: rows.map(({ sessionId }) => `agent:main:${sessionId}`),

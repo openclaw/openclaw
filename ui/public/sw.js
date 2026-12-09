@@ -89,7 +89,9 @@ function cacheableResponse(response) {
     !/(?:^|,)\s*(?:no-store|private)(?:\s|,|=|$)/i.test(
       response.headers.get("Cache-Control") || "",
     ) &&
-    !/(?:^|,)\s*(?:cookie|authorization)\s*(?:,|$)/i.test(response.headers.get("Vary") || "") &&
+    !/(?:^|,)\s*(?:cookie|authorization|x-openclaw-gateway-authorization)\s*(?:,|$)/i.test(
+      response.headers.get("Vary") || "",
+    ) &&
     !response.headers.has("WWW-Authenticate") &&
     !response.headers.has("Set-Cookie") &&
     !response.headers.get("Content-Type")?.toLowerCase().includes("text/html")
@@ -616,6 +618,7 @@ self.addEventListener("fetch", (event) => {
   const permitsCache =
     (hashedAsset || publicAsset) &&
     !event.request.headers.has("Authorization") &&
+    !event.request.headers.has("X-OpenClaw-Gateway-Authorization") &&
     event.request.cache !== "no-store";
 
   respondToControlUiRequest(event, async () => {

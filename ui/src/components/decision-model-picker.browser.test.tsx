@@ -153,6 +153,9 @@ describe("decision model provider groups", () => {
     await p.key("Enter");
     expect(p.params.onChange).not.toHaveBeenCalled();
     expect(p.trigger.textContent).toContain("alpha/first");
+    expect(p.trigger.querySelector(".picker-select__description")?.textContent).toBe(
+      "This decision model isn’t available. If you can edit this setting, choose another decision model or select Disabled.",
+    );
     expect(p.rows()[0]!.getAttribute("aria-disabled")).toBe("true");
     await p.update({ disabled: true });
     expect(p.trigger.disabled).toBe(true);
