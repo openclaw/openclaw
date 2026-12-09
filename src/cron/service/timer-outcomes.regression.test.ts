@@ -163,6 +163,20 @@ it.each(["rate_limit", "timeout", "unknown", "success"] as const)(
   },
 );
 
+it("continues scheduling when an existing marker prevents a new auth pause", () => {
+  const marker = { reason: "schedule-errors", atMs: startedAt - 1, consecutiveErrors: 3 } as const;
+  const { job, apply, deferredNotifications } = outcomeFixture(startedAt, {
+    authFailurePause: { after: 1 },
+    failureAlert: { after: 1, channel: "telegram", to: "123" },
+    state: { autoDisabled: marker },
+  });
+  apply(authFailure);
+  expect(job.enabled).toBe(true);
+  expect(job.state.nextRunAtMs).toBeGreaterThan(startedAt);
+  expect(job.state.autoDisabled).toEqual(marker);
+  expect(deferredNotifications.map((n) => n.kind)).toEqual(["failure-alert"]);
+});
+
 it("starts a new failure alert incident after an auth pause and resume", () => {
   const { job, apply, deferredNotifications } = outcomeFixture(startedAt, {
     authFailurePause: {},

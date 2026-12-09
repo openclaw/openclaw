@@ -86,6 +86,7 @@ export function applyJobResult(
   opts: {
     // Manual force runs update outcome state but are out-of-band for cadence.
     scheduleMode?: "advance" | "preserve";
+    manualRunNow?: boolean;
     // An in-flight edit owns all future schedule and one-shot policy.
     scheduleOwnership?: CronScheduleOwnership;
     // Lane and admission waits must not transfer a pre-deadline manual run's ownership.
@@ -248,21 +249,26 @@ export function applyJobResult(
       isSignInFailure(result.errorReason) &&
       (!isOneShotSchedule || oneShotNextCheck !== undefined || preserveOneShotSchedule)
     ) {
-      const count = normalizeConsecutiveErrors(job.state.consecutiveAuthErrors) + 1;
+      const previous =
+        opts.manualRunNow && result.executionStarted !== false
+          ? 0
+          : normalizeConsecutiveErrors(job.state.consecutiveAuthErrors);
+      const count = previous + 1;
       job.state.consecutiveAuthErrors = count;
       if (count >= (job.authFailurePause.after ?? 2)) {
-        resolveFailureIncident(job);
-        delete job.state.lastFailureNotificationId;
-        autoDisableCronJob({
+        pausedForAuth = autoDisableCronJob({
           job,
           atMs: result.endedAt,
           consecutiveErrors: count,
           reason: "auth-failures",
           deferredNotifications: opts.replay ? undefined : opts.deferredNotifications,
         });
-        pausedForAuth = true;
+        if (pausedForAuth) {
+          resolveFailureIncident(job);
+          delete job.state.lastFailureNotificationId;
+        }
       }
-    } else if (runFailed || result.status !== "error") {
+    } else if (runFailed || result.status === "ok") {
       delete job.state.consecutiveAuthErrors;
     }
   }
@@ -765,6 +771,7 @@ export function applyOutcomeToAuthoritativeJob(
     // A requested run retains startup bookkeeping even when it advances ordinary cadence.
     request?: {
       preserveCadence: boolean;
+      manualRunNow?: boolean;
       scheduleOwnershipAtMs: number;
       onExitWatcherCompletion?: boolean;
     };
@@ -826,6 +833,7 @@ export function applyOutcomeToAuthoritativeJob(
     scheduleOwnership,
     scheduleOwnershipAtMs: opts.request?.scheduleOwnershipAtMs,
     onExitWatcherCompletion: opts.request?.onExitWatcherCompletion,
+    manualRunNow: opts.request?.manualRunNow,
     deferredNotifications: opts.deferredNotifications,
   });
   applyTriggerRunResult(job, result, { ownsOnceDisarm, triggerOwnership });

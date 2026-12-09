@@ -580,6 +580,67 @@ describe("cron service operations", () => {
     },
   );
 
+  it.each(["outside active hours", "cancelled", "executed"] as const)(
+    "Run now preserves a partial auth streak until execution (%s)",
+    async (disposition) => {
+      const now = Date.parse("2026-04-09T08:00:00Z");
+      const job = createDueIsolatedJob(now);
+      job.authFailurePause = { after: 2 };
+      job.state = { nextRunAtMs: now + 60_000, consecutiveAuthErrors: 1 };
+      if (disposition === "outside active hours") {
+        job.activeHours = { start: "09:00", end: "17:00", timezone: "UTC" };
+      }
+      await writeCronStoreSnapshot({ storePath, jobs: [job] });
+      const runner = vi.fn<RegressionParams["runIsolatedAgentJob"]>(async () =>
+        disposition === "cancelled"
+          ? {
+              status: "error",
+              error: "Cancelled",
+              executionStarted: false,
+              errorClassification: { kind: "aborted" },
+            }
+          : {
+              status: "error",
+              error: "Sign-in failed",
+              errorClassification: { kind: "reason", reason: "auth" },
+            },
+      );
+      await run(createCronServiceState(now, { runIsolatedAgentJob: runner }), job.id, "force");
+      expect(runner).toHaveBeenCalledTimes(disposition === "outside active hours" ? 0 : 1);
+      const [stored] = (await loadCronStore(storePath)).jobs;
+      expect(stored.enabled).toBe(true);
+      expect(stored.state.consecutiveAuthErrors).toBe(1);
+      expect(stored.state.autoDisabled).toBeUndefined();
+    },
+  );
+
+  it("pauses a future one-shot on an early manual auth failure without consuming the original slot", async () => {
+    const now = Date.parse("2026-04-09T08:00:00Z");
+    const due = now + 3_600_000;
+    const job = createDueIsolatedJob(now);
+    job.schedule = { kind: "at", at: new Date(due).toISOString() };
+    job.authFailurePause = { after: 1 };
+    job.state = { nextRunAtMs: due };
+    await writeCronStoreSnapshot({ storePath, jobs: [job] });
+    const state = createCronServiceState(now, {
+      runIsolatedAgentJob: async () => ({
+        status: "error",
+        error: "Sign-in failed",
+        errorClassification: { kind: "reason", reason: "auth" },
+      }),
+    });
+    await expect(run(state, job.id, "force")).resolves.toMatchObject({ ran: true });
+    const [paused] = (await loadCronStore(storePath)).jobs;
+    expect(paused).toMatchObject({
+      enabled: false,
+      state: { autoDisabled: { reason: "auth-failures" } },
+    });
+    expect(paused.state.oneShotEnded).toBeUndefined();
+    expect(paused.state.nextRunAtMs).toBeUndefined();
+    await update(state, job.id, { enabled: true });
+    expect((await loadCronStore(storePath)).jobs[0].state.nextRunAtMs).toBe(due);
+  });
+
   it("rechecks active-hours admission on Run now after an auth pause", async () => {
     const now = Date.parse("2026-04-09T08:00:00Z");
     const job = createDueIsolatedJob(now);
@@ -606,6 +667,69 @@ describe("cron service operations", () => {
     expect(stored.state.lastRunStatus).toBe("skipped");
     expect(stored.state.nextRunAtMs).toBeGreaterThan(now);
   });
+
+  it("applies enable validation before resuming an auth-paused external source", async () => {
+    const now = Date.parse("2026-04-09T08:00:00Z");
+    const job = createDueIsolatedJob(now);
+    job.enabled = false;
+    job.authFailurePause = {};
+    job.schedule = { kind: "event", source: "fixture-source", options: {} };
+    job.state = {
+      autoDisabled: { reason: "auth-failures", atMs: now, consecutiveErrors: 2 },
+      consecutiveAuthErrors: 2,
+    };
+    await writeCronStoreSnapshot({ storePath, jobs: [job] });
+    const runner = vi.fn(async () => ({ status: "ok" as const }));
+    const state = createCronServiceState(now, {
+      cronConfig: { triggers: { enabled: false } },
+      runIsolatedAgentJob: runner,
+    });
+    await expect(update(state, job.id, { enabled: true })).rejects.toThrow(
+      /event schedules are disabled/,
+    );
+    await expect(run(state, job.id, "force")).rejects.toThrow(/event schedules are disabled/);
+    expect(runner).not.toHaveBeenCalled();
+    const [stored] = (await loadCronStore(storePath)).jobs;
+    expect(stored).toMatchObject({
+      enabled: false,
+      state: { autoDisabled: { reason: "auth-failures" }, consecutiveAuthErrors: 2 },
+    });
+    expect(stored.state.queuedAtMs).toBeUndefined();
+  });
+
+  it.each([false, true])(
+    "requires explicit stream activation on auth resume (host blocked: %s)",
+    async (hostExecutionDisabled) => {
+      const now = Date.parse("2026-04-09T08:00:00Z");
+      const job = createDueIsolatedJob(now);
+      job.enabled = false;
+      job.authFailurePause = {};
+      job.schedule = { kind: "stream", command: ["fixture-source"] };
+      job.state = {
+        autoDisabled: { reason: "auth-failures", atMs: now, consecutiveErrors: 2 },
+        consecutiveAuthErrors: 2,
+      };
+      await writeCronStoreSnapshot({ storePath, jobs: [job] });
+      const runner = vi.fn(async () => ({ status: "ok" as const }));
+      const state = createCronServiceState(now, {
+        hostExecutionDisabled,
+        cronConfig: { triggers: { enabled: true } },
+        runIsolatedAgentJob: runner,
+      });
+      await expect(run(state, job.id, "force")).rejects.toThrow(
+        hostExecutionDisabled
+          ? /disabled by OPENCLAW_DISABLE_CRON_HOST_EXECUTION/
+          : /explicit enable/,
+      );
+      expect(runner).not.toHaveBeenCalled();
+      const [stored] = (await loadCronStore(storePath)).jobs;
+      expect(stored).toMatchObject({
+        enabled: false,
+        state: { autoDisabled: { reason: "auth-failures" }, consecutiveAuthErrors: 2 },
+      });
+      expect(stored.state.queuedAtMs).toBeUndefined();
+    },
+  );
 
   it("does not resume an auth-paused script requiring explicit activation", async () => {
     const now = Date.parse("2026-04-09T08:00:00Z");

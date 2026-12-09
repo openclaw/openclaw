@@ -10,10 +10,10 @@ export function autoDisableCronJob(params: {
   consecutiveErrors: number;
   reason?: "auth-failures" | "schedule-errors";
   deferredNotifications?: DeferredCronNotifications;
-}): void {
+}): boolean {
   const { job } = params;
   if (!job.enabled || job.state.autoDisabled) {
-    return;
+    return false;
   }
   job.enabled = false;
   job.state.nextRunAtMs = undefined;
@@ -26,7 +26,7 @@ export function autoDisableCronJob(params: {
     consecutiveErrors: params.consecutiveErrors,
   };
   if (!params.deferredNotifications) {
-    return;
+    return true;
   }
   const name = truncateUtf16Safe((job.name || job.id).replace(/\s+/g, " ").trim(), 120);
   params.deferredNotifications.push({
@@ -40,4 +40,5 @@ export function autoDisableCronJob(params: {
       `Fix the underlying cause, then run \`openclaw automations enable ${job.id}\` to re-enable it.`,
     ].join("\n"),
   });
+  return true;
 }

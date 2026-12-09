@@ -107,10 +107,13 @@ describe("cron service run admission", () => {
     "uses current queued definitions and cancels replaced schedules: %s",
     async (mutation) => {
       const waitingJob = makeJob(`queued-before-${mutation}`);
-      const { readReceipt, state, queued, finishActive, targetCalls } =
+      waitingJob.authFailurePause = {};
+      waitingJob.state.consecutiveAuthErrors = 1;
+      const { readReceipt, readJob, state, queued, finishActive, targetCalls } =
         await blockedRun(waitingJob);
       const waitingRun = run(state, waitingJob.id, "force");
       await queued;
+      expect((await readJob())?.state.consecutiveAuthErrors).toBe(1);
       const staleReceipt = readReceipt();
       if (!staleReceipt) {
         throw new Error("Expected the queued run to own a durable receipt");
@@ -141,6 +144,9 @@ describe("cron service run admission", () => {
         .db.prepare("SELECT status FROM cron_run_receipts WHERE receipt_id = ?")
         .get(staleReceipt.receiptId) as { status: string } | undefined;
       expect(receipt?.status).toBe(mutation === "payload-edited" ? "ok" : "skipped");
+      if (mutation === "schedule-edited") {
+        expect((await readJob())?.state.consecutiveAuthErrors).toBe(1);
+      }
     },
   );
 

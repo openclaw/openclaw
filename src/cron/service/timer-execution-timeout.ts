@@ -35,6 +35,7 @@ export type TimedCronRunOutcome = CronJobExecutionResult & {
   request?: {
     executionJob: CronJob;
     preserveCadence: boolean;
+    manualRunNow?: boolean;
     onExitWatcherCompletion?: boolean;
     scheduleOwnershipAtMs: number;
     runId?: string;

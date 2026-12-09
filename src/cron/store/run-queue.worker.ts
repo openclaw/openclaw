@@ -24,12 +24,14 @@ import {
   readDefaultProactiveJobReceiptInDatabase,
 } from "../proactive-job-receipt.kernel.js";
 import { CRON_ADMISSION_DEFERRED_RECEIPT_ERROR } from "../service/admission-deferred.js";
-import { finalizeUpdatedJob, resetJobFailureState } from "../service/jobs-mutation.js";
 import { isJobEnabled, recomputeJobNextRunAtMs } from "../service/jobs-scheduling.js";
 import { retainManualOneShotOccurrence } from "../service/one-shot-schedule.js";
+import { describeCronHostExecutionRestriction } from "../service/state.js";
+import { cronUpdateRequiresStreamExecAuthority } from "../stream-exec-authority.js";
 import type { CronJob, CronStoredJob } from "../types.js";
 import { hasCanonicalCronDeliveryMode } from "./delivery-codec.js";
 import { readCronEventClaimInDatabase, transferCronEventInDatabase } from "./event-ingress.js";
+import { planCronJobMutation } from "./job-mutations.js";
 import { loadedCronStoreFromRows, loadCronRows, updateCronRuntimeRow } from "./row-codec.js";
 import { recordSkippedCronRequestInDatabase } from "./run-history.kernel.js";
 import {
@@ -153,6 +155,49 @@ export function requestCronRunsInWorker(
   );
 }
 
+function planManualAuthPauseResume(
+  job: CronStoredJob,
+  nowMs: number,
+  defaultAgentId: string | undefined,
+  policy: NonNullable<CronRunQueueOperations["cron.requestRuns"]["input"]["authPauseResumePolicy"]>,
+): CronStoredJob {
+  const restriction = describeCronHostExecutionRestriction(job, policy.hostExecutionDisabled);
+  if (restriction) {
+    throw new TypeError(restriction);
+  }
+  const patch = { enabled: true };
+  const explicitEnable = "Use explicit enable to authorize this automation before running it.";
+  if (
+    job.requiresOperatorSource ||
+    job.operatorSource ||
+    job.ownerTransferPending ||
+    job.runtimeAuthorityRecoveryRequired ||
+    job.payload.kind === "script" ||
+    job.trigger ||
+    cronUpdateRequiresStreamExecAuthority(patch, job)
+  ) {
+    throw new TypeError(explicitEnable);
+  }
+  const next = planCronJobMutation(
+    { version: 1, jobs: [job] },
+    { kind: "update", id: job.id, patch, options: { captured: false } },
+    {
+      nowMs,
+      defaultAgentId,
+      cronConfig: policy.cronConfig,
+      userTimezone: policy.userTimezone,
+      configuredChannels: policy.configuredChannels ? [...policy.configuredChannels] : undefined,
+    },
+  ).job;
+  if (
+    !next?.enabled ||
+    resolveCronJobConfigRevision(next) !== resolveCronJobConfigRevision({ ...job, enabled: true })
+  ) {
+    throw new TypeError(explicitEnable);
+  }
+  return next;
+}
+
 function requestCronRunsInDatabase(
   db: EngineConnection,
   input: CronRunQueueOperations["cron.requestRuns"]["input"],
@@ -164,7 +209,7 @@ function requestCronRunsInDatabase(
     rejected: [],
   };
   for (const request of input.requests) {
-    const job = jobs.get(request.jobId);
+    let job = jobs.get(request.jobId);
     const timed = parseCronScheduledRunId(request.receiptId);
     // A retry can outlive its original receipt; the latest retained attempt owns the slot.
     let existing =
@@ -293,21 +338,18 @@ function requestCronRunsInDatabase(
       continue;
     }
     const storedEnabled = job.enabled ?? true;
-    if (request.manualRunNow && request.mode === "force") {
-      if (!job.enabled && job.state.autoDisabled?.reason === "auth-failures") {
-        const paused = { ...job, state: { ...job.state } };
-        job.enabled = true;
-        resetJobFailureState(job);
-        finalizeUpdatedJob({
-          job: paused,
-          nextJob: job,
-          now: input.nowMs,
-          scheduleChanged: false,
-          schedulingInputsRequested: true,
-        });
-      } else {
-        delete job.state.consecutiveAuthErrors;
+    if (
+      request.resumeAuthPause &&
+      request.mode === "force" &&
+      !job.enabled &&
+      job.state.autoDisabled?.reason === "auth-failures"
+    ) {
+      const policy = input.authPauseResumePolicy;
+      if (!policy) {
+        throw new Error("Missing enable policy for auth-pause resume");
       }
+      job = planManualAuthPauseResume(job, input.nowMs, input.defaultAgentId, policy);
+      jobs.set(job.id, job);
     }
     if (request.mode === "on-exit") {
       job.enabled = false;

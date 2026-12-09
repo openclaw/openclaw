@@ -175,6 +175,14 @@ export async function commitCronRunRequests(
   source.assertCurrent();
   options.commitGuard?.();
   const requests = createCronRunRequests(candidates, options, nowMs);
+  const authPauseResumePolicy = requests.some((request) => request.resumeAuthPause)
+    ? {
+        cronConfig: state.deps.cronConfig,
+        hostExecutionDisabled: state.deps.hostExecutionDisabled,
+        userTimezone: state.deps.resolveUserTimezone?.(),
+        configuredChannels: await state.deps.listConfiguredChannels?.(),
+      }
+    : undefined;
   const markCommitted = captureCronMutationCommit("cron.run");
   const assertRequestCurrent = () => {
     options.commitGuard?.();
@@ -190,6 +198,7 @@ export async function commitCronRunRequests(
           storeKey: source.storeKey,
           nowMs,
           defaultAgentId: resolveCurrentDefaultAgentId(state),
+          authPauseResumePolicy,
           requests,
         },
       }),

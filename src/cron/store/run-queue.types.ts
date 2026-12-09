@@ -1,3 +1,4 @@
+import type { CronConfig } from "../../config/types.cron.js";
 import type { CronEventAdmission } from "../event-source.js";
 import type { PluginCommandScheduleHost } from "../plugin-command-schedule.types.js";
 import type { CronJob, CronStoredJob } from "../types.js";
@@ -34,13 +35,19 @@ export type CronRunQueueOperations = {
       storeKey: string;
       nowMs: number;
       defaultAgentId?: string;
+      authPauseResumePolicy?: {
+        cronConfig?: CronConfig;
+        hostExecutionDisabled?: boolean;
+        userTimezone?: string;
+        configuredChannels?: readonly string[];
+      };
       requests: Array<
         CronRunRequestContext & {
           jobId: string;
           configRevision: string;
           scheduledSlotMs?: number;
           preserveSchedule?: boolean;
-          manualRunNow?: boolean;
+          resumeAuthPause?: boolean;
           scheduleOwnershipAtMs?: number;
           requestRunId?: string;
         }

@@ -41,10 +41,10 @@ export function declarativeFields(job: CronStoredJob, includeEnabled: boolean) {
     runtimeAuthorityRecoveryRequired: job.runtimeAuthorityRecoveryRequired,
     delivery: job.delivery,
     displayName: job.displayName,
+    autoDisabled: job.state.autoDisabled,
     ...(includeEnabled
       ? {
           enabled: job.enabled,
-          autoDisabled: job.state.autoDisabled,
           streamRestartExhausted: job.state.streamRestartExhausted,
         }
       : {}),

@@ -14,6 +14,17 @@ export type CronRunOptions = ManualRunOptions & {
   source?: "scheduled" | "startup" | "manual" | "event";
 };
 
+export function isManualCronRunNow(options: CronRunOptions): boolean {
+  return (
+    options.source === "manual" &&
+    options.mode === "force" &&
+    !options.onExit &&
+    !options.event &&
+    options.streamScheduleKey === undefined &&
+    options.streamBatch === undefined
+  );
+}
+
 /** Encode worker requests without owning admission, publication, or launch state. */
 export function createCronRunRequests(
   candidates: readonly CronJob[],
@@ -34,13 +45,10 @@ export function createCronRunRequests(
           : ("if-enabled" as const),
       onExitSchedule: options.onExit?.schedule,
       event: options.event,
-      manualRunNow:
-        options.source === "manual" &&
-        options.mode === "force" &&
-        !options.onExit &&
-        !options.event &&
-        options.streamScheduleKey === undefined &&
-        options.streamBatch === undefined,
+      resumeAuthPause:
+        isManualCronRunNow(options) &&
+        !job.enabled &&
+        job.state.autoDisabled?.reason === "auth-failures",
       preserveSchedule: isImmediateCronRunMode(options.mode),
       scheduleOwnershipAtMs: options.scheduleOwnershipAtMs ?? nowMs,
       requestRunId: options.runId ?? receiptId,

@@ -162,6 +162,7 @@ export type CronRunFinalizationOutcome = CronJobExecutionResult & {
   request?: {
     runId?: string;
     preserveCadence: boolean;
+    manualRunNow?: boolean;
     scheduleOwnershipAtMs: number;
     onExitWatcherCompletion?: boolean;
   };

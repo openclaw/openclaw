@@ -186,36 +186,48 @@ it("clears a saved auth pause policy through cron.update", async () => {
   expect(await storedJob(storePath, id)).not.toHaveProperty("authFailurePause");
 });
 
-it("keeps an explicit declaration disable in effect after Run now", async () => {
-  const { storePath } = await makeStorePath();
-  const deps = cronTestDeps({ storePath, log: logger });
-  const runner = vi.fn(deps.runIsolatedAgentJob).mockResolvedValueOnce({
-    status: "error",
-    error: "Sign-in failed",
-    errorClassification: { kind: "reason", reason: "auth" },
-  });
-  const cron = new CronService({ ...deps, runIsolatedAgentJob: runner });
-  services.add(cron);
-  const input = declaration({ authFailurePause: { after: 1 }, delivery: { mode: "none" } });
-  const { id } = await add(cron, input);
-  await expect(cron.run(id, "force")).resolves.toMatchObject({ ran: true });
+it.each(["disable", "omit policy", "false policy"] as const)(
+  "keeps the job disabled after a declaration opts out (%s) and Run now",
+  async (optOut) => {
+    const { storePath } = await makeStorePath();
+    const deps = cronTestDeps({ storePath, log: logger });
+    const runner = vi.fn(deps.runIsolatedAgentJob).mockResolvedValueOnce({
+      status: "error",
+      error: "Sign-in failed",
+      errorClassification: { kind: "reason", reason: "auth" },
+    });
+    const cron = new CronService({ ...deps, runIsolatedAgentJob: runner });
+    services.add(cron);
+    const input = declaration({ authFailurePause: { after: 1 }, delivery: { mode: "none" } });
+    const { id } = await add(cron, input);
+    await expect(cron.run(id, "force")).resolves.toMatchObject({ ran: true });
 
-  await add(cron, input, { enabledExplicit: false });
-  expect(await storedJob(storePath, id)).toMatchObject({
-    enabled: false,
-    state: { autoDisabled: { reason: "auth-failures" }, consecutiveAuthErrors: 1 },
-  });
+    await add(cron, input, { enabledExplicit: false });
+    expect(await storedJob(storePath, id)).toMatchObject({
+      enabled: false,
+      state: { autoDisabled: { reason: "auth-failures" }, consecutiveAuthErrors: 1 },
+    });
 
-  await add(cron, { ...input, enabled: false }, { enabledExplicit: true });
-  const disabled = await storedJob(storePath, id);
-  expect.soft(disabled.state.autoDisabled).toBeUndefined();
-  expect.soft(disabled.state.consecutiveAuthErrors).toBeUndefined();
-  await expect(cron.run(id, "force")).resolves.toMatchObject({ ran: true });
-  expect(runner).toHaveBeenCalledTimes(2);
-  const afterRun = await storedJob(storePath, id);
-  expect(afterRun.enabled).toBe(false);
-  expect(afterRun.state.nextRunAtMs).toBeUndefined();
-});
+    if (optOut === "disable") {
+      await add(cron, { ...input, enabled: false }, { enabledExplicit: true });
+    } else {
+      const { authFailurePause: _omitted, ...withoutPolicy } = input;
+      await add(
+        cron,
+        optOut === "omit policy" ? withoutPolicy : { ...input, authFailurePause: false },
+        { enabledExplicit: false },
+      );
+    }
+    const disabled = await storedJob(storePath, id);
+    expect.soft(disabled.state.autoDisabled).toBeUndefined();
+    expect.soft(disabled.state.consecutiveAuthErrors).toBeUndefined();
+    await expect(cron.run(id, "force")).resolves.toMatchObject({ ran: true });
+    expect(runner).toHaveBeenCalledTimes(2);
+    const afterRun = await storedJob(storePath, id);
+    expect(afterRun.enabled).toBe(false);
+    expect(afterRun.state.nextRunAtMs).toBeUndefined();
+  },
+);
 
 it.each(["auto-disabled", "stream-exhausted"] as const)(
   "resets %s state when a declaration explicitly re-enables the job",

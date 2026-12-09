@@ -64,6 +64,9 @@ function setJobAuthFailurePause(
     job.authFailurePause = structuredClone(policy);
   }
   if (!policy) {
+    if (job.state.autoDisabled?.reason === "auth-failures") {
+      delete job.state.autoDisabled;
+    }
     delete job.state.consecutiveAuthErrors;
   }
 }
