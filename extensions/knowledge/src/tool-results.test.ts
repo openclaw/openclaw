@@ -51,9 +51,9 @@ it("publishes a user quote only when the cited message contains it", async ({ on
   const correction = "I rehearse on Thursday now, not Tuesday.";
   await say(correction);
   const fact = "I rehearse on Thursday now.";
-  const refusal = await save(fact).catch((error: Error) => error.message);
-  expect(refusal).toMatch(/nothing was saved/i);
-  expect(refusal).not.toContain("knowledge_resume");
+  const refusal = save(fact);
+  await expect(refusal).rejects.toThrow(/nothing was saved/i);
+  await expect(refusal).rejects.not.toThrow(/knowledge_resume/);
   const confirmed = await save(correction, undefined, [
     fact,
     "Tuesday is no longer my rehearsal day.",
