@@ -156,14 +156,14 @@ final class LocationService: NSObject, CLLocationManagerDelegate, ConcurrentLoca
             object: nil)
     }
 
-    @objc private func authorizationApplicationWillResignActive(_ notification: Notification) {
+    @objc private func authorizationApplicationWillResignActive(_: Notification) {
         for waitID in Array(self.authorizationWaits.keys) {
             self.authorizationWaits[waitID]?.fallback?.cancel()
             self.authorizationWaits[waitID]?.fallback = nil
         }
     }
 
-    @objc private func authorizationApplicationDidBecomeActive(_ notification: Notification) {
+    @objc private func authorizationApplicationDidBecomeActive(_: Notification) {
         let status = self.authorizationStatus()
         for (waitID, wait) in self.authorizationWaits {
             let delay: Duration = Self.shouldCompleteAuthorizationWait(
