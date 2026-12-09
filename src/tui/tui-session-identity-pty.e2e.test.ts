@@ -144,6 +144,29 @@ it("previews and restores the exact remembered session behind six newer prefix a
     });
   });
 }, 65_000);
+it("sends after reconnect when a live message identifies a recreated chat before history", async ({
+  signal,
+}) => {
+  const fixture = await createFixture({
+    env: {
+      OPENCLAW_TUI_PTY_DISCONNECT_REASON: "transport loss",
+      OPENCLAW_TUI_PTY_RECONNECT_OUTCOME: "recreated",
+    },
+  });
+  await withFixture(fixture, async () => {
+    await fixture.output("local ready");
+    await fixture.write("/followup queued message\r");
+    await fixture.output("Your message is queued");
+    await fixture.write("/gateway-status\r");
+    await fixture.output("gateway reconnected after transport loss");
+    await fixture.write("next message\r");
+    const rows = await fixture.rows((frame) =>
+      frame.some((row) => /agent is busy|PTY_RESPONSE: next message/.test(row)),
+    );
+    expect(rows.join("\n")).toContain("PTY_RESPONSE: next message");
+    expect((await fixture.call("recreatedHistory", signal)).payload).toEqual({ inputRunIds: [] });
+  });
+}, 65_000);
 it("hides a stale approval when startup restores the remembered session", async ({ signal }) => {
   const stateDir = tempDirs.make("openclaw-tui-identity-");
   await seedRememberedSession(stateDir);
