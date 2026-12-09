@@ -10,9 +10,15 @@ import {
   resolveRealtimeVoiceAgentConsultToolsAllow,
   resolveRealtimeVoiceFastContextConsult,
   type RealtimeVoiceAgentConsultTranscriptEntry,
+  type PluginServiceAcceptedCallWork,
 } from "openclaw/plugin-sdk/realtime-voice";
 import { normalizeAgentId } from "openclaw/plugin-sdk/routing";
 import type { OpenClawPluginApi } from "../api.js";
+import {
+  bindAcceptedVoiceCallProvider,
+  settleAcceptedVoiceCall,
+  withAcceptedVoiceCallExecution,
+} from "./accepted-call-work.js";
 import { buildCallBriefInstructions } from "./call-brief.js";
 import { createCallDeliveryRuntime } from "./call-delivery-runtime.js";
 import {
@@ -195,6 +201,7 @@ async function createRealtimeInstructionsResolver(params: {
 }
 
 export async function createVoiceCallRuntime(params: {
+  acceptedCalls: PluginServiceAcceptedCallWork;
   scheduler: PluginServiceSchedulerV1;
   config: VoiceCallConfig;
   coreConfig: OpenClawConfig;
@@ -234,6 +241,12 @@ export async function createVoiceCallRuntime(params: {
     setVoiceCallStateRuntime({ state: stateRuntime });
   }
   const manager = new CallManager(config, undefined, cfg.session, stateRuntime);
+  const providerAdmission = bindAcceptedVoiceCallProvider({
+    owner: params.acceptedCalls,
+    manager,
+    provider,
+    config,
+  });
   const realtimeVoiceRuntime = config.realtime.enabled
     ? await import("./realtime-voice.runtime.js")
     : null;
@@ -245,6 +258,7 @@ export async function createVoiceCallRuntime(params: {
     cfg,
     agentRuntime,
     log,
+    providerAdmission,
   );
   if (realtimeVoiceRuntime) {
     const { RealtimeCallHandler } = await import("./webhook/realtime-handler.js");
@@ -281,6 +295,7 @@ export async function createVoiceCallRuntime(params: {
       realtimeConfig,
       manager,
       resolveCallRegistration,
+      (call, consume) => withAcceptedVoiceCallExecution(params.acceptedCalls, call.callId, consume),
       config.serve.path,
       webhookServer.getStreamDisconnectLifecycle(),
       cfg,
@@ -295,127 +310,138 @@ export async function createVoiceCallRuntime(params: {
           if (!call) {
             return { error: `Call "${callId}" not found` };
           }
-          const numberRouteKey = resolveVoiceCallNumberRouteKeyForCall(call);
-          const effectiveConfig = resolveVoiceCallEffectiveConfig(config, numberRouteKey).config;
-          const agentId = resolveCallAgentId(call);
-          const sessionKey = resolveVoiceCallSessionKey({
-            config: { ...effectiveConfig, agentId },
-            callId: call.callId,
-            phone: call.direction === "outbound" ? call.to : call.from,
-            explicitSessionKey: call.sessionKey,
-            coreSession: cfg.session,
-          });
-          const requesterSessionKey =
-            typeof call.metadata?.requesterSessionKey === "string"
-              ? call.metadata.requesterSessionKey
-              : undefined;
-          const assertCallCurrent = () => {
-            handlerContext.abortSignal?.throwIfAborted();
-            if (manager.getCall(callId) !== call || TerminalStates.has(call.state)) {
-              throw new Error(`Call "${callId}" is no longer active`);
-            }
-          };
-          const modelLockParams = {
-            cfg,
-            agentRuntime,
-            agentId,
-            sessionKey,
-            spawnedBy: requesterSessionKey,
-          };
-          await assertRealtimeVoiceAgentConsultModelSelectionUnlockedAsync(modelLockParams);
-          assertCallCurrent();
-          const sessionCreation = readCallSessionCreation(call);
-          if (sessionCreation) {
-            await ensureRequiredCallSession({
-              agentRuntime,
-              agentId,
-              storePath: agentRuntime.session.resolveStorePath(cfg.session?.store, { agentId }),
-              sessionKey,
-              creation: sessionCreation,
-              // The consult stamps a missing row itself from a required requester row.
-              createMissing: !(await resolveCallSessionCreation({
-                cfg,
-                agentRuntime,
-                agentId,
-                requesterSessionKey,
-              })),
-            });
-            assertCallCurrent();
-          }
-          const fastContext = await resolveRealtimeVoiceFastContextConsult({
-            cfg,
-            agentId,
-            sessionKey,
-            config: effectiveConfig.realtime.fastContext,
-            args,
-            logger: log,
-            labels: {
-              audienceLabel: "caller",
-              contextName: "OpenClaw memory or session context",
-            },
-            // Memory reads for this caller stay bound to the consult and its live call.
-            liveness: {
-              signal: handlerContext.abortSignal,
-              assertCurrent: assertCallCurrent,
-            },
-          });
-          assertCallCurrent();
-          if (fastContext.handled) {
-            await assertRealtimeVoiceAgentConsultModelSelectionUnlockedAsync(modelLockParams);
-            assertCallCurrent();
-            return fastContext.result;
-          }
-          // Only an explicit responseModel overrides the call agent's own model selection, so
-          // its runtime (including Claude CLI) and fallbacks apply as they do for a typed turn.
-          const responseModel = effectiveConfig.responseModel
-            ? resolveVoiceResponseModel({
-                cfg,
-                agentId,
-                voiceConfig: effectiveConfig,
-                agentRuntime,
-              })
-            : undefined;
-          // Webhook handlers run outside the Gateway; agent tools such as sessions_send dispatch
-          // through the service context's in-process Gateway.
+          // Enter the saved Gateway service scope before the current call admission installs
+          // its source, target, and tool/model authority for this consult.
           const runInServiceContext = params.runInServiceContext ?? (<T>(run: () => T): T => run());
-          return await runInServiceContext(() =>
-            consultRealtimeVoiceAgent({
-              cfg,
-              agentRuntime,
-              logger: log,
-              agentId,
-              sessionKey,
-              messageProvider: "voice",
-              // The remote party's number as the verified provider webhook reports it, the same
-              // identity inbound admission checks, so toolsBySender rules apply to the caller.
-              senderId: (call.direction === "inbound" ? call.from : call.to).trim() || undefined,
-              lane: "voice",
-              runIdPrefix: `voice-realtime-consult:${callId}`,
-              args,
-              transcript: mapVoiceCallConsultTranscript(call, handlerContext),
-              surface: "a live phone call",
-              userLabel: "Caller",
-              assistantLabel: "Agent",
-              questionSourceLabel: "caller",
-              runner: "agent-turn",
-              provider: responseModel?.provider,
-              model: responseModel?.model,
-              thinkLevel: effectiveConfig.realtime.consultThinkingLevel,
-              fastMode: effectiveConfig.realtime.consultFastMode,
-              timeoutMs: effectiveConfig.responseTimeoutMs,
-              spawnedBy: requesterSessionKey,
-              contextMode: requesterSessionKey ? "fork" : undefined,
-              toolsAllow: (() => {
-                const allowed = resolveRealtimeVoiceAgentConsultToolsAllow(
-                  effectiveConfig.realtime.toolPolicy,
-                );
-                return allowed?.length ? [...allowed, "voice_call"] : allowed;
-              })(),
-              toolBindings: {
-                voice_call: { kind: "active-call", callId: call.callId },
-              },
-              extraSystemPrompt: `${REALTIME_VOICE_CONSULT_SYSTEM_PROMPT} The bound call id is ${JSON.stringify(call.callId)}.\n\n${buildCallBriefInstructions(call)}`,
-              abortSignal: handlerContext.abortSignal,
+          return runInServiceContext(() =>
+            withAcceptedVoiceCallExecution(params.acceptedCalls, callId, async (execution) => {
+              const signal = handlerContext.abortSignal
+                ? AbortSignal.any([handlerContext.abortSignal, execution.signal])
+                : execution.signal;
+              const numberRouteKey = resolveVoiceCallNumberRouteKeyForCall(call);
+              const effectiveConfig = resolveVoiceCallEffectiveConfig(
+                config,
+                numberRouteKey,
+              ).config;
+              const agentId = resolveCallAgentId(call);
+              const sessionKey = resolveVoiceCallSessionKey({
+                config: { ...effectiveConfig, agentId },
+                callId: call.callId,
+                phone: call.direction === "outbound" ? call.to : call.from,
+                explicitSessionKey: call.sessionKey,
+                coreSession: cfg.session,
+              });
+              const requesterSessionKey =
+                typeof call.metadata?.requesterSessionKey === "string"
+                  ? call.metadata.requesterSessionKey
+                  : undefined;
+              const assertCallCurrent = () => {
+                signal.throwIfAborted();
+                execution.assertCurrent();
+                if (manager.getCall(callId) !== call || TerminalStates.has(call.state)) {
+                  throw new Error(`Call "${callId}" is no longer active`);
+                }
+              };
+              const modelLockParams = {
+                cfg,
+                agentRuntime,
+                agentId,
+                sessionKey,
+                spawnedBy: requesterSessionKey,
+              };
+              await assertRealtimeVoiceAgentConsultModelSelectionUnlockedAsync(modelLockParams);
+              assertCallCurrent();
+              const sessionCreation = readCallSessionCreation(call);
+              if (sessionCreation) {
+                await ensureRequiredCallSession({
+                  agentRuntime,
+                  agentId,
+                  storePath: agentRuntime.session.resolveStorePath(cfg.session?.store, { agentId }),
+                  sessionKey,
+                  creation: sessionCreation,
+                  // The consult stamps a missing row itself from a required requester row.
+                  createMissing: !(await resolveCallSessionCreation({
+                    cfg,
+                    agentRuntime,
+                    agentId,
+                    requesterSessionKey,
+                  })),
+                });
+                assertCallCurrent();
+              }
+              const fastContext = await resolveRealtimeVoiceFastContextConsult({
+                cfg,
+                agentId,
+                sessionKey,
+                config: effectiveConfig.realtime.fastContext,
+                args,
+                logger: log,
+                labels: {
+                  audienceLabel: "caller",
+                  contextName: "OpenClaw memory or session context",
+                },
+                // Memory reads for this caller stay bound to the consult and its live call.
+                liveness: {
+                  signal,
+                  assertCurrent: assertCallCurrent,
+                },
+              });
+              assertCallCurrent();
+              if (fastContext.handled) {
+                await assertRealtimeVoiceAgentConsultModelSelectionUnlockedAsync(modelLockParams);
+                assertCallCurrent();
+                return fastContext.result;
+              }
+              // Only an explicit responseModel overrides the call agent's own model selection, so
+              // its runtime (including Claude CLI) and fallbacks apply as they do for a typed turn.
+              const responseModel = effectiveConfig.responseModel
+                ? resolveVoiceResponseModel({
+                    cfg,
+                    agentId,
+                    voiceConfig: effectiveConfig,
+                    agentRuntime,
+                  })
+                : undefined;
+              const result = await consultRealtimeVoiceAgent({
+                cfg,
+                agentRuntime,
+                logger: log,
+                agentId,
+                sessionKey,
+                messageProvider: "voice",
+                // The remote party's number as the verified provider webhook reports it, the same
+                // identity inbound admission checks, so toolsBySender rules apply to the caller.
+                senderId: (call.direction === "inbound" ? call.from : call.to).trim() || undefined,
+                lane: "voice",
+                runIdPrefix: `voice-realtime-consult:${callId}`,
+                args,
+                transcript: mapVoiceCallConsultTranscript(call, handlerContext),
+                surface: "a live phone call",
+                userLabel: "Caller",
+                assistantLabel: "Agent",
+                questionSourceLabel: "caller",
+                runner: "agent-turn",
+                provider: responseModel?.provider,
+                model: responseModel?.model,
+                thinkLevel: effectiveConfig.realtime.consultThinkingLevel,
+                fastMode: effectiveConfig.realtime.consultFastMode,
+                timeoutMs: effectiveConfig.responseTimeoutMs,
+                spawnedBy: requesterSessionKey,
+                contextMode: requesterSessionKey ? "fork" : undefined,
+                toolsAllow: (() => {
+                  const allowed = resolveRealtimeVoiceAgentConsultToolsAllow(
+                    effectiveConfig.realtime.toolPolicy,
+                  );
+                  return allowed?.length ? [...allowed, "voice_call"] : allowed;
+                })(),
+                toolBindings: {
+                  voice_call: { kind: "active-call", callId: call.callId },
+                },
+                extraSystemPrompt: `${REALTIME_VOICE_CONSULT_SYSTEM_PROMPT} The bound call id is ${JSON.stringify(call.callId)}.\n\n${buildCallBriefInstructions(call)}`,
+                abortSignal: signal,
+              });
+              assertCallCurrent();
+              return result;
             }),
           );
         },
@@ -439,6 +465,7 @@ export async function createVoiceCallRuntime(params: {
           runtime: params.deliveryRuntime,
           runInServiceContext: params.runInServiceContext,
           manager,
+          acceptedCalls: params.acceptedCalls,
           logger: log,
         })
       : undefined;
@@ -447,18 +474,32 @@ export async function createVoiceCallRuntime(params: {
       "[voice-call] Reports/live transcript require the plugin delivery runtime; transcripts remain in call history.",
     );
   }
+  const settleCall = (callId: string) =>
+    settleAcceptedVoiceCall({
+      owner: params.acceptedCalls,
+      manager,
+      callId,
+      hasUnsettledDelivery:
+        delivery?.hasUnsettledDelivery ?? (() => config.reports.enabled || config.live.transcript),
+    });
+  manager.onCallUpdated = async (call) => {
+    await delivery?.observe(call);
+    await settleCall(call.callId);
+  };
   let tunnelResult: TunnelResult | null = null;
   let stopPromise: Promise<void> | undefined;
   const stop = (suppressErrors = false): Promise<void> => {
     stopPromise ??= (async () => {
       let failure: { error: unknown } | undefined;
-      for (const step of [
+      const cleanupSteps: Array<() => void | Promise<void>> = [
         () => tunnelResult?.stop(),
         () => cleanupTailscaleExposure(config),
         () => webhookServer.stop(),
         () => delivery?.stop(),
         () => manager.stop(),
-      ]) {
+        () => providerAdmission.close(),
+      ];
+      for (const step of cleanupSteps) {
         try {
           await step();
         } catch (error) {
@@ -562,6 +603,15 @@ export async function createVoiceCallRuntime(params: {
     }
 
     await manager.initialize(provider, webhookUrl);
+    // Reconcile the authoritative receipt inventory, including terminal calls and
+    // lost plugin locators. This never dials or replays an ambiguous provider effect.
+    for (const identity of await params.acceptedCalls.enumerateOutstanding()) {
+      const retained = await manager.getCallFromMemoryOrStore(identity.callId);
+      if (retained) {
+        await delivery?.observe(retained);
+      }
+      await settleCall(identity.callId);
+    }
 
     log.info("[voice-call] Runtime initialized");
     log.info(`[voice-call] Webhook URL: ${webhookUrl}`);

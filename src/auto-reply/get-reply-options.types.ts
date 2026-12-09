@@ -1,5 +1,6 @@
 import type { FastMode } from "@openclaw/normalization-core/string-coerce";
 import type { AgentRunTerminalOutcome } from "../agents/agent-run-terminal-outcome.js";
+import type { ConversationRestrictionFacts } from "../agents/requester-origin.js";
 /** Public option types for reply generation callbacks, streaming, and delivery policy. */
 import type { ExecutionIdentityAdmissionToken } from "../audit/execution-identity-admission.js";
 import type { OutboundReplyFacts } from "../channels/message/types.js";
@@ -204,6 +205,8 @@ type ProgressCallbackResult = boolean | void;
 
 /** Reply generation options shared by auto-reply, webchat, channels, and tests. */
 export type GetReplyOptions = {
+  /** Host-admitted conversation facts; they only intersect current restrictions. */
+  conversationRestrictions?: readonly ConversationRestrictionFacts[];
   /** Process-local quiet history, distinct from this request. Only matched, rendered rows
    * can move to a surviving request in the same group, queue, authority scope and channel buffer. */
   pendingGroupHistory?: {

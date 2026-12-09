@@ -1,12 +1,9 @@
-import os from "node:os";
-import type { OpenClawPluginServiceContextV2 } from "openclaw/plugin-sdk/plugin-entry";
-import {
-  createTestPluginApi,
-  createTestPluginServiceScheduler,
-} from "openclaw/plugin-sdk/plugin-test-api";
+import type { OpenClawPluginServiceContextV3 } from "openclaw/plugin-sdk/plugin-entry";
+import { createTestPluginApi } from "openclaw/plugin-sdk/plugin-test-api";
 import { vi } from "vitest";
 import type { OpenClawPluginApi } from "./api.js";
 import plugin from "./index.js";
+import { createVoiceCallAcceptedWorkForTest } from "./src/accepted-call-work.test-support.js";
 import { createMockSessionRuntime } from "./src/runtime.fast-context.test-support.js";
 
 export type VoiceCallTestTool = {
@@ -22,16 +19,11 @@ export type VoiceCallTestTool = {
 };
 type ToolFactory = (context: Record<string, unknown>) => VoiceCallTestTool;
 
-export function createVoiceCallServiceContext(
-  overrides: Partial<OpenClawPluginServiceContextV2> = {},
-): OpenClawPluginServiceContextV2 {
-  return {
-    config: {},
-    stateDir: os.tmpdir(),
-    logger: createVoiceCallLogger(),
-    scheduler: createTestPluginServiceScheduler(),
-    ...overrides,
-  };
+export async function createVoiceCallServiceContext(
+  overrides: Partial<Omit<OpenClawPluginServiceContextV3, "sessionWork" | "scheduler">> = {},
+): Promise<OpenClawPluginServiceContextV3> {
+  const { context } = await createVoiceCallAcceptedWorkForTest(overrides.config);
+  return { ...context, ...overrides };
 }
 
 export function createVoiceCallLogger(onError?: (message: string) => void) {
@@ -48,7 +40,7 @@ export function registerVoiceCall(
     config?: Record<string, unknown>;
     logger?: OpenClawPluginApi["logger"];
     registrationMode?: OpenClawPluginApi["registrationMode"];
-    startOnRegistration?: OpenClawPluginServiceContextV2;
+    startOnRegistration?: OpenClawPluginServiceContextV3;
     /** Session rows the plugin reads through api.runtime.agent.session. */
     sessionStore?: Record<string, unknown>;
   } = {},
@@ -88,7 +80,7 @@ export function registerVoiceCall(
       registerService: (registered) => {
         service = registered;
         if (params.startOnRegistration) {
-          if (registered.apiVersion !== 2) {
+          if (registered.apiVersion !== 3) {
             throw new Error("Expected scheduler-owned voice-call service");
           }
           void registered.start(params.startOnRegistration);
@@ -96,7 +88,7 @@ export function registerVoiceCall(
       },
     }),
   );
-  if (service?.apiVersion !== 2 || !toolFactory || !cli) {
+  if (service?.apiVersion !== 3 || !toolFactory || !cli) {
     throw new Error("Missing voice-call registration");
   }
   const factory = toolFactory;

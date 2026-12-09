@@ -1,6 +1,23 @@
 /** Production-private runtime seam for bundled and separately published official plugins. */
 import type { resolveSandboxedSessionCreation as ResolveSandboxedSessionCreation } from "../gateway/operator-session-run.js";
 import type { TrustedSessionCreation } from "../gateway/session-creation-provenance.js";
+export {
+  resolvePluginServiceAcceptedCallWork,
+  acceptPluginServiceCallPlacement,
+} from "../plugins/service-session-work.accepted-call-binding.js";
+export type {
+  AcceptedCallIdentity,
+  AcceptedCallExecutionContext,
+  AcceptedCallPlacement,
+  PluginServiceAcceptedCallWork,
+  VoiceProviderBinding,
+  VoiceCallLiveBorrow,
+} from "../plugins/service-session-work.accepted-call.types.js";
+export async function withVoiceCallCliStateOwner<T>(run: () => Promise<T>): Promise<T> {
+  return (await import("../plugins/service-session-work.voice-cli.js")).withVoiceCallCliStateOwner(
+    run,
+  );
+}
 
 export {
   registerRealtimeVoiceSelection,

@@ -3,6 +3,7 @@ import http from "node:http";
 import type { Duplex } from "node:stream";
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import { formatErrorMessage } from "openclaw/plugin-sdk/error-runtime";
+import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
 import {
   isFutureDateTimestampMs,
   resolveExpiresAtMsFromDurationMs,
@@ -25,6 +26,7 @@ import {
   type RealtimeVoiceProviderPlugin,
   type ResolvedRealtimeVoiceProvider,
   type RealtimeVoiceSessionHarness,
+  type AcceptedCallExecutionContext,
 } from "openclaw/plugin-sdk/realtime-voice";
 import { sleep } from "openclaw/plugin-sdk/runtime-env";
 import {
@@ -131,6 +133,16 @@ export type ResolveRealtimeCallRegistration = (
   call: CallRecord,
 ) => RealtimeCallRegistration | Promise<RealtimeCallRegistration>;
 
+type RealtimeCallExecution = Pick<
+  AcceptedCallExecutionContext,
+  "signal" | "assertCurrent" | "assertModelAllowed"
+>;
+
+export type RunRealtimeCallExecution = <T>(
+  call: CallRecord,
+  consume: (execution: RealtimeCallExecution) => Promise<T>,
+) => Promise<T>;
+
 type ForcedConsultState = {
   owner: ActiveRealtimeVoiceBridge;
   handle: RealtimeVoiceForcedConsultHandle;
@@ -232,6 +244,7 @@ export class RealtimeCallHandler {
     private readonly config: VoiceCallRealtimeConfig,
     private readonly manager: CallManager,
     private readonly resolveCallRegistration: ResolveRealtimeCallRegistration,
+    private readonly runWithCallExecution: RunRealtimeCallExecution,
     private readonly servePath: string,
     private readonly streamDisconnectLifecycle: StreamDisconnectGrace,
     private readonly coreConfig?: OpenClawConfig,
@@ -374,7 +387,7 @@ export class RealtimeCallHandler {
               })
               .catch((error: unknown) => {
                 console.error("[voice-call] realtime admission failed:", error);
-                ws.close(1011, "Failed to persist call");
+                ws.close(1008, "Call admission unavailable");
               })
               .finally(() => {
                 admitting = false;
@@ -592,6 +605,61 @@ export class RealtimeCallHandler {
     }
 
     const { callRecord } = preparedCall;
+    const ready = createDeferred<RealtimeTelephonyBinding | null>();
+    const closed = createDeferred<void>();
+    const lifetime = this.runWithCallExecution(callRecord, async (execution) => {
+      execution.assertCurrent();
+      const binding = await this.handleAdmittedCall(
+        streamSid,
+        callSid,
+        ws,
+        adapter,
+        preparedCall,
+        execution,
+        closed.resolve,
+      );
+      if (!binding) {
+        ready.resolve(null);
+        return;
+      }
+      // Stop model transport without inventing a carrier outcome or retiring
+      // accepted settlement/recovery obligations.
+      const cancel = () => {
+        const close = binding.close().finally(() => {
+          if (ws.readyState === WebSocket.OPEN) {
+            ws.close(1008, "Call authorization ended");
+          }
+        });
+        this.trackShutdownWork(close, this.terminationAttempts);
+      };
+      execution.signal.addEventListener("abort", cancel, { once: true });
+      if (execution.signal.aborted) {
+        cancel();
+      }
+      ready.resolve(binding);
+      try {
+        await closed.promise;
+      } finally {
+        execution.signal.removeEventListener("abort", cancel);
+      }
+    }).catch((error: unknown) => {
+      ready.reject(error);
+      throw error;
+    });
+    this.trackShutdownWork(lifetime, this.admissions);
+    return ready.promise;
+  }
+
+  private async handleAdmittedCall(
+    streamSid: string,
+    callSid: string,
+    ws: WebSocket,
+    adapter: StreamFrameAdapter,
+    preparedCall: NonNullable<Awaited<ReturnType<RealtimeCallHandler["prepareCallInManager"]>>>,
+    execution: RealtimeCallExecution,
+    executionClosed: () => void,
+  ): Promise<RealtimeTelephonyBinding | null> {
+    const { callRecord } = preparedCall;
     const callId = callRecord.callId;
     let callEndPromise: Promise<void> | undefined;
     const emitCallEnd = (cause: RealtimeCallEndCause): Promise<void> => {
@@ -664,6 +732,13 @@ export class RealtimeCallHandler {
       ws.close(1011, "Check realtime configuration for routed agent");
       return null;
     }
+    execution.assertCurrent();
+    const model = registration.providerConfig.model;
+    execution.assertModelAllowed(
+      typeof model === "string" && model.trim()
+        ? { provider: registration.provider.id, model: model.trim() }
+        : undefined,
+    );
 
     const { baseFields } = preparedCall;
     let initialGreeting: string | undefined;
@@ -1239,17 +1314,26 @@ export class RealtimeCallHandler {
       },
     };
     let candidate: ActiveRealtimeVoiceBridge | undefined;
+    const discardPreparedBridge = () => {
+      harness.close();
+      audioPacer.close();
+      outboundGreeting.close();
+      hostSpeech.close();
+      activity.close();
+    };
+    try {
+      execution.assertCurrent();
+    } catch (error) {
+      discardPreparedBridge();
+      throw error;
+    }
     try {
       candidate = harness.createBridge(bridgeParams);
     } catch (error) {
       console.error("[voice-call] Failed to create realtime bridge:", error);
     }
     if (!candidate) {
-      harness.close();
-      audioPacer.close();
-      outboundGreeting.close();
-      hostSpeech.close();
-      activity.close();
+      discardPreparedBridge();
       if (!this.activeBridgesByCallId.has(callId)) {
         void emitCallEnd("error");
       }
@@ -1318,6 +1402,7 @@ export class RealtimeCallHandler {
         }
         clearRecentFinalUserTranscript(userTranscriptOwner);
         harness.close();
+        executionClosed();
       });
       return sessionClosePromise;
     };

@@ -11,6 +11,8 @@ import type { ModelRef } from "../../agents/model-ref-shared.js";
 import {
   resolveRequesterPrincipalKey,
   requesterCreatorProfileId,
+  mergeConversationRestrictionFacts,
+  type ConversationRestrictionFacts,
 } from "../../agents/requester-origin.js";
 import { createRuntimeToolMatcher } from "../../agents/tool-policy-match.js";
 import {
@@ -129,7 +131,9 @@ export async function captureSessionEventTargetForHost(
     assertCaptureCurrent?: () => void;
     requiredQueuedStartScope?: SessionEventTarget["requiredQueuedStartScope"];
     /** Prepared host policy survives adapters that translate or clear the original tool cap. */
-    producerPolicy?: Readonly<Pick<SessionEventTarget, "toolsAllow" | "settings">>;
+    producerPolicy?: Readonly<
+      Pick<SessionEventTarget, "toolsAllow" | "settings" | "conversationRestrictions">
+    >;
     /** Original host-issued source; the producer owns its lifetime until enqueue. */
     operatorAuthority?: AdmittedRunOperatorAuthority;
     /** Deferred requester reference, admitted by the event's start owner. */
@@ -273,6 +277,10 @@ export async function captureSessionEventTargetForHost(
       );
     assertCaptureCurrent();
     const target: SessionEventTarget = {
+      conversationRestrictions: mergeConversationRestrictionFacts(
+        options.producerPolicy?.conversationRestrictions,
+        caller?.requesterOrigin?.conversationRestrictions,
+      ),
       agentId,
       sessionKey,
       storePath,
@@ -658,6 +666,9 @@ export function combineSessionEventTargetsForHost(
   assertCurrent();
   const combined: SessionEventTarget = {
     ...first,
+    conversationRestrictions: mergeConversationRestrictionFacts(
+      ...retained.map((target) => target.conversationRestrictions),
+    ),
     deliveryContext: structuredClone(first.deliveryContext),
     assertCurrent,
     settings: retained.reduce(
@@ -670,6 +681,19 @@ export function combineSessionEventTargetsForHost(
   targetScopes.set(combined, targetScopes.get(first) ?? {});
   bindGatewayContextResolver(combined, getGatewayContextResolver(first));
   return combined;
+}
+
+/** Preserve the private target's authority while narrowing this one event only. */
+export function restrictSessionEventTargetForHost(
+  target: SessionEventTarget,
+  facts: readonly ConversationRestrictionFacts[],
+): SessionEventTarget {
+  const restricted = combineSessionEventTargetsForHost([target]);
+  restricted.conversationRestrictions = mergeConversationRestrictionFacts(
+    target.conversationRestrictions,
+    facts,
+  );
+  return restricted;
 }
 
 /** Retain each canonical cap independently; overlapping globs cannot be flattened safely. */

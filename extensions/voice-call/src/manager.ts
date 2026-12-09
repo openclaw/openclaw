@@ -1,6 +1,7 @@
 import fs from "node:fs";
 import { formatErrorMessage } from "openclaw/plugin-sdk/error-runtime";
 import { KeyedAsyncQueue } from "openclaw/plugin-sdk/keyed-async-queue";
+import type { VoiceCallLiveBorrow } from "openclaw/plugin-sdk/realtime-voice";
 import { normalizeOptionalString } from "openclaw/plugin-sdk/string-coerce-runtime";
 import type { VoiceCallConfig, VoiceCallCoreSessionConfig } from "./config.js";
 import type { CallEndResult, CallManagerContext, StreamSessionIssuer } from "./manager/context.js";
@@ -52,6 +53,25 @@ function markRestoredCallSkipped(
   call.state = endReason;
 }
 
+/** Canonical placement identity supplied by the core accepted-work owner.
+ * These strings select a receipt; they do not authenticate its caller.
+ */
+export type VoiceCallAcceptedRecoveryIdentity = Readonly<{
+  callId: CallId;
+  placementOperationId: string;
+}>;
+
+export type VoiceCallAcceptedRecoverySelection =
+  | Readonly<{
+      kind: "active" | "retained";
+      identity: VoiceCallAcceptedRecoveryIdentity;
+      call: CallRecord;
+    }>
+  | Readonly<{
+      kind: "not-retained";
+      identity: VoiceCallAcceptedRecoveryIdentity;
+    }>;
+
 export class CallManager {
   private activeCalls = new Map<CallId, CallRecord>();
   private providerCallIdMap = new Map<string, CallId>();
@@ -72,7 +92,12 @@ export class CallManager {
   private readonly notifyHangupTimers = new Map<CallId, NodeJS.Timeout>();
   private initialization: Promise<void> | null = null;
   private closing = false;
+  private stopped = false;
   private stopPromise: Promise<void> | null = null;
+  private readonly executionLifetime = new AbortController();
+  private readonly callExecutionLifetimes = new WeakMap<CallRecord, AbortController>();
+  acceptedCalls: CallManagerContext["acceptedCalls"];
+  providerAdmission: CallManagerContext["providerAdmission"];
 
   private trackCallWork = (work: Promise<unknown>): void => {
     this.pendingWork.add(work);
@@ -80,13 +105,13 @@ export class CallManager {
     void work.then(settled, settled);
   };
 
-  private runOperation<T>(operation: () => Promise<T>): Promise<T> {
-    if (this.closing) {
+  private runOperation<T>(operation: () => Promise<T>, settlementOnly = false): Promise<T> {
+    if (this.stopped || (this.closing && !settlementOnly)) {
       return Promise.reject(new Error("Voice Call manager is stopping"));
     }
     const pending = this.initialization
       ? this.initialization.then(() => {
-          if (this.closing) {
+          if (this.stopped || (this.closing && !settlementOnly)) {
             throw new Error("Voice Call manager is stopping");
           }
           return operation();
@@ -102,6 +127,7 @@ export class CallManager {
       return this.stopPromise;
     }
     this.closing = true;
+    this.executionLifetime.abort(new Error("Voice Call manager stopped"));
     const clearTimers = () => {
       for (const timers of [this.maxDurationTimers, this.notifyHangupTimers]) {
         for (const timer of timers.values()) {
@@ -127,6 +153,7 @@ export class CallManager {
         }
       }
       clearTimers();
+      this.stopped = true;
       if (failures.length > 0) {
         throw new AggregateError(failures, "Voice Call work failed during shutdown");
       }
@@ -169,6 +196,9 @@ export class CallManager {
   beforeCarrierPlayback: CallManagerContext["beforeCarrierPlayback"];
 
   private publishCallUpdate = (call: CallRecord): void => {
+    if (TerminalStates.has(call.state)) {
+      this.callExecutionLifetimes.get(call)?.abort(new Error("Voice call ended"));
+    }
     const work = this.onCallUpdated?.(call);
     if (work) {
       this.trackCallWork(work);
@@ -509,6 +539,8 @@ export class CallManager {
 
   private getContext(): CallManagerContext {
     return {
+      acceptedCalls: this.acceptedCalls,
+      providerAdmission: this.providerAdmission,
       mutationQueue: this.mutationQueue,
       pendingCallAdmissions: this.pendingCallAdmissions,
       trackCallWork: this.trackCallWork,
@@ -627,6 +659,106 @@ export class CallManager {
 
   getActiveCalls(): CallRecord[] {
     return Array.from(this.activeCalls.values());
+  }
+
+  /**
+   * Select exact accepted work under the voice state queue. The core owner retains
+   * the authenticated receipt claim and decides settlement/removal authority.
+   * The callback may commit core settlement facts; it must not reenter this queue.
+   * A failed history read rejects instead of manufacturing a not-retained result.
+   */
+  withAcceptedCallRecoverySelection<T>(
+    identity: VoiceCallAcceptedRecoveryIdentity,
+    consume: (selection: VoiceCallAcceptedRecoverySelection) => Promise<T>,
+  ): Promise<T> {
+    return this.runOperation(
+      () =>
+        this.mutationQueue.enqueue("state", async () => {
+          const active = this.activeCalls.get(identity.callId);
+          const retained =
+            active ?? (await findCallInStore(this.storePath, identity.callId, this.stateRuntime));
+          if (retained && retained.callId !== identity.callId) {
+            throw new Error("Accepted call identity does not match retained history");
+          }
+          if (!retained) {
+            return consume({ kind: "not-retained", identity });
+          }
+          return consume({
+            kind: active && !TerminalStates.has(active.state) ? "active" : "retained",
+            identity,
+            call: copyCallRecord(retained),
+          });
+        }),
+      // Runtime shutdown has already closed external producers. Existing call
+      // updates must still settle their core receipts while stop drains them.
+      // Execution borrows independently reject `closing`; this is not a wake.
+      true,
+    );
+  }
+
+  /** Capture under the recovery selector, then release its queue before running a model. */
+  captureAcceptedCallExecution(
+    identity: VoiceCallAcceptedRecoveryIdentity,
+    providerCallId?: string,
+  ): Promise<VoiceCallLiveBorrow | undefined> {
+    return this.withAcceptedCallRecoverySelection(identity, async (selection) => {
+      const call = this.activeCalls.get(identity.callId);
+      if (
+        selection.kind !== "active" ||
+        !call?.providerCallId ||
+        (providerCallId !== undefined && call.providerCallId !== providerCallId)
+      ) {
+        return undefined;
+      }
+      const actualProviderCallId = call.providerCallId;
+      let lifetime = this.callExecutionLifetimes.get(call);
+      if (!lifetime) {
+        lifetime = new AbortController();
+        this.callExecutionLifetimes.set(call, lifetime);
+      }
+      const signal = AbortSignal.any([this.executionLifetime.signal, lifetime.signal]);
+      const assertCurrent = () => {
+        signal.throwIfAborted();
+        if (
+          this.closing ||
+          this.activeCalls.get(identity.callId) !== call ||
+          call.providerCallId !== actualProviderCallId ||
+          TerminalStates.has(call.state)
+        ) {
+          throw new Error("Accepted voice call is no longer live");
+        }
+      };
+      assertCurrent();
+      return Object.freeze({
+        providerCallId: actualProviderCallId,
+        callerId: (call.direction === "inbound" ? call.from : call.to).trim() || undefined,
+        signal,
+        assertCurrent,
+      });
+    });
+  }
+
+  /** A terminal report may finish accepted work; it cannot select or redial a new call. */
+  captureAcceptedCallCompletion(identity: VoiceCallAcceptedRecoveryIdentity) {
+    return this.withAcceptedCallRecoverySelection(identity, async (selection) => {
+      if (selection.kind === "not-retained") {
+        return undefined;
+      }
+      const call = selection.call;
+      const signal = this.executionLifetime.signal;
+      const assertCurrent = () => {
+        signal.throwIfAborted();
+        if (this.closing) {
+          throw new Error("Voice call settlement owner is stopping");
+        }
+      };
+      assertCurrent();
+      return Object.freeze({
+        callerId: (call.direction === "inbound" ? call.from : call.to).trim() || undefined,
+        signal,
+        assertCurrent,
+      });
+    });
   }
 
   /** Resolve a status record from active state or the retained event store. */

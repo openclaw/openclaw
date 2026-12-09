@@ -2,6 +2,7 @@
 // requester metadata used by delivery policies and media roots.
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import { resolveSessionAgentId } from "../../agents/agent-scope.js";
+import type { RequesterOrigin } from "../../agents/requester-origin.js";
 import { normalizeChatType } from "../../channels/chat-type.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { parseSessionDeliveryRoute } from "../../routing/session-key.js";
@@ -51,6 +52,8 @@ export type OutboundSessionContext = {
   agentId?: string;
   /** Originating account id used for requester-scoped group policy resolution. */
   requesterAccountId?: string;
+  /** Original accepted input; delivery consumes it only as a restriction. */
+  requesterOrigin?: RequesterOrigin;
   /** Originating sender id used for sender-scoped outbound media policy. */
   requesterSenderId?: string;
   /** Originating sender display name for name-keyed sender policy matching. */
@@ -70,6 +73,7 @@ export function buildOutboundSessionContext(params: {
   isGroup?: boolean | null;
   agentId?: string | null;
   requesterAccountId?: string | null;
+  requesterOrigin?: RequesterOrigin;
   requesterSenderId?: string | null;
   requesterSenderName?: string | null;
   requesterSenderUsername?: string | null;
@@ -98,6 +102,7 @@ export function buildOutboundSessionContext(params: {
     ? resolveSessionAgentId({ sessionKey: key, config: params.cfg, agentId: explicitAgentId })
     : explicitAgentId;
   const context: OutboundSessionContext = {
+    ...(params.requesterOrigin ? { requesterOrigin: params.requesterOrigin } : {}),
     ...(key ? { key } : {}),
     ...(policyKey ? { policyKey } : {}),
     ...(conversationType ? { conversationType } : {}),

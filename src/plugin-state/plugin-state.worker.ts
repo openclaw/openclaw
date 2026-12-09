@@ -1,5 +1,6 @@
 import { err, ok } from "@openclaw/normalization-core/result";
 import { requestSessionEntriesCurrentAdmission } from "../config/sessions/session-entry-current-admission.worker.js";
+import { operatorApprovalPublication } from "../gateway/operator-approval-store.publication.js";
 import { getDatabaseEngineInput } from "../infra/database-engine/context.js";
 import { executeSqliteQuerySync, iterateSqliteQuerySync } from "../infra/kysely-sync.js";
 import { isPostgresSqlConnection } from "../infra/sql-connection.js";
@@ -12,6 +13,10 @@ import type {
 } from "../state/openclaw-state-db-contract.js";
 import { hasOpenClawStateTablesBeyondStartupCheckpoint } from "../state/openclaw-state-db-schema-helpers.js";
 import { runOpenClawStateWriteTransaction } from "../state/openclaw-state-db.js";
+import {
+  acceptServiceCallInDatabase,
+  settleServiceCallInDatabase,
+} from "./plugin-state-accepted-call.worker.js";
 import type {
   PluginStateOperationCommit,
   PluginStateOperationInput,
@@ -326,6 +331,55 @@ export function executePluginStateCommand(
             );
             admit("commit");
             return result;
+          },
+          { ...options, database },
+        ),
+      );
+    } catch (error) {
+      return failure(error);
+    }
+  }
+  if (command.type === "pluginState.settleServiceCall") {
+    try {
+      const database = openDatabase();
+      admit("transaction");
+      return ok(
+        runOpenClawStateWriteTransaction(
+          (store) => {
+            const result = withPluginStateWorkerReceipt(store.db, submitted, () =>
+              settleServiceCallInDatabase(store, command.input),
+            );
+            admit("commit");
+            return result;
+          },
+          { ...options, database },
+        ),
+      );
+    } catch (error) {
+      return failure(error);
+    }
+  }
+  if (command.type === "pluginState.acceptServiceCall") {
+    try {
+      const database = openDatabase();
+      admit("transaction");
+      return ok(
+        runOpenClawStateWriteTransaction(
+          (store) => {
+            const result = withPluginStateWorkerReceipt(
+              store.db,
+              submitted,
+              () =>
+                operatorApprovalPublication.capture(store.db, () =>
+                  acceptServiceCallInDatabase(store, command.input),
+                ),
+              (captured) => ({
+                approvalFacts: operatorApprovalPublication.bound(captured.receipt),
+                consumedServiceCallApproval: captured.result.consumedApproval,
+              }),
+            );
+            admit("commit");
+            return result.result;
           },
           { ...options, database },
         ),

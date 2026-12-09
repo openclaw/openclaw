@@ -12,6 +12,7 @@ import { normalizeInputProvenance } from "../sessions/input-provenance.js";
 import { INTERNAL_MESSAGE_CHANNEL } from "../utils/message-channel-constants.js";
 import { normalizeMessageChannel } from "../utils/message-channel-core.js";
 import {
+  resolveConversationRestrictionToolPolicy,
   resolveGroupToolPolicy,
   resolveInheritedToolPolicyForSession,
   resolveSubagentToolPolicyForSession,
@@ -48,6 +49,7 @@ type RequesterToolPolicyResolution = {
   /** Diagnostic fact identifying whether policy came from live ingress or delegated state. */
   requesterPolicySource: RequesterToolPolicySource;
   groupPolicy?: SandboxToolPolicy;
+  sourceRestrictionPolicies?: readonly SandboxToolPolicy[];
   senderPolicy?: SandboxToolPolicy;
   subagentPolicy?: SandboxToolPolicy;
   inheritedToolPolicy?: SandboxToolPolicy;
@@ -58,6 +60,15 @@ type RequesterToolPolicyResolution = {
   delegatedToolPolicy?: DelegatedToolPolicy;
   inheritedToolPolicySource?: "sender";
 };
+
+export function resolveRequesterRestrictionPolicies(params: {
+  config?: OpenClawConfig;
+  requesterOrigin?: RequesterOrigin;
+}): readonly SandboxToolPolicy[] {
+  return (params.requesterOrigin?.conversationRestrictions ?? [])
+    .map((facts) => resolveConversationRestrictionToolPolicy(params.config, facts))
+    .filter((policy): policy is SandboxToolPolicy => policy !== undefined);
+}
 
 type SenderPolicyMode = "always" | "when-sender-id" | "never";
 
@@ -386,6 +397,7 @@ export function resolveRequesterToolPolicies(
   const groupPolicy = resolveCurrentRequesterPolicy
     ? resolveRequesterConversationToolPolicy(params)
     : undefined;
+  const sourceRestrictionPolicies = resolveRequesterRestrictionPolicies(params);
   const senderPolicy =
     resolveCurrentRequesterPolicy && shouldResolveSenderPolicy
       ? resolveSenderToolPolicy({
@@ -406,6 +418,7 @@ export function resolveRequesterToolPolicies(
       delegated: true,
       requesterPolicySource: delegatedPolicy.source,
       groupPolicy,
+      sourceRestrictionPolicies,
       senderPolicy,
       subagentPolicy,
       inheritedToolPolicy: delegatedPolicy.policy,
@@ -434,6 +447,7 @@ export function resolveRequesterToolPolicies(
     delegated: false,
     requesterPolicySource: "current-request",
     groupPolicy,
+    sourceRestrictionPolicies,
     senderPolicy,
     inheritedToolPolicySource:
       inheritedEnvelope?.inheritedToolPolicySource ??

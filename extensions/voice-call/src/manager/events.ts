@@ -336,9 +336,35 @@ async function processEventInQueue(
         ...(callback ? buildCallbackMetadata(callback, effectiveConfig) : {}),
       },
     };
+    if (event.direction === "inbound" && ctx.providerAdmission && ctx.acceptedCalls) {
+      const predecessor = callback
+        ? await ctx.acceptedCalls.lookupCall(callback.callId)
+        : undefined;
+      if (!ctx.providerAdmission.isAuthenticatedEvent(event) || (callback && !predecessor)) {
+        // Preserve the carrier call and its history, but never reinterpret an
+        // unbound legacy callback as independently authorized model work.
+        log.warn(
+          "Provider/requester custody is unavailable; recover the accepted call through an authenticated admission.",
+        );
+      } else {
+        const receipt = await ctx.providerAdmission.acceptProviderCall(event, {
+          identity: { callId, placementOperationId: crypto.randomUUID() },
+          agentId,
+          sessionKey: call.sessionKey!,
+          ...(predecessor ? { predecessor } : {}),
+        });
+        call.callId = receipt.identity.callId;
+        call.agentId = receipt.target.agentId;
+        call.sessionKey = receipt.target.sessionKey;
+        call.metadata = {
+          ...call.metadata,
+          placementOperationId: receipt.identity.placementOperationId,
+        };
+      }
+    }
     await persistCallRecord(ctx.storePath, call, ctx.stateRuntime);
-    ctx.activeCalls.set(callId, call);
-    ctx.providerCallIdMap.set(providerCallId, callId);
+    ctx.activeCalls.set(call.callId, call);
+    ctx.providerCallIdMap.set(providerCallId, call.callId);
     log.info(`Created ${event.direction} call record: ${callId} caller=${redactIdentifier(from)}`);
     // Normalize event to internal ID for downstream consumers.
     event.callId = call.callId;

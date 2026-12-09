@@ -6,6 +6,7 @@ import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import { formatErrorMessage } from "openclaw/plugin-sdk/error-runtime";
 import { readRegularFile } from "openclaw/plugin-sdk/file-access-runtime";
 import { MAX_TCP_PORT } from "openclaw/plugin-sdk/number-runtime";
+import { withVoiceCallCliStateOwner } from "openclaw/plugin-sdk/realtime-voice";
 import {
   isRecord,
   normalizeOptionalLowercaseString,
@@ -155,7 +156,13 @@ async function runWithStandaloneRuntime(
   createRuntime: () => Promise<VoiceCallRuntime>,
   run: (ensureRuntime: () => Promise<VoiceCallRuntime>, signal?: AbortSignal) => Promise<void>,
   interruptGateway = false,
+  admitSource = false,
 ): Promise<void> {
+  if (admitSource) {
+    return withVoiceCallCliStateOwner(() =>
+      runWithStandaloneRuntime(createRuntime, run, interruptGateway),
+    );
+  }
   let runtime: Promise<VoiceCallRuntime> | undefined;
   const interrupted = createDeferred();
   const cancellation = new AbortController();
@@ -240,11 +247,18 @@ export function registerVoiceCallCli(params: {
   const managerAction = (
     command: Pick<
       Parameters<typeof runGatewayManagerCommand>[0],
-      "gatewayCall" | "managerFallback" | "failureLabel" | "resolveGatewayPayload"
+      | "gatewayCall"
+      | "managerFallback"
+      | "failureLabel"
+      | "resolveGatewayPayload"
+      | "acceptedCallId"
     >,
   ) =>
-    runWithStandaloneRuntime(createRuntime, (ensureRuntime) =>
-      runGatewayManagerCommand({ config, ensureRuntime, ...command }),
+    runWithStandaloneRuntime(
+      createRuntime,
+      (ensureRuntime) => runGatewayManagerCommand({ config, ensureRuntime, ...command }),
+      false,
+      Boolean(command.acceptedCallId),
     );
 
   root
@@ -280,52 +294,57 @@ export function registerVoiceCallCli(params: {
         yes?: boolean;
         json?: boolean;
       }) =>
-        runWithStandaloneRuntime(createRuntime, async (ensureRuntime) => {
-          const setup = buildSetupStatus(config, coreConfig);
-          if (!setup.ok) {
-            if (options.json) {
-              writeCliJson({ ok: false, setup });
-            } else {
-              writeSetupStatus(setup);
-            }
-            process.exitCode = 1;
-            return;
-          }
-          if (!options.to || !options.yes) {
-            if (options.json) {
-              writeCliJson({
-                ok: true,
-                setup,
-                liveCall: false,
-                ...(options.to ? { wouldCall: options.to } : {}),
-              });
-            } else {
-              writeSetupStatus(setup);
-              if (options.to) {
-                writeCliLine("live-call: dry run for %s (add --yes to place it)", options.to);
+        runWithStandaloneRuntime(
+          createRuntime,
+          async (ensureRuntime) => {
+            const setup = buildSetupStatus(config, coreConfig);
+            if (!setup.ok) {
+              if (options.json) {
+                writeCliJson({ ok: false, setup });
               } else {
-                writeCliLine("live-call: skipped (pass --to and --yes to place one)");
+                writeSetupStatus(setup);
               }
+              process.exitCode = 1;
+              return;
             }
-            return;
-          }
-          const callId = await initiateVoiceCall({
-            ensureRuntime,
-            config,
-            method: "voicecall.start",
-            to: options.to,
-            message: options.message,
-            mode: options.mode,
-            defaultMode: "notify",
-            failureMessage: "smoke call failed",
-          });
-          if (options.json) {
-            writeCliJson({ ok: true, setup, liveCall: true, callId });
-            return;
-          }
-          writeSetupStatus(setup);
-          writeCliLine("live-call: started %s", callId);
-        }),
+            if (!options.to || !options.yes) {
+              if (options.json) {
+                writeCliJson({
+                  ok: true,
+                  setup,
+                  liveCall: false,
+                  ...(options.to ? { wouldCall: options.to } : {}),
+                });
+              } else {
+                writeSetupStatus(setup);
+                if (options.to) {
+                  writeCliLine("live-call: dry run for %s (add --yes to place it)", options.to);
+                } else {
+                  writeCliLine("live-call: skipped (pass --to and --yes to place one)");
+                }
+              }
+              return;
+            }
+            const callId = await initiateVoiceCall({
+              ensureRuntime,
+              config,
+              method: "voicecall.start",
+              to: options.to,
+              message: options.message,
+              mode: options.mode,
+              defaultMode: "notify",
+              failureMessage: "smoke call failed",
+            });
+            if (options.json) {
+              writeCliJson({ ok: true, setup, liveCall: true, callId });
+              return;
+            }
+            writeSetupStatus(setup);
+            writeCliLine("live-call: started %s", callId);
+          },
+          false,
+          Boolean(options.to && options.yes),
+        ),
     );
 
   const callAction =
@@ -337,18 +356,23 @@ export function registerVoiceCallCli(params: {
       brief?: string;
       briefFile?: string;
     }) =>
-      runWithStandaloneRuntime(createRuntime, async (ensureRuntime) => {
-        const callId = await initiateVoiceCall({
-          ensureRuntime,
-          config,
-          method,
-          brief: await readCliBrief(options),
-          to: options.to,
-          message: options.message,
-          mode: options.mode,
-        });
-        writeCliJson({ callId });
-      });
+      runWithStandaloneRuntime(
+        createRuntime,
+        async (ensureRuntime) => {
+          const callId = await initiateVoiceCall({
+            ensureRuntime,
+            config,
+            method,
+            brief: await readCliBrief(options),
+            to: options.to,
+            message: options.message,
+            mode: options.mode,
+          });
+          writeCliJson({ callId });
+        },
+        false,
+        true,
+      );
 
   for (const name of ["call", "start"] as const) {
     const command = root.command(name);
@@ -400,8 +424,10 @@ export function registerVoiceCallCli(params: {
             resolveGatewayPayload: (payload) =>
               pollContinueGateway(payload, continueTimeoutMs, signal),
             managerFallback: (manager) => manager.continueCall(options.callId, options.message),
+            acceptedCallId: options.callId,
             failureLabel: "continue",
           }),
+        true,
         true,
       );
     });
@@ -419,6 +445,7 @@ export function registerVoiceCallCli(params: {
             message: options.message,
           }),
         managerFallback: (manager) => manager.speak(options.callId, options.message),
+        acceptedCallId: options.callId,
         failureLabel: "speak",
       }),
     );

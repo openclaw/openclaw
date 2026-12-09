@@ -5,6 +5,10 @@ import { ErrorCodes, errorShape } from "openclaw/plugin-sdk/gateway-runtime";
 import { resolveGlobalSingleton } from "openclaw/plugin-sdk/global-singleton";
 import { resolveTimerTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import type { PluginServiceSchedulerV1 } from "openclaw/plugin-sdk/plugin-entry";
+import {
+  resolvePluginServiceAcceptedCallWork,
+  type PluginServiceAcceptedCallWork,
+} from "openclaw/plugin-sdk/realtime-voice";
 import { normalizeAgentId, parseAgentSessionKey } from "openclaw/plugin-sdk/routing";
 import { resolvePluginServiceScheduler } from "openclaw/plugin-sdk/runtime";
 import {
@@ -62,6 +66,7 @@ function isCliOnlyProcess(): boolean {
 const VOICE_CALL_RUNTIME_COORDINATOR_KEY = Symbol.for("openclaw.voice-call.runtimeCoordinator");
 
 type VoiceCallRuntimeRegistration = {
+  acceptedCalls?: Promise<PluginServiceAcceptedCallWork>;
   scheduler?: PluginServiceSchedulerV1;
   runInServiceContext?: <T>(run: () => T) => T;
   serviceHealth?: Parameters<
@@ -110,17 +115,20 @@ export default definePluginEntry({
           );
         }
         try {
-          runtimePromise ??= createVoiceCallRuntime({
-            scheduler,
-            config,
-            coreConfig: api.config,
-            agentRuntime: api.runtime.agent,
-            stateRuntime: api.runtime.state,
-            ttsRuntime: api.runtime.tts,
-            deliveryRuntime: api.runtime,
-            runInServiceContext: runtimeRegistration.runInServiceContext,
-            logger: api.logger,
-          });
+          runtimePromise ??= (async () =>
+            createVoiceCallRuntime({
+              acceptedCalls: await (runtimeRegistration.acceptedCalls ??=
+                resolvePluginServiceAcceptedCallWork("voicecall")),
+              scheduler,
+              config,
+              coreConfig: api.config,
+              agentRuntime: api.runtime.agent,
+              stateRuntime: api.runtime.state,
+              ttsRuntime: api.runtime.tts,
+              deliveryRuntime: api.runtime,
+              runInServiceContext: runtimeRegistration.runInServiceContext,
+              logger: api.logger,
+            }))();
           const runtime = await runtimePromise;
           if (runtimeRegistration.scheduler !== scheduler || scheduler.signal.aborted) {
             throw new VoiceCallRuntimeLifecycleError("Voice call service is no longer running");
@@ -139,7 +147,12 @@ export default definePluginEntry({
     const continueOperations = new Map<string, VoiceCallContinueOperationResultPayload>();
     const continueCoreConfig = api.config;
     const ensureRuntime = () => (runtimeCoordinator.current ?? runtimeRegistration).ensureRuntime();
-    const commands = createVoiceCallCommandService(ensureRuntime);
+    const commands = createVoiceCallCommandService(
+      ensureRuntime,
+      () =>
+        (runtimeCoordinator.current ?? runtimeRegistration).acceptedCalls ??
+        resolvePluginServiceAcceptedCallWork("voicecall"),
+    );
     // A call's turns start later on carrier webhooks that no longer know who placed it.
     const resolveCreation = (params: {
       client?: GatewayRequestHandlerOptions["client"];
@@ -568,12 +581,16 @@ export default definePluginEntry({
 
     api.registerService({
       id: "voicecall",
-      apiVersion: 2,
+      apiVersion: 3,
       start: (ctx) => {
         if (isCliOnlyProcess()) {
           return;
         }
         runtimeRegistration.scheduler = ctx.scheduler;
+        runtimeRegistration.acceptedCalls = resolvePluginServiceAcceptedCallWork(
+          "voicecall",
+          ctx.sessionWork,
+        );
         const serviceContext = AsyncLocalStorage.snapshot();
         runtimeRegistration.runInServiceContext = (run) => serviceContext(run);
         runtimeRegistration.serviceHealth = ctx.serviceHealth;
@@ -603,6 +620,7 @@ export default definePluginEntry({
         } finally {
           runtimePromise = undefined;
           runtimeRegistration.runInServiceContext = undefined;
+          runtimeRegistration.acceptedCalls = undefined;
           runtimeRegistration.serviceHealth = undefined;
         }
       },

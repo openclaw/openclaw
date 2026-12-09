@@ -540,6 +540,7 @@ export function enqueueSessionEventForHost(
         ...resolveSessionEventReplyOptions(options),
         operatorAuthority: options.scheduledAutomation?.operatorAuthority ?? operatorAuthority,
         admittedSessionSettings: settings,
+        conversationRestrictions: target.conversationRestrictions,
         toolsAllow,
         onDeliberateSilentTerminalReply: () => {
           deliverySuppressionReason = "silent";

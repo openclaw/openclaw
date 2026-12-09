@@ -1433,6 +1433,7 @@ export const databaseWorkerCoreTestFiles = [
   "src/plugin-state/plugin-state-store.runtime.test.ts",
   "test/e2e/qa-lab/runtime/gateway-tls-pinning.test.ts",
   "src/plugin-state/plugin-state-operation.test.ts",
+  "src/plugin-state/plugin-state-accepted-call.test.ts",
   "src/plugin-state/plugin-state-worker.test.ts",
   "src/plugin-state/plugin-state-publication.reconciliation.test.ts",
   "src/plugin-state/plugin-state-native-binding-facts.test.ts",

@@ -7,6 +7,58 @@ const append = (filePath, value) => {
 export default {
   id: "qa-voice-call-runtime",
   register(api, sendReceipt) {
+    // This fixture observes receipts issued by the actual voice service. It never
+    // creates a receipt, supplies requester facts, or turns a locator into authority.
+    api.registerGatewayMethod("qa.voiceCall.custody", async ({ params, respond }) => {
+      const coordinator = globalThis[Symbol.for("openclaw.voice-call.runtimeCoordinator")];
+      const runtime = await coordinator?.current?.ensureRuntime();
+      const manager = runtime?.manager;
+      const callId = typeof params?.callId === "string" ? params.callId : "";
+      const accepted = manager?.acceptedCalls;
+      if (!callId || !accepted) {
+        respond(false, undefined, {
+          code: "UNAVAILABLE",
+          message: "Voice Call accepted-work owner unavailable",
+        });
+        return;
+      }
+      const identity = await accepted.lookupCall(callId);
+      if (!identity) {
+        respond(true, { status: "missing" });
+        return;
+      }
+      if (params?.dropLocator === true) {
+        const call = manager.getCall(callId);
+        if (!call) {
+          throw new Error("Voice Call fixture cannot change an inactive call");
+        }
+        await manager.updateCallMetadata(
+          call,
+          (metadata) => {
+            const { placementOperationId: _locator, ...retained } = metadata ?? {};
+            return retained;
+          },
+          { persist: true },
+        );
+      }
+      const outstanding = await accepted.enumerateOutstanding();
+      const selected = await manager.withAcceptedCallRecoverySelection(identity, async (row) => ({
+        retention: row.kind,
+        providerCallId: row.call?.providerCallId,
+        placementLocator: row.call?.metadata?.placementOperationId,
+        sessionKey: row.call?.sessionKey,
+      }));
+      respond(true, {
+        status: "accepted",
+        identity,
+        ...selected,
+        outstanding: outstanding.some(
+          (row) =>
+            row.callId === identity.callId &&
+            row.placementOperationId === identity.placementOperationId,
+        ),
+      });
+    });
     api.registerRealtimeVoiceProvider({
       id: "qa-voice-call-realtime",
       label: "QA Voice Call Realtime",

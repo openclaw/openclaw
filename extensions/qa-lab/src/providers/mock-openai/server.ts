@@ -396,6 +396,19 @@ async function buildResponsesPayload(
   if (options.requestKind === "compaction-summary") {
     return buildCompactionSummaryEvents(allInputText, options.compactionSummaryFaultMode);
   }
+  const voiceFreeze = /\bvoice_custody_freeze=([a-z0-9-]{1,64})\b/u.exec(currentPrompt)?.[1];
+  if (voiceFreeze) {
+    if (!hasCompletedToolOutput) {
+      return buildToolCallEventsWithArgs("read", { path: "QA_KICKOFF_TASK.md" });
+    }
+    if (completedToolName === "read") {
+      return buildToolCallEventsWithArgs("write", {
+        path: `voice-custody-${voiceFreeze}.txt`,
+        content: `${voiceFreeze}\n`,
+      });
+    }
+    return buildAssistantEvents(`VOICE-CUSTODY-FROZEN-DONE ${toolOutput}`);
+  }
   const automationScenarioTurn = planAutomationScenarioTurn({
     prompt,
     input,

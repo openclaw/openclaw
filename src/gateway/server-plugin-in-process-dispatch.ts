@@ -24,6 +24,7 @@ import {
   readOperatorToolGatewayAuthority,
   runOutsideOperatorToolGatewayAuthority,
 } from "./operator-tool-gateway-authority.js";
+import { preparePluginSessionWorkIsolatedCompletionRequest } from "./plugin-session-work-authority.js";
 import {
   dispatchGatewayRequestInProcessRaw,
   type GatewayMethodDispatchResponse,
@@ -62,7 +63,10 @@ export async function prepareInProcessAgentExecution(input: PrepareInProcessAgen
         },
         params.sessionRun,
       )
-    : { agentId: params.agentId };
+    : (preparePluginSessionWorkIsolatedCompletionRequest(
+        params.agentId,
+        params.pluginRuntimeOwnerId,
+      ) ?? { agentId: params.agentId });
   const resolved = resolveInProcessGatewayDispatch("agent", requestParams, {
     agentRunTracking: "plugin_subagent",
     pluginRuntimeOwnerId: params.pluginRuntimeOwnerId,

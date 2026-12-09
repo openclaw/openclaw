@@ -1,11 +1,17 @@
 import { toUSVString } from "node:util";
 import { serialize } from "node:v8";
+import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { err, ok, type Result } from "@openclaw/normalization-core/result";
 import { assertSessionEntriesCurrentAdmission } from "../config/sessions/session-entry-current-admission.js";
 import type {
   SessionEntryCurrentCheck,
   SessionEntriesCurrentCheck,
 } from "../config/sessions/session-entry-current.types.js";
+import { operatorApprovalPublication } from "../gateway/operator-approval-store.publication.js";
+import type {
+  ExecApprovalPreparedConsumption,
+  OperatorApprovalRecord,
+} from "../gateway/operator-approval-store.types.js";
 import { assertStateDatabaseReadAllowed } from "../infra/gateway-state-owner.js";
 import { hasSqliteDatabaseSchemaAdmissionForIdentity } from "../infra/sqlite-database-admission.js";
 import {
@@ -16,6 +22,8 @@ import type {
   SqliteWorkerAdmissionFactory,
   SqliteWorkerAdmissionRequest,
 } from "../infra/sqlite-worker-operation-admission.js";
+import { observeSqliteWorkerCommittedFacts } from "../infra/sqlite-worker-operation-admission.js";
+import { observeSqliteWorkerAdmissionFinish } from "../infra/sqlite-worker-operation-settlement.js";
 import { runPluginSharedStateWork } from "../plugins/plugin-shared-state-admission.js";
 import { isArtifactPreservingStateRead } from "../state/artifact-preserving-state-reads.js";
 import { openClawStateDatabaseCache } from "../state/openclaw-state-db-cache.js";
@@ -452,10 +460,14 @@ async function executeAdmitted<Key extends keyof PluginStateWorkerOperations>(
       assertActive?.();
       return result === undefined ? missing() : result;
     }
+    let commitAdmitted = false;
     const assertWriteCurrent = (request: SqliteWorkerAdmissionRequest) => {
       context.admission.assertCurrent();
       assertAdmission?.();
       assertSessionEntriesCurrentAdmission(request, currentEntries);
+      if (request.stage === "commit") {
+        commitAdmitted = true;
+      }
     };
     const baseAdmission: SqliteWorkerAdmissionFactory =
       command.type === "pluginState.replaceEntry"
@@ -480,17 +492,39 @@ async function executeAdmitted<Key extends keyof PluginStateWorkerOperations>(
         : createSqliteWorkerWriteAdmission(assertWriteCurrent, [databasePath]);
     // Writable operations, including comparison observations, must share the
     // host lifecycle owner before dispatch so sibling maintenance cannot overtake them.
+    const pluginPublicationAdmission = withPluginStatePublication(
+      baseAdmission,
+      context,
+      preparePluginStateReceiptInput(typedCommand),
+      onCommitted,
+      writeScope,
+      effect,
+    );
+    const createAdmission: SqliteWorkerAdmissionFactory =
+      typedCommand.type === "pluginState.acceptServiceCall"
+        ? (request) => {
+            const retained = pluginPublicationAdmission(request);
+            const approvals = operatorApprovalPublication.begin({
+              identity: context.admission.identity.key,
+              assertCurrent: context.assertPublicationCurrent ?? context.admission.assertCurrent,
+            });
+            observeSqliteWorkerCommittedFacts(retained.admission, ({ facts }) => {
+              approvals.committed(isRecord(facts) ? facts.approvalFacts : undefined);
+            });
+            observeSqliteWorkerAdmissionFinish(retained.admission, () => {
+              const confirmed = retained.admission.settlement?.kind === "completed";
+              approvals.finish(
+                confirmed,
+                confirmed && !retained.admission.committed && !commitAdmitted,
+              );
+            });
+            return retained;
+          }
+        : pluginPublicationAdmission;
     const result = await runOpenClawStateWorkerOperation(context, operation, {
       signal,
       assertCurrent: assertAdmission,
-      createAdmission: withPluginStatePublication(
-        baseAdmission,
-        context,
-        preparePluginStateReceiptInput(typedCommand),
-        onCommitted,
-        writeScope,
-        effect,
-      ),
+      createAdmission,
       existingOnly: existingOnly !== undefined,
     });
     if (result === undefined && existingOnly) {
@@ -545,6 +579,52 @@ export function executePluginStateOperationInWorker(
     },
   );
 }
+
+/** Core-only effect composition; the live approval waiter never crosses the worker boundary. */
+export function acceptPluginServiceCallInWorker(
+  params: Omit<Input<"pluginState.acceptServiceCall">, "approval"> & {
+    approval?: ExecApprovalPreparedConsumption;
+  },
+) {
+  const {
+    env,
+    assertActive,
+    assertCurrent,
+    sessionEntryCurrent,
+    signal,
+    approval,
+    context: supplied,
+    ...input
+  } = params;
+  const context = supplied ?? captureOpenClawStateWorkerContext({ env });
+  if (approval && approval.databasePath !== context.admission.databasePath) {
+    throw new Error("Call approval and receipt must use the same physical state owner");
+  }
+  const assertAdmission = () => {
+    approval?.assertCurrent();
+    assertCurrent?.();
+  };
+  assertAdmission();
+  return execute(
+    { env, assertActive, sessionEntryCurrent, context, signal },
+    {
+      type: "pluginState.acceptServiceCall",
+      input: { ...input, ...(approval ? { approval: approval.input } : {}) },
+    },
+    undefined,
+    {
+      assertCurrent: assertAdmission,
+      onCommitted(facts) {
+        if (approval && isRecord(facts) && facts.consumedServiceCallApproval) {
+          // This callback receives only the paired core command's native commit receipt.
+          approval.markCommitted(facts.consumedServiceCallApproval as OperatorApprovalRecord);
+        }
+      },
+    },
+  );
+}
+
+export const settlePluginServiceCallInWorker = createOperation("pluginState.settleServiceCall");
 
 function createOperation<Key extends keyof PluginStateWorkerOperations>(
   type: Key,

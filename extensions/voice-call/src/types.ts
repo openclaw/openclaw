@@ -218,6 +218,8 @@ export type GetCallStatusResult = {
 };
 
 export type OutboundCallOptions = {
+  /** Host-issued placement borrow; never accepted from Gateway/tool JSON. */
+  acceptedPlacement?: import("openclaw/plugin-sdk/realtime-voice").AcceptedCallPlacement;
   /** Task, facts and permissions for this call only. */
   brief?: CallBrief;
   /** Message to speak when call connects */

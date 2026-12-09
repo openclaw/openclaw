@@ -5,6 +5,11 @@ import {
   resolveGroupToolPolicy,
 } from "../agents/agent-tools.policy.js";
 import { resolvePathFromInput } from "../agents/path-policy.js";
+import type { RequesterOrigin } from "../agents/requester-origin.js";
+import {
+  resolveRequesterConversationToolPolicy,
+  resolveRequesterRestrictionPolicies,
+} from "../agents/requester-tool-policy.js";
 import { resolveManagedMediaRoot } from "../agents/sandbox-paths.js";
 import { resolveSenderToolPolicy } from "../agents/sender-tool-policy.js";
 import { resolveEffectiveToolFsRootExpansionAllowed } from "../agents/tool-fs-policy.js";
@@ -12,6 +17,7 @@ import { isToolAllowedByPolicies } from "../agents/tool-policy-match.js";
 import { captureAgentWorkspaceOutboundMedia } from "../agents/workspace-access.js";
 import { resolveWorkspaceRoot } from "../agents/workspace-dir.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
+import { readPluginSessionWorkAuthority } from "../gateway/plugin-session-work-authority.js";
 import type { OpenResult } from "../infra/fs-safe.js";
 import { isPathInside } from "../infra/path-guards.js";
 import { resolveConfigDir } from "../utils.js";
@@ -34,6 +40,7 @@ export type HostOutboundMediaAccess = OutboundMediaAccess & {
 };
 
 type OutboundHostMediaPolicyContext = {
+  requesterOrigin?: RequesterOrigin;
   sessionKey?: string;
   messageProvider?: string;
   groupId?: string | null;
@@ -159,6 +166,34 @@ function resolveAgentScopedMediaAccess(
     agentPolicy,
     groupPolicy,
     senderPolicy,
+    ...(readPluginSessionWorkAuthority()?.toolConstraints ?? []).map((allow) => ({
+      allow: [...allow],
+    })),
+    ...(params.requesterOrigin
+      ? [
+          resolveRequesterConversationToolPolicy({
+            config: params.cfg,
+            requesterOrigin: params.requesterOrigin,
+          }),
+          resolveSenderToolPolicy({
+            config: params.cfg,
+            agentId: params.agentId,
+            ...params.requesterOrigin,
+          }),
+          ...resolveRequesterRestrictionPolicies({
+            config: params.cfg,
+            requesterOrigin: params.requesterOrigin,
+          }),
+        ]
+      : []),
+    ...(readPluginSessionWorkAuthority()?.voiceCallerRestrictions ?? []).map((restriction) =>
+      resolveSenderToolPolicy({
+        config: params.cfg,
+        agentId: params.agentId,
+        messageProvider: "voice",
+        senderId: restriction.senderId,
+      }),
+    ),
   ]);
   const registeredMedia = resolvedWorkspaceDir
     ? captureAgentWorkspaceOutboundMedia(resolvedWorkspaceDir)

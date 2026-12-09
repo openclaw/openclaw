@@ -3,9 +3,88 @@ import { normalizeChatType, type ChatType } from "../channels/chat-type.js";
 import { normalizeAccountId, normalizeOptionalAccountId } from "../routing/account-id.js";
 import { normalizeMessageChannel } from "../utils/message-channel-core.js";
 
+/** Verified conversation selectors. These may only narrow current tool policy. */
+export type ConversationRestrictionFacts = Readonly<{
+  messageProvider: string;
+  accountId?: string;
+  groupId: string;
+  groupChannel?: string;
+  groupSpace?: string;
+  groupIsThread?: boolean;
+  parentGroupId?: string;
+  parentGroupChannel?: string;
+}>;
+
+/** Strict private persistence/ingress shape; there are deliberately no principal fields. */
+export function decodeConversationRestrictionFacts(
+  value: unknown,
+): readonly ConversationRestrictionFacts[] | undefined {
+  if (value === undefined) {
+    return undefined;
+  }
+  if (!Array.isArray(value) || value.length > 16) {
+    throw new Error("Invalid conversation restrictions");
+  }
+  const allowed = new Set([
+    "messageProvider",
+    "accountId",
+    "groupId",
+    "groupChannel",
+    "groupSpace",
+    "groupIsThread",
+    "parentGroupId",
+    "parentGroupChannel",
+  ]);
+  return Object.freeze(
+    value.map((entry) => {
+      if (!isRecord(entry) || Object.keys(entry).some((key) => !allowed.has(key))) {
+        throw new Error("Invalid conversation restriction fields");
+      }
+      for (const [key, field] of Object.entries(entry)) {
+        if (key === "groupIsThread") {
+          if (typeof field !== "boolean") {
+            throw new Error("Invalid conversation thread restriction");
+          }
+        } else if (typeof field !== "string" || !field.trim() || field.length > 1024) {
+          throw new Error("Invalid conversation restriction selector");
+        }
+      }
+      if (typeof entry.messageProvider !== "string" || typeof entry.groupId !== "string") {
+        throw new Error("Conversation restriction requires its channel and group");
+      }
+      const messageProvider = normalizeMessageChannel(entry.messageProvider);
+      if (!messageProvider) {
+        throw new Error("Conversation restriction channel is unavailable");
+      }
+      return Object.freeze({
+        messageProvider,
+        groupId: entry.groupId,
+        ...(typeof entry.accountId === "string" ? { accountId: entry.accountId } : {}),
+        ...(typeof entry.groupChannel === "string" ? { groupChannel: entry.groupChannel } : {}),
+        ...(typeof entry.groupSpace === "string" ? { groupSpace: entry.groupSpace } : {}),
+        ...(typeof entry.groupIsThread === "boolean" ? { groupIsThread: entry.groupIsThread } : {}),
+        ...(typeof entry.parentGroupId === "string" ? { parentGroupId: entry.parentGroupId } : {}),
+        ...(typeof entry.parentGroupChannel === "string"
+          ? { parentGroupChannel: entry.parentGroupChannel }
+          : {}),
+      });
+    }),
+  );
+}
+
+export function mergeConversationRestrictionFacts(
+  ...sources: Array<readonly ConversationRestrictionFacts[] | undefined>
+): readonly ConversationRestrictionFacts[] | undefined {
+  const entries = new Map(
+    sources.flatMap((source) => source ?? []).map((entry) => [JSON.stringify(entry), entry]),
+  );
+  return entries.size ? decodeConversationRestrictionFacts([...entries.values()]) : undefined;
+}
+
 /** Host-captured requester facts, independent of execution authority and agent grants. */
 export type RequesterOrigin = Readonly<{
   sessionKey: string;
+  conversationRestrictions?: readonly ConversationRestrictionFacts[];
   operatorProfileId?: string;
   /** Causal human retained across a selected-user delegation; null means no human origin. */
   delegatedCreatorProfileId?: string | null;
@@ -82,6 +161,7 @@ export function captureRequesterOrigin(
   const facts = source ?? params;
   const origin: RequesterOrigin = {
     sessionKey,
+    conversationRestrictions: facts.conversationRestrictions,
     operatorProfileId: facts.operatorProfileId,
     delegatedCreatorProfileId: facts.delegatedCreatorProfileId,
     messageProvider: normalizeMessageChannel(
@@ -136,6 +216,13 @@ export function decodeRequesterOrigin(value: unknown): RequesterOrigin | undefin
   const facts: { -readonly [K in keyof RequesterOrigin]: RequesterOrigin[K] } = {
     sessionKey: record.sessionKey,
   };
+  try {
+    facts.conversationRestrictions = decodeConversationRestrictionFacts(
+      record.conversationRestrictions,
+    );
+  } catch {
+    return undefined;
+  }
   if (record.operatorProfileId !== undefined && typeof record.operatorProfileId !== "string") {
     return undefined;
   }

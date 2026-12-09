@@ -13,6 +13,12 @@ const refs = z.strictObject({
   exact: z.array(boundedString).max(4096),
   wildcards: z.array(boundedString).max(256),
 });
+/** Shared private serializer for host-owned model restriction snapshots. */
+export const operatorRecoveryModelPolicySchema = z.strictObject({
+  models: z.array(z.strictObject({ provider: boundedString, model: boundedString })).max(4096),
+  allowed: refs,
+  denied: refs,
+});
 type RecoveryRolePolicy = Omit<GatewayOperatorRoleDefinition, "modelPolicy">;
 const recoveryRolePolicySchema: z.ZodType<RecoveryRolePolicy, RecoveryRolePolicy> =
   GatewayOperatorRoleDefinitionSchema.omit({ modelPolicy: true });
@@ -25,13 +31,7 @@ const handshakeRecoverySnapshotSchema = z.strictObject({
   assignedRole: boundedString.nullable(),
   githubLogin: boundedString.nullable(),
   rolePolicy: recoveryRolePolicySchema.optional(),
-  modelPolicy: z
-    .strictObject({
-      models: z.array(z.strictObject({ provider: boundedString, model: boundedString })).max(4096),
-      allowed: refs,
-      denied: refs,
-    })
-    .optional(),
+  modelPolicy: operatorRecoveryModelPolicySchema.optional(),
   grant: z.strictObject({ pluginId: boundedString, grantId: boundedString }).nullable(),
   aliasBindingIds: z.array(boundedString).max(256),
   authPolicy: z.strictObject({

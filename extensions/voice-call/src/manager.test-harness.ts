@@ -156,6 +156,7 @@ export async function createManagerHarness(
   configOverrides: Record<string, unknown> = {},
   provider = new FakeProvider(),
 ): Promise<{
+  config: ReturnType<typeof normalizeVoiceCallConfig>;
   manager: CallManager;
   provider: FakeProvider;
   storePath: string;
@@ -166,11 +167,12 @@ export async function createManagerHarness(
     fromNumber: "+15550000000",
     ...configOverrides,
   });
-  installVoiceCallStateRuntimeForTests();
+  const state = createVoiceCallStateRuntimeForTests();
+  setVoiceCallStateRuntime({ state });
   const storePath = createTestStorePath();
-  const manager = registerTestManagerCleanup(new CallManager(config, storePath));
+  const manager = registerTestManagerCleanup(new CallManager(config, storePath, undefined, state));
   await manager.initialize(provider, "https://example.com/voice/webhook");
-  return { manager, provider, storePath };
+  return { config, manager, provider, storePath };
 }
 
 export async function markCallAnswered(

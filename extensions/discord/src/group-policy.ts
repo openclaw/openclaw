@@ -83,21 +83,40 @@ function resolveDiscordPolicyScope(params: ChannelGroupContext): {
     return { tree: { scopes: {} }, path: [] };
   }
   const channels = guild.channels;
-  let channelKey = resolveDiscordChannelKey(channels, params);
-  if (channelKey !== params.groupId) {
-    // Resolved name keys bind to their channel id: the bound channel keeps its entry after a
-    // rename, and threads or other channels that share the name never select it.
-    const boundKey = params.groupId
-      ? findDiscordChannelPolicyKey(params.accountId, guildKey, params.groupId)
-      : undefined;
-    if (boundKey !== undefined && channels?.[boundKey]) {
-      channelKey = boundKey;
-    } else if (
-      channelKey !== undefined &&
-      getDiscordChannelPolicyBinding(params.accountId, guildKey, channelKey) !== undefined
-    ) {
-      channelKey = undefined;
+  const boundChannelKey = (candidate: {
+    groupId?: string | null;
+    groupChannel?: string | null;
+  }) => {
+    let channelKey = resolveDiscordChannelKey(channels, candidate);
+    if (channelKey !== candidate.groupId) {
+      // Resolved name keys bind to their channel id: the bound channel keeps its entry after a
+      // rename, and threads or other channels that share the name never select it.
+      const boundKey = candidate.groupId
+        ? findDiscordChannelPolicyKey(params.accountId, guildKey, candidate.groupId)
+        : undefined;
+      if (boundKey !== undefined && channels?.[boundKey]) {
+        channelKey = boundKey;
+      } else if (
+        channelKey !== undefined &&
+        getDiscordChannelPolicyBinding(params.accountId, guildKey, channelKey) !== undefined
+      ) {
+        channelKey = undefined;
+      }
     }
+    return channelKey;
+  };
+  let channelKey = boundChannelKey({
+    groupId: params.groupId,
+    groupChannel: params.groupIsThread ? undefined : params.groupChannel,
+  });
+  if (channelKey === undefined && params.groupIsThread && params.parentGroupId) {
+    channelKey = boundChannelKey({
+      groupId: params.parentGroupId,
+      groupChannel: params.parentGroupChannel,
+    });
+  }
+  if (channelKey === undefined && params.groupIsThread !== undefined && channels?.["*"]) {
+    channelKey = "*";
   }
   const channel = channelKey !== undefined ? channels?.[channelKey] : undefined;
   return {

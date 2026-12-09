@@ -17,6 +17,11 @@ import { readVisibleSessionTranscriptMessageEntries } from "openclaw/plugin-sdk/
 import { closeOpenClawAgentDatabasesAsync } from "openclaw/plugin-sdk/sqlite-runtime-testing";
 import { createOpenClawTestState, type OpenClawTestState } from "openclaw/plugin-sdk/test-state";
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
+import { bindAcceptedVoiceCallProvider } from "./accepted-call-work.js";
+import {
+  createVoiceCallAcceptedWorkForTest,
+  createVoiceCallLocalAcceptedWorkForTest,
+} from "./accepted-call-work.test-support.js";
 import { createCallDeliveryRuntime } from "./call-delivery-runtime.js";
 import { normalizeVoiceCallConfig } from "./config.js";
 import { CallManager } from "./manager.js";
@@ -63,7 +68,7 @@ describe("call delivery runtime", () => {
   ) {
     const actor = new AsyncLocalStorage<string>();
     const serviceContext = actor.run("service", () => AsyncLocalStorage.snapshot());
-    const { manager, storePath } = await createManagerHarness({ agentId: "owner" });
+    const storePath = createTestStorePath();
     const requesterPeer = options.requesterPeer ?? "42";
     const requester = {
       agentId: "owner",
@@ -101,6 +106,21 @@ describe("call delivery runtime", () => {
       },
       session: { store: requester.storePath },
     } satisfies OpenClawConfig;
+    const local = await createVoiceCallLocalAcceptedWorkForTest(coreConfig, testState);
+    const {
+      manager,
+      provider,
+      config: managerConfig,
+    } = await createManagerHarness({
+      agentId: "owner",
+    });
+    const acceptedCalls = local.acceptedCalls;
+    bindAcceptedVoiceCallProvider({
+      owner: acceptedCalls,
+      manager,
+      provider,
+      config: managerConfig,
+    });
     const config = normalizeVoiceCallConfig({
       reports: { enabled: true, summaryModel: "provider/summary" },
       ...(options.webchat ? { live: { transcript: true } } : {}),
@@ -277,6 +297,7 @@ describe("call delivery runtime", () => {
           subscribeSessionChanges: () => () => {},
         };
     const delivery = createCallDeliveryRuntime({
+      acceptedCalls,
       config,
       coreConfig,
       runtime: {
@@ -287,9 +308,14 @@ describe("call delivery runtime", () => {
       runInServiceContext: (run) => serviceContext(run),
       logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() },
     });
-    const result = await manager.initiateCall("+15550000001", "call-session", {
-      requesterSessionKey: requester.sessionKey,
-    });
+    const result = await local.run(() =>
+      acceptedCalls.preparePlacement((acceptedPlacement) =>
+        manager.initiateCall("+15550000001", "call-session", {
+          requesterSessionKey: requester.sessionKey,
+          acceptedPlacement,
+        }),
+      ),
+    );
     const call = expectDefined(manager.getCall(result.callId), "initiated call");
     call.metadata = {
       ...call.metadata,
@@ -380,48 +406,40 @@ describe("call delivery runtime", () => {
     await delivery.stop();
   });
 
-  it("fences channel delivery at the registered Gateway send and adapter boundary", async () => {
-    const allowed = await setup({ channelDelivery: true, realGateway: true, requesterPeer: "420" });
-    await allowed.manager.onCallUpdated?.(allowed.call);
-    const allowedStatus = (await allowed.manager.getCallFromMemoryOrStore(allowed.call.callId))
-      ?.metadata?.callReport;
-    expect(allowedStatus).toMatchObject({ status: "delivered" });
-    expect(allowed.channelSend.mock.calls.length).toBeGreaterThan(1);
-    expect(allowed.channelSend).toHaveBeenCalledTimes(allowed.getDescribeCount() - 1);
-    await allowed.delivery.stop();
-    await allowed.closeGateway();
-
-    const retired = await setup({
-      channelDelivery: true,
-      realGateway: true,
-      requesterPeer: "421",
-      afterDescribe: (count) => (count === 2 ? "retire" : undefined),
-    });
-    await retired.manager.onCallUpdated?.(retired.call);
-    expect(retired.channelSend).not.toHaveBeenCalled();
-    expect(
-      (await retired.manager.getCallFromMemoryOrStore(retired.call.callId))?.metadata?.callReport,
-    ).toMatchObject({ status: "failed" });
-    await retired.delivery.stop();
-    await retired.closeGateway();
-
-    const reassigned = await setup({
-      channelDelivery: true,
-      realGateway: true,
-      requesterPeer: "422",
-      afterChannelSend: (count) =>
-        count === 1 ? { sessionId: "replacement-session", to: "99" } : undefined,
-    });
-    await reassigned.manager.onCallUpdated?.(reassigned.call);
-    expect(reassigned.channelSend).toHaveBeenCalledOnce();
-    expect(reassigned.channelSend.mock.calls[0]?.[0].to).toBe("422");
-    expect(
-      (await reassigned.manager.getCallFromMemoryOrStore(reassigned.call.callId))?.metadata
-        ?.callReport,
-    ).toMatchObject({ status: "failed" });
-    await reassigned.delivery.stop();
-    await reassigned.closeGateway();
-  });
+  it.each(["allowed", "retired", "reassigned"] as const)(
+    "fences channel delivery at the registered Gateway boundary (%s)",
+    async (outcome) => {
+      const fixture = await setup({
+        channelDelivery: true,
+        realGateway: true,
+        requesterPeer: "420",
+        ...(outcome === "retired"
+          ? { afterDescribe: (count: number) => (count === 2 ? ("retire" as const) : undefined) }
+          : {}),
+        ...(outcome === "reassigned"
+          ? {
+              afterChannelSend: (count: number) =>
+                count === 1 ? { sessionId: "replacement-session", to: "99" } : undefined,
+            }
+          : {}),
+      });
+      await fixture.manager.onCallUpdated?.(fixture.call);
+      expect(
+        (await fixture.manager.getCallFromMemoryOrStore(fixture.call.callId))?.metadata?.callReport,
+      ).toMatchObject({ status: outcome === "allowed" ? "delivered" : "failed" });
+      if (outcome === "allowed") {
+        expect(fixture.channelSend.mock.calls.length).toBeGreaterThan(1);
+        expect(fixture.channelSend).toHaveBeenCalledTimes(fixture.getDescribeCount() - 1);
+      } else if (outcome === "retired") {
+        expect(fixture.channelSend).not.toHaveBeenCalled();
+      } else {
+        expect(fixture.channelSend).toHaveBeenCalledOnce();
+        expect(fixture.channelSend.mock.calls[0]?.[0].to).toBe("420");
+      }
+      await fixture.delivery.stop();
+      await fixture.closeGateway();
+    },
+  );
 
   it("fails interrupted pending delivery during manager restore without describing or sending", async () => {
     const storePath = createTestStorePath();
@@ -446,7 +464,11 @@ describe("call delivery runtime", () => {
     const manager = registerTestManagerCleanup(new CallManager(config, storePath));
     const gatewayRequests: string[] = [];
     let summaryRequests = 0;
+    const { acceptedCalls } = await createVoiceCallAcceptedWorkForTest({
+      agents: { entries: { owner: {} } },
+    });
     const delivery = createCallDeliveryRuntime({
+      acceptedCalls,
       config,
       coreConfig: { agents: { entries: { owner: {} } } },
       runtime: {

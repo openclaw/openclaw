@@ -14,7 +14,10 @@ import { resolveFastModeState } from "../../agents/fast-mode.js";
 import { runAgentHarnessBeforeMessageWriteHook } from "../../agents/harness/hook-helpers.js";
 import { bindReplyInputChannel } from "../../agents/harness/host-private-capabilities.js";
 import { resolveOwnerPromptNumbers } from "../../agents/owner-display.js";
-import { captureRequesterOrigin } from "../../agents/requester-origin.js";
+import {
+  captureRequesterOrigin,
+  mergeConversationRestrictionFacts,
+} from "../../agents/requester-origin.js";
 import { revokeRequesterCronAuthority } from "../../agents/subagents/requester-cron-authority.js";
 import {
   attachToolAllowlistIntersection,
@@ -330,7 +333,7 @@ export async function executePreparedReplyRun(
     ...(transportReplyToId ? { replyToId: transportReplyToId } : {}),
     ...(transportThreadId ? { threadId: transportThreadId } : {}),
   };
-  const requesterOrigin =
+  const originalRequesterOrigin =
     readUserTurnRequesterOrigin(opts?.userTurnTranscriptRecorder) ??
     captureRequesterOrigin({
       ...resolveInboundReplyToolAuthorityOverlay({
@@ -345,6 +348,18 @@ export async function executePreparedReplyRun(
       // Linked channel identity establishes the initiator even without operator authority.
       delegatedCreatorProfileId: getRequesterProfile(ctx)?.id,
     });
+  const requesterOrigin =
+    originalRequesterOrigin && opts?.conversationRestrictions?.length
+      ? captureRequesterOrigin({
+          requesterOrigin: {
+            ...originalRequesterOrigin,
+            conversationRestrictions: mergeConversationRestrictionFacts(
+              originalRequesterOrigin.conversationRestrictions,
+              opts.conversationRestrictions,
+            ),
+          },
+        })
+      : originalRequesterOrigin;
   const userTurnInput =
     userTurnTranscriptText !== undefined || userTurnMediaForPersistence.length > 0
       ? {

@@ -1,10 +1,31 @@
 // Voice Call command service owns operations shared by gateway and model-tool adapters.
 import { timestampMsToIsoString } from "openclaw/plugin-sdk/number-runtime";
+import {
+  resolvePluginServiceAcceptedCallWork,
+  type AcceptedCallIdentity,
+  type PluginServiceAcceptedCallWork,
+} from "openclaw/plugin-sdk/realtime-voice";
 import { CallBriefSchema } from "./call-brief.js";
 import type { VoiceCallRuntime } from "./runtime.js";
 import { TerminalStates, type CallRecord, type OutboundCallOptions } from "./types.js";
 
 export class VoiceCallCommandInputError extends Error {}
+
+type VoiceCallCommandOwner = Pick<
+  PluginServiceAcceptedCallWork,
+  "lookupCall" | "preparePlacement"
+> & {
+  captureFreshExecution: () => Promise<{
+    run: <T>(
+      identity: AcceptedCallIdentity,
+      consume: () => Promise<T>,
+    ) => Promise<
+      | { readonly status: "completed"; readonly value: T }
+      | { readonly status: "unavailable"; readonly reason: string }
+    >;
+    release: () => void;
+  }>;
+};
 
 function toVoiceCallStatus(call: CallRecord) {
   return {
@@ -33,7 +54,11 @@ function requireSuccess(result: { success: boolean; error?: string }, fallback: 
   }
 }
 
-export function createVoiceCallCommandService(ensureRuntime: () => Promise<VoiceCallRuntime>) {
+export function createVoiceCallCommandService(
+  ensureRuntime: () => Promise<VoiceCallRuntime>,
+  getAcceptedCalls: () => Promise<VoiceCallCommandOwner> = () =>
+    resolvePluginServiceAcceptedCallWork("voicecall"),
+) {
   const describeHistoricalCall = async (rt: VoiceCallRuntime, callId: string) => {
     const call = await rt.manager.getCallFromMemoryOrStore(callId);
     if (!call) {
@@ -62,15 +87,43 @@ export function createVoiceCallCommandService(ensureRuntime: () => Promise<Voice
     return { rt, callId: activeCall.callId, message: resolvedMessage };
   };
 
+  const prepareExecution = async (callId?: string, message?: string) => {
+    const owner = await getAcceptedCalls();
+    const invocation = await owner.captureFreshExecution();
+    try {
+      const request = await resolveCallMessage(callId, message);
+      const identity = await owner.lookupCall(request.callId);
+      if (!identity) {
+        throw new Error(
+          "This call has no recoverable requester custody. Keep its history and recover it through an authenticated voice-call request.",
+        );
+      }
+      return {
+        ...request,
+        run: async <T>(consume: () => Promise<T>) => {
+          const result = await invocation.run(identity, consume);
+          if (result.status === "unavailable") {
+            throw new Error(result.reason);
+          }
+          return result.value;
+        },
+      };
+    } catch (error) {
+      invocation.release();
+      throw error;
+    }
+  };
+
   const prepareContinue = async (callId?: string, message?: string) => {
-    const request = await resolveCallMessage(callId, message);
+    const request = await prepareExecution(callId, message);
     return {
       rt: request.rt,
-      run: async () => {
-        const result = await request.rt.manager.continueCall(request.callId, request.message);
-        requireSuccess(result, "continue failed");
-        return { success: true as const, transcript: result.transcript };
-      },
+      run: () =>
+        request.run(async () => {
+          const result = await request.rt.manager.continueCall(request.callId, request.message);
+          requireSuccess(result, "continue failed");
+          return { success: true as const, transcript: result.transcript };
+        }),
     };
   };
 
@@ -86,23 +139,28 @@ export function createVoiceCallCommandService(ensureRuntime: () => Promise<Voice
       },
       missingToMessage = "to required",
     ) {
-      const rt = await ensureRuntime();
-      const to = requireInput(params.to ?? rt.config.toNumber, missingToMessage);
-      const parsedBrief = CallBriefSchema.optional().safeParse(params.brief);
-      if (!parsedBrief.success) {
-        throw new VoiceCallCommandInputError(`Invalid brief: ${parsedBrief.error.message}`);
-      }
-      const result = await rt.manager.initiateCall(to, params.sessionKey, {
-        message: params.message,
-        mode: params.mode,
-        brief: parsedBrief.data,
-        dtmfSequence: params.dtmfSequence,
-        ...(params.requesterSessionKey ? { requesterSessionKey: params.requesterSessionKey } : {}),
-        ...(params.agentId ? { agentId: params.agentId } : {}),
-        ...(params.sessionCreation ? { sessionCreation: params.sessionCreation } : {}),
+      return (await getAcceptedCalls()).preparePlacement(async (acceptedPlacement) => {
+        const rt = await ensureRuntime();
+        const to = requireInput(params.to ?? rt.config.toNumber, missingToMessage);
+        const parsedBrief = CallBriefSchema.optional().safeParse(params.brief);
+        if (!parsedBrief.success) {
+          throw new VoiceCallCommandInputError(`Invalid brief: ${parsedBrief.error.message}`);
+        }
+        const result = await rt.manager.initiateCall(to, params.sessionKey, {
+          acceptedPlacement,
+          message: params.message,
+          mode: params.mode,
+          brief: parsedBrief.data,
+          dtmfSequence: params.dtmfSequence,
+          ...(params.requesterSessionKey
+            ? { requesterSessionKey: params.requesterSessionKey }
+            : {}),
+          ...(params.agentId ? { agentId: params.agentId } : {}),
+          ...(params.sessionCreation ? { sessionCreation: params.sessionCreation } : {}),
+        });
+        requireSuccess(result, "initiate failed");
+        return { callId: result.callId, initiated: true };
       });
-      requireSuccess(result, "initiate failed");
-      return { callId: result.callId, initiated: true };
     },
 
     async continueCall(callId?: string, message?: string) {
@@ -122,68 +180,73 @@ export function createVoiceCallCommandService(ensureRuntime: () => Promise<Voice
       if (message.length > 500) {
         throw new VoiceCallCommandInputError("Steering message must be at most 500 characters");
       }
-      const rt = await ensureRuntime();
-      params.assertCurrent?.();
-      const call = rt.manager.getCall(callId);
-      if (!call || TerminalStates.has(call.state)) {
-        throw new VoiceCallCommandInputError("Call is not active");
-      }
-      const requester = call.metadata?.requesterSessionKey;
-      if (
-        !params.operator &&
-        (!params.requesterSessionKey || requester !== params.requesterSessionKey)
-      ) {
-        throw new VoiceCallCommandInputError(
-          "Only the requester session or an operator may steer this call",
+      const request = await prepareExecution(callId, message);
+      return request.run(async () => {
+        const rt = request.rt;
+        params.assertCurrent?.();
+        const call = rt.manager.getCall(callId);
+        if (!call || TerminalStates.has(call.state)) {
+          throw new VoiceCallCommandInputError("Call is not active");
+        }
+        const requester = call.metadata?.requesterSessionKey;
+        if (
+          !params.operator &&
+          (!params.requesterSessionKey || requester !== params.requesterSessionKey)
+        ) {
+          throw new VoiceCallCommandInputError(
+            "Only the requester session or an operator may steer this call",
+          );
+        }
+        if (!rt.config.realtime.enabled) {
+          throw new VoiceCallCommandInputError("Steering requires an active realtime call");
+        }
+        await rt.manager.updateCallMetadata(
+          call,
+          (metadata) => ({
+            ...metadata,
+            ownerInstructions: [
+              ...(Array.isArray(metadata?.ownerInstructions) ? metadata.ownerInstructions : []),
+              message,
+            ].slice(-8),
+          }),
+          { persist: true, assertCurrent: params.assertCurrent },
         );
-      }
-      if (!rt.config.realtime.enabled) {
-        throw new VoiceCallCommandInputError("Steering requires an active realtime call");
-      }
-      await rt.manager.updateCallMetadata(
-        call,
-        (metadata) => ({
-          ...metadata,
-          ownerInstructions: [
-            ...(Array.isArray(metadata?.ownerInstructions) ? metadata.ownerInstructions : []),
-            message,
-          ].slice(-8),
-        }),
-        { persist: true, assertCurrent: params.assertCurrent },
-      );
-      params.assertCurrent?.();
-      if (rt.manager.getCall(callId) !== call || TerminalStates.has(call.state)) {
-        throw new VoiceCallCommandInputError("Call is not active");
-      }
-      const instruction =
-        params.mode === "say"
-          ? `Owner instruction for this call: say this now, verbatim, then listen. Answer: ${JSON.stringify(message)}`
-          : `Owner instruction for this call: ${JSON.stringify(message)}. Apply this guidance from now on while respecting the call brief's disclosure and approval limits.`;
-      const result = rt.webhookServer.speakRealtime(callId, instruction);
-      requireSuccess(result, "Steering failed");
-      return { success: true };
+        params.assertCurrent?.();
+        if (rt.manager.getCall(callId) !== call || TerminalStates.has(call.state)) {
+          throw new VoiceCallCommandInputError("Call is not active");
+        }
+        const instruction =
+          params.mode === "say"
+            ? `Owner instruction for this call: say this now, verbatim, then listen. Answer: ${JSON.stringify(message)}`
+            : `Owner instruction for this call: ${JSON.stringify(message)}. Apply this guidance from now on while respecting the call brief's disclosure and approval limits.`;
+        const result = rt.webhookServer.speakRealtime(callId, instruction);
+        requireSuccess(result, "Steering failed");
+        return { success: true };
+      });
     },
 
     async speak(params: { callId?: string; message?: string; allowTwimlFallback?: boolean }) {
-      const request = await resolveCallMessage(params.callId, params.message);
-      if (request.rt.config.realtime.enabled) {
-        const realtimeResult = request.rt.webhookServer.speakRealtime(
-          request.callId,
-          request.message,
-        );
-        if (realtimeResult.success) {
-          return { success: true };
+      const request = await prepareExecution(params.callId, params.message);
+      return request.run(async () => {
+        if (request.rt.config.realtime.enabled) {
+          const realtimeResult = request.rt.webhookServer.speakRealtime(
+            request.callId,
+            request.message,
+          );
+          if (realtimeResult.success) {
+            return { success: true };
+          }
+          if (params.allowTwimlFallback === false) {
+            return {
+              success: false,
+              error: realtimeResult.error ?? "Realtime bridge is not active",
+            };
+          }
         }
-        if (params.allowTwimlFallback === false) {
-          return {
-            success: false,
-            error: realtimeResult.error ?? "Realtime bridge is not active",
-          };
-        }
-      }
-      const result = await request.rt.manager.speak(request.callId, request.message);
-      requireSuccess(result, "speak failed");
-      return { success: true };
+        const result = await request.rt.manager.speak(request.callId, request.message);
+        requireSuccess(result, "speak failed");
+        return { success: true };
+      });
     },
 
     async sendDtmf(callId?: string, digits?: string) {

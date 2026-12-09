@@ -547,16 +547,15 @@ export async function executeMessageSend(ctx: ResolvedActionContext): Promise<Me
   throwIfAborted(abortSignal);
   // Send payload construction performs the final media-list normalization, so
   // bind access to those canonical sources instead of the earlier action hints.
-  const mediaAccess =
-    input.mediaAccess ??
-    resolveAgentScopedOutboundMediaAccess({
-      cfg,
-      agentId,
-      mediaSources: sendPayload.mediaUrls,
-      ...messageActionRequesterMediaContext(input),
-      messageProvider: input.sessionKey ? undefined : channel,
-      accountId: input.sessionKey ? (input.requesterAccountId ?? accountId) : accountId,
-    });
+  const mediaAccess = resolveAgentScopedOutboundMediaAccess({
+    mediaAccess: input.mediaAccess,
+    cfg,
+    agentId,
+    mediaSources: sendPayload.mediaUrls,
+    ...messageActionRequesterMediaContext(input),
+    messageProvider: input.sessionKey ? undefined : channel,
+    accountId: input.sessionKey ? (input.requesterAccountId ?? accountId) : accountId,
+  });
 
   // Required queue persistence is itself an ownership decision: neither the
   // remote gateway action nor a provider-native action may bypass core queueing.

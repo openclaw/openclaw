@@ -34,17 +34,17 @@ async function makeManagerRuntime() {
     stop: vi.fn(async () => {}),
   } as VoiceCallRuntime);
   return {
-    ...registerBoundTool(call.callId),
+    ...(await registerBoundTool(call.callId)),
     call,
     provider,
     getCallForStream: vi.spyOn(manager, "getCallForStream"),
   };
 }
 
-function registerBoundTool(callId: string) {
+async function registerBoundTool(callId: string) {
   const { service, toolFactory } = registerVoiceCall({
     logger: noopLogger,
-    startOnRegistration: createVoiceCallServiceContext({ logger: noopLogger }),
+    startOnRegistration: await createVoiceCallServiceContext({ logger: noopLogger }),
   });
   return {
     service,
@@ -129,10 +129,10 @@ it.each(["retired", "replaced", "restarted"])(
     if (change === "retired" || change === "restarted") {
       await carrier.service.stop?.({} as never);
       if (change === "restarted") {
-        await carrier.service.start(createVoiceCallServiceContext({ logger: noopLogger }));
+        await carrier.service.start(await createVoiceCallServiceContext({ logger: noopLogger }));
       }
     } else {
-      registerBoundTool(carrier.call.callId);
+      await registerBoundTool(carrier.call.callId);
     }
     lookup.release();
     expect(JSON.stringify(await pending)).toContain("no longer active");

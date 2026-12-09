@@ -14,6 +14,7 @@ import {
 } from "../../auto-reply/reply-payload.js";
 import { getRuntimeConfig } from "../../config/config.js";
 import { resolveSessionStorePathCore } from "../../config/sessions/paths.js";
+import { readPluginSessionWorkAuthority } from "../../gateway/plugin-session-work-authority.js";
 import { drainAgentRunTerminalWrites } from "../../infra/agent-run-terminal-writes.js";
 import { resolveSendableOutboundReplyParts } from "../../infra/outbound/reply-payload-parts.js";
 import { runWithGatewayDetachedWorkContinuation } from "../../process/gateway-work-admission.js";
@@ -58,6 +59,17 @@ async function runPluginEmbeddedAgentTurn(
   pluginId: string,
   params: Parameters<PluginRuntime["agent"]["runEmbeddedAgent"]>[0],
 ) {
+  const service = readPluginSessionWorkAuthority();
+  if (service) {
+    service.assertCurrent();
+    if (
+      service.pluginId !== pluginId ||
+      (params.sessionTarget?.sessionKey ?? params.sessionKey) !== service.target.sessionKey ||
+      (params.sessionTarget?.agentId ?? params.agentId ?? "main") !== service.target.agentId
+    ) {
+      throw new Error("Accepted service work cannot run in another conversation");
+    }
+  }
   const config = params.config ?? getRuntimeConfig();
   // The child run owns its delegated grant: it binds the child's current incarnation
   // and close() releases it, so a reset child cannot keep reading memory.
@@ -80,6 +92,8 @@ async function runPluginEmbeddedAgentTurn(
   try {
     preparedRunAdmission = prepareAgentRunAdmission({
       cfg: config,
+      operatorAuthority: service?.operatorAuthority,
+      assertSourceCurrent: service?.assertCurrent,
       operationalRunInstance: createOperationalRunInstanceRef(params.runId),
       facts: {
         runId: params.runId,
@@ -164,6 +178,25 @@ async function runPluginEmbeddedAgentTurn(
     }
     const result = await runEmbeddedAgentCore({
       ...runParams,
+      ...(service?.voiceCallerRestrictions
+        ? {
+            senderId: undefined,
+            senderName: undefined,
+            senderUsername: undefined,
+            senderE164: undefined,
+            senderIsOwner: false,
+          }
+        : {}),
+      ...(service
+        ? {
+            requesterOrigin: service.requesterOrigin,
+            operatorProfileId: service.operatorAuthority?.profileId,
+            abortSignal: AbortSignal.any([
+              service.signal,
+              ...(runParams.abortSignal ? [runParams.abortSignal] : []),
+            ]),
+          }
+        : {}),
       memoryAudience: delegated?.audience,
       config,
       preparedRunAdmission,

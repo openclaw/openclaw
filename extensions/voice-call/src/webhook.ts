@@ -6,6 +6,7 @@ import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import { createLazyRuntimeModule } from "openclaw/plugin-sdk/lazy-runtime";
 import type { PluginLogger, PluginServiceSchedulerV1 } from "openclaw/plugin-sdk/plugin-entry";
 import { resolveConfiguredCapabilityProviderAsync } from "openclaw/plugin-sdk/provider-selection-runtime";
+import type { VoiceProviderBinding } from "openclaw/plugin-sdk/realtime-voice";
 import { normalizeStringEntries } from "openclaw/plugin-sdk/string-coerce-runtime";
 import {
   createWebhookInFlightLimiter,
@@ -20,6 +21,7 @@ import {
   sendHttpRequestRejection,
 } from "../api.js";
 import type { OpenClawPluginApi } from "../api.js";
+import { withAcceptedVoiceCallExecution } from "./accepted-call-work.js";
 import { readCallSessionCreation } from "./call-session-creation.js";
 import {
   resolveVoiceCallEffectiveConfig,
@@ -34,7 +36,13 @@ import type { VoiceCallProvider } from "./providers/base.js";
 import type { TwilioProvider } from "./providers/twilio.js";
 import { normalizeProxyIp } from "./proxy-ip.js";
 import { resolveCallAgentId } from "./resolve-call-agent-id.js";
-import type { CallRecord, NormalizedEvent, WebhookContext } from "./types.js";
+import type {
+  CallRecord,
+  NormalizedEvent,
+  ProviderWebhookParseResult,
+  WebhookContext,
+  WebhookVerificationResult,
+} from "./types.js";
 import type { WebhookResponsePayload } from "./webhook.types.js";
 import type { RealtimeCallHandler } from "./webhook/realtime-handler.js";
 import {
@@ -125,6 +133,11 @@ export class VoiceCallWebhookServer {
     private readonly coreConfig?: OpenClawConfig,
     private readonly agentRuntime?: OpenClawPluginApi["runtime"]["agent"],
     logger?: PluginLogger,
+    private readonly providerAdmission?: VoiceProviderBinding<
+      WebhookContext,
+      NormalizedEvent,
+      ProviderWebhookParseResult
+    >,
   ) {
     this.config = config;
     const rawLogger = logger ?? {
@@ -625,97 +638,122 @@ export class VoiceCallWebhookServer {
         remoteAddress: req.socket.remoteAddress ?? undefined,
       };
 
-      const verification = this.provider.verifyWebhook(ctx);
-      if (!verification.ok) {
-        this.logger.warn(`Webhook verification failed: ${verification.reason}`);
-        return { statusCode: 401, body: "Unauthorized" };
-      }
-      if (!verification.verifiedRequestKey) {
-        this.logger.warn("Webhook verification succeeded without request identity key");
-        return { statusCode: 401, body: "Unauthorized" };
-      }
-
-      const isReplay = Boolean(verification.isReplay);
-      if (isReplay) {
-        this.logger.warn("Replay detected; skipping event side effects");
-        const cachedResponse = await this.getCachedReplayResponse(verification.verifiedRequestKey);
-        if (cachedResponse) {
-          return cachedResponse;
+      const processVerified = async ({
+        verification,
+        parse,
+      }: {
+        verification: WebhookVerificationResult;
+        parse: () => ProviderWebhookParseResult;
+      }): Promise<WebhookResponsePayload> => {
+        if (!verification.ok) {
+          this.logger.warn(`Webhook verification failed: ${verification.reason}`);
+          return { statusCode: 401, body: "Unauthorized" };
         }
-        if (this.provider.name === "twilio") {
-          return buildTwilioResponse();
+        if (!verification.verifiedRequestKey) {
+          this.logger.warn("Webhook verification succeeded without request identity key");
+          return { statusCode: 401, body: "Unauthorized" };
         }
-      }
 
-      const buildResponse = async (): Promise<WebhookResponsePayload> => {
-        const initialTwiML = this.provider.consumeInitialTwiML?.(ctx);
-        if (initialTwiML !== undefined && initialTwiML !== null) {
-          const params = new URLSearchParams(ctx.rawBody);
-          this.logger.info(
-            `Serving provider initial TwiML before realtime handling (callSid=${params.get("CallSid") ?? "unknown"}, direction=${params.get("Direction") ?? "unknown"})`,
+        const isReplay = Boolean(verification.isReplay);
+        if (isReplay) {
+          this.logger.warn("Replay detected; skipping event side effects");
+          const cachedResponse = await this.getCachedReplayResponse(
+            verification.verifiedRequestKey,
           );
+          if (cachedResponse) {
+            return cachedResponse;
+          }
+          if (this.provider.name === "twilio") {
+            return buildTwilioResponse();
+          }
+        }
+
+        const buildResponse = async (): Promise<WebhookResponsePayload> => {
+          const initialTwiML = this.provider.consumeInitialTwiML?.(ctx);
+          if (initialTwiML !== undefined && initialTwiML !== null) {
+            const params = new URLSearchParams(ctx.rawBody);
+            this.logger.info(
+              `Serving provider initial TwiML before realtime handling (callSid=${params.get("CallSid") ?? "unknown"}, direction=${params.get("Direction") ?? "unknown"})`,
+            );
+            return {
+              statusCode: 200,
+              headers: { "Content-Type": "application/xml" },
+              body: initialTwiML,
+            };
+          }
+
+          const realtimeParams =
+            this.realtimeHandler && this.provider.name === "twilio"
+              ? getRealtimeTwimlParams(ctx)
+              : null;
+          if (realtimeParams) {
+            const callSid = realtimeParams.get("CallSid")?.trim();
+            if (!callSid) {
+              return buildTwilioResponse('<Reject reason="rejected" />');
+            }
+            const direction = realtimeParams.get("Direction");
+            const isInboundRealtimeRequest = !direction || direction === "inbound";
+            // Initial realtime setup uses the same verified event and serialized
+            // call admission as classic webhooks, including unrestricted callers.
+            if (!isReplay) {
+              await this.processParsedEvents(parse().events);
+            }
+            if (
+              isInboundRealtimeRequest &&
+              !(await acceptRealtimeInboundRequest({
+                request: ctx,
+                form: realtimeParams,
+                verifiedRequestKey: verification.verifiedRequestKey,
+                config: this.config,
+                manager: this.manager,
+                provider: { parseWebhookEvent: () => parse() },
+                processEvents: (events) => this.processParsedEvents(events),
+              }))
+            ) {
+              this.logger.info("Realtime inbound call rejected before stream setup");
+              return buildTwilioResponse('<Reject reason="rejected" />');
+            }
+            this.logger.info(
+              `Serving realtime TwiML for Twilio call ${realtimeParams.get("CallSid") ?? "unknown"} (direction=${direction ?? "unknown"})`,
+            );
+            return this.realtimeHandler!.buildTwiMLPayload(req, realtimeParams, callSid);
+          }
+
+          const parsed = parse();
+          if (!isReplay && (await this.processParsedEvents(parsed.events))) {
+            verification.releaseReplay?.();
+          }
+
           return {
-            statusCode: 200,
-            headers: { "Content-Type": "application/xml" },
-            body: initialTwiML,
+            statusCode: parsed.statusCode ?? 200,
+            headers: parsed.providerResponseHeaders,
+            body: parsed.providerResponseBody ?? "OK",
           };
-        }
-
-        const realtimeParams =
-          this.realtimeHandler && this.provider.name === "twilio"
-            ? getRealtimeTwimlParams(ctx)
-            : null;
-        if (realtimeParams) {
-          const callSid = realtimeParams.get("CallSid")?.trim();
-          if (!callSid) {
-            return buildTwilioResponse('<Reject reason="rejected" />');
-          }
-          const direction = realtimeParams.get("Direction");
-          const isInboundRealtimeRequest = !direction || direction === "inbound";
-          if (
-            isInboundRealtimeRequest &&
-            !(await acceptRealtimeInboundRequest({
-              request: ctx,
-              form: realtimeParams,
-              verifiedRequestKey: verification.verifiedRequestKey,
-              config: this.config,
-              manager: this.manager,
-              provider: this.provider,
-              processEvents: (events) => this.processParsedEvents(events),
-            }))
-          ) {
-            this.logger.info("Realtime inbound call rejected before stream setup");
-            return buildTwilioResponse('<Reject reason="rejected" />');
-          }
-          this.logger.info(
-            `Serving realtime TwiML for Twilio call ${realtimeParams.get("CallSid") ?? "unknown"} (direction=${direction ?? "unknown"})`,
-          );
-          return this.realtimeHandler!.buildTwiMLPayload(req, realtimeParams, callSid);
-        }
-
-        const parsed = this.provider.parseWebhookEvent(ctx, {
-          verifiedRequestKey: verification.verifiedRequestKey,
-        });
-        if (!isReplay && (await this.processParsedEvents(parsed.events))) {
-          verification.releaseReplay?.();
-        }
-
-        return {
-          statusCode: parsed.statusCode ?? 200,
-          headers: parsed.providerResponseHeaders,
-          body: parsed.providerResponseBody ?? "OK",
         };
+
+        if (isReplay) {
+          return await buildResponse();
+        }
+
+        return await this.cacheReplayResponse(
+          verification.verifiedRequestKey,
+          buildResponse,
+          verification.releaseReplay,
+        );
       };
-
-      if (isReplay) {
-        return await buildResponse();
+      if (this.providerAdmission) {
+        return await this.providerAdmission.withRequest(ctx, processVerified);
       }
-
-      return await this.cacheReplayResponse(
-        verification.verifiedRequestKey,
-        buildResponse,
-        verification.releaseReplay,
-      );
+      // Low-level transport consumers without a service owner cannot mint an
+      // accepted model-call source. Production runtime always supplies the owner.
+      const verification = this.provider.verifyWebhook(ctx);
+      return await processVerified({
+        verification,
+        parse: () =>
+          this.provider.parseWebhookEvent(ctx, {
+            verifiedRequestKey: verification.verifiedRequestKey,
+          }),
+      });
     } finally {
       this.webhookInFlightLimiter.release(inFlightKey);
     }
@@ -871,6 +909,8 @@ export class VoiceCallWebhookServer {
       this.logger.warn("Core config or agent runtime missing; skipping auto-response");
       return;
     }
+    const coreConfig = this.coreConfig;
+    const agentRuntime = this.agentRuntime;
 
     const response = this.manager.createAutoResponseGuard(call);
     let delivered = false;
@@ -891,20 +931,22 @@ export class VoiceCallWebhookServer {
       const numberRouteKey = resolveVoiceCallNumberRouteKeyForCall(call);
       const effectiveConfig = resolveVoiceCallEffectiveConfig(this.config, numberRouteKey).config;
 
-      const result = await generateVoiceResponse({
-        voiceConfig: effectiveConfig,
-        coreConfig: this.coreConfig,
-        agentRuntime: this.agentRuntime,
-        callId,
-        sessionKey: call.sessionKey,
-        from: call.from,
-        senderIsOwner: call.direction === "inbound" ? false : undefined,
-        agentId: resolveCallAgentId(call),
-        sessionCreation: readCallSessionCreation(call),
-        transcript: call.transcript,
-        userMessage,
-        onEarlyText: speakResponse,
-      });
+      const result = await withAcceptedVoiceCallExecution(this.manager.acceptedCalls, callId, () =>
+        generateVoiceResponse({
+          voiceConfig: effectiveConfig,
+          coreConfig,
+          agentRuntime,
+          callId,
+          sessionKey: call.sessionKey,
+          from: call.from,
+          senderIsOwner: call.direction === "inbound" ? false : undefined,
+          agentId: resolveCallAgentId(call),
+          sessionCreation: readCallSessionCreation(call),
+          transcript: call.transcript,
+          userMessage,
+          onEarlyText: speakResponse,
+        }),
+      );
 
       if (result.error) {
         throw new Error(result.error);

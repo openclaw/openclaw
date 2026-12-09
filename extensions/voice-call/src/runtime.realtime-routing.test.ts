@@ -1,3 +1,4 @@
+import crypto from "node:crypto";
 import { expectDefined } from "openclaw/plugin-sdk/expect-runtime";
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
 import { resetPluginStateStoreForTests } from "openclaw/plugin-sdk/plugin-state-test-runtime";
@@ -7,14 +8,16 @@ import type {
   RealtimeVoiceProviderPlugin,
 } from "openclaw/plugin-sdk/realtime-voice";
 import { useAutoCleanupTempDirTracker } from "openclaw/plugin-sdk/test-env";
+import { createOpenClawTestState } from "openclaw/plugin-sdk/test-state";
 import { WebSocket } from "openclaw/plugin-sdk/websocket-runtime";
 import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
+import { createVoiceCallAcceptedWorkForTest } from "./accepted-call-work.test-support.js";
 import { createVoiceCallStateRuntimeForTests } from "./manager.test-harness.js";
-import { MockProvider } from "./providers/mock.js";
+import { TwilioProvider } from "./providers/twilio.js";
 import { createVoiceCallRuntime, type VoiceCallRuntime } from "./runtime.js";
 import { createVoiceCallBaseConfig } from "./test-fixtures.js";
 import { makeBridge } from "./webhook/realtime-call-control.test-helpers.js";
-import { connectWs, startUpgradeWsServer, waitForClose } from "./websocket-test-support.js";
+import { connectWs, waitForClose } from "./websocket-test-support.js";
 
 const mocks = vi.hoisted(() => ({
   resolveConfiguredRealtimeVoiceProviderAsync: vi.fn(),
@@ -62,7 +65,6 @@ describe("voice-call realtime route ownership", () => {
     signal,
   }) => {
     const sockets: WebSocket[] = [];
-    const servers: Array<Awaited<ReturnType<typeof startUpgradeWsServer>>> = [];
     let runtime: VoiceCallRuntime | undefined;
     const sales = createOwner("sales", "openai", "gpt-realtime");
     const support = createOwner("support", "xai", "grok-voice");
@@ -87,7 +89,13 @@ describe("voice-call realtime route ownership", () => {
     const cleanupFinished = createDeferred<void>();
     fixtureCleanup = cleanupFinished.promise;
     try {
-      const config = createVoiceCallBaseConfig();
+      const config = createVoiceCallBaseConfig({ provider: "twilio" });
+      const authToken = "routing-test-token";
+      config.twilio = {
+        accountSid: "AC11111111111111111111111111111111",
+        authToken,
+      };
+      config.publicUrl = "https://voice.example.test/voice/webhook";
       config.agentId = "main";
       config.store = tempDirs.make("openclaw-voice-routing-");
       config.inboundPolicy = "open";
@@ -99,34 +107,71 @@ describe("voice-call realtime route ownership", () => {
         "+15550001001": { agentId: "sales" },
         "+15550001002": { agentId: "support" },
       };
+      const coreConfig = {
+        agents: { ownership: "explicit" as const, entries: { main: {}, sales: {}, support: {} } },
+      };
+      const testState = await createOpenClawTestState({
+        label: "voice-route-custody",
+        layout: "state-only",
+      });
+      onTestFinished(() => testState.cleanup());
+      await testState.writeConfig(coreConfig);
+      const hangupCall = vi
+        .spyOn(TwilioProvider.prototype, "hangupCall")
+        .mockResolvedValue(undefined);
+      onTestFinished(() => hangupCall.mockRestore());
+      const { acceptedCalls } = await createVoiceCallAcceptedWorkForTest(coreConfig);
       runtime = await createVoiceCallRuntime({
+        acceptedCalls,
         scheduler: createTestPluginServiceScheduler(),
         config,
-        coreConfig: { agents: { entries: { main: {}, sales: {}, support: {} } } },
+        coreConfig,
         agentRuntime: {} as never,
         stateRuntime: createVoiceCallStateRuntimeForTests(),
       });
       expect(mocks.resolveConfiguredRealtimeVoiceProviderAsync).not.toHaveBeenCalled();
 
-      const handler = expectDefined(runtime.webhookServer.getRealtimeHandler(), "realtime handler");
+      const address = (
+        runtime.webhookServer as unknown as { server: { address(): { port: number } } }
+      ).server.address();
       const routes = [
         { to: "+15550001001", callSid: "CA-sales", streamSid: "MZ-sales" },
         { to: "+15550001002", callSid: "CA-support", streamSid: "MZ-support" },
       ];
       for (const { to, ...start } of routes) {
-        const { streamUrl } = handler.issueStreamSession({
-          providerName: "twilio",
-          callId: start.callSid,
-          direction: "inbound",
-          from: "+15550009999",
-          to,
+        const body = new URLSearchParams({
+          AccountSid: config.twilio.accountSid!,
+          CallSid: start.callSid,
+          Direction: "inbound",
+          CallStatus: "ringing",
+          From: "+15550009999",
+          To: to,
         });
-        const server = await startUpgradeWsServer({
-          urlPath: new URL(streamUrl).pathname,
-          onUpgrade: handler.handleWebSocketUpgrade.bind(handler),
+        const material =
+          config.publicUrl +
+          [...body]
+            .toSorted(([a], [b]) => a.localeCompare(b))
+            .map(([key, value]) => key + value)
+            .join("");
+        const response = await fetch(`http://127.0.0.1:${address.port}${config.serve.path}`, {
+          method: "POST",
+          headers: {
+            "content-type": "application/x-www-form-urlencoded",
+            "x-twilio-signature": crypto
+              .createHmac("sha1", authToken)
+              .update(material)
+              .digest("base64"),
+          },
+          body: body.toString(),
         });
-        servers.push(server);
-        const ws = await connectWs(server.url);
+        expect(response.status).toBe(200);
+        const streamUrl = new URL(
+          expectDefined((await response.text()).match(/url="([^"]+)"/)?.[1], "signed stream URL"),
+        );
+        streamUrl.protocol = "ws:";
+        streamUrl.hostname = "127.0.0.1";
+        streamUrl.port = String(address.port);
+        const ws = await connectWs(streamUrl.toString());
         sockets.push(ws);
         ws.send(JSON.stringify({ event: "start", start }));
       }
@@ -140,8 +185,6 @@ describe("voice-call realtime route ownership", () => {
         );
       }
 
-      const hangupCall = vi.spyOn(MockProvider.prototype, "hangupCall");
-      onTestFinished(() => hangupCall.mockRestore());
       const closed = Promise.all(sockets.map((ws) => waitForClose(ws)));
       requests[0]?.onClose?.("completed");
       sockets[1]?.close(1000);
@@ -174,7 +217,6 @@ describe("voice-call realtime route ownership", () => {
               await closed;
             }
           }
-          await Promise.all(servers.map((server) => server.close()));
         } finally {
           cleanupFinished.resolve();
         }

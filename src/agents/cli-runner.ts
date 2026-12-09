@@ -9,6 +9,7 @@ import {
 } from "../plugins/hook-agent-context.js";
 import { getGlobalHookRunner } from "../plugins/hook-runner-global.js";
 import { chatRef } from "../sessions/chat-ref.js";
+import { captureUserTurnRequesterInputBorrow } from "../sessions/user-turn-transcript-admission.js";
 import { sleep } from "../utils/sleep.js";
 import {
   hasAcceptedSessionSpawn,
@@ -224,6 +225,9 @@ export async function runPreparedCliAgent(
     admittedRunContext: context.params.admittedRunContext,
     agentId: context.params.agentId,
     sessionKey: context.params.sessionKey,
+    withRequesterInput: captureUserTurnRequesterInputBorrow(
+      context.params.userTurnTranscriptRecorder,
+    ),
     runtimePolicySessionKey: context.params.runtimePolicySessionKey,
     approvalSignals: context.params.abortSignal ? [context.params.abortSignal] : undefined,
   });

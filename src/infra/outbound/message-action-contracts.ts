@@ -1,5 +1,6 @@
 import { asOptionalObjectRecord, isRecord } from "@openclaw/normalization-core/record-coerce";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
+import type { RequesterOrigin } from "../../agents/requester-origin.js";
 import type { AgentToolResult } from "../../agents/runtime/index.js";
 import type { AgentWorkspaceReadiness } from "../../agents/workspace-readiness.js";
 import type { SourceReplyDeliveryMode } from "../../auto-reply/get-reply-options.types.js";
@@ -75,6 +76,8 @@ export type MessageActionInput = Pick<
   responsePrefixContext?: ResponsePrefixContext;
   defaultAccountId?: string;
   telegramPostingRestrictions?: readonly TelegramPostingRestriction[];
+  /** Source-owned facts used only to restrict media access. */
+  requesterOrigin?: RequesterOrigin;
   requesterAccountId?: string | null;
   requesterSenderId?: string | null;
   requesterSenderName?: string | null;
@@ -135,6 +138,7 @@ export type MessageActionInput = Pick<
 
 export function messageActionRequesterMediaContext(input: MessageActionInput) {
   return {
+    requesterOrigin: input.messageActionAuthorization?.requesterOrigin ?? input.requesterOrigin,
     workspaceMediaAccess: input.workspaceMediaAccess,
     sessionKey: input.sessionKey,
     requesterSenderId: input.requesterSenderId,

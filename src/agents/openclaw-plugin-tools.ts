@@ -207,6 +207,7 @@ function createPluginToolDelivery(params: {
     return undefined;
   }
   const mediaAccess = resolveAgentScopedOutboundMediaAccess({
+    requesterOrigin: messageActionAuthorization?.requesterOrigin,
     cfg: bindingConfig,
     agentId,
     workspaceDir: params.context.workspaceDir,

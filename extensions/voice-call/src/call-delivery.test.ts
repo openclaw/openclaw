@@ -1,7 +1,14 @@
 import { expectDefined } from "openclaw/plugin-sdk/expect-runtime";
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
 import { createPluginRuntimeMock } from "openclaw/plugin-sdk/plugin-test-runtime";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import type { PluginServiceAcceptedCallWork } from "openclaw/plugin-sdk/realtime-voice";
+import { createOpenClawTestState } from "openclaw/plugin-sdk/test-state";
+import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
+import { bindAcceptedVoiceCallProvider } from "./accepted-call-work.js";
+import {
+  createVoiceCallAcceptedWorkForTest,
+  createVoiceCallLocalAcceptedWorkForTest,
+} from "./accepted-call-work.test-support.js";
 import { createCallDeliveryRuntime } from "./call-delivery-runtime.js";
 import { normalizeVoiceCallConfig } from "./config.js";
 import { CallManager } from "./manager.js";
@@ -17,11 +24,12 @@ import type { CallRecord } from "./types.js";
 type CallDeliveryMessage = { sessionKey: string; text: string; idempotencyKey: string };
 const requester = "agent:owner:telegram:direct:42";
 
-function createDelivery(
+async function createDelivery(
   manager: CallManager,
   config: ReturnType<typeof normalizeVoiceCallConfig>,
   messages: CallDeliveryMessage[],
   beforeDeliver?: () => Promise<void>,
+  existingOwner?: PluginServiceAcceptedCallWork,
 ) {
   const runtime = createPluginRuntimeMock();
   vi.spyOn(runtime.gateway, "request").mockImplementation(async (method, params) => {
@@ -47,7 +55,15 @@ function createDelivery(
     messages.push({ sessionKey, text, idempotencyKey });
     return { ok: true };
   });
+  const acceptedCalls =
+    existingOwner ??
+    (
+      await createVoiceCallAcceptedWorkForTest({
+        agents: { entries: { owner: {} } },
+      })
+    ).acceptedCalls;
   return createCallDeliveryRuntime({
+    acceptedCalls,
     config,
     coreConfig: { agents: { entries: { owner: {} } } },
     runtime: {
@@ -72,12 +88,45 @@ describe("requester call delivery", () => {
       live: { transcript: false, minIntervalMs: 1000 },
       ...overrides,
     });
-    const { manager, storePath } = await createManagerHarness();
-    const messages: CallDeliveryMessage[] = [];
-    const delivery = createDelivery(manager, config, messages, beforeDeliver);
-    const result = await manager.initiateCall("+15550000001", "voice-session", {
-      requesterSessionKey: requester,
+    const state = await createOpenClawTestState({
+      label: "voice-requester-report",
+      layout: "state-only",
     });
+    onTestFinished(() => state.cleanup());
+    const local = await createVoiceCallLocalAcceptedWorkForTest(
+      {
+        agents: { defaults: { sessionStore: { agentId: "owner" } }, entries: { owner: {} } },
+      },
+      state,
+    );
+    const {
+      manager,
+      provider,
+      config: managerConfig,
+      storePath,
+    } = await createManagerHarness({ agentId: "owner" });
+    bindAcceptedVoiceCallProvider({
+      owner: local.acceptedCalls,
+      manager,
+      provider,
+      config: managerConfig,
+    });
+    const messages: CallDeliveryMessage[] = [];
+    const delivery = await createDelivery(
+      manager,
+      config,
+      messages,
+      beforeDeliver,
+      local.acceptedCalls,
+    );
+    const result = await local.run(() =>
+      local.acceptedCalls.preparePlacement((acceptedPlacement) =>
+        manager.initiateCall("+15550000001", "voice-session", {
+          acceptedPlacement,
+          requesterSessionKey: requester,
+        }),
+      ),
+    );
     const call = expectDefined(manager.getCall(result.callId), "initiated call");
     return { manager, call, config, delivery, messages, storePath };
   }
@@ -114,16 +163,17 @@ describe("requester call delivery", () => {
   async function finish(
     manager: CallManager,
     call: CallRecord,
-    delivery: ReturnType<typeof createDelivery>,
+    delivery: Awaited<ReturnType<typeof createDelivery>>,
   ) {
     await end(manager, call);
     await delivery.observe(call);
     await delivery.stop();
   }
 
-  function setupLive() {
+  async function setupLive() {
+    const fixture = await setup({ live: { transcript: true, minIntervalMs: 1000 } });
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
-    return setup({ live: { transcript: true, minIntervalMs: 1000 } });
+    return fixture;
   }
 
   it.each([true, false])(
@@ -212,7 +262,6 @@ describe("requester call delivery", () => {
   it.each(["sent", "pending"] as const)(
     "resumes a %s batch without replaying it",
     async (status) => {
-      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
       const sending = createDeferred<void>();
       const release = createDeferred<void>();
       const { manager, call, config, delivery, messages, storePath } = await setup(
@@ -222,6 +271,7 @@ describe("requester call delivery", () => {
           return status === "pending" ? release.promise : Promise.resolve();
         },
       );
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
       try {
         await speech(manager, call, "user", "Hello");
         await speech(manager, call, "bot", "Can you visit Friday?");
@@ -249,7 +299,7 @@ describe("requester call delivery", () => {
           cursor: 2,
         });
         const resumed: CallDeliveryMessage[] = [];
-        const nextDelivery = createDelivery(restarted, config, resumed);
+        const nextDelivery = await createDelivery(restarted, config, resumed);
         try {
           await speech(restarted, restored, "user", "Friday at 09:00");
           if (status === "sent") {

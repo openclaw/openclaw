@@ -419,6 +419,7 @@ export function mintReplyMessageActionTurnCapability(
     dashboard?.assertCurrent();
     promptSource?.assertCurrent();
     return mintMessageActionTurnCapability({
+      requesterOrigin: turn.followupRun.run.requesterOrigin,
       agentId: context.agentId,
       runId,
       sessionKey,
@@ -434,6 +435,7 @@ export function mintReplyMessageActionTurnCapability(
   }
   const sender = buildTemplateSenderContext(turn.sessionCtx);
   return mintMessageActionTurnCapability({
+    requesterOrigin: turn.followupRun.run.requesterOrigin,
     agentId: context.agentId,
     runId,
     sessionKey,

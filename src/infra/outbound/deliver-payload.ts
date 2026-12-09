@@ -123,6 +123,7 @@ export function resolveOutboundMediaAccessForSend(
     return params.mediaAccess ?? {};
   }
   return resolveAgentScopedOutboundMediaAccess({
+    requesterOrigin: params.session?.requesterOrigin,
     cfg: params.cfg,
     agentId: params.session?.agentId,
     mediaSources,

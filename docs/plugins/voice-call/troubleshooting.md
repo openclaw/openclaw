@@ -12,6 +12,21 @@ Fixes for setup, webhook exposure, credentials, signature verification, Google M
 
 ## Troubleshooting
 
+### Recover an accepted call
+
+If a conversation reports that its requester custody is unavailable, keep the
+call history and check the existing call with
+`openclaw voicecall status --call-id <id>`. For an active call with a retained admission, use an authenticated
+`openclaw voicecall continue --call-id <id> --message "Continue the call"` request
+from an operator who can access that conversation. The request reuses the
+accepted call; it does not redial.
+
+Older calls without recoverable requester custody remain available for status,
+terminal control, and settlement. Their transcript or configured session route
+cannot authorize a new model turn. If the carrier's placement result is uncertain,
+inspect that existing call before placing another one. Keep its state until the
+pending delivery, callback, and recovery work has settled.
+
 ### Call placement fails to save its initial record
 
 Voice Call reserves pending capacity while saving the initial record, then publishes

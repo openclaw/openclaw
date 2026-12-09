@@ -1,4 +1,5 @@
 import type { SessionEventSourcePolicy } from "../auto-reply/reply/session-event-contract.js";
+import { readPluginSessionWorkAuthority } from "../gateway/plugin-session-work-authority.js";
 import { getPluginToolMeta } from "../plugins/tool-metadata.js";
 import { resolveGatewayMessageChannel } from "../utils/message-channel.js";
 import { bindAgentToolSourceExecutionGuard } from "./agent-tool-source-execution-guard.js";
@@ -47,6 +48,7 @@ export function createCodingToolsGatewayCaller(params: {
     }
   }
   const activeCaller = getGatewayToolCallerIdentity();
+  const service = readPluginSessionWorkAuthority();
   const delegatedPolicy = capabilityProfile.policy.delegatedToolPolicy;
   if (delegatedPolicy && !options?.config) {
     throw new Error("Delegated execution requires its source configuration.");
@@ -104,7 +106,14 @@ export function createCodingToolsGatewayCaller(params: {
           receiptAdmissions: settleBatch?.receiptAdmission
             ? [settleBatch.receiptAdmission]
             : undefined,
+          executableToolConstraints: params.tools
+            ? [
+                ...(service?.toolConstraints ?? []),
+                [...new Set(params.tools.flatMap(toolPolicyNames))],
+              ]
+            : undefined,
           assertToolAllowed: (toolName: string) => {
+            service?.assertToolAllowed(toolName);
             if (
               !isConversationToolAllowed(
                 capabilityProfile,

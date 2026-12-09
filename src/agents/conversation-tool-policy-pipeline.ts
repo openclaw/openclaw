@@ -1,3 +1,4 @@
+import { readPluginSessionWorkAuthority } from "../gateway/plugin-session-work-authority.js";
 import { isFrozenTemplateToolAllowPolicy } from "../templates/tool-policy-runtime.js";
 import type { ResolvedConversationCapabilityProfile } from "./conversation-capability-profile.js";
 import { participationToolPolicy } from "./participation-ceiling.js";
@@ -104,6 +105,16 @@ export function buildConversationToolPolicyPipelineSteps(params: {
       ? [step(params.policies.runtimeToolPolicy, "runtime tools.allow", "runtime")]
       : []),
     step(params.policies.inheritedToolPolicy, "inherited tools"),
+    ...(params.includeRuntimeToolPolicy
+      ? profile.sourceRestrictionPolicies.map((policy) =>
+          step(policy, "source restrictions", "runtime"),
+        )
+      : []),
+    ...(params.includeRuntimeToolPolicy
+      ? (readPluginSessionWorkAuthority()?.toolConstraints ?? []).map((allow) =>
+          step({ allow: [...allow] }, "accepted service work", "runtime"),
+        )
+      : []),
     ...(profile.operatorAuthority?.participationCeiling
       ? [
           step(

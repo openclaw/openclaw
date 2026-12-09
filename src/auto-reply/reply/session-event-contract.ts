@@ -11,6 +11,7 @@ import type {
 } from "../../agents/embedded-agent-runner/result.types.js";
 import type { FailoverReason } from "../../agents/failover/signal.js";
 import type { ModelRef } from "../../agents/model-ref-shared.js";
+import type { ConversationRestrictionFacts } from "../../agents/requester-origin.js";
 import type { ResolvedToolPromptFinalizer } from "../../agents/resolved-tool-prompt.types.js";
 import type { SessionEntryCreationOperation } from "../../config/sessions/session-accessor.sqlite-entry-cache.types.js";
 import type { SessionEntry } from "../../config/sessions/types.js";
@@ -81,6 +82,7 @@ export type SessionEventReceipt = {
 };
 
 export type SessionEventTarget = {
+  conversationRestrictions?: readonly ConversationRestrictionFacts[];
   /** A queued manual wake must still meet its creating RPC's grant at the fresh start. */
   requiredQueuedStartScope?: "operator.write";
   capturedEmptyDefaultMain?: true;
@@ -154,7 +156,7 @@ export type SessionEventOptions = {
 };
 
 export type SessionEventSourcePolicy = Readonly<
-  Pick<SessionEventTarget, "toolsAllow" | "settings">
+  Pick<SessionEventTarget, "toolsAllow" | "settings" | "conversationRestrictions">
 >;
 
 /** Cron-owned snapshot and live occurrence fence shared with ordinary reply admission. */

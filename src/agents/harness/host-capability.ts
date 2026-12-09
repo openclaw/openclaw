@@ -16,6 +16,7 @@ import {
   withPluginRuntimeGatewayRequestScope,
 } from "../../plugins/runtime/gateway-request-scope.js";
 import { warnPluginSdkDeprecation } from "../../plugins/sdk-deprecation.js";
+import { captureUserTurnRequesterInputBorrow } from "../../sessions/user-turn-transcript-admission.js";
 import { bindUserTurnTranscriptAnnotation } from "../../sessions/user-turn-transcript-annotation.js";
 import { getAsyncWorkSignal } from "../../shared/async-work-scope.js";
 import { loadSkillLibrarySelection } from "../../skills/library/selection.js";
@@ -163,6 +164,9 @@ export function createAgentHarnessHostCapabilities(params: AgentHarnessHostCapab
     approvalSignals: [lifetime.signal, ...(attemptSignal ? [attemptSignal] : [])],
     agentId: attempt.agentId,
     sessionKey: attempt.sessionKey,
+    withRequesterInput:
+      sourceCaller?.withRequesterInput ??
+      captureUserTurnRequesterInputBorrow(attempt.userTurnTranscriptRecorder),
     userTurnEntryId:
       !attempt.suppressNextUserMessagePersistence && attempt.trigger !== "memory"
         ? attempt.userTurnTranscriptRecorder?.getAdmissionReceipt()?.entryId

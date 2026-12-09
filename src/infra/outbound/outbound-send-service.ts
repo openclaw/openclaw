@@ -116,6 +116,9 @@ async function tryHandleWithPluginAction(params: {
   // Plugin actions receive media access scoped to the same requester/session
   // policy as core delivery so custom handlers cannot widen file reads.
   const mediaAccess = resolveAgentScopedOutboundMediaAccess({
+    requesterOrigin:
+      params.ctx.input.messageActionAuthorization?.requesterOrigin ??
+      params.ctx.input.requesterOrigin,
     cfg: params.ctx.cfg,
     agentId: params.ctx.agentId,
     mediaSources: collectActionMediaSourceHints(params.ctx.params, undefined, {
@@ -208,6 +211,9 @@ export async function executeSendAction(params: SendActionParams): Promise<{
   const corePayload = unmarkedCorePayload && markAgentControls(unmarkedCorePayload);
   // The run session produced this send; the policy key keeps scoping media and silent-reply policy.
   const producerSession = buildOutboundSessionContext({
+    requesterOrigin:
+      params.ctx.input.messageActionAuthorization?.requesterOrigin ??
+      params.ctx.input.requesterOrigin,
     cfg: params.ctx.cfg,
     agentId: params.ctx.agentId,
     sessionKey: params.ctx.input.sourceReplySessionKey,

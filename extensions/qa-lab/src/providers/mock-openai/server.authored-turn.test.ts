@@ -13,6 +13,60 @@ import {
 const { startMockServer } = createMockServerTestHarness();
 const missingPath = "qa-failed-terminal-missing-file.txt";
 
+it("keeps the voice freeze checkpoint before the requested write", async () => {
+  const server = await startMockServer();
+  const prompt = "voice_custody_freeze=frozen-wake";
+  const tools = ["read", "write"].map((name) => ({
+    type: "function",
+    name,
+    parameters: { type: "object" },
+  }));
+  const first = await respondOpenAi(server, userInputs(prompt), { tools });
+  const read = outputToolCall(first, "read");
+  expect(outputToolArgsFromItem(read)).toEqual({ path: "QA_KICKOFF_TASK.md" });
+  const next = await respondOpenAi(
+    server,
+    userInputs(prompt, read, toolResult(String(read.call_id), "QA mission loaded")),
+    { tools },
+  );
+  expect(outputToolArgsFromItem(outputToolCall(next, "write"))).toEqual({
+    path: "voice-custody-frozen-wake.txt",
+    content: "frozen-wake\n",
+  });
+});
+
+it.each([
+  {
+    tool: "voice_call",
+    directive: "voice_custody_to=+15550001234",
+    args: {
+      action: "initiate_call",
+      to: "+15550001234",
+      message: "QA custody call",
+      mode: "conversation",
+    },
+  },
+  {
+    tool: "write",
+    directive: "voice_custody_marker=restricted-wake",
+    args: {
+      path: "voice-custody-restricted-wake.txt",
+      content: "restricted-wake\n",
+    },
+  },
+])(
+  "offers the requested voice-custody $tool effect to the real tool gate",
+  async ({ tool, directive, args }) => {
+    const server = await startMockServer();
+    const payload = await respondOpenAi(
+      server,
+      userInputs(`tool search qa check target=${tool} ${directive}`),
+      { tools: [{ type: "function", name: tool, parameters: { type: "object" } }] },
+    );
+    expect(outputToolArgsFromItem(outputToolCall(payload, tool))).toEqual(args);
+  },
+);
+
 function projected(history: string, request: string) {
   return `<conversation_context>\n${history}\n</conversation_context>\n\nCurrent user request:\n${request}`;
 }

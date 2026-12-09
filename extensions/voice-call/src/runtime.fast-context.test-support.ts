@@ -48,7 +48,10 @@ export function createMockSessionRuntime(sessionStore: Record<string, unknown>) 
   };
 }
 
-export function registerFastContextMemoryProvider() {
+export function registerFastContextMemoryProvider(
+  existingRegistry?: ReturnType<typeof createEmptyPluginRegistry>,
+) {
+  const registry = existingRegistry ?? createEmptyPluginRegistry();
   const search = vi.fn(async () => ({
     hits: [{ reference: { providerId: "records", id: "lights" }, excerpt: "Lights are on." }],
   }));
@@ -66,11 +69,12 @@ export function registerFastContextMemoryProvider() {
       close: async () => {},
     },
   }));
-  const registry = createEmptyPluginRegistry();
   registry.memoryCapabilities.push({
     pluginId: "records",
     capability: { providerRuntime: { open } },
   });
-  setActivePluginRegistry(registry);
+  if (!existingRegistry) {
+    setActivePluginRegistry(registry);
+  }
   return { open, search };
 }

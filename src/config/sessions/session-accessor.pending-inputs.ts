@@ -87,6 +87,52 @@ export type { SessionPendingInput, SessionPendingInputPage, SessionPendingInputR
 
 const receiptOwners = new WeakMap<SessionPendingInputReceipt, SessionPendingInputOwner>();
 const withdrawnOwners = new WeakSet<SessionPendingInputOwner>();
+const requesterInputClaims = new WeakSet<object>();
+
+/** A borrow of the exact host-owned input, not a serializable execution grant. */
+export type HostAcceptedRequesterInput = Readonly<{
+  agentId?: string;
+  sessionKey: string;
+  sessionId: string;
+  inputId: string;
+  requesterOrigin?: RequesterOrigin;
+  recoverySource?: origin.QueuedOperatorRecoverySource;
+  assertCurrent: () => void;
+}>;
+
+export function assertHostAcceptedRequesterInput(input: HostAcceptedRequesterInput): void {
+  if (!requesterInputClaims.has(input)) {
+    throw new SessionPendingInputCustodyError("Requester input claim is not host-issued");
+  }
+  input.assertCurrent();
+}
+
+export async function withAcceptedRequesterInput<T>(
+  receipt: SessionPendingInputReceipt,
+  consume: (input: HostAcceptedRequesterInput) => Promise<T>,
+): Promise<T> {
+  const owner = receiptOwners.get(receipt);
+  if (!owner) {
+    throw new SessionPendingInputCustodyError("Requester input requires its original host owner");
+  }
+  const assertCurrent = () => assertSessionPendingInputLifetimeCurrent(owner);
+  assertCurrent();
+  const input: HostAcceptedRequesterInput = Object.freeze({
+    agentId: owner.agentId,
+    sessionKey: owner.sessionKey,
+    sessionId: owner.sessionId,
+    inputId: owner.transcriptInputId,
+    requesterOrigin: owner.requesterOrigin,
+    recoverySource: owner.recoverySource,
+    assertCurrent,
+  });
+  requesterInputClaims.add(input);
+  try {
+    return await runWithSessionPendingInputPersistence(owner, () => consume(input));
+  } finally {
+    requesterInputClaims.delete(input);
+  }
+}
 
 /** Bind authority to the private accepted bytes, never a mutable receipt or imported transcript. */
 export function bindSessionPendingInputMentionInvitation(
@@ -216,6 +262,7 @@ export function bindSessionPendingInputSources(
     assertMentionInvitationCurrent: undefined,
     authority: undefined,
     requesterOrigin: undefined,
+    recoverySource: undefined,
     inputId: aggregateInputId,
     transcriptInputId: aggregateInputId,
     idempotencyKey,
@@ -682,6 +729,9 @@ async function stagePreparedPendingInput(
               inputId: staged.input_id,
               transcriptInputId: staged.input_id,
               messageJson: staged.message_json,
+              recoverySource: staged.origin_source_json
+                ? origin.decodeQueuedOperatorRecoverySource(JSON.parse(staged.origin_source_json))
+                : undefined,
               assertCurrent: () => {
                 store.assertCurrent();
                 assertAdmittedCurrent();

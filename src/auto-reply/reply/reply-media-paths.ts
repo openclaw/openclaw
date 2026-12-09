@@ -13,6 +13,7 @@ import {
   resolveSandboxPathMapping,
   toRelativeWorkspacePath,
 } from "../../agents/path-policy.js";
+import type { RequesterOrigin } from "../../agents/requester-origin.js";
 import { createSandboxBridgeReadFile } from "../../agents/sandbox-media-paths.js";
 import {
   assertMediaNotDataUrl,
@@ -136,6 +137,7 @@ export type PreparedReplyMedia = readonly {
 }[];
 
 type ReplyMediaSourcePreparationParams = {
+  requesterOrigin?: RequesterOrigin;
   cfg: OpenClawConfig;
   sessionKey?: string;
   agentId?: string;
@@ -253,6 +255,7 @@ export function createReplyMediaSourcePreparer(
       return await cached;
     }
     const mediaAccess = resolveAgentScopedHostOutboundMediaAccess({
+      requesterOrigin: params.requesterOrigin,
       cfg: params.cfg,
       agentId,
       workspaceDir: workspaceDir ?? params.workspaceDir,

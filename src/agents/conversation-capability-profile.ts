@@ -7,6 +7,7 @@ import { uniqueStrings } from "@openclaw/normalization-core/string-normalization
 import { getChannelPlugin } from "../channels/plugins/registry.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import type { GroupToolPolicyConfig } from "../config/types.tools.js";
+import { readPluginSessionWorkAuthority } from "../gateway/plugin-session-work-authority.js";
 import { manifestToolPolicyNames } from "../plugins/manifest-tool-operations.js";
 import type { PluginMetadataSnapshot } from "../plugins/plugin-metadata-snapshot.types.js";
 import type { RuntimePluginToolGrant } from "../plugins/runtime/tool-grant.js";
@@ -25,6 +26,7 @@ import {
   resolveScheduledToolCallerContext,
   type ScheduledToolPolicyContext,
 } from "./scheduled-tool-policy.js";
+import { resolveSenderToolPolicy } from "./sender-tool-policy.js";
 import { resolveSessionPlacementSandboxToolPolicy } from "./session-placement-computer.js";
 import type { TrustedSubagentCompletionHandoff } from "./subagents/announce/subagent-announce-handoff.js";
 import type {
@@ -183,6 +185,18 @@ export function resolveConversationCapabilityPolicy(params: ConversationCapabili
     inheritedToolPolicy,
     sessionInheritedToolPolicy,
   } = requesterPolicies;
+  const voiceRestrictions = readPluginSessionWorkAuthority()?.voiceCallerRestrictions ?? [];
+  const sourceRestrictionPolicies = [
+    ...(requesterPolicies.sourceRestrictionPolicies ?? []),
+    ...voiceRestrictions.map((restriction) =>
+      resolveSenderToolPolicy({
+        config: params.config,
+        agentId: effective.agentId,
+        messageProvider: "voice",
+        senderId: restriction.senderId,
+      }),
+    ),
+  ].filter((policy): policy is SandboxToolPolicy => policy !== undefined);
   const profilePolicy = mergeAlsoAllowPolicy(
     resolveToolProfilePolicy(effective.profile),
     resolveManifestToolProfileNames(params.pluginMetadataSnapshot, effective.profile),
@@ -200,6 +214,7 @@ export function resolveConversationCapabilityPolicy(params: ConversationCapabili
     senderPolicy,
     sandboxToolPolicy,
     subagentPolicy,
+    ...sourceRestrictionPolicies,
   ];
   const runtimeToolPolicy = params.runtimeToolAllowlist
     ? { allow: params.runtimeToolAllowlist }
@@ -243,6 +258,7 @@ export function resolveConversationCapabilityPolicy(params: ConversationCapabili
     providerProfileAlsoAllow: mergeRuntimeToolAlsoAllowlist(effective.providerProfileAlsoAllow),
     groupPolicy,
     senderPolicy,
+    sourceRestrictionPolicies,
     sandboxPolicy: sandboxToolPolicy,
     sandboxSessionRenameOnly,
     subagentPolicy,

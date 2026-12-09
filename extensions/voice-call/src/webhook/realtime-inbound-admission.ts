@@ -48,6 +48,6 @@ export async function acceptRealtimeInboundRequest(params: {
     verifiedRequestKey: params.verifiedRequestKey,
   });
   await params.processEvents(parsed.events);
-  const providerCallId = params.form.get("CallSid");
+  const providerCallId = params.form.get("CallSid")?.trim();
   return Boolean(providerCallId && params.manager.getCallByProviderCallId(providerCallId));
 }

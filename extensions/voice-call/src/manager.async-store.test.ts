@@ -10,16 +10,25 @@ import type { RealtimeVoiceProviderPlugin } from "openclaw/plugin-sdk/realtime-v
 import { closeOpenClawStateDatabaseAsync } from "openclaw/plugin-sdk/sqlite-runtime-testing";
 import type { WebSocket } from "openclaw/plugin-sdk/websocket-runtime";
 import { afterEach, expect, it, onTestFinished, vi } from "vitest";
-import { createVoiceCallServiceContext, registerVoiceCall } from "../index.test-harness.js";
+import { registerVoiceCall } from "../index.test-harness.js";
+import {
+  bindAcceptedVoiceCallProvider,
+  settleAcceptedVoiceCall,
+  withAcceptedVoiceCallExecution,
+} from "./accepted-call-work.js";
+import { withVoiceCallLocalAcceptedWorkForTest } from "./accepted-call-work.test-support.js";
 import { normalizeVoiceCallConfig, type VoiceCallConfig } from "./config.js";
 import { CallManager } from "./manager.js";
 import { createTestStorePath, FakeProvider, makePersistedCall } from "./manager.test-harness.js";
 import { findCallInStore } from "./manager/store.js";
 import * as callStore from "./manager/store.js";
-import { setVoiceCallStateRuntime } from "./runtime-state.js";
+import { setVoiceCallStateRuntime, type VoiceCallStateRuntime } from "./runtime-state.js";
 import type { VoiceCallRuntime } from "./runtime.js";
 import { CallRecordSchema, type CallRecord, type InitiateCallInput } from "./types.js";
-import { makeBridge } from "./webhook/realtime-call-control.test-helpers.js";
+import {
+  makeBridge,
+  runRealtimeTestExecution,
+} from "./webhook/realtime-call-control.test-helpers.js";
 import { speakOnRealtimeBridge } from "./webhook/realtime-call-session-control.js";
 import { RealtimeCallHandler } from "./webhook/realtime-handler.js";
 import {
@@ -47,9 +56,62 @@ afterEach(async () => {
   }
 });
 
-function registerSteeringTool(runtime: VoiceCallRuntime, requesterSessionKey: string) {
+it("drains accepted-call settlement after shutdown closes new execution", async () =>
+  withVoiceCallLocalAcceptedWorkForTest(async (local) => {
+    const { manager, config, provider } = await createDelayedStore();
+    bindAcceptedVoiceCallProvider({ owner: local.acceptedCalls, manager, provider, config });
+    const { callId } = await local.acceptedCalls.preparePlacement((acceptedPlacement) =>
+      manager.initiateCall("+15550000001", undefined, { acceptedPlacement, mode: "conversation" }),
+    );
+    const identity = expectDefined(
+      await local.acceptedCalls.lookupCall(callId),
+      "accepted receipt",
+    );
+    const entered = createDeferred<void>();
+    const release = createDeferred<void>();
+    let settled = false;
+    manager.onCallUpdated = async (call) => {
+      if (call.callId !== callId || call.state !== "completed") {
+        return;
+      }
+      entered.resolve();
+      await release.promise;
+      await settleAcceptedVoiceCall({
+        owner: local.acceptedCalls,
+        manager,
+        callId,
+        hasUnsettledDelivery: () => false,
+      });
+      settled = true;
+    };
+    await manager.processEvent({
+      id: "accepted-shutdown",
+      type: "call.ended",
+      callId,
+      timestamp: Date.now(),
+      reason: "completed",
+    });
+    await entered.promise;
+    const stopping = manager.stop();
+    await expect(manager.initiateCall("+15550000002")).rejects.toThrow("manager is stopping");
+    release.resolve();
+    await stopping;
+    expect(settled).toBe(true);
+    expect(await local.acceptedCalls.lookupCall(callId)).toEqual(identity);
+    await expect(manager.captureAcceptedCallExecution(identity)).rejects.toThrow(
+      "manager is stopping",
+    );
+  }));
+
+type LocalCallService = Parameters<Parameters<typeof withVoiceCallLocalAcceptedWorkForTest>[0]>[0];
+
+async function registerSteeringTool(
+  runtime: VoiceCallRuntime,
+  requesterSessionKey: string,
+  local: LocalCallService,
+) {
   registeredRuntime = runtime;
-  const serviceContext = createVoiceCallServiceContext({ stateDir: "", logger });
+  const serviceContext = { ...local.context, stateDir: "", logger };
   const { service, toolFactory } = registerVoiceCall({
     config: {
       provider: "mock",
@@ -58,7 +120,7 @@ function registerSteeringTool(runtime: VoiceCallRuntime, requesterSessionKey: st
     },
     logger,
   });
-  void service.start(serviceContext);
+  await service.start(serviceContext);
   onTestFinished(async () => {
     await service?.stop?.(serviceContext);
     delete (globalThis as Record<PropertyKey, unknown>)[
@@ -71,13 +133,17 @@ function registerSteeringTool(runtime: VoiceCallRuntime, requesterSessionKey: st
 async function prepareSteering(
   manager: CallManager,
   config: VoiceCallConfig,
+  local: LocalCallService,
   requester = "agent:main:owner",
 ) {
-  const { callId } = await manager.initiateCall("+15550002222", undefined, {
-    message: "Book a table",
-    mode: "conversation",
-    requesterSessionKey: "agent:main:owner",
-  });
+  const { callId } = await local.acceptedCalls.preparePlacement((acceptedPlacement) =>
+    manager.initiateCall("+15550002222", undefined, {
+      acceptedPlacement,
+      message: "Book a table",
+      mode: "conversation",
+      requesterSessionKey: "agent:main:owner",
+    }),
+  );
   const triggerGreeting = vi.fn();
   const bridges = new Map([[callId, { triggerGreeting }]]);
   const runtime = {
@@ -89,7 +155,7 @@ async function prepareSteering(
     },
     stop: vi.fn(async () => {}),
   } as unknown as VoiceCallRuntime;
-  return { callId, triggerGreeting, tool: registerSteeringTool(runtime, requester) };
+  return { callId, triggerGreeting, tool: await registerSteeringTool(runtime, requester, local) };
 }
 
 async function createDelayedStore(
@@ -104,7 +170,7 @@ async function createDelayedStore(
   });
   const gates: ReturnType<typeof createDeferred<void>>[] = [];
   let nextWrite: (() => Promise<void>) | undefined;
-  setVoiceCallStateRuntime({
+  const stateRuntime: VoiceCallStateRuntime = {
     state: {
       resolveStateDir: () => storePath,
       openKeyedStoreV2: <T>(options: OpenAsyncKeyedStoreOptions) => {
@@ -130,7 +196,8 @@ async function createDelayedStore(
         throw new Error("Unused ingress drain");
       },
     },
-  });
+  };
+  setVoiceCallStateRuntime(stateRuntime);
   const provider = fixtureOptions.provider ?? new FakeProvider();
   const config = normalizeVoiceCallConfig({
     provider: provider.name,
@@ -138,7 +205,7 @@ async function createDelayedStore(
     fromNumber: "+15550000000",
     maxConcurrentCalls: 1,
   });
-  const manager = new CallManager(config, storePath);
+  const manager = new CallManager(config, storePath, undefined, stateRuntime.state);
   fixtureCleanups.push(async () => {
     for (const gate of gates) {
       gate.resolve();
@@ -159,7 +226,7 @@ async function createDelayedStore(
     provider,
     storePath,
     initialize,
-    read: (callId: string) => findCallInStore(storePath, callId),
+    read: (callId: string) => findCallInStore(storePath, callId, stateRuntime.state),
     persist: (callId: string, providerCallId: string, overrides = {}) =>
       callStore.persistCallRecord(
         storePath,
@@ -171,6 +238,7 @@ async function createDelayedStore(
             ...overrides,
           }),
         ),
+        stateRuntime.state,
       ),
     holdNextWrite(this: void) {
       const entered = createDeferred<void>();
@@ -227,6 +295,7 @@ it.each(["partial", "speech-start"] as const)(
         ),
         providerConfig: {},
       }),
+      runRealtimeTestExecution,
       config.serve.path,
       lifecycle,
     );
@@ -288,159 +357,182 @@ it("reserves pending capacity without publishing or dialing an uncommitted call"
 
 it.each(["foreign", "revoked", "allowed"] as const)(
   "checks registered steering admission and effects (%s)",
-  async (admission) => {
-    const { manager, config, provider, read, holdNextWrite } = await createDelayedStore({
-      realtime: true,
-    });
-    const requester = admission === "foreign" ? "agent:main:stranger" : "agent:main:owner";
-    const { callId, tool, triggerGreeting } = await prepareSteering(manager, config, requester);
-    const turn = new AbortController();
-    const gate = admission === "revoked" ? holdNextWrite() : undefined;
-    const message = admission === "allowed" ? "Ask for a written quote" : "Promise a refund";
-    const pending = tool.execute(admission, { action: "steer_call", callId, message }, turn.signal);
-    if (gate) {
-      await gate.entered;
-      turn.abort(new Error("Requester turn ended"));
-      gate.release();
-    }
-    const result = JSON.stringify(await pending);
-    expect(result).toContain(
-      {
-        foreign: "requester",
-        revoked: "Requester turn ended",
-        allowed: '"success":true',
-      }[admission],
-    );
-    const instructions = admission === "allowed" ? [message] : undefined;
-    expect(manager.getCall(callId)?.metadata?.ownerInstructions).toEqual(instructions);
-    if (admission === "revoked") {
-      resetPluginStateStoreForTests();
-    }
-    expect((await read(callId))?.metadata?.ownerInstructions).toEqual(instructions);
-    if (admission === "allowed") {
-      expect(triggerGreeting).toHaveBeenCalledOnce();
-      expect(triggerGreeting.mock.calls[0]?.[0]).toContain(message);
-    } else {
-      expect(triggerGreeting).not.toHaveBeenCalled();
-    }
-    expect(provider.playTtsCalls).toEqual([]);
-  },
+  async (admission) =>
+    withVoiceCallLocalAcceptedWorkForTest(async (local) => {
+      const { manager, config, provider, read, holdNextWrite } = await createDelayedStore({
+        realtime: true,
+      });
+      bindAcceptedVoiceCallProvider({ owner: local.acceptedCalls, manager, provider, config });
+      const requester = admission === "foreign" ? "agent:main:stranger" : "agent:main:owner";
+      try {
+        const { callId, tool, triggerGreeting } = await prepareSteering(
+          manager,
+          config,
+          local,
+          requester,
+        );
+        const turn = new AbortController();
+        const gate = admission === "revoked" ? holdNextWrite() : undefined;
+        const message = admission === "allowed" ? "Ask for a written quote" : "Promise a refund";
+        const pending = tool.execute(
+          admission,
+          { action: "steer_call", callId, message },
+          turn.signal,
+        );
+        if (gate) {
+          await gate.entered;
+          turn.abort(new Error("Requester turn ended"));
+          gate.release();
+        }
+        const result = JSON.stringify(await pending);
+        expect(result).toContain(
+          {
+            foreign: "requester",
+            revoked: "Requester turn ended",
+            allowed: '"success":true',
+          }[admission],
+        );
+        const instructions = admission === "allowed" ? [message] : undefined;
+        expect(manager.getCall(callId)?.metadata?.ownerInstructions).toEqual(instructions);
+        // Read the committed owner history without retiring the live local invocation's database.
+        expect((await read(callId))?.metadata?.ownerInstructions).toEqual(instructions);
+        if (admission === "allowed") {
+          expect(triggerGreeting).toHaveBeenCalledOnce();
+          expect(triggerGreeting.mock.calls[0]?.[0]).toContain(message);
+        } else {
+          expect(triggerGreeting).not.toHaveBeenCalled();
+        }
+        expect(provider.playTtsCalls).toEqual([]);
+      } finally {
+        await manager.stop();
+      }
+    }),
 );
 
 it.each(["committed", "failed", "retired"] as const)(
   "waits for the outbound provider binding before admitting a token-bound stream (%s)",
-  async (outcome) => {
-    const { manager, config, provider, storePath, holdNextWrite } = await createDelayedStore({
-      provider: new FakeProvider("telnyx"),
-      realtime: true,
-    });
-    const providerCallId = "native-provider-binding";
-    const dialed = createDeferred<InitiateCallInput>();
-    const bridgeCreated = createDeferred<void>();
-    const frameReceived = createDeferred<void>();
-    let bindingWrite: ReturnType<typeof holdNextWrite> | undefined;
-    const initiate = vi.spyOn(provider, "initiateCall").mockImplementation(async (input) => {
-      bindingWrite = holdNextWrite();
-      dialed.resolve(input);
-      return { providerCallId, status: "initiated" };
-    });
-    const createBridge = vi.fn<RealtimeVoiceProviderPlugin["createBridge"]>(() => {
-      bridgeCreated.resolve();
-      return makeBridge({ submitToolResult: () => {} });
-    });
-    const streamDisconnectLifecycle = new StreamDisconnectGrace(() => {});
-    const handler = new RealtimeCallHandler(
-      config.realtime,
-      manager,
-      () => ({
-        agentId: "main",
-        instructions: "Synthetic realtime fixture.",
-        provider: {
-          id: "test-realtime",
-          label: "Test realtime",
-          isConfigured: () => true,
-          createBridge,
-        },
-        providerConfig: {},
-      }),
-      config.serve.path,
-      streamDisconnectLifecycle,
-    );
-    manager.streamSessionIssuer = (request) => handler.issueStreamSession(request);
-    let server: Awaited<ReturnType<typeof startUpgradeWsServer>> | undefined;
-    let ws: WebSocket | undefined;
-    const placement = manager.initiateCall("+15550000001", undefined, { mode: "conversation" });
-    let retirement: ReturnType<CallManager["processEvent"]> | undefined;
-    try {
-      const input = await dialed.promise;
-      const write = expectDefined(bindingWrite, "pending provider binding write");
-      await write.entered;
-      expect(manager.getCall(input.callId)?.providerCallId).toBeUndefined();
-      if (outcome === "retired") {
-        retirement = manager.processEvent({
-          id: "terminal-before-stream-admission",
-          type: "call.ended",
-          callId: input.callId,
-          providerCallId,
-          timestamp: Date.now(),
-          reason: "hangup-user",
-        });
-      }
-      server = await startUpgradeWsServer({
-        urlPath: new URL(expectDefined(input.streamUrl, "issued Telnyx stream URL")).pathname,
-        onUpgrade: (request, socket, head) => {
-          socket.once("data", () => frameReceived.resolve());
-          handler.handleWebSocketUpgrade(request, socket, head);
-        },
+  async (outcome) =>
+    withVoiceCallLocalAcceptedWorkForTest(async (local) => {
+      const { manager, config, provider, storePath, holdNextWrite } = await createDelayedStore({
+        provider: new FakeProvider("telnyx"),
+        realtime: true,
       });
-      ws = await connectWs(server.url);
-      const closed = waitForClose(ws);
-      const admitted = Promise.race([
-        bridgeCreated.promise.then(() => "bridge" as const),
-        closed.then(() => "closed" as const),
-      ]);
-      ws.send(
-        JSON.stringify({
-          event: "start",
-          stream_id: "native-binding-stream",
-          start: { call_control_id: providerCallId },
+      bindAcceptedVoiceCallProvider({ owner: local.acceptedCalls, manager, provider, config });
+      const providerCallId = "native-provider-binding";
+      const dialed = createDeferred<InitiateCallInput>();
+      const bridgeCreated = createDeferred<void>();
+      const frameReceived = createDeferred<void>();
+      let bindingWrite: ReturnType<typeof holdNextWrite> | undefined;
+      const initiate = vi.spyOn(provider, "initiateCall").mockImplementation(async (input) => {
+        bindingWrite = holdNextWrite();
+        dialed.resolve(input);
+        return { providerCallId, status: "initiated" };
+      });
+      const createBridge = vi.fn<RealtimeVoiceProviderPlugin["createBridge"]>(() => {
+        bridgeCreated.resolve();
+        return makeBridge({ submitToolResult: () => {} });
+      });
+      const streamDisconnectLifecycle = new StreamDisconnectGrace(() => {});
+      const handler = new RealtimeCallHandler(
+        config.realtime,
+        manager,
+        () => ({
+          agentId: "main",
+          instructions: "Synthetic realtime fixture.",
+          provider: {
+            id: "test-realtime",
+            label: "Test realtime",
+            isConfigured: () => true,
+            createBridge,
+          },
+          providerConfig: {},
+        }),
+        (call, consume) =>
+          withAcceptedVoiceCallExecution(local.acceptedCalls, call.callId, consume),
+        config.serve.path,
+        streamDisconnectLifecycle,
+      );
+      manager.streamSessionIssuer = (request) => handler.issueStreamSession(request);
+      let server: Awaited<ReturnType<typeof startUpgradeWsServer>> | undefined;
+      let ws: WebSocket | undefined;
+      const placement = local.acceptedCalls.preparePlacement((acceptedPlacement) =>
+        manager.initiateCall("+15550000001", undefined, {
+          mode: "conversation",
+          acceptedPlacement,
         }),
       );
-      await frameReceived.promise;
-      expect(createBridge).not.toHaveBeenCalled();
-      if (outcome === "failed") {
-        write.fail();
-      } else {
-        write.release();
-      }
-      expect((await placement).success).toBe(outcome !== "failed");
-      await retirement;
-      expect(await admitted).toBe(outcome === "committed" ? "bridge" : "closed");
-      if (outcome === "committed") {
-        expect(createBridge).toHaveBeenCalledOnce();
-        expect((await findCallInStore(storePath, input.callId))?.providerCallId).toBe(
-          providerCallId,
-        );
-      } else {
-        expect(createBridge).not.toHaveBeenCalled();
-        expect(manager.getCall(input.callId)).toBeUndefined();
-      }
-      ws.terminate();
-      await closed;
-    } finally {
-      bindingWrite?.release();
-      ws?.terminate();
+      let retirement: ReturnType<CallManager["processEvent"]> | undefined;
       try {
-        await handler.close();
-        await server?.close();
+        const input = await dialed.promise;
+        const write = expectDefined(bindingWrite, "pending provider binding write");
+        await write.entered;
+        expect(manager.getCall(input.callId)?.providerCallId).toBeUndefined();
+        if (outcome === "retired") {
+          retirement = manager.processEvent({
+            id: "terminal-before-stream-admission",
+            type: "call.ended",
+            callId: input.callId,
+            providerCallId,
+            timestamp: Date.now(),
+            reason: "hangup-user",
+          });
+        }
+        server = await startUpgradeWsServer({
+          urlPath: new URL(expectDefined(input.streamUrl, "issued Telnyx stream URL")).pathname,
+          onUpgrade: (request, socket, head) => {
+            socket.once("data", () => frameReceived.resolve());
+            handler.handleWebSocketUpgrade(request, socket, head);
+          },
+        });
+        ws = await connectWs(server.url);
+        const closed = waitForClose(ws);
+        const admitted = Promise.race([
+          bridgeCreated.promise.then(() => "bridge" as const),
+          closed.then(() => "closed" as const),
+        ]);
+        ws.send(
+          JSON.stringify({
+            event: "start",
+            stream_id: "native-binding-stream",
+            start: { call_control_id: providerCallId },
+          }),
+        );
+        await frameReceived.promise;
+        expect(createBridge).not.toHaveBeenCalled();
+        if (outcome === "failed") {
+          write.fail();
+        } else {
+          write.release();
+        }
+        expect((await placement).success).toBe(outcome !== "failed");
+        await retirement;
+        expect(await admitted).toBe(outcome === "committed" ? "bridge" : "closed");
+        if (outcome === "committed") {
+          expect(createBridge).toHaveBeenCalledOnce();
+          expect((await findCallInStore(storePath, input.callId))?.providerCallId).toBe(
+            providerCallId,
+          );
+        } else {
+          expect(createBridge).not.toHaveBeenCalled();
+          expect(manager.getCall(input.callId)).toBeUndefined();
+        }
+        ws.terminate();
+        await closed;
       } finally {
-        streamDisconnectLifecycle.close();
+        bindingWrite?.release();
+        ws?.terminate();
+        try {
+          await handler.close();
+          await server?.close();
+        } finally {
+          streamDisconnectLifecycle.close();
+        }
+        await placement;
+        await retirement;
+        initiate.mockRestore();
+        await manager.stop();
       }
-      await placement;
-      await retirement;
-      initiate.mockRestore();
-    }
-  },
+    }),
 );
 
 it("keeps failed event drafts private and admits a duplicate only after rollback", async () => {

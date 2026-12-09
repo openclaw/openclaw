@@ -4,6 +4,7 @@ import type { PluginRuntimeCapabilityLease } from "./capability-lease.js";
 import type { OpenClawPluginServiceContext } from "./plugin-registration.types.js";
 import type { PluginRegistry } from "./registry-types.js";
 import { createPluginServiceCronGetter, type PluginServiceCronHost } from "./service-cron.js";
+import { bindPluginServiceAcceptedCallOwner } from "./service-session-work.accepted-call-binding.js";
 import type { PluginServiceSessionWorkV1 } from "./service-session-work.types.js";
 
 export function createPluginServiceAutomationCapabilities(params: {
@@ -60,5 +61,6 @@ export function createPluginServiceAutomationCapabilities(params: {
     },
     run: async (id, work) => (await loadSessionWork()).run(id, work),
   };
+  bindPluginServiceAcceptedCallOwner(sessionWork, params);
   return { getCron, mcpEvents, sessionWork };
 }

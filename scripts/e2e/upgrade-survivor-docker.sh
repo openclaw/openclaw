@@ -621,9 +621,17 @@ if [ "$SCENARIO" = "release-update" ]; then
   mkdir -p "$ARTIFACT_DIR"
   chmod a+rwx "$ARTIFACT_DIR"
   UPGRADE_SCENARIO_STAGE="$(mktemp -d "${TMPDIR:-/tmp}/openclaw-release-fixtures.XXXXXX")"
+  release_fixture_args=()
+  case "${OPENCLAW_UPGRADE_SURVIVOR_RELEASE_CASE:-}" in
+    custody-healthy|custody-crash)
+      : "${OPENCLAW_PREPUBLISH_PLUGIN_REGISTRY_DIR:?custody survivor requires the verified candidate voice package registry}"
+      openclaw_prepublish_plugin_registry_configure_docker_args "$OPENCLAW_PREPUBLISH_PLUGIN_REGISTRY_DIR"
+      release_fixture_args=(additive-custody)
+      ;;
+  esac
   if [ "${OPENCLAW_UPGRADE_SURVIVOR_RELEASE_CASE:-}" != downgrade ]; then
     node "$HARNESS_ROOT_DIR/scripts/e2e/lib/upgrade-survivor/release-fixture.mjs" \
-      "$ROOT_DIR" "$PACKAGE_TGZ" "$UPGRADE_SCENARIO_STAGE"
+      "$ROOT_DIR" "$PACKAGE_TGZ" "$UPGRADE_SCENARIO_STAGE" ${release_fixture_args[@]+"${release_fixture_args[@]}"}
   fi
   OPENCLAW_UPGRADE_SURVIVOR_BULK_RECEIPT="$ARTIFACT_DIR/migration-bulk-access.json" \
     node "$HARNESS_ROOT_DIR/scripts/e2e/lib/upgrade-survivor/schema-downgrade-source.mjs" \
@@ -631,7 +639,7 @@ if [ "$SCENARIO" = "release-update" ]; then
   docker_e2e_build_or_reuse "$IMAGE_NAME" upgrade-survivor "$ROOT_DIR/scripts/e2e/Dockerfile" "$ROOT_DIR" "bare" "$SKIP_BUILD"
   case "${OPENCLAW_UPGRADE_SURVIVOR_RELEASE_CASE:-}" in
     "") release_cases=(healthy crash) ;;
-    healthy|crash|downgrade) release_cases=("$OPENCLAW_UPGRADE_SURVIVOR_RELEASE_CASE") ;;
+    healthy|crash|downgrade|custody-healthy|custody-crash) release_cases=("$OPENCLAW_UPGRADE_SURVIVOR_RELEASE_CASE") ;;
     *) echo "Unknown release survivor case" >&2; exit 1 ;;
   esac
   downgrade_selected="$(node -p "require(process.argv[1]).selected" "$UPGRADE_SCENARIO_STAGE/downgrade-source.json")"
@@ -653,6 +661,7 @@ if [ "$SCENARIO" = "release-update" ]; then
       -v "$ARTIFACT_DIR/$release_case:/tmp/openclaw-upgrade-survivor-artifacts" \
       -v "$UPGRADE_SCENARIO_STAGE:/tmp/openclaw-release-fixtures:ro" \
       "${DOCKER_E2E_PACKAGE_ARGS[@]}" \
+      ${OPENCLAW_PREPUBLISH_PLUGIN_REGISTRY_DOCKER_ARGS[@]+"${OPENCLAW_PREPUBLISH_PLUGIN_REGISTRY_DOCKER_ARGS[@]}"} \
       "$IMAGE_NAME" \
       timeout --kill-after=30s "$DOCKER_RUN_TIMEOUT" \
       node "scripts/e2e/lib/upgrade-survivor/$release_runner"

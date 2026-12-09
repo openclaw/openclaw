@@ -33,6 +33,16 @@ Additional protections:
 - Unauthenticated webhook requests are rejected before body reads when the provider's required signature headers are missing.
 - The voice-call webhook uses the shared pre-auth body-read profile (64 KB max body, 5-second read timeout) plus a per-key in-flight cap (8 concurrent requests per key by default) before signature verification.
 
+Conversation calls retain the authenticated request that started them. A new
+model turn must still have access to the selected conversation and obey the
+original request's tool and model limits. Configured session routing, caller ID,
+call history, and callback metadata cannot grant that access. A separately
+authenticated inbound call must pass the current inbound policy.
+
+Use the requester's existing conversation access, deliberate session membership,
+or an authorized operator to select another conversation. A callback or chained
+call has its own admission; approving one call does not approve another target.
+
 Example with a stable public host:
 
 ```json5
@@ -73,6 +83,11 @@ second webhook server. If no Gateway is reachable, the commands fall back to
 a standalone CLI runtime. After printing the call result, that process keeps
 serving its webhook until SIGINT or SIGTERM. Shutdown joins runtime creation,
 accepted command work, and pending reaper hangups before closing its resources.
+
+Standalone authority lasts for the authenticated CLI invocation. After a restart,
+an authenticated `continue` request can reattach to the same accepted active call
+when its original requester and conversation remain recoverable. It does not place
+another call. See [Recover an accepted call](/plugins/voice-call/troubleshooting#recover-an-accepted-call).
 
 `latency` reads persisted call records from SQLite by default. Use
 `--file <path>` to read an existing custom JSONL log (with a basename other than

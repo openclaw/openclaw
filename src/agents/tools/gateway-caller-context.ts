@@ -4,6 +4,7 @@ import {
   inheritSessionEventToolPolicy,
   narrowSessionEventSettings,
 } from "../../auto-reply/reply/session-event-policy-inheritance.js";
+import type { HostAcceptedRequesterInput } from "../../config/sessions/session-accessor.pending-inputs.js";
 import type { SessionEntriesCurrentCheck } from "../../config/sessions/session-entry-current.types.js";
 import {
   composeSessionSourceAssertion,
@@ -71,6 +72,9 @@ type GatewayToolCallerIdentity = {
   runtimePolicySessionKey?: string;
   /** Native callers have a committed ID; the built-in runner commits after tool preparation. */
   userTurnEntryId?: string | (() => string | undefined);
+  withRequesterInput?: <T>(
+    consume: (input: HostAcceptedRequesterInput) => Promise<T>,
+  ) => Promise<T>;
   requesterOrigin?: RequesterOrigin;
   /** Restrict-only executable surface captured for internal follow-ups. */
   sessionEventToolsAllow?: readonly string[];
@@ -111,6 +115,8 @@ type GatewayToolCallerIdentity = {
   receiptAdmissions?: readonly GatewayToolCallerReceiptAdmission[];
   /** Captured conversation policy for tools delegated through another tool's transport. */
   assertToolAllowed?: (toolName: string) => void;
+  /** Host-finalized executable surfaces; every inherited list remains a ceiling. */
+  executableToolConstraints?: readonly (readonly string[])[];
   /** Exact Gateway-owned worker claim; never sourced from model or RPC arguments. */
   workerTurnClaim?: WorkerSessionTurnClaim;
   /** Prepared caller sandbox for the explicit current-workspace base refresh; never RPC data. */
@@ -183,6 +189,7 @@ type AdmittedGatewayToolCallerParams = {
   sessionEventModel?: ModelRef;
   sessionKey?: string;
   userTurnEntryId?: GatewayToolCallerIdentity["userTurnEntryId"];
+  withRequesterInput?: GatewayToolCallerIdentity["withRequesterInput"];
   runtimePolicySessionKey?: string;
   turnSourceChannel?: string;
   turnSourceLocal?: true;
@@ -219,6 +226,7 @@ export function createAdmittedGatewayToolCallerIdentity(
     agentId,
     sessionKey,
     userTurnEntryId: params.userTurnEntryId,
+    withRequesterInput: params.withRequesterInput,
     runtimePolicySessionKey: params.runtimePolicySessionKey,
     requesterOrigin: captureRequesterOrigin({ requesterOrigin: params.requesterOrigin }),
     operationalRunInstance: params.admittedRunContext.operationalRunInstance,
@@ -532,6 +540,7 @@ export async function withGatewayToolCallerIdentity<T>(
       sessionKey: inheritedOwner?.sessionKey ?? identity.sessionKey.trim(),
       runtimePolicySessionKey: inheritedValue("runtimePolicySessionKey"),
       userTurnEntryId: inheritedValue("userTurnEntryId"),
+      withRequesterInput: inheritedValue("withRequesterInput"),
       watchdogAttempt: identity.watchdogAttempt ?? inheritedOwner?.watchdogAttempt,
       requesterOrigin: inheritedOwner?.requesterOrigin ?? identity.requesterOrigin,
       sessionEventDelivery:
@@ -609,6 +618,10 @@ export async function withGatewayToolCallerIdentity<T>(
       ),
       receiptAdmissions: receiptAdmissions.length ? receiptAdmissions : undefined,
       assertToolAllowed,
+      executableToolConstraints: [
+        ...(inheritedOwner?.executableToolConstraints ?? []),
+        ...(identity.executableToolConstraints ?? []),
+      ],
       approvalSignals: approvalSignals.length ? approvalSignals : undefined,
       workerTurnClaim: inheritedValue("workerTurnClaim"),
       workerTurnExecutionIdentityCapability: inheritedValue(

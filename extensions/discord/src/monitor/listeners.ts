@@ -16,7 +16,6 @@ import { getDiscordRuntime } from "../runtime.js";
 import { canViewDiscordGuildChannel } from "../send.permissions.js";
 import {
   type DiscordGuildEntryResolved,
-  hasConfiguredDiscordChannels,
   resolveDiscordChannelConfigWithFallback,
   resolveDiscordGuildEntry,
   resolveDiscordMemberAccessState,
@@ -115,34 +114,61 @@ async function isDiscordPresenceMemberAllowed(params: {
   client: Client;
   guildInfo: DiscordGuildEntryResolved;
   guildId: string;
+  accountId: string;
   channelId: string;
   userId: string;
   allowNameMatching: boolean;
-}): Promise<boolean> {
+}): Promise<
+  | NonNullable<
+      Parameters<
+        ReturnType<typeof getDiscordRuntime>["system"]["enqueueSessionEvent"]
+      >[1]["conversationRestrictions"]
+    >[number]
+  | undefined
+> {
   const { client, guildInfo } = params;
-  let channelConfig = null;
-  if (hasConfiguredDiscordChannels(guildInfo.channels)) {
-    // Fetch directly like reactions: a failed lookup must not read as "no channel restriction".
-    const fetched = await client.fetchChannel(params.channelId);
-    if (!fetched) {
-      return false;
-    }
-    const channel = await resolveFetchedDiscordThreadLikeChannelContext({
-      client,
-      channel: fetched,
-      channelIdFallback: params.channelId,
-    });
-    channelConfig = resolveDiscordChannelConfigWithFallback({
-      guildInfo,
-      channelId: params.channelId,
-      channelName: channel.channelName,
-      channelSlug: channel.channelSlug,
-      parentId: channel.isThreadChannel ? channel.threadParentId : channel.parentId,
-      parentName: channel.isThreadChannel ? channel.threadParentName : undefined,
-      parentSlug: channel.isThreadChannel ? channel.threadParentSlug : "",
-      scope: channel.isThreadChannel ? "thread" : "channel",
-    });
+  // Fetch the actual conversation even when no channel allowlist is configured.
+  // These are current-policy selectors, not the triggering member's identity.
+  const fetched = await client.fetchChannel(params.channelId);
+  if (!fetched) {
+    return undefined;
   }
+  const channel = await resolveFetchedDiscordThreadLikeChannelContext({
+    client,
+    channel: fetched,
+    channelIdFallback: params.channelId,
+  });
+  if (
+    channel.channelId !== params.channelId ||
+    channel.channelType === undefined ||
+    (channel.isThreadChannel && !channel.threadParentId)
+  ) {
+    return undefined;
+  }
+  const channelConfig = resolveDiscordChannelConfigWithFallback({
+    guildInfo,
+    channelId: params.channelId,
+    channelName: channel.channelName,
+    channelSlug: channel.channelSlug,
+    parentId: channel.isThreadChannel ? channel.threadParentId : channel.parentId,
+    parentName: channel.isThreadChannel ? channel.threadParentName : undefined,
+    parentSlug: channel.isThreadChannel ? channel.threadParentSlug : "",
+    scope: channel.isThreadChannel ? "thread" : "channel",
+  });
+  const restrictions = {
+    messageProvider: "discord",
+    accountId: params.accountId,
+    groupId: channel.channelId,
+    groupSpace: params.guildId,
+    groupIsThread: channel.isThreadChannel,
+    ...(channel.channelName ? { groupChannel: channel.channelName } : {}),
+    ...(channel.isThreadChannel && channel.threadParentId
+      ? { parentGroupId: channel.threadParentId }
+      : {}),
+    ...(channel.isThreadChannel && channel.threadParentName
+      ? { parentGroupChannel: channel.threadParentName }
+      : {}),
+  };
   // Presence payloads often omit the username, so name/tag entries need the fetched user.
   const sender = params.allowNameMatching
     ? await client.fetchUser(params.userId).then((user) => ({
@@ -161,13 +187,15 @@ async function isDiscordPresenceMemberAllowed(params: {
     });
   const { hasAccessRestrictions, memberAllowed } = access([]);
   if (!hasAccessRestrictions || memberAllowed) {
-    return true;
+    return restrictions;
   }
   // PRESENCE_UPDATE carries no member roles; fetch them only when the user list did not admit.
   if (!(channelConfig?.roles ?? guildInfo.roles)?.length) {
-    return false;
+    return undefined;
   }
-  return access((await client.fetchMember(params.guildId, params.userId)).roles).memberAllowed;
+  return access((await client.fetchMember(params.guildId, params.userId)).roles).memberAllowed
+    ? restrictions
+    : undefined;
 }
 
 export class DiscordPresenceListener {
@@ -427,15 +455,16 @@ export class DiscordPresenceListener {
         this.recordPresenceBaseline(data.guild_id, presenceKey, "online");
         return;
       }
-      const memberAllowed = await isDiscordPresenceMemberAllowed({
+      const conversationRestriction = await isDiscordPresenceMemberAllowed({
         client,
         guildInfo,
         guildId: data.guild_id,
+        accountId: this.params.accountId,
         channelId: presenceEvent.channelId,
         userId,
         allowNameMatching: policy?.allowNameMatching ?? this.params.allowNameMatching ?? false,
       });
-      if (!memberAllowed) {
+      if (!conversationRestriction) {
         this.recordPresenceBaseline(data.guild_id, presenceKey, "online");
         return;
       }
@@ -491,6 +520,7 @@ export class DiscordPresenceListener {
         agentId: route.agentId,
         sessionKey: route.sessionKey,
         expectedTarget,
+        conversationRestrictions: [conversationRestriction],
         createIfMissing: true,
         contextKey: `discord:presence-online:${this.params.accountId}:${data.guild_id}:${userId}`,
         deliveryContext: {

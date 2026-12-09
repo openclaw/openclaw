@@ -1,6 +1,7 @@
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import type { InputProvenance } from "../sessions/input-provenance.js";
 import { resolveEffectiveToolPolicy, resolveGroupToolPolicy } from "./agent-tools.policy.js";
+import type { RequesterOrigin } from "./requester-origin.js";
 import { resolveRequesterToolPolicies } from "./requester-tool-policy.js";
 import type { SandboxToolPolicy } from "./sandbox/types.js";
 import {
@@ -14,6 +15,7 @@ import { isRuntimeToolAllowed, isToolAllowedByPolicies } from "./tool-policy-mat
 import { mergeAlsoAllowPolicy, resolveToolProfilePolicy } from "./tool-policy.js";
 
 export type WebSearchToolPolicyParams = {
+  requesterOrigin?: RequesterOrigin;
   webSearchEnabled?: boolean;
   config?: OpenClawConfig;
   modelProvider?: string;
@@ -38,7 +40,12 @@ export type WebSearchToolPolicyParams = {
   runtimeToolAllowlist?: string[];
   preparedRequesterPolicy?: Pick<
     ReturnType<typeof resolveRequesterToolPolicies>,
-    "delegated" | "groupPolicy" | "senderPolicy" | "subagentPolicy" | "inheritedToolPolicy"
+    | "delegated"
+    | "groupPolicy"
+    | "senderPolicy"
+    | "subagentPolicy"
+    | "inheritedToolPolicy"
+    | "sourceRestrictionPolicies"
   >;
 };
 
@@ -111,6 +118,7 @@ export function resolveWebSearchToolPolicy(
     params.preparedRequesterPolicy ??
     resolveRequesterToolPolicies({
       ...groupPolicyParams,
+      requesterOrigin: params.requesterOrigin,
       agentId,
       senderId: params.senderId,
       senderName: params.senderName,
@@ -153,6 +161,7 @@ export function resolveWebSearchToolPolicy(
         ...fixedPolicies,
         requesterPolicies.groupPolicy,
         requesterPolicies.senderPolicy,
+        ...(requesterPolicies.sourceRestrictionPolicies ?? []),
         ...trailingPolicies,
       ]),
     persistentAllowed: isToolAllowedByPolicies("web_search", [

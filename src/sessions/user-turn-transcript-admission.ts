@@ -1,6 +1,10 @@
 import type { AgentMessage } from "../../packages/agent-core/src/types.js";
 import type { RequesterOrigin } from "../agents/requester-origin.js";
 import { createMessageInjectionAuthority } from "../auto-reply/reply/message-injection-authority.js";
+import {
+  withAcceptedRequesterInput,
+  type HostAcceptedRequesterInput,
+} from "../config/sessions/session-accessor.pending-inputs.js";
 import type { SessionPendingInputReceipt } from "../config/sessions/session-pending-input-receipt.types.js";
 import type { SessionReactionWrite } from "../config/sessions/session-reaction-store.types.js";
 import type {
@@ -167,6 +171,27 @@ export function readUserTurnMentionInvitation(
 export function readUserTurnRequesterOrigin(recorder: UserTurnTranscriptRecorder | undefined) {
   const owner = recorder && admissionOwners.get(recorder);
   return owner?.requesterOrigin();
+}
+
+/** Only the native recorder can lend its exact accepted input to another owner. */
+export function withUserTurnAcceptedRequesterInput<T>(
+  recorder: UserTurnTranscriptRecorder,
+  consume: (input: HostAcceptedRequesterInput) => Promise<T>,
+): Promise<T> {
+  const receipt = admissionOwners.get(recorder)?.pendingInput();
+  if (!receipt) {
+    throw new Error("Requester input custody is unavailable; submit a new authenticated request.");
+  }
+  return withAcceptedRequesterInput(receipt, consume);
+}
+
+export function captureUserTurnRequesterInputBorrow(
+  recorder: UserTurnTranscriptRecorder | undefined,
+) {
+  return recorder
+    ? <T>(consume: (input: HostAcceptedRequesterInput) => Promise<T>) =>
+        withUserTurnAcceptedRequesterInput(recorder, consume)
+    : undefined;
 }
 
 export function bindUserTurnPromptReactionSource(

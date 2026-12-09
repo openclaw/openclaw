@@ -61,6 +61,9 @@ function createServer(streaming = false, streamPath = "/voice/stream/realtime") 
         config.realtime,
         manager,
         resolveRegistration,
+        async () => {
+          throw new Error("Rejected upgrades must not acquire call authority");
+        },
         config.serve.path,
         server.getStreamDisconnectLifecycle(),
       ),
@@ -240,6 +243,9 @@ function rejectedUpgradeHarness(closing = false) {
     config.realtime,
     new CallManager(config),
     resolveRegistration,
+    async () => {
+      throw new Error("Rejected upgrades must not acquire call authority");
+    },
     "/voice/webhook",
     streamDisconnectLifecycle,
   );

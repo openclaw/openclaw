@@ -305,7 +305,9 @@ export class TwilioProvider implements VoiceCallProvider {
       amdCallback?: boolean;
     },
   ): NormalizedEvent | null {
-    const callSid = params.get("CallSid") || "";
+    // Verification consumes the original form bytes. Every admitted event and
+    // subsequent stream lookup uses the same normalized provider-call identity.
+    const callSid = normalizeOptionalString(params.get("CallSid")) ?? "";
     const callIdOverride = options?.callIdOverride;
 
     const answeredBy = params.get("AnsweredBy")?.trim().toLowerCase();
@@ -399,7 +401,7 @@ export class TwilioProvider implements VoiceCallProvider {
     const callId = normalizeOptionalString(ctx.query?.callId);
     const callStatus = params.get("CallStatus");
     const direction = params.get("Direction");
-    const callSid = params.get("CallSid") || undefined;
+    const callSid = normalizeOptionalString(params.get("CallSid"));
     const storedTwiml = callId ? this.twimlStorage.get(callId) : undefined;
     // Preserve eager URL validation even for callbacks that return non-streaming TwiML.
     const streamUrl = callSid ? this.getStreamUrl() : null;
@@ -441,7 +443,7 @@ export class TwilioProvider implements VoiceCallProvider {
     const callbackType = normalizeOptionalString(ctx.query?.type);
     const isStatusCallback = callbackType === "status" || callbackType === "amd";
     const callId = normalizeOptionalString(ctx.query?.callId);
-    const callSid = params.get("CallSid") || undefined;
+    const callSid = normalizeOptionalString(params.get("CallSid"));
     if (!callId || isStatusCallback) {
       return null;
     }

@@ -1,5 +1,8 @@
 import { getGatewayContextResolver } from "../../../plugins/runtime/gateway-request-scope.js";
-import { isDispatchedUserTurnFallback } from "../../../sessions/user-turn-transcript-admission.js";
+import {
+  isDispatchedUserTurnFallback,
+  withUserTurnAcceptedRequesterInput,
+} from "../../../sessions/user-turn-transcript-admission.js";
 import { agentHarnessExposesOpenClawTools } from "../../harness/tool-surface.js";
 import {
   createAdmittedGatewayToolCallerIdentity,
@@ -39,6 +42,9 @@ export function withPreparedEmbeddedGatewayTools<T>(
     admittedRunContext: attempt.admittedRunContext,
     agentId: attempt.agentId,
     sessionKey: attempt.sessionKey,
+    withRequesterInput: recorder
+      ? (consume) => withUserTurnAcceptedRequesterInput(recorder, consume)
+      : undefined,
     userTurnEntryId:
       attempt.agentHarnessId === "openclaw" &&
       (!attempt.suppressNextUserMessagePersistence ||

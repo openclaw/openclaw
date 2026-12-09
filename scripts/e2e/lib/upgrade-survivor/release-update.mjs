@@ -7,6 +7,12 @@ import os from "node:os";
 import path from "node:path";
 import { backup, DatabaseSync } from "node:sqlite";
 import { setTimeout as delay } from "node:timers/promises";
+import { validatePrepublishPluginRegistryArtifact } from "../../../prepublish-plugin-registry-artifact.mjs";
+import {
+  admitSurvivorCall,
+  assertAcceptedCallPreserved,
+  listAcceptedCallIdentities,
+} from "./accepted-call-custody.mjs";
 import { readDatabase } from "./observations.mjs";
 import { runReaderCommand } from "./reader-fixture.mjs";
 import { mapRegistryHosts, prepareRegistryTls, startRegistryTlsRelay } from "./registry-tls.mjs";
@@ -20,7 +26,9 @@ const sourceTarball = process.env.OPENCLAW_CURRENT_PACKAGE_TGZ;
 assert(sourceTarball, "missing packed current checkout");
 const artifacts = process.env.OPENCLAW_UPGRADE_SURVIVOR_ARTIFACT_ROOT;
 assert(artifacts, "missing artifact directory");
-const crash = process.env.OPENCLAW_UPGRADE_SURVIVOR_RELEASE_CASE === "crash";
+const releaseCase = process.env.OPENCLAW_UPGRADE_SURVIVOR_RELEASE_CASE;
+const custody = releaseCase?.startsWith("custody-") === true;
+const crash = releaseCase === "crash" || releaseCase === "custody-crash";
 const fixtureRoot = "/tmp/openclaw-release-fixtures";
 const fixture = JSON.parse(fs.readFileSync(path.join(fixtureRoot, "fixture.json"), "utf8"));
 fixture.next.tarball = path.join(fixtureRoot, "next.tgz");
@@ -325,7 +333,25 @@ try {
   }
   save("fixture.json", fixture);
   assert.notEqual(fixture.previous.buildId, fixture.next.buildId);
-  assert.equal(fixture.next.schema, fixture.previous.schema + 1);
+  assert.equal(fixture.next.schema, fixture.previous.schema + (custody ? 0 : 1));
+  assert.equal(custody, fixture.mode === "additive-custody");
+  const pluginRegistry = custody
+    ? validatePrepublishPluginRegistryArtifact({
+        artifactDir: process.env.OPENCLAW_PREPUBLISH_PLUGIN_REGISTRY_DIR,
+        expectedCandidateVersion: fixture.previous.version,
+        expectedManifestSha256: process.env.OPENCLAW_PREPUBLISH_PLUGIN_REGISTRY_MANIFEST_SHA256,
+        expectedSourceSha: fixture.previous.commit,
+        requiredPackages: ["@openclaw/voice-call"],
+      })
+    : undefined;
+  const pluginPackages =
+    pluginRegistry?.manifest.packages
+      .filter((entry) => entry.name !== "openclaw")
+      .flatMap((entry) => [
+        entry.name,
+        entry.version,
+        path.join(path.dirname(pluginRegistry.manifestPath), entry.tarball),
+      ]) ?? [];
   const registry = start(
     process.execPath,
     [
@@ -337,6 +363,7 @@ try {
       "openclaw",
       fixture.next.version,
       fixture.next.tarball,
+      ...pluginPackages,
     ],
     "registry.log",
     {
@@ -360,6 +387,44 @@ try {
     ["install", "--global", sourceTarball, "--no-audit", "--no-fund"],
     "install.log",
   );
+  if (pluginRegistry) {
+    const plugin = pluginRegistry.manifest.packages.find(
+      (entry) => entry.name === "@openclaw/voice-call",
+    );
+    assert(plugin, "Candidate voice package missing");
+    await command(
+      "openclaw",
+      [
+        "plugins",
+        "install",
+        path.join(path.dirname(pluginRegistry.manifestPath), plugin.tarball),
+        "--force",
+        "--accept-capabilities",
+      ],
+      "voice-plugin-install.log",
+    );
+    fs.writeFileSync(
+      env.OPENCLAW_CONFIG_PATH,
+      JSON.stringify({
+        ...seedConfig(port),
+        plugins: {
+          allow: ["voice-call"],
+          entries: {
+            "voice-call": {
+              enabled: true,
+              config: {
+                enabled: true,
+                provider: "mock",
+                agentId: "main",
+                maxConcurrentCalls: 8,
+                serve: { port: 3334, bind: "127.0.0.1", path: "/voice/webhook" },
+              },
+            },
+          },
+        },
+      }),
+    );
+  }
   await command("npm", ["view", "openclaw", "dist-tags", "--json"], "registry-dist-tags.json");
   await command(
     "npm",
@@ -396,9 +461,20 @@ try {
   const gateway = start("openclaw", ["gateway", "run"], "gateway.log", { detached: true });
   await waitFor(ready, "T did not become ready");
   assert.equal(gateway.exitCode, null, "T exited before the API update");
+  const codeRoot = path.join(prefix, "lib", "node_modules", "openclaw");
+  const acceptedBefore = custody
+    ? await admitSurvivorCall({
+        call: (method, params) => gatewayCall(codeRoot, method, params),
+        database,
+        label: "before-update",
+      })
+    : undefined;
+  if (acceptedBefore) {
+    save("accepted-before.json", acceptedBefore);
+  }
+  const acceptedIdentities = custody ? listAcceptedCallIdentities(database) : undefined;
   let agentBefore;
-  if (crash) {
-    const codeRoot = path.join(prefix, "lib", "node_modules", "openclaw");
+  if (crash && !custody) {
     const created = await gatewayCall(codeRoot, "sessions.create", {
       agentId: "main",
       key: agentSession,
@@ -471,7 +547,7 @@ try {
   );
   const after = sentinels();
   assert.equal(after.length, before.length, "row counts changed");
-  if (!crash) {
+  if (!crash && !custody) {
     for (const entry of before) {
       entry.store_json = '{"migrated":true}';
     }
@@ -484,7 +560,7 @@ try {
         db.prepare("SELECT 1 FROM sqlite_master WHERE name = 'fixture_update_migration'").get(),
       ),
     ),
-    !crash,
+    !crash && !custody,
   );
   if (agentBefore) {
     const evidence = JSON.parse(
@@ -551,6 +627,62 @@ try {
     JSON.parse(fs.readFileSync(path.join(selected, "dist", "build-info.json"), "utf8")).buildId,
     expected.buildId,
   );
+  if (acceptedBefore) {
+    const acceptedAfter = assertAcceptedCallPreserved(database, acceptedBefore);
+    assert.deepEqual(
+      listAcceptedCallIdentities(database),
+      acceptedIdentities,
+      "Update implicitly admitted another call",
+    );
+    save("accepted-after-update.json", acceptedAfter);
+    const restorePath = path.join(
+      path.dirname(path.resolve(releasePrefix, trial.target)),
+      ".restore",
+    );
+    const restore = JSON.parse(fs.readFileSync(restorePath, "utf8"));
+    assert.deepEqual(
+      restore.files.filter(({ live }) =>
+        [database, agentPath].some((file) => live === file || live.startsWith(file + "-")),
+      ),
+      [],
+      "Additive custody update registered a stale database restore",
+    );
+    if (crash) {
+      const observation = JSON.parse(
+        fs.readFileSync(path.join(path.dirname(database), "crash-after-migration.json"), "utf8"),
+      );
+      assert.notEqual(observation.pid, gateway.pid, "Previous Gateway crashed");
+      assert.equal(verification.rollbackOutcome.status, "succeeded");
+    } else {
+      // The new serving release admits real work after its restore receipt was
+      // published. Return through the supported updater, then read that same work.
+      const later = await admitSurvivorCall({
+        call: (method, params) => gatewayCall(selected, method, params),
+        database,
+        label: "after-ready",
+      });
+      save("accepted-after-ready.json", later);
+      const beforeDowngrade = listAcceptedCallIdentities(database);
+      await command(
+        "openclaw",
+        ["update", "--tag", fixture.previous.version, "--yes", "--json"],
+        "custody-downgrade.json",
+      );
+      await waitFor(ready, "Previous custody-aware Gateway did not return");
+      const returned = fs.realpathSync(path.join(releasePrefix, "openclaw"));
+      assert.equal(
+        JSON.parse(fs.readFileSync(path.join(returned, "dist", "build-info.json"), "utf8")).buildId,
+        fixture.previous.buildId,
+      );
+      save("accepted-after-downgrade.json", assertAcceptedCallPreserved(database, later));
+      assertAcceptedCallPreserved(database, acceptedBefore);
+      assert.deepEqual(
+        listAcceptedCallIdentities(database),
+        beforeDowngrade,
+        "Rollback implicitly admitted another call",
+      );
+    }
+  }
   if (agentBefore) {
     const appended = await gatewayCall(previous, "chat.inject", {
       sessionKey: agentSession,
@@ -612,12 +744,15 @@ try {
     servingBuildId: verification.runningBuildId,
     previous,
     wallMs: Date.now() - startedAt,
-    migrationProof: true,
+    migrationProof: !custody,
+    additiveCustodyProof: custody,
     servingSchema: expected.schema,
     rowCount: after.length,
   });
   try {
-    await reportBackwardRead(previous, previousBuild);
+    if (!custody) {
+      await reportBackwardRead(previous, previousBuild);
+    }
   } catch (error) {
     console.error(`Backward-read observation did not complete: ${error.message}`);
   }

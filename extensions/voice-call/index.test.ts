@@ -2,10 +2,14 @@ import { AsyncLocalStorage } from "node:async_hooks";
 import { Command } from "commander";
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
 import { MAX_TIMER_TIMEOUT_MS } from "openclaw/plugin-sdk/number-runtime";
+import { createOpenClawTestState } from "openclaw/plugin-sdk/test-state";
 import { Value } from "typebox/value";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import type { VoiceCallRuntime } from "./runtime-entry.js";
+import { bindAcceptedVoiceCallProvider } from "./src/accepted-call-work.js";
+import { createVoiceCallLocalAcceptedWorkForTest } from "./src/accepted-call-work.test-support.js";
 import { normalizeVoiceCallConfig } from "./src/config.js";
+import { createManagerHarness } from "./src/manager.test-harness.js";
 import { VoiceCallToolSchema } from "./src/tool-schema.js";
 import type { CallRecord } from "./src/types.js";
 
@@ -31,13 +35,55 @@ vi.mock("openclaw/plugin-sdk/realtime-voice", async (importOriginal) => ({
 
 import {
   createVoiceCallLogger,
-  createVoiceCallServiceContext,
-  registerVoiceCall,
+  registerVoiceCall as registerVoiceCallRaw,
   type VoiceCallTestTool,
 } from "./index.test-harness.js";
 import { createVoiceCallRuntime } from "./runtime-entry.js";
 
 const noopLogger = createVoiceCallLogger();
+let localInvocation:
+  | Promise<Awaited<ReturnType<typeof createVoiceCallLocalAcceptedWorkForTest>>>
+  | undefined;
+
+function local() {
+  return (localInvocation ??= (async () => {
+    const coordinatorKey = Symbol.for("openclaw.voice-call.runtimeCoordinator");
+    const globals = globalThis as Record<PropertyKey, unknown>;
+    const previous = (globals[coordinatorKey] as { current?: unknown } | undefined)?.current;
+    const state = await createOpenClawTestState({
+      label: "voice-command-adapters",
+      layout: "state-only",
+    });
+    onTestFinished(() => state.cleanup());
+    const admitted = await createVoiceCallLocalAcceptedWorkForTest(
+      { agents: { ownership: "explicit", entries: { main: {}, support: {}, owner: {} } } },
+      state,
+    );
+    // Keep the real disabled fixture service alive without replacing the
+    // adapter registration whose lifecycle this file is exercising.
+    const coordinator = globals[coordinatorKey] as { current?: unknown };
+    if (previous === undefined) {
+      delete coordinator.current;
+    } else {
+      coordinator.current = previous;
+    }
+    return admitted;
+  })());
+}
+
+function registerVoiceCall(...args: Parameters<typeof registerVoiceCallRaw>) {
+  const registration = registerVoiceCallRaw(...args);
+  const bindTool = (tool: VoiceCallTestTool): VoiceCallTestTool => ({
+    ...tool,
+    execute: async (...input) => (await local()).run(() => tool.execute(...input)),
+  });
+  return {
+    ...registration,
+    tool: () => bindTool(registration.tool()),
+    toolFactory: (...input: Parameters<typeof registration.toolFactory>) =>
+      bindTool(registration.toolFactory(...input)),
+  };
+}
 
 type TestGatewayHandler = (ctx: {
   params: Record<string, unknown>;
@@ -84,7 +130,29 @@ function createCallRecord(overrides: Partial<CallRecord> = {}): CallRecord {
   };
 }
 
-const createServiceContext = () => createVoiceCallServiceContext({ logger: noopLogger });
+async function createAcceptedRuntime() {
+  const owner = await local();
+  const { manager, provider, config } = await createManagerHarness({ agentId: "main" });
+  bindAcceptedVoiceCallProvider({ owner: owner.acceptedCalls, manager, provider, config });
+  const { callId } = await owner.run(() =>
+    owner.acceptedCalls.preparePlacement((acceptedPlacement) =>
+      manager.initiateCall("+15550001234", undefined, {
+        acceptedPlacement,
+        mode: "conversation",
+      }),
+    ),
+  );
+  runtimeStub = { ...createRuntimeStub(callId), config, manager };
+  return callId;
+}
+
+const createServiceContext = async (
+  overrides: Partial<Awaited<ReturnType<typeof local>>["context"]> = {},
+) => ({
+  ...(await local()).context,
+  logger: noopLogger,
+  ...overrides,
+});
 
 function setup(config: Record<string, unknown> = { provider: "mock" }) {
   return registerVoiceCall({ config, logger: noopLogger });
@@ -92,7 +160,7 @@ function setup(config: Record<string, unknown> = { provider: "mock" }) {
 
 async function setupActive(config: Record<string, unknown> = { provider: "mock" }) {
   const registered = setup(config);
-  await registered.service.start(createServiceContext());
+  await registered.service.start(await createServiceContext());
   return registered;
 }
 
@@ -103,7 +171,11 @@ async function invokeGateway(
   client?: Parameters<TestGatewayHandler>[0]["client"],
 ) {
   const respond = vi.fn();
-  await (methods.get(method) as TestGatewayHandler | undefined)?.({ params, client, respond });
+  await (
+    await local()
+  ).run(() =>
+    (methods.get(method) as TestGatewayHandler | undefined)?.({ params, client, respond }),
+  );
   const call = respond.mock.calls[0];
   if (!call) {
     throw new Error("Expected gateway response");
@@ -114,7 +186,7 @@ async function invokeGateway(
 async function activeTool(context: Record<string, unknown> = {}) {
   const registered = setup();
   const tool = registered.toolFactory(context);
-  await registered.service.start(createServiceContext());
+  await registered.service.start(await createServiceContext());
   return tool;
 }
 
@@ -184,7 +256,7 @@ async function runVoiceCallCli(
   }) as typeof process.stdout.write);
   try {
     await registerVoiceCallCli(program, pluginConfig);
-    await program.parseAsync(["voicecall", ...args], { from: "user" });
+    await (await local()).run(() => program.parseAsync(["voicecall", ...args], { from: "user" }));
     return output;
   } finally {
     writeSpy.mockRestore();
@@ -192,6 +264,7 @@ async function runVoiceCallCli(
 }
 
 beforeEach(() => {
+  localInvocation = undefined;
   Object.values(noopLogger).forEach((log) => log.mockClear());
   runtimeStub = createRuntimeStub();
   callGatewayFromCliMock.mockReset();
@@ -216,10 +289,12 @@ afterEach(() => {
 
 it("defaults canonical plugin config to an enabled mock runtime", async () => {
   await setupActive({});
-  expect(vi.mocked(createVoiceCallRuntime).mock.calls[0]?.[0].config).toMatchObject({
-    enabled: true,
-    provider: "mock",
-  });
+  await vi.waitFor(() =>
+    expect(vi.mocked(createVoiceCallRuntime).mock.calls[0]?.[0].config).toMatchObject({
+      enabled: true,
+      provider: "mock",
+    }),
+  );
 });
 
 it("does not start the webhook runtime for CLI-only plugin loading", async () => {
@@ -234,7 +309,7 @@ it("reports incomplete provider setup through service health and gateway command
   const reportFailure = vi.fn();
 
   await service?.start({
-    ...createServiceContext(),
+    ...(await createServiceContext()),
     serviceHealth: { reportFailure, clearFailure: vi.fn() },
   });
 
@@ -289,12 +364,16 @@ it("preserves legacy start options and accepts agent routing from plugin runtime
     { internal: { pluginRuntimeOwnerId: "google-meet" } },
   );
 
-  expect(runtimeStub.manager["initiateCall"]).toHaveBeenCalledWith("+15550001234", undefined, {
-    agentId: "support",
-    dtmfSequence: "ww123456#",
-    message: "Hi",
-    mode: "conversation",
-  });
+  expect(runtimeStub.manager["initiateCall"]).toHaveBeenCalledWith(
+    "+15550001234",
+    undefined,
+    expect.objectContaining({
+      agentId: "support",
+      dtmfSequence: "ww123456#",
+      message: "Hi",
+      mode: "conversation",
+    }),
+  );
   expect(respond[0]).toBe(true);
 });
 
@@ -345,39 +424,38 @@ it.each(["gateway", "tool"])("sends DTMF through the %s adapter", async (adapter
 });
 
 it("does not fall back to one-shot TwiML speak when realtime-only speech is requested", async () => {
+  const callId = await createAcceptedRuntime();
   runtimeStub.config.realtime.enabled = true;
   const speakRealtime = vi.spyOn(runtimeStub.webhookServer, "speakRealtime");
+  const speak = vi.spyOn(runtimeStub.manager, "speak").mockResolvedValue({ success: true });
   const respond = await gateway("voicecall.speak", {
     allowTwimlFallback: false,
-    callId: "call-1",
+    callId,
     message: "hello",
   });
 
-  expect(speakRealtime).toHaveBeenCalledWith("call-1", "hello");
-  expect(runtimeStub.manager["speak"]).not.toHaveBeenCalled();
+  expect(speakRealtime).toHaveBeenCalledWith(callId, "hello");
+  expect(speak).not.toHaveBeenCalled();
   expect(respond).toEqual([true, { success: false, error: "No active realtime bridge for call" }]);
 });
 
 it.each([true, false])("uses realtime speech or classic fallback (%s)", async (realtime) => {
+  const callId = await createAcceptedRuntime();
   runtimeStub.config.realtime.enabled = true;
   const speakRealtime = vi.spyOn(runtimeStub.webhookServer, "speakRealtime");
-  const speak = vi.spyOn(runtimeStub.manager, "speak");
+  const speak = vi.spyOn(runtimeStub.manager, "speak").mockResolvedValue({ success: true });
   if (realtime) {
-    runtimeStub.manager.getCall = vi.fn(() => undefined);
-    runtimeStub.manager.getCallByProviderCallId = vi.fn(() =>
-      createCallRecord({ callId: "call-1", providerCallId: "CA123" }),
-    );
     speakRealtime.mockReturnValue({ success: true });
   }
   const result = await (
     await activeTool()
   ).execute("id", {
     action: "speak_to_user",
-    callId: realtime ? "CA123" : "call-1",
+    callId: realtime ? "request-uuid" : callId,
     message: "hello",
   });
-  expect(speakRealtime).toHaveBeenCalledWith("call-1", "hello");
-  expect(speak.mock.calls).toEqual(realtime ? [] : [["call-1", "hello"]]);
+  expect(speakRealtime).toHaveBeenCalledWith(callId, "hello");
+  expect(speak.mock.calls).toEqual(realtime ? [] : [[callId, "hello"]]);
   expect(result.details.success).toBe(true);
 });
 
@@ -451,7 +529,7 @@ it.each(["voicecall.initiate", "voicecall.start"])(
       // A requester named on the wire cannot clear the caller's own requirement.
       sessionStore: { "agent:main:main": { sessionId: "owner-main" } },
     });
-    await service.start(createServiceContext());
+    await service.start(await createServiceContext());
     const client = { authenticatedUserProfile: { profileId: "guest" } };
 
     await invokeGateway(
@@ -475,7 +553,7 @@ it("keeps a sandboxed placing session's requirement on calls by tool or named re
     logger: noopLogger,
     sessionStore: { "agent:main:guest": requiredSession, "agent:main:main": { sessionId: "m" } },
   });
-  await service.start(createServiceContext());
+  await service.start(await createServiceContext());
   await toolFactory({ agentId: "main", sessionKey: "agent:main:guest" }).execute("id", {
     action: "initiate_call",
     to: "+15550001234",
@@ -599,6 +677,7 @@ it("starts and polls delegated gateway continue operations", async () => {
 });
 
 it("caps gateway continue poll timeouts from voice and TTS configuration", async () => {
+  const callId = await createAcceptedRuntime();
   const continuation = createDeferred<{ success: true; transcript: string }>();
   runtimeStub.manager.continueCall = vi.fn(async () => await continuation.promise);
   const { methods } = await setupActive();
@@ -606,7 +685,7 @@ it("caps gateway continue poll timeouts from voice and TTS configuration", async
   runtimeStub.config.tts = { timeoutMs: Number.MAX_SAFE_INTEGER };
   try {
     const [ok, payload] = await invokeGateway(methods, "voicecall.continue.start", {
-      callId: "call-1",
+      callId,
       message: "Hello",
     });
     expect(ok).toBe(true);
@@ -618,6 +697,7 @@ it("caps gateway continue poll timeouts from voice and TTS configuration", async
 });
 
 it("gateway continue operations return pending, completed, and failed results", async () => {
+  const callId = await createAcceptedRuntime();
   runtimeStub.config.transcriptTimeoutMs = 120000;
   const continuation = createDeferred<{ success: true; transcript: string }>();
   runtimeStub.manager.continueCall = vi.fn(async () => await continuation.promise);
@@ -627,12 +707,14 @@ it("gateway continue operations return pending, completed, and failed results", 
     tts: { timeoutMs: 30000 },
   });
   const start = (message: string) =>
-    invokeGateway(methods, "voicecall.continue.start", { callId: "call-1", message });
+    invokeGateway(methods, "voicecall.continue.start", { callId, message });
   const result = (operationId: unknown) =>
     invokeGateway(methods, "voicecall.continue.result", { operationId });
   const [, startPayload] = await start("Hello");
   expect(startPayload?.pollTimeoutMs).toBe(180000);
-  expect(runtimeStub.manager["continueCall"]).toHaveBeenCalledWith("call-1", "Hello");
+  await vi.waitFor(() =>
+    expect(runtimeStub.manager["continueCall"]).toHaveBeenCalledWith(callId, "Hello"),
+  );
   expect(await result(startPayload?.operationId)).toMatchObject([true, { status: "pending" }]);
 
   continuation.resolve({ success: true, transcript: "gateway hello" });
@@ -705,7 +787,7 @@ it("CLI setup and smoke check readiness without placing a live call", async () =
 
 describe("runtime lifecycle", () => {
   const serviceHealth = { reportFailure: vi.fn(), clearFailure: vi.fn() };
-  const serviceContext = createVoiceCallServiceContext({ serviceHealth });
+  let serviceContext: Awaited<ReturnType<typeof createServiceContext>>;
   const createRuntime = vi.mocked(createVoiceCallRuntime);
 
   function runtime(callId = "call-a", stopImpl = async () => {}) {
@@ -737,7 +819,8 @@ describe("runtime lifecycle", () => {
       await invokeGateway(registration.methods, "voicecall.initiate", { message: "hello" }),
     ).toEqual([true, { callId, initiated: true }]);
 
-  beforeEach(() => {
+  beforeEach(async () => {
+    serviceContext = await createServiceContext({ serviceHealth });
     createRuntime.mockReset();
     serviceHealth.reportFailure.mockReset();
     serviceHealth.clearFailure.mockReset();
@@ -825,7 +908,7 @@ describe("runtime lifecycle", () => {
     } else {
       const discovery = registerVoiceCall({ registrationMode: "tool-discovery" });
       const calls = [call(full.tool()), call(discovery.tool())];
-      expect(createRuntime).toHaveBeenCalledTimes(1);
+      await vi.waitFor(() => expect(createRuntime).toHaveBeenCalledTimes(1));
       ready.resolve(fixture.value);
       await Promise.all(calls);
       expect(fixture.initiateCall).toHaveBeenCalledTimes(2);

@@ -25,7 +25,44 @@ const localOwnerScope = new AsyncLocalStorage<{
   method: string;
   assertCurrent: () => void;
   holdsOfflineTarget?: (databasePath: string, configPath: string) => boolean;
+  invocation: object;
+  signal: AbortSignal;
 }>();
+const localOwnerAdmissions = new WeakMap<
+  object,
+  { signal: AbortSignal; assertCurrent: () => void }
+>();
+
+/** Internal admission owner check; copied invocation fields cannot issue a host grant. */
+export function readLocalStateOwnerInvocation(invocation: object) {
+  const admitted = localOwnerAdmissions.get(invocation);
+  if (!admitted) {
+    throw new Error("Local state invocation is not host-admitted");
+  }
+  admitted.assertCurrent();
+  return admitted;
+}
+
+/** The real local-state ingress is the sole producer of this process-lifetime host grant. */
+export async function captureLocalStateOwnerOperatorAuthority() {
+  const scope = localOwnerScope.getStore();
+  if (!scope) {
+    return undefined;
+  }
+  scope.assertCurrent();
+  const [{ admitLocalHostOperator }, { getInProcessGatewayRequestContext }] = await Promise.all([
+    import("../gateway/operator-admission.js"),
+    import("../plugins/runtime/gateway-request-scope.js"),
+  ]);
+  const context = getInProcessGatewayRequestContext();
+  if (!context) {
+    throw new Error("Local state work requires its admitted local Gateway context");
+  }
+  return admitLocalHostOperator({
+    invocation: scope.invocation,
+    context,
+  });
+}
 
 /** Only the command holding offline custody can resolve accounts for this target. */
 export function holdsOfflineLocalState(methods: readonly string[]): boolean {
@@ -225,7 +262,19 @@ export async function runWithLocalStateOwner<T>(params: {
         ? parent.holdsOfflineTarget
         : undefined;
     try {
-      const scope = { method: params.method, assertCurrent, holdsOfflineTarget };
+      const scope = {
+        method: params.method,
+        assertCurrent: () => {
+          if (!active) {
+            throw new Error("Local state invocation has ended");
+          }
+          assertCurrent();
+        },
+        holdsOfflineTarget,
+        invocation: {},
+        signal: controller.signal,
+      };
+      localOwnerAdmissions.set(scope.invocation, scope);
       return await localOwnerScope.run(scope, () =>
         params.runLocal({
           env,

@@ -30,6 +30,36 @@ const modelPolicySnapshots = new WeakMap<
   PreparedOperatorModelPolicy,
   { snapshot: OperatorModelPolicySnapshot; membership: string }
 >();
+const modelPolicyIntersections = new WeakMap<
+  PreparedOperatorModelPolicy,
+  readonly PreparedOperatorModelPolicy[]
+>();
+
+/** Private recovery ceilings keep every constituent predicate of a host-created intersection. */
+export function captureOperatorModelPolicyConstraints(
+  policy: PreparedOperatorModelPolicy | undefined,
+): readonly OperatorModelPolicySnapshot[] | undefined {
+  if (!policy) {
+    return [];
+  }
+  const snapshot = modelPolicySnapshots.get(policy)?.snapshot;
+  if (snapshot) {
+    return [snapshot];
+  }
+  const parts = modelPolicyIntersections.get(policy);
+  if (!parts) {
+    return undefined;
+  }
+  const result: OperatorModelPolicySnapshot[] = [];
+  for (const part of parts) {
+    const captured = captureOperatorModelPolicyConstraints(part);
+    if (!captured) {
+      return undefined;
+    }
+    result.push(...captured);
+  }
+  return result;
+}
 
 /** Preserve resolved identities and wildcard predicates, not only discovered default choices. */
 export function captureOperatorModelPolicySnapshot(
@@ -284,14 +314,19 @@ export function intersectOperatorModelPolicy(
   current: PreparedOperatorModelPolicy | undefined,
 ): PreparedOperatorModelPolicy | undefined {
   const membership = readOperatorModelPolicyMembership(original);
-  return original &&
+  if (
+    original &&
     current &&
     original !== current &&
     (membership === undefined || membership !== readOperatorModelPolicyMembership(current))
-    ? Object.freeze({
-        models: Object.freeze(current.models.filter(original.allows)),
-        allows: (ref: Parameters<typeof original.allows>[0]) =>
-          original.allows(ref) && current.allows(ref),
-      })
-    : (current ?? original);
+  ) {
+    const intersection = Object.freeze({
+      models: Object.freeze(current.models.filter(original.allows)),
+      allows: (ref: Parameters<typeof original.allows>[0]) =>
+        original.allows(ref) && current.allows(ref),
+    });
+    modelPolicyIntersections.set(intersection, [original, current]);
+    return intersection;
+  }
+  return current ?? original;
 }

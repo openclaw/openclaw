@@ -5,14 +5,21 @@
 import crypto from "node:crypto";
 import { resetPluginStateStoreForTests } from "openclaw/plugin-sdk/plugin-state-test-runtime";
 import { createTestPluginServiceScheduler } from "openclaw/plugin-sdk/plugin-test-api";
-import type {
-  RealtimeVoiceBridge,
-  RealtimeVoiceProviderPlugin,
+import {
+  resolvePluginServiceAcceptedCallWork,
+  type RealtimeVoiceBridge,
+  type RealtimeVoiceProviderPlugin,
 } from "openclaw/plugin-sdk/realtime-voice";
 import { closeOpenClawStateDatabaseAsync } from "openclaw/plugin-sdk/sqlite-runtime-testing";
 import { useAutoCleanupTempDirTracker } from "openclaw/plugin-sdk/test-env";
+import { createOpenClawTestState } from "openclaw/plugin-sdk/test-state";
 import { WebSocket } from "openclaw/plugin-sdk/websocket-runtime";
 import { afterEach, expect, it, vi } from "vitest";
+import {
+  bindAcceptedVoiceCallProvider,
+  withAcceptedVoiceCallExecution,
+} from "../accepted-call-work.js";
+import { createVoiceCallAcceptedWorkForTest } from "../accepted-call-work.test-support.js";
 import { normalizeVoiceCallConfig } from "../config.js";
 import { CallManager } from "../manager.js";
 import { createVoiceCallStateRuntimeForTests } from "../manager.test-harness.js";
@@ -206,6 +213,12 @@ async function connectSignedStream(streamUrl: string): Promise<WebSocket> {
 }
 
 async function createSignedBoundaryHarness() {
+  const testState = await createOpenClawTestState({
+    label: "signed-call-custody",
+    layout: "state-only",
+  });
+  const coreConfig = { agents: { entries: { main: {} } } };
+  const service = await createVoiceCallAcceptedWorkForTest(coreConfig);
   installProductionStateStore();
   const storePath = tempDirs.make("openclaw-signed-call-boundary-");
   const authToken = "signed-realtime-boundary-token";
@@ -226,6 +239,12 @@ async function createSignedBoundaryHarness() {
   });
   config.serve.port = 0;
   const manager = new CallManager(config, storePath);
+  const providerAdmission = bindAcceptedVoiceCallProvider({
+    owner: service.acceptedCalls,
+    manager,
+    provider: twilioProvider,
+    config,
+  });
   const processEvent = vi.spyOn(manager, "processEvent");
   const lookupCall = vi.spyOn(manager, "getCallByProviderCallId");
   const {
@@ -240,13 +259,14 @@ async function createSignedBoundaryHarness() {
     config,
     manager,
     twilioProvider,
-    undefined,
+    coreConfig,
     undefined,
     {
-      info: (...a: unknown[]) => console.error("DBG info", ...a),
-      warn: (...a: unknown[]) => console.error("DBG warn", ...a),
-      error: (...a: unknown[]) => console.error("DBG error", ...a),
+      info: vi.fn(),
+      warn: vi.fn(),
+      error: vi.fn(),
     },
+    providerAdmission,
   );
   const realtimeHandler = new RealtimeCallHandler(
     config.realtime,
@@ -257,6 +277,7 @@ async function createSignedBoundaryHarness() {
       provider: realtimeProvider,
       providerConfig: { apiKey: "test-key" },
     }),
+    (call, consume) => withAcceptedVoiceCallExecution(service.acceptedCalls, call.callId, consume),
     config.serve.path,
     server.getStreamDisconnectLifecycle(),
   );
@@ -270,6 +291,8 @@ async function createSignedBoundaryHarness() {
     baseUrl,
     bridgeClosed,
     createBridge,
+    manager,
+    service,
     lookupCall,
     processEvent,
     sendAudio,
@@ -293,7 +316,10 @@ async function createSignedBoundaryHarness() {
         });
       }
       await manager.stop();
+      providerAdmission.close();
+      await service.close();
       await closeOpenClawStateDatabaseAsync();
+      await testState.cleanup();
     },
   };
 }
@@ -376,9 +402,18 @@ it("binds signed Twilio calls before entering realtime lookup and bridge setup",
         `matching signed CallSid closed before bridge entry: code=${prematureClose.code} reason="${prematureClose.reason}"`,
       );
     }
-    expect(processEvent).toHaveBeenCalledTimes(2);
-    // Admission looks up the call, then rechecks it after awaited persistence.
-    expect(lookupCall).toHaveBeenCalledTimes(2);
+    const calls = harness.manager.getActiveCalls();
+    expect(calls).toHaveLength(1);
+    const call = calls[0];
+    if (!call) {
+      throw new Error("Admitted realtime call is missing");
+    }
+    expect(call.providerCallId).toBe(MATCHING_CALL_SID);
+    expect(call.metadata?.placementOperationId).toEqual(expect.any(String));
+    expect(await harness.service.acceptedCalls.lookupCall(call.callId)).toEqual({
+      callId: call.callId,
+      placementOperationId: call.metadata?.placementOperationId,
+    });
     const chunks = [0xff, 0x7f, 0xfe].map((sample) => Buffer.alloc(160, sample));
     sendDocumentedTwilioMedia(matchingWs, MATCHING_STREAM_SID, chunks);
     sendDocumentedTwilioStop(matchingWs, MATCHING_CALL_SID, MATCHING_STREAM_SID);
@@ -392,10 +427,6 @@ it("binds signed Twilio calls before entering realtime lookup and bridge setup",
     matchingWs.close();
     await matchingClose;
     sockets.delete(matchingWs);
-    processEvent.mockClear();
-    lookupCall.mockClear();
-    createBridge.mockClear();
-
     console.info("[boundary-proof] new session");
     const mismatched = await postSignedTwilioWebhook({
       server,
@@ -408,6 +439,11 @@ it("binds signed Twilio calls before entering realtime lookup and bridge setup",
     if (!mismatched.streamUrl) {
       throw new Error("mismatched signed Twilio webhook did not return a realtime stream URL");
     }
+    // The valid signed webhook has already admitted its own call. Observe only
+    // the subsequent mismatched start, which must not reach any call owner.
+    processEvent.mockClear();
+    lookupCall.mockClear();
+    createBridge.mockClear();
     const mismatchedWs = await connectSignedStream(mismatched.streamUrl);
     sockets.add(mismatchedWs);
     const mismatchedClose = waitForClose(mismatchedWs);
@@ -436,6 +472,49 @@ it("binds signed Twilio calls before entering realtime lookup and bridge setup",
     console.info(
       `[boundary-proof] start frame sent CallSid=${REDACTED_CALL_SID} -> close code=${close.code} reason="${close.reason}"; lookup=${lookupCall.mock.calls.length} event=${processEvent.mock.calls.length} bridge=${createBridge.mock.calls.length}`,
     );
+  } finally {
+    await harness.close();
+  }
+});
+
+it("keeps legacy call history and rejects unbound or stopped service authority", async () => {
+  const harness = await createSignedBoundaryHarness();
+  try {
+    await expect(
+      // @ts-expect-error Deliberately unbound input must not become a host capability.
+      resolvePluginServiceAcceptedCallWork("voicecall", {}),
+    ).rejects.toThrow("original registered service owner");
+    await expect(
+      resolvePluginServiceAcceptedCallWork("another-service", harness.service.context.sessionWork),
+    ).rejects.toThrow("original registered service owner");
+
+    // Old-reader call history remains recoverable, but is not an authenticated
+    // provider event or an accepted placement receipt.
+    const providerCallId = "CA88888888888888888888888888888888";
+    await harness.manager.processEvent({
+      id: "legacy-call-history",
+      callId: providerCallId,
+      providerCallId,
+      type: "call.initiated",
+      direction: "inbound",
+      from: "+14155550100",
+      to: "+14155550101",
+      timestamp: Date.now(),
+    });
+    const call = harness.manager.getCallByProviderCallId(providerCallId);
+    if (!call) {
+      throw new Error("Legacy call history was not preserved");
+    }
+    const consume = vi.fn(async () => undefined);
+    await expect(
+      withAcceptedVoiceCallExecution(harness.service.acceptedCalls, call.callId, consume),
+    ).rejects.toThrow("recoverable requester custody");
+    expect(consume).not.toHaveBeenCalled();
+    expect(harness.manager.getCallByProviderCallId(providerCallId)?.callId).toBe(call.callId);
+
+    await harness.service.close();
+    await expect(harness.service.acceptedCalls.enumerateOutstanding()).rejects.toThrow();
+    expect(consume).not.toHaveBeenCalled();
   } finally {
     await harness.close();
   }

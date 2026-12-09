@@ -22,6 +22,7 @@ type RecoveryMessageActionCapabilityParams = Pick<
   | "messageActionTurnCapability"
   | "messageChannel"
   | "messageProvider"
+  | "requesterOrigin"
   | "messageTo"
   | "replyToMode"
   | "runId"
@@ -52,6 +53,7 @@ export function createRecoveryMessageActionTurnCapability(
     return undefined;
   }
   return mintMessageActionTurnCapability({
+    requesterOrigin: params.requesterOrigin,
     agentId: params.agentId,
     runId: params.runId,
     sessionKey: params.sessionKey,

@@ -1,11 +1,27 @@
+import { AsyncLocalStorage } from "node:async_hooks";
+import crypto from "node:crypto";
 import type { OpenClawConfig } from "openclaw/plugin-sdk/core";
 import { expectDefined } from "openclaw/plugin-sdk/expect-runtime";
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
 import { createTestPluginServiceScheduler } from "openclaw/plugin-sdk/plugin-test-api";
 import { resetPluginRuntimeStateForTest } from "openclaw/plugin-sdk/plugin-test-runtime";
 import { awaitGateBeforeSettlement } from "openclaw/plugin-sdk/test-fixtures";
+import { createOpenClawTestState } from "openclaw/plugin-sdk/test-state";
 import { beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
+import {
+  createVoiceCallAcceptedWorkForTest,
+  createVoiceCallLocalAcceptedWorkForTest,
+} from "./accepted-call-work.test-support.js";
 import type { VoiceCallConfig } from "./config.js";
+import type { CallManager } from "./manager.js";
+import {
+  createTestStorePath,
+  createVoiceCallStateRuntimeForTests,
+  finalizeTestManagerCalls,
+  installVoiceCallStateRuntimeForTests,
+  makePersistedCall,
+  writeCallsToStore,
+} from "./manager.test-harness.js";
 import type { VoiceCallProvider } from "./providers/base.js";
 import type { guardedJsonApiRequest } from "./providers/shared/guarded-json-api.js";
 import {
@@ -13,7 +29,7 @@ import {
   registerFastContextMemoryProvider,
 } from "./runtime.fast-context.test-support.js";
 import { createExternalProviderConfig, createVoiceCallBaseConfig } from "./test-fixtures.js";
-import type { CallRecord } from "./types.js";
+import { CallRecordSchema, type CallRecord } from "./types.js";
 import type { RealtimeCallHandler } from "./webhook/realtime-handler.js";
 import { StreamDisconnectGrace } from "./webhook/stream-disconnect-grace.js";
 
@@ -22,6 +38,7 @@ const mocks = vi.hoisted(() => ({
   carrierRequest: vi.fn<typeof guardedJsonApiRequest>(),
   managerStop: vi.fn(),
   managerGetCall: vi.fn(),
+  actualManager: undefined as CallManager | undefined,
   webhookStart: vi.fn(),
   webhookStop: vi.fn(),
   webhookSetRealtimeHandler: vi.fn(),
@@ -47,13 +64,18 @@ vi.mock("./providers/shared/guarded-json-api.js", async (importOriginal) => ({
   guardedJsonApiRequest: mocks.carrierRequest,
 }));
 
-vi.mock("./manager.js", () => ({
-  CallManager: class {
-    initialize = mocks.managerInitialize;
-    stop = mocks.managerStop;
-    getCall = mocks.managerGetCall;
-  },
-}));
+vi.mock("./manager.js", () => {
+  function MockCallManager() {
+    return (
+      mocks.actualManager ?? {
+        initialize: mocks.managerInitialize,
+        stop: mocks.managerStop,
+        getCall: mocks.managerGetCall,
+      }
+    );
+  }
+  return { CallManager: MockCallManager };
+});
 
 vi.mock("./webhook.js", () => ({
   VoiceCallWebhookServer: class {
@@ -107,8 +129,12 @@ import { createVoiceCallRuntime } from "./runtime.js";
 
 const createBaseConfig = () => createVoiceCallBaseConfig({ tunnelProvider: "ngrok" });
 
-function createRuntime(options: Partial<Parameters<typeof createVoiceCallRuntime>[0]> = {}) {
+async function createRuntime(options: Partial<Parameters<typeof createVoiceCallRuntime>[0]> = {}) {
+  const acceptedCalls =
+    options.acceptedCalls ??
+    (await createVoiceCallAcceptedWorkForTest(options.coreConfig)).acceptedCalls;
   return createVoiceCallRuntime({
+    acceptedCalls,
     scheduler: createTestPluginServiceScheduler(),
     config: createBaseConfig(),
     coreConfig: {},
@@ -117,8 +143,21 @@ function createRuntime(options: Partial<Parameters<typeof createVoiceCallRuntime
   });
 }
 
-function setConsultCall(overrides: Record<string, unknown> = {}) {
-  mocks.managerGetCall.mockReturnValue({
+type ConsultSpec = Omit<Partial<CallRecord>, "transcript"> & {
+  transcript?: Array<
+    Pick<CallRecord["transcript"][number], "speaker" | "text"> & { timestamp?: number }
+  >;
+};
+let consultSpec: ConsultSpec;
+let consultCallId = "call-1";
+let consultRegistry: Awaited<
+  ReturnType<typeof createVoiceCallLocalAcceptedWorkForTest>
+>["registry"];
+let consultGateway: Awaited<ReturnType<typeof createVoiceCallLocalAcceptedWorkForTest>>["gateway"];
+let stopConsultManager: () => Promise<void>;
+
+function setConsultCall(overrides: ConsultSpec = {}) {
+  consultSpec = {
     callId: "call-1",
     agentId: "main",
     direction: "inbound",
@@ -126,7 +165,8 @@ function setConsultCall(overrides: Record<string, unknown> = {}) {
     to: "+15550009999",
     transcript: [],
     ...overrides,
-  });
+  };
+  mocks.managerGetCall.mockReturnValue(consultSpec);
 }
 
 function createConsultRuntime<T>(runAgentTurn: T, sessionStore: Record<string, unknown> = {}) {
@@ -186,19 +226,182 @@ async function startConsult(
   config: VoiceCallConfig,
   agentRuntime: ReturnType<typeof createConsultRuntime>,
   coreConfig: OpenClawConfig = {},
+  legacyCall?: CallRecord,
 ) {
-  await createRuntime({ config, agentRuntime: agentRuntime as never, coreConfig });
+  const desired = consultSpec;
+  const agentId = desired.agentId ?? "main";
+  const entries: NonNullable<NonNullable<OpenClawConfig["agents"]>["entries"]> = {
+    main: {},
+    ...coreConfig.agents?.entries,
+    [agentId]: {},
+  };
+  for (const route of Object.values(config.numbers)) {
+    if (route.agentId) {
+      entries[route.agentId] ??= {};
+    }
+  }
+  const cfg: OpenClawConfig = {
+    ...coreConfig,
+    agents: { ...coreConfig.agents, ownership: "explicit", entries },
+  };
+  const state = await createOpenClawTestState({
+    label: "voice-runtime-consult",
+    layout: "state-only",
+  });
+  onTestFinished(() => state.cleanup());
+  const local = await createVoiceCallLocalAcceptedWorkForTest(cfg, state);
+  consultRegistry = local.registry;
+  consultGateway = local.gateway;
+  const serviceContext = local.run(() => AsyncLocalStorage.snapshot());
+  const authToken = "runtime-consult-token";
+  const callConfig: VoiceCallConfig = {
+    ...config,
+    provider: "twilio",
+    agentId,
+    twilio: { accountSid: "AC11111111111111111111111111111111", authToken },
+    publicUrl: "https://voice.example.test/voice/webhook",
+    tunnel: { ...config.tunnel, provider: "none" },
+    inboundPolicy: "open",
+    staleCallReaperSeconds: 0,
+  };
+  const { CallManager: ActualCallManager } =
+    await vi.importActual<typeof import("./manager.js")>("./manager.js");
+  const storePath = createTestStorePath();
+  if (legacyCall) {
+    installVoiceCallStateRuntimeForTests();
+    await writeCallsToStore(storePath, [legacyCall]);
+  }
+  const manager = new ActualCallManager(
+    callConfig,
+    storePath,
+    undefined,
+    createVoiceCallStateRuntimeForTests(),
+  );
+  let managerStopped = false;
+  const stopManager = () => {
+    managerStopped = true;
+    return manager.stop();
+  };
+  stopConsultManager = stopManager;
+  onTestFinished(async () => {
+    try {
+      if (!managerStopped) {
+        await finalizeTestManagerCalls(manager);
+      }
+    } finally {
+      await stopManager();
+    }
+  });
+  mocks.actualManager = manager;
+  mocks.carrierRequest.mockResolvedValue({ sid: "CA-consult-outbound", status: "queued" });
+  await local.run(() =>
+    createRuntime({
+      config: callConfig,
+      agentRuntime: agentRuntime as never,
+      coreConfig: cfg,
+      acceptedCalls: local.acceptedCalls,
+      runInServiceContext: (run) => serviceContext(run),
+    }),
+  );
+  if (legacyCall) {
+    consultCallId = legacyCall.callId;
+  } else if (desired.direction === "outbound") {
+    const result = await local.run(() =>
+      local.acceptedCalls.preparePlacement((acceptedPlacement) =>
+        manager.initiateCall(desired.to ?? "+15550009999", desired.sessionKey, {
+          acceptedPlacement,
+          mode: "conversation",
+          agentId,
+          requesterSessionKey:
+            typeof desired.metadata?.requesterSessionKey === "string"
+              ? desired.metadata.requesterSessionKey
+              : undefined,
+        }),
+      ),
+    );
+    consultCallId = result.callId;
+  } else {
+    const providerCallId = `CA${crypto.randomUUID().replaceAll("-", "")}`;
+    const body = new URLSearchParams({
+      AccountSid: callConfig.twilio!.accountSid!,
+      CallSid: providerCallId,
+      CallStatus: "ringing",
+      Direction: "inbound",
+      From: desired.from ?? "+15550001234",
+      To: desired.to ?? "+15550009999",
+    });
+    const material =
+      callConfig.publicUrl! +
+      [...body]
+        .toSorted(([a], [b]) => a.localeCompare(b))
+        .map(([key, value]) => key + value)
+        .join("");
+    await local.run(() =>
+      manager.providerAdmission!.withRequest(
+        {
+          method: "POST",
+          url: callConfig.publicUrl!,
+          rawBody: body.toString(),
+          headers: {
+            "x-twilio-signature": crypto
+              .createHmac("sha1", authToken)
+              .update(material)
+              .digest("base64"),
+          },
+        },
+        async (request) => {
+          expect(request.verification.authenticated).toBe(true);
+          expect(request.verification.isReplay).not.toBe(true);
+          for (const event of request.parse().events) {
+            await manager.processEvent(event);
+          }
+        },
+      ),
+    );
+    consultCallId = expectDefined(
+      manager.getCallByProviderCallId(providerCallId),
+      "admitted inbound call",
+    ).callId;
+  }
+  const call = expectDefined(manager.getCall(consultCallId), "accepted consult call");
+  if (desired.metadata) {
+    await manager.updateCallMetadata(call, (metadata) => ({ ...metadata, ...desired.metadata }), {
+      persist: true,
+    });
+  }
+  for (const [index, entry] of (desired.transcript ?? []).entries()) {
+    await manager.processEvent({
+      id: `consult-history-${index}`,
+      type: entry.speaker === "user" ? "call.speech" : "call.assistant-speech",
+      callId: consultCallId,
+      timestamp: entry.timestamp ?? Date.now(),
+      transcript: entry.text,
+      isFinal: true,
+    });
+  }
   const [name, handler] = expectDefined(
     mocks.realtimeHandlerRegisterToolHandler.mock.calls.at(0),
     "realtime tool handler registration call",
   );
   expect(name).toBe("openclaw_agent_consult");
-  return handler;
+  return (...args: Parameters<typeof handler>) => local.run(() => handler(...args));
+}
+
+async function endConsultCall() {
+  await expectDefined(mocks.actualManager, "consult manager").processEvent({
+    id: crypto.randomUUID(),
+    callId: consultCallId,
+    timestamp: Date.now(),
+    type: "call.ended",
+    reason: "hangup-user",
+  });
 }
 
 describe("createVoiceCallRuntime lifecycle", () => {
   beforeEach(() => {
     vi.resetAllMocks();
+    mocks.actualManager = undefined;
+    consultCallId = "call-1";
     mocks.webhookStart.mockResolvedValue("http://127.0.0.1:3334/voice/webhook");
     mocks.webhookGetRealtimeHandler.mockReturnValue({
       setPublicUrl: mocks.realtimeHandlerSetPublicUrl,
@@ -453,6 +656,25 @@ describe("createVoiceCallRuntime lifecycle", () => {
     await runtime.stop();
   });
 
+  it("keeps accepted-call target authority through the saved service context", async () => {
+    setConsultCall();
+    const runAgentTurn = vi.fn(async () => {
+      await expect(
+        consultGateway.request("tools.invoke", {
+          name: "__ocf687_unregistered_tool__",
+          agentId: "main",
+          sessionKey: "agent:main:another-conversation",
+        }),
+      ).rejects.toThrow("Accepted service work cannot target another conversation");
+      return { payloads: [{ text: "Bound consult." }], meta: {} };
+    });
+    const handler = await startConsult(createRealtimeConfig(), createConsultRuntime(runAgentTurn));
+    await expect(handler({ question: "Continue" }, consultCallId, {})).resolves.toEqual({
+      text: "Bound consult.",
+    });
+    expect(runAgentTurn).toHaveBeenCalledOnce();
+  });
+
   it("wires realtime consults and keeps outbound calls off inbound number routes", async () => {
     const config = createRealtimeConfig(
       { tools: [customTool], consultThinkingLevel: "ultra", consultFastMode: true },
@@ -482,7 +704,7 @@ describe("createVoiceCallRuntime lifecycle", () => {
     expect(realtimeArgs()[0].tools).toContainEqual(customTool);
 
     await expect(
-      handler({ question: "What should I say?" }, "call-1", {
+      handler({ question: "What should I say?" }, consultCallId, {
         partialUserTranscript: "Also check the ETA.",
       }),
     ).resolves.toEqual({
@@ -518,12 +740,12 @@ describe("createVoiceCallRuntime lifecycle", () => {
       "voice_call",
     ]);
     expect(consultParams.toolBindings).toEqual({
-      voice_call: { kind: "active-call", callId: "call-1" },
+      voice_call: { kind: "active-call", callId: consultCallId },
     });
     expectIncludes(
       consultParams.extraSystemPrompt,
       "one or two bounded read-only queries",
-      'bound call id is "call-1"',
+      `bound call id is "${consultCallId}"`,
       "Check shipment reference ABC",
       "Ask for tomorrow delivery",
     );
@@ -534,7 +756,7 @@ describe("createVoiceCallRuntime lifecycle", () => {
     );
   });
 
-  it.each([
+  it.each<{ direction: "inbound" | "outbound"; senderId: string }>([
     { direction: "inbound", senderId: "+15550001234" },
     { direction: "outbound", senderId: "+15550009999" },
   ])("runs a $direction consult as the remote party's turn", async ({ direction, senderId }) => {
@@ -543,7 +765,7 @@ describe("createVoiceCallRuntime lifecycle", () => {
 
     const handler = await startConsult(createRealtimeConfig(), createConsultRuntime(runAgentTurn));
 
-    await expect(handler({ question: "Who is this?" }, "call-1", {})).resolves.toEqual({
+    await expect(handler({ question: "Who is this?" }, consultCallId, {})).resolves.toEqual({
       text: "Answer.",
     });
     // toolsBySender rules (including "*") see the caller, not an anonymous turn.
@@ -558,7 +780,7 @@ describe("createVoiceCallRuntime lifecycle", () => {
 
     const handler = await startConsult(config, createConsultRuntime(runAgentTurn));
 
-    await expect(handler({ question: "Who is this?" }, "call-1", {})).resolves.toEqual({
+    await expect(handler({ question: "Who is this?" }, consultCallId, {})).resolves.toEqual({
       text: "Routed answer.",
     });
     expect(consultParamsFrom(runAgentTurn)).toMatchObject({
@@ -583,7 +805,7 @@ describe("createVoiceCallRuntime lifecycle", () => {
       createConsultRuntime(runAgentTurn, sessionStore),
     );
 
-    await expect(handler({ question: "What now?" }, "call-1", {})).resolves.toEqual({
+    await expect(handler({ question: "What now?" }, consultCallId, {})).resolves.toEqual({
       text: "Use the sandbox.",
     });
     expect(sessionStore[sessionKey]).toMatchObject({
@@ -593,7 +815,7 @@ describe("createVoiceCallRuntime lifecycle", () => {
 
     runAgentTurn.mockClear();
     sessionStore[sessionKey] = { sessionId: "created-without-sandbox" };
-    await expect(handler({ question: "What now?" }, "call-1", {})).rejects.toThrow(
+    await expect(handler({ question: "What now?" }, consultCallId, {})).rejects.toThrow(
       "requires a sandboxed session",
     );
     expect(runAgentTurn).not.toHaveBeenCalled();
@@ -648,7 +870,7 @@ describe("createVoiceCallRuntime lifecycle", () => {
         controller.abort(new Error("voice session replaced"));
       }
       await expect(
-        handler({ question: "Check the deployment." }, "call-1", {
+        handler({ question: "Check the deployment." }, consultCallId, {
           abortSignal: controller.signal,
         }),
       ).rejects.toThrow(
@@ -661,7 +883,7 @@ describe("createVoiceCallRuntime lifecycle", () => {
     },
   );
 
-  it("canonicalizes restored legacy per-call keys for realtime consults", async () => {
+  it("preserves missing-custody legacy per-call work without starting a consult", async () => {
     const config = createRealtimeConfig(
       {},
       { inboundPolicy: "allowlist", sessionScope: "per-call" },
@@ -669,25 +891,34 @@ describe("createVoiceCallRuntime lifecycle", () => {
     const runAgentTurn = answeringAgent("Per-call consult answer.");
     const agentRuntime = createConsultRuntime(runAgentTurn);
     setConsultCall({ sessionKey: "voice:call:call-1" });
+    const legacy = CallRecordSchema.parse(
+      makePersistedCall({
+        callId: "legacy-call",
+        provider: "twilio",
+        providerCallId: "CA-legacy",
+        sessionKey: "voice:call:call-1",
+      }),
+    );
 
-    const handler = await startConsult(config, agentRuntime, {
-      agents: { defaults: { model: { primary: "openai/gpt-5.6-sol" } } },
-    });
+    const handler = await startConsult(
+      config,
+      agentRuntime,
+      {
+        agents: { defaults: { model: { primary: "openai/gpt-5.6-sol" } } },
+      },
+      legacy,
+    );
 
-    await expect(handler({ question: "What should I say?" }, "call-1", {})).resolves.toEqual({
-      text: "Per-call consult answer.",
+    await expect(handler({ question: "What should I say?" }, consultCallId, {})).rejects.toThrow(
+      "no recoverable requester custody",
+    );
+    expect(runAgentTurn).not.toHaveBeenCalled();
+    expect(await mocks.actualManager?.getCallFromMemoryOrStore(legacy.callId)).toMatchObject({
+      sessionKey: legacy.sessionKey,
     });
-    expect(runAgentTurn).toHaveBeenCalledOnce();
-    expect(consultParamsFrom(runAgentTurn).sessionKey).toBe("agent:main:voice:call:call-1");
   });
 
-  it.each([
-    "initial-abort",
-    "initial-replacement",
-    "final-close",
-    "final-lock",
-    "read-failure",
-  ] as const)(
+  it.each(["initial-abort", "initial-stop", "final-close", "final-lock", "read-failure"] as const)(
     "rejects stale realtime consults after an awaited lock read: %s",
     async (scenario) => {
       setConsultCall({ state: "active" });
@@ -718,26 +949,30 @@ describe("createVoiceCallRuntime lifecycle", () => {
       });
       const handler = await startConsult(createRealtimeConfig(), agent);
       const controller = new AbortController();
-      const pending = handler({ question: "Check the deployment." }, "call-1", {
+      const pending = handler({ question: "Check the deployment." }, consultCallId, {
         abortSignal: controller.signal,
       });
       await awaitGateBeforeSettlement(entered.promise, pending, "Consult skipped its worker read");
       if (scenario === "initial-abort") {
         controller.abort(new Error("Caller disconnected"));
-      } else if (scenario === "initial-replacement") {
-        setConsultCall({ state: "active" });
+      } else if (scenario === "initial-stop") {
+        await stopConsultManager();
       } else if (scenario === "final-close") {
-        mocks.managerGetCall.mockReturnValue(undefined);
+        await endConsultCall();
       }
       resume.resolve();
       await expect(pending).rejects.toThrow(
         scenario === "initial-abort"
           ? "Caller disconnected"
-          : scenario === "read-failure"
-            ? "Session worker failed"
-            : scenario === "final-lock"
-              ? "Model selection is locked"
-              : "no longer active",
+          : scenario === "initial-stop"
+            ? "Voice Call manager stopped"
+            : scenario === "final-close"
+              ? "Voice call ended"
+              : scenario === "read-failure"
+                ? "Session worker failed"
+                : scenario === "final-lock"
+                  ? "Model selection is locked"
+                  : "no longer active",
       );
       expect(agent.runCommandFromIngress).not.toHaveBeenCalled();
       expect(agent.runEmbeddedAgent).not.toHaveBeenCalled();
@@ -751,7 +986,6 @@ describe("createVoiceCallRuntime lifecycle", () => {
     "keeps selected memory-provider lookup bound to call and consult: %s",
     async (state) => {
       onTestFinished(() => resetPluginRuntimeStateForTest());
-      const { open, search } = registerFastContextMemoryProvider();
       mocks.resolveRealtimeFastContextConsult.mockImplementation(
         expectDefined(mocks.actualRealtimeFastContextConsult, "actual fast context consult"),
       );
@@ -761,8 +995,9 @@ describe("createVoiceCallRuntime lifecycle", () => {
         createRealtimeConfig({ fastContext: fastContextConfig(1_000) }),
         { session: createMockSessionRuntime({}), runCommandFromIngress: runAgentTurn } as never,
       );
+      const { open, search } = registerFastContextMemoryProvider(consultRegistry);
       const consult = new AbortController();
-      const pending = handler({ question: "Are the lights on?" }, "call-1", {
+      const pending = handler({ question: "Are the lights on?" }, consultCallId, {
         abortSignal: consult.signal,
       });
       if (state === "consult-aborted") {
@@ -770,8 +1005,8 @@ describe("createVoiceCallRuntime lifecycle", () => {
         await expect(pending).rejects.toThrow("consult cancelled");
       } else {
         if (state === "call-ended") {
-          mocks.managerGetCall.mockReturnValue(undefined);
-          await expect(pending).rejects.toThrow("no longer active");
+          await endConsultCall();
+          await expect(pending).rejects.toThrow("no longer live");
           expect(open).not.toHaveBeenCalled();
           expect(search).not.toHaveBeenCalled();
           return;

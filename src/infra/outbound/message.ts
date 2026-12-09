@@ -96,6 +96,7 @@ type MessageSendParams = Pick<
     OutboundSessionContext,
     | "agentId"
     | "requesterAccountId"
+    | "requesterOrigin"
     | "requesterSenderId"
     | "requesterSenderName"
     | "requesterSenderUsername"
@@ -324,6 +325,7 @@ export async function sendMessage(params: MessageSendParams): Promise<MessageSen
     const outboundSession =
       params.session ??
       buildOutboundSessionContext({
+        requesterOrigin: params.requesterOrigin,
         cfg,
         agentId: params.agentId,
         sessionKey: params.requesterSessionKey,

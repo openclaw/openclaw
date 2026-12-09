@@ -195,6 +195,10 @@ export type ChannelGroupContext = {
   /** Human label for channel-like group conversations (e.g. #general). */
   groupChannel?: string | null;
   groupSpace?: string | null;
+  /** Verified facts supplied only for an additional restriction-policy intersection. */
+  groupIsThread?: boolean;
+  parentGroupId?: string;
+  parentGroupChannel?: string;
   accountId?: string | null;
   /** Trusted host instruction to ignore toolsBySender for non-ingress work. */
   senderPolicyMode?: "always" | "never";

@@ -9,6 +9,7 @@ export function preparePluginStateReceiptInput(
   switch (command.type) {
     case "pluginState.register":
     case "pluginState.registerIfAbsent":
+    case "pluginState.acceptServiceCall":
     case "pluginState.replaceEntry":
     case "pluginState.compareUpdate":
     case "pluginState.replace": {

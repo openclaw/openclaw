@@ -7,6 +7,11 @@ import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import { formatErrorMessage } from "openclaw/plugin-sdk/error-runtime";
 import { WebSocket } from "ws";
 import {
+  createQaBusState,
+  createQaChannelTransport,
+  startQaBusServer,
+} from "../../../../extensions/qa-lab/api.js";
+import {
   QA_EVIDENCE_FILENAME,
   type QaEvidenceSummaryJson,
 } from "../../../../extensions/qa-lab/src/evidence-summary.js";
@@ -25,6 +30,11 @@ import { withinTest } from "../../../helpers/promise.js";
 import { stopQaGatewayFixture } from "../../../helpers/qa-gateway-cleanup.js";
 import { createQaScriptEvidenceWriter, type QaScriptEvidenceStatus } from "./script-evidence.js";
 import { parseQaProducerOptions, type QaProducerOptions } from "./script-options.js";
+import {
+  readCallCustody,
+  runVoiceCustodyProof,
+  withVoiceCustodyPolicy,
+} from "./voice-call-custody.js";
 
 const FIXTURE_PLUGIN_ID = "qa-voice-call-runtime";
 const FIXTURE_REALTIME_PROVIDER_ID = "qa-voice-call-realtime";
@@ -89,9 +99,10 @@ function withVoiceCallConfig(params: {
           config: {
             enabled: true,
             provider: "mock",
+            agentId: "qa",
             responseModel: "mock-openai/gpt-5.6-luna",
             inboundPolicy: "open",
-            maxConcurrentCalls: 4,
+            maxConcurrentCalls: 8,
             serve: { port: params.servePort, bind: "127.0.0.1", path: "/voice/webhook" },
             realtime: {
               enabled: true,
@@ -265,6 +276,9 @@ function countOccurrences(text: string, marker: string): number {
 async function runVoiceCallProof(options: QaProducerOptions): Promise<string> {
   const fixtureRoot = await fs.mkdtemp(path.join(os.tmpdir(), "openclaw-voice-call-gateway-"));
   const mock = await startQaMockOpenAiServer();
+  const busState = createQaBusState();
+  const bus = await startQaBusServer({ state: busState });
+  const transport = createQaChannelTransport(busState);
   const servePort = await getFreePort();
   const gatewayOwner = createQaGatewayChild();
   let gateway: QaGatewayChild | undefined;
@@ -278,7 +292,8 @@ async function runVoiceCallProof(options: QaProducerOptions): Promise<string> {
       useRepoCli: true,
       providerBaseUrl: `${mock.baseUrl}/v1`,
       providerMode: "mock-openai",
-      transportBaseUrl: "http://127.0.0.1",
+      transport,
+      transportBaseUrl: bus.baseUrl,
       controlUiEnabled: false,
       enabledPluginIds: ["voice-call"],
       runtimeEnvPatch: {
@@ -286,7 +301,9 @@ async function runVoiceCallProof(options: QaProducerOptions): Promise<string> {
         OPENCLAW_QA_VOICE_TOOL_RESULTS_PATH: fixture.toolResultsPath,
       },
       mutateConfig: (config) =>
-        withVoiceCallConfig({ config, pluginDir: fixture.pluginDir, servePort }),
+        withVoiceCustodyPolicy(
+          withVoiceCallConfig({ config, pluginDir: fixture.pluginDir, servePort }),
+        ),
     });
     const cliOutput = await gateway.runCli([
       "voicecall",
@@ -339,6 +356,40 @@ async function runVoiceCallProof(options: QaProducerOptions): Promise<string> {
     if (providerCallIds.some((callId) => !callId?.startsWith("mock-"))) {
       throw new Error(
         `Voice Call entries did not use the mock provider: ${JSON.stringify(status)}`,
+      );
+    }
+    const acceptedBefore = await Promise.all(
+      [cliCallId, rpcCallId, toolCallId].map((callId) => readCallCustody(gateway!, callId)),
+    );
+    const withoutLocator = await readCallCustody(gateway, toolCallId, true);
+    if (withoutLocator.placementLocator !== undefined) {
+      throw new Error("Voice fixture did not durably remove its metadata locator");
+    }
+    // The existing Gateway lifetime owner closes and reopens the real service and
+    // stores. Its startup recovery must find the core receipt without redialing.
+    await gateway.restartAfterStateMutation(async () => {});
+    for (const before of acceptedBefore) {
+      const after = await readCallCustody(gateway, before.identity.callId);
+      if (
+        after.identity.placementOperationId !== before.identity.placementOperationId ||
+        after.providerCallId !== before.providerCallId ||
+        after.retention !== "active"
+      ) {
+        throw new Error(
+          `Voice Call restart changed accepted work: ${JSON.stringify({ before, after })}`,
+        );
+      }
+    }
+    const restartedStatus = (await gateway.call("voicecall.status", {})) as {
+      calls?: Array<{ providerCallId?: string }>;
+    };
+    if (
+      !Array.isArray(restartedStatus.calls) ||
+      restartedStatus.calls.length !== providerCallIds.length ||
+      restartedStatus.calls.some((call) => !providerCallIds.includes(call.providerCallId))
+    ) {
+      throw new Error(
+        `Voice Call restart replayed or lost a call: ${JSON.stringify(restartedStatus)}`,
       );
     }
     const stream = (await gateway.call("qa.voiceCall.streamSession", {
@@ -483,7 +534,14 @@ async function runVoiceCallProof(options: QaProducerOptions): Promise<string> {
         throw new Error(`embedded consult prompt missed ${marker}: ${promptText}`);
       }
     }
-    return `real CLI, voicecall.initiate, and tools.invoke created ${status.calls.length} mock-provider calls; classic two-turn webhook kept caller history exactly once and ignored blank speech; runtime-issued media stream invoked embedded consult with transcript/provider context; tool results=${toolResults.entries.length}`;
+    mediaStream.close();
+    const custody = await runVoiceCustodyProof({
+      gateway,
+      transport,
+      mock,
+      postEvents: (events) => postMockVoiceEvents(servePort, events),
+    });
+    return `real CLI, voicecall.initiate, and tools.invoke created ${status.calls.length} mock-provider calls; exact core receipts survived locator loss and Gateway restart without changing the provider call set; classic two-turn webhook kept caller history exactly once and ignored blank speech; runtime-issued media stream invoked embedded consult with transcript/provider context; tool results=${toolResults.entries.length}; ${custody}`;
   } finally {
     if (mediaStream && mediaStream.readyState < WebSocket.CLOSING) {
       mediaStream.close();
@@ -491,6 +549,7 @@ async function runVoiceCallProof(options: QaProducerOptions): Promise<string> {
     await receipts?.close();
     await stopQaGatewayFixture(gatewayOwner).catch(() => undefined);
     await mock.stop();
+    await bus.stop();
     await fs.rm(fixtureRoot, { force: true, recursive: true });
   }
 }

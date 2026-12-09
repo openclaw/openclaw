@@ -11,6 +11,7 @@ export function buildReplyMediaContextParams(
     sessionKey: run.runtimePolicySessionKey ?? sessionKey,
     workspaceDir: run.workspaceDir,
     mediaNormalizationOwner: run.mediaNormalizationOwner,
+    requesterOrigin: run.requesterOrigin,
     messageProvider: run.messageProvider,
     accountId: originatingAccountId ?? run.agentAccountId,
     groupId: run.groupId,

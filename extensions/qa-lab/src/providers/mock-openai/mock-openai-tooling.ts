@@ -250,6 +250,19 @@ export function buildQaToolSearchArgs(
   failureMode: boolean,
   prompt = "",
 ): Record<string, unknown> {
+  const voiceMarker = /\bvoice_custody_marker=([a-z0-9-]{1,64})\b/u.exec(prompt)?.[1];
+  if (!failureMode && voiceMarker && targetTool === "write") {
+    return { path: `voice-custody-${voiceMarker}.txt`, content: `${voiceMarker}\n` };
+  }
+  const voiceTo = /\bvoice_custody_to=(\+1555[0-9]{7})\b/u.exec(prompt)?.[1];
+  if (!failureMode && voiceTo && targetTool === "voice_call") {
+    return {
+      action: "initiate_call",
+      to: voiceTo,
+      message: "QA custody call",
+      mode: "conversation",
+    };
+  }
   const nativeWorkspaceBehavior = readQaNativeWorkspaceBehaviorFromPrompt(prompt);
   if (nativeWorkspaceBehavior?.providerToolName === targetTool) {
     return structuredClone(

@@ -2,6 +2,7 @@ import { isParentOwnedBackgroundAcpSession } from "@openclaw/acp-core/session-in
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import { resolveSendableOutboundReplyParts } from "openclaw/plugin-sdk/reply-payload";
 import { withAcpSessionEntryRead } from "../../acp/runtime/session-meta-read.js";
+import { captureRequesterOrigin } from "../../agents/requester-origin.js";
 import { normalizeChatType } from "../../channels/chat-type.js";
 import { logVerbose } from "../../globals.js";
 import { RUN_STALE_TAKEOVER_MS } from "../../logging/diagnostic-run-activity.js";
@@ -184,6 +185,20 @@ export async function prepareDispatchDelivery(state: GatherDispatchRequestReadyS
           sessionKey: state.acpDispatchSessionKey,
         }),
         workspaceDir: state.workspaceDir,
+        requesterOrigin: captureRequesterOrigin({
+          sessionKey: ctx.SessionKey,
+          messageProvider: ctx.Provider ?? ctx.Surface,
+          agentAccountId: ctx.AccountId,
+          chatType: ctx.ChatType,
+          groupId,
+          groupChannel: ctx.GroupChannel,
+          groupSpace: ctx.GroupSpace,
+          senderId: ctx.SenderId,
+          senderName: ctx.SenderName,
+          senderUsername: ctx.SenderUsername,
+          senderE164: ctx.SenderE164,
+          conversationRestrictions: state.params.replyOptions?.conversationRestrictions,
+        }),
         messageProvider: deliveryChannel,
         accountId: replyContextAccountId,
         groupId,

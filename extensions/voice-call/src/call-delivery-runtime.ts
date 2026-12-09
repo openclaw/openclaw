@@ -6,13 +6,13 @@ import {
   buildAssistantMessage,
   createEmptyTransportUsage,
 } from "openclaw/plugin-sdk/provider-transport-runtime";
+import type { PluginServiceAcceptedCallWork } from "openclaw/plugin-sdk/realtime-voice";
 import type { PluginRuntime } from "openclaw/plugin-sdk/runtime-store";
 import { appendSessionTranscriptMessageByIdentityStrict } from "openclaw/plugin-sdk/session-transcript-runtime";
 import { chunkTextForOutbound } from "openclaw/plugin-sdk/text-chunking";
 import type { VoiceCallConfig } from "./config.js";
 import type { CallManager } from "./manager.js";
 import { copyCallRecord } from "./manager/state.js";
-import { resolveVoiceCallAgentId } from "./resolve-call-agent-id.js";
 import { TerminalStates, type CallRecord } from "./types.js";
 
 type TranscriptEntry = CallRecord["transcript"][number];
@@ -127,9 +127,14 @@ export function createCallDeliveryRuntime(params: {
     subagent: Pick<PluginRuntime["subagent"], "complete">;
   };
   manager: CallManager;
+  acceptedCalls: PluginServiceAcceptedCallWork;
   runInServiceContext: <T>(run: () => T) => T;
   logger: PluginLogger;
-}): { observe: (call: CallRecord) => Promise<void>; stop: () => Promise<void> } {
+}): {
+  observe: (call: CallRecord) => Promise<void>;
+  hasUnsettledDelivery: (call: CallRecord) => boolean;
+  stop: () => Promise<void>;
+} {
   const abort = new AbortController();
   const assertActive = () => abort.signal.throwIfAborted();
   const describeRequester = async (sessionKey: string) => {
@@ -227,27 +232,38 @@ export function createCallDeliveryRuntime(params: {
   };
   const summarize = async (call: CallRecord, model?: string) => {
     assertActive();
-    const result = await params.runtime.subagent.complete({
-      agentId: call.agentId ?? resolveVoiceCallAgentId(params.config, params.coreConfig),
-      message: JSON.stringify({
-        brief: call.metadata?.brief ?? null,
-        callbackOfCallId: call.metadata?.callbackOfCallId ?? null,
-        callbackOriginalBrief: call.metadata?.callbackOriginalBrief ?? null,
-        voicemailStatus: call.metadata?.voicemailStatus ?? null,
-        voicemailError: call.metadata?.voicemailError ?? null,
-        notifyStatus: call.metadata?.notifyStatus ?? null,
-        notifyError: call.metadata?.notifyError ?? null,
-        endReason: call.endReason ?? call.state,
-        answeredBy: call.metadata?.answeredBy ?? null,
-        transcript: formatCallTranscript(call.transcript),
+    const identity = await params.acceptedCalls.lookupCall(call.callId);
+    if (!identity) {
+      throw new Error(
+        "Call report source is unavailable; preserve the call and recover it through an authenticated admission.",
+      );
+    }
+    const result = await params.acceptedCalls.withCurrentCompletion(identity, (execution) =>
+      params.runtime.subagent.complete({
+        agentId: execution.target.agentId,
+        message: JSON.stringify({
+          brief: call.metadata?.brief ?? null,
+          callbackOfCallId: call.metadata?.callbackOfCallId ?? null,
+          callbackOriginalBrief: call.metadata?.callbackOriginalBrief ?? null,
+          voicemailStatus: call.metadata?.voicemailStatus ?? null,
+          voicemailError: call.metadata?.voicemailError ?? null,
+          notifyStatus: call.metadata?.notifyStatus ?? null,
+          notifyError: call.metadata?.notifyError ?? null,
+          endReason: call.endReason ?? call.state,
+          answeredBy: call.metadata?.answeredBy ?? null,
+          transcript: formatCallTranscript(call.transcript),
+        }),
+        extraSystemPrompt: REPORT_SUMMARY_INSTRUCTIONS,
+        ...(model ? { model } : {}),
+        timeoutMs: params.config.responseTimeoutMs,
+        signal: AbortSignal.any([abort.signal, execution.signal]),
       }),
-      extraSystemPrompt: REPORT_SUMMARY_INSTRUCTIONS,
-      ...(model ? { model } : {}),
-      timeoutMs: params.config.responseTimeoutMs,
-      signal: abort.signal,
-    });
+    );
     assertActive();
-    return result.text;
+    if (result.status === "unavailable") {
+      throw new Error(result.reason);
+    }
+    return result.value.text;
   };
   const onDeliveryError = (error: unknown) =>
     params.logger.warn(`[voice-call] Requester delivery failed: ${String(error)}`);
@@ -431,6 +447,25 @@ export function createCallDeliveryRuntime(params: {
   params.manager.onCallUpdated = observe;
   return {
     observe,
+    hasUnsettledDelivery(call) {
+      if (!requesterSession(call, params.config)) {
+        return false;
+      }
+      const status = (key: "callReport" | "liveTranscriptDelivery") => {
+        const value = call.metadata?.[key];
+        return value !== null && typeof value === "object" && "status" in value
+          ? value.status
+          : undefined;
+      };
+      return (
+        (params.config.reports.enabled &&
+          !["delivered", "skipped"].includes(String(status("callReport")))) ||
+        (params.config.live.transcript &&
+          call.transcript.some((entry) => entry.isFinal) &&
+          (status("liveTranscriptDelivery") !== "sent" ||
+            persistedLiveCursor(call) < call.transcript.length))
+      );
+    },
     stop() {
       abort.abort(new Error("Voice Call requester delivery stopped"));
       if (!stopping) {

@@ -1,6 +1,7 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import { randomBytes } from "node:crypto";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
+import type { RequesterOrigin } from "../agents/requester-origin.js";
 import type { ScheduledToolPolicyContext } from "../agents/scheduled-tool-policy.js";
 import type { DiscordReadAccountFor } from "../channels/scheduled-discord-read.js";
 import type { InternalChannelThreadingToolContext } from "../channels/threading-tool-context-internal.js";
@@ -62,6 +63,8 @@ export type DashboardMessageReadAdmission = Readonly<{
 }>;
 
 export type MessageActionAuthorization = {
+  /** Private original input facts, redeemed with the existing turn capability. */
+  requesterOrigin?: RequesterOrigin;
   /** Native source redeemed only for provider-authorized reads. */
   channelReadSource?: Required<
     Pick<
@@ -239,6 +242,7 @@ export function mintMessageActionTurnCapability(params: MessageActionTurnInput):
   pruneMapToMaxSize(capabilitiesByToken, MAX_ACTIVE_CAPABILITIES - 1);
   const token = randomBytes(32).toString("base64url");
   const capability: MessageActionTurnCapability = {
+    requesterOrigin: params.requesterOrigin,
     channelReadSource: params.channelReadSource,
     agentId,
     runId,
@@ -436,6 +440,7 @@ export function resolveMessageActionTurnAuthorization(
   return capability
     ? {
         ...copyMessageActionTurnContext(capability),
+        requesterOrigin: capability.requesterOrigin,
         channelReadSource: capability.channelReadSource,
         scheduled: capability.scheduled,
         deliveryAttempt: capability.deliveryAttempt,

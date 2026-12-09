@@ -1,8 +1,18 @@
 import type { KeyedAsyncQueue } from "openclaw/plugin-sdk/keyed-async-queue";
+import type {
+  PluginServiceAcceptedCallWork,
+  VoiceProviderBinding,
+} from "openclaw/plugin-sdk/realtime-voice";
 import type { VoiceCallConfig, VoiceCallCoreSessionConfig } from "../config.js";
 import type { VoiceCallProvider } from "../providers/base.js";
 import type { VoiceCallStateRuntime } from "../runtime-state.js";
-import type { CallId, CallRecord } from "../types.js";
+import type {
+  CallId,
+  CallRecord,
+  NormalizedEvent,
+  ProviderWebhookParseResult,
+  WebhookContext,
+} from "../types.js";
 
 export type CallEndResult = { success: boolean; error?: string };
 
@@ -14,6 +24,12 @@ type TranscriptWaiter = {
 };
 
 export type CallManagerContext = {
+  acceptedCalls?: PluginServiceAcceptedCallWork;
+  providerAdmission?: VoiceProviderBinding<
+    WebhookContext,
+    NormalizedEvent,
+    ProviderWebhookParseResult
+  >;
   activeCalls: Map<CallId, CallRecord>;
   providerCallIdMap: Map<string, CallId>;
   processedEventIds: Set<string>;

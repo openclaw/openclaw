@@ -143,6 +143,22 @@ describe("discord group policy", () => {
     expectPolicy(group(cfg, "missing"), allow("guild"));
   });
 
+  it("uses verified thread and parent facts only in the restriction-facts path", () => {
+    const cfg = guildConfig({
+      tools: { deny: ["guild-only"] },
+      channels: {
+        parent: { tools: { deny: ["exec"] } },
+        "*": { tools: { deny: ["write"] } },
+      },
+    });
+    const ordinary = group(cfg, "thread");
+    expect(toolPolicy(ordinary)).toEqual({ deny: ["guild-only"] });
+    expect(toolPolicy({ ...ordinary, groupIsThread: true, parentGroupId: "parent" })).toEqual({
+      deny: ["exec"],
+    });
+    expect(toolPolicy({ ...ordinary, groupIsThread: false })).toEqual({ deny: ["write"] });
+  });
+
   it("uses the wildcard guild only when no guild matches", () => {
     const cfg = createCfg({
       guilds: {

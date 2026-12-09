@@ -576,6 +576,10 @@ function* createMessageToolSteps(
                       : undefined,
                   defaultAccountId: accountId ?? undefined,
                   telegramPostingRestrictions: postingLimits,
+                  requesterOrigin:
+                    trustedTurnContext?.requesterOrigin ??
+                    getGatewayToolCallerIdentity()?.requesterOrigin ??
+                    options?.requesterOrigin,
                   ...turnCapability.selectMessageActionRequesterIdentity(trustedTurnContext),
                   messageActionAuthorization,
                   assertDirectAdapterHandoff: assertActionCurrent,

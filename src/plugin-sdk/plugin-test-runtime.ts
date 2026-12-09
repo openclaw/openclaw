@@ -8,16 +8,14 @@ import type {
 } from "../agents/isolated-completion.adapter.test-support.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import type { GatewayRequestContext } from "../gateway/server-methods/types.js";
+import type { OpenClawPluginServiceContextV3 } from "../plugins/plugin-registration.types.js";
 import type { PluginRuntime } from "../plugins/runtime/types.js";
 import type { ReplyOperation } from "../sessions/session-controller.contracts.js";
 
 export { createAgentHarnessCompletionScope as createAgentHarnessCompletionScopeForTest } from "../agents/agent-harness-completion-scope.js";
 
 /** Builds a bundled-plugin Gateway runtime backed by the real session projection and handlers. */
-export async function createTestPluginGatewayRuntime(params: {
-  pluginId: string;
-  config: OpenClawConfig;
-}): Promise<{ gateway: PluginRuntime["gateway"]; close: () => Promise<void> }> {
+async function createTestPluginGatewayOwner(params: { pluginId: string; config: OpenClawConfig }) {
   const [
     runtimeModule,
     requestScope,
@@ -48,6 +46,8 @@ export async function createTestPluginGatewayRuntime(params: {
   const resolveGatewayContext = () => gatewayContext;
   let closed = false;
   return {
+    context: gatewayContext,
+    resolveGatewayContext,
     gateway: {
       ...base,
       isAvailable: async () => !closed,
@@ -76,6 +76,145 @@ export async function createTestPluginGatewayRuntime(params: {
       projection.dispose();
     },
   };
+}
+
+/** Builds a bundled-plugin Gateway runtime backed by the real session projection and handlers. */
+export async function createTestPluginGatewayRuntime(params: {
+  pluginId: string;
+  config: OpenClawConfig;
+}): Promise<{ gateway: PluginRuntime["gateway"]; close: () => Promise<void> }> {
+  const owner = await createTestPluginGatewayOwner(params);
+  return { gateway: owner.gateway, close: () => owner.close() };
+}
+
+type TestRegisteredPluginServiceParams = {
+  pluginId: string;
+  serviceId: string;
+  config: OpenClawConfig;
+  workspaceDir?: string;
+};
+
+async function startTestRegisteredPluginService(
+  params: TestRegisteredPluginServiceParams,
+  plugin: Awaited<ReturnType<typeof loadPluginInstanceForTest>>,
+  disposePlugin: boolean,
+) {
+  const [runtimeBinding, gatewayBinding, lifecycle, services, schedulerModule] = await Promise.all([
+    import("../plugins/registry-runtime-binding.js"),
+    import("../plugins/runtime/gateway-request-scope.js"),
+    import("../plugins/registry-lifecycle.js"),
+    import("../plugins/services.js"),
+    import("../test-utils/gateway-scheduler-clock.js"),
+  ]);
+  const gatewayOwner = await createTestPluginGatewayOwner(params);
+  const scheduler = schedulerModule.createTestGatewayScheduler("fake-timers");
+  let handle: import("../plugins/service-lifecycle.types.js").PluginServicesHandle | undefined;
+  let serviceContext: OpenClawPluginServiceContextV3 | undefined;
+  let closed = false;
+  const close = async () => {
+    if (closed) {
+      return;
+    }
+    if (handle) {
+      try {
+        await handle.stop({ strict: true });
+      } catch (error) {
+        const pending = services.getPluginServiceCleanupSettlement(error);
+        if (!pending) {
+          throw error;
+        }
+        await pending.settled;
+      }
+    }
+    if (disposePlugin) {
+      await plugin.dispose();
+    }
+    await gatewayOwner.close();
+    await scheduler.stop();
+    closed = true;
+  };
+  try {
+    const registration = plugin.registry.services.find(
+      (entry) => entry.pluginId === params.pluginId && entry.id === params.serviceId,
+    );
+    if (!registration || registration.service.apiVersion !== 3) {
+      throw new Error(`Plugin ${params.pluginId} has no registered V3 service ${params.serviceId}`);
+    }
+    const runtime = runtimeBinding.getPluginRegistryRuntime(plugin.registry);
+    if (!runtime) {
+      throw new Error("Loaded plugin registry has no runtime owner");
+    }
+    gatewayBinding.bindGatewayContextResolver(runtime, gatewayOwner.resolveGatewayContext);
+    lifecycle.markPluginRegistryActive(plugin.registry);
+    const registeredService = registration.service;
+    registration.service = {
+      ...registeredService,
+      async start(context: OpenClawPluginServiceContextV3) {
+        serviceContext = context;
+        await registeredService.start(context);
+      },
+      ...(registeredService.stop ? { stop: registeredService.stop.bind(registeredService) } : {}),
+    };
+    // The fixture owns this loaded registry. Start only the selected, real registration.
+    plugin.registry.services = [registration];
+    await services.startPluginServices({
+      registry: plugin.registry,
+      config: params.config,
+      scheduler,
+      ...(params.workspaceDir ? { workspaceDir: params.workspaceDir } : {}),
+      throwOnStartError: true,
+      onHandle(value) {
+        handle = value;
+      },
+    });
+    if (!serviceContext) {
+      throw new Error("Registered service did not start");
+    }
+    return {
+      context: serviceContext,
+      gateway: gatewayOwner.gateway,
+      registry: plugin.registry,
+      run: plugin.run,
+      close,
+    };
+  } catch (error) {
+    await close();
+    throw error;
+  }
+}
+
+/** Starts one actual registered V3 service with its production capability and cleanup owners. */
+export async function createTestRegisteredPluginService(params: TestRegisteredPluginServiceParams) {
+  const plugin = await loadPluginInstanceForTest(params);
+  try {
+    return await startTestRegisteredPluginService(params, plugin, true);
+  } catch (error) {
+    await plugin.dispose();
+    throw error;
+  }
+}
+
+/** Keep a real plugin invocation around its maintained admission and service lifetime. */
+export async function withTestRegisteredPluginServiceInvocation<T>(
+  params: TestRegisteredPluginServiceParams,
+  admit: (run: () => Promise<T>) => Promise<T>,
+  consume: (service: Awaited<ReturnType<typeof createTestRegisteredPluginService>>) => Promise<T>,
+): Promise<T> {
+  const plugin = await loadPluginInstanceForTest(params);
+  try {
+    return await plugin.run(() =>
+      admit(async () => {
+        const service = await startTestRegisteredPluginService(params, plugin, false);
+        try {
+          return await consume(service);
+        } finally {
+          await service.close();
+        }
+      }),
+    );
+  } finally {
+    await plugin.dispose();
+  }
 }
 
 type AgentHarnessHostTestAttempt = Omit<

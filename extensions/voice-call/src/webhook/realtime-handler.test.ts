@@ -14,7 +14,11 @@ import type { CallManager } from "../manager.js";
 import type { CallRecord, NormalizedEvent, ToolHandlerContext } from "../types.js";
 import { connectWs as openWebSocket, waitForClose } from "../websocket-test-support.js";
 import { RealtimeAudioPacer } from "./realtime-audio-pacer.js";
-import { makeBridge, makeCall as makeCallRecord } from "./realtime-call-control.test-helpers.js";
+import {
+  makeBridge,
+  makeCall as makeCallRecord,
+  runRealtimeTestExecution,
+} from "./realtime-call-control.test-helpers.js";
 import { RealtimeCallHandler } from "./realtime-handler.js";
 import {
   createRealtimeConfig,
@@ -160,6 +164,7 @@ function makeCallHarness(
       providerConfig: options.deps?.providerConfig ?? { apiKey: "test-key" },
       instructions: options.deps?.resolveInstructions?.(record) ?? config.instructions,
     }),
+    runRealtimeTestExecution,
     "/voice/webhook",
     streamDisconnectLifecycle,
   );

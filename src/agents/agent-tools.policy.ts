@@ -38,6 +38,7 @@ import {
   resolveProviderToolPolicy,
   resolveProviderToolPolicyEntry,
 } from "./provider-tool-policy.js";
+import type { ConversationRestrictionFacts } from "./requester-origin.js";
 import { pickSandboxToolPolicy } from "./sandbox-tool-policy.js";
 import { resolveSandboxToolPolicyForAgent } from "./sandbox/tool-policy.js";
 import type { SandboxToolPolicy } from "./sandbox/types.js";
@@ -537,6 +538,52 @@ export function resolveGroupToolPolicy(params: {
     ...(trustedGroupId && channel ? resolveScopedGroupIds(channel, "group", trustedGroupId) : []),
     trustedGroupId,
   ]);
+  return resolveGroupToolPolicyCandidates(params, {
+    channel,
+    groupIds,
+    groupChannel: trustedGroup.dropped ? null : params.groupChannel,
+    groupSpace: trustedGroup.dropped ? null : params.groupSpace,
+  });
+}
+
+/** The caller intersects this result; these selectors never confer requester authority. */
+export function resolveConversationRestrictionToolPolicy(
+  config: OpenClawConfig | undefined,
+  facts: ConversationRestrictionFacts,
+): SandboxToolPolicy | undefined {
+  if (!config) {
+    return undefined;
+  }
+  return resolveGroupToolPolicyCandidates(
+    { config, accountId: facts.accountId, senderPolicyMode: "always" },
+    {
+      channel: normalizeMessageChannel(facts.messageProvider),
+      groupIds: [facts.groupId],
+      groupChannel: facts.groupChannel,
+      groupSpace: facts.groupSpace,
+      groupIsThread: facts.groupIsThread,
+      parentGroupId: facts.parentGroupId,
+      parentGroupChannel: facts.parentGroupChannel,
+    },
+  );
+}
+
+function resolveGroupToolPolicyCandidates(
+  params: Parameters<typeof resolveGroupToolPolicy>[0] & { config?: OpenClawConfig },
+  selected: {
+    channel?: string;
+    groupIds: string[];
+    groupChannel?: string | null;
+    groupSpace?: string | null;
+    groupIsThread?: boolean;
+    parentGroupId?: string;
+    parentGroupChannel?: string;
+  },
+): SandboxToolPolicy | undefined {
+  if (!params.config) {
+    return undefined;
+  }
+  const { channel, groupIds } = selected;
   const accountId = normalizeAccountId(params.accountId);
   if (!channel) {
     if (params.requireConfiguredAccount && accountId !== DEFAULT_ACCOUNT_ID) {
@@ -581,8 +628,11 @@ export function resolveGroupToolPolicy(params: {
     const toolsConfig = plugin?.groups?.resolveToolPolicy?.({
       cfg: params.config,
       groupId,
-      groupChannel: trustedGroup.dropped ? null : params.groupChannel,
-      groupSpace: trustedGroup.dropped ? null : params.groupSpace,
+      groupChannel: selected.groupChannel,
+      groupSpace: selected.groupSpace,
+      groupIsThread: selected.groupIsThread,
+      parentGroupId: selected.parentGroupId,
+      parentGroupChannel: selected.parentGroupChannel,
       accountId,
       senderPolicyMode: params.senderPolicyMode,
       senderId: params.senderId,

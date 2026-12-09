@@ -12,6 +12,9 @@ scenario:
     - The CLI starts an outbound call through its Gateway RPC path.
     - The registered Gateway RPC starts an outbound call through the same mock provider runtime.
     - Gateway tools.invoke starts an outbound call through the registered voice_call agent tool.
+    - The same core call and placement receipts survive loss of a plugin metadata locator and an actual Gateway restart without another dial or a changed provider call set.
+    - Genuine QA-channel group and sender restrictions apply to direct writes and new classic voice model wakes, while an unrestricted requester can perform the same write.
+    - A model turn admitted before a policy change completes with its frozen authority, while the next wake uses the current restriction.
     - A two-turn classic inbound webhook keeps caller history at user priority exactly once and ignores blank final speech.
     - The runtime issues a real webhook media-stream token for the tool-started call.
     - The fake realtime provider invokes openclaw_agent_consult and the embedded agent receives caller transcript and provider context.
@@ -25,6 +28,7 @@ scenario:
     - extensions/voice-call/src/runtime.ts
     - extensions/voice-call/src/webhook/realtime-handler.ts
     - test/e2e/qa-lab/runtime/voice-call-gateway.ts
+    - test/e2e/qa-lab/runtime/voice-call-custody.ts
   execution:
     kind: script
     parallelSafe: false

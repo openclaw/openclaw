@@ -22,6 +22,12 @@ export function publicationScope(
     case "pluginState.replaceEntry":
     case "pluginState.compareUpdate":
       return registrationPublicationScope(command.input);
+    case "pluginState.acceptServiceCall":
+    case "pluginState.settleServiceCall": {
+      // Successor admission can update its predecessor in this same namespace.
+      const { pluginId, namespace } = command.input;
+      return { pluginId, namespace };
+    }
     case "pluginState.observe":
     case "pluginState.consume":
     case "pluginState.delete":

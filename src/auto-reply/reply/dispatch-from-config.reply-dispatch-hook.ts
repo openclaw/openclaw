@@ -1,3 +1,5 @@
+import { resolveConversationRestrictionToolPolicy } from "../../agents/agent-tools.policy.js";
+import { toolPolicyRestrictsTools } from "../../agents/tool-policy.js";
 import { withClaimingHookAdmission } from "../../plugins/hook-claim-admission.js";
 import { runWithDispatchAbortSignal } from "./dispatch-from-config.abort.js";
 import {
@@ -18,6 +20,9 @@ export function runReplyDispatchHook(
   const { hookRunner, params } = state;
   if (
     !state.allowInboundHandlers ||
+    params.replyOptions?.conversationRestrictions?.some((facts) =>
+      toolPolicyRestrictsTools(resolveConversationRestrictionToolPolicy(state.cfg, facts)),
+    ) ||
     admittedSessionSettingsRestrictRuntime(params.replyOptions?.admittedSessionSettings) ||
     !hookRunner?.hasHooks("reply_dispatch", { dispatchKind: state.dispatchKind })
   ) {

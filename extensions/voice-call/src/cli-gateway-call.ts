@@ -3,6 +3,7 @@ import {
   callGatewayFromCli,
   isGatewayClientRequestError,
   isGatewayTransportError,
+  isImplicitLocalGatewayTargetFromCli,
   redactSensitiveUrlLikeString,
 } from "openclaw/plugin-sdk/gateway-runtime";
 import {
@@ -10,6 +11,7 @@ import {
   clampTimerTimeoutMs,
   MAX_TIMER_TIMEOUT_MS,
 } from "openclaw/plugin-sdk/number-runtime";
+import { resolvePluginServiceAcceptedCallWork } from "openclaw/plugin-sdk/realtime-voice";
 import { sleepWithAbort } from "openclaw/plugin-sdk/runtime-env";
 import { isRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 import type { CallBrief } from "./call-brief.js";
@@ -208,6 +210,8 @@ export async function runGatewayManagerCommand(params: {
     manager: VoiceCallRuntime["manager"],
   ) => Promise<{ success: boolean; error?: string }>;
   failureLabel: string;
+  /** Existing model-capable command, reattached to this accepted call. */
+  acceptedCallId?: string;
   signal?: AbortSignal;
 }): Promise<void> {
   params.signal?.throwIfAborted();
@@ -222,14 +226,45 @@ export async function runGatewayManagerCommand(params: {
     return;
   }
 
-  const runtime = await ensureStandaloneRuntime(params);
-  params.signal?.throwIfAborted();
-  const result = await params.managerFallback(runtime.manager);
-  if (!result.success) {
-    throw new Error(result.error || `${params.failureLabel} failed`);
+  if (!(await isImplicitLocalGatewayTargetFromCli({}))) {
+    throw gatewayOperationalError(gateway.error);
   }
-  params.signal?.throwIfAborted();
-  writeCliJson(result);
+  const owner = params.acceptedCallId
+    ? await resolvePluginServiceAcceptedCallWork("voicecall")
+    : undefined;
+  const invocation = await owner?.captureFreshExecution();
+  try {
+    const runtime = await ensureStandaloneRuntime(params);
+    params.signal?.throwIfAborted();
+    const result = await (async () => {
+      if (!owner || !invocation || !params.acceptedCallId) {
+        return params.managerFallback(runtime.manager);
+      }
+      const call =
+        runtime.manager.getCall(params.acceptedCallId) ??
+        runtime.manager.getCallByProviderCallId(params.acceptedCallId);
+      const identity = await owner.lookupCall(call?.callId ?? params.acceptedCallId);
+      if (!identity) {
+        throw new Error(
+          "This call has no recoverable requester custody. Keep its history and recover it through an authenticated voice-call request.",
+        );
+      }
+      const admitted = await invocation.run(identity, () =>
+        params.managerFallback(runtime.manager),
+      );
+      if (admitted.status === "unavailable") {
+        throw new Error(admitted.reason);
+      }
+      return admitted.value;
+    })();
+    if (!result.success) {
+      throw new Error(result.error || `${params.failureLabel} failed`);
+    }
+    params.signal?.throwIfAborted();
+    writeCliJson(result);
+  } finally {
+    invocation?.release();
+  }
 }
 
 function readGatewayCallId(payload: unknown, invalidCallIdMessage?: string): string {
@@ -276,21 +311,29 @@ export async function initiateVoiceCall(params: {
     return readGatewayCallId(gateway.payload, params.failureMessage);
   }
 
-  const runtime = await ensureStandaloneRuntime(params);
-  const to = params.to ?? runtime.config.toNumber;
-  if (!to) {
-    throw new Error("Missing --to and no toNumber configured");
+  if (!(await isImplicitLocalGatewayTargetFromCli({}))) {
+    throw gatewayOperationalError(gateway.error);
   }
-  const result = await runtime.manager.initiateCall(to, undefined, {
-    message: params.message,
-    brief: params.brief,
-    mode,
-  });
-  if (!result.success) {
-    throw new Error(result.error || params.failureMessage || "initiate failed");
-  }
-  if (params.failureMessage && !result.callId) {
-    throw new Error(params.failureMessage);
-  }
-  return result.callId;
+  return (await resolvePluginServiceAcceptedCallWork("voicecall")).preparePlacement(
+    async (acceptedPlacement) => {
+      const runtime = await ensureStandaloneRuntime(params);
+      const to = params.to ?? runtime.config.toNumber;
+      if (!to) {
+        throw new Error("Missing --to and no toNumber configured");
+      }
+      const result = await runtime.manager.initiateCall(to, undefined, {
+        acceptedPlacement,
+        message: params.message,
+        brief: params.brief,
+        mode,
+      });
+      if (!result.success) {
+        throw new Error(result.error || params.failureMessage || "initiate failed");
+      }
+      if (params.failureMessage && !result.callId) {
+        throw new Error(params.failureMessage);
+      }
+      return result.callId;
+    },
+  );
 }

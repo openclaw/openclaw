@@ -1,5 +1,6 @@
 import crypto from "node:crypto";
 import { formatErrorMessage } from "openclaw/plugin-sdk/error-runtime";
+import { acceptPluginServiceCallPlacement } from "openclaw/plugin-sdk/realtime-voice";
 import { normalizeAgentId } from "openclaw/plugin-sdk/routing";
 import {
   resolveVoiceCallEffectiveConfig,
@@ -124,6 +125,13 @@ export async function initiateCall(
     Boolean(initialMessage) &&
     ctx.provider.name === "twilio" &&
     ctx.config.voicemail?.detection === "twilio";
+  const targetSessionKey = resolveVoiceCallSessionKey({
+    config: { ...ctx.config, agentId },
+    callId,
+    phone: to,
+    explicitSessionKey: sessionKey,
+    coreSession: ctx.coreSession,
+  });
   const callRecord: CallRecord = {
     callId,
     provider: ctx.provider.name,
@@ -131,13 +139,7 @@ export async function initiateCall(
     state: "initiated",
     from,
     to,
-    sessionKey: resolveVoiceCallSessionKey({
-      config: { ...ctx.config, agentId },
-      callId,
-      phone: to,
-      explicitSessionKey: sessionKey,
-      coreSession: ctx.coreSession,
-    }),
+    sessionKey: targetSessionKey,
     agentId,
     startedAt: Date.now(),
     transcript: [],
@@ -161,6 +163,22 @@ export async function initiateCall(
 
   ctx.pendingCallAdmissions.add(callId);
   try {
+    if (mode === "conversation" || opts.acceptedPlacement) {
+      if (!opts.acceptedPlacement) {
+        throw new Error(
+          "Call conversation requires its authenticated placement; start a new voice call request.",
+        );
+      }
+      const placementOperationId = crypto.randomUUID();
+      const receipt = await acceptPluginServiceCallPlacement(opts.acceptedPlacement, {
+        identity: { callId, placementOperationId },
+        agentId,
+        sessionKey: targetSessionKey,
+      });
+      callRecord.sessionKey = receipt.target.sessionKey;
+      callRecord.agentId = receipt.target.agentId;
+      callRecord.metadata = { ...callRecord.metadata, placementOperationId };
+    }
     await ctx.mutationQueue.enqueue("state", async () => {
       await persistCallRecord(ctx.storePath, callRecord, ctx.stateRuntime);
       ctx.activeCalls.set(callId, callRecord);

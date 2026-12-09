@@ -1,4 +1,5 @@
 import type { RequesterOrigin } from "../../agents/requester-origin.js";
+import type { QueuedOperatorRecoverySource } from "../../gateway/operator-run-recovery-source.codec.js";
 import type { OpenClawConfig } from "../types.openclaw.js";
 import type { SessionActorStorageBinding } from "./session-actor-storage-binding.js";
 import type { SessionPendingInputAuthority } from "./session-pending-input-authority.js";
@@ -13,6 +14,8 @@ export type SessionPendingInputOwner = Omit<
   sessionActor?: SessionActorStorageBinding;
   /** Immutable facts decoded from this owner's accepted bytes before projections escape. */
   requesterOrigin?: RequesterOrigin;
+  /** Exact source accepted with these bytes; decoding alone never restores authority. */
+  recoverySource?: QueuedOperatorRecoverySource;
   /** Captured physical locator, or native incognito locator, for comparisons and workers. */
   workerDatabasePath: string;
   config?: OpenClawConfig;

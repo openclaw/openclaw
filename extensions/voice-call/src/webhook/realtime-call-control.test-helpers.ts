@@ -6,11 +6,23 @@ import { onTestFinished, vi } from "vitest";
 import type { CallManager } from "../manager.js";
 import { createVoiceCallBaseConfig } from "../test-fixtures.js";
 import type { CallRecord } from "../types.js";
-import { RealtimeCallHandler, type ResolveRealtimeCallRegistration } from "./realtime-handler.js";
+import {
+  RealtimeCallHandler,
+  type ResolveRealtimeCallRegistration,
+  type RunRealtimeCallExecution,
+} from "./realtime-handler.js";
 import { StreamDisconnectGrace } from "./stream-disconnect-grace.js";
 export const updateCallMetadata: CallManager["updateCallMetadata"] = async (call, update) => {
   call.metadata = update(call.metadata);
 };
+// Transport unit tests start after the host owner admitted the call. This
+// projection carries no receipt, requester identity, or reusable authority.
+export const runRealtimeTestExecution: RunRealtimeCallExecution = async (_call, consume) =>
+  consume({
+    signal: new AbortController().signal,
+    assertCurrent: () => {},
+    assertModelAllowed: () => {},
+  });
 export const createRealtimeConfig = () => ({
   ...createVoiceCallBaseConfig().realtime,
   enabled: true,
@@ -63,7 +75,14 @@ export function managedHandler(
   resolve: ResolveRealtimeCallRegistration,
   lifecycle = new StreamDisconnectGrace(() => {}),
 ) {
-  const handler = new RealtimeCallHandler(config, manager, resolve, "/voice/webhook", lifecycle);
+  const handler = new RealtimeCallHandler(
+    config,
+    manager,
+    resolve,
+    runRealtimeTestExecution,
+    "/voice/webhook",
+    lifecycle,
+  );
   onTestFinished(async () => {
     try {
       await handler.close();

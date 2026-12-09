@@ -1,6 +1,12 @@
 import type { Result } from "@openclaw/normalization-core/result";
 import type { SessionEntryCurrentSource } from "../config/sessions/session-entry-current.types.js";
 import type { SqliteWorkerCommand } from "../infra/sqlite-worker-contract.js";
+import type { AcceptedCallSettlementResult } from "../plugins/service-session-work.accepted-call.types.js";
+import type {
+  AcceptServiceCallInput,
+  AcceptServiceCallResult,
+  SettleServiceCallInput,
+} from "./plugin-state-accepted-call.worker.js";
 import type {
   PluginStateOperationInput,
   PluginStateOperationResult,
@@ -32,6 +38,14 @@ type Key = Namespace & { key: string };
 type Register = Omit<PluginStateRegisterEntryParams, "createdAtMs">;
 
 export type PluginStateWorkerRequests = {
+  "pluginState.acceptServiceCall": {
+    input: AcceptServiceCallInput;
+    output: AcceptServiceCallResult;
+  };
+  "pluginState.settleServiceCall": {
+    input: SettleServiceCallInput;
+    output: AcceptedCallSettlementResult;
+  };
   "pluginState.loadNamespace": {
     input: Namespace & { maxBytes: number };
     output: PluginStateReadRow[] | undefined;
@@ -154,6 +168,8 @@ function writeFailure<
 }
 
 export const pluginStateWorkerOperations = {
+  "pluginState.acceptServiceCall": writeFailure("register", "Failed to accept service call."),
+  "pluginState.settleServiceCall": writeFailure("register", "Failed to settle service call."),
   "pluginState.loadNamespace": readFailure("entries", "Failed to load plugin state namespace."),
   "pluginState.executeOperation": writeFailure(
     "register",
