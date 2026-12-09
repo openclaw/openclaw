@@ -122,9 +122,18 @@ class ChatControllerAbortTest {
     runTest {
       val fixture = Fixture(this)
       val key = "agent:research:subagent:collector"
-      fixture.gateway.respondWith("sessions.abort", """{"ok":true,"status":"aborted","abortedRunId":"collector"}""")
-      fixture.controller.switchSession(key, "research")
-      runCurrent()
+      var localStopsBeforeCollector = emptySet<String>()
+      fixture.gateway.respond("sessions.abort") {
+        localStopsBeforeCollector =
+          fixture.aborts
+            .map {
+              it.params
+                .getValue("runId")
+                .jsonPrimitive.content
+            }.toSet()
+        """{"ok":true,"status":"aborted","abortedRunId":"collector"}"""
+      }
+      fixture.start(this, key)
       for ((state, id) in listOf("active" to "collector", "historical" to "follow-up")) {
         fixture.controller.handleGatewayEvent(
           "sessions.changed",
@@ -133,7 +142,15 @@ class ChatControllerAbortTest {
         fixture.controller.abort()
         runCurrent()
       }
-      assertEquals(listOf("follow-up"), fixture.aborts.map { it.params["runId"]?.jsonPrimitive?.content })
+      assertEquals(setOf("run-first", "run-second"), localStopsBeforeCollector)
+      assertEquals(
+        "follow-up",
+        fixture.aborts
+          .last()
+          .params
+          .getValue("runId")
+          .jsonPrimitive.content,
+      )
       val stop = fixture.gateway.calls.single { it.method == "sessions.abort" }
       assertEquals(json.parseToJsonElement("""{"key":"$key","agentId":"research","runId":"collector"}"""), stop.paramsJson?.let(json::parseToJsonElement))
     }
