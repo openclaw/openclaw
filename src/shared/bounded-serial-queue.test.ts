@@ -80,6 +80,34 @@ it("can reject at capacity without sealing admission", async () => {
   await Promise.all([completion(active), completion(waiting)]);
 });
 
+it("frees only the promoted task's weight while it runs", async () => {
+  const { first, queue } = blockedQueue(3, 5);
+  const started = createDeferred();
+  const finish = createDeferred();
+  const ran: number[] = [];
+  const enqueue = (weight: number) =>
+    queue.enqueue(() => ran.push(weight), { weight, sealOnOverflow: false });
+  const promoted = queue.enqueue(
+    () => {
+      started.resolve();
+      return finish.promise;
+    },
+    { weight: 3 },
+  );
+  const waiting = enqueue(2);
+  first.resolve();
+  try {
+    expect(promoted.accepted && waiting.accepted).toBe(true);
+    await started.promise;
+    expect(enqueue(4)).toEqual({ accepted: false, reason: "capacity" });
+    expect(enqueue(3).accepted).toBe(true);
+  } finally {
+    finish.resolve();
+    await queue.flush();
+  }
+  expect(ran).toEqual([2, 3]);
+});
+
 it("flushes only the accepted prefix visible at call time", async () => {
   const { first, queue, active } = blockedQueue(2);
   const second = createDeferred();
