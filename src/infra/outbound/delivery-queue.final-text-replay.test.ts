@@ -26,19 +26,20 @@ describe("final text replay after a crash mid-send", () => {
 
   it.each([
     ["no reconciliation", undefined, 1, 1],
+    ["no reconciliation with blind replay disabled", undefined, 1, 0, false],
     ["unresolved reconciliation", { status: "unresolved", error: "lookup failed" }, 1, 1],
     ["reconciled as sent", { status: "sent", messageId: "platform-1" }, 1, 0],
     ["a second crash, during the resend", undefined, 2, 0],
     ["the resend refused before connecting, then recovered again", undefined, 1, 1],
     // A proven-unsent replay keeps its normal retry budget.
     ["reconciled as not sent, refused before connecting", { status: "not_sent" }, 1, 2],
-  ] as const)("%s", async (label, reconciliation, startedAttempts, expectedSends) => {
+  ] as const)("%s", async (label, reconcile, startedAttempts, expectedSends, replay?: false) => {
     const refused = label.includes("refused before connecting");
-    if (reconciliation) {
+    if (reconcile) {
       resolveAdapter.mockReturnValue({
         durableFinal: {
           capabilities: { reconcileUnknownSend: true },
-          reconcileUnknownSend: vi.fn().mockResolvedValue(reconciliation),
+          reconcileUnknownSend: vi.fn().mockResolvedValue(reconcile),
         },
       });
     }
@@ -47,7 +48,7 @@ describe("final text replay after a crash mid-send", () => {
         channel: "demo-channel-a",
         to: "+1",
         payloads: [{ text: "Saved final answer" }],
-        retryAmbiguousFinalText: true,
+        ...(replay === false ? {} : { retryAmbiguousFinalText: true }),
         requiresProducerClaim: true,
       },
       tmpDir(),

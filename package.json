@@ -2561,6 +2561,7 @@
     "apache-arrow": "21.2.0",
     "baileys": "7.0.0-rc14",
     "entities": "9.0.0",
+    "fast-check": "4.11.0",
     "highlight.js": "11.12.0",
     "ipaddr.js": "2.5.0",
     "jscpd": "5.4.3",
