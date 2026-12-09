@@ -17,11 +17,13 @@ import { extractTextCached } from "../../lib/chat/message-extract.ts";
 import { normalizeRoleForGrouping } from "../../lib/chat/message-normalizer.ts";
 import { optionalBoundaryIdentity } from "./chat-thread-run-identity.ts";
 import { safeNormalizeMessage } from "./chat-turn-boundary.ts";
+import { isErrorCustomMessage } from "./components/chat-message-sender.ts";
 import {
   resolveSystemNoticeKind,
   projectSystemNoticeSummary,
   type PendingInputStatus,
 } from "./system-notice-kinds.ts";
+import { workspaceResultConflictFromTranscript } from "./workspace-conflict.ts";
 
 registerChatSessionEnglish();
 registerChatSystemNoticeEnglish();
@@ -296,6 +298,27 @@ export function projectChatSystemNotice(
           text,
           timestamp: (normalized ?? safeNormalizeMessage(item.message))?.timestamp ?? 0,
           pluginNotice: { ...pluginNotice, messageId: identity.id },
+        },
+        ...pendingItems,
+      ];
+    }
+  }
+  if (
+    raw?.role === "custom" &&
+    !isErrorCustomMessage(item.message) &&
+    !workspaceResultConflictFromTranscript(item.message)
+  ) {
+    const custom = normalized ?? safeNormalizeMessage(item.message);
+    const text = extractTextCached(item.message)?.trim();
+    if (text && custom && normalizeRoleForGrouping(custom.role) === "custom") {
+      return [
+        {
+          kind: "notice",
+          key: item.key,
+          icon: "cpu",
+          label: t("common.system"),
+          text,
+          timestamp: custom.timestamp,
         },
         ...pendingItems,
       ];
