@@ -50,6 +50,18 @@ export function applyCronStreamSandboxTarget(
   }
 }
 
+export function resetJobFailureState(job: CronStoredJob): void {
+  delete job.state.autoDisabled;
+  delete job.state.consecutiveAuthErrors;
+  job.state.consecutiveErrors = 0;
+  job.state.scheduleErrorCount = 0;
+  if (job.schedule.kind === "stream") {
+    job.state.streamRestartExhausted = undefined;
+    job.state.streamConsecutiveFailures = 0;
+    job.state.streamError = undefined;
+  }
+}
+
 export function finalizeUpdatedJob(params: {
   job: CronStoredJob;
   nextJob: CronStoredJob;

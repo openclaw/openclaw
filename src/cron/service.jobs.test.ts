@@ -51,6 +51,19 @@ const createTestJob = (jobInput = input(), opts?: Parameters<typeof createJob>[2
 
 const convergence = { enabledExplicit: true, nowMs: NOW };
 
+it.each(["create", "patch", "declare"] as const)("copies the auth pause policy on %s", (method) => {
+  const policy = { after: 3 };
+  const job =
+    method === "create" ? createTestJob(input({ authFailurePause: policy })) : createTestJob();
+  if (method === "patch") {
+    applyJobPatch(job, { authFailurePause: policy });
+  } else if (method === "declare") {
+    applyDeclarativeJobSpec(job, input({ authFailurePause: policy }), convergence);
+  }
+  policy.after = 1;
+  expect(job.authFailurePause).toEqual({ after: 3 });
+});
+
 it.each([
   agentPayload({ message: "Synthetic reminder" }),
   { kind: "command", argv: ["printf", "synthetic-proof"] },

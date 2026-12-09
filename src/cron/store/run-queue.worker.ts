@@ -24,7 +24,7 @@ import {
   readDefaultProactiveJobReceiptInDatabase,
 } from "../proactive-job-receipt.kernel.js";
 import { CRON_ADMISSION_DEFERRED_RECEIPT_ERROR } from "../service/admission-deferred.js";
-import { finalizeUpdatedJob } from "../service/jobs-mutation.js";
+import { finalizeUpdatedJob, resetJobFailureState } from "../service/jobs-mutation.js";
 import { isJobEnabled, recomputeJobNextRunAtMs } from "../service/jobs-scheduling.js";
 import { retainManualOneShotOccurrence } from "../service/one-shot-schedule.js";
 import type { CronJob, CronStoredJob } from "../types.js";
@@ -292,13 +292,12 @@ function requestCronRunsInDatabase(
       });
       continue;
     }
-    const previousEnabled = job.enabled ?? true;
+    const storedEnabled = job.enabled ?? true;
     if (request.manualRunNow && request.mode === "force") {
       if (!job.enabled && job.state.autoDisabled?.reason === "auth-failures") {
         const paused = { ...job, state: { ...job.state } };
         job.enabled = true;
-        delete job.state.autoDisabled;
-        job.state.consecutiveErrors = 0;
+        resetJobFailureState(job);
         finalizeUpdatedJob({
           job: paused,
           nextJob: job,
@@ -306,8 +305,9 @@ function requestCronRunsInDatabase(
           scheduleChanged: false,
           schedulingInputsRequested: true,
         });
+      } else {
+        delete job.state.consecutiveAuthErrors;
       }
-      delete job.state.consecutiveAuthErrors;
     }
     if (request.mode === "on-exit") {
       job.enabled = false;
@@ -326,7 +326,7 @@ function requestCronRunsInDatabase(
     }
     job.state.queuedAtMs = input.nowMs;
     if (persistQueuedState) {
-      updateCronRuntimeRow(db, input.storeKey, job, previousEnabled);
+      updateCronRuntimeRow(db, input.storeKey, job, storedEnabled);
     }
     result.accepted.push({ job, runReceipt });
   }

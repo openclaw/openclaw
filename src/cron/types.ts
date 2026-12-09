@@ -583,6 +583,7 @@ export type CronJobPatch = Partial<
     | "payload"
     | "delivery"
     | "failureAlert"
+    | "authFailurePause"
     | "declarationKey"
     | "displayName"
     | "owner"
@@ -605,6 +606,7 @@ export type CronJobPatch = Partial<
   trigger?: CronTrigger | null;
   payload?: CronPayloadPatch;
   delivery?: CronDeliveryPatch;
+  authFailurePause?: CronJob["authFailurePause"] | null;
   failureAlert?: CronFailureAlertPatch | false | null;
   state?: CronJobStateInput;
 };

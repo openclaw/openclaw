@@ -530,6 +530,108 @@ describe("cron service operations", () => {
     },
   );
 
+  it.each([
+    { after: 1, paused: false, pausesAgain: true },
+    { after: 1, paused: true, pausesAgain: true },
+    { after: 2, paused: true, pausesAgain: false },
+  ])(
+    "stores the correct cadence after a forced auth failure (after=$after, paused=$paused)",
+    async ({ after, paused, pausesAgain }) => {
+      const now = Date.parse("2026-04-09T08:00:00Z");
+      const job = createDueIsolatedJob(now);
+      job.authFailurePause = { after };
+      job.enabled = !paused;
+      job.state = paused
+        ? {
+            autoDisabled: { reason: "auth-failures", atMs: now - 1, consecutiveErrors: after },
+            consecutiveAuthErrors: after,
+            consecutiveErrors: after,
+            scheduleErrorCount: 2,
+          }
+        : {
+            nextRunAtMs: now + 60_000,
+            pacedNextRunAtMs: now + 60_000,
+            forcePreservedNextRunAtMs: now + 60_000,
+          };
+      await writeCronStoreSnapshot({ storePath, jobs: [job] });
+      const runner = vi.fn<RegressionParams["runIsolatedAgentJob"]>(async () => ({
+        status: "error",
+        error: "Sign-in failed",
+        errorClassification: { kind: "reason", reason: "auth" },
+      }));
+      const state = createCronServiceState(now, { runIsolatedAgentJob: runner });
+      await expect(run(state, job.id, "force")).resolves.toMatchObject({ ran: true });
+      expect(runner).toHaveBeenCalledOnce();
+      if (paused) {
+        expect(runner.mock.calls[0][0].job.state.scheduleErrorCount ?? 0).toBe(0);
+      }
+      const [stored] = (await loadCronStore(storePath)).jobs;
+      expect(stored.enabled).toBe(!pausesAgain);
+      expect(stored.state.consecutiveAuthErrors).toBe(1);
+      if (pausesAgain) {
+        expect(stored.state.autoDisabled?.reason).toBe("auth-failures");
+        expect(stored.state.nextRunAtMs).toBeUndefined();
+        expect(stored.state.pacedNextRunAtMs).toBeUndefined();
+        expect(stored.state.forcePreservedNextRunAtMs).toBeUndefined();
+      } else {
+        expect(stored.state.autoDisabled).toBeUndefined();
+        expect(stored.state.nextRunAtMs).toBeGreaterThan(now);
+      }
+    },
+  );
+
+  it("rechecks active-hours admission on Run now after an auth pause", async () => {
+    const now = Date.parse("2026-04-09T08:00:00Z");
+    const job = createDueIsolatedJob(now);
+    job.enabled = false;
+    job.activeHours = { start: "09:00", end: "17:00", timezone: "UTC" };
+    job.authFailurePause = {};
+    job.state = {
+      autoDisabled: { reason: "auth-failures", atMs: now - 1000, consecutiveErrors: 2 },
+      consecutiveAuthErrors: 2,
+      admissionDeferred: {
+        reason: "active-hours",
+        sinceMs: now - 1000,
+        attempts: 1,
+        retryAtMs: now + 3_600_000,
+      },
+    };
+    await writeCronStoreSnapshot({ storePath, jobs: [job] });
+    const runner = vi.fn(async () => ({ status: "ok" as const }));
+    await run(createCronServiceState(now, { runIsolatedAgentJob: runner }), job.id, "force");
+    expect(runner).not.toHaveBeenCalled();
+    const [stored] = (await loadCronStore(storePath)).jobs;
+    expect(stored.enabled).toBe(true);
+    expect(stored.state.autoDisabled).toBeUndefined();
+    expect(stored.state.lastRunStatus).toBe("skipped");
+    expect(stored.state.nextRunAtMs).toBeGreaterThan(now);
+  });
+
+  it("does not resume an auth-paused script requiring explicit activation", async () => {
+    const now = Date.parse("2026-04-09T08:00:00Z");
+    const job = {
+      ...createDueIsolatedJob(now),
+      enabled: false,
+      requiresOperatorSource: true as const,
+      payload: { kind: "script" as const, script: "return { output: 'noop' }" },
+      authFailurePause: {},
+      state: {
+        consecutiveAuthErrors: 2,
+        autoDisabled: { reason: "auth-failures" as const, atMs: now - 1000, consecutiveErrors: 2 },
+      },
+    };
+    await writeCronStoreSnapshot({ storePath, jobs: [job] });
+    await expect(run(createCronServiceState(now), job.id, "force")).resolves.toMatchObject({
+      ran: false,
+      reason: "disabled",
+    });
+    const [stored] = (await loadCronStore(storePath)).jobs;
+    expect(stored).toMatchObject({
+      enabled: false,
+      state: { consecutiveAuthErrors: 2, autoDisabled: { reason: "auth-failures" } },
+    });
+  });
+
   it("repairs nextRunAtMs=0 on non-schedule edit (#63499)", async () => {
     const now = Date.parse("2026-04-09T08:00:00.000Z");
 

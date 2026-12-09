@@ -179,6 +179,13 @@ it("creates, no-ops, and converges in place while preserving state and enablemen
   expect(await cron.update(created.id, { displayName: null })).not.toHaveProperty("displayName");
 });
 
+it("clears a saved auth pause policy through cron.update", async () => {
+  const { cron, storePath } = await setup();
+  const { id } = await add(cron, declaration({ authFailurePause: { after: 3 } }));
+  await cron.update(id, { authFailurePause: null });
+  expect(await storedJob(storePath, id)).not.toHaveProperty("authFailurePause");
+});
+
 it("keeps an explicit declaration disable in effect after Run now", async () => {
   const { storePath } = await makeStorePath();
   const deps = cronTestDeps({ storePath, log: logger });

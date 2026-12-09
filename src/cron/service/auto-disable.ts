@@ -17,6 +17,8 @@ export function autoDisableCronJob(params: {
   }
   job.enabled = false;
   job.state.nextRunAtMs = undefined;
+  job.state.pacedNextRunAtMs = undefined;
+  job.state.forcePreservedNextRunAtMs = undefined;
   const reason = params.reason ?? "schedule-errors";
   job.state.autoDisabled = {
     reason,

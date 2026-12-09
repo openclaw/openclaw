@@ -156,6 +156,12 @@ describe("cron protocol validators", () => {
     checkUpdate({ authFailurePause }).toBe(accepted);
   });
 
+  it("accepts a null auth pause only in updates", () => {
+    checkUpdate({ authFailurePause: null }).toBe(true);
+    checkAdd({ authFailurePause: null }).toBe(false);
+    expect(Value.Check(CronJobSchema, { ...jobWithState({}), authFailurePause: null })).toBe(false);
+  });
+
   it("reports the auth pause streak but does not let a caller seed it", () => {
     const state = {
       consecutiveAuthErrors: 2,

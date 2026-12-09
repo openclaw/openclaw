@@ -231,12 +231,28 @@ export function applyJobResult(
   // force, but their terminal callback owns and must retire the watched job.
   const preserveOneShotSchedule = oneShotOccurrenceAtMs !== undefined;
   const ownsSchedule = opts.scheduleOwnership !== "stale";
+  const isOneShotSchedule = job.schedule.kind === "at" || job.schedule.kind === "on-exit";
+  const oneShotNextCheck =
+    ownsSchedule &&
+    !preserveOneShotSchedule &&
+    !opts.replaySchedule &&
+    isJobEnabled(job) &&
+    isCronOneShotContinuationJob(job) &&
+    result.status === "ok"
+      ? result.nextCheck
+      : undefined;
   let pausedForAuth = false;
   if (job.authFailurePause && ownsSchedule && isJobEnabled(job)) {
-    if (runFailed && isSignInFailure(result.errorReason)) {
+    if (
+      runFailed &&
+      isSignInFailure(result.errorReason) &&
+      (!isOneShotSchedule || oneShotNextCheck !== undefined || preserveOneShotSchedule)
+    ) {
       const count = normalizeConsecutiveErrors(job.state.consecutiveAuthErrors) + 1;
       job.state.consecutiveAuthErrors = count;
       if (count >= (job.authFailurePause.after ?? 2)) {
+        resolveFailureIncident(job);
+        delete job.state.lastFailureNotificationId;
         autoDisableCronJob({
           job,
           atMs: result.endedAt,
@@ -250,16 +266,6 @@ export function applyJobResult(
       delete job.state.consecutiveAuthErrors;
     }
   }
-  const isOneShotSchedule = job.schedule.kind === "at" || job.schedule.kind === "on-exit";
-  const oneShotNextCheck =
-    ownsSchedule &&
-    !preserveOneShotSchedule &&
-    !opts.replaySchedule &&
-    isJobEnabled(job) &&
-    isCronOneShotContinuationJob(job) &&
-    result.status === "ok"
-      ? result.nextCheck
-      : undefined;
   const restartRetryAtMs = result.interruptedByRestart
     ? resolveCronRestartRetryAtMs(job, result.startedAt, result.endedAt)
     : undefined;
@@ -291,6 +297,7 @@ export function applyJobResult(
     }
     if (
       ownsSchedule &&
+      isJobEnabled(job) &&
       result.status === "error" &&
       previousScheduleState.pacedNextRunAtMs !== undefined
     ) {
@@ -352,6 +359,9 @@ export function applyJobResult(
     return shouldDelete;
   };
 
+  if (pausedForAuth) {
+    return finish();
+  }
   if (!ownsSchedule) {
     // The completed invocation still owns its outcome, but the latest durable
     // operator edit owns enablement, cadence, pacing, and future retry policy.
@@ -359,7 +369,7 @@ export function applyJobResult(
     job.state.nextRunAtMs = previousScheduleState.nextRunAtMs;
     job.state.pacedNextRunAtMs = previousScheduleState.pacedNextRunAtMs;
     job.state.forcePreservedNextRunAtMs = previousScheduleState.forcePreservedNextRunAtMs;
-  } else if (!shouldDelete && !pausedForAuth) {
+  } else if (!shouldDelete) {
     if (
       result.status === "error" &&
       result.errorClassification?.kind === "permanent" &&
