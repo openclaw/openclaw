@@ -508,6 +508,8 @@ describe("Bedrock reasoning replay", () => {
 
 describe("Bedrock prompt cache ownership", () => {
   const nova = "global.amazon.nova-2-lite-v1:0";
+  const arnPrefix = "arn:aws:bedrock:us-east-1:";
+  const novaModelId = "amazon.nova-lite-v1:0";
   const sonic = "amazon.nova-sonic-v1:0";
   const longPoint = { cachePoint: { type: "default", ttl: "1h" } };
   it.each([
@@ -515,6 +517,14 @@ describe("Bedrock prompt cache ownership", () => {
     [nova, "short", "short", true],
     [nova, "long", "short", true],
     [nova, "none", "none", true],
+    [`${arnPrefix}:foundation-model/${novaModelId}`, "short", "short", false],
+    [`${arnPrefix}000000000000:inference-profile/us.${novaModelId}`, "short", "short", false],
+    [
+      `${arnPrefix}000000000000:application-inference-profile/${novaModelId}`,
+      "short",
+      "split",
+      false,
+    ],
     [sonic, undefined, "split", false],
     [sonic, "none", "none", false],
     ["global.anthropic.claude-opus-5", "long", "long", false],

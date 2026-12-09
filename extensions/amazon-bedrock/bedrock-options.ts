@@ -35,7 +35,6 @@ export function resolveBedrockPromptCachePolicy(
   model: Pick<Model, "id" | "params"> & { name?: string },
 ): BedrockPromptCachePolicy | undefined {
   // AWS Nova model cards allow system/messages checkpoints with a five-minute TTL.
-  // Only unwrap foundation models and system profiles; application profiles stay opaque.
   const modelId = model.id
     .trim()
     .toLowerCase()
