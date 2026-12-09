@@ -6,6 +6,7 @@ import {
   isControlUiClient,
   hasGatewayClientCap,
 } from "../../packages/gateway-protocol/src/client-info.js";
+import type { SessionRow } from "../../packages/gateway-protocol/src/schema/sessions-row.js";
 import { parseAgentSessionKey } from "../routing/session-key.js";
 import { readGatewayAccessRevision } from "./gateway-access-revision.js";
 import type {
@@ -56,7 +57,7 @@ function deliveredAncestors(plan: PublicationDelivery["plan"]) {
 }
 
 function serializeDeliveredRow(
-  row: GatewaySessionRow,
+  row: SessionRow,
   rows: PublicationDelivery["plan"]["rows"],
   index: number,
 ): string {
@@ -400,7 +401,7 @@ export function prepareSessionEventProjection(
             }
             return sessionBytes;
           },
-          delivered: (viewer) => connection.references(viewer).deliver(plan),
+          delivered: (viewer: GatewayClient) => connection.references(viewer).deliver(plan),
         };
         deliveries.set(references.history, delivery);
       }
