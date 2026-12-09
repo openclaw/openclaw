@@ -5,6 +5,7 @@ import type { CronStoredJob } from "./types.js";
 
 export class CronSessionLifecycleClaimError extends Error {
   readonly admissionDisposition = "session-conflict" as const;
+  readonly reason = "lifecycle_claim_lost" as const;
 
   constructor(
     sessionKey: string,

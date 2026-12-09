@@ -32,6 +32,7 @@ import {
   captureSessionTarget,
   readSessionControllerAdmissionError,
 } from "../../sessions/session-controller.lifecycle.js";
+import { createSessionWorkStartChangedError } from "../../config/sessions/work-start-error.js";
 import {
   hasRpcSourceForController,
   isRpcSourceRegistered,
@@ -334,7 +335,7 @@ export async function admitChatSend(
           assertExpectedLeafActive(latestSession, expectedLeafEntryId);
         }
         if (backingSessionId && latestSessionId !== backingSessionId) {
-          throw new Error(`Session "${sessionKey}" changed while starting work. Retry.`);
+          throw createSessionWorkStartChangedError(sessionKey, "session_replaced");
         }
         pendingAcpRead = prepareChatSendAcpRefresh(params, acp, latestSession);
         if (pendingAcpRead) {
