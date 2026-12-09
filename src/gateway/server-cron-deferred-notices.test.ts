@@ -77,16 +77,18 @@ it("delivers a deferred webhook to the unconditional turn after a condition chec
   );
   try {
     await cron.add(cronTestInput({ ...receiver, trigger: { script: "return { fire: false };" } }));
+    const target = {
+      agentId: "main",
+      expectedTarget: await captureSessionEventTargetForHost("main", SESSION),
+      commitGuard: () => {},
+    };
+    expect(
+      await cron.deferHookWake({ ...target, hookAction: "agent", text: "Job finished" }),
+    ).toMatchObject({ ok: true });
     const later = await cron.add(
       cronTestInput({ ...receiver, schedule: { kind: "every", everyMs: 120_000 } }),
     );
-    const expectedTarget = await captureSessionEventTargetForHost("main", SESSION);
-    await cron.deferHookWake({
-      text: "Bring the umbrella",
-      agentId: "main",
-      expectedTarget,
-      commitGuard: () => {},
-    });
+    await cron.deferHookWake({ ...target, hookAction: "wake", text: "Bring the umbrella" });
     expect(await occurrenceNotices(later, later.state.nextRunAtMs!)).toEqual([
       "Bring the umbrella",
     ]);

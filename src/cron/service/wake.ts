@@ -12,6 +12,7 @@ import { CronAgentSelectionRequiredError } from "../agent-id.js";
 import { resolveCronJobConfigRevision } from "../config-revision.js";
 import type { CronServiceContract } from "../service-contract.js";
 import type { CronJob } from "../types.js";
+import type { DeferredHookAction } from "../wake-contract.js";
 import {
   computeJobNextRunAtMs,
   hasScheduledNextRunAtMs,
@@ -124,7 +125,8 @@ export async function enqueueCronNotification(
 export async function wake(
   state: CronServiceState,
   opts: Parameters<CronServiceContract["wake"]>[0] & {
-    hook?: { onOutcome: (outcome: "queued" | "coalesced") => void };
+    hookAction?: DeferredHookAction;
+    coalescing?: { onOutcome: (outcome: "queued" | "coalesced") => void };
   },
 ): ReturnType<CronServiceContract["wake"]> {
   opts.commitGuard?.();
@@ -208,7 +210,7 @@ export async function wake(
   const closedRepeating: Receiver[] = [];
   let uncertainAtMs = Infinity;
   for (const candidate of state.store?.jobs ?? []) {
-    if (opts.hook && candidate.trigger) {
+    if (opts.hookAction === "wake" && candidate.trigger) {
       continue;
     }
     const runAtMs = resolveDeferredReceiverRunAt(candidate, nowMs, userTimezone);
@@ -345,7 +347,9 @@ export async function wake(
       : opts.expectedTarget,
     assertCurrent,
     runAtMs,
-    opts.hook ? { ...opts.hook, revision, assertCurrent: assertReceiverCurrent } : undefined,
+    opts.coalescing
+      ? { ...opts.coalescing, revision, assertCurrent: assertReceiverCurrent }
+      : undefined,
     createIfMissing,
   );
   return pending ? pending.then(() => ({ ok: true }) as const) : ({ ok: true } as const);
