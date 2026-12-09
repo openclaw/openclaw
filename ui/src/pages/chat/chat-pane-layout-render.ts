@@ -252,7 +252,11 @@ export abstract class ChatPaneLayoutRender extends ChatPaneHeaderLayout {
         ? (content) => {
             const slot = chatProps.onOpenSidebar?.(content);
             if (slot) {
-              this.navigateMobileHost({ area: "panels", slot });
+              const opener =
+                content.kind === "attachment"
+                  ? content.transcriptAttachmentOpen?.opener
+                  : undefined;
+              this.navigateMobileHost({ area: "panels", slot }, opener, Boolean(opener));
             }
           }
         : undefined,

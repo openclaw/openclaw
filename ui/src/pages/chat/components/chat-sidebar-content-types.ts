@@ -50,7 +50,10 @@ export type SessionWorkspaceMobileNavigation = {
   locations: Record<string, { search: string; filter: SessionWorkspaceFilter; scrollTop: number }>;
 };
 
+export type TranscriptAttachmentOpen = { opener: HTMLButtonElement; enter: boolean };
+
 export type SessionWorkspacePreview = {
+  transcriptAttachmentOpen?: TranscriptAttachmentOpen;
   readResult?: Promise<SessionWorkspacePreview | undefined>;
   id: string;
   label: string;
@@ -223,6 +226,7 @@ export type AttachmentSidebarContent = Omit<AttachmentSidebarSource, "src"> & {
   kind: "attachment";
   file?: FilePreviewSource;
   attachmentKind?: "audio" | "video" | "document" | "image";
+  transcriptAttachmentOpen?: TranscriptAttachmentOpen;
   /** Reads the original through its media owner without selecting a download-only renderer. */
   readForAttachment?: (
     runtime: AttachmentSidebarRuntime,

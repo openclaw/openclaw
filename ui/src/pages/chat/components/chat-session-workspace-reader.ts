@@ -142,6 +142,18 @@ export async function requestCloseSessionWorkspacePreview(
   if (!current()) {
     return false;
   }
+  const opener = preview.transcriptAttachmentOpen?.opener;
+  if (opener?.isConnected && workspace.activePreviewId === id && workspace.previews.length === 1) {
+    const active = opener.ownerDocument.activeElement;
+    const pane = opener.closest("openclaw-chat-pane");
+    if (
+      pane &&
+      active?.closest("openclaw-chat-pane") === pane &&
+      active.closest(".tabstrip-tab__close, .chat-files-panel__reader")
+    ) {
+      opener.focus({ preventScroll: true });
+    }
+  }
   closeSessionWorkspacePreview(state, id);
   return !workspace.previews.includes(preview);
 }

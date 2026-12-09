@@ -29,7 +29,9 @@ import { registerChatSessionOptionalEnglish } from "../../../i18n/locales/en-cha
 import { registerFilePreviewEnglish } from "../../../i18n/locales/en-file-preview.ts";
 import { formatBytes } from "../../../lib/agents/display.ts";
 import type { EmbedSandboxMode } from "../../../lib/chat/canvas-embed-policy.ts";
+import { elementRef } from "../../../lib/reactive/element-ref.ts";
 import { registerEnglishCatalog, t } from "../../../lib/reactive/i18n.ts";
+import { createPendingFocus } from "../../../lib/reactive/pending-focus.ts";
 import { defineSolidBridge, type SolidBridgeElement } from "../../../lib/solid-bridge.ts";
 import { detectTextDirection } from "../../../lib/text-direction.ts";
 import { AttachmentPreviewSkeleton } from "./chat-attachment-card-solid.tsx";
@@ -241,10 +243,11 @@ type TextAttachmentProps = {
   onBrowseFiles: (() => void) | undefined;
 };
 
-type TextRead =
+type TextRead = (
   | { status: "empty" }
   | { status: "ready"; text: string }
-  | { status: "failed"; error: unknown };
+  | { status: "failed"; error: unknown }
+) & { attempt: number };
 
 function TextAttachment(props: TextAttachmentProps, host: SolidBridgeElement<TextAttachmentProps>) {
   host.style.display = "contents";
@@ -254,7 +257,6 @@ function TextAttachment(props: TextAttachmentProps, host: SolidBridgeElement<Tex
     identity();
     return false;
   });
-  const [retry, setRetry] = createSignal(0);
   const previewKind = createMemo(() => {
     if (props.plainText) {
       return null;
@@ -284,7 +286,6 @@ function TextAttachment(props: TextAttachmentProps, host: SolidBridgeElement<Tex
       plain: props.plainText,
       mime: props.mimeType,
       label: props.label,
-      retry: retry(),
       html: htmlDocument(),
     }),
     {
@@ -294,17 +295,21 @@ function TextAttachment(props: TextAttachmentProps, host: SolidBridgeElement<Tex
         before.plain === after.plain &&
         before.mime === after.mime &&
         before.label === after.label &&
-        before.retry === after.retry &&
         (after.identity ? Boolean(before.src) === Boolean(after.src) : before.src === after.src),
     },
   );
   // Keep one pending presentation through metadata resolution and the first body read.
   const skeleton = <AttachmentPreviewSkeleton />;
   const readSource = (scope: ReturnType<typeof readScope>) => {
+    const [retry, setRetry] = createSignal(0);
+    const [retrying, setRetrying] = createSignal(false);
+    let retryTrigger: { button: HTMLButtonElement; attempt: number } | undefined;
+    let textElement: HTMLPreElement | undefined;
     const result = createMemo<TextRead>(async (previous) => {
+      const attempt = retry();
       const current = { ...scope, src: props.src };
       if (!current.src) {
-        return { status: "empty" };
+        return { status: "empty", attempt };
       }
       const controller = new AbortController();
       let active = true;
@@ -321,7 +326,7 @@ function TextAttachment(props: TextAttachmentProps, host: SolidBridgeElement<Tex
         host.mimeType === current.mime &&
         host.label === current.label;
       if (!isCurrent()) {
-        return previous ?? { status: "empty" };
+        return previous ?? { status: "empty", attempt };
       }
       let value: TextRead;
       try {
@@ -331,13 +336,31 @@ function TextAttachment(props: TextAttachmentProps, host: SolidBridgeElement<Tex
           controller.signal,
           current.html ? "html" : "full",
         );
-        value = { status: "ready", text };
+        value = { status: "ready", text, attempt };
       } catch (error) {
         // Commit failure too: a renewed URL must not resurrect previously discarded text.
-        value = { status: "failed", error };
+        value = { status: "failed", error, attempt };
       }
       // The bridge prepares content before connection; only adoption requires a connected host.
-      return host.isConnected && isCurrent() ? value : (previous ?? { status: "empty" });
+      return host.isConnected && isCurrent() ? value : (previous ?? { status: "empty", attempt });
+    });
+    createPendingFocus(result, {
+      requested: (outcome) => outcome.attempt === retryTrigger?.attempt,
+      focus: (outcome) => {
+        const trigger = retryTrigger;
+        onSettled(() => {
+          if (!trigger || retryTrigger !== trigger) {
+            return;
+          }
+          if (outcome.status === "ready" && host.ownerDocument.activeElement === trigger.button) {
+            textElement?.focus({ preventScroll: true });
+          }
+          trigger.button.ariaDisabled = null;
+          trigger.button.ariaBusy = null;
+          retryTrigger = undefined;
+          setRetrying(false);
+        });
+      },
     });
     const reader = createMemo(
       () => {
@@ -381,11 +404,21 @@ function TextAttachment(props: TextAttachmentProps, host: SolidBridgeElement<Tex
               {props.actions}
             </span>
             <Loading>
-              <Show when={result().status === "failed" && !pending()}>
+              <Show when={retrying() || latest(result)?.status === "failed"}>
                 <button
                   class="btn btn--sm"
                   type="button"
-                  onClick={() => setRetry((value) => value + 1)}
+                  onClick={(event) => {
+                    if (retryTrigger) {
+                      return;
+                    }
+                    const attempt = retry() + 1;
+                    retryTrigger = { button: event.currentTarget, attempt };
+                    event.currentTarget.ariaDisabled = "true";
+                    event.currentTarget.ariaBusy = "true";
+                    setRetrying(true);
+                    setRetry(attempt);
+                  }}
                 >
                   {t("common.retry")}
                 </button>
@@ -445,6 +478,12 @@ function TextAttachment(props: TextAttachmentProps, host: SolidBridgeElement<Tex
                       />
                     ) : (
                       <pre
+                        ref={elementRef((element: HTMLPreElement) => {
+                          textElement = element;
+                          return () => {
+                            textElement = undefined;
+                          };
+                        })}
                         class="sidebar-attachment-preview__text"
                         tabindex={0}
                         aria-label={props.label}

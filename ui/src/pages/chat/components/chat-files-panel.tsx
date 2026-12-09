@@ -26,6 +26,7 @@ import { i18n } from "../../../i18n/index.ts";
 import { formatUiError } from "../../../lib/format-error.ts";
 import { elementRef } from "../../../lib/reactive/element-ref.ts";
 import { projectI18n, t } from "../../../lib/reactive/i18n.ts";
+import { createPendingFocus } from "../../../lib/reactive/pending-focus.ts";
 import { defineSolidBridge, type SolidBridgeElement } from "../../../lib/solid-bridge.ts";
 import { nativeListener } from "../../../lib/solid-native-listener.ts";
 import { ContentPresentation } from "../../../lib/solid/presentation.ts";
@@ -127,6 +128,41 @@ export const ChatFilesPanel = defineSolidBridge<Props, Methods>(
           ),
       );
     });
+    createPendingFocus(
+      () => {
+        const snapshot = rendered();
+        const preview =
+          snapshot.presentation === "mobile"
+            ? snapshot.previews.find(
+                (entry) => entry.id === snapshot.activeId && !entry.catalogVisible,
+              )
+            : undefined;
+        const activation = preview?.transcriptAttachmentOpen;
+        return preview && activation?.enter ? { preview, activation } : undefined;
+      },
+      {
+        requested: (request) => Boolean(request),
+        focus: (request) => {
+          if (!request) {
+            return;
+          }
+          const { preview, activation } = request;
+          onSettled(() => {
+            if (
+              !activation.enter ||
+              props.activeId !== preview.id ||
+              preview.transcriptAttachmentOpen !== activation
+            ) {
+              return;
+            }
+            activation.enter = false;
+            if (host.ownerDocument.activeElement === activation.opener) {
+              pages.get(preview.id)?.focus({ preventScroll: true });
+            }
+          });
+        },
+      },
+    );
     const reading = createMemo(() => {
       const snapshot = rendered();
       const preview = snapshot.previews.find((entry) => entry.id === snapshot.activeId);
@@ -370,6 +406,9 @@ export const ChatFilesPanel = defineSolidBridge<Props, Methods>(
                 <div
                   ref={[pageRef(preview().id)]}
                   class="chat-files-panel__page"
+                  tabindex={entry().transcriptAttachmentOpen ? -1 : undefined}
+                  aria-label={entry().transcriptAttachmentOpen ? entry().label : undefined}
+                  role={entry().transcriptAttachmentOpen ? "region" : undefined}
                   data-app-tab-id={entry().content.kind === "mcp-app" ? entry().id : undefined}
                   hidden={rendered().activeId !== entry().id || entry().catalogVisible === true}
                 >

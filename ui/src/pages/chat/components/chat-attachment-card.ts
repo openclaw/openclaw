@@ -29,7 +29,7 @@ export type AttachmentCardHeaderOptions = {
   onDownload?: () => void;
   loading?: boolean;
   expandLabel?: string;
-  onExpand?: () => void;
+  onExpand?: (event?: MouseEvent) => void;
   visualMode?: AttachmentFileVisualMode;
   voiceNote?: boolean;
 };

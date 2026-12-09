@@ -976,6 +976,13 @@
   font-weight: 600;
 }
 
+.chat-assistant-attachment-card--full-name .chat-assistant-attachment-card__title {
+  display: block;
+  overflow: visible;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
 .chat-assistant-attachment-card__meta {
   overflow: hidden;
   color: var(--muted);

@@ -299,11 +299,23 @@ function prepareAttachment(
     isLocalAssistantAttachmentSource(attachment.url) ||
     (isManagedOutgoingMediaSource(attachment.url) &&
       Boolean(attachment.artifactId && resolveArtifactDownload));
+  const ordinaryText =
+    attachment.kind === "document" &&
+    attachment.mimeType?.split(";")[0]?.trim().toLowerCase() === "text/plain" &&
+    !pastedText;
   const openAttachmentSidebar =
     onOpenSidebar && (hasLiveSidebarSource || safeAttachmentUrl || pastedText)
-      ? () =>
+      ? (event?: MouseEvent) =>
           onOpenSidebar({
             kind: "attachment",
+            ...(ordinaryText && event?.currentTarget instanceof HTMLButtonElement
+              ? {
+                  transcriptAttachmentOpen: {
+                    opener: event.currentTarget,
+                    enter: event.isTrusted && event.detail === 0,
+                  },
+                }
+              : {}),
             attachmentKind: attachment.kind,
             title: attachment.label,
             ...(hasLiveSidebarSource ? {} : { src: safeAttachmentUrl }),
@@ -346,6 +358,7 @@ function prepareAttachment(
     safeAttachmentUrl,
     openVideoOverlay,
     openAttachmentSidebar,
+    ordinaryText,
   };
 }
 
@@ -392,6 +405,7 @@ function AttachmentContent(
       downloadPending={Boolean(props.admission && !model().media)}
       downloadPendingFocusable={Boolean(props.admission)}
       onExpand={props.onPlay ? undefined : model().openAttachmentSidebar}
+      showFullName={model().ordinaryText}
       voiceNote={attachment().isVoiceNote === true}
       elementRef={props.admission?.observeElement}
       onFocus={props.admission?.onAdmit}

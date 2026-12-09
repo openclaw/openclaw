@@ -36,6 +36,7 @@ import {
   promoteSidebarPanel,
   setSidebarOpen,
   SIDEBAR_NARROW_BREAKPOINT_PX,
+  sidebarActivePanel,
   sidebarMainPanel,
 } from "./sidebar-layout.ts";
 
@@ -56,6 +57,7 @@ export abstract class ChatPaneSidePanels extends ChatPaneStateOwner {
     persistentDestination: MobileHostDestination;
     detailsMount: HTMLElement | null;
     source: HTMLElement | undefined;
+    transcriptAttachmentSource: boolean;
     composerEditing: boolean;
     publishedKeyboard: boolean | undefined;
     viewportRecovery: { width: number; height: number; reduced: boolean } | undefined;
@@ -72,6 +74,7 @@ export abstract class ChatPaneSidePanels extends ChatPaneStateOwner {
     persistentDestination: { area: "panels" },
     detailsMount: null,
     source: undefined,
+    transcriptAttachmentSource: false,
     composerEditing: false,
     publishedKeyboard: undefined,
     viewportRecovery: undefined,
@@ -140,6 +143,7 @@ export abstract class ChatPaneSidePanels extends ChatPaneStateOwner {
       this.mobilePresentation.destination = { area: "panels" };
       this.mobilePresentation.persistentDestination = this.mobilePresentation.destination;
       this.mobilePresentation.source = undefined;
+      this.mobilePresentation.transcriptAttachmentSource = false;
       this.mobilePresentation.composerEditing = false;
       this.mobilePresentation.viewportRecovery = undefined;
     }
@@ -183,6 +187,30 @@ export abstract class ChatPaneSidePanels extends ChatPaneStateOwner {
         // Host objects outlive renders: read the current state, not this render's snapshot.
         const visible =
           (this.mobilePresentation.open ?? open) && !this.mobilePresentation.suspended;
+        if (this.mobilePresentation.transcriptAttachmentSource) {
+          const source = this.mobilePresentation.source;
+          this.mobilePresentation.source = undefined;
+          this.mobilePresentation.transcriptAttachmentSource = false;
+          const state = this.state;
+          const active = source?.ownerDocument.activeElement;
+          if (
+            visible &&
+            state &&
+            source &&
+            sidebarActivePanel(this.presentSidebarLayout(state.sidebarLayout))?.slot ===
+              "workspace" &&
+            active?.closest(".chat-mobile-host")?.closest("openclaw-chat-pane") === this.element
+          ) {
+            const workspace = state.sessionWorkspaceState;
+            const opener =
+              workspace?.previews.find(
+                (preview) => preview.id === workspace.activePreviewId && !preview.catalogVisible,
+              )?.transcriptAttachmentOpen?.opener ?? source;
+            if (opener.isConnected) {
+              opener.focus({ preventScroll: true });
+            }
+          }
+        }
         const exitMs = visible ? this.readMobileExitMs() : 0;
         this.cancelMobileExit();
         // Hidden, inert and the conversation's space change at once; the sheet keeps its
@@ -333,7 +361,11 @@ export abstract class ChatPaneSidePanels extends ChatPaneStateOwner {
     return shellViewport.subscribe(this.onMobileViewportChange);
   }
 
-  protected navigateMobileHost(destination: MobileHostDestination, source?: HTMLElement): void {
+  protected navigateMobileHost(
+    destination: MobileHostDestination,
+    source?: HTMLElement,
+    transcriptAttachmentSource = false,
+  ): void {
     if (!this.usesMobileHost) {
       return;
     }
@@ -354,6 +386,13 @@ export abstract class ChatPaneSidePanels extends ChatPaneStateOwner {
     this.mobilePresentation.viewportRecovery = undefined;
     if (source) {
       this.mobilePresentation.source = source;
+      this.mobilePresentation.transcriptAttachmentSource = transcriptAttachmentSource;
+    } else if (
+      this.mobilePresentation.transcriptAttachmentSource &&
+      (destination.area !== "panels" || destination.slot !== "workspace")
+    ) {
+      this.mobilePresentation.source = undefined;
+      this.mobilePresentation.transcriptAttachmentSource = false;
     }
     if (
       destination.area === "details" &&

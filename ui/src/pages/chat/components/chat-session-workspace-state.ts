@@ -515,6 +515,9 @@ export function openSessionWorkspacePreview(
   if (id !== preview.id) {
     preview.requestIds = [...new Set([...(preview.requestIds ?? []), id])];
   }
+  if (content.kind === "attachment") {
+    preview.transcriptAttachmentOpen = content.transcriptAttachmentOpen;
+  }
   workspace.activePreviewId = preview.id;
   sessionWorkspaceForHost(state).publish();
   return preview;

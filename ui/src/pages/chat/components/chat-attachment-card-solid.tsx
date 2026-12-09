@@ -32,6 +32,7 @@ export function CompactAttachmentCard(
     elementRef?: (element: Element | undefined) => void;
     onFocus?: () => void;
     downloadRef?: (element: HTMLAnchorElement) => void;
+    showFullName?: boolean;
   },
 ) {
   const ref = attachmentAdmissionRef(() => props.elementRef);
@@ -43,7 +44,10 @@ export function CompactAttachmentCard(
     <div
       ref={[ref, copyRef]}
       onFocusIn={() => props.onFocus?.()}
-      class="chat-assistant-attachment-card chat-assistant-attachment-card--compact"
+      class={[
+        "chat-assistant-attachment-card chat-assistant-attachment-card--compact",
+        { "chat-assistant-attachment-card--full-name": props.showFullName },
+      ]}
       data-openable={props.onPlay || props.onExpand ? "" : undefined}
       onClick={(event) => openAttachmentCardFromClick(event, props.onPlay ?? props.onExpand)}
     >
@@ -237,7 +241,7 @@ export function AttachmentCardHeader(
             ref={props.expandRef}
             aria-label={view().expandLabel}
             title={view().expandLabel}
-            onClick={() => props.onExpand?.()}
+            onClick={(event) => props.onExpand?.(event)}
           >
             {view().compactPreview ? (
               <Icon name="chevronsUpDown" />
