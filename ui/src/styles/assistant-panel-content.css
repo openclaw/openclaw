@@ -49,6 +49,21 @@ openclaw-assistant-panel-content[destination="home"] .chat-context-attachment {
   display: none;
 }
 
+openclaw-assistant-panel-content[destination="home"] .chat-thread {
+  .chat-group {
+    --chat-avatar-column: 0px;
+    --chat-avatar-gap: 0px;
+  }
+
+  .chat-group .chat-avatar,
+  .chat-group .chat-avatar-slot,
+  .chat-group .chat-author-avatar,
+  .chat-group .chat-reply-attribution__agent-avatar,
+  .chat-group .chat-reply-connector {
+    display: none;
+  }
+}
+
 .assistant-panel-context {
   display: flex;
   align-items: flex-start;
