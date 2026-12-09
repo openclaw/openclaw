@@ -2251,6 +2251,7 @@ div.shell.shell--onboarding {
 .sidebar-customize,
 .sidebar-list-group,
 .sidebar-portals,
+.sidebar-row-copy,
 .sidebar-view-loading__rows {
   display: flex;
   flex-direction: column;
@@ -2294,12 +2295,8 @@ div.shell.shell--onboarding {
   }
 }
 
-.sidebar-portals__copy,
-.sidebar-automations__copy {
-  display: flex;
+.sidebar-row-copy {
   flex: auto;
-  flex-direction: column;
-  gap: 2px;
   min-width: 0;
 }
 
@@ -2315,8 +2312,7 @@ div.shell.shell--onboarding {
   line-height: calc(18px * var(--control-ui-text-scale));
 }
 
-.sidebar-portals__byline,
-.sidebar-automations__byline {
+.sidebar-row-byline {
   color: color-mix(in srgb, var(--muted) 80%, transparent);
   font-size: var(--control-ui-text-sm);
   line-height: calc(16px * var(--control-ui-text-scale));
@@ -3366,10 +3362,6 @@ openclaw-sidebar-attention {
 .sidebar-identity-menu__email,
 .palette-session-settings__label,
 .palette-session-settings__secondary,
-.sidebar-portals__name,
-.sidebar-portals__byline,
-.sidebar-automations__name,
-.sidebar-automations__byline,
 .sidebar-issues-panel__entity,
 .sidebar-issues-panel__state {
   overflow: hidden;

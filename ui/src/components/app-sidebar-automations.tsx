@@ -315,9 +315,13 @@ export function SidebarAutomations(props: {
             handleNavigationClick(event, () => openJob(row.job));
           }}
         >
-          <span class="sidebar-automations__copy">
-            <span class="sidebar-automations__name">{row.job.displayName ?? row.job.name}</span>
-            <span class="sidebar-automations__byline">{automationByline(row.job, row.group)}</span>
+          <span class="sidebar-automations__copy sidebar-row-copy">
+            <span class="sidebar-automations__name text-ellipsis">
+              {row.job.displayName ?? row.job.name}
+            </span>
+            <span class="sidebar-automations__byline sidebar-row-byline text-ellipsis">
+              {automationByline(row.job, row.group)}
+            </span>
           </span>
           <Show
             when={row.job.runningAtMs === undefined}

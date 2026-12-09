@@ -103,8 +103,9 @@ suite.define(() => {
         await gateway.setMethodResponse("cron.get", { ...job, enabled: false });
         await gateway.setMethodResponse("cron.list", list(false));
         await gateway.emitGatewayEvent("cron.inventory.changed", {});
-        const paused = await automationRow(page, job.id);
-        await paused.press("ContextMenu");
+        const pausedGroup = page.getByRole("group", { name: "Paused", exact: true });
+        await pausedGroup.getByRole("button", { name: "Paused", expanded: false }).click();
+        await pausedGroup.getByRole("link", { name: new RegExp(job.name) }).press("ContextMenu");
         await action("Enable").waitFor();
         await action("Delete").click();
         const cancel = await waitForConfirmModal(page);
