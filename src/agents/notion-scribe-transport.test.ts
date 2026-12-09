@@ -31,8 +31,8 @@ const workspaceSearch = (results: unknown[], notices?: string[]) => ({
 
 async function cli(args: string[]) {
   const { stdout, stderr } = await new Promise<{ stdout: string; stderr: string }>((resolve) => {
-    execFile(process.execPath, [script, ...args], { encoding: "utf8" }, (_error, stdout, stderr) =>
-      resolve({ stdout, stderr }),
+    execFile(process.execPath, [script, ...args], { encoding: "utf8" }, (_error, out, err) =>
+      resolve({ stdout: out, stderr: err }),
     );
   });
   expect(stdout + stderr).not.toContain("Fixture");
