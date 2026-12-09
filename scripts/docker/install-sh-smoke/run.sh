@@ -436,7 +436,7 @@ assert.equal(releaseStatus?.selectedRelease?.version, version);
 assert.equal(releaseStatus?.selectedRelease?.build, buildId);
 if (releaseStatus.gateway?.kind !== "responding") process.exit(2);
 assert.equal(releaseStatus.gateway.version, version);
-assert.equal(releaseStatus.gateway.buildId, buildId);
+assert.equal(releaseStatus.gateway.buildId, buildId, "installer smoke observed a different serving build");
 NODE
       if [[ "$result" == "0" ]]; then
         echo "==> Verified resident update activation: $UPDATE_EXPECT_VERSION"

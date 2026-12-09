@@ -53,7 +53,9 @@ JSON
       [[ "$FAULT" != "wrong-run" ]] || run_id=wrong-run
       status=succeeded
       [[ "$FAULT" != "rollback" ]] || status=rolled-back
-      printf '{"lastRun":{"runId":"%s","phase":"finished","status":"%s"},"releaseStatus":{"selectedRelease":{"version":"2026.12.6-beta.1","build":"%s"},"gateway":{"kind":"responding","version":"2026.12.6-beta.1","buildId":"candidate-build"}}}\n' "$run_id" "$status" "$(cat "$HOME/selected")"
+      serving_build=candidate-build
+      [[ "$FAULT" != "wrong-serving-build" ]] || serving_build=wrong-build
+      printf '{"lastRun":{"runId":"%s","phase":"finished","status":"%s"},"releaseStatus":{"selectedRelease":{"version":"2026.12.6-beta.1","build":"%s"},"gateway":{"kind":"responding","version":"2026.12.6-beta.1","buildId":"%s"}}}\n' "$run_id" "$status" "$(cat "$HOME/selected")" "$serving_build"
     fi
     ;;
   *) exit 90 ;;
@@ -104,6 +106,7 @@ posixIt.each([
   ["wrong-run", "different update run"],
   ["rollback", "rolled-back"],
   ["changed-build", "changed or omitted installed build identity"],
+  ["wrong-serving-build", "different serving build"],
 ])("rejects %s during the resident installer smoke", (fault, diagnostic) => {
   const result = runResidentSmoke(fault);
   expect(result.status).toBe(1);
