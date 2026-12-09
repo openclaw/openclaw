@@ -496,6 +496,7 @@ run_update_candidate() {
   UPDATE_JSON="$(
     run_with_heartbeat "openclaw update" \
       env npm_config_omit=optional NPM_CONFIG_OMIT=optional OPENCLAW_ALLOW_ROOT=1 \
+      OPENCLAW_UPDATE_PACKAGE_SPEC="$UPDATE_TAG_URL" \
       openclaw update --channel stable --tag "$UPDATE_TAG_URL" --yes --json "$@" 2>"$update_stderr_file"
   )"
   update_status=$?

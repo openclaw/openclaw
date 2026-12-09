@@ -55,6 +55,7 @@ export type PendingBridgeState = PendingBridgeRequest & {
   liveness: DiagnosticToolExecutionLiveness;
   reply: CodeModeReplyLease;
   onSettlement?: () => void;
+  onDelivery?: (reply: SettledBridgeRequest) => void;
   settled?: boolean;
   settledSequence?: number;
   cancel?: () => void;
@@ -404,10 +405,10 @@ export function cancelPendingBridgeStatesById(
 
 /** Deliver bridge responses in actual settlement order, not request order. */
 export function takeSettledBridgeRequests(pending: readonly PendingBridgeState[]) {
-  const leases = pending
+  const settled = pending
     .filter((entry) => entry.settled)
-    .toSorted((left, right) => (left.settledSequence ?? 0) - (right.settledSequence ?? 0))
-    .map((entry) => entry.reply);
+    .toSorted((left, right) => (left.settledSequence ?? 0) - (right.settledSequence ?? 0));
+  const leases = settled.map((entry) => entry.reply);
   const requests: SettledBridgeRequest[] = [];
   const release = () => {
     for (const lease of leases) {
@@ -417,8 +418,11 @@ export function takeSettledBridgeRequests(pending: readonly PendingBridgeState[]
     requests.length = 0;
   };
   try {
-    for (const lease of leases) {
-      requests.push(lease.take());
+    for (const entry of settled) {
+      const reply = entry.reply.take();
+      requests.push(reply);
+      entry.onDelivery?.(reply);
+      entry.onDelivery = undefined;
     }
     return { requests, release };
   } catch (error) {
@@ -535,6 +539,7 @@ export function createPendingBridgeStates(
   },
 ): PendingBridgeState[] {
   const deadline = performance.now() + params.remainingMs;
+  const recordSearchDiscovery = params.ctx.catalogRef?.recordSearchDiscovery;
   // Pending siblings retain dispatch context, never the original request batch.
   return pendingRequests.map((request) => {
     // Bridge calls start while the guest is parked. The wait tool delivers
@@ -605,6 +610,32 @@ export function createPendingBridgeStates(
       startedAtMs: Date.now(),
       liveness: liveness.view,
       reply,
+      onDelivery:
+        request.method === "search" && recordSearchDiscovery
+          ? (delivered) => {
+              if (!delivered.ok) {
+                return;
+              }
+              try {
+                const result: unknown = JSON.parse(delivered.json);
+                if (!Array.isArray(result)) {
+                  return;
+                }
+                recordSearchDiscovery({
+                  parentToolCallId: params.parentToolCallId,
+                  toolIds: result.flatMap((name) => {
+                    const binding =
+                      typeof name === "string"
+                        ? params.catalogProjection.byCallableName.get(name)
+                        : undefined;
+                    return binding ? [binding.id] : [];
+                  }),
+                });
+              } catch {
+                log.debug("Code Mode search evidence could not be recorded.");
+              }
+            }
+          : undefined,
       cancel: () => {
         reply.cancel();
         abortController.abort(new Error(BRIDGE_CLOSED_MESSAGE));
