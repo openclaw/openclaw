@@ -5766,6 +5766,8 @@
     {"path":"apps/macos/Sources/OpenClaw/DeepLinks.swift","kind":"ui-named-argument","surface":"apple","id":"native.apple.7d6b79ec976107e0","source":"Deep link blocked"},
     {"path":"apps/macos/Sources/OpenClaw/DeepLinks.swift","kind":"ui-named-argument","surface":"apple","id":"native.apple.ce25c268fe30b161","source":"Deep link too large"},
     {"path":"apps/macos/Sources/OpenClaw/DeepLinks.swift","kind":"ui-named-argument","surface":"apple","id":"native.apple.045bebfc072da63c","source":"Message exceeds 20,000 characters."},
+    {"path":"apps/macos/Sources/OpenClaw/DeepLinks.swift","kind":"ui-named-argument","surface":"apple","id":"native.apple.75ceae2f1a402d52","source":"Open"},
+    {"path":"apps/macos/Sources/OpenClaw/DeepLinks.swift","kind":"ui-named-argument","surface":"apple","id":"native.apple.00ae377f63fb7f1a","source":"Open OpenClaw session?"},
     {"path":"apps/macos/Sources/OpenClaw/DeepLinks.swift","kind":"ui-named-argument","surface":"apple","id":"native.apple.3f7d79db8a9ba624","source":"OpenClaw is paused"},
     {"path":"apps/macos/Sources/OpenClaw/DeepLinks.swift","kind":"ui-named-argument","surface":"apple","id":"native.apple.5e753074f38db79e","source":"Run OpenClaw agent?"},
     {"path":"apps/macos/Sources/OpenClaw/DeepLinks.swift","kind":"ui-named-argument","surface":"apple","id":"native.apple.1b3e61030f599963","source":"Unpause OpenClaw to run agent actions."},
