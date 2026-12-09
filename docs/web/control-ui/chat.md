@@ -1292,7 +1292,8 @@ each time it opens; the full-file view includes all lines. Press Escape to
 dismiss it.
 
 A paste longer than 1,000 characters into a draft that already has text appears
-as a file-sized card in the composer. The card is only a composer view: when you
+as a file-sized card in the composer. Like any paste, it replaces selected text,
+so a paste over the whole draft goes into the text field instead. The card is only a composer view: when you
 send, its exact text is appended to your message, as **Show in text field**
 would, so the model receives it as your own words with no file upload.
 
