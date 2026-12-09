@@ -75,6 +75,7 @@ describe("LINE carousel normalization", () => {
     expect(render(`${limit}b`)).toEqual({ type: "text", text: limit });
     const prefix = "a".repeat(1499);
     expect(render(`${prefix}📅`)).toEqual({ type: "text", text: prefix });
+    expect(render(`${prefix}e\u0301`)).toEqual({ type: "text", text: prefix });
   });
 
   it("filters blank labels before applying the three-action provider cap", () => {
