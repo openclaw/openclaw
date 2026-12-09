@@ -483,8 +483,8 @@ For full diagnosis ladders, use [Gateway Troubleshooting](/gateway/troubleshooti
 ## Resource profile and worker diagnostics
 
 Use `gateway.resources.profile` to select `auto` (default), `standard`, or `lean`.
-Auto selects lean below 8 GiB effective memory; exactly 8 GiB or more selects
-standard, regardless of CPU count. Lean runs the core SQLite, transcript, state-read and
+Auto selects lean below 7.5 GiB effective memory; 7.5 GiB or more, which includes
+hosts sold as 8 GiB, selects standard, regardless of CPU count. Lean runs the core SQLite, transcript, state-read and
 catalog workers as endpoints of one shared host worker and admits extra workers only within
 a memory budget (85% of a container limit, 40% of host RAM without one, or
 `gateway.resources.memoryBudgetMiB`), queueing work on existing workers otherwise.

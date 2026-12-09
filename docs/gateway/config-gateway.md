@@ -456,8 +456,10 @@ Reload debounce and in-flight operation deferral are no longer configurable and 
 { gateway: { resources: { profile: "auto" } } }
 ```
 
-- `auto` (default): choose `lean` when effective memory is **below 8 GiB**;
-  exactly 8 GiB or more selects `standard`. Automatic selection is enabled by default
+- `auto` (default): choose `lean` when effective memory is **below 7.5 GiB**;
+  7.5 GiB or more selects `standard`. A host sold as 8 GiB usually reports a few
+  hundred MiB less after firmware and kernel reservations, so it selects `standard`;
+  hosts of 7 GiB or less select `lean`. Automatic selection is enabled by default
   and depends only on memory, not CPU count.
 - `standard` or `lean`: explicitly override automatic selection.
 - Memory is the smallest visible cgroup v2 `memory.max` across the process's cgroup

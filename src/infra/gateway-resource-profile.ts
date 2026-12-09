@@ -4,7 +4,7 @@ import { resolveGlobalSingleton } from "../shared/global-singleton.js";
 import { notifyListeners, registerListener } from "../shared/listeners.js";
 import { readEffectiveMemoryLimit } from "./host-memory.js";
 
-const LEAN_PROFILE_MEMORY_THRESHOLD_BYTES = 8 * 1024 ** 3;
+const LEAN_PROFILE_MEMORY_THRESHOLD_BYTES = 7.5 * 1024 ** 3;
 
 export type ResourceProfile = "standard" | "lean";
 
