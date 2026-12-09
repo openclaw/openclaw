@@ -274,10 +274,11 @@ export function DashboardEntry(props: DashboardEntryProps) {
             class={`${prefix()}__main`}
             href={destination().href}
             aria-label={title()}
-            onClick={(event: MouseEvent) => {
+            onClick={(event) => {
               const current = target();
               if (current && props.handlers.onNavigate && shouldHandleNavigationClick(event)) {
                 event.preventDefault();
+                props.handlers.onOpenEntry?.(props.row.key, event.currentTarget);
                 props.handlers.onNavigate("dashboard", current.options);
               }
             }}

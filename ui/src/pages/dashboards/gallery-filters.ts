@@ -1,6 +1,7 @@
 import type { AgentsListResult, SessionsListResult } from "../../api/types.ts";
 import type { ApplicationContext } from "../../app/context.ts";
 import type { DashboardsDisplay } from "../../app/settings-contract.ts";
+import type { DashboardReturnEntry } from "./gallery-return.ts";
 
 export type DashboardGalleryFilters = DashboardsDisplay & {
   query: string;
@@ -10,6 +11,11 @@ export type DashboardGalleryFilters = DashboardsDisplay & {
 export type DashboardGalleryHandlers = {
   onFilterChange: (filter: Partial<DashboardGalleryFilters>) => void;
   onNavigate?: ApplicationContext["navigate"];
+  onOpenEntry?: (key: string, link: HTMLAnchorElement) => void;
+  onReturnComplete?: (
+    entry: DashboardReturnEntry | undefined,
+    outcome: "restored" | "blocked" | "unavailable",
+  ) => void;
   /** Whether the dashboard is pinned to the sidebar rail; reactive. */
   isPinned?: (sessionKey: string) => boolean;
   onTogglePin?: (sessionKey: string) => void;
