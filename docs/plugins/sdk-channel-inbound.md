@@ -392,3 +392,26 @@ message, delivery, and reply terms.
 - [Channel ingress API](/plugins/sdk-channel-ingress) — the resolver whose result this page consumes as `channelIngress`
 - [Channel outbound API](/plugins/sdk-channel-outbound) — the send side of the same channel plugin
 - [Building channel plugins](/plugins/sdk-channel-plugins) — the full channel plugin walkthrough
+
+### Corrections to queued group history
+
+Channels that supply `replyOptions.pendingGroupHistory` can provide an optional
+`resolveBody(entry, edit?)` callback. Without an edit it returns the current body
+of that exact admitted row. With an edit it must check the original message and
+sender, apply a matching correction, and return the corrected body; return
+`undefined` when the edit does not match. Keep the data bound to the original
+channel history owner, not a transcript or a separately retained cache.
+
+`updateQueuedGroupHistory(owner, key, { messageId, body, senderIds })` from
+`openclaw/plugin-sdk/reply-runtime` forwards a correction only to that owner's
+unread queued history. The queue refreshes its history text at drain, including
+eligible rows carried from an evicted mention. Once attached to a running turn,
+that text is fixed. Active steering uses the same body resolution before persisting
+the input's carrier, then retains that frozen carrier for replay. This operation
+neither starts a turn nor edits its request,
+quote, sender, or authority.
+
+A harness receiving `CurrentInboundPromptContext.resolveForRead` uses its returned
+snapshot before serializing the input, or uses `buildCurrentInboundPrompt`.
+The callback is process-local; only rendered context goes to an external runtime.
+The first consumed carrier stays unchanged for transcript replay.

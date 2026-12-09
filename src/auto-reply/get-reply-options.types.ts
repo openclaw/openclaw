@@ -202,6 +202,12 @@ export type ReasoningStreamPayload = Pick<
 /** Return false until the channel has accepted operator-visible progress. */
 type ProgressCallbackResult = boolean | void;
 
+export type PendingGroupHistoryEdit = {
+  messageId: string;
+  body: string;
+  senderIds: readonly string[];
+};
+
 /** Reply generation options shared by auto-reply, webchat, channels, and tests. */
 export type GetReplyOptions = {
   /** Process-local quiet history, distinct from this request. Only matched, rendered rows
@@ -212,6 +218,7 @@ export type GetReplyOptions = {
     limit: number;
     rowCount: number;
     senders: WeakMap<HistoryEntry, readonly string[]>;
+    resolveBody?: (entry: HistoryEntry, edit?: PendingGroupHistoryEdit) => string | undefined;
     includesSender: (senderIds: readonly string[]) => boolean;
   };
   /** Host-issued capability for the exact findings acknowledged by the current operator. */

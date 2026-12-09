@@ -77,21 +77,18 @@ export function buildCurrentInboundPrompt(params: {
   prompt: string;
   preferResumableText?: boolean;
 }): string {
+  const context = params.context?.resolveForRead ? params.context.resolveForRead() : params.context;
   const contextText =
-    params.preferResumableText === true
-      ? (params.context?.resumableText ?? params.context?.text)
-      : params.context?.text;
+    params.preferResumableText === true ? (context?.resumableText ?? context?.text) : context?.text;
   const prefix = contextText?.trim() ?? "";
-  return [prefix, params.prompt].filter(Boolean).join(params.context?.promptJoiner ?? "\n\n");
+  return [prefix, params.prompt].filter(Boolean).join(context?.promptJoiner ?? "\n\n");
 }
 
-/** Bind context to its queued user turn without changing user-authored bytes. */
-export function attachSteeringRuntimeContext(
-  message: AgentMessage,
+function createSteeringRuntimeContext(
   context: CurrentInboundPromptContext | undefined,
-): void {
+): RuntimeContextCustomMessage | undefined {
   if (!context) {
-    return;
+    return undefined;
   }
   const fragments = (
     context.fragments ?? [{ kind: "conversation-data" as const, text: context.text }]
@@ -100,16 +97,39 @@ export function attachSteeringRuntimeContext(
     projectRuntimeContextFragments(fragments),
     fragments,
   );
-  if (!runtimeContext) {
-    return;
-  }
-  // The enumerable symbol survives in-memory message copies but never enters
-  // transcript JSON or provider payloads. Queue cancellation stays atomic.
-  for (const target of [runtimeContext, message]) {
-    Object.defineProperty(target, STEERING_RUNTIME_CONTEXT, {
+  if (runtimeContext) {
+    Object.defineProperty(runtimeContext, STEERING_RUNTIME_CONTEXT, {
       configurable: true,
       enumerable: true,
       value: runtimeContext,
+    });
+  }
+  return runtimeContext;
+}
+
+export function attachSteeringRuntimeContext(
+  message: AgentMessage,
+  context: CurrentInboundPromptContext | undefined,
+): void {
+  if (!context) {
+    return;
+  }
+  let resolve = context.resolveForRead;
+  let runtimeContext: RuntimeContextCustomMessage | undefined;
+  const value = resolve
+    ? () => {
+        if (resolve) {
+          runtimeContext = createSteeringRuntimeContext(resolve());
+          resolve = undefined;
+        }
+        return runtimeContext;
+      }
+    : createSteeringRuntimeContext(context);
+  if (value) {
+    Object.defineProperty(message, STEERING_RUNTIME_CONTEXT, {
+      configurable: true,
+      enumerable: true,
+      value,
     });
   }
 }
@@ -121,7 +141,7 @@ export function materializeSteeringRuntimeContext(messages: AgentMessage[]): Age
   }
   const projected: AgentMessage[] = [];
   for (const message of messages) {
-    const runtimeContext = Reflect.get(message, STEERING_RUNTIME_CONTEXT);
+    const runtimeContext = getSteeringRuntimeContext(message);
     if (runtimeContext && projected.at(-1) !== runtimeContext) {
       projected.push(runtimeContext);
     }
@@ -134,7 +154,11 @@ export function materializeSteeringRuntimeContext(messages: AgentMessage[]): Age
 export function getSteeringRuntimeContext(
   message: AgentMessage,
 ): RuntimeContextCustomMessage | undefined {
-  return Reflect.get(message, STEERING_RUNTIME_CONTEXT);
+  const context:
+    | RuntimeContextCustomMessage
+    | (() => RuntimeContextCustomMessage | undefined)
+    | undefined = Reflect.get(message, STEERING_RUNTIME_CONTEXT);
+  return typeof context === "function" ? context() : context;
 }
 
 /** Selects explicit producer context without interpreting any prompt text as provenance. */

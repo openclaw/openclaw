@@ -20,7 +20,11 @@ import { createDedupeCache } from "openclaw/plugin-sdk/dedupe-runtime";
 import { parseActivationCommand } from "openclaw/plugin-sdk/group-activation";
 import { formatAudioTranscriptForAgent } from "openclaw/plugin-sdk/media-understanding-runtime";
 import { createChannelHistoryWindow } from "openclaw/plugin-sdk/reply-history";
-import type { getReplyFromConfig, MsgContext } from "openclaw/plugin-sdk/reply-runtime";
+import {
+  updateQueuedGroupHistory,
+  type getReplyFromConfig,
+  type MsgContext,
+} from "openclaw/plugin-sdk/reply-runtime";
 import {
   resolveAgentRoute,
   buildGroupHistoryKey,
@@ -34,6 +38,7 @@ import { resolveWhatsAppAccount } from "../../accounts.js";
 import { resolveWhatsAppGroupsConfigPath } from "../../group-config-path.js";
 import { resolveWhatsAppGroupSessionRoute } from "../../group-session-key.js";
 import {
+  getComparableIdentityValues,
   getPrimaryIdentityId,
   getReplyContext,
   getSelfIdentity,
@@ -52,7 +57,12 @@ import { hasWhatsAppAudioBody, transcribeWhatsAppAudioMessage } from "./audio-pr
 import { resolveGroupActivationFor } from "./group-activation.js";
 import { noteGroupMember } from "./group-members.js";
 import { warnWhatsAppGroupNotRegistered } from "./group-registry-warning.js";
-import { snapshotGroupHistory, type GroupHistoryEntry } from "./inbound-context.js";
+import {
+  editGroupHistoryEntry,
+  groupHistoryOwner,
+  snapshotGroupHistory,
+  type GroupHistoryEntry,
+} from "./inbound-context.js";
 import { updateLastRouteInBackground } from "./last-route.js";
 import { processMessage } from "./process-message.js";
 import {
@@ -205,6 +215,37 @@ export function createWebOnMessageHandler(params: {
         admission.ingress.admission === "dispatch",
         edit,
       );
+    if (msg.event.isEdit && msg.wasMentioned === false) {
+      if (!msg.event.id || admission.ingress.admission !== "dispatch") {
+        return;
+      }
+      const messageId = msg.event.id;
+      const pending = params.groupHistories
+        .get(groupHistoryKey)
+        ?.some(
+          (entry) =>
+            identitiesOverlap(
+              { jid: entry.senderJid, e164: entry.senderE164 },
+              msg.platform.sender,
+            ) && editGroupHistoryEntry(entry, messageId, msg.payload.body),
+        );
+      const queued = updateQueuedGroupHistory(
+        groupHistoryOwner(params.groupHistories),
+        JSON.stringify([groupHistoryKey, account.authDir]),
+        {
+          messageId: msg.event.id,
+          body: msg.payload.body,
+          senderIds: getComparableIdentityValues(msg.platform.sender, account.authDir),
+        },
+      );
+      if (pending || queued) {
+        cacheInboundMessageEdit(admission.accountId, msg.platform.chatJid, msg.event.id, {
+          body: msg.payload.body,
+          participant: msg.platform.senderJid,
+        });
+      }
+      return;
+    }
     using editHistory = msg.event.isEdit ? snapshotHistory(msg) : undefined;
     if (msg.event.isEdit) {
       if (!editHistory || !msg.event.id) {
@@ -214,9 +255,6 @@ export function createWebOnMessageHandler(params: {
         body: msg.payload.body,
         participant: msg.platform.senderJid,
       });
-      if (msg.wasMentioned === false) {
-        return;
-      }
     }
 
     // Share one transcript across broadcast agents, after DM or group admission.

@@ -23,9 +23,16 @@ import {
   captureSessionTarget,
   type SessionTarget,
 } from "../../../sessions/session-controller.target.js";
+import type { PendingGroupHistoryEdit } from "../../get-reply-options.types.js";
 import { normalizeThinkLevel } from "../../thinking.js";
 import { completeFollowupRunLifecycle } from "./lifecycle.js";
-import type { FollowupRun, InternalFollowupRun, QueueDropPolicy, QueueSettings } from "./types.js";
+import {
+  isFollowupRunAborted,
+  type FollowupRun,
+  type InternalFollowupRun,
+  type QueueDropPolicy,
+  type QueueSettings,
+} from "./types.js";
 
 export const DEFAULT_QUEUE_DEBOUNCE_MS = 500;
 export const DEFAULT_QUEUE_CAP = 20;
@@ -42,6 +49,34 @@ export function* followupQueueSources(
 ): Generator<FollowupRun> {
   yield* queue.items;
   yield* queue.summarySources;
+}
+
+export function updateQueuedGroupHistory(
+  owner: symbol,
+  key: string,
+  edit: PendingGroupHistoryEdit,
+): boolean {
+  let matched = false;
+  for (const queue of sessionControllerMailboxes()) {
+    for (const source of followupQueueSources(queue)) {
+      const run: InternalFollowupRun = source;
+      const history = run.pendingGroupHistory;
+      if (
+        !history ||
+        history.owner !== owner ||
+        history.key !== key ||
+        history.attached ||
+        queue.inFlight.has(run) ||
+        isFollowupRunAborted(run)
+      ) {
+        continue;
+      }
+      for (const row of [...history.own, ...history.carried]) {
+        matched = row.edit?.(edit) || matched;
+      }
+    }
+  }
+  return matched;
 }
 
 export function getExistingFollowupQueue(

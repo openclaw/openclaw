@@ -25,6 +25,7 @@ export { isSilentReplyText, SILENT_REPLY_TOKEN } from "../auto-reply/tokens.js";
 export { isAbortRequestText } from "../auto-reply/reply/abort-primitives.js";
 export { isBtwRequestText } from "../auto-reply/reply/btw-command.js";
 export { resetInboundDedupe } from "../auto-reply/reply/inbound-dedupe.js";
+export { updateQueuedGroupHistory } from "../auto-reply/reply/queue/state.js";
 export { isReplySessionInitConflictError } from "../auto-reply/reply/session-init-conflict-retry.js";
 /**
  * @deprecated Bundled channels build contexts through `runtime.channel.inbound.buildContext`.

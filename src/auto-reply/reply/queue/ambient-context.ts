@@ -1,5 +1,6 @@
 import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
 import { appendCurrentInboundContext } from "../../../agents/embedded-agent-runner/run/runtime-context-prompt.js";
+import type { RuntimeContextFragment } from "../../../agents/internal-runtime-context.js";
 import { captureGatewayScopeMatcher } from "../../../gateway/session-runtime-scope.js";
 import { diagnosticLogger } from "../../../logging/diagnostic-runtime.js";
 import { channelRouteDedupeKey } from "../../../plugin-sdk/channel-route.js";
@@ -67,33 +68,57 @@ export function carryPendingGroupHistory(
   }
 }
 
-/** Prepend only the missing older rows; the recipient's own history and later queue notes stay intact. */
 export function attachPendingGroupHistory(run: InternalFollowupRun): void {
   const history = run.pendingGroupHistory;
   const current = run.currentInboundContext;
-  if (!current || !history || history.attached || (!history.carried.length && !history.truncated)) {
+  if (!current || !history || history.attached) {
     return;
   }
-  const block = [
-    markInboundContextLabel("Earlier unread group history:"),
-    ...(history.truncated
-      ? ["[Earlier visible messages omitted at this turn's history limit.]"]
-      : []),
-    ...history.carried.map(({ line }) => line),
-  ].join("\n");
-  const prepend = (text: string) => [block, text].filter(Boolean).join("\n\n");
+  const ownText = history.ownText;
+  const refreshed =
+    ownText && history.own.length
+      ? [
+          ...ownText.split("\n").slice(0, -history.own.length),
+          ...history.own.map((row) => row.renderLine()),
+        ].join("\n")
+      : ownText;
+  const carried =
+    history.carried.length || history.truncated
+      ? [
+          markInboundContextLabel("Earlier unread group history:"),
+          ...(history.truncated
+            ? ["[Earlier visible messages omitted at this turn's history limit.]"]
+            : []),
+          ...history.carried.map((row) => row.renderLine()),
+        ].join("\n")
+      : undefined;
+  history.attached = true;
+  if (refreshed === ownText && !carried) {
+    return;
+  }
+  const replaceOwn = (text: string) =>
+    ownText && refreshed ? text.replace(ownText, () => refreshed) : text;
+  const render = (text: string) => [carried, replaceOwn(text)].filter(Boolean).join("\n\n");
+  const fragments = (values: RuntimeContextFragment[]) => [
+    ...(carried ? [{ kind: "conversation-data" as const, text: carried }] : []),
+    ...values.map((fragment) => ({ ...fragment, text: replaceOwn(fragment.text) })),
+  ];
   run.currentInboundContext = {
     ...current,
-    text: prepend(current.text),
+    text: render(current.text),
     ...(current.resumableText !== undefined
-      ? { resumableText: prepend(current.resumableText) }
+      ? { resumableText: render(current.resumableText) }
       : {}),
-    fragments: [
-      { kind: "conversation-data", text: block },
-      ...(current.fragments ?? [{ kind: "conversation-data" as const, text: current.text }]),
-    ],
+    ...(current.participationAssessed
+      ? {
+          participationAssessed: {
+            text: render(current.participationAssessed.text),
+            fragments: fragments(current.participationAssessed.fragments),
+          },
+        }
+      : {}),
+    fragments: fragments(current.fragments ?? [{ kind: "conversation-data", text: current.text }]),
   };
-  history.attached = true;
 }
 
 export function preview(text: string, limit: number): string {

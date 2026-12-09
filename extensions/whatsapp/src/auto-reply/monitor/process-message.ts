@@ -32,6 +32,7 @@ import { whatsappInboundLog } from "../loggers.js";
 import { maybeSendAckReaction } from "./ack-reaction.js";
 import { hasWhatsAppAudioBody, transcribeWhatsAppAudioMessage } from "./audio-preflight.js";
 import {
+  editGroupHistoryEntry,
   groupHistoryOwner,
   isWhatsAppGroupHistorySenderVisible,
   resolveVisibleWhatsAppGroupHistory,
@@ -370,6 +371,11 @@ export async function processMessage(params: {
     suppressMessageReceivedHooks: true,
   });
   const { inbound, turnInput, ctxPayload } = prepared;
+  const pendingRows = visibleRows?.length
+    ? new WeakMap(
+        (inbound.message.inboundHistory ?? []).map((entry, i) => [entry, visibleRows[i]!]),
+      )
+    : undefined;
   const turnAdmission = mapWhatsAppIngressToTurnAdmission(
     inbound.channelIngress?.ingress ?? admission.ingress,
   );
@@ -517,6 +523,18 @@ export async function processMessage(params: {
                         visibleRows[i]!.senderIds,
                       ]),
                     ),
+                    resolveBody: (entry, edit) => {
+                      const row = pendingRows?.get(entry);
+                      if (
+                        !row ||
+                        (edit &&
+                          (!row.senderIds.some((id) => edit.senderIds.includes(id)) ||
+                            !editGroupHistoryEntry(row.entry, edit.messageId, edit.body)))
+                      ) {
+                        return undefined;
+                      }
+                      return row.entry.body;
+                    },
                     includesSender: isWhatsAppGroupHistorySenderVisible.bind(
                       null,
                       historyVisibility,

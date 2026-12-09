@@ -35,6 +35,29 @@ export function groupHistoryOwner(histories: Map<string, GroupHistoryEntry[]>): 
   return owner;
 }
 
+export function editGroupHistoryEntry(
+  entry: GroupHistoryEntry,
+  messageId: string,
+  body: string,
+): boolean {
+  if (entry.batchedMessages) {
+    const parts = entry.batchedMessages.filter((part) => part.id === messageId);
+    if (!parts.length) {
+      return false;
+    }
+    for (const part of parts) {
+      part.body = body;
+    }
+    entry.body = entry.batchedMessages.map((part) => part.body).join("\n");
+  } else {
+    if (entry.id !== messageId) {
+      return false;
+    }
+    entry.body = body;
+  }
+  return true;
+}
+
 export function snapshotGroupHistory(
   histories: Map<string, GroupHistoryEntry[]>,
   key: string,
@@ -57,19 +80,8 @@ export function snapshotGroupHistory(
     if (!reserve || !row) {
       return undefined;
     }
-    const siblings: WhatsAppGroupText[] = [];
-    if (row.batchedMessages) {
-      for (const part of row.batchedMessages) {
-        if (part.id === edit.event.id) {
-          part.body = edit.payload.body;
-        } else {
-          siblings.push(part);
-        }
-      }
-      row.body = row.batchedMessages.map((part) => part.body).join("\n");
-    } else {
-      row.body = edit.payload.body;
-    }
+    editGroupHistoryEntry(row, edit.event.id!, edit.payload.body);
+    const siblings = row.batchedMessages?.filter((part) => part.id !== edit.event.id) ?? [];
     const lastSibling = siblings.at(-1);
     contextEntries = lastSibling
       ? entries.with(rowIndex, {

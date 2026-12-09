@@ -31,7 +31,12 @@ it("carries visible quiet rows across speakers without replacing the queued repl
   const key = "agent:main:whatsapp:group:pending-group-history";
   const owner = Symbol("test-group-history");
   const makeRequest = (senderId: string, bodies: string[], limit: number) => {
-    const entries = bodies.map((body) => ({ sender: "Room", body }));
+    const entries = bodies.map((_, index) => ({
+      sender: "Room",
+      get body() {
+        return bodies[index]!;
+      },
+    }));
     const { text, pendingGroupHistory } = buildInboundUserContext(
       { ChatType: "group", ReplyToBody: "quote-" + senderId, InboundHistory: entries },
       undefined,
@@ -51,15 +56,24 @@ it("carries visible quiet rows across speakers without replacing the queued repl
         originatingChannel: "whatsapp",
         originatingTo: "group",
         originatingChatType: "group",
-        currentInboundContext: { text },
+        currentInboundContext: {
+          text,
+          resumableText: text,
+          fragments: [{ kind: "conversation-data", text }],
+          participationAssessed: { text, fragments: [{ kind: "conversation-data", text }] },
+        },
       },
       { agentId: "main", sessionKey: key, senderId, sourceReplyDeliveryMode: "message_tool_only" },
     );
     bindQueuedGroupHistory(run, pendingGroupHistory);
     return run;
   };
-  const evicted = makeRequest("Alice", ["too-old", "quiet", "hidden"], 3);
-  const survivor = makeRequest("Bob", ["newest"], 2);
+  const older = ["too-old", "quiet draft", "hidden"];
+  const newer = ["newest draft"];
+  const evicted = makeRequest("Alice", older, 3);
+  const survivor = makeRequest("Bob", newer, 2);
+  const limitedBodies = ["earlier own context", "latest draft"];
+  const limited = makeRequest("Cara", limitedBodies, 1);
   const disposition = vi.fn();
   evicted.onQueueDisposition = disposition;
   const operation = createReplyOperation({
@@ -68,25 +82,45 @@ it("carries visible quiet rows across speakers without replacing the queued repl
     sessionId: evicted.run.sessionId,
     resetTriggered: false,
   });
-  const settings = { mode: "followup", cap: 1, dropPolicy: "old", debounceMs: 0 } as const;
+  const settings = { mode: "followup", cap: 2, dropPolicy: "old", debounceMs: 0 } as const;
   try {
     expect(enqueueFollowupRun(key, evicted, settings)).toBe(true);
     const input = evicted.controllerInput!;
     handoffCompletedSourceReply(operation, evicted); // replaces the source context before eviction
     expect(enqueueFollowupRun(key, survivor, settings)).toBe(true);
     expect(survivor.controllerInput!.mailbox).toBe(input.mailbox);
+    expect(enqueueFollowupRun(key, limited, settings)).toBe(true);
     expect(disposition).toHaveBeenCalledWith("queue-cap-old");
     await input.settlement.promise;
     handoffCompletedSourceReply(operation, survivor); // replaces the recipient context before drain
+    older[1] = "quiet corrected";
+    newer[0] = "newest corrected";
+    limitedBodies[1] = "latest corrected";
     const calls: FollowupRun[] = [];
     scheduleFollowupDrain(key, async (run) => {
       calls.push(run);
     });
     operation.complete();
     await survivor.controllerInput!.settlement.promise;
-    expect(calls.map((run) => run.prompt)).toEqual(["ask-Bob"]);
+    await limited.controllerInput!.settlement.promise;
+    expect(calls.map((run) => run.prompt)).toEqual(["ask-Bob", "ask-Cara"]);
+    expect(calls[1]!.currentInboundContext?.text).toMatch(
+      /Room: earlier own context[\s\S]*Room: latest corrected/,
+    );
+    expect(calls[1]!.currentInboundContext?.text).not.toContain("draft");
     const context = calls[0]!.currentInboundContext!;
-    expect(context.text).toMatch(/messages omitted[\s\S]*Room: quiet[\s\S]*Room: newest/);
+    for (const rendered of [
+      context.text,
+      context.resumableText,
+      context.fragments?.map(({ text }) => text).join("\n"),
+      context.participationAssessed?.text,
+      context.participationAssessed?.fragments.map(({ text }) => text).join("\n"),
+    ]) {
+      expect(rendered).toMatch(
+        /messages omitted[\s\S]*Room: quiet corrected[\s\S]*Room: newest corrected/,
+      );
+      expect(rendered).not.toContain("draft");
+    }
     expect(context.text).toContain("preceding turn already delivered");
     expect(context.text).toContain("quote-Bob");
     expect(context.text).not.toMatch(/too-old|hidden|quote-Alice|ask-Alice/);

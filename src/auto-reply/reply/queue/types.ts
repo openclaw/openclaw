@@ -4,7 +4,11 @@ import type {
   FollowupRun,
   ReplyOperationRunState,
 } from "../../../sessions/session-controller.contracts.js";
-import type { GetReplyOptions, SourceReplyDeliveryMode } from "../../get-reply-options.types.js";
+import type {
+  GetReplyOptions,
+  PendingGroupHistoryEdit,
+  SourceReplyDeliveryMode,
+} from "../../get-reply-options.types.js";
 
 export type { FollowupRun } from "../../../sessions/session-controller.contracts.js";
 export type {
@@ -42,12 +46,17 @@ export function bindReplyOperationQueueDisposition(
   };
 }
 
-type QuietGroupRow = { line: string; senderIds: readonly string[] };
+type QuietGroupRow = {
+  renderLine: () => string;
+  senderIds: readonly string[];
+  edit?: (edit: PendingGroupHistoryEdit) => boolean;
+};
 export type QueuedGroupHistory = Pick<
   NonNullable<GetReplyOptions["pendingGroupHistory"]>,
   "owner" | "key" | "includesSender"
 > & {
   own: QuietGroupRow[];
+  ownText?: string;
   spare: number;
   carried: QuietGroupRow[];
   truncated?: true;

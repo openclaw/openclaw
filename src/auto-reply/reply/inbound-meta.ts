@@ -586,16 +586,19 @@ export function buildInboundUserContext(
           }) ?? [],
         ),
       ];
-      const line = formatChatWindowMessage(
-        {
-          message_id: entry.messageId,
-          sender: entry.sender,
-          timestamp_ms: entry.timestamp,
-          body: entry.body,
-          media_type: mediaTypes.length > 0 ? mediaTypes.join(", ") : undefined,
-        },
-        envelope,
-      );
+      const formatLine = (body: string) =>
+        formatChatWindowMessage(
+          {
+            message_id: entry.messageId,
+            sender: entry.sender,
+            timestamp_ms: entry.timestamp,
+            body,
+            media_type: mediaTypes.length > 0 ? mediaTypes.join(", ") : undefined,
+          },
+          envelope,
+        );
+      const body = entry.body;
+      const line = formatLine(body);
       if (
         line &&
         pendingGroupHistory &&
@@ -603,12 +606,26 @@ export function buildInboundUserContext(
         window &&
         index >= boundedHistory.length - window
       ) {
-        pendingGroupHistory.own.push({ line, senderIds: pending.senders.get(entry)! });
+        const resolveBody = pending.resolveBody;
+        pendingGroupHistory.own.push({
+          renderLine() {
+            const currentBody = resolveBody ? resolveBody(entry) : entry.body;
+            return currentBody === undefined || currentBody === body
+              ? line
+              : (formatLine(currentBody) ?? "");
+          },
+          senderIds: pending.senders.get(entry)!,
+          edit: resolveBody ? (edit) => resolveBody(entry, edit) !== undefined : undefined,
+        });
       }
       return line ? [line] : [];
     });
     if (historyLines.length > 0) {
-      blocks.push([markInboundContextLabel(historyLabel), ...historyLines].join("\n"));
+      const historyText = [markInboundContextLabel(historyLabel), ...historyLines].join("\n");
+      blocks.push(historyText);
+      if (pendingGroupHistory) {
+        pendingGroupHistory.ownText = historyText;
+      }
       hasHistory = true;
     }
   }
