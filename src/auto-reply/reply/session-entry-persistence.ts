@@ -1,6 +1,7 @@
 import { captureAgentWorkspaceReadiness } from "../../agents/workspace-readiness.js";
 import type { InternalSessionEntry as SessionEntry } from "../../config/sessions.js";
 import { resolveSessionWorkStartError } from "../../config/sessions/lifecycle.js";
+import type { SessionWorkStartChangedReason } from "../../config/sessions/work-start-error.js";
 import { patchSessionEntryCore } from "../../config/sessions/session-accessor.js";
 import {
   mergeSessionSnapshotChanges,
@@ -33,7 +34,12 @@ type PersistReplySessionEntryResult =
   | { status: "current"; entry: SessionEntry }
   | { status: "model-selection-locked"; entry: SessionEntry }
   | { status: "commit-rejected"; error: string; entry: SessionEntry }
-  | { status: "lifecycle-invalidated"; error: string; entry?: SessionEntry };
+  | {
+      status: "lifecycle-invalidated";
+      error: string;
+      reason?: SessionWorkStartChangedReason;
+      entry?: SessionEntry;
+    };
 
 class SessionCommitRejectedError extends Error {}
 
@@ -124,6 +130,7 @@ export async function persistReplySessionEntry(
     return {
       status: "lifecycle-invalidated",
       error: `Session "${params.sessionKey}" changed while starting work. Retry.`,
+      reason: "persist_rejected",
     };
   }
   return { status: "current", entry: persisted };

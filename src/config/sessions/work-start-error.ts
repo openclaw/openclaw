@@ -8,10 +8,24 @@ export class SessionWorkStartInvalidatedError extends Error {
   override name = "SessionWorkStartInvalidatedError";
 }
 
+export type SessionWorkStartChangedReason =
+  | "session_replaced"
+  | "session_row_missing"
+  | "store_incarnation_changed"
+  | "operation_changed"
+  | "lifecycle_claim_lost"
+  | "persist_rejected";
+
 export class SessionWorkStartChangedError extends Error {
   readonly code = SESSION_WORK_START_CHANGED_ERROR_CODE;
+  readonly reason?: SessionWorkStartChangedReason;
 
   override name = "SessionWorkStartChangedError";
+
+  constructor(message: string, options?: ErrorOptions & { reason?: SessionWorkStartChangedReason }) {
+    super(message, options);
+    this.reason = options?.reason;
+  }
 }
 
 export class SessionReplayAdmissionConflictError extends SessionWorkStartChangedError {
@@ -22,9 +36,11 @@ export class SessionReplayAdmissionConflictError extends SessionWorkStartChanged
 
 export function createSessionWorkStartChangedError(
   sessionKey: string,
+  reason?: SessionWorkStartChangedReason,
 ): SessionWorkStartChangedError {
   return new SessionWorkStartChangedError(
     `Session "${sessionKey}" changed while starting work. Retry.`,
+    { reason },
   );
 }
 

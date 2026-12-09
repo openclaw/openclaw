@@ -16,6 +16,7 @@ import {
   beginSessionEffect,
   captureSessionTarget,
 } from "../../sessions/session-controller.lifecycle.js";
+import { createSessionWorkStartChangedError } from "../../config/sessions/work-start-error.js";
 import {
   projectChatDisplayMessage,
   resolveEffectiveChatHistoryMaxChars,
@@ -135,13 +136,13 @@ export async function injectGatewayAssistantMessage(
         sessionMutationCommitGuard?.();
         const current = retained?.readCurrent();
         if (retained && !current) {
-          throw new Error(`Session "${sessionKey}" changed while starting work. Retry.`);
+          throw createSessionWorkStartChangedError(sessionKey, "session_row_missing");
         }
         const latestEntry = isIncognitoSessionKey(sessionKey)
           ? loadIncognitoGatewaySessionEntryReadOnly(rawSessionKey, sessionLoadOptions).entry
           : (current?.entry ?? entry);
         if (latestEntry?.sessionId !== sessionId) {
-          throw new Error(`Session "${sessionKey}" changed while starting work. Retry.`);
+          throw createSessionWorkStartChangedError(sessionKey, "session_replaced");
         }
         const archivedError = resolveSessionWorkStartError(sessionKey, latestEntry);
         if (archivedError) {

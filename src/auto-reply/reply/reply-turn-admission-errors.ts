@@ -1,4 +1,7 @@
-import { SessionWorkStartChangedError } from "../../config/sessions/lifecycle.js";
+import {
+  SessionWorkStartChangedError,
+  type SessionWorkStartChangedReason,
+} from "../../config/sessions/work-start-error.js";
 import type { SessionWorkStartError } from "../../config/sessions/session-work-start.js";
 import type { ReplyTurnKind } from "../../sessions/session-controller.js";
 
@@ -11,6 +14,7 @@ export function rejectLifecycleInvalidatedWork(params: {
   message: string;
   error?: SessionWorkStartError;
   transientSessionChange?: boolean;
+  reason?: SessionWorkStartChangedReason;
 }): never {
   if (params.kind === "queued_followup") {
     const error = new QueuedFollowupLifecycleInvalidatedError(params.message, {
@@ -19,7 +23,7 @@ export function rejectLifecycleInvalidatedWork(params: {
     throw error;
   }
   if (params.kind === "visible" && params.transientSessionChange === true) {
-    throw new SessionWorkStartChangedError(params.message);
+    throw new SessionWorkStartChangedError(params.message, { reason: params.reason });
   }
   throw params.error ?? new Error(params.message);
 }
