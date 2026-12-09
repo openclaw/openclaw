@@ -322,7 +322,6 @@ if (values["projected-history"]) {
 loader.deregister();
 const projectionState = createToolResultPromptProjectionState();
 const contextGuards = installEmbeddedAttemptContextGuards({
-  compactionEnabled: false,
   activeSession: session,
   agentDir: "/synthetic-pressure/agent",
   // Prepared auth/admission resources are unused by this in-memory boundary replay.
