@@ -1,5 +1,11 @@
 import { randomUUID } from "node:crypto";
-import { extensionForMime, getFileExtension } from "@openclaw/media-core/mime";
+import { attachmentClassFromMime } from "@openclaw/media-core/attachment-classify";
+import {
+  detectMime,
+  FILE_TYPE_SNIFF_MAX_BYTES,
+  getFileExtension,
+  mimeTypeFromFilePath,
+} from "@openclaw/media-core/mime";
 import {
   asPositiveFiniteNumber,
   resolveIntegerOption,
@@ -63,6 +69,7 @@ import {
   DEFAULT_TIMEOUT_SECONDS,
   normalizeCacheKey,
   readCache,
+  readResponseBytes,
   readResponseText,
   resolveCacheTtlMs,
   resolveTimeoutSeconds,
@@ -72,7 +79,6 @@ import type { CacheEntry } from "./web-shared.js";
 import { resolveWebToolRuntimeContext } from "./web-tool-runtime-context.js";
 
 const EXTRACT_MODES = ["markdown", "text"] as const;
-const DOCUMENT_EXTENSIONS = new Set([".pdf", ".doc", ".docx", ".xls", ".xlsx", ".ppt", ".pptx"]);
 
 const DEFAULT_FETCH_MAX_CHARS = 20_000;
 const DEFAULT_FETCH_MAX_RESPONSE_BYTES = 750_000;
@@ -627,7 +633,7 @@ export function createWebFetchTool(options?: {
             try {
               rawPayload = await providerFallback.definition.execute(
                 { url: urlToFetch, extractMode, maxChars: fetchMaxChars },
-                { signal },
+                { signal, sourceMaxChars: Math.max(fetchMaxChars, WEB_FETCH_SPILL_MAX_CHARS) },
               );
             } catch (error) {
               // Cancellation wins over a provider failure arriving after the caller abandoned it.
@@ -724,22 +730,30 @@ export function createWebFetchTool(options?: {
             }
 
             const contentType = normalizeContentType(res.headers.get("content-type"));
-            let extension = extensionForMime(contentType);
+            let resolvedMime = contentType;
             if (!contentType || contentType === "application/octet-stream") {
               const disposition = res.headers.get("content-disposition");
               const fileName = disposition
                 ? (await loadMediaFetch()).parseContentDispositionFileName(disposition)
                 : undefined;
-              extension = getFileExtension(fileName) ?? getFileExtension(finalUrl);
-            } else if (extension === ".xls") {
+              const fileHint = [fileName, finalUrl, url].find((path) => getFileExtension(path));
+              resolvedMime = mimeTypeFromFilePath(fileHint);
+              if (!resolvedMime) {
+                const prefix = await readResponseBytes(res.clone(), {
+                  maxBytes: Math.min(maxResponseBytes, FILE_TYPE_SNIFF_MAX_BYTES),
+                });
+                throwIfFetchAborted(signal);
+                resolvedMime = await detectMime({ buffer: Buffer.from(prefix.bytes) });
+              }
+            } else if (contentType === "application/vnd.ms-excel") {
               // CSV exports share this MIME type. BIFF and OLE workbook headers contain
               // non-whitespace controls, even if the download is named .csv.
               const { text } = await readResponseText(res.clone(), { maxBytes: 512 });
               if (!containsAsciiControlCharacter(text.replace(/[\t\r\n]/g, ""))) {
-                extension = undefined;
+                resolvedMime = undefined;
               }
             }
-            if (extension && DOCUMENT_EXTENSIONS.has(extension)) {
+            if (attachmentClassFromMime(resolvedMime) === "document") {
               const payload = await fetchProviderPayload(url);
               if (payload) {
                 return payload;

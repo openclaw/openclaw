@@ -18,6 +18,7 @@ import {
 import { formatToolDetail, resolveToolDisplay } from "../../../lib/chat/tool-display.ts";
 import { isLegacyToolOutputUnavailable } from "../../../lib/chat/tool-output-text.ts";
 import { TOOL_OUTPUT_PREVIEW_CHARS, formatToolOutput } from "../../../lib/chat/tool-output.ts";
+import { formatCompactTokenCount } from "../../../lib/format.ts";
 import { registerEnglishCatalog, t } from "../../../lib/reactive/i18n.ts";
 import { HighlightedCommand } from "./chat-command-highlight.solid.tsx";
 import { DiffBlock } from "./chat-diff-render.solid.tsx";
@@ -28,14 +29,30 @@ import { toolWorkspacePath, type ToolRenderOptions } from "./chat-tool-render-mo
 
 registerEnglishCatalog(registerChatToolContentEnglish);
 
-function ToolOutcome(props: { outcome: ToolCardOutcome; exitCode?: number }) {
+function ToolOutcome(props: {
+  outcome: ToolCardOutcome;
+  exitCode?: number;
+  growth?: { tokens: number; shared: boolean };
+}) {
   const label = () =>
     props.outcome === "failed" && props.exitCode !== undefined && props.exitCode !== 0
       ? t("chat.toolCards.exitCode", { code: String(props.exitCode) })
       : t(
           `chat.toolCards.${props.outcome === "succeeded" ? "completed" : props.outcome === "unknown" ? "outcomeUnknown" : props.outcome === "unrecorded" ? "noResult" : props.outcome}`,
         );
-  return <div class="chat-tool-card__outcome">{label()}</div>;
+  return (
+    <div class="chat-tool-card__outcome">
+      {label()}
+      <Show when={props.growth}>
+        {(growth) =>
+          " · " +
+          t(growth().shared ? "chat.toolCards.contextAddedShared" : "chat.toolCards.contextAdded", {
+            tokens: "~" + formatCompactTokenCount(growth().tokens),
+          })
+        }
+      </Show>
+    </div>
+  );
 }
 
 const KV_MAX_KEYS = 12;
@@ -482,7 +499,11 @@ export function ExpandedToolCardContent(props: ToolCardContentProps) {
           <Show when={state().card.catalogTruncated}>
             <p role="status">{t("chat.catalogOutputTruncated")}</p>
           </Show>
-          <ToolOutcome outcome={outcome()} exitCode={state().card.exitCode} />
+          <ToolOutcome
+            outcome={outcome()}
+            exitCode={state().card.exitCode}
+            growth={props.options.contextGrowth?.get(props.card.callId ?? "")}
+          />
         </div>
       )}
     </Show>

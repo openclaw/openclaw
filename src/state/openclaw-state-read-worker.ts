@@ -357,9 +357,14 @@ class StateReadTransport {
           authority.assertCurrent();
           // Queue admission can outlive the captured file at this pathname.
           if (expectedIdentity !== undefined) {
-            assertDatabaseFileIdentity(await stat(physicalLocation, { bigint: true }), {
-              key: expectedIdentity,
-            });
+            const file = await stat(physicalLocation, { bigint: true });
+            // Only the opener's exclusive-create descriptor can bind an earlier absence.
+            const created =
+              expectedIdentity.startsWith("path:") && context.admission.createdIdentity;
+            assertDatabaseFileIdentity(file, created || { key: expectedIdentity });
+            if (created) {
+              request.expectedIdentity = created.key;
+            }
             authority.assertCurrent();
           }
           return request;

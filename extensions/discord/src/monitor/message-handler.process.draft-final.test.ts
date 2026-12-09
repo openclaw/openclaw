@@ -106,6 +106,18 @@ describe("processDiscordMessage draft streaming final delivery", () => {
     expectFreshFinalText("Hello\nWorld");
   });
 
+  it.each(["first", "all"] as const)(
+    "preserves the triggering message and %s mode for a queued answer",
+    async (replyToMode) => {
+      await runDraft({ replyToMode, message: { id: "1001", channelId: "c1" } });
+      expect(getLastDispatchReplyOptions()?.queuedOriginReply).toEqual({
+        source: "implicit",
+        replyToId: "1001",
+        mode: replyToMode,
+      });
+    },
+  );
+
   it("keeps the last message as the queued reply target for a shared-parent batch", async () => {
     await runDraft({
       ...createDirectMessageContextOverrides(),
@@ -595,7 +607,10 @@ describe("processDiscordMessage queued thread replies", () => {
         }
         return createNoQueuedDispatchResult();
       });
-      await runDraft({ discordConfig: { streaming: { mode: "off" } } });
+      await runDraft({
+        canonicalMessageId: "pluralkit-original",
+        discordConfig: { streaming: { mode: "off" } },
+      });
       const options = getLastDispatchReplyOptions();
       if (!startsBeforeReturn) {
         endQueuedRoute = options?.queuedDeliveryCorrelations?.at(-1)?.begin();
@@ -624,6 +639,25 @@ describe("processDiscordMessage queued thread replies", () => {
 });
 
 describe("processDiscordMessage draft streaming reasoning", () => {
+  it("shows the newest reasoning after a tool even when the first summary fills a line", async () => {
+    const elapse = useProgressDraftStartDelay();
+    const draftStream = createMockDraftStreamForTest();
+    const first = "Checking the config before comparing the two installed versions.";
+    mockDispatch(async (params) => {
+      const snapshot = (text: string) =>
+        params?.replyOptions?.onReasoningStream?.({ text, isReasoningSnapshot: true });
+      await snapshot(first);
+      await startPreparedTool(params);
+      await snapshot(`${first}\n\nComparing the versions`);
+      await elapse();
+      return createNoQueuedDispatchResult();
+    });
+    await runProgressScenario({ toolProgress: true, maxLineChars: 40 });
+    expect(draftStream.update.mock.calls.at(-1)?.[0]).toMatch(
+      /🧠 _Checking the config[^\n]*\n🛠️ [^\n]+\n🧠 _Comparing the versions_/u,
+    );
+  });
+
   it("hides gated reasoning and replaces public reasoning snapshots", async () => {
     const elapseProgressDraftStartDelay = useProgressDraftStartDelay();
     const draftStream = createMockDraftStreamForTest();

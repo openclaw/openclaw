@@ -190,6 +190,7 @@ export class ConfigIncludeError extends Error {
     message: string,
     public readonly includePath: string,
     public override readonly cause?: Error,
+    public readonly parseErrorPath?: string,
   ) {
     super(message);
     this.name = "ConfigIncludeError";
@@ -532,6 +533,7 @@ class IncludeProcessor {
         `Failed to parse include file: ${includePath} (resolved: ${resolvedPath})`,
         includePath,
         err instanceof Error ? err : undefined,
+        resolvedPath,
       );
     }
   }

@@ -10,7 +10,7 @@ import {
   statSync,
   writeFileSync,
 } from "node:fs";
-import { join, resolve } from "node:path";
+import { join, resolve, sep } from "node:path";
 import { pathToFileURL } from "node:url";
 import { gzipSync } from "node:zlib";
 import { extractSync, Header, type HeaderData, Pax } from "tar/raw";
@@ -582,10 +582,9 @@ syncBuiltinESMExports();
     const extractedRoot = join(root, "extracted");
     mkdirSync(extractedRoot);
     extractSync({ file: tarball, cwd: extractedRoot, platform: "win32" });
-    // The extracted names already carry tar's reserved-character mapping; only the
-    // key's own NFC and case folding are left to compare against.
+    // Read the reserved-character mapping from disk, not from the key under test.
     const extractedKeys = listFilesRecursively(extractedRoot).map((file) =>
-      file.normalize("NFC").toLowerCase(),
+      file.replaceAll(sep, "/").normalize("NFC").toLowerCase(),
     );
     expect(extractedKeys).toEqual([portableExtractionPathKey(name)]);
   });

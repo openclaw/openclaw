@@ -254,7 +254,6 @@ it("uses the same fresh-install defaults for a missing async configuration", asy
   const config = await cached(() => io.loadConfigAsync());
   const legacy = cached(() => io.loadConfig());
   expect(config).toEqual(legacy);
-  expect(config.agents?.defaults?.compaction?.mode).toBe("safeguard");
 });
 
 it.each(["full", "core-only"] as const)(

@@ -17,6 +17,7 @@ import { getTrackedWorkerLifecycleSnapshot } from "../../infra/worker-cpu.js";
 import { flushLogger, setLoggerOverride } from "../../logging/logger.js";
 import { beginSessionEffect } from "../../sessions/session-controller.lifecycle.js";
 import { sessionChanges } from "../../sessions/session-row-changes.js";
+import { persistAgentSchemaMetadata } from "../../state/openclaw-agent-db-metadata-write.js";
 import type { DB } from "../../state/openclaw-agent-db.generated.js";
 import {
   closeOpenClawAgentDatabaseByPath,
@@ -983,10 +984,11 @@ describe("cold transcript storage workers", () => {
     async ({ version, expected }) => {
       const fixture = await createFixture();
       const db = fixture.database();
-      db.exec(`DROP TABLE session_transcript_cold_archives; PRAGMA user_version = ${version};`);
-      db.prepare("UPDATE schema_meta SET schema_version = ? WHERE meta_key = 'primary'").run(
-        version,
-      );
+      db.exec("DROP TABLE session_transcript_cold_archives");
+      if (version !== OPENCLAW_AGENT_SCHEMA_VERSION) {
+        db.exec(`PRAGMA user_version = ${version}`);
+        persistAgentSchemaMetadata(db, fixture.options.agentId, version);
+      }
       await closeOpenClawAgentDatabaseByPathAsync(fixture.options.path);
       closeOpenClawAgentDatabasesForTest();
       const before = await fileHash(fixture.scope.storePath);

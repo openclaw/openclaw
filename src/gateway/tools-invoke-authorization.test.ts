@@ -1,7 +1,14 @@
 import { expectDefined } from "@openclaw/normalization-core";
 import { Type } from "typebox";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  gateAgentToolExecution,
+  markAgentToolExecutionUnavailable,
+} from "../agents/agent-tool-availability.js";
+import { copyAgentToolMetadata } from "../agents/agent-tool-metadata.js";
+import { resolveTurnToolSurface } from "../agents/agent-tools.turn-authority.js";
 import type { AnyAgentTool } from "../agents/tools/common.js";
+import { withGatewayToolCallerIdentity } from "../agents/tools/gateway-caller-context.js";
 import { callGatewayTool } from "../agents/tools/gateway.js";
 import { setRuntimeConfigSnapshot } from "../config/runtime-snapshot.js";
 import { upsertSessionEntryCore } from "../config/sessions/session-accessor.js";
@@ -14,6 +21,7 @@ import { linkOpenClawIdUserProfile } from "../state/user-profile-openclaw-id.wor
 import { setUserProfileRole } from "../state/user-profile-writes.worker.js";
 import { ensureProfileForEmail } from "../state/user-profiles.js";
 import type * as GatewayCall from "./call.js";
+import { STARTUP_UNAVAILABLE_GATEWAY_METHODS } from "./methods/core-method-policy.js";
 import {
   setOpenClawIdMemberAccountLookup,
   setOpenClawIdTunnelPrincipalLookup,
@@ -92,6 +100,100 @@ const postToolsInvoke = async (body: Record<string, unknown>, scopes = "operator
     body: JSON.stringify(body),
   });
 
+it.each(["list", "get", "runs"])(
+  "keeps the host-system %s read lifecycle through tools.invoke and blocks management",
+  async (action) => {
+    await withToolsInvokeTestState({ label: "scoped-system-tool" }, async () => {
+      runtime.cfg.gateway = { tools: { allow: ["automations"] } };
+      const source: AnyAgentTool = {
+        name: "automations",
+        label: "Automations",
+        description: "Read and manage automations",
+        parameters: Type.Object({ action: Type.String() }),
+        execute: vi.fn(async () => ({
+          content: [{ type: "text" as const, text: "scoped read" }],
+          details: {},
+        })),
+      };
+      const { tools } = resolveTurnToolSurface({
+        turnTools: [source],
+        ownerOnlyDenied: new Set([source.name]),
+        hostSystemTurn: true,
+      });
+      runtime.createTools.mockResolvedValueOnce(tools).mockResolvedValueOnce(tools);
+      const call = (requestedAction: string) =>
+        invokeGatewayTool({
+          cfg: runtime.cfg,
+          input: { name: source.name, args: { action: requestedAction } },
+          senderIsOwner: true,
+          toolCallIdPrefix: "rpc",
+        });
+
+      expect(await call(action)).toMatchObject({
+        ok: true,
+        status: 200,
+        result: { content: [{ type: "text", text: "scoped read" }] },
+      });
+      expect(runtime.beforeHook).toHaveBeenCalledOnce();
+      expect(await call("add")).toMatchObject({
+        ok: false,
+        status: 403,
+        error: { type: "tool_call_blocked" },
+      });
+      expect(runtime.beforeHook).toHaveBeenCalledTimes(2);
+      expect(source.execute).toHaveBeenCalledOnce();
+    });
+  },
+);
+
+it.each(["HTTP", "WebSocket"] as const)(
+  "reports a gated tool as blocked before hooks over %s",
+  async (transport) => {
+    await withToolsInvokeTestState({ label: "turn-refused-tool" }, async () => {
+      const source: AnyAgentTool = {
+        name: "session_status",
+        label: "Session status",
+        description: "Read session status",
+        parameters: Type.Object({}),
+        execute: vi.fn(async () => ({
+          content: [{ type: "text" as const, text: "executed" }],
+          details: {},
+        })),
+      };
+      const refusal = "This tool is unavailable for this turn.";
+      const tool = markAgentToolExecutionUnavailable(
+        copyAgentToolMetadata(source, gateAgentToolExecution(source, refusal)),
+      );
+      runtime.createTools.mockResolvedValueOnce([tool]);
+      const input = { name: tool.name };
+      if (transport === "HTTP") {
+        const response = await postToolsInvoke(input);
+        expect(response.status).toBe(403);
+        expect(await response.json()).toMatchObject({
+          ok: false,
+          error: { type: "tool_call_blocked", message: refusal },
+        });
+      } else {
+        const { dispatcher, awaitResponseFrame } = createDispatchTestHarness({
+          buildRequestContext: () => ({ getRuntimeConfig: () => runtime.cfg }),
+        });
+        await dispatcher.dispatch(
+          { type: "req", id: "turn-refused-tool", method: "tools.invoke", params: input },
+          createOperatorWsClient({ scopes: ["operator.write"] }),
+        );
+        const response = await awaitResponseFrame("turn-refused-tool");
+        expect(response).toMatchObject({
+          ok: true,
+          payload: { ok: false, error: { code: "forbidden", message: refusal } },
+        });
+        expect(response).not.toHaveProperty("payload.requiresApproval");
+      }
+      expect(runtime.beforeHook).not.toHaveBeenCalled();
+      expect(source.execute).not.toHaveBeenCalled();
+    });
+  },
+);
+
 it("refuses tool execution when its memory session closes during the before-tool hook", async () => {
   await withToolsInvokeTestState({ label: "memory-tool-closure" }, async () => {
     const sessionKey = "agent:main:dashboard:incognito-tool-closure";
@@ -111,6 +213,60 @@ it("refuses tool execution when its memory session closes during the before-tool
     });
     expect(runtime.beforeHook).toHaveBeenCalledOnce();
     expect(runtime.execute).not.toHaveBeenCalled();
+  });
+});
+
+describe("WebSocket tools.invoke waits for Gateway startup", () => {
+  // Plugins register before_tool_call policies during startup; a tool must not run before then.
+  it.each([
+    { caller: "operator socket", admittedRun: false },
+    { caller: "tool inside an admitted run", admittedRun: true },
+  ])("WebSocket startup refusal for $caller", async ({ admittedRun }) => {
+    await withToolsInvokeTestState({ label: "startup-tool-ws" }, async () => {
+      const { dispatcher, awaitResponseFrame } = createDispatchTestHarness({
+        buildRequestContext: () => ({
+          getRuntimeConfig: () => runtime.cfg,
+          unavailableGatewayMethods: new Set(STARTUP_UNAVAILABLE_GATEWAY_METHODS),
+        }),
+      });
+      const dispatch = () =>
+        dispatcher.dispatch(
+          {
+            type: "req",
+            id: "startup-tool",
+            method: "tools.invoke",
+            params: { name: "session_status" },
+          },
+          createOperatorWsClient({ scopes: ["operator.write"] }),
+        );
+      await (admittedRun
+        ? withGatewayToolCallerIdentity(
+            {
+              agentId: "main",
+              sessionKey: "agent:main:main",
+              operationalRunInstance: { instanceId: "startup-run-instance", runId: "startup-run" },
+            },
+            dispatch,
+          )
+        : dispatch());
+      const response = await awaitResponseFrame("startup-tool");
+      if (admittedRun) {
+        // Work admitted before startup finished keeps using its tools.
+        expect(response).toMatchObject({ ok: true, payload: { ok: true } });
+        expect(runtime.execute).toHaveBeenCalledOnce();
+      } else {
+        expect(response).toMatchObject({
+          ok: false,
+          error: {
+            code: "UNAVAILABLE",
+            message: "tools.invoke unavailable during gateway startup",
+            retryable: true,
+          },
+        });
+        expect(runtime.beforeHook).not.toHaveBeenCalled();
+        expect(runtime.execute).not.toHaveBeenCalled();
+      }
+    });
   });
 });
 

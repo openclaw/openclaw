@@ -267,7 +267,7 @@ describe("durable transcript mirror corrections", () => {
         ),
       ).rejects.toThrow(
         change === "rewrite"
-          ? "SQLite transcript changed while preparing rewrite"
+          ? "Transcript changed while preparing rewrite"
           : "Delivery authority revoked",
       );
       expect(snapshot()).toEqual(retained);

@@ -1299,7 +1299,19 @@ durably.
 ## Search on PostgreSQL
 
 Full text uses PostgreSQL's `simple` plus `unaccent` configuration and native
-ranking. Trigram mode performs literal contains matching with native similarity
+ranking. Agent schema 47 folds letter case before keyword matching, including
+on UTF8 databases created with `LC_CTYPE=C`. Results show the original text.
+
+When upgrading to agent schema 47, the Gateway scans transcripts and installed
+keyword-search tables to index their folded terms. Allow space for the new
+columns, indexes, and PostgreSQL write-ahead log. The original text and indexes
+are preserved for older readers. A transcript too large for either search vector
+is still saved in full; only the vector PostgreSQL cannot store is omitted.
+Startup waits for the migration to commit.
+If the Gateway stops mid-build, PostgreSQL rolls back the unfinished migration
+and the next startup retries it.
+
+Trigram mode performs literal contains matching with native similarity
 ranking. Memory vector search is approximate: a stored binary sketch provides a
 fast Hamming-distance prefilter, followed by exact float32 cosine reranking
 through pgvector. Model, source and exclusion filters apply before preselection;

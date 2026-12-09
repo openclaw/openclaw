@@ -10,6 +10,7 @@ export const APPEARANCE_SETTINGS = defineSettingsPage({
     "local.customTheme": { label: "Import from tweakcn", within: "local.theme" },
     "local.accent": { label: "Accent color" },
     "local.tabIcon": { label: "Browser tab icon" },
+    "appearance.tabIconShape": { label: "Favicon shape", within: "local.tabIcon" },
     "local.locale": { label: "Language" },
     "local.textScale": { label: "Text size" },
     "local.fontUi": { label: "Interface font" },

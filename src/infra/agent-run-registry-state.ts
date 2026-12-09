@@ -108,6 +108,7 @@ export function getAgentRunContextOwnerStatus(
 }
 
 export function bumpAgentRunIndexVersion(
+  runId?: string,
   context?: AgentRunContext,
   previous?: AgentRunContext,
 ): void {
@@ -125,11 +126,13 @@ export function bumpAgentRunIndexVersion(
             sessionKey,
             agentId,
             scope: "runtime",
+            runtimeRunId: runId,
             ...(sessionId ? { runtimeSession: { sessionId, agentId } } : {}),
           }
         : {
             all: true,
             scope: "agent-runs",
+            runtimeRunId: runId,
             ...(sessionId ? { runtimeSession: { sessionId, agentId } } : {}),
           },
     );

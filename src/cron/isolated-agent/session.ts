@@ -23,6 +23,7 @@ import { preserveCreationStamp } from "../../config/sessions/session-entry-prove
 import { readSessionEntryInWorker } from "../../config/sessions/session-entry-read-runtime.js";
 import type { SessionEntry } from "../../config/sessions/types.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
+import { parseAgentSessionKey } from "../../routing/session-key.js";
 import { resolveCarriedCronModelSelection } from "./session-carried-model.js";
 
 const FRESH_CRON_CARRIED_PREFERENCE_FIELDS = [
@@ -101,7 +102,7 @@ function preserveUserAuthOverride(target: Partial<SessionEntry>, entry: SessionE
 
 function sanitizeFreshCronSessionEntry(
   entry: SessionEntry,
-  options: { preserveAmbientContext: boolean; carryInference: boolean },
+  options: { preserveAmbientContext: boolean },
 ): Partial<SessionEntry> {
   const next: Partial<SessionEntry> = {};
 
@@ -115,10 +116,8 @@ function sanitizeFreshCronSessionEntry(
     copySessionFields(next, entry, AMBIENT_SESSION_CONTEXT_FIELDS);
     Object.assign(next, preserveSessionInheritedToolPolicy(entry));
   }
-  if (options.carryInference) {
-    Object.assign(next, resolveCarriedCronModelSelection(entry));
-    preserveUserAuthOverride(next, entry);
-  }
+  Object.assign(next, resolveCarriedCronModelSelection(entry));
+  preserveUserAuthOverride(next, entry);
 
   return next;
 }
@@ -155,12 +154,6 @@ type CronSessionParams = {
    */
   exactRunSession?: boolean;
   hookExternalContentSource?: SessionEntry["hookExternalContentSource"];
-  /**
-   * The job recorded its inference runtime and account at creation. A differing source
-   * row then seeds no model, runtime or account selection, so a creating conversation
-   * that later switches model or runtime does not change the job's runs.
-   */
-  inferenceCaptured?: boolean;
 };
 
 export async function prepareCronSession(params: CronSessionParams) {
@@ -169,6 +162,11 @@ export async function prepareCronSession(params: CronSessionParams) {
   });
   const sourceSessionKey = params.sourceSessionKey?.trim();
   const permissionSourceSessionKey = params.permissionSourceSessionKey?.trim();
+  const permissionAgent = parseAgentSessionKey(permissionSourceSessionKey)?.agentId;
+  const foreignPermission =
+    permissionSourceSessionKey && permissionAgent && permissionAgent !== params.agentId
+      ? { agentId: permissionAgent, sessionKey: permissionSourceSessionKey }
+      : undefined;
   const prepared = await readSessionEntriesFromStoreInWorker({
     agentId: params.agentId,
     storePath,
@@ -178,11 +176,23 @@ export async function prepareCronSession(params: CronSessionParams) {
         ...(sourceSessionKey ? [sourceSessionKey] : []),
         ...(permissionSourceSessionKey ? [permissionSourceSessionKey] : []),
       ]),
-    ].filter((sessionKey) => !isInternalSessionEffectsKey(sessionKey)),
+    ].filter((key) => !isInternalSessionEffectsKey(key) && key !== foreignPermission?.sessionKey),
     lifecycleSessionKey: params.forceNew ? undefined : sourceSessionKey || params.sessionKey,
   });
+  // A foreign conversation can constrain this run, but never seeds its model or credentials.
+  const foreignPermissionMode = foreignPermission
+    ? (
+        await readSessionEntryInWorker({
+          ...foreignPermission,
+          storePath: resolveSessionStorePathCore(params.cfg.session?.store, foreignPermission),
+          projection: "list",
+          readConsistency: "latest",
+        })
+      )?.permissionMode
+    : undefined;
   return resolveCronSession({
     ...params,
+    foreignPermissionMode,
     store: Object.fromEntries(prepared.entries.map(({ sessionKey, entry }) => [sessionKey, entry])),
     lifecycleTimestamps: prepared.lifecycleTimestamps,
     storePath,
@@ -193,6 +203,7 @@ export async function prepareCronSession(params: CronSessionParams) {
 export function resolveCronSession(
   params: CronSessionParams & {
     store: Record<string, SessionEntry>;
+    foreignPermissionMode?: SessionEntry["permissionMode"];
     lifecycleTimestamps: ReturnType<typeof resolveSessionLifecycleTimestamps>;
     storePath?: string;
   },
@@ -260,10 +271,7 @@ export function resolveCronSession(
 
   const baseEntry = entry
     ? isNewSession
-      ? sanitizeFreshCronSessionEntry(entry, {
-          preserveAmbientContext: !params.forceNew,
-          carryInference: !(sourceSessionDiffers && params.inferenceCaptured),
-        })
+      ? sanitizeFreshCronSessionEntry(entry, { preserveAmbientContext: !params.forceNew })
       : entry
     : undefined;
 
@@ -303,7 +311,7 @@ export function resolveCronSession(
   // A detached run never runs looser than the conversation that scheduled it. The scheduling
   // conversation's current read-only ceiling is re-applied on every run, so tightening it later
   // also constrains jobs it already created; other modes keep the run's own agent defaults.
-  if (permissionSourceEntry?.permissionMode === "read-only") {
+  if ((params.foreignPermissionMode ?? permissionSourceEntry?.permissionMode) === "read-only") {
     sessionEntry.permissionMode = "read-only";
   }
   if (resetBoundaryPending) {

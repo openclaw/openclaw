@@ -418,7 +418,8 @@ it.each([
   },
   {
     options: { restricted: true },
-    message: "Couldn’t view the context breakdown. Ask an admin to grant read access.",
+    message:
+      "This connection doesn’t have read access to the context breakdown. Ask the person who manages your access to grant it.",
     retry: false,
   },
 ])("shows only the standard empty state for $message", async ({ options, message, retry }) => {

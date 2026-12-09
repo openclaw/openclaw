@@ -287,6 +287,7 @@ function createOperationAdmission(
                 ...(createRequest
                   ? {
                       create: {
+                        created: authority?.created,
                         async authorize(creationLocation: string) {
                           assertCurrent();
                           if (createRequest === "admitted") {
@@ -384,6 +385,7 @@ function createOperationAdmission(
               observedLocation,
             ),
           ),
+          "parent",
         );
         publishFacts(admissions);
       } catch (error) {

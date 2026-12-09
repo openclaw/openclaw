@@ -49,7 +49,7 @@ export type UpdateRunTiming = {
   pluginsTail: UpdateRunSpan | null;
   /** Gateway downtime, only when the updater measured it. */
   downtime: UpdateRunSpan | null;
-  /** Side-by-side release updates record `prepare:*` steps; in-place updates do not. */
+  /** See `isReleaseUpdateRun`. */
   updater: "release" | "legacy";
 };
 
@@ -65,6 +65,11 @@ function measureUpdateRunSpan(startedAtMs?: number, endedAtMs?: number): UpdateR
   }
   const ms = endedAtMs - startedAtMs;
   return ms < 0 || ms > UPDATE_RUN_SPAN_LIMIT_MS ? { state: "skew" } : { state: "measured", ms };
+}
+
+/** Side-by-side release updates record `prepare:*` steps; in-place updates do not. */
+export function isReleaseUpdateRun(run: { steps: readonly Pick<UpdateRunStep, "step">[] }) {
+  return run.steps.some((step) => step.step.startsWith("prepare:"));
 }
 
 export function projectUpdateRunTiming(run: UpdateRunTimingInput): UpdateRunTiming {
@@ -131,6 +136,6 @@ export function projectUpdateRunTiming(run: UpdateRunTimingInput): UpdateRunTimi
     unplaced,
     pluginsTail,
     downtime,
-    updater: run.steps.some((step) => step.step.startsWith("prepare:")) ? "release" : "legacy",
+    updater: isReleaseUpdateRun(run) ? "release" : "legacy",
   };
 }

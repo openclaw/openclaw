@@ -81,6 +81,7 @@ const enNewSessionSetup = {
     worktreeNameClearUnconfirmed: runtime.worktreeNameClearUnconfirmed,
     agent: "Agent",
     agents: "Agents",
+    switchAgent: "Switch to {name}",
     where: "Where",
     gatewayNamed: "This computer · {name}",
     cloudWorker: "Cloud device · {profile}",
@@ -128,9 +129,9 @@ const enNewSessionSetup = {
     browserUse: "Use this folder",
     browserEmpty: "No subfolders yet.",
     browserNoMatches: "No folders match your search.",
-    browserLoadFailed: "Couldn’t list that folder. Try again.",
+    browserLoadFailed: "Couldn’t show the folder’s contents. Enter the folder path again.",
     hiddenFolder: "Hidden folder",
-    worktreeUnavailable: "The selected folder isn’t a Git checkout",
+    worktreeUnavailable: "A new worktree isn’t available for this workspace.",
     worktreeBaseRef: "From",
     worktreeBranchesUnavailable: "Branch suggestions are unavailable. Enter a branch or commit.",
     worktreeName: "Name",
@@ -154,22 +155,21 @@ const enNewSessionSetup = {
       "Opens the native CLI on the selected device with its own account and settings—not an OpenClaw session.",
     chooseNativeHost: "Choose a device for the native CLI",
     nativeHostsUnavailable:
-      "No native CLI is available. Install it on this computer or connect a device with CLI access, then reconnect to the Gateway.",
+      "No devices are listed for this CLI. Install it on the Gateway host or connect a device with CLI access, then reconnect to the Gateway.",
     nativeTerminalPrompt: "What should the CLI agent do first? (optional)",
     terminalNodeFolder: "Existing absolute folder on this device",
-    terminalAttachmentsUnsupported:
-      "Remove attachments before starting a native CLI. Add files from the terminal after it opens.",
+    terminalAttachmentsUnsupported: "Remove any attached files to start in terminal.",
     createOutcomeUnknown:
       "The Gateway changed while this session was starting. Check recent sessions before starting this task again.",
     cliAgentsGroup: "CLI agents",
-    cliAgentsUnavailable: "CLI agents unavailable",
+    cliAgentsUnavailable: "Couldn’t load CLI agents.",
     placementSetupInterrupted:
       "This session’s device setup was interrupted. Check recent sessions before starting this task again.",
     catalogUnavailable: "Couldn’t use this device or workspace. Refresh and try again.",
     placementNotReady: "The selected runner isn't ready yet. Try again in a moment.",
     nodeUnavailable: "The selected device is unavailable. Pick another place.",
     terminalCapabilityOverridesUnsupported:
-      "Clear session capability overrides before starting in a terminal.",
+      "You can’t start in a terminal with custom tool settings. Select Reset to clear them.",
     checkout: "Checkout",
     checkoutCurrent: "Current checkout",
     checkoutWorktree: "New worktree",
@@ -241,8 +241,7 @@ const enNewSessionSetup = {
     environmentUnavailable: "Unavailable",
     sessionHostingDisabled:
       "Session hosting is disabled. On the paired device, run openclaw config set nodeHost.workerRuns.enabled true, then openclaw node install --force.",
-    deviceCapacityUnavailable:
-      "Device capacity is unavailable. Restart its session hosting and try again.",
+    deviceCapacityUnavailable: "Session capacity unknown. Pick another device.",
     deviceNoSlots: "No session slots are available. Wait for a slot or pick another device.",
     connectMachineTitle: "Connect a device",
     connectMachineDescription: "Run this command on the device you want to connect.",

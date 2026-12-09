@@ -211,10 +211,6 @@ vi.mock("../skills/runtime/remote.js", () => ({
   getRemoteSkillEligibility: vi.fn(() => undefined),
 }));
 
-vi.mock("../skills/discovery/agent-filter.js", () => ({
-  resolveEffectiveAgentSkillFilter: vi.fn(() => undefined),
-}));
-
 vi.mock("../skills/runtime/session-snapshot.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../skills/runtime/session-snapshot.js")>()),
   resolveReusableWorkspaceSkillSnapshot: vi.fn(

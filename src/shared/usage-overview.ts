@@ -675,7 +675,7 @@ function addOverviewHours(
 /**
  * The unfiltered overview from usage already summed over the population: `usage` carries
  * the sums and hour profiles, `attribution` the per-session counts and the agent, channel,
- * and creator groups. `rows` holds the page candidates, newest first.
+ * and creator groups. `rows` holds the page candidates and the selected sessions' rows.
  */
 export function buildSummedUsageOverview(params: {
   usage: ReadonlyArray<NonNullable<SessionUsageEntry["usage"]>>;
@@ -730,12 +730,36 @@ export function buildSummedUsageOverview(params: {
   const aggregates = accumulator.finish();
   overview.selectedSessionCount = aggregates.sessionCount ?? 0;
   const days = new Set<string>();
+  const sessions = usageOverviewPage(params.rows, options).map((row) =>
+    compactUsageOverviewSession(row, days),
+  );
+  const selected = new Set(options.selectedSessions);
+  if (!selected.size) {
+    return { sessions, totals: accumulator.totals, aggregates, overview };
+  }
+  // A session selection narrows the sums to its rows; the table keeps the whole population.
+  const scoped = buildUsageOverview({
+    rows: params.rows.filter((row) => selected.has(row.key)),
+    options,
+    dayBucket: params.dayBucket,
+  });
   return {
-    sessions: usageOverviewPage(params.rows, options).map((row) =>
-      compactUsageOverviewSession(row, days),
-    ),
-    totals: accumulator.totals,
-    aggregates,
-    overview,
+    sessions,
+    totals: scoped.totals,
+    aggregates: scoped.aggregates,
+    overview: {
+      ...overview,
+      selectedSessionCount: scoped.overview.selectedSessionCount,
+      selectedRowCount: scoped.overview.selectedRowCount,
+      selectedUsageComplete: scoped.overview.selectedUsageComplete,
+      selectedRows: scoped.overview.selectedRows,
+      hourTokens: scoped.overview.hourTokens,
+      weekdayTokens: scoped.overview.weekdayTokens,
+      hasTimelineData: scoped.overview.hasTimelineData,
+      durationMs: scoped.overview.durationMs,
+      durationCount: scoped.overview.durationCount,
+      hourlyMessages: scoped.overview.hourlyMessages,
+      hourlyErrors: scoped.overview.hourlyErrors,
+    },
   };
 }

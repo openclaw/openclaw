@@ -1,4 +1,5 @@
 import { expect, it } from "vitest";
+import { createCliExitFailoverError } from "../../agents/cli-runner/exit-error.js";
 import { FailoverError } from "../../agents/failover-error.js";
 import { AUTH_PROFILE_COOLDOWN_ERROR_CODE } from "../../agents/failover/error.js";
 import { ContextPreparationTimeoutError } from "../../agents/failover/local-preparation-error.js";
@@ -41,6 +42,24 @@ const externalReply = (error: Error) =>
   buildExternalRunFailureReply({ message: error.message, error });
 const knownReply = (err: unknown, sessionCtx: TemplateContext = directContext) =>
   buildKnownAgentRunFailureReplyPayload({ err, sessionCtx, resolvedVerboseLevel: "off" });
+
+it("offers private login recovery in a Telegram group after Claude Code reports revoked OAuth", () => {
+  const error = createCliExitFailoverError({
+    context: { provider: "claude-cli", model: "claude-opus-5-5" },
+    candidates: [
+      "Failed to authenticate: OAuth token revoked. Please log in again or contact your administrator.",
+    ],
+    retryEmptyFailure: false,
+  });
+
+  expect(
+    knownReply(error, { Provider: "telegram", Surface: "telegram", ChatType: "group" }),
+  ).toMatchObject({
+    text: "⚠️ Your model provider needs a new login. Send /login from a private chat or the OpenClaw app.",
+    isError: true,
+  });
+  expect(error).toMatchObject({ reason: "auth", status: 401 });
+});
 
 it("shows unshrinkable request guidance without verbose diagnostics", () => {
   const reason =

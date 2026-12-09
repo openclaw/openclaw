@@ -1,7 +1,11 @@
 import type { SessionEntry } from "../../config/sessions/types.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { readUsageOverviewBatch } from "../../infra/session-cost-usage-overview-batch.js";
-import type { UsageOverviewSqlCreator } from "../../infra/session-cost-usage-overview-sql.worker.js";
+import type {
+  UsageOverviewSqlCreator,
+  UsageOverviewSqlPageOrder,
+  UsageOverviewSqlViewer,
+} from "../../infra/session-cost-usage-overview-sql.worker.js";
 import type { UsageTotalsColumns } from "../../infra/session-cost-usage-rows.js";
 import {
   addCostUsageTotals,
@@ -41,6 +45,10 @@ export type UsageOverviewSqlSummary = {
   filterOptionCounts: UsageFilterOptionCounts;
   creatorOptions: Array<SessionUsageCreator & { sessionCount: number }>;
   cachedFiles: number;
+  /** Report rows without rows of this build's counting rules; their usage is not in the sums. */
+  pending: number;
+  /** Report rows whose stored rows lag their transcript; the stored rows count. */
+  stale: number;
   refreshedAt: number;
 };
 
@@ -53,10 +61,15 @@ export async function loadUsageOverviewSqlAgents(params: {
   agentId?: string;
   startMs: number;
   endMs: number;
-  includeUntimestamped?: boolean;
   dayBucket?: UsageDailyBucket;
-  pageSize: number;
+  grouping: "instance" | "family";
+  page: UsageOverviewSqlPageOrder;
+  /** The operator's view when a session boundary limits it: visible session keys by agent. */
+  viewer?: Omit<UsageOverviewSqlViewer, "visibleKeys"> & {
+    visibleKeys: ReadonlyMap<string, string[]>;
+  };
 }): Promise<AgentOverview[] | undefined> {
+  const { viewer: view, ...request } = params;
   return readWithSessionStoreTopology(async () => {
     const agentIds = params.agentId
       ? [normalizeAgentId(params.agentId)]
@@ -64,10 +77,20 @@ export async function loadUsageOverviewSqlAgents(params: {
           normalizeAgentId(agent.id),
         );
     const loaded = await runUsageAgentTasks(
-      agentIds.map((agentId) => async () => ({
-        agentId,
-        result: await loadUsageOverviewSqlFromCache({ ...params, agentId }),
-      })),
+      agentIds.map((agentId) => async () => {
+        const viewer: UsageOverviewSqlViewer | undefined = view && {
+          ...view,
+          visibleKeys: view.visibleKeys.get(agentId) ?? [],
+        };
+        return {
+          agentId,
+          result: await loadUsageOverviewSqlFromCache({
+            ...request,
+            agentId,
+            ...(viewer ? { viewer } : {}),
+          }),
+        };
+      }),
     );
     const agents: AgentOverview[] = [];
     for (const { agentId, result } of loaded) {
@@ -139,6 +162,8 @@ export function summarizeUsageOverviewSql(params: {
     filterOptionCounts: { agent: {}, channel: {}, provider: {}, model: {}, tool: {} },
     creatorOptions: [],
     cachedFiles: 0,
+    pending: 0,
+    stale: 0,
     refreshedAt: 0,
   };
   const { attribution } = summary;
@@ -148,9 +173,10 @@ export function summarizeUsageOverviewSql(params: {
   const channels: Array<{ latest: number; channel: string; totals: CostUsageTotals }> = [];
   const creatorGroups: Array<{ latest: number; creator: SessionUsageCreator; sessions: number }> =
     [];
-  const agents = params.agents.toSorted(
-    (left, right) => (right.page[0]?.updatedAt ?? 0) - (left.page[0]?.updatedAt ?? 0),
-  );
+  // An agent enters with its newest session, as rows sorted newest first add agents.
+  const newest = (agent: AgentOverview) =>
+    Math.max(0, ...agent.report.creators.map((creator) => creator.latest));
+  const agents = params.agents.toSorted((left, right) => newest(right) - newest(left));
   for (const agent of agents) {
     const { report } = agent;
     const usage = agent.aggregate && readUsageOverviewBatch(agent.aggregate)[0];
@@ -159,7 +185,9 @@ export function summarizeUsageOverviewSql(params: {
       attribution.byAgent.push({ agentId: agent.agentId, totals: usage });
     }
     summary.population += report.population;
-    summary.cachedFiles += report.population - report.pending;
+    summary.cachedFiles += report.instances;
+    summary.pending += report.pending;
+    summary.stale += report.stale;
     summary.refreshedAt = Math.max(summary.refreshedAt, report.refreshedAt);
     summary.tableTotals.tokens += report.tableTotals.tokens;
     summary.tableTotals.cost += report.tableTotals.cost;

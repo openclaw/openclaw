@@ -272,7 +272,7 @@ export function createSessionCompanionAskRuntime(params: SessionCompanionAskRunt
       if (!modelRef) {
         throw new SessionCompanionAskError(
           "utility-model-unavailable",
-          "No utility model is configured for this session.",
+          "No model is available for Side chat. Set agents.defaults.utilityModel or choose a model in the Side chat model picker.",
         );
       }
       const workspaceDir = resolveAgentWorkspaceDir(cfg, agentId);

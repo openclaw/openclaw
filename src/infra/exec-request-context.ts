@@ -61,7 +61,8 @@ export type ExecRequestOwner = {
   readonly turnRunIds: Set<string>;
   readonly controller: AbortController;
   readonly signal: AbortSignal;
-  readonly pendingProcesses: Set<Promise<void>>;
+  /** Physical settlement for Stop, with an optional earlier restart handoff. */
+  readonly pendingProcesses: Map<Promise<void>, Promise<void>>;
   cleanupUncertain: boolean;
 };
 
@@ -144,7 +145,7 @@ function createExecRequestOwner(identity: ExecRequestIdentity): ExecRequestOwner
     turnRunIds: new Set(identity.runId ? [identity.runId] : []),
     controller,
     signal: controller.signal,
-    pendingProcesses: new Set(),
+    pendingProcesses: new Map(),
     cleanupUncertain: false,
   };
 }
@@ -177,9 +178,11 @@ export function captureExecRequestProcessOwnership(source?: ExecRequestIdentity)
   });
 }
 
-export function cancelExecRequestOwners(owners: readonly ExecRequestOwner[]): void {
+export function cancelExecRequestOwners(
+  owners: readonly ExecRequestOwner[],
+  reason: unknown = createAbortError("The request that owns this command was stopped"),
+): void {
   for (const owner of owners) {
-    const reason = createAbortError("The request that owns this command was stopped");
     owner.controller.abort(reason);
   }
 }
@@ -295,12 +298,13 @@ export function adoptExecRequestSession(params: {
 export function retainExecRequestProcess(
   owners: readonly ExecRequestOwner[] | undefined,
   settlement: Promise<void>,
+  restartSettlement = settlement,
 ): void {
   if (!owners?.length) {
     return;
   }
   for (const owner of owners) {
-    owner.pendingProcesses.add(settlement);
+    owner.pendingProcesses.set(settlement, restartSettlement);
   }
   const release = () => {
     for (const owner of owners) {
@@ -339,12 +343,12 @@ export async function withExecRequestTurn<T>(
     continues: params.continues ?? sameTurn?.continues ?? false,
   };
   const stop = () => {
-    // Restart interrupts commands with their run, overlapping their cleanup grace.
+    // Restart interrupts ordinary commands with their run, overlapping their cleanup grace.
     // Handler retirement and inherited event cancellation preserve other owners.
-    if (
-      isAgentRunDirectAbortReason(params.abortSignal?.reason) ||
-      isAgentRunRestartAbortReason(params.abortSignal?.reason)
-    ) {
+    const reason: unknown = params.abortSignal?.reason;
+    if (isAgentRunRestartAbortReason(reason)) {
+      cancelExecRequestOwners(owners, reason);
+    } else if (isAgentRunDirectAbortReason(reason)) {
       cancelExecRequestOwners(owners);
     }
   };
@@ -359,7 +363,15 @@ export async function withExecRequestTurn<T>(
     // Accepted cancellation joins physical cleanup before the request can settle.
     try {
       await Promise.all(
-        owners.flatMap((owner) => (owner.signal.aborted ? Array.from(owner.pendingProcesses) : [])),
+        owners.flatMap((owner) =>
+          !owner.signal.aborted
+            ? []
+            : Array.from(
+                isAgentRunRestartAbortReason(owner.signal.reason)
+                  ? owner.pendingProcesses.values()
+                  : owner.pendingProcesses.keys(),
+              ),
+        ),
       );
     } finally {
       state.turns.delete(turn);

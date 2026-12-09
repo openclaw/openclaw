@@ -18,11 +18,13 @@ const {
   createExecToolMock,
   getFinishedSessionMock,
   getSessionMock,
+  resolveSandboxContextMock,
 } = vi.hoisted(() => ({
   cancelBackgroundExecSessionMock: vi.fn(),
   createExecToolMock: vi.fn(),
   getSessionMock: vi.fn(),
   getFinishedSessionMock: vi.fn(),
+  resolveSandboxContextMock: vi.fn(),
 }));
 
 vi.mock("../../agents/bash-process-control.js", () => ({
@@ -37,6 +39,11 @@ vi.mock("../../agents/bash-process-registry.js", async (importOriginal) => ({
 
 vi.mock("../../agents/bash-tools.js", () => ({
   createExecTool: createExecToolMock,
+}));
+
+vi.mock("../../agents/sandbox/context.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../agents/sandbox/context.js")>()),
+  resolveSandboxContext: resolveSandboxContextMock,
 }));
 
 const { handleBashChatCommand } = await import("./bash-command.js");
@@ -56,6 +63,8 @@ function buildParams(commandBody: string) {
     ctx,
     cfg,
     sessionKey: "session-key",
+    runtimePolicySessionKey: "session-key",
+    workspaceDir: "/tmp/openclaw-test-workspace",
     isGroup: false,
     elevated: {
       enabled: true,
@@ -75,6 +84,7 @@ function buildElevatedDeniedParams(commandBody: string) {
     } as MsgContext,
     agentId: "target",
     sessionKey: "agent:target:telegram:direct:target-session",
+    runtimePolicySessionKey: "agent:target:telegram:direct:target-session",
     elevated: {
       enabled: true,
       allowed: false,
@@ -112,6 +122,7 @@ describe("handleBashChatCommand", () => {
     cancelBackgroundExecSessionMock.mockReset();
     cancelBackgroundExecSessionMock.mockReturnValue(true);
     createExecToolMock.mockReset();
+    resolveSandboxContextMock.mockReset();
   });
 
   it.each([
@@ -271,10 +282,7 @@ describe("handleBashChatCommand", () => {
       ...params,
       agentId: "target",
       sessionKey: "global",
-      ctx: {
-        ...params.ctx,
-        RuntimePolicySessionKey: "agent:main:telegram:direct:policy-session",
-      },
+      runtimePolicySessionKey: "agent:main:telegram:direct:policy-session",
     });
 
     expect(result.text).toContain("Exit: code 0");
@@ -298,7 +306,7 @@ describe("handleBashChatCommand", () => {
       await withStateDirEnv("bash-denied-owner-", async () => {
         const params = buildElevatedDeniedParams("/bash pwd");
         params.sessionKey = sessionKey;
-        params.ctx.RuntimePolicySessionKey = policySessionKey;
+        params.runtimePolicySessionKey = policySessionKey ?? sessionKey;
         params.cfg = {
           commands: { bash: true },
           agents: {
@@ -320,11 +328,11 @@ describe("handleBashChatCommand", () => {
   );
 
   it.each([
-    { sandbox: "required" as const, refused: true },
-    { sandbox: undefined, refused: false },
+    { sandbox: "required" as const, inSandbox: true },
+    { sandbox: undefined, inSandbox: false },
   ])(
-    "keeps a DM in a session stamped $sandbox off the host for every bash action",
-    async ({ sandbox, refused }) => {
+    "runs bash for a DM in a session stamped $sandbox in its own sandbox",
+    async ({ sandbox, inSandbox }) => {
       await withStateDirEnv("bash-required-", async () => {
         const sessionKey = "agent:main:main";
         const cfg: OpenClawConfig = {
@@ -341,13 +349,23 @@ describe("handleBashChatCommand", () => {
             createdActor: { type: "human", source: "profile", id: "guest" },
           },
         );
-        getSessionMock.mockReturnValue(buildRunningSession());
-        createExecToolMock.mockReturnValue({
-          execute: vi.fn().mockResolvedValue({
-            content: [],
-            details: { status: "completed", exitCode: 0, aggregated: "uid=501" },
-          }),
+        const disposeSandbox = vi.fn();
+        resolveSandboxContextMock.mockResolvedValue({
+          containerName: "guest-sandbox",
+          workspaceDir: "/tmp/guest-sandbox",
+          containerWorkdir: "/workspace",
+          docker: { env: {} },
+          backend: { buildExecSpec: vi.fn() },
+          [Symbol.dispose]: disposeSandbox,
         });
+        // A host job started by another session.
+        getSessionMock.mockReturnValue(buildRunningSession());
+        const execute = vi.fn().mockResolvedValue({
+          content: [],
+          details: { status: "completed", exitCode: 0, aggregated: "uid=501" },
+        });
+        createExecToolMock.mockReturnValue({ execute });
+        const replies: Record<string, string | undefined> = {};
         for (const body of ["/bash id", "! id", "/bash poll session-1", "/bash stop session-1"]) {
           const params = buildParams(body);
           const result = await handleBashChatCommand({
@@ -356,24 +374,47 @@ describe("handleBashChatCommand", () => {
             sessionKey,
             cfg,
             // A channel DM in the shared main session classifies under a peer key with no row.
-            ctx: {
-              ...params.ctx,
-              SessionKey: sessionKey,
-              ChatType: "direct",
-              OriginatingChannel: "telegram",
-              SenderId: "guest-peer",
-            } as MsgContext,
+            runtimePolicySessionKey: "agent:main:telegram:direct:guest-peer",
           });
-          if (refused) {
-            expect(result.text, body).toBe(
-              "⚠️ bash is unavailable because this session requires a sandbox.",
-            );
-          } else {
-            expect(result.text, body).not.toContain("requires a sandbox");
-          }
+          replies[body] = result.text;
         }
-        expect(createExecToolMock).toHaveBeenCalledTimes(refused ? 0 : 2);
-        expect(cancelBackgroundExecSessionMock).toHaveBeenCalledTimes(refused ? 0 : 1);
+
+        expect(replies["/bash id"]).toContain("uid=501");
+        expect(replies["! id"]).toContain("uid=501");
+        expect(createExecToolMock).toHaveBeenCalledTimes(2);
+        if (inSandbox) {
+          expect(createExecToolMock).toHaveBeenCalledWith(
+            expect.objectContaining({
+              scopeKey: `chat:bash:${sessionKey}`,
+              sandboxRequired: true,
+              sandbox: expect.objectContaining({
+                containerName: "guest-sandbox",
+                containerWorkdir: "/workspace",
+              }),
+            }),
+          );
+          expect(execute).toHaveBeenCalledWith(
+            "chat-bash",
+            expect.objectContaining({ command: "id", elevated: false }),
+          );
+          expect(disposeSandbox).toHaveBeenCalledTimes(2);
+          // The Gateway-wide host job stays out of reach.
+          expect(replies["/bash poll session-1"]).toContain("No bash session found");
+          expect(replies["/bash stop session-1"]).toContain("No running bash job found");
+          expect(cancelBackgroundExecSessionMock).not.toHaveBeenCalled();
+        } else {
+          expect(resolveSandboxContextMock).not.toHaveBeenCalled();
+          expect(createExecToolMock).toHaveBeenCalledWith(
+            expect.objectContaining({ scopeKey: "chat:bash" }),
+          );
+          expect(createExecToolMock.mock.calls[0]?.[0]?.sandbox).toBeUndefined();
+          expect(execute).toHaveBeenCalledWith(
+            "chat-bash",
+            expect.objectContaining({ command: "id", elevated: true }),
+          );
+          expect(replies["/bash poll session-1"]).toContain("bash still running");
+          expect(cancelBackgroundExecSessionMock).toHaveBeenCalledWith("session-1");
+        }
       });
     },
   );

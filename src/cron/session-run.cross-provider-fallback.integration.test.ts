@@ -29,7 +29,6 @@ import {
   QUOTA_EXHAUSTED_BODY,
 } from "./cross-provider-fallback.test-support.js";
 import { makeCronJob } from "./delivery.test-helpers.js";
-import { captureCronInferenceBinding } from "./inference-binding.runtime.js";
 import { resolveCronRunErrorReason } from "./run-error-reason.js";
 import { TEST_SCHEDULED_OCCURRENCE } from "./scheduled-occurrence.test-support.js";
 import type { DeferredCronNotifications } from "./service/state.js";
@@ -38,7 +37,7 @@ import { runCronSessionTurn } from "./session-run.js";
 import type { CronStoredJob } from "./types.js";
 
 // Session-target jobs run through the reply runner rather than the isolated executor; both
-// must honor each provider's recorded account on fallback. Provider HTTP is loopback only.
+// honor explicit pins and otherwise select live credentials. Provider HTTP is loopback only.
 
 await Promise.all([
   import("../auto-reply/dispatch.js"),
@@ -180,11 +179,8 @@ async function runSessionFallback(
             sessionStartedAt: Date.now(),
           },
         );
-        const model = "openai/gpt-4.1@openai:primary";
-        const binding = await captureCronInferenceBinding({ cfg, agentId: "main", model });
-        if (!binding) {
-          throw new Error("Expected a recorded primary account");
-        }
+        const pinned = params.primary === "live" || params.primary === "replaced";
+        const model = pinned ? "openai/gpt-4.1@openai:primary" : "openai/gpt-4.1";
         if (params.primary !== "live") {
           expect(
             await removeAuthProfilesAcrossOwnerStores({ profileIds: ["openai:primary"] }),
@@ -218,7 +214,6 @@ async function runSessionFallback(
             owner: { sessionKey },
             payload: { kind: "agentTurn", message: "Reply.", model },
           }),
-          inferenceBinding: binding,
         };
         const runTurn = () =>
           runCronSessionTurn({
@@ -254,10 +249,10 @@ async function runSessionFallback(
 }
 
 it.each(["live", "removed"] as const)(
-  "a session-target job fails over to another provider's live account (%s)",
+  "a session-target job fails over with a pinned or unavailable primary account (%s)",
   async (primary) => {
     await runSessionFallback({ primary }, ({ hits, result }) => {
-      // A removed recorded account refuses only its own candidate; it is never replaced.
+      // An unpinned run with no account on the primary can use the backup provider.
       expect(hits.primary).toEqual(primary === "live" ? ["Bearer key-primary"] : []);
       expect(result.status, result.error).toBe("ok");
       expect(result.errorClassification).toBeUndefined();
@@ -295,11 +290,11 @@ function applyRun({ job, result }: FallbackRun) {
 }
 
 it.each([
-  // The recorded account exists again, so it outranks the chat order's first account.
+  // An explicit pin outranks the chat order's first account.
   ["replaced", "Bearer key-primary-again"],
   ["removed, other present", "Bearer key-other"],
   ["other signed in after", "Bearer key-other"],
-] as const)("runs a job whose recorded account was %s with %s", async (primary, authorization) => {
+] as const)("runs a job whose primary account was %s with %s", async (primary, authorization) => {
   await runSessionFallback({ primary, backup: "none" }, (run) => {
     expect(run.result.status, run.result.error).toBe("ok");
     expect(run.hits.primary).toEqual([authorization]);

@@ -14,13 +14,8 @@ const { retryStale } = vi.hoisted(() => ({
 }));
 vi.mock("../../../app/stale-chunk-reload.ts", async (importOriginal) => {
   const original = await importOriginal<typeof import("../../../app/stale-chunk-reload.ts")>();
-  return {
-    ...original,
-    // Vitest wraps rejected module factories; browsers expose the import error itself.
-    isStaleChunkImportError: (error: unknown) =>
-      original.isStaleChunkImportError(error instanceof Error ? (error.cause ?? error) : error),
-    retryStaleChunkReloadWhenReachable: retryStale,
-  };
+  const { staleImportOverrides } = await import("../../../app/stale-chunk-reload.test-support.ts");
+  return { ...original, ...staleImportOverrides(original, retryStale) };
 });
 
 it("keeps card chrome through import recovery and retains the current resolved row", async () => {
@@ -161,6 +156,19 @@ it("keeps card chrome through import recovery and retains the current resolved r
     expect(mutation.querySelector(".chat-tool-row__verb")?.textContent).toBe(verb);
   }
   setMutations([]);
+  setCard({
+    id: "undo",
+    name: "knowledge_merge",
+    args: { undo: true },
+    completed: true,
+    details: { state: "published" },
+  });
+  flush();
+  const busyLabel = () =>
+    root.container.querySelector(".chat-tool-row[aria-busy] .chat-tool-msg-summary__label")
+      ?.textContent;
+  expect(["", "Undid a page merge"]).toContain(busyLabel());
+  await waitForSolid(() => expect(busyLabel()).toBe("Undid a page merge"));
   flush();
   initialLoad.reject(new Error("Synthetic row import failure"));
   await waitForSolid(() =>

@@ -2,15 +2,24 @@
 // Preserve module setup before modules that consume it.
 // oxfmt-ignore
 import { useChatAbortRegistryFixture } from "./chat.abort-registry.test-support.js";
+import path from "node:path";
 import { expectDefined } from "@openclaw/normalization-core/expect";
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { openFixtureReceiptChannel } from "../../../test/helpers/fixture-receipts.js";
 import {
   awaitGateBeforeSettlement,
   createDeferred,
   withinTest,
 } from "../../../test/helpers/promise.js";
 import { createTestOperatorAuthority } from "../../agents/admitted-run-context.test-support.js";
+import {
+  acquireSessionMcpRuntime,
+  disposeAllSessionMcpRuntimes,
+} from "../../agents/agent-bundle-mcp-manager-api.js";
+import { releaseSessionMcpRuntime } from "../../agents/agent-bundle-mcp-manager-cleanup.js";
+import { bindSessionMcpRuntimeTestScheduler } from "../../agents/agent-bundle-mcp-manager.test-support.js";
+import { writeListToolsMcpServer } from "../../agents/agent-bundle-mcp-stdio.test-support.js";
 import type { AgentHarness } from "../../agents/harness/types.js";
 import { isAgentRunDirectAbortReason } from "../../agents/run-termination.js";
 import * as chatAbortDescendants from "../../agents/subagents/cancel-descendants.js";
@@ -1024,3 +1033,70 @@ describe("descendant cascade ownership", () => {
     }
   });
 });
+
+it.for([
+  { exact: false, peer: false },
+  { exact: true, peer: false },
+  { exact: false, peer: true },
+  { exact: true, peer: true },
+])(
+  "retires stopped MCP transports without closing surviving leases ($exact, $peer)",
+  async ({ exact, peer }, { signal }) => {
+    await bindSessionMcpRuntimeTestScheduler();
+    const receipts = await openFixtureReceiptChannel();
+    const sessionKey = "agent:main:stopped-mcp";
+    const sessionId = "stopped-mcp";
+    await fixture.writeSession(sessionKey, sessionId);
+    const acquire = async (id: string) => {
+      const filePath = path.join(fixture.stateDir, `${id}.mjs`);
+      const logPath = path.join(fixture.stateDir, `${id}.log`);
+      await writeListToolsMcpServer({ filePath, logPath }, receipts.endpoint);
+      const params = {
+        sessionId: id,
+        sessionKey: `agent:main:${id}`,
+        workspaceDir: fixture.stateDir,
+        manifestRegistry: { plugins: [] },
+        cfg: {
+          plugins: { enabled: false },
+          mcp: { servers: { fixture: { command: process.execPath, args: [filePath] } } },
+        },
+      };
+      const acquired = await acquireSessionMcpRuntime(params);
+      await acquired.runtime.getCatalog();
+      return { ...acquired, params, logPath };
+    };
+    const call = (runtime: Awaited<ReturnType<typeof acquire>>["runtime"]) =>
+      runtime.callTool("fixture", "slow_tool", {});
+    try {
+      const target = await acquire(sessionId);
+      const control = await acquire("continuing-mcp");
+      await expect(call(target.runtime)).resolves.toMatchObject({ isError: false });
+      await expect(call(control.runtime)).resolves.toMatchObject({ isError: false });
+      await releaseSessionMcpRuntime(target);
+      await releaseSessionMcpRuntime(control);
+      await expect(call(target.runtime)).resolves.toMatchObject({ isError: false });
+      const peerLease = peer ? await acquireSessionMcpRuntime(target.params) : undefined;
+      const active = createActiveRun(sessionKey, { sessionId, owner: { connId: "request-owner" } });
+      const respond = await invokeChatAbortHandler({
+        handler: handleChatAbortRequestWithLifecycle,
+        context: createChatAbortContext({ sources: [["stopped-run", active]] }),
+        request: { sessionKey, userInitiated: true, ...(exact ? { runId: "stopped-run" } : {}) },
+        client: { connId: "request-owner", connect: { scopes: ["operator.write"] } },
+      });
+      expect(requireLastRespondCall(respond)).toMatchObject([
+        true,
+        { aborted: true, runIds: ["stopped-run"] },
+      ]);
+      if (peerLease) {
+        await expect(call(peerLease.runtime)).resolves.toMatchObject({ isError: false });
+        await releaseSessionMcpRuntime(peerLease);
+      }
+      await expect(call(target.runtime)).rejects.toThrow();
+      await withinTest(receipts.waitForExit(target.logPath), signal);
+      await expect(call(control.runtime)).resolves.toMatchObject({ isError: false });
+    } finally {
+      await disposeAllSessionMcpRuntimes();
+      await receipts.close();
+    }
+  },
+);

@@ -3,8 +3,6 @@
  * node --expose-gc --import ./scripts/tsx.mjs scripts/perf/transcript-selected-payload-measure.ts
  *   --iterations 2000 --mode timing [--request checkpoint|rows|storage]
  * Repeat separately with --mode allocation; alternate base/candidate launch order.
- * --baseline-dir <absolute-overlay> substitutes a saved session-accessor.sqlite-read.ts
- * under src/config/sessions/ using worker-retained-heap-preload.ts. No second install.
  * Each request class reads a 64-row transcript containing identity and compressed assistant,
  * tool-call/result and compaction records. Fixtures, verification and warmup are unmeasured.
  * Acceptance: identical response digests, lower allocated bytes/op, no material CPU rise.
@@ -39,11 +37,17 @@ const iterations = parseStrictIntegerOption({
 });
 assert(values.mode === "timing" || values.mode === "allocation");
 assert(globalThis.gc, "Run with --expose-gc");
-const ownerPath = "src/config/sessions/session-accessor.sqlite-read.ts";
-const source = values["baseline-dir"]
-  ? path.resolve(values["baseline-dir"], ownerPath)
-  : fileURLToPath(new URL(`../../${ownerPath}`, import.meta.url));
-const sourceDigest = createHash("sha256").update(readFileSync(source)).digest("hex");
+const sourceHash = createHash("sha256");
+for (const ownerPath of [
+  "src/config/sessions/session-accessor.sqlite-read.ts",
+  "src/config/sessions/session-accessor.sqlite-transcript-metadata-read.ts",
+]) {
+  const source = values["baseline-dir"]
+    ? path.resolve(values["baseline-dir"], ownerPath)
+    : fileURLToPath(new URL(`../../${ownerPath}`, import.meta.url));
+  sourceHash.update(ownerPath).update("\0").update(readFileSync(source)).update("\0");
+}
+const sourceDigest = sourceHash.digest("hex");
 if (values["baseline-dir"]) {
   process.env.OPENCLAW_BENCH_BASELINE_DIR = path.resolve(values["baseline-dir"]);
   await import("./worker-retained-heap-preload.ts");

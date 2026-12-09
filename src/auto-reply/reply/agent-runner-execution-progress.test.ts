@@ -486,7 +486,7 @@ describe("executeAgentTurn: lifecycle progress", () => {
   it.each([false, true])("keeps the recovery notice (overflow: %s)", async (overflow) => {
     state.isContextOverflowErrorMock.mockReturnValue(overflow);
     const recoveryText = overflow
-      ? "Auto-compaction failed after the provider rejected the prompt. Try again or run /compact."
+      ? "Auto-compaction failed after the provider rejected the prompt, so this conversation no longer fits. Use /reset (or /new) to start a fresh session, or use a larger-context model."
       : "Auto-compaction could not reach the model provider before the next model request. Try again or run /compact.";
     state.runEmbeddedAgentMock.mockImplementationOnce(async (params: EmbeddedAgentParams) => {
       await sendEvents(params, [

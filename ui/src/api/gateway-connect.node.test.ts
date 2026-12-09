@@ -146,8 +146,8 @@ describe("GatewayBrowserClient shared-auth handshake", () => {
     expect(client.auth).toBeNull();
   });
 
-  it.each(["rejected", "expired"])(
-    "waits on the exact pairing request and stops reconnecting when %s",
+  it.each(["rejected", "expired", "silent"])(
+    "waits on the exact pairing request and handles a %s waiter",
     async (decision) => {
       vi.stubGlobal("crypto", webcrypto);
       const key = Buffer.alloc(32).toString("base64url");
@@ -174,14 +174,27 @@ describe("GatewayBrowserClient shared-auth handshake", () => {
             requestId: "request-first",
             deviceId,
             waitForResolution: true,
+            ...(decision !== "expired" ? { tickIntervalMs: 30_000 } : {}),
             pauseReconnect: false,
           },
         },
       });
-      await vi.advanceTimersByTimeAsync(60_000);
+      await vi.advanceTimersByTimeAsync(30_000);
+      if (decision !== "expired") {
+        ws.emitMessage({ type: "event", event: "tick", payload: { ts: Date.now() } });
+      }
+      client.checkInboundSilence(true);
+      await vi.advanceTimersByTimeAsync(30_000);
       expect(ws.readyState).toBe(1);
       expect(wsInstances).toHaveLength(1);
       expect(onClose).toHaveBeenLastCalledWith(expect.objectContaining({ willRetry: true }));
+
+      if (decision === "silent") {
+        await vi.advanceTimersByTimeAsync(31_000);
+        expect(wsInstances).toHaveLength(2);
+        client.stop();
+        return;
+      }
 
       const resolve = (requestId: string, resolvedDeviceId = deviceId) =>
         ws.emitMessage({
@@ -255,6 +268,7 @@ describe("GatewayBrowserClient shared-auth handshake", () => {
       GATEWAY_CLIENT_CAPS.MODEL_SELECTION_POLICY,
       GATEWAY_CLIENT_CAPS.MODEL_WAIT_STATUS,
       GATEWAY_CLIENT_CAPS.QUESTION_FORM_MESSAGE,
+      GATEWAY_CLIENT_CAPS.QUESTION_REQUESTER_SESSION,
       GATEWAY_CLIENT_CAPS.UI_AGENT_GITHUB_SETTINGS,
       GATEWAY_CLIENT_CAPS.UI_COMMANDS,
       GATEWAY_CLIENT_CAPS.ULTRAFAST,

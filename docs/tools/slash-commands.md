@@ -16,7 +16,8 @@ A leading directive can still be followed by a task or chained with other direct
 for example `/think high /verbose on explain this code`. Once a message starts
 with `/`, existing chained directive parsing remains; this is not Markdown-aware
 quote parsing.
-Host-only bash commands use `! <cmd>` (with `/bash <cmd>` as an alias).
+Bash commands use `! <cmd>` (with `/bash <cmd>` as an alias). They run on the
+Gateway host, or in the session's sandbox when the session requires one.
 The bang must start the command text, after any required group mention. Bang
 commands still require command authorization and elevated access; text such as
 `hello ! poll` and Markdown images such as `![diagram](image.png)` remain ordinary chat.
@@ -175,9 +176,10 @@ native settings; per-account overrides may differ. Text-only surfaces keep the h
 </ParamField>
 
 <ParamField path="commands.bash" type="boolean" default="false">
-  Enables `! <cmd>` to run host shell commands (`/bash <cmd>` alias). Requires
-  `tools.elevated` allowlists. Sessions that require a sandbox refuse every bash
-  command, including `!poll` and `!stop`.
+  Enables `! <cmd>` to run shell commands (`/bash <cmd>` alias). Requires
+  `tools.elevated` allowlists. Commands run on the Gateway host; in a session
+  that requires a sandbox they run in that session's sandbox, and `!poll` and
+  `!stop` reach only that session's jobs.
 </ParamField>
 
 <ParamField path="commands.bashForegroundMs" type="number" default="2000">
@@ -470,7 +472,7 @@ list of requirements reaches the agent complete.
     | --- | --- |
     | `/tts on\|off\|status\|chat\|latest\|provider\|limit\|summary\|audio\|help` | Control TTS. See [TTS](/tools/tts) |
     | `/activation mention\|always` | Set group activation mode |
-    | `/bash <command>` | Run a host shell command. Alias: `! <command>`. Requires `commands.bash: true` |
+    | `/bash <command>` | Run a shell command on the host, or in the session's sandbox when the session requires one. Alias: `! <command>`. Requires `commands.bash: true` |
     | `!poll [sessionId]` | Check a background bash job; acknowledge its pending completion notice only after the terminal reply is delivered. Failed or suppressed replies retain the notice |
     | `!stop [sessionId]` | Stop a background bash job |
   </Accordion>

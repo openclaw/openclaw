@@ -386,11 +386,12 @@ export async function resolvePairingGatewayUrl(
       }) ?? null,
     pickLanHost: () => advertisedLanHost,
   });
-  if (bindResult) {
-    return bindResult;
+  if (bindResult && "url" in bindResult) {
+    const url = normalizeUrl(bindResult.url, scheme, opts.urlPathMode);
+    return url ? { ...bindResult, url } : { error: "Resolved pairing URL is invalid." };
   }
 
-  return publicOriginResult ?? { error: PAIRING_GATEWAY_LOOPBACK_ERROR };
+  return bindResult ?? publicOriginResult ?? { error: PAIRING_GATEWAY_LOOPBACK_ERROR };
 }
 
 export function encodePairingSetupCode(payload: PairingSetupPayload): string {
