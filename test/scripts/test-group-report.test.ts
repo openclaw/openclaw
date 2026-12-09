@@ -504,6 +504,37 @@ describe("scripts/test-group-report", () => {
     );
   });
 
+  it("keeps the last duplicate group value and first key order when comparisons tie", () => {
+    const composed = "\u00e9";
+    const decomposed = composed.normalize("NFD");
+    const shared = composed + composed;
+    const removed = decomposed + composed;
+    const firstAdded = composed + decomposed;
+    const secondAdded = decomposed + decomposed;
+    const group = (key: string, durationMs: number) => ({ key, durationMs });
+    const { groups } = buildGroupedTestComparison({
+      before: { groups: [group(shared, 9), group(removed, 5), group(shared, 10)] },
+      after: {
+        groups: [
+          group(firstAdded, 8),
+          group(secondAdded, 5),
+          group(shared, 14),
+          group(firstAdded, 5),
+          group(shared, 15),
+        ],
+      },
+    });
+
+    expect(
+      groups.map(({ key, before, after }) => [key, before.durationMs, after.durationMs]),
+    ).toEqual([
+      [shared, 10, 15],
+      [removed, 5, 0],
+      [firstAdded, 0, 5],
+      [secondAdded, 0, 5],
+    ]);
+  });
+
   it("preserves bounded empty report output", () => {
     const report = buildGroupedTestReport({ groupBy: "area", reports: [] });
     expect(renderGroupedTestReport(report)).toMatchInlineSnapshot(`
