@@ -10,6 +10,7 @@ import { formatRelativeTimestamp } from "../../lib/format.ts";
 import { shouldHandleNavigationClick } from "../../lib/navigation-click.ts";
 import { presenceViewerLabel } from "../../lib/presence-users.ts";
 import { useApplication } from "../../lib/reactive/context.ts";
+import { elementRef } from "../../lib/reactive/element-ref.ts";
 import { registerEnglishCatalog, getLocale, t } from "../../lib/reactive/i18n.ts";
 import { createMediaQuery } from "../../lib/reactive/platform.ts";
 import {
@@ -30,6 +31,7 @@ import {
   resolveUiConfiguredMainKey,
   scopedSessionArtifactKey,
 } from "../../lib/sessions/session-key.ts";
+import type { ActivityPaneScroll } from "./activity-pane-scroll.ts";
 import { activityRunInspectorHref } from "./run-inspector-model.ts";
 import { ActivitySessionGit } from "./session-activity-git.tsx";
 import { isUnresolvedPerson, UnknownPersonAvatar } from "./session-activity-people.tsx";
@@ -40,6 +42,7 @@ registerEnglishCatalog(registerActivityEnglish);
 export function SessionLinkView(props: {
   elementRef?: (key: string) => (element: HTMLDivElement) => void;
   row: GatewaySessionRow;
+  paneScroll?: ActivityPaneScroll;
   onSummaryRetry?: (row: GatewaySessionRow) => void;
   presentationRevision?: number;
 }) {
@@ -173,12 +176,19 @@ export function SessionLinkView(props: {
       <SessionLink
         class="activity-feed__session"
         data-activity-session={props.row.key}
+        ref={[
+          elementRef((link: HTMLElement) => props.paneScroll?.presentLink(props.row.key, link)),
+        ]}
         href={target()?.href ?? undefined}
         onClick={(event: MouseEvent) => {
           const destination = target();
           if (destination && shouldHandleNavigationClick(event)) {
             event.preventDefault();
-            context.navigate(face(), destination.options);
+            const nextFace = face();
+            if (nextFace === "chat") {
+              props.paneScroll?.rememberChatLink(props.row.key);
+            }
+            context.navigate(nextFace, destination.options);
           }
         }}
       >

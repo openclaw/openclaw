@@ -24,7 +24,6 @@ import {
   resolveUiDefaultAgentId,
 } from "../../lib/sessions/session-key.ts";
 import type { ActivityPageState } from "./activity-page-state.ts";
-import { createActivityPaneScroll } from "./activity-pane-scroll.ts";
 import { renderCurrentWork as CurrentWork } from "./current-work-view.tsx";
 import { renderRunInspector as RunInspector } from "./run-inspector-view.tsx";
 import { ACTIVITY_SUMMARY_ENSURE_METHOD } from "./session-activity-owner.ts";
@@ -58,7 +57,6 @@ export function ActivityPageView(pageProps: { page: ActivityPageState }) {
     return current?.mode === "run" ? current : undefined;
   });
   const pending = () => !state().routeData || !state().routeLocation;
-  const paneScroll = pageProps.page.historyEntries && createActivityPaneScroll();
   const presence = () => projectPresencePayload(state().presencePayload).users;
   const sessionHost = () => ({
     agentsList: pageProps.page.agents.read().agentsList,
@@ -69,6 +67,7 @@ export function ActivityPageView(pageProps: { page: ActivityPageState }) {
     setPresentationTime(Date.now()),
   );
   onSettled(() => {
+    const paneScroll = pageProps.page.paneScroll;
     const stopScroll = paneScroll
       ? pageProps.page.historyEntries?.subscribeBeforeNavigation(paneScroll.beforeNavigation)
       : undefined;
@@ -122,7 +121,7 @@ export function ActivityPageView(pageProps: { page: ActivityPageState }) {
           <Switch>
             <Match when={route()?.mode === "sessions"}>
               <SessionActivityView
-                paneScroll={paneScroll}
+                paneScroll={pageProps.page.paneScroll}
                 expandedAutomationDays={expandedAutomationDays()}
                 filters={{
                   ...(sessionRoute()?.filters ?? {
@@ -202,7 +201,7 @@ export function ActivityPageView(pageProps: { page: ActivityPageState }) {
             <Match when={route()?.mode === "live"}>
               <div id="activity-live-panel">
                 <CurrentWork
-                  paneScroll={paneScroll}
+                  paneScroll={pageProps.page.paneScroll}
                   agents={pageProps.page.agents.read().agentsList?.agents}
                   basePath={state().context.basePath}
                   fallbackAgentId={resolveUiDefaultAgentId(sessionHost())}

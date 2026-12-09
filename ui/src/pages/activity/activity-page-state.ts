@@ -14,6 +14,7 @@ import { canCallGatewayMethod, isGatewayMethodAdvertised } from "../../lib/gatew
 import { projectPresencePayload } from "../../lib/presence-users.ts";
 import { projectOwner, projectMutableSource } from "../../lib/reactive/projection.ts";
 import { readSessionChangedEvent } from "../../lib/sessions/reconcile.ts";
+import { createActivityPaneScroll } from "./activity-pane-scroll.ts";
 import {
   activityRunInspectorSearch,
   mergeDecisionPage,
@@ -379,6 +380,9 @@ export function createActivityPageState(context: ApplicationContext) {
   return {
     agents: projectOwner(context.agents, (source) => source.state),
     historyEntries: context.historyEntries,
+    paneScroll:
+      context.historyEntries &&
+      createActivityPaneScroll(context.historyEntries, context.lifecycleAbortSignal),
     read: projection.read,
     revision: projection.revision,
     subscribe: projection.subscribe,
