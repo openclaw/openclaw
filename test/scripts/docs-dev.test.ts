@@ -56,6 +56,7 @@ it.each<[NodeJS.Platform, string[], string | null]>([
   ["win32", ["missing", "3"], "python"],
   ["win32", ["missing", "2", "3"], "python3"],
   ["darwin", ["3\n"], "python3"],
+  ["linux", ["2\n"], null],
   ["win32", ["2\n", "2\n", "2\n"], null],
 ])("requires Python 3 on %s with probes %j", (platform, versions, command) => {
   const remainingVersions = [...versions];
@@ -71,12 +72,14 @@ it.each<[NodeJS.Platform, string[], string | null]>([
     });
   } else {
     expect(() => resolvePreviewPython(platform, probe)).toThrow("Python 3 is required");
-    expect(probe).toHaveBeenCalledTimes(3);
   }
-  expect(probe.mock.calls.map((call) => call[0])).toEqual(
-    (platform === "win32" ? ["py", "python", "python3"] : ["python3"]).slice(
-      0,
-      probe.mock.calls.length,
-    ),
+  const candidates = platform === "win32" ? ["py", "python", "python3"] : ["python3"];
+  expect(probe.mock.calls).toEqual(
+    candidates
+      .slice(0, versions.length)
+      .map((candidate) => [
+        candidate,
+        [...(candidate === "py" ? ["-3"] : []), "-c", "import sys; print(sys.version_info[0])"],
+      ]),
   );
 });

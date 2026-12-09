@@ -1,6 +1,5 @@
 import { spawnSync } from "node:child_process";
 
-// Windows Python installers expose different launchers; never accept Python 2.
 export function resolvePreviewPython(
   platform = process.platform,
   probe = (command, args) => spawnSync(command, args, { encoding: "utf8", timeout: 5_000 }),
