@@ -401,7 +401,11 @@ it("pins a dashboard to the sidebar rail from its card menu and unpins it again"
   const context = pageContext({});
   context.navigation.update({ sidebarEntries: ["route:usage"] });
   const key = "agent:main:dashboard:release";
-  const { container } = await mountDashboard(context, routeData(row(key, "Release health")));
+  const otherKey = "agent:main:dashboard:other-release";
+  const { container } = await mountDashboard(
+    context,
+    routeData(row(key, "Release health"), row(otherKey, "Release health")),
+  );
   flush();
   const trigger = container.querySelector<HTMLButtonElement>(
     `[data-dashboard-session="${key}"] button[aria-label="Dashboard actions"]`,
@@ -420,6 +424,12 @@ it("pins a dashboard to the sidebar rail from its card menu and unpins it again"
     "route:usage",
     `session-rail:${key}`,
   ]);
+  expect(trigger.getAttribute("aria-description")).toBe("Pinned to the sidebar in this browser");
+  const otherTrigger = container.querySelector<HTMLButtonElement>(
+    `[data-dashboard-session="${otherKey}"] button[aria-label="Dashboard actions"]`,
+  )!;
+  expect(otherTrigger.getAttribute("aria-description")).toBeNull();
   await choose("Unpin from the sidebar");
   expect(context.navigation.snapshot.sidebarEntries).toEqual(["route:usage"]);
+  expect(trigger.getAttribute("aria-description")).toBeNull();
 });

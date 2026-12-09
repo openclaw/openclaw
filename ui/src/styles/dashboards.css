@@ -340,7 +340,7 @@
 .dashboard-row__main {
   display: grid;
   /* The last track keeps the actions menu, which sits outside the link, clear of the time. */
-  grid-template-columns: 76px minmax(0, 1fr) 200px 150px 28px;
+  grid-template-columns: 76px minmax(0, 1fr) 200px 150px var(--dashboard-pinned-action-width);
   gap: var(--space-4);
   align-items: center;
   height: 64px;
@@ -665,6 +665,7 @@
 /* The actions menu sits outside the entry's link, over its end. */
 .dashboard-card,
 .dashboard-row {
+  --dashboard-pinned-action-width: 48px;
   position: relative;
 }
 
@@ -685,7 +686,8 @@
 }
 
 .dashboard-card:hover .dashboard-card__actions,
-.dashboard-card__actions:focus-within {
+.dashboard-card__actions:focus-within,
+.dashboard-card__actions.dashboard-entry__actions--pinned {
   opacity: 1;
 }
 
@@ -693,6 +695,19 @@
   top: 50%;
   inset-inline-end: 0;
   transform: translateY(-50%);
+}
+
+.oc-icon-button.dashboard-entry__action-trigger--pinned {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  inline-size: var(--dashboard-pinned-action-width);
+  column-gap: var(--space-1);
+}
+
+.dashboard-entry__pin {
+  display: inline-flex;
+  color: var(--accent);
 }
 
 /* No dashboards yet: a sample dashboard over the title, description and action. */
@@ -916,7 +931,7 @@
   }
   /* Title and meta sit close; rows breathe between each other. */
   .dashboard-row__main {
-    grid-template-columns: 64px minmax(0, 1fr) auto 28px;
+    grid-template-columns: 64px minmax(0, 1fr) auto var(--dashboard-pinned-action-width);
     grid-template-areas:
       "thumb title title ."
       "thumb author updated .";

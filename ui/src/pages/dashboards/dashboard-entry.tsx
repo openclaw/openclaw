@@ -134,12 +134,27 @@ function DashboardActions(props: {
     <Menu
       lazy="while-open"
       id={id}
-      class={props.class}
+      class={[props.class, { "dashboard-entry__actions--pinned": props.pinned }]}
       placement="bottom-end"
       label={t("dashboardsPage.actions")}
-      triggerClass={iconButtonClass({ size: 28 })}
-      triggerAttributes={{ title: t("dashboardsPage.actions") }}
-      trigger={<Icon name="moreHorizontal" />}
+      triggerClass={[
+        iconButtonClass({ size: 28 }),
+        { "dashboard-entry__action-trigger--pinned": props.pinned },
+      ]}
+      triggerAttributes={{
+        title: t(props.pinned ? "dashboardsPage.pinnedInBrowser" : "dashboardsPage.actions"),
+        "aria-description": props.pinned ? t("dashboardsPage.pinnedInBrowser") : undefined,
+      }}
+      trigger={
+        <>
+          <Show when={props.pinned}>
+            <span class="dashboard-entry__pin" aria-hidden="true">
+              <Icon name="pin" />
+            </span>
+          </Show>
+          <Icon name="moreHorizontal" />
+        </>
+      }
       items={items()}
       onSelect={(item) => {
         if (item.id === "pin") {
