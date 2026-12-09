@@ -1,5 +1,6 @@
 import { type ChannelId, listChannelPlugins } from "../channels/plugins/index.js";
 import type { AnyChannelPlugin as ChannelPlugin } from "../channels/plugins/types.plugin.js";
+import { GATEWAY_CONFIG_SELECTION_ENV_KEYS } from "../config/gateway-env-selection.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import type { PluginLifecycleReason } from "../plugins/lifecycle.js";
 import { getActivePluginRegistry, getActivePluginRegistryVersion } from "../plugins/runtime.js";
@@ -88,6 +89,13 @@ type GatewayReloadPlanOptions = {
 
 const PLUGIN_INSTALL_TIMESTAMP_KEYS = ["installedAt", "resolvedAt"] as const;
 const AUTH_CREDENTIAL_PATHS = ["gateway.auth.token", "gateway.auth.password"];
+const RESTART_REQUIRED_CONFIG_ENV_KEYS: ReadonlySet<string> = new Set([
+  ...GATEWAY_CONFIG_SELECTION_ENV_KEYS,
+  "OPENCLAW_GATEWAY_PORT",
+  "OPENCLAW_GATEWAY_TOKEN",
+  "OPENCLAW_GATEWAY_PASSWORD",
+  "OPENCLAW_SKIP_CANVAS_HOST",
+]);
 const SHARED_CHANNEL_PREFIXES = [
   "agents.defaults.mediaMaxMb",
   "channels.defaults",
@@ -145,9 +153,18 @@ const AGENT_ROSTER_RELOAD_ACTIONS: readonly ReloadAction[] = [
 const CORE_RELOAD_POLICIES: ReloadPolicy[] = [
   { prefixes: ["gateway.remote", "gateway.reload"], kind: "none" },
   {
-    prefixes: [...AUTH_CREDENTIAL_PATHS, "mcp.apps", "secrets.egressProxy", "gateway.portals"],
+    prefixes: [
+      ...AUTH_CREDENTIAL_PATHS,
+      "env.shellEnv",
+      "mcp.apps",
+      "secrets.egressProxy",
+      "gateway.portals",
+    ],
     kind: "restart",
   },
+  // Ordinary config env vars publish atomically during hot reload; startup-only
+  // and process-selector keys are still routed to restart in matchRule.
+  { prefixes: ["env", "env.vars.*"], kind: "hot" },
   // Gateway tools capture this deployment policy when they are assembled.
   { prefixes: ["tools.gatewayPolicy"], kind: "restart" },
   {
@@ -403,7 +420,27 @@ export function listConfigReloadRefinementPrefixes(): string[] {
   return getReloadPolicyCatalog().refinementPrefixes;
 }
 
+function extractRestartRequiredConfigEnvKey(path: string): string | undefined {
+  if (path.startsWith("env.vars.")) {
+    const key = path.slice("env.vars.".length);
+    return key && !key.includes(".") && RESTART_REQUIRED_CONFIG_ENV_KEYS.has(key.toUpperCase())
+      ? key
+      : undefined;
+  }
+  if (path.startsWith("env.")) {
+    const key = path.slice("env.".length);
+    if (key === "vars" || key === "shellEnv" || key.includes(".")) {
+      return undefined;
+    }
+    return RESTART_REQUIRED_CONFIG_ENV_KEYS.has(key.toUpperCase()) ? key : undefined;
+  }
+  return undefined;
+}
+
 function matchRule(path: string): ReloadRule | undefined {
+  if (extractRestartRequiredConfigEnvKey(path)) {
+    return { prefix: path, kind: "restart" };
+  }
   return getReloadPolicyCatalog().rules.find(({ prefix }) => matchesReloadPrefix(path, prefix));
 }
 

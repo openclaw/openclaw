@@ -264,12 +264,23 @@ describe("Gateway core reload policy", () => {
       "discovery.wideArea.domain",
       "security.unknownPolicy",
       "secrets.egressProxy.enabled",
+      "env.shellEnv.enabled",
+      "env.vars.OPENCLAW_STATE_DIR",
+      "env.vars.openclaw_state_dir",
+      "env.vars.OPENCLAW_GATEWAY_PORT",
+      "env.vars.OPENCLAW_GATEWAY_TOKEN",
+      "env.vars.OPENCLAW_GATEWAY_PASSWORD",
+      "env.vars.OPENCLAW_SKIP_CANVAS_HOST",
+      "env.OPENCLAW_STATE_DIR",
     ].map((path) => ({ path, restart: true })),
     ...[
       "tools.codeMode.enabled",
       "gateway.controlUi.experimental.customPlugins",
       "gateway.controlUi.experimental.templates",
       "gateway.controlUi.experimental.chatBubbles",
+      "env.vars.OPENROUTER_API_KEY",
+      "env.vars.OPENAI_API_KEY",
+      "env.OPENROUTER_API_KEY",
     ].map((path) => ({
       path,
       restart: false,
@@ -281,6 +292,40 @@ describe("Gateway core reload policy", () => {
     expect(plan.restartReasons).toEqual(restart ? [path] : []);
     expect(plan.hotReasons).toEqual(restart ? [] : [path]);
     expect(resolveConfigReloadMetadata(path).kind).toBe(restart ? "restart" : "hot");
+  });
+
+  it("refines newly added and removed env.vars entries down to individual keys", () => {
+    const refinementPrefixes = listConfigReloadRefinementPrefixes();
+    const withProviderKey: OpenClawConfig = {
+      env: { vars: { OPENROUTER_API_KEY: "sk-or-test" } },
+    };
+    const addedHotPaths = diffGatewayReloadPaths({}, withProviderKey, refinementPrefixes);
+    expect(addedHotPaths).toEqual(["env.vars.OPENROUTER_API_KEY"]);
+    expect(buildGatewayReloadPlan(addedHotPaths)).toMatchObject({
+      restartGateway: false,
+      hotReasons: ["env.vars.OPENROUTER_API_KEY"],
+    });
+
+    const removedHotPaths = diffGatewayReloadPaths(withProviderKey, {}, refinementPrefixes);
+    expect(removedHotPaths).toEqual(["env.vars.OPENROUTER_API_KEY"]);
+    expect(buildGatewayReloadPlan(removedHotPaths)).toMatchObject({
+      restartGateway: false,
+      hotReasons: ["env.vars.OPENROUTER_API_KEY"],
+    });
+
+    const withSelectorKey: OpenClawConfig = {
+      env: { vars: { OPENROUTER_API_KEY: "sk-or-test", OPENCLAW_STATE_DIR: "/tmp/other" } },
+    };
+    const addedRestartPaths = diffGatewayReloadPaths({}, withSelectorKey, refinementPrefixes);
+    expect(addedRestartPaths).toEqual([
+      "env.vars.OPENROUTER_API_KEY",
+      "env.vars.OPENCLAW_STATE_DIR",
+    ]);
+    expect(buildGatewayReloadPlan(addedRestartPaths)).toMatchObject({
+      restartGateway: true,
+      restartReasons: ["env.vars.OPENCLAW_STATE_DIR"],
+      hotReasons: ["env.vars.OPENROUTER_API_KEY"],
+    });
   });
 });
 
