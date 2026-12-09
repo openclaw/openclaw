@@ -135,6 +135,23 @@ describe("CI automation popup scope", () => {
     await waitForSolid(() => expect(h.root.textContent).not.toContain(blocked));
     expect(h.checkbox().checked).toBe(true);
   });
+  it("announces the Monitoring read until the inventory is ready", async () => {
+    const read = createDeferred<ReturnType<typeof inventory>>();
+    h.read = read.promise;
+    h.element.menuPresentation = true;
+    await h.open(false);
+    await waitForSolid(() => {
+      expect(h.calls("cron.list")).toHaveLength(1);
+      expect(h.root.querySelector("fieldset")?.disabled).toBe(true);
+      expect(h.root.querySelector('[role="status"]')?.textContent).toBe("Loading…");
+    });
+    read.resolve(inventory([]));
+    await waitForSolid(() => {
+      expect(h.root.querySelector("fieldset")?.disabled).toBe(false);
+      expect(h.root.querySelector('[role="status"]')).toBeNull();
+    });
+  });
+
   it("keeps controls disabled through an initial read failure and enables an empty retry", async () => {
     const read = createDeferred<ReturnType<typeof inventory>>();
     h.read = read.promise;
