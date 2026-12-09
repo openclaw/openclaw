@@ -860,7 +860,11 @@ mod tests {
     fn saved_ssh_targets_reopen_with_the_original_host_and_port() {
         for (target, host, port) in [
             ("operator@studio.example", "operator@studio.example", None),
-            ("operator@studio.example:22", "operator@studio.example", Some(22)),
+            (
+                "operator@studio.example:22",
+                "operator@studio.example",
+                Some(22),
+            ),
             (
                 "operator@studio.example:2200",
                 "operator@studio.example",
