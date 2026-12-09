@@ -16,13 +16,13 @@ it.each([
     kind: "error",
     reason: "The account has no available credits.",
     feedback:
-      "API key saved, but setup reported a billing issue. The account has no available credits.",
+      "API key saved, but setup reported a billing issue. The account has no available credits. Check the provider’s billing or quota, then save again.",
   },
   {
     status: "auth",
     kind: "error",
     reason: "The provider rejected this credential.",
-    feedback: "API key saved, but OpenClaw couldn’t verify access.",
+    feedback: "The provider didn’t accept this key. Enter a different one.",
   },
   {
     status: "timeout",

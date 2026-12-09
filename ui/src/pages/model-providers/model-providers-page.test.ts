@@ -495,7 +495,7 @@ describe("ModelProvidersPage agent scope", () => {
 
   it.each([
     ["billing", "Check the provider’s billing or quota"],
-    ["auth", "API key saved, but OpenClaw couldn’t verify access."],
+    ["auth", "The provider didn’t accept this key. Enter a different one."],
   ] as const)("keeps saved-key feedback specific to %s", async (status, feedback) => {
     const { context, request } = createHarness("main");
     const page = appendPage(context);

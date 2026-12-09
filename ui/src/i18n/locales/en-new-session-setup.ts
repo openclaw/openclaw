@@ -129,7 +129,7 @@ const enNewSessionSetup = {
     browserUse: "Use this folder",
     browserEmpty: "No subfolders yet.",
     browserNoMatches: "No folders match your search.",
-    browserLoadFailed: "Couldn’t show the folder’s contents.",
+    browserLoadFailed: "Couldn’t show the folder’s contents. Enter the folder path again.",
     hiddenFolder: "Hidden folder",
     worktreeUnavailable: "A new worktree isn’t available for this workspace.",
     worktreeBaseRef: "From",
@@ -154,7 +154,8 @@ const enNewSessionSetup = {
     nativeTerminalHintTooltip:
       "Opens the native CLI on the selected device with its own account and settings—not an OpenClaw session.",
     chooseNativeHost: "Choose a device for the native CLI",
-    nativeHostsUnavailable: "No devices are listed for this CLI.",
+    nativeHostsUnavailable:
+      "No devices are listed for this CLI. Install it on the Gateway host or connect a device with CLI access, then reconnect to the Gateway.",
     nativeTerminalPrompt: "What should the CLI agent do first? (optional)",
     terminalNodeFolder: "Existing absolute folder on this device",
     terminalAttachmentsUnsupported: "Remove any attached files to start in terminal.",

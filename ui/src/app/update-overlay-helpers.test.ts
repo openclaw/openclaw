@@ -213,6 +213,26 @@ describe("update status localization", () => {
     });
   });
 
+  it.each([
+    [
+      "doctor-failed",
+      "The Doctor step failed. Run `openclaw doctor --non-interactive`, then retry.",
+    ],
+    [
+      "restart-revision-mismatch",
+      "The Gateway is running a different Git commit. Check the service install root and retry.",
+    ],
+    [
+      "restart-revision-unavailable",
+      "OpenClaw couldn’t identify the Gateway’s Git commit. Check the service install root and logs before retrying.",
+    ],
+  ])("gives recovery guidance for a recorded %s without a detailed cause", (reason, guidance) => {
+    expect(resolveUpdateStatusBanner({ status: "error", reason })).toEqual({
+      tone: "danger",
+      text: `Couldn’t update OpenClaw. ${reason}. ${guidance}`,
+    });
+  });
+
   it("projects the recorded update attempt without inferring from localized text", () => {
     const projected = projectUpdateStatusResponse(
       {

@@ -128,7 +128,7 @@ describe("Browser panel downloads", () => {
       await panel.download.save();
       expect(downloads).toEqual([]);
       expect(panel.errorText).toBe(
-        `Couldn’t confirm the file was saved.\n${failure === "HTTP" ? "HTTP 403" : "Failed to fetch"}`,
+        `Couldn’t confirm the file was saved. Try again.\n${failure === "HTTP" ? "HTTP 403" : "Failed to fetch"}`,
       );
       expect(panel.download.available).toBe(true);
       await panel.download.save();

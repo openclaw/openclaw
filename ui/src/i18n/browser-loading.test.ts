@@ -58,7 +58,7 @@ describe("Browser English loading", () => {
         "I annotated the page at https://example.com — the attached screenshot shows my markup.",
       );
       expect(manager.t("browser.errors.downloadFailed", { error: "HTTP 403" })).toBe(
-        "Couldn’t confirm the file was saved.\nHTTP 403",
+        "Couldn’t confirm the file was saved. Try again.\nHTTP 403",
       );
     },
   );

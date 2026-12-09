@@ -747,7 +747,7 @@ it.each([
       },
     });
     const { container } = mountConfigPage(context, { pageId });
-    const message = "OpenClaw can’t show these settings here.";
+    const message = "These settings require Gateway admin access. Ask an admin for help.";
     if (managed) {
       await waitForSolid(() => expect(container.textContent).toContain(message));
     } else {

@@ -631,14 +631,15 @@ const startupEnglish = {
       restartUnhealthy:
         "OpenClaw couldn’t verify that the expected Gateway was running and healthy. To check its current status, run `openclaw gateway status --deep` on the computer running OpenClaw.",
       restartRevisionMismatch:
-        "The Gateway is running a different Git commit than the update selected.",
-      restartRevisionUnavailable: "OpenClaw couldn’t tell which Git commit the Gateway is running.",
+        "The Gateway is running a different Git commit. Check the service install root and retry.",
+      restartRevisionUnavailable:
+        "OpenClaw couldn’t identify the Gateway’s Git commit. Check the service install root and logs before retrying.",
       alreadyCurrent: "This checkout is already at its tracked upstream revision.",
       managedServiceHandoffAlreadyRunning:
         "Another managed update is already running. Wait for it to complete, then refresh update status.",
       managedServiceHandoffUnavailable:
         "Stop the foreground Gateway, run `openclaw update`, then launch it again. For automatic updates, install a managed Gateway service.",
-      doctorFailed: "The Doctor step failed.",
+      doctorFailed: "The Doctor step failed. Run `openclaw doctor --non-interactive`, then retry.",
       managedServiceHandoffFailed:
         "The update helper stopped before finishing. Run `openclaw update` in the terminal to see why.",
       managedServiceHandoffSpawnFailed:

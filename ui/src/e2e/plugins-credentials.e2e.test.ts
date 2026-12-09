@@ -133,7 +133,9 @@ suite.define(() => {
           await page.goto(`${suite.server.baseUrl}settings/plugins/workboard?view=settings`);
           if (readOnly) {
             // A read-scope config.get carries no plugin config, so no credential form of defaults.
-            await page.getByText("OpenClaw can’t show these settings here.").waitFor();
+            await page
+              .getByText("These settings require Gateway admin access. Ask an admin for help.")
+              .waitFor();
             expect(await page.locator("openclaw-plugin-settings-editor").count()).toBe(0);
             expect(await gateway.getRequests("plugins.credentials.inspect")).toHaveLength(0);
             expect(await gateway.getRequests("config.set")).toHaveLength(0);
