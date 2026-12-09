@@ -12,10 +12,14 @@ What a Slack conversation looks like while OpenClaw works, and how commands reac
 
 ## Edits to queued DMs
 
-When a DM is waiting behind another turn, OpenClaw reads that message again just
-before starting it. An edit made before that read is used for both the model input
-and the conversation history. Editing a turn that has already started does not
-rewrite it. Prepared attachments and media stay unchanged.
+When ordinary DM text is waiting behind another turn, OpenClaw reads that message
+again just before starting it. An edit made before that read is used for both the
+model input and the conversation history. Editing a turn that has already started
+does not rewrite it. Prepared attachments and media stay unchanged.
+
+Messages starting with a command, such as `/think`, still use the text they had
+when queued. Editing one of those waiting command messages does not update that
+turn.
 
 This adds one exact-message Slack history or replies request per queued source
 message, including each message in an inbound batch. Read failures use the existing
