@@ -5,8 +5,8 @@ import type {
   ChatSteerResult,
 } from "../../../../packages/gateway-protocol/src/schema/logs-chat.js";
 import type { GatewayBrowserClient } from "../../api/gateway.ts";
+import { retryControlUiImport } from "../../app/stale-chunk-reload.ts";
 import { t } from "../../i18n/index.ts";
-import { registerChatComposerEnglish } from "../../i18n/locales/en-chat-composer.ts";
 import { copyToClipboard } from "../../lib/clipboard.ts";
 import { resolveUiSelectedSessionAgentId } from "../../lib/sessions/session-key.ts";
 import { setChatError } from "./chat-history-state.ts";
@@ -31,8 +31,6 @@ import {
 } from "./chat-queue.ts";
 import type { ChatState } from "./chat-state-contract.ts";
 
-registerChatComposerEnglish();
-
 export async function executePendingInputAction(
   {
     state,
@@ -53,6 +51,13 @@ export async function executePendingInputAction(
 ): Promise<void> {
   const scope = { sessionKey: view.sessionKey, agentId: view.agentId };
   if (action.kind === "steer-queued") {
+    const { registerChatCommandResultsEnglish } = await retryControlUiImport(
+      () => import("../../i18n/locales/en-chat-command-results.ts"),
+    );
+    if (!current()) {
+      return;
+    }
+    registerChatCommandResultsEnglish();
     const input = view.queuedInputs.find(
       (item) => item.id === action.inputId && item.queued && item.state === "queued",
     );

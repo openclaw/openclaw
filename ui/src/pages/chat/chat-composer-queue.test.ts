@@ -1,6 +1,8 @@
 /* @vitest-environment jsdom */
 
 import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
+import { createDeferred } from "../../../../test/helpers/promise.js";
+import * as chunkImports from "../../app/stale-chunk-reload.ts";
 import { i18n, t } from "../../i18n/index.ts";
 import type { HumanMention } from "../../lib/chat/chat-types.ts";
 import { replaceSlashCommands, SLASH_COMMANDS } from "../../lib/chat/commands.ts";
@@ -164,6 +166,40 @@ describe("chat composer steering queue", () => {
     expect(rows.map((row) => row.getAttribute("data-chat-queue-item"))).toEqual(["failed", "held"]);
     expect(rows[0]?.classList.contains("chat-queue__item--failed")).toBe(true);
     expect(text(rows[0], "error .chat-queue__badge")).toBe(t("common.failed"));
+  });
+
+  it("keeps a queued retry scoped while its result catalog loads", async () => {
+    const loaded = createDeferred<void>();
+    const release = createDeferred<void>();
+    onTestFinished(() => release.resolve());
+    vi.spyOn(chunkImports, "retryControlUiImport").mockImplementation(async (load) => {
+      const module = await load();
+      if (module && typeof module === "object" && "registerChatCommandResultsEnglish" in module) {
+        loaded.resolve();
+        await release.promise;
+      }
+      return module;
+    });
+    const queued = { ...input, state: "queued" as const, queued: true as const };
+    const host = makeChatPageHost({
+      sessionKey,
+      currentSessionId: sessionId,
+      chatMessage: "Unsent draft",
+      requestHandlers: {},
+    });
+    applyChatPendingInputs(host, { items: [queued], total: 1, queuedCount: 1 });
+    const view = getChatPendingInputs(host)!;
+    const retry = host.steerQueuedChatMessage(`pending-input:${input.id}`);
+    await loaded.promise;
+    expect(host.request).not.toHaveBeenCalled();
+    expect(view.queuedInputs).toEqual([queued]);
+    expect(host.chatMessage).toBe("Unsent draft");
+    host.sessionKey = "agent:main:other";
+    release.resolve();
+    await retry;
+    expect(host.request).not.toHaveBeenCalled();
+    expect(view.queuedInputs).toEqual([queued]);
+    expect(host.chatMessage).toBe("Unsent draft");
   });
 
   it("steers the original server input and preserves its queue on refusal", async () => {
