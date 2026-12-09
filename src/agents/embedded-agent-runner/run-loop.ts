@@ -494,12 +494,28 @@ export async function runPreparedEmbeddedLoop(
           runtimeAuthRetry,
           codexAppServerRecoveryRetryAvailable,
           codexAppServerRecoveryRetries,
+          preparedRuntimeSupersededRetries: refresh.supersededRuntimeRetries,
           lastRetryFailoverReason,
           traceAttempts,
           sessionAgentId,
         });
         if (recovery.action === "complete") {
           return providerReview.finish(recovery.result);
+        }
+        if (recovery.action === "refresh_runtime") {
+          const supersededContinuation = refresh.continueAfterSupersededRuntime(
+            normalization,
+            assertAdmittedActive,
+            turnTaintState.isTainted,
+            {
+              continueFromTranscript:
+                sessionPromptState.activePrompt.persisted &&
+                params.modelRun !== true &&
+                params.promptMode !== "none",
+              includeToolFailureInstruction: Boolean(attempt.lastToolError),
+            },
+          );
+          return providerReview.finish(supersededContinuation);
         }
         if (recovery.action === "retry") {
           authRetryPending = recovery.authRetryPending;
