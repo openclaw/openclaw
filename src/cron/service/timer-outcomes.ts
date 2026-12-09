@@ -239,9 +239,10 @@ export function applyJobResult(
     result.status === "ok"
       ? result.nextCheck
       : undefined;
-  const restartRetryAtMs = result.interruptedByRestart
-    ? resolveCronRestartRetryAtMs(job, result.startedAt, result.endedAt)
-    : undefined;
+  const restartRetryAtMs =
+    opts.scheduleMode !== "preserve" && result.interruptedByRestart
+      ? resolveCronRestartRetryAtMs(job, result.startedAt, result.endedAt)
+      : undefined;
   // Authored completion includes intentional silence and the admitted best-effort policy.
   const shouldDelete =
     ownsSchedule &&
@@ -261,7 +262,14 @@ export function applyJobResult(
     const nextRunAtMs = job.state.autoDisabled ? undefined : opts.replaySchedule?.nextRunAtMs;
     job.state.nextRunAtMs = nextRunAtMs === undefined ? undefined : scheduleNextRun(nextRunAtMs);
   };
+  let sameOccurrence =
+    !ownsSchedule ||
+    preserveOneShotSchedule ||
+    (opts.scheduleMode === "preserve" && !isOneShotSchedule);
   const finish = () => {
+    if (!sameOccurrence) {
+      delete job.state.restartRetryConsumed;
+    }
     if (opts.replaySchedule && job.schedule.kind !== "at") {
       applyReplaySchedule();
     }
@@ -364,7 +372,22 @@ export function applyJobResult(
       job.enabled = job.state.nextRunAtMs !== undefined;
     } else if (restartRetryAtMs !== undefined) {
       job.state.nextRunAtMs = restartRetryAtMs;
-      job.state.startupCatchupAtMs = job.state.nextRunAtMs;
+      job.state.startupCatchupAtMs = restartRetryAtMs;
+      job.state.restartRetryConsumed = true;
+      sameOccurrence = true;
+    } else if (
+      opts.scheduleMode !== "preserve" &&
+      result.interruptedByRestart &&
+      (job.state.restartRetryConsumed || job.restartRetry === "none") &&
+      isJobEnabled(job)
+    ) {
+      if (job.schedule.kind === "at") {
+        job.enabled = false;
+        job.state.oneShotEnded = true;
+        job.state.nextRunAtMs = undefined;
+      } else {
+        scheduleNextRun(computeNaturalNext(true));
+      }
     } else if (oneShotNextCheck) {
       // The same definition, tool cap, and private source own the next occurrence;
       // only its runtime deadline changes. Existing cadence provenance survives restart.
@@ -387,6 +410,7 @@ export function applyJobResult(
         if (retryDecision.retryable && retryDecision.backoffMs !== undefined) {
           const backoffAtMs = result.endedAt + retryDecision.backoffMs;
           if (scheduleNextRun(Math.max(backoffAtMs, retryFloorMs)) !== undefined) {
+            sameOccurrence = true;
             // A long provider reset must not hide the failure while the job waits.
             pendingTransientRetry =
               retryFloorMs <= backoffAtMs &&
@@ -517,6 +541,7 @@ export function applyJobResult(
             return finish();
           }
           if (retryNextRunAtMs < normalNext) {
+            sameOccurrence = true;
             pendingTransientRetry = holdsForRetry;
             state.deps.log.info(
               {
@@ -693,6 +718,7 @@ export function applyTriggerNoFireResult(
         : previousForcePreservedNextRunAtMs;
     return;
   }
+  delete job.state.restartRetryConsumed;
   job.state.pacedNextRunAtMs = undefined;
   job.state.forcePreservedNextRunAtMs = undefined;
   try {

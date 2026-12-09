@@ -34,6 +34,7 @@ import {
   normalizeStreamScheduleBounds,
   resolveFirstTriggerCheckAtMs,
   resolveEveryAnchorMs,
+  supportsCronRestartRetry,
 } from "./jobs-scheduling.js";
 import { reconcileToolsAllowAuthority } from "./jobs-tool-policy.js";
 import {
@@ -135,6 +136,14 @@ function validateFullJob(
   context: JobValidationContext,
   configuredChannels?: readonly string[],
 ) {
+  if (
+    job.restartRetry !== undefined &&
+    (!["once", "none"].includes(job.restartRetry) || !supportsCronRestartRetry(job))
+  ) {
+    throw new Error(
+      'cron restartRetry requires "once" or "none" on a non-plugin time-scheduled agent turn',
+    );
+  }
   const cronConfig = context.cronConfig;
   const triggerTouched =
     context.kind === "create"
@@ -269,6 +278,7 @@ export function createJob(
     schedule,
     ...(input.pacing !== undefined ? { pacing: structuredClone(input.pacing) } : {}),
     ...(input.activeHours !== undefined ? { activeHours: structuredClone(input.activeHours) } : {}),
+    ...(input.restartRetry !== undefined ? { restartRetry: input.restartRetry } : {}),
     ...(input.idleOnly !== undefined ? { idleOnly: input.idleOnly } : {}),
     ...(input.cyberAccessProgram !== undefined
       ? { cyberAccessProgram: input.cyberAccessProgram }
@@ -410,6 +420,13 @@ export function applyJobPatch(
       delete job.cyberAccessProgram;
     } else {
       job.cyberAccessProgram = patch.cyberAccessProgram;
+    }
+  }
+  if ("restartRetry" in patch) {
+    if (patch.restartRetry == null) {
+      delete job.restartRetry;
+    } else {
+      job.restartRetry = patch.restartRetry;
     }
   }
   if ("idleOnly" in patch) {
@@ -614,6 +631,11 @@ export function applyDeclarativeJobSpec(
     job.cyberAccessProgram = input.cyberAccessProgram;
   } else {
     delete job.cyberAccessProgram;
+  }
+  if (input.restartRetry === undefined) {
+    delete job.restartRetry;
+  } else {
+    job.restartRetry = input.restartRetry;
   }
   if (input.idleOnly !== undefined) {
     job.idleOnly = input.idleOnly;

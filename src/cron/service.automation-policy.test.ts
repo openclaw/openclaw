@@ -17,6 +17,7 @@ import { loadCronStore } from "./store.js";
 const { makeStorePath } = createCronStoreHarness({ prefix: "cron-automation-policy-" });
 const prompt = " \tReview the checklist.\r\n  Keep authored spacing.\n ";
 const policy = {
+  restartRetry: "once",
   activeHours: { start: "22:00", end: "07:00", timezone: "UTC" },
   idleOnly: true,
   payload: { kind: "agentTurn", message: prompt, skipIfScratchEmpty: true, includeReasoning: true },
@@ -60,6 +61,7 @@ it("persists and edits ordinary automation policy through the public Cron bounda
       const beforePolicyEdit = await reload();
       expect(beforePolicyEdit).toMatchObject(policy);
       const patch = normalizeCronJobPatch({
+        restartRetry: "none",
         activeHours: null,
         idleOnly: null,
         payload: { kind: "agentTurn", skipIfScratchEmpty: false, includeReasoning: false },
@@ -73,15 +75,31 @@ it("persists and edits ordinary automation policy through the public Cron bounda
       expect(edited).not.toHaveProperty("activeHours");
       expect(edited).not.toHaveProperty("idleOnly");
       expect(edited).toMatchObject({
+        restartRetry: "none",
         payload: { message: prompt, skipIfScratchEmpty: false, includeReasoning: false },
         delivery: { mode: "announce", channel: "telegram", to: "synthetic-owner" },
       });
+      expect(
+        validateCronUpdateParams({
+          id: job.id,
+          patch: normalizeCronJobPatch({ restartRetry: "always" }),
+        }),
+      ).toBe(false);
+      await expect(
+        cron.update(job.id, { payload: { kind: "systemEvent", text: "tick" } }),
+      ).rejects.toThrow("restartRetry");
       expect(edited.delivery).not.toHaveProperty("target");
       expect(edited.delivery).not.toHaveProperty("directPolicy");
       await expect(cron.update(job.id, { delivery: { target: "owner" } })).rejects.toThrow(
         "owner delivery cannot specify a recipient or thread",
       );
       expect((await reload()).configRevision).toBe(edited.configRevision);
+      const clear = normalizeCronJobPatch({ restartRetry: null });
+      assert(clear);
+      expect(clear).toEqual({ restartRetry: null });
+      expect(validateCronUpdateParams({ id: job.id, patch: clear })).toBe(true);
+      await cron.update(job.id, clear);
+      expect(await reload()).not.toHaveProperty("restartRetry");
     },
   );
 });

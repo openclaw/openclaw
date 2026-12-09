@@ -307,11 +307,13 @@ it("re-arms a restartable schedule onto the matching loaded plugin inside its cl
 });
 
 it.each([
-  ["is not replayed once its command may have started", true],
-  ["is retried once when it never reached its command", false],
-])("an occurrence interrupted by a restart %s", async (_label, started) => {
+  ["is not replayed once its command may have started", true, true],
+  ["is retried once when it never reached its command", false, true],
+  ["is not retried without restart continuity", false, false],
+] as const)("a restart-interrupted command %s", async (_label, started, survivesRestart) => {
+  const id = started ? "interrupted-started" : "interrupted-unstarted";
   const job = {
-    ...restartable(started ? "interrupted-started" : "interrupted-unstarted"),
+    ...(survivesRestart ? restartable(id) : commandJob("process-bound")),
     schedule: { kind: "every", everyMs: 60_000, anchorMs: now },
   } satisfies CronStoredJob;
   const host = restartedHost;
@@ -332,7 +334,7 @@ it.each([
   expect(recovered.state).toMatchObject({ pluginCommandRuns: 1 });
   expect(recovered.state.runningAtMs).toBeUndefined();
   const retryAtMs = recovered.state.startupCatchupAtMs;
-  if (started) {
+  if (started || !survivesRestart) {
     expect(retryAtMs).toBeUndefined();
     // It waits for the next regular slot instead.
     expect(recovered.state.nextRunAtMs).toBeGreaterThanOrEqual(now + 60_000);
@@ -346,6 +348,11 @@ it.each([
   const retried = await queue.drain([], 1, false, [host]);
   expect(retried.launches).toHaveLength(1);
   expect(retried.launches[0]?.job.state.pluginCommandRuns).toBe(2);
+  await queue.recover();
+  const afterRetry = (await queue.read()).jobs[0]!;
+  expect(afterRetry.state.startupCatchupAtMs).toBeUndefined();
+  expect(afterRetry.state.nextRunAtMs).toBeGreaterThanOrEqual(now + 60_000);
+  expect(afterRetry.state.pluginCommandRuns).toBe(2);
 });
 
 it("bounds active command schedules per plugin and parent; retired schedules do not count", async () => {

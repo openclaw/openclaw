@@ -399,7 +399,8 @@ function boundedCatchup(
         });
         if (
           wakeAtMs !== undefined &&
-          pendingOneShotFollowUpAtMs(job, resolveJobLastRunStatus(job)) !== undefined
+          (job.state.restartRetryConsumed ||
+            pendingOneShotFollowUpAtMs(job, resolveJobLastRunStatus(job)) !== undefined)
         ) {
           job.state.admissionDeferred = {
             reason: "Waiting after restart",

@@ -1428,6 +1428,21 @@
                   },
                   "type": "object"
                 },
+                "restartRetry": {
+                  "anyOf": [
+                    {
+                      "enum": [
+                        "once",
+                        "none"
+                      ],
+                      "type": "string"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ],
+                  "description": "Retry an interrupted time-scheduled agent turn once after a Gateway restart, or not at all. Null clears the saved policy on update."
+                },
                 "schedule": {
                   "additionalProperties": true,
                   "properties": {

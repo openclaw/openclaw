@@ -7,6 +7,7 @@ import { createCronExecutionId } from "../run-id.js";
 import { failureNotificationDeliveryFromJobState } from "../service/failure-alerts.js";
 import {
   isJobEnabled,
+  isRecurringTimeSchedule,
   recomputeJobNextRunAtMs,
   resolveCronRestartRetryAtMs,
 } from "../service/jobs-scheduling.js";
@@ -186,7 +187,11 @@ export function recoverCronJobInDatabase(
     receipt?.receiptId === pendingReceiptId &&
     receipt?.startedAtMs === runningAtMs &&
     !parseCronScheduledRunId(receipt.receiptId)
-      ? resolveForcePreservedOneShotAtMs(job)
+      ? isRecurringTimeSchedule(job.schedule) &&
+        job.state.restartRetryConsumed &&
+        receipt.configRevision === resolveCronJobConfigRevision(job)
+        ? job.state.nextRunAtMs
+        : resolveForcePreservedOneShotAtMs(job)
       : undefined;
   const finalized = task.finalized;
   const restored = finalized

@@ -488,6 +488,12 @@ function buildCronToolSchema(options?: CronToolSchemaOptions): TSchema {
               "Access for this scheduled agent turn: standard, daybreak_blue, or daybreak_red. Subject to current role and account grants at execution. Null clears the override.",
           }),
         ),
+        restartRetry: Type.Optional(
+          Type.Union([stringEnum(["once", "none"]), Type.Null()], {
+            description:
+              "Retry an interrupted time-scheduled agent turn once after a Gateway restart, or not at all. Null clears the saved policy on update.",
+          }),
+        ),
         idleOnly: Type.Optional(
           Type.Union([Type.Boolean(), Type.Null()], {
             description:

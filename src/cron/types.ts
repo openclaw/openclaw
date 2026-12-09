@@ -361,6 +361,7 @@ export type CronJobState = Omit<
   };
   /** Exact startup catch-up slot protected from future-slot repair across restarts. */
   startupCatchupAtMs?: number;
+  restartRetryConsumed?: true;
   /** Exact paced completion slot protected from future-slot repair until consumed. */
   pacedNextRunAtMs?: number;
   /** Exact occurrence retained across a manual run; authored one-shots survive pause. */
@@ -542,6 +543,7 @@ type CronJobStateInput = Partial<
     | "streamSourceIdentity"
     | "sourceIdentity"
     | "runningReceiptId"
+    | "restartRetryConsumed"
     | "conditionCheckReceiptId"
     | "runSlotWaitReceiptId"
     | "runSlotWaitProvider"
@@ -591,6 +593,7 @@ export type CronJobPatch = Partial<
     | "payloadSource"
     | "pacing"
     | "activeHours"
+    | "restartRetry"
     | "idleOnly"
     | "cyberAccessProgram"
     | "trigger"
@@ -599,6 +602,7 @@ export type CronJobPatch = Partial<
   displayName?: string | null;
   pacing?: CronPacing | null;
   activeHours?: CronActiveHours | null;
+  restartRetry?: CronJob["restartRetry"] | null;
   idleOnly?: boolean | null;
   cyberAccessProgram?: CronJob["cyberAccessProgram"] | null;
   trigger?: CronTrigger | null;

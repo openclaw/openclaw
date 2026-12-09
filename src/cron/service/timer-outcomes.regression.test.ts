@@ -205,6 +205,40 @@ it.each([
   },
 );
 
+it.each(["once", "none"] as const)(
+  "keeps independent recurring slots with restartRetry=%s",
+  (restartRetry) => {
+    const everyMs = 3_600_000;
+    const { job, apply } = outcomeFixture(startedAt, {
+      restartRetry,
+      schedule: { kind: "every", everyMs, anchorMs: startedAt },
+    });
+    for (const slot of [startedAt, startedAt + everyMs]) {
+      apply({ ...restartFailure(), startedAt: slot, endedAt: slot + 1 });
+      if (restartRetry === "once") {
+        const retry = slot + 30_001;
+        expect(job.state.nextRunAtMs).toBe(retry);
+        let attempt = retry;
+        if (slot === startedAt) {
+          apply({
+            status: "error",
+            error: "429 rate limit exceeded",
+            startedAt: retry,
+            endedAt: retry + 1,
+          });
+          const backoff = job.state.nextRunAtMs;
+          expect(backoff).toBeGreaterThan(retry);
+          expect(backoff).toBeLessThan(slot + everyMs);
+          attempt = backoff! + 5_000;
+          job.state.nextRunAtMs = attempt;
+        }
+        apply({ ...restartFailure(), startedAt: attempt, endedAt: attempt + 1 });
+      }
+      expect(job.state.nextRunAtMs).toBe(slot + everyMs);
+    }
+  },
+);
+
 it("holds a legacy two-second restart retry until the error backoff expires", () => {
   const { job, apply } = outcomeFixture(startedAt);
   apply(restartFailure());

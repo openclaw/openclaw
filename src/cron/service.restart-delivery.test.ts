@@ -23,6 +23,7 @@ import {
   advanceCronActiveJobGeneration,
   clearCronJobActive,
   markCronJobActive,
+  requestActiveCronJobCancellation,
 } from "./active-jobs.js";
 import { sendCronAnnouncePayloadStrict } from "./delivery.js";
 import { makeCronJob } from "./delivery.test-helpers.js";
@@ -288,6 +289,144 @@ it.for([
       if (outcome.status === "rejected") {
         throw outcome.reason;
       }
+    }
+  },
+);
+
+it.for([
+  ["omitted", undefined, 0, 2],
+  ["settled", "once", 0, 2],
+  ["cold original", "once", 1, 2],
+  ["cold replacement", "once", 2, 2],
+  ["settled none", "none", 0, 1],
+  ["cold none", "none", 1, 1],
+  ["explicit cancel", "once", 0, 1],
+  ["unattributed abort", "once", 0, 1],
+  ["settled in-flight edit", "once", 0, 1],
+  ["cold in-flight edit", "once", 1, 1],
+  ["changed definition", "once", 0, 1],
+  ["patch to none", "once", 0, 1],
+  ["manual before retry", "once", 0, 3],
+  ["provider backoff", "once", 0, 3],
+  ["cold provider backoff", "once", 3, 3],
+] as const)(
+  "bounds one-shot restart recovery: %s",
+  async ([scenario, restartRetry, coldAt, expectedRuns], { signal }) => {
+    const { storePath } = await makeStorePath();
+    const clock = createGatewaySchedulerClock(Date.now());
+    const entered = createDeferred();
+    const release = createDeferred();
+    const cancel = scenario === "explicit cancel";
+    const editInFlight = scenario.endsWith("in-flight edit");
+    const restart = scenario !== "unattributed abort";
+    const run = vi.fn(async () => {
+      if (scenario.includes("provider backoff") && run.mock.calls.length === 2) {
+        return { status: "error" as const, error: "429 rate limit exceeded" };
+      }
+      if (
+        run.mock.calls.length === coldAt ||
+        cancel ||
+        (editInFlight && run.mock.calls.length === 1)
+      ) {
+        entered.resolve();
+        await release.promise;
+      }
+      return {
+        status: "error" as const,
+        error: restart ? "Gateway restarting." : "Aborted",
+        errorClassification: { kind: "aborted" as const },
+        interruptedByRestart: restart,
+      };
+    });
+    const owner = () =>
+      createCronServiceWithStateForTest(
+        cronTestDeps({
+          storePath,
+          nowMs: clock.clock.now,
+          scheduler: createTestGatewayScheduler(clock.clock),
+          runIsolatedAgentJob: run,
+        }),
+      );
+    const first = owner();
+    let current = first;
+    let abandoned: Promise<void> | undefined;
+    try {
+      await first.cron.start();
+      const job = await first.cron.add(
+        cronTestInput({
+          ...(restartRetry && { restartRetry }),
+          schedule: { kind: "at", at: new Date(clock.clock.now() + 1000).toISOString() },
+          delivery: { mode: "none" },
+        }),
+      );
+      for (let attempt = 0; attempt <= expectedRuns; attempt++) {
+        const due = (await current.cron.readJob(job.id))?.state.nextRunAtMs;
+        if (due === undefined) {
+          break;
+        }
+        clock.setTime(due);
+        const tick = onTimer(current.state);
+        const editNow = editInFlight && attempt === 0;
+        if (attempt + 1 === coldAt || cancel || editNow) {
+          await withinTest(
+            awaitGateBeforeSettlement(entered.promise, tick, "retry did not start"),
+            signal,
+          );
+        }
+        if (editNow) {
+          await current.cron.update(job.id, {
+            payload: { kind: "agentTurn", message: "new task" },
+          });
+          if (coldAt === 0) {
+            release.resolve();
+          }
+        }
+        if (attempt + 1 === coldAt) {
+          abandoned = tick;
+          current.cron.stop();
+          advanceCronActiveJobGeneration();
+          current = owner();
+        } else {
+          if (cancel) {
+            requestActiveCronJobCancellation(job.id, "Cancelled by operator.");
+            release.resolve();
+          }
+          await tick;
+          if (attempt === 0 && scenario === "changed definition") {
+            await current.cron.update(job.id, {
+              payload: { kind: "agentTurn", message: "new task" },
+            });
+          }
+          if (attempt === 0 && scenario === "manual before retry") {
+            const pending = await current.cron.readJob(job.id);
+            expect(pending?.state.nextRunAtMs).toBeGreaterThan(clock.clock.now());
+            await current.cron.run(job.id, "force");
+            expect(await current.cron.readJob(job.id)).toMatchObject({
+              enabled: true,
+              state: { nextRunAtMs: pending?.state.nextRunAtMs },
+            });
+          }
+          if (attempt === 0 && scenario === "patch to none") {
+            await current.cron.update(job.id, { restartRetry: "none" });
+          }
+          current.cron.stop();
+          await current.cron.waitForIdle();
+        }
+        await current.cron.start();
+      }
+      expect(run).toHaveBeenCalledTimes(expectedRuns);
+      const ended = await current.cron.readJob(job.id);
+      expect(ended).toMatchObject({ enabled: false, state: { oneShotEnded: true } });
+      expect(ended?.state.nextRunAtMs).toBeUndefined();
+      if (editInFlight) {
+        expect(ended?.payload).toMatchObject({ message: "new task" });
+        expect(ended?.state.restartRetryConsumed).toBeUndefined();
+      }
+    } finally {
+      current.cron.stop();
+      first.cron.stop();
+      release.resolve();
+      await Promise.all([abandoned, first.cron.waitForIdle(), current.cron.waitForIdle()]);
     }
   },
 );

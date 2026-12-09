@@ -1,5 +1,6 @@
 import { validateToolArguments } from "@openclaw/llm-core/validation";
 import { expect, it } from "vitest";
+import { validateCronAddParams } from "../../../packages/gateway-protocol/src/index.js";
 import {
   callGatewayMock,
   createTestCronTool,
@@ -74,6 +75,28 @@ it.each([
     },
   });
   expect(input).toEqual(original);
+});
+
+it("recovers a restart policy from a flat tool call's payload into the job", async () => {
+  const tool = createTestCronTool();
+  const input = {
+    action: "add",
+    name: "Report",
+    everyMs: 60_000,
+    payload: { kind: "agentTurn", message: "report", restartRetry: "none" },
+  };
+  const validated = validateToolArguments(tool, {
+    type: "toolCall",
+    id: "restart-policy",
+    name: "automations",
+    arguments: input,
+  });
+  await tool.execute("restart-policy", validated);
+  const { method, params } = readGatewayCall();
+  expect(method).toBe("cron.add");
+  expect(params).toMatchObject({ restartRetry: "none" });
+  expect(params).not.toHaveProperty("payload.restartRetry");
+  expect(validateCronAddParams(params)).toBe(true);
 });
 
 it("keeps valid nested wrappers authoritative and rejects unusable recovery", () => {

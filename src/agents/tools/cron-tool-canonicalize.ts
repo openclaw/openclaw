@@ -55,6 +55,7 @@ const CRON_RECOVERABLE_OBJECT_KEYS: ReadonlySet<string> = new Set([
   "pacing",
   "activeHours",
   "idleOnly",
+  "restartRetry",
   "cyberAccessProgram",
   "trigger",
   "sessionTarget",
@@ -275,6 +276,9 @@ function canonicalizeCronToolSchedule(value: Record<string, unknown>): void {
 
 function canonicalizeCronToolPayload(value: Record<string, unknown>): void {
   const payload = isRecord(value.payload) ? { ...value.payload } : {};
+  if (!("restartRetry" in value)) {
+    moveDefinedField(payload, value, "restartRetry");
+  }
 
   for (const key of CRON_FLAT_PAYLOAD_KEYS) {
     moveDefinedField(value, payload, key);

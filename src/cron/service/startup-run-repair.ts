@@ -43,11 +43,11 @@ export function markInterruptedStartupRun(params: {
       ? asDateTimestampMs(job.state.nextRunAtMs)
       : undefined;
   // A paused one-shot keeps its borrowed occurrence private until resume.
-  const replacementAtMs =
+  const preservedAtMs =
     editedSlotAtMs ??
     (job.enabled ? params.preservedOccurrenceAtMs : undefined) ??
-    resolveOneShotReplacementAtMs(job, runningAtMs) ??
-    params.restartRetryAtMs;
+    resolveOneShotReplacementAtMs(job, runningAtMs);
+  const replacementAtMs = preservedAtMs ?? params.restartRetryAtMs;
   // An interrupted run remains visible, but is not a failure of the job itself.
   params.state.deps.log.warn(
     { jobId: job.id, runningAtMs },
@@ -73,8 +73,14 @@ export function markInterruptedStartupRun(params: {
   job.state.lastFailureNotificationDeliveryStatus = "not-requested";
   job.state.lastFailureNotificationDeliveryError = undefined;
   job.state.nextRunAtMs = replacementAtMs;
-  job.state.startupCatchupAtMs =
-    params.restartRetryAtMs === replacementAtMs ? replacementAtMs : undefined;
+  if (preservedAtMs === undefined) {
+    job.state.startupCatchupAtMs = params.restartRetryAtMs;
+    if (params.restartRetryAtMs !== undefined) {
+      job.state.restartRetryConsumed = true;
+    } else {
+      delete job.state.restartRetryConsumed;
+    }
+  }
   job.updatedAtMs = nowMs;
 
   // An uncertain started one-shot is never replayed; a distinct replacement keeps its slot.
