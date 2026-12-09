@@ -7,8 +7,8 @@ import { waitForSolid } from "../../test-helpers/solid-settle.ts";
 import {
   ChatComposerNoticesContent,
   ChatPlacementStartupNotice,
-  ChatTopbarNoticesContent,
 } from "./chat-view-notices-content.tsx";
+import { renderChatTopbarNotices as ChatTopbarNotices } from "./chat-view-notices.tsx";
 import "../../styles.css";
 import "../../styles/chat/layout.css";
 
@@ -20,9 +20,7 @@ it("renders a self-contained worktree warning as a dismissible shared toast", as
     "Session worktree could not be restored. Free disk space if needed, check the source repository, then retry.",
   );
   const dismiss = vi.fn(() => setError(null));
-  const view = mountSolid(() => (
-    <ChatTopbarNoticesContent error={error()} onDismissError={dismiss} />
-  ));
+  const view = mountSolid(() => <ChatTopbarNotices error={error()} onDismissError={dismiss} />);
   await waitForSolid(() =>
     expect(view.container.querySelector(".chat-error.app-toast")).not.toBeNull(),
   );
@@ -41,7 +39,7 @@ it("keeps redacted diagnostics readable, stable across refreshes, and reset for 
   );
   const [onDismiss, setOnDismiss] = createSignal<(() => void) | undefined>();
   const view = mountSolid(() => (
-    <ChatTopbarNoticesContent
+    <ChatTopbarNotices
       error="Could not restore."
       errorDetail={detail()}
       onDismissError={onDismiss()}

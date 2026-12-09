@@ -28,6 +28,10 @@ redacted. Missing refs and authentication failures stop without retrying.
 Release-tag fetches stay depth-limited when the existing checkout is shallow;
 full-history checkouts retain their history.
 
+The checkout's untracked root-level `.openclaw-launcher` forwarding marker is
+installer metadata, not a local edit. Tracked changes and other non-ignored
+untracked files still prevent installation of an exact commit.
+
 After a successful Git rebuild, the shell installers verify the rebuilt CLI
 and remove that checkout's previous release-forwarding marker. An explicit
 reinstall then runs the selected checkout. Failed builds or CLI verification
@@ -301,10 +305,10 @@ The script exits with code `2` for invalid method selection or invalid `--instal
 Existing checkout roots may use a `.git` directory or a `.git` file, including
 linked Git worktrees. All three installers validate the checkout's own commit before
 updating it and refuse incomplete checkouts or nonempty non-repository paths.
-When another worktree owns a requested branch, `install.sh` and `install-cli.sh`
-check out its selected commit detached. For `main`, they begin at the local branch
-and rebase onto `origin/main` only when Git updates are enabled; other branch
-selectors use the fetched `origin` branch.
+For `main`, `install.sh` and `install-cli.sh` begin at the local branch (detached
+if another worktree owns it) and rebase onto `origin/main` only when Git updates
+are enabled. For other branch selectors, they check out the fetched `origin`
+commit detached, leaving local branch refs and any unpushed commits intact.
 These remain moving-branch installs even when `HEAD` is detached.
 
 With `--install-method git`, `install.sh` and `install-cli.sh` accept a full

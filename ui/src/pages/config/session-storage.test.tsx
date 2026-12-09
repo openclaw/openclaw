@@ -310,6 +310,7 @@ it("stops polling after a status failure and resumes only after an explicit refr
   );
   await vi.advanceTimersByTimeAsync(2_000);
   await waitText(page, "Archive publication failed");
+  expect(page.querySelector(".settings-status")?.textContent).toBe("Maintenance failed");
   expect(page.textContent).not.toContain("Maintenance batch completed");
   await expectIdle(request);
 });

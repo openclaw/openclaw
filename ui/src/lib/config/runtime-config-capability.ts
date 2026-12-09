@@ -394,8 +394,12 @@ export function createRuntimeConfigCapability(
         : Promise.resolve(),
     agentEntry: (agentId, options) => agentConfigEntry(state, agentId, options),
     stageDefaultAgent: (agentId) => editor?.stageDefaultAgent(agentId) ?? false,
-    patch: (options) =>
-      invokeWrite("config.patch", (loaded) => loaded.patch(options), options.canDispatch),
+    patch: (options, onFailureReported) =>
+      invokeWrite(
+        "config.patch",
+        (loaded) => loaded.patch(options, onFailureReported),
+        options.canDispatch,
+      ),
     patchFromSnapshot: (build) =>
       invokeWrite("config.patch", (loaded) => loaded.patchFromSnapshot(build)),
     runExternalMutation: (task, options) =>

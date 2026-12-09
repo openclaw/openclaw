@@ -1032,7 +1032,7 @@ describe("renderModelProviders", () => {
     );
     const setKey = button(expand(container), "Replace");
     expect(setKey?.disabled).toBe(true);
-    expect(setKey?.title).toContain("current sign-in method");
+    expect(setKey?.title).toBe("This provider isn’t set up to use an API key.");
   });
 });
 

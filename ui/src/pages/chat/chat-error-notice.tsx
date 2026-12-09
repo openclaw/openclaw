@@ -1,5 +1,6 @@
 import type { JSX } from "@solidjs/web";
 import { createMemo, Show } from "solid-js";
+import { ErrorDetails } from "../../components/config-error.tsx";
 import { formatWebUiIconErrorText } from "../../components/error-presentation.ts";
 import { CopyButton } from "../../components/solid/copy-button.tsx";
 import { formatUiErrorDetails } from "../../lib/format-error.ts";
@@ -15,28 +16,35 @@ export function ChatErrorNotice(props: {
   summary?: string;
   onDismiss?: () => void;
 }) {
-  const displayError = () =>
+  const displayError = createMemo(() =>
     props.detail === undefined
       ? (props.displayError ?? formatWebUiIconErrorText(props.error))
-      : formatUiErrorDetails(props.detail);
-  const toast = createMemo(
-    () => {
-      const summary = props.detail === undefined ? displayError() : props.error;
-      const message = props.summary ?? (summary.trim().split(/\r?\n/u)[0]?.trim() || props.error);
-      const diagnostic = displayError().trim();
-      return {
-        message,
-        detail:
-          diagnostic && diagnostic !== message.trim()
-            ? (props.detail ?? displayError())
-            : undefined,
-        severity: "error" as const,
-      };
-    },
-    {
-      equals: (previous, next) =>
-        previous.message === next.message && previous.detail === next.detail,
-    },
+      : formatUiErrorDetails(props.detail),
+  );
+  const toast = createMemo(() => {
+    const summary = props.detail === undefined ? displayError() : props.error;
+    const message = props.summary ?? (summary.trim().split(/\r?\n/u)[0]?.trim() || props.error);
+    return { message, severity: "error" as const };
+  });
+  const detail = createMemo(() => {
+    const diagnostic = displayError().trim();
+    return diagnostic && diagnostic !== toast().message.trim()
+      ? (props.detail ?? displayError())
+      : undefined;
+  });
+  const details = (
+    <ErrorDetails
+      error={detail()}
+      action={
+        <CopyButton
+          text={formatUiErrorDetails(props.detail ?? props.error)}
+          idleLabel={t("chat.copyError")}
+          bare
+          iconFeedback
+        />
+      }
+      label={t("chat.errorDetails")}
+    />
   );
   const actions = (
     <Show when={props.action}>
@@ -50,15 +58,7 @@ export function ChatErrorNotice(props: {
       action={actions}
       onDismiss={props.onDismiss}
       dismissLabel={t("chat.actions.dismissError")}
-      detailAction={
-        <CopyButton
-          text={formatUiErrorDetails(props.detail ?? props.error)}
-          idleLabel={t("chat.copyError")}
-          bare
-          iconFeedback
-        />
-      }
-      detailLabel={t("chat.errorDetails")}
+      bodyContent={detail() !== undefined && details}
     />
   );
 }
