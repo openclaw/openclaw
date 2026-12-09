@@ -124,6 +124,13 @@ export const talkSessionHandlers: GatewayRequestHandlers = {
         respondInvalidRequest(respond, "A voice replacement requires a realtime relay session");
         return;
       }
+      if (
+        params.sessionContext !== undefined &&
+        (mode !== "realtime" || transport !== "gateway-relay")
+      ) {
+        respondInvalidRequest(respond, "Session context requires a realtime relay session");
+        return;
+      }
       if (transport === "managed-room") {
         if (brain === "direct-tools" && !hasGatewayAdminScope(client)) {
           respondInvalidRequest(
@@ -300,6 +307,7 @@ export const talkSessionHandlers: GatewayRequestHandlers = {
           config: runtimeConfig,
           agentId,
           configuredInstructions: realtimeConfig.instructions,
+          sessionContext: params.sessionContext,
           sessionKey: target.canonicalKey,
           warn: (message) => context.logGateway.warn(`talk realtime context: ${message}`),
         });

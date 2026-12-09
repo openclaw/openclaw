@@ -27,14 +27,23 @@ import {
 } from "../../tts/voice-models.js";
 import { resolveTalkFileTranscriptionConfig } from "./file-transcription.js";
 
+const TALK_SESSION_CONTEXT_HEADING =
+  "Session context from the client that started this conversation. Use it as background for this conversation only; the instructions above still apply:";
+
 export async function resolveTalkRealtimeProviderInstructions(params: {
   config: OpenClawConfig;
   agentId: string;
   configuredInstructions?: string;
+  sessionContext?: string;
   sessionKey: string;
   warn: (message: string) => void;
 }): Promise<string> {
-  return [params.configuredInstructions, await resolveRealtimeVoiceAgentContextInstructions(params)]
+  const sessionContext = params.sessionContext?.trim();
+  return [
+    params.configuredInstructions,
+    await resolveRealtimeVoiceAgentContextInstructions(params),
+    sessionContext ? `${TALK_SESSION_CONTEXT_HEADING}\n${sessionContext}` : undefined,
+  ]
     .filter((entry): entry is string => Boolean(entry?.trim()))
     .join("\n\n");
 }

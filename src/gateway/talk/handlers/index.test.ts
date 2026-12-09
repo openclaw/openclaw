@@ -1910,6 +1910,99 @@ describe("talk.session unified handlers", () => {
     },
   );
 
+  it("appends session context to one relay session without replacing Gateway instructions", async () => {
+    const provider = {
+      id: "openai",
+      label: "OpenAI Realtime",
+      defaultModel: "gpt-realtime-default",
+      models: ["gpt-realtime-default", "gpt-realtime"],
+      isConfigured: () => true,
+      createBridge: vi.fn(),
+    };
+    providerMocks.listRealtimeVoiceProviders.mockReturnValue([provider] as never);
+    resolveRealtimeProvider(provider, { apiKey: "openai-key", model: "gpt-realtime" });
+    mocks.createTalkRealtimeRelaySession.mockReturnValue(
+      relaySession("relay-context-1", "gpt-realtime", "alloy"),
+    );
+    const create = async (sessionContext?: string) => {
+      mocks.createTalkRealtimeRelaySession.mockClear();
+      mocks.resolveRealtimeVoiceAgentContextInstructions.mockResolvedValueOnce(
+        "Agent profile context.",
+      );
+      const respond = await invokeTalkHandler("talk.session.create", {
+        params: {
+          sessionKey: "agent:main:main",
+          mode: "realtime",
+          transport: "gateway-relay",
+          brain: "agent-consult",
+          ...(sessionContext === undefined ? {} : { sessionContext }),
+        },
+        client: { connId: "conn-1", connect: { scopes: ["operator.talk"] } },
+        config: {
+          ...voiceModelConfig("openai/gpt-realtime-default"),
+          ...realtimeConfig({
+            provider: "openai",
+            providers: { openai: { apiKey: "openai-key" } },
+            instructions: "Speak warmly.",
+            consultRouting: "force-agent-consult",
+          }),
+        } as OpenClawConfig,
+      });
+      expectRespondOk(respond, { relaySessionId: "relay-context-1" });
+      return mockCallArg(mocks.createTalkRealtimeRelaySession) as {
+        instructions: string;
+        forceAgentConsultOnFinalTranscript: boolean;
+        tools: Array<{ name: string }>;
+      };
+    };
+
+    const withContext = await create("  Outbound call to a dental practice.\n");
+
+    expect(
+      withContext.instructions.startsWith("You are OpenClaw's realtime voice interface."),
+    ).toBe(true);
+    expect(withContext.instructions).toContain(
+      [
+        "Additional realtime instructions:\nSpeak warmly.",
+        "Agent profile context.",
+        "Session context from the client that started this conversation. Use it as background for this conversation only; the instructions above still apply:\nOutbound call to a dental practice.",
+      ].join("\n\n"),
+    );
+    expect(withContext.forceAgentConsultOnFinalTranscript).toBe(true);
+    expect(withContext.tools.map((tool) => tool.name)).toEqual([
+      "openclaw_agent_consult",
+      "openclaw_agent_control",
+    ]);
+
+    const withoutContext = await create();
+
+    expect(withoutContext.instructions).toContain(
+      "Additional realtime instructions:\nSpeak warmly.\n\nAgent profile context.",
+    );
+    expect(withoutContext.instructions).not.toContain("Session context");
+    expect(withoutContext.instructions).not.toContain("dental practice");
+  });
+
+  it.each([
+    { name: "managed-room", params: { mode: "stt-tts", transport: "managed-room" } },
+    {
+      name: "transcription relay",
+      params: { mode: "transcription", transport: "gateway-relay", brain: "none" },
+    },
+  ])("rejects session context for $name sessions", async ({ params }) => {
+    const respond = await invokeTalkHandler("talk.session.create", {
+      params: { sessionKey: "agent:main:main", ...params, sessionContext: "Outbound call." },
+      client: { connId: "conn-1", connect: { scopes: ["operator.admin"] } },
+    });
+
+    expectRespondError(respond, {
+      code: ErrorCodes.INVALID_REQUEST,
+      message: "Session context requires a realtime relay session",
+    });
+    expect(mocks.createTalkRealtimeRelaySession).not.toHaveBeenCalled();
+    expect(mocks.createTalkTranscriptionRelaySession).not.toHaveBeenCalled();
+  });
+
   it("keeps browser-owned transports on the client session endpoint", async () => {
     const respond = await invokeTalkHandler("talk.session.create", {
       params: {

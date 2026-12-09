@@ -443,6 +443,7 @@ describe("session-only dictation admission", () => {
     ["talk.session.create", { sessionKey, mode: "realtime" }],
     ["talk.session.create", { sessionKey, mode: "transcription", provider: "other" }],
     ["talk.session.create", { sessionKey, mode: "transcription", model: "other" }],
+    ["talk.session.create", { sessionKey, mode: "transcription", sessionContext: "context" }],
     ["talk.config", {}],
   ])("does not grant broad access via %s", (method, params) => {
     expect(authorizeOperatorScopesForMethod(method, scopes, params).allowed).toBe(false);
