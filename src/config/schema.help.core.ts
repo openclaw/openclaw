@@ -107,7 +107,7 @@ export const CORE_FIELD_HELP: Record<string, string> = {
   "gateway.resources.memoryBudgetMiB":
     "Lean only: worker memory budget in MiB. Extra workers beyond each pool's minimum start only while measured memory stays under it. Overrides the default of 85% of a cgroup-v2 memory.max, or 40% of host RAM without a container limit. Changes require a Gateway restart.",
   "gateway.resources.profile":
-    "Resource profile: auto (default), standard, or lean. Auto selects lean below 8 GiB effective memory (the minimum of host RAM and visible cgroup-v2 memory.max limits); exactly 8 GiB selects standard. CPU count does not affect selection. Cgroup v1 limits are not detected; host RAM is used. Explicit profiles override detection. Lean starts extra workers only within a memory budget (gateway.resources.memoryBudgetMiB).",
+    "Resource profile: auto (default), standard, or lean. Auto selects lean below 7.5 GiB effective memory (the minimum of host RAM and visible cgroup-v2 memory.max limits); 7.5 GiB or more, including hosts sold as 8 GiB, selects standard. CPU count does not affect selection. Cgroup v1 limits are not detected; host RAM is used. Explicit profiles override detection. Lean starts extra workers only within a memory budget (gateway.resources.memoryBudgetMiB).",
   "gateway.port":
     "TCP port used by the gateway listener for API, web app, and channel-facing ingress paths. Use a dedicated port and avoid collisions with reverse proxies or local developer services.",
   "gateway.mode":

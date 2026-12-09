@@ -68,9 +68,10 @@ it("publishes the owner's profile through the SDK and releases listeners", async
 it.each([
   [1.5 * GiB, 8, "lean", "memory"],
   [4 * GiB, 8, "lean", "memory"],
-  [8 * GiB - 1, 8, "lean", "memory"],
-  [8 * GiB, 8, "standard", "capacity"],
-  [8 * GiB, 1, "standard", "capacity"],
+  [7.5 * GiB - 1, 8, "lean", "memory"],
+  [7.5 * GiB, 8, "standard", "capacity"],
+  [7.5 * GiB, 1, "standard", "capacity"],
+  [8_243_515_392, 4, "standard", "capacity"],
   [16 * GiB, 2, "standard", "capacity"],
 ])("auto resolves memory=%i CPUs=%i to %s", (memory, cpus, profile, reason) => {
   files.set("/sys/fs/cgroup/service/memory.max", String(memory));
