@@ -219,13 +219,13 @@ export async function listLanceDbImportSources(
 }
 
 /** Read the fingerprint captured when this Scribe listed the row. */
-export async function resolveListedMemoryRow(path: string, observe: unknown) {
+export async function resolveListedMemoryRow(rowPath: string, observe: unknown) {
   const sha256: unknown =
-    typeof observe === "function" ? await observe({ hashForListedRow: path }) : undefined;
+    typeof observe === "function" ? await observe({ hashForListedRow: rowPath }) : undefined;
   if (typeof sha256 !== "string") {
     throw new Error("List this agent’s saved memories before saving the row.");
   }
-  return { path, sha256 };
+  return { path: rowPath, sha256 };
 }
 
 export async function verifyMemoryImportSource(
