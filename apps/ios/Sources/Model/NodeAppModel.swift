@@ -2854,8 +2854,7 @@ final class NodeAppModel {
             return Self.failedInvokeResponse(req, code: .invalidRequest, message: "INVALID_REQUEST: empty notification")
         }
 
-        let status = await notificationAuthorizationStatus()
-        guard Self.isNotificationServingEnabled(status) else {
+        guard await self.isNotificationServingEnabled() else {
             return Self.failedInvokeResponse(req, code: .unavailable, message: "NOT_AUTHORIZED: notifications")
         }
 
@@ -2893,9 +2892,8 @@ final class NodeAppModel {
         }
 
         let shouldSpeak = params.speak ?? true
-        let status = await notificationAuthorizationStatus()
+        let notificationsAllowed = await self.isNotificationServingEnabled()
         try Task.checkCancellation()
-        let notificationsAllowed = Self.isNotificationServingEnabled(status)
         if !notificationsAllowed, !shouldSpeak {
             return Self.failedInvokeResponse(req, code: .unavailable, message: "NOT_AUTHORIZED: notifications")
         }
@@ -2948,10 +2946,10 @@ final class NodeAppModel {
         }
     }
 
-    private static func isNotificationServingEnabled(
-        _ status: NotificationAuthorizationStatus) -> Bool
-    {
-        NotificationServingPreference.isEnabled() && status.allowsNotifications
+    private func isNotificationServingEnabled() async -> Bool {
+        guard NotificationServingPreference.isEnabled() else { return false }
+        let status = await self.notificationAuthorizationStatus()
+        return NotificationServingPreference.isEnabled() && status.allowsNotifications
     }
 
     private func presentNotificationPermissionGuidanceForExecApprovalIfNeeded(

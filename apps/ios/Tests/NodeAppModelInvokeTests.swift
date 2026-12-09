@@ -9120,6 +9120,49 @@ private final class TimingOutDeviceStatusService: DeviceStatusServicing {
         #expect(center.addCalls == 0)
     }
 
+    @Test @MainActor func `notification invokes check authorization only when serving`() async throws {
+        let requests = try [
+            (makeInvokeRequest(
+                id: "notify",
+                command: OpenClawSystemCommand.notify.rawValue,
+                params: OpenClawSystemNotifyParams(title: "Build", body: "Finished")), false),
+            (makeInvokeRequest(
+                id: "push",
+                command: OpenClawChatCommand.push.rawValue,
+                params: OpenClawChatPushParams(text: "Build finished", speak: false)), false),
+            (makeInvokeRequest(
+                id: "push-speech",
+                command: OpenClawChatCommand.push.rawValue,
+                params: OpenClawChatPushParams(text: "Build finished", speak: true)), true),
+        ]
+        for (request, shouldSpeak) in requests {
+            for enabled in [false, true] {
+                let restore = overrideNotificationServingPreference(enabled)
+                defer { restore() }
+                let (center, model) = makeNotificationModel(status: .authorized)
+                let reads = Mutex(0)
+                center.authorizationStatusHandler = {
+                    reads.withLock { $0 += 1 }
+                    return .authorized
+                }
+
+                let response = await model.handleInvoke(request)
+                if shouldSpeak {
+                    await Task.yield()
+                    TalkSystemSpeechSynthesizer.shared.stop()
+                }
+                let count = reads.withLock { $0 }
+                #expect(count == (enabled ? 1 : 0))
+                #expect(center.addCalls == (enabled ? 1 : 0))
+                #expect(response.ok == (enabled || shouldSpeak))
+                if !enabled, !shouldSpeak {
+                    #expect(response.error?.code == .unavailable)
+                    #expect(response.error?.message == "NOT_AUTHORIZED: notifications")
+                }
+            }
+        }
+    }
+
     @Test @MainActor func `apns registration requires notification authorization and relay disclosure`() async {
         let restorePreference = overrideNotificationServingPreference(true)
         defer { restorePreference() }
