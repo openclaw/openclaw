@@ -26,7 +26,7 @@ import {
 } from "./code-mode-errors.js";
 import { runCodeModeExec, runWait } from "./code-mode-execution.js";
 import { runCodeModeScriptHeadless } from "./code-mode-headless.js";
-import { isCodeModeTruncationMarker, readRetainedCodeModeValue } from "./code-mode-json.js";
+import { isCodeModeTruncationMarker, takeRetainedCodeModeValue } from "./code-mode-json.js";
 import { describeCodeModeNamespacesForPrompt } from "./code-mode-namespaces.js";
 import { markCodeModePermissionChangeResult } from "./code-mode-permission-change.js";
 import { getPreparedCodeModeCatalogBindings } from "./code-mode-prepared-catalog.js";
@@ -290,7 +290,7 @@ function renderCompletedText(
     if (isCodeModeTruncationMarker(value)) {
       return `${value.prefix}\n… ${value.omittedBytes} bytes cut; ${value.guidance} …\n${value.suffix}`;
     }
-    const retained = readRetainedCodeModeValue(value);
+    const retained = takeRetainedCodeModeValue(value);
     if (retained) {
       const full = runtime?.ownToolText(retained.json) ?? retained.json;
       const budget = Buffer.byteLength(JSON.stringify(retained.marker));

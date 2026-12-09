@@ -125,8 +125,13 @@ function retainedMarker(reference: CodeModeResultReference, maxBytes: number) {
 type RetainedMarker = NonNullable<ReturnType<typeof retainedMarker>>;
 const retainedValues = new WeakMap<object, { marker: RetainedMarker; json: string }>();
 
-export function readRetainedCodeModeValue(value: unknown) {
-  return typeof value === "object" && value !== null ? retainedValues.get(value) : undefined;
+export function takeRetainedCodeModeValue(value: unknown) {
+  if (typeof value !== "object" || value === null) {
+    return undefined;
+  }
+  const retained = retainedValues.get(value);
+  retainedValues.delete(value);
+  return retained;
 }
 
 type TruncationMarker = { guidance: string; prefix: string; omittedBytes: number; suffix: string };
