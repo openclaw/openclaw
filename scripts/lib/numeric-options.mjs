@@ -1,7 +1,4 @@
-// Numeric CLI option parsers shared by dependency-free script planning helpers.
-
 /**
- * Parse a safe positive integer option.
  * @param {string | number} raw
  * @param {string} label
  * @returns {number}
@@ -19,7 +16,6 @@ export function parsePositiveInt(raw, label) {
 }
 
 /**
- * Read a safe positive integer from an environment variable.
  * @param {string} name
  * @param {NodeJS.ProcessEnv} env
  * @param {number} fallback
@@ -41,7 +37,6 @@ export function readPositiveEnvInt(name, env, fallback) {
 }
 
 /**
- * Parse a safe non-negative integer option.
  * @param {string | number} raw
  * @param {string} label
  * @returns {number}
@@ -59,7 +54,6 @@ export function parseNonNegativeInt(raw, label) {
 }
 
 /**
- * Parse a safe non-negative integer written in canonical decimal notation.
  * @param {unknown} raw
  * @param {string} label
  * @returns {number}
@@ -77,7 +71,6 @@ export function parseStrictNonNegativeDecimal(raw, label) {
 }
 
 /**
- * Parse a finite positive number option.
  * @param {string | number} raw
  * @param {string} label
  * @returns {number}

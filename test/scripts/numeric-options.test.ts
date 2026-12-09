@@ -1,8 +1,33 @@
 import { describe, expect, it } from "vitest";
 import {
+  parseNonNegativeInt,
+  parsePositiveInt,
+  parsePositiveNumber,
   parseStrictNonNegativeDecimal,
   readPositiveEnvInt,
 } from "../../scripts/lib/numeric-options.mjs";
+
+describe("numeric CLI options", () => {
+  it("accepts padded CLI counts and rejects them in canonical inputs", () => {
+    expect(parsePositiveInt(" 007 ", "--runs")).toBe(7);
+    expect(parseNonNegativeInt(" 000 ", "--warmup")).toBe(0);
+    expect(() => parsePositiveInt("0", "--runs")).toThrow("--runs must be a positive integer");
+    expect(() => parseStrictNonNegativeDecimal("007", "limit")).toThrow(
+      "limit must be a non-negative integer",
+    );
+    expect(() => readPositiveEnvInt("LIMIT", { LIMIT: "007" }, 1)).toThrow("invalid LIMIT: 007");
+  });
+
+  it("accepts a leading decimal point for ratios and requires whole warmup counts", () => {
+    expect(parsePositiveNumber(".5", "--cpu-core-warn")).toBe(0.5);
+    expect(() => parseNonNegativeInt(".5", "--warmup")).toThrow(
+      "--warmup must be a non-negative integer",
+    );
+    expect(() => parsePositiveNumber("0", "--cpu-core-warn")).toThrow(
+      "--cpu-core-warn must be a positive number",
+    );
+  });
+});
 
 describe("parseStrictNonNegativeDecimal", () => {
   it("parses canonical decimal values", () => {
