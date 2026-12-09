@@ -65,7 +65,7 @@ it.each([
 
 it("packs nine ASCII JSON characters without native hashing or retained text", () => {
   vi.mocked(hash).mockClear();
-  const fingerprints = prepareSessionRowDeltaFields({
+  const { fingerprints } = prepareSessionRowDeltaFields({
     agentId: "main",
     sharingRole: "owner",
     permissionMode: "allow",

@@ -219,18 +219,17 @@ export class ConnectionSessionRows {
         encoded.push(undefined);
         return { ...header, full: row, retain: false };
       }
-      let fields = primary ? publication?.rows.get(row) : undefined;
+      let fields = publication?.rows.get(row);
       if (!fields) {
         fields = prepareSessionRowDeltaFields(row, primary ? publication?.identity : undefined);
-        if (primary) {
-          publication?.rows.set(row, fields);
-        }
+        publication?.rows.set(row, fields);
       }
       const sameGeneration =
         previousFields &&
-        previousFields.get("sessionId") === fields.get("sessionId") &&
-        previousFields.get("lifecycleRevision") === fields.get("lifecycleRevision");
-      const charge = 64 + 16 * fields.size + 2 * identity.length;
+        previousFields.fingerprints.get("sessionId") === fields.fingerprints.get("sessionId") &&
+        previousFields.fingerprints.get("lifecycleRevision") ===
+          fields.fingerprints.get("lifecycleRevision");
+      const charge = 64 + 16 * fields.fieldCount + 2 * identity.length;
       const nextBytes = bytes - (previous?.bytes ?? 0) + charge;
       const needsRoom =
         (!previous && count === SESSION_ROW_DELTA_MAX_ENTRIES) ||
@@ -259,7 +258,7 @@ export class ConnectionSessionRows {
         }
         const patchBytes = prefixBytes + serialized.utf8Bytes;
         // Each serialized member needs at least `"":0,` (five bytes), plus the outer braces.
-        if (patchBytes < 5 * fields.size + 1 || patchBytes < fullRowByteLength(row, header)) {
+        if (patchBytes < 5 * fields.fieldCount + 1 || patchBytes < fullRowByteLength(row, header)) {
           result = { ...patchHeader, ...delta.patch };
           encoding = serialized.headers.get(prefix);
           if (encoding === undefined) {

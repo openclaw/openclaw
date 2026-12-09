@@ -1,7 +1,10 @@
 import { hash } from "node:crypto";
 import { memoizeFrozenPlainDataProjection } from "../shared/immutable-data.js";
 
-export type SessionRowDeltaFields = ReadonlyMap<string, number | boolean | null | bigint>;
+export type SessionRowDeltaFields = {
+  readonly fingerprints: ReadonlyMap<string, number | boolean | null | bigint>;
+  readonly fieldCount: number;
+};
 
 type SessionRowDelta = {
   patch: { set: Record<string, unknown>; remove: string[] };
@@ -82,15 +85,12 @@ export function prepareSessionRowDeltaFields(
   const fingerprints = new Map<string, number | boolean | null | bigint>();
   for (const field of Object.keys(row)) {
     const value = row[field];
-    if (value === null || typeof value === "boolean") {
-      fingerprints.set(field, value);
-    } else if (typeof value === "number") {
-      // JSON treats nonfinite numbers as null and both zero signs identically.
-      fingerprints.set(field, Number.isFinite(value) ? value : null);
+    if (value === null || typeof value === "boolean" || typeof value === "number") {
+      fingerprints.set(field, typeof value === "number" && !Number.isFinite(value) ? null : value);
     } else if (value !== undefined) {
       const valueFingerprint =
         sampleFields && value === sample?.[field]
-          ? sampleFields.get(field)
+          ? sampleFields.fingerprints.get(field)
           : typeof value === "object"
             ? fingerprintObject(value)
             : hashJson(JSON.stringify(value));
@@ -99,11 +99,12 @@ export function prepareSessionRowDeltaFields(
       }
     }
   }
-  preparedRows.set(row, fingerprints);
+  const prepared = { fingerprints, fieldCount: fingerprints.size };
+  preparedRows.set(row, prepared);
   if (publicationIdentity) {
     publicationSamples.set(publicationIdentity, new WeakRef(row));
   }
-  return fingerprints;
+  return prepared;
 }
 
 /** A publication owns patch fields and encoding; identical baselines share both. */
@@ -123,8 +124,8 @@ export function createSessionRowDeltaDiffer() {
       return cached;
     }
     const set: Record<string, unknown> = {};
-    for (const [field, fingerprint] of current) {
-      if (previous.get(field) !== fingerprint) {
+    for (const [field, fingerprint] of current.fingerprints) {
+      if (previous.fingerprints.get(field) !== fingerprint) {
         Object.defineProperty(set, field, {
           value: row[field],
           enumerable: true,
@@ -134,8 +135,8 @@ export function createSessionRowDeltaDiffer() {
       }
     }
     const remove: string[] = [];
-    for (const field of previous.keys()) {
-      if (!current.has(field)) {
+    for (const field of previous.fingerprints.keys()) {
+      if (!current.fingerprints.has(field)) {
         remove.push(field);
       }
     }
