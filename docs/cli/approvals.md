@@ -190,6 +190,9 @@ openclaw approvals allowlist remove "~/path/to/**/bin/rg"
 ```
 
 Adding an existing pattern or removing a missing one succeeds without writing.
+If a removal misses the selected agent but the pattern exists under other agents
+in the same approvals file, the command names those agents and suggests rerunning
+with `--agent`. It does not remove their entries automatically.
 With `--json`, these commands return the unchanged, redacted approvals snapshot.
 
 ## Common options
