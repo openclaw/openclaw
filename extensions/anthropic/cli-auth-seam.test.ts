@@ -234,7 +234,7 @@ it.each([
     if (accepted) {
       await expect(result).resolves.toBeUndefined();
     } else {
-      await expect(result).rejects.toThrow("No API key or other account was used");
+      await expect(result).rejects.toThrow("not sent through an API key or another account");
       await expect(result).rejects.toMatchObject({
         name: "ProviderAuthFailure",
         reason: "refresh_rejected",

@@ -57,7 +57,7 @@ export async function verifyClaudeNativeAccount(
     status.email?.toLowerCase() !== account.email.toLowerCase()
   ) {
     return failClaudeNativeAccount(
-      "The selected Claude subscription account needs sign-in or has changed. Reconnect that account in Models. No API key or other account was used.",
+      "The selected Claude subscription account needs sign-in or has changed. Reconnect that account in Models. This model request was not sent through an API key or another account.",
     );
   }
   return undefined;

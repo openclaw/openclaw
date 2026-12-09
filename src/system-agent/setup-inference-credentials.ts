@@ -281,8 +281,12 @@ async function stagePreparedCandidate(
   let selectModel = ctx.params.selectModel;
   if (params.result.connection && ctx.params.prompter) {
     const current = resolveAgentEffectiveModelPrimary(ctx.cfg, ctx.routeAgentId);
+    const otherRole =
+      modelTarget === "utility"
+        ? "Your primary model and connection stay unchanged."
+        : "Any separately configured utility model keeps its existing connection; API utility calls can still be billed separately.";
     await ctx.params.prompter.note(
-      `${params.result.connection.label}\n${params.result.connection.detail}\nThe test sends a small request using no private conversation or agent tools and consumes plan usage. ${current ? `Your current model and connection (${current}) stay unchanged unless you switch.` : "No model is selected yet."} Switching selects only this Claw and stops on subscription failure instead of using another account or API fallback. Existing chats keep their original connection.`,
+      `${params.result.connection.label}\n${params.result.connection.detail}\nThe test sends a small request using no private conversation or agent tools and consumes usage. ${current ? `Your current model and connection (${current}) stay unchanged unless you switch.` : "No model is selected yet."} Switching selects only this Claw and stops on subscription failure instead of using another account or API fallback. Existing chats keep their original connection. ${otherRole}`,
       "Choose how to use Claude",
     );
     selectModel = await ctx.params.prompter.select({

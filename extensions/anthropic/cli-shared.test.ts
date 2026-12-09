@@ -552,7 +552,9 @@ it("refuses an incomplete native reference before using ambient or API credentia
   });
   expect(prepared?.stopModelFallback).toBe(true);
   expect(prepared).not.toHaveProperty("secretInput");
-  await expect(prepared?.beforeExecution?.()).rejects.toThrow("No API key was used");
+  await expect(prepared?.beforeExecution?.()).rejects.toThrow(
+    "This model request was not sent through an API key.",
+  );
 });
 
 it("refuses Gateway native accounts on a paired node before dispatch", async () => {

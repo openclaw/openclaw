@@ -342,12 +342,12 @@ export function buildAnthropicCliBackend(
                 beforeExecution: async () => {
                   if (context.executionHost === "node") {
                     throw new Error(
-                      "This Claude account is connected on the Gateway, not the paired node. Choose Gateway execution for this connection. No request was sent.",
+                      "This Claude account is connected on the Gateway, not the paired node. Choose Gateway execution for this connection. This model request was not sent.",
                     );
                   }
                   if (!nativeReference) {
                     return failClaudeNativeAccount(
-                      "This Claude account reference is incomplete. Reconnect the account in Models. No API key was used.",
+                      "This Claude account reference is incomplete. Reconnect the account in Models. This model request was not sent through an API key.",
                     );
                   }
                   const { verifyClaudeNativeAccount } = await import("./native-account.js");

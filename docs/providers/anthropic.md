@@ -83,7 +83,9 @@ Subscription access is what Claude Code reports, not a guarantee of included
 allowance or an invoice audit. Anthropic may charge third-party usage to paid
 usage credits even when subscription quota remains. OpenClaw does not enable
 paid credits, change caller identity, or retry through an API key to bypass a
-provider refusal. If sign-in succeeds but model listing or verification fails,
+provider refusal. This stop policy applies to the selected model request, not to
+separately configured utility-model calls, which can still use their existing API
+connection and be billed separately. If sign-in succeeds but model listing or verification fails,
 no model is switched; the dialog reports that no usable model was verified.
 
 The official binary and its built-in authentication methods remain unmodified.
