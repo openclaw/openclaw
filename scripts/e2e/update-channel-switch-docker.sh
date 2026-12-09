@@ -17,7 +17,7 @@ if [ -z "${OPENCLAW_SELECTED_SHA:-}" ] && [ -n "${OPENCLAW_DOCKER_E2E_CHANNEL_SW
 fi
 openclaw_resolve_frozen_update_channel_switch_contract "$SOURCE_ROOT"
 fixture_pnpm_pin=""
-if [ "$OPENCLAW_FROZEN_TARGET_PACKAGE_TO_GIT_MODE" = detached ]; then
+if [ "$OPENCLAW_FROZEN_TARGET_PACKAGE_TO_GIT_MODE" != in-place ]; then
   fixture_pnpm_pin="$(node "$ROOT_DIR/scripts/e2e/lib/update-channel-switch/assertions.mjs" \
     read-source-pnpm-pin "$SOURCE_ROOT" "${OPENCLAW_SELECTED_SHA:-}")"
 fi
@@ -80,12 +80,12 @@ node scripts/e2e/lib/update-channel-switch/assertions.mjs prepare-git-fixture \
 # Native pnpm does not read npm_config_registry. Use the same candidate registry
 # for both lockfile generation and frozen install. npm still uses
 # the separate channel-switch registry below.
-if [ "$git_mode" = detached ] && [ -n "${OPENCLAW_PREPUBLISH_PLUGIN_REGISTRY_URL:-}" ]; then
+if [ "$git_mode" != in-place ] && [ -n "${OPENCLAW_PREPUBLISH_PLUGIN_REGISTRY_URL:-}" ]; then
   export PNPM_CONFIG_REGISTRY="$OPENCLAW_PREPUBLISH_PLUGIN_REGISTRY_URL"
 fi
 (
   cd "$git_root"
-  if [ "$git_mode" = detached ]; then
+  if [ "$git_mode" != in-place ]; then
     # The release builder requires a frozen lockfile for the rewritten fixture manifest.
     fixture_install=(pnpm install --lockfile-only --no-frozen-lockfile --ignore-scripts)
   else
@@ -104,7 +104,7 @@ git config --global user.name "OpenClaw Docker E2E"
 git config --global gc.auto 0
 git -C "$git_root" init -q
 git -C "$git_root" config gc.auto 0
-if [ "$git_mode" = detached ]; then
+if [ "$git_mode" != in-place ]; then
   printf "committed content\n" >"$git_root/operator-update-tracked.txt"
   git -C "$git_root" add -f pnpm-lock.yaml
 fi
@@ -143,13 +143,25 @@ git_channel_timeout="${OPENCLAW_E2E_GIT_CHANNEL_TIMEOUT:-900s}"
 registry_port_file=/tmp/openclaw-update-channel-registry.port
 registry_log=/tmp/openclaw-update-channel-registry.log
 registry_pid=""
+gateway_pid=""
 cleanup_registry() {
+  openclaw_e2e_stop_process "$gateway_pid"
   if [ -n "$registry_pid" ]; then
     kill "$registry_pid" 2>/dev/null || true
     wait "$registry_pid" 2>/dev/null || true
   fi
 }
 trap cleanup_registry EXIT
+activate_prepared_update() {
+  local receipt="$1" kind="$2" target="$3"
+  local gateway_log="/tmp/openclaw-update-channel-$kind.log"
+  echo "==> activate prepared $kind release"
+  gateway_pid="$(openclaw_e2e_start_tracked_process "$gateway_log" openclaw gateway run --port 18789 --bind loopback --allow-unconfigured)"
+  openclaw_e2e_wait_gateway_ready "$gateway_pid" "$gateway_log" 300 18789
+  UPDATE_JSON="$receipt" node scripts/e2e/lib/update-channel-switch/assertions.mjs assert-activated-update "$kind" "$target"
+  openclaw_e2e_stop_process "$gateway_pid"
+  gateway_pid=""
+}
 rm -f "$registry_port_file"
 OPENCLAW_NPM_REGISTRY_DIST_TAGS="latest=0.0.0,beta=$package_version" \
   OPENCLAW_NPM_REGISTRY_UPSTREAM="${OPENCLAW_PREPUBLISH_PLUGIN_REGISTRY_URL:-https://registry.npmjs.org}" \
@@ -232,20 +244,28 @@ assert_package_dry_run git dev explicit --channel dev --tag beta
 assert_package_dry_run package dev stored --tag beta
 assert_package_dry_run package stable explicit --channel stable
 printf "retain user notes\n" >"$git_root/operator-update-notes.tmp"
+if [ "$git_mode" != in-place ]; then
+  printf "retain tracked edit\n" >"$git_root/operator-update-tracked.txt"
+fi
 case "$git_mode" in
-  in-place)
-    echo "==> ordinary untracked files still block in-place Git admission"
+  in-place | detached-preflight)
+    echo "==> local edits block Git admission"
     dirty_status=0
     dirty_json="$(openclaw update "${dev_channel_args[@]}" --yes --json --no-restart)" || dirty_status=$?
     node scripts/e2e/lib/update-channel-switch/assertions.mjs assert-dirty-exit "$dirty_status"
     UPDATE_JSON="$dirty_json" node scripts/e2e/lib/update-channel-switch/assertions.mjs \
-      assert-dirty-update "$git_root" "$fixture_sha"
+      assert-dirty-update "$git_root" "$fixture_sha" "$git_mode"
+    status_json="$(openclaw update status --json)"
+    STATUS_JSON="$status_json" node scripts/e2e/lib/update-channel-switch/assertions.mjs assert-status-kind package
     rm -- "$git_root/operator-update-notes.tmp"
-    dev_channel_args+=(--no-restart)
+    if [ "$git_mode" = in-place ]; then
+      dev_channel_args+=(--no-restart)
+    else
+      git -C "$git_root" restore -- operator-update-tracked.txt
+    fi
     ;;
   detached)
     echo "==> detached Git release preserves and excludes local input"
-    printf "retain tracked edit\n" >"$git_root/operator-update-tracked.txt"
     # Omit --no-restart so the CLI selects the release now; no managed Gateway runs here.
     ;;
   *) echo "Unknown package-to-Git contract: $git_mode" >&2; exit 1 ;;
@@ -260,10 +280,14 @@ printf "%s\n" "$dev_json"
 if [ "$dev_status" -ne 0 ]; then
   exit "$dev_status"
 fi
-UPDATE_JSON="$dev_json" node scripts/e2e/lib/update-channel-switch/assertions.mjs assert-update dev
-if [ "$git_mode" = detached ]; then
+if [ "$git_mode" = detached-preflight ]; then
+  activate_prepared_update "$dev_json" git "$fixture_sha"
+else
+  UPDATE_JSON="$dev_json" node scripts/e2e/lib/update-channel-switch/assertions.mjs assert-update dev
+fi
+if [ "$git_mode" != in-place ]; then
   node scripts/e2e/lib/update-channel-switch/assertions.mjs assert-detached-switch \
-    "$git_root" "$OPENCLAW_STATE_DIR/git-install/openclaw" "$fixture_sha"
+    "$git_root" "$OPENCLAW_STATE_DIR/git-install/openclaw" "$fixture_sha" "$git_mode"
 fi
 node scripts/e2e/lib/update-channel-switch/assertions.mjs assert-runtime-staging-clean "$git_root"
 node scripts/e2e/lib/update-channel-switch/assertions.mjs assert-config-channel dev
@@ -293,7 +317,11 @@ fi
 if [ "$stable_status" -ne 0 ]; then
   exit "$stable_status"
 fi
-UPDATE_JSON="$stable_json" node scripts/e2e/lib/update-channel-switch/assertions.mjs assert-update stable
+if [ "$OPENCLAW_FROZEN_TARGET_GIT_TO_PACKAGE_MODE" = release ]; then
+  activate_prepared_update "$stable_json" package "$package_version"
+else
+  UPDATE_JSON="$stable_json" node scripts/e2e/lib/update-channel-switch/assertions.mjs assert-update stable
+fi
 node scripts/e2e/lib/update-channel-switch/assertions.mjs assert-runtime-staging-clean "$git_root"
 node scripts/e2e/lib/update-channel-switch/assertions.mjs assert-config-channel stable
 

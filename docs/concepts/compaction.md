@@ -11,6 +11,8 @@ As a conversation nears the model's context window, OpenClaw **compacts** it: ol
 
 The full conversation stays saved in the session. Compaction only changes what the model sees on later requests.
 
+<a id="auto-compaction" />
+
 ## When compaction runs
 
 Compaction runs in four situations:
@@ -29,6 +31,8 @@ Set `agents.defaults.compaction.enabled: false` to turn off compaction before re
 <Info>
 Before compacting, OpenClaw can remind the agent to save important notes to [memory](/concepts/memory) files. See [Memory flush](#memory-flush).
 </Info>
+
+<a id="how-it-works" />
 
 ## What the checkpoint holds
 
@@ -55,6 +59,8 @@ When the session has been compacted before, the previous checkpoint is **updated
 **Your own messages are kept word for word.** The checkpoint cites messages by number instead of paraphrasing them, and OpenClaw places the exact text of each cited message after the line that cites it. Every other message you sent in the compacted part of the conversation follows under **Recent messages (verbatim)**, newest first. Messages from other sessions are cited the same way. A very long message (over about 2,000 tokens, such as a pasted document) keeps its opening and a pointer to the full text in the session history, so one paste cannot fill the compacted context again.
 
 The most recent part of the conversation is not summarized at all. It stays after the checkpoint as it was, at least `keepRecentTokens` worth (20,000 tokens by default). Tool calls stay together with their results.
+
+Built-in compaction keeps messages appended to its active branch while the checkpoint is being generated, without another summary request. If earlier history is edited or the active branch changes, compaction stops rather than applying a stale checkpoint.
 
 ## Recovering older detail
 

@@ -2,6 +2,7 @@ import { createMemo, createSignal, Errored, For, latest, Loading, onSettled, Sho
 import type { ProjectRecord } from "../../../../packages/gateway-protocol/src/index.js";
 import { foldSearchCase } from "../../../../src/shared/search-case.js";
 import "../../components/modal-dialog.tsx";
+import { titleForRoute } from "../../app-navigation.ts";
 import { ShellLayoutBoundary } from "../../app/shell-layout-traits-solid.tsx";
 import { DialogHeader } from "../../components/solid/dialog-header.tsx";
 import { HubPageHeader } from "../../components/solid/hub-page-header.tsx";
@@ -87,7 +88,13 @@ export function renderProjectsView(model: ProjectsModel, view: () => ProjectsMod
   model.gateway = useGatewayPage({
     getGateway: () => model.context.gateway,
     onIdentityChange: () =>
-      model.update({ records: [], listLoaded: false, error: null, selectedId: null }),
+      model.update({
+        records: [],
+        listLoaded: false,
+        listError: null,
+        accessRecoveryError: null,
+        selectedId: null,
+      }),
     invalidateRequests: () => model.invalidateRequests(),
     ensureInitialData: () => void model.load(),
   });
@@ -99,8 +106,8 @@ export function renderProjectsView(model: ProjectsModel, view: () => ProjectsMod
   const receipt = createMemo(() => view().listRead);
   const listRead = createMemo(() =>
     receipt().result.then(() => {
-      if (!model.listLoaded && model.error) {
-        throw new Error(model.error);
+      if (!model.listLoaded && model.listError) {
+        throw new Error(model.listError);
       }
     }),
   );
@@ -171,7 +178,7 @@ export function renderProjectsView(model: ProjectsModel, view: () => ProjectsMod
       lazy
       label={t("projectsPage.register")}
       placement="bottom-end"
-      triggerClass="btn"
+      triggerClass="btn primary"
       trigger={
         <>
           {t("projectsPage.register")}
@@ -199,6 +206,12 @@ export function renderProjectsView(model: ProjectsModel, view: () => ProjectsMod
     <>
       <HubPageHeader<SessionHubTab>
         active="projects"
+        title={
+          <>
+            {t("tabs.sessions")}
+            <span class="sr-only"> – {titleForRoute("projects")}</span>
+          </>
+        }
         tabs={sessionHubTabs("projects", (tab) => model.context.navigate(tab))}
         docsUrl={PROJECTS_DOCS_URL}
         class="sessions-hub-header"
@@ -215,10 +228,12 @@ export function renderProjectsView(model: ProjectsModel, view: () => ProjectsMod
               {t("projectsPage.adminRequired")}
             </InlineAlert>
           </Show>
-          <Show when={!view().selectedId && view().error}>
-            <InlineAlert tone="danger" role="alert">
-              {view().error}
-            </InlineAlert>
+          <Show when={!view().selectedId && (view().accessRecoveryError || view().listError)}>
+            {(error) => (
+              <InlineAlert tone="danger" role="alert">
+                {error()}
+              </InlineAlert>
+            )}
           </Show>
           <SettingsSection
             notice={
@@ -383,10 +398,12 @@ function ProjectDetails(props: {
       <div class="oc-dialog projects-detail">
         <DialogHeader title={props.project.displayName} onClose={() => props.model.select(null)} />
         <div class="oc-dialog__body">
-          <Show when={props.view().error}>
-            <InlineAlert tone="danger" role="alert">
-              {props.view().error}
-            </InlineAlert>
+          <Show when={props.view().accessRecoveryError || props.view().listError}>
+            {(error) => (
+              <InlineAlert tone="danger" role="alert">
+                {error()}
+              </InlineAlert>
+            )}
           </Show>
           <SettingsSection title={t("projectsPage.sourceHeading")}>
             <For each={facts()} keyed={false}>

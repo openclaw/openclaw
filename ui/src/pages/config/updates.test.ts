@@ -418,6 +418,57 @@ describe("renderUpdates", () => {
     },
   );
 
+  it.each([false, true])(
+    "explains a shared installation blocker in the timeline (full: %s)",
+    async (full) => {
+      const run = createUpdateRunFixture({
+        status: "failed",
+        phase: "finished",
+        reason: "runtime-artifact-publication",
+        origin: { nextAction: "Run openclaw triage to diagnose and repair the failed update." },
+        steps: [
+          {
+            step: "runtime-artifact-publication",
+            status: "failed",
+            detail: "Exit code: 1; Cannot replace [redacted-path]; update-failed",
+            failureFacts: [
+              'Gateway "rescue" still uses this installation.',
+              "Stop that Gateway, retry the update, then start it again.",
+            ].map((message) => ({
+              check: "shared-install-gateway",
+              code: "runtime-artifact-publication",
+              message,
+            })),
+          },
+        ],
+      });
+      mountUpdates({
+        ...createProps({
+          update: { updateRun: run },
+          historyClient: { request: async () => ({ runs: [run] }) } as never,
+        }),
+        full,
+      });
+      await waitForSolid(() =>
+        expect(container.querySelector(`[data-run-id="${run.runId}"]`)).not.toBeNull(),
+      );
+      const entry = container.querySelector(`[data-run-id="${run.runId}"]`)!;
+      const explanation = entry.querySelector(".updates-event__body")!;
+      expect(explanation.textContent).toContain('Gateway "rescue" still uses this installation');
+      expect(explanation.textContent).toMatch(/Stop that Gateway.*retry the update.*start it/);
+      expect(explanation.closest("details")).toBeNull();
+      expect(explanation.textContent).not.toContain("runtime-artifact-publication");
+      const primaryText = [...entry.querySelectorAll("p")]
+        .filter((paragraph) => !paragraph.closest("details"))
+        .map((paragraph) => paragraph.textContent)
+        .join(" ");
+      expect(primaryText).not.toContain("openclaw triage");
+      const details = entry.querySelector("details")!;
+      expect(details.textContent).toContain("Cannot replace [redacted-path]");
+      expect(details.open).toBe(false);
+    },
+  );
+
   it("warns about a follow-up step that failed after core updated", async () => {
     const run = createUpdateRunFixture({
       status: "succeeded",

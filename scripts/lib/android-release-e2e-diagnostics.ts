@@ -46,6 +46,31 @@ export function androidReleaseCommandFacts(
       /(?:status code|HTTP response code)\D{0,8}(401|403|404|429|500|502|503|504)\b/iu.exec(
         output,
       )?.[1] ?? undefined,
+    buildResolutionCause:
+      (
+        [
+          [
+            "dns",
+            /UnknownHostException|unknown host|name or service not known|temporary failure in name resolution/iu,
+          ],
+          ["tls", /PKIX path building failed|SSLHandshakeException|peer not authenticated/iu],
+          ["connection-refused", /ConnectException|connection refused/iu],
+          ["timeout", /SocketTimeoutException|connect timed out|read timed out/iu],
+          ["variant", /no matching variant|no matching toolchains/iu],
+          ["missing-artifact", /could not find [^\r\n]+:[^\r\n]+/iu],
+        ] as const
+      ).find(([, pattern]) => pattern.test(output))?.[0] ?? undefined,
+    buildRepositories: (
+      [
+        ["google", /https:\/\/(?:dl\.google\.com|maven\.google\.com)\//iu],
+        ["maven-central", /https:\/\/(?:repo\.maven\.apache\.org|repo1\.maven\.org)\//iu],
+        ["gradle-plugins", /https:\/\/(?:plugins\.gradle\.org|plugins-artifacts\.gradle\.org)\//iu],
+        ["gradle-distribution", /https:\/\/(?:services\.gradle\.org|downloads\.gradle\.org)\//iu],
+        ["nuget", /https:\/\/api\.nuget\.org\//iu],
+      ] as const
+    )
+      .filter(([, pattern]) => pattern.test(output))
+      .map(([name]) => name),
     permissionDenied: /permission denied/iu.test(output),
     missingFile: /no such file or directory/iu.test(output),
     deviceOffline: /device offline/iu.test(output),

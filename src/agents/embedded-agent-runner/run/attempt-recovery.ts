@@ -470,6 +470,9 @@ export async function recoverEmbeddedRunAttempt(input: {
   if (boundaryCompacted && !aborted && !signalOwnedInterruption) {
     if (attempt.engineCompactionRequested) {
       await compactForEngineRequest(commonRecoveryInput);
+      if (params.onContextEngineTurnCandidate) {
+        sessionPromptState.activePrompt.resumeAfterEngineCompaction = true;
+      }
     }
     sessionPromptState.markOwnedTranscriptRetry();
     sessionPromptState.continueFromCurrentTranscript();

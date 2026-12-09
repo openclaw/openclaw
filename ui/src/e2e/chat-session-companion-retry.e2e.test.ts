@@ -58,7 +58,7 @@ suite.define(() => {
       const questions = async () =>
         (await side.locator(questionSelector).allTextContents()).map((text) => text.trim());
       await send(question);
-      await failed.waitFor();
+      await failed.getByText("Side chat couldn’t answer this question.", { exact: true }).waitFor();
       await gateway.deferNext("sessions.companion.ask");
       await send(followup);
       await pending.locator(".chat-working-indicator .chat-reading-indicator").waitFor();

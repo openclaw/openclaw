@@ -266,6 +266,11 @@ Without `occurrenceId`, retirement uses `itemId` or the host's source receipt.
 Text without either identity stays live until terminal settlement; matching
 durable text alone never proves ownership.
 
+For a cumulative assistant event whose text is exactly the previous item text
+plus `data.delta`, you can pass that previous text as `assistantAppendBase`.
+The Gateway uses it to merge a matching append without scanning the reply.
+Send corrections as snapshots with the appropriate replacement flag.
+
 The private `openclaw/plugin-sdk/agent-harness-tool-runtime` provides correlated
 execution promises and argument/start snapshots through
 `createAgentHarnessToolExecutionRegistry` and

@@ -187,7 +187,9 @@ final class QuickChatModel {
             if !newValue.isEmpty, self.sendState == .sent {
                 self.sendState = .idle
             }
-            if self.sendTask == nil, let retryIdentity = self.retryIdentity, retryIdentity.draft != newValue {
+            if self.sendTask == nil, let retryIdentity,
+               retryIdentity.route == self.conversationTarget, retryIdentity.draft != newValue
+            {
                 self.retryIdentity = nil
             }
             if !self.isDictating, !self.isStartingDictation, self.dictationTextSession == nil {
@@ -285,6 +287,8 @@ final class QuickChatModel {
     @ObservationIgnored var onSendDispatched: ((OpenClawChatSessionTarget) -> Void)?
     @ObservationIgnored var onConversationChanged: ((OpenClawChatSessionTarget?) -> Void)?
     @ObservationIgnored private var presentationID = UUID()
+    @ObservationIgnored private var rosterLookupSequence = 0
+    @ObservationIgnored private var appliedRosterLookup = 0
     @ObservationIgnored private var agentsScope: String?
     @ObservationIgnored private var agentsMainKey: String?
     @ObservationIgnored private var baseRoutingTarget: OpenClawChatSessionTarget?
@@ -476,6 +480,8 @@ final class QuickChatModel {
 
     func refreshForPresentation(id: UUID) async {
         guard self.isCurrentPresentation(id) else { return }
+        self.rosterLookupSequence += 1
+        let lookup = self.rosterLookupSequence
         async let permissionStatus = self.permissionStatusProvider(Self.trackedPermissions)
 
         let agentsResult = try? await self.agentsProvider()
@@ -490,15 +496,16 @@ final class QuickChatModel {
         if let result = agentsResult {
             let resolution = self.resolveAgents(result)
             await self.awaitControlPatchSettlement(for: resolution.target)
-            guard self.isCurrentPresentation(id), !Task.isCancelled,
+            guard self.isCurrentPresentation(id), !Task.isCancelled, lookup > self.appliedRosterLookup,
                   self.presentationGatewayID == self.gatewayIDProvider() else { return }
+            self.appliedRosterLookup = lookup
             self.offlineDraftOwner = nil
             self.applyAgentsList(result, resolution: resolution)
             let modelControlsTask = self.modelControlsTask
             if let store = self.draftStore,
                let identity = OpenClawChatSessionRoutingIdentity(
                    scope: self.agentsScope, mainSessionKey: result.mainkey, defaultAgentID: result.defaultid),
-               await store.loadSessionRoutingIdentity() != identity
+               await store.loadSessionRoutingIdentity() != identity, self.appliedRosterLookup == lookup
             {
                 await store.storeSessionRoutingIdentity(identity)
             }
@@ -911,6 +918,11 @@ final class QuickChatModel {
     }
 
     private func setRoutingTarget(_ target: OpenClawChatSessionTarget?) {
+        let previous = self.conversationTarget
+        defer {
+            let current = self.conversationTarget
+            if previous != current { self.onConversationChanged?(current) }
+        }
         self.sessionKey = target?.sessionKey ?? ""
         self.sendAgentID = target?.agentID
         var owner = target
@@ -927,7 +939,6 @@ final class QuickChatModel {
             editing.address?.gatewayID == next?.gatewayID && self.targetSessionOverride == nil
         // Settlement owns the submitted text. Transfer only what remains after its acknowledgement.
         if resolvingDefault, editing.submittedRevision != nil { return }
-        defer { self.onConversationChanged?(self.conversationTarget) }
         self.parkDraft(editing)
         guard let next else {
             self.draft = QuickChatDraft()

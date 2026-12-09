@@ -45,6 +45,7 @@ import {
   handleChatAttachmentPaste,
 } from "../chat/components/chat-attachments.ts";
 import { AttachmentPreview, AttachmentReadStatus } from "../chat/components/chat-attachments.tsx";
+import { ComposerTalkStartButton } from "../chat/components/chat-composer-controls.tsx";
 import {
   adjustTextareaHeight,
   handleTextareaOverflowInteraction,
@@ -705,10 +706,17 @@ export function NewSessionComposer(props: {
             >
               {options().voiceControl}
               <Show when={!options().dictationActive}>
-                <StartControl
-                  options={options()}
-                  onSubmit={() => submitNewSession(options(), textarea)}
-                />
+                <Show
+                  when={options().onStartTalk}
+                  fallback={
+                    <StartControl
+                      options={options()}
+                      onSubmit={() => submitNewSession(options(), textarea)}
+                    />
+                  }
+                >
+                  {(start) => <ComposerTalkStartButton onStart={() => start()()} />}
+                </Show>
               </Show>
             </div>
           </div>
