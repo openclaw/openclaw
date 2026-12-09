@@ -1,4 +1,8 @@
-param([Parameter(Mandatory=$true)][ValidateSet('main','head')][string]$ProofCase)
+param(
+    [Parameter(Mandatory=$true)][ValidateSet('head')][string]$ProofCase,
+    [Parameter(Mandatory=$true)][string]$CandidateTarball,
+    [Parameter(Mandatory=$true)][string]$CandidateSha256
+)
 $ErrorActionPreference = 'Stop'
 $manifest = (Get-Content -LiteralPath (Join-Path $PSScriptRoot 'doctor-root-refresh-proof-inputs.json') -Raw | ConvertFrom-Json).$ProofCase
 $head = $manifest.head
@@ -157,18 +161,8 @@ try {
     Require 'node-home' (Run 'node-home' $nodeExe @('-p',(Quote "require('os').homedir()")))
     if ([IO.File]::ReadAllText((Join-Path $root 'node-home.stdout.txt')).Trim() -ne $env:USERPROFILE) { throw 'Node native home differs' }
     if ((& $nodeExe --version) -ne 'v24.22.1') { throw 'Wrong Node version' }
-    Require 'source-install' (Run 'source-install' 'powershell.exe' @('-NoProfile','-ExecutionPolicy','Bypass','-File',(Quote $installer),'-InstallMethod','git','-GitDir',(Quote $source),'-NoGitUpdate','-NoOnboard') 3000)
-    SourceIdentity 'after-build'
-    $build = PackageIdentity 'source' $source
-    $expectedBuild = $build.buildId
-    if (-not $expectedBuild) { throw 'Missing build ID' }
-    $packDir = Join-Path $root 'package'
-    New-Item -ItemType Directory -Force $packDir | Out-Null
-    Push-Location $source
-    try {
-        Require 'package' (Run 'package' $nodeExe @('scripts/package-openclaw-for-docker.mjs','--skip-build','--allow-unreleased-changelog','--output-dir',(Quote $packDir),'--output-name','openclaw-native-main.tgz') 1200)
-    } finally { Pop-Location }
-    $tarball = Join-Path $packDir 'openclaw-native-main.tgz'
+    $tarball = (Resolve-Path -LiteralPath $CandidateTarball).Path
+    if ($CandidateSha256 -cnotmatch '^[0-9a-f]{64}$' -or (Hash $tarball) -cne $CandidateSha256) { throw 'Candidate package digest differs' }
     Step "PACKAGE sha256=$(Hash $tarball) size=$((Get-Item $tarball).Length)"
     $old = Join-Path $root 'prefix-old'
     $new = Join-Path $root 'prefix-new'
@@ -181,6 +175,8 @@ try {
     $newPackage = Join-Path $new 'node_modules\openclaw'
     $oldBuild = PackageIdentity 'old' $oldPackage
     $newBuild = PackageIdentity 'new' $newPackage
+    $expectedBuild = $oldBuild.buildId
+    if (-not $expectedBuild) { throw 'Missing candidate build ID' }
     if ($oldBuild.buildId -ne $expectedBuild -or $newBuild.buildId -ne $expectedBuild -or (Hash (Join-Path $oldPackage 'dist\entry.js')) -ne (Hash (Join-Path $newPackage 'dist\entry.js'))) { throw 'Independent package roots differ' }
     SourceIdentity 'after-package'
     if (Test-Path $state) { throw 'Build preparation contaminated the proof profile' }

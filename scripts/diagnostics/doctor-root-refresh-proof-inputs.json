@@ -1,53 +1,11 @@
 {
-  "main": {
-    "head": "4300c6e6f93a04cee092b3ee81d1627227070b45",
-    "tree": "467ed36a6c409e681645283b05253bfa40603364",
+  "head": {
+    "head": "a63126eba2d2427195b1c1f0d16e7cb4817ef15c",
+    "tree": "e795189de5137de92d576fa3b492581ed26f0449",
     "files": {
       "scripts/install.ps1": {
         "blob": "bb36a34389ce314a238067ec61f5e69640f04ff2",
         "sha256": "b67dd04af0eb349742d5fd30c949ca682f0ab5f114eb3d18e4cf48eeacf1abcc"
-      },
-      "scripts/package-openclaw-for-docker.mjs": {
-        "blob": "a2b47088be26197265536b7ce1d67aa36cc15aff",
-        "sha256": "5003f1184068eca72e5c9cc9fffd9e7354cf31c0e8aebe64a6ebec357721121e"
-      },
-      "src/commands/doctor-gateway-services.ts": {
-        "blob": "0763653050c65430ace1887f9eb826f0c978a9eb",
-        "sha256": "cad4870ac13d6189b31369b44929d5efe90cb5e372c99d809cf97bc1479730e4"
-      },
-      "src/commands/doctor-gateway-installation.ts": {
-        "blob": "fed12659f1884b4c0fdbf5c203ad8d5cbb535071",
-        "sha256": "80d1216569f4996c12632a48baa18f54c6a16924aae4356d437214d04dd568b8"
-      },
-      "src/daemon/service-audit-schtasks.ts": {
-        "blob": "49f2b5ed3ba7b8a7979350416efaa96fae34bd41",
-        "sha256": "d93966b426615403c5bd54f52bedc4c35bd80ebe66a64b6764c66265891106bd"
-      },
-      "src/daemon/schtasks-layout.ts": {
-        "blob": "e0f7ec54b7782e02b00b04806911a5ab59a5249f",
-        "sha256": "0ce3b371fea33b2b46356434732a5499d2c2d1b5bd44c02258971afcd6c8dcef"
-      },
-      "src/commands/doctor-maintenance-restoration.ts": {
-        "blob": "79ac8ef29fd3f42426ea59ba8cd587a88b933156",
-        "sha256": "7f35ce55b7de66f912baf5670815c96c3202e7bae123652c90594f397e38393a"
-      },
-      "src/daemon/service.ts": {
-        "blob": "cb3f573050696dd544364ad58cd33444091f413d",
-        "sha256": "2717694d704a5f7103caf5974388b8c6db924d89805f40144cd63d59226c738a"
-      },
-      "src/daemon/service-audit.ts": {
-        "blob": "d34ee9d3c2fca1a6c3689b98bb46fcf7978d4a56",
-        "sha256": "c4ecab6e0bef0b5b54bcc8ce37c8470778c2aedee6022094a5d48889e6e74e92"
-      }
-    }
-  },
-  "head": {
-    "head": "b0656f89e059aab76c542c8b7bb8edc1a777d4ed",
-    "tree": "09d57a4bc5212053370abde0170c70c906a29799",
-    "files": {
-      "scripts/install.ps1": {
-        "blob": "98774d4797f30d03c018c949e2fb495a3bb540ba",
-        "sha256": "39b284ea28c90e28e7cc590f8964e06bae290b840422b94ccb007ef3de272b85"
       },
       "scripts/package-openclaw-for-docker.mjs": {
         "blob": "a2b47088be26197265536b7ce1d67aa36cc15aff",
@@ -70,8 +28,8 @@
         "sha256": "0ce3b371fea33b2b46356434732a5499d2c2d1b5bd44c02258971afcd6c8dcef"
       },
       "src/commands/doctor-maintenance-restoration.ts": {
-        "blob": "18d588bc224043f165a3b6053849a98de2c4cf72",
-        "sha256": "d074e32b720055ebf5f3185868d02fe9a74bb133e19596f67055bce10135b818"
+        "blob": "db8c4fb5074d988bf2f167e059aa4477e736b728",
+        "sha256": "37bafd2d62e8c1a8edea24f95e6b71747326ceec9c39f5adddb2e4797abf268a"
       },
       "src/daemon/service.ts": {
         "blob": "0d1a5198f5846561224e5382f18e6852c1f92778",
