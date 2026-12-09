@@ -1,5 +1,6 @@
 // Delivery queue recovery drains pending outbound sends with backoff, crash
 // replay protection, unknown-send reconciliation, and failed-entry pruning.
+import { resolveReceiptSourceId } from "../../channels/message/receipt.js";
 import type {
   ChannelMessageSendCommitContext,
   ChannelMessageUnknownSendReconciliationResult,
@@ -99,7 +100,11 @@ import {
   failedOutboundAuditTerminals,
   uniformOutboundAuditTerminals,
 } from "./outbound-audit.js";
-import { acceptedPreparedOutboundEntries, preparedOutboundPayloads } from "./prepared-batch.js";
+import {
+  acceptedPreparedOutboundEntries,
+  preparedOutboundPayloads,
+  preparedOutboundSuppressionOutcomes,
+} from "./prepared-batch.js";
 
 export const withActiveDeliveryClaim = recoveryCoordinator.withClaim;
 
@@ -570,8 +575,19 @@ async function drainQueuedEntry(
             batch,
           );
         }
+        const acceptedEntries = acceptedPreparedOutboundEntries(entry.preparedBatch);
+        const acceptedEntry = acceptedEntries.length === 1 ? acceptedEntries[0] : undefined;
         await owner.ack(
-          entry.cronRunReceiptId && hasCompleteDeliveryBatchEvidence(batch)
+          entry.cronRunReceiptId &&
+            acceptedEntry &&
+            resolveReceiptSourceId(result) &&
+            hasCompleteDeliveryBatchEvidence({
+              ...batch,
+              payloadOutcomes: [
+                ...preparedOutboundSuppressionOutcomes(entry.preparedBatch),
+                { index: acceptedEntry.sourceIndex, status: "sent", results: [result] },
+              ],
+            })
             ? { confirmedDelivery: true }
             : undefined,
         );

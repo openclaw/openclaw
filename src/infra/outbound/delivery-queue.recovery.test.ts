@@ -737,60 +737,76 @@ describe("delivery-queue recovery", () => {
     expect(replay).not.toHaveBeenCalled();
     expect(readOutboundQueueStatus(tmpDir(), id)).toBeUndefined();
   });
-  it.each([1, 2])(
-    "reconciles an unknown stable send without overstating its %i source payloads",
-    async (sourcePayloadCount) => {
-      vi.useFakeTimers();
-      vi.setSystemTime(new Date("2026-08-02T10:00:00.000Z"));
-      try {
-        const id = "cron-direct-delivery:v1:restart-before-producer-lease-expiry";
-        const cronRunReceiptId = "reconciled-run-receipt";
-        const preparedBatch = createUnmodifiedPreparedOutboundBatch([{ text: "accepted" }]);
-        if (sourcePayloadCount === 2) {
-          preparedBatch.sourcePayloadCount = 2;
+  it.each([
+    { kind: "single", confirmed: true },
+    { kind: "provider-no-send", confirmed: false },
+    { kind: "policy-omission-first", confirmed: true },
+    { kind: "multiple-accepted", confirmed: false },
+    { kind: "identityless", confirmed: false },
+  ])("reconciles an unknown stable send without overstating $kind", async ({ kind, confirmed }) => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date("2026-08-02T10:00:00.000Z"));
+    try {
+      const id = "cron-direct-delivery:v1:restart-before-producer-lease-expiry";
+      const cronRunReceiptId = "reconciled-run-receipt";
+      const preparedBatch = createUnmodifiedPreparedOutboundBatch(
+        kind === "multiple-accepted"
+          ? [{ text: "accepted" }, { text: "second" }]
+          : [{ text: "accepted" }],
+      );
+      if (kind === "provider-no-send" || kind === "policy-omission-first") {
+        preparedBatch.sourcePayloadCount = 2;
+        if (kind === "policy-omission-first") {
+          preparedBatch.entries = [
+            { sourceIndex: 0, status: "suppressed", reason: "cancelled_by_message_sending_hook" },
+            ...preparedBatch.entries.map((entry) => ({ ...entry, sourceIndex: 1 })),
+          ];
+        } else {
           preparedBatch.entries.push({
             sourceIndex: 1,
             status: "suppressed",
             reason: "adapter_returned_no_send",
           });
         }
-        const originalClaimId = await enqueueClaimed(id, {
-          completionRetention: COMPLETION_RETENTION,
-          requiresProducerClaim: true,
-          cronRunReceiptId,
-          preparedBatch,
-        });
-        await markDeliveryPlatformOutcomeUnknown(id, tmpDir(), originalClaimId);
-        const leaseExpiry = (await loadPendingDeliveries(tmpDir()))[0]?.availableAt;
-        if (leaseExpiry === undefined) {
-          throw new Error("test invariant: the stable producer claim must have an expiry");
-        }
-        const reconcileUnknownSend = reconcileAs(
-          reconciledSent("reconciled-after-expiry", leaseExpiry),
-        );
-        deliver = vi.fn();
-        const firstRun = await recover({ deliver });
-        expect(firstRun.result).toMatchObject({
-          recovered: 0,
-          failed: 0,
-        });
-        expect(reconcileUnknownSend).not.toHaveBeenCalled();
-        expect(deliver).not.toHaveBeenCalled();
-        vi.setSystemTime(leaseExpiry + 1);
-        const secondRun = await recover({ deliver });
-        expect(secondRun.result).toMatchObject({ recovered: 1, failed: 0 });
-        expect(reconcileUnknownSend).toHaveBeenCalledOnce();
-        expect(deliver).not.toHaveBeenCalled();
-        expect(readOutboundQueueStatus(tmpDir(), id)).toBe("completed");
-        expect(readQueuedEntry(tmpDir(), id).cronRunReceiptId).toBe(
-          sourcePayloadCount === 1 ? cronRunReceiptId : undefined,
-        );
-        expect(await loadPendingDeliveries(tmpDir())).toHaveLength(0);
-      } finally {
-        vi.useRealTimers();
       }
-    },
-  );
+      const originalClaimId = await enqueueClaimed(id, {
+        completionRetention: COMPLETION_RETENTION,
+        requiresProducerClaim: true,
+        cronRunReceiptId,
+        preparedBatch,
+      });
+      await markDeliveryPlatformOutcomeUnknown(id, tmpDir(), originalClaimId);
+      const leaseExpiry = (await loadPendingDeliveries(tmpDir()))[0]?.availableAt;
+      if (leaseExpiry === undefined) {
+        throw new Error("test invariant: the stable producer claim must have an expiry");
+      }
+      const reconcileUnknownSend = reconcileAs(
+        kind === "identityless"
+          ? { status: "sent", receipt: { platformMessageIds: [], parts: [], sentAt: leaseExpiry } }
+          : reconciledSent("reconciled-after-expiry", leaseExpiry),
+      );
+      deliver = vi.fn();
+      const firstRun = await recover({ deliver });
+      expect(firstRun.result).toMatchObject({
+        recovered: 0,
+        failed: 0,
+      });
+      expect(reconcileUnknownSend).not.toHaveBeenCalled();
+      expect(deliver).not.toHaveBeenCalled();
+      vi.setSystemTime(leaseExpiry + 1);
+      const secondRun = await recover({ deliver });
+      expect(secondRun.result).toMatchObject({ recovered: 1, failed: 0 });
+      expect(reconcileUnknownSend).toHaveBeenCalledOnce();
+      expect(deliver).not.toHaveBeenCalled();
+      expect(readOutboundQueueStatus(tmpDir(), id)).toBe("completed");
+      expect(readQueuedEntry(tmpDir(), id).cronRunReceiptId).toBe(
+        confirmed ? cronRunReceiptId : undefined,
+      );
+      expect(await loadPendingDeliveries(tmpDir())).toHaveLength(0);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
   it("atomically fences stable recovery after an adapter proves an ambiguous send was not sent", async () => {
     const id = "cron-direct-delivery:v1:reconciled-stable-recovery";
     await enqueueClaimed(
