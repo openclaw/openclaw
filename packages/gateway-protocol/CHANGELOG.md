@@ -8,7 +8,7 @@ authoring dates (2026), not package publication dates.
 
 ## Unreleased
 
-- `talk.session.create` accepts optional `sessionContext` (non-blank, up to 4,000 characters) for realtime Gateway-relay sessions. The Gateway appends it to that session's provider instructions after `talk.realtime.instructions` and the agent profile context; it replaces neither, and other session types reject it. `talk.client.create` is unchanged. Older Gateways reject the unknown field. Additive; protocol stays v4.
+- `talk.session.create` accepts optional `sessionContext` (non-blank plain text, up to 4,000 UTF-8 bytes, no control characters other than tab and line breaks) for realtime Gateway-relay sessions. The Gateway appends it to that session's provider instructions after `talk.realtime.instructions` and the agent profile context, inside a `<session_context>` block; it replaces neither. Other session types and realtime models that take no assistant instructions reject it. The new `TALK_SESSION_CONTEXT_MAX_UTF8_BYTES` export carries the limit. `talk.client.create` is unchanged. Older Gateways reject the unknown field. Additive; protocol stays v4.
 
 - `models.authSetApiKey` results may carry optional `billingRouteWarnings`: one line per configured model that storing the key moved to another billing route, such as from a subscription to a metered API key. Moves from the save's own config change, such as binding a provider connection to the key, are logged by the config write as before. `warning` keeps meaning the provider settings may not be applied yet. Additive; protocol stays v4.
 

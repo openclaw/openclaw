@@ -4,7 +4,10 @@ import { closedObject } from "./closed-object.js";
 import { NonEmptyString } from "./primitives.js";
 import { stringLiteralUnion } from "./string-literal-union.js";
 
-export { TALK_VOICE_CHANGE_TIMEOUT_MS } from "../talk-voice-limits.js";
+export {
+  TALK_SESSION_CONTEXT_MAX_UTF8_BYTES,
+  TALK_VOICE_CHANGE_TIMEOUT_MS,
+} from "../talk-voice-limits.js";
 
 const target = {
   sessionKey: Type.Optional(NonEmptyString),

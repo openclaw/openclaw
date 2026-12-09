@@ -5,6 +5,7 @@ import {
   TALK_EVENT_TYPES,
   TALK_TURN_SCOPED_EVENT_TYPES,
 } from "../talk-event-vocabulary.js";
+import { TALK_SESSION_CONTEXT_MAX_UTF8_BYTES } from "../talk-voice-limits.js";
 import { closedObject } from "./closed-object.js";
 import { NonEmptyString, SecretInputSchema } from "./primitives.js";
 import { GatewayEventLoopHealthSchema } from "./runtime-vitals.js";
@@ -221,7 +222,13 @@ export const TalkSessionCreateParamsSchema = closedObject({
   model: Type.Optional(Type.String()),
   voice: Type.Optional(Type.String()),
   language: Type.Optional(Type.String({ pattern: "^[a-z]{2}$" })),
-  sessionContext: Type.Optional(Type.String({ minLength: 1, maxLength: 4_000, pattern: "\\S" })),
+  sessionContext: Type.Optional(
+    Type.String({
+      minLength: 1,
+      maxLength: TALK_SESSION_CONTEXT_MAX_UTF8_BYTES,
+      pattern: "\\S",
+    }),
+  ),
   vadThreshold: Type.Optional(Type.Number()),
   silenceDurationMs: Type.Optional(Type.Integer({ minimum: 1 })),
   prefixPaddingMs: Type.Optional(Type.Integer({ minimum: 0 })),
