@@ -107,7 +107,7 @@ function applyGoogleServiceTierPricing(
   cost.total = cost.input + cost.output + cost.cacheRead + cost.cacheWrite;
 }
 
-function isGooglePlanAllowanceError(errorText: string): boolean {
+function isPlanAllowanceError(errorText: string): boolean {
   let error: Record<string, unknown> | undefined;
   try {
     const json = errorText.trimStart();
@@ -303,9 +303,7 @@ export const streamGoogleInteractions: StreamFunction<
           {
             status: response.status,
             headers: response.headers,
-            ...(options?.perUserQuota &&
-            response.status === 429 &&
-            isGooglePlanAllowanceError(errorText)
+            ...(options?.perUserQuota && response.status === 429 && isPlanAllowanceError(errorText)
               ? { code: "google_plan_allowance_exhausted", type: "usage_limit_reached" }
               : {}),
           },
