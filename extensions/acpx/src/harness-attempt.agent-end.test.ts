@@ -380,6 +380,46 @@ describe("runAcpHarnessAttempt assistant segments", () => {
       text: "First.",
       visible: "First.",
     },
+    ...[
+      ["HEART", "BEAT_OK"],
+      ["`NO_", "REPLY`"],
+      ["**NO_", "REPLY**"],
+    ].map((parts) => ({
+      name: `literal ${parts.join("")}`,
+      events: parts.map((part) => chunk(part)),
+      text: parts.join(""),
+      visible: parts.join(""),
+    })),
+    {
+      name: "padded mixed-case silent token split across chunks",
+      events: [chunk(" \tno_"), chunk("RePlY"), chunk("\n")],
+      text: "NO_REPLY",
+      visible: "",
+    },
+    {
+      name: "whitespace-only segments flanking visible text",
+      events: [chunk("\n"), tool, chunk("  Hello "), thought, chunk("\t")],
+      text: "  Hello ",
+      visible: "  Hello ",
+    },
+    {
+      name: "distinct visible message IDs without tools",
+      events: [chunk("First.", "m1"), chunk("Second.", "m2")],
+      text: "First.\n\nSecond.",
+      visible: "First.\n\nSecond.",
+    },
+    {
+      name: "anonymous and identified chunks in one message until the ID changes",
+      events: [chunk("F"), chunk("ir", "m1"), chunk("st."), chunk("Second.", "m2")],
+      text: "First.\n\nSecond.",
+      visible: "First.\n\nSecond.",
+    },
+    ...[tool, thought].map((event) => ({
+      name: `no assistant output after ${event.type}`,
+      events: [event],
+      text: "",
+      visible: "",
+    })),
     ...[false, true].map((identified) => ({
       name: `silent messages around thought (identified: ${identified})`,
       events: [
@@ -473,15 +513,20 @@ describe("runAcpHarnessAttempt assistant segments", () => {
     const onPartialReply = vi.fn();
     const result = await runAttempt(makeInput({ onAgentEvent, onPartialReply }));
     expect(result.terminal.kind).toBe("ok");
-    expect(result.assistantTexts).toEqual([scenario.text]);
+    expect(result.assistantTexts).toEqual(scenario.text ? [scenario.text] : []);
     expect(result.lastAssistant?.content).toEqual([
       ...(scenario.events.includes(thought) ? [{ type: "thinking", thinking: thought.text }] : []),
-      { type: "text", text: scenario.text },
+      ...(scenario.text ? [{ type: "text", text: scenario.text }] : []),
     ]);
     expect(onAgentEvent.mock.calls.map(([event]) => event.data.delta).join("")).toBe(
       scenario.visible,
     );
-    expect(onPartialReply.mock.calls.at(-1)?.[0].text ?? "").toBe(scenario.visible);
+    if (scenario.visible) {
+      expect(onPartialReply.mock.calls.at(-1)?.[0].text).toBe(scenario.visible);
+    } else {
+      expect(onAgentEvent).not.toHaveBeenCalled();
+      expect(onPartialReply).not.toHaveBeenCalled();
+    }
   });
   it("does not flush a buffered prefix after Stop", async () => {
     const controller = new AbortController();

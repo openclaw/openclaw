@@ -412,7 +412,7 @@ export async function runAcpHarnessAttempt(params: {
     const finishSegment = () => {
       if (isSilentReplyText(segmentText)) {
         sawSilentSegment = true;
-      } else if (segmentText) {
+      } else if (segmentText.trim()) {
         completedText = joinedText();
       }
       text = completedText;
