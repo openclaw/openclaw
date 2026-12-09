@@ -121,7 +121,7 @@ struct ChatSuggestionSheet: View {
                     }
                     .accessibilityIdentifier("chat-suggestion-dismiss")
                 } label: {
-                    OpenClawFloatingActionSymbol("ellipsis")
+                    OpenClawFloatingActionSymbol(systemName: "ellipsis")
                 }
                 .accessibilityLabel(Text("More"))
                 .accessibilityIdentifier("chat-suggestion-more")

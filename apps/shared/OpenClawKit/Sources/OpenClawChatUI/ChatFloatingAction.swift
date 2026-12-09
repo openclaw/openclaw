@@ -60,7 +60,7 @@ public struct OpenClawFloatingActionSymbol: View {
     let systemName: String
     @ScaledMetric(relativeTo: .body) private var side: CGFloat = 21
 
-    public init(_ systemName: String) {
+    public init(systemName: String) {
         self.systemName = systemName
     }
 

@@ -308,7 +308,7 @@ private struct ChatActivityGoalPage: View {
                         self.dismiss()
                     }
                 } label: {
-                    OpenClawFloatingActionSymbol("xmark")
+                    OpenClawFloatingActionSymbol(systemName: "xmark")
                 }
                 .openClawFloatingAction(.circle)
                 .accessibilityLabel(self.editing ? Text("Cancel") : Text("Close"))
@@ -316,7 +316,7 @@ private struct ChatActivityGoalPage: View {
                 Spacer(minLength: 0)
                 if let goal, self.editing {
                     Button { self.perform(.edit(self.objective), goal: goal) } label: {
-                        OpenClawFloatingActionSymbol("checkmark")
+                        OpenClawFloatingActionSymbol(systemName: "checkmark")
                             .opacity(self.pending ? 0 : 1)
                             .overlay { if self.pending { ProgressView().controlSize(.small) } }
                     }
@@ -371,7 +371,8 @@ private struct ChatActivityGoalPage: View {
                 HStack {
                     if self.controls.clear, !retry {
                         Button { self.confirmsDelete = true } label: {
-                            OpenClawFloatingActionSymbol("trash").foregroundStyle(Color(uiColor: .systemRed))
+                            OpenClawFloatingActionSymbol(systemName: "trash")
+                                .foregroundStyle(Color(uiColor: .systemRed))
                                 .opacity(self.pending && operation?.action == .clear ? 0 : 1)
                                 .overlay { if self.pending,
                                               operation?.action == .clear { ProgressView().controlSize(.small) }
@@ -744,7 +745,7 @@ private struct ChatActivityProgressPage: View {
             HStack(spacing: 10) {
                 if self.viewModel.progressCardStoreAvailable == true {
                     Button { self.confirmsClear = true } label: {
-                        OpenClawFloatingActionSymbol("trash").foregroundStyle(Color(uiColor: .systemRed))
+                        OpenClawFloatingActionSymbol(systemName: "trash").foregroundStyle(Color(uiColor: .systemRed))
                     }
                     .openClawFloatingAction(.circle)
                     .accessibilityLabel(Text("Clear saved plan for everyone"))

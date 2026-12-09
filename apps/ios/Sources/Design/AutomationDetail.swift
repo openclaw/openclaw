@@ -189,7 +189,7 @@ struct AutomationDetail: View {
                         .disabled(self.busy || job.configRevision == nil)
                     }
                 } label: {
-                    OpenClawFloatingActionSymbol("ellipsis")
+                    OpenClawFloatingActionSymbol(systemName: "ellipsis")
                 }
                 .accessibilityLabel(Text("More"))
                 .openClawFloatingAction(.circle)
