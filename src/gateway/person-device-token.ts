@@ -4,6 +4,7 @@ import { loadPairedDevicePairingStoreRecordReadOnly } from "../infra/device-pair
 import { verifyDeviceToken } from "../infra/device-pairing-tokens.js";
 import type { DeviceAuthToken } from "../infra/device-pairing.types.js";
 import { isGatewayAuthPolicyCurrent } from "./auth-policy.js";
+import { matchesVerifiedIdentity } from "./operator-identity-scopes.js";
 
 export type PersonDeviceAccess = {
   authPolicy: NonNullable<DeviceAuthToken["person"]>["authPolicy"];
@@ -27,8 +28,22 @@ export async function preparePersonDeviceAccess(access: PersonDeviceAccess): Pro
   return isPersonDeviceAccessCurrent(access);
 }
 
-export async function verifyGatewayDeviceToken(params: Parameters<typeof verifyDeviceToken>[0]) {
-  const verified = await verifyDeviceToken(params);
+export async function verifyGatewayDeviceToken(
+  params: Parameters<typeof verifyDeviceToken>[0] & { expectedVerifiedIdentity?: string },
+) {
+  const { expectedVerifiedIdentity, ...credential } = params;
+  const verified = await verifyDeviceToken(credential);
+  if (
+    verified.ok &&
+    expectedVerifiedIdentity !== undefined &&
+    (!verified.person?.authPolicy.verifiedIdentity ||
+      !matchesVerifiedIdentity(
+        verified.person.authPolicy.verifiedIdentity,
+        expectedVerifiedIdentity,
+      ))
+  ) {
+    return { ok: false, reason: "person-identity-mismatch" };
+  }
   return verified.ok && verified.person && !isGatewayAuthPolicyCurrent(verified.person.authPolicy)
     ? { ok: false, reason: "person-policy-changed" }
     : verified;

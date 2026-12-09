@@ -3,7 +3,7 @@ import type { IncomingMessage } from "node:http";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import type { ConnectParams } from "../../../../packages/gateway-protocol/src/index.js";
 import type { verifyDeviceBootstrapToken } from "../../../infra/device-bootstrap.js";
-import type { verifyDeviceToken } from "../../../infra/device-pairing-tokens.js";
+import { isPersonDeviceAuthToken } from "../../../infra/device-pairing-token-utils.js";
 import {
   AUTH_RATE_LIMIT_SCOPE_BOOTSTRAP_TOKEN,
   AUTH_RATE_LIMIT_SCOPE_DEVICE_TOKEN,
@@ -18,6 +18,7 @@ import {
   type ResolvedGatewayAuth,
 } from "../../auth.js";
 import { PROXY_ATTRIBUTION_REQUIRED_REASON } from "../../ingress-attribution.js";
+import type { verifyGatewayDeviceToken } from "../../person-device-token.js";
 import { withSerializedRateLimitAttempt } from "../../rate-limit-attempt-serialization.js";
 import { GATEWAY_DELEGATION_DENIED } from "../../trusted-proxy-delegation.js";
 
@@ -55,7 +56,7 @@ type ResolveConnectAuthDecisionParams = {
   rateLimiter?: AuthRateLimiter;
   clientIp?: string;
   verifyBootstrapToken: typeof verifyDeviceBootstrapToken;
-  verifyDeviceToken: typeof verifyDeviceToken;
+  verifyDeviceToken: typeof verifyGatewayDeviceToken;
 };
 
 export async function resolveConnectAuthState(params: {
@@ -270,9 +271,19 @@ async function resolveConnectAuthDecisionCore(
   }
 
   const deviceTokenCandidate = params.state.deviceTokenCandidate;
-  if (!params.hasDeviceIdentity || !params.deviceId || authOk || !deviceTokenCandidate) {
+  const personalAmbientCredential =
+    isPersonDeviceAuthToken(deviceTokenCandidate) &&
+    authOk &&
+    (authMethod === "trusted-proxy" || authMethod === "tailscale");
+  if (
+    !params.hasDeviceIdentity ||
+    !params.deviceId ||
+    (authOk && !personalAmbientCredential) ||
+    !deviceTokenCandidate
+  ) {
     return await finish();
   }
+  authOk = false;
 
   const deviceRateCheck = params.rateLimiter?.check(
     params.clientIp,
@@ -292,6 +303,7 @@ async function resolveConnectAuthDecisionCore(
     token: deviceTokenCandidate,
     role: params.role,
     scopes: params.scopes,
+    expectedVerifiedIdentity: personalAmbientCredential ? (authResult.user ?? "") : undefined,
   });
   if (tokenCheck.ok) {
     authOk = true;

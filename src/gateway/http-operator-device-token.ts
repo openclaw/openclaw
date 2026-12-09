@@ -30,6 +30,7 @@ export async function verifyHttpOperatorDeviceToken(
   token: string,
   requiredSharedGatewaySessionGeneration: string | undefined,
   requiredScopes: readonly string[] = [],
+  expectedVerifiedIdentity?: string,
 ): Promise<HttpOperatorDeviceToken | null> {
   const pairing = await listDevicePairing();
   for (const device of pairing.paired) {
@@ -52,6 +53,7 @@ export async function verifyHttpOperatorDeviceToken(
       // leave the HTTP request with authority from the earlier pairing snapshot.
       scopes: [readScope, ...operatorToken.scopes, ...requiredScopes],
       requiredSharedGatewaySessionGeneration,
+      expectedVerifiedIdentity,
     });
     // HTTP fallback is ordinary ingress only; tunnel-bound tokens cannot escape their peer.
     const identity = { deviceId: device.deviceId, role: CONTROL_UI_OPERATOR_ROLE };

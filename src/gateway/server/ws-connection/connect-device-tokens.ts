@@ -134,7 +134,7 @@ async function issueGatewayConnectDeviceTokens(params: {
         continue;
       }
       bootstrapDeviceTokens.push({
-        deviceToken: extraToken.token,
+        deviceToken: deviceAuthTokenForWire(extraToken),
         role: extraToken.role,
         scopes: extraToken.scopes,
         issuedAtMs: extraToken.rotatedAtMs ?? extraToken.createdAtMs,

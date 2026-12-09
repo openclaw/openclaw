@@ -4,6 +4,7 @@ import { GATEWAY_OWNER_PROFILE_ID } from "../../packages/gateway-protocol/src/sc
 import { getRuntimeConfig } from "../config/io.js";
 import type { SessionEntry } from "../config/sessions.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
+import { isPersonDeviceAuthToken } from "../infra/device-pairing-token-utils.js";
 import { intersectOperatorScopes } from "../shared/operator-scope-compat.js";
 import {
   AUTH_RATE_LIMIT_SCOPE_DEVICE_TOKEN,
@@ -140,10 +141,11 @@ function readControlUiQueryToken(req: IncomingMessage): string | undefined {
 
 function resolveControlUiReadOperatorScopes(
   req: IncomingMessage,
-  authMethod: NonNullable<GatewayAuthResult["method"]>,
+  authResult: GatewayAuthResult,
   deviceScopes: string[] | undefined,
   authenticatedRequest?: Pick<AuthorizedGatewayHttpRequest, "operatorRolePolicy">,
 ): string[] {
+  const authMethod = authResult.method ?? "none";
   if (authMethod === "remote-ingress") {
     return getRemoteControlUiIngressContext(req)?.resolvePrincipal().scopes ?? [];
   }
@@ -151,10 +153,13 @@ function resolveControlUiReadOperatorScopes(
     return applyHttpOperatorRoleScopeCeiling(deviceScopes ?? [], authenticatedRequest);
   }
   if (authMethod === "trusted-proxy" || authMethod === "tailscale") {
-    return resolveTrustedHttpOperatorScopes(req, {
+    const scopes = resolveTrustedHttpOperatorScopes(req, {
       trustDeclaredOperatorScopes: true,
       ...authenticatedRequest,
     });
+    return authResult.openclawId || authResult.delegation
+      ? scopes
+      : intersectOperatorScopes(["operator.sessions.read"], scopes);
   }
   return authMethod === "bootstrap-token" ? [] : [...CLI_DEFAULT_OPERATOR_SCOPES];
 }
@@ -199,9 +204,10 @@ async function checkHttpOperatorCredentials(
   }
   const browserOriginPolicy = resolveHttpBrowserOriginPolicy(params.req, params.cfg);
   const clientIp = ingressAttribution.rateLimit.subject.key;
+  const personalCredential = isPersonDeviceAuthToken(token);
   const canUseDeviceTokenFallback =
     Boolean(token) &&
-    auth.mode !== "trusted-proxy" &&
+    (auth.mode !== "trusted-proxy" || personalCredential) &&
     auth.mode !== "none" &&
     ingressAttribution.kind !== "openclaw-id-tunnel";
   const queryKey =
@@ -239,8 +245,15 @@ async function checkHttpOperatorCredentials(
     const authGeneration = resolveSharedGatewaySessionGeneration(auth, params.trustedProxies);
     let resolvedAuthResult = authResult;
     let deviceToken: HttpOperatorDeviceToken | undefined;
+    const personalProxyCredential =
+      personalCredential &&
+      authResult.ok &&
+      authResult.method === "trusted-proxy" &&
+      !authResult.openclawId &&
+      !authResult.delegation;
     if (
-      !authResult.ok &&
+      (!authResult.ok || personalProxyCredential) &&
+      (auth.mode !== "trusted-proxy" || personalProxyCredential) &&
       authResult.reason !== PROXY_ATTRIBUTION_REQUIRED_REASON &&
       !delegationClaim &&
       canUseDeviceTokenFallback &&
@@ -265,6 +278,7 @@ async function checkHttpOperatorCredentials(
           token,
           authGeneration,
           params.requiredDeviceScopes,
+          personalProxyCredential ? (authResult.user ?? "") : undefined,
         );
         if (verified) {
           deviceToken = verified;
@@ -280,6 +294,9 @@ async function checkHttpOperatorCredentials(
               : {}),
           };
         } else {
+          if (personalProxyCredential) {
+            resolvedAuthResult = { ok: false, reason: "device_token_mismatch" };
+          }
           await recordSharedSecretFailure();
           await recordCredentialFailure(AUTH_RATE_LIMIT_SCOPE_DEVICE_TOKEN);
         }
@@ -415,7 +432,7 @@ export async function authorizeControlUiReadRequestOrReply(
   const authMethod = authResult.method ?? "none";
   const operatorScopes = resolveControlUiReadOperatorScopes(
     params.req,
-    authMethod,
+    authResult,
     deviceToken?.scopes,
     authenticatedProfile,
   );

@@ -35,6 +35,7 @@ import {
   recordPairedNodeConnection,
   recordPairedNodeDisconnection,
 } from "../infra/device-pairing-node.js";
+import { deviceAuthTokenForWire } from "../infra/device-pairing-token-utils.js";
 import { verifyDeviceToken } from "../infra/device-pairing-tokens.js";
 import {
   getPairedDevice,
@@ -602,7 +603,7 @@ export function createWatchNodeHttpRuntime(options: WatchNodeHttpRuntimeOptions)
           return;
         }
         bootstrapDeviceTokens.push({
-          deviceToken: operatorToken.token,
+          deviceToken: deviceAuthTokenForWire(operatorToken),
           role: operatorToken.role,
           scopes: operatorToken.scopes,
           issuedAtMs: operatorToken.rotatedAtMs ?? operatorToken.createdAtMs,

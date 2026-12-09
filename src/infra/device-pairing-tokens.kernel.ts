@@ -184,6 +184,7 @@ export function rotateDeviceTokenInWorker(
   const next = createDeviceAuthToken({
     role,
     scopes: requestedScopes,
+    person: existing?.person,
     existing,
     preserveExistingIssuer: true,
     now,

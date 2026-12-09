@@ -1,14 +1,18 @@
 import { createHmac } from "node:crypto";
 import { normalizeDeviceAuthScopes } from "../shared/device-auth.js";
-import { intersectOperatorScopes } from "../shared/operator-scope-compat.js";
 import type { DeviceAuthToken } from "./device-pairing.types.js";
 import { generatePairingToken } from "./pairing-token.js";
 
 const OPERATOR_SCOPE_PREFIX = "operator.";
+const PERSON_DEVICE_TOKEN_PREFIX = "person.";
+
+export function isPersonDeviceAuthToken(token: string | undefined): boolean {
+  return token?.startsWith(PERSON_DEVICE_TOKEN_PREFIX) === true;
+}
 
 export function deviceAuthTokenForWire(entry: DeviceAuthToken): string {
   return entry.person
-    ? `person.${createHmac("sha256", entry.token).update("openclaw-person-device").digest("base64url")}`
+    ? `${PERSON_DEVICE_TOKEN_PREFIX}${createHmac("sha256", entry.token).update("openclaw-person-device").digest("base64url")}`
     : entry.token;
 }
 
@@ -30,19 +34,14 @@ export function createDeviceAuthToken(params: {
   now: number;
   rotatedAtMs?: number;
 }): DeviceAuthToken {
-  const person =
-    params.person ?? (params.preserveExistingIssuer ? params.existing?.person : undefined);
   return {
     token: generatePairingToken(),
     role: params.role,
     ...((params.approval ?? params.existing?.approval)
       ? { approval: params.approval ?? params.existing?.approval }
       : {}),
-    scopes:
-      !params.person && person && params.existing
-        ? intersectOperatorScopes(params.scopes, params.existing.scopes)
-        : params.scopes,
-    person,
+    scopes: params.scopes,
+    person: params.person,
     issuer: params.issuer ?? (params.preserveExistingIssuer ? params.existing?.issuer : undefined),
     createdAtMs: params.existing?.createdAtMs ?? params.now,
     rotatedAtMs: params.rotatedAtMs,

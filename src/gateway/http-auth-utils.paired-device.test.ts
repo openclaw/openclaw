@@ -1,13 +1,17 @@
 import assert from "node:assert/strict";
+import fs from "node:fs/promises";
 import { ServerResponse } from "node:http";
+import { join } from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
 import { setRuntimeConfigSnapshot } from "../config/runtime-snapshot.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { verifyDeviceBootstrapToken } from "../infra/device-bootstrap.js";
 import { approveDevicePairing } from "../infra/device-pairing-approval.js";
+import { deviceAuthTokenForWire } from "../infra/device-pairing-token-utils.js";
 import * as deviceTokens from "../infra/device-pairing-tokens.js";
 import { getPairedDevice, requestDevicePairing } from "../infra/device-pairing.js";
 import { verifyPairingToken } from "../infra/pairing-token.js";
+import * as tailscale from "../infra/tailscale.js";
 import { createSubsystemLogger } from "../logging/subsystem.js";
 import { getPluginRuntimeGatewayRequestScope } from "../plugins/runtime/gateway-request-scope.js";
 import {
@@ -15,6 +19,7 @@ import {
   setCanonicalUserProfileRole,
 } from "../state/user-profile-writes.js";
 import { closeStateDatabaseForTest } from "../test-utils/database-cleanup.js";
+import { createTestGatewayScheduler } from "../test-utils/gateway-scheduler-clock.js";
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
 import {
   createAssistantMediaTicket,
@@ -22,13 +27,19 @@ import {
   verifyAssistantMediaTicket,
 } from "./assistant-media-policy.js";
 import { captureGatewayAuthPolicy } from "./auth-policy.js";
+import { handleControlUiAssistantMediaRequest } from "./control-ui-assistant-media-http.js";
 import { setControlUiPluginAuthCookie } from "./control-ui-plugin-auth-cookie.js";
+import { ScopeUpgradeCoordinator } from "./device-scope-upgrade.js";
 import {
   authorizeControlUiPluginCookieRequest,
   prepareControlUiPluginCookieRequest,
   resolveControlUiPluginAuthCookieGeneration,
 } from "./http-auth-plugin-cookie.js";
-import { authorizeControlUiReadRequestOrReply } from "./http-auth-utils.js";
+import {
+  authorizeControlUiReadRequestOrReply,
+  checkGatewayHttpRequestAuth,
+  resolveSharedSecretHttpOperatorScopes,
+} from "./http-auth-utils.js";
 import { markGatewayIngressTransport } from "./ingress-attribution.js";
 import { authorizeOperatorScopesForMethod } from "./method-scopes.js";
 import { readStoredClaw, writeStoredClaw } from "./openclaw-id/claw-store.js";
@@ -451,7 +462,6 @@ it("keeps a person's browser grant and saved reads personal and capped", async (
     const token = state.deviceToken?.token;
     expect(token).toBeTruthy();
     assert(token);
-    const { deviceAuthTokenForWire } = await import("../infra/device-pairing-token-utils.js");
     const { verifyGatewayDeviceToken } = await import("./person-device-token.js");
     const { verifyHistoricalPairedDeviceToken } =
       await import("../infra/device-pairing-older-reader.test-support.js");
@@ -733,5 +743,272 @@ it("keeps a person's browser grant and saved reads personal and capped", async (
         scopes: ["operator.read"],
       }),
     ).toMatchObject({ ok: false, reason: "token-mismatch" });
+  });
+});
+
+it.each(["tailscale", "trusted-proxy"] as const)(
+  "keeps ambient %s Control UI reads below a personal browser grant",
+  async (method) => {
+    await withOpenClawTestState({ label: "ambient-browser-ceiling" }, async (state) => {
+      const user = "browser@example.test";
+      const trustedProxies = ["127.0.0.1"];
+      const auth =
+        method === "tailscale"
+          ? { ...AUTH_TOKEN, allowTailscale: true }
+          : {
+              mode: "trusted-proxy" as const,
+              allowTailscale: false,
+              trustedProxy: { userHeader: "x-forwarded-user", allowLoopback: true },
+            };
+      const cfg: OpenClawConfig = {
+        gateway: { auth, trustedProxies },
+        agents: { defaults: { workspace: state.workspaceDir } },
+      };
+      setRuntimeConfigSnapshot(cfg);
+      using _whois = vi
+        .spyOn(tailscale, "readTailscaleWhoisIdentity")
+        .mockResolvedValue({ login: user, name: "Browser Person" });
+      const profile = await ensureCanonicalUserProfileForEmail(user);
+      const issue = async (deviceId: string, scopes: string[]) => {
+        const request = await requestDevicePairing({
+          deviceId,
+          publicKey: deviceId + "-key",
+          role: "operator",
+          scopes,
+          clientId: "openclaw-control-ui",
+          clientMode: "webchat",
+        });
+        await approveDevicePairing(request.request.requestId, { callerScopes: ["operator.admin"] });
+        const token = await deviceTokens.ensureDeviceToken({
+          deviceId,
+          role: "operator",
+          scopes,
+          person: {
+            profileId: profile.id,
+            deviceScopes: scopes,
+            authPolicy: captureGatewayAuthPolicy(cfg, {
+              role: "operator",
+              authMethod: method,
+              verifiedIdentity: user,
+            }),
+          },
+        });
+        assert(token);
+        return deviceAuthTokenForWire(token);
+      };
+      const limited = await issue("limited-browser", ["operator.read"]);
+      const admin = await issue("admin-browser", ["operator.admin"]);
+      const outside = join(state.root, "outside.png");
+      await fs.writeFile(
+        outside,
+        Buffer.from(
+          "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=",
+          "base64",
+        ),
+      );
+      const request = (token?: string, declared?: string) => {
+        const req = createRequest({
+          path: "/__openclaw__/assistant-media?meta=1&source=" + encodeURIComponent(outside),
+          ...(token ? { authorization: "Bearer " + token } : {}),
+          headers: {
+            "x-forwarded-for": "100.64.0.1",
+            "x-forwarded-proto": "https",
+            "x-forwarded-host": "gateway.example.test",
+            "sec-fetch-site": "same-origin",
+            ...(method === "tailscale"
+              ? { "tailscale-user-login": user }
+              : { "x-forwarded-user": user }),
+            ...(declared === undefined ? {} : { "x-openclaw-scopes": declared }),
+          },
+        });
+        if (method === "tailscale") {
+          markGatewayIngressTransport(req, { kind: "managed-tailscale", mode: "serve" });
+        }
+        return req;
+      };
+      const { verifyGatewayDeviceToken } = await import("./person-device-token.js");
+      const ws = await resolveConnectAuthDecision({
+        state: await resolveConnectAuthState({
+          resolvedAuth: auth,
+          connectAuth: { deviceToken: limited },
+          hasDeviceIdentity: true,
+          req: request(),
+          trustedProxies,
+          allowRealIpFallback: false,
+        }),
+        hasDeviceIdentity: true,
+        deviceId: "limited-browser",
+        publicKey: "limited-browser-key",
+        role: "operator",
+        scopes: ["operator.admin"],
+        verifyBootstrapToken: verifyDeviceBootstrapToken,
+        verifyDeviceToken: verifyGatewayDeviceToken,
+      });
+      expect(ws.authOk).toBe(false);
+      for (const declared of [undefined, "operator.admin"]) {
+        const req = request(undefined, declared);
+        const response = createResponse(req);
+        await handleControlUiAssistantMediaRequest(req, response.res, {
+          auth,
+          trustedProxies,
+          cfg,
+          config: cfg,
+        });
+        expect(response.res.statusCode).toBe(403);
+        expect(response.getBody()).not.toContain('"canAllow":true');
+        const own = await authorizeControlUiReadRequestOrReply({
+          req,
+          res: createResponse(req).res,
+          auth,
+          trustedProxies,
+          cfg,
+          requiredOperatorMethod: "users.self",
+        });
+        expect(own?.operatorScopes).not.toContain("operator.admin");
+        expect(own?.authenticatedUserProfile?.profileId).toBe(profile.id);
+      }
+      for (const [token, canAllow] of [
+        [limited, false],
+        [admin, true],
+      ] as const) {
+        const req = request(token, "operator.admin");
+        const response = createResponse(req);
+        await handleControlUiAssistantMediaRequest(req, response.res, {
+          auth,
+          trustedProxies,
+          cfg,
+          config: cfg,
+        });
+        expect(response.res.statusCode).toBe(200);
+        expect(JSON.parse(response.getBody()).canAllow === true).toBe(canAllow);
+      }
+      if (method === "trusted-proxy") {
+        const req = request(undefined, "operator.admin");
+        const direct = await checkGatewayHttpRequestAuth({ req, auth, trustedProxies, cfg });
+        assert(direct.ok);
+        expect(resolveSharedSecretHttpOperatorScopes(req, direct.requestAuth)).toContain(
+          "operator.admin",
+        );
+      }
+    });
+  },
+);
+
+it("replaces a personal browser grant only after owner-approved scope upgrade", async () => {
+  await withOpenClawTestState({ label: "personal-browser-upgrade" }, async () => {
+    const user = "upgrade@example.test";
+    const cfg: OpenClawConfig = {
+      gateway: {
+        auth: { ...AUTH_TOKEN, allowTailscale: true },
+        roles: {
+          default: "reader",
+          definitions: {
+            reader: { sessions: { others: "view" }, agents: "*", scopes: ["operator.read"] },
+            admin: { sessions: { others: "view" }, agents: "*", scopes: ["operator.admin"] },
+          },
+        },
+      },
+    };
+    setRuntimeConfigSnapshot(cfg);
+    const profile = await ensureCanonicalUserProfileForEmail(user);
+    await pairBrowser(["operator.read"]);
+    const old = await deviceTokens.ensureDeviceToken({
+      deviceId: "browser",
+      role: "operator",
+      scopes: ["operator.read"],
+      person: {
+        profileId: profile.id,
+        deviceScopes: ["operator.read"],
+        authPolicy: captureGatewayAuthPolicy(cfg, {
+          role: "operator",
+          authMethod: "tailscale",
+          verifiedIdentity: user,
+        }),
+      },
+    });
+    assert(old);
+    expect(
+      await deviceTokens.rotateDeviceToken({
+        deviceId: "browser",
+        role: "operator",
+        scopes: ["operator.admin"],
+      }),
+    ).toMatchObject({ ok: false });
+    const request = await requestDevicePairing({
+      deviceId: "browser",
+      publicKey: "fixture-key",
+      role: "operator",
+      scopes: ["operator.read", "operator.admin"],
+    });
+    const scheduler = createTestGatewayScheduler();
+    const coordinator = new ScopeUpgradeCoordinator(scheduler);
+    try {
+      const owner = { deviceId: "browser", publicKey: "fixture-key" };
+      coordinator.register({
+        requestId: request.request.requestId,
+        expiresAtMs: request.expiresAtMs,
+        owner,
+        requestedScopes: ["operator.admin"],
+        initialToken: old.token,
+      });
+      expect(
+        (
+          await approveDevicePairing(request.request.requestId, {
+            callerScopes: ["operator.admin"],
+          })
+        )?.status,
+      ).toBe("approved");
+      coordinator.notify(request.request.requestId, "approved");
+      const result = await coordinator.wait(request.request.requestId, owner);
+      expect(result?.status).toBe("approved");
+      assert(result?.status === "approved");
+      const { verifyGatewayDeviceToken } = await import("./person-device-token.js");
+      const req = createRequest({
+        path: "/control-ui-config.json",
+        authorization: "Bearer " + result.deviceToken,
+      });
+      const decision = await resolveConnectAuthDecision({
+        state: await resolveConnectAuthState({
+          resolvedAuth: AUTH_TOKEN,
+          connectAuth: { deviceToken: result.deviceToken },
+          hasDeviceIdentity: true,
+          req,
+          trustedProxies: [],
+          allowRealIpFallback: false,
+        }),
+        hasDeviceIdentity: true,
+        deviceId: "browser",
+        publicKey: "fixture-key",
+        role: "operator",
+        scopes: ["operator.admin"],
+        verifyBootstrapToken: verifyDeviceBootstrapToken,
+        verifyDeviceToken: verifyGatewayDeviceToken,
+      });
+      expect(decision).toMatchObject({
+        authOk: true,
+        authResult: { deviceTokenPerson: { profileId: profile.id } },
+      });
+      const read = () =>
+        authorizeControlUiReadRequestOrReply({
+          req,
+          res: createResponse(req).res,
+          auth: AUTH_TOKEN,
+          cfg,
+        });
+      expect((await read())?.operatorScopes).not.toContain("operator.admin");
+      await setCanonicalUserProfileRole(profile.id, "admin");
+      expect((await read())?.operatorScopes).toContain("operator.admin");
+      expect(
+        await verifyGatewayDeviceToken({
+          deviceId: "browser",
+          role: "operator",
+          scopes: ["operator.read"],
+          token: deviceAuthTokenForWire(old),
+        }),
+      ).toMatchObject({ ok: false });
+    } finally {
+      await coordinator.close();
+      await scheduler.stop();
+    }
   });
 });
