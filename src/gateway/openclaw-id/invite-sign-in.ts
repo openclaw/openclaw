@@ -1,5 +1,3 @@
-// A detached signature keeps the suggested email in the OIDC login_hint field. The issuer
-// resolves this request_uri using its own enrolled Gateway key, never a key from the link.
 import {
   bytesToBase64url,
   utf8,
