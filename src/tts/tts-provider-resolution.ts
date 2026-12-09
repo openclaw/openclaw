@@ -178,6 +178,7 @@ export function mergeProviderConfigWithPersona(params: {
   providerConfig: SpeechProviderConfig;
   persona?: ResolvedTtsPersona;
   providerId: string;
+  isModelFallback?: boolean;
 }): {
   providerConfig: SpeechProviderConfig;
   personaProviderConfig?: SpeechProviderConfig;
@@ -194,6 +195,9 @@ export function mergeProviderConfigWithPersona(params: {
     providerConfig: {
       ...params.providerConfig,
       ...personaProviderConfig,
+      ...(params.isModelFallback
+        ? { model: params.providerConfig.model, modelId: params.providerConfig.modelId }
+        : {}),
     },
     personaProviderConfig,
     personaBinding: "applied",
@@ -207,6 +211,7 @@ function resolveLazyProviderConfig(
   voiceModel?: VoiceModelRef,
   provider?: SpeechProviderPlugin,
   registry: TtsProviderRegistry = defaultProviderRegistry,
+  isModelFallback = false,
 ): SpeechProviderConfig {
   const canonical =
     normalizeConfiguredSpeechProviderId(providerId) ?? normalizeLowercaseStringOrEmpty(providerId);
@@ -263,7 +268,7 @@ function resolveLazyProviderConfig(
     const hasExplicitModel =
       normalizeOptionalString(providerConfig.model) ||
       normalizeOptionalString(providerConfig.modelId);
-    if (hasExplicitModel) {
+    if (hasExplicitModel && !isModelFallback) {
       return providerConfig;
     }
     return {
@@ -323,6 +328,7 @@ export function getResolvedSpeechProviderConfigForVoiceModel(params: {
   provider: SpeechProviderPlugin;
   cfg: OpenClawConfig;
   voiceModel?: VoiceModelRef;
+  isModelFallback?: boolean;
   registry?: TtsProviderRegistry;
 }): SpeechProviderConfig {
   const registry = params.registry ?? defaultProviderRegistry;
@@ -333,6 +339,7 @@ export function getResolvedSpeechProviderConfigForVoiceModel(params: {
     params.voiceModel,
     params.provider,
     registry,
+    params.isModelFallback,
   );
 }
 

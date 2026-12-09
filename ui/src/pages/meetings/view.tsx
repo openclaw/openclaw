@@ -437,20 +437,11 @@ function Reader(props: TranscriptsViewProps) {
                   )}
                 </For>
               </div>
-              <Loading
-                on={props.exportCompletion}
-                fallback={<p role="status">{t("transcripts.exporting")}</p>}
-              >
-                <Errored
-                  fallback={(error) => (
-                    <p role="alert">
-                      {t("transcripts.exportError")} {formatUiError(error())}
-                    </p>
-                  )}
-                >
-                  {props.exportRead() && <p role="status">{t("transcripts.downloadStarted")}</p>}
-                </Errored>
-              </Loading>
+              {props.exporting ? (
+                <p role="status">{t("transcripts.exporting")}</p>
+              ) : props.downloadStarted ? (
+                <p role="status">{t("transcripts.downloadStarted")}</p>
+              ) : null}
             </header>
             <HubTabs<TranscriptsViewProps["readerTab"]>
               id="transcript-reader"
@@ -472,13 +463,7 @@ function Reader(props: TranscriptsViewProps) {
               {props.readerTab === "summary" ? (
                 <Show when={props.reader.summary}>
                   {(summaryPage) => (
-                    <MeetingSummary
-                      page={summaryPage()}
-                      generating={props.summaryGenerating}
-                      completion={props.summaryCompletion}
-                      read={props.summaryRead}
-                      onRetry={props.onSummaryRetry}
-                    />
+                    <MeetingSummary page={summaryPage()} generating={props.summaryGenerating} />
                   )}
                 </Show>
               ) : (

@@ -303,6 +303,8 @@ export const PluginCatalogEntrySchema = closedObject({
   category: Type.Optional(NonEmptyString),
   /** True when the plugin has an install record and can be removed via plugins.uninstall. */
   removable: Type.Optional(Type.Boolean()),
+  /** Stored shared OAuth state for this enabled plugin's operator-configured HTTP servers. */
+  mcpAuth: Type.Optional(McpAuthStatusResultSchema.properties.servers),
 });
 
 /** Omit projection for the full inventory. */
