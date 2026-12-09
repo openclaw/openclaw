@@ -23,6 +23,7 @@ import { settingsDraftFor } from "../../lib/config/settings-drafts.ts";
 import { formatUiError, formatUiExternalText } from "../../lib/format-error.ts";
 import "../../components/modal-dialog.tsx";
 import { focusProgrammatically } from "../../lib/programmatic-focus.ts";
+import { elementRef } from "../../lib/reactive/element-ref.ts";
 import { registerEnglishCatalog, t } from "../../lib/reactive/i18n.ts";
 import { createPendingFocus } from "../../lib/reactive/pending-focus.ts";
 import { channelDocsUrl } from "./hub-meta.ts";
@@ -124,13 +125,18 @@ function ChannelStatusFeedback(props: { channels: ChannelsState }) {
   );
 }
 
-function channelDetailButton(doc: Document, channelId: string) {
-  return doc.querySelector<HTMLButtonElement>(
-    `button[data-channel-detail="${CSS.escape(channelId)}"]`,
-  );
-}
-
 export function ChannelsView(props: ChannelsProps) {
+  const detailsButtons = new Map<string, HTMLButtonElement>();
+  function detailRef(channelId: string) {
+    return elementRef<HTMLButtonElement>((button) => {
+      detailsButtons.set(channelId, button);
+      return () => {
+        if (detailsButtons.get(channelId) === button) {
+          detailsButtons.delete(channelId);
+        }
+      };
+    });
+  }
   let detailOpener: HTMLButtonElement | undefined;
   function showDetail(channelId: string, button: HTMLButtonElement) {
     detailOpener = button;
@@ -163,8 +169,7 @@ export function ChannelsView(props: ChannelsProps) {
           target.button.ownerDocument.activeElement === target.button.ownerDocument.body,
         ),
       focus: (target) => {
-        const replacement =
-          target && channelDetailButton(target.button.ownerDocument, target.channelId);
+        const replacement = target && detailsButtons.get(target.channelId);
         if (replacement) {
           focusProgrammatically(replacement, { preventScroll: true });
         }
@@ -204,7 +209,14 @@ export function ChannelsView(props: ChannelsProps) {
             </div>
           ) : (
             <For each={groups().connected}>
-              {(key) => <ConnectedRow channelId={key} props={props} onShowDetail={showDetail} />}
+              {(key) => (
+                <ConnectedRow
+                  channelId={key}
+                  props={props}
+                  detailRef={detailRef}
+                  onShowDetail={showDetail}
+                />
+              )}
             </For>
           )}
         </SettingsSection>
@@ -219,7 +231,14 @@ export function ChannelsView(props: ChannelsProps) {
           ) : (
             <>
               <For each={groups().available}>
-                {(key) => <AvailableRow channelId={key} props={props} onShowDetail={showDetail} />}
+                {(key) => (
+                  <AvailableRow
+                    channelId={key}
+                    props={props}
+                    detailRef={detailRef}
+                    onShowDetail={showDetail}
+                  />
+                )}
               </For>
               {renderBrowseAllRow(props)}
             </>
@@ -232,9 +251,7 @@ export function ChannelsView(props: ChannelsProps) {
           const opener = detailOpener?.dataset.channelDetail === channel ? detailOpener : undefined;
           detailOpener = undefined;
           const returnFocusTarget =
-            opener &&
-            (() =>
-              opener.isConnected ? opener : channelDetailButton(opener.ownerDocument, channel));
+            opener && (() => (opener.isConnected ? opener : (detailsButtons.get(channel) ?? null)));
           return (
             <ChannelDetail
               channelId={channel}
@@ -288,6 +305,7 @@ function resolveChannelDetailLabel(props: ChannelsProps, key: string): string | 
 type ChannelRowParams = {
   channelId: string;
   props: ChannelsProps;
+  detailRef: (channelId: string) => (button: HTMLButtonElement) => void;
   onShowDetail: (channelId: string, button: HTMLButtonElement) => void;
 };
 
@@ -318,6 +336,7 @@ function ConnectedRow(params: ChannelRowParams) {
       type="button"
       class="settings-row settings-row--nav channels-item"
       id={`channelsPage.channel.${params.channelId}`}
+      ref={[params.detailRef(params.channelId)]}
       data-channel-detail={params.channelId}
       onClick={(event) => params.onShowDetail(params.channelId, event.currentTarget)}
     >
@@ -356,6 +375,7 @@ function AvailableRow(params: ChannelRowParams) {
       <button
         type="button"
         class="channels-item__detail"
+        ref={[params.detailRef(params.channelId)]}
         data-channel-detail={params.channelId}
         title={t("channels.hub.openDetails")}
         onClick={(event) => params.onShowDetail(params.channelId, event.currentTarget)}

@@ -1,6 +1,6 @@
 import { asNullableRecord, readStringField } from "@openclaw/normalization-core/record-coerce";
 import type { JSX } from "@solidjs/web";
-import { createEffect, createMemo, For, Show } from "solid-js";
+import { createMemo, For, Show } from "solid-js";
 import type { ChannelAccountSnapshot } from "../../api/types.ts";
 import type { OpenClawModalDialog } from "../../components/modal-dialog.tsx";
 import { ChannelIcon } from "../../components/solid/channel-icon.tsx";
@@ -290,17 +290,12 @@ export function renderChannelDetail(params: {
 }): JSX.Element {
   const owned = () => params.props.presentation.details.has(params.channelId);
   let dialog: OpenClawModalDialog;
-  const returnFocusTarget = params.returnFocusTarget;
-  if (returnFocusTarget) {
-    createEffect(
-      () => params.props.channels.channelsSnapshot,
-      () => {
-        const target = returnFocusTarget();
-        if (target) {
-          dialog.setReturnFocusTarget(target);
-        }
-      },
-    );
+  function closeDetail() {
+    const target = params.returnFocusTarget?.();
+    if (target) {
+      dialog.setReturnFocusTarget(target);
+    }
+    params.onClose();
   }
   return (
     <openclaw-modal-dialog
@@ -312,7 +307,7 @@ export function renderChannelDetail(params: {
       onModal-cancel={(event: Event) => {
         // The selected channel owns this dialog; closing may still ask about unsaved edits.
         event.preventDefault();
-        params.onClose();
+        closeDetail();
       }}
     >
       <div class="oc-dialog channels-detail">
@@ -332,7 +327,7 @@ export function renderChannelDetail(params: {
             icon="x"
             label={t("common.close")}
             tooltip={false}
-            onClick={() => params.onClose()}
+            onClick={closeDetail}
           />
           <ChannelDetailStatus channelId={params.channelId} props={params.props} />
         </div>
