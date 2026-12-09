@@ -127,7 +127,6 @@ export async function resolveLocalCapabilityRuntimeConfig(params: {
   allowedPaths?: Set<string>;
   forcedActivePaths?: Set<string>;
   optionalActivePaths?: Set<string>;
-  /** Target ids resolved on a best-effort basis; unresolved refs stay unread until a request needs them. */
   optionalTargetIds?: Set<string>;
   config?: OpenClawConfig;
 }): Promise<OpenClawConfig> {
