@@ -137,7 +137,7 @@ export function resolveTranscriptPolicy(params: {
       });
     }
   }
-  // Chat Completions opts into references. Other transports may later select a checkpoint or delta.
-  policy.supportsTurnInstructionReferences = isChatCompletions;
+  // Responses may later select a checkpoint or delta, so only full-history transports opt in.
+  policy.supportsTurnInstructionReferences ||= isChatCompletions;
   return policy;
 }
