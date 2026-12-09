@@ -6,7 +6,13 @@ export function sortAndLimitBy<T>(
   limit: number | undefined,
   compare: (a: T, b: T) => number,
 ): T[] {
-  if (limit !== undefined && limit <= TOP_N_LIMIT) {
+  if (limit === 0) {
+    return [];
+  }
+  if (limit === undefined || limit >= entries.length) {
+    return entries.toSorted(compare);
+  }
+  if (limit <= TOP_N_LIMIT) {
     const selected: T[] = [];
     let preferFirst = false;
     let index = 0;
@@ -48,6 +54,20 @@ export function sortAndLimitBy<T>(
     }
     return selected;
   }
-  const sorted = entries.toSorted(compare);
-  return limit === undefined ? sorted : sorted.slice(0, limit);
+  const selected = entries.slice(0, limit).sort(compare);
+  let cutoff = selected[limit - 1]!;
+  for (let index = limit; index < entries.length; index++) {
+    const entry = entries[index]!;
+    if (compare(entry, cutoff) < 0) {
+      selected.push(entry);
+      if (selected.length === limit * 2) {
+        selected.sort(compare).length = limit;
+        cutoff = selected[limit - 1]!;
+      }
+    }
+  }
+  if (selected.length > limit) {
+    selected.sort(compare).length = limit;
+  }
+  return selected;
 }
