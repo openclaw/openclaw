@@ -113,6 +113,8 @@ describe("sessions view", () => {
       getButton("#sessions-filter-popover button.danger"),
       "delete archived",
     );
+    await vi.waitFor(() => expect(initial.onShowMore).toHaveBeenCalledWith(true));
+    initial.onShowMore.mockClear();
     renderView(result, { statusFilter: "archived", ...current });
     expect(getButton(".sessions-load-more button")).toBe(loadMore);
     loadMore.click();
