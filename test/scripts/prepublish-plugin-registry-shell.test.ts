@@ -322,11 +322,14 @@ node -e 'const assert=require("node:assert/strict"); for(const name of ["opencla
         "scripts/e2e/lib/upgrade-survivor/update-first-hop-compat.sh",
         "utf8",
       );
-      const start = source.indexOf(`${caller}() {`);
-      const end = source.indexOf("\n}\n", start);
-      if (start < 0 || end < start) {
-        throw new Error(`Missing first-hop owner ${caller}`);
-      }
+      const functions = ["setup_lane", caller].map((name) => {
+        const start = source.indexOf(`${name}() {`);
+        const end = source.indexOf("\n}\n", start);
+        if (start < 0 || end < start) {
+          throw new Error(`Missing first-hop owner ${name}`);
+        }
+        return source.slice(start, end + 3);
+      });
       await withPublishedRegistry(
         root,
         signal,
@@ -335,21 +338,44 @@ node -e 'const assert=require("node:assert/strict"); for(const name of ["opencla
             `
 set -euo pipefail
 source "$HELPER"
-${source.slice(start, end + 3)}
+${functions.join("\n")}
 registry_before="$NPM_CONFIG_REGISTRY"
+fixture_cache="$npm_config_cache"
+SOURCE_PACKAGE="$PUBLISHED_TARBALL"
+source_version="${version}"
+ACCOUNT_HOME="$ARTIFACT_DIR"
+BASE_PATH="$PATH"
 baseline_installed=0
-setup_lane() {
-  npm install --prefix "$BASELINE_INSTALL" "$PUBLISHED_TARBALL" --ignore-scripts --no-fund --no-audit --package-lock=false
-  node -e 'const assert=require("node:assert/strict"); assert.equal(require(process.env.BASELINE_INSTALL+"/node_modules/@openclaw/ai/package.json").provenance,"published");'
-  printf '123\\n' >"$ARTIFACT_DIR/$1-before.pid"
+baseline_ready=0
+mkdir() { :; }
+first_hop_timing() { :; }
+docker_e2e_print_log() { cat "$1"; }
+assert_installed_build() { :; }
+openclaw() { :; }
+wait_service_active() { :; }
+record_service_state() { :; }
+install_update_restart_systemctl_shim() {
+  printf '123\\n' >"$OPENCLAW_UPGRADE_SURVIVOR_SYSTEMCTL_SHIM_PID_FILE"
+}
+npm() {
+  test "$1" = install && test "$5" = "$PUBLISHED_TARBALL" || return 1
+  npm_config_cache="$fixture_cache" NPM_CONFIG_CACHE="$fixture_cache" command npm install --prefix "$BASELINE_INSTALL" "$PUBLISHED_TARBALL" --ignore-scripts --no-fund --no-audit --package-lock=false || return 1
+  node -e 'const assert=require("node:assert/strict"); assert.equal(require(process.env.BASELINE_INSTALL+"/node_modules/@openclaw/ai/package.json").provenance,"published");' || return 1
   baseline_installed=1
 }
+openclaw_e2e_wait_gateway_ready() {
+  test "$baseline_installed" = 1 && test "$1" = 123 && test "$4" = "$EXPECTED_PORT" || exit 1
+  baseline_ready=1
+}
 run_update() {
-  test "$baseline_installed" = 1 || exit 1
+  if [ "$baseline_installed" != 1 ] || [ "$baseline_ready" != 1 ]; then
+    echo "update reached before the published baseline was ready on port $EXPECTED_PORT" >&2
+    exit 1
+  fi
   test "$NPM_CONFIG_REGISTRY" = "$registry_before" || exit 1
   test "$npm_config_registry" = "$registry_before" || exit 1
   test "$BUN_CONFIG_REGISTRY" = "$registry_before" || exit 1
-  npm install --prefix "$CANDIDATE_INSTALL" "$ROOT_TARBALL" --ignore-scripts --no-fund --no-audit --package-lock=false || exit 1
+  npm_config_cache="$fixture_cache" NPM_CONFIG_CACHE="$fixture_cache" command npm install --prefix "$CANDIDATE_INSTALL" "$ROOT_TARBALL" --ignore-scripts --no-fund --no-audit --package-lock=false || exit 1
   node -e 'const assert=require("node:assert/strict"); for(const name of ["openclaw","@openclaw/ai"]) assert.equal(require(process.env.CANDIDATE_INSTALL+"/node_modules/"+name+"/package.json").provenance,"candidate");' || exit 1
   exit 0
 }
@@ -360,6 +386,7 @@ run_update() {
               OPENCLAW_NPM_REGISTRY_UPSTREAM: upstream,
               HELPER: resolve(SCRIPT),
               CALLER: caller,
+              EXPECTED_PORT: caller === "run_positive_hops" ? "18792" : "18791",
               ARTIFACT_DIR: root,
               ADMISSION_PROTOCOL: "0",
               NEGATIVE_PACKAGE: "unused-before-update-boundary",
