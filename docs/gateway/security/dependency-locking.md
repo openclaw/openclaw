@@ -63,7 +63,7 @@ OpenClaw imports the public `tar/raw` entry and bundles it so installed packages
 
 `minizlib` remains in development tooling through Sigstore's signing dependencies: `@sigstore/sign` → `make-fetch-happen` → `minipass-fetch` → `minizlib`. OpenClaw uses Sigstore for provenance verification, whose TUF client uses native `fetch` instead of that compression path. OpenClaw does not use the signing path and no longer patches `minizlib`.
 
-tar 8's create-side gzip keeps the portable output the templates rely on: the pack's `portable` option zeroes the gzip OS byte and omits host-specific header fields, so template archives stay byte-identical across builds.
+tar 8's create-side gzip keeps the portable output the templates rely on: the pack's `portable` option sets the gzip OS byte to `255` (unknown) and omits host-specific header fields, so template archives stay byte-identical across builds.
 
 ## Validate npm dependency graphs
 
