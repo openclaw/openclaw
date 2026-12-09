@@ -5,7 +5,7 @@ import { normalizeConfig } from "./provider-policy-api.js";
 describe("deepinfra provider policy public artifact", () => {
   it.each([
     "https://api.deepinfra.com/v1/openai",
-    "https://proxy.example.test/inference/v1/openai",
+    "https://proxy.example.test/inference/v1/openai/",
   ])("preserves the DeepInfra mid-path /v1 endpoint at %s", (baseUrl) => {
     const providerConfig: ModelProviderConfig = {
       baseUrl,
