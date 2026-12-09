@@ -41,7 +41,11 @@ suite.define(() => {
             category: "Design",
           });
           const firstPageSize = 1 + design.length;
-          const rows = [inbox, ...design, older];
+          const olderInbox = sessionRow("agent:main:inbox-older", "Earlier release plan", 2, {
+            ...owned,
+            category: "Inbox",
+          });
+          const rows = [inbox, ...design, older, ...(involvingMe ? [olderInbox] : [])];
           const olderPage = {
             source: "sidebar",
             offset: firstPageSize,
@@ -59,7 +63,10 @@ suite.define(() => {
             methodResponses: {
               "sessions.list": {
                 cases: [
-                  { match: { offset: firstPageSize }, response: rosterPage(firstPageSize, 1) },
+                  {
+                    match: { offset: firstPageSize },
+                    response: rosterPage(firstPageSize, rows.length - firstPageSize),
+                  },
                   { response: rosterPage(0, firstPageSize) },
                 ],
               },
@@ -88,9 +95,8 @@ suite.define(() => {
           ).toBeVisible();
           expect(await gateway.getRequests("sessions.list", olderPage)).toEqual([]);
           await expectBrowser(more(designGroup)).toHaveCount(0);
-          await expectBrowser(
-            designGroup.getByRole("button", { name: "Collapse", exact: true }),
-          ).toBeFocused();
+          const collapse = designGroup.getByRole("button", { name: "Collapse", exact: true });
+          await expectBrowser(collapse).toBeFocused();
 
           const loadOlder = sidebar.getByRole("button", {
             name: "Load more sessions",
@@ -102,13 +108,26 @@ suite.define(() => {
           await expectBrowser(
             sidebar.getByRole("button", { name: "Show more", exact: true }),
           ).toHaveCount(0);
+          if (involvingMe) {
+            await collapse.press("Enter");
+          }
           await gateway.resolveDeferred("sessions.list");
-          await expectBrowser(
-            designGroup.getByText("Older design notes", { exact: true }),
-          ).toBeVisible();
-          await expectBrowser(inboxGroup.locator(".sidebar-recent-session")).toHaveCount(1);
+          const olderDesign = designGroup.getByText("Older design notes", { exact: true });
+          if (involvingMe) {
+            await expectBrowser(
+              inboxGroup.getByText("Earlier release plan", { exact: true }),
+            ).toBeVisible();
+            await expectBrowser(olderDesign).toHaveCount(0);
+            await expectBrowser(more(designGroup)).toBeFocused();
+            await more(designGroup).press("Enter");
+          } else {
+            await expectBrowser(sidebar.locator(".sidebar-recent-sessions")).toBeFocused();
+          }
+          await expectBrowser(olderDesign).toBeVisible();
+          await expectBrowser(inboxGroup.locator(".sidebar-recent-session")).toHaveCount(
+            involvingMe ? 2 : 1,
+          );
           await expectBrowser(loadOlder).toHaveCount(0);
-          await expectBrowser(sidebar.locator(".sidebar-recent-sessions")).toBeFocused();
           expect(await gateway.getRequests("sessions.list", olderPage)).toHaveLength(1);
         },
         { viewport: { width: 1280, height: 1050 }, colorScheme: "dark" },

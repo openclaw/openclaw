@@ -401,11 +401,8 @@ export class AppSidebarOwner extends AppSidebarSessionNavigationElement implemen
     const readRows = () => this.selectedAgentSessionRows(this.getSessionNavigationState());
     const initialRows = readRows();
     const previousKeys = new Set(initialRows.map((row) => row.key));
-    const previousCounts = new Map(
-      this.zonedVisibleSections(initialRows).sections.map((group) => [
-        group.id,
-        group.totalRowCount,
-      ]),
+    const previousGroups = new Map(
+      this.zonedVisibleSections(initialRows).sections.map((group) => [group.id, group]),
     );
     // Server pages include workers and scheduled/system sessions hidden by the projection.
     for (;;) {
@@ -432,10 +429,12 @@ export class AppSidebarOwner extends AppSidebarSessionNavigationElement implemen
       }
     }
     for (const group of this.zonedVisibleSections(readRows()).sections) {
+      const previousGroup = previousGroups.get(group.id);
       if (
         group.visibleRowCount > 0 &&
         group.visibleRowCount < group.totalRowCount &&
-        group.totalRowCount > (previousCounts.get(group.id) ?? 0)
+        group.totalRowCount > (previousGroup?.totalRowCount ?? 0) &&
+        (!previousGroup || group.visibleLimit === previousGroup.visibleLimit)
       ) {
         this.setVisibleSessionLimit(group.id, group.visibleLimit + SIDEBAR_SESSION_PAGE_SIZE);
       }

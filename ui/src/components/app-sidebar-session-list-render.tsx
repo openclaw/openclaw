@@ -1,5 +1,5 @@
 import type { JSX } from "@solidjs/web";
-import { createMemo, createSignal, For, onSettled, Show } from "solid-js";
+import { createMemo, createSignal, For, Show } from "solid-js";
 import { readPresenceEntries, resolveCurrentSelfUser } from "../app/user-profile.ts";
 import {
   presenceViewerActivity,
@@ -79,14 +79,15 @@ function RosterLoadMore(props: {
             const trigger = event.currentTarget;
             const document = trigger.ownerDocument;
             const hadFocus = document.activeElement === trigger;
+            const focusList = props.focusList;
             await props.host.loadMoreSidebarSessions();
             if (hadFocus) {
-              onSettled(() => {
+              document.defaultView?.requestAnimationFrame(() => {
                 if (document.activeElement === document.body) {
                   if (trigger.isConnected) {
                     trigger.focus({ preventScroll: true });
                   } else {
-                    props.focusList();
+                    focusList();
                   }
                 }
               });
