@@ -103,12 +103,7 @@ describeControlUiE2e("plugin install button progress", () => {
 
   it.each([
     ["success", "", "", 0],
-    [
-      "failure",
-      "Download failed",
-      "Couldn’t install dependencies. Check the installation details.",
-      4,
-    ],
+    ["failure", "Download failed", "Couldn’t install the packages this plugin needs.", 4],
     [
       "runtime-failure",
       "Startup failed",
@@ -306,11 +301,11 @@ describeControlUiE2e("plugin install button progress", () => {
         if (outcome === "failure") {
           await expectText(card, "Plugin not installed");
           expect(await card.textContent()).not.toContain(
-            "Resolve the reported issue, then select Retry install.",
+            "Another plugin or settings change is in progress.",
           );
           await expectText(
             page.locator('.plugins-row-message[role="alert"]'),
-            "This attempt did not install the plugin.",
+            "This attempt didn’t install the plugin. Check the reported problem before trying again.",
           );
           await card.getByText("Failure details", { exact: true }).click();
           await card.getByText(message, { exact: true }).waitFor();

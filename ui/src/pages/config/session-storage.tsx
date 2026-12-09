@@ -1,3 +1,7 @@
+import {
+  DEFAULT_GATEWAY_REQUEST_TIMEOUT_MS,
+  isGatewayProtocolResponseError,
+} from "@openclaw/gateway-client/browser";
 import type { SessionsStorageStatusResult } from "@openclaw/gateway-protocol";
 import { asNullableRecord } from "@openclaw/normalization-core/record-coerce";
 import type { JSX } from "@solidjs/web";
@@ -33,6 +37,7 @@ import { useApplication } from "../../lib/reactive/context.ts";
 import { registerEnglishCatalog, t } from "../../lib/reactive/i18n.ts";
 import { liveValue } from "../../lib/reactive/live-value.ts";
 import { useVisiblePoll } from "../../lib/reactive/visible-poll.ts";
+import { showToast } from "../../lib/toast.ts";
 import { BackupsSettings } from "./backups-settings.tsx";
 import { createSettingsStatus } from "./settings-status.ts";
 import { SESSION_STORAGE_SETTINGS_TARGET_ID } from "./settings-targets.ts";
@@ -57,14 +62,6 @@ type SettingsProps = {
   buildEditor?: () => JSX.Element;
   advancedExpanded?: boolean;
 };
-function RunSubmissionResult(props: { completion: Promise<void> }) {
-  const submitted = createMemo(async () => {
-    await props.completion;
-    return undefined;
-  });
-  return <>{submitted()}</>;
-}
-
 export function SessionStorageSettings(props: SettingsProps) {
   const context = useApplication();
   const {
@@ -90,9 +87,6 @@ export function SessionStorageSettings(props: SettingsProps) {
     },
   });
   const [ageDraft, setAgeDraft] = createSignal<string | null>(null);
-  const [runSubmission, setRunSubmission] = createSignal<{ completion: Promise<void> } | null>(
-    null,
-  );
   const [runOutcome, setRunOutcome] = createSignal<string | null>(null);
   const [submitting, setSubmitting] = createOptimistic(false);
   // Admission and retirement are synchronous; Solid owns the visible submission state.
@@ -113,7 +107,6 @@ export function SessionStorageSettings(props: SettingsProps) {
     if (identityChanged) {
       followingRun = false;
       setAgeDraft(null);
-      setRunSubmission(null);
       setRunOutcome(null);
     }
   }
@@ -141,7 +134,6 @@ export function SessionStorageSettings(props: SettingsProps) {
               .filter(Boolean)
               .join(" "),
       );
-      setRunSubmission(null);
       followingRun = false;
     }
   }
@@ -199,7 +191,7 @@ export function SessionStorageSettings(props: SettingsProps) {
     );
   }
   const ageValue = liveValue(() => ageDraft() ?? String(storageConfig().afterDays));
-  async function runNow() {
+  function runNow() {
     const currentClient = client();
     const ownsConnection = capture();
     if (!canRun() || !currentClient || !ownsConnection()) {
@@ -210,9 +202,9 @@ export function SessionStorageSettings(props: SettingsProps) {
     const completion = currentClient.request<SessionsStorageStatusResult>(
       "sessions.storage.run",
       {},
-      { signal: operation.signal },
+      { signal: operation.signal, timeoutMs: DEFAULT_GATEWAY_REQUEST_TIMEOUT_MS },
     );
-    return presentRun(completion, operation, ownsConnection);
+    void presentRun(completion, operation, ownsConnection);
   }
   const presentRun = action(function* (
     completion: Promise<SessionsStorageStatusResult>,
@@ -236,8 +228,23 @@ export function SessionStorageSettings(props: SettingsProps) {
       observeMaintenance(response);
       refreshStatus();
     } catch (error) {
-      if (isCurrent()) {
-        throw error;
+      if (!isCurrent()) {
+        return;
+      }
+      const message = formatUiError(error);
+      if (isGatewayProtocolResponseError(error)) {
+        if (message && message !== status()?.maintenance.lastError) {
+          showToast({ severity: "error", message });
+        }
+      } else {
+        // A missing reply doesn't say whether maintenance started. Re-read status, not Run now.
+        const hint = t("configView.sessionStorage.refreshAfterError");
+        showToast({
+          severity: "error",
+          message: message || hint,
+          description: message ? hint : undefined,
+        });
+        refreshStatus();
       }
     } finally {
       if (isCurrent()) {
@@ -481,17 +488,7 @@ export function SessionStorageSettings(props: SettingsProps) {
                 title={t("configView.sessionStorage.runNow")}
                 description={t("configView.sessionStorage.runHint")}
                 control={
-                  <button
-                    class="btn"
-                    disabled={!canRun()}
-                    onClick={() => {
-                      const completion = runNow();
-                      // Show tracks the receipt, leaving promise reads inside the error boundary.
-                      setRunSubmission({ completion });
-                      // The same receipt reports submission failures through the inline boundary.
-                      void completion.catch(() => undefined);
-                    }}
-                  >
+                  <button class="btn" disabled={!canRun()} onClick={runNow}>
                     {t(
                       submissionPending() || status()?.maintenance.running
                         ? "configView.sessionStorage.running"
@@ -500,28 +497,6 @@ export function SessionStorageSettings(props: SettingsProps) {
                   </button>
                 }
               />
-              <Show when={runSubmission()} keyed>
-                {(submission) => (
-                  <Errored
-                    fallback={(error) => (
-                      <Show
-                        when={
-                          !submissionPending() &&
-                          formatUiError(error()) !== status()?.maintenance.lastError
-                        }
-                      >
-                        <SettingsEmpty
-                          message={<span role="alert">{formatUiError(error())}</span>}
-                        />
-                      </Show>
-                    )}
-                  >
-                    <Loading fallback={undefined}>
-                      <RunSubmissionResult completion={submission.completion} />
-                    </Loading>
-                  </Errored>
-                )}
-              </Show>
               {!submissionPending() && runOutcome() ? (
                 <SettingsEmpty message={<span role="status">{runOutcome()}</span>} />
               ) : undefined}

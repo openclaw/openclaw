@@ -28,12 +28,14 @@ import type { ContextWindowInfo } from "../context-window-guard.js";
 import type { EmbeddedAgentExecutionPhase } from "../embedded-agent-runner/execution-phase.js";
 import type { RunEmbeddedAgentParams } from "../embedded-agent-runner/run/params.js";
 import type { MediaImageLayout } from "../embedded-agent-runner/run/prompt-image-metadata.js";
+import type { SessionForkRequest } from "../embedded-agent-runner/session-fork-request.js";
 import type { ExecPolicyOverrides } from "../exec-defaults.js";
 import type { AgentExecutionAuthBinding } from "../execution-auth-binding.js";
 import type { FailoverReason } from "../failover/signal.js";
 import type { PreparedQuestionAnswerAuthority } from "../harness/host-private-capabilities.js";
 import type { AgentHarnessIsolatedCompletionParamsV2 } from "../harness/types.js";
 import type { IsolatedCompletionPurpose } from "../isolated-completion-purpose.js";
+import type { MemoryScribeWork } from "../knowledge-memory-scribe.js";
 import type { prepareCliBundleMcpConfig } from "./bundle-mcp.js";
 import type { CliSessionBindingFacts } from "./session-binding.types.js";
 
@@ -82,6 +84,7 @@ export type RunCliAgentParams = Pick<
   /** Session identity used only for sandbox and tool-policy resolution. */
   runtimePolicySessionKey?: string;
   sessionEntry?: SessionEntry;
+  cliForkHistorySource?: SessionForkRequest["cliHistorySource"];
   sessionFile: string;
   /** Start a fresh CLI process so per-turn MCP authority is reloaded from this run. */
   disableCliLiveSession?: boolean;
@@ -230,6 +233,7 @@ export function captureCliRunStartTime() {
 }
 
 export type PreparedCliRunContext = {
+  memoryScribe?: MemoryScribeWork;
   params: RunCliAgentParams & { admittedRunContext: AdmittedRunContext };
   /** Original host policy, retained before native tool translation consumes runtime caps. */
   sessionEventSourcePolicy?: SessionEventSourcePolicy;
@@ -292,6 +296,7 @@ export type PreparedCliRunContext = {
   /** Host-held, policy-selected skill_library tool for the paired-node "workshop" slot. */
   nodeSkillWorkshop?: import("../tools/common.js").AnyAgentTool;
   openClawHistoryPrompt?: string;
+  historyImages?: ImageContent[];
   /** Quoted updates for the prepared native resume or the stopped turns after its fork checkpoint. */
   resumeContext?: string;
   /** Only the copied opening's requester images, not the native checkpoint handoff. */

@@ -35,10 +35,8 @@ const enChatSession = {
       settings: "Task progress settings",
       progressHidden: "Task progress hidden in this browser.",
       automationError: en.chat.sessionDetails.automationError,
-      automationUpdateError: "Couldn’t update automations. Try again.",
       automationShowMore: "Show more",
       automationUnavailable: en.chat.sessionDetails.automationUnavailable,
-      automationOffline: "Disconnected · last-known automations",
       automationLoading: en.chat.sessionDetails.automationLoading,
       automationEmpty: en.chat.sessionDetails.automationEmpty,
       automationMore: en.chat.sessionDetails.automationMore,
@@ -110,7 +108,7 @@ const enChatSession = {
         action: "Continue in terminal…",
         disconnected: "Reconnect to continue in a terminal.",
         queryRouted:
-          "This Gateway address can’t open a terminal. Use the CLI or a Gateway address without a query string.",
+          "OpenClaw can’t create a terminal command for a Gateway address with a query string. Use the CLI or a Gateway address without one.",
         unavailable:
           "This session can’t continue in a terminal. Check the session and Gateway address.",
       },
@@ -126,7 +124,7 @@ const enChatSession = {
         "Saved copies of this conversation from rewinds or repairs. You can return to an earlier version here.",
       versionsEmptyTitle: "No earlier versions yet.",
       versionsEmptyDescription: "Saved versions appear after a rewind or repair.",
-      branchSwitchUnavailable: "Versions cannot be switched while the agent is working.",
+      branchSwitchUnavailable: "Wait for the agent to finish before switching versions.",
       untitledBranch: "Untitled version",
       oneMessage: "{count} message",
       messages: "{count} messages",
@@ -150,10 +148,9 @@ const enChatSession = {
       morePaths: "+{count} more paths",
       stagedResult: "Staged cloud result",
       eventSender: "Cloud workspace",
-      eventTitleOne: "Cloud result applied with 1 conflict",
-      eventTitleMany: "Cloud result applied with {count} conflicts",
-      eventDescription:
-        "Local versions were kept for these paths; other cloud changes were applied.",
+      eventTitleOne: "1 cloud workspace conflict",
+      eventTitleMany: "{count} cloud workspace conflicts",
+      eventDescription: "OpenClaw kept the local versions where changes conflicted.",
     },
     skillLearned: {},
     asyncQuestions: {
@@ -222,7 +219,7 @@ const enChatSession = {
       requiresWriteAccess: "Operator write access is required to open this discussion.",
       openExternal: "Open discussion in a new tab",
       frameTitle: "Session discussion",
-      unavailable: "This discussion cannot be embedded.",
+      unavailable: "OpenClaw can’t show this discussion here.",
     },
     workspaceFiles: {
       collapse: "Collapse session workspace",

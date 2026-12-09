@@ -12,6 +12,8 @@ import { isSessionRunActive } from "../../../sessions/session-controller.queries
 import { captureOpenClawStateWorkerContext } from "../../../state/openclaw-state-worker-context.js";
 import type { OpenClawStateWorkerContext } from "../../../state/openclaw-state-worker-context.types.js";
 import { buildAnnounceIdempotencyKey } from "../../announce-idempotency.js";
+import { classifyFailoverReasonCore } from "../../failover/classify-core.js";
+import type { FailoverReason } from "../../failover/signal.js";
 import type { SubagentAnnounceDeliveryResult } from "../announce/subagent-announce-dispatch.js";
 import { readSubagentRunAnnounceResult } from "../announce/subagent-announce-output.js";
 import { retireSubagentCompletionControllerInput } from "../registry/subagent-controller-inputs.js";
@@ -68,6 +70,13 @@ const CHILD_STATUS_CUSTOM_TYPE = "subagent-completion";
 const CHILD_STATUS_NOTICE_CUSTOM_TYPE = "subagent-completion-notice";
 const MAX_CHILD_STATUS_CHARS = 8_000;
 const MAX_STATUS_CHARS = 32_000;
+const PLAIN_DELIVERY_FAILURES: Partial<Record<FailoverReason, string>> = {
+  rate_limit: "the AI service reached its usage limit",
+  billing: "the AI service reported a billing problem",
+  overloaded: "the AI service is busy",
+  auth: "OpenClaw couldn't sign in to the AI service",
+  auth_permanent: "OpenClaw couldn't sign in to the AI service",
+};
 const NEXT_ACTION =
   "If you still need this work, resume it with sessions_send or start a new child with sessions_spawn.";
 
@@ -209,6 +218,7 @@ async function appendChildStatusToRequester(
   subagentRegistryLog.info("Subagent status appended to requester history", {
     requesterSessionKey: first.requesterSessionKey,
     runIds: shown.map((child) => child.runId),
+    ...(reason ? { deliveryError: reason } : {}),
   });
   // A running requester turn reads the entry on its next model call. An idle requester has
   // nothing left to wake it, so the person gets one short line; the result stays in the entry.
@@ -224,9 +234,11 @@ async function appendChildStatusToRequester(
     .join(", ");
   const one = shown.length === 1;
   const waiting = shown.some(isSubagentPausedByYield);
+  const failoverReason = reason ? classifyFailoverReasonCore(reason) : null;
+  const plainReason = failoverReason ? PLAIN_DELIVERY_FAILURES[failoverReason] : undefined;
   const noticeSummary = waiting
     ? `${one ? "Task" : "Tasks"} ${labels} ${one ? "needs" : "need"} your input. ${one ? "Its message" : "Their messages"} couldn't be delivered here.`
-    : `${one ? "Child" : "Children"} ${labels} finished, but ${one ? "its result" : "their results"} couldn't reach this chat${reason ? `: ${truncateUtf16Safe(reason, 300)}` : ""}.`;
+    : `${one ? "Task" : "Tasks"} ${labels} finished, but ${one ? "its result" : "their results"} couldn't reach this chat${plainReason ? ` because ${plainReason}` : ""}.`;
   const notice = `${noticeSummary} Send a message to continue.`;
   const shownNotice = await runWithoutOwnedSessionTranscriptWrites(() =>
     appendSessionTranscriptReport(target, {

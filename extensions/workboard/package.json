@@ -1,14 +1,14 @@
 {
   "name": "@openclaw/workboard",
-  "version": "2026.12.4",
+  "version": "2026.12.5",
   "private": true,
   "description": "OpenClaw dashboard workboard plugin",
   "type": "module",
   "dependencies": {
     "@openclaw/gateway-protocol": "workspace:*",
     "@openclaw/workboard-contract": "workspace:*",
-    "@solidjs/web": "2.0.0-rc.18",
-    "solid-js": "2.0.0-rc.18",
+    "@solidjs/web": "2.0.5",
+    "solid-js": "2.0.5",
     "typebox": "1.4.5",
     "zod": "4.6.7"
   },
@@ -16,12 +16,12 @@
     "@openclaw/gateway-client": "workspace:*",
     "@openclaw/normalization-core": "workspace:*",
     "@openclaw/plugin-sdk": "workspace:*",
-    "@solidjs/compiler": "2.0.0-rc.18",
+    "@solidjs/compiler": "2.0.4",
     "esbuild": "0.28.2",
     "openclaw": "workspace:*"
   },
   "peerDependencies": {
-    "openclaw": ">=2026.12.4"
+    "openclaw": ">=2026.12.5"
   },
   "peerDependenciesMeta": {
     "openclaw": {
