@@ -372,9 +372,46 @@ describe("exec approvals CLI", () => {
       expect.objectContaining({ baseHash: "hash-local" }),
       expect.anything(),
     );
-    expect(localSnapshot.file.agents?.main).toBeDefined();
+    expect(localSnapshot.file.agents?.main?.allowlist).toEqual([
+      { pattern: "/usr/bin/uname", id: expect.any(String) },
+    ]);
     expect(readBestEffortConfig).toHaveBeenCalledTimes(1);
     expect(loggedOutput()).toContain("Writing approvals for this state root.");
+    expect(loggedOutput()).toContain("never");
+    expect(loggedOutput()).not.toContain("just now");
+  });
+
+  it.each(["python3 safe.py", "  python3\tsafe.py  "])(
+    "rejects command-like allowlist pattern %j without saving",
+    async (pattern) => {
+      const updateExecApprovals = vi.mocked(execApprovals.updateExecApprovals);
+      updateExecApprovals.mockClear();
+
+      await expect(runApprovalsCommand(["approvals", "allowlist", "add", pattern])).rejects.toThrow(
+        "__exit__:1",
+      );
+
+      expect(runtimeErrors.join("\n")).toContain("patterns match the executable only");
+      expect(runtimeErrors.join("\n")).toContain("argPattern");
+      expect(runtimeErrors.join("\n")).toContain("openclaw approvals set");
+      expect(updateExecApprovals).not.toHaveBeenCalled();
+      expect(localSnapshot.file.agents).toEqual({});
+    },
+  );
+
+  it.each([
+    "/Applications/My App/bin/x",
+    "C:\\Program Files\\App\\x.exe",
+    "~/My App/bin/x",
+    "python3",
+  ])("adds executable pattern %j without inventing usage metadata", async (pattern) => {
+    await runApprovalsCommand(["approvals", "allowlist", "add", `  ${pattern}  `, "--json"]);
+
+    expect(localSnapshot.file.agents?.["*"]?.allowlist).toEqual([
+      { pattern, id: expect.any(String) },
+    ]);
+    const file = requireRecord(writtenJson().file, "JSON approvals file");
+    expect(file.agents).toEqual({ "*": { allowlist: [{ pattern, id: expect.any(String) }] } });
   });
 
   it("rejects an unknown agent before allowlist add persistence", async () => {

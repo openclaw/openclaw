@@ -189,7 +189,17 @@ openclaw approvals allowlist add --agent "*" "/usr/bin/uname"
 openclaw approvals allowlist remove "~/path/to/**/bin/rg"
 ```
 
-Adding an existing pattern or removing a missing one succeeds without writing.
+Patterns match the executable only, not its arguments. `allowlist add` rejects
+whitespace-containing patterns such as `"python3 safe.py"` unless they contain a
+path selector (`/`, `\`, or `~`). Paths with spaces, such as
+`"/Applications/My App/bin/x"`, remain valid. To restrict arguments, set
+[`argPattern`](/tools/exec-approvals#restricting-arguments-with-argpattern) through
+`openclaw approvals set` instead.
+
+New entries have no `lastUsedAt` timestamp and show **never** until used.
+Existing entries are not migrated or rewritten by this validation.
+
+Adding an existing valid pattern or removing a missing one succeeds without writing.
 With `--json`, these commands return the unchanged, redacted approvals snapshot.
 
 ## Common options
