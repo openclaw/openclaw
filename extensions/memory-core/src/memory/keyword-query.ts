@@ -62,7 +62,7 @@ const UNICODE61_MARK = new RegExp(
   "u",
 );
 
-function unicode61TokenizerKey(term: string): string {
+export function unicode61TokenizerKey(term: string): string {
   let key = "";
   for (const character of term) {
     if (UNICODE61_DIACRITIC.test(character)) {

@@ -12,12 +12,14 @@ import {
   normalizeStringEntriesLower,
   uniqueStrings,
 } from "openclaw/plugin-sdk/string-coerce-runtime";
+import { truncateUtf16Safe } from "openclaw/plugin-sdk/memory-core-host-engine-knn";
 import { escapeRegExp } from "openclaw/plugin-sdk/text-utility-runtime";
 import {
   bm25RankToScore,
   buildMatchQueryFromTerms,
   planKeywordSearch,
   tokenizeFtsQuery,
+  unicode61TokenizerKey,
 } from "./keyword-query.js";
 import {
   projectMemorySearchRow,
@@ -92,6 +94,47 @@ function comparePathKeywordSearchResults(
 
 function normalizeSearchTokens(raw: string): string[] {
   return normalizeStringEntriesLower(tokenizeFtsQuery(raw.normalize("NFC")));
+}
+
+// A long chunk can match a query on a later line while its prefix describes a different event.
+function selectKeywordSnippet(
+  text: string,
+  prefix: string,
+  maxChars: number,
+  terms: ReadonlySet<string>,
+): string {
+  if (text.length <= maxChars || terms.size === 0 || !text.includes("\n")) {
+    return prefix;
+  }
+  const coverage = (snippet: string, source: string) => {
+    // A clipped prefix of a longer word is not a whole-term hit.
+    const next = source.slice(snippet.length, snippet.length + 2);
+    const whole = /^[\p{L}\p{M}\p{N}_]/u.test(next)
+      ? snippet.replace(/[\p{L}\p{M}\p{N}_]+$/u, "")
+      : snippet;
+    return new Set(
+      tokenizeFtsQuery(whole)
+        .map(unicode61TokenizerKey)
+        .filter((key) => terms.has(key)),
+    ).size;
+  };
+  let best = prefix;
+  let bestCoverage = coverage(prefix, text);
+  if (bestCoverage === terms.size) {
+    return prefix;
+  }
+  for (const line of text.split("\n")) {
+    if (bestCoverage === terms.size) {
+      break;
+    }
+    const candidate = truncateUtf16Safe(line, maxChars);
+    const hits = coverage(candidate, line);
+    if (hits > bestCoverage) {
+      best = candidate;
+      bestCoverage = hits;
+    }
+  }
+  return best;
 }
 
 function literalSearchMatcher(value: string, whole = false): RegExp {
@@ -405,6 +448,10 @@ export async function searchKeyword(
         substring: literalSearchMatcher(token),
       }))
     : [];
+  const snippetTerms =
+    usedMatch && params.ftsTokenizer !== "trigram"
+      ? new Set(tokenizeFtsQuery(params.query).map(unicode61TokenizerKey))
+      : undefined;
   return rows.map((row) => {
     // Substring fallback only confirms recall — it has no BM25 ranking, so
     // treating it as a perfect text match (textScore = 1) let weak substring
@@ -422,7 +469,16 @@ export async function searchKeyword(
           ftsScore: textScore,
         })
       : textScore;
-    return Object.assign(projectMemorySearchRow(row, params.snippetMaxChars, score), {
+    const result = projectMemorySearchRow(row, params.snippetMaxChars, score);
+    if (snippetTerms) {
+      result.snippet = selectKeywordSnippet(
+        row.text,
+        result.snippet,
+        params.snippetMaxChars,
+        snippetTerms,
+      );
+    }
+    return Object.assign(result, {
       textScore,
       hasBodyMatch: true as const,
     });

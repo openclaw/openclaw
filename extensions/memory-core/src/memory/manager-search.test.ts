@@ -274,3 +274,41 @@ describe("searchKeywordWithFallback statement reuse", () => {
     },
   );
 });
+
+it("shows a later passage with more distinct query terms in a long body match", async () => {
+  const { db, search } = createKeywordSearch();
+  const first = "inventory " + "notes ".repeat(16);
+  const evidence = "Verified inventory repair with journal drained.";
+  insertKeywordFixture(db, {
+    id: "two-lines",
+    path: "memory/log.md",
+    text: first + "\n" + evidence,
+  });
+
+  const [hit] = await search("inventory repair journal drained", { snippetMaxChars: 60 });
+  expect(hit).toMatchObject({ snippet: evidence, path: "memory/log.md", startLine: 1, endLine: 2 });
+  const [tied] = await search("inventory", { snippetMaxChars: 60 });
+  expect(tied.snippet).toBe(first.slice(0, 60));
+});
+
+it("does not credit a query term manufactured by the snippet limit", async () => {
+  const { db, search } = createKeywordSearch();
+  insertKeywordFixture(db, {
+    id: "different-prefix",
+    path: "memory/other.md",
+    text: "a repairable component\nrepair ok",
+  });
+  const rows = await search("repair", { snippetMaxChars: 8 });
+  expect(rows.find((row) => row.id === "different-prefix")?.snippet).toBe("repair o");
+});
+
+it("uses unicode61 term folding when selecting a later excerpt", async () => {
+  const { db, search } = createKeywordSearch();
+  insertKeywordFixture(db, {
+    id: "accent",
+    path: "memory/log.md",
+    text: "repair " + "parts ".repeat(12) + "\nCafé repair complete.",
+  });
+  const [hit] = await search("cafe repair", { snippetMaxChars: 30 });
+  expect(hit.snippet).toBe("Café repair complete.");
+});
