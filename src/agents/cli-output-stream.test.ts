@@ -474,7 +474,9 @@ it("preserves indentation and narration positions after a held reply and a disca
     messageStop,
     result("Interim.", { openclaw_interim_result: true }),
     ...draftMessage,
-    ...message("Reading the file."),
+    ...message("First.\n\n"),
+    { ...assistant([{ type: "text", text: "First.\n\n" }]), uuid: "saved-prefix" },
+    claudeTextDelta("Reading the file."),
     toolStart("read", 1),
     claudeStreamEvent({ type: "content_block_stop", index: 1 }),
     messageStop,
@@ -483,14 +485,14 @@ it("preserves indentation and narration positions after a held reply and a disca
     result(answer),
   );
   expect(chunks.join("")).toBe(
-    "Interim.\n\nDraft.\n\nReading the file.\n\n    The file names two colors.",
+    "Interim.\n\nDraft.\n\nFirst.\n\nReading the file.\n\n    The file names two colors.",
   );
   expect(parser.getOutput()).toMatchObject({
-    text: "Interim.\nReading the file.\n\n    The file names two colors.",
+    text: "Interim.\nFirst.\n\nReading the file.\n\n    The file names two colors.",
     rawFinalText: answer,
-    preToolText: [{ offset: "Interim.\n\n".length, text: "Reading the file." }],
+    preToolText: [{ offset: "Interim.\n\nFirst.\n\n".length, text: "Reading the file." }],
   });
-  expect(native).toEqual(["Interim.", answer]);
+  expect(native).toEqual(["Interim.", "First.", answer]);
 });
 
 it("maps a narration span through the same non-global replacement as the delivered reply", () => {

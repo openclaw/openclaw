@@ -689,13 +689,11 @@ export function createCliJsonlStreamingParser(params: CliJsonlStreamingParserOpt
           claudeStreamJson &&
           (!snapshot || claudeSnapshotEndsAtTool(snapshot.content, tool.toolCallId));
         if (atToolBoundary) {
-          if (
-            trackMissingText &&
-            assistantText.length > Math.max(coveredThrough, currentMessageStart)
-          ) {
+          const offset = Math.max(coveredThrough, currentMessageStart);
+          if (trackMissingText && offset < assistantText.length) {
             (preToolText ??= []).push({
-              text: assistantText.slice(currentMessageStart),
-              offset: currentMessageStart,
+              text: assistantText.slice(offset),
+              offset,
               line: rawLines,
               timestamp: parseDateStringTimestampMs(parsed.timestamp) ?? Date.now(),
               messageId: currentClaudeMessageText ? currentClaudeMessageId : undefined,
