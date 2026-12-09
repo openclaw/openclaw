@@ -2,6 +2,7 @@ import { isPathInside } from "@openclaw/fs-safe/path";
 import { inspectPathPermissions, safeStat } from "@openclaw/fs-safe/permissions";
 import { FsSafeError } from "../infra/fs-safe.js";
 import { resolveUserPath } from "../infra/home-dir.js";
+import { resolveTrustedExecutablePath } from "./trusted-plan-path.js";
 
 /** Checks the same command-path trust boundary before validation, writes, and execution. */
 export async function assertSecureExecCommandPath(params: {
@@ -26,14 +27,6 @@ export async function assertSecureExecCommandPath(params: {
     throw new Error(`${params.label} must not be a symlink: ${commandPath}`);
   }
 
-  if (params.trustedDirs && params.trustedDirs.length > 0) {
-    const trusted = params.trustedDirs.map((entry) => resolveUserPath(entry));
-    const inTrustedDir = trusted.some((dir) => isPathInside(dir, commandPath));
-    if (!inTrustedDir) {
-      throw new Error(`${params.label} is outside trustedDirs: ${commandPath}`);
-    }
-  }
-
   const perms = await inspectPathPermissions(commandPath);
   if (!perms.ok) {
     throw new Error(`${params.label} permissions could not be verified: ${commandPath}`);
@@ -51,13 +44,26 @@ export async function assertSecureExecCommandPath(params: {
     );
   }
 
+  let secureCommandPath = commandPath;
   if (process.platform !== "win32" && typeof process.getuid === "function" && stat.uid != null) {
     const uid = process.getuid();
-    if (stat.uid !== uid) {
+    if (stat.uid !== uid && stat.uid !== 0) {
       throw new Error(
-        `${params.label} must be owned by the current user (uid=${uid}): ${commandPath}`,
+        `${params.label} must be owned by the current user (uid=${uid}) or root: ${commandPath}`,
       );
     }
+    if (stat.uid === 0 && uid !== 0) {
+      secureCommandPath = await resolveTrustedExecutablePath(commandPath);
+    }
   }
-  return commandPath;
+  if (params.trustedDirs && params.trustedDirs.length > 0) {
+    const trusted = params.trustedDirs.map((entry) => resolveUserPath(entry));
+    const inTrustedDir = [commandPath, secureCommandPath].every((candidate) =>
+      trusted.some((dir) => isPathInside(dir, candidate)),
+    );
+    if (!inTrustedDir) {
+      throw new Error(`${params.label} is outside trustedDirs: ${secureCommandPath}`);
+    }
+  }
+  return secureCommandPath;
 }

@@ -378,6 +378,57 @@ describe("secret ref resolver", () => {
     expect(value).toBe("plain-secret");
   });
 
+  describe.skipIf(isWindows || process.getuid?.() === 0)("root-owned exec commands", () => {
+    const command = "/usr/bin/printf";
+    const options = { args: ["system-secret-fixture"], jsonOnly: false };
+
+    it("resolves a secret through a root-owned system executable", async () => {
+      expect((await fs.stat(command)).uid).toBe(0);
+      await expect(resolveExecSecret(command, options)).resolves.toBe("system-secret-fixture");
+    });
+
+    it.each([
+      ["group-writable", 0o775, undefined, "path is writable by another user"],
+      ["world-writable", 0o757, undefined, "path is writable by another user"],
+      ["untrusted-owner", 0o755, 12345, "path is not owned by the current user or root"],
+    ] as const)("rejects a %s ancestor before resolving", async (_name, mode, uid, error) => {
+      const parent = path.dirname(await fs.realpath(command));
+      const lstat = fs.lstat.bind(fs);
+      const spy = vi.spyOn(fs, "lstat").mockImplementation(async (...args) => {
+        const stat = await lstat(...args);
+        if (args[0] === parent) {
+          Object.defineProperty(stat, "mode", { value: 0o040000 | mode });
+          if (uid !== undefined) {
+            Object.defineProperty(stat, "uid", { value: uid });
+          }
+        }
+        return stat;
+      });
+      try {
+        await expect(resolveExecSecret(command, options)).rejects.toThrow(`${error}: ${parent}`);
+      } finally {
+        spy.mockRestore();
+      }
+    });
+
+    it("executes the canonical path without escaping trustedDirs through a parent alias", async () => {
+      const root = await createCaseDir("system-command-alias");
+      const alias = path.join(root, "bin");
+      const canonical = await fs.realpath(command);
+      await fs.symlink(path.dirname(canonical), alias);
+      const aliasedCommand = path.join(alias, path.basename(canonical));
+      await expect(
+        assertSecureExecCommandPath({ command: aliasedCommand, label: "system command" }),
+      ).resolves.toBe(canonical);
+      await expect(resolveExecSecret(aliasedCommand, options)).resolves.toBe(
+        "system-secret-fixture",
+      );
+      await expect(
+        resolveExecSecret(aliasedCommand, { ...options, trustedDirs: [root] }),
+      ).rejects.toThrow("is outside trustedDirs");
+    });
+  });
+
   itPosix(
     "tolerates stdin write errors when exec provider exits before consuming a large request",
     async () => {
