@@ -1403,7 +1403,6 @@ describe("cron trigger cadence", () => {
       expect(evaluate).not.toHaveBeenCalled();
       expect(h.cron.getJob("daily-quiet-watcher")?.state.nextRunAtMs).toBe(nextScheduledSlotAt);
 
-      // A genuine outage crossing the next scheduled post-edit slot still qualifies for catch-up.
       expect(
         isRunnableJob({
           job: (await readStoredJob(storePath, "daily-quiet-watcher"))!,

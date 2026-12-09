@@ -231,9 +231,6 @@ export function finalizeUpdatedJob(params: {
     (typeof nextJob.state.lastTriggerEvalAtMs !== "number" ||
       !Number.isFinite(nextJob.state.lastTriggerEvalAtMs))
   ) {
-    // Clearing lastTriggerEvalAtMs on a cron condition/script edit removes the only
-    // record of quiet evaluations. Fence catch-up so pre-edit slots are not replayed
-    // off-schedule while keeping retired trigger state cleared.
     const fenceCandidates = [now];
     if (
       typeof nextJob.state.scheduleActivatedAtMs === "number" &&
