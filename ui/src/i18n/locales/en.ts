@@ -764,7 +764,7 @@ const startupEnglish = {
     placementWorkspaceConflicts: "{placement} · {count} workspace conflicts",
     cloudWorkerDiskWarning: "Cloud session disk space is low",
     cloudWorkerDiskCritical: "Cloud session disk space is critically low",
-    cloudWorkerDescendantConflict: "Cloud worker child: 1 workspace conflict",
+    cloudWorkerDescendantConflict: "1 workspace conflict in a nested session",
     cloudWorkerDescendantConflicts: "Cloud worker children: {count} workspace conflicts",
     sessionColor: "Session color: {color}",
     colors: {
@@ -784,7 +784,7 @@ const startupEnglish = {
     restoreSession: "Restore session",
     deleteSessionStale: {},
     deleteSessionIdentityMissing:
-      'Cannot queue deletion of "{session}" without its session identity. Refresh after reconnecting and try again.',
+      "OpenClaw couldn’t identify “{session}”, so it didn’t queue the deletion. Refresh after reconnecting and try again.",
     deleteSessionsStale: {},
     groupMenu: "Group options for {group}",
     groupOptions: "Group options",
@@ -1599,7 +1599,7 @@ const startupEnglish = {
     commandResults: {
       emptyExport: "No messages to export yet.",
       exportPathUnsupported:
-        "The web app exports Markdown through your browser. Run /export without a file path.",
+        "The Control UI downloads Markdown through your browser. Run /export without a file path.",
       help: {},
       compaction: {},
       model: {},
