@@ -216,7 +216,7 @@ it("omits snapshots the request already carries unchanged, in either stored carr
     "runtime-context",
     true,
   );
-  expect(omitCarriedSnapshots([expiring])(first)).toEqual(omitCarriedSnapshots([])(first));
+  await expectContext({ ...input, sentHistory: [expiring] }, first);
   // The latest copy of a snapshot is the one compared, so a change is sent again.
   vi.spyOn(mediaActivity, "listMediaGenerationOperations").mockReturnValue([]);
   await expectContext({ ...input, sentHistory: [carriers[0]] }, [

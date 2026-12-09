@@ -3,7 +3,10 @@ import { SYSTEM_PROMPT_CACHE_BOUNDARY } from "@openclaw/ai/internal/shared";
 import { publishRuntimeToolInputSchema } from "@openclaw/ai/internal/tool-schema";
 import { afterEach, assert, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Usage } from "../../llm/types.js";
-import { makeAgentAssistantMessage } from "../test-helpers/agent-message-fixtures.js";
+import {
+  makeAgentAssistantMessage,
+  makeAgentUserMessage,
+} from "../test-helpers/agent-message-fixtures.js";
 import { normalizeUsage } from "../usage.js";
 import { log } from "./logger.js";
 import * as promptCacheFacts from "./prompt-cache-facts.js";
