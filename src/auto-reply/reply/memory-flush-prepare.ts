@@ -41,6 +41,8 @@ export async function prepareMemoryFlushAttempt(params: {
   storePath?: string;
   preflightAdmission?: UserTurnTranscriptAdmissionReceipt;
   recoveryContextTokenBudget?: number;
+  /** The source turn whose checkpoint this flush is; absent for the after-reply flush. */
+  sourceRunId?: string;
   sandboxToolPolicy?: SandboxToolPolicy;
   flushRunId: string;
   resolution: MemoryFlushPlanForRunResolution;
@@ -195,6 +197,9 @@ export async function prepareMemoryFlushAttempt(params: {
             sourceSessionId: sessionEntry.sessionId,
             sourceLifecycleRevision: sessionEntry.lifecycleRevision,
             compactionCount: sessionEntry.compactionCount ?? 0,
+            ...(params.recoveryContextTokenBudget !== undefined
+              ? { checkpointRunId: params.sourceRunId ?? "" }
+              : {}),
           }),
           ownerPluginId: resolution.pluginId,
           persistenceToolNames: plan.persistenceToolNames,

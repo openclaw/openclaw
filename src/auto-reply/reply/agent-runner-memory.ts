@@ -225,6 +225,7 @@ export async function runMemoryFlushIfNeeded(
       ...params,
       sessionEntry: entry,
       flushRunId,
+      sourceRunId: params.opts?.runId,
       resolution: memoryFlushResolution,
       sandboxToolPolicy,
       abortSignal,
