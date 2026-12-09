@@ -21,8 +21,7 @@ const enSettingsSidebar = {
     applyChanges: "Apply changes",
     writeGatewayChanged:
       "This unsettled change belongs to a different Gateway. Reconnect to that Gateway to retry, or discard the draft.",
-    writeUnconfirmed:
-      "The last configuration change could not be confirmed. Your draft is kept. Retry before changing other settings.",
+    writeUnconfirmed: "OpenClaw couldn’t confirm the last settings change. Your draft is kept.",
     rawDraftBlocksApply: "Save or discard edits in the Raw editor before applying changes.",
     rawDraftBlocksFormEdit:
       "Unsaved raw config edits could not be parsed; resolve them in the Raw editor before changing settings.",

@@ -94,11 +94,9 @@ it("retains the setup anchor and gates controls through publication", async () =
   vi.spyOn(window, "open").mockReturnValue(null);
   await userEvent.click(page.getByRole("button", { name: "Print or save as PDF", exact: true }));
   const alert = page.getByRole("alert");
-  const exportFailure = "Your browser didn't open that.";
+  const exportFailure =
+    "Couldn’t save the recovery kit that way. Choose another option, such as Download as text file.";
   await expect.element(alert.getByText(exportFailure, { exact: true })).toBeVisible();
-  await expect
-    .element(alert.getByText("Use another option or copy the kit.", { exact: true }))
-    .toBeVisible();
   expect(body.textContent).not.toContain(exportFailure);
   expect(title.getBoundingClientRect().top).toBe(top);
   const saved = page.getByRole("checkbox");

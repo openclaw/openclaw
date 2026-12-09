@@ -113,7 +113,8 @@ const enModelControls = {
       defaultWithMode: "Default ({mode})",
       changePermissionDenied: "You don’t have permission to change this session’s permissions.",
       updateFailed: "Couldn’t change permissions. Try again.",
-      refreshFailed: "Couldn’t refresh this session. Reload to see the saved permissions.",
+      refreshFailed:
+        "OpenClaw saved your permissions change but couldn’t refresh this session. Reload to see the saved permissions.",
       appliesNextTurn: "Applies from the next turn.",
       modes: {
         "read-only": {
