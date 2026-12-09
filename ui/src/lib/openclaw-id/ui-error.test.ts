@@ -9,7 +9,7 @@ function refusal(code: string, message = "internal diagnostic") {
 
 describe("OpenClaw ID display errors", () => {
   it.each([
-    ["issuer_invalid", "Sign-in stopped because OpenClaw ID could not be verified"],
+    ["issuer_invalid", "OpenClaw couldn’t verify the sign-in information from OpenClaw ID."],
     ["target_mismatch", "could not be verified"],
     ["invite_not_pending", "no longer waiting for approval"],
     ["expired", "This access approval expired"],
