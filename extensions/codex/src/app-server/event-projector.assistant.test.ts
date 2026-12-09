@@ -170,30 +170,55 @@ describe("CodexAppServerEventProjector assistant projection", () => {
     expect(result.preparedTerminalReply).toEqual(terminalReply(expected.join("\n\n")));
   });
 
-  it("keeps every final answer after the last Stop hook revision request", async () => {
-    const projector = await createProjector();
-    const items = [];
-    for (const id of ["first", "second"]) {
-      const draft = finalItem(id, `Rejected ${id} draft.`);
-      const prompt = {
-        type: "hookPrompt",
-        id: `hook-${id}`,
-        fragments: [{ text: "Revise the answer.", hookRunId: `stop-${id}` }],
-      };
-      await streamFinalAnswer(projector, draft.id, draft.text);
-      await fixture.complete(projector, prompt);
-      items.push(draft, prompt);
-    }
-    const answer = finalItem("answer", "Corrected answer.");
-    const coda = finalItem("coda", "Supporting details.");
-    await streamFinalAnswer(projector, answer.id, answer.text);
-    await streamFinalAnswer(projector, coda.id, coda.text);
-    await fixture.finish(projector, [...items, answer, coda]);
+  it.each([
+    { source: "live", revised: true },
+    { source: "snapshot", revised: true },
+    { source: "streamed answers with snapshot-only hooks", revised: true },
+    { source: "live", revised: false },
+    { source: "snapshot", revised: false },
+  ])(
+    "discards rejected Stop hook drafts ($source, revised: $revised)",
+    async ({ source, revised }) => {
+      const projector = await createProjector();
+      const items: unknown[] = [];
+      for (const id of ["first", "second"]) {
+        const draft = finalItem(id, `Rejected ${id} draft.`);
+        const prompt = {
+          type: "hookPrompt",
+          id: `hook-${id}`,
+          fragments: [{ text: "Revise the answer.", hookRunId: `stop-${id}` }],
+        };
+        if (source !== "snapshot") {
+          await streamFinalAnswer(projector, draft.id, draft.text);
+        }
+        if (source === "live") {
+          await fixture.complete(projector, prompt);
+        }
+        items.push(draft, prompt);
+      }
+      const answers = revised
+        ? [finalItem("answer", "Corrected answer."), finalItem("coda", "Supporting details.")]
+        : [];
+      if (source !== "snapshot") {
+        for (const answer of answers) {
+          await streamFinalAnswer(projector, answer.id, answer.text);
+        }
+      }
+      await fixture.finish(
+        projector,
+        source === "live" ? answers.slice(-1) : [...items, ...answers],
+      );
 
-    const result = fixture.result(projector);
-    expect(result.assistantTexts).toEqual([answer.text, coda.text]);
-    expect(result.preparedTerminalReply).toEqual(terminalReply(`${answer.text}\n\n${coda.text}`));
-  });
+      const result = fixture.result(projector);
+      const expected = answers.map((item) => item.text);
+      expect(result.assistantTexts).toEqual(expected);
+      expect(result.preparedTerminalReply).toEqual(
+        revised
+          ? terminalReply(expected.join("\n\n"))
+          : { text: "", terminalReply: { disposition: "empty" } },
+      );
+    },
+  );
 
   it("bounds combined terminal snapshots without truncating either delivered answer", async () => {
     const projector = await createProjector();

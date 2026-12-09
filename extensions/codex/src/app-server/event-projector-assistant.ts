@@ -63,6 +63,8 @@ export class CodexAssistantProjection {
   private responseModel: string | undefined;
   // Native handoffs retire earlier finals; terminal summaries contain only the last answer.
   private persistableAssistantBarrier = 0;
+  // A revision rejects drafts even when the turn ends without a replacement.
+  private readonly rejectedDraftIds = new Set<string>();
   // Stable partial answers survive native work, but not a completed transcript mirror.
   private persistedAssistantBarrier = 0;
   // A completed answer mirrored before a steer is already durable. Do not
@@ -423,6 +425,16 @@ export class CodexAssistantProjection {
   }
 
   finalizeAnswerCandidate(turn: { status?: string; items?: CodexThreadItem[] }): void {
+    // A snapshot can supply a missed hook after the revision has already streamed.
+    // Use snapshot order here, not the order in which we first saw the messages.
+    const turnItems = turn.items ?? [];
+    const lastHook = turnItems.findLastIndex((item) => item.type === "hookPrompt");
+    for (let i = 0; i < lastHook; i++) {
+      const item = turnItems[i];
+      if (item.type === "agentMessage") {
+        this.rejectDraft(item.id);
+      }
+    }
     if (turn.status !== "completed" || this.hasDeliveredFinal?.()) {
       this.supersedeVisibleAnswerCandidate();
       return;
@@ -443,10 +455,10 @@ export class CodexAssistantProjection {
         this.assistantTextByItem.delete(itemId);
       }
     }
-    const turnItems = turn.items ?? [];
     const authoritativeIndex = turnItems.findLastIndex((item) => {
       if (
         item.type !== "agentMessage" ||
+        this.rejectedDraftIds.has(item.id) ||
         this.suppressItem(item.id) ||
         typeof item.text !== "string" ||
         item.text.trim().length === 0
@@ -590,7 +602,23 @@ export class CodexAssistantProjection {
   }
 
   private isNonTerminalAssistantItem(itemId: string): boolean {
-    return this.isCommentaryAssistantItem(itemId) || this.isAsyncAssistantItem(itemId);
+    return (
+      this.isCommentaryAssistantItem(itemId) ||
+      this.isAsyncAssistantItem(itemId) ||
+      this.rejectedDraftIds.has(itemId)
+    );
+  }
+
+  private rejectDraft(itemId: string): void {
+    if (
+      !this.isNonTerminalAssistantItem(itemId) &&
+      this.assistantPhaseByItem.get(itemId) !== "partial_answer"
+    ) {
+      this.rejectedDraftIds.add(itemId);
+      if (itemId === this.visibleAnswerCandidateItemId) {
+        this.supersedeVisibleAnswerCandidate();
+      }
+    }
   }
 
   private hasScopedScribeReport(): boolean {
@@ -752,6 +780,11 @@ export class CodexAssistantProjection {
       this.steeringSegments.recordHandoff(item.id)
     ) {
       this.persistableAssistantBarrier = this.assistantItemOrder.length;
+      if (item.type === "hookPrompt") {
+        for (const itemId of this.assistantItemOrder) {
+          this.rejectDraft(itemId);
+        }
+      }
     }
   }
 
