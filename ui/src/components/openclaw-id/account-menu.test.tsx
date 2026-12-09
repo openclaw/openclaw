@@ -582,11 +582,11 @@ describe("approved OpenClaw ID account menu", () => {
         basePath: "",
       });
       await waitForSolid(() =>
-        expect(
-          toast.querySelector('[role="alert"] .app-toast__message > div > div')?.textContent,
-        ).toBe("Sign-in with OpenClaw ID didn’t finish. You can start sign-in again."),
+        expect(toast.querySelector('[role="alert"] .app-toast__body')?.textContent).toBe(
+          "Sign-in with OpenClaw ID didn’t finish. You can start sign-in again.",
+        ),
       );
-      expect(toast.querySelector('[role="alert"] details')?.hasAttribute("open")).toBe(false);
+      expect(toast.querySelector('[role="alert"] details')).toBeNull();
       expect(request).toHaveBeenCalledOnce();
     } finally {
       toast.remove();
