@@ -137,3 +137,30 @@ it.each(["unrelated endpoint", "declared provider owner"] as const)(
     );
   },
 );
+
+it.each(["unowned", "configured", "unknown"] as const)(
+  "loads the harness named by a %s provider only when nothing else owns it",
+  (scenario) => {
+    const config: OpenClawConfig = {
+      ...(scenario === "configured"
+        ? providerConfig("acp-fixture", { baseUrl: "https://example.test/v1", models: [] })
+        : {}),
+      plugins: {
+        allow: ["fixture-harness"],
+        slots: { memory: "none" },
+        entries: { "fixture-harness": { enabled: true } },
+      },
+    };
+    const manifestRegistry = makeRegistry([
+      { id: "fixture-harness", channels: [], activation: { onAgentHarnesses: ["acp-fixture"] } },
+    ]);
+    const metadataSnapshot = createPluginMetadataSnapshot({ config, manifestRegistry });
+    const provider = scenario === "unknown" ? "nosuch" : "acp-fixture";
+    // Prepared runtimes key an "auto" runtime as "openclaw".
+    for (const runtime of [undefined, "openclaw"]) {
+      expect(
+        pluginIds(config, metadataSnapshot, [{ provider, modelId: "model", runtime }]),
+      ).toEqual(scenario === "unowned" ? ["fixture-harness"] : []);
+    }
+  },
+);

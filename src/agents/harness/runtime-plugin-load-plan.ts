@@ -363,11 +363,21 @@ export function resolveAgentRuntimePluginSelectionOwners(params: {
     });
     pluginIds.push(...providerOwnerPluginIds);
     forceActivatedPluginIds.push(...providerOwnerPluginIds);
-    if (!requiresAgentHarnessPluginSelection(selection, config)) {
+    // Harness selection also picks a harness whose id is the provider (autoSelection), as for an
+    // ACP agent's own models; load that owner when nothing else owns the provider.
+    const harnessRuntime = requiresAgentHarnessPluginSelection(selection, config)
+      ? runtime
+      : (isDefaultAgentRuntimeId(runtime) || runtime === OPENCLAW_AGENT_RUNTIME_ID) &&
+          providerOwnerPluginIds.length === 0 &&
+          !findNormalizedProviderValue(config?.models?.providers, selection.provider) &&
+          requiresAgentHarnessPluginSelection({ ...selection, runtime: selection.provider }, config)
+        ? normalizeOptionalAgentRuntimeId(selection.provider)
+        : undefined;
+    if (!harnessRuntime) {
       continue;
     }
     const harnessPluginIds = resolveAgentHarnessOwnerPluginIds({
-      runtime,
+      runtime: harnessRuntime,
       provider: selection.provider,
       config,
       workspaceDir: params.workspaceDir,
@@ -376,7 +386,7 @@ export function resolveAgentRuntimePluginSelectionOwners(params: {
     });
     pluginIds.push(...harnessPluginIds);
     const allowedHarnessPluginIds =
-      runtime === "codex"
+      harnessRuntime === "codex"
         ? restrictiveAllowlistOmitsPlugin(params.config, "codex")
           ? []
           : harnessPluginIds
