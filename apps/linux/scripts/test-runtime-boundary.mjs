@@ -8,7 +8,7 @@ const gateway = source("gateway");
 
 function method(text, name) {
   const declaration = new RegExp(
-    `^( +)(?:pub(?:\\([^)]*\\))? )?(?:async )?fn ${name}\\b[^]*?^\\1}$`,
+    `^( *)(?:pub(?:\\([^)]*\\))? )?(?:async )?fn ${name}\\b[^]*?^\\1}$`,
     "m",
   );
   const match = text.match(declaration);
@@ -24,12 +24,12 @@ function withoutOtherPlatformReadiness(text) {
 }
 
 const serviceMutation =
-  /runtime_migration|runtime_action::(?:fresh|activate)|gateway::(?:ensure_ready|act|run_service_command)|\.(?:connect_explicit_local|install_cli|runtime_action|submit_runtime|submit_action)\s*\(|GatewayOperation::(?:Install|Runtime|Action)\b|["']gateway["']\s*,\s*["'](?:install|start|stop|restart)["']/;
+  /runtime_migration|runtime_action::(?:fresh|activate)|gateway::(?:ensure_ready|act|run_service_command)|\.(?:connect_explicit_local|install_cli|gateway_action|runtime_action|submit_runtime|submit_action)\s*\(|GatewayOperation::(?:Install|Runtime|Action)\b|["']gateway["']\s*,\s*["'](?:install|start|stop|restart)["']/;
 
 test("existing Linux, Windows, and macOS connections and reconnects never invoke Gateway service mutations", () => {
   function checkExistingConnection(body, name) {
     assert.doesNotMatch(withoutOtherPlatformReadiness(body), serviceMutation, name);
-    assert.doesNotMatch(body, /\b(?:self|operation_state)\s*\.\s*connect\s*\(/, name);
+    assert.doesNotMatch(body, /\b(?:self|state|operation_state)\s*\.\s*connect\s*\(/, name);
   }
 
   for (const name of [
@@ -45,6 +45,16 @@ test("existing Linux, Windows, and macOS connections and reconnects never invoke
     checkExistingConnection(method(main, name), name);
   }
   assert.match(method(main, "connect"), /\.connect_selected\(/);
+  const queued = method(main, "bootstrap").match(
+    /let (\w+) = (if [^;]+);\s*let \w+ = operations\.execute\(\1\);/,
+  );
+  assert.ok(queued, "bootstrap must enqueue its selected operation");
+  assert.equal(
+    queued[2].replace(/\s+/g, " "),
+    "if remote_retry == Some(true) { GatewayOperation::RetryRemote } " +
+      "else if explicit_local == Some(true) { GatewayOperation::ConnectExplicitLocal } " +
+      "else { GatewayOperation::Connect }",
+  );
   const retry = main.match(/^( +)GatewayOperation::RetryRemote => \{([^]*?)^\1\}/m);
   assert.ok(retry, "missing saved remote retry dispatch");
   assert.match(retry[2], /\.retry_remote\(/);
