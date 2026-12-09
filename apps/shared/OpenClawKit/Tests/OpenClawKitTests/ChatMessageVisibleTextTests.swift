@@ -226,6 +226,43 @@ struct ChatMessageVisibleTextTests {
         #expect(ChatMessageVisibleText.hasVisibleText(in: spoken))
     }
 
+    @Test func `work replies follow the projected text across content blocks`() {
+        let protected = "OpenClaw runtime context:\nOnly for the runtime\nEnd OpenClaw runtime context."
+        let cases: [([OpenClawChatMessageContent], String)] = [
+            ([toolCallContent(name: "read"), typedTextContent(" OUTPUT_TEXT ", "  Ready \n")], "Ready"),
+            ([textContent("\u{2003}\n"), typedTextContent("tool_result", "Tool output")], ""),
+            ([textContent("<think>Hidden</think>")], ""),
+            ([textContent(protected)], ""),
+            ([textContent(""), textContent("Second block")], "Second block"),
+            (
+                [textContent("Before<think>hidden"), thinkingContent("Structured"), textContent("</think>After")],
+                "Before\n\nAfter"),
+        ]
+
+        for (blocks, expected) in cases {
+            let message = OpenClawChatMessage(role: "assistant", content: blocks, timestamp: 1)
+            #expect(ChatMessageVisibleText.visibleText(in: message) == expected)
+            #expect(ChatMessageVisibleText.copyText(in: message) == expected)
+            #expect(message.hasWorkReplyContent == !expected.isEmpty)
+        }
+    }
+
+    @Test func `only the footer owner shows the error for a blank work reply`() {
+        var message = OpenClawChatMessage(
+            role: "assistant",
+            content: [textContent(" \n ")],
+            timestamp: 1,
+            stopReason: "error",
+            errorMessage: "  Try again.  ")
+
+        #expect(ChatMessageVisibleText.visibleText(in: message) == "Try again.")
+        #expect(message.hasWorkReplyContent)
+
+        message.presentationOwnsFooter = false
+        #expect(ChatMessageVisibleText.visibleText(in: message).isEmpty)
+        #expect(!message.hasWorkReplyContent)
+    }
+
     @Test func `desktop failure summary is macOS only and survives message round trip`() throws {
         let message = try JSONDecoder().decode(
             OpenClawChatMessage.self,

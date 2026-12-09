@@ -30,10 +30,6 @@ extension OpenClawChatDisplayOptions {
     }
 }
 
-/// Plain-text projection of a transcript message: exactly what the reader sees
-/// in the bubble, with tool traces and non-text blocks removed. Shared by the
-/// transcript exporter and the Listen action so exported and spoken text
-/// always match the visible transcript.
 public enum ChatMessageVisibleText {
     static func isVisibleContentType(_ type: String?, role: String) -> Bool {
         let kind = type?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() ?? ""
@@ -69,7 +65,6 @@ public enum ChatMessageVisibleText {
             .isEmpty
     }
 
-    /// Classify a plain reply without building the text that rendering and export need.
     static func hasWorkReplyText(in message: OpenClawChatMessage) -> Bool {
         if message.errorMessage == nil, let single = self.singleVisibleReplyBlock(in: message),
            !ChatInternalContext.mayContainProtectedContext(single), !single.contains("<")
@@ -93,7 +88,6 @@ public enum ChatMessageVisibleText {
 
     static func displayText(in message: OpenClawChatMessage, includeThinking: Bool) -> String {
         #if os(macOS)
-        // Shared content stays unchanged for mobile and channel clients.
         if let summary = message.desktopFailureSummary { return summary }
         #endif
         let isAssistant = message.role.trimmingCharacters(in: .whitespacesAndNewlines)
