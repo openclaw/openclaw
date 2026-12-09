@@ -28,6 +28,7 @@ it("reserves doctor JSON output with or without explicit lint mode", () => {
 it.each([
   [isProxyMachineOutput, "proxy --log-level debug sessions"],
   [isSkillsMachineOutput, "skills --log-level debug verify x"],
+  [isGatewayMachineOutput, "gateway status --require-ready"],
   [isGatewayMachineOutput, "gateway --log-level debug restart-handoff capabilities"],
   [isGatewayMachineOutput, "gateway --log-level=debug restart-handoff consume"],
 ] as const)("accepts supported root options: %s %s", (resolve, args) => {

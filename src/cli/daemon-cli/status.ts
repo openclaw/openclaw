@@ -20,6 +20,22 @@ function failDaemonStatus(opts: DaemonStatusOptions, message: string): void {
 
 /** Run Gateway status diagnostics and apply --require-rpc exit behavior. */
 export async function runDaemonStatus(opts: DaemonStatusOptions) {
+  if (opts.requireReady) {
+    const ready =
+      opts.probe &&
+      !opts.requireRpc &&
+      !opts.runtimeIntentOnly &&
+      !opts.deep &&
+      !opts.json &&
+      (await import("./status.poll-ready.js")
+        .then(({ isGatewayPollReady }) => isGatewayPollReady(opts.rpc, getAsyncWorkSignal()))
+        .catch(() => false));
+    defaultRuntime.writeStdout(ready ? "ready" : "not-ready");
+    if (!ready) {
+      defaultRuntime.exit(1);
+    }
+    return;
+  }
   if (opts.runtimeIntentOnly && opts.requireRpc) {
     failDaemonStatus(
       opts,

@@ -278,6 +278,36 @@ status does not bypass the live Gateway's artifact-publication safeguards.
 <ParamField path="--runtime-intent-only" type="boolean">
   Output only local CLI and service runtime intent as JSON. This inspection reads the daemon-owned local store and native service definition without shared-state diagnostics or RPC, including when the Gateway or PostgreSQL is unavailable. Cannot combine with `--require-rpc`.
 </ParamField>
+<ParamField path="--require-ready" type="boolean">
+  Check whether an external poller should run now. Use the Gateway service account,
+  profile, and update-manager environment. This local-only mode makes one loopback
+  `/readyz` request, verifies the profile owns the listener, and checks for an
+  active update. It does not retry, run full status diagnostics, or start the Gateway.
+  Use it on its own, not with `--json`, `--deep`, `--no-probe`, `--require-rpc`,
+  `--runtime-intent-only`, or a remote URL.
+</ParamField>
+
+For example, in the **poller's** systemd service (not the Gateway unit):
+
+```ini
+ExecCondition=/usr/bin/openclaw gateway status --require-ready
+```
+
+Use the absolute path of your installed CLI. The following is the complete stdout
+line; no credentials, URLs, update details, or readiness response bodies are printed.
+
+| Gateway state                               | Exit code | Output      |
+| ------------------------------------------- | --------- | ----------- |
+| Running and ready                           | 0         | `ready`     |
+| Starting                                    | 1         | `not-ready` |
+| Draining                                    | 1         | `not-ready` |
+| Paused for maintenance (Gateway suspension) | 1         | `not-ready` |
+| Updating, even if the listener is ready     | 1         | `not-ready` |
+| Unreachable or readiness cannot be verified | 1         | `not-ready` |
+
+This is a point-in-time check, not a reservation: the Gateway can start draining
+after the check succeeds.
+
 <a id="param-require-rpc"></a>
 
 <ParamField path="--require-rpc" type="boolean">

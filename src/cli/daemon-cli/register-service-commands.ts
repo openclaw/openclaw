@@ -52,6 +52,7 @@ export function addGatewayServiceCommands(parent: Command, opts?: { statusDescri
     .option("--timeout <ms>", "Timeout in ms", "10000")
     .option("--no-probe", "Skip RPC check")
     .option("--require-rpc", "Exit non-zero when the RPC check fails", false)
+    .option("--require-ready", "Print ready only when this local Gateway is safe to poll", false)
     .option("--deep", "Scan system-level services", false)
     .option(
       "--runtime-intent-only",
@@ -72,6 +73,7 @@ export function addGatewayServiceCommands(parent: Command, opts?: { statusDescri
         ),
         probe: Boolean(cmdOpts.probe),
         requireRpc: Boolean(cmdOpts.requireRpc),
+        ...(cmdOpts.requireReady ? { requireReady: true } : {}),
         deep: Boolean(cmdOpts.deep),
         ...(cmdOpts.runtimeIntentOnly ? { runtimeIntentOnly: true } : {}),
         json: resolveJsonOption(cmdOpts, command),

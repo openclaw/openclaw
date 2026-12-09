@@ -154,6 +154,7 @@ function parseGatewayStatusRouteArgs(argv: string[]) {
       "--deep",
       "--json",
       "--require-rpc",
+      "--require-ready",
       "--no-probe",
       "--ssh-auto",
       "--runtime-intent-only",
@@ -181,6 +182,7 @@ function parseGatewayStatusRouteArgs(argv: string[]) {
     deep: hasFlag(argv, "--deep"),
     json: hasFlag(argv, "--json"),
     requireRpc: hasFlag(argv, "--require-rpc"),
+    ...(hasFlag(argv, "--require-ready") ? { requireReady: true } : {}),
     probe: !hasFlag(argv, "--no-probe"),
     ...(hasFlag(argv, "--runtime-intent-only") ? { runtimeIntentOnly: true } : {}),
   };
