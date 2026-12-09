@@ -354,7 +354,7 @@ Opening a plugin shows its description, publisher when available, skills, tools,
 MCP servers, and full README on one overview. Installed tools use their display
 names when available. Tools with the same name also show their identifiers so
 you can tell them apart. Select a tool with details to see its identifier and full
-description. Expand an MCP server to see its published endpoint, transport,
+description. Select an MCP server to open a dialog with its published endpoint, transport,
 authentication method, requested permissions, and setup notes when available.
 These describe the connection; account connection status is shown separately.
 Plugins can bundle multiple MCP servers. The metadata rail shows available release details, categories, repository, and
