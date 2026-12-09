@@ -45,6 +45,8 @@ import { DirectDictationView } from "./direct-dictation-view.tsx";
 registerEnglishCatalog(registerChatSessionOptionalEnglish);
 
 const SIDE_CHAT_QUESTION_MAX_LENGTH = 400;
+const stoppingByClient = new WeakMap<GatewayBrowserClient, Set<string>>();
+const [stopRevision, bumpStopRevision] = createSignal(0);
 
 export function sessionRailQuestion(companion: ChatSessionCompanionThread): string {
   return (
@@ -114,21 +116,43 @@ export function SessionRailComposer(props: {
     };
   });
   const pendingAskId = () => props.companion.turns.find((turn) => turn.status === "pending")?.askId;
+  const stopping = createMemo(() => {
+    stopRevision();
+    const askId = pendingAskId();
+    const client = props.client;
+    return (
+      askId !== undefined && client !== null && stoppingByClient.get(client)?.has(askId) === true
+    );
+  });
   const stop = async () => {
     const askId = pendingAskId();
-    if (!props.client || !askId) {
+    const client = props.client;
+    if (!client || !askId) {
       return;
     }
+    let stoppingAskIds = stoppingByClient.get(client);
+    if (stoppingAskIds?.has(askId)) {
+      return;
+    }
+    if (!stoppingAskIds) {
+      stoppingAskIds = new Set();
+      stoppingByClient.set(client, stoppingAskIds);
+    }
+    stoppingAskIds.add(askId);
+    bumpStopRevision((revision) => revision + 1);
     try {
-      await props.client.request("sessions.companion.reset", {
+      await client.request("sessions.companion.reset", {
         sessionKey: props.sessionKey,
         ...(props.agentId ? { agentId: props.agentId } : {}),
         cancelAskId: askId,
       });
     } catch {
-      if (pendingAskId() === askId) {
+      if (props.client === client && pendingAskId() === askId) {
         showToast({ severity: "error", message: t("chat.rail.askStopFailed") });
       }
+    } finally {
+      stoppingAskIds.delete(askId);
+      bumpStopRevision((revision) => revision + 1);
     }
   };
   const dictationActive = createMemo(() => dictation.read().active);
@@ -348,10 +372,15 @@ export function SessionRailComposer(props: {
                 type="button"
                 aria-label={t("chat.rail.askStop")}
                 title={t("chat.rail.askStop")}
-                disabled={!props.connected}
+                aria-busy={stopping() ? "true" : "false"}
+                disabled={!props.connected || stopping()}
                 onClick={() => void stop()}
               >
-                <Icon name="stop" />
+                {stopping() ? (
+                  <span class="btn__spinner" aria-hidden="true" />
+                ) : (
+                  <Icon name="stop" />
+                )}
               </button>
             </Show>
           </div>

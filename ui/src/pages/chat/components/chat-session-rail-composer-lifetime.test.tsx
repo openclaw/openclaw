@@ -1,7 +1,8 @@
 /* @vitest-environment jsdom */
 
-import { createRoot, onSettled } from "solid-js";
+import { createRoot, createSignal, onSettled } from "solid-js";
 import { afterEach, expect, it, vi } from "vitest";
+import * as toast from "../../../lib/toast.ts";
 import { createTestGatewayClient } from "../../../test-helpers/gateway-client.ts";
 import { mountSolid } from "../../../test-helpers/mount-solid.ts";
 import { waitForSolid } from "../../../test-helpers/solid-settle.ts";
@@ -82,6 +83,75 @@ it("observes the mounted textarea and retires dictation focus refresh with the r
     window.dispatchEvent(new Event("focus"));
     expect(request).toHaveBeenCalledTimes(4);
   } finally {
+    view.unmount();
+  }
+});
+
+it("admits one Stop per pending request and lets another question stop independently", async () => {
+  const { props, request } = fixture();
+  const first = Promise.withResolvers<object>();
+  const second = Promise.withResolvers<object>();
+  const retry = Promise.withResolvers<object>();
+  const cancellations = vi
+    .fn()
+    .mockReturnValueOnce(first.promise)
+    .mockReturnValueOnce(second.promise)
+    .mockReturnValueOnce(retry.promise);
+  request.mockImplementation((method) =>
+    method === "sessions.companion.reset" ? cancellations() : Promise.resolve({}),
+  );
+  const showToast = vi.spyOn(toast, "showToast");
+  const [askId, setAskId] = createSignal("first");
+  const mount = () =>
+    mountSolid(() => (
+      <SessionRailComposer
+        {...props}
+        companion={{
+          ...props.companion,
+          turns: [{ status: "pending", askId: askId(), question: "Question", startedAt: 0 }],
+        }}
+      />
+    ));
+  let view = mount();
+  const stop = () => view.getByRole<HTMLButtonElement>("button", { name: "Stop side chat answer" });
+  try {
+    stop().click();
+    stop().click();
+    expect(cancellations).toHaveBeenCalledOnce();
+    await waitForSolid(() => expect(stop().disabled).toBe(true));
+    expect(stop().getAttribute("aria-busy")).toBe("true");
+    expect(stop().querySelector(".btn__spinner")).not.toBeNull();
+
+    view.unmount();
+    view = mount();
+    expect(stop().disabled).toBe(true);
+    stop().click();
+    expect(cancellations).toHaveBeenCalledOnce();
+
+    setAskId("second");
+    await waitForSolid(() => expect(stop().disabled).toBe(false));
+    stop().click();
+    expect(cancellations).toHaveBeenCalledTimes(2);
+    await waitForSolid(() => expect(stop().disabled).toBe(true));
+
+    first.reject(new Error("Old cancellation failed"));
+    await first.promise.catch(() => undefined);
+    expect(stop().disabled).toBe(true);
+    expect(showToast).not.toHaveBeenCalled();
+
+    second.reject(new Error("Current cancellation failed"));
+    await waitForSolid(() => expect(stop().disabled).toBe(false));
+    expect(showToast).toHaveBeenCalledOnce();
+    stop().click();
+    expect(cancellations).toHaveBeenCalledTimes(3);
+    await waitForSolid(() => expect(stop().disabled).toBe(true));
+    retry.resolve({});
+    await waitForSolid(() => expect(stop().disabled).toBe(false));
+  } finally {
+    first.resolve({});
+    second.resolve({});
+    retry.resolve({});
+    showToast.mockRestore();
     view.unmount();
   }
 });
