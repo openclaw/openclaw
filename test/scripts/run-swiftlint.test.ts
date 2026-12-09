@@ -36,13 +36,15 @@ process.exitCode = Number(process.env.SWIFTLINT_TEST_EXIT);
 `,
       { mode: 0o755 },
     );
-    const result = spawnSync(process.execPath, [command, "--strict"], {
+    const args = [command, "--strict", "--config", ".swiftlint.yml"];
+    const result = spawnSync(process.execPath, args, {
       cwd: path.join(repoRoot, "apps/ios"),
       encoding: "utf8",
       env: {
         ...process.env,
         PATH: `${fixtureDir}${path.delimiter}${process.env.PATH}`,
         CI: "true",
+        OPENCLAW_UPDATE_IN_PROGRESS: undefined,
         GITHUB_ACTIONS: github ? "true" : undefined,
         OPENCLAW_RELEASE_CONTEXT_REF: release ? "release/2026.11.4" : "main",
         GITHUB_STEP_SUMMARY: summary,
@@ -122,14 +124,23 @@ process.exitCode = Number(process.env.SWIFTLINT_TEST_EXIT);
   });
 
   it.each([
-    [true, "lint\n--strict\n--reporter\njson\n"],
-    [false, "lint\n--strict\n"],
+    [true, "lint\n--strict\n--config\n.swiftlint.yml\n--reporter\njson\n"],
+    [false, "lint\n--strict\n--config\n.swiftlint.yml\n"],
   ] as const)(
     "forwards strict arguments and preserves tool failures (github=%s)",
     (github, stdout) => {
-      const tool = '#!/bin/sh\nprintf "%s\\n" "$@"\nexit "$SWIFTLINT_TEST_EXIT"\n';
+      const tool = `#!/bin/sh
+printf '%s\\n' "$@"
+echo "swiftlint diagnostic" >&2
+exit "$SWIFTLINT_TEST_EXIT"
+`;
       const result = run("", { github, exit: 64 }, tool);
-      expect(result).toMatchObject({ status: 64, stdout, stderr: "", summary: "" });
+      expect(result).toMatchObject({
+        status: 64,
+        stdout,
+        stderr: "swiftlint diagnostic\n",
+        summary: "",
+      });
     },
   );
 
