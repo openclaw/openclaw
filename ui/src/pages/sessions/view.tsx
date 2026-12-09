@@ -44,28 +44,37 @@ const SKELETON_ROW_COUNT = 4;
 const PHONE_LAYOUT_QUERY = "(max-width: 640px)";
 type RosterOutcome = { ok: true } | { ok: false; error: unknown };
 
-function SkeletonRows() {
+function SkeletonRows(props: { grouped: boolean }) {
   return (
     <div class="session-list session-list--skeleton" aria-hidden="true">
-      <Repeat count={SKELETON_ROW_COUNT}>
-        {(index) => (
-          <div class="session-row session-row--skeleton">
-            <span class="session-row__lead">
-              <span class="session-skeleton session-skeleton--avatar" />
-            </span>
-            <span class="session-row__main">
-              <span
-                class="session-skeleton session-skeleton--title"
-                style={{ "animation-delay": index * 120 + "ms" }}
-              />
-              <span
-                class="session-skeleton session-skeleton--facts"
-                style={{ "animation-delay": index * 120 + "ms" }}
-              />
-            </span>
+      <div class="session-list__group">
+        <Show when={props.grouped}>
+          <div class="session-list__heading">
+            <span class="session-skeleton session-skeleton--heading" />
           </div>
-        )}
-      </Repeat>
+        </Show>
+        <Repeat count={SKELETON_ROW_COUNT}>
+          {(index) => (
+            <div class="session-row-item">
+              <div class="session-row session-row--skeleton">
+                <span class="session-row__lead">
+                  <span class="session-skeleton session-skeleton--avatar" />
+                </span>
+                <span class="session-row__main">
+                  <span
+                    class="session-skeleton session-skeleton--title"
+                    style={{ "animation-delay": index * 120 + "ms" }}
+                  />
+                  <span
+                    class="session-skeleton session-skeleton--facts"
+                    style={{ "animation-delay": index * 120 + "ms" }}
+                  />
+                </span>
+              </div>
+            </div>
+          )}
+        </Repeat>
+      </div>
     </div>
   );
 }
@@ -451,7 +460,7 @@ function SessionsListArea(
     return (
       <>
         {!props.result && isPending(props.readRoster) ? (
-          <SkeletonRows />
+          <SkeletonRows grouped={props.groupBy !== "none"} />
         ) : !props.readRoster().ok || props.error || !props.result || !empty() ? undefined : (
           <div class="sessions-empty" role="status" aria-live="polite">
             <div class="sessions-empty__message">
@@ -470,7 +479,9 @@ function SessionsListArea(
   }
   return (
     <>
-      <Loading fallback={!props.result ? <SkeletonRows /> : null}>
+      <Loading
+        fallback={!props.result ? <SkeletonRows grouped={props.groupBy !== "none"} /> : null}
+      >
         <ListStatus />
       </Loading>
       <SessionList {...props} projection={props.projection} selecting={props.selecting} />

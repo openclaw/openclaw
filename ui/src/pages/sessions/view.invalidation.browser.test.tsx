@@ -1,6 +1,7 @@
 import { createSignal } from "solid-js";
 import { afterEach, expect, it, vi } from "vitest";
 import { page, userEvent } from "vitest/browser";
+import { createDeferred } from "../../../../test/helpers/promise.js";
 import { cleanupSolid, mountSolid } from "../../test-helpers/mount-solid.ts";
 import { flush } from "../../test-helpers/solid-settle.ts";
 import { buildMultiResult, buildProps } from "./view.test-support.tsx";
@@ -12,6 +13,32 @@ afterEach(() => {
   cleanupSolid();
   vi.restoreAllMocks();
 });
+
+it.each([1280, 390])(
+  "shows title and detail placeholders while loading at %i px",
+  async (width) => {
+    await page.viewport(width, 900);
+    const view = mountSolid(() => (
+      <openclaw-sessions-page>
+        <SessionsView
+          {...buildProps(buildMultiResult([]))}
+          result={null}
+          loading
+          roster={createDeferred<null>().promise}
+        />
+      </openclaw-sessions-page>
+    ));
+    const bars = () => [
+      ...view.container.querySelectorAll<HTMLElement>(
+        ".session-skeleton--title, .session-skeleton--facts",
+      ),
+    ];
+    await expect.poll(() => bars().length).toBe(8);
+    for (const bar of bars()) {
+      expect(bar.getBoundingClientRect().width).toBeGreaterThan(40);
+    }
+  },
+);
 
 it.each([1280, 390])(
   "keeps each row and its focused link through live row updates at %i px",

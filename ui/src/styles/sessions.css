@@ -331,12 +331,15 @@
   font-weight: 700;
 }
 
-a.session-row__main {
+.session-row__main {
   display: flex;
   flex: 1 1 auto;
   flex-direction: column;
   gap: 3px;
   min-width: 0;
+}
+
+a.session-row__main {
   color: inherit;
   text-decoration: none;
   cursor: pointer;
@@ -665,8 +668,8 @@ a.session-row__main {
   height: 16px;
 }
 
-.session-row--skeleton::after {
-  display: none;
+.session-list--skeleton {
+  pointer-events: none;
 }
 
 .session-skeleton {
@@ -680,6 +683,10 @@ a.session-row__main {
 .session-skeleton--avatar {
   width: 32px;
   height: 32px;
+}
+
+.session-skeleton--heading {
+  width: 48px;
 }
 
 .session-skeleton--title {
