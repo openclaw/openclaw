@@ -28,6 +28,17 @@ redacted. Missing refs and authentication failures stop without retrying.
 Release-tag fetches stay depth-limited when the existing checkout is shallow;
 full-history checkouts retain their history.
 
+The checkout's untracked root-level `.openclaw-launcher` forwarding marker is
+installer metadata, not a local edit. Tracked changes and other non-ignored
+untracked files still prevent installation of an exact commit.
+
+After a successful Git rebuild, the shell installers verify the rebuilt CLI
+and remove that checkout's previous release-forwarding marker. An explicit
+reinstall then runs the selected checkout. Failed builds or CLI verification
+keep the marker; the resident launcher and retained releases are left intact.
+The next `openclaw update` reattaches the source checkout to that launcher before
+publishing its trial, while preserving the selected release as the rollback target.
+
 | Script                             | Platform                      | What it does                                                                                                                   |
 | ---------------------------------- | ----------------------------- | ------------------------------------------------------------------------------------------------------------------------------ |
 | [`install.sh`](#installsh)         | macOS / Linux / WSL           | Installs Node if needed, installs OpenClaw via npm (default) or git, can run onboarding.                                       |
@@ -152,9 +163,11 @@ checks also default to five minutes.
 
 On macOS, rerunning the installer for the same npm installation or Git checkout
 keeps a manually stopped Gateway idle. If the Gateway was running when the
-rerun began, the installer resumes it using its saved service port and checks
-that it answers before reporting success. An older version’s Doctor can still
-start a stopped Gateway.
+rerun began and remains enabled, the installer resumes it on its saved port
+and checks that it responds before reporting success. If you run
+`openclaw gateway stop --disable` while npm or Bun prepares the replacement package,
+the installer leaves the Gateway disabled in launchd. An older version's Doctor
+can still start a stopped Gateway.
 
 <Steps>
   <Step title="Detect OS">
@@ -211,8 +224,9 @@ that file, including `2026.10.1`, use the verified pin from their exact release
 tag and must report the requested version through the generated launcher.
 Custom package specs still require a bundled pin. Re-running with a newer release stages its new pin and re-pins the
 existing Gateway service selected by the active config without resetting configuration. On macOS, it updates the saved launch
-command, keeping the port and launchd settings. It resumes and checks a Gateway that was running
-before package replacement. A stopped Gateway stays stopped. Custom launchers are left in place.
+command, keeping the port and launchd settings. If the Gateway was running when installation began,
+the installer resumes and checks it unless you disabled it while Bun was replacing the package.
+A Gateway that was already stopped stays stopped. Custom launchers are left in place.
 With an older CLI that cannot refresh a LaunchAgent offline, the installer keeps its saved runtime.
 It starts and checks that service only if it was running before replacement. On Linux, refreshing a
 stopped service also requires a CLI that supports file-only refresh.
@@ -291,10 +305,10 @@ The script exits with code `2` for invalid method selection or invalid `--instal
 Existing checkout roots may use a `.git` directory or a `.git` file, including
 linked Git worktrees. All three installers validate the checkout's own commit before
 updating it and refuse incomplete checkouts or nonempty non-repository paths.
-When another worktree owns a requested branch, `install.sh` and `install-cli.sh`
-check out its selected commit detached. For `main`, they begin at the local branch
-and rebase onto `origin/main` only when Git updates are enabled; other branch
-selectors use the fetched `origin` branch.
+For `main`, `install.sh` and `install-cli.sh` begin at the local branch (detached
+if another worktree owns it) and rebase onto `origin/main` only when Git updates
+are enabled. For other branch selectors, they check out the fetched `origin`
+commit detached, leaving local branch refs and any unpushed commits intact.
 These remain moving-branch installs even when `HEAD` is detached.
 
 With `--install-method git`, `install.sh` and `install-cli.sh` accept a full
@@ -592,7 +606,8 @@ its existing service-refresh behavior.
   </Step>
   <Step title="Post-install tasks">
     - Adds needed bin directory to user PATH when possible
-    - Refreshes a loaded Gateway service, then waits for readiness with `openclaw gateway start`, keeping the `--port` recorded in the Scheduled Task
+    - If you disable the Gateway task in Task Scheduler, the installer leaves it disabled, even if the Gateway is still running.
+    - If the task is enabled, the installer keeps its recorded `--port`, refreshes the Gateway, and runs `openclaw gateway start` to wait until it is ready.
     - Runs `openclaw doctor --fix --non-interactive` on upgrades and git installs; failure prevents an upgrade-success result
 
   </Step>

@@ -221,6 +221,7 @@ it("reuses completed readiness after idle writer eviction and observes a later t
     const reader = retainSessionHistoryWorkerDatabase(primary.database);
     const openWriter = vi.spyOn(sqliteWorkerStore, "openAgentDatabaseSqliteWorkerStore");
     try {
+      expect(await projectionWriter.readSessionTranscriptIndexStatus(primary.database)).toBe(false);
       const original = await searchSessionTranscripts(primary.request, primary.database);
       expect(original).toMatchObject({
         hits: [{ messageId: "message-0", snippet: "Original needle" }],
@@ -231,6 +232,9 @@ it("reuses completed readiness after idle writer eviction and observes a later t
       try {
         // Five stores exceed the idle writer limit; the first store retains only its reader.
         for (const peer of peers) {
+          expect(await projectionWriter.readSessionTranscriptIndexStatus(peer.database)).toBe(
+            false,
+          );
           expect((await searchSessionTranscripts(peer.request, peer.database)).indexing).toBe(
             false,
           );
@@ -311,6 +315,7 @@ it("keeps scoped search bytes while disk SQL executes outside the caller thread"
     };
     const hostSql = observeHostDataSql();
     try {
+      expect(await projectionWriter.readSessionTranscriptIndexStatus(database)).toBe(false);
       expect(await searchSessionTranscripts(request, database)).toEqual({
         ...golden,
         indexing: false,
@@ -382,7 +387,7 @@ it("keeps scoped search bytes while disk SQL executes outside the caller thread"
   });
 });
 
-it("cancels a search status callback queued behind a stuck writer at its deadline", async (test) => {
+it("returns committed search hits with unconfirmed completeness while the writer is busy", async (test) => {
   await withOpenClawTestState({ scenario: "minimal" }, async (state) => {
     const { database, request } = await searchFixture(
       state,
@@ -390,6 +395,7 @@ it("cancels a search status callback queued behind a stuck writer at its deadlin
       "needle",
       "Committed needle",
     );
+    expect(await projectionWriter.readSessionTranscriptIndexStatus(database)).toBe(false);
     const committed = await searchSessionTranscripts(request, database);
     runOpenClawAgentWriteTransaction(({ db }) => {
       executeSqliteQuerySync(
@@ -407,30 +413,18 @@ it("cancels a search status callback queued behind a stuck writer at its deadlin
       await releaseWriter.promise;
     });
     await withinTest(writerEntered.promise, test.signal);
-    const entered = createDeferred<AbortSignal | undefined>();
-    const readStatus = projectionWriter.readSessionTranscriptIndexStatus;
-    const status = vi
-      .spyOn(projectionWriter, "readSessionTranscriptIndexStatus")
-      .mockImplementation((...args) => {
-        entered.resolve(args[2]);
-        return readStatus(...args);
-      });
-    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "performance"] });
+    const deadline = AbortSignal.timeout(2_000);
     const search = searchSessionTranscripts(request, database);
-    const outcome = Promise.allSettled([search]);
     try {
-      const signal = await withinTest(entered.promise, test.signal);
-      await vi.advanceTimersByTimeAsync(60_000);
-      expect(signal?.aborted).toBe(true);
-      expect(await withinTest(outcome, test.signal)).toEqual([
-        { status: "rejected", reason: expect.objectContaining({ code: "timeout" }) },
-      ]);
+      expect(await withinTest(search, AbortSignal.any([deadline, test.signal]))).toEqual({
+        ...committed,
+        indexing: true,
+      });
     } finally {
-      vi.useRealTimers();
       releaseWriter.resolve();
       await writer;
-      await outcome;
-      status.mockRestore();
+      await Promise.allSettled([search]);
+      await waitForSessionTranscriptIndexReconcile(database);
     }
     expect(await searchSessionTranscripts(request, database)).toEqual({
       ...committed,

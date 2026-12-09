@@ -3,6 +3,7 @@ import { createChangeListeners } from "../../../../src/shared/listeners.js";
 import type { RealtimeVoiceCloseOptions } from "../../../../src/talk/provider-types.js";
 import type { GatewayBrowserClient } from "../../api/gateway.ts";
 import { loadSettings, type UiSettings } from "../../app/settings.ts";
+import { retryControlUiImport } from "../../app/stale-chunk-reload.ts";
 import { t } from "../../i18n/index.ts";
 import { formatUiError } from "../../lib/format-error.ts";
 import { GatewaySpeechPlayback } from "../../lib/speech-playback.ts";
@@ -275,7 +276,7 @@ function attachChatRealtimeActions(
       const [result, maxTextLength, loaded] = await Promise.all([
         voiceChange ? undefined : client.request<TalkConfigResult>("talk.config", {}),
         voiceChange ? undefined : maxSpeechTextLength?.(),
-        import("./talk/chat-actions-runtime.ts").then(
+        retryControlUiImport(() => import("./talk/chat-actions-runtime.ts")).then(
           ({
             startChatRealtimeSession,
             setRealtimeTalkCameraEnabled,

@@ -1,6 +1,7 @@
 /* @vitest-environment jsdom */
 import { beforeEach, expect, it, vi } from "vitest";
 import { createDeferred } from "../../../../../test/helpers/promise.js";
+import { t } from "../../../i18n/index.ts";
 import type { DurableQuestionDraft } from "../../../lib/chat/composer-draft-store.runtime.ts";
 import { mountSolid } from "../../../test-helpers/solid-render.tsx";
 import { AsyncQuestionSummary } from "./chat-async-question-summary.tsx";
@@ -179,11 +180,27 @@ it("keeps a draft usable and explains unavailable persistence without claiming i
   edit(present(current), "Keep my answer");
   await settled(current);
   const presentation = present(current);
-  expect(presentation.storageError).toContain("not saved");
+  expect(createAsyncQuestionPanelProps(question, presentation, {}).model.notice).toContain(
+    "Keep this page open or copy your answer.",
+  );
   expect(presentation.drafts.get(question.itemId)?.answers.get("0")?.freeText).toBe(
     "Keep my answer",
   );
   expect(storage.write).not.toHaveBeenCalled();
+});
+
+it("keeps the latest answer and warns before reload when a draft write conflicts", async () => {
+  storage.read.mockResolvedValue(foundDraft(saved));
+  storage.write.mockResolvedValue({ status: "conflict" });
+  const current = state();
+  present(current);
+  await settled(current);
+  edit(present(current), "Keep my latest answer");
+  await settled(current);
+
+  const { model } = createAsyncQuestionPanelProps(question, present(current), {});
+  expect(model.drafts.get("0")?.freeText).toBe("Keep my latest answer");
+  expect(model.notice).toContain("Copy your answer before reloading.");
 });
 
 it("keeps a dismissed answer out of pending questions after reload and later completion", async () => {
@@ -289,7 +306,7 @@ it("persists a new dismissal after undoing a failed dismissal save", async () =>
   const presentation = present(current);
   await presentation.dismiss(question.itemId);
   const toast = storage.toast.mock.calls.at(-1)?.[0];
-  expect(toast.message).toContain("not saved");
+  expect(toast.message).toBe(t("chat.asyncQuestions.draftStorageFailed"));
   expect(toast.actionLabel).toBe("Undo");
   toast.onAction();
   await settled(current);
@@ -554,7 +571,7 @@ it("keeps answering available with an unsaved warning when restoring a dismissal
   await present(current).reopen(question.itemId);
   const reopened = present(current);
   expect(reopened.pending).toHaveLength(1);
-  expect(reopened.storageError).toContain("not saved");
+  expect(reopened.storageError).toBe(t("chat.asyncQuestions.draftStorageFailed"));
   expect(reopened.drafts.get(question.itemId)?.answers.get("0")?.freeText).toBe("Saved answer");
 });
 
