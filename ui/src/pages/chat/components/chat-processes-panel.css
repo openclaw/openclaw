@@ -269,6 +269,8 @@
   width: 100%;
 }
 .chat-processes__panel button:focus-visible,
+openclaw-chat-processes-panel:focus-visible,
+.chat-processes__list:focus-visible,
 .chat-processes__output:focus-visible {
   outline: 2px solid var(--ring);
   outline-offset: -2px;
