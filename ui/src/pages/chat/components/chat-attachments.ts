@@ -217,17 +217,24 @@ export function handleChatAttachmentPaste(
     imageFiles.push(pasted.file);
   }
   if (imageFiles.length === 0) {
+    // A paste replaces the selected text, so only draft text outside the selection keeps a card.
+    const field = e.target instanceof HTMLTextAreaElement ? e.target : null;
+    const selected = field ? field.selectionEnd - field.selectionStart : 0;
     if (
       options.imagesOnly ||
       !text ||
       text.length <= LARGE_PASTE_TEXT_THRESHOLD ||
-      !(props.getDraft?.() ?? props.draft ?? "")
+      (props.getDraft?.() ?? props.draft ?? "").length <= selected
     ) {
       recoverDroppedTextPaste(e, text ?? "");
       return;
     }
     // The card is composer presentation sent as message text, so upload limits do not apply.
     e.preventDefault();
+    if (field && selected > 0) {
+      field.setRangeText("", field.selectionStart, field.selectionEnd, "end");
+      field.dispatchEvent(new InputEvent("input", { bubbles: true, inputType: "deleteContent" }));
+    }
     const file = new File([text], `pasted-text-${Date.now()}.txt`, { type: "text/plain" });
     const attachment = chatAttachmentFromFile(file, encodeTextAsDataUrl(text), "paste");
     props.onAttachmentsChange([...currentAttachments(props), attachment]);
