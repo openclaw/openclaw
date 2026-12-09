@@ -105,6 +105,7 @@ export default {
       store: "Store",
       follows: "Follows",
       source: "Source",
+      addedBy: "Added by",
       ifFails: "If it fails",
     },
     runningNow: "Running now",
@@ -131,6 +132,16 @@ export default {
     recentRunsFailed: "Couldn’t load recent runs. Reopen this scribe to try again.",
     openRun: "Open run",
     noResult: "No result yet. Open the session to follow along.",
+    supplied: {
+      start: "Set up…",
+      submit: "Start",
+      cadenceBoth: "Once or ongoing",
+      cadenceOngoing: "Ongoing",
+      cadenceOnce: "Once",
+      unavailable:
+        "The plugin that added this scribe is turned off or removed. Its automation keeps its schedule and run message: turn the plugin back on, or pause or turn off the scribe here.",
+      unavailableShort: "Its plugin is off or removed",
+    },
     catalog: {
       "claim-consolidation": {
         blurb:
@@ -236,6 +247,10 @@ export default {
     },
     once: "Once",
     startingFrom: "Starting from",
+    supplied: {
+      ongoingHint: "Runs {schedule}.",
+      onceHint: "Works through the settings below, then stops.",
+    },
     granola: {
       ongoingHint: "Checks for finished meetings on weekdays at 10 AM, 2 PM and 6 PM.",
       onceHint: "Works through the meetings below, then stops.",

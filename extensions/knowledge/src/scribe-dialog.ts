@@ -3,6 +3,7 @@ import { t } from "./i18n/index.js";
 import { button, choice, el } from "./page-dom.js";
 import { mailFields } from "./scribe-mail-fields.js";
 import { slackFields } from "./scribe-slack-fields.js";
+import { suppliedFields } from "./scribe-supplied-fields.js";
 import { ScribeActionError } from "./scribes-actions.js";
 import {
   CONVERSATIONS_SCHEDULE,
@@ -20,10 +21,9 @@ import {
   type GranolaSince,
   type MemorySource,
   type ReviewSchedule,
+  type AnyScribeOptions,
   type ScribeDefinition,
-  type ScribeId,
   type ScribeMode,
-  type ScribeOptions,
   type ScribePlugin,
   type ScribeSetup,
 } from "./scribes-catalog.js";
@@ -46,6 +46,35 @@ export type StartDialogInput = {
    */
   start: (setup: ScribeSetup, text: string) => Promise<void>;
 };
+
+/**
+ * A scribe's own text on the page: its catalog strings for a built-in scribe; its title, its
+ * plugin's blurb and the shared labels for one another plugin supplies or no plugin supplies now.
+ */
+export function scribeText(
+  scribe: ScribeDefinition,
+  key: "blurb" | "cadence" | "dialogTitle" | "start" | "submit",
+) {
+  if (!scribe.supplied && !scribe.unavailable) {
+    return t(`knowledge.scribes.catalog.${scribe.id}.${key}`);
+  }
+  if (key === "dialogTitle") {
+    return scribe.title;
+  }
+  if (key === "blurb") {
+    return scribe.supplied?.blurb ?? t("knowledge.scribes.supplied.unavailable");
+  }
+  if (key === "cadence") {
+    return t(
+      scribe.modes.length > 1
+        ? "knowledge.scribes.supplied.cadenceBoth"
+        : scribe.modes[0] === "once"
+          ? "knowledge.scribes.supplied.cadenceOnce"
+          : "knowledge.scribes.supplied.cadenceOngoing",
+    );
+  }
+  return t(`knowledge.scribes.supplied.${key}`);
+}
 
 /** Scribe tile: the catalog icon on its tone's wash. */
 export function scribeTile(scribe: ScribeDefinition, size = 36) {
@@ -556,19 +585,16 @@ function promptField(generate: () => string, changed: () => void) {
 /** Open the start dialog for one scribe. Starting is disabled without write access. */
 export function openStartDialog(input: StartDialogInput) {
   const { scribe } = input;
-  const frame = dialogFrame(
-    t(`knowledge.scribes.catalog.${scribe.id}.dialogTitle`),
-    scribeTile(scribe),
-  );
+  const frame = dialogFrame(scribeText(scribe, "dialogTitle"), scribeTile(scribe));
   const effectSlot = el("div");
   const permission = el("p", "", "knowledge-muted");
   let mode: () => ScribeMode = () => scribe.modes[0]!;
-  let options: () => ScribeOptions[ScribeId] = () => defaultOptions(scribe.id);
+  let options: () => AnyScribeOptions = () => defaultOptions(scribe.id);
   let valid = () => true;
   let pluginReady = true;
   let starting = false;
   const submit = button(
-    t(`knowledge.scribes.catalog.${scribe.id}.submit`),
+    scribeText(scribe, "submit"),
     () => void run(),
     "knowledge-button knowledge-primary",
   );
@@ -578,11 +604,9 @@ export function openStartDialog(input: StartDialogInput) {
   const allowed = () => input.canWrite && (input.canAdmin || mode() === "once");
   const refresh = () => {
     submit.disabled = starting || !allowed() || !ready();
-    submit.textContent = t(
-      starting
-        ? "knowledge.scribeDialog.starting"
-        : `knowledge.scribes.catalog.${scribe.id}.submit`,
-    );
+    submit.textContent = starting
+      ? t("knowledge.scribeDialog.starting")
+      : scribeText(scribe, "submit");
     effectSlot.replaceChildren(effectText(input, mode()));
     permission.textContent = !input.canWrite
       ? t("knowledge.scribes.needsWrite")
@@ -606,16 +630,19 @@ export function openStartDialog(input: StartDialogInput) {
     prompt.sync();
     refresh();
   };
-  frame.body.append(
-    el("p", t(`knowledge.scribes.catalog.${scribe.id}.blurb`), "scribe-dialog-blurb"),
-  );
+  frame.body.append(el("p", scribeText(scribe, "blurb"), "scribe-dialog-blurb"));
   // A needed plugin that is known not to be ready blocks starting; an unknown state does not.
   const notice = pluginNotice(input);
   if (notice) {
     frame.body.append(notice.node);
     pluginReady = notice.ready;
   }
-  if (scribe.id === "conversations") {
+  if (scribe.supplied) {
+    const fields = suppliedFields(scribe, changed);
+    frame.body.append(...fields.nodes);
+    mode = fields.mode;
+    options = fields.options;
+  } else if (scribe.id === "conversations") {
     const fields = conversationFields(input.detection, changed);
     frame.body.append(...fields.nodes);
     mode = fields.mode;

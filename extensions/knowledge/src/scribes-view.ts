@@ -2,12 +2,14 @@ import { t } from "./i18n/index.js";
 /** The Scribes tab: the list of scribes grouped by state, and one scribe's detail and controls. */
 import type { Page } from "./page-context.js";
 import { button, chip, el } from "./page-dom.js";
+import { discoverScribes } from "./scribe-contributions.js";
 import {
   openConfirmDialog,
   openStartDialog,
   pluginButton,
   pluginStateText,
   runCheckText,
+  scribeText,
   scribeTile,
 } from "./scribe-dialog.js";
 import {
@@ -32,7 +34,7 @@ import {
   updateScribe,
 } from "./scribes-actions.js";
 import {
-  EDITABLE_SETTINGS,
+  hasEditableSettings,
   scribeById,
   scribeLabel,
   type ScribeDefinition,
@@ -66,7 +68,7 @@ const scribeTitle = (scribe: ScribeDefinition) =>
  */
 const canStart = (ui: Page, scribe: ScribeDefinition) => {
   const { canWrite, canAdmin } = ui.s.context.host.connection;
-  return canWrite && (canAdmin || scribe.modes.includes("once"));
+  return Boolean(scribe.modes.length) && canWrite && (canAdmin || scribe.modes.includes("once"));
 };
 
 /** Scribes the list shows under "On": everything set up that is not finished or startable. */
@@ -132,6 +134,9 @@ function activeMeta(snapshot: ScribeSnapshot) {
   }
   meta.append(dot);
   const parts: string[] = [];
+  if (snapshot.scribe.unavailable) {
+    parts.push(t("knowledge.scribes.supplied.unavailableShort"));
+  }
   if (status === "starting") {
     parts.push(t("knowledge.scribes.settingUp"));
   } else if (status === "missing") {
@@ -204,7 +209,7 @@ function detectionMeta(snapshot: ScribeSnapshot, detection: ScribeDetection, age
       ),
     );
   }
-  meta.append(chip(t(`knowledge.scribes.catalog.${scribe.id}.cadence`)));
+  meta.append(chip(scribeText(scribe, "cadence")));
   return meta;
 }
 
@@ -213,6 +218,7 @@ export async function scribes(ui: Page, n: number, target: HTMLElement) {
   const { s, live } = ui;
   const host = s.context.host;
   const agentId = ui.viewedAgent();
+  await discoverScribes(host);
   const selected = scribeById(s.scribe);
   const [loaded, detection] = await Promise.all([
     loadScribes(host, agentId, ui.feature),
@@ -229,7 +235,11 @@ export async function scribes(ui: Page, n: number, target: HTMLElement) {
       snapshots = await loadScribes(host, agentId, ui.feature);
     }
   }
-  const snapshot = selected && snapshots.find((entry) => entry.scribe.id === selected.id);
+  // A scribe no plugin supplies now is not in the catalog; its detail is found by its id.
+  const snapshot = s.scribe ? snapshots.find((entry) => entry.scribe.id === s.scribe) : undefined;
+  if (!snapshot) {
+    s.scribe = "";
+  }
   let runs: ScribeRun[] = [];
   let runHistoryFailed = false;
   if (snapshot?.job) {
@@ -253,6 +263,7 @@ export async function scribes(ui: Page, n: number, target: HTMLElement) {
 
 /** Number of the agent's scribes that are on, for the Scribes tab count. */
 export async function countScribesOn(host: Parameters<typeof loadScribes>[0], agentId: string) {
+  await discoverScribes(host);
   return (await loadScribes(host, agentId)).filter((entry) => isOn(entry.status)).length;
 }
 
@@ -393,7 +404,7 @@ function availableRow(
   const copy = el("span", undefined, "scribe-copy");
   copy.append(
     el("span", scribeTitle(scribe), "scribe-title"),
-    el("span", t(`knowledge.scribes.catalog.${scribe.id}.blurb`), "scribe-blurb"),
+    el("span", scribeText(scribe, "blurb"), "scribe-blurb"),
     detectionMeta(snapshot, detection, agentName),
   );
   const actions = el("span", undefined, "scribe-actions");
@@ -413,7 +424,7 @@ function availableRow(
     actions.append(pluginButton(ui.s.context.host.basePath, scribe.plugin, blocked));
   }
   const startButton = button(
-    t(`knowledge.scribes.catalog.${scribe.id}.start`),
+    scribeText(scribe, "start"),
     () => start(ui, snapshot, detection),
     blocked
       ? "knowledge-button knowledge-small"
@@ -451,7 +462,7 @@ function detail(
   const heading = el("div");
   heading.append(
     el("h2", scribeTitle(scribe)),
-    el("p", t(`knowledge.scribes.catalog.${scribe.id}.blurb`), "knowledge-muted"),
+    el("p", scribeText(scribe, "blurb"), "knowledge-muted"),
   );
   const feedback = el("p", "", "knowledge-dialog-feedback");
   feedback.setAttribute("role", "status");
@@ -517,7 +528,7 @@ function detail(
   }
   // A scribe with an automation repairs it; one without starts over from the start dialog.
   // Repairing an automation an agent turn created replaces it, so it asks first, as Upgrade does.
-  if (job && (status === "missing" || status === "failing")) {
+  if (job && !scribe.unavailable && (status === "missing" || status === "failing")) {
     const repair = () => repairScribe(host, snapshot, job, agentId);
     actions.append(
       replacesTurnCreated(snapshot)
@@ -570,11 +581,7 @@ function detail(
   }
   if (!job && status !== "starting") {
     const again = button(
-      t(
-        status === "failing"
-          ? "knowledge.scribes.startAgain"
-          : `knowledge.scribes.catalog.${scribe.id}.start`,
-      ),
+      status === "failing" ? t("knowledge.scribes.startAgain") : scribeText(scribe, "start"),
       () => start(ui, snapshot, detection),
       "knowledge-button knowledge-primary knowledge-small",
     );
@@ -597,7 +604,7 @@ function detail(
   if (job) {
     const scheduleValue = el("span", scheduleText(job.schedule), "scribe-status");
     // A schedule change replaces an automation an agent turn created; Upgrade does that first.
-    if (status !== "missing" && !needsUpgrade(snapshot)) {
+    if (status !== "missing" && !scribe.unavailable && !needsUpgrade(snapshot)) {
       const change = button(
         "Change…",
         () =>
@@ -618,7 +625,7 @@ function detail(
       scheduleValue.append(change);
     }
     facts.push(["Schedule", scheduleValue]);
-    if (EDITABLE_SETTINGS.has(scribe.id) && status !== "missing") {
+    if (hasEditableSettings(scribe) && status !== "missing") {
       facts.push(["Settings", settingsValue(ui, snapshot, job, agentId, detection)]);
     }
     facts.push(
@@ -680,10 +687,15 @@ function detail(
     ],
     [t("knowledge.scribes.facts.store"), storeName],
   );
-  facts.push([
-    t("knowledge.scribes.facts.follows"),
-    t("knowledge.scribes.skill", { skill: scribe.skill }),
-  ]);
+  if (scribe.skill) {
+    facts.push([
+      t("knowledge.scribes.facts.follows"),
+      t("knowledge.scribes.skill", { skill: scribe.skill }),
+    ]);
+  }
+  if (scribe.supplied) {
+    facts.push([t("knowledge.scribes.facts.addedBy"), scribe.supplied.plugin.name]);
+  }
   const readiness = neededPluginState(scribe, detection);
   if (scribe.plugin && readiness) {
     const value = el("span", undefined, "scribe-status");
@@ -724,7 +736,9 @@ function detail(
   }
 
   root.append(crumb, head, feedback);
-  if (job && needsUpgrade(snapshot)) {
+  if (scribe.unavailable) {
+    root.append(el("div", t("knowledge.scribes.supplied.unavailable"), "knowledge-notice"));
+  } else if (job && needsUpgrade(snapshot)) {
     root.append(upgradeNotice(ui, snapshot, job, agentId));
   } else if (job && snapshot.runMessage?.state === "differs") {
     root.append(updateNotice(ui, snapshot, job, agentId, snapshot.runMessage.current));

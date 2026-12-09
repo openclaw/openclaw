@@ -1,5 +1,3 @@
-import { scribeById } from "./scribes-catalog.js";
-
 /** Public Knowledge page state. The host owns URL encoding and browser history. */
 export type KnowledgeLocation = {
   agent: string;
@@ -22,6 +20,8 @@ export type KnowledgeLocation = {
   timeField: "occurred_at" | "recorded_at" | "updated_at" | "due_at";
   cursor?: { upperSequence: number; beforeSequence: number };
 };
+// A scribe id: a built-in one, or one another plugin supplies, which the page reads after loading.
+const SCRIBE_ID = /^[a-z][a-z0-9-]{0,47}$/;
 // True when `value` holds a C0 control character or DEL.
 const hasControlCharacter = (value: string) => {
   for (let i = 0; i < value.length; i++) {
@@ -62,7 +62,7 @@ export function readLocation(params: Readonly<Record<string, string>> = {}): Kno
     vault: text(params.vault, 120),
     tab,
     record: text(params.record, 96),
-    scribe: tab === "scribes" && scribeById(params.scribe ?? "") ? params.scribe! : "",
+    scribe: tab === "scribes" && SCRIBE_ID.test(params.scribe ?? "") ? params.scribe! : "",
     section:
       params.section === "vocab" || params.section === "status" || params.section === "maintenance"
         ? params.section

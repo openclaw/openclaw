@@ -306,7 +306,14 @@ export const setScribePaused = (host: ScribeHost, job: ScribeJob, paused: boolea
  */
 export function needsUpdate(snapshot: ScribeSnapshot) {
   const { job, runMessage } = snapshot;
-  if (!job || !snapshot.session || snapshot.status === "missing" || job.state.runningAtMs) {
+  // A scribe no plugin supplies now keeps its automation exactly as saved.
+  if (
+    !job ||
+    !snapshot.session ||
+    snapshot.scribe.unavailable ||
+    snapshot.status === "missing" ||
+    job.state.runningAtMs
+  ) {
     return false;
   }
   // An automation changed to another payload kind is the owner's own; an update would replace

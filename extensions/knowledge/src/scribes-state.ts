@@ -3,9 +3,10 @@ import type { ControlUiHost } from "openclaw/plugin-sdk/control-ui";
 import { isRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 import type { Page } from "./page-context.js";
 import {
+  allScribes,
+  AUTOMATION_PREFIX,
   checkRunMessage,
   SCRIBE_SESSION_TARGET,
-  SCRIBES,
   scribeDeclarationKey,
   scribeLabel,
   type RunMessageCheck,
@@ -38,6 +39,7 @@ type ScribeSession = {
 /** The cron job fields the Scribes view reads and patches. */
 export type ScribeJob = {
   id: string;
+  name?: string;
   declarationKey?: string;
   agentId?: string;
   enabled: boolean;
@@ -332,6 +334,24 @@ async function pairScribe(
   return { session, job };
 }
 
+const DECLARATION_PREFIX = "knowledge:scribe:";
+
+/**
+ * Scribes for automations whose declaration key names no scribe in the catalog: the plugin that
+ * supplied it was turned off or removed. Titled from the automation's name.
+ */
+function unavailableScribes(jobs: Map<string, ScribeJob[]>): ScribeDefinition[] {
+  const known = new Set(allScribes().map((scribe) => scribeDeclarationKey(scribe.id)));
+  return [...jobs]
+    .filter(([key]) => !known.has(key))
+    .map(([key, keyed]) => {
+      const id = key.slice(DECLARATION_PREFIX.length);
+      const name = keyed.find((job) => job.name)?.name;
+      const title = name?.startsWith(AUTOMATION_PREFIX) ? name.slice(AUTOMATION_PREFIX.length) : id;
+      return { id, title, skill: "", icon: "box", tone: "teal", modes: [], unavailable: true };
+    });
+}
+
 /** All of this agent's scribe automations, grouped by declarationKey. */
 async function findJobs(host: ScribeReader, agentId: string) {
   const jobs = new Map<string, ScribeJob[]>();
@@ -344,7 +364,8 @@ async function findJobs(host: ScribeReader, agentId: string) {
         isRecord(job) &&
         typeof job.id === "string" &&
         typeof job.declarationKey === "string" &&
-        job.declarationKey.startsWith("knowledge:scribe:")
+        job.declarationKey.startsWith(DECLARATION_PREFIX) &&
+        job.declarationKey.length > DECLARATION_PREFIX.length
       ) {
         // SAFETY: a scheduler job row; the fields the view reads are optional or checked.
         jobs.set(job.declarationKey, [...(jobs.get(job.declarationKey) ?? []), job as ScribeJob]);
@@ -443,7 +464,7 @@ export async function loadScribes(
 ): Promise<ScribeSnapshot[]> {
   const jobs = await findJobs(host, agentId);
   return Promise.all(
-    SCRIBES.map(async (scribe) => {
+    [...allScribes(), ...unavailableScribes(jobs)].map(async (scribe) => {
       const keyed = jobs.get(scribeDeclarationKey(scribe.id)) ?? [];
       const { session, job } = await pairScribe(host, agentId, scribe, keyed);
       const messages = session ? await readMessages(host, session, agentId) : [];
@@ -485,7 +506,7 @@ export async function loadScribes(
           history ? history.ts : messageTime(messages[answer.index]),
         );
       }
-      if (job?.payload?.message !== undefined) {
+      if (job?.payload?.message !== undefined && !scribe.unavailable) {
         snapshot.runMessage = checkRunMessage(scribe.id, job.payload.message, job.schedule);
       }
       return snapshot;
@@ -610,9 +631,9 @@ async function pluginReadiness(
 
 // The plugins scribes need, once each.
 const scribePlugins = () =>
-  SCRIBES.flatMap((scribe) => scribe.plugin ?? []).filter(
-    (plugin, i, all) => all.findIndex((other) => other.id === plugin.id) === i,
-  );
+  allScribes()
+    .flatMap((scribe) => scribe.plugin ?? [])
+    .filter((plugin, i, all) => all.findIndex((other) => other.id === plugin.id) === i);
 
 // Readiness and account tokens by plugin id, leaving out what could not be read.
 async function detectPlugins(host: ScribeReader) {

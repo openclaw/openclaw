@@ -1,7 +1,7 @@
 /** Change schedule: the dialog that picks a new schedule for a scribe's automation. */
 import { button, choice, el } from "./page-dom.js";
 import { dialogFrame, scribeTile, show } from "./scribe-dialog.js";
-import { SCHEDULE_CHOICES, scheduleWords, type ScribeDefinition } from "./scribes-catalog.js";
+import { offeredSchedules, type ScribeDefinition } from "./scribes-catalog.js";
 
 /** A cron schedule in a time zone, as Change schedule sets it. */
 type CronSchedule = { kind: "cron"; expr: string; tz: string };
@@ -33,7 +33,8 @@ export function openScheduleDialog(input: ScheduleDialogInput) {
   const frame = dialogFrame(`Change schedule · ${scribe.title}`, scribeTile(scribe, 28));
   const currentExpr = schedule.kind === "cron" ? schedule.expr?.trim() : undefined;
   const currentTz = schedule.tz ?? Intl.DateTimeFormat().resolvedOptions().timeZone;
-  const offered = SCHEDULE_CHOICES[scribe.id] ?? [];
+  const named = offeredSchedules(scribe);
+  const offered = new Set(named.map((entry) => entry.expr));
   // A custom schedule starts from the current one when it is one time of day.
   const parsed = /^(\d{1,2}) (\d{1,2}) \* \* (\*|1-5|[0-7])$/.exec(currentExpr ?? "");
   const custom = {
@@ -41,7 +42,7 @@ export function openScheduleDialog(input: ScheduleDialogInput) {
     day: parsed && /^[0-7]$/.test(parsed[3]!) ? Number(parsed[3]) % 7 : 1,
     time: parsed ? `${pad(parsed[2]!)}:${pad(parsed[1]!)}` : "09:00",
   };
-  let picked = currentExpr && (offered.includes(currentExpr) || !parsed) ? currentExpr : "custom";
+  let picked = currentExpr && (offered.has(currentExpr) || !parsed) ? currentExpr : "custom";
   const expr = () => {
     if (picked !== "custom") {
       return picked;
@@ -61,15 +62,14 @@ export function openScheduleDialog(input: ScheduleDialogInput) {
     picked = value;
     refresh();
   };
-  const rows: [string, string, string][] = offered.map((value) => {
-    const words = scheduleWords(value) ?? value;
+  const rows: [string, string, string][] = named.map(({ expr: value, words }) => {
     return [
       value,
       `${words[0]!.toUpperCase()}${words.slice(1)}`,
       value === currentExpr ? "Current schedule." : "",
     ];
   });
-  if (currentExpr && !offered.includes(currentExpr) && !parsed) {
+  if (currentExpr && !offered.has(currentExpr) && !parsed) {
     rows.unshift([
       currentExpr,
       "Keep the current schedule",

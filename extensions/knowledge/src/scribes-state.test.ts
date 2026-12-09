@@ -765,7 +765,8 @@ describe("scribes location", () => {
     expect(detail).toMatchObject({ tab: "scribes", scribe: "memory", agent: "main" });
     expect(locationParams(detail)).toEqual({ agent: "main", view: "scribes", scribe: "memory" });
     expect(readLocation(locationParams(detail))).toEqual(detail);
-    expect(readLocation({ view: "scribes", scribe: "nope" }).scribe).toBe("");
+    expect(readLocation({ view: "scribes", scribe: "gbrain" }).scribe).toBe("gbrain");
+    expect(readLocation({ view: "scribes", scribe: "../nope" }).scribe).toBe("");
     expect(readLocation({ view: "browse", scribe: "memory" }).scribe).toBe("");
   });
 });
