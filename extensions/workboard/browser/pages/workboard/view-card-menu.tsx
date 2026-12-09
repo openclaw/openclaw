@@ -12,11 +12,12 @@ import {
 import { icons } from "../../components/icons.tsx";
 import { t } from "../../i18n/index.ts";
 import { getWorkboardState } from "../../lib/workboard/runtime.ts";
-import type { WorkboardCard } from "../../lib/workboard/types.ts";
+import type { WorkboardCard, WorkboardStatus } from "../../lib/workboard/types.ts";
 import {
   CardAction,
   CardMoveControl,
   getCardActionState,
+  moveCardToStatus,
   OpenSessionCardAction,
   StartExecutionButton,
 } from "./view-card-actions.tsx";
@@ -73,6 +74,7 @@ export function WorkboardCardMenuTrigger(props: { cardId: string }) {
 export function WorkboardCardMenus(props: {
   workboard: WorkboardProps;
   cards: WorkboardCard[];
+  cardRow: (id: string) => HTMLElement | undefined;
   archiveFocusTarget: (card: WorkboardCard) => HTMLElement | undefined;
   // The caller keeps this stable surface inside its existing inert boundary.
   children: (panel: JSX.Element, selectedCardId: () => string | undefined) => JSX.Element;
@@ -102,11 +104,41 @@ export function WorkboardCardMenus(props: {
       if (activeTrigger !== trigger) {
         return;
       }
+      const cardId = selectedId();
+      const returnToCard = panel.contains(document.activeElement);
       panel.hidePopover();
       trigger.setAttribute("aria-expanded", "false");
       activeTrigger = undefined;
       setSelectedId(undefined);
+      if (returnToCard && cardId !== undefined) {
+        requestAnimationFrame(() => {
+          if (panel.isConnected && document.activeElement === document.body) {
+            props.cardRow(cardId)?.focus();
+          }
+        });
+      }
     },
+  };
+  const move = async (status: WorkboardStatus, select: HTMLSelectElement) => {
+    const current = card();
+    if (!current) {
+      return;
+    }
+    const trigger = activeTrigger;
+    if (document.activeElement === select) {
+      panel.focus({ preventScroll: true });
+    }
+    await moveCardToStatus(props.workboard, current, status);
+    requestAnimationFrame(() => {
+      const latest = card();
+      if (activeTrigger !== trigger || !select.isConnected || latest?.id !== current.id) {
+        return;
+      }
+      select.value = latest.status;
+      if (document.activeElement === panel) {
+        select.focus({ preventScroll: true });
+      }
+    });
   };
   const popover = workboardPopoverRef("end", false, () => activeTrigger);
   return (
@@ -116,6 +148,7 @@ export function WorkboardCardMenus(props: {
           id={id}
           popover="auto"
           role="dialog"
+          tabIndex={-1}
           aria-label={t("workboard.cardActions")}
           class="workboard-card__action-menu-panel"
           ref={[
@@ -134,7 +167,9 @@ export function WorkboardCardMenus(props: {
           }}
         >
           <Show when={card()}>
-            {(current) => <CardMenuContent workboard={props.workboard} card={current()} />}
+            {(current) => (
+              <CardMenuContent workboard={props.workboard} card={current()} onMove={move} />
+            )}
           </Show>
         </div>,
         selectedId,
@@ -143,7 +178,11 @@ export function WorkboardCardMenus(props: {
   );
 }
 
-function CardMenuContent(props: { workboard: WorkboardProps; card: WorkboardCard }) {
+function CardMenuContent(props: {
+  workboard: WorkboardProps;
+  card: WorkboardCard;
+  onMove: (status: WorkboardStatus, select: HTMLSelectElement) => void;
+}) {
   const state = workboardViewState(() => props.workboard);
   const action = createMemo(
     () => {
@@ -154,7 +193,12 @@ function CardMenuContent(props: { workboard: WorkboardProps; card: WorkboardCard
   );
   const detailOpen = () => state().detailCardId === props.card.id;
   const MoveAction = () => (
-    <CardMoveControl workboard={props.workboard} card={props.card} busy={action().busy} />
+    <CardMoveControl
+      workboard={props.workboard}
+      card={props.card}
+      busy={action().busy}
+      onMove={props.onMove}
+    />
   );
   return (
     <>

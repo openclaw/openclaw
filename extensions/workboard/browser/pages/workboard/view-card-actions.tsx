@@ -66,6 +66,7 @@ export function CardMoveControl(input: {
   workboard: WorkboardProps;
   card: WorkboardCard;
   busy: boolean;
+  onMove?: (status: WorkboardStatus, select: HTMLSelectElement) => void;
   options?: {
     wide?: boolean;
   };
@@ -76,8 +77,15 @@ export function CardMoveControl(input: {
       ? state().statuses
       : [input.card.status, ...state().statuses],
   );
+  const move = (status: WorkboardStatus, select: HTMLSelectElement) => {
+    if (input.onMove) {
+      input.onMove(status, select);
+    } else {
+      void moveCardToStatus(input.workboard, input.card, status);
+    }
+  };
   const StatusSelect = () => {
-    const handleKeyDown = (event: KeyboardEvent) => {
+    const handleKeyDown = (event: KeyboardEvent & { currentTarget: HTMLSelectElement }) => {
       if (event.key !== "ArrowLeft" && event.key !== "ArrowRight") {
         return;
       }
@@ -96,7 +104,7 @@ export function CardMoveControl(input: {
         return;
       }
       event.preventDefault();
-      void moveCardToStatus(input.workboard, input.card, status);
+      move(status, event.currentTarget);
     };
     return (
       <select
@@ -109,7 +117,7 @@ export function CardMoveControl(input: {
           const target = event.currentTarget;
           const status = statuses().find((candidate) => candidate === target.value);
           if (status) {
-            void moveCardToStatus(input.workboard, input.card, status);
+            move(status, target);
           }
         }}
         onKeyDown={handleKeyDown}

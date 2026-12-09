@@ -360,6 +360,7 @@ export function WorkboardView(
     <WorkboardCardMenus
       workboard={props}
       cards={view().filtered}
+      cardRow={cardRefs.get}
       archiveFocusTarget={(card) => {
         const peers = view().byStatus.get(card.status) ?? [];
         const index = peers.findIndex((peer) => peer.id === card.id);
