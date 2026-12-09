@@ -62,6 +62,9 @@ export function createConfigPatchCoordinator(options: {
   };
   return {
     queue,
+    get hasRetry() {
+      return failedPatch !== null;
+    },
     retry: (save: () => Promise<boolean>) => (failedPatch ? queue(failedPatch) : save()),
     clear: () => {
       failedPatch = null;

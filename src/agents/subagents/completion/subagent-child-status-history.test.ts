@@ -94,7 +94,7 @@ async function expectIdleParentNotice(scope: RequesterScope, reason = "") {
   expect(extra).toEqual([]);
   expect(notice).toMatchObject({ display: true, excludeFromContext: true });
   expect(notice?.content).toBe(
-    `Task "Fix the parser" finished, but its result couldn't reach this chat${reason}. Send a message to continue.`,
+    `Couldn't deliver the automatic follow-up from "Fix the parser"${reason}. Its status is saved for the next turn.`,
   );
   // The result stays only in the hidden, model-visible status entry; no displayed row carries it.
   const [status] = await customRows(scope, "subagent-completion");
@@ -130,6 +130,25 @@ it("gives the announce give-up's provider failure as a plain reason, never the r
     await expectIdleParentNotice(scope, " because the AI service reached its usage limit");
   }));
 
+it("keeps a successful child without a result in context without notifying an idle parent", () =>
+  withOpenClawTestState({ label: "child-status-silent" }, async (state) => {
+    const scope = await seedRequester(state);
+    await SessionManager.openAsync(scope);
+    const child = completedChild(scope);
+    child.completion = { required: true, terminalReply: { disposition: "silent" } };
+    seedSubagentCompletionOwner(armRequesterWake({ subagent: child }));
+    await settleRequesterCompletionBatch({
+      entries: [child],
+      outcome: { delivered: false, path: "none" },
+    });
+    const [status] = await customRows(scope, "subagent-completion");
+    expect(status).toMatchObject({
+      display: false,
+      content: expect.stringContaining(": completed"),
+    });
+    expect(await customRows(scope, "subagent-completion-notice")).toEqual([]);
+  }));
+
 it("keeps a refused pause request once without finishing the waiting child", () =>
   withOpenClawTestState({ label: "child-status-paused" }, async (state) => {
     const scope = await seedRequester(state);
@@ -162,6 +181,7 @@ it("keeps a refused pause request once without finishing the waiting child", () 
     const notices = await customRows(scope, "subagent-completion-notice");
     expect(notices).toHaveLength(1);
     expect(notices[0]).toMatchObject({ display: true, excludeFromContext: true });
+    expect(String(notices[0]?.content)).toContain("Send a message to continue.");
     expect(String(notices[0]?.content)).not.toContain("finished");
     expect(String(notices[0]?.content)).not.toContain(refusal);
     const current = subagentRuns.get(child.runId)!;

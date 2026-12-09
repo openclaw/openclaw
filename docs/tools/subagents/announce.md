@@ -69,17 +69,18 @@ owes its completion; only the notice is consumed. The parent can answer the
 request with `sessions_send`. The idle notice says the task needs your input and
 prompts you to send a message. It does not repeat internal delivery errors.
 
-If no requester turn is running at that moment, nothing else would wake the
-parent, so the chat also shows one short line: `Task "<label>" finished, but
-its result couldn't reach this chat. Send a message to continue.` When the
-delivery failed for a recognized AI service reason (a usage limit, a billing
-problem, a busy service, or a failed sign-in), the line names it in plain words,
-for example `because the AI service reached its usage limit`. It never repeats
-the raw delivery error; that error is in the Gateway log entry `Subagent status
-appended to requester history`. The line is chat-only (the model reads the entry
-instead) and carries no result. A running requester turn reads the entry on its
-next model call, so it gets no line. The Control UI shows the line as a
-**System** row.
+If no requester turn is running at that moment, the Control UI shows a **System**
+row for an undelivered result, a failed child, or a paused child that needs
+input. A successful child without a result leaves no notice. The row does not
+include the result. For recognized AI service failures, it gives a plain reason,
+for example `because the AI service reached its usage limit`, and says the
+status is saved for the next turn. It never repeats the raw delivery error;
+that error is in the Gateway log entry `Subagent status appended to requester
+history`. A running requester reads the history entry on its next model call
+and gets no System row.
+
+A result queued for a busy requester is not a delivery failure. The queue
+delivers it when the requester can accept it, without another user message.
 
 The entry names the child label, session and run, and its status:
 

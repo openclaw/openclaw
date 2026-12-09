@@ -80,26 +80,27 @@ const enGitHub = {
       codeChanges: "Code changes",
       status: "Status",
       rateLimitedShort: "GitHub is limiting updates. PR info may be outdated.",
-      unavailableShort: "Couldn’t update PR info. It may be outdated.",
+      unavailableShort:
+        "Couldn’t refresh pull request status. Choose Open on GitHub for the latest.",
       openGitHub: "Open on GitHub",
       viewChecks: "View checks",
       copyLink: "Copy PR link",
       linkCopied: "PR link copied",
-      copyFailed: "Couldn’t copy the PR link. Try again.",
+      copyFailed: "Couldn’t copy the PR link. Try Copy PR link again, or choose Open on GitHub.",
       hide: "Hide",
       details: "Pull request details",
       changedFiles: "{count} files",
-      couldNotUpdate: "Couldn’t update this pull request",
-      couldNotUpdateMany: "Couldn’t update pull requests",
+      couldNotUpdate: "Couldn’t refresh this pull request’s status",
+      couldNotUpdateMany: "Couldn’t refresh pull request statuses",
       couldNotLoad: "Couldn’t load pull request",
       couldNotLoadMany: "Couldn’t load pull requests",
       tryAgain: "Try again.",
       retry: "Retry",
       empty: "No pull requests yet.",
       rateLimited:
-        "GitHub API rate limit reached. Pull request status may be out of date until the limit resets.",
+        "GitHub is limiting requests. Pull request status may be out of date until the limit resets.",
       unavailable:
-        "Couldn’t refresh GitHub status. Check GitHub for the latest; this is the last known status.",
+        "Couldn’t refresh pull request status. If you have a pull request link, check GitHub for the latest.",
     },
   },
   githubPublication: {
@@ -111,7 +112,7 @@ const enGitHub = {
     publishAs: "Publish as @{account}",
     account: "Publication account",
     newAction: en.githubPublication.newAction,
-    failedAttempt: "Couldn’t publish. Try again.",
+    failedAttempt: "Review failed publication",
     capacity: en.githubPublication.capacity,
     confirm: "Confirm original publication",
     check: "Check publication",
@@ -123,7 +124,7 @@ const enGitHub = {
     statusUnavailable: "Couldn’t load publication status",
     statusUnknown: "Outcome unknown",
     unknown:
-      "The outcome is unknown. Retry keeps the original account and request; it does not switch accounts.",
+      "OpenClaw can’t confirm whether GitHub completed the publication. If you select Retry publication, it uses the original request and account.",
     target: "Pull request: {repository} \u2192 {base}",
     pushTarget: "Push: {repository} \u00b7 {branch}",
     snapshot: "Original accepted snapshot",
@@ -143,11 +144,11 @@ const enGitHub = {
         "No GitHub account is available on the computer running OpenClaw. Sign in with gh auth login on the computer running OpenClaw, or add an account in Settings \u2192 Profile \u2192 GitHub accounts. My GitHub is separate and optional.",
       changed: "The shared GitHub account changed. Reload and try publishing again.",
       rate_limited:
-        "Couldn’t verify the GitHub account because of a rate limit. Wait and try publishing again; you don’t need to reconnect.",
+        "GitHub’s rate limit is blocking account verification. Wait, then select Refresh publication instead of reconnecting.",
       unverified:
-        "Couldn’t verify the GitHub account. Try publishing again or check gh auth status on the computer running OpenClaw.",
+        "Couldn’t verify the shared GitHub account. Select Refresh publication to check again, or ask an admin to check the account.",
       unsupported_workspace:
-        "Publishing a PR needs a repository workspace owned by this session. Agent gh commands still work; reconnecting GitHub won’t help.",
+        "This session needs its own workspace with a supported GitHub repository to publish a pull request here. Reconnecting GitHub won’t help.",
       unknown:
         "Couldn’t verify the publishing account. Reload and try again, or check gh auth status on the computer running OpenClaw. Accounts in Settings are optional; My GitHub is separate.",
     },
