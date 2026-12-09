@@ -556,6 +556,38 @@ describe("Code Mode agent-loop error recovery", () => {
     expect(last?.content).toEqual([{ type: "text", text: "bg-done\nexit 7" }]);
   });
 
+  it("keeps the retention notice when a polled background command overflowed", async ({
+    onTestFinished,
+  }) => {
+    const { state, scopeKey, shell } = await nativeExecFixture("poll-overflow", onTestFinished);
+    const release = join(state.workspaceDir, "release-overflow");
+    const command = nodeCommand(`const fs = require("node:fs");
+      const finish = () => { if (fs.existsSync(${JSON.stringify(release)})) { watcher.close(); process.stdout.write("x".repeat(5000) + "tail-kept"); } };
+      const watcher = fs.watch(${JSON.stringify(state.workspaceDir)}, finish); finish();`);
+    let sessionId = "";
+    const { agent } = await runCodeModeAgent({
+      hiddenTools: [shell, createProcessTool({ scopeKey })],
+      programs: [
+        `return (await exec({command:${JSON.stringify(command)}, background:true})).sessionId;`,
+        async (context) => {
+          sessionId = String(readToolResultDetails(context.messages.at(-1))?.value);
+          const session = getSession(sessionId);
+          if (!session) {
+            throw new Error("Expected the background shell session");
+          }
+          session.maxOutputChars = 1_000;
+          await writeFile(release, "finish");
+          await waitForExecSession(session);
+          return `text(await process({action:"poll", sessionId:${JSON.stringify(sessionId)}, timeout:0}));`;
+        },
+      ],
+    });
+    const last = agent.state.messages.findLast((message) => message.role === "toolResult");
+    const text = last?.content.map((part) => (part.type === "text" ? part.text : "")).join("");
+    expect(text).toMatch(/^\[earlier output omitted here; [^\n]+\]\n/);
+    expect(text).toMatch(/tail-kept$/);
+  });
+
   it.for([false, true])(
     "recovers a wrong shell wait without relaunching (warning=%s)",
     async (withWarning, { onTestFinished, signal }) => {

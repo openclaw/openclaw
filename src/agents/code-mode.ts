@@ -292,7 +292,12 @@ function renderModelValue(value: unknown): string {
     typeof value.aggregated === "string" &&
     "exitCode" in value
   ) {
+    const notes =
+      typeof value.output === "string"
+        ? (/^(?:\[earlier output [^\n]*\]\n\n)+/u.exec(value.output)?.[0].trim() ?? "")
+        : "";
     const lines = [
+      ...(notes ? [notes] : []),
       value.aggregated.replace(/\n*\(Command exited with code -?\d+\)$/, "") || "(no output)",
     ];
     if (typeof value.exitCode === "number" && value.exitCode !== 0) {
