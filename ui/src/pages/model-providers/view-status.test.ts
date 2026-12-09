@@ -306,7 +306,7 @@ it("does not prescribe OAuth sign-in for a rejected API key with excluded OAuth 
 
 it.each([
   ["missing_credential", "Not signed in"],
-  ["refresh_failed", "Access unconfirmed"],
+  ["refresh_failed", "Sign-in expired"],
   ["expired", "Refreshing"],
 ] as const)(
   "preserves selected static-token expiry beside an excluded OAuth %s reason",
@@ -365,14 +365,14 @@ it("keeps one signal per state: the row speaks for an only account, not beside o
 
   const healthy = { profileId: "example:healthy", type: "oauth" as const, status: "ok" as const };
   const several = mount(props({ cards: [card({ ...rejected, profiles: [healthy, failing] })] }));
-  expect(accountStatus(failing.profileId, several)).toBe("Access unconfirmed");
+  expect(accountStatus(failing.profileId, several)).toBe("Sign-in expired");
   expect(accountStatus(healthy.profileId, several)).toBe("");
 
   // A key could be what was rejected, so the account can't be assumed to be the cause.
   const besideKey = mount(
     props({ cards: [card({ ...rejected, apiKey: { source: "config" }, profiles: [failing] })] }),
   );
-  expect(accountStatus(failing.profileId, besideKey)).toBe("Access unconfirmed");
+  expect(accountStatus(failing.profileId, besideKey)).toBe("Sign-in expired");
 });
 
 it("counts a provider's only unavailable model in the singular", () => {
