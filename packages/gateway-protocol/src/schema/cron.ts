@@ -112,9 +112,8 @@ const CronRunDiagnosticsSchema = closedObject({
   summary: Type.Optional(Type.String()),
   entries: Type.Array(CronRunDiagnosticSchema),
 });
-const CronRestartRetrySchema = Type.Optional(stringLiteralUnion(["once", "none"]));
+const CronRestartRetrySchema = stringLiteralUnion(["once", "none"]);
 const CronCommonOptionalFields = {
-  restartRetry: CronRestartRetrySchema,
   agentId: Type.Optional(Type.Union([NonEmptyString, Type.Null()])),
   sessionKey: Type.Optional(Type.Union([NonEmptyString, Type.Null()])),
   description: Type.Optional(Type.String()),
@@ -511,7 +510,7 @@ const CronJobStatePatchSchema = closedObject(
 
 /** Persisted cron job definition returned by scheduler list/get APIs. */
 export const CronJobSchema = closedObject({
-  restartRetry: CronRestartRetrySchema,
+  restartRetry: Type.Optional(CronRestartRetrySchema),
   id: NonEmptyString,
   declarationKey: Type.Optional(CronDeclarationKeySchema),
   displayName: Type.Optional(CronDisplayNameSchema),
@@ -639,6 +638,7 @@ export const CronScratchSetResultSchema = Type.Union([
 
 /** Creates a scheduled job with schedule, target, payload, and delivery policy. */
 export const CronAddParamsSchema = closedObject({
+  restartRetry: Type.Optional(CronRestartRetrySchema),
   name: NonEmptyString,
   /** Save a disabled script copy bound to the authenticated cloner's source. */
   activationPending: Type.Optional(Type.Literal(true)),
@@ -689,6 +689,7 @@ export const CronAddResultSchema = Type.Union([
 
 /** Mutable cron job fields accepted by update APIs. */
 const CronJobPatchSchema = closedObject({
+  restartRetry: Type.Optional(Type.Union([CronRestartRetrySchema, Type.Null()])),
   ownerProfileId: Type.Optional(NonEmptyString),
   name: Type.Optional(NonEmptyString),
   displayName: Type.Optional(Type.Union([CronDisplayNameSchema, Type.Null()])),

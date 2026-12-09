@@ -299,6 +299,7 @@ it.for([
   "explicit cancel",
   "unattributed abort",
   "changed definition",
+  "provider backoff",
 ] as const)(
   "does not start a third attempt when a one-shot restart retry is itself interrupted (%s)",
   async (scenario, { signal }) => {
@@ -310,6 +311,9 @@ it.for([
     const cancel = scenario === "explicit cancel";
     const restart = !cancel && scenario !== "unattributed abort";
     const run = vi.fn(async () => {
+      if (scenario === "provider backoff" && run.mock.calls.length === 2) {
+        return { status: "error" as const, error: "429 rate limit exceeded" };
+      }
       if (run.mock.calls.length === coldAt || cancel) {
         entered.resolve();
         await release.promise;
@@ -342,7 +346,7 @@ it.for([
           delivery: { mode: "none" },
         }),
       );
-      for (let attempt = 0; attempt < 3; attempt++) {
+      for (let attempt = 0; attempt < (scenario === "provider backoff" ? 4 : 3); attempt++) {
         const due = (await current.cron.readJob(job.id))?.state.nextRunAtMs;
         if (due === undefined) {
           break;
@@ -376,7 +380,9 @@ it.for([
         }
         await current.cron.start();
       }
-      expect(run).toHaveBeenCalledTimes(restart && scenario !== "changed definition" ? 2 : 1);
+      expect(run).toHaveBeenCalledTimes(
+        scenario === "provider backoff" ? 3 : restart && scenario !== "changed definition" ? 2 : 1,
+      );
       expect((await current.cron.readJob(job.id))?.state.nextRunAtMs).toBeUndefined();
     } finally {
       current.cron.stop();

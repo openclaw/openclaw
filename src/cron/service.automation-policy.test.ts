@@ -91,6 +91,10 @@ it("persists and edits ordinary automation policy through the public Cron bounda
         "owner delivery cannot specify a recipient or thread",
       );
       expect((await reload()).configRevision).toBe(edited.configRevision);
+      const clear = { restartRetry: null };
+      expect(validateCronUpdateParams({ id: job.id, patch: clear })).toBe(true);
+      await cron.update(job.id, clear);
+      expect(await reload()).not.toHaveProperty("restartRetry");
     },
   );
 });

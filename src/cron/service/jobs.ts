@@ -423,7 +423,9 @@ export function applyJobPatch(
       job.cyberAccessProgram = patch.cyberAccessProgram;
     }
   }
-  if (patch.restartRetry !== undefined) {
+  if (patch.restartRetry === null) {
+    delete job.restartRetry;
+  } else if (patch.restartRetry !== undefined) {
     job.restartRetry = patch.restartRetry;
   }
   if ("idleOnly" in patch) {

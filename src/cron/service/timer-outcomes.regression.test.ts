@@ -218,7 +218,20 @@ it.each(["once", "none"] as const)(
       if (restartRetry === "once") {
         const retry = slot + 30_001;
         expect(job.state.nextRunAtMs).toBe(retry);
-        apply({ ...restartFailure(), startedAt: retry, endedAt: retry + 1 });
+        let attempt = retry;
+        if (slot === startedAt) {
+          apply({
+            status: "error",
+            error: "429 rate limit exceeded",
+            startedAt: retry,
+            endedAt: retry + 1,
+          });
+          const backoff = job.state.nextRunAtMs;
+          expect(backoff).toBeGreaterThan(retry);
+          expect(backoff).toBeLessThan(slot + everyMs);
+          attempt = backoff!;
+        }
+        apply({ ...restartFailure(), startedAt: attempt, endedAt: attempt + 1 });
       }
       expect(job.state.nextRunAtMs).toBe(slot + everyMs);
     }

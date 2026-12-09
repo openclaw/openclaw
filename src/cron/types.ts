@@ -593,6 +593,7 @@ export type CronJobPatch = Partial<
     | "payloadSource"
     | "pacing"
     | "activeHours"
+    | "restartRetry"
     | "idleOnly"
     | "cyberAccessProgram"
     | "trigger"
@@ -601,6 +602,7 @@ export type CronJobPatch = Partial<
   displayName?: string | null;
   pacing?: CronPacing | null;
   activeHours?: CronActiveHours | null;
+  restartRetry?: CronJob["restartRetry"] | null;
   idleOnly?: boolean | null;
   cyberAccessProgram?: CronJob["cyberAccessProgram"] | null;
   trigger?: CronTrigger | null;

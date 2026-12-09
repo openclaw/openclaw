@@ -17,6 +17,7 @@ import {
   computeJobNextRunAtMs,
   DEFAULT_ERROR_BACKOFF_SCHEDULE_MS,
   errorBackoffMs,
+  hasPendingCronRestartRetry,
   isJobEnabled,
   isRecurringTimeSchedule,
   normalizeConsecutiveErrors,
@@ -103,6 +104,7 @@ export function applyJobResult(
       candidate,
       deferredNotifications: opts.deferredNotifications,
     });
+  const consumedRestartRetry = hasPendingCronRestartRetry(job);
   const previousScheduleState = {
     enabled: job.enabled,
     nextRunAtMs: job.state.nextRunAtMs,
@@ -317,6 +319,9 @@ export function applyJobResult(
     }
     if (ownsSchedule && job.schedule.kind === "at") {
       if (job.enabled && job.state.nextRunAtMs !== undefined) {
+        if (consumedRestartRetry && result.status === "error" && !preserveOneShotSchedule) {
+          job.state.restartRetryAtMs = job.state.nextRunAtMs;
+        }
         delete job.state.oneShotEnded;
       } else if (
         previousScheduleState.enabled &&
@@ -526,6 +531,9 @@ export function applyJobResult(
             return finish();
           }
           if (retryNextRunAtMs < normalNext) {
+            if (consumedRestartRetry) {
+              job.state.restartRetryAtMs = retryNextRunAtMs;
+            }
             pendingTransientRetry = holdsForRetry;
             state.deps.log.info(
               {
