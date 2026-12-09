@@ -95,8 +95,12 @@ which can be started again.
   **Saved memories** also includes the agent’s rows from an installed and allowed
   [Memory (LanceDB) plugin](/plugins/memory-lancedb). Older tables need its existing
   Doctor migration. Workspace files can still be imported when the reader is unavailable.
-  Knowledge cites each row with its ID, original category and creation time.
-  It copies supporting text directly from the saved row. Each reply delivers one passage that fits the model’s output budget and the existing 16 KiB evidence limit. The final passage completes the row.
+  Knowledge cites the row's ID, original category and creation time. When the citation is too long,
+  it shows a SHA-256 digest for the long ID or category. Knowledge still uses the original ID
+  to find the row and record that it was imported.
+  It copies supporting text directly from the saved row. Each reply delivers one passage
+  that fits the model’s output budget and the existing 16 KiB evidence limit.
+  The final passage completes the row.
   Facts, preferences and decisions keep their claim kinds. For entity and other
   rows, the Scribe chooses a claim kind from the text. An explicit event date
   takes precedence over the row’s creation time. Importance scores and

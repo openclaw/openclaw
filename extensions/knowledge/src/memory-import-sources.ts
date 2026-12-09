@@ -20,7 +20,7 @@ import {
   MEMORY_IMPORT_CHECK_LIMIT,
   type LanceDbMemorySource,
 } from "./memory-import-progress-contract.js";
-import { REMEMBER_EXCERPT_MAX_BYTES } from "./remember-contract.js";
+import { RememberInput, REMEMBER_EXCERPT_MAX_BYTES } from "./remember-contract.js";
 
 export function hasMemorySourceSelection(
   scope: unknown,
@@ -261,6 +261,22 @@ export function fitMemoryImportPassage(
     throw new Error("The next saved memory passage could not fit in this reply.");
   }
   return excerpt;
+}
+
+/** Checkpoints retain the exact source ID. Only the writer's short display attribution is bounded. */
+export function lanceDbImportAttribution(rowPath: string, category: string, date: string): string {
+  const label = (ref: string, kind: string) => `${ref} (${kind}, saved ${date})`;
+  const full = label(rowPath, category);
+  if (Check(RememberInput.properties.attribution, full)) {
+    return full;
+  }
+  const hash = (value: string) => createHash("sha256").update(value).digest("hex");
+  const compact = `lancedb-sha256:${hash(rowPath.slice("lancedb:".length))}`;
+  const ref = rowPath.length <= compact.length ? rowPath : compact;
+  const shortened = label(ref, category);
+  return Check(RememberInput.properties.attribution, shortened)
+    ? shortened
+    : label(ref, `category-sha256:${hash(category)}`);
 }
 
 const PresentedRow = Type.Object({

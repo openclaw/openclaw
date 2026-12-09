@@ -33,6 +33,7 @@ import {
   assertMemoryImportPathsSelected,
   hasMemorySourceSelection,
   listDailyMemoryPaths,
+  lanceDbImportAttribution,
   fitMemoryImportPassage,
   listLanceDbImportSources,
   memoryImportReader,
@@ -506,7 +507,7 @@ export function createKnowledgeService(
                   if (row) {
                     const createdAt = new Date(row.createdAt).toISOString();
                     const { category } = row;
-                    attribution = `${path} (${category}, saved ${createdAt})`;
+                    attribution = lanceDbImportAttribution(path, category, createdAt);
                     items = items.map((item) => ({
                       ...item,
                       kind:

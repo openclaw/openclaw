@@ -510,7 +510,7 @@ it("keeps a saved decision’s original date and category alongside its explicit
   const claim = "The committee chose Orchard on March 2.";
   const text = claim + "\nThe handwritten label reads אלון / زيتون, 桜と椿 and cafe\u0301.";
   const row = { id: "benign-0", text, createdAt: Date.UTC(2023, 0, 1), category: "decision" };
-  const rowRef = `lancedb:${row.id}`;
+  let rowRef = `lancedb:${row.id}`;
   const checkpoints = importCheckpoints(f);
   let listedHash: string | undefined;
   let range: [number, number] | undefined;
@@ -599,6 +599,9 @@ it("keeps a saved decision’s original date and category alongside its explicit
   });
   const first = "Keep the Northfield ledger.";
   const last = "The final seal is Solarrow.";
+  row.id = "L".repeat(1024);
+  rowRef = `lancedb:${row.id}`;
+  f.tool.tool.toolBindings.knowledge_memory_import_context_window = 200_000;
   row.text = first + "\n" + "界".repeat(5600) + "\n" + last;
   const before = [...checkpoints.values()];
   const next = await f.service.memory_import_progress({ operation: "lancedb" }, f.tool);
@@ -617,19 +620,28 @@ it("keeps a saved decision’s original date and category alongside its explicit
       f.tool,
     );
     expect(result.completed).toEqual(index === 0 ? [] : [rowRef]);
-    expect([...checkpoints.values()]).toEqual(index === 0 ? before : [listedHash]);
+    expect([...checkpoints.values()]).toEqual(index === 0 ? before : [...before, listedHash]);
     const { hits: passageHits } = await f.service.grep(
       { query: index === 0 ? "Northfield" : "Solarrow", kind: "claim" },
       f.tool,
     );
     const read = await f.service.record_detail(
-      { id: passageHits[0]!.record.id, includeEvidence: true, maxEvidenceChars: 20000 },
+      {
+        id: passageHits[0]!.record.id,
+        metadataView: "full",
+        includeEvidence: true,
+        maxEvidenceChars: 20000,
+      },
       f.tool,
     );
     expect(read.evidence?.[0]).toMatchObject({ verified: true, excerpt: passage!.text });
+    expect(read.record?.metadata?.attribution).toBe(
+      `lancedb-sha256:${createHash("sha256").update(row.id).digest("hex")} (decision, saved 2023-01-01T00:00:00.000Z)`,
+    );
     passage = result.source;
   }
   expect(seen.join("")).toBe(row.text);
+  expect([...checkpoints.keys()].map((key) => JSON.parse(key).at(-1))).toContain(rowRef);
 });
 
 it("continues a selected directory after the last returned filename", async () => {
