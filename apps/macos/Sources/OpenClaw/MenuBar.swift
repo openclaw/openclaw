@@ -187,6 +187,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var terminationCleanupTask: Task<Void, Never>?
     private var terminationDeadlineTask: Task<Void, Never>?
     private var credentialStartupTask: Task<Void, Never>?
+    /// Non-modal so termination can dismiss it and settle the startup task it suspends.
+    private let credentialMaintenanceAlerts = DashboardAlertPresenter()
     private var credentialsReady = false
     private var pendingOpenURLs: [URL] = []
     private var pendingDashboardOpen = false
@@ -375,21 +377,26 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                         where busy.code == .busy && AppLaunchRuntimePlan.current.allowsActivation
                     {
                         try Task.checkCancellation()
-                        let (title, message) = Self.credentialStartupAlert(
-                            for: busy,
-                            installedService: installedService)
-                        self.credentialLogger.error("\(title, privacy: .public). \(message, privacy: .public)")
+                        let (title, message) = Self.credentialMaintenanceRetryPrompt
+                        self.credentialLogger.error(
+                            "\(title, privacy: .public): \(busy.message, privacy: .public)")
                         let alert = NSAlert()
                         alert.alertStyle = .warning
                         alert.messageText = title
                         alert.informativeText = message
                         alert.addButton(withTitle: String(localized: "Retry"))
                         alert.addButton(withTitle: String(localized: "Quit"))
-                        guard await AppActivation.shared.response(to: alert) == .alertFirstButtonReturn else {
+                        // applicationShouldTerminate dismisses this panel, which answers .cancel.
+                        let response = await withCheckedContinuation { continuation in
+                            self.credentialMaintenanceAlerts.present(alert, over: nil) {
+                                continuation.resume(returning: $0)
+                            }
+                        }
+                        try Task.checkCancellation()
+                        guard response == .alertFirstButtonReturn else {
                             Self.requestTermination()
                             return
                         }
-                        try Task.checkCancellation()
                     }
                 }
                 guard await MacControlServer.shared.startAndWait() else {
@@ -424,6 +431,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
     }
 
+    /// Interactive launches offer Retry/Quit once the bounded maintenance wait expires.
+    static var credentialMaintenanceRetryPrompt: (title: String, message: String) {
+        (
+            String(localized: "OpenClaw is waiting for state maintenance"),
+            String(localized: "Your credentials were not changed. Choose Retry when maintenance finishes."))
+    }
+
     static func credentialStartupAlert(
         for error: Error,
         installedService: GatewayLaunchAgentManager.InstalledServiceCLI?) -> (title: String, message: String)
@@ -435,9 +449,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             return (String(localized: "OpenClaw app update required"), mismatch.localizedDescription)
         }
         if let state = error as? OpenClawNativeStateError, state.code == .busy {
+            // Background launches cannot offer Retry, so name the next step instead of implying a wait.
             return (
-                String(localized: "OpenClaw is waiting for state maintenance"),
-                String(localized: "OpenClaw state is busy with maintenance. Your credentials were not changed."))
+                String(localized: "OpenClaw state maintenance is still running"),
+                String(localized: "Your credentials were not changed. Reopen OpenClaw after maintenance finishes."))
         }
         if error is ClientCredentialStartup.GatewayServiceSchemaRefusal, let installedService,
            !installedService.usesAppManagedCLI
@@ -611,6 +626,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             operationTimeout: GatewayProcessManager.shared.gatewayOperationShutdownTimeout)
         let credentialStartup = self.credentialStartupTask
         credentialStartup?.cancel()
+        // The maintenance panel suspends credential startup; dismiss it so the await below settles.
+        self.credentialMaintenanceAlerts.dismissAll()
         self.terminationCleanupTask = Task { @MainActor [weak self] in
             // Settle the migration child before releasing credentials; a late
             // startup completion must not reacquire custody during shutdown.

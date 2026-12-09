@@ -13,15 +13,13 @@ enum ClientCredentialStartup {
     static func admitAppRoots(
         identityRoot: URL,
         executionRoot: URL,
-        clock: any Clock<Duration> = ContinuousClock(),
-        admit: (URL, URL) throws -> Void = DeviceCredentialAccess.prepareAppRoots(identityRoot:executionRoot:))
-        async throws
+        clock: any Clock<Duration> = ContinuousClock()) async throws
     {
         var waits = 0
         while true {
             do {
                 do {
-                    try admit(identityRoot, executionRoot)
+                    try DeviceCredentialAccess.prepareAppRoots(identityRoot: identityRoot, executionRoot: executionRoot)
                 } catch let source as VersionedCredentialSource {
                     let identity = try OpenClawClientCredentialStore.canonicalPath(identityRoot)
                     let database = URL(fileURLWithPath: identity).appendingPathComponent("state/openclaw.sqlite")
@@ -33,7 +31,7 @@ enum ClientCredentialStartup {
                         root: identityRoot,
                         configURL: identityRoot.appendingPathComponent("openclaw.json"),
                         legacyIdentity: true)
-                    try admit(identityRoot, executionRoot)
+                    try DeviceCredentialAccess.prepareAppRoots(identityRoot: identityRoot, executionRoot: executionRoot)
                 }
                 return
             } catch let busy as OpenClawNativeStateError

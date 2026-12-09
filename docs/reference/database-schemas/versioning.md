@@ -131,7 +131,9 @@ operation and close before suspension. No owner selects an identity or token
 by comparing timestamps with another store. The existing maintenance lock blocks
 new native operations while capture, migration, or restore holds custody.
 macOS app startup waits up to 60 seconds for that custody to end, then offers
-Retry or Quit; it does not report credential recovery for maintenance.
+Retry or Quit; quitting the app also dismisses that prompt. A `--no-activate`
+launch prints that maintenance is still running and exits, so reopen the app
+once it finishes. Neither path reports credential recovery for maintenance.
 The TypeScript adapter refuses existing macOS ACL entries instead of removing
 them. A directory with custom deny or mixed ACLs requires explicit permission
 repair before that adapter can use it.
