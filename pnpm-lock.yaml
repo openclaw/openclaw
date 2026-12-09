@@ -222,7 +222,6 @@ patchedDependencies:
   chrome-devtools-mcp@1.12.0: f9f9c0151fd89225cbb58dea8b62f2b6b9a892ee02ab0115f5479314b84d2d44
   ghostty-web@0.4.0: d4c6598b6840564dac4a469f3aa9b8df24fe6eab48a6744302707017e095a524
   matrix-js-sdk@44.0.0: 823022214a1466879aba6c60460809768e76f747411fd95c8a99d56096100f48
-  minizlib@3.1.0: 9669b7a5b10b7831ff19c6066787f9dbed0dca18685d6ea8a17bad8282c3f39c
   playwright-core@1.64.1: eedf680682a6840d82c6ad530a60875857aa8c0372785acf8e8e5df9c2e3ac16
   proper-lockfile@4.1.2: ef83b3d51ecb27f8b06d2a3660d509c3da303d7e1d2074712b0ecc2f6256b7cf
   tinyglobby@0.2.17: 80f03d093d02b02b01bb368d96c6f8fc70b768c4c2a226f8bb1c1cd1a1cd63d7
@@ -17760,7 +17759,7 @@ snapshots:
     dependencies:
       minipass: 7.1.3
       minipass-sized: 2.0.0
-      minizlib: 3.1.0(patch_hash=9669b7a5b10b7831ff19c6066787f9dbed0dca18685d6ea8a17bad8282c3f39c)
+      minizlib: 3.1.0
     optionalDependencies:
       iconv-lite: 0.7.3
 
@@ -17782,7 +17781,7 @@ snapshots:
 
   minipass@7.1.3: {}
 
-  minizlib@3.1.0(patch_hash=9669b7a5b10b7831ff19c6066787f9dbed0dca18685d6ea8a17bad8282c3f39c):
+  minizlib@3.1.0:
     dependencies:
       minipass: 7.1.3
 
