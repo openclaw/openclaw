@@ -219,6 +219,7 @@ type ChromeMcpOperation = {
 
 export type ChromeMcpPinnedTarget = ChromeMcpOperation & {
   pageId: number;
+  capturedDocumentUid?: string;
   /** Admit the committed document (or the document owning a snapshot UID). */
   assertDocumentAllowed?: (uid?: string) => Promise<string>;
 };
@@ -337,9 +338,6 @@ export async function withChromeMcpTarget<T>(
         throw new BrowserTabNotFoundError({ input: params.targetId });
       }
       const assertUrlAllowed = params.assertCurrentUrlAllowed;
-      if (!assertUrlAllowed) {
-        return await operation({ ...sessionOperation, pageId });
-      }
       const readUrl = async (uid?: string): Promise<string> => {
         const url = extractJsonMessage(
           await sessionOperation.callTool("evaluate_script", {
@@ -360,7 +358,7 @@ export async function withChromeMcpTarget<T>(
       };
       const assertDocumentAllowed = async (uid?: string): Promise<string> => {
         const url = await readUrl(uid);
-        await assertUrlAllowed(url, params.signal);
+        await assertUrlAllowed?.(url, params.signal);
         params.signal?.throwIfAborted();
         // DNS admission can yield while page code navigates. The admitted URL
         // must still identify the committed document after that wait.
@@ -371,10 +369,26 @@ export async function withChromeMcpTarget<T>(
         }
         return url;
       };
-      await assertDocumentAllowed();
-      const result = await operation({ ...sessionOperation, pageId, assertDocumentAllowed });
-      await assertDocumentAllowed();
-      return result;
+      const target: ChromeMcpPinnedTarget = {
+        ...sessionOperation,
+        pageId,
+        ...(assertUrlAllowed ? { assertDocumentAllowed } : {}),
+      };
+      await target.assertDocumentAllowed?.();
+      const previousSnapshot = routing.snapshotsByTarget.get(params.targetId);
+      try {
+        const result = await operation(target);
+        await target.assertDocumentAllowed?.(target.capturedDocumentUid);
+        return result;
+      } catch (error) {
+        if (
+          target.capturedDocumentUid &&
+          routing.snapshotsByTarget.get(params.targetId) !== previousSnapshot
+        ) {
+          routing.snapshotsByTarget.delete(params.targetId);
+        }
+        throw error;
+      }
     },
   );
 }
