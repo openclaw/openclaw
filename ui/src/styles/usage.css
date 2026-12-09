@@ -293,6 +293,11 @@
   margin-left: auto;
 }
 
+.usage-query-spinner--hidden {
+  visibility: hidden;
+  animation: none;
+}
+
 .usage-filter-select,
 .usage-export-menu {
   position: relative;
@@ -365,7 +370,8 @@
 }
 
 .usage-value-picker__search > svg,
-.usage-filter-menu__query > svg {
+.usage-filter-menu__query > svg,
+.usage-filter-menu__query > .btn__spinner {
   flex: none;
   width: 14px;
   height: 14px;
