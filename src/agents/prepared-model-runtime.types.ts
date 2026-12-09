@@ -19,6 +19,10 @@ import type { PublishedModelCatalogOwnerCandidate } from "./prepared-model-catal
 import type { AuthStorage, AuthStorageData } from "./sessions/auth-storage.js";
 import type { ModelRegistry } from "./sessions/model-registry.js";
 
+export const PREPARED_MODEL_RUNTIME_LIFETIMES_KEY = Symbol.for(
+  "openclaw.preparedModelRuntimeLifetimes",
+);
+
 export type PreparedConfiguredRuntimeModel = Readonly<{
   provider: string;
   modelId: string;
@@ -37,8 +41,12 @@ export type PreparedModelRuntimeCatalogMode = "live" | "static";
 export type PreparedModelCatalogRefreshOptions = {
   refresh?: boolean;
   providerIds?: readonly string[];
+  /** Provider-backed attempts need provider evidence, not native harness inventory. */
+  includeNative?: boolean;
   /** Lifecycle publication renews changed providers; native harnesses wait for demand. */
   changedOnly?: boolean;
+  /** Replacement may resume declared native scopes, never probe unknown harnesses. */
+  requireNativeProviderOwnership?: boolean;
   /** Await acquisition instead of returning published rows after the foreground deadline. */
   wait?: boolean;
 };
@@ -95,6 +103,8 @@ export type PreparedModelRuntimeSnapshot = Omit<PublishedModelCatalogOwnerCandid
     allowGatewaySubagentBinding: boolean;
     /** Reads accepted inventory without scheduling discovery or expiry renewal. */
     readFullModelCatalog?: () => ModelCatalogSnapshot | undefined;
+    /** Explicit provider-scoped native discovery still running on this catalog owner. */
+    readPendingScopedNativeRefresh?: () => readonly string[] | undefined;
     /** Admission facts travel with run projections; never reread live inventory for a started turn. */
     capturedModelCatalog?: Readonly<{
       admitted: ModelCatalogSnapshot;
@@ -116,6 +126,8 @@ export type PreparedModelRuntimeSnapshot = Omit<PublishedModelCatalogOwnerCandid
     ) => Promise<ModelCatalogSnapshot>;
     /** Full static models for configured refs, resolved once at the lifecycle boundary. */
     configuredRuntimeModels: readonly PreparedConfiguredRuntimeModel[];
+    /** Configured fallback health routes, normalized once in the owning plugin generation. */
+    fallbackRateLimitModels?: ReadonlyMap<string, Model | undefined>;
     /** Exact logical IDs precede static equivalence within this policy generation. */
     findConfiguredRuntimeModel: (
       provider: string,
@@ -131,6 +143,7 @@ export type PreparedModelRuntimeSnapshot = Omit<PublishedModelCatalogOwnerCandid
     inlineProviderModels: readonly InlineModelEntry[];
     createStores: (
       publishedModels?: ReadonlyMap<string, readonly Model[]>,
+      selectedModel?: { provider: string; modelId: string },
     ) => PreparedModelRuntimeStores;
     /** Bounded metadata shared by runs; replacing the model/auth generation drops the memo. */
     routeModelResolutionMemo?: Map<string, Promise<Model>>;
@@ -142,6 +155,7 @@ export type PreparedReplyDispatchRuntime = Readonly<{
   agentDir: string;
   workspaceDir: string;
   config: OpenClawConfig;
+  readPolicyConfig?: () => OpenClawConfig;
   modelCatalog: ModelCatalogSnapshot;
   readFullModelCatalog?: () => ModelCatalogSnapshot | undefined;
   inboundPluginRegistry: PluginRegistry;
@@ -168,6 +182,8 @@ export type PreparedModelRuntimeInput = {
   env?: NodeJS.ProcessEnv;
   allowGatewaySubagentBinding?: boolean;
   runtimePluginSelections?: readonly AgentHarnessPluginSelection[];
+  /** Admission binding independent of the shared model/discovery cache identity. */
+  readPolicyConfig?: () => OpenClawConfig;
   config: OpenClawConfig;
 };
 

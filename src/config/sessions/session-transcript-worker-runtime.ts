@@ -5,9 +5,15 @@ import {
 } from "../../infra/sqlite-database-admission.js";
 import { getArtifactPreservingSqliteRead } from "../../infra/sqlite-snapshot-source.js";
 import type { DatabaseFileIdentity } from "../../infra/sqlite-worker-identity.js";
+import { estimateWorkerInputBytes } from "../../infra/worker-input-bytes.js";
 import { WorkerTaskError } from "../../infra/worker-task-pool.js";
 import type { WorkerTaskOptions, WorkerTaskResponse } from "../../infra/worker-task-pool.types.js";
 import { createSubsystemLogger } from "../../logging/subsystem.js";
+import {
+  assertAgentCreationClaimAliases,
+  captureAgentCreationClaim,
+  reserveAgentCreationClaimAdmission,
+} from "../../state/agent-creation-claim.js";
 import {
   captureAgentDatabaseAdmission,
   runWithAgentDatabaseReadAdmissionTurn,
@@ -64,6 +70,7 @@ function projectionTarget(input: SessionHistoryWorkerPreparedInput) {
     case "history-page":
       return input.request.kind === "active-accounting" ? input.target.transcript : undefined;
     case "transcript-hydration":
+    case "compaction-preparation":
     case "current-turn-entry":
     case "recent-active-events":
     case "latest-active-message":
@@ -174,7 +181,11 @@ export function retainSessionHistoryWorkerDatabase(
       receive,
       signal,
       onRequest,
-      { timeoutMs = 60_000, pointRead }: SessionHistoryWorkerRequestOptions = {},
+      {
+        timeoutMs = 60_000,
+        pointRead,
+        diagnosticOperation,
+      }: SessionHistoryWorkerRequestOptions = {},
     ) => {
       let retirement: Promise<void> | undefined;
       const preserveSourceArtifacts = isArtifactPreservingStateRead("agent", database.path);
@@ -196,6 +207,11 @@ export function retainSessionHistoryWorkerDatabase(
         aborters: owned.aborters,
       };
       const { lane: requestedLane, ...readOptions } = readAdmissionOptions;
+      assertAgentCreationClaimAliases(readOptions);
+      const creationClaim = captureAgentCreationClaim(readOptions);
+      if (creationClaim) {
+        reserveAgentCreationClaimAdmission(database, readOptions, () => owned.retire());
+      }
       const deadline = performance.now() + readRequest.timeoutMs;
       const remainingTime = () => {
         const remaining = deadline - performance.now();
@@ -273,6 +289,8 @@ export function retainSessionHistoryWorkerDatabase(
                 return requestLane.pool.run(
                   () => {
                     assertCurrent();
+                    assertAgentCreationClaimAliases(readOptions);
+                    creationClaim?.assertCurrent();
                     const cleanup = getAgentDeletionDatabaseCleanup(readOptions);
                     if (cleanup) {
                       cleanup.assertCurrentHost();
@@ -318,6 +336,7 @@ export function retainSessionHistoryWorkerDatabase(
                     return {
                       ...input,
                       database,
+                      creationClaim: creationClaim?.witness,
                       validation: validation?.validation,
                       readCustody: options.readCustody,
                       projectionReceipt:
@@ -336,10 +355,11 @@ export function retainSessionHistoryWorkerDatabase(
                     inputBytes:
                       inputBytes +
                       (validation?.inputBytes ?? 0) +
-                      (options.readCustody ? JSON.stringify(options.readCustody).length * 2 : 0),
+                      (options.readCustody ? estimateWorkerInputBytes(options.readCustody) : 0),
                     timeoutMs: remaining,
                     signal: requestSignal,
                     pointRead,
+                    diagnosticOperation,
                     onRequest: onRequest
                       ? (value, context) => {
                           const effect = (async () => {
@@ -372,6 +392,7 @@ export function retainSessionHistoryWorkerDatabase(
             );
           });
           await retirement;
+          creationClaim?.assertCurrent();
           const received =
             unwrapSessionTranscriptWorkerReply<SessionHistoryWorkerInput["kind"]>(reply);
           if (

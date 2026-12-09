@@ -1,6 +1,7 @@
 import path from "node:path";
+import { setTimeout as delay, setImmediate as yieldImmediate } from "node:timers/promises";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
-import { expect, it } from "vitest";
+import { expect, it, vi } from "vitest";
 import { formatSqliteSessionFileMarker } from "../config/sessions/legacy-sqlite-marker.js";
 import type { TranscriptEvent } from "../config/sessions/session-accessor.sqlite-contract.js";
 import {
@@ -14,8 +15,17 @@ import {
 } from "../config/sessions/session-message-cut-plan.js";
 import { createSessionTranscriptHeader } from "../config/sessions/transcript-header.js";
 import { selectBilledTranscriptEvents } from "./session-cost-usage-inherited.js";
+import { partitionUsageCostRollup } from "./session-cost-usage-partitions.js";
 import type { UsageCostRollupEntry } from "./session-cost-usage-rollup-codec.js";
-import { scanUsageCostRollupInWorker } from "./session-cost-usage-worker-refresh.js";
+import { scanMemoryUsageCostRollup } from "./session-cost-usage-rollup-scan.js";
+import {
+  createUsageCostTranscriptReader,
+  scanUsageCostRollupInWorker,
+} from "./session-cost-usage-worker-refresh.js";
+import { readThreadDiskReadBytes } from "./thread-disk-io.js";
+
+vi.mock("node:timers/promises", { spy: true });
+vi.mock("./thread-disk-io.js", { spy: true });
 
 const timestamp = Date.parse("2026-09-23T12:00:00.000Z");
 const fixtureCreatedAt = new Date(timestamp).toISOString();
@@ -61,6 +71,11 @@ async function scan(
   generation = "initial",
   readSequences?: number[],
   checkProgress?: () => void,
+  sqliteRollup: Parameters<typeof scanUsageCostRollupInWorker>[0]["sqliteRollup"] = {
+    kind: "exact",
+    startMs: Date.UTC(2026, 8, 23),
+    endMs: Date.UTC(2026, 8, 24) - 1,
+  },
 ) {
   const filePath = formatSqliteSessionFileMarker({
     agentId: "main",
@@ -79,6 +94,7 @@ async function scan(
       mtimeMs: timestamp,
     },
     previous,
+    sqliteRollup,
     pricingFingerprint: "synthetic-pricing",
     resolveCosts: async (pairs) => pairs.map(() => undefined),
     readGeneration: async () => generation,
@@ -107,6 +123,184 @@ function expectMeasured(entry: UsageCostRollupEntry, total: number) {
   expect(totals).toMatchObject({ totalTokens: total, totalCost: total, missingCostEntries: 0 });
   expect(totals).not.toHaveProperty("usageReport");
 }
+
+function createPacingReader(signal: AbortSignal, cooperativePacing = true) {
+  return createUsageCostTranscriptReader({
+    cooperativePacing,
+    target: () => {
+      throw new Error("Pacing must not acquire a database");
+    },
+    readStore: async (_agent, _store, read) => read(),
+    readFacts: () => undefined,
+    control: {
+      signal,
+      throwIfCancelled: () => signal.throwIfAborted(),
+      runNativeSection: async (run) => run(),
+    },
+    env: {},
+  });
+}
+
+it("yields resident stats without changing physical and fallback timer requests", async () => {
+  let now = 0;
+  const clock = vi.spyOn(performance, "now").mockImplementation(() => now);
+  const sleep = vi.mocked(delay);
+  const immediate = vi.mocked(yieldImmediate);
+  const accounting = vi.mocked(readThreadDiskReadBytes);
+  const signal = new AbortController().signal;
+  const mib = 1024 * 1024;
+  try {
+    await sleep.withImplementation(
+      async (ms = 0) => {
+        now += ms;
+      },
+      async () => {
+        accounting
+          .mockReturnValueOnce(0)
+          .mockReturnValueOnce(0)
+          .mockReturnValueOnce(8 * mib)
+          .mockReturnValueOnce(8 * mib + 1)
+          .mockReturnValueOnce(0) // accounting regressed
+          .mockReturnValueOnce(undefined)
+          .mockReturnValueOnce(0) // a single valid sample does not establish a delta
+          .mockReturnValueOnce(0);
+        const reader = createPacingReader(signal);
+        sleep.mockClear();
+        immediate.mockClear();
+        for (let page = 0; page < 6; page++) {
+          const startedAt = now;
+          now += 0.25;
+          await reader.yieldRead(mib, startedAt, "stats");
+        }
+        await reader.yieldRead(mib, now);
+        expect(immediate.mock.calls).toEqual([[undefined, { signal }]]);
+        expect(sleep.mock.calls).toEqual(
+          [499.75, 62.25, 62.25, 62.25, 62.25, 62.5].map((ms) => [ms, undefined, { signal }]),
+        );
+      },
+    );
+  } finally {
+    accounting.mockReset();
+    clock.mockRestore();
+  }
+});
+
+it("accumulates resident payload debt below one millisecond and settles it without idle credit", async () => {
+  let now = 0;
+  const clock = vi.spyOn(performance, "now").mockImplementation(() => now);
+  const sleep = vi.mocked(delay);
+  const immediate = vi.mocked(yieldImmediate);
+  const accounting = vi.mocked(readThreadDiskReadBytes);
+  const signal = new AbortController().signal;
+  try {
+    await sleep.withImplementation(
+      async (ms = 1) => {
+        // Node truncates a fractional timeout; the fractional budget must survive.
+        now += Math.floor(ms);
+      },
+      async () => {
+        accounting.mockReturnValue(0);
+        const reader = createPacingReader(signal);
+        sleep.mockClear();
+        immediate.mockClear();
+        for (let page = 0; page < 4; page++) {
+          await reader.yieldRead(8 * 1024, now);
+        }
+        expect(immediate).toHaveBeenCalledTimes(3);
+        expect(sleep.mock.calls).toEqual([[1.46484375, undefined, { signal }]]);
+        await reader.settleReadPacing();
+        expect(now).toBe(2);
+        expect(sleep).toHaveBeenLastCalledWith(1, undefined, { signal });
+        await reader.settleReadPacing();
+        expect(sleep).toHaveBeenCalledTimes(2);
+        now += 100;
+        await reader.yieldRead(32 * 1024, now);
+        expect(sleep).toHaveBeenLastCalledWith(1.953125, undefined, { signal });
+      },
+    );
+  } finally {
+    accounting.mockReset();
+    clock.mockRestore();
+  }
+});
+
+it.each(["physical", "unknown"])(
+  "does not credit time owed to a resident page against %s I/O",
+  async (accountingKind) => {
+    let now = 0;
+    const clock = vi.spyOn(performance, "now").mockImplementation(() => now);
+    const sleep = vi.mocked(delay);
+    const accounting = vi.mocked(readThreadDiskReadBytes);
+    const signal = new AbortController().signal;
+    const mib = 1024 * 1024;
+    try {
+      await sleep.withImplementation(
+        async (ms = 0) => {
+          now += ms;
+        },
+        async () => {
+          accounting.mockReturnValueOnce(0).mockReturnValueOnce(0);
+          accounting.mockReturnValueOnce(accountingKind === "physical" ? mib : undefined);
+          const reader = createPacingReader(signal);
+          sleep.mockClear();
+          await reader.yieldRead(8 * 1024, now); // 0.48828125 ms of resident budget
+          const startedAt = now;
+          now += 0.25;
+          await reader.yieldRead(mib, startedAt);
+          await reader.settleReadPacing();
+          expect(sleep.mock.calls).toEqual([[62.73828125, undefined, { signal }]]);
+        },
+      );
+    } finally {
+      accounting.mockReset();
+      clock.mockRestore();
+    }
+  },
+);
+
+it("keeps the per-page timer for report readers", async () => {
+  const clock = vi.spyOn(performance, "now").mockReturnValue(0);
+  const accounting = vi.mocked(readThreadDiskReadBytes).mockReturnValue(0);
+  const signal = new AbortController().signal;
+  const sleep = vi.mocked(delay);
+  const immediate = vi.mocked(yieldImmediate);
+  try {
+    await sleep.withImplementation(
+      async () => undefined,
+      async () => {
+        const reader = createPacingReader(signal, false);
+        sleep.mockClear();
+        immediate.mockClear();
+        await reader.yieldRead(1024 * 1024, 0, "stats");
+        await reader.yieldRead(8 * 1024, 0);
+        await reader.settleReadPacing();
+        expect(sleep.mock.calls).toEqual([
+          [1, undefined, { signal }],
+          [1, undefined, { signal }],
+        ]);
+        expect(immediate).not.toHaveBeenCalled();
+      },
+    );
+  } finally {
+    accounting.mockReset();
+    clock.mockRestore();
+  }
+});
+
+it("lets foreground work cancel a resident page before the worker can take another read", async () => {
+  const accounting = vi.mocked(readThreadDiskReadBytes).mockReturnValue(0);
+  const controller = new AbortController();
+  const reader = createPacingReader(controller.signal);
+  const callback = setImmediate(() => controller.abort());
+  try {
+    await expect(reader.yieldRead(64 * 1024, performance.now(), "stats")).rejects.toMatchObject({
+      name: "AbortError",
+    });
+  } finally {
+    clearImmediate(callback);
+    accounting.mockReset();
+  }
+});
 
 it("stops reading subsequent transcript pages when its owner cancels", async () => {
   const reason = new Error("usage client disconnected");
@@ -433,6 +627,99 @@ it.each(timingCases)(
   },
 );
 
+it.each([
+  [
+    "duplicate cycle makes the canonical no-control fallback file-ordered",
+    [u("user", null, 0), a("dup", "user", 1), a("follower", "dup", 2), a("dup", "follower", 3)],
+  ],
+  [
+    "an invalid leaf stays transparent and untimestamped users shadow older turns",
+    [
+      u("user", null, 0),
+      a("root", "user", 1),
+      { type: "leaf", id: "invalid", parentId: "root", targetId: "missing", ...cut },
+      { type: "opaque", id: "opaque", parentId: "invalid" },
+      { ...userEvent("untimed", "opaque"), timestamp: undefined },
+      a("displaced", "untimed", 3),
+      leafRow("displaced", "root"),
+      a("resumed", "root", 4),
+    ],
+  ],
+  [
+    "a copied rewrite masks prior usage before inherited paths are removed",
+    [
+      { type: "session", inheritedThrough: ["replacement"] },
+      u("user", null, 0),
+      a("old", "user", 1),
+      { ...a("replacement", "user", 2), supersedesEntryId: "old" },
+      leafRow("replacement", "old"),
+      a("former", "old", 3),
+      { type: "reset", id: "reset", parentId: null },
+      { type: "leaf", id: "rewind", parentId: "reset", targetId: "old", ...cut },
+      a("new", "reset", 4),
+    ],
+  ],
+] satisfies Array<[string, Record<string, unknown>[]]>)(
+  "matches resident navigation: %s",
+  async (_name, events) => {
+    const rows = events.map((event, seq) => ({ seq, event }));
+    const durable = await scan(rows);
+    const resident = await scanMemoryUsageCostRollup({
+      file: { filePath: "memory", sourcePath: "memory", kind: "sqlite", size: 0, mtimeMs: 0 },
+      events: rows.map(({ seq, event }) => ({ seq, eventJson: JSON.stringify(event) })),
+      pricingFingerprint: "synthetic-pricing",
+      resolveCosts: async (pairs) => pairs.map(() => undefined),
+    });
+    expect(durable.rollup).toEqual(resident.rollup);
+    expect(durable.countedRecords).toBe(resident.countedRecords);
+    expect(durable.parsedRecords).toBe(resident.parsedRecords);
+    expect(durable.checkpoint).toMatchObject({
+      anchorHash: resident.checkpoint.anchorHash,
+      ...(resident.checkpoint.kind === "sqlite" && resident.checkpoint.visibleLeafId
+        ? { visibleLeafId: resident.checkpoint.visibleLeafId }
+        : {}),
+    });
+  },
+);
+
+it("folds same-millisecond replies before chronological quarter merge, including append", async () => {
+  const quarterMode = { kind: "quarters" } as const;
+  const series = [
+    u("user", null, 0),
+    ...Array.from({ length: 65 }, (_, i) => ({
+      ...a("reply-" + i, i === 0 ? "user" : "reply-" + (i - 1), i % 3),
+      message: { ...a("", "", 0).message, durationMs: (i * 37) % 65 },
+    })),
+  ].map((event, seq) => ({ seq, event }));
+  const prior = await scan(
+    series.slice(0, 40),
+    undefined,
+    "initial",
+    undefined,
+    undefined,
+    quarterMode,
+  );
+  const expectedAppend = await scan(series, structuredClone(prior));
+  const expectedFull = await scan(series);
+  const appendedQuarters = await scan(series, prior, "initial", undefined, undefined, quarterMode);
+  const full = await scan(series, undefined, "initial", undefined, undefined, quarterMode);
+  expect(Object.keys(full.rollup.buckets)).toEqual([String(timestamp)]);
+  expect(partitionUsageCostRollup(full).partitions).toEqual(
+    partitionUsageCostRollup(expectedFull).partitions,
+  );
+  expect(partitionUsageCostRollup(appendedQuarters).partitions).toEqual(
+    partitionUsageCostRollup(expectedAppend).partitions,
+  );
+  const exact = await scan(series, undefined, "initial", undefined, undefined, {
+    kind: "exact",
+    startMs: timestamp + 1_000,
+    endMs: timestamp + 1_000,
+  });
+  expect(exact.rollup.buckets).toEqual({
+    [timestamp + 1_000]: expectedFull.rollup.buckets[String(timestamp + 1_000)],
+  });
+});
+
 // A transcript without navigation ids is one flat branch, as its legacy appender
 // wrote it: the first scan keeps the user turn its appended reply measures from.
 it("times an appended reply against a flat transcript's cursor", async () => {
@@ -441,4 +728,18 @@ it("times an appended reply against a flat transcript's cursor", async () => {
   expect(first.rollup.lastUserTimestamp).toBe(timestamp);
   const tail = [...flat, { seq: 1, event: stamp(makeRow(1, "a1", null, 1).event, 2) }];
   expect(latencySamples(await scan(tail, first))).toEqual([2_000]);
+
+  const replyTime = timestamp + 2_000;
+  const flatReply = stamp({ type: "message", message: makeRow(1, "a1", null, 1).event.message }, 2);
+  const exact = await scan(
+    [...flat, { seq: 1, event: flatReply }],
+    undefined,
+    "initial",
+    undefined,
+    undefined,
+    { kind: "exact", startMs: replyTime, endMs: replyTime },
+  );
+  expect(Object.keys(exact.rollup.buckets)).toEqual([String(replyTime)]);
+  expect(latencySamples(exact)).toEqual([2_000]);
+  expect(exact.rollup.lastUserTimestamp).toBe(timestamp);
 });

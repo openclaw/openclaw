@@ -6,6 +6,7 @@ import {
 } from "../../../context-engine/host-compat.js";
 import { resolveContextEngineOwnerPluginId } from "../../../context-engine/registry.js";
 import { resolveDiagnosticModelContentCapturePolicy } from "../../../infra/diagnostic-llm-content.js";
+import { markReplyRunStep } from "../../../sessions/session-controller.watchdog-step.js";
 import { runWithAsyncWorkResources } from "../../../shared/async-work-resources.js";
 import { getAsyncWorkSignal } from "../../../shared/async-work-scope.js";
 import { createStageTimingTracker } from "../../../shared/stage-timing.js";
@@ -25,6 +26,7 @@ import {
   projectAgentRunAttemptTerminal,
 } from "../../agent-run-terminal-outcome.js";
 import { resolveAgentDir } from "../../agent-scope.js";
+import { waitForInFlightExec } from "../../bash-process-control.js";
 import { captureAgentPluginRuntimeRefresh } from "../../plugin-runtime-refresh.js";
 import { recordAgentCleanupFailure, runOwnedAgentCleanup } from "../../run-cleanup-timeout.js";
 import { withRuntimeToolSchemaQuarantine } from "../../tool-schema-quarantine.js";
@@ -67,6 +69,7 @@ import { prepareEmbeddedAttemptToolBase } from "./attempt-tool-prepare.js";
 import { prepareEmbeddedAttemptTranscriptLifecycle } from "./attempt-transcript-lifecycle-prepare.js";
 import { resolveFinalMessageRawText } from "./helpers.js";
 import type { EmbeddedRunAttemptInternalParams } from "./internal-params.js";
+import { prepareMemoryFlushPrefix } from "./memory-flush-prefix.js";
 import { measureEmbeddedAgentPreparation } from "./preparation-timing.js";
 import type {
   EmbeddedAttemptExecutionState,
@@ -161,8 +164,9 @@ async function runEmbeddedAttemptOwned(
   let toolSearchCatalogExecutor: ToolSearchCatalogToolExecutor | undefined;
   let unsubscribeYieldTurnEnd: (() => void) | undefined;
   const sessionResources = createEmbeddedAttemptSessionResources(runAbortController.signal);
-  const cleanupStep = (step: string, cleanup: () => Promise<void>) =>
-    runOwnedAgentCleanup({
+  const cleanupStep = (step: string, cleanup: () => Promise<void>) => {
+    markReplyRunStep(params.replyOperation, step);
+    return runOwnedAgentCleanup({
       runId: params.runId,
       sessionId: params.sessionId,
       oneShotCliRun: params.oneShotCliRun,
@@ -170,6 +174,7 @@ async function runEmbeddedAttemptOwned(
       cleanup,
       log,
     });
+  };
   const cleanupEmbeddedPrepResourcesAfterEarlyExit = async () => {
     if (toolSearchCatalogApplied) {
       clearToolSearchCatalog({ catalogRef: toolSearchCatalogRef });
@@ -274,10 +279,14 @@ async function runEmbeddedAttemptOwned(
       }
       return toolSearchCatalogExecutor(toolParams);
     };
+    const flush =
+      params.trigger === "memory" && !isRawModelRun
+        ? prepareMemoryFlushPrefix(params, sessionAgentId)
+        : undefined;
     const preparedToolBase = await prepare("attempt.tool-base", () =>
       prepareEmbeddedAttemptToolBase({
         agentDir,
-        attempt: params,
+        attempt: flush ? { ...params, ...flush } : params,
         setup,
         markCoreToolStage: (name) => corePluginToolStages.mark(name),
         onYield: (message, acknowledgment, messageWaitRegistered, options) => {
@@ -289,6 +298,8 @@ async function runEmbeddedAttemptOwned(
           yieldAcknowledgment = acknowledgment;
           yieldMessageWaitRegistered = messageWaitRegistered;
           yieldResumesInPlace = options?.resumesInPlace === true;
+          // An armed command still resumes the chat if a later yield of this turn arms none.
+          yieldExecWakeArmed ||= options?.execWakeArmed === true;
           if (options?.terminal) {
             runAbortController.abort(options.terminal);
             abortTerminalYield?.(options.terminal);
@@ -309,10 +320,20 @@ async function runEmbeddedAttemptOwned(
     const {
       codeModeControlsEnabledForRun,
       toolSearchControlsEnabledForRun,
+      toolSearchConfig,
       toolSearchRuntimeConfig,
       toolsEnabled,
       toolsRaw,
     } = preparedToolBase;
+    // A direct-only (or Code Mode) pin must list every surviving flush tool. Check
+    // the built tools: a write-only policy need not have a pinned read declaration.
+    if (
+      flush &&
+      (toolSearchControlsEnabledForRun ||
+        toolsRaw.every((tool) => flush.memoryFlushPin.tools.some((pin) => pin.name === tool.name)))
+    ) {
+      params = { ...params, ...flush };
+    }
     releasePreparedTools = preparedToolBase.releaseTools;
     prepStages.mark("core-plugin-tools");
     emitCorePluginToolStageSummary("core-plugin-tools", corePluginToolStages.snapshot());
@@ -331,6 +352,7 @@ async function runEmbeddedAttemptOwned(
     let yieldAcknowledgment: string | undefined;
     let yieldMessageWaitRegistered: boolean | undefined;
     let yieldResumesInPlace = false;
+    let yieldExecWakeArmed = false;
     let yieldAbortSettled: Promise<void> | null = null;
     let abortTerminalYield: ((reason: unknown) => void) | undefined;
     const preparedBundleTools = await prepare("attempt.bundle-tools", () =>
@@ -379,10 +401,12 @@ async function runEmbeddedAttemptOwned(
       getUsageRanking: () =>
         | import("../../tool-usage-ranking.js").ToolUsageRankingSnapshot
         | undefined,
+      supportsTurnInstructionReferences: boolean | undefined,
     ) =>
       prepare("attempt.system-prompt", () =>
         prepareEmbeddedAttemptSystemPrompt({
           getUsageRanking,
+          supportsTurnInstructionReferences,
           activeContextEngine,
           attempt: params,
           setup,
@@ -398,6 +422,7 @@ async function runEmbeddedAttemptOwned(
           toolSearchDirectoryEnabled:
             toolSearchControlsEnabledForRun && toolSearch.catalogRegistered,
           deferredToolsDirectlyCallable: deferredDirectoryToolsCallable,
+          toolSearchConfig,
           toolSearchRuntimeConfig,
         }),
       );
@@ -467,6 +492,7 @@ async function runEmbeddedAttemptOwned(
                 yieldMessage = null;
                 yieldAcknowledgment = undefined;
                 yieldMessageWaitRegistered = undefined;
+                yieldExecWakeArmed = false;
                 return;
               }
               // Keep sibling execution and authority live until their results settle.
@@ -553,6 +579,7 @@ async function runEmbeddedAttemptOwned(
             yieldMessage,
             yieldAcknowledgment,
             yieldMessageWaitRegistered,
+            yieldExecWakeArmed,
           }),
           setToolSearchCatalogExecutor: (executor) => {
             toolSearchCatalogExecutor = executor;
@@ -655,6 +682,9 @@ async function runEmbeddedAttemptOwned(
     const releaseTools = async () => {
       const cleanupReason = resolveCleanupReason();
       try {
+        if (params.oneShotCliRun && cleanupReason === "completion") {
+          await waitForInFlightExec(params.sessionKey?.trim() || params.sessionId);
+        }
         await cleanupStep("embedded-registered-resources", async () => {
           try {
             await releasePreparedTools?.(cleanupReason);

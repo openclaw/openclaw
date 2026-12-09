@@ -33,6 +33,17 @@ the crate's sources and build inputs. Run it again after pulling native changes.
 It is opt-in: `pnpm build` does not compile Rust. Restart your source Gateway
 after building to use the binding.
 
+Git prepared-release updates reuse a current host binary from the serving
+worktree or original checkout when the native crate matches. If the update needs
+to rebuild the binding, Rust and the native build tools must be available to the
+updater. If that build fails, the update stops before switching releases and the
+current Gateway keeps running. Check the build error, fix the toolchain, and retry.
+Updates do not build iroh on checkouts without a local host binary.
+
+If the Gateway already serves from a prepared release and the binding is missing,
+run `pnpm build:iroh` in that release's `openclaw` directory, not in the original
+checkout. Then restart the Gateway.
+
 An installed build without the transport cannot enable OpenClaw ID remote access;
 the Gateway keeps running and other access methods remain available.
 
@@ -129,6 +140,11 @@ keeps its own authentication and permissions:
   OpenClaw ID owner device, not merely to any proxy-authenticated administrator.
   Recovery-kit secrets are generated and exported in the browser, not downloaded
   from the Gateway.
+
+**Settings → Profile → Identity** shows the OpenClaw ID linked to your personal
+profile, including when you connect through the OpenClaw ID tunnel. Reading that
+saved link does not enable linking or unlinking over the tunnel; use a personal
+sign-in such as Tailscale to change the link.
 
 **Removing someone in People revokes their OpenClaw ID access only.** It closes
 their OpenClaw ID connections, cancels their active or queued runs from those
@@ -356,11 +372,19 @@ invokes the exact command an operator configures. Resolved edge-auth headers are
 sent only when the target matches the configured `gateway.remote.url` scope,
 only over `wss://`, and never across redirects.
 
+When the Gateway uses [trusted-proxy auth](/gateway/trusted-proxy-auth), the
+proxy identity authenticates these connections, so a CLI or TUI behind it needs
+no Gateway token or password: its first `openclaw tui` connection sends a device
+pairing request for an administrator to approve. The approved device grant
+limits that device; no named operator role (`gateway.roles.default`) is needed.
+A Gateway on token or password auth still requires that credential; edgeAuth
+only gets the connection through the proxy.
+
 ## Credential precedence
 
 Gateway credential resolution follows one shared contract across call/check/status paths and Discord exec-approval monitoring. Node-host uses the same contract with one local-mode exception (it ignores `gateway.remote.*`).
 
-- Explicit credentials (`--token`, `--password`, or a tool's `gatewayToken`) always win on call paths that accept explicit auth.
+- Explicit credentials (`--token` or `--password`) always win on call paths that accept explicit auth. Agent tools take no per-call URL or credential; they always use the configured connection.
 - URL override safety:
   - CLI `--url` never reuses implicit config/env credentials.
   - Env `OPENCLAW_GATEWAY_URL` may use env credentials only (`OPENCLAW_GATEWAY_TOKEN` / `OPENCLAW_GATEWAY_PASSWORD`).

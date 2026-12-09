@@ -1,22 +1,17 @@
 import { resolveSessionRuntimeOverrideForProvider } from "../../agents/session-runtime-compat.js";
-import { resolveCronRuntimeSessionEntry } from "../inference-binding.js";
 import { resolveCronCandidateExecution } from "./candidate-execution.js";
 import { isCliProvider } from "./run-execution.runtime.js";
 import type { CronRunExecutionParams } from "./run-execution.types.js";
 import { resolveEffectiveAgentRuntime } from "./run.runtime.js";
 
-/** Resolves a candidate's runtime override from the job's captured runtime or its cron session. */
+/** Resolves a candidate's runtime override from its cron session. */
 export function createCronRuntimeOverrideResolver(
-  params: Pick<CronRunExecutionParams, "cfgWithAgentDefaults" | "cronSession" | "job">,
+  params: Pick<CronRunExecutionParams, "cfgWithAgentDefaults" | "cronSession">,
 ) {
   return (provider: string) =>
     resolveSessionRuntimeOverrideForProvider({
       provider,
-      entry: resolveCronRuntimeSessionEntry(
-        params.job.inferenceBinding,
-        params.cronSession.sessionEntry,
-        provider,
-      ),
+      entry: params.cronSession.sessionEntry,
       cfg: params.cfgWithAgentDefaults,
     });
 }
@@ -25,7 +20,7 @@ export function createCronRuntimeOverrideResolver(
 export function createCronCandidateExecutionResolver(
   params: Pick<
     CronRunExecutionParams,
-    "cfgWithAgentDefaults" | "agentId" | "runSessionKey" | "cronSession" | "job"
+    "cfgWithAgentDefaults" | "agentId" | "runSessionKey" | "cronSession"
   >,
 ) {
   return (provider: string, model: string, sessionRuntimeOverride: string | undefined) =>
@@ -37,12 +32,7 @@ export function createCronCandidateExecutionResolver(
         model,
         sessionRuntimeOverride,
         sessionKey: params.runSessionKey,
-        // A captured runtime stands in for the override copied into the cron session entry.
-        sessionEntry: resolveCronRuntimeSessionEntry(
-          params.job.inferenceBinding,
-          params.cronSession.sessionEntry,
-          provider,
-        ),
+        sessionEntry: params.cronSession.sessionEntry,
       },
       { isCliProvider, resolveEffectiveAgentRuntime },
     );

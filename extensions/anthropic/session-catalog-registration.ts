@@ -12,6 +12,7 @@ import type {
 } from "openclaw/plugin-sdk/plugin-entry";
 import type { SessionCatalogProvider } from "openclaw/plugin-sdk/session-catalog";
 import { CLAUDE_CLI_BACKEND_ID, CLAUDE_CLI_ROUTE_PROBE_MODEL_IDS } from "./cli-constants.js";
+import { CLAUDE_LOCAL_SESSION_HOST_ID } from "./session-catalog-adoption.js";
 import { resolveClaudeTerminalExecutable } from "./session-catalog-executable.js";
 import { resolveClaudeCatalogHomeDir } from "./session-catalog-home.js";
 import {
@@ -66,7 +67,9 @@ function registerClaudeSessionCatalog(api: OpenClawPluginApi): void {
   const provider: SessionCatalogProvider = {
     id: "claude",
     label: "Claude Code",
+    sessionEntryScope: { pluginOwnerId: api.id, cliBackend: CLAUDE_CLI_BACKEND_ID },
     supportsProcessHomeIsolation: true,
+    automaticExportHosts: () => [CLAUDE_LOCAL_SESSION_HOST_ID],
     resolveCreateSession: ({ agentId }) =>
       api.runtime.agent.resolveSessionCatalogCreateTarget({
         config: currentConfig(api),
@@ -75,7 +78,18 @@ function registerClaudeSessionCatalog(api: OpenClawPluginApi): void {
         modelIds: CLAUDE_CLI_ROUTE_PROBE_MODEL_IDS,
         agentRuntime: CLAUDE_CLI_BACKEND_ID,
       }),
-    list: async (query) => await (await loadCatalogRuntime()).list(query),
+    list: async (query) => {
+      const source = query.exportSource;
+      if (
+        source &&
+        (source.hostId !== CLAUDE_LOCAL_SESSION_HOST_ID ||
+          (query.hostIds && !query.hostIds.includes(source.hostId)))
+      ) {
+        return [];
+      }
+      const runtime = await loadCatalogRuntime();
+      return runtime.list(source ? { ...query, hostIds: [source.hostId] } : query);
+    },
     read: async (request) => await (await loadCatalogRuntime()).read(request),
     continueSession: async (request) => await (await loadCatalogRuntime()).continueSession(request),
     startTerminalSession: async (request) =>

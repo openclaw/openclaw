@@ -90,7 +90,7 @@ const JSON_TRUNCATION_MAX_OBJECT_FIELDS = 64;
 const JSON_TRUNCATION_MAX_DEPTH = 8;
 // Masking can shorten a value, so JSON a little over the attribute budget may still
 // fit once redacted. Far past it, redacting the whole serialization only to learn it
-// is too large dominated content capture (#158116); such a value moves on to the next
+// is too large dominated content capture; such a value moves on to the next
 // truncation candidate instead, whose strings are each redacted before truncation.
 const MAX_OTEL_REDACTED_JSON_CANDIDATE_CHARS = 4 * MAX_OTEL_CONTENT_ATTRIBUTE_CHARS;
 

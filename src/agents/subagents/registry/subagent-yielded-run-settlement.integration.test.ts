@@ -198,7 +198,7 @@ describe("yielded run settlement", () => {
   };
   const settleCollector = async (
     outcome: SubagentRunRecord["execution"]["outcome"],
-    transcript: Parameters<typeof writeYieldedTranscript> = [],
+    transcript: Parameters<typeof writeYieldedTranscript>,
   ) => {
     freezeTime();
     await writeYieldedTranscript(...transcript);
@@ -272,11 +272,15 @@ describe("yielded run settlement", () => {
         hasPendingWork: () => false,
       });
       await mutateSubagentRuns([runId], (rows) => {
-        const paused = { ...rows.get(runId)! };
+        const paused = { ...rows.get(runId)!, createdAt: T0 - MINUTE_MS };
         if (requesterState === "descendants-lost") {
           delete paused.waitForMessage;
         }
         markSubagentRunPausedAfterYield({ entry: paused, endedAt: T0 });
+        paused.execution = {
+          ...paused.execution,
+          lifecycleGeneration: "previous-gateway",
+        };
         return { value: undefined, postimages: new Map([[runId, paused]]) };
       });
       // Restore rows without reviving old execution or completion authority.
@@ -311,6 +315,15 @@ describe("yielded run settlement", () => {
         await fixture.settle();
       }
       await sweep();
+      if (requesterState === "descendants-lost" && expectsCompletionMessage) {
+        // Fresh requester custody owns the completion notice; a retired process cannot send it.
+        expect(persisted(runId)?.pauseReason).toBe("sessions_yield");
+        expect(loadSessionEntry(child)?.lifecycleRunId).toBe(runId);
+        subagentRuns.delete(runId);
+        subagentRuns.set(runId, { ...restored });
+        expect(subagentRuns.isCompletionAuthorityRetired(subagentRuns.get(runId)!)).toBe(false);
+        await sweep();
+      }
       const result = persisted(runId);
       const session = loadSessionEntry(child);
       expect(session?.activeWriterRunId).toBe(runId);

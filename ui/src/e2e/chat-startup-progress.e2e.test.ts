@@ -200,7 +200,7 @@ suite.define(() => {
           toolCallId: "synthetic-exec",
         },
       });
-      const tool = page.locator(".chat-tool-msg-summary", { hasText: "pwd" });
+      const tool = page.locator(".chat-thread .chat-tool-disclosure__content", { hasText: "pwd" });
       const working = page.locator('.chat-working-indicator[role="status"]');
       await expect.poll(() => tool.count()).toBe(1);
       await expect.poll(() => working.textContent()).toContain("Waiting for approval");
@@ -214,6 +214,8 @@ suite.define(() => {
         );
       }
       await gateway.resolveDeferred("chat.send", { status: "started", runId });
+      await page.getByRole("button", { name: "Stop", exact: true }).waitFor();
+      expect(await tool.isVisible()).toBe(true);
       if (capture) {
         await writeFile(
           path.join(proofDir, "preack-adopted.png"),
@@ -335,9 +337,9 @@ suite.define(() => {
         environmentId: "worker:synthetic",
         providerId: "crabbox",
         generation: 1,
-        createdAtMs: 1,
-        updatedAtMs: 1,
-        stateChangedAtMs: 1,
+        createdAtMs: startedAt,
+        updatedAtMs: startedAt,
+        stateChangedAtMs: startedAt,
       },
     };
     const gateway = await installMockGateway(page, {
@@ -378,6 +380,24 @@ suite.define(() => {
       const states: Array<[WorkerEnvironmentStartStatus, string, string]> = [
         [{ mode: "snapshot" }, "Starting from snapshot", "01-snapshot.png"],
         [
+          { mode: "snapshot", startupPhase: "allocating" },
+          "Allocating cloud device",
+          "allocating.png",
+        ],
+        [{ mode: "snapshot", startupPhase: "booting" }, "Booting cloud device", "booting.png"],
+        [
+          { mode: "snapshot", startupPhase: "preparing-repository" },
+          "Preparing repository",
+          "repository.png",
+        ],
+        [
+          { mode: "snapshot", startupPhase: "enrolling" },
+          "Enrolling cloud device",
+          "enrolling.png",
+        ],
+        [{ mode: "snapshot", startupPhase: "starting" }, "Starting", "starting.png"],
+        [{ mode: "snapshot", startupPhase: "saving" }, "Saving snapshot", "saving.png"],
+        [
           { mode: "cold", reason: "no-snapshot-yet", phase: "preparing" },
           "Preparing cloud environment",
           "02-preparing.png",
@@ -388,9 +408,7 @@ suite.define(() => {
           "03-saving.png",
         ],
       ];
-      let revision = 1;
       for (const [startStatus, label, fileName] of states) {
-        revision += 1;
         const now = await page.evaluate(() => Date.now());
         session.updatedAt = now;
         session.snapshotAt = now;
@@ -399,9 +417,9 @@ suite.define(() => {
           environmentId: "worker:synthetic",
           providerId: "crabbox",
           generation: 1,
-          createdAtMs: 1,
-          updatedAtMs: revision,
-          stateChangedAtMs: revision,
+          createdAtMs: startedAt,
+          updatedAtMs: now,
+          stateChangedAtMs: startedAt,
           startStatus,
         };
         await gateway.setSessionsListResponse({ sessions: [session], count: 1, ts: now });

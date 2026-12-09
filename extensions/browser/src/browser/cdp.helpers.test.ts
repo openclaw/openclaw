@@ -56,7 +56,7 @@ import { BrowserCdpEndpointBlockedError } from "./errors.js";
 
 type OwnershipOptions = Partial<Parameters<typeof resolveCdpTabOwnership>[0]>;
 const ownership = (options: OwnershipOptions = {}) =>
-  resolveCdpTabOwnership({ ...remoteOwnership, ...options });
+  resolveCdpTabOwnership({ ssrfPolicy: {}, ...remoteOwnership, ...options });
 
 const remoteOwnership = {
   profileName: "remote",
@@ -247,15 +247,53 @@ it("rejects Chrome MCP explicit CDP URL profiles after default CDP scoping", () 
   );
 });
 
-const ownershipParams = { cdpUrl: "https://browser.example" };
+it("fetches remote CDP discovery under the strict default when the caller has no policy", async () => {
+  const release = mockVersion("ws://203.0.113.5:9222/devtools/browser/BROWSER-1");
+  await fetchJson("http://203.0.113.5:9222/json/version");
+  // The guard follows discovery redirects only where this policy allows.
+  expect(mocks.fetch.mock.calls.at(-1)?.[0]?.policy).toStrictEqual({});
+  expect(release).toHaveBeenCalledOnce();
+});
+
+it("refuses a discovered endpoint outside the configured authority when the caller has no policy", async () => {
+  await expect(
+    assertCdpEndpointAllowed("ws://127.0.0.1:19690/devtools/browser/BROWSER-1", undefined, {
+      source: "discovered",
+      configuredUrl: "http://203.0.113.5:9222",
+    }),
+  ).rejects.toBeInstanceOf(BrowserCdpEndpointBlockedError);
+});
+
+it("keeps a mapped local CDP port reachable whatever the page policy blocks", async () => {
+  const profile = createProfile({
+    ...localCdp,
+    cdpUrl: "http://127.0.0.1:32768",
+    attachOnly: true,
+  });
+  const policy = resolveCdpReachabilityPolicy(profile, {
+    dangerouslyAllowPrivateNetwork: false,
+    blockedHostnames: ["127.0.0.1"],
+  });
+  await expect(assertCdpEndpointAllowed(profile.cdpUrl, policy)).resolves.toMatchObject({
+    hostname: "127.0.0.1",
+  });
+  await expect(
+    assertCdpEndpointAllowed("ws://127.0.0.1:9222/devtools/browser/BROWSER-1", policy, {
+      source: "discovered",
+      configuredUrl: profile.cdpUrl,
+    }),
+  ).resolves.toMatchObject({ hostname: "127.0.0.1" });
+});
+
+const ownershipParams = { cdpUrl: "https://93.184.216.34" };
 
 it("ignores rotated endpoint credentials", async () => {
   async function resolve(value: string) {
     mockVersion(
-      `wss://fixture-user:${value}@browser.example/devtools/browser/BROWSER-1?auth=${value}`,
+      `wss://fixture-user:${value}@93.184.216.34/devtools/browser/BROWSER-1?auth=${value}`,
     );
     return ownership({
-      cdpUrl: `https://fixture-user:${value}@browser.example?auth=${value}`,
+      cdpUrl: `https://fixture-user:${value}@93.184.216.34?auth=${value}`,
     });
   }
   const first = await resolve("fixture-value-a-with-more-than-eighteen-characters");
@@ -265,13 +303,13 @@ it("ignores rotated endpoint credentials", async () => {
 });
 
 it("refuses provider paths that may embed credentials", async () => {
-  mockVersion("wss://browser.example/session/fixture-value/devtools/browser/BROWSER-1");
+  mockVersion("wss://93.184.216.34/session/fixture-value/devtools/browser/BROWSER-1");
   const unavailable = { status: "non-durable", reason: "browser-identity-unavailable" };
   await expect(ownership(ownershipParams)).resolves.toEqual(unavailable);
-  mockVersion("wss://browser.example/devtools/browser/BROWSER-1");
+  mockVersion("wss://93.184.216.34/devtools/browser/BROWSER-1");
   await expect(
     ownership({
-      cdpUrl: `https://browser.example/session/${"fixture-path-segment-".repeat(4)}`,
+      cdpUrl: `https://93.184.216.34/session/${"fixture-path-segment-".repeat(4)}`,
     }),
   ).resolves.toEqual(unavailable);
 });

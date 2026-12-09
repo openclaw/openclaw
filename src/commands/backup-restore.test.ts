@@ -3,8 +3,9 @@ import { randomBytes } from "node:crypto";
 import fsSync from "node:fs";
 import fs from "node:fs/promises";
 import path from "node:path";
+import { fileURLToPath } from "node:url";
 import { gunzipSync, gzipSync } from "node:zlib";
-import * as tar from "tar";
+import * as tar from "tar/raw";
 import { describe, expect, it, vi } from "vitest";
 import { buildBackupArchivePath } from "../infra/backup-archive-path-policy.js";
 import { createBackupArchive } from "../infra/backup-create.js";
@@ -31,7 +32,6 @@ async function listArchiveLeafEntries(archivePath: string): Promise<string[]> {
   const entries: string[] = [];
   await tar.t({
     file: archivePath,
-    gzip: true,
     onReadEntry: (entry) => {
       if (entry.type !== "Directory") {
         entries.push(entry.path.replace(/\/+$/u, ""));
@@ -130,8 +130,29 @@ describe("backupRestoreCommand", () => {
         expect(report.replaceAll("\n", "")).not.toMatch(/\p{Cc}/u);
         expect(report).not.toContain("\nforged");
         expect(result.targetPath).toBe(target);
-        expect(result.archivePath).toBe(archive);
+        expect(result.archivePath).toBe(
+          path.join(await fs.realpath(state.path("real")), `${text}.tar.gz `),
+        );
         expect(await fs.readFile(path.join(target, DEFAULT_PAYLOAD_PATH), "utf8")).toBe("{}\n");
+      });
+    },
+  );
+
+  it.skipIf(process.platform === "win32")(
+    "restores where a symlinked target folder's `..` leads, not to the lexical neighbor",
+    async () => {
+      await withState(async (state) => {
+        await fs.mkdir(state.path("physical", "nested"), { recursive: true });
+        await fs.symlink(state.path("physical", "nested"), state.path("target-link"));
+        await writeArchive({ archivePath: state.path("backup.tar.gz") });
+        const result = await backupRestoreCommand(createTestRuntime(), {
+          archive: state.path("backup.tar.gz"),
+          target: `${state.path("target-link")}/../restored`,
+        });
+        const restored = path.join(await fs.realpath(state.path("physical")), "restored");
+        expect(result.targetPath).toBe(restored);
+        expect(await fs.readFile(path.join(restored, DEFAULT_PAYLOAD_PATH), "utf8")).toBe("{}\n");
+        await expect(fs.stat(state.path("restored"))).rejects.toThrow();
       });
     },
   );
@@ -247,6 +268,31 @@ describe("backupRestoreCommand", () => {
       const linked = path.join(targetPath, hardlinkPath);
       await expect(fs.readFile(linked, "utf8")).resolves.toBe("{}\n");
       expect((await fs.stat(linked)).ino).toBe((await fs.stat(original)).ino);
+    });
+  });
+
+  it("restores a multi-member gzip backup written by tar 7.5.22", async () => {
+    await withState(async (state) => {
+      const fixture = fileURLToPath(
+        new URL("../infra/test-fixtures/backup-tar7-multi-member.tar.gz.fixture", import.meta.url),
+      );
+      const targetPath = state.path("restored-v7");
+      const restored = await backupRestoreCommand(createTestRuntime(), {
+        archive: fixture,
+        target: targetPath,
+      });
+      expect(restored).toMatchObject({
+        ok: true,
+        targetPath,
+        archiveRoot: "openclaw-backup-fixture",
+        assetCount: 1,
+      });
+      await expect(
+        fs.readFile(
+          path.join(targetPath, "openclaw-backup-fixture/payload/posix/tmp/openclaw.json"),
+          "utf8",
+        ),
+      ).resolves.toContain('"mode":"local"');
     });
   });
 
@@ -729,6 +775,22 @@ describe("backupRestoreCommand", () => {
         (restoreError as Error).cause,
         cleanupError,
       ]);
+    });
+  });
+});
+
+describe("backup archive cross-version fixtures", () => {
+  it("verifies a multi-member gzip backup written by tar 7.5.22", async () => {
+    const fixture = path.join(
+      import.meta.dirname,
+      "../infra/test-fixtures",
+      "backup-tar7-multi-member.tar.gz.fixture",
+    );
+    await expect(verifyBackupArchive(fixture)).resolves.toMatchObject({
+      ok: true,
+      archiveRoot: "openclaw-backup-fixture",
+      assetCount: 1,
+      entryCount: 7,
     });
   });
 });

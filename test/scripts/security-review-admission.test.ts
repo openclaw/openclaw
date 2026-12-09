@@ -2,7 +2,7 @@ import { expect, it } from "vitest";
 import { revalidatePublishedSecurityClearance } from "../../scripts/github/guard-review.mjs";
 
 const head = "a".repeat(40);
-const rolloutCommit = "b".repeat(40);
+const baseSha = "b".repeat(40);
 const ciFailure = "CI must complete successfully; review updates automatically";
 const mergedPull = { state: "closed", merged: true, maintainer_can_modify: false };
 const securityVeto = { description: "PR #7: A maintainer must approve the current PR revision" };
@@ -27,12 +27,12 @@ function fixture(needsApproval = false, projectionState = "failure", projection 
     created_at: "2026-09-01T00:00:00Z",
     user: { id: 1, login: "contributor", type: "User" },
     head: { sha: head },
-    base: { ref: "main" },
+    base: { ref: "main", sha: baseSha },
+    changed_files: 1,
   };
   const state = {
     currentPull: structuredClone(pullRequest),
-    rollout: "enforced" as "enforced" | "grandfathered" | "inactive",
-    role: needsApproval ? "maintain" : "write",
+    role: needsApproval ? "admin" : "write",
     afterPermission: () => {},
   };
   const notice = (marker: string) => ({
@@ -83,18 +83,10 @@ function fixture(needsApproval = false, projectionState = "failure", projection 
   const issuePath = `${prefix}/issues/7`;
   const routes: Record<string, () => unknown> = {
     [pullPath]: () => state.currentPull,
-    [`${prefix}/pulls/152415`]: () => ({
-      number: 152415,
-      state: state.rollout === "inactive" ? "open" : "closed",
-      merged: state.rollout !== "inactive",
-      merged_at: state.rollout === "inactive" ? null : "2026-09-19T00:00:00Z",
-      merge_commit_sha: rolloutCommit,
-      base: { ref: "main", repo: { full_name: "openclaw/openclaw" } },
-    }),
-    [`${prefix}/compare/${rolloutCommit}...${head}?per_page=1&page=2`]: () => ({
-      base_commit: { sha: rolloutCommit },
-      merge_base_commit: { sha: state.rollout === "enforced" ? rolloutCommit : "c".repeat(40) },
-      status: state.rollout === "enforced" ? "ahead" : "diverged",
+    [`${prefix}/compare/${baseSha}...${head}?per_page=1&page=2`]: () => ({
+      base_commit: { sha: baseSha },
+      merge_base_commit: { sha: baseSha },
+      status: "ahead",
     }),
     [`${prefix}/collaborators/contributor/permission`]: () => ({ role_name: "write" }),
     [`${prefix}/collaborators/maintainer/permission`]: () => {
@@ -108,19 +100,30 @@ function fixture(needsApproval = false, projectionState = "failure", projection 
     pullRequest,
     pullPath,
     issuePath,
+    membershipApi: {
+      async request(path: string) {
+        expect(path).toMatch(
+          /^\/orgs\/openclaw\/teams\/openclaw-secops\/memberships\/(?:contributor|maintainer)$/u,
+        );
+        throw Object.assign(new Error("Not a SecOps member"), { status: 404 });
+      },
+    },
     api: {
       async request(path: string, options?: unknown) {
         expect(options, "Admission must not publish").toBeUndefined();
         return routes[path]?.() ?? Promise.reject(new Error(`Unexpected request: ${path}`));
       },
       async paginate(path: string) {
-        expect(path).toBe(`${issuePath}/comments`);
-        return comments;
+        if (path === `${issuePath}/comments`) {
+          return comments;
+        }
+        return routes[path]?.() ?? Promise.reject(new Error(`Unexpected pagination: ${path}`));
       },
     },
   };
   return {
     state,
+    routes,
     statuses,
     dependency,
     combined,
@@ -133,8 +136,7 @@ function fixture(needsApproval = false, projectionState = "failure", projection 
 
 type Targets = ReturnType<typeof fixture>["targets"];
 type Mutation = [string, keyof Targets, Partial<Targets[keyof Targets]>, string?, boolean?];
-type Mode = "enforced" | "inactive" | "grandfathered";
-type Projection = [Mode, string, string, boolean];
+type Projection = [string, string, boolean];
 type StatusPatch = Partial<ReturnType<typeof fixture>["combined"]>;
 
 it.each([
@@ -146,29 +148,22 @@ it.each([
   await expect(f.run()).rejects.toThrow("approval is no longer current");
 });
 
-it.each<Projection>([
-  ...ciProjections.flatMap<Projection>(([state, description]) => [
-    ["enforced", state, description, false],
-    ["enforced", state, description, true],
+it.each<Projection>(
+  ciProjections.flatMap<Projection>(([state, description]) => [
+    [state, description, false],
+    [state, description, true],
   ]),
-  ["inactive", "failure", ciFailure, false],
-  ["grandfathered", "failure", ciFailure, false],
-])("revalidates %s/%s (%s), approval=%s", async (mode, state, description, required) => {
+)("revalidates %s (%s), approval=%s", async (state, description, required) => {
   const f = fixture(required, state, description);
-  f.state.rollout = mode;
-  if (mode !== "enforced") {
-    f.statuses.splice(0, 2);
-  }
   await expect(f.run()).resolves.toEqual({
-    rollout: { mode },
     combinedStatusId: 3,
-    guardStatusIds: mode === "enforced" ? [1, 2] : [],
+    guardStatusIds: [1, 2],
     approvals: required
       ? ["openclaw/dependency-review", "openclaw/security-sensitive-review"].map((context) => ({
           context,
           kind: "comment",
           login: "maintainer",
-          role: "maintain",
+          role: "admin",
           sha: head,
           url: f.approval.html_url,
         }))
@@ -185,7 +180,6 @@ it.each<Mutation>([
   ["revoked", "approval", { body: "Approval withdrawn" }],
   ["role lost", "state", { role: "write" }],
   ["head", "head", { sha: "d".repeat(40) }, "Superseded", true],
-  ["rollout", "state", { rollout: "grandfathered" }, "rollout changed", true],
   ["merged", "pull", mergedPull, "eligibility changed", true],
 ])("refuses %s approval authority", async (_name, target, patch, error, duringRead) => {
   const f = fixture(true);
@@ -229,9 +223,41 @@ it.each<[string, "dependency" | "combined", StatusPatch, ("missing" | "duplicate
   await expect(f.run()).rejects.toThrow(/Published security clearance/);
 });
 
-it("does not discard a contradictory fresh guard failure during an exempt rollout", async () => {
-  const f = fixture();
-  f.state.rollout = "inactive";
-  f.dependency.state = "failure";
-  await expect(f.run()).rejects.toThrow("unsuccessful openclaw/dependency-review");
-});
+it.each(["maintain", "write"])(
+  "revalidates release alignment for a %s author without workflow caches",
+  async (role) => {
+    const f = fixture();
+    f.dependency.description = "PR #7: Dependency review requirements satisfied.";
+    f.routes["/repos/openclaw/openclaw/collaborators/contributor/permission"] = () => ({
+      role_name: role,
+    });
+    f.routes["/repos/openclaw/openclaw/pulls/7/files"] = () => [{ filename: "package.json" }];
+    for (const [ref, version] of [
+      [baseSha, "2026.11.4"],
+      [head, "2026.11.5"],
+    ]) {
+      f.routes[`/repos/openclaw/openclaw/contents/package.json?ref=${ref}`] = () => ({
+        type: "file",
+        encoding: "base64",
+        content: Buffer.from(JSON.stringify({ version })).toString("base64"),
+      });
+    }
+    if (role === "maintain") {
+      await expect(f.run()).resolves.toMatchObject({
+        approvals: [
+          {
+            context: "openclaw/dependency-review",
+            kind: "author",
+            login: "contributor",
+            role,
+            sha: head,
+          },
+        ],
+      });
+      f.routes["/repos/openclaw/openclaw/pulls/7/files"] = () => [];
+      await expect(f.run()).rejects.toThrow("complete changed-file list");
+    } else {
+      await expect(f.run()).rejects.toThrow("approval is no longer current");
+    }
+  },
+);

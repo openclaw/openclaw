@@ -5,6 +5,7 @@ import {
 import type { ConfigSnapshot } from "../../api/types.ts";
 import { coerceConfigFormNumberString } from "../../components/config-form.numeric.ts";
 import { t } from "../../i18n/index.ts";
+import { registerSettingsSidebarEnglish } from "../../i18n/locales/en-settings-sidebar.ts";
 import {
   copyWithPathPatch,
   removePathValue,
@@ -24,6 +25,8 @@ import {
   type LoadConfigOptions,
   type RuntimeConfigState,
 } from "./config-state-model.ts";
+
+registerSettingsSidebarEnglish();
 
 const autoAllowlistedPluginIdsByState = new WeakMap<RuntimeConfigState, Set<string>>();
 

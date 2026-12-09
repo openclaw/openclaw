@@ -1,16 +1,25 @@
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { createDeferred } from "../../../../test/helpers/promise.js";
+import { setRuntimeConfigSnapshot } from "../../../config/config.js";
+import { SessionTranscriptColdError } from "../../../config/sessions/session-transcript-cold-error.js";
 import {
   getActiveGatewayRootWorkCount,
   resetGatewayWorkAdmission,
 } from "../../../process/gateway-work-admission.js";
 import { withOpenClawTestState } from "../../../test-utils/openclaw-test-state.js";
-import * as controllerInputs from "./subagent-controller-inputs.js";
+import * as completionStore from "../completion/subagent-completion-admission.store.js";
 import {
   createArchivedSubagentSweeperRun,
   createSubagentSweeperHarness,
   createSubagentSweeperRun,
 } from "./subagent-registry-sweeper.test-support.js";
+
+// The Gateway publishes runtime config before the sweeper runs; only agent "main" exists here.
+const withSweeperState = (run: () => Promise<void>) =>
+  withOpenClawTestState({ scenario: "minimal" }, async () => {
+    setRuntimeConfigSnapshot({});
+    await run();
+  });
 
 beforeEach(() => {
   resetGatewayWorkAdmission();
@@ -21,41 +30,91 @@ afterEach(() => {
   vi.useRealTimers();
 });
 
-it.each(["failed", "suspended", "retryable"] as const)(
-  "applies session-run retention after six minutes (%s)",
-  async (deliveryStatus) => {
-    await withOpenClawTestState({ scenario: "minimal" }, async () => {
-      const settledAt = Date.now() - 6 * 60_000;
-      const entry = createArchivedSubagentSweeperRun({
-        spawnMode: "session",
-        cleanup: "keep",
-        archiveAtMs: undefined,
-        cleanupCompletedAt: settledAt,
-        delivery:
-          deliveryStatus === "suspended"
-            ? { status: "suspended", suspendedAt: settledAt, suspendedReason: "permanent_failure" }
-            : {
-                status: "failed",
-                ...(deliveryStatus === "retryable" ? { disposition: "retryable" as const } : {}),
-                lastError: "completion agent did not produce a visible reply",
-              },
-      });
-      const { sweeper, runs, callGateway } = createSubagentSweeperHarness(entry);
-      await sweeper.sweepOnce();
-      expect(runs.has(entry.runId)).toBe(deliveryStatus !== "failed");
-      expect(callGateway).not.toHaveBeenCalled();
+it("settles a legacy failed result into requester history before session-run retention", async () => {
+  await withSweeperState(async () => {
+    const settledAt = Date.now() - 6 * 60_000;
+    const entry = createArchivedSubagentSweeperRun({
+      spawnMode: "session",
+      cleanup: "keep",
+      archiveAtMs: undefined,
+      cleanupCompletedAt: settledAt,
+      expectsCompletionMessage: true,
+      // Older builds left an undelivered result like this after their retry gave up.
+      delivery: { status: "failed", lastError: "completion agent failed" },
     });
-  },
-);
+    const { sweeper, runs, callGateway } = createSubagentSweeperHarness(entry);
+    const settle = vi
+      .spyOn(completionStore, "settleSubagentCompletionInHistory")
+      .mockResolvedValue(false);
+    try {
+      await sweeper.sweepOnce();
+      expect(settle.mock.calls.map(([{ subagent }]) => subagent.runId)).toEqual([entry.runId]);
+      expect(runs.has(entry.runId)).toBe(true);
+      expect(callGateway).not.toHaveBeenCalled();
+    } finally {
+      settle.mockRestore();
+    }
+  });
+});
+
+it("keeps sweeping other runs when one requester transcript is cold", async () => {
+  await withSweeperState(async () => {
+    const cold = createArchivedSubagentSweeperRun({
+      runId: "cold-requester-run",
+      childSessionKey: "agent:main:subagent:cold-requester",
+      cleanup: "keep",
+      archiveAtMs: undefined,
+      expectsCompletionMessage: true,
+      delivery: { status: "failed", lastError: "completion agent failed" },
+    });
+    const archived = createArchivedSubagentSweeperRun();
+    const { sweeper, runs, callGateway, warn } = createSubagentSweeperHarness(cold);
+    runs.set(archived.runId, archived);
+    const settle = vi
+      .spyOn(completionStore, "settleSubagentCompletionInHistory")
+      .mockRejectedValue(new SessionTranscriptColdError("requester-session"));
+    try {
+      await sweeper.runTick();
+      expect(runs.has(cold.runId)).toBe(true);
+      expect(runs.has(archived.runId)).toBe(false);
+      expect(callGateway).toHaveBeenCalledOnce();
+      expect(warn.mock.calls.map(([message]) => message)).toEqual([
+        "subagent sweep skipped a run; retrying next sweep",
+      ]);
+    } finally {
+      settle.mockRestore();
+    }
+  });
+});
+
+it("retains retirement candidates until their requester turn consumes the result", async () => {
+  await withSweeperState(async () => {
+    const entry = createArchivedSubagentSweeperRun({
+      retireAfterSettle: true,
+      requesterTurnRunId: "awaiting-result",
+      expectsCompletionMessage: true,
+      delivery: { status: "delivered" },
+    });
+    const { sweeper, runs, callGateway } = createSubagentSweeperHarness(entry);
+    await sweeper.sweepOnce();
+    expect(runs.has(entry.runId)).toBe(true);
+    expect(callGateway).not.toHaveBeenCalled();
+
+    runs.set(entry.runId, { ...entry, requesterTurnRunId: undefined });
+    await sweeper.sweepOnce();
+    expect(runs.has(entry.runId)).toBe(false);
+    expect(callGateway).toHaveBeenCalledOnce();
+  });
+});
 
 it("lets I/O run during a retained backlog and skips owners replaced between batches", async () => {
   vi.useRealTimers();
-  await withOpenClawTestState({ scenario: "minimal" }, async () => {
+  await withSweeperState(async () => {
     const entry = createArchivedSubagentSweeperRun({
       cleanup: "keep",
       archiveAtMs: Number.MAX_SAFE_INTEGER,
       cleanupCompletedAt: 1,
-      delivery: { status: "delivered" },
+      delivery: { status: "suspended", suspendedAt: Date.now(), suspendedReason: "expiry" },
       requesterTurnRunId: "retained-requester",
       expectsCompletionMessage: true,
     });
@@ -68,7 +127,9 @@ it("lets I/O run during a retained backlog and skips owners replaced between bat
     // Expire the processing budget independently of host speed; keep real event-loop turns.
     let clockNow = performance.now();
     const clock = vi.spyOn(performance, "now").mockImplementation(() => (clockNow += 5));
-    const settle = vi.spyOn(controllerInputs, "settleSubagentCompletionReservation");
+    const settle = vi
+      .spyOn(completionStore, "settleSubagentCompletionInHistory")
+      .mockResolvedValue(false);
     const sweep = sweeper.runTick();
     const io = new Promise<void>((resolve) => {
       setImmediate(() => {
@@ -81,7 +142,7 @@ it("lets I/O run during a retained backlog and skips owners replaced between bat
       await Promise.all([sweep, io]);
       expect(visitedBeforeIo).toBeGreaterThan(0);
       expect(visitedBeforeIo).toBeLessThan(1024);
-      expect(settle.mock.calls.map(([run]) => run.runId)).toEqual(
+      expect(settle.mock.calls.map(([{ subagent }]) => subagent.runId)).toEqual(
         Array.from({ length: 1023 }, (_, index) => `run-${index}`),
       );
       expect(warn).not.toHaveBeenCalled();
@@ -93,7 +154,7 @@ it("lets I/O run during a retained backlog and skips owners replaced between bat
 });
 
 it("cancels last-row sweeps and restores cadence", async () => {
-  await withOpenClawTestState({ scenario: "minimal" }, async () => {
+  await withSweeperState(async () => {
     const { sweeper, runs, sweepPendingLifecycle, warn } = createSubagentSweeperHarness();
     sweeper.start();
     runs.clear();
@@ -121,7 +182,7 @@ it.each([
 ])(
   "joins retirement (successor=$successor, rejection=$rejection)",
   async ({ successor, rejection }) => {
-    await withOpenClawTestState({ scenario: "minimal" }, async () => {
+    await withSweeperState(async () => {
       const archived = createArchivedSubagentSweeperRun();
       const { sweeper, runs, callGateway, sweepPendingLifecycle, warn } =
         createSubagentSweeperHarness(archived);
@@ -176,3 +237,69 @@ it.each([
     });
   },
 );
+
+// Removed agents reject sessions.delete with "Unknown agent id" on every sweep.
+const removedChild = (
+  runId: string,
+  overrides: Parameters<typeof createArchivedSubagentSweeperRun>[0] = {},
+) =>
+  createArchivedSubagentSweeperRun({
+    runId,
+    childSessionKey: `agent:child:subagent:${runId}`,
+    cleanup: "keep",
+    ...overrides,
+  });
+const collectorRow = {
+  collect: true,
+  groupId: "removed-group",
+  collectorCompletion: { status: "done" },
+} as const;
+
+it.each([
+  { path: "plain run", rows: [removedChild("plain")] },
+  {
+    path: "launch cleanup",
+    rows: [removedChild("launch", { ...collectorRow, collectorLaunchCleanupPending: true })],
+  },
+  {
+    path: "collector group",
+    rows: [removedChild("first", collectorRow), removedChild("second", collectorRow)],
+  },
+])("retires $path rows of a removed agent on the first sweep", async ({ rows }) => {
+  await withSweeperState(async () => {
+    const [first, ...rest] = rows;
+    const runs = new Map(rest.map((row) => [row.runId, row]));
+    const harness = createSubagentSweeperHarness(first, runs);
+    harness.callGateway.mockRejectedValue(new Error('Unknown agent id "child"'));
+
+    await harness.sweeper.sweepOnce();
+
+    expect(harness.warn).not.toHaveBeenCalled();
+    expect([...harness.runs.keys()]).toEqual([]);
+    expect(harness.callGateway).not.toHaveBeenCalled();
+    expect(harness.notifyContextEngineSubagentEnded).not.toHaveBeenCalled();
+    expect(harness.runContextEngineSubagentEnded).not.toHaveBeenCalled();
+  });
+});
+
+it("deletes sessions again for an agent that comes back after its rows retired", async () => {
+  await withSweeperState(async () => {
+    const harness = createSubagentSweeperHarness(removedChild("before-return"));
+    await harness.sweeper.sweepOnce();
+    expect([...harness.runs.keys()]).toEqual([]);
+
+    setRuntimeConfigSnapshot({ agents: { entries: { main: {}, child: {} } } });
+    const returned = removedChild("after-return");
+    harness.runs.set(returned.runId, returned);
+    await harness.sweeper.sweepOnce();
+
+    expect(harness.warn).not.toHaveBeenCalled();
+    expect([...harness.runs.keys()]).toEqual([]);
+    expect(harness.callGateway).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({
+        method: "sessions.delete",
+        params: expect.objectContaining({ key: returned.childSessionKey, agentId: "child" }),
+      }),
+    );
+  });
+});

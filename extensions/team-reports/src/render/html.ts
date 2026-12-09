@@ -87,9 +87,11 @@ function history(ctx: PageContext, entries: PeriodListEntry[], period: Period): 
   const visible = period === "day" ? 7 : 12;
   const slots = period === "month" ? 6 : 12;
   const ascending = entries.toSorted((a, b) => a.key.localeCompare(b.key));
+  const positionByKey = new Map<string, number>();
+  ascending.forEach((entry, position) => positionByKey.set(entry.key, position));
   const rows = entries
     .map((entry, index) => {
-      const position = ascending.findIndex((candidate) => candidate.key === entry.key);
+      const position = positionByKey.get(entry.key)!;
       const window = ascending.slice(Math.max(0, position - slots + 1), position + 1);
       const values = [...Array<number>(slots - window.length).fill(0), ...window.map(combined)];
       const trend =

@@ -95,6 +95,7 @@ describe("adaptive shadow selection", () => {
       }
       if (reason === "partial") {
         invocation.complete = false;
+        second.complete = false;
       }
       if (reason === "dependencies") {
         second.dependencies = null;
@@ -118,5 +119,23 @@ describe("adaptive shadow selection", () => {
         selectedFiles: [],
       }).candidateCount,
     ).toBe(1);
+  });
+
+  it("retains historical compiled consumers without discarding unaffected sibling graphs", () => {
+    const { observations, request } = inputs();
+    const rows = observations.invocations[0]!.files;
+    rows[1]!.dependencies!.push(
+      ".artifacts/vitest-workers/run-history/dist/infra/runtime-process-entrypoints.js",
+    );
+    const sibling = { file: "src/c.test.ts", project: "unit", pool: "forks" };
+    request.files = [...files, sibling];
+    rows.push({ ...sibling, complete: true, outcome: "passed", dependencies: ["src/c.ts"] });
+    const plan = planAdaptiveSelection(observations, request);
+    expect(plan.fallbackReasons).toEqual([]);
+    expect(plan.scheduledFiles).toEqual(request.files);
+    expect(plan.candidateFiles).toEqual([
+      { ...files[0], reasons: ["dependency-change"] },
+      { ...files[1], reasons: ["incomplete-or-failing-history"] },
+    ]);
   });
 });

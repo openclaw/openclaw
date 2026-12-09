@@ -3,10 +3,12 @@ import {
   assertModelSelectionUnlocked,
   MODEL_SELECTION_LOCKED_PARENT_FORK_MESSAGE,
 } from "../../sessions/model-overrides.js";
+import { forkCliHistoryBoundary } from "./cli-history-boundary.js";
 import { forkCliSessionBindings } from "./cli-session-binding.js";
 import { formatSqliteSessionFileMarker } from "./legacy-sqlite-marker.js";
 import {
   buildForkedChildTranscriptEvents,
+  hasCommittedParentFork,
   estimateParentForkPromptTokens,
   planParentForkDecision,
   resolveParentForkSourceTranscript,
@@ -113,6 +115,7 @@ function commitParentFork(
       cliSessionIds: undefined,
       claudeCliSessionId: undefined,
     }),
+    cliHistoryBoundary: forkCliHistoryBoundary(parentEntry, sessionId),
     lifecycleRunId: undefined,
     lastRunId: undefined,
   };
@@ -170,9 +173,11 @@ export function executeSessionActorMemoryForkCommand(
           });
         }
       }
-      const events = createSessionActorMemoryEvents({ ...context, state: window });
-      for (const event of command.input.events) {
-        events.writeEvent(event);
+      if (!hasCommittedParentFork(window.events[0]?.event, command.input.events[0])) {
+        const events = createSessionActorMemoryEvents({ ...context, state: window });
+        for (const event of command.input.events) {
+          events.writeEvent(event);
+        }
       }
       if (!current) {
         target.historicalWindows.set(command.input.sessionId, {

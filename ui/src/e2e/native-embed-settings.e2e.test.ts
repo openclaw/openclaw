@@ -116,7 +116,7 @@ async function getLayoutPage(viewport: (typeof viewports)[number], colorScheme: 
 suite.define(() => {
   for (const destination of [
     { from: "memory", route: "memory-import", title: "Import memory", tab: "Settings" },
-    { from: "skills", route: "plugins", title: "Plugins", tab: "Plugins" },
+    { from: "skills", route: "plugins", title: "Customize", tab: "Plugins" },
     { from: "skills", route: "skill-workshop", title: "Skill workshop", tab: "Skill workshop" },
   ] as const) {
     it(`returns from embedded ${destination.route} through its page link and direct entry`, async () => {
@@ -143,7 +143,9 @@ suite.define(() => {
           await waitForControlUiRoute(page, { routeId: destination.from });
           if (destination.from === "memory") {
             await page.getByRole("tab", { name: destination.tab, exact: true }).click();
-            await page.locator('a[href="/memory-import"]').click();
+            const importLink = page.getByRole("link", { name: /^Import memory/u });
+            expect(await importLink.getAttribute("href")).toBe("/memory-import?agent=main");
+            await importLink.click();
           } else {
             await page.getByRole("tab", { name: destination.tab, exact: true }).click();
           }

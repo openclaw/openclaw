@@ -12,6 +12,7 @@ import {
   DEFAULT_OAUTH_REFRESH_MARGIN_MS,
   type AuthCredentialReasonCode,
   evaluateStoredCredentialEligibility,
+  hasRefreshableOAuthGrant,
   resolveTokenExpiryState,
 } from "./auth-profiles/credential-state.js";
 import { resolveAuthProfileDisplayLabel } from "./auth-profiles/display.js";
@@ -88,6 +89,32 @@ export function formatRemainingShort(
   }
   const days = Math.round(hours / 24);
   return `${days}d`;
+}
+
+/** Describe access-token expiry without implying the sign-in expires with it. */
+export async function formatAutoRefreshExpiry(
+  profile: AuthProfileHealth,
+  store: AuthProfileStore,
+  cfg: OpenClawConfig,
+): Promise<string | undefined> {
+  const credential = store.profiles[profile.profileId];
+  if (profile.status !== "expiring" || profile.type !== "oauth" || credential?.type !== "oauth") {
+    return undefined;
+  }
+  const effective = resolveEffectiveOAuthCredential({ profileId: profile.profileId, credential });
+  if (!hasRefreshableOAuthGrant(effective)) {
+    return undefined;
+  }
+  const { canRefreshOAuthCredential } =
+    await import("./auth-profiles/oauth-provider-operations.js");
+  if (
+    !(await canRefreshOAuthCredential(effective.provider, cfg, {
+      tokenEndpoint: effective.tokenEndpoint,
+    }).catch(() => false))
+  ) {
+    return undefined;
+  }
+  return `Access token expires in ${formatRemainingShort(profile.remainingMs)} (auto-refresh configured).`;
 }
 
 function resolveOAuthStatus(
@@ -261,16 +288,20 @@ export function buildAuthHealthSummary(params: {
     providerHealth(provider);
   }
 
+  const profilesById = new Map(profiles.map((profile) => [profile.profileId, profile]));
   const resolveProviderStatusProfiles = (provider: AuthProviderHealth): AuthProfileHealth[] => {
+    const storedAuthKey = (providerId: string) =>
+      resolveProviderIdForAuth(providerId, {
+        config: params.cfg,
+        ...params.authAliasLookupParams,
+        storedCredential: true,
+      });
+    const providerAuthKey = storedAuthKey(provider.provider);
     const { order: explicitOrder } = resolveExplicitAuthOrderSelection({
       storeOrder: params.store.order,
       configuredOrder: params.cfg?.auth?.order,
       providerKey: provider.provider,
-      providerAuthKey: resolveProviderIdForAuth(provider.provider, {
-        config: params.cfg,
-        ...params.authAliasLookupParams,
-        storedCredential: true,
-      }),
+      providerAuthKey,
     });
     if (explicitOrder && explicitOrder.length === 0) {
       return [];
@@ -282,10 +313,17 @@ export function buildAuthHealthSummary(params: {
       provider: provider.provider,
       authAliasLookupParams: params.authAliasLookupParams,
     });
+    // Auth order is keyed by the auth provider, so a runtime alias such as
+    // claude-cli is served by profiles stored under its auth provider.
     const profilesForOrder = (profileIds: readonly string[]) =>
-      profileIds.flatMap(
-        (profileId) => provider.profiles.find((profile) => profile.profileId === profileId) ?? [],
-      );
+      profileIds.flatMap((profileId) => {
+        const profile = profilesById.get(profileId);
+        return profile &&
+          (profile.provider === provider.provider ||
+            storedAuthKey(profile.provider) === providerAuthKey)
+          ? [profile]
+          : [];
+      });
     const orderedProfiles = profilesForOrder(ordered);
 
     if (orderedProfiles.length > 0) {

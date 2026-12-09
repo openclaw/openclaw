@@ -22,12 +22,19 @@ import {
   resolveAuthProfileMetadata,
   resolveExplicitAuthOrderSelection,
 } from "../../agents/auth-profiles.js";
+import { resolveAuthProfileDisplayNameTarget } from "../../agents/auth-profiles/display-name.js";
 import { refreshRuntimeAuthProfileStoreSources } from "../../agents/auth-profiles/runtime-snapshots.js";
 import type { RuntimeAuthProfileStore } from "../../agents/auth-profiles/types.js";
 import { resolveProviderIdForAuth } from "../../agents/provider-auth-aliases.js";
+import { resolveProviderDisplayName } from "../../agents/provider-display-name.js";
+import { signInNeedsApiKeyForVoice } from "../../agents/voice-sign-in-policy.js";
 import type { OpenClawConfig } from "../../config/config.js";
-import { providerUsageLabel, resolveUsageProviderId } from "../../infra/provider-usage.shared.js";
+import { formatErrorMessage } from "../../infra/errors.js";
+import { resolveUsageProviderId } from "../../infra/provider-usage.shared.js";
 import { createSubsystemLogger } from "../../logging/subsystem.js";
+import type { ProviderAuthMethod } from "../../plugins/provider-authentication.types.js";
+import { getActivePluginRegistry } from "../../plugins/runtime.js";
+import { getPluginRuntimeGatewayRequestScope } from "../../plugins/runtime/gateway-request-scope.js";
 import { refreshActiveProviderAuthRuntimeSnapshot } from "../../secrets/runtime.js";
 import { createChatAbortOps } from "../chat-abort-ops.js";
 import { abortChatRunsForProvider } from "../chat-abort.js";
@@ -56,6 +63,62 @@ import type { GatewayRequestContext, GatewayRequestHandlers } from "./types.js";
 import { assertValidParams } from "./validation.js";
 
 const log = createSubsystemLogger("models-auth-status");
+// Known presentation labels only. Never project arbitrary provider or token metadata.
+const PROFILE_PLAN_LABELS = new Map([
+  ["free", "Free"],
+  ["plus", "Plus"],
+  ["pro", "Pro"],
+  ["team", "Business"],
+  ["business", "Business"],
+  ["enterprise", "Enterprise"],
+  ["edu", "Edu"],
+  ["google-ai-ultra", "Google AI Ultra plan"],
+]);
+
+const PROVIDER_REVOKE_TIMEOUT_MS = 30_000;
+
+/**
+ * A provider's auth methods from the loaded plugin registry; a status read never
+ * loads a plugin to find its account actions.
+ */
+function listLoadedAuthMethods(provider: string): readonly ProviderAuthMethod[] {
+  const registry =
+    getPluginRuntimeGatewayRequestScope()?.pluginRegistry ?? getActivePluginRegistry();
+  const providerId = normalizeProviderId(provider);
+  return (
+    registry?.providers.find((entry) => normalizeProviderId(entry.provider.id) === providerId)
+      ?.provider.auth ?? []
+  );
+}
+
+function projectOAuthAccountActions(
+  provider: string,
+): ModelAuthStatusProvider["oauthAccountActions"] {
+  const methods = listLoadedAuthMethods(provider);
+  // Disconnect and the manage link may come from different auth methods.
+  const revoking = methods.find((method) => method.revoke);
+  const managing = methods.find(
+    (method) =>
+      method.accountManagementUrl && URL.parse(method.accountManagementUrl)?.protocol === "https:",
+  );
+  const disconnectLabel = revoking?.disconnectLabel?.trim();
+  const manageLabel = managing?.accountManagementLabel?.trim();
+  if (!revoking && !managing?.accountManagementUrl) {
+    return undefined;
+  }
+  return {
+    ...(revoking ? { disconnect: disconnectLabel ? { label: disconnectLabel } : {} } : {}),
+    ...(managing?.accountManagementUrl
+      ? {
+          manage: {
+            url: managing.accountManagementUrl,
+            ...(manageLabel ? { label: manageLabel } : {}),
+          },
+        }
+      : {}),
+  };
+}
+
 function resolveAuthRefreshScope(cfg: OpenClawConfig): {
   providerIds: string[];
   profileIds?: string[];
@@ -109,11 +172,6 @@ function buildExpiry(
     return undefined;
   }
   return { at: normalizedExpiresAt, remainingMs, label: formatRemainingShort(remainingMs) };
-}
-
-function providerDisplayName(provider: string): string {
-  const usageId = resolveUsageProviderId(provider);
-  return (usageId && providerUsageLabel(usageId)) || provider;
 }
 
 type ModelAuthStatusRollup = Pick<AuthProviderHealth, "status" | "expiresAt" | "remainingMs">;
@@ -234,6 +292,7 @@ export const modelsAuthStatusHandlers: GatewayRequestHandlers = {
       const {
         profileId,
         warning: configWarning,
+        billingRouteWarnings,
         modelAccess,
       } = await saveModelProviderApiKey({
         config,
@@ -252,6 +311,7 @@ export const modelsAuthStatusHandlers: GatewayRequestHandlers = {
         provider,
         profileId,
         ...(warning ? { warning } : {}),
+        ...(billingRouteWarnings?.length ? { billingRouteWarnings } : {}),
       };
       respond(true, result, undefined);
     });
@@ -276,6 +336,11 @@ export const modelsAuthStatusHandlers: GatewayRequestHandlers = {
         ErrorCodes.INVALID_REQUEST,
         "Choose either API keys or specific profiles",
       );
+      return;
+    }
+    const revoke = params.revoke !== undefined;
+    if (revoke && (params.revoke !== true || selection.profileIds?.length !== 1)) {
+      respondError(respond, ErrorCodes.INVALID_REQUEST, "revoke requires exactly one profileId");
       return;
     }
     const apiKeyOnly = params.credentialType === "api_key";
@@ -306,6 +371,36 @@ export const modelsAuthStatusHandlers: GatewayRequestHandlers = {
           "profileIds contain unavailable auth profiles",
         );
         return;
+      }
+      if (revoke) {
+        const profileId = removedProfiles[0]!;
+        const credential = store.profiles[profileId];
+        const revokeGrant = listLoadedAuthMethods(provider).find((method) => method.revoke)?.revoke;
+        if (credential?.type !== "oauth" || !revokeGrant) {
+          respondError(
+            respond,
+            ErrorCodes.INVALID_REQUEST,
+            "This sign-in cannot be disconnected at its provider. Sign out on this device instead.",
+          );
+          return;
+        }
+        // The saved sign-in stays until the provider confirms the grant is gone.
+        try {
+          await revokeGrant({
+            profileId,
+            credential,
+            config: cfg,
+            signal: AbortSignal.timeout(PROVIDER_REVOKE_TIMEOUT_MS),
+          });
+        } catch (error) {
+          log.warn(`provider revoke failed for ${provider}: ${formatForLog(error)}`);
+          respondError(
+            respond,
+            ErrorCodes.UNAVAILABLE,
+            `${formatErrorMessage(error)} The sign-in is still saved on this device.`,
+          );
+          return;
+        }
       }
       const { removeModelAuthCredentials } = await import("../../commands/models/auth-logout.js");
       const configWarning = await removeModelAuthCredentials({
@@ -392,6 +487,7 @@ export const modelsAuthStatusHandlers: GatewayRequestHandlers = {
         return;
       }
       cfg = preparedSnapshot.config;
+      const nameSources = { config: cfg, owners: preparedSnapshot.metadataSnapshot.owners };
       const { agentId, agentDir } = preparedSnapshot;
       const store: RuntimeAuthProfileStore = preparedSnapshot.authStore;
       const {
@@ -469,7 +565,7 @@ export const modelsAuthStatusHandlers: GatewayRequestHandlers = {
         providers.push({
           provider: prov.provider,
           authProvider: authProviderKey,
-          displayName: providerDisplayName(prov.provider),
+          displayName: resolveProviderDisplayName(prov.provider, nameSources),
           status:
             apiKey && !hasRefreshableProfile && rollup.status === "missing"
               ? "static"
@@ -495,8 +591,36 @@ export const modelsAuthStatusHandlers: GatewayRequestHandlers = {
                 prof.expiresAt,
               ),
             };
-            if (includeProfileIdentity && metadata.displayName) {
-              profile.displayName = metadata.displayName;
+            if (includeProfileIdentity) {
+              const credential = store.profiles[prof.profileId];
+              profile.refreshExpiresAt =
+                credential?.type === "oauth" ? credential.refreshExpiresAt : undefined;
+              const planLabel =
+                credential?.type === "oauth"
+                  ? (PROFILE_PLAN_LABELS.get(credential.chatgptPlanType?.toLowerCase() ?? "") ??
+                    PROFILE_PLAN_LABELS.get(credential.subscriptionType?.toLowerCase() ?? ""))
+                  : undefined;
+              const renameTarget = resolveAuthProfileDisplayNameTarget({
+                cfg,
+                store,
+                agentDir,
+                profileId: prof.profileId,
+                configBound: configBoundProfileIds.has(prof.profileId),
+              });
+              if (metadata.displayName) {
+                profile.displayName = metadata.displayName;
+              }
+              if (planLabel) {
+                profile.planLabel = planLabel;
+              }
+              if (renameTarget === "local" || renameTarget === "shared") {
+                profile.renameSupported = true;
+                profile.source = "saved";
+              } else if (renameTarget === "config") {
+                profile.nameManagedByConfig = true;
+              } else if (renameTarget === "external") {
+                profile.source = "external";
+              }
             }
             if (prof.reasonCode === "setup_inactive") {
               profile.displayName = "Saved sign-in (inactive)";
@@ -520,6 +644,14 @@ export const modelsAuthStatusHandlers: GatewayRequestHandlers = {
               ? { profileOrderLocked: "auth-config" as const }
               : {}),
           ...(apiKey ? { apiKey } : {}),
+          oauthAccountActions: hasRefreshableProfile
+            ? projectOAuthAccountActions(prov.provider)
+            : undefined,
+          ...(!apiKey &&
+          !prov.profiles.some((profile) => profile.type === "api_key") &&
+          signInNeedsApiKeyForVoice(store, prov.provider)
+            ? { voiceApiKeyRequired: true as const }
+            : {}),
           usage:
             usage && usageKey
               ? {
@@ -550,7 +682,7 @@ export const modelsAuthStatusHandlers: GatewayRequestHandlers = {
         } else {
           providers.push({
             provider,
-            displayName: providerDisplayName(provider),
+            displayName: resolveProviderDisplayName(provider, nameSources),
             status: "ok",
             profiles: [],
             nativeAuth: mode.display,

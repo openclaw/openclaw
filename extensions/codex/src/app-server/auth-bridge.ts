@@ -1,4 +1,3 @@
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */
 import { randomUUID } from "node:crypto";
 import fs from "node:fs/promises";
 import { isDeepStrictEqual } from "node:util";
@@ -425,7 +424,7 @@ export async function applyCodexAppServerAuthProfile(params: {
           });
   if (params.authRequirement === "subscription" && loginParams?.type !== "chatgptAuthTokens") {
     throw createCodexAppServerAuthError(
-      "Codex subscription auth profile could not produce login credentials. Sign in with `openclaw models auth login --provider openai`, select that profile, then retry.",
+      "Codex subscription auth profile could not produce login credentials. Sign in to OpenAI with ChatGPT in OpenClaw, select that profile, then retry.",
     );
   }
   if (
@@ -495,7 +494,7 @@ export async function refreshCodexAppServerAuthTokens(
   });
   if (!loginParams || loginParams.type !== "chatgptAuthTokens") {
     throw new Error(
-      "Codex app-server ChatGPT token refresh requires an OAuth auth profile. Sign in with `openclaw models auth login --provider openai`, select that profile, then retry.",
+      "Codex app-server ChatGPT token refresh requires an OAuth auth profile. Sign in to OpenAI with ChatGPT in OpenClaw, select that profile, then retry.",
     );
   }
   if (

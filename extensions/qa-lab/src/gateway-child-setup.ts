@@ -32,7 +32,7 @@ import {
   type QaCliBackendAuthMode,
 } from "./providers/env.js";
 import { DEFAULT_QA_PROVIDER_MODE, getQaProvider } from "./providers/index.js";
-import { readQaLiveProviderConfigOverrides } from "./providers/live-config.js";
+import { readQaLiveProviderConfig } from "./providers/live-config.js";
 import {
   QA_LIVE_ANTHROPIC_SETUP_TOKEN_ENV,
   QA_LIVE_SETUP_TOKEN_VALUE_ENV,
@@ -82,6 +82,7 @@ export type QaGatewayChildParams = {
   fastMode?: boolean;
   thinkingDefault?: QaThinkingLevel;
   forcedRuntime?: RuntimeId;
+  runtimePairCell?: boolean;
   runtimeSelection?: QaRuntimeSelection;
   codexMockAutoCompactTokenLimit?: number;
   claudeCliAuthMode?: QaCliBackendAuthMode;
@@ -207,13 +208,11 @@ export async function prepareQaGatewayChild(
     workspaceDir,
     repoRoot: params.repoRoot,
   });
-  await Promise.all([
-    fs.mkdir(stateDir, { recursive: true }),
-    fs.mkdir(homeDir, { recursive: true }),
-    fs.mkdir(xdgConfigHome, { recursive: true }),
-    fs.mkdir(xdgDataHome, { recursive: true }),
-    fs.mkdir(xdgCacheHome, { recursive: true }),
-  ]);
+  await Promise.all(
+    [stateDir, homeDir, xdgConfigHome, xdgDataHome, xdgCacheHome].map((dir) =>
+      fs.mkdir(dir, { mode: 0o700 }),
+    ),
+  );
   const providerMode = params.providerMode ?? DEFAULT_QA_PROVIDER_MODE;
   const codexModelCatalogPath = path.join(tempRoot, "codex-model-catalog.json");
   if (params.forcedRuntime === "codex" && providerMode === "mock-openai") {
@@ -240,9 +239,10 @@ export async function prepareQaGatewayChild(
           )
           .filter((providerId): providerId is string => Boolean(providerId))
       : [];
-  const liveProviderConfigs = await readQaLiveProviderConfigOverrides({
-    providerIds: liveProviderIds,
-  });
+  const { providers: liveProviderConfigs, secrets: liveSecretsConfig } =
+    await readQaLiveProviderConfig({
+      providerIds: liveProviderIds,
+    });
   const liveOwnerPluginIds =
     liveProviderIds.length > 0
       ? await resolveQaOwnerPluginIdsForProviderIds({
@@ -290,10 +290,15 @@ export async function prepareQaGatewayChild(
     });
   const buildStagedGatewayConfig = async (gatewayPort: number) => {
     let cfg = buildGatewayConfig(gatewayPort);
+    if (liveSecretsConfig) {
+      cfg = { ...cfg, secrets: liveSecretsConfig };
+    }
     cfg = await stageQaLiveApiKeyProfiles({
       cfg,
       stateDir,
       providerIds: liveProviderIds,
+      // A customized roster or packaged candidate owns its own inheritance contract.
+      sharedFixture: params.runtimePairCell && !params.mutateConfig && !usesPackagedCandidate,
     });
     cfg = await stageQaLiveAnthropicSetupToken({
       cfg,
@@ -404,9 +409,7 @@ export async function prepareQaGatewayChild(
       if (params.forcedRuntime) {
         forcedRuntimeEnvPatch = {
           OPENCLAW_BUILD_PRIVATE_QA: "1",
-          ...(params.runtimeSelection === "configured"
-            ? {}
-            : { OPENCLAW_QA_FORCE_RUNTIME: params.forcedRuntime }),
+          OPENCLAW_QA_FORCE_RUNTIME: params.forcedRuntime,
         };
         if (params.forcedRuntime === "codex") {
           if (providerMode !== "mock-openai") {
@@ -443,6 +446,7 @@ export async function prepareQaGatewayChild(
         OPENCLAW_HOME: homeDir,
         OPENCLAW_CONFIG_PATH: configPath,
         OPENCLAW_STATE_DIR: stateDir,
+        OPENCLAW_AGENT_DIR: undefined,
         OPENCLAW_OAUTH_DIR: path.join(stateDir, "credentials"),
         OPENCLAW_GATEWAY_TOKEN: gatewayToken,
         OPENCLAW_SKIP_BROWSER_CONTROL_SERVER: "1",
@@ -476,6 +480,9 @@ export async function prepareQaGatewayChild(
       delete env.OPENCLAW_SKIP_PROVIDERS;
       delete env.OPENCLAW_SKIP_CRON;
       Object.assign(env, params.runtimeEnvPatch, forcedRuntimeEnvPatch);
+      if (params.runtimeSelection === "configured") {
+        delete env.OPENCLAW_QA_FORCE_RUNTIME;
+      }
       const codexApiKeyHandoff =
         providerMode === "live-frontier"
           ? env[OPENCLAW_QA_CODEX_API_KEY_HANDOFF]?.trim()

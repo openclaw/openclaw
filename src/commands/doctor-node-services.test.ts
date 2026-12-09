@@ -13,7 +13,10 @@ import { resolveNodeService } from "../daemon/node-service.js";
 import { resolveGatewaySupervisorLogPaths } from "../daemon/restart-logs.js";
 import { mockSystemAccountHome } from "../daemon/service.test-helpers.js";
 import { seedCompletedRuntimePinMigration } from "../daemon/test-helpers/service-audit-runtime-pin.js";
-import { runGatewayServicesHealth } from "../flows/doctor-health-contribution-runners.gateway.js";
+import {
+  checkGatewayServicesRepairPending,
+  runGatewayServicesHealth,
+} from "../flows/doctor-health-contribution-runners.gateway.js";
 import * as exec from "../process/exec.js";
 import { closeOpenClawStateDatabaseForTest } from "../state/openclaw-state-db.js";
 import { mockProcessPlatform } from "../test-utils/vitest-spies.js";
@@ -50,6 +53,7 @@ async function writeDefinition(entry = "index.js", customPolicy = false) {
   const { stdoutPath } = resolveGatewaySupervisorLogPaths(env);
   original = buildLaunchAgentPlist({
     label: "ai.openclaw.node",
+    comment: "OpenClaw Node Host",
     programArguments: [
       process.execPath,
       "--no-warnings",
@@ -147,18 +151,25 @@ afterEach(async () => {
   await fs.rm(home, { recursive: true, force: true });
 });
 
-function repair() {
-  const options = { repair: true };
-  return runGatewayServicesHealth({
+function context(gatewayMaintenanceActive = false) {
+  const options = { repair: true, nonInteractive: true };
+  const updateWarnings: string[] = [];
+  return {
+    gatewayMaintenanceActive,
+    updateWarnings,
     runtime,
     prompter: createDoctorPrompter({ runtime, options }),
     options,
-    cfg: { gateway: { mode: "remote" } },
+    cfg: { gateway: { mode: "remote" as const } },
     cfgForPersistence: {},
     configResult: { cfg: {} },
     configPath: path.join(process.env.OPENCLAW_STATE_DIR!, "openclaw.json"),
     sourceConfigValid: true,
-  });
+  };
+}
+
+function repair() {
+  return runGatewayServicesHealth(context());
 }
 
 it.each([
@@ -184,6 +195,96 @@ it.each([
   expect(bootstrapped()).toBe(loaded);
 });
 
+it("repairs a stopped node during updater maintenance without starting it", async () => {
+  native.loaded = false;
+  vi.spyOn(foreignJobs, "checkMacForeignLaunchdJobRepairPending").mockResolvedValue("none");
+  vi.stubEnv("OPENCLAW_UPDATE_IN_PROGRESS", "1");
+  vi.stubEnv("OPENCLAW_SERVICE_REPAIR_POLICY", "external");
+  const update = context(true);
+  expect(await checkGatewayServicesRepairPending(update)).toBe("work");
+  await runGatewayServicesHealth(update);
+  expect((await resolveNodeService().readCommand(process.env))?.programArguments).toEqual([
+    process.execPath,
+    "--no-warnings",
+    path.join(packageRoot, "openclaw.mjs"),
+    ...nodeOptions,
+  ]);
+  expect(await checkGatewayServicesRepairPending(update)).toBe("none");
+  expect(native.loaded).toBe(false);
+  expect(bootstrapped()).toBe(false);
+  expect(repairPolicy.shouldManageGatewayService).not.toHaveBeenCalled();
+});
+
+it.each(["running", "unknown", "external"] as const)(
+  "leaves a stopped-update exception unavailable for a %s node",
+  async (state) => {
+    vi.stubEnv("OPENCLAW_UPDATE_IN_PROGRESS", "1");
+    vi.stubEnv("OPENCLAW_SERVICE_REPAIR_POLICY", "external");
+    if (state === "external") {
+      native.loaded = false;
+      vi.stubEnv("OPENCLAW_SUPERVISOR_MODE", "external");
+    } else if (state === "unknown") {
+      const execute = native.exec.getMockImplementation()!;
+      native.exec.mockImplementation((args: string[]) =>
+        args[0] === "print"
+          ? Promise.resolve({
+              code: 1,
+              stdout: "",
+              stderr: "Permission denied",
+              termination: "exit",
+            })
+          : execute(args),
+      );
+    }
+    vi.spyOn(foreignJobs, "checkMacForeignLaunchdJobRepairPending").mockResolvedValue("none");
+    const update = context(true);
+    expect(await checkGatewayServicesRepairPending(update)).toBe("none");
+    expect(update.updateWarnings).toEqual([
+      expect.stringMatching(/Node service.*(deferred|externally|runtime)/u),
+    ]);
+    expect(await fs.readFile(plist, "utf8")).toBe(original);
+    expect(bootstrapped()).toBe(false);
+    expect(notes.note).toHaveBeenCalledWith(
+      expect.stringMatching(/Node service.*(deferred|externally|runtime)/u),
+      "Node service",
+    );
+  },
+);
+
+it("does not claim a restart while Doctor can still hold offline maintenance", async () => {
+  await repair();
+  expect(runtime.error).not.toHaveBeenCalled();
+  expect(notes.note).toHaveBeenCalledWith(
+    expect.stringContaining("openclaw node start after Doctor exits"),
+    "Node service",
+  );
+  expect(notes.note).not.toHaveBeenCalledWith(expect.stringContaining("restarted"), "Node service");
+});
+
+it("reports an env-wrapped legacy node without rewriting the wrapper", async () => {
+  native.loaded = false;
+  original = original.replace(
+    `<string>${process.execPath}</string>`,
+    `<string>/usr/bin/env</string>\n    <string>${process.execPath}</string>`,
+  );
+  await fs.writeFile(plist, original);
+  vi.stubEnv("OPENCLAW_UPDATE_IN_PROGRESS", "1");
+  vi.stubEnv("OPENCLAW_SERVICE_REPAIR_POLICY", "external");
+  vi.spyOn(foreignJobs, "checkMacForeignLaunchdJobRepairPending").mockResolvedValue("none");
+  const update = context(true);
+  expect(await checkGatewayServicesRepairPending(update)).toBe("none");
+  expect(update.updateWarnings).toEqual([
+    expect.stringMatching(/wrapper.*Doctor does not rewrite.*openclaw node install --force/u),
+  ]);
+  expect(notes.note).toHaveBeenCalledTimes(1);
+  expect(notes.note).toHaveBeenCalledWith(
+    expect.stringMatching(/wrapper.*Doctor does not rewrite.*openclaw node install --force/u),
+    "Node service",
+  );
+  expect(await fs.readFile(plist, "utf8")).toBe(original);
+  expect(bootstrapped()).toBe(false);
+});
+
 it("preserves the previous definition when native activation fails", async () => {
   native.failBootstrap = true;
   await repair();
@@ -202,7 +303,6 @@ it("leaves an absent node service alone", async () => {
 });
 
 it.each([
-  ["update", "OPENCLAW_UPDATE_IN_PROGRESS", "1"],
   ["external", "OPENCLAW_SERVICE_REPAIR_POLICY", "external"],
   ["nix", "OPENCLAW_NIX_MODE", "1"],
   ["relocated-state", "OPENCLAW_STATE_DIR", "other-state"],

@@ -15,19 +15,10 @@ import {
   projectAssistantDisplayContent,
   retainAssistantModelContent,
 } from "../../shared/assistant-display-content.js";
+import { STOPPED_PARTIAL_MODEL_TAG } from "../../shared/transcript-only-openclaw-assistant.js";
 import type { ChatAbortOrigin } from "./chat-aborted-partial.js";
 
 type AppendMessageArg = Parameters<SessionManager["appendMessage"]>[0];
-
-/** Host-only transcript row, never passed to an inference provider as a model message. */
-type GatewaySystemNoticeMessage = {
-  role: "system";
-  content: Array<Record<string, unknown>>;
-  timestamp: number;
-  provenance: { kind: "internal_system"; sourceTool: string };
-  excludeFromContext: true;
-  idempotencyKey?: string;
-};
 
 export type GatewayInjectedTranscriptAppendResult = {
   ok: boolean;
@@ -92,8 +83,6 @@ export async function appendInjectedAssistantMessageToTranscript(params: {
   contextFreeCommand?: true;
   /** Trusted Gateway selections bound to UTF-16 offsets in `message`; never client input. */
   humanMentions?: readonly HumanMention[];
-  /** A host notice has no assistant/model attribution and is never provider context. */
-  systemNotice?: { sourceTool: string };
   /** Host-authored text kept as written; model-output delivery directives are not parsed. */
   literal?: true;
   /** Caller authority rechecked at the durable transcript commit. */
@@ -131,51 +120,48 @@ export async function appendInjectedAssistantMessageToTranscript(params: {
       ? { humanMentions: params.humanMentions.map((mention) => ({ ...mention })) }
       : {}),
   };
-  const messageBody: (AppendMessageArg & Record<string, unknown>) | GatewaySystemNoticeMessage =
-    params.systemNotice
+  const messageBody: AppendMessageArg & Record<string, unknown> = {
+    role: "assistant",
+    // A stopped partial tells the model it was cut off, which also keeps its content non-empty;
+    // the displayed reply stays as streamed.
+    content: params.abortMeta
+      ? [
+          ...retainAssistantModelContent(displayContent),
+          { type: "text", text: STOPPED_PARTIAL_MODEL_TAG },
+        ]
+      : retainAssistantModelContent(displayContent),
+    [ASSISTANT_DISPLAY_CONTENT_FIELD]: displayContent,
+    timestamp: now,
+    // Runtime projections retain their terminal state; host-authored partials
+    // keep their replayable default and carry cancellation in openclawAbort.
+    stopReason: params.stopReason ?? "stop",
+    usage: {
+      ...makeZeroUsageSnapshot(),
+      ...(params.abortMeta
+        ? {
+            usageReport: { state: "unavailable" } as const,
+            contextUsage: { state: "unavailable" } as const,
+          }
+        : {}),
+    },
+    // Make these explicit so downstream tooling never treats this as model output.
+    api: "openai-responses",
+    provider: "openclaw",
+    model: "gateway-injected",
+    ...(params.idempotencyKey ? { idempotencyKey: params.idempotencyKey } : {}),
+    ...(params.ttsSupplement ? { openclawTtsSupplement: params.ttsSupplement } : {}),
+    ...(params.contextFreeCommand === true ? { excludeFromContext: true } : {}),
+    ...(Object.keys(openclawMeta).length ? { __openclaw: openclawMeta } : {}),
+    ...(params.abortMeta
       ? {
-          role: "system",
-          content: resolvedContent,
-          timestamp: now,
-          provenance: { kind: "internal_system", sourceTool: params.systemNotice.sourceTool },
-          excludeFromContext: true,
-          ...(params.idempotencyKey ? { idempotencyKey: params.idempotencyKey } : {}),
-        }
-      : {
-          role: "assistant",
-          content: retainAssistantModelContent(displayContent),
-          [ASSISTANT_DISPLAY_CONTENT_FIELD]: displayContent,
-          timestamp: now,
-          // Runtime projections retain their terminal state; host-authored partials
-          // keep their replayable default and carry cancellation in openclawAbort.
-          stopReason: params.stopReason ?? "stop",
-          usage: {
-            ...makeZeroUsageSnapshot(),
-            ...(params.abortMeta
-              ? {
-                  usageReport: { state: "unavailable" } as const,
-                  contextUsage: { state: "unavailable" } as const,
-                }
-              : {}),
+          openclawAbort: {
+            aborted: true,
+            origin: params.abortMeta.origin,
+            runId: params.abortMeta.runId,
           },
-          // Make these explicit so downstream tooling never treats this as model output.
-          api: "openai-responses",
-          provider: "openclaw",
-          model: "gateway-injected",
-          ...(params.idempotencyKey ? { idempotencyKey: params.idempotencyKey } : {}),
-          ...(params.ttsSupplement ? { openclawTtsSupplement: params.ttsSupplement } : {}),
-          ...(params.contextFreeCommand === true ? { excludeFromContext: true } : {}),
-          ...(Object.keys(openclawMeta).length ? { __openclaw: openclawMeta } : {}),
-          ...(params.abortMeta
-            ? {
-                openclawAbort: {
-                  aborted: true,
-                  origin: params.abortMeta.origin,
-                  runId: params.abortMeta.runId,
-                },
-              }
-            : {}),
-        };
+        }
+      : {}),
+  };
   if (messageBody.role === "assistant" && displayMessage.openclawDelivery) {
     messageBody.openclawDelivery = displayMessage.openclawDelivery;
   }
@@ -220,7 +206,7 @@ export async function appendInjectedAssistantMessageToTranscript(params: {
       messages: [
         {
           message: messageBody,
-          idempotencyLookup: params.systemNotice ? "scan" : "scan-assistant",
+          idempotencyLookup: "scan-assistant",
           ...(params.abortMeta
             ? {
                 predicate: {

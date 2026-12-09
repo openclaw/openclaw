@@ -1,8 +1,11 @@
+import { writeFile } from "node:fs/promises";
+import path from "node:path";
 import type { Locator, Page } from "playwright";
 import { expect, it } from "vitest";
 import { CONTROL_UI_BOOTSTRAP_CONFIG_PATH } from "../../../src/gateway/control-ui-bootstrap-contract.js";
 import type { DesktopClient } from "../components/desktop/desktop-client.ts";
 import { waitForControlUiGatewayReady } from "../test-helpers/control-ui-e2e-readiness.ts";
+import { takeControlUiScreenshotFrame } from "../test-helpers/control-ui-e2e-screenshot.ts";
 import {
   controlUiBundledSettingsStorageKey,
   controlUiSessionUrl,
@@ -25,6 +28,8 @@ const suite = createControlUiE2eSuite({
   unavailableMessage: (executablePath) =>
     `Playwright Chromium is not installed or cannot start at ${executablePath}. Run \`pnpm --dir ui exec playwright install --with-deps chromium\`.`,
 });
+
+const desktopContextOptions = { locale: "en-US", serviceWorkers: "block" } as const;
 
 const button = (root: Page | Locator, name: string) =>
   root.getByRole("button", { name, exact: true });
@@ -182,7 +187,7 @@ async function openDesktopDocument(
 
 suite.define(() => {
   it("paints the session desktop without waiting for global inventory", async () => {
-    await suite.withPage({ serviceWorkers: "block" }, async ({ page }) => {
+    await suite.withPage(desktopContextOptions, async ({ page }) => {
       const sessionKey = "agent:main:targeted-desktop";
       const targetEnvironment = makeEnvironment("worker-targeted");
       const gateway = await installMockGateway(page, {
@@ -250,7 +255,7 @@ suite.define(() => {
   it.each(["active", "starting", "offline"])(
     "opens the %s chat session desktop and follows an explicit pop-out selection",
     async (initialState) => {
-      await suite.withPage({ serviceWorkers: "block" }, async ({ context, page }) => {
+      await suite.withPage(desktopContextOptions, async ({ context, page }) => {
         const sessionKey = "agent:main:cloud-desktop";
         // This test exercises an explicit manual open, not automatic discovery.
         await page.addInitScript(
@@ -458,14 +463,121 @@ suite.define(() => {
     },
   );
 
-  it("returns from an unavailable focused desktop", async () => {
-    await suite.withPage({ serviceWorkers: "block" }, async ({ page }) => {
-      await installMockGateway(page);
+  it.each(["source", "session"] as const)(
+    "recovers Host Desktop setup in a focused %s document",
+    async (selector) => {
+      await suite.withPage(desktopContextOptions, async ({ page }) => {
+        const sessionKey = "agent:main:host-setup";
+        const host = { ...gatewayEnvironment, desktop: false, platform: "darwin" };
+        const needsServer = selector === "session";
+        const config = { desktop: { host: { enabled: false } } };
+        const gateway = await installMockGateway(page, {
+          sessionKey,
+          operatorScopes: ["operator.admin"],
+          deferredMethods: ["config.patch"],
+          featureMethods: [...desktopMethods, "config.get", "config.patch"],
+          methodResponses: {
+            "sessions.describe": { session: sessionRow(sessionKey, {}) },
+            "environments.status": host,
+            "environments.list": {
+              environments: [
+                { ...host, desktopSetup: { state: needsServer ? "needs-server" : "ready" } },
+              ],
+            },
+            "config.get": { config, raw: JSON.stringify(config), hash: "host-off", valid: true },
+            "desktop.observe": {
+              __mockError: {
+                code: "INVALID_REQUEST",
+                message: "macOS account credentials are required to observe Screen Sharing",
+                details: { code: "DESKTOP_CREDENTIALS_REQUIRED", auth: "ard-account" },
+              },
+            },
+          },
+        });
+        await page.goto(suite.server.baseUrl + "dashboards");
+        await page.locator("openclaw-app-shell").waitFor();
+        const route =
+          selector === "source"
+            ? "focus/desktop/source/gateway"
+            : "focus/desktop/session/" + encodeURIComponent(sessionKey);
+        await page.goto(suite.server.baseUrl + route);
+        const panel = page.locator("openclaw-desktop-panel");
+        await panel.locator(".desktop-status").waitFor();
+        for (const width of [390, 1280]) {
+          const frame = await takeControlUiScreenshotFrame(
+            page,
+            panel.locator("section.desktop-document"),
+            [panel.locator(".desktop-status")],
+            { viewport: { width, height: 844 }, animations: "disabled" },
+          );
+          await writeFile(
+            path.join(suite.artifactDir, selector + "-setup-" + width + ".png"),
+            frame.png,
+          );
+          expect(
+            await panel
+              .locator(".desktop-status")
+              .evaluate((element) => element.scrollWidth <= element.clientWidth),
+          ).toBe(true);
+        }
+        await exactText(
+          panel,
+          needsServer ? "Turn on Screen Sharing" : "Screen Sharing is available",
+        ).waitFor();
+        expect(await panel.textContent()).not.toContain(unavailable);
+        expect(await gateway.getRequests("desktop.observe")).toHaveLength(0);
+        expect(await gateway.getRequests("config.patch")).toHaveLength(0);
+        expect(
+          (await gateway.getRequests("environments.list")).map((request) => request.params),
+        ).toContainEqual({ includeDesktopSetup: true });
+        const enable = button(panel, "Enable desktop access in OpenClaw");
+        await page.setViewportSize({ width: 390, height: 844 });
+        await button(panel, "Back").focus();
+        await page.keyboard.press("Tab");
+        expect(await page.evaluate(() => document.activeElement?.textContent?.trim())).toBe(
+          needsServer ? "Check again" : "Enable desktop access in OpenClaw",
+        );
+        if (needsServer) {
+          expect(await enable.count()).toBe(0);
+          await gateway.setMethodResponse("environments.status", { ...host, desktop: true });
+          await page.keyboard.press("Enter");
+        } else {
+          await page.keyboard.press("Enter");
+          const patch = await gateway.waitForRequest("config.patch");
+          expect(patch.params).toMatchObject({
+            raw: '{"desktop":{"host":{"enabled":true}}}',
+          });
+          await gateway.setMethodResponse("environments.status", { ...host, desktop: true });
+          await gateway.resolveDeferred("config.patch", {
+            ok: true,
+            config: { desktop: { host: { enabled: true } } },
+            hash: "host-on",
+          });
+        }
+        await panel.getByLabel("macOS username", { exact: true }).waitFor();
+        await expectObserve(gateway, "gateway");
+        expect(await gateway.getRequests("config.patch")).toHaveLength(needsServer ? 0 : 1);
+        expect(await page.locator("openclaw-app-shell").count()).toBe(0);
+        await button(panel, "Back").focus();
+        await page.keyboard.press("Enter");
+        await page.waitForURL(suite.server.baseUrl + "dashboards");
+      });
+    },
+  );
+
+  it.each([
+    { access: "unadvertised", operatorScopes: ["operator.admin"], featureMethods: [] },
+    { access: "non-admin", operatorScopes: ["operator.read"], featureMethods: desktopMethods },
+  ])("returns from an unavailable focused desktop ($access)", async (scenario) => {
+    await suite.withPage(desktopContextOptions, async ({ page }) => {
+      const gateway = await installMockGateway(page, scenario);
       await page.goto(`${suite.server.baseUrl}dashboards`);
       await page.locator("openclaw-app-shell").waitFor();
       await page.goto(`${suite.server.baseUrl}focus/desktop`);
 
       await exactText(page, "Desktop viewing is unavailable for this connection.").waitFor();
+      expect(await button(page, "Enable desktop access in OpenClaw").count()).toBe(0);
+      await expectRequests(gateway, { "config.patch": 0, "desktop.observe": 0 });
       const back = button(page, "Back");
       await back.waitFor();
       await back.click();
@@ -473,8 +585,82 @@ suite.define(() => {
     });
   });
 
+  it("identifies a focused Desktop source before connecting on a phone", async () => {
+    await suite.withPage(desktopContextOptions, async ({ page }) => {
+      const prefix = "node:" + "a".repeat(63);
+      const devices = ["Mac Studio", "Mac Studio", "Review laptop", undefined].map((label, index) =>
+        Object.assign(makeEnvironment(prefix + index), { label }),
+      );
+      const { gateway, panel } = await openDesktopDocument(page, "focus/desktop", {
+        environments: [gatewayEnvironment, ...devices],
+      });
+      const rows = panel.locator(".desktop-environment");
+      await rows.nth(4).waitFor();
+      // oxlint-disable-next-line unicorn/prefer-dom-node-text-content -- innerText proves the rendered line break between name and ID.
+      expect(await rows.nth(0).locator(".desktop-environment__id").innerText()).toBe(
+        "This computer",
+      );
+      for (const [index, device] of devices.entries()) {
+        const row = rows.nth(index + 1);
+        const name = row.locator(".desktop-environment__id");
+        const expected =
+          index < 2 ? [device.label, device.id].join("\n") : (device.label ?? device.id);
+        // oxlint-disable-next-line unicorn/prefer-dom-node-text-content -- innerText proves the rendered line break between name and ID.
+        expect(await name.innerText()).toBe(expected);
+        expect(await row.getByRole("button").getAttribute("aria-describedby")).toBe(
+          await name.getAttribute("id"),
+        );
+        const identifier = row.locator(
+          index < 2 ? ".desktop-environment__qualifier" : ".desktop-environment__label",
+        );
+        expect(await identifier.getAttribute("title")).toBe(index < 2 ? device.id : expected);
+        const visibleEnd = await identifier.evaluate((element) => {
+          const text = element.querySelector("bdi")!.firstChild as Text;
+          const range = document.createRange();
+          range.selectNodeContents(text);
+          const lines = new Set(Array.from(range.getClientRects(), (rect) => rect.top));
+          range.setStart(text, text.length - 1);
+          const end = range.getBoundingClientRect();
+          const box = element.getBoundingClientRect();
+          return lines.size === 1 && end.left >= box.left - 1 && end.right <= box.right + 1;
+        });
+        expect(visibleEnd).toBe(true);
+      }
+      await rows.nth(2).getByRole("button").press("Enter");
+      await expectObserve(gateway, devices[1]!.id);
+    });
+  });
+
+  it("reserves the full label in the focused Desktop size control", async () => {
+    await suite.withPage(
+      { ...desktopContextOptions, isMobile: true, hasTouch: true },
+      async ({ page }) => {
+        const { panel } = await openDesktopDocument(page, "focus/desktop/source/gateway");
+        const sizing = panel.locator(".desktop-touch-toolbar select");
+        await sizing.waitFor();
+        await page.setViewportSize({ width: 820, height: 1180 });
+        await page.evaluate(() => document.fonts.ready);
+        const fit = await sizing.boundingBox();
+        await sizing.selectOption("actual");
+        const remaining = await sizing.evaluate((el: HTMLSelectElement) => {
+          const style = getComputedStyle(el);
+          const context = document.createElement("canvas").getContext("2d")!;
+          context.font = style.font;
+          return (
+            el.clientWidth -
+            Number.parseFloat(style.paddingLeft) -
+            Number.parseFloat(style.paddingRight) -
+            context.measureText(el.selectedOptions[0]!.label).width
+          );
+        });
+        expect(remaining).toBeGreaterThanOrEqual(-0.5);
+        expect(await sizing.boundingBox()).toEqual(fit);
+      },
+    );
+  });
+
   it("renders a full-bleed shell-free picker", async () => {
-    await suite.withPage({ serviceWorkers: "block" }, async ({ page }) => {
+    await suite.withPage(desktopContextOptions, async ({ page }) => {
       const { panel } = await openDesktopDocument(page, "focus/desktop");
       const viewer = panel.locator("section.desktop-document");
       await viewer.waitFor();
@@ -492,7 +678,7 @@ suite.define(() => {
   });
 
   it("falls back to the picker with a notice for an unobservable source", async () => {
-    await suite.withPage({ serviceWorkers: "block" }, async ({ page }) => {
+    await suite.withPage(desktopContextOptions, async ({ page }) => {
       const { gateway, panel } = await openDesktopDocument(
         page,
         "focus/desktop/source/missing-machine",
@@ -530,7 +716,7 @@ suite.define(() => {
       source: { kind: "environment", environmentId: "worker-cloud" },
     },
   ])("resolves a $name session to its observable machine and auto-connects", async (scenario) => {
-    await suite.withPage({ serviceWorkers: "block" }, async ({ page }) => {
+    await suite.withPage(desktopContextOptions, async ({ page }) => {
       const sessionKey = "agent:main:mobile-session";
       const { gateway, panel } = await openDesktopDocument(
         page,
@@ -583,7 +769,7 @@ suite.define(() => {
       }),
     },
   ])("falls back to the picker with a notice for a $name session", async ({ session }) => {
-    await suite.withPage({ serviceWorkers: "block" }, async ({ page }) => {
+    await suite.withPage(desktopContextOptions, async ({ page }) => {
       const { gateway, panel } = await openDesktopDocument(
         page,
         "focus/desktop/session/agent%3Amain%3Amissing",
@@ -599,7 +785,7 @@ suite.define(() => {
   it.each([false, true])(
     "retries a preselected desktop after inventory failure (session=%s)",
     async (sessionSelected) => {
-      await suite.withPage({ serviceWorkers: "block" }, async ({ page }) => {
+      await suite.withPage(desktopContextOptions, async ({ page }) => {
         const sessionKey = "agent:main:mobile-session";
         const id = sessionSelected ? "node:workstation" : "gateway";
         const { gateway, panel } = await startDesktopDocument(
@@ -634,7 +820,7 @@ suite.define(() => {
   );
 
   it("keeps all six touch controls reachable at 320px, phone, and desktop widths", async () => {
-    await suite.withPage({ serviceWorkers: "block" }, async ({ page }) => {
+    await suite.withPage(desktopContextOptions, async ({ page }) => {
       const { gateway, panel } = await openDesktopDocument(page, "focus/desktop/source/gateway", {
         desktopObserve: { sequence: [observe("view", false), observe("control", true)] },
       });
@@ -728,7 +914,7 @@ suite.define(() => {
       ["focus/desktop/source/gateway", false],
       ["focus/desktop/control/source/gateway", true],
     ] as const) {
-      await suite.withPage({ serviceWorkers: "block" }, async ({ page }) => {
+      await suite.withPage(desktopContextOptions, async ({ page }) => {
         const { gateway } = await openDesktopDocument(page, route, {
           desktopObserve: observe(`control-${String(expected)}`, expected),
         });

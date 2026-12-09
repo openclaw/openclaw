@@ -484,8 +484,8 @@ The full local commands remain available for an explicitly needed investigation:
 - `pnpm test`
 - `pnpm check:docs`
 
-`pnpm check --base <ref>` pins the line-cap, max-lines suppression, and assertion
-safety ratchets to the merge base of `HEAD` and that ref. Native PR gates pass
+`pnpm check --base <ref>` pins ratchets such as the environment-variable count
+and assertion safety checks to the merge base of `HEAD` and that ref. Native PR gates pass
 their candidate's fork from the captured main snapshot, so inherited main
 changes retain their allowance even when the shared `origin/main` ref is stale.
 Other check stages still run normally.

@@ -86,6 +86,8 @@ function recordDiagnosticEvent(
     case "diagnostic.phase.completed":
     case "secret.egress":
     case "tool.catalog":
+    case "queue.lane.enqueue":
+    case "queue.lane.dequeue":
     case "gateway.rpc":
     case "sessions.list.baseline.retired":
     case "gateway.http.cancelled":
@@ -381,25 +383,6 @@ function recordDiagnosticEvent(
     case "session.recovery.completed":
       recordSessionDiagnosticEvent(store, evt);
       return;
-    case "queue.lane.enqueue":
-    case "queue.lane.dequeue": {
-      const labels = { lane: normalizeDiagnosticLane(evt.lane) };
-      store.gauge(
-        "openclaw_queue_lane_size",
-        "Current diagnostic queue lane size.",
-        labels,
-        numericValue(evt.queueSize),
-      );
-      if (evt.type === "queue.lane.dequeue") {
-        store.histogram(
-          "openclaw_queue_lane_wait_seconds",
-          "Queue lane wait time in seconds.",
-          labels,
-          seconds(evt.waitMs),
-        );
-      }
-      return;
-    }
     case "session.state":
     case "session.stuck":
     case "session.turn.created":
@@ -415,6 +398,8 @@ function recordDiagnosticEvent(
           operation: normalizeDiagnosticValue(
             evt.operation ?? (evt.family === "git" ? "unknown" : "none"),
           ),
+          transport: normalizeDiagnosticValue(evt.transport),
+          thread: normalizeDiagnosticValue(evt.thread),
         },
         numericValue(evt.count) ?? 0,
       );
@@ -552,7 +537,10 @@ function hasMetricsReadScope(): boolean {
   return METRICS_READ_IMPLYING_SCOPES.some((scope) => scopes.includes(scope));
 }
 
-function createMetricsHandler(store: PrometheusMetricStore): OpenClawPluginHttpRouteHandler {
+function createMetricsHandler(
+  store: PrometheusMetricStore,
+  beforeRender: () => void,
+): OpenClawPluginHttpRouteHandler {
   return (req: IncomingMessage, res: ServerResponse) => {
     // Fail closed before any metric rendering, including for HEAD probes that would
     // otherwise disclose the document size to an unauthorized caller.
@@ -571,6 +559,7 @@ function createMetricsHandler(store: PrometheusMetricStore): OpenClawPluginHttpR
       return true;
     }
 
+    beforeRender();
     const body = store.render();
     res.statusCode = 200;
     res.setHeader("Cache-Control", "no-store");
@@ -593,8 +582,10 @@ type PrometheusExporterHealthUpdate = {
   status: "started" | "dropped";
   reason?: "configured";
 };
-type TrustedExporterDiagnosticsBridge = {
-  emit: NonNullable<OpenClawPluginServiceContext["internalDiagnostics"]>["emit"];
+type TrustedExporterDiagnosticsBridge = Pick<
+  NonNullable<OpenClawPluginServiceContext["internalDiagnostics"]>,
+  "emit" | "collectOutboundHttpBodyMetrics"
+> & {
   reportExporterHealth?: (update: PrometheusExporterHealthUpdate) => void;
 };
 
@@ -607,6 +598,9 @@ export function createDiagnosticsPrometheusExporter() {
   });
   let subscriptions: Array<(() => void) | undefined> = [];
   let internalDiagnostics: TrustedExporterDiagnosticsBridge | undefined;
+  let outboundHttp:
+    | ReturnType<NonNullable<TrustedExporterDiagnosticsBridge["collectOutboundHttpBodyMetrics"]>>
+    | undefined;
   const reportExporterStatus = (update: PrometheusExporterHealthUpdate) => {
     try {
       internalDiagnostics?.reportExporterHealth?.(update);
@@ -631,9 +625,11 @@ export function createDiagnosticsPrometheusExporter() {
       }
       logger = ctx.logger;
       reserveMainGcHistograms(store);
-      const identity = isDiagnosticsEnabled(ctx.config)
-        ? ctx.internalDiagnostics?.getRuntimeIdentity?.()
+      const enabled = isDiagnosticsEnabled(ctx.config);
+      outboundHttp = enabled
+        ? ctx.internalDiagnostics?.collectOutboundHttpBodyMetrics?.()
         : undefined;
+      const identity = enabled ? ctx.internalDiagnostics?.getRuntimeIdentity?.() : undefined;
       if (identity) {
         // Reserve one sample before event traffic; runtime identity must survive saturation.
         store.gauge(
@@ -647,6 +643,7 @@ export function createDiagnosticsPrometheusExporter() {
         );
       }
       subscriptions = [
+        outboundHttp?.stop,
         ctx.internalDiagnostics?.onGatewayWorkMetrics?.((snapshot) => {
           if (!snapshot) {
             store.clearGauges("openclaw_sessions_active");
@@ -674,6 +671,7 @@ export function createDiagnosticsPrometheusExporter() {
         ctx.internalDiagnostics?.onWorkerRequestMetrics?.(
           createWorkerRequestMetricsRecorder(store),
         ),
+        ctx.internalDiagnostics?.onPluginMetrics?.({ record: store.plugin, retire: store.retire }),
         subscribe(
           (event, metadata) => {
             try {
@@ -711,13 +709,36 @@ export function createDiagnosticsPrometheusExporter() {
         status: "dropped",
       });
       internalDiagnostics = undefined;
+      outboundHttp = undefined;
       store.reset();
       logger = undefined;
     },
   } satisfies OpenClawPluginService;
 
   return {
-    handler: createMetricsHandler(store),
+    handler: createMetricsHandler(store, () => {
+      for (const row of outboundHttp?.read() ?? []) {
+        const labels = { family: row.family };
+        store.counterValue(
+          "openclaw_outbound_http_requests_total",
+          "Outbound Undici HTTP requests started, including redirect hops.",
+          labels,
+          row.requests,
+        );
+        store.counterValue(
+          "openclaw_outbound_http_body_bytes_total",
+          "Outbound Undici HTTP response body bytes received before content decoding.",
+          labels,
+          row.bytes,
+        );
+        store.counterValue(
+          "openclaw_outbound_http_body_chunks_total",
+          "Outbound Undici HTTP response body chunks delivered by the HTTP parser.",
+          labels,
+          row.chunks,
+        );
+      }
+    }),
     service,
   };
 }

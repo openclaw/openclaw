@@ -8,6 +8,7 @@ import { expect, it, vi } from "vitest";
 import { PresenceQueryParamsSchema } from "../../packages/gateway-protocol/src/schema/presence.js";
 import type {
   WorkerConnectRequestFrame,
+  WorkerLiveEventParams,
   WorkerTranscriptCommitParams,
 } from "../../packages/gateway-protocol/src/schema/worker-admission.js";
 import {
@@ -23,10 +24,8 @@ import {
 import type { WorkerInferenceStartParams } from "../../packages/gateway-protocol/src/schema/worker-inference.js";
 import { createDeferred } from "../../test/helpers/promise.js";
 import { createOperationalRunInstanceRef } from "../agents/admitted-run-context.js";
-import {
-  prepareCoreToolPolicy,
-  projectAgentToolDefinition,
-} from "../agents/prepared-tool-surface.js";
+import { projectAgentToolDefinition } from "../agents/prepared-tool-definition.js";
+import { prepareCoreToolPolicy } from "../agents/prepared-tool-surface.js";
 import { createToolSurfacePresentationForTest } from "../agents/tool-surface-plan.test-support.js";
 import {
   SessionPortalToolSchema,
@@ -269,6 +268,7 @@ type WorkerGatewayToolFixture = {
     gateway: {
       inferenceRequests: WorkerInferenceStartParams[];
       gatewayToolRequests: WorkerGatewayToolInvokeParams[];
+      liveEventRequests: WorkerLiveEventParams[];
       transcriptRequests: WorkerTranscriptCommitParams[];
       acceptedTranscriptRequests: WorkerTranscriptCommitParams[];
       connectionCount: number;
@@ -345,6 +345,15 @@ export function registerWorkerGatewayToolAvailabilityTests({ setup }: WorkerGate
           arguments: args,
         },
       ]);
+      expect(
+        gateway.liveEventRequests.flatMap(({ event }) =>
+          event.kind === "tool" &&
+          event.payload.phase === "start" &&
+          event.payload.name === "web_fetch"
+            ? [event.payload.parentToolCallId]
+            : [],
+        ),
+      ).toEqual([mode === "direct" ? undefined : "gateway-fetch"]);
     },
   );
 

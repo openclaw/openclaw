@@ -1,9 +1,9 @@
 import type { ChildProcess } from "node:child_process";
 import { once } from "node:events";
 import { closeSync } from "node:fs";
-import { createRequire } from "node:module";
+import { createRequire, flushCompileCache } from "node:module";
 import { Socket } from "node:net";
-import { pipeline, type Readable } from "node:stream";
+import type { Readable } from "node:stream";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import type * as lineageWriter from "../../node-host/node-worker-lineage-completion.js";
 import { createDeferredCore } from "../../shared/deferred.js";
@@ -19,9 +19,10 @@ import {
   commandStdio,
   delay,
   finishAnchorTransport,
-  releaseCommandOutput,
+  relayCommandOutput,
 } from "./service-child-group-anchor-io.js";
 import {
+  describeLiveProcesses,
   describeReleasedProcesses,
   hasLiveOwnedProcessGroupMembers,
   killOwnedProcessGroupMembers,
@@ -56,6 +57,7 @@ export function runServiceChildGroupAnchor(): void {
   let rootResultDelivery: Promise<void> | undefined;
   let rootExit: { code: number | null; signal: NodeJS.Signals | null } | undefined;
   const pendingOutput = new Set(["stdout", "stderr"] as const);
+  let releaseOutput: Array<() => Promise<void>> = [];
   let lineageClosed = false;
   let lineageObservationFailed = false;
   let markHostLineageClosed: (() => void) | undefined;
@@ -85,6 +87,23 @@ export function runServiceChildGroupAnchor(): void {
   };
 
   const finish = (code: number) => finishAnchorTransport(control, code);
+  // A group signal misses descendants that left the group (setsid, GNU timeout).
+  // Signal only those, while the tree still links them to the command; group
+  // members keep their single group signal. A double fork that reparented away
+  // is not found.
+  const signalEscapedDescendants = (signal: "SIGTERM" | "SIGKILL") => {
+    const descendants = new Set(describeReleasedProcesses(command?.pid)?.map(({ pid }) => pid));
+    const escaped = describeLiveProcesses(
+      ({ pid, pgid }) => pgid !== process.pid && descendants.has(pid),
+    );
+    for (const { pid } of escaped ?? []) {
+      try {
+        process.kill(pid, signal);
+      } catch {
+        // Already gone.
+      }
+    }
+  };
 
   const closeAuthority = async (
     reason: Extract<ServiceChildAnchorMessage, { type: "closing" }>["reason"],
@@ -299,6 +318,7 @@ export function runServiceChildGroupAnchor(): void {
       return;
     }
     if (!forceCleanup) {
+      signalEscapedDescendants("SIGTERM");
       // The anchor catches its own signal while every command-group member receives it.
       process.kill(0, "SIGTERM");
       await Promise.race([lineageDone.promise, termGraceDone, forceCleanupRequested.promise]);
@@ -345,6 +365,7 @@ export function runServiceChildGroupAnchor(): void {
     }
     // Forced retirement needs the same bounded receipt join, even after TERM
     // grace expires. Only the outside-group host can certify extinction after KILL.
+    signalEscapedDescendants("SIGKILL");
     await closeAuthority(reason, true);
   };
 
@@ -361,15 +382,14 @@ export function runServiceChildGroupAnchor(): void {
       return;
     }
     state = "closed";
-    const releasedCommand = command;
     closingSequence = sequence + 1;
     await send({ type: "released", survivors });
     // The receipt is consumed before transport closure, like a closing receipt.
     await Promise.race([retirementReady.promise, delay(GRACEFUL_CANCEL_TIMEOUT_MS)]);
     closeFds(start.parentLineageFds);
     ownedLineage?.destroy();
-    const drained = releaseCommandOutput(releasedCommand, pendingOutput);
-    releasedCommand.unref();
+    const drained = Promise.all(releaseOutput.map((release) => release()));
+    command.unref();
     const transportClosed =
       control && !control.destroyed ? once(control, "close").catch(() => undefined) : undefined;
     finish(0);
@@ -648,17 +668,16 @@ export function runServiceChildGroupAnchor(): void {
         await requestCleanup("lineage-lost");
       }
     };
-    for (const stream of ["stdout", "stderr"] as const) {
-      pipeline(command[stream]!, process[stream], () => {
-        // Older Bun needs this half-close; newer Bun can report ENOTCONN after its own.
-        // Shutdown completion is not lineage loss; the host still requires output EOF.
+    const outputCommand = command;
+    releaseOutput = (["stdout", "stderr"] as const).map((stream) =>
+      relayCommandOutput(outputCommand[stream]!, process[stream], () => {
+        // Bun may need an explicit half-close; ENOTCONN after its own is harmless.
         shutdownOutput?.(stream === "stdout" ? 1 : 2, 1);
         pendingOutput.delete(stream);
         void settleRoot();
-      });
-    }
+      }),
+    );
     if (start.stdinMode !== "inherit" && command.stdin) {
-      const input = process.stdin;
       const destination = command.stdin;
       // EOF and control use independent pipes. Hold EOF until the host explicitly
       // ends input; a dead host must be killed without becoming a protocol reply.
@@ -668,14 +687,14 @@ export function runServiceChildGroupAnchor(): void {
         }
       };
       finishInput = () => {
-        if (input.readableEnded) {
+        if (process.stdin.readableEnded) {
           endInput();
         }
       };
       let inputClosed = false;
       const stopInput = () => {
-        input.unpipe(destination);
-        input.off("end", endInput);
+        process.stdin.unpipe(destination);
+        process.stdin.off("end", endInput);
         releaseProcessStdin();
         if (!inputClosed) {
           inputClosed = true;
@@ -685,11 +704,11 @@ export function runServiceChildGroupAnchor(): void {
       destination.once("error", stopInput);
       destination.once("close", stopInput);
       // Own EOF explicitly: pipe's default end check initializes global Bun output writers.
-      input.pipe(destination, { end: false });
-      if (input.readableEnded) {
+      process.stdin.pipe(destination, { end: false });
+      if (process.stdin.readableEnded) {
         endInput();
       } else {
-        input.once("end", endInput);
+        process.stdin.once("end", endInput);
       }
     }
     command.once("error", (error) => {
@@ -775,4 +794,15 @@ export function runServiceChildGroupAnchor(): void {
   });
 }
 
-runServiceChildGroupAnchor();
+if (process.argv[2] === "--internal-worker-prewarm") {
+  // Warm the host graph, including preparation imports, without acquiring custody.
+  if (typeof WORKER_DEPLOY_BUILD !== "boolean" || !WORKER_DEPLOY_BUILD) {
+    await import("../../node-host/node-worker-lineage-completion.js");
+    if (process.platform === "linux") {
+      await import("./linux-child-subreaper.js");
+    }
+  }
+  flushCompileCache();
+} else {
+  runServiceChildGroupAnchor();
+}

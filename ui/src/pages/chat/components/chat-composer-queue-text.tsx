@@ -1,0 +1,74 @@
+import { For, createMemo } from "solid-js";
+import { Icon } from "../../../components/solid/icon.tsx";
+import { PersonReferenceLabel } from "../../../components/solid/person-reference-label.tsx";
+import { createTextOverflow } from "../../../components/solid/text-overflow.ts";
+import type { HumanMention } from "../../../lib/chat/chat-types.ts";
+import { SLASH_COMMANDS } from "../../../lib/chat/commands.ts";
+import {
+  readComposerSkillReferences,
+  subscribeSlashCommands,
+  type ComposerSkillReference,
+} from "../../../lib/chat/skill-references.ts";
+import { projectSource } from "../../../lib/reactive/projection.ts";
+import "../../../styles/chat/person-reference.css";
+import "../../../styles/chat/composer-skill-reference.css";
+
+const queueSkillCatalog = projectSource(SLASH_COMMANDS, {
+  read: (commands) => commands,
+  subscribe: (_commands, notify) => subscribeSlashCommands(notify),
+  equality: "revision",
+});
+
+export function QueueMessageText(props: {
+  raw: string;
+  text: string;
+  mentions?: readonly HumanMention[];
+}) {
+  const parts = createMemo(() => {
+    const raw = props.raw;
+    if (raw.includes("$")) {
+      queueSkillCatalog.revision();
+    }
+    const ranges = [...(props.mentions ?? []), ...readComposerSkillReferences(raw)].toSorted(
+      (left, right) => left.start - right.start,
+    );
+    if (!ranges.length) {
+      return [props.text];
+    }
+    const result: (string | HumanMention | ComposerSkillReference)[] = [];
+    let cursor = raw.length - raw.trimStart().length;
+    for (const range of ranges) {
+      // A selected name can contain a dollar token; its recipient identity wins.
+      if (range.start < cursor) {
+        continue;
+      }
+      result.push(raw.slice(cursor, range.start), range);
+      cursor = range.end;
+    }
+    result.push(raw.slice(cursor).trimEnd());
+    return result;
+  });
+  return (
+    <span class="chat-queue__text" title={props.text} ref={createTextOverflow(parts)}>
+      <For each={parts()}>
+        {(part) =>
+          typeof part === "string" ? (
+            part
+          ) : "profileId" in part ? (
+            <span class="markdown-person-reference chat-queue__mention">
+              <PersonReferenceLabel
+                profileId={part.profileId}
+                label={props.raw.slice(part.start, part.end)}
+              />
+            </span>
+          ) : (
+            <span class="chat-composer-skill">
+              <Icon name="pencilSparkles" />
+              {part.label}
+            </span>
+          )
+        }
+      </For>
+    </span>
+  );
+}

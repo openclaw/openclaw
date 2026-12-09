@@ -6,6 +6,7 @@ import type {
 } from "../../../packages/gateway-protocol/src/index.js";
 import { setRuntimeConfigSnapshot } from "../../config/config.js";
 import { replaceSessionEntrySync } from "../../config/sessions/session-accessor.js";
+import { writeSessionEntry } from "../../config/sessions/session-accessor.sqlite-entry-store.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { createEmptyPluginRegistry } from "../../plugins/registry-empty.js";
 import { markPluginRegistryActive } from "../../plugins/registry-lifecycle.js";
@@ -24,6 +25,7 @@ import {
   readAgentDatabaseAdmissionRefusal,
   recordAgentDatabaseAdmissions,
 } from "../../state/agent-database-admission.js";
+import { runOpenClawAgentWriteTransaction } from "../../state/openclaw-agent-db.js";
 import { beginAgentDeletionJournal } from "../../test-utils/agent-deletion-journal.js";
 import {
   withOpenClawTestState,
@@ -72,7 +74,11 @@ async function withCatalog(
     projection: SessionRowProjection;
     state: OpenClawTestState;
   }) => Promise<void>,
-  options: { otherEntryCount?: number; agents?: OpenClawConfig["agents"] } = {},
+  options: {
+    otherEntryCount?: number;
+    agents?: OpenClawConfig["agents"];
+    sessionEntryScope?: SessionCatalogProvider["sessionEntryScope"];
+  } = {},
 ) {
   await withOpenClawTestState({ scenario: "minimal" }, async (state) => {
     const cfg: OpenClawConfig = {
@@ -83,11 +89,21 @@ async function withCatalog(
     await state.writeConfig(cfg);
     setRuntimeConfigSnapshot(cfg);
     replaceSessionEntrySync({ agentId: "main", sessionKey: key }, original);
-    for (let index = 0; index < (options.otherEntryCount ?? 0); index++) {
-      replaceSessionEntrySync(
-        { agentId: "main", sessionKey: `agent:main:unrelated-${index}` },
-        { sessionId: `unrelated-${index}`, updatedAt: 1 },
-      );
+    if (options.otherEntryCount) {
+      const count = options.otherEntryCount;
+      for (const agentId of Object.keys(cfg.agents?.entries ?? {})) {
+        runOpenClawAgentWriteTransaction(
+          (database) => {
+            for (let index = 0; index < count; index++) {
+              writeSessionEntry(database, `agent:${agentId}:unrelated-${index}`, {
+                sessionId: `${agentId}-${index}`,
+                updatedAt: 1,
+              });
+            }
+          },
+          { agentId },
+        );
+      }
     }
     const context = createDirectChatContext({ getRuntimeConfig: () => cfg });
     const projection = await createSessionRowProjection({
@@ -101,6 +117,7 @@ async function withCatalog(
     const provider: SessionCatalogProvider = {
       id: "fixture",
       label: "Fixture",
+      sessionEntryScope: options.sessionEntryScope,
       list: async ({ sessionEntries }) => {
         const adopted = sessionEntries
           ?.entriesForCatalog?.()
@@ -292,6 +309,46 @@ it("keeps catalog order and adoption stable across unchanged notifications and e
     expect(ordered.entries("all").map(([sessionKey]) => sessionKey)).toEqual([key, secondKey]);
   }));
 
+it("preserves other agents' planning entries when one agent commits a change", () =>
+  withCatalog(
+    async ({ list, setList }) => {
+      const workKey = "agent:work:adopted";
+      replace({ label: "Original" });
+      replaceSessionEntrySync(
+        { agentId: "work", sessionKey: workKey },
+        { ...original, sessionId: "work-instance", label: "Work" },
+      );
+      const snapshots: unknown[] = [];
+      setList(async ({ sessionEntries }) => {
+        const entries = sessionEntries!.entriesForCatalog!();
+        snapshots.push(entries.find((entry) => entry.sessionKey === workKey));
+        return hosts([
+          session({ name: entries.find((entry) => entry.sessionKey === key)?.entry.label }),
+          session({ threadId: "work-thread", sessionKey: workKey }),
+        ]);
+      });
+      const before = await list();
+      expect(snapshots[0]).toMatchObject({ agentId: "work", sessionKey: workKey });
+      expect(firstHost(before).sessions[1].sessionKey).toBe(workKey);
+      expect(JSON.stringify(payload(await list()))).toBe(JSON.stringify(payload(before)));
+      replace({ updatedAt: 2, label: "Renamed" });
+      const after = await list();
+      const expected = payload(before);
+      const expectedHost = {
+        ...expected.catalogs[0].hosts[0],
+        sessions: [
+          { ...firstHost(before).sessions[0], name: "Renamed" },
+          firstHost(before).sessions[1],
+        ],
+      };
+      expect(JSON.stringify(payload(after))).toBe(
+        JSON.stringify({ catalogs: [{ ...expected.catalogs[0], hosts: [expectedHost] }] }),
+      );
+      expect(snapshots[2]).toBe(snapshots[0]);
+    },
+    { agents: { ownership: "explicit", entries: { main: {}, work: {} } } },
+  ));
+
 it.each(["planning", "delivery"])(
   "serves catalog %s without draining unrelated display invalidations",
   async (phase) => {
@@ -346,6 +403,93 @@ it("bounds catalog result delivery to returned adoption keys", () =>
       expect(deliveryRowsRead).toBeLessThanOrEqual(1);
     },
     { otherEntryCount: 256 },
+  ));
+
+it("bounds catalog planning and delivery after unrelated session writes", () =>
+  withCatalog(
+    async ({ list, setList, projection }) => {
+      const selectEntries = projection.selectEntries.bind(projection);
+      let rowsRead = 0;
+      vi.spyOn(projection, "selectEntries").mockImplementation((query, metadataPrepared) => {
+        const rows = selectEntries(query, metadataPrepared);
+        rowsRead += rows.length;
+        return rows;
+      });
+      const before = await list();
+      expect(firstHost(before).sessions).toMatchObject([
+        { ...session(), createdActor: original.createdActor },
+      ]);
+      expect(rowsRead).toBe(2);
+      replaceSessionEntrySync(
+        { agentId: "main", sessionKey: "agent:main:unrelated-0" },
+        { sessionId: "main-0", updatedAt: 2 },
+      );
+      rowsRead = 0;
+      expect(payload(await list())).toEqual(payload(before));
+      expect(rowsRead).toBe(2);
+
+      const revisions: (object | undefined)[] = [];
+      setList(async ({ sessionEntries }) => {
+        revisions.push(sessionEntries?.revision);
+        return hosts([session()]);
+      });
+      replace({ label: "New local label" });
+      rowsRead = 0;
+      const concurrent = await Promise.all([list(), list()]);
+      expect(concurrent.map(payload)).toEqual([payload(before), payload(before)]);
+      expect(revisions).toEqual([expect.any(Object), revisions[0]]);
+      expect(revisions[0]).toBe(revisions[1]);
+      expect(rowsRead).toBeLessThanOrEqual(3);
+    },
+    {
+      otherEntryCount: 1000,
+      agents: { entries: { main: {}, work: {}, ops: {}, qa: {} } },
+      sessionEntryScope: { pluginOwnerId: "fixture" },
+    },
+  ));
+
+it("keeps native binding candidates in resident order across published changes", () =>
+  withCatalog(
+    async ({ list, setList }) => {
+      const first = "agent:main:unrelated-0";
+      const second = "agent:main:unrelated-1";
+      const scope = (sessionKey: string) => ({ agentId: "main", sessionKey });
+      setList(async ({ sessionEntries }) =>
+        hosts(
+          sessionEntries!.entriesForCatalog!().map(({ sessionKey }) =>
+            session({ sessionKey, threadId: sessionKey }),
+          ),
+        ),
+      );
+      const keys = async () =>
+        firstHost(await list()).sessions.map((row: SessionCatalogSession) => row.sessionKey);
+      expect(await keys()).toEqual([key]);
+      replaceSessionEntrySync(scope(second), {
+        sessionId: "main-1",
+        updatedAt: 2,
+        cliSessionBindings: { native: { sessionId: "native-thread" } },
+      });
+      replaceSessionEntrySync(scope(first), {
+        sessionId: "main-0",
+        updatedAt: 2,
+        pluginExtensions: { fixture: { adoption: { threadId: "first" } } },
+      });
+      expect(await keys()).toEqual([key, first, second]);
+      replaceSessionEntrySync(scope(first), {
+        sessionId: "main-0",
+        updatedAt: 3,
+        pluginExtensions: { fixture: { unrelated: true } },
+      });
+      expect(await keys()).toEqual([key, second]);
+    },
+    {
+      otherEntryCount: 2,
+      sessionEntryScope: {
+        pluginOwnerId: "fixture",
+        cliBackend: "native",
+        pluginFields: { pluginId: "fixture", fields: ["adoption"] },
+      },
+    },
   ));
 
 it("bounds roster projections while delivering adopted sessions without an implicit owner", async () => {

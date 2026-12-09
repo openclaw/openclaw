@@ -1,32 +1,15 @@
-import { afterEach, beforeAll, beforeEach, expect, it } from "vitest";
+import { expect, it } from "vitest";
 import { withSessionControllerOwner } from "../../sessions/session-controller.context.js";
 import { createReplyOperation } from "../../sessions/session-controller.operation.js";
-import { useCompactHooksSessionFixture } from "./compact.hooks.fixture.test-support.js";
-import { loadCompactHooksHarness, sessionCompactImpl } from "./compact.hooks.harness.js";
+import { useDirectCompactionSessionFixture } from "./compact.hooks.fixture.test-support.js";
+import { sessionCompactImpl } from "./compact.hooks.harness.js";
 
 const sessionKey = "agent:main:compaction-watchdog";
-const fixture = useCompactHooksSessionFixture(sessionKey);
-let compact: Awaited<
-  ReturnType<typeof loadCompactHooksHarness>
->["compactEmbeddedAgentSessionDirect"];
-let configRuntime: typeof import("../../config/runtime-snapshot.js");
-let storePath: string;
-let prepared: Awaited<ReturnType<typeof fixture.prepareSession>>;
-
-beforeAll(async () => {
-  compact = (await loadCompactHooksHarness()).compactEmbeddedAgentSessionDirect;
-  configRuntime = await import("../../config/runtime-snapshot.js");
-  storePath = await fixture.prepare();
-});
-beforeEach(async () => {
-  configRuntime.setRuntimeConfigSnapshot({});
-  prepared = await fixture.prepareSession();
-});
-afterEach(() => configRuntime.clearRuntimeConfigSnapshot());
-
+const fixture = useDirectCompactionSessionFixture(sessionKey);
 it.each(["success", "failure"] as const)(
   "preserves the foreground watchdog across direct compaction %s",
   async (outcome) => {
+    const { compact, storePath, prepared } = fixture;
     const operation = createReplyOperation({
       sessionKey,
       sessionId: prepared.sessionId,
@@ -54,6 +37,8 @@ it.each(["success", "failure"] as const)(
           sessionId: prepared.sessionId,
           sessionKey,
           sessionFile: sessionKey,
+          provider: "openai", // direct compaction callers pass the session model
+          model: "gpt-6-astra",
           sessionTarget: { agentId: "main", sessionId: prepared.sessionId, sessionKey, storePath },
           workspaceDir: prepared.workspaceDir,
           trigger: "overflow",

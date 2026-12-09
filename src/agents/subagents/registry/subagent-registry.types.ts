@@ -4,6 +4,7 @@ import type {
 } from "../../../config/sessions/session-entry-current.types.js";
 import type { SessionEntry } from "../../../config/sessions/types.js";
 import type { SubagentEndReason } from "../../../context-engine/types.js";
+import type { QueuedOperatorRecoverySource } from "../../../gateway/operator-run-recovery-source.codec.js";
 import type { DeliveryContext } from "../../../utils/delivery-context.types.js";
 import type { AgentRunTerminalReplySnapshot } from "../../agent-run-terminal-reply.types.js";
 import type { OperationalRunInstanceRef } from "../../operational-run-instance.js";
@@ -47,6 +48,8 @@ export type SubagentCompletionRequest = {
   sessionEffects?: SubagentSessionEffects;
   completionSnapshot?: { resultText: string | null; capturedAt: number };
   terminalReply?: AgentRunTerminalReplySnapshot;
+  /** Only restart settlement reports whether the previous process saved a final. */
+  restartResult?: "confirmed" | "unconfirmed";
   /** Explicitly settle a yielded run that no continuation can reach; kill is the only other exception. */
   settleYielded?: true;
 };
@@ -68,6 +71,7 @@ type SubagentProgressOrigin = {
 };
 
 type SubagentExecutionState = SubagentRunReadRecord["execution"] & {
+  startedByPluginId?: string;
   /** Gateway lifecycle that owns child-session effects for this run. */
   lifecycleGeneration?: string;
   /** Sticky terminal policy: this run must never mutate its child session again. */
@@ -78,6 +82,8 @@ type SubagentExecutionState = SubagentRunReadRecord["execution"] & {
 
 export type SubagentCompletionState = {
   required: boolean;
+  /** Restart recovery leaves this visible transcript for the requester and later inspection. */
+  preserveTranscript?: true;
   resultText?: string | null;
   capturedAt?: number;
   fallbackResultText?: string | null;
@@ -106,8 +112,8 @@ export type RequesterSettleWakeState = {
   status: "pending" | "dispatching";
   /** Number of delivery attempts already admitted. */
   attemptCount: number;
-  /** Raw private input retained with its exact dispatch identity until this wake settles. */
-  privateInput?: { runId: string; message: string };
+  /** Raw dispatch bytes; the shipped field's absent privateOnly flag means private input. */
+  privateInput?: { runId: string; message: string; privateOnly?: false };
   /** Retained retry receipt from an admitted attempt; mailbox admission owns scheduling. */
   nextAttemptAt?: number;
   /** Frozen wave membership after delivery admission or requester-yield re-admission. */
@@ -129,8 +135,6 @@ export type RequesterSettleWakeState = {
   /** Reference to the conversation receipt for this presentation, not completion credit. */
   progressOperationId?: string;
   lastError?: string | null;
-  /** Cleanup wanted to retire this row; defer deletion until the outbox resolves. */
-  retireAfterSettle?: boolean;
 };
 
 type SubagentKillReconciliationState = {
@@ -154,6 +158,8 @@ type SubagentKillIntent = {
 };
 
 export type SubagentRunRecord = Omit<SubagentRunReadRecord, "execution" | "collectorCompletion"> & {
+  /** This execution cannot deliver a continuation without its original live source custody. */
+  requiresCompletionAuthority?: true;
   /** Host-captured SDK spawn provenance; absence never establishes plugin ownership. */
   nativePluginOwner?: {
     version: 1;
@@ -176,9 +182,14 @@ export type SubagentRunRecord = Omit<SubagentRunReadRecord, "execution" | "colle
   requesterTurnYielded?: true;
   /** This yield waits for its requester, rather than owned child completions. */
   waitForMessage?: true;
-  /** Completion-producing row retirement deferred until requesterTurnRunId settles. */
-  retireAfterRequesterTurn?: boolean;
+  /**
+   * Cleanup wanted to retire this row. It retires once no requester obligation is
+   * outstanding: no settle wake and no open requester turn awaiting its completion.
+   */
+  retireAfterSettle?: true;
   requesterOrigin?: DeliveryContext;
+  /** Requester's source at spawn; restart re-admits it under current policy. Older rows lack it. */
+  requesterOperatorSource?: QueuedOperatorRecoverySource;
   /** Durable source locator for transport-neutral progress presentation. */
   progressOrigin?: SubagentProgressOrigin;
   requesterDisplayKey: string;
@@ -250,6 +261,7 @@ export type SubagentRunMaintenanceRecord = Pick<
   | "killReconciliation"
 > & {
   execution: Pick<SubagentExecutionState, "status" | "endedAt">;
+  requesterSettleWake?: Pick<RequesterSettleWakeState, "status">;
   delivery?: Pick<SubagentCompletionDeliveryState, "status" | "suspendedAt">;
 };
 

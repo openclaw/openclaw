@@ -9,7 +9,11 @@ import {
   withDatabaseEngineSelection,
 } from "../infra/database-engine/context.js";
 import { resolveDatabaseFamilyEngines } from "../infra/database-engine/registry.js";
-import { isSecretResolutionError } from "../secrets/resolve-errors.js";
+import { findStartupMaintenanceRequiredError } from "../infra/startup-maintenance-required.js";
+import {
+  isProviderScopedSecretResolutionError,
+  isSecretResolutionError,
+} from "../secrets/resolve-errors.js";
 import { materializeSecretInput } from "../secrets/resolve-secret-input-string.js";
 import {
   GatewaySecretRefUnavailableError,
@@ -56,6 +60,18 @@ async function resolveConfiguredGatewaySecretInput(params: {
         if (isSecretResolutionError(error) && error.code === "SECRET_REF_REDACTED_VALUE") {
           throw error;
         }
+        // Credentials cannot fix a state database that needs maintenance or a newer build.
+        const maintenanceError = findStartupMaintenanceRequiredError(error);
+        if (maintenanceError) {
+          throw maintenanceError;
+        }
+        // Credentials cannot fix a provider this process cannot read; keep provider detail out of CLI output.
+        if (
+          isProviderScopedSecretResolutionError(error) ||
+          (isSecretResolutionError(error) && error.code === "SECRET_REF_PROVIDER_ERROR")
+        ) {
+          throw new GatewaySecretRefUnavailableError(params.path, "provider-unavailable");
+        }
         throw new GatewaySecretRefUnavailableError(params.path);
       },
     });
@@ -85,7 +101,7 @@ async function resolveConfiguredDatabaseEngineSelection(params: {
   try {
     return await resolveDatabaseEngineSelection(params.config, params.env);
   } catch {
-    throw new GatewaySecretRefUnavailableError(params.path);
+    throw new GatewaySecretRefUnavailableError(params.path, "provider-unavailable");
   }
 }
 

@@ -15,11 +15,8 @@ import { finalizeGroupThreadToolReply } from "../auto-reply/group-thread-context
 import { formatHookErrorForLog } from "../hooks/fire-and-forget.js";
 import { formatErrorMessage } from "../infra/errors.js";
 import { concatOptionalTextSegments } from "../shared/text/join-segments.js";
-import {
-  projectAgentEndEvent,
-  withAgentRunId,
-  withoutIncognitoLlmContent,
-} from "./hook-agent-observations.js";
+import type { PluginHookToolRoute } from "./hook-agent-context.types.js";
+import { projectAgentEndEvent, withAgentRunId } from "./hook-agent-observations.js";
 import { mergeBeforeAgentFinalize } from "./hook-before-agent-finalize.js";
 import { createChannelIngressHookRunner } from "./hook-channel-ingress.js";
 import { readClaimingHookAdmission } from "./hook-claim-admission.js";
@@ -35,9 +32,12 @@ import {
   clonePromptHookEvent,
   HookIsolationError,
 } from "./hook-isolation.js";
+import { createModelHookBindings } from "./hook-model.js";
 import { createPluginSystemContextLimiter, mergeAgentTurnPrepare } from "./hook-prompt-context.js";
-import type { GlobalHookRunnerRegistry, HookRunnerRegistry } from "./hook-registry.types.js";
+import { getHooksForName, getHooksForNameAndPlugin } from "./hook-registration-select.js";
+import type { GlobalHookRunnerRegistry } from "./hook-registry.types.js";
 import { acceptPluginReplyPayload, toPluginReplyPayload } from "./hook-reply-payload.js";
+import { projectHookRequesterDevice } from "./hook-requester-device.js";
 import type {
   BeforeAgentFinalizeResultWithRetryCandidates,
   HookFailurePolicy,
@@ -50,6 +50,7 @@ import type {
   VoidHookRunOptions,
 } from "./hook-runner-types.js";
 import { withHookTimeout } from "./hook-timeout.js";
+import { projectHookTurnTaint } from "./hook-turn-taint.js";
 import { PLUGIN_HOOK_METADATA } from "./hook-types.js";
 import type {
   PluginHookAgentContext,
@@ -83,13 +84,9 @@ import {
   withPluginSubagentRequesterContext,
 } from "./runtime/subagent-requester-context.js";
 import { projectSessionEndTranscriptContext } from "./session-end-transcript.js";
-import {
-  createPluginToolMatcherScope,
-  pluginToolMatcherCoversTool,
-  type PluginToolMatcherScope,
-} from "./tool-hook-matcher.js";
-
+import { buildPluginToolMetadataKey } from "./tool-metadata.js";
 export type { VoidHookRunOptions } from "./hook-runner-types.js";
+export { getToolHookMatcherScope } from "./hook-registration-select.js";
 
 const DEFAULT_VOID_HOOK_TIMEOUT_MS_BY_HOOK: Partial<Record<PluginHookName, number>> =
   Object.fromEntries(
@@ -134,36 +131,6 @@ type SyncHookName = "tool_result_persist" | "before_message_write";
 type SyncHookMessage = PluginHookToolResultPersistEvent["message"];
 type SyncMessageHookStepResult = { message?: SyncHookMessage; block?: true };
 
-/** Get hooks for a specific hook name, sorted by priority (higher first). */
-function getHooksForName<K extends PluginHookName>(
-  registry: HookRunnerRegistry,
-  hookName: K,
-  ctx?: unknown,
-  toolName?: string,
-): PluginHookRegistration<K>[] {
-  return (registry.typedHooks as PluginHookRegistration<K>[])
-    .filter((hook) => hook.hookName === hookName && isHookContextEligible(hook, ctx))
-    .filter((hook) => toolName === undefined || pluginToolMatcherCoversTool(hook.matcher, toolName))
-    .toSorted((a, b) => (b.priority ?? 0) - (a.priority ?? 0));
-}
-
-export function getToolHookMatcherScope(
-  registry: HookRunnerRegistry,
-  hookName: "before_tool_call" | "after_tool_call",
-): PluginToolMatcherScope | undefined {
-  return createPluginToolMatcherScope(
-    getHooksForName(registry, hookName).map((registration) => registration.matcher),
-  );
-}
-
-function getHooksForNameAndPlugin<K extends PluginHookName>(
-  registry: HookRunnerRegistry,
-  hookName: K,
-  pluginId: string,
-): PluginHookRegistration<K>[] {
-  return getHooksForName(registry, hookName).filter((hook) => hook.pluginId === pluginId);
-}
-
 export function createHookRunner(
   registry: GlobalHookRunnerRegistry,
   options: HookRunnerOptions = {},
@@ -173,6 +140,7 @@ export function createHookRunner(
   const failurePolicyByHook = {
     before_agent_run: "fail-closed",
     before_channel_ingress: "fail-closed",
+    before_model_request: "fail-closed",
     ...options.failurePolicyByHook,
   } satisfies Partial<Record<PluginHookName, HookFailurePolicy>>;
   const voidHookTimeoutMsByHook = {
@@ -196,15 +164,13 @@ export function createHookRunner(
     token?: ExecutionIdentityAdmissionToken;
     result?: PluginHookBeforeToolCallResult;
     failOpen?: boolean;
-    receiptAuthority?: () => boolean | void;
+    receiptAuthority?: () => void;
   }): void => {
     if (!params.receiptAuthority) {
       return;
     }
     try {
-      if (params.receiptAuthority() === false) {
-        return;
-      }
+      params.receiptAuthority();
     } catch {
       return;
     }
@@ -447,11 +413,12 @@ export function createHookRunner(
   async function runVoidHook<K extends PluginHookName>(
     hookName: K,
     event: HookEvent<K>,
-    ctx: HookContext<K>,
+    hostCtx: HookContext<K>,
     optionsValue: VoidHookRunOptions = {},
     matcherToolName?: string,
     projectContext?: VoidHookContextProjection<HookContext<K>, K>,
   ): Promise<void> {
+    const ctx = projectHookRequesterDevice(hostCtx);
     const hooks = getHooksForName(registry, hookName, undefined, matcherToolName);
     if (hooks.length === 0) {
       return;
@@ -473,7 +440,7 @@ export function createHookRunner(
           const invoke = () =>
             (current.handler as (event: unknown, ctx: unknown) => Promise<void> | void)(
               event,
-              projected?.context ?? ctx,
+              projectHookTurnTaint(hookName, projected?.context ?? ctx),
             );
           const handlerPromise =
             hookName === "gateway_stop"
@@ -527,10 +494,11 @@ export function createHookRunner(
   async function runModifyingHook<K extends PluginHookName>(
     hookName: K,
     event: HookEvent<K>,
-    ctx: HookContext<K>,
+    hostCtx: HookContext<K>,
     policy: ModifyingHookPolicy<K> = {},
     matcherToolName?: string,
   ): Promise<HookResult<K> | undefined> {
+    const ctx = projectHookRequesterDevice(hostCtx);
     const hooks = getHooksForName(registry, hookName, undefined, matcherToolName);
     const selectedHooks = policy.includeRegistration
       ? hooks.filter(policy.includeRegistration)
@@ -589,7 +557,7 @@ export function createHookRunner(
             const promise = selection.invoke(current, () =>
               (current.handler as (event: unknown, ctx: unknown) => Promise<HookResult<K>>)(
                 handlerEvent,
-                handlerContext,
+                projectHookTurnTaint(hookName, handlerContext),
               ),
             );
             outcome = await awaitHook(current, promise, modifyingHookTimeoutMsByHook[hookName]);
@@ -739,7 +707,7 @@ export function createHookRunner(
   ): Promise<PluginHookBeforePromptBuildResult | undefined> {
     return runModifyingHook("before_prompt_build", event, ctx, {
       mergeResults: (acc, next, hook) => mergeBeforePromptBuild(acc, next, hook.pluginId, ctx),
-      includeRegistration: (registration) => registration.requiresToolAuthority !== true,
+      includeRegistration: (registration) => !registration.requiresToolAuthority,
     });
   }
 
@@ -750,6 +718,7 @@ export function createHookRunner(
     params: {
       toolAuthorityFingerprint: string;
       activeToolNames: readonly string[];
+      pluginToolRoutes?: ReadonlyMap<string, PluginHookToolRoute>;
       assertHostActive: () => void;
     },
   ): Promise<PluginHookBeforePromptBuildResult | undefined> {
@@ -764,7 +733,7 @@ export function createHookRunner(
     const token = { active: true };
     const assertActive = () => {
       if (!token.active) {
-        throw new Error("prompt tool authority is no longer active");
+        throw new Error("Prompt build ended. Start a new turn to retry.");
       }
       params.assertHostActive();
     };
@@ -773,10 +742,28 @@ export function createHookRunner(
         .update(sourceFingerprint)
         .update("\0")
         .update(activeToolNames.join("\0"))
+        .update(
+          params.pluginToolRoutes?.size
+            ? "\0" +
+                JSON.stringify(
+                  [...params.pluginToolRoutes].toSorted(([left], [right]) =>
+                    left.localeCompare(right, "en"),
+                  ),
+                )
+            : "",
+        )
         .digest("hex"),
       allows(toolName: string): boolean {
         assertActive();
         return activeToolNameSet.has(normalizeToolPolicyName(toolName));
+      },
+      routeForPluginTool(pluginId: string, toolName: string) {
+        assertActive();
+        const name = normalizeToolPolicyName(toolName);
+        const route = activeToolNameSet.has(name)
+          ? params.pluginToolRoutes?.get(buildPluginToolMetadataKey(pluginId, name))
+          : undefined;
+        return typeof route === "object" ? Object.freeze(route) : route;
       },
       list(): readonly string[] {
         assertActive();
@@ -791,7 +778,7 @@ export function createHookRunner(
         { ...ctx, toolAuthority: authority },
         {
           mergeResults: mergeAgentTurnPrepare,
-          includeRegistration: (registration) => registration.requiresToolAuthority === true,
+          includeRegistration: (registration) => Boolean(registration.requiresToolAuthority),
           assertHandlerBoundaryActive: assertActive,
         },
       );
@@ -902,7 +889,7 @@ export function createHookRunner(
     ctx: PluginHookToolContext,
     receipt?: Readonly<{
       token: ExecutionIdentityAdmissionToken;
-      assertAuthority: () => boolean | void;
+      assertAuthority: () => void;
       markOwnerDecision?: () => void;
     }>,
   ): Promise<PluginHookBeforeToolCallResult | undefined> {
@@ -1010,18 +997,19 @@ export function createHookRunner(
     }),
     runBeforePromptBuild,
     runAuthorizedPromptBuild,
-    hasAuthorizedPromptBuildHooks: (ctx?: Partial<HookContext<"before_prompt_build">>): boolean =>
+    hasAuthorizedPromptBuildHooks: (
+      ctx?: Partial<HookContext<"before_prompt_build">>,
+      purpose?: "required-actions",
+    ): boolean =>
       registry.typedHooks.some(
         (hook) =>
           hook.hookName === "before_prompt_build" &&
-          hook.requiresToolAuthority === true &&
+          (hook.requiresToolAuthority === true ||
+            (hook.requiresToolAuthority === "after-prefilter" && purpose !== "required-actions")) &&
           (ctx === undefined || isHookContextEligible(hook, ctx)),
       ),
     runBeforeAgentReply: bindClaimingHook("before_agent_reply"),
-    runModelCallStarted: bindVoidHook("model_call_started"),
-    runModelCallEnded: bindVoidHook("model_call_ended"),
-    runLlmInput: withoutIncognitoLlmContent(bindVoidHook("llm_input")),
-    runLlmOutput: withoutIncognitoLlmContent(bindVoidHook("llm_output")),
+    ...createModelHookBindings(bindModifyingHook, bindVoidHook),
     runBeforeAgentFinalize: async (
       event: HookEvent<"before_agent_finalize">,
       ctx: HookContext<"before_agent_finalize">,
@@ -1147,4 +1135,3 @@ export type SubagentLifecycleHookRunner = Pick<
   HookRunner,
   "hasHooks" | "runSubagentSpawned" | "runSubagentProgress" | "runSubagentEnded"
 >;
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

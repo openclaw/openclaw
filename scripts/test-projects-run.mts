@@ -9,6 +9,7 @@ import { loadPatternListFromEnv } from "../test/vitest/vitest.pattern-file.ts";
 import { formatMs } from "./lib/check-timing-summary.mts";
 import { isExclusiveCiTestConfig } from "./lib/local-check-runtime.mts";
 import { signalExitCode } from "./lib/managed-child-process.mts";
+import { findRepoRoot, resolveRepoRoot } from "./lib/repo-root.mjs";
 import {
   prepareE2eVitestRuntime,
   prepareVitestRuntime,
@@ -411,6 +412,11 @@ export async function runTestProjects(
     return;
   }
 
+  const { prepareProtocolValidators } = await import("./prepare-protocol-validators.mjs");
+  prepareProtocolValidators(
+    "available",
+    findRepoRoot(process.cwd()) ?? resolveRepoRoot(import.meta.url),
+  );
   const { parseCLI } = await import("vitest/node");
   let exactTargetRun = false;
   const selectedTargets = changedTargetArgs ?? targetArgs;
@@ -502,9 +508,18 @@ export async function runTestProjects(
         spec.env = { ...spec.env, ...preparedEnv };
       }
     }
+    const compiled = runnable.filter(
+      ({ spec, execution }) => !spec.watchMode && !execution?.options.watch,
+    );
     const code = await prepareVitestRuntime(
-      runnable.flatMap(({ spec, cliArgs }) => {
-        const selections = resolveVitestRuntimeCliSelections(spec.config, cliArgs, spec.env);
+      runnable.flatMap((entry) => {
+        const { spec, cliArgs } = entry;
+        const selections = resolveVitestRuntimeCliSelections(
+          spec.config,
+          cliArgs,
+          spec.env,
+          !compiled.includes(entry),
+        );
         // These selections are invocation-owned; their include files are not written yet.
         for (const selection of selections) {
           selection.includePatterns = spec.includePatterns;
@@ -523,9 +538,6 @@ export async function runTestProjects(
     if (termination.signal) {
       return;
     }
-    const compiled = runnable.filter(
-      ({ spec, execution }) => !spec.watchMode && !execution?.options.watch,
-    );
     if (compiled.length) {
       const supportsPreset = (selection: typeof shouldUseRuntimeOnlyVitestWorkers) =>
         compiled.every(

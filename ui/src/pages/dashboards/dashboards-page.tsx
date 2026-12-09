@@ -1,9 +1,11 @@
-import { createMemo, createSignal, createStore, onSettled, untrack } from "solid-js";
+import { createMemo, createStore, onSettled, untrack } from "solid-js";
+import { serializeSidebarEntry } from "../../app-navigation.ts";
 import { DASHBOARDS_DISPLAY_DEFAULTS } from "../../app/settings-contract.ts";
 import { loadSettings, patchSettings } from "../../app/settings.ts";
 import { projectGateway } from "../../lib/reactive/application.ts";
 import { useApplication } from "../../lib/reactive/context.ts";
 import { projectSessionList } from "../../lib/reactive/domain-capabilities.ts";
+import { projectOwner } from "../../lib/reactive/projection.ts";
 import { dashboardSessionListQuery } from "../../lib/sessions/session-requests.ts";
 import type { DashboardGalleryFilters, DashboardsRouteData } from "./gallery-filters.ts";
 import { dashboardsRouteData } from "./route.ts";
@@ -20,6 +22,9 @@ export function DashboardsPage(props: { routeData?: DashboardsRouteData }) {
   // Loader data is an initial seed; session publications own subsequent updates.
   const initialData = untrack(() => props.routeData);
   const gateway = projectGateway(context.gateway);
+  // Personal rail pins: the same navigation preference the sidebar's session pins write.
+  const navigation = projectOwner(context.navigation, (owner) => owner.snapshot);
+  const railPin = (key: string) => serializeSidebarEntry({ type: "session", key, rail: true });
 
   let scope = dashboardSessionListQuery(context.agentSelection.state.scopeId);
   const list = projectSessionList({ sessions: context.sessions, scope });
@@ -30,22 +35,8 @@ export function DashboardsPage(props: { routeData?: DashboardsRouteData }) {
       ? retained
       : dashboardsRouteData(context, snapshot);
   });
-  let publication = Promise.withResolvers<void>();
-  const [nextPublication, setNextPublication] = createSignal(publication.promise);
-  const ready = createMemo(() => {
-    const current = data();
-    if (current.error) {
-      return Promise.reject(new Error(current.error));
-    }
-    return current.result ? Promise.resolve() : nextPublication();
-  });
   onSettled(() => {
     const apply = () => {
-      // Wake unresolved reads from the owner's next publication, without another request.
-      const previous = publication;
-      publication = Promise.withResolvers<void>();
-      void setNextPublication(publication.promise);
-      previous.resolve();
       const snapshot = context.sessions.listSnapshot(scope);
       if (snapshot.pagination?.hasMore && !snapshot.loading && !snapshot.error) {
         void context.sessions.refreshList({
@@ -78,7 +69,6 @@ export function DashboardsPage(props: { routeData?: DashboardsRouteData }) {
     return () => {
       stopScope();
       stopList();
-      publication.resolve();
     };
   });
 
@@ -86,7 +76,6 @@ export function DashboardsPage(props: { routeData?: DashboardsRouteData }) {
     <openclaw-dashboards-page>
       <DashboardsView
         data={data()}
-        readReady={ready}
         filters={filters}
         handlers={{
           onFilterChange: (filter) => {
@@ -103,6 +92,16 @@ export function DashboardsPage(props: { routeData?: DashboardsRouteData }) {
             }
           },
           onNavigate: context.navigate,
+          isPinned: (key) => navigation.read().sidebarEntries.includes(railPin(key)),
+          onTogglePin: (key) => {
+            const entry = railPin(key);
+            const entries = context.navigation.snapshot.sidebarEntries;
+            context.navigation.update({
+              sidebarEntries: entries.includes(entry)
+                ? entries.filter((value) => value !== entry)
+                : [...entries, entry],
+            });
+          },
         }}
         gatewaySnapshot={gateway.read().snapshot}
       />

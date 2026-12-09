@@ -3,16 +3,19 @@ import type { DatabaseSync } from "node:sqlite";
 import { isPromiseLike } from "@openclaw/normalization-core/promise-like";
 import { getAsyncWorkSignal } from "../shared/async-work-scope.js";
 import type { PostgresSyncConnection } from "./postgres-sync/connection.js";
-import { resolveSqliteInspectionSignal } from "./sqlite-readonly-worker.js";
+import { resolveSqliteInspectionSignal } from "./sqlite-readonly-worker-context.js";
 import { resolveUpdateSqlitePath } from "./update-database-path.js";
 
 // Generic database paths only need to know whether an update capture is active. The capture
 // owner registers its migration attribution when it starts, so workers that open databases
 // never load update inspection code.
 export type UpdateDoctorMigrationCapture = {
+  sharedLedger?: { path: string; readerPinned: boolean };
   /** Captured SQLite sources admitted by this Doctor session. */
   openedSqlitePaths?: Set<string>;
   expected(pathname: string): string | null | undefined;
+  /** The generation an index rebuilt over the expected WAL frames binds without a commit. */
+  rebuiltIndex(pathname: string): string | undefined;
   assertCurrent(): void;
   accept(pathname: string, before: string | null, after: string | null): void;
   refuse(message: string): void;
@@ -78,6 +81,8 @@ export function getDoctorMigrationBackup(
 }
 
 export type UpdateSqliteMigrationOptions = {
+  /** Prepare the admitted connection after verifying its preimage, before native exclusion. */
+  beforeExclusive?: () => void;
   /** Close a one-shot native owner before publishing its final generation. */
   close?: () => void;
   retainExclusive?: boolean;

@@ -60,6 +60,12 @@ const GatewayGitHubEndpointSchema = z
     }
   });
 const GatewayOperatorRoleNameSchema = z.string().trim().min(1).max(128);
+const CloudflareAccessIssuerSchema = z
+  .string()
+  .regex(
+    /^https:\/\/[a-z0-9](?:[a-z0-9.-]*[a-z0-9])?\.cloudflareaccess\.com$/u,
+    "Expected a Cloudflare Access HTTPS issuer origin without a trailing slash",
+  );
 const GATEWAY_HTTP_LOOPBACK_HOSTS = new Set(["localhost", "127.0.0.1", "[::1]"]);
 const GatewayHttpImagesSchema = z.strictObject(ResponsesEndpointUrlFetchShape).optional();
 
@@ -73,6 +79,19 @@ function validateGatewayPublicOrigin(value: string): boolean {
 
 export const GatewayConfigSchema = z
   .strictObject({
+    resources: z
+      .strictObject({
+        profile: z.enum(["auto", "standard", "lean"]).optional(),
+        memoryBudgetMiB: z.number().int().positive().optional(),
+      })
+      .optional(),
+    sessionControl: z
+      .strictObject({
+        publicationReadEnabled: z.boolean().optional(),
+        steeringEnabled: z.boolean().optional(),
+        publicationWriteEnabled: z.boolean().optional(),
+      })
+      .optional(),
     /** Single multiplexed port for Gateway WS + HTTP (default: 18789). */
     port: z.number().int().min(1).max(65_535).optional(),
     /**
@@ -124,6 +143,35 @@ export const GatewayConfigSchema = z
             port: z.number().int().min(1).max(65_535),
           })
           .optional(),
+        /** Gateway-host apps the Gateway keeps open as portals across restarts, keyed by stable name. */
+        permanent: z
+          .record(
+            z
+              .string()
+              .regex(
+                /^[a-z0-9][a-z0-9_-]{0,62}$/u,
+                "Permanent portal names use lowercase letters, digits, - and _",
+              ),
+            z.strictObject({
+              port: z.number().int().min(1).max(65_535),
+              title: z.string().trim().min(1).max(120).optional(),
+              description: z.string().max(1_000).optional(),
+              path: z
+                .string()
+                .startsWith("/", "Permanent portal path must begin with /")
+                .optional(),
+              /** Small inline image (data URI) shown for the portal's rail pin instead of its initial. */
+              icon: z
+                .string()
+                .max(32_768)
+                .regex(
+                  /^data:image\/(?:svg\+xml|png|webp);base64,[A-Za-z0-9+/]+={0,2}$/u,
+                  "Permanent portal icon must be a base64 data:image/svg+xml, png or webp URI",
+                )
+                .optional(),
+            }),
+          )
+          .optional(),
       })
       .optional(),
     /** Experimental OpenClaw ID remote access (Labs); inert unless enabled. */
@@ -157,7 +205,7 @@ export const GatewayConfigSchema = z
           .strictObject({
             /** Advanced native UI opt-out (default true; existing false stays off, bundled UI unaffected). */
             customPlugins: z.boolean().optional(),
-            /** Show the official Template catalog and Add flow in Control UI (default false). */
+            /** Advanced Templates opt-out (default true; existing false stays off). */
             templates: z.boolean().optional(),
             /** Enable experimental speech bubbles in the Control UI (default false). */
             chatBubbles: z.boolean().optional(),
@@ -333,16 +381,23 @@ export const GatewayConfigSchema = z
                   .optional(),
               })
               .optional(),
+            /**
+             * Verify cf-access-jwt-assertion against the team's signing keys before
+             * trusting the user header. Off by default; header presence alone is trusted then.
+             */
+            cloudflareAccessJwt: z
+              .strictObject({
+                /** Access team origin, such as https://example.cloudflareaccess.com. */
+                issuer: CloudflareAccessIssuerSchema,
+                /** Application Audience (AUD) tag the assertion must carry. */
+                audience: z.string().trim().min(1),
+              })
+              .optional(),
             /** Optional verified GitHub identity from one explicitly trusted Access OIDC provider. */
             cloudflareAccessOidc: z
               .strictObject({
                 /** Exact Cloudflare Access issuer origin, including https://. */
-                issuer: z
-                  .string()
-                  .regex(
-                    /^https:\/\/[a-z0-9](?:[a-z0-9.-]*[a-z0-9])?\.cloudflareaccess\.com$/u,
-                    "Expected a Cloudflare Access HTTPS issuer origin without a trailing slash",
-                  ),
+                issuer: CloudflareAccessIssuerSchema,
                 /** Access identity-provider ID, not its display name or the OIDC subject. */
                 providerId: z.string().trim().min(1),
                 /** Forwarded claim containing a verified numeric GitHub account ID as a decimal string. */
@@ -367,6 +422,12 @@ export const GatewayConfigSchema = z
                 scopes: z.array(z.string().min(1)).optional(),
               })
               .optional(),
+            /**
+             * Let approved CLI and TUI devices that request more than their paired
+             * scopes connect within them instead of filing a scope-upgrade request,
+             * and issue the TUI a device token. @default false
+             */
+            narrowToDeviceGrant: z.boolean().optional(),
           })
           .optional(),
       })
@@ -611,6 +672,25 @@ export const GatewayConfigSchema = z
       .optional(),
   })
   .superRefine((gateway, ctx) => {
+    const gatewayPort = gateway.port ?? 18789;
+    const permanentPorts = new Map<number, string>();
+    for (const [name, entry] of Object.entries(gateway.portals?.permanent ?? {})) {
+      const conflict =
+        permanentPorts.get(entry.port) ??
+        (entry.port === gatewayPort
+          ? "the Gateway port"
+          : entry.port === gateway.portals?.ingress?.port
+            ? "the portal ingress port"
+            : undefined);
+      if (conflict) {
+        ctx.addIssue({
+          code: "custom",
+          path: ["portals", "permanent", name, "port"],
+          message: `Permanent portal port is already used by ${conflict}`,
+        });
+      }
+      permanentPorts.set(entry.port, `permanent portal "${name}"`);
+    }
     const ingress = gateway.portals?.ingress;
     if (!ingress) {
       return;
@@ -625,7 +705,7 @@ export const GatewayConfigSchema = z
         message: "Portal ingress must use a separate domain from Gateway and web app origins",
       });
     }
-    if (ingress.port === (gateway.port ?? 18789)) {
+    if (ingress.port === gatewayPort) {
       ctx.addIssue({
         code: "custom",
         path: ["portals", "ingress", "port"],

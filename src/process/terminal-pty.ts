@@ -1,5 +1,5 @@
 import path from "node:path";
-import { resolveNodeRuntimeExecutable } from "../infra/node-runtime-executable.js";
+import { resolveNodeRuntimeExecutableAsync } from "../infra/node-runtime-executable.js";
 import { resolveEnvironmentValue } from "../infra/process-env.js";
 import {
   materializeWindowsSpawnProgram,
@@ -9,6 +9,7 @@ import {
 import { signalPtySessionTree } from "./kill-tree.js";
 import { prepareAgentCoreDumpLimit } from "./linux-core-dump.js";
 import { getAgentExecCgroup, type ProcessExecutionIntent } from "./linux-exec-cgroup.js";
+import { recordUnobservedProcessExecution } from "./process-execution-witness.js";
 import { resolvePtyTerminalName, setPtyTerminalName } from "./pty-terminal-name.js";
 import { getSpawnBroker } from "./spawn-broker/context.js";
 import { prepareChildProcessSpawnRecorder } from "./spawn-diagnostics.js";
@@ -92,7 +93,8 @@ export async function spawnTerminalPty(
     params.executionIntent === "agent-tool"
       ? getAgentExecCgroup(params.executionScopeKey)
       : undefined;
-  const canIsolate = execCgroup && (needsNodeFlowControl || resolveNodeRuntimeExecutable());
+  const canIsolate =
+    execCgroup && (needsNodeFlowControl || (await resolveNodeRuntimeExecutableAsync()));
   if (execCgroup && !canIsolate) {
     process.emitWarning(
       "Agent exec isolation is partial: Node is unavailable for the terminal helper; native PTY commands remain in the Gateway cgroup. Add node to PATH to isolate them.",
@@ -103,6 +105,7 @@ export async function spawnTerminalPty(
     // The broker launches the existing helper, which owns PTY I/O and exec cgroup placement.
     const { spawnNodeTerminalPty } = await import("./terminal-pty-node.js");
     assertCurrent();
+    recordUnobservedProcessExecution();
     const pty = await spawnNodeTerminalPty(
       params,
       assertCurrent,
@@ -142,6 +145,7 @@ export async function prepareTerminalPty(
     // node-pty always exports the child's working directory as PWD.
     bunEnv.PWD = params.cwd ?? process.cwd();
     return () => {
+      recordUnobservedProcessExecution();
       const pty = spawnBunTerminalPty({
         ...params,
         file: limited.command,
@@ -186,6 +190,7 @@ export async function prepareTerminalPty(
     };
   })();
   return () => {
+    recordUnobservedProcessExecution();
     const pty = spawn(invocation.file, invocation.args, {
       name: terminalName,
       cols: params.cols,

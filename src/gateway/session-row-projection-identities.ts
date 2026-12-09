@@ -1,4 +1,5 @@
 import { AsyncLocalStorage } from "node:async_hooks";
+import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import type { SessionSharingIdentity } from "../../packages/gateway-protocol/src/index.js";
 import {
   controlUiSessionSlug,
@@ -8,7 +9,13 @@ import { isInternalSessionEffectsKey } from "../config/sessions/internal-session
 import { memorySessionActorOwners } from "../config/sessions/session-actor-memory-owner.js";
 import { captureSessionActorStorageOwner } from "../config/sessions/session-actor-storage-binding.js";
 import { resolveSessionCreatorActor } from "../config/sessions/session-entry-provenance.js";
+import {
+  matchesPersistedClientRunId,
+  samePersistedSessionRun,
+} from "../config/sessions/terminal-status.js";
+import type { SessionCatalogProvider } from "../plugins/session-catalog.js";
 import { parseAgentSessionKey } from "../routing/session-key.js";
+import { buildRunUserTurnIdempotencyKey } from "../sessions/user-turn-transcript.metadata.js";
 import {
   first,
   identity,
@@ -18,7 +25,27 @@ import {
   type Query,
   type Row,
 } from "./session-row-projection-record.js";
+import { readSessionTranscriptBoundedMessageTailPageAsync } from "./session-transcript-readers.js";
 import { resolveGatewaySessionDisplayName } from "./session-utils-display.js";
+
+export function firstReferenced(
+  ref: string,
+  rows: ReadonlyMap<string, Row>,
+  byKey: ReadonlyMap<string, ReadonlySet<string>>,
+  storePaths: Iterable<string>,
+) {
+  const ids = byKey.get(ref);
+  if (ids?.size === 1) {
+    return rows.get(ids.values().next().value!);
+  }
+  return (
+    ids &&
+    first(
+      [...ids].flatMap((id) => rows.get(id) ?? []),
+      storePaths,
+    )
+  );
+}
 
 type Contribution = { key: string; storePath: string; actor: SessionSharingIdentity };
 const isSentinel = (key: string) => key === "global" || key === "unknown";
@@ -207,6 +234,61 @@ export function createSessionRowCapabilityReader(owner: {
   };
 }
 
+type CatalogScope = NonNullable<SessionCatalogProvider["sessionEntryScope"]>;
+const noCatalogIndexes = new Set<string>();
+
+function catalogIndexes(entry: Row["entry"]) {
+  if (!entry?.pluginOwnerId && !entry?.cliSessionBindings && !entry?.pluginExtensions) {
+    return noCatalogIndexes;
+  }
+  return new Set([
+    ...(entry.pluginOwnerId ? [`catalog-owner:${entry.pluginOwnerId}`] : []),
+    ...Object.keys(entry.cliSessionBindings ?? {}).map((key) => `catalog-cli:${key}`),
+    ...Object.entries(entry.pluginExtensions ?? {}).flatMap(([pluginId, fields]) =>
+      Object.keys(fields ?? {}).map((field) => `catalog-field:${pluginId}:${field}`),
+    ),
+  ]);
+}
+
+export function readSessionCatalogCandidateKeys(
+  rows: ReadonlyMap<string, Row>,
+  byKey: ReadonlyMap<string, ReadonlySet<string>>,
+  scopes: readonly CatalogScope[],
+) {
+  const ids = new Set<string>();
+  const add = (index: string) => {
+    for (const id of byKey.get(index) ?? []) {
+      ids.add(id);
+    }
+  };
+  for (const { pluginOwnerId, pluginFields, cliBackend } of scopes) {
+    if (pluginOwnerId) {
+      add(`catalog-owner:${pluginOwnerId}`);
+    }
+    if (cliBackend) {
+      add(`catalog-cli:${cliBackend}`);
+    }
+    if (pluginFields) {
+      for (const field of pluginFields.fields) {
+        add(`catalog-field:${pluginFields.pluginId}:${field}`);
+      }
+    }
+  }
+  const candidates = Array.from(ids, (id) => rows.get(id)!).toSorted(
+    (left, right) => left.catalogOrder! - right.catalogOrder!,
+  );
+  const keysByAgent = new Map<string, Set<string>>();
+  for (const { agentId, key } of candidates) {
+    const keys = keysByAgent.get(agentId);
+    if (keys) {
+      keys.add(key);
+    } else {
+      keysByAgent.set(agentId, new Set([key]));
+    }
+  }
+  return keysByAgent;
+}
+
 export function indexSessionRow(
   row: Row,
   indexes: {
@@ -273,6 +355,22 @@ export function indexSessionRow(
     row.entry && `id:${row.entry.sessionId}`,
     previous?.entry && `id:${previous.entry.sessionId}`,
   );
+  const before = deleting ? row.entry : previous?.entry;
+  const after = deleting ? undefined : row.entry;
+  if (before !== after) {
+    const oldKeys = catalogIndexes(before);
+    const newKeys = catalogIndexes(after);
+    for (const key of oldKeys) {
+      if (!newKeys.has(key)) {
+        updateIndex(byKey, key, true);
+      }
+    }
+    for (const key of newKeys) {
+      if (!oldKeys.has(key)) {
+        updateIndex(byKey, key);
+      }
+    }
+  }
   const uuid = parseAgentSessionKey(row.key)?.rest.match(SESSION_UUID_SUFFIX_RE)?.[1];
   if (uuid) {
     if (!previous) {
@@ -297,5 +395,89 @@ export function indexSessionRow(
     if (!previous?.parents.has(parent)) {
       updateIndex(byParent, parent);
     }
+  }
+}
+
+/** A bare run ID can recover only an uncontested single-session startup snapshot. */
+export function createRestoredCompletionIndex(isReady: () => boolean) {
+  type Completion = Pick<NonNullable<Row["storedEntry"]>, "sessionId" | "startedAt" | "endedAt"> & {
+    agentId: string;
+    sessionKey: string;
+    storePath: string;
+    lastRunId: string;
+    sourceKey?: Promise<string | undefined>;
+  };
+  let candidate: Completion | undefined;
+  return {
+    restore(rows: Iterable<Row>) {
+      // Another session's latest row can already have overwritten a reuse of this ID.
+      for (const row of rows) {
+        const entry = row.storedEntry;
+        if (
+          candidate ||
+          !entry?.lastRunId ||
+          entry.status !== "done" ||
+          entry.endedAt === undefined
+        ) {
+          candidate = undefined;
+          break;
+        }
+        candidate = {
+          lastRunId: entry.lastRunId,
+          storePath: row.storeTarget.storePath,
+          sessionKey: row.key,
+          agentId: row.agentId,
+          sessionId: entry.sessionId,
+          startedAt: entry.startedAt,
+          endedAt: entry.endedAt,
+        };
+      }
+      return read;
+    },
+    update(before: Row["storedEntry"], after?: Row["storedEntry"]) {
+      if (candidate && !samePersistedSessionRun(before, after)) {
+        candidate = undefined;
+      }
+    },
+  };
+  function read(runId: string) {
+    const completion = candidate;
+    if (!completion || !matchesPersistedClientRunId(completion.lastRunId, runId) || !isReady()) {
+      return undefined;
+    }
+    completion.sourceKey ??= readUserKey(completion).catch(() => {
+      completion.sourceKey = undefined;
+      return undefined;
+    });
+    const inputKey = buildRunUserTurnIdempotencyKey(runId);
+    return completion.sourceKey.then((source) =>
+      isReady() && candidate === completion && source === inputKey ? completion : undefined,
+    );
+  }
+  async function readUserKey(completion: Completion) {
+    const page = await readSessionTranscriptBoundedMessageTailPageAsync(completion, {
+      offset: 0,
+      maxMessages: 64,
+      maxBytes: 256 * 1024,
+      readOnly: true,
+    });
+    if (page.newestContiguousEventCount !== page.totalMessages) {
+      return undefined;
+    }
+    // Only the initiating user input identifies the exact wire ID of a normalized row.
+    let inputKey: string | undefined;
+    for (const { event } of page.events) {
+      const message = asOptionalRecord(asOptionalRecord(event)?.message);
+      if (
+        message?.role === "user" &&
+        asOptionalRecord(message["__openclaw"])?.steerTargetRunId == null
+      ) {
+        if (inputKey !== undefined || typeof message.idempotencyKey !== "string") {
+          return undefined;
+        }
+        inputKey = message.idempotencyKey;
+      }
+    }
+    return inputKey;
   }
 }

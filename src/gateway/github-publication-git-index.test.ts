@@ -9,6 +9,7 @@ import {
   createOpenClawTestState,
   type OpenClawTestState,
 } from "../test-utils/openclaw-test-state.js";
+import { resolveGitHubPublicationFailure } from "./github-publication-failure.js";
 import {
   assertGitHubPublicationRefCasCompleted,
   recoverGitHubPublicationBranchAndIndex,
@@ -441,7 +442,8 @@ describe("GitHub publication index update", () => {
     await expect(fs.access(marker)).rejects.toThrow();
   });
 
-  it("rejects a filter from Git's default global attributes file", async () => {
+  it("rejects global attribute filters when system attributes are disabled", async () => {
+    vi.stubEnv("GIT_ATTR_NOSYSTEM", "1");
     const globalAttributes = path.join(testState.home, ".config", "git", "attributes");
     await fs.mkdir(path.dirname(globalAttributes), { recursive: true });
     await f.snapshot();
@@ -701,10 +703,49 @@ it.each(["replace refs", "grafts"])("rejects Git replacement metadata from %s", 
   if (kind === "replace refs") {
     await f.git("update-ref", `refs/replace/${head}`, head);
   } else {
+    await fs.mkdir(f.file(".git/info"), { recursive: true });
     await f.write(".git/info/grafts", `${head}\n`);
   }
 
   await expect(assertSafeGitPublicationWorkspace(f.cwd, runPublicationCommand)).rejects.toThrow(
     "replacement metadata",
   );
+});
+
+it("names refused transport keys and publishes past local push settings", async () => {
+  const remote = await makeDirectory("remote");
+  const marker = path.join(await makeDirectory("signer"), "signed");
+  const signer = path.join(path.dirname(marker), "gpg");
+  await fs.writeFile(signer, `#!/bin/sh\nprintf signed > "${marker}"\nexit 1\n`, { mode: 0o755 });
+  await git(remote, ["init", "--bare"]);
+  await f.git("config", "--local", "http.proxy", "http://127.0.0.1:9");
+  const secretUrl = "https://example.test/subsection-marker/";
+  await f.git("config", "--local", `url.${secretUrl}.insteadOf`, "https://github.com/");
+  const refusal = await assertSafeGitPublicationWorkspace(f.cwd, runPublicationCommand).catch(
+    (error: unknown) => error,
+  );
+  expect(resolveGitHubPublicationFailure(refusal)).toEqual({
+    code: "workspace_changed",
+    nextAction:
+      "GitHub publication workspace has unsupported Git transport configuration: http.proxy, url.*.insteadof. Remove it from the session worktree, then retry.",
+  });
+  await f.git("config", "--local", "--unset", "http.proxy");
+  await f.git("config", "--local", "--unset", `url.${secretUrl}.insteadOf`);
+  for (const [key, value] of [
+    ["push.default", "simple"],
+    ["push.gpgSign", "true"],
+    ["gpg.program", signer],
+    ["push.pushOption", "probe"],
+    ["push.negotiate", "true"],
+  ] as const) {
+    await f.git("config", "--local", key, value);
+  }
+
+  await expect(
+    assertSafeGitPublicationWorkspace(f.cwd, runPublicationCommand),
+  ).resolves.toBeUndefined();
+  await f.run(githubPublicationPushArgs(remote, f.headCommit, "publication", ""));
+
+  expect(await git(remote, ["rev-parse", "refs/heads/publication"])).toBe(f.headCommit);
+  await expect(fs.access(marker)).rejects.toThrow();
 });

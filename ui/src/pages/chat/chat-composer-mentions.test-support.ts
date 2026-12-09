@@ -50,6 +50,8 @@ export function composerFixture(
   initial = "",
   initialMentions: readonly HumanMention[] = [],
   submitDisabledReason?: string,
+  inviteAccessAvailable = false,
+  inviteNew = false,
 ) {
   vi.useFakeTimers();
   onTestFinished(installChatComposerPickerDismissal(document));
@@ -68,7 +70,11 @@ export function composerFixture(
     client,
     phase: "connected",
     hello: gatewayHelloForMethods(
-      ["sessions.create", "users.mentionable"],
+      [
+        "sessions.create",
+        "users.mentionable",
+        ...(inviteAccessAvailable ? ["session.members.setAccess"] : []),
+      ],
       ["operator.sessions.write"],
     ),
     selfUser: { id: "sender-one", identity: { type: "profile", id: "sender-one" } },
@@ -89,6 +95,7 @@ export function composerFixture(
   let mentions = initialMentions;
   let ownerKey = "sender-one";
   let unsupported = false;
+  let members: readonly { identityId: string }[] | undefined;
   const send = vi.fn();
   const abort = vi.fn();
   const slashCommand = vi.fn();
@@ -121,7 +128,14 @@ export function composerFixture(
         getMentions: () => mentions,
         mentionDirectory: unsupported
           ? undefined
-          : { client, ownerKey, params: { sessionKey: "agent:main:chat" } },
+          : {
+              client,
+              ownerKey,
+              inviteAccessAvailable,
+              inviteNew,
+              members,
+              params: { sessionKey: "agent:main:chat" },
+            },
         mentionsUnsupported: unsupported,
         onDraftChange: onInput,
         onSlashCommand: slashCommand,
@@ -218,6 +232,10 @@ export function composerFixture(
     },
     replaceOwner: () => {
       ownerKey = "sender-two";
+      renderCurrent();
+    },
+    setMembers: (next: typeof members) => {
+      members = next;
       renderCurrent();
     },
     setUnsupported: () => {

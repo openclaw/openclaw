@@ -1,15 +1,14 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 // Control UI tests cover cron schedule presentation.
-import { contextBudgetStatusFixture } from "../../../src/config/sessions/context-budget.test-support.js";
 import type { CronJob } from "../api/types.ts";
 import { i18n } from "../i18n/index.ts";
 import { registerCronEnglish } from "../i18n/locales/en-cron.ts";
 import { formatMs } from "./format.ts";
 import {
   formatCronPayload,
+  formatCronCadence,
   formatCronSchedule,
   formatCronState,
-  formatSessionTokens,
 } from "./presenter.ts";
 
 registerCronEnglish();
@@ -134,15 +133,25 @@ describe("formatCronPayload", () => {
   });
 });
 
-it("formats session detail against its last-run prompt budget", () => {
-  expect(
-    formatSessionTokens({
-      key: "main",
-      kind: "direct",
-      updatedAt: 2,
-      totalTokens: 160_000,
-      contextTokens: 200_000,
-      contextBudgetStatus: contextBudgetStatusFixture(),
-    }),
-  ).toBe("160000 / 180000");
+describe("formatCronCadence", () => {
+  const cadence = (schedule: CronJob["schedule"]) => formatCronCadence({ schedule });
+  it("reads common cron shapes as words and keeps others as written", () => {
+    const cron = (expr: string) => cadence({ kind: "cron", expr, tz: "UTC" });
+    expect(cron("15 * * * *")).toBe("Hourly");
+    expect(cron("0 7 * * *")).toBe("Daily");
+    expect(cron("30 8 * * 1-5")).toBe("Weekdays");
+    expect(cron("0 9 * * 1")).toBe("Weekly");
+    expect(cron("0 6 1 * *")).toBe("Monthly");
+    expect(cron("0 */6 * * *")).toBe("Every 6 hours");
+    expect(cron("*/20 * * * *")).toBe("Every 20 minutes");
+    expect(cron("*/7 * * * *")).toBe("*/7 * * * *");
+    expect(cron("0 */5 * * *")).toBe("0 */5 * * *");
+    expect(cadence({ kind: "every", everyMs: 5 * 3_600_000 })).toBe("Every 5 hours");
+    expect(cadence({ kind: "every", everyMs: 3_600_000 })).toBe("Hourly");
+    expect(cadence({ kind: "every", everyMs: 24 * 3_600_000 })).toBe("Daily");
+    expect(cadence({ kind: "every", everyMs: 7 * 24 * 3_600_000 })).toBe("Weekly");
+    expect(cadence({ kind: "every", everyMs: 2 * 24 * 3_600_000 })).toBe("Every 2 days");
+    expect(cron("0 9 1 1 *")).toBe("0 9 1 1 *");
+    expect(cadence({ kind: "at", at: "2026-11-21T15:00:00.000Z" })).toBe("Once");
+  });
 });

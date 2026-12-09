@@ -12,7 +12,10 @@ import type { OpenClawConfig } from "../config/config.js";
 import type { ExecAutoReviewer } from "../infra/exec-auto-review.js";
 import { setActivePluginRegistry } from "../plugins/runtime.js";
 import { createSessionConversationTestRegistry } from "../test-utils/session-conversation-registry.js";
-import { finalizeAgentToolAvailability } from "./agent-tool-availability.js";
+import {
+  finalizeAgentToolAvailability,
+  isAgentToolExecutionAvailable,
+} from "./agent-tool-availability.js";
 import { createOpenClawCodingTools } from "./agent-tools.js";
 import { getFinishedSession } from "./bash-process-registry.js";
 import { resetProcessRegistryForTests } from "./bash-process-registry.test-support.js";
@@ -247,7 +250,7 @@ describe("Agent-specific exec tool defaults", () => {
       ).rejects.toThrow("exec denied");
       const other = await requireExecTool(toolsForModel(config, "anthropic", "big")).execute(
         "uncapped",
-        { command: "echo uncapped" },
+        { command: "echo uncapped", awaitResults: true },
       );
       expect(other.details).toMatchObject({ status: "completed" });
     });
@@ -266,6 +269,7 @@ describe("Agent-specific exec tool defaults", () => {
       const uncapped = marker("uncapped");
       await requireExecTool(toolsForModel(config, "anthropic", "big")).execute("uncapped-run", {
         command: `touch ${uncapped}`,
+        awaitResults: true,
       });
       expect(reviewer).toHaveBeenCalledTimes(1);
       expect(fs.existsSync(uncapped)).toBe(true);
@@ -325,10 +329,10 @@ describe("Agent-specific exec tool defaults", () => {
     });
     const execTool = requireExecTool(tools);
 
-    expect.soft(tools.map((tool) => tool.name)).not.toContain("process");
-    expect.soft(execTool.description).not.toMatch(/background|yieldMs|process/);
-    expect.soft(schemaPropertyNames(execTool)).not.toContain("background");
-    expect.soft(schemaPropertyNames(execTool)).not.toContain("yieldMs");
+    // The session keeps process and exec's schema listed; this run refuses process and
+    // runs exec to completion.
+    const processTool = tools.find((tool) => tool.name === "process");
+    expect.soft(processTool && isAgentToolExecutionAvailable(processTool)).toBe(false);
     expect.soft(schemaPropertyNames(execTool)).not.toContain("security");
 
     const result = await execTool.execute("call-runtime-exec-only", {

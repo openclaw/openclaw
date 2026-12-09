@@ -93,18 +93,29 @@ it.each(["chat", "projected"] as const)(
       await initializeSessionReadContext(context);
       const assertActivity = activityReader(context, client, runId, owner === "projected");
       const chat = owner === "chat" ? registerSource(runId) : undefined;
-      const releaseSource = chat?.entry ? await claimRpcSourceForTest(chat.entry) : undefined;
+      const releaseSource = chat?.entry
+        ? await claimRpcSourceForTest(chat.entry, { executionStarted: false })
+        : undefined;
       registerAgentRunContext(runId, {
         ...identity,
         ...(owner === "projected" ? { projectSessionActive: true } : {}),
       });
-      const releaseWait = registerAgentRunCapacityWait(runId, getAgentRunLifecycleGeneration());
+      let releaseWait: ReturnType<typeof registerAgentRunCapacityWait>;
       const cleanup = () => {
         releaseSource?.();
         chat?.cleanup();
         clearAgentRunContext(runId);
       };
       try {
+        if (chat?.entry) {
+          const operation = expectDefined(chat.entry.input.claim?.operation, "admitted chat turn");
+          await assertActivity("running", true);
+          operation.markWaitingForGlobalLane();
+          await assertActivity("queued", true);
+          operation.markGlobalLaneWaitEnded();
+          await assertActivity("running", true);
+        }
+        releaseWait = registerAgentRunCapacityWait(runId, getAgentRunLifecycleGeneration());
         await assertActivity("queued", true);
         releaseWait?.();
         await assertActivity("running", true);
@@ -143,12 +154,10 @@ it("projects configured-locator admissions through preparation and queuing witho
       ),
     );
     const foreignInput = expectDefined(foreign.entry, "foreign source").input;
-    const readActivity = activityReader(context, client, runId);
-    const assertActivity = (active: boolean) =>
-      readActivity(active ? "queued" : "done", active, true);
+    const assertActivity = activityReader(context, client, runId);
     try {
       // Identical logical identity in another physical store cannot activate this row.
-      await assertActivity(false);
+      await assertActivity("done", false, true);
       const io = { emitAcceptance: vi.fn(), emitFinal: vi.fn() };
       const preflight = expectDefined(
         await prepareAgentRequestPreflight({
@@ -179,7 +188,7 @@ it("projects configured-locator admissions through preparation and queuing witho
       const row = expectDefined(projection.capture({ key, agentId: "main" }), "physical row");
       expect(entry.input.target?.storeScope).not.toBe(row.storeTarget.storePath);
       // Reads occur outside the admission's ambient scope and must use their declared Gateway.
-      await assertActivity(true);
+      await assertActivity("running", true, true);
 
       const queued = createQueueTestRun({ prompt: "Continue the task" });
       queued.run = { ...queued.run, ...identity, config: cfg };
@@ -188,14 +197,14 @@ it("projects configured-locator admissions through preparation and queuing witho
       expect(enqueueFollowupRun(key, queued, { mode: "followup" }, "none", undefined, false)).toBe(
         true,
       );
-      await assertActivity(true);
+      await assertActivity("queued", true, true);
 
       retireSessionControllerInput(entry.input);
       sourceWork.resolve();
       await withinTest(entry.input.settlement.promise, signal);
       // The foreign source remains registered after the visible source settles.
       expect(foreignInput.phase).toBe("preparing");
-      await assertActivity(false);
+      await assertActivity("done", false, true);
     } finally {
       sourceWork.resolve();
       for (const registration of registrations) {

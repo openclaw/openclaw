@@ -11,6 +11,7 @@ import {
   Switch,
 } from "solid-js";
 import { subtitleForRoute, titleForRoute } from "../../app-navigation.ts";
+import { pathForRoute } from "../../app-route-paths.ts";
 import { ConfigError } from "../../components/config-error.tsx";
 import { FloatingHeaderActions } from "../../components/solid/floating-header-actions.tsx";
 import { HubTabs } from "../../components/solid/hub-tabs.tsx";
@@ -37,6 +38,7 @@ import { buildAgentContext } from "../../lib/agents/display.ts";
 import { resolveAgentSettingsReadFailure } from "../../lib/agents/settings-access.ts";
 import { currentConfigObject } from "../../lib/config/config-state-model.ts";
 import { formatUiError } from "../../lib/format-error.ts";
+import { handleNavigationClick } from "../../lib/navigation-click.ts";
 import { registerEnglishCatalog, t } from "../../lib/reactive/i18n.ts";
 import { createMediaQuery } from "../../lib/reactive/platform.ts";
 import { AgentsPageMenu } from "./agents-page-menu.tsx";
@@ -199,6 +201,7 @@ export function Agents(props: AgentsProps) {
     <Show when={props.access.settings.reads.config}>
       <div class="settings-group">
         <SettingsNavRow
+          setting="agentsPage.defaults"
           title={t("agents.defaults.title")}
           description={t("agents.defaults.description")}
           onClick={props.onOpenAgentDefaults}
@@ -225,12 +228,33 @@ export function Agents(props: AgentsProps) {
               <Show
                 when={selectedAgent()}
                 fallback={
-                  <>
-                    <SettingsSection title={t("agents.selectTitle")}>
-                      <SettingsEmpty message={t("agents.selectSubtitle")} />
-                    </SettingsSection>
-                    {agentDefaultsRow()}
-                  </>
+                  <Show
+                    when={props.unavailableAgentId}
+                    fallback={
+                      <>
+                        <SettingsSection title={t("agents.selectTitle")}>
+                          <SettingsEmpty message={t("agents.selectSubtitle")} />
+                        </SettingsSection>
+                        {agentDefaultsRow()}
+                      </>
+                    }
+                  >
+                    {(id) => (
+                      <SettingsUnavailable
+                        message={
+                          <>
+                            {t("agents.unavailableTarget", { id: id() })}{" "}
+                            <a
+                              href={pathForRoute("agents", props.basePath)}
+                              onClick={(event) => handleNavigationClick(event, props.onOpenAgents)}
+                            >
+                              {t("agents.openSettings")}
+                            </a>
+                          </>
+                        }
+                      />
+                    )}
+                  </Show>
                 }
               >
                 {(agent) => (
@@ -275,7 +299,7 @@ export function Agents(props: AgentsProps) {
                           visiblePanel() !== null &&
                           props.access.settings.reads.config &&
                           !props.config.configSaving &&
-                          !["error", "rejected", "conflict"].includes(
+                          !["error", "rejected", "conflict", "deferred"].includes(
                             props.config.configAutoSaveStatus,
                           )
                         }
@@ -389,11 +413,13 @@ export function Agents(props: AgentsProps) {
                             <Match when={visiblePanel() === "memory"}>
                               <div class="settings-group agent-memory-import-row">
                                 <SettingsNavRow
+                                  setting="agentsPage.memorySettings"
                                   title={t("tabs.memory")}
                                   description={t("subtitles.memory")}
                                   onClick={() => props.onOpenMemorySettings?.()}
                                 />
                                 <SettingsNavRow
+                                  setting="agentsPage.memoryImport"
                                   title={t("tabs.memoryImport")}
                                   description={t("subtitles.memoryImport")}
                                   onClick={() => props.onOpenMemoryImport?.()}

@@ -42,6 +42,7 @@ export type WorkspaceManifestValueInputs = {
     root: string;
     baseCommit: string;
     buildCacheInputs: string[];
+    captureFingerprints?: boolean;
     previous?: { rawManifest: string; manifestRef: string; changedPaths: string[] };
   };
   "workspace.manifest.capture": {
@@ -85,6 +86,7 @@ export type WorkspaceManifestValueInputs = {
     stagingRoot: string;
     baseEntries: WorkerWorkspaceManifestEntry[];
     appliedEntries: WorkerWorkspaceManifestEntry[];
+    publicationCopy?: boolean;
   };
   "workspace.reconcile.preflight": WorkspacePreflightInput & {
     root: string;
@@ -117,10 +119,13 @@ export type WorkspaceStageInput<Raw = Uint8Array<ArrayBuffer>> = WorkspaceStageI
   buildCacheInputs?: string[];
   gitHistory?: WorkerWorkspaceGitHistory;
   parentCommit?: string;
+  blobsOnly?: true;
 };
 
 export type WorkspaceManifestValueOutputs = {
-  "workspace.manifest.template": Omit<WorkspaceManifestSnapshot, "manifest">;
+  "workspace.manifest.template": Omit<WorkspaceManifestSnapshot, "manifest"> & {
+    projectionFingerprints?: Uint8Array | null;
+  };
   "workspace.manifest.capture": WorkspaceComputationHashResult<WorkspaceManifestCapture>;
   "workspace.manifest.snapshot": WorkspaceComputationHashResult<WorkspaceManifestSnapshot>;
   "workspace.manifest.document": WorkspaceComputationHashResult<
@@ -141,6 +146,7 @@ export type WorkspaceManifestValueOutputs = {
     patch: Uint8Array<ArrayBuffer>;
     baseTree: string;
     basePack: Uint8Array<ArrayBuffer>;
+    publicationPack?: Uint8Array<ArrayBuffer>;
     basePackSha256: string;
   };
   "workspace.reconcile.preflight": WorkspaceComputationHashResult<{
@@ -204,8 +210,10 @@ export type WorkspaceManifestComputationOperations = {
     };
     "workspace.manifest.base-refresh": {
       input: {
-        beforeRoot: string;
-        afterRoot: string;
+        root: string;
+        beforeTree: string;
+        afterTree: string;
+        temporaryRoot: string;
         baseCommit: string;
         baseRaw: Uint8Array<ArrayBuffer>;
         baseRef: string;
@@ -252,14 +260,15 @@ export type WorkspaceManifestComputationOperations = {
         baseRaw: Uint8Array<ArrayBuffer>;
         baseRef: string;
         currentRaw: Uint8Array<ArrayBuffer>;
-        currentRef: string;
+        currentRef?: string;
+        enforceChangeLimit?: boolean;
       };
       output: {
         base: WorkerWorkspaceManifest;
         current: WorkerWorkspaceManifest;
+        currentRef: string;
         changed: boolean;
         entries: WorkerWorkspaceManifestEntry[];
-        paths: string[];
       };
     };
     "workspace.manifest.staged": {

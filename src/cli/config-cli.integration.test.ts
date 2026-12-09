@@ -14,22 +14,11 @@ const { clearConfigCache } = configRuntime;
 const { REDACTED_SENTINEL } = await import("../config/redact-snapshot.js");
 const runtimeSchema = await import("../config/runtime-schema.js");
 const { runConfigGet, runConfigSet } = await import("./config-cli.js");
-const {
-  registeredRuntimeLogs: logs,
-  registeredRuntimeErrors: errors,
-  runRegisteredConfigCommand: invoke,
-  withConfigFileHarness: withFile,
-} = useConfigCliIntegrationHarness();
+const { logs, errors, run, set, reject, withConfig } = useConfigCliIntegrationHarness();
 
 const read = (file: string) => fs.readFileSync(file, "utf8");
 const load = (file: string) => JSON5.parse(read(file));
 const readJson = (file: string) => JSON.parse(read(file));
-const run = (...args: string[]) => invoke(["config", ...args]);
-const set = (...args: string[]) => invoke(["config", "set", ...args]);
-const reject = (result: Promise<unknown>) =>
-  expect(result).rejects.toMatchObject({ name: "ExitError", code: 1 });
-const withConfig = (raw: string, visit: Parameters<typeof withFile>[2]) =>
-  withFile("config-cli-", raw, visit);
 const includeConfig = (include: string) =>
   JSON.stringify({ gateway: { mode: "local" }, logging: { $include: include } }) + "\n";
 const infoLogging = '{"level":"info"}\n';
@@ -321,6 +310,16 @@ describe("config cli integration", () => {
       logs.length = 0;
       await run("get", "$schema");
       expect(logs.join("\n")).toContain("https://openclaw.ai/schema.json");
+    });
+  });
+
+  it("points config get to the deployment source for an unset read-only setting", async () => {
+    vi.stubEnv("OPENCLAW_CONFIG_READONLY", "1");
+    vi.stubEnv("OPENCLAW_NIX_MODE", undefined);
+    await withConfig("{}", async () => {
+      const message = await getError("browser.executablePath", true);
+      expect(message).toContain("external deployment source");
+      expect(message).not.toContain("config set");
     });
   });
 
