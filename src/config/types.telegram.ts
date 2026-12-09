@@ -76,7 +76,6 @@ export type TelegramAccountConfig = CommonChannelMessagingConfig<
   TelegramPreviewStreamingConfig
 > &
   ChannelReactionConfig<"off" | "own" | "all", ReactionLevel, string> & {
-    /** When to send ack reactions for this Telegram account. Overrides messages.ackReactionScope. */
     ackReactionScope?: AckReactionScope;
     /** Post a room-specific introduction when joining a group. Default: true. */
     joinIntro?: boolean;
