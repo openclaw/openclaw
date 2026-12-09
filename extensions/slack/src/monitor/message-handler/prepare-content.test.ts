@@ -29,6 +29,7 @@ describe("Slack rich-text date content", () => {
 
     expect(result).toEqual({
       rawBody: expected,
+      renderRawBody: expect.any(Function),
       effectiveDirectMedia: null,
       commandSourceText: "",
       commandSource: { text: "", ranges: [] },
@@ -93,4 +94,28 @@ it("retains Slack display labels while excluding their directives", async () => 
   expect(projectChannelCommandText(result!.commandSource).trim().replace(/ +/g, " ")).toBe(
     "/help with this",
   );
+});
+
+it("keeps unavailable-file notices and supplemental text when the primary text changes", async () => {
+  const result = await resolveSlackMessageContent({
+    message: {
+      type: "message",
+      channel: "D123",
+      text: "attachment",
+      files: [{ name: "attachment.txt" }],
+      attachments: [{ is_share: true, text: "Retained attachment context." }],
+    },
+    isThreadReply: false,
+    threadStarter: null,
+    isBotMessage: false,
+    botToken: "xoxb-test",
+    mediaMaxBytes: 1024,
+  });
+  expect(result?.rawBody).toContain("[slack attachment unavailable]");
+  const refreshed = await result?.renderRawBody("GREEN", new AbortController().signal);
+  expect(refreshed).toContain("[slack attachment unavailable]");
+  expect(refreshed).toContain("attachment.txt");
+  expect(refreshed).toContain("Retained attachment context.");
+  expect(refreshed).toMatch(/(?:^|\n)GREEN(?:\n|$)/);
+  expect(refreshed).not.toMatch(/(?:^|\n)attachment(?:\n|$)/);
 });

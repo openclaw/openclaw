@@ -342,6 +342,7 @@ export function createSlackMessageHandler(params: {
                 );
                 // Commit at adoption (durable turn ownership), release on abandonment;
                 // deferred turns hand settlement to the reply lane with the claim held.
+                const renderMessageBody = prepared.renderMessageBody;
                 let queuedPrimaryText = resolveSlackMessageText(syntheticMessage);
                 let queuedBody = prepared.ctxPayload.agentText;
                 prepared.turnAdoptionLifecycle = {
@@ -349,7 +350,9 @@ export function createSlackMessageHandler(params: {
                   admission: "exclusive",
                   abortSignal: turnAdoptionLifecycle?.abortSignal ?? admissionLifecycle.abortSignal,
                   prepareQueuedInput:
-                    prepared.isDirectMessage && lastOpts.source !== "block_action"
+                    prepared.isDirectMessage &&
+                    lastOpts.source !== "block_action" &&
+                    renderMessageBody
                       ? async (input) => {
                           input.abortSignal.throwIfAborted();
                           const { readSlackMessages } = await import("../actions.js");
@@ -404,12 +407,9 @@ export function createSlackMessageHandler(params: {
                             await renderSlackMessageText(latest, resolveUserName)
                           ).replace(/\r\n?/g, "\n");
                           const originalBody = queuedBody;
-                          if (originalText && !originalBody.includes(originalText)) {
-                            throw new Error("Slack queued message text could not be refreshed");
-                          }
-                          const updatedBody = originalText
-                            ? originalBody.replace(originalText, () => latestText)
-                            : [latestText, originalBody].filter(Boolean).join("\n");
+                          const updatedBody = (
+                            await renderMessageBody(latest, input.abortSignal)
+                          ).replace(/\r\n?/g, "\n");
                           if (updatedBody === originalBody) {
                             return undefined;
                           }

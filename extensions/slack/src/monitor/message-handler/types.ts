@@ -31,6 +31,7 @@ export type PreparedSlackMessage = {
   channelConfig: SlackChannelConfigResolved | null;
   replyTarget: string;
   ctxPayload: FinalizedMsgContext;
+  renderMessageBody?: (text: string, abortSignal: AbortSignal) => Promise<string>;
   turn: {
     record: InboundReplyRecordOptions;
   };
