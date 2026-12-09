@@ -1,5 +1,6 @@
+import { validateChatSendParams } from "@openclaw/gateway-protocol";
 import type { BrowserContextOptions, Locator, Page } from "playwright";
-import { expect, it } from "vitest";
+import { assert, expect, it } from "vitest";
 import { storedChatOutboxScopeKey } from "../lib/chat/outbox-store.ts";
 import {
   controlUiSessionUrl,
@@ -590,6 +591,7 @@ suite.define(() => {
       await homeComposer.fill("Report back here.");
       await homeComposer.press("Enter");
       const sent = await gateway.waitForRequest("chat.send");
+      assert(validateChatSendParams(sent.params), "Expected a valid chat.send request");
       expect(sent.params).toMatchObject({
         sessionKey: homeKey,
         message: `${quotedSelection}\n\nCheck this checklist item.\n\nReport back here.`,
