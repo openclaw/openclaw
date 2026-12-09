@@ -48,7 +48,6 @@ import {
   runWithGatewayDetachedWorkContinuation,
   tryBeginGatewayIndependentRootWorkAdmission,
 } from "../../process/gateway-work-admission.js";
-import { withSessionTurn } from "../../sessions/session-controller.admission.js";
 import {
   beginSessionEffect,
   captureSessionTarget,
@@ -122,6 +121,7 @@ async function runWithSessionWorkAdmission<T>(
   run: (signal: AbortSignal) => Promise<T>,
 ): Promise<T> {
   const params = { ...input };
+  const { withSessionTurn } = await import("../../sessions/session-controller.admission.js");
   const memory = captureMemoryExactSessionReader(params, () => params.signal?.throwIfAborted());
   if (memory) {
     return admit(memory.read(params.sessionKey, "list"), () =>
